@@ -301,7 +301,7 @@ def analyze(prepared, moves=None, include_paths=False, vantage_samples=256):
                                   time_saved_s=None, cost_reduction_pct=None, unlocked_by_rj=False,
                                   reason='unresolved pickup stance')
             else:
-                if pair['direct_3d'] is None if 'direct_3d' in pair else True:
+                if pair.get('direct_3d') is None:
                     endpoints = prepared['points'][[src_r, dst_r]]
                     pair['direct_3d'] = round(float(np.linalg.norm(endpoints[1] - endpoints[0])), 2)
                     pair['world_eye_los'] = world_visible(prepared['bsp'], endpoints[0] + [0, 0, 46], endpoints[1] + [0, 0, 46])
