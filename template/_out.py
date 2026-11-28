@@ -117,19 +117,34 @@ def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1):
             f' {tex} [ {U[0]:.6f} {U[1]:.6f} {U[2]:.6f} {uoff:.3f} ] [ {V[0]:.6f} {V[1]:.6f} {V[2]:.6f} {voff:.3f} ] 0 {su:.6f} {sv:.6f}')
 
 
-def profile_brush(points, axis, normal0, normal1, tex):
-    """Convex CCW (across, Z) profile extruded along the other horizontal axis."""
+def profile_brush(points, axis, normal0, normal1, tex, local=True):
+    """Convex CCW (across, Z) extrusion, with per-face local texture anchors by default."""
     def point(across, normal, height):
         return (across, normal, height) if axis == 'x' else (normal, across, height)
+
+    vertices = [point(across, normal, height) for across, height in points for normal in (normal0, normal1)]
+    lower = [min(vertex[coordinate] for vertex in vertices) for coordinate in range(3)]
+    upper = [max(vertex[coordinate] for vertex in vertices) for coordinate in range(3)]
+
+    def face(normal, position):
+        if not local:
+            return sface(normal, position, tex, 0, 0)
+        if abs(normal[2]) >= max(abs(normal[0]), abs(normal[1])):
+            offsets = (-lower[0], upper[1])
+        elif abs(normal[0]) >= abs(normal[1]):
+            offsets = (-lower[1], upper[2])
+        else:
+            offsets = (-lower[0], upper[2])
+        return sface(normal, position, tex, *offsets)
 
     faces = []
     for start, end in zip(points, points[1:] + points[:1]):
         across_delta, height_delta = end[0] - start[0], end[1] - start[1]
         normal = (height_delta, 0, -across_delta) if axis == 'x' else (0, height_delta, -across_delta)
-        faces.append(sface(normal, point(start[0], normal0, start[1]), tex, 0, 0))
+        faces.append(face(normal, point(start[0], normal0, start[1])))
     front = (0, -1, 0) if axis == 'x' else (-1, 0, 0)
-    faces.append(sface(front, point(points[0][0], normal0, points[0][1]), tex, 0, 0))
-    faces.append(sface(tuple(-value for value in front), point(points[0][0], normal1, points[0][1]), tex, 0, 0))
+    faces.append(face(front, point(points[0][0], normal0, points[0][1])))
+    faces.append(face(tuple(-value for value in front), point(points[0][0], normal1, points[0][1])))
     return '{\n' + '\n'.join(faces) + '\n}'
 
 
@@ -1093,7 +1108,7 @@ def write_map(path):
         surface = fixture['surface']
         profile = [(-32, 0), (32, 0), (32, height - 16), (16, height), (-16, height), (-32, height - 16)]
         curtain = profile_brush([(along + across, floor + vertical) for across, vertical in profile],
-                                 axis, min(surface, surface + sign * 4), max(surface, surface + sign * 4), fixture['warp'])
+                                 axis, min(surface, surface + sign * 4), max(surface, surface + sign * 4), fixture['warp'], local=False)
         parts.append(ent({'classname': 'func_illusionary'}, curtain))
         frame_profiles = [
             [(-48, 0), (-32, 0), (-32, height - 16), (-48, height - 16)],

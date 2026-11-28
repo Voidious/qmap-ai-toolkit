@@ -13,6 +13,31 @@ import texcheck
 
 
 class TestMechanics(unittest.TestCase):
+    def test_profile_uvs_are_local_but_turbulent_curtains_remain_world_aligned(self):
+        template = _load_template(layout_src='', items_src='')
+        profiles = [[(16, 32), (48, 32), (48, 64), (16, 64)],
+                    [(16, 32), (32, 32), (48, 48), (48, 64)]]
+        for axis in ('x', 'y'):
+            for profile in profiles:
+                with self.subTest(axis=axis, profile=profile), tempfile.TemporaryDirectory() as temporary:
+                    first = template['profile_brush'](profile, axis, 71, 79, 'bk_wlamp')
+                    translated = [(across + 113, height + 37) for across, height in profile]
+                    second = template['profile_brush'](translated, axis, 142, 150, 'bk_wlamp')
+                    first_path, second_path = Path(temporary) / 'first.map', Path(temporary) / 'second.map'
+                    for path, brush in ((first_path, first), (second_path, second)):
+                        path.write_text('{ "classname" "func_button"\n' + brush + '\n}')
+                    first_faces, *_ = texcheck.map_data(first_path)
+                    second_faces, *_ = texcheck.map_data(second_path)
+                    for before, after in zip(first_faces, second_faces):
+                        self.assertTrue(abs(before.uv(before.vertices.mean(axis=0)) - after.uv(after.vertices.mean(axis=0))).max() < 0.01)
+                        if len(profile) == 4 and profile[1][1] == profile[0][1] and profile[2][0] == profile[1][0]:
+                            self.assertTrue(abs(before.uv(before.vertices).min(axis=0)).max() < 0.01)
+        template['tele_gate'](32, 128, 0, 0, 0, 0, 0, side='+y', sym=False)
+        with tempfile.TemporaryDirectory() as temporary:
+            source, _, _ = _build_and_dump(template, temporary)
+            faces, *_ = texcheck.map_data(source)
+            self.assertTrue(all(not face.shifts.any() for face in faces if face.texture.startswith('*')))
+
     def test_gate_curtain_is_inside_frame_and_trigger_stays_in_front_of_wall(self):
         for side in ('-x', '+x', '-y', '+y'):
             with self.subTest(side=side), tempfile.TemporaryDirectory() as temporary:
