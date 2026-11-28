@@ -263,7 +263,10 @@ door((-64,0,64,16),0,128,button={'rect':(128,64,136,96),'z0':32,'z1':64,'angle':
                 self.assertTrue(all(mover['keys']['spawnflags'] == 0 and 'targetname' not in mover['keys'] for mover in doors))
                 self.assertEqual(check.check_map(data, quiet=True)['mechanics'], [])
                 for fixture in data['tele_fixtures']:
-                    _rect, _floor, dx, dy, _dz, _angle = data['teleports'][fixture['index']]
+                    _rect, _floor, dx, dy, dz, _angle = data['teleports'][fixture['index']]
+                    for spawn_x, spawn_y, spawn_z, *_rest in data['spawns'] + data['team_spawns']:
+                        self.assertFalse(abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
+                                         dz < spawn_z + check.HEAD and dz + check.HEAD > spawn_z)
                     pad = [(dx - 32, dy - 32), (dx + 32, dy - 32), (dx + 32, dy + 32), (dx - 32, dy + 32)]
                     for ax0, ay0, ax1, ay1, width, *_rest in data['diag_ramps']:
                         run = math.hypot(ax1 - ax0, ay1 - ay0)
