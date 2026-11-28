@@ -586,6 +586,14 @@ def check_mechanics(d):
         if mover['classname'] == 'func_button':
             angle = math.radians(mover['keys']['angle'])
             normal = (round(math.cos(angle)), round(math.sin(angle)))
+            if mover['keys'].get('health', 0) > 0:
+                face = list(bounds)
+                axis = 0 if normal[0] else 1
+                edge = bounds[axis] if normal[axis] > 0 else bounds[axis + 2]
+                face[axis], face[axis + 2] = sorted((edge, edge - normal[axis]))
+                if not clear(face, lower, upper):
+                    findings.append(f'{name}: shootable activation face is buried in grid/architectural solid')
+                continue
             offset = abs(normal[0]) * (bounds[2] - bounds[0]) / 2 + abs(normal[1]) * (bounds[3] - bounds[1]) / 2 + 24
             horizontal = (bounds[0] + bounds[2]) / 2 - normal[0] * offset
             vertical = (bounds[1] + bounds[3]) / 2 - normal[1] * offset

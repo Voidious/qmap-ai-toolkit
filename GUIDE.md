@@ -521,7 +521,9 @@ Measure our new maps the same way once the group has played them.
     proximity activation (keep them physically separate if they should be independent).
     Reserve the `qmap_door_` target-name prefix.
     A button dict specifies `rect`, `z0`, `z1`, `angle`; optional `health=0` means touch,
-    positive `health` means **shoot instead of touch**. Button defaults: speed 40, lip 4,
+    positive `health` means **shoot instead of touch**. Elevated/across-pit shoot buttons need
+    an exposed activation face, not a touch stance; source checks do not prove firing LOS.
+    Button defaults: speed 40, lip 4,
     wait 1, sounds 2, tex `bk_wlamp`; it may retract into its mounting wall. For example:
 
     ```python

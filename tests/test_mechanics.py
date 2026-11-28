@@ -155,6 +155,27 @@ spawn(0,128,0,270,sym=False)
                 data['movers'][0]['rect'][0] -= 16
                 self.assertTrue(any('closed brush' in finding for finding in check.check_mechanics(data)))
 
+    def test_shoot_buttons_need_an_exposed_face_not_a_touch_stance(self):
+        for angle in (0, 90, 180, 270):
+            with self.subTest(angle=angle), tempfile.TemporaryDirectory() as temporary:
+                layout = f"""
+carve((-512,-512,512,512),0,256,'room',sym=False)
+carve((64,64,256,256),-128,256,'room',sym=False)
+door((-128,-128,0,-112),0,128,
+     button={{'rect':(128,128,160,160),'z0':96,'z1':128,'angle':{angle},'health':1}},sym=False)
+"""
+                template = _load_template(layout_src=layout, items_src='')
+                _, _, data = _build_and_dump(template, temporary)
+                self.assertEqual(check.check_mechanics(data), [])
+                data['movers'][1]['keys']['health'] = 0
+                self.assertTrue(any('standing activation' in finding for finding in check.check_mechanics(data)))
+                data['movers'][1]['keys']['health'] = 1
+                data['cols'][int((128 - data['XMIN']) / 16) - 1][int((128 - data['YMIN']) / 16)].append([96, 128, None])
+                data['cols'][int((160 - data['XMIN']) / 16)][int((128 - data['YMIN']) / 16)].append([96, 128, None])
+                data['cols'][int((128 - data['XMIN']) / 16)][int((128 - data['YMIN']) / 16) - 1].append([96, 128, None])
+                data['cols'][int((128 - data['XMIN']) / 16)][int((160 - data['YMIN']) / 16)].append([96, 128, None])
+                self.assertTrue(any('activation face is buried' in finding for finding in check.check_mechanics(data)))
+
     def test_runtime_inventory_tracks_wiring_not_textures_and_preserves_static_policy(self):
         layout = """
 carve((-256,-256,256,256),0,256,'room',sym=False)
