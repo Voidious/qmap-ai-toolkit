@@ -133,6 +133,28 @@ door((-64,0,64,16),0,{height},angle={angle},sym=False)
                     if height == 128:
                         self.assertEqual(findings, [])
 
+    def test_horizontal_door_can_retract_into_a_solid_wall_without_a_pocket(self):
+        for angle in (0, 180):
+            with self.subTest(angle=angle), tempfile.TemporaryDirectory() as temporary:
+                layout = f"""
+carve((-256,-256,256,-16),0,192,'room',sym=False)
+carve((-256,0,256,256),0,192,'room',sym=False)
+carve((-64,-16,64,0),0,128,'room',door=True,sym=False)
+door((-64,-16,64,0),0,128,angle={angle},sym=False)
+spawn(0,-128,0,90,sym=False)
+spawn(0,128,0,270,sym=False)
+"""
+                template = _load_template(layout_src=layout, items_src='')
+                _, _, data = _build_and_dump(template, temporary)
+                result = check.check_map(data, quiet=True)
+                for key in ('mechanics', 'problems', 'slots', 'pockets'):
+                    self.assertEqual(result[key], [], key)
+                data['movers'][0]['delta'][0] = data['NX'] * data['C']
+                self.assertTrue(any('leaves map bounds' in finding for finding in check.check_mechanics(data)))
+                data['movers'][0]['delta'][0] = 120
+                data['movers'][0]['rect'][0] -= 16
+                self.assertTrue(any('closed brush' in finding for finding in check.check_mechanics(data)))
+
     def test_runtime_inventory_tracks_wiring_not_textures_and_preserves_static_policy(self):
         layout = """
 carve((-256,-256,256,256),0,256,'room',sym=False)

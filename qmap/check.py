@@ -551,7 +551,7 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512):
 def check_mechanics(d):
     """Conservative swept-box, rider headroom, activation and teleporter landing checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
-    Door storage pockets must be explicitly carved; buttons may retract into their mounting wall.
+    Doors/buttons may retract into solid world; platforms require a clear shaft and pit.
     """
     if not d.get('movers') and not d.get('tele_fixtures'):
         return []
@@ -594,7 +594,13 @@ def check_mechanics(d):
             if not any(stance(horizontal, vertical, floor) for floor in candidates):
                 findings.append(f'{name}: no clear standing activation space in front of button')
             continue
-        if not clear(swept, bottom, top):
+        if mover['classname'] == 'func_door':
+            if not clear(bounds, lower, upper):
+                findings.append(f'{name}: closed brush intersects grid/architectural solid or leaves map bounds')
+            if not (xmin <= swept[0] < swept[2] <= xmin + nx * cell and
+                    ymin <= swept[1] < swept[3] <= ymin + ny * cell and d['BOT'] <= bottom < top <= d['TOP']):
+                findings.append(f'{name}: swept brush leaves map bounds')
+        elif not clear(swept, bottom, top):
             findings.append(f'{name}: swept brush intersects grid/architectural solid or leaves map bounds; carve its pit/storage pocket')
         if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD):
             findings.append(f'{name}: rider shaft lacks 56-unit headroom through full lift travel')

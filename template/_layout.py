@@ -96,7 +96,7 @@ room_lamps(_rot_box, 288, step=256, value=460, sym=False)
 label(0, -736, 'ROTUNDA 0')
 
 carve((544, -768, 1088, -448), 0, 384, 'mechanics')
-carve((544, -448, 672, -320), 0, 272, 'mechanics', door=True)
+carve((544, -448, 672, -320), 0, 128, 'mechanics', door=True)
 fill((768, -544, 1088, -448), BOT, 128, None)
 stairs(640, -704, 768, -448, 'y', 0, 128)
 carve((960, -640, 1056, -544), -16, 384, 'mechanics', door=True)

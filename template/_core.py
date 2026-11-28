@@ -550,7 +550,7 @@ def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread',
 
 def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True):
     """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
-    Carve the complete swept storage pocket first. Each symmetric copy gets a separate target.
+    Carve its closed opening; it may retract into solid world. Copies get separate targets.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)

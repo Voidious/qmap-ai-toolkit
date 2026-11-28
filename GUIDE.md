@@ -514,7 +514,8 @@ Measure our new maps the same way once the group has played them.
     platform lip is not a configurable `lip` key and is bypassed by this explicit height.
   - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None)`
     emits a **`func_door`**, touch-open by default. Angles are cardinal yaw, `-1` up or `-2`
-    down. Carve its complete swept storage pocket first, including above the lintel. `wait=-1`
+    down. Carve only its closed opening: the door may slide into a solid wall/lintel without
+    an empty storage pocket. Keep its swept bounds inside the map envelope. `wait=-1`
     stays open; zero wait/lip are rejected because stock QW replaces zeros with defaults.
     Button-driven doors use `DOOR_DONT_LINK`; ordinary doors retain stock auto-linking and
     proximity activation (keep them physically separate if they should be independent).
@@ -531,7 +532,7 @@ Measure our new maps the same way once the group has played them.
 
   All helpers support `sym=True` with correctly rewired copies and independent button targets. Mover/fixture
   metadata is included in generator JSON. `check.py` reports conservative grid/architectural
-  swept-volume, lift-rider headroom, open-passage, button-stance and teleport-landing problems.
+  lift swept-volume/rider headroom, door closed-opening/bounds, open-passage, button-stance and teleport-landing problems.
   These checks use coarse stand-ins for angled geometry; inspect any warning against the BSP.
   They do **not** simulate motion, waiting, obstruction reversal or exact trigger/hull margins.
   Offline previews show authored brush positions (including the raised lift), not live poses.
