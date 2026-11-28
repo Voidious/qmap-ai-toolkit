@@ -1102,9 +1102,10 @@ def write_map(path):
             [(-48, height - 16), (-32, height - 16), (-16, height), (-16, height + 16)],
             [(16, height), (32, height - 16), (48, height - 16), (16, height + 16)],
         ]
+        frame_depth = 8 if fixture['recess'] else 16
         for profile in frame_profiles:
             fixture_frames.append(profile_brush([(along + across, floor + vertical) for across, vertical in profile],
-                                                axis, min(wall, wall - sign * 8), max(wall, wall - sign * 8), fixture['frame']))
+                                                axis, min(wall, wall - sign * frame_depth), max(wall, wall - sign * frame_depth), fixture['frame']))
     if fixture_frames:
         parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(fixture_frames)))
     for mover in MOVERS:

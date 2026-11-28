@@ -12,6 +12,30 @@ import texcheck
 
 
 class TestMechanics(unittest.TestCase):
+    def test_gate_curtain_is_inside_frame_and_trigger_stays_in_front_of_wall(self):
+        for side in ('-x', '+x', '-y', '+y'):
+            with self.subTest(side=side), tempfile.TemporaryDirectory() as temporary:
+                template = _load_template(layout_src='', items_src='')
+                axis = 0 if side.endswith('x') else 1
+                sign = -1 if side.startswith('-') else 1
+                center = [32, 32]
+                center[axis] = sign * 1504
+                template['tele_gate'](*center, 0, 0, 0, 0, 0, side=side, sym=False)
+                source, _, data = _build_and_dump(template, temporary)
+                entities = list(collide_cmp.entities(source.read_text(), with_keys=True))
+                curtain = next(brushes for brushes, classname, _keys in entities if classname == 'func_illusionary')
+                frames = next(brushes for brushes, classname, _keys in entities if classname == 'func_detail_illusionary')
+                curtain_bounds = collide_cmp.parse_brush(curtain[0])[:2]
+                for brush in frames:
+                    frame_bounds = collide_cmp.parse_brush(brush)[:2]
+                    self.assertLessEqual(frame_bounds[0][axis], curtain_bounds[0][axis])
+                    self.assertGreaterEqual(frame_bounds[1][axis], curtain_bounds[1][axis])
+                trigger = data['teleports'][0][0]
+                wall = center[axis]
+                self.assertEqual(sorted((wall, wall - sign * 16)), [trigger[axis], trigger[axis + 2]])
+                mat = template['FLOOR_DECALS'][0][:4]
+                self.assertIn(wall - sign * 16, (mat[axis], mat[axis + 2]))
+
     def test_fixture_alignment_symmetry_contents_and_clearance(self):
         for symmetry in ('none', 'rotate', 'mirror'):
             with self.subTest(symmetry=symmetry):
