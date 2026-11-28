@@ -532,7 +532,8 @@ def brushes(path):
 
 def runtime_entities(path):
     """Declarative runtime inventory, not a simulation or world-hull collision result.
-    Geometry ignores textures; entity keys retain target wiring, timing, sound and activation.
+    Geometry ignores ordinary retexturing but preserves qbsp content class. Entity keys retain
+    target wiring, timing, sound and activation.
     """
     records = Counter()
     classes = {'func_plat', 'func_door', 'func_button', 'trigger_teleport', 'info_teleport_destination'}
@@ -559,11 +560,20 @@ def report_runtime(before, after):
         counts = Counter()
         for record, count in records.items():
             counts[record[0]] += count
-        print(f'RUNTIME {label}: ' + ', '.join(f'{name} x{count}' for name, count in sorted(counts.items())))
+        summary = ', '.join(f'{name} x{count}' for name, count in sorted(counts.items())) or 'none'
+        print(f'RUNTIME {label}: {summary}')
     print('RUNTIME EXCLUDED from static collision result: mover/trigger timing, activation and swept hulls require engine testing')
     removed, added = first - second, second - first
     if removed or added:
         print(f'RUNTIME DECLARATIONS CHANGED: +{sum(added.values())}/-{sum(removed.values())}; static hull equality is not whole-map equivalence')
+        added_classes, removed_classes = Counter(), Counter()
+        for record, count in added.items():
+            added_classes[record[0]] += count
+        for record, count in removed.items():
+            removed_classes[record[0]] += count
+        print('RUNTIME CHANGES BY CLASS: ' + ', '.join(
+            f'{name} +{added_classes[name]}/-{removed_classes[name]}'
+            for name in sorted(added_classes.keys() | removed_classes.keys())))
     else:
         print('RUNTIME DECLARATIONS identical (not proof of runtime collision safety)')
 

@@ -220,6 +220,7 @@ door((-64,0,64,16),0,128,sym=False)
             with redirect_stdout(output):
                 collide_cmp.report_runtime(first, second)
             self.assertIn('RUNTIME DECLARATIONS CHANGED: +1/-1', output.getvalue())
+            self.assertIn('RUNTIME CHANGES BY CLASS: func_door +1/-1', output.getvalue())
             self.assertIn('EXCLUDED from static collision result', output.getvalue())
             second.write_text(first.read_text().replace('bk_base', 'bk_trim'))
             self.assertEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(second))
@@ -228,6 +229,23 @@ door((-64,0,64,16),0,128,sym=False)
             records = list(collide_cmp.entities('{ " classname " "func_plat" "speed" "100" "speed" "150" }', with_keys=True))
             self.assertEqual(records[0][2]['speed'], '150')
             self.assertEqual(records[0][1], 'func_plat')
+
+    def test_runtime_report_names_changed_classes_and_empty_inventory(self):
+        layout = """
+door((-64,0,64,16),0,128,button={'rect':(128,64,136,96),'z0':32,'z1':64,'angle':0},sym=False)
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            template = _load_template(layout_src=layout, items_src='')
+            populated, _, _ = _build_and_dump(template, temporary)
+            empty = Path(temporary) / 'empty.map'
+            empty.write_text('{ "classname" "worldspawn" }')
+            for before, after, label, counts in ((empty, populated, 'before', '+1/-0'), (populated, empty, 'after', '+0/-1')):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    collide_cmp.report_runtime(before, after)
+                self.assertIn(f'RUNTIME {label}: none', output.getvalue())
+                self.assertIn(f'RUNTIME CHANGES BY CLASS: func_button {counts}, func_door {counts}', output.getvalue())
+                self.assertTrue(all(line == line.rstrip() for line in output.getvalue().splitlines()))
 
     def test_default_demo_mechanics_are_clear_in_all_symmetry_modes(self):
         for symmetry in ('none', 'rotate', 'mirror'):
