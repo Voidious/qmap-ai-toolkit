@@ -6,7 +6,7 @@ so a layout is judged as a layout and no earlier map's look leaks into a new one
                                   grid - so heights and distances can be read off a screenshot.
   bk_base, bk_trim, bk_tread, bk_riser, bk_pillar, bk_pbase, bk_pcap, bk_perch, bk_crate,
   bk_cratetop, bk_stand, bk_pad, bk_lampbox, bk_light, bk_wlamp, bk_panel, sky_bk,
-  *bk_water, *bk_lava
+  *bk_water, *bk_lava, *bk_tele, bk_telemat
 All generated here, quantized to the Quake palette (LibreQuake's, BSD-3).
 Usage: python3 texgen_blockout.py outdir   (writes outdir/*.png and wad_args.txt for makewad.py)
 """
