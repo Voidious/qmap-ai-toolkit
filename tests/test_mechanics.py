@@ -118,6 +118,21 @@ door((384, -64, 512, -48), -16, 112,
         self.assertTrue(any('rider shaft' in finding for finding in findings))
         self.assertTrue(any('player-sized passage' in finding for finding in findings))
 
+    def test_vertical_door_clearance_handles_both_travel_directions(self):
+        for angle in (-1, -2):
+            for height in (48, 128):
+                with self.subTest(angle=angle, height=height), tempfile.TemporaryDirectory() as temporary:
+                    layout = f"""
+carve((-256,-256,256,256),-128,384,'room',sym=False)
+door((-64,0,64,16),0,{height},angle={angle},sym=False)
+"""
+                    template = _load_template(layout_src=layout, items_src='')
+                    _, _, data = _build_and_dump(template, temporary)
+                    findings = check.check_mechanics(data)
+                    self.assertEqual(any('player-sized passage' in finding for finding in findings), height == 48)
+                    if height == 128:
+                        self.assertEqual(findings, [])
+
     def test_runtime_inventory_tracks_wiring_not_textures_and_preserves_static_policy(self):
         layout = """
 carve((-256,-256,256,256),0,256,'room',sym=False)

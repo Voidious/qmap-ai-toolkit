@@ -599,7 +599,7 @@ def check_mechanics(d):
         if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD):
             findings.append(f'{name}: rider shaft lacks 56-unit headroom through full lift travel')
         if mover['classname'] == 'func_door':
-            if (dz and lower + dz < lower + HEAD and upper + dz > lower) or (not dz and max(abs(dx), abs(dy)) < 32):
+            if (dz and abs(dz) < HEAD) or (not dz and max(abs(dx), abs(dy)) < 32):
                 findings.append(f'{name}: open door leaves less than player-sized passage clearance')
         sweeps.append((name, swept, bottom, top))
     for first, second in itertools.combinations(sweeps, 2):
