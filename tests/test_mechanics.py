@@ -236,6 +236,9 @@ door((-64,0,64,16),0,128,sym=False)
                 _, _, data = _build_and_dump(template, temporary)
                 self.assertTrue(data['movers'])
                 self.assertTrue(data['tele_fixtures'])
+                doors = [mover for mover in data['movers'] if mover['classname'] == 'func_door']
+                self.assertTrue(doors)
+                self.assertTrue(all(mover['keys']['spawnflags'] == 0 and 'targetname' not in mover['keys'] for mover in doors))
                 self.assertEqual(check.check_map(data, quiet=True)['mechanics'], [])
                 for fixture in data['tele_fixtures']:
                     _rect, _floor, dx, dy, _dz, _angle = data['teleports'][fixture['index']]
