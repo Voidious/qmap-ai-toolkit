@@ -499,18 +499,20 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
             vp_json = pathlib.Path(tmp) / 'vp.json'
             ip_json = pathlib.Path(tmp) / 'ip.json'
             subprocess.run(
-                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--rj', '--targets', '--json', str(vp_json)],
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--rj', '--rj-max-horiz', '160', '--targets', '--json', str(vp_json)],
                 check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
             subprocess.run(
-                [sys.executable, str(QMAP_DIR / 'itemprofile.py'), str(p), '--rj', '--rj-health-cost', '0', '--json', str(ip_json)],
+                [sys.executable, str(QMAP_DIR / 'itemprofile.py'), str(p), '--rj', '--rj-max-horiz', '160', '--rj-health-cost', '0', '--json', str(ip_json)],
                 check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
             vp_data = json.loads(vp_json.read_text())
             ip_data = json.loads(ip_json.read_text())
             self.assertIn('high_ground_counterability', vp_data[0])
+            self.assertEqual(vp_data[0]['rj_routing']['rj_config']['max_horiz'], 160.0)
             self.assertIn('rj_shortcuts', ip_data['maps'][0])
             self.assertEqual(ip_data['maps'][0]['rj_shortcuts']['rj_config']['health_cost'], 0.0)
+            self.assertEqual(ip_data['maps'][0]['rj_shortcuts']['rj_config']['max_horiz'], 160.0)
 
 
 if __name__ == '__main__':

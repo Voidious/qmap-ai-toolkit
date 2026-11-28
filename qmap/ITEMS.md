@@ -76,9 +76,10 @@ python3 qmap/itemprofile.py /path/to/map.bsp --rj --rj-health-cost 0 --json plac
 ```
 
 Passing `--rj` builds a hull-1 ceiling-checked rocket-jump graph (up to
-`--rj-max-z`, default `240`u, with configurable `--rj-time-cost`,
-`--rj-health-cost`, and `--rj-health-weight`; set `--rj-health-cost 0` for
-Clan Arena) **alongside** the default walk+lift graph:
+`--rj-max-z`, default `240`u, and `--rj-max-horiz`, default `192`u, with
+configurable `--rj-time-cost`, `--rj-health-cost`, and `--rj-health-weight`;
+set `--rj-health-cost 0` for Clan Arena) **alongside** the default walk+lift
+graph:
 
 - `pairs[*].rj`: directed RJ route cost, `rj_hops`, `rj_health_cost`,
   `cost_delta`, `time_saved_s`, `cost_reduction_pct`, and `unlocked_by_rj`

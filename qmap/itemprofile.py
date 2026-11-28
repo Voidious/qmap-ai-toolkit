@@ -14,6 +14,7 @@ from vprofile import (
     BSP,
     DEFAULT_RJ_HEALTH_COST,
     DEFAULT_RJ_HEALTH_WEIGHT,
+    DEFAULT_RJ_MAX_HORIZ,
     DEFAULT_RJ_MAX_Z,
     DEFAULT_RJ_TIME_COST,
     JUMP,
@@ -68,6 +69,7 @@ def inventory(entities):
 
 
 def prepare(path, inventory_only=False, *, rj=False, rj_max_z=DEFAULT_RJ_MAX_Z,
+            rj_max_horiz=DEFAULT_RJ_MAX_HORIZ,
             rj_time_cost=DEFAULT_RJ_TIME_COST, rj_health_cost=DEFAULT_RJ_HEALTH_COST,
             rj_health_weight=DEFAULT_RJ_HEALTH_WEIGHT):
     path = Path(path)
@@ -81,7 +83,7 @@ def prepare(path, inventory_only=False, *, rj=False, rj_max_z=DEFAULT_RJ_MAX_Z,
         return result
     measured = profile(
         str(path), with_navigation=True, rj=rj,
-        rj_max_z=rj_max_z, rj_time_cost=rj_time_cost,
+        rj_max_z=rj_max_z, rj_max_horiz=rj_max_horiz, rj_time_cost=rj_time_cost,
         rj_health_cost=rj_health_cost, rj_health_weight=rj_health_weight,
     )
     if path.read_bytes() != encoded:
@@ -446,7 +448,7 @@ def print_report(report):
     rjs = report.get('rj_shortcuts')
     if rjs:
         cfg = rjs['rj_config']
-        print(f"  RJ shortcut deltas (max_z {cfg['max_z']:g}u, +{cfg['time_cost_s']:g}s, {cfg['health_cost']:g} HP x {cfg['health_weight']:g}u): "
+        print(f"  RJ shortcut deltas (max_z {cfg['max_z']:g}u, max_horiz {cfg['max_horiz']:g}u, +{cfg['time_cost_s']:g}s, {cfg['health_cost']:g} HP x {cfg['health_weight']:g}u): "
               f"{rjs['pairs_improved']}/{rjs['pairs_total']} improved, {rjs['pairs_unlocked']} unlocked, "
               f"median -{rjs['median_savings_cost']}u (-{rjs['median_savings_pct']}%), max -{rjs['max_savings_cost']}u")
         if rjs['rj_only_items']:
@@ -488,6 +490,7 @@ def main():
     parser.add_argument('--move', type=parse_move, action='append', default=[], help='hypothetical pickup move; never edits a BSP')
     parser.add_argument('--rj', action='store_true', help='augment movement graph with hull-1 ceiling-checked rocket jumps and report shortcut deltas')
     parser.add_argument('--rj-max-z', type=float, default=DEFAULT_RJ_MAX_Z, help='maximum vertical RJ climb in units (default 240)')
+    parser.add_argument('--rj-max-horiz', type=float, default=DEFAULT_RJ_MAX_HORIZ, help='maximum horizontal RJ reach in units (default 192)')
     parser.add_argument('--rj-time-cost', type=float, default=DEFAULT_RJ_TIME_COST, help='extra RJ setup/recovery time penalty in seconds (default 0.25)')
     parser.add_argument('--rj-health-cost', type=float, default=DEFAULT_RJ_HEALTH_COST, help='self-damage HP per RJ (default 40; set 0 for CA)')
     parser.add_argument('--rj-health-weight', type=float, default=DEFAULT_RJ_HEALTH_WEIGHT, help='walk-equivalent distance units per HP spent (default 4.0)')
@@ -498,7 +501,8 @@ def main():
         parser.error('--png-dir requires movement modeling')
     if arguments.rj and arguments.inventory_only:
         parser.error('--rj requires movement modeling')
-    if arguments.rj_max_z <= JUMP or arguments.rj_time_cost < 0 or arguments.rj_health_cost < 0 or arguments.rj_health_weight < 0:
+    if (arguments.rj_max_z <= JUMP or arguments.rj_max_horiz <= 0 or arguments.rj_time_cost < 0
+            or arguments.rj_health_cost < 0 or arguments.rj_health_weight < 0):
         parser.error('invalid --rj parameters')
     moves = dict(arguments.move)
     if len(moves) != len(arguments.move):
@@ -509,6 +513,7 @@ def main():
             prepared = prepare(
                 path, arguments.inventory_only,
                 rj=arguments.rj, rj_max_z=arguments.rj_max_z,
+                rj_max_horiz=arguments.rj_max_horiz,
                 rj_time_cost=arguments.rj_time_cost,
                 rj_health_cost=arguments.rj_health_cost,
                 rj_health_weight=arguments.rj_health_weight,

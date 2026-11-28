@@ -2,7 +2,7 @@
 be measured the same way - ours and the classics.
 
     python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large] [--check] [--min-passage 64]
-                        [--rj] [--rj-max-z 240] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0]
+                        [--rj] [--rj-max-z 240] [--rj-max-horiz 192] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0]
                         [--json out.json] [--png-dir figs/]
 
 --targets prints each measure against the reference range of classic QW maps (--ref duel, the default,
@@ -2066,7 +2066,7 @@ def rj_report(res):
         return
     cfg = rjr['rj_config']
     print(f"rocket-jump routing & high-ground counterability of {res['map']} "
-          f"(max_z {cfg['max_z']:g}u, time +{cfg['time_cost_s']:g}s, health {cfg['health_cost']:g} HP x {cfg['health_weight']:g}u):")
+          f"(max_z {cfg['max_z']:g}u, max_horiz {cfg['max_horiz']:g}u, time +{cfg['time_cost_s']:g}s, health {cfg['health_cost']:g} HP x {cfg['health_weight']:g}u):")
     print(f"   travel median: walk+lifts {rjr['walk_travel_median']} -> RJ {rjr['rj_travel_median']} units "
           f"(-{rjr['travel_delta']}u / -{rjr['travel_speedup_pct']}%); "
           f"{rjr['rj_sites']} RJ launch site(s), {rjr['rj_edges']} edges, "
@@ -2148,6 +2148,7 @@ if __name__ == '__main__':
     ref = args[args.index('--ref') + 1] if '--ref' in args else 'duel'
     use_rj = '--rj' in args
     rj_max_z = float(args[args.index('--rj-max-z') + 1]) if '--rj-max-z' in args else DEFAULT_RJ_MAX_Z
+    rj_max_horiz = float(args[args.index('--rj-max-horiz') + 1]) if '--rj-max-horiz' in args else DEFAULT_RJ_MAX_HORIZ
     rj_time_cost = float(args[args.index('--rj-time-cost') + 1]) if '--rj-time-cost' in args else DEFAULT_RJ_TIME_COST
     rj_health_cost = float(args[args.index('--rj-health-cost') + 1]) if '--rj-health-cost' in args else DEFAULT_RJ_HEALTH_COST
     rj_health_weight = float(args[args.index('--rj-health-weight') + 1]) if '--rj-health-weight' in args else DEFAULT_RJ_HEALTH_WEIGHT
@@ -2157,7 +2158,8 @@ if __name__ == '__main__':
         nm = os.path.splitext(os.path.basename(p))[0]
         r = profile(
             p, nm, min_passage=mp, rj=use_rj,
-            rj_max_z=rj_max_z, rj_time_cost=rj_time_cost,
+            rj_max_z=rj_max_z, rj_max_horiz=rj_max_horiz,
+            rj_time_cost=rj_time_cost,
             rj_health_cost=rj_health_cost, rj_health_weight=rj_health_weight,
         )
         if pd_:
