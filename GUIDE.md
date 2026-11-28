@@ -541,8 +541,11 @@ Measure our new maps the same way once the group has played them.
   These checks use coarse stand-ins for angled geometry; inspect any warning against the BSP.
   They do **not** simulate motion, waiting, obstruction reversal or exact trigger/hull margins.
   Offline previews show authored brush positions (including the raised lift), not live poses.
-  Existing JSON/BSP reachability graphs still omit lifts and treat doors as open. A clean graph
-  does not establish a usable timed route. `collide_cmp.py` separately inventories runtime
+  `check.py`'s grid JSON reachability still omits lifts and treats doors as open; compiled BSP
+  routing (`vprofile.py` and `itemprofile.py`) parses `func_plat` lifts (`height` / bounding-box
+  travel and `speed`) into climb edges and supports `--rj` for hull-1 ceiling-checked rocket-jump
+  routing, high-ground counterability, and item shortcut deltas. A clean graph still does not
+  establish a usable timed route or cover door timing. `collide_cmp.py` separately inventories runtime
   movers/teleport wiring and reports changed declarations, but its exit codes remain about
   **static world hulls**: even exit 0 is not whole-map runtime equivalence. Test in-client.
   Defaults follow stock [QW plats](https://github.com/id-Software/Quake/blob/master/qw-qc/plats.qc),
