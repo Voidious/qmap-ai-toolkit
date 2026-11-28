@@ -536,6 +536,8 @@ Measure our new maps the same way once the group has played them.
   All helpers support `sym=True` with correctly rewired copies and independent button targets. Mover/fixture
   metadata is included in generator JSON. `check.py` reports conservative grid/architectural
   lift swept-volume/rider headroom, door closed-opening/bounds, open-passage, button-stance and teleport-landing problems.
+  Fixture destinations also warn on overlapping 32x32 / 56-unit standing bodies at deathmatch
+  or team spawns; this is an overlap check, not a recommended tactical separation distance.
   These checks use coarse stand-ins for angled geometry; inspect any warning against the BSP.
   They do **not** simulate motion, waiting, obstruction reversal or exact trigger/hull margins.
   Offline previews show authored brush positions (including the raised lift), not live poses.

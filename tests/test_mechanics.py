@@ -73,7 +73,7 @@ class TestMechanics(unittest.TestCase):
 carve((-640, -512, 640, 512), 0, 192, 'room', sym=False)
 tele_recess(640, 0, 0, 128, 128, 0, 180, side='+x')
 tele_gate(128, -512, 0, 128, 128, 0, 0, side='-y')
-spawn(128, 128, 0, 0, sym=False)
+spawn(0, 256, 0, 0, sym=False)
 """
                 template = _load_template(symmetry, layout_src=layout, items_src='')
                 expected = 2 if symmetry == 'none' else 4
@@ -99,6 +99,26 @@ spawn(128, 128, 0, 0, sym=False)
                 self.assertIsNone(template['_lamp_spot']((560, -64, 640, 128), 608, 32, 192, reach=0))
                 data['teleports'][0][4] += 16
                 self.assertTrue(any('destination' in finding for finding in check.check_mechanics(data)))
+
+    def test_fixture_exit_warns_on_spawn_body_overlap_not_touching_or_stacked_bodies(self):
+        layout = """
+carve((-512,-512,512,512),0,256,'room',sym=False)
+tele_gate(512,0,0,128,128,0,180,side='+x',sym=False)
+"""
+        template = _load_template(layout_src=layout, items_src='')
+        with tempfile.TemporaryDirectory() as temporary:
+            _, _, data = _build_and_dump(template, temporary)
+        self.assertEqual(check.check_mechanics(data), [])
+        cases = [(0, 0, 0, True), (31, 31, 0, True), (32, 0, 0, False), (0, 32, 0, False),
+                 (0, 0, 55, True), (0, 0, 56, False), (0, 0, -55, True), (0, 0, -56, False), (128, 0, 0, False)]
+        for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
+            for offset_x, offset_y, floor, overlaps in cases:
+                with self.subTest(kind=kind, offset=(offset_x, offset_y, floor)):
+                    data[key] = [[128 + offset_x, 128 + offset_y, floor, 0, 'test' if key == 'spawns' else 2]]
+                    findings = check.check_mechanics(data)
+                    expected = f'teleporter #0: destination overlaps {kind} #0 standing player body (telefrag risk)'
+                    self.assertEqual(findings, [expected] if overlaps else [])
+            data[key] = []
 
     def test_movers_are_runtime_submodels_with_independent_symmetric_targets(self):
         layout = """

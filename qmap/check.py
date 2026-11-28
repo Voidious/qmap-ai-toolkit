@@ -637,6 +637,11 @@ def check_mechanics(d):
             findings.append(f'teleporter #{index}: source threshold lacks supported 32x32 / 56-unit player clearance')
         if not stance(dx, dy, dz):
             findings.append(f'teleporter #{index}: destination lacks supported 32x32 / 56-unit player clearance')
+        for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
+            for spawn_index, (spawn_x, spawn_y, spawn_z, *_rest) in enumerate(d.get(key, [])):
+                if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
+                        dz < spawn_z + HEAD and dz + HEAD > spawn_z):
+                    findings.append(f'teleporter #{index}: destination overlaps {kind} #{spawn_index} standing player body (telefrag risk)')
     return findings
 
 
