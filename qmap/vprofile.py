@@ -1104,6 +1104,14 @@ def build_floor_graph(bsp_or_path):
             speed = 0.0
         if speed <= 0:
             speed = 150.0
+        targetname = (e.get('targetname') or '').strip()
+        if targetname:
+            # In QuakeWorld plats.qc, a func_plat with targetname starts at the top
+            # and waits to be triggered rather than spawning a free bottom lift trigger.
+            plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
+                                   travel=round(travel, 1), speed=speed, src=0, dst=0,
+                                   blocked=False, triggered=True, targetname=targetname))
+            continue
         cx, cy = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
         rider_cands = [(cx, cy)]
         for px in (bx0 + 16.0, bx1 - 16.0, bx0, bx1, bx0 - 8.0, bx1 + 8.0):
@@ -1118,7 +1126,8 @@ def build_floor_graph(bsp_or_path):
         ]
         if not clear_cols:
             plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
-                                   travel=round(travel, 1), speed=speed, src=0, dst=0, blocked=True))
+                                   travel=round(travel, 1), speed=speed, src=0, dst=0,
+                                   blocked=True, triggered=False))
             continue
 
         def _plat_box_nodes(pad_xy):
@@ -1179,7 +1188,7 @@ def build_floor_graph(bsp_or_path):
             plats += 1
         plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
                                travel=round(travel, 1), speed=speed,
-                               src=len(src), dst=len(dst), blocked=False))
+                               src=len(src), dst=len(dst), blocked=False, triggered=False))
     # spawns
     spn = []
     for e in B.ents:

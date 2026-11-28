@@ -167,6 +167,8 @@ def _write_synthetic_bsp(path, *, room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
             kv.append(f'"height" "{plat["height"]:g}"')
         if plat.get('speed') is not None:
             kv.append(f'"speed" "{plat["speed"]:g}"')
+        if plat.get('targetname'):
+            kv.append(f'"targetname" "{plat["targetname"]}"')
         ents.append('{\n' + '\n'.join(kv) + '\n}\n')
     ents.extend(extra_ents)
 
@@ -299,6 +301,28 @@ class TestFuncPlatRouting(unittest.TestCase):
             g = vprofile.build_floor_graph(str(p))
             self.assertEqual(g['plats'], 0)
             self.assertTrue(g['plat_specs'][0]['blocked'])
+            self.assertFalse(any(g['F'][n] >= 120.0 for n in range(g['N']) if g['R'][n]))
+
+    def test_targetname_plat_is_triggered_and_emits_no_climb_edges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'triggered.bsp'
+            balcony = (0.0, 0.0, 0.0, 192.0, 512.0, 128.0)
+            _write_synthetic_bsp(
+                p,
+                world_boxes=[balcony],
+                spawns=[(448, 256, 24)],
+                plats=[dict(
+                    box=(192.0, 208.0, 112.0, 288.0, 304.0, 128.0),
+                    height=128.0, speed=150.0, targetname='lift_btn', with_faces=True,
+                )],
+            )
+            g = vprofile.build_floor_graph(str(p))
+            self.assertEqual(g['plats'], 0)
+            self.assertEqual(len(g['plat_specs']), 1)
+            self.assertTrue(g['plat_specs'][0]['triggered'])
+            self.assertEqual(g['plat_specs'][0]['targetname'], 'lift_btn')
+            self.assertFalse(g['plat_specs'][0]['blocked'])
+            self.assertFalse(any(e[2] == 'plat' for edges in g['adj'].values() for e in edges))
             self.assertFalse(any(g['F'][n] >= 120.0 for n in range(g['N']) if g['R'][n]))
 
 
