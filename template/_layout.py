@@ -104,7 +104,7 @@ plat((960, -640, 1056, -544), 0, 128)
 door((544, -400, 672, -384), 0, 128,
      button={'rect': (540, -368, 548, -336), 'z0': 32, 'z1': 64, 'angle': 180, 'health': 1})
 tele_recess(1088, -672, 0, 0, 256, 0, 270, side='+x', th='mechanics')
-tele_gate(928, -448, 128, 704, 64, 0, 180, side='+y', th='mechanics')
+tele_gate(928, -448, 128, 640, 64, 0, 180, side='+y', th='mechanics')
 room_lamps((544, -768, 1088, -448), 384, step=256, value=480)
 label(864, -704, 'MECHANICS 0 / 128')
 spawn(864, -704, 0, 90, 'mechanics')

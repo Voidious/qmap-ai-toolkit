@@ -1,6 +1,7 @@
 """Self-contained generated-map mechanics, clearance and runtime audit regressions."""
 from contextlib import redirect_stdout
 import io
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -153,6 +154,16 @@ door((-64,0,64,16),0,128,sym=False)
                 self.assertTrue(data['movers'])
                 self.assertTrue(data['tele_fixtures'])
                 self.assertEqual(check.check_map(data, quiet=True)['mechanics'], [])
+                for fixture in data['tele_fixtures']:
+                    _rect, _floor, dx, dy, _dz, _angle = data['teleports'][fixture['index']]
+                    pad = [(dx - 32, dy - 32), (dx + 32, dy - 32), (dx + 32, dy + 32), (dx - 32, dy + 32)]
+                    for ax0, ay0, ax1, ay1, width, *_rest in data['diag_ramps']:
+                        run = math.hypot(ax1 - ax0, ay1 - ay0)
+                        across_x = -(ay1 - ay0) / run * width / 2
+                        across_y = (ax1 - ax0) / run * width / 2
+                        footprint = [(ax0 - across_x, ay0 - across_y), (ax1 - across_x, ay1 - across_y),
+                                     (ax1 + across_x, ay1 + across_y), (ax0 + across_x, ay0 + across_y)]
+                        self.assertAlmostEqual(check.poly_clip_area(pad, footprint), 0)
 
     def test_blocked_button_stance_and_overlapping_movers_are_reported(self):
         layout = """
