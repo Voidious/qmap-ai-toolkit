@@ -8,6 +8,7 @@
 - blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width
 - stair/ramp foot clearance and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
+- runtime mechanics: conservative swept storage, rider headroom, button stances and teleporter landings
 """
 import itertools
 import json
@@ -547,6 +548,84 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512):
 
 
 # ------------------------------------------------------------------ main check runner
+def check_mechanics(d):
+    """Conservative swept-box, rider headroom, activation and teleporter landing checks.
+    Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
+    Door storage pockets must be explicitly carved; buttons may retract into their mounting wall.
+    """
+    if not d.get('movers') and not d.get('tele_fixtures'):
+        return []
+    cell = d['C']
+    xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
+    air = build_air(d['cols'], nx, ny, d['BOT'], d['TOP'])
+    findings = []
+
+    def columns(rect):
+        for horizontal in range(math.floor((rect[0] - xmin) / cell), math.ceil((rect[2] - xmin) / cell)):
+            for vertical in range(math.floor((rect[1] - ymin) / cell), math.ceil((rect[3] - ymin) / cell)):
+                yield air[horizontal][vertical] if 0 <= horizontal < nx and 0 <= vertical < ny else []
+
+    def clear(rect, lower, upper):
+        return all(any(bottom <= lower + 0.01 and top >= upper - 0.01 for bottom, top in gaps)
+                   for gaps in columns(rect))
+
+    def stance(horizontal, vertical, floor):
+        rect = (horizontal - 16, vertical - 16, horizontal + 16, vertical + 16)
+        return all(any(abs(bottom - floor) < 0.01 and top >= floor + HEAD for bottom, top in gaps)
+                   for gaps in columns(rect))
+
+    sweeps = []
+    for index, mover in enumerate(d.get('movers', [])):
+        bounds = mover['rect']
+        lower, upper = mover['z0'], mover['z1']
+        dx, dy, dz = mover['delta']
+        name = f"{mover['classname']} #{index}"
+        swept = (min(bounds[0], bounds[0] + dx), min(bounds[1], bounds[1] + dy),
+                 max(bounds[2], bounds[2] + dx), max(bounds[3], bounds[3] + dy))
+        bottom, top = min(lower, lower + dz), max(upper, upper + dz)
+        if mover['classname'] == 'func_button':
+            angle = math.radians(mover['keys']['angle'])
+            normal = (round(math.cos(angle)), round(math.sin(angle)))
+            offset = abs(normal[0]) * (bounds[2] - bounds[0]) / 2 + abs(normal[1]) * (bounds[3] - bounds[1]) / 2 + 24
+            horizontal = (bounds[0] + bounds[2]) / 2 - normal[0] * offset
+            vertical = (bounds[1] + bounds[3]) / 2 - normal[1] * offset
+            candidates = [floor for gaps in columns((horizontal - 1, vertical - 1, horizontal + 1, vertical + 1))
+                          for floor, ceiling in gaps if floor <= upper and floor + HEAD >= lower and ceiling - floor >= HEAD]
+            if not any(stance(horizontal, vertical, floor) for floor in candidates):
+                findings.append(f'{name}: no clear standing activation space in front of button')
+            continue
+        if not clear(swept, bottom, top):
+            findings.append(f'{name}: swept brush intersects grid/architectural solid or leaves map bounds; carve its pit/storage pocket')
+        if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD):
+            findings.append(f'{name}: rider shaft lacks 56-unit headroom through full lift travel')
+        if mover['classname'] == 'func_door':
+            if (dz and lower + dz < lower + HEAD and upper + dz > lower) or (not dz and max(abs(dx), abs(dy)) < 32):
+                findings.append(f'{name}: open door leaves less than player-sized passage clearance')
+        sweeps.append((name, swept, bottom, top))
+    for first, second in itertools.combinations(sweeps, 2):
+        name_a, bounds_a, lower_a, upper_a = first
+        name_b, bounds_b, lower_b, upper_b = second
+        if (bounds_a[0] < bounds_b[2] and bounds_a[2] > bounds_b[0] and
+                bounds_a[1] < bounds_b[3] and bounds_a[3] > bounds_b[1] and
+                lower_a < upper_b and upper_a > lower_b):
+            findings.append(f'{name_a} / {name_b}: swept mover volumes overlap')
+    for fixture in d.get('tele_fixtures', []):
+        index = fixture['index']
+        rect, floor, dx, dy, dz, _angle = d['teleports'][index]
+        axis = 0 if fixture['side'].endswith('x') else 1
+        across = fixture['center'][1 - axis]
+        if (across - 32) % 64:
+            findings.append(f'teleporter #{index}: portal world-UV phase is not 32 mod 64')
+        sign = -1 if fixture['side'].startswith('-') else 1
+        position = list(fixture['center'])
+        position[axis] = fixture['surface'] - sign * 24
+        if not stance(*position, floor):
+            findings.append(f'teleporter #{index}: source threshold lacks supported 32x32 / 56-unit player clearance')
+        if not stance(dx, dy, dz):
+            findings.append(f'teleporter #{index}: destination lacks supported 32x32 / 56-unit player clearance')
+    return findings
+
+
 def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
     C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
     cols = d['cols']
@@ -864,7 +943,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
             out(f"  - floor {zr}: x {pk['x0']}..{pk['x1']}, y {pk['y0']}..{pk['y1']} "
                 f"(depth {pk['depth']} > opening {pk['width']}, {pk['cells']} cells)")
 
+    mechanics_bad = check_mechanics(d)
+    out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
+    for finding in mechanics_bad:
+        out('  - ' + finding)
+    if d.get('movers'):
+        out('NOT SIMULATED: runtime movers are absent from this static reachability graph; test activation, waiting and riding in-client')
+
     return dict(
+        mechanics=mechanics_bad,
         problems=problems,
         item_problems=iprob,
         traps=trap_groups,

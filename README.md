@@ -217,7 +217,7 @@ A plain-Python map generator split into small composable files that `build.sh` c
 
 | File | Role |
 |---|---|
-| `_core.py` | Per-map settings (`NAME`, `TITLE`, `SYM`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `prism`, `chamfer`, `diag_wall`, `teleporter`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), and texture mapping |
+| `_core.py` | Per-map settings (`NAME`, `TITLE`, `SYM`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `prism`, `chamfer`, `diag_wall`, `teleporter`, `tele_gate`, `tele_recess`, `plat`, `door`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), and texture mapping |
 | `_layout.py` | Room layout, stairs/ramps, lamps, and spawns (ships with a small demo featuring an octagonal chamfered hall, sloped ramp with side alcove, and octagonal pillar) |
 | `_itemh.py`, `_items.py` | Item placement helper and pickup list |
 | `_out.py` | `.map` + `.json` writer with room-facing per-face texturing, wall bands (kickplate / wall / fullbright light strip / cornice / overhang architrave), Valve 220 texture axes on prisms, sloped ramp bands, and 16-unit floor minlight skins |
@@ -231,9 +231,9 @@ Symmetry modes in `_core.py`: `'none'` (asymmetric), `'rotate'` (180° rotation 
 
 | Category | Tool | What it does |
 |---|---|---|
-| **Geometry & Collision** | `check.py` | Grid-level checks: spawn clearance and mutual sightlines, walk/jump/teleport/push reachability, one-way traps, blind pockets (`depth > width`, no item/spawn), unreached floor at all heights, stair/ramp foot clearance, 16-unit player-blocking slots, prism separation (`< 64`), item margins, and hook-only perches |
+| **Geometry & Collision** | `check.py` | Grid-level checks: spawn clearance and mutual sightlines, walk/jump/teleport/push reachability, one-way traps, blind pockets (`depth > width`, no item/spawn), unreached floor at all heights, stair/ramp foot clearance, 16-unit player-blocking slots, prism separation (`< 64`), item margins, hook-only perches, and conservative mover/teleport clearance diagnostics (not runtime simulation) |
 | | `vprofile.py` | Real 32×32×56 player-hull check (`--check`: cut-off spawns, one-way traps, narrow passages below `--min-passage` with opposing solids, blind pockets, and unreachable items), verticality benchmark against compact duel (`--targets`) or larger QW classics (`--targets --ref large`), and travel-distance sizing (`travel_median` / `travel_p90`) on any BSP29 |
-| | `collide_cmp.py` | Dual-hull voxel collision comparator for auditing visual-pass builds (proving zero change on pure texture passes or verifying only declared decorative edits changed collision): checks both player collision (hulls 1/2) and hull 0 (`proj` solid, `sky*`, `*water`, `*slime`, `*lava`) across boxes and convex half-space brushes (ramps, prisms, veneers) down to sub-unit `--step` |
+| | `collide_cmp.py` | Static-world dual-hull voxel collision comparator for visual-pass builds: checks player collision (hulls 1/2) and hull 0 (`proj` solid, `sky*`, `*water`, `*slime`, `*lava`) across boxes and convex brushes down to sub-unit `--step`; separately inventories excluded runtime movers/teleport wiring, whose timing/swept collision still requires engine testing |
 | | `texcheck.py` | Texture course/corner/portal alignment, WAD/content/sky hazards, and compiled dark-floor lint with JSON reports (see [`qmap/TEXCHECK.md`](qmap/TEXCHECK.md)) |
 | **Spawns, Routes & Pacing** | `pick_spawns.py`, `pick_spawns_sym.py` | Solvers for the largest set of spawns with zero mutual eye-level line of sight (asymmetric or `rotate`/`mirror` symmetric) |
 | | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag times, LOS-separated midfield routes, single-vantage choke detection, flag exits/sightlines, and diagnostic plots |
@@ -273,7 +273,7 @@ Each folder rebuilds **byte-identical** `.map` source from this repository — u
 
 ### Extending the Generator & Tools
 
-- **Let the map design lead**: Don't reshape a layout just to fit what `template/_core.py` already supports. Earlier maps added mirror symmetry, ramps, angled prisms, stair-climbing light strips, floor inlays, sky oculi, stratified walls, and team-split lighting because a specific map needed them. Known architectural frontiers listed in [`GUIDE.md` Section 3](GUIDE.md#3-design-fresh-takes-on-classics) include curved walls (beyond prism approximations), diagonal ramps, sloped ceilings, doors and lifts, and moving brushes.
+- **Let the map design lead**: Don't reshape a layout just to fit what `template/_core.py` already supports. Earlier maps added mirror symmetry, ramps, angled prisms, stair-climbing light strips, floor inlays, sky oculi, stratified walls, and team-split lighting because a specific map needed them. [`GUIDE.md` Section 3](GUIDE.md#3-design-fresh-takes-on-classics) now covers non-box architecture and interactive lifts, doors and slipgates; more complex trains and scripted machinery remain map-specific extensions.
 - **Prototype in one map first, then promote**: Build a new primitive or texture/analysis helper inside your current map folder while iterating. Once it survives a full compile, playtest, and check cycle, ask your agent to fold the clean, general version back into `template/` or `qmap/`.
 - **Keep reference maps reproducible & tests green**: Avoid modifying finished maps in `examples/` when evolving `template/` so they remain byte-identical build references, and run the regression suite (`tests/`) whenever you change shared tools in `qmap/` or versioning/documentation structure.
 

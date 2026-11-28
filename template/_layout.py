@@ -95,6 +95,20 @@ curved_wall(0, -736, 64, 96, 210, 330, 0, 96, segs=4, sym=False)        # curved
 room_lamps(_rot_box, 288, step=256, value=460, sym=False)
 label(0, -736, 'ROTUNDA 0')
 
+carve((544, -768, 1088, -448), 0, 384, 'mechanics')
+carve((544, -448, 672, -320), 0, 272, 'mechanics', door=True)
+fill((768, -544, 1088, -448), BOT, 128, None)
+stairs(640, -704, 768, -448, 'y', 0, 128)
+carve((960, -640, 1056, -544), -16, 384, 'mechanics', door=True)
+plat((960, -640, 1056, -544), 0, 128)
+door((544, -400, 672, -384), 0, 128,
+     button={'rect': (540, -368, 548, -336), 'z0': 32, 'z1': 64, 'angle': 180, 'health': 1})
+tele_recess(1088, -672, 0, 0, 256, 0, 270, side='+x', th='mechanics')
+tele_gate(928, -448, 128, 704, 64, 0, 180, side='+y', th='mechanics')
+room_lamps((544, -768, 1088, -448), 384, step=256, value=480)
+label(864, -704, 'MECHANICS 0 / 128')
+spawn(864, -704, 0, 90, 'mechanics')
+
 # spawns (+ copies)
 spawn(-256, -256, 0, 45, 'hall')
 spawn(640, 64, 0, 180, 'wing')

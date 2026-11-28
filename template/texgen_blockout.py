@@ -131,6 +131,12 @@ def main(outdir):
     put('sky_bk', np.concatenate([fi, bi], 1))
     put('*bk_water', plain(64, 64, (40, 70, 100), 16, (('y', 16, 0.85),)))
     put('*bk_lava', plain(64, 64, (180, 70, 20), 17, (('x', 16, 0.8),)))
+    tele_y, tele_x = np.mgrid[0:64, 0:64]
+    tele_radius = np.hypot(tele_x - 31.5, tele_y - 31.5)
+    tele_angle = np.arctan2(tele_y - 31.5, tele_x - 31.5)
+    tele_wave = (1 + np.cos(tele_radius * 0.45 + tele_angle * 4)) / 2
+    put('*bk_tele', np.array([24, 34, 74]) + tele_wave[..., None] * np.array([50, 100, 120]))
+    put('bk_telemat', disc(64, (50, 58, 72), (160, 200, 210), 18))
     open('wad_args.txt', 'w').write('\n'.join(names) + '\n')     # name=png pairs for makewad.py
     print(len(names), 'blockout textures')
 

@@ -206,8 +206,24 @@ jump pads, liquids, team colours by half, stratified walls, signs, true ramps, a
 (chamfers, diagonal walls, octagonal pillars), overhang architraves, exposed-ramp veneers,
 sloped/gabled/vaulted ceilings with lamp-placement awareness, arched doorways, overhead trusses,
 wall buttresses/corbels, curved walls/rotundas/circular columns with continuous Valve 220 UV
-wrapping, and diagonal/elevated ramps. Known gaps today: doors, lifts, and moving brushes. If a
-design needs one, build it (see section 4, *Extending the toolkit*).
+wrapping, diagonal/elevated ramps, reusable slipgates, lifts, and button-operated doors. More
+complex trains and scripted moving machinery still need map-specific work (see section 4,
+*Extending the toolkit*).
+
+### Interactive rhythm and sound cues
+
+Lifts, doors and teleporters are tactical commitments, not substitutes for an ordinary route.
+Give a lift a stairs/ramp alternative and a clear landing; keep its waiting area out of a single
+unanswerable firing lane. A door can briefly break LOS or announce a rotation, but avoid making
+the only spawn escape or flag route depend on a remote button. Test blocked/reversing movers,
+multiple players, server-mod round resets and both directions of travel in the real client.
+
+Place the lift motor, door movement, button click and teleport exit where opponents can hear
+the approach without seeing everything. A loud exit or lift beside an otherwise strong camping
+position creates an information tradeoff: the holder must move or reveal the rotation. Keep
+exits away from spawn bodies and give arrivals room to accelerate. Do not silence all machinery
+or stack competing noises until the useful cue becomes unreadable. Stock platform dwell is
+three seconds; changing a key named `wait` does not change that stock QW behavior.
 
 ### Design for height
 
@@ -479,6 +495,53 @@ Measure our new maps the same way once the group has played them.
 * **Themes**: every carved space has a theme. The first carve of a theme sets its main floor
   (`ZONE_FLOOR`) and light-strip height (`STRIPE_Z`, default floor + 144). `textures()` maps
   (kind, theme, band) to texture names — replace it in the visual pass.
+* **Interactive mechanics** (place before lamps; see the mechanics bay in `_layout.py`):
+  - `tele_gate(cx, cy, z, dx, dy, dz, ang, side='-y', th='room')` makes a wall-mounted
+    64-wide, 128-tall chamfered arch, `*bk_tele` curtain, matched trigger, 64-deep front mat,
+    beacon and 64-square exit mat. `side` points **into** the wall (`-x`, `+x`, `-y`, `+y`).
+    `tele_recess(...)` has the same API and carves a 64-deep recess with 16u overhead room.
+    The across-wall centre snaps to **32 mod 64**, and the return value lists the actual
+    centres. On X-facing walls that coordinate is Y, otherwise X. This aligns the curtain's
+    left edge to ezQuake's world-coordinate liquid UVs; texture shifts do not repair them.
+    Source and destination floors must already exist. Optional `height` (>=96, multiple of 16),
+    `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
+    **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
+    `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
+  - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread')` emits a
+    **`func_plat` drawn at the upper stop**, with explicit `height=z_high-z_low`; it starts
+    lowered and activates on entry. Carve its pit to `z_low-thickness` and the full shaft to
+    at least `z_high+64`. Footprint must be >=64 in each direction. The stock implicit 8u
+    platform lip is not a configurable `lip` key and is bypassed by this explicit height.
+  - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None)`
+    emits a **`func_door`**, touch-open by default. Angles are cardinal yaw, `-1` up or `-2`
+    down. Carve its complete swept storage pocket first, including above the lintel. `wait=-1`
+    stays open; zero wait/lip are rejected because stock QW replaces zeros with defaults.
+    Button-driven doors use `DOOR_DONT_LINK`; ordinary doors retain stock auto-linking and
+    proximity activation (keep them physically separate if they should be independent).
+    Reserve the `qmap_door_` target-name prefix.
+    A button dict specifies `rect`, `z0`, `z1`, `angle`; optional `health=0` means touch,
+    positive `health` means **shoot instead of touch**. Button defaults: speed 40, lip 4,
+    wait 1, sounds 2, tex `bk_wlamp`; it may retract into its mounting wall. For example:
+
+    ```python
+    door((544, -400, 672, -384), 0, 128,
+         button={'rect': (540, -368, 548, -336), 'z0': 32, 'z1': 64,
+                 'angle': 180, 'health': 1})
+    ```
+
+  All helpers support `sym=True` with correctly rewired copies and independent button targets. Mover/fixture
+  metadata is included in generator JSON. `check.py` reports conservative grid/architectural
+  swept-volume, lift-rider headroom, open-passage, button-stance and teleport-landing problems.
+  These checks use coarse stand-ins for angled geometry; inspect any warning against the BSP.
+  They do **not** simulate motion, waiting, obstruction reversal or exact trigger/hull margins.
+  Offline previews show authored brush positions (including the raised lift), not live poses.
+  Existing JSON/BSP reachability graphs still omit lifts and treat doors as open. A clean graph
+  does not establish a usable timed route. `collide_cmp.py` separately inventories runtime
+  movers/teleport wiring and reports changed declarations, but its exit codes remain about
+  **static world hulls**: even exit 0 is not whole-map runtime equivalence. Test in-client.
+  Defaults follow stock [QW plats](https://github.com/id-Software/Quake/blob/master/qw-qc/plats.qc),
+  [doors](https://github.com/id-Software/Quake/blob/master/qw-qc/doors.qc) and
+  [buttons](https://github.com/id-Software/Quake/blob/master/qw-qc/buttons.qc); mods can differ.
 * **Faces are textured from the space they face**, not from the brush: a wall's texture comes
   from the room on that side. That keeps bands continuous round corners and lets one solid wall
   carry two rooms' looks.

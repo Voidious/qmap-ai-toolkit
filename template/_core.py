@@ -344,6 +344,8 @@ def lamp(x, y, ceil, value=380, sym=True):
     pts = [(x, y)] + ([sym_pt(x, y)] if symmetric(sym) else [])
     for px, py in pts:
         z_box = ceil_height_at(px, py, ceil, half=16)
+        if fixture_blocked((px - 16, py - 16, px + 16, py + 16), math.floor(z_box) - 48, math.floor(z_box)):
+            continue
         if z_box < ceil - 1e-3:
             z_mount = int(math.floor(z_box))
             fl = _floor_below_rect((px - 16, py - 16, px + 16, py + 16), z_mount)
@@ -385,6 +387,8 @@ def _lamp_spot(r, x, y, ceil, reach=160):
         z_eff = ceil_height_at(px, py, ceil, half=16)
         z_mount = int(math.floor(z_eff)) if z_eff < ceil - 1e-3 else ceil
         if _truss_hits(px, py, z_mount - 48, z_mount, half=16):
+            return False
+        if fixture_blocked((px - 16, py - 16, px + 16, py + 16), z_mount - 48, z_mount):
             return False
         for qx in (px - 16, px):
             for qy in (py - 16, py):
@@ -439,6 +443,162 @@ def teleporter(r, z, dx, dy, dz, ang, sym=True):
     teleports.append((r, z, dx, dy, dz, ang))
     if symmetric(sym):
         teleports.append((rot(r), z, *sym_pt(dx, dy), dz, sym_ang(ang)))
+
+
+TELE_FIXTURES = []
+MOVERS = []
+FIXTURE_EXCLUSIONS = []
+
+
+def fixture_blocked(rect, z0, z1):
+    """Whether a lamp volume meets a reserved teleporter or mover fixture volume."""
+    return any(rect[0] < bounds[2] and rect[2] > bounds[0] and
+               rect[1] < bounds[3] and rect[3] > bounds[1] and z0 < upper and z1 > lower
+               for bounds, lower, upper in FIXTURE_EXCLUSIONS)
+
+
+def _mechanic_rect(rect, grid=16):
+    assert len(rect) == 4 and all(math.isfinite(value) and value % grid == 0 for value in rect), rect
+    x0, y0, x1, y1 = map(int, rect)
+    assert XMIN < x0 < x1 < XMAX and YMIN < y0 < y1 < YMAX, rect
+    return (x0, y0, x1, y1)
+
+
+def _solid_fixture_texture(tex):
+    assert isinstance(tex, str) and tex and not tex.startswith('*') and not tex.lower().startswith('sky'), tex
+
+
+def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, frame, mat, sym):
+    assert side in SIDE_ROT and height >= 96 and height % 16 == 0, (side, height)
+    assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z, dx, dy, dz)), 'use 16-grid fixture coordinates'
+    assert math.isfinite(ang), 'finite destination angle required'
+    assert isinstance(warp, str) and warp.startswith('*'), warp
+    for tex in (frame, mat):
+        _solid_fixture_texture(tex)
+    axis = 0 if side.endswith('x') else 1
+    center = [int(cx), int(cy)]
+    center[1 - axis] = 32 + 64 * math.floor((center[1 - axis] - 32) / 64 + 0.5)
+    copies = [(center, (dx, dy), ang, side)]
+    if symmetric(sym):
+        copies.append((sym_pt(*center), sym_pt(dx, dy), sym_ang(ang), SIDE_ROT[side]))
+    placed = []
+    for point, destination, facing, wall_side in copies:
+        normal_axis = 0 if wall_side.endswith('x') else 1
+        sign = -1 if wall_side.startswith('-') else 1
+        along, wall = point[1 - normal_axis], point[normal_axis]
+
+        def rect_at(low, high, left=-32, right=32):
+            return (low, along + left, high, along + right) if normal_axis == 0 else (along + left, low, along + right, high)
+
+        recess_rect = _mechanic_rect(rect_at(min(wall, wall + sign * 64), max(wall, wall + sign * 64)))
+        if recess:
+            carve(recess_rect, z, z + height + 16, th, door=True, nocap=True, noarch=True, sym=False)
+        surface = wall + sign * (16 if recess else -16)
+        trigger = _mechanic_rect(rect_at(min(surface, surface + sign * 32), max(surface, surface + sign * 32)))
+        index = len(teleports)
+        teleporter(trigger, z, *destination, dz, facing, sym=False)
+        threshold = rect_at(min(surface, surface - sign * 64), max(surface, surface - sign * 64))
+        inlay(threshold, z, mat, sym=False)
+        inlay((destination[0] - 32, destination[1] - 32, destination[0] + 32, destination[1] + 32), dz, mat, sym=False)
+        beacon = wall - sign * 24
+        light_point = (beacon, along) if normal_axis == 0 else (along, beacon)
+        lights.append((*light_point, z + height - 24, round(260 * LIGHT_SCALE)))
+        exclusion = rect_at(min(wall - 48, wall + sign * 64), max(wall + 48, wall + sign * 64), -80, 80)
+        FIXTURE_EXCLUSIONS.append((exclusion, z, z + height + 64))
+        TELE_FIXTURES.append(dict(index=index, center=list(point), z=z, side=wall_side, height=height,
+                                  surface=surface, warp=warp, frame=frame, recess=recess))
+        placed.append(tuple(point))
+    return placed
+
+
+def tele_gate(cx, cy, z, dx, dy, dz, ang, side='-y', th='room', height=128,
+              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True):
+    """64u slipgate against a wall: aligned curtain/trigger, non-solid arch, mats, beacon.
+    side points INTO the wall; the across-wall centre snaps to 32 mod 64. Returns actual centres.
+    Place before lamps. Source/destination floors and room clearance must already exist."""
+    return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, False, height, warp, frame, mat, sym)
+
+
+def tele_recess(cx, cy, z, dx, dy, dz, ang, side='-y', th='room', height=128,
+                warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True):
+    """As tele_gate(), carving a sealed 64-deep recess into the named wall. No automatic exit carving."""
+    return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, True, height, warp, frame, mat, sym)
+
+
+def _mover_direction(angle):
+    assert angle in (-2, -1, 0, 90, 180, 270), 'movers use cardinal angles, -1 up, or -2 down'
+    if angle < 0:
+        return (0, 0, 1 if angle == -1 else -1)
+    return (round(math.cos(math.radians(angle))), round(math.sin(math.radians(angle))), 0)
+
+
+def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', sym=True):
+    """Automatic func_plat, drawn raised, starting lowered; explicit height gives exact floor travel.
+    Carve its pit to z_low-thickness and shaft to at least z_high+64 first. Stock QW dwell is 3s."""
+    rect = _mechanic_rect(rect)
+    _solid_fixture_texture(tex)
+    assert all(math.isfinite(value) for value in (z_low, z_high, thickness, speed)), 'finite platform dimensions/speed required'
+    assert z_low < z_high and thickness >= 8 and speed > 0 and sounds in (1, 2), 'invalid platform settings'
+    assert min(rect[2] - rect[0], rect[3] - rect[1]) >= 64, 'platform must be at least 64 wide'
+    for bounds in _both(rect, sym):
+        MOVERS.append(dict(classname='func_plat', rect=bounds, z0=z_high - thickness, z1=z_high,
+                           delta=(0, 0, z_low - z_high), tex=tex,
+                           keys=dict(height=z_high - z_low, speed=speed, sounds=sounds)))
+        FIXTURE_EXCLUSIONS.append((bounds, z_low - thickness, z_high + 64))
+
+
+def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True):
+    """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
+    Carve the complete swept storage pocket first. Each symmetric copy gets a separate target.
+    Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly."""
+    rect = _mechanic_rect(rect)
+    _solid_fixture_texture(tex)
+    direction = _mover_direction(angle)
+    assert all(math.isfinite(value) for value in (z0, z1, speed, lip, wait)), 'finite door settings required'
+    assert z1 > z0 and speed > 0 and lip > 0 and (wait > 0 or wait == -1) and sounds in range(5), 'invalid door settings'
+    size = (rect[2] - rect[0], rect[3] - rect[1], z1 - z0)
+    travel = sum(abs(component) * extent for component, extent in zip(direction, size)) - lip
+    assert travel > 0, 'door lip must be smaller than its travel dimension'
+    if button is not None:
+        assert set(button) <= {'rect', 'z0', 'z1', 'angle', 'health', 'speed', 'wait', 'lip', 'sounds', 'tex'}, 'unknown button setting'
+        _mechanic_rect(button['rect'], grid=1)
+        _solid_fixture_texture(button.get('tex', 'bk_wlamp'))
+        _mover_direction(button['angle'])
+        assert button['angle'] >= 0, 'buttons must face horizontally'
+        assert all(math.isfinite(button.get(key, default)) for key, default in
+                   (('z0', 0), ('z1', 0), ('health', 0), ('speed', 40), ('wait', 1), ('lip', 4))), 'finite button settings required'
+        assert button['z1'] > button['z0'] and button.get('health', 0) >= 0 and button.get('speed', 40) > 0, 'invalid button settings'
+        assert button.get('wait', 1) > 0 and button.get('lip', 4) > 0 and button.get('sounds', 2) in range(4), 'invalid button settings'
+        bounds = button['rect']
+        size = (bounds[2] - bounds[0], bounds[3] - bounds[1], button['z1'] - button['z0'])
+        button_travel = sum(abs(component) * extent for component, extent in zip(_mover_direction(button['angle']), size)) - button.get('lip', 4)
+        assert button_travel > 0, 'button lip must be smaller than its travel dimension'
+    copies = [(rect, angle, button)]
+    if symmetric(sym):
+        twin = dict(button, rect=rot(button['rect']), angle=sym_ang(button['angle'])) if button else None
+        copies.append((rot(rect), sym_ang(angle) if angle >= 0 else angle, twin))
+    for bounds, facing, switch in copies:
+        direction = _mover_direction(facing)
+        keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds, spawnflags=4 if switch else 0)
+        target = f'qmap_door_{len(MOVERS)}'
+        if switch:
+            keys['targetname'] = target
+        delta = tuple(component * travel for component in direction)
+        MOVERS.append(dict(classname='func_door', rect=bounds, z0=z0, z1=z1,
+                           delta=delta, tex=tex, keys=keys))
+        swept = (min(bounds[0], bounds[0] + delta[0]), min(bounds[1], bounds[1] + delta[1]),
+                 max(bounds[2], bounds[2] + delta[0]), max(bounds[3], bounds[3] + delta[1]))
+        FIXTURE_EXCLUSIONS.append((swept, min(z0, z0 + delta[2]), max(z1, z1 + delta[2])))
+        if switch:
+            direction = _mover_direction(switch['angle'])
+            switch_rect = switch['rect']
+            switch_keys = dict(angle=switch['angle'], target=target, speed=switch.get('speed', 40),
+                               lip=switch.get('lip', 4), wait=switch.get('wait', 1), sounds=switch.get('sounds', 2))
+            if switch.get('health', 0):
+                switch_keys['health'] = switch['health']
+            MOVERS.append(dict(classname='func_button', rect=switch_rect, z0=switch['z0'], z1=switch['z1'],
+                               delta=tuple(component * button_travel for component in direction), tex=switch.get('tex', 'bk_wlamp'), keys=switch_keys))
+            FIXTURE_EXCLUSIONS.append((switch_rect, switch['z0'] - 16, switch['z1'] + 16))
 
 
 decals = []        # (x0, y0, z0, x1, y1, z1, texture, texture width px): non-solid panels

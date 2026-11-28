@@ -117,6 +117,22 @@ def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1):
             f' {tex} [ {U[0]:.6f} {U[1]:.6f} {U[2]:.6f} {uoff:.3f} ] [ {V[0]:.6f} {V[1]:.6f} {V[2]:.6f} {voff:.3f} ] 0 {su:.6f} {sv:.6f}')
 
 
+def profile_brush(points, axis, normal0, normal1, tex):
+    """Convex CCW (across, Z) profile extruded along the other horizontal axis."""
+    def point(across, normal, height):
+        return (across, normal, height) if axis == 'x' else (normal, across, height)
+
+    faces = []
+    for start, end in zip(points, points[1:] + points[:1]):
+        across_delta, height_delta = end[0] - start[0], end[1] - start[1]
+        normal = (height_delta, 0, -across_delta) if axis == 'x' else (0, height_delta, -across_delta)
+        faces.append(sface(normal, point(start[0], normal0, start[1]), tex, 0, 0))
+    front = (0, -1, 0) if axis == 'x' else (-1, 0, 0)
+    faces.append(sface(front, point(points[0][0], normal0, points[0][1]), tex, 0, 0))
+    faces.append(sface(tuple(-value for value in front), point(points[0][0], normal1, points[0][1]), tex, 0, 0))
+    return '{\n' + '\n'.join(faces) + '\n}'
+
+
 def detail_pieces():
     """b12: per-face texturing. Each wall piece is cut at every band edge of every
     neighbouring air, then EACH SIDE FACE is textured from the air it looks at:
@@ -939,6 +955,8 @@ def torches():
 
     def blocked(th, f, c, z, box):
         lo, hi = z - 16, z + 16
+        if fixture_blocked(box, lo, hi):
+            return True
         if lo < f + 40 or hi > c - 24:
             return True
         x0_, y0_, x1_, y1_ = box                 # b5: the strip where this lamp would hang (ramps included)
@@ -1064,12 +1082,44 @@ def write_map(path):
                           fy_[1], fx_[1], '}'])
     if decals:
         parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d) for d in decals)))
+    fixture_frames = []
+    for fixture in TELE_FIXTURES:
+        normal_axis = 0 if fixture['side'].endswith('x') else 1
+        axis = 'y' if normal_axis == 0 else 'x'
+        along = fixture['center'][1 - normal_axis]
+        wall = fixture['center'][normal_axis]
+        floor, height = fixture['z'], fixture['height']
+        sign = -1 if fixture['side'].startswith('-') else 1
+        surface = fixture['surface']
+        profile = [(-32, 0), (32, 0), (32, height - 16), (16, height), (-16, height), (-32, height - 16)]
+        curtain = profile_brush([(along + across, floor + vertical) for across, vertical in profile],
+                                 axis, min(surface, surface + sign * 4), max(surface, surface + sign * 4), fixture['warp'])
+        parts.append(ent({'classname': 'func_illusionary'}, curtain))
+        frame_profiles = [
+            [(-48, 0), (-32, 0), (-32, height - 16), (-48, height - 16)],
+            [(32, 0), (48, 0), (48, height - 16), (32, height - 16)],
+            [(-16, height), (16, height), (16, height + 16), (-16, height + 16)],
+            [(-48, height - 16), (-32, height - 16), (-16, height), (-16, height + 16)],
+            [(16, height), (32, height - 16), (48, height - 16), (16, height + 16)],
+        ]
+        for profile in frame_profiles:
+            fixture_frames.append(profile_brush([(along + across, floor + vertical) for across, vertical in profile],
+                                                axis, min(wall, wall - sign * 8), max(wall, wall - sign * 8), fixture['frame']))
+    if fixture_frames:
+        parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(fixture_frames)))
+    for mover in MOVERS:
+        bounds = mover['rect']
+        profile = [(bounds[0], mover['z0']), (bounds[2], mover['z0']),
+                   (bounds[2], mover['z1']), (bounds[0], mover['z1'])]
+        parts.append(ent(dict(classname=mover['classname'], **mover['keys']),
+                         profile_brush(profile, 'x', bounds[1], bounds[3], mover['tex'])))
     for (r, z, dx, dy, dz, speed, angles) in pushes:
         parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
                          box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
     for n, (r, z, dx, dy, dz, ang) in enumerate(teleports):
+        height = next((fixture['height'] for fixture in TELE_FIXTURES if fixture['index'] == n), 72)
         parts.append(ent({'classname': 'trigger_teleport', 'target': f'tele{n}'},
-                         box(r[0], r[1], z, r[2], r[3], z + 72, EDGE_TEX)))
+                         box(r[0], r[1], z, r[2], r[3], z + height, EDGE_TEX)))
         parts.append(ent({'classname': 'info_teleport_destination', 'targetname': f'tele{n}',
                           'origin': f'{dx} {dy} {dz + 32}', 'angle': ang}))
     zmap = resolve_themes()
@@ -1127,6 +1177,7 @@ def dump(path):
                'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
                'theme': theme, 'feet': stair_feet, 'spawns': spawns, 'team_spawns': team_spawns, 'perches': perches, 'items': items, 'lights': lights, 'labels': labels,
                'teleports': teleports, 'liquids': liquids, 'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
+               'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
                'prism_groups': pgroups,
                'sloped_ceils': SLOPED_CEILS if 'SLOPED_CEILS' in globals() else [],
                'trusses': TRUSSES if 'TRUSSES' in globals() else [],

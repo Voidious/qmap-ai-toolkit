@@ -1,0 +1,156 @@
+"""Self-contained generated-map mechanics, clearance and runtime audit regressions."""
+from contextlib import redirect_stdout
+import io
+from pathlib import Path
+import tempfile
+import unittest
+
+from test_primitives import _load_template, _build_and_dump, _parse_map_clean
+import check
+import collide_cmp
+import texcheck
+
+
+class TestMechanics(unittest.TestCase):
+    def test_fixture_alignment_symmetry_contents_and_clearance(self):
+        for symmetry in ('none', 'rotate', 'mirror'):
+            with self.subTest(symmetry=symmetry):
+                layout = """
+carve((-640, -512, 640, 512), 0, 192, 'room', sym=False)
+tele_recess(640, 0, 0, 128, 128, 0, 180, side='+x')
+tele_gate(128, -512, 0, 128, 128, 0, 0, side='-y')
+spawn(128, 128, 0, 0, sym=False)
+"""
+                template = _load_template(symmetry, layout_src=layout, items_src='')
+                expected = 2 if symmetry == 'none' else 4
+                self.assertEqual(len(template['TELE_FIXTURES']), expected)
+                for fixture in template['TELE_FIXTURES']:
+                    across_axis = 1 if fixture['side'].endswith('x') else 0
+                    self.assertEqual((fixture['center'][across_axis] - 32) % 64, 0)
+                with tempfile.TemporaryDirectory() as temporary:
+                    source, _, data = _build_and_dump(template, temporary)
+                    _, warnings, _ = _parse_map_clean(source)
+                    self.assertEqual(warnings, [])
+                    self.assertEqual(check.check_mechanics(data), [])
+                    entities = list(collide_cmp.entities(source.read_text(), with_keys=True))
+                    curtains = [entity for entity in entities if entity[1] == 'func_illusionary']
+                    self.assertEqual(len(curtains), expected)
+                    for brushes, _classname, _properties in curtains:
+                        self.assertTrue(all(tex.startswith('*') for brush in brushes for tex in collide_cmp.parse_brush(brush)[5]))
+                    for brushes, classname, _properties in entities:
+                        if classname == 'func_detail_illusionary':
+                            self.assertFalse(any(tex.startswith('*') or tex.startswith('sky') for brush in brushes for tex in collide_cmp.parse_brush(brush)[5]))
+                    report = texcheck.audit(source, wad_paths=[])
+                    self.assertFalse(any(finding['code'] == 'illusionary-contents' for finding in report['findings']))
+                self.assertIsNone(template['_lamp_spot']((560, -64, 640, 128), 608, 32, 192, reach=0))
+                data['teleports'][0][4] += 16
+                self.assertTrue(any('destination' in finding for finding in check.check_mechanics(data)))
+
+    def test_movers_are_runtime_submodels_with_independent_symmetric_targets(self):
+        layout = """
+carve((-768, -384, 768, 384), -16, 384, 'room', sym=False)
+plat((128, -128, 224, -32), 0, 128)
+door((384, -64, 512, -48), -16, 112,
+     button={'rect': (384, 64, 392, 96), 'z0': 16, 'z1': 48, 'angle': 0, 'health': 1})
+"""
+        for symmetry in ('none', 'rotate', 'mirror'):
+            with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as temporary:
+                template = _load_template(symmetry, layout_src=layout, items_src='')
+                source, _, data = _build_and_dump(template, temporary)
+                self.assertEqual(check.check_mechanics(data), [])
+                entities = [entity for entity in collide_cmp.entities(source.read_text(), with_keys=True)
+                            if entity[1] in ('func_plat', 'func_door', 'func_button')]
+                self.assertEqual(len(entities), 3 if symmetry == 'none' else 6)
+                doors = [keys for _brushes, classname, keys in entities if classname == 'func_door']
+                buttons = [keys for _brushes, classname, keys in entities if classname == 'func_button']
+                self.assertEqual({keys['targetname'] for keys in doors}, {keys['target'] for keys in buttons})
+                self.assertEqual(len({keys['targetname'] for keys in doors}), len(doors))
+                self.assertTrue(all(keys['health'] == '1' for keys in buttons))
+                self.assertTrue(all(keys['height'] == '128' for _brushes, classname, keys in entities if classname == 'func_plat'))
+                self.assertTrue(all(keys['spawnflags'] == '4' for keys in doors))
+                data['cols'][int((128 - data['XMIN']) / 16)][int((-128 - data['YMIN']) / 16)].append([160, 176, None])
+                findings = check.check_mechanics(data)
+                self.assertTrue(any('rider shaft' in finding for finding in findings))
+
+    def test_invalid_settings_and_unsafe_travel_are_rejected_or_reported(self):
+        template = _load_template(layout_src="carve((-512,-512,512,512),0,256,'room',sym=False)", items_src='')
+        with self.assertRaises(AssertionError):
+            template['plat']((0, 0, 32, 32), 0, 128)
+        with self.assertRaises(AssertionError):
+            template['door']((0, 0, 128, 16), 0, 128, lip=0)
+        with self.assertRaises(AssertionError):
+            template['door']((0, 0, 128, 16), 0, 128,
+                             button={'rect': (0, 64, 8, 96), 'z0': 32, 'z1': 64, 'angle': 0, 'lip': 16})
+        self.assertEqual(template['MOVERS'], [])
+        with self.assertRaises(AssertionError):
+            template['tele_gate'](0, 0, 0, 0, 0, 0, 0, frame='*water')
+        template['plat']((128, 128, 224, 224), 0, 240)
+        template['door']((-256, -128, -240, 0), 0, 64, angle=0)
+        with tempfile.TemporaryDirectory() as temporary:
+            _, _, data = _build_and_dump(template, temporary)
+        findings = check.check_mechanics(data)
+        self.assertTrue(any('swept brush' in finding for finding in findings))
+        self.assertTrue(any('rider shaft' in finding for finding in findings))
+        self.assertTrue(any('player-sized passage' in finding for finding in findings))
+
+    def test_runtime_inventory_tracks_wiring_not_textures_and_preserves_static_policy(self):
+        layout = """
+carve((-256,-256,256,256),0,256,'room',sym=False)
+door((-64,0,64,16),0,128,sym=False)
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            template = _load_template(layout_src=layout, items_src='')
+            first, _, _ = _build_and_dump(template, temporary, 'first')
+            doors = [keys for _brushes, classname, keys in collide_cmp.entities(first.read_text(), with_keys=True)
+                     if classname == 'func_door']
+            self.assertEqual(doors[0]['spawnflags'], '0')
+            template['lamp'](0, 8, 256, sym=False)
+            self.assertEqual(template['lights'], [])
+            second = Path(temporary) / 'second.map'
+            second.write_text(first.read_text().replace('"speed" "100"', '"speed" "200"'))
+            output = io.StringIO()
+            with redirect_stdout(output):
+                collide_cmp.report_runtime(first, second)
+            self.assertIn('RUNTIME DECLARATIONS CHANGED: +1/-1', output.getvalue())
+            self.assertIn('EXCLUDED from static collision result', output.getvalue())
+            second.write_text(first.read_text().replace('bk_base', 'bk_trim'))
+            self.assertEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(second))
+            second.write_text(first.read_text().replace('bk_base', 'clip'))
+            self.assertNotEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(second))
+            records = list(collide_cmp.entities('{ " classname " "func_plat" "speed" "100" "speed" "150" }', with_keys=True))
+            self.assertEqual(records[0][2]['speed'], '150')
+            self.assertEqual(records[0][1], 'func_plat')
+
+    def test_default_demo_mechanics_are_clear_in_all_symmetry_modes(self):
+        for symmetry in ('none', 'rotate', 'mirror'):
+            with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as temporary:
+                template = _load_template(symmetry)
+                _, _, data = _build_and_dump(template, temporary)
+                self.assertTrue(data['movers'])
+                self.assertTrue(data['tele_fixtures'])
+                self.assertEqual(check.check_map(data, quiet=True)['mechanics'], [])
+
+    def test_blocked_button_stance_and_overlapping_movers_are_reported(self):
+        layout = """
+carve((-512,-512,512,512),-16,384,'room',sym=False)
+plat((128,-128,224,-32),0,128,sym=False)
+door((384,-64,512,-48),-16,112,
+     button={'rect':(384,64,392,96),'z0':16,'z1':48,'angle':0},sym=False)
+"""
+        template = _load_template(layout_src=layout, items_src='')
+        with tempfile.TemporaryDirectory() as temporary:
+            source, _, data = _build_and_dump(template, temporary)
+            buttons = [keys for _brushes, classname, keys in collide_cmp.entities(source.read_text(), with_keys=True)
+                       if classname == 'func_button']
+            self.assertNotIn('health', buttons[0])
+        data['movers'].append(dict(data['movers'][0]))
+        horizontal = int((360 - data['XMIN']) / data['C'])
+        vertical = int((80 - data['YMIN']) / data['C'])
+        data['cols'][horizontal][vertical].append([-16, 320, None])
+        findings = check.check_mechanics(data)
+        self.assertTrue(any('standing activation' in finding for finding in findings))
+        self.assertTrue(any('swept mover volumes overlap' in finding for finding in findings))
+
+
+if __name__ == '__main__':
+    unittest.main()

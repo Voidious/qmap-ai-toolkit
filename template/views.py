@@ -12,7 +12,8 @@ from view_sheet import main as sheet_main, make_sheet  # noqa: E402
 CAMS = [('hall from the south-west corner', (-300, -300, 60), 45, 0),
         ('east wing: gable, trusses, buttress & diagonal ramp', (560, -240, 80), 32, -8),
         ('low room: barrel vault, ramp & circular column', (330, 900, -24), 184, -4),
-        ('south rotunda: curved walls, baffle & arched entry', (-140, -640, 72), -24, 4)]
+        ('south rotunda: curved walls, baffle & arched entry', (-140, -640, 72), -24, 4),
+        ('mechanics bay: lift and recessed slipgate', (816, -736, 64), 16, 0)]
 
 
 def main(bsp, out, **options):
