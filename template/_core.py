@@ -569,7 +569,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
         assert all(math.isfinite(button.get(key, default)) for key, default in
                    (('z0', 0), ('z1', 0), ('health', 0), ('speed', 40), ('wait', 1), ('lip', 4))), 'finite button settings required'
         assert button['z1'] > button['z0'] and button.get('health', 0) >= 0 and button.get('speed', 40) > 0, 'invalid button settings'
-        assert button.get('wait', 1) > 0 and button.get('lip', 4) > 0 and button.get('sounds', 2) in range(4), 'invalid button settings'
+        assert (button.get('wait', 1) > 0 or button.get('wait') == -1) and button.get('lip', 4) > 0 and button.get('sounds', 2) in range(4), 'invalid button settings'
         bounds = button['rect']
         size = (bounds[2] - bounds[0], bounds[3] - bounds[1], button['z1'] - button['z0'])
         button_travel = sum(abs(component) * extent for component, extent in zip(_mover_direction(button['angle']), size)) - button.get('lip', 4)

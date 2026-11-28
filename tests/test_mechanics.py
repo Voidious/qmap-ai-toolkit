@@ -290,6 +290,22 @@ door((-128,-64,0,-48),0,128,
                 self.assertTrue(any('swept mover volumes overlap' in finding and 'func_button' in finding and
                                     target['classname'] in finding for finding in findings))
 
+    def test_one_shot_button_wait_is_preserved_and_other_nonpositive_values_rejected(self):
+        button = dict(rect=(128, 64, 136, 96), z0=32, z1=64, angle=0, wait=-1)
+        for symmetry in ('none', 'rotate', 'mirror'):
+            with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as temporary:
+                template = _load_template(symmetry, layout_src='', items_src='')
+                for wait in (0, -2):
+                    with self.assertRaises(AssertionError):
+                        template['door']((128, -64, 256, -48), 0, 128, button=dict(button, wait=wait))
+                    self.assertEqual(template['MOVERS'], [])
+                template['door']((128, -64, 256, -48), 0, 128, button=button)
+                source, _, _ = _build_and_dump(template, temporary)
+                buttons = [keys for _brushes, classname, keys in collide_cmp.entities(source.read_text(), with_keys=True)
+                           if classname == 'func_button']
+                self.assertEqual(len(buttons), 1 if symmetry == 'none' else 2)
+                self.assertTrue(all(keys['wait'] == '-1' for keys in buttons))
+
 
 if __name__ == '__main__':
     unittest.main()

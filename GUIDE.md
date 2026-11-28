@@ -524,7 +524,8 @@ Measure our new maps the same way once the group has played them.
     positive `health` means **shoot instead of touch**. Elevated/across-pit shoot buttons need
     an exposed activation face, not a touch stance; source checks do not prove firing LOS.
     Button defaults: speed 40, lip 4,
-    wait 1, sounds 2, tex `bk_wlamp`; it may retract into its mounting wall. For example:
+    wait 1, sounds 2, tex `bk_wlamp`; `wait=-1` makes a one-shot button. It may retract into
+    its mounting wall. For example:
 
     ```python
     door((544, -400, 672, -384), 0, 128,
