@@ -6,6 +6,10 @@ and general convex brushes (ramps, prisms, chamfers, veneers) via half-space pla
 on stderr what it ignored, so a brush flavour the rules below do not know about is named rather than
 silently dropped.
 
+Runtime plats, doors, buttons and teleport wiring are inventoried separately. Changed source
+declarations are reported, but exit codes still describe only static world hulls. An identical
+static result never certifies mover activation, timing, swept hulls or whole-map equivalence.
+
 Classes compared (each independently, so retexturing a brush across classes always reports a
 difference):
   - Player collision (hulls 1 & 2): ordinary solid, 'skip', 'trigger', 'clip', and 'sky*'.
@@ -182,8 +186,9 @@ def brush_contents(texes):
     return typed[0], mixed
 
 
-def entities(txt, *, spans=False):
+def entities(txt, *, spans=False, with_keys=False):
     """Yield (brush blocks, classname or None) for every entity block in a .map file.
+    with_keys=True appends the parsed, last-value-wins entity key dictionary.
 
     A brush block is its text from '{' to the matching '}' inclusive, exactly the span
     map_entity_t::parse() hands to parse_brush(); parse_brush() below ignores the brace lines
@@ -262,6 +267,7 @@ def entities(txt, *, spans=False):
         the callers, which is where qbsp uses Q_strcasecmp.
     """
     depth, brs, bstart, key, key_end, cls, refused = 0, [], 0, None, 0, None, False
+    properties = {}
     bstate, bp, fskip, after_skip, ext_left, prev_end = 0, False, 0, 0, 0, 0
     for m in TOKEN_RE.finditer(txt):
         kind = m.lastindex                  # None for a comment, which is not a token at all
@@ -335,18 +341,21 @@ def entities(txt, *, spans=False):
             # where map_entity_t::parse() looks at them, which is the key slot
             if '\n' in txt[key_end:m.start()]:
                 refused = True          # PARSE_SAMELINE: qbsp refuses this map, so stop reading
-            elif key.strip(KEY_WS) == 'classname':
-                cls = tok
+            else:
+                properties[key.strip(KEY_WS)] = tok
+                if key.strip(KEY_WS) == 'classname':
+                    cls = tok
             key = None
         elif tok == '{':
             if depth == 0:
                 brs, cls, refused = [], None, False
+                properties = {}
             else:
                 bstart, bstate, bp = m.start(), 0, False  # a '{' in an entity's key slot opens a brush
             depth += 1
         elif tok == '}':
             if depth == 1:
-                yield brs, cls
+                yield (brs, cls, dict(properties)) if with_keys else (brs, cls)
             depth = max(depth - 1, 0)
         elif depth == 1 and not refused:
             key, key_end = tok, m.end()
@@ -519,6 +528,54 @@ def brushes(path):
             print(f'note: {path}: ignored {sum(tally.values())} brush(es) {why}: {named}',
                   file=sys.stderr)
     return out
+
+
+def runtime_entities(path):
+    """Declarative runtime inventory, not a simulation or world-hull collision result.
+    Geometry ignores ordinary retexturing but preserves qbsp content class. Entity keys retain
+    target wiring, timing, sound and activation.
+    """
+    records = Counter()
+    classes = {'func_plat', 'func_door', 'func_button', 'trigger_teleport', 'info_teleport_destination'}
+    with open(path) as source:
+        for blocks, classname, properties in entities(source.read(), with_keys=True):
+            classname = (classname or '').lower()
+            if classname not in classes:
+                continue
+            geometry = []
+            for block in blocks:
+                parsed = parse_brush(block)
+                geometry.append((parsed[4], brush_contents(parsed[5])[0]) if parsed is not None else ('unparsed', block))
+            keys = tuple(sorted((key, value) for key, value in properties.items() if key != 'classname' and not key.startswith('_')))
+            records[(classname, keys, tuple(sorted(geometry, key=repr)))] += 1
+    return records
+
+
+def report_runtime(before, after):
+    """Always surface excluded runtime mechanics and any changed source declarations."""
+    first, second = runtime_entities(before), runtime_entities(after)
+    if not first and not second:
+        return
+    for label, records in (('before', first), ('after', second)):
+        counts = Counter()
+        for record, count in records.items():
+            counts[record[0]] += count
+        summary = ', '.join(f'{name} x{count}' for name, count in sorted(counts.items())) or 'none'
+        print(f'RUNTIME {label}: {summary}')
+    print('RUNTIME EXCLUDED from static collision result: mover/trigger timing, activation and swept hulls require engine testing')
+    removed, added = first - second, second - first
+    if removed or added:
+        print(f'RUNTIME DECLARATIONS CHANGED: +{sum(added.values())}/-{sum(removed.values())}; static hull equality is not whole-map equivalence')
+        added_classes, removed_classes = Counter(), Counter()
+        for record, count in added.items():
+            added_classes[record[0]] += count
+        for record, count in removed.items():
+            removed_classes[record[0]] += count
+        print('RUNTIME CHANGES BY CLASS: ' + ', '.join(
+            f'{name} +{added_classes[name]}/-{removed_classes[name]}'
+            for name in sorted(added_classes.keys() | removed_classes.keys())))
+    else:
+        print('RUNTIME DECLARATIONS identical (not proof of runtime collision safety)')
 
 
 def _box_vol(lo, hi):
@@ -768,6 +825,7 @@ def main():
 
     pA, pB = args[0], args[1]
     A, B = brushes(pA), brushes(pB)
+    report_runtime(pA, pB)
     na = sum(not b[3] for b in A['solid'])
     nb = sum(not b[3] for b in B['solid'])
     print(f'{pA}: {len(A["solid"])} solid brushes ({na} non-axis), '
