@@ -272,6 +272,24 @@ door((384,-64,512,-48),-16,112,
         self.assertTrue(any('standing activation' in finding for finding in findings))
         self.assertTrue(any('swept mover volumes overlap' in finding for finding in findings))
 
+    def test_button_sweeps_participate_in_mover_overlap_checks(self):
+        layout = """
+carve((-512,-512,512,512),-16,384,'room',sym=False)
+plat((128,-128,224,-32),0,128,sym=False)
+door((-128,-64,0,-48),0,128,
+     button={'rect':(320,64,328,96),'z0':32,'z1':64,'angle':0,'health':1},sym=False)
+"""
+        template = _load_template(layout_src=layout, items_src='')
+        with tempfile.TemporaryDirectory() as temporary:
+            _, _, data = _build_and_dump(template, temporary)
+        self.assertEqual(check.check_mechanics(data), [])
+        for target in data['movers'][:2]:
+            with self.subTest(classname=target['classname']):
+                data['movers'][2]['rect'] = list(target['rect'])
+                findings = check.check_mechanics(data)
+                self.assertTrue(any('swept mover volumes overlap' in finding and 'func_button' in finding and
+                                    target['classname'] in finding for finding in findings))
+
 
 if __name__ == '__main__':
     unittest.main()

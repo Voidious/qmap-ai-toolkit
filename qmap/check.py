@@ -583,6 +583,7 @@ def check_mechanics(d):
         swept = (min(bounds[0], bounds[0] + dx), min(bounds[1], bounds[1] + dy),
                  max(bounds[2], bounds[2] + dx), max(bounds[3], bounds[3] + dy))
         bottom, top = min(lower, lower + dz), max(upper, upper + dz)
+        sweeps.append((name, swept, bottom, top))
         if mover['classname'] == 'func_button':
             angle = math.radians(mover['keys']['angle'])
             normal = (round(math.cos(angle)), round(math.sin(angle)))
@@ -615,7 +616,6 @@ def check_mechanics(d):
         if mover['classname'] == 'func_door':
             if (dz and abs(dz) < HEAD) or (not dz and max(abs(dx), abs(dy)) < 32):
                 findings.append(f'{name}: open door leaves less than player-sized passage clearance')
-        sweeps.append((name, swept, bottom, top))
     for first, second in itertools.combinations(sweeps, 2):
         name_a, bounds_a, lower_a, upper_a = first
         name_b, bounds_b, lower_b, upper_b = second
