@@ -203,6 +203,111 @@ def _los(root, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
 
 
 @njit(cache=True)
+def _los_tree_exact(root, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
+    """Exact iterative hull-0 BSP visibility test for segment a -> b (False on solid -2 or sky -6)."""
+    MAXD = 128
+    st_num = np.empty(MAXD, np.int64)
+    st_x1 = np.empty(MAXD, np.float64)
+    st_y1 = np.empty(MAXD, np.float64)
+    st_z1 = np.empty(MAXD, np.float64)
+    st_x2 = np.empty(MAXD, np.float64)
+    st_y2 = np.empty(MAXD, np.float64)
+    st_z2 = np.empty(MAXD, np.float64)
+
+    sp = 0
+    num = root
+    p1x, p1y, p1z = ax, ay, az
+    p2x, p2y, p2z = bx, by, bz
+
+    while True:
+        while num >= 0:
+            p = nplane[num]
+            nx = pn[p, 0]
+            ny = pn[p, 1]
+            nz = pn[p, 2]
+            dist = pd[p]
+            t1 = nx * p1x + ny * p1y + nz * p1z - dist
+            t2 = nx * p2x + ny * p2y + nz * p2z - dist
+            if t1 >= 0.0 and t2 >= 0.0:
+                num = nchild[num, 0]
+                continue
+            if t1 < 0.0 and t2 < 0.0:
+                num = nchild[num, 1]
+                continue
+            denom = t1 - t2
+            if denom == 0.0:
+                num = nchild[num, 0]
+                continue
+            frac = t1 / denom
+            if frac < 0.0:
+                frac = 0.0
+            elif frac > 1.0:
+                frac = 1.0
+            mx = p1x + (p2x - p1x) * frac
+            my = p1y + (p2y - p1y) * frac
+            mz = p1z + (p2z - p1z) * frac
+            side = 1 if t1 < 0.0 else 0
+            if sp >= MAXD:
+                return _los(root, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz)
+            st_num[sp] = nchild[num, 1 - side]
+            st_x1[sp] = mx
+            st_y1[sp] = my
+            st_z1[sp] = mz
+            st_x2[sp] = p2x
+            st_y2[sp] = p2y
+            st_z2[sp] = p2z
+            sp += 1
+            num = nchild[num, side]
+            p2x, p2y, p2z = mx, my, mz
+
+        c = lcont[-1 - num]
+        if c == -2 or c == -6:
+            return False
+        if sp == 0:
+            return True
+        sp -= 1
+        num = st_num[sp]
+        p1x = st_x1[sp]
+        p1y = st_y1[sp]
+        p1z = st_z1[sp]
+        p2x = st_x2[sp]
+        p2y = st_y2[sp]
+        p2z = st_z2[sp]
+
+
+@njit(cache=True)
+def _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
+    """Exact hull-0 visibility across world model and all static func_wall submodels."""
+    for k in range(len(roots0)):
+        if not _los_tree_exact(roots0[k], nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
+            return False
+    return True
+
+
+@njit(cache=True)
+def _filter_los_lower_nodes(roots0, nplane, nchild, lcont, pn, pd, low_pts, rep_pts, max_r2):
+    """Return mask of lower nodes with eye<->body hull-0 LOS to at least one platform representative."""
+    M = len(low_pts)
+    K = len(rep_pts)
+    keep = np.zeros(M, np.bool_)
+    for i in range(M):
+        lx, ly, lz = low_pts[i, 0], low_pts[i, 1], low_pts[i, 2]
+        lez = lz + EYE
+        lbz = lz + BODY
+        for j in range(K):
+            px, py, pz = rep_pts[j, 0], rep_pts[j, 1], rep_pts[j, 2]
+            dx = px - lx
+            dy = py - ly
+            if dx * dx + dy * dy > max_r2:
+                continue
+            if (_los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, lx, ly, lez, px, py, pz + BODY)
+                    or _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, px, py, pz + EYE, lx, ly, lbz)):
+                keep[i] = True
+                break
+    return keep
+
+
+@njit(cache=True)
 def _rcheck_iter(root, cplane, cchild, pn, pd, p1x, p1y, p1z, p2x, p2y, p2z):
     """Exact iterative Quake SV_RecursiveHullCheck on one clipnode tree.
     Returns (code, frac, nx, ny, nz, plane_idx):
@@ -1361,27 +1466,33 @@ def build_rj_graph(G, *, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_
 
 
 def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
-                                       min_platform_area=4096.0, approach_radius=640.0):
+                                       min_platform_area=4096.0, min_lower_area=4096.0,
+                                       approach_radius=640.0):
     """Classify upper platforms by walk-only vs. RJ-only counters and control-inversion speed.
 
-    Upper platforms are connected level patches (>= min_platform_area) on the reachable floor
-    (walk+lift or RJ-reachable) that sit >= min_height_above lower reachable floor within
-    approach_radius horizontally. For each platform, reverse multi-source Dijkstra from the
-    platform measures median/min control-inversion time from nearby lower ground with and
-    without rocket jumps.
+    Upper platforms are connected level (non-graded) patches (>= min_platform_area) on the
+    reachable floor (walk+lift or RJ-reachable) that overlook >= min_lower_area of lower
+    reachable floor (>= min_height_above below, within approach_radius horizontally, and with
+    direct hull-0 eye<->body LOS to the platform). Excluding graded cells during segmentation
+    prevents stairs and ramps from slicing into stacked fake platforms. For each platform,
+    reverse multi-source Dijkstra measures median/min control-inversion time from contesting
+    LOS-visible lower ground with and without rocket jumps.
     """
+    B = G['bsp']
     nodes = G['nodes']
     F = G['F']
     N = G['N']
     cxy = G['cxy']
     adj_walk = G['adj']
     adj_rj = rj_bundle['adjacency_rj']
+    graded = G['graded']
     R_all = G['R'] | rj_bundle['R_rj']
     reach_all = np.nonzero(R_all)[0]
     if not len(reach_all):
         return dict(platforms_total=0, walk_counterable=0, rj_only=0, uncounterable=0,
                     rj_accelerated=0, walk_inversion_median_s=None,
-                    rj_inversion_median_s=None, rj_speedup_median_s=None, platforms=[])
+                    rj_inversion_median_s=None, rj_only_inversion_median_s=None,
+                    rj_speedup_median_s=None, platforms=[])
 
     # Build reverse graphs (min-cost edge per directed pair) for fast reverse multi-source Dijkstra
     rev_walk_map = [{} for _ in range(N)]
@@ -1401,26 +1512,28 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
     rev_walk = [list(m.items()) for m in rev_walk_map]
     rev_rj = [list(m.items()) for m in rev_rj_map]
 
-    # Build undirected flat-level adjacency (walk edges with |dz| <= 8) to segment upper platforms
+    # Segment connected level (non-graded) patches so stair treads and ramps do not slice
+    # into stacked fake platforms, then absorb 1-hop same-level top-of-stair rim cells.
     flat_adj = defaultdict(list)
+    all_walk_flat = defaultdict(list)
     for u in reach_all:
         u = int(u)
         fu = F[u]
         for v, _, kind in adj_walk[u]:
-            if kind == 'walk' and R_all[v] and abs(F[v] - fu) <= 8.0:
-                flat_adj[u].append(v)
-                flat_adj[v].append(u)
+            if kind == 'walk' and R_all[v] and abs(F[v] - fu) <= 2.0:
+                all_walk_flat[u].append(v)
+                all_walk_flat[v].append(u)
+                if u not in graded and v not in graded:
+                    flat_adj[u].append(v)
+                    flat_adj[v].append(u)
 
-    all_xy = np.array([cxy(nodes[n][0], nodes[n][1]) for n in reach_all], np.float64)
-    all_z = F[reach_all]
-
-    # Segment connected level patches, keeping height spread within each patch <= 32u
     min_cells = max(1, int(math.ceil(min_platform_area / (C * C))))
+    min_lower_cells = max(1, int(math.ceil(min_lower_area / (C * C))))
     visited = set()
     raw_patches = []
     for n in reach_all:
         n = int(n)
-        if n in visited:
+        if n in visited or n in graded:
             continue
         seed_z = F[n]
         comp = []
@@ -1430,11 +1543,31 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
             u = dq.popleft()
             comp.append(u)
             for v in flat_adj[u]:
-                if v not in visited and abs(F[v] - seed_z) <= 32.0:
+                if v not in visited and abs(F[v] - seed_z) <= 8.0:
                     visited.add(v)
                     dq.append(v)
         if len(comp) >= min_cells:
             raw_patches.append(comp)
+
+    claimed = {u for comp in raw_patches for u in comp}
+    expanded_patches = []
+    for comp in raw_patches:
+        pz = float(np.median(F[comp]))
+        extra = []
+        for u in comp:
+            for v in all_walk_flat[u]:
+                if v not in claimed and abs(F[v] - pz) <= 2.0:
+                    claimed.add(v)
+                    extra.append(v)
+        expanded_patches.append(comp + extra)
+
+    all_pts = np.array(
+        [(cxy(nodes[n][0], nodes[n][1])[0], cxy(nodes[n][0], nodes[n][1])[1], F[n]) for n in reach_all],
+        np.float64,
+    )
+    all_xy = all_pts[:, :2]
+    all_z = all_pts[:, 2]
+    max_los_r2 = max(1200.0, approach_radius + 256.0) ** 2
 
     def _entry_clusters(entry_nodes):
         cells = {(nodes[n][0], nodes[n][1]) for n in entry_nodes}
@@ -1456,20 +1589,61 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
         return count
 
     platforms = []
-    for comp in raw_patches:
+    for comp in expanded_patches:
         comp_set = set(comp)
         pz = float(np.median(F[comp]))
-        xs = np.array([cxy(nodes[n][0], nodes[n][1])[0] for n in comp], np.float64)
-        ys = np.array([cxy(nodes[n][0], nodes[n][1])[1] for n in comp], np.float64)
+        pts_c = np.array(
+            [(cxy(nodes[n][0], nodes[n][1])[0], cxy(nodes[n][0], nodes[n][1])[1], F[n]) for n in comp],
+            np.float64,
+        )
+        xs = pts_c[:, 0]
+        ys = pts_c[:, 1]
         px0, px1 = float(xs.min()), float(xs.max())
         py0, py1 = float(ys.min()), float(ys.max())
 
-        # Lower ground within approach_radius of platform footprint
+        # Candidate lower ground within approach_radius of platform footprint
         dx_box = np.maximum(0.0, np.maximum(px0 - all_xy[:, 0], all_xy[:, 0] - px1))
         dy_box = np.maximum(0.0, np.maximum(py0 - all_xy[:, 1], all_xy[:, 1] - py1))
         near_mask = (all_z <= pz - min_height_above) & (dx_box * dx_box + dy_box * dy_box <= approach_radius * approach_radius)
-        lower_nodes = reach_all[near_mask]
-        if not len(lower_nodes):
+        cand_idx = np.nonzero(near_mask)[0]
+        if len(cand_idx) < min_lower_cells:
+            continue
+
+        # Pick up to 48 deterministic platform representatives (prioritizing perimeter/rim cells)
+        comp_cells = {(nodes[n][0], nodes[n][1]) for n in comp}
+        rim_buckets = {}
+        int_buckets = {}
+        for idx_c, n in enumerate(comp):
+            i, j, _ = nodes[n]
+            is_rim = any((i + di, j + dj) not in comp_cells for di in (-1, 0, 1) for dj in (-1, 0, 1) if di or dj)
+            if is_rim:
+                bk = (i // 2, j // 2)
+                if bk not in rim_buckets:
+                    rim_buckets[bk] = pts_c[idx_c]
+            else:
+                bk = (i // 4, j // 4)
+                if bk not in int_buckets:
+                    int_buckets[bk] = pts_c[idx_c]
+        reps = [rim_buckets[k] for k in sorted(rim_buckets)]
+        if len(reps) > 48:
+            step = len(reps) / 48.0
+            reps = [reps[int(k * step)] for k in range(48)]
+        if len(reps) < 48 and int_buckets:
+            ints = [int_buckets[k] for k in sorted(int_buckets)]
+            need = 48 - len(reps)
+            if len(ints) > need:
+                step = len(ints) / need
+                ints = [ints[int(k * step)] for k in range(need)]
+            reps.extend(ints)
+        rep_pts = np.array(reps, np.float64)
+
+        # Restrict lower ground to nodes with hull-0 eye<->body LOS to the platform
+        keep = _filter_los_lower_nodes(
+            G['roots0'], B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+            all_pts[cand_idx], rep_pts, max_los_r2,
+        )
+        lower_nodes = reach_all[cand_idx[keep]]
+        if len(lower_nodes) < min_lower_cells:
             continue
 
         dist_walk = _multi_source_dijkstra(rev_walk, comp)
@@ -1499,7 +1673,7 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
         rj_entry_nodes = set()
         for v in comp:
             for u, _ in rev_walk[v]:
-                if u not in comp_set and F[u] <= pz - 16.0:
+                if u not in comp_set and F[u] <= pz - 4.0:
                     walk_entry_nodes.add(v)
             for u, _ in rev_rj[v]:
                 if u not in comp_set and F[u] <= pz - JUMP:
@@ -1528,6 +1702,8 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
             z=round(pz),
             area_k=round(len(comp) * C * C / 1000.0, 2),
             cells=len(comp),
+            contesting_lower_area_k=round(len(lower_nodes) * C * C / 1000.0, 2),
+            lower_los_share=round(len(lower_nodes) / len(cand_idx), 3),
             counter_type=ctype,
             walk_reachable_share=round(len(w_costs) / len(lower_nodes), 3),
             rj_reachable_share=round(len(r_costs_all) / len(lower_nodes), 3),
@@ -2073,7 +2249,7 @@ def rj_report(res):
           f"RJ-only floor {rjr['rj_only_floor_area_k']}k ({int(round(100 * rjr['rj_only_floor_share']))}%)")
     if res.get('plats'):
         print(f"   func_plat lifts modeled in base graph: {res['plats']}")
-    print(f"   high-ground platforms (>=64u above nearby floor): {hgc['platforms_total']} total "
+    print(f"   high-ground platforms (>=64u above LOS-visible lower floor): {hgc['platforms_total']} total "
           f"({hgc['walk_counterable']} walk-counterable, {hgc['rj_accelerated']} RJ-accelerated, "
           f"{hgc['rj_only']} RJ-only, {hgc['uncounterable']} uncounterable)")
     if hgc['walk_inversion_median_s'] is not None or hgc['rj_inversion_median_s'] is not None:

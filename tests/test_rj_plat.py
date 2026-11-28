@@ -514,6 +514,43 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
             self.assertEqual(ip_data['maps'][0]['rj_shortcuts']['rj_config']['health_cost'], 0.0)
             self.assertEqual(ip_data['maps'][0]['rj_shortcuts']['rj_config']['max_horiz'], 160.0)
 
+    def test_high_ground_counterability_requires_los_and_skips_stair_treads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Wide 128u staircase with 32u-deep treads (each 4.10k = 16 cells) up to one balcony:
+            #    must report only the 1 true upper balcony, NOT stacked fake platforms per stair tread.
+            stairs_bsp = pathlib.Path(tmp) / 'wide_stairs.bsp'
+            boxes = [(0.0, 0.0, 0.0, 160.0, 384.0, 128.0)]
+            for step in range(1, 8):
+                x1 = 384.0 - (step - 1) * 32.0
+                x0 = x1 - 32.0
+                boxes.append((x0, 0.0, 0.0, x1, 128.0, step * 16.0))
+            _write_synthetic_bsp(
+                stairs_bsp,
+                room=(0.0, 0.0, 0.0, 512.0, 384.0, 320.0),
+                world_boxes=boxes,
+                spawns=[(448, 256, 24)],
+            )
+            res_st = vprofile.profile(str(stairs_bsp), rj=True, rj_health_cost=0.0)
+            hgc_st = res_st['high_ground_counterability']
+            self.assertEqual(hgc_st['platforms_total'], 1, hgc_st['platforms'])
+            self.assertEqual(hgc_st['platforms'][0]['z'], 128)
+            self.assertGreaterEqual(hgc_st['platforms'][0]['walk_entries'], 1)
+
+            # 2. Enclosed upper room separated by a full-height solid wall from a lower room:
+            #    zero hull-0 LOS between upper and lower -> must NOT report as a high-ground platform.
+            walled_bsp = pathlib.Path(tmp) / 'walled_upper.bsp'
+            _write_synthetic_bsp(
+                walled_bsp,
+                room=(0.0, 0.0, 0.0, 512.0, 384.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 224.0, 384.0, 128.0),    # upper floor at z=128 (x=0..224)
+                    (224.0, 0.0, 0.0, 256.0, 384.0, 320.0),  # full-height solid wall blocking LOS
+                ],
+                spawns=[(112, 192, 152), (384, 192, 24)],
+            )
+            res_w = vprofile.profile(str(walled_bsp), rj=True, rj_health_cost=0.0)
+            self.assertEqual(res_w['high_ground_counterability']['platforms_total'], 0)
+
 
 if __name__ == '__main__':
     unittest.main()
