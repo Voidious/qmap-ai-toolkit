@@ -37,6 +37,10 @@ class TestMechanics(unittest.TestCase):
             source, _, _ = _build_and_dump(template, temporary)
             faces, *_ = texcheck.map_data(source)
             self.assertTrue(all(not face.shifts.any() for face in faces if face.texture.startswith('*')))
+            report = texcheck.audit(source, wad_paths=[])
+            self.assertFalse(any(finding['code'] == 'wall-u-phase' and
+                                 all(face['texture'] == 'bk_trim' for face in finding.get('faces', []))
+                                 for finding in report['findings']))
 
     def test_gate_curtain_is_inside_frame_and_trigger_stays_in_front_of_wall(self):
         for side in ('-x', '+x', '-y', '+y'):

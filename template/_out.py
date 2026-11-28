@@ -117,7 +117,7 @@ def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1):
             f' {tex} [ {U[0]:.6f} {U[1]:.6f} {U[2]:.6f} {uoff:.3f} ] [ {V[0]:.6f} {V[1]:.6f} {V[2]:.6f} {voff:.3f} ] 0 {su:.6f} {sv:.6f}')
 
 
-def profile_brush(points, axis, normal0, normal1, tex, local=True):
+def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bounds=None):
     """Convex CCW (across, Z) extrusion, with per-face local texture anchors by default."""
     def point(across, normal, height):
         return (across, normal, height) if axis == 'x' else (normal, across, height)
@@ -125,6 +125,8 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True):
     vertices = [point(across, normal, height) for across, height in points for normal in (normal0, normal1)]
     lower = [min(vertex[coordinate] for vertex in vertices) for coordinate in range(3)]
     upper = [max(vertex[coordinate] for vertex in vertices) for coordinate in range(3)]
+    if texture_bounds is not None:
+        lower, upper = texture_bounds
 
     def face(normal, position):
         if not local:
@@ -1118,9 +1120,12 @@ def write_map(path):
             [(16, height), (32, height - 16), (48, height - 16), (16, height + 16)],
         ]
         frame_depth = 8 if fixture['recess'] else 16
+        normal0, normal1 = sorted((wall, wall - sign * frame_depth))
+        texture_bounds = (((along - 48, normal0, floor), (along + 48, normal1, floor + height + 16)) if axis == 'x' else
+                          ((normal0, along - 48, floor), (normal1, along + 48, floor + height + 16)))
         for profile in frame_profiles:
             fixture_frames.append(profile_brush([(along + across, floor + vertical) for across, vertical in profile],
-                                                axis, min(wall, wall - sign * frame_depth), max(wall, wall - sign * frame_depth), fixture['frame']))
+                                                axis, normal0, normal1, fixture['frame'], texture_bounds=texture_bounds))
     if fixture_frames:
         parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(fixture_frames)))
     for mover in MOVERS:
