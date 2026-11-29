@@ -776,8 +776,18 @@ inlay((120, -72, 160, 8), 48, 'bk_stand', sym=False)      # half of the crate to
 inlay((128, 56, 184, 128), 8, 'bk_stand', sym=False)      # all of the pad's cells, one edge short of it
 inlay((-8, -72, 72, 8), 16, 'bk_stand', sym=False)        # the stand wholly inside: inlaid
 """
-        _, mp, _ = self._build(whole, 'own')
-        _, mp0, _ = self._build(whole.replace('inlay(', '#inlay('), 'own_plain')
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            _, mp, _ = self._build(whole, 'own')
+            _, mp0, _ = self._build(whole.replace('inlay(', '#inlay('), 'own_plain')
+        # the build names each inlay that overlaps an own-corner block without covering it, once
+        self.assertEqual([ln for ln in err.getvalue().splitlines() if ln.startswith('note:')], [
+            'note: inlay((120, -72, 160, 8), z=48) overlaps a crate block (128, -64, 192, 0) at z=48 '
+            'without covering it: that top is left un-inlaid (it is textured from its own corner, '
+            'so it takes an inlay whole or not at all)',
+            'note: inlay((128, 56, 184, 128), z=8) overlaps a pad block (128, 64, 192, 128) at z=8 '
+            'without covering it: that top is left un-inlaid (it is textured from its own corner, '
+            'so it takes an inlay whole or not at all)'])
         bs, bs0 = _map_brushes(mp), _map_brushes(mp0)
         for (x0, y0, x1, y1), z in (((128, -64, 192, 0), 48), ((0, -64, 64, 0), 16), ((128, 64, 192, 128), 8)):
             rect = (x0, y0, x1, y1)

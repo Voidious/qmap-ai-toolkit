@@ -1000,6 +1000,7 @@ def _merge(cs, facemap):
 
 def brushes():
     groups, facemaps = {}, {}
+    _inlay_notes = set()
     # 'diag' is the never-written stand-in of prisms and floor-reaching buttresses: a cell only
     # partly overlapped by one keeps a walkable sliver of floor, so the stand-in must not hide
     # that floor top (the prism brush simply buries the skin where it really is solid)
@@ -1009,12 +1010,21 @@ def brushes():
         x, y = XMIN + i * C, YMIN + j * C
         own = _own_corner(kind)
         box = _own_rect(i, j, a, b, kind) if own and (FLOOR_DECALS or CEIL_DECALS) else (x, y, x + C, y + C)
-        for x0, y0, x1, y1, z, t in FLOOR_DECALS:   # (an off-grid edge: _split_offgrid_decals)
-            if x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1 and b == z and kind != 'sky':
-                top = t
-        for x0, y0, x1, y1, z, t in CEIL_DECALS:
-            if x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1 and a == z and kind != 'sky':
-                bot = t
+        for ceiling, decals, at in ((False, FLOOR_DECALS, b), (True, CEIL_DECALS, a)):
+            for x0, y0, x1, y1, z, t in decals:   # (an off-grid edge: _split_offgrid_decals)
+                if at != z or kind == 'sky':
+                    continue
+                if x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1:
+                    if ceiling:
+                        bot = t
+                    else:
+                        top = t
+                elif own and x0 < box[2] and box[0] < x1 and y0 < box[3] and box[1] < y1 and (kind, box, z, t) not in _inlay_notes:
+                    _inlay_notes.add((kind, box, z, t))
+                    print(f'note: inlay({(x0, y0, x1, y1)}, z={z}{", ceiling" if ceiling else ""}) overlaps a '
+                          f'{kind} block {box} at z={z} without covering it: that top is left un-inlaid '
+                          f'(it is textured from its own corner, so it takes an inlay whole or not at all)',
+                          file=sys.stderr)
         if kind in ('crate', 'pillar', 'pbase', 'pcap'):
             parts = [(a, b, True)]            # free-standing blocks share the floor light minimum (no black sides)
         elif b in floor_at[i][j] and b - a > FLOOR_SKIN:
