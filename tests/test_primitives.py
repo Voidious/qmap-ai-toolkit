@@ -412,7 +412,7 @@ spawn(192, 0, 64, 180, 's2', sym=False)
                     self.assertNotIn('bk_trim', texs)
                     self.assertEqual(len(rib_brushes), 0)
                     self.assertEqual(len(torch_list), 0)
-                    self.assertEqual(ns['wall_anchor']('hall'), 0)
+                    self.assertEqual(ns['wall_anchor']('hall'), 32)
 
                 report = texcheck.audit(mp, wad_paths=[])
                 bad_codes = [f for f in report['findings'] if f['code'] in ('illusionary-contents', 'sky-overlap')]
@@ -523,6 +523,26 @@ spawn(-192, 0, 0, 0, 's1', sym=False)
             for pr, _pz in ns_demo['perches']:
                 self.assertFalse(pr[0] < x1 and pr[2] > x0 and pr[1] < y1 and pr[3] > y0,
                                  f'demo rib {(x0, y0, x1, y1)} overlapped perch {pr}')
+
+    def test_courtyard_coplanar_wall_with_banded_passes_texcheck_course_alignment(self):
+        from test_texcheck import write_wad
+        layout = """
+carve((-256, -192, 0, 192), 0, 256, 'hall', sym=False, grammar='banded')
+carve((0, -192, 256, 192), 0, 256, 'yard', sym=False, grammar='courtyard')
+ZONE_OF['yard'] = ZONE_OF['hall']
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(128, 0, 0, 180, 's2', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        self.assertEqual(ns['wall_anchor']('hall'), ns['wall_anchor']('yard'))
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns, td, 'coplanar_yard')
+            texs = {name: (128, 128) for name in self._face_textures(mp)}
+            wad_path = pathlib.Path(td) / 'mymap_b1.wad'
+            write_wad(wad_path, texs)
+            z = ns['zone']('hall')
+            report = texcheck.audit(mp, wad_paths=(str(wad_path),), wall_textures=(f'bk_{z}_wall',))
+            self.assertEqual(report['findings'], [], f'coplanar courtyard/banded findings: {report["findings"]}')
 
 
 class TestTemplateDemoAllSymmetryModes(unittest.TestCase):

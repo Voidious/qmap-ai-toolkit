@@ -184,8 +184,10 @@ def effective_trim_z(th, f, c):
 
 
 def wall_anchor(th):
-    """One course origin for lower/upper walls, custom strips, ramps, and prisms."""
-    return ZONE_FLOOR.get(th, 0) + wall_grammar(th)['base_h']
+    """One course origin for lower/upper walls, custom strips, ramps, and prisms.
+    Kept at ZONE_FLOOR + 32 across all wall grammars so coplanar walls sharing a
+    texture between e.g. 'courtyard' (base_h=0) and 'banded' never shift V phase."""
+    return ZONE_FLOOR.get(th, 0) + 32
 
 
 def band_role(n, mid):
