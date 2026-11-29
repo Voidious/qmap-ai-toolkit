@@ -906,12 +906,15 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   uniformly medium-bright room (`p10=70, p90=85`, mean `78`) and a crisp, dramatic room
   (`p10=25, p90=135`, mean `78`) report the exact same mean brightness, yet the first looks
   washed-out and featureless while the second gives players instant depth and silhouette contrast.
-  `render.py` and `views.py` report full Rec.601 luminance percentiles (`p05/p10/p50/p90/p95`),
+  `render.py` and `views.py` report non-sky Rec.601 luminance percentiles (`p05/p10/p50/p90/p95`),
   dynamic range (`p90 - p10` and `p90/p10` ratio), camera-to-camera mean spread across rooms, and
-  visible walkable-floor shadow percentiles (`floor p05`, `dark<12%`), flagging `[FLAT]`
-  (compressed spread), `[WASHED-OUT]` (elevated shadow floor with no dark accents), and
-  `[DARK-FLOOR]` (unreadable pitch-black floor pockets with `floor p05 < 6` or `>= 5%` crushed
-  floor pixels).
+  gamma/texture-independent **lightmap** contrast and walkable-floor shadow percentiles
+  (`lm range`, `floor lm p05`, `lm<4%`). Flags are calibrated strictly outside the 15-map classic
+  QW spawn-eye envelope in `gallery/profiles/render_refs.json` (0/105 classic false positives):
+  `[FLAT]` (compressed lightmap spread, `lm_range < 30` and ratio `< 1.4x`), `[WASHED-OUT]`
+  (elevated lightmap shadow floor `lm_p10 >= 150`, `lm_mean >= 180`), and `[SHADOW-FLOOR]`
+  (unreadable near-black floor lightmap pockets `floor_lm_p05 < 3` or `>= 6%` `< 4` — distinct
+  from `texcheck.py`'s compiled-BSP `dark-floor` check at `lightmap <= 0`).
 * **Build pools of light, not uniform grids.** Don't blanket every room with identical
   `room_lamps(..., step=256)` brightness. Anchor stronger pools over combat hubs, item stands,
   stairs, and junctions while letting peripheral walls, ceiling vaults, and recessed corners drop

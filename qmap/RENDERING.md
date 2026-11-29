@@ -61,25 +61,43 @@ views), and per-build aggregates (`summary`).
 
 Mean brightness alone cannot tell a flat, uniformly lit room apart from a
 high-contrast space with crisp pools and shadows. Both `render.py` and
-`views.py` (`view_sheet.py`) compute Rec.601 luminance statistics over visible
-non-sky surfaces:
+`views.py` (`view_sheet.py`) compute surface luminance statistics on a single
+consistent basis (visible non-sky hits) plus raw lightmap luminance (`0..255`
+scale, independent of client `--gamma`/`--contrast` and dark texture detail):
 
-- **Percentiles & dynamic range**: `p05`, `p10`, `p50`, `p90`, `p95`, dynamic
-  range `range_p90_p10` (`p90 - p10`), `contrast_ratio` (`(p90 + 1) / (p10 + 1)`),
-  and relative spread `rel_range` (`(p90 - p10) / max(p50, 1)`), plus
-  `camera_mean_spread` across safe cameras on a sheet.
-- **Visible floor shadow percentiles**: pixels belonging to non-sky upward-facing
-  walkable faces (`normal_z >= 0.7`) report `floor_share`, `floor_p05`,
-  `floor_p10`, `floor_p50`, `floor_p90`, `floor_dark_share` (`< 12`), and
-  `floor_crushed_share` (`< 6`).
-- **Advisory flags** (shown on tile captions, CLI stdout, and JSON `flags`):
-  - `flat`: compressed lighting spread (`mean >= 20`, `rel_range < 0.40`, and
-    `contrast_ratio < 1.50`).
-  - `washed-out`: elevated shadow floor (`p10 >= 95` and `mean >= 135`).
-  - `dark-floor`: visible walkable floor (`floor_share >= 2%`) with unreadable
-    pitch-black pockets (`floor_p05 < 6` or `floor_crushed_share >= 5%`).
-  - `crushed-shadows`: fallback when no walkable floor is in frame and `>= 20%`
-    of pixels are `< 6` (or `mean < 12` and `p90 < 30`).
+- **Textured surface percentiles & dynamic range**: `mean`, `p05`, `p10`,
+  `p50`, `p90`, `p95`, dynamic range `range_p90_p10` (`p90 - p10`),
+  `contrast_ratio` (`(p90 + 1) / (p10 + 1)`), and `rel_range`
+  (`(p90 - p10) / max(p50, 1)`) over non-sky hit pixels (`image_mean` records
+  the whole-frame Rec.601 mean), plus `camera_mean_spread` across safe cameras
+  on a sheet.
+- **Lightmap contrast & visible floor shadows**: `render(..., return_meta=True)`
+  records per-pixel interpolated lightmap luminance (`lightmap_lum`, fullbright
+  pixels treated as `255`, liquids excluded from non-sky lightmap contrast),
+  reporting `lm_mean`, `lm_p10/p50/p90`, `lm_range`, `lm_contrast_ratio`, and
+  visible walkable-floor (`normal_z >= 0.7`, non-sky, non-liquid) metrics
+  `floor_share`, `floor_p05/p10/p25/p50/p90`, `floor_lm_p05/p10/p25/p50/p90`,
+  and `floor_lm_dark_share` (fraction of visible floor pixels with lightmap
+  `< 4`). Measuring floor shadows on the lightmap avoids false alarms from
+  dark grout lines or stone seams.
+- **Classic-calibrated advisory flags** (calibrated strictly outside the 15-map
+  classic QuakeWorld spawn-eye envelope in `gallery/profiles/render_refs.json`,
+  105 safe views, 0/105 false positives; shown on tile captions, CLI stdout,
+  and JSON `flags`):
+  - `flat`: compressed lightmap spread (`lm_mean >= 20`, `lm_range < 30`, and
+    `lm_contrast_ratio < 1.40`) — catches uniformly lit rooms even with busy
+    wall textures.
+  - `washed-out`: elevated lightmap shadow floor (`lm_p10 >= 150` and
+    `lm_mean >= 180`).
+  - `shadow-floor`: visible walkable floor (`floor_share >= 2%`) with
+    unreadable near-black lightmap pockets (`floor_lm_p05 < 3` or
+    `floor_lm_dark_share >= 6%`). Named `shadow-floor` to stay distinct from
+    `texcheck.py`'s compiled-BSP `dark-floor` check (`lightmap <= 0`).
+  - `crushed-shadows`: fallback when no walkable floor is in frame and
+    `>= 25%` of visible non-sky pixels have lightmap `< 4` (or `lm_mean < 12`
+    and `lm_p90 < 30`).
+  - Standalone image-only `brightness_stats(image)` calls (without
+    `lightmap_lum`) fall back to Rec.601 pixel thresholds.
 
 ## Client response and calibration
 

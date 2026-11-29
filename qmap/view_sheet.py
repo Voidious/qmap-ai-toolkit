@@ -19,12 +19,14 @@ from render import (
 
 
 def summarize_build_brightness(entries):
-    """Aggregate per-camera brightness, dynamic range, and floor shadow stats for one build."""
+    """Aggregate per-camera brightness, lightmap contrast, and floor shadow stats for one build."""
     valid = [entry for entry in entries if entry is not None]
     if not valid:
         return None
     means = [entry['mean'] for entry in valid]
+    lm_valid = [entry for entry in valid if entry.get('lm_range') is not None]
     floor_valid = [entry for entry in valid if entry.get('floor_p05') is not None and (entry.get('floor_share') or 0) >= 0.02]
+    floor_lm_valid = [entry for entry in floor_valid if entry.get('floor_lm_p05') is not None]
     flagged = [
         {'camera': idx, 'flags': list(entry['flags'])}
         for idx, entry in enumerate(entries)
@@ -45,9 +47,13 @@ def summarize_build_brightness(entries):
         'p95': round(float(np.median([entry['p95'] for entry in valid])), 2),
         'range_p90_p10': round(float(np.median([entry['range_p90_p10'] for entry in valid])), 2),
         'contrast_ratio': round(float(np.median([entry['contrast_ratio'] for entry in valid])), 2),
+        'lm_range': round(float(np.median([entry['lm_range'] for entry in lm_valid])), 2) if lm_valid else None,
+        'lm_contrast_ratio': round(float(np.median([entry['lm_contrast_ratio'] for entry in lm_valid])), 2) if lm_valid else None,
         'floor_p05_min': round(float(min(entry['floor_p05'] for entry in floor_valid)), 2) if floor_valid else None,
         'floor_p10_min': round(float(min(entry['floor_p10'] for entry in floor_valid)), 2) if floor_valid else None,
         'floor_dark_share_max': round(float(max(entry['floor_dark_share'] for entry in floor_valid)), 4) if floor_valid else None,
+        'floor_lm_p05_min': round(float(min(entry['floor_lm_p05'] for entry in floor_lm_valid)), 2) if floor_lm_valid else None,
+        'floor_lm_dark_share_max': round(float(max(entry['floor_lm_dark_share'] for entry in floor_lm_valid)), 4) if floor_lm_valid else None,
         'flagged_cameras': flagged,
     }
     return summary
@@ -148,8 +154,13 @@ def make_sheet(bsp, out, cameras, *, before=None, fov=105, width=640, height=360
             if issues:
                 detail = 'UNSAFE CAMERA: ' + issues[0]
             else:
-                flr_part = f"  flr p05 {stats['floor_p05']:.0f}" if stats['floor_p05'] is not None else ''
-                detail = (f"mean {mean:.1f}  p05/10/50/90 {stats['p05']:.0f}/{stats['p10']:.0f}/"
+                if stats.get('floor_lm_p05') is not None:
+                    flr_part = f"  flr lm05 {stats['floor_lm_p05']:.0f}"
+                elif stats['floor_p05'] is not None:
+                    flr_part = f"  flr p05 {stats['floor_p05']:.0f}"
+                else:
+                    flr_part = ''
+                detail = (f"mean {stats['mean']:.1f}  p05/10/50/90 {stats['p05']:.0f}/{stats['p10']:.0f}/"
                           f"{stats['p50']:.0f}/{stats['p90']:.0f}  rng {stats['range_p90_p10']:.0f}"
                           f"{flr_part}  yaw {yaw:g}, pitch {pitch:g}")
             caption_draw.text((6, 22), detail, fill=(255, 220, 80))
@@ -163,11 +174,17 @@ def make_sheet(bsp, out, cameras, *, before=None, fov=105, width=640, height=360
         mean_str = f'{np.mean(valid):.1f}' if valid else 'n/a'
         print(f'{build.path.name}: mean brightness {mean_str} ({len(valid)}/{len(cameras)} safe cameras); {build.lighting}')
         if summary is not None:
-            flr_str = (f"; floor min p05 {summary['floor_p05_min']:.1f}, max dark<12 {summary['floor_dark_share_max'] * 100:.1f}%"
-                       if summary['floor_p05_min'] is not None else '')
+            lm_str = (f", lm range {summary['lm_range']:.1f} ({summary['lm_contrast_ratio']:.1f}x)"
+                      if summary.get('lm_range') is not None else '')
+            if summary.get('floor_lm_p05_min') is not None:
+                flr_str = f"; floor min lm05 {summary['floor_lm_p05_min']:.1f}, max lm<4 {summary['floor_lm_dark_share_max'] * 100:.1f}%"
+            elif summary['floor_p05_min'] is not None:
+                flr_str = f"; floor min p05 {summary['floor_p05_min']:.1f}, max dark<12 {summary['floor_dark_share_max'] * 100:.1f}%"
+            else:
+                flr_str = ''
             print(f"  contrast: p05/p10/p50/p90/p95 {summary['p05']:.0f}/{summary['p10']:.0f}/"
                   f"{summary['p50']:.0f}/{summary['p90']:.0f}/{summary['p95']:.0f}, "
-                  f"range {summary['range_p90_p10']:.1f} ({summary['contrast_ratio']:.1f}x), "
+                  f"range {summary['range_p90_p10']:.1f} ({summary['contrast_ratio']:.1f}x){lm_str}, "
                   f"cam spread {summary['camera_mean_spread']:.1f}{flr_str}")
             if summary['flagged_cameras']:
                 flagged_str = ', '.join(

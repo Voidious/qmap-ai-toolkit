@@ -406,13 +406,14 @@ class TestViewSheet(RendererFixture):
             with self.assertRaises(ValueError):
                 view_sheet.camera_list(cameras)
 
-    def test_brightness_stats_flags_flat_washed_out_dark_floor_and_healthy_contrast(self):
+    def test_brightness_stats_flags_flat_washed_out_shadow_floor_and_healthy_contrast(self):
         flat = np.full((64, 64, 3), 78, dtype=np.uint8)
         s_flat = render.brightness_stats(flat)
         self.assertIn('flat', s_flat['flags'])
         self.assertNotIn('washed-out', s_flat['flags'])
-        self.assertNotIn('dark-floor', s_flat['flags'])
+        self.assertNotIn('shadow-floor', s_flat['flags'])
         self.assertEqual(s_flat['range_p90_p10'], 0.0)
+        self.assertEqual(s_flat['mean'], s_flat['image_mean'])
 
         washed = np.full((64, 64, 3), 155, dtype=np.uint8)
         s_washed = render.brightness_stats(washed)
@@ -434,18 +435,36 @@ class TestViewSheet(RendererFixture):
         grad_dark = grad.copy()
         grad_dark[32:40, :32, :] = 0
         s_dark = render.brightness_stats(grad_dark, floor_mask=floor_mask)
-        self.assertIn('dark-floor', s_dark['flags'])
+        self.assertIn('shadow-floor', s_dark['flags'])
         self.assertEqual(s_dark['floor_p05'], 0.0)
-        self.assertGreaterEqual(s_dark['floor_crushed_share'], 0.05)
+        self.assertGreaterEqual(s_dark['floor_crushed_share'], 0.06)
 
-        # Bright sky pixels excluded from interior contrast so a flat room with skylight still flags 'flat'
+        # Unified non-sky sample basis: bright sky pixels are excluded from mean and percentiles
         with_sky = flat.copy()
         sky_mask = np.zeros((64, 64), dtype=bool)
         sky_mask[:16, :] = True
         with_sky[sky_mask] = 240
         s_sky = render.brightness_stats(with_sky, sky_mask=sky_mask)
         self.assertIn('flat', s_sky['flags'])
+        self.assertEqual(s_sky['mean'], 78.0)
+        self.assertGreater(s_sky['image_mean'], 110.0)
         self.assertAlmostEqual(s_sky['sky_share'], 0.25, places=3)
+
+        # Lightmap-based checks:
+        # 1) Dark floor texture grout on a well-lit floor lightmap must NOT trigger shadow-floor
+        lm_healthy = np.broadcast_to(np.linspace(30.0, 160.0, 64)[None, :], (64, 64)).copy()
+        s_grout = render.brightness_stats(grad_dark, floor_mask=floor_mask, lightmap_lum=lm_healthy)
+        self.assertEqual(s_grout['flags'], [])
+        self.assertGreater(s_grout['floor_lm_p05'], 25.0)
+        # 2) Uniform flat lightmap triggers 'flat' even when the textured image has wide albedo range
+        lm_flat = np.full((64, 64), 95.0, dtype=np.float32)
+        s_lm_flat = render.brightness_stats(grad, floor_mask=floor_mask, lightmap_lum=lm_flat)
+        self.assertIn('flat', s_lm_flat['flags'])
+        self.assertEqual(s_lm_flat['lm_range'], 0.0)
+        # 3) Over-lit lightmap triggers 'washed-out'
+        lm_washed = np.full((64, 64), 195.0, dtype=np.float32)
+        s_lm_washed = render.brightness_stats(grad, floor_mask=floor_mask, lightmap_lum=lm_washed)
+        self.assertIn('washed-out', s_lm_washed['flags'])
 
     def test_render_meta_floor_mask_and_sheet_contrast_report(self):
         # Build a 2-face BSP: a vertical bright wall (x=0) and a horizontal dark floor (z=-16)
@@ -483,10 +502,19 @@ class TestViewSheet(RendererFixture):
         bsp = render.BSP(bsp_path)
         image, meta = render.render(bsp, (32, 0, 8), 180, 20, 90, 48, 36, return_meta=True)
         self.assertGreater(meta['floor_mask'].mean(), 0.2)
+        self.assertIn('lightmap_lum', meta)
         stats = render.brightness_stats(image, **meta)
-        self.assertIn('dark-floor', stats['flags'])
-        self.assertEqual(stats['floor_p05'], 0.0)
+        self.assertIn('shadow-floor', stats['flags'])
+        self.assertEqual(stats['floor_lm_p05'], 0.0)
         self.assertGreater(stats['p90'], 20.0)
+
+        # Lightmap metrics & flags remain invariant across client gamma/contrast settings
+        image_ez, meta_ez = render.render(bsp, (32, 0, 8), 180, 20, 90, 48, 36,
+                                          gamma=0.5, contrast=1.2, return_meta=True)
+        stats_ez = render.brightness_stats(image_ez, **meta_ez)
+        self.assertEqual(stats_ez['floor_lm_p05'], stats['floor_lm_p05'])
+        self.assertEqual(stats_ez['lm_range'], stats['lm_range'])
+        self.assertEqual(stats_ez['flags'], stats['flags'])
 
         # Verify view_sheet report JSON and stdout summary lines
         out_png = Path(self.temp.name) / 'sheet.png'
@@ -496,11 +524,31 @@ class TestViewSheet(RendererFixture):
                                            width=48, height=36, fov=90)
         text = stdout.getvalue()
         self.assertIn('contrast:', text)
-        self.assertIn('floor min p05', text)
-        self.assertIn('lighting flags: cam 0 (dark-floor)', text)
-        self.assertEqual(report['summary'][0]['floor_p05_min'], 0.0)
-        self.assertEqual(report['summary'][0]['flagged_cameras'], [{'camera': 0, 'flags': ['dark-floor']}])
-        self.assertIn('dark-floor', report['brightness'][0][0]['flags'])
+        self.assertIn('floor min lm05', text)
+        self.assertIn('lighting flags: cam 0 (shadow-floor)', text)
+        self.assertEqual(report['summary'][0]['floor_lm_p05_min'], 0.0)
+        self.assertEqual(report['summary'][0]['flagged_cameras'], [{'camera': 0, 'flags': ['shadow-floor']}])
+        self.assertIn('shadow-floor', report['brightness'][0][0]['flags'])
+
+    def test_render_refs_classic_calibration_schema_and_zero_false_positives(self):
+        refs_path = ROOT / 'gallery' / 'profiles' / 'render_refs.json'
+        combat_path = ROOT / 'gallery' / 'profiles' / 'combat_refs.json'
+        refs = json.loads(refs_path.read_text(encoding='utf-8'))
+        combat = json.loads(combat_path.read_text(encoding='utf-8'))
+        # Same 15 classic QW maps as combat_refs.json (no custom/gallery maps)
+        self.assertEqual([r['map'] for r in refs], [r['map'] for r in combat])
+        self.assertEqual(len(refs), 15)
+        t = render.RENDER_FLAG_THRESHOLDS
+        for row in refs:
+            self.assertGreater(row['cameras'], 0)
+            self.assertGreater(row['floor_cameras'], 0)
+            self.assertEqual(row['flagged_cameras'], 0, f"{row['map']} had unexpected flags")
+            m = row['metrics']
+            # Every calibrated threshold sits strictly outside the classic envelope
+            self.assertGreater(m['lm_range_min'], t['flat_lm_range_max'], row['map'])
+            self.assertLess(m['lm_p10_max'], t['washed_lm_p10_min'], row['map'])
+            self.assertGreater(m['floor_lm_p05_min'], t['shadow_floor_lm_p05_max'], row['map'])
+            self.assertLess(m['floor_lm_dark_share_max'], t['shadow_floor_lm_dark_share_min'], row['map'])
 
 
 if __name__ == '__main__':
