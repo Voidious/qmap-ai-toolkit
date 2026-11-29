@@ -99,6 +99,104 @@ scale, independent of client `--gamma`/`--contrast` and dark texture detail):
   - Standalone image-only `brightness_stats(image)` calls (without
     `lightmap_lum`) fall back to Rec.601 pixel thresholds.
 
+### Recalibrating `render_refs.json`
+
+`gallery/profiles/render_refs.json` summarizes the same 15 classic QuakeWorld
+maps as `gallery/profiles/combat_refs.json`. Each map is sampled from every
+safe `info_player_deathmatch` spawn at eye height `origin_z + 22`, facing the
+spawn's `angle` (`pitch 0`), `105°` horizontal FOV, `320×180`, monochrome BSP
+lighting (`use_lit=False`), `gamma=1`, `contrast=1`, `lightmode=1` (unsafe
+spawn cameras skipped via `render.check_camera()`).
+
+If a renderer or lightmap-scaling change shifts these metrics, regenerate
+`gallery/profiles/render_refs.json` from a local directory containing the 15
+classic `.bsp` files:
+
+```bash
+python3 - <<'EOF' /path/to/classic-bsps
+import json, pathlib, re, struct, sys
+import numpy as np
+sys.path.insert(0, 'qmap')
+import render
+
+bsp_dir = pathlib.Path(sys.argv[1])
+by_name = {p.stem.lower(): p for p in bsp_dir.iterdir()
+           if p.is_file() and p.suffix.lower() == '.bsp'}
+pools = [
+    ('duel',  ['aerowalk', 'dapak12', 'naked3', 'naked4', 'ztndm3']),
+    ('large', ['skull', 'bravado', 'spinev2', 'ultrav', 'schloss',
+               'cmt4', 'dm3', 'e2m2tdm', 'cmt3', 'e1m2']),
+]
+
+def dm_spawns(bsp_path):
+    raw = bsp_path.read_bytes()
+    off, length = struct.unpack_from('<ii', raw, 4)
+    ents = raw[off:off + length].decode('latin1')
+    out = []
+    for blk in re.findall(r'\{([^}]*)\}', ents):
+        kv = dict(re.findall(r'"([^"]*)"\s*"([^"]*)"', blk))
+        if kv.get('classname') == 'info_player_deathmatch' and 'origin' in kv:
+            x, y, z = [float(v) for v in kv['origin'].split()]
+            out.append(((x, y, z + 22.0), float(kv.get('angle', 0.0))))
+    return out
+
+rows = []
+for pool, names in pools:
+    for name in names:
+        p = by_name[name]
+        bsp = render.BSP(p, use_lit=False)
+        views = []
+        for eye, yaw in dm_spawns(p):
+            if render.check_camera(bsp, eye, yaw, 0.0, 105.0, 320, 180):
+                continue
+            img, meta = render.render(bsp, eye, yaw, 0.0, 105.0, 320, 180,
+                                      gamma=1.0, contrast=1.0, lightmode=1,
+                                      camera_check='off', return_meta=True)
+            views.append(render.brightness_stats(img, **meta))
+        fl = [v for v in views
+              if (v['floor_share'] or 0.0) >= render.RENDER_FLAG_THRESHOLDS['shadow_floor_share_min']]
+        med = lambda k: round(float(np.median([v[k] for v in views])), 2)
+        rows.append({
+            'map': name, 'pool': pool,
+            'cameras': len(views), 'floor_cameras': len(fl),
+            'flagged_cameras': sum(1 for v in views if v['flags']),
+            'metrics': {
+                'mean_median': med('mean'),
+                'p10_median': med('p10'),
+                'p50_median': med('p50'),
+                'p90_median': med('p90'),
+                'range_p90_p10_median': med('range_p90_p10'),
+                'contrast_ratio_median': med('contrast_ratio'),
+                'lm_mean_median': med('lm_mean'),
+                'lm_mean_max': round(max(v['lm_mean'] for v in views), 2),
+                'lm_p10_median': med('lm_p10'),
+                'lm_p10_max': round(max(v['lm_p10'] for v in views), 2),
+                'lm_p50_median': med('lm_p50'),
+                'lm_p90_median': med('lm_p90'),
+                'lm_range_median': med('lm_range'),
+                'lm_range_min': round(min(v['lm_range'] for v in views), 2),
+                'lm_contrast_ratio_median': med('lm_contrast_ratio'),
+                'lm_contrast_ratio_min': round(min(v['lm_contrast_ratio'] for v in views), 2),
+                'lm_dark_share_max': round(max(v['lm_dark_share'] for v in views), 4),
+                'floor_lm_p05_min': round(min(v['floor_lm_p05'] for v in fl), 2),
+                'floor_lm_p05_median': round(float(np.median([v['floor_lm_p05'] for v in fl])), 2),
+                'floor_lm_p10_min': round(min(v['floor_lm_p10'] for v in fl), 2),
+                'floor_lm_p25_min': round(min(v['floor_lm_p25'] for v in fl), 2),
+                'floor_lm_dark_share_max': round(max(v['floor_lm_dark_share'] for v in fl), 4),
+            },
+        })
+
+pathlib.Path('gallery/profiles/render_refs.json').write_text(json.dumps(rows, indent=1) + '\n')
+EOF
+```
+
+Then run `python3 -m unittest tests/test_render.py` — the parity test enforces
+zero classic false positives and checks every `RENDER_FLAG_THRESHOLDS` gate
+against the classic envelope. Note that `flat` has tight headroom on `skull`
+(`lm_range_min = 30.16` vs `< 30.0`, with `lm_contrast_ratio_min = 1.21`
+already below `< 1.40`), so re-check `skull` first if renderer sampling or
+lightmap filtering changes.
+
 ## Client response and calibration
 
 Defaults are `--gamma 1 --contrast 1 --lightmode 1 --modulate 1`.
