@@ -70,8 +70,8 @@ Measured across all 15 classic QuakeWorld reference maps in `gallery/profiles/co
 | `killbox_share` (share) | `0.061..0.211` | `> 0.300` | `0.026..0.281` | `> 0.380` |
 | `perch_share` (share) | `0.040..0.074` | `> 0.140` | `0.014..0.098` | `> 0.160` |
 | `disengage_p50_s` (s) | `0.37..0.50` | `> 0.70` | `0.38..0.47` | `> 0.68` |
-| `disengage_p90_s` (s) | `0.89..1.25` | `> 1.70` | `0.92..1.38` | `> 1.85` |
-| `disengage_overlooked_p90_s` (s) | `0.84..1.16` | `> 1.55` | `0.73..1.34` | `> 1.75` |
+| `disengage_p90_s` (s) | `0.89..1.25` | `> 1.70` | `0.91..1.49` | `> 1.95` |
+| `disengage_overlooked_p90_s` (s) | `0.84..1.16` | `> 1.55` | `0.72..1.34` | `> 1.75` |
 
 ### Recalibrating `combat_refs.json`
 
@@ -120,6 +120,6 @@ Then run `python3 -m unittest tests/test_combatprofile.py` — the parity tests 
 
 ## Limitations
 
-- Inherits `vprofile.py`'s static collision model: `func_wall` submodels are solid and block LOS, while moving `func_door`/`func_plat` entities are omitted.
+- Inherits `vprofile.py`'s static collision and movement model: `func_wall` submodels are solid and block LOS, free `func_plat` lifts contribute climb edges to `build_floor_graph()`, and `func_door` brushes count as open.
 - Disengage uses walking/stepping/jumping/dropping/teleporter/pad travel at `320 u/s`; bunnyhopping acceleration, rocket jumps, and CTF grapple hook disengages are not modeled.
 - Outputs are layout diagnostics calibrated to classic QuakeWorld maps, not rigid release gates — an intentional central bowl or arena sniper lane can legitimately exceed a classic band if cover and disengage stay healthy.

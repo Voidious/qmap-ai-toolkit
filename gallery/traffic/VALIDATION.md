@@ -21,6 +21,12 @@ for that implementation. This corpus does not exercise the aborted-match or
 custom-team regressions; self-contained tests cover those cases.
 The second review rerun retains identical records after deferring output-directory
 creation until demo validation succeeds; the affected source hash is refreshed.
+Note: `reference.json` pins the pre-lift `qmap/vprofile.py` sha256
+(`cb2dd5bdf580a5c3577985a09836c80f2ece513d2dcdd7227ffb5d474a390c3d`, before
+`func_plat` lift-climb edges were added to `build_floor_graph()`). Among the four
+studied maps, only `ctf1` contains `func_plat` entities (`dm6`, `ztndm3`, and
+`ca_agora` have zero), so rerun `ctf1` against the MVD corpus if updating the
+traffic validation snapshot.
 
 - Directed 16-unit `vprofile.build_floor_graph()`, equal-shortest-path splitting,
   spawn-pair CA demand and flag/base-exit CTF demand. These four maps use **all**

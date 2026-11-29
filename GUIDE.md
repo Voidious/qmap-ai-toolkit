@@ -234,19 +234,19 @@ collision hulls alone:
   `gallery/profiles/profiles.json`) — 1on1 / small-team maps (`travel_median` 823–1,148).
 * **Ten larger QuakeWorld classics** (`gallery/profiles/large_refs.json`) — six well-regarded
   custom multi-player maps (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`;
-  `travel_median` 905–1,738) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
-  `e1m2`; `travel_median` 1,939–2,277). (`dm2` is omitted from the automated `vprofile` ranges
-  because ~20% of its floor is button/swim/rocket-jump-gated in the walk+jump model.)
+  `travel_median` 905–1,837) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
+  `e1m2`; `travel_median` 2,189–2,617). (`dm2` is omitted from the automated `vprofile` ranges
+  because ~20% of its floor is button/swim/rocket-jump-gated in the walk+lift model.)
 
 The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
 
 | measure | 5 compact classics | 10 larger classics | our first nine maps |
 |---|---|---|---|
-| route height change per 1000 units, item to item | **251–551** | **87–215** *(6 customs: 120–215)* | 61–229 |
-| item pairs whose route changes level | 0.89–0.96 | 0.75–0.98 *(8 of 10 ≥ 0.84)* | 0.65–0.95 |
-| effective levels (64-unit bands) | 3.9–5.2 | **4.3–9.0** *(6 customs: 4.3–7.6)* | 2.0–4.1 |
+| route height change per 1000 units, item to item | **251–551** | **122–215** *(6 customs: 122–215)* | 61–229 |
+| item pairs whose route changes level | 0.89–0.96 | 0.75–0.98 *(8 of 10 ≥ 0.89)* | 0.65–0.95 |
+| effective levels (64-unit bands) | 3.9–5.2 | **4.3–9.0** *(6 customs: 4.3–7.9)* | 2.0–4.1 |
 | share of floor on the biggest level | 0.28–0.41 | **0.22–0.37** | 0.43–0.78 |
-| stacked share (two floors ≥ 64 apart) | 0.19–0.21 | 0.07–0.26 | 0.00–0.32 |
+| stacked share (two floors ≥ 64 apart) | 0.19–0.21 | 0.07–0.27 | 0.00–0.32 |
 | floor that can see floor ≥ 64 below it | 0.46–0.62 | 0.25–0.66 | 0.23–0.55 |
 | of what you see, share ≥ 64 above or below | 0.31–0.42 | 0.17–0.47 | 0.17–0.42 |
 | wall area that is not axis-aligned | 0.03–0.22 | 0.03–0.30 | 0 |
@@ -259,17 +259,17 @@ The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
   Our early maps sat at 0.43–0.78 because they treated one main floor as the default and hung side
   trips off it.
 * **Larger maps add *more* elevation bands, not wider flat slabs.** Effective levels climb from
-  3.9–5.2 on the compact classics to **4.3–7.6** on the six larger customs (`skull` 5.98,
-  `schloss` 6.67, `cmt4` 7.55) and **5.3–9.0** on `e1m2`/`e2m2tdm`/`dm3`/`cmt3`.
+  3.9–5.2 on the compact classics to **4.3–7.9** on the six larger customs (`skull` 5.98,
+  `schloss` 6.67, `cmt4` 7.90) and **5.3–9.0** on `e1m2`/`e2m2tdm`/`dm3`/`cmt3`.
 * **Every reference map uses angled walls (`0.03–0.30`) and active teleporters (`2–7`).**
   Teleporters are also what keep larger multi-level footprints tight to traverse (`skull` has
   2,031k sq units of floor yet plays at `travel_median` 905).
 * **Route height change per 1,000 units drops naturally with horizontal scale.** None of the 10
   larger classics hits the duel cohort's `≥ 250`: height span grows slowly (~270–688 units) while
-  horizontal travel between pickups roughly doubles, so `route_vert_per_1000` sits at **120–215**
-  on the six larger customs (`bravado` 215, `skull` 214, `schloss` 195, `cmt4` 187, `spinev2` 131,
-  `ultrav` 120) and **87–212** on the four 4v4 TDM classics (`e1m2` 212, `cmt3` 187, `dm3` 162,
-  `e2m2tdm` 87). Crucially, **`route_level_pairs` stays high (0.84–0.98 on 8 of 10)**: routes still
+  horizontal travel between pickups roughly doubles, so `route_vert_per_1000` sits at **122–215**
+  on the six larger customs (`bravado` 215, `skull` 214, `cmt4` 213, `schloss` 195, `spinev2` 131,
+  `ultrav` 122) and **128–212** on the four 4v4 TDM classics (`e1m2` 212, `cmt3` 187, `dm3` 177,
+  `e2m2tdm` 128). Crucially, **`route_level_pairs` stays high (0.89–0.98 on 8 of 10)**: routes still
   change level on almost every item trip, just over longer horizontal runs. Do not force duel-scale
   `≥ 250` onto a large map.
 * **Stacking and overlooks depend on architectural style.** `bravado` and `spinev2` both have
@@ -277,7 +277,7 @@ The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
   (`bravado`: `overlook 0.66`, `cross_sight 0.38`, `eff_levels 4.30`), while open/atrium-linked
   larger maps (`skull` 0.55/0.47, `schloss` 0.48/0.36, `dm3` 0.44/0.31, `cmt3` 0.46/0.30) keep
   high overlooks whereas walled room-and-corridor layouts (`ultrav` 0.25/0.23, `e2m2tdm` 0.29/0.18,
-  `cmt4` 0.40/0.24) trade wide sightlines for tighter compartmentalized fights.
+  `cmt4` 0.41/0.29) trade wide sightlines for tighter compartmentalized fights.
 
 **Stacked is not vertical.** Strata stacks more floor than any classic (0.32 of the footprint has
 a floor over or under it) and is still the flattest map to *play* (route height 61, dominant level
@@ -413,25 +413,24 @@ mid, yet one central vantage sees both).
   (`flags_mutual_los = false`, `mid_sees_flag = false`).
 * **Calibrate scale, verticality, and hook vs. walk together.** Across the playable full-scale
   Threewave classics (`ctf1`, `ctf5`, `ctf2m1`), flag-to-flag walking runs cluster tightly at
-  **~5,900–6,700 units** (`~18.8–21.6 s` on the walk/swim/tele graph; `travel_median ~2,400–3,020`),
+  **~5,900–6,700 units** (`~18.8–21.6 s` on the walk/swim/tele/lift graph; `travel_median ~2,400–3,092`),
   while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch — an uncalibrated
   model estimate, not demo-timed play, though its ~430–490 u/s effective pace sits near the ~460 u/s
   solo hook pace from demos) shortens flag runs by **~1.1–1.5×** (`~13.1–16.7 s` model time) and
-  opens an additional LOS-independent crossing on `ctf2m3` (and bridges lift-gated flags on
-  `ctf2m4`). Avoid tiny straight-spine runs (`ctf3`: `2,720u` / `8.6 s` walk, `6.8 s` model hook)
-  or extreme one-way asymmetry (`ctf6`: `3.42×`). Keep real height play rather than flat side tubes:
-  the playable classics maintain `eff_levels 4.7–6.0`, `stacked_share 0.24–0.34`, and
-  `route_vert_per_1000 127–207`.
+  opens an additional LOS-independent crossing on `ctf2m3` (and speeds up lift-heavy `ctf2m4` from
+  `38.5 s` walk to `25.4 s`, `1.51×`). Avoid tiny straight-spine runs (`ctf3`: `2,720u` / `8.6 s` walk,
+  `6.8 s` model hook) or extreme one-way asymmetry (`ctf6`: `3.42×`). Keep real height play rather than
+  flat side tubes: the playable classics maintain `eff_levels 4.7–6.0`, `stacked_share 0.24–0.34`, and
+  `route_vert_per_1000 128–207`.
 * **Diagnose every CTF blockout with `qmap/ctfprofile.py`.** Run
   `python3 qmap/ctfprofile.py map.bsp --png-dir figs/` to measure walk (hook-off) and grapple
   (hook-on) flag times, LOS-independent route counts and length ratios, sampled single-vantage
   mid chokes (128-unit grid across the band, not an exhaustive proof over every 16u cell),
   flag-room exits, flag sightlines, and whether the grapple unlocks otherwise walk-disconnected
-  flags (as on lift-heavy `ctf2m4`). Treat the output as a diagnostic, not a rigid gate; its
-  movement model covers walk/jump/teleporter/pad/swim and solid/sky grapple swings, and omits
-  moving brush entities (matching `vprofile.py`): `func_door` brushes count as always open
-  (optimistic for button-locked doors), while `func_plat` lifts are absent (pessimistic for
-  lift-dependent climbs).
+  flags. Treat the output as a diagnostic, not a rigid gate; its movement model covers
+  walk/jump/teleporter/pad/swim, free `func_plat` lifts (matching `vprofile.py`), and solid/sky
+  grapple swings, while `func_door` brushes count as always open (optimistic for button-locked
+  doors) and triggered `func_plat` (`targetname`) or other moving brush entities are omitted.
 
 **Reachable does not mean busy.** `python3 qmap/trafficprofile.py map.bsp --mode ca --png traffic.png`
 flags predicted dead wings and overloaded route hotspots on the player-hull graph. Use `tdm`
@@ -452,15 +451,15 @@ drops included) — and `build.sh` prints a size line.
 | travel median (90%) | reference & toolkit maps | typical mode / player count |
 |---|---|---|
 | 797–950 (1234–1745) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
-| 966–1160 (1478–2283) | bravado, naked4, spinev2, dapak12, crucible, lyceum, ultrav, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
-| 1200–1400 (2095–2260) | agora, vigil | Clan Arena / FFA / TDM 8–12+ |
-| 1600–2300 (2896–4828) | schloss, cmt4, dm3, e2m2tdm, cmt3, e1m2 | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
-| 1831–3045 (3506–6655) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
+| 962–1160 (1466–2283) | bravado, naked4, spinev2, dapak12, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
+| 1200–1400 (2095–3170) | agora, vigil, ultrav | Clan Arena / FFA / TDM 8–12+ |
+| 1600–2650 (2896–5692) | schloss, cmt4, cmt3, e1m2, e2m2tdm, dm3 | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
+| 1861–3092 (3436–6517) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
 
-**Mode changes the right travel band.** `travel_median` 1,600–2,300 is canonical 4v4 TDM territory
-(`schloss` 1,616, `cmt4` 1,738, `dm3` 1,939, `e2m2tdm` 2,162, `cmt3` 2,189, `e1m2` 2,277) because
+**Mode changes the right travel band.** `travel_median` 1,600–2,650 is canonical 4v4 TDM territory
+(`schloss` 1,616, `cmt4` 1,837, `cmt3` 2,189, `e1m2` 2,208, `e2m2tdm` 2,363, `dm3` 2,617) because
 teams hold wings, time items, and regroup. In Clan Arena, where there are no item timers and rounds
-end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,738) ran
+end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,837) ran
 a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (1,014), `dm6` (1,097),
 `ztndm3` (1,148), and `ca_agora` (1,273) sat cleanly in the **35–45 s** sweet spot. For an 8–12p
 CA map with strong verticality, aim travel at ~1,050–1,350 even if total floor area reaches

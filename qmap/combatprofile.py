@@ -724,8 +724,8 @@ REFERENCE_LARGE = {
     'killbox_share':              (0.026, 0.281, 0.380, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
     'perch_share':                (0.014, 0.098, 0.160, 'down', 'floor share on uncountered perches'),
     'disengage_p50_s':            (0.38,  0.47,  0.68,  'down', 'median disengage time to cover (s)'),
-    'disengage_p90_s':            (0.92,  1.38,  1.85,  'down', '90th-pct disengage time to cover (s)'),
-    'disengage_overlooked_p90_s': (0.73,  1.34,  1.75,  'down', '90th-pct disengage from overlooked floor (s)'),
+    'disengage_p90_s':            (0.91,  1.49,  1.95,  'down', '90th-pct disengage time to cover (s)'),
+    'disengage_overlooked_p90_s': (0.72,  1.34,  1.75,  'down', '90th-pct disengage from overlooked floor (s)'),
 }
 
 REFERENCE_ALL = {
@@ -744,7 +744,7 @@ REFERENCE_ALL = {
 # per-classic 'hotspots' records in gallery/profiles/combat_refs.json) so healthy classics
 # emit zero false spatial kill-box or perch warnings while layouts exceeding classics do.
 _HOTSPOT_CEILINGS_DUEL = dict(kb_overlooked_k=249.6, kb_area_k=233.5, pc_overlooks_k=386.0, pc_overlooks_share=0.288)
-_HOTSPOT_CEILINGS_LARGE = dict(kb_overlooked_k=249.9, kb_area_k=458.8, pc_overlooks_k=661.5, pc_overlooks_share=0.252)
+_HOTSPOT_CEILINGS_LARGE = dict(kb_overlooked_k=249.9, kb_area_k=440.6, pc_overlooks_k=645.9, pc_overlooks_share=0.252)
 HOTSPOT_CEILINGS = {
     'duel': _HOTSPOT_CEILINGS_DUEL,
     'large': _HOTSPOT_CEILINGS_LARGE,

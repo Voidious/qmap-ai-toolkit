@@ -2145,12 +2145,12 @@ REFERENCE = {
 # spinev2, ultrav, schloss, cmt4) plus four canonical 4v4 TDM classics (dm3, e2m2tdm, cmt3, e1m2),
 # measured with this tool in Nov 2026 (see gallery/profiles/large_refs.json).
 REFERENCE_LARGE = {
-    'stacked_share':       (0.07, 0.26, 'up',   'floor with another floor directly over or under it'),
+    'stacked_share':       (0.07, 0.27, 'up',   'floor with another floor directly over or under it'),
     'eff_levels':          (4.30, 8.98, 'up',   'effective number of levels (64-unit bands)'),
     'dominant_level':      (0.22, 0.37, 'down', 'share of floor on the single biggest level'),
     'overlook_share':      (0.25, 0.66, 'up',   'floor that can see floor >= 64 below it'),
     'cross_level_sight':   (0.17, 0.47, 'up',   'of what you can see, share >= 64 above or below'),
-    'route_vert_per_1000': (87, 215,    'up',   'height changed per 1000 units, item to item'),
+    'route_vert_per_1000': (122, 215,   'up',   'height changed per 1000 units, item to item'),
     'route_level_pairs':   (0.75, 0.98, 'up',   'item pairs whose route changes level'),
     'angled_walls':        (0.03, 0.30, 'up',   'wall area that is not axis-aligned'),
     'teleporters':         (2, 7,       'up',   'teleporters'),
@@ -2158,12 +2158,12 @@ REFERENCE_LARGE = {
 
 
 # v3.3: SIZE BY TRAVEL - median and 90th-percentile walking distance between random spots (teleporters,
-# pads and drops included). Floor area overrates vertical maps; travel is what players feel. Measured
+# pads, lifts and drops included). Floor area overrates vertical maps; travel is what players feel. Measured
 # Nov 2026 on maps with a known player count (see GUIDE, 'Sizing a map'):
 SIZE_BANDS = [   # (travel median up to, label)
     (950,  'duel / FFA 2-6; Clan Arena 4-10 (like helix, relay, naked3, skull, aerowalk)'),
-    (1160, 'duel / FFA 4-8; Clan Arena 6-12 (like bravado, spinev2, ultrav, dm6, lyceum, ztndm3)'),
-    (1400, 'Clan Arena / TDM 8-12+ (like agora, vigil)'),
+    (1160, 'duel / FFA 4-8; Clan Arena 6-12 (like bravado, spinev2, dm6, lyceum, ztndm3)'),
+    (1400, 'Clan Arena / TDM 8-12+ (like agora, vigil, ultrav)'),
     (10 ** 9, 'large 4v4 TDM or CTF (like schloss, cmt4, dm3, e2m2tdm, cmt3, e1m2, bastion, strata, circuit)'),
 ]
 
