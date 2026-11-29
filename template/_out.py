@@ -1000,7 +1000,11 @@ def _merge(cs, facemap):
 
 def brushes():
     groups, facemaps = {}, {}
-    floor_at = [[{f for f, c in _air(cols[i][j]) if c - f >= 56} for j in range(NY)] for i in range(NX)]
+    # 'diag' is the never-written stand-in of prisms and floor-reaching buttresses: a cell only
+    # partly overlapped by one keeps a walkable sliver of floor, so the stand-in must not hide
+    # that floor top (the prism brush simply buries the skin where it really is solid)
+    floor_at = [[{f for f, c in _air([(a, b, m) for a, b, m in cols[i][j] if m != 'diag']) if c - f >= 56}
+                 for j in range(NY)] for i in range(NX)]
     for i, j, a, b, kind, top, bot, faces in detail_pieces():
         x, y = XMIN + i * C, YMIN + j * C
         for x0, y0, x1, y1, z, t in FLOOR_DECALS:
