@@ -84,7 +84,7 @@ carve((-512, 704, -384, 960), -96, 160, 'alcove', strip=-48, sym=False) # alcove
 sloped_ceil((-512, 704, -384, 960), 'x', 112, 160, sym=False)          # slanted ceiling over alcove
 barrel_vault((-384, 704, 384, 960), 'y', 144, 224, segs=6, sym=False)  # barrel vault over sunken bay
 cylinder(192, 832, 40, -96, 224, sides=12, kind='pillar', sym=False)   # 12-sided circular column (continuous UV)
-room_lamps((-384, 704, 384, 1088), 224, step=256, value=420, sym=False)
+room_lamps((-384, 704, 384, 1088), 224, step=256, value=520, sym=False)
 room_lamps((-512, 704, -384, 960), 160, step=256, value=340, sym=False)
 label(0, 900, 'LOW -96', -96), label(0, 1024, 'ledge 0', 0)
 
