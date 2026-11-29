@@ -742,7 +742,9 @@ STRIP_RAMPS_POS = [] # (rect, axis, start, z0, lo, hi, sign): strip by position 
 def strip_ramp(r, lo, hi, off, sym=True):
     """Over r, the light strip sits at (floor + off), clamped to [lo, hi]: it runs level with the
     lower room's strip, climbs step by step with the stairs, and levels off at the upper room's.
-    Pick off so it meets BOTH rooms' strips exactly at every corner (see GUIDE gotchas)."""
+    Pick off so it meets BOTH rooms' strips exactly at every corner (see GUIDE gotchas).
+    Explicit strip_ramp / strip_ramp_pos / carve(..., strip=...) overrides take precedence over
+    the room's wall grammar preset."""
     for rr in _both(r, sym):
         STRIP_RAMPS.append((rr, lo, hi, off))
 

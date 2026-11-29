@@ -605,12 +605,18 @@ Measure our new maps the same way once the group has played them.
   - `'courtyard'`: open courtyard / canyon grammar — monolithic wall/cliff face meeting ground and
     sky directly with no indoor kickplate, light strip, cornice, sill, architrave, ramp trim
     overlays, or automatic wall sconces (still honors `SPLIT_Z` geological strata and explicit
-    `TRIM_Z` / `strip=`).
+    `TRIM_Z` / `strip=` / `strip_ramp`).
+  - **Explicit strip overrides win over the grammar**: `carve(..., strip=...)`, `strip_ramp()`, and
+    `strip_ramp_pos()` still emit fullbright strips even under `'ashlar'`, `'ribbed'`, or
+    `'courtyard'` — useful for deliberate accent strips on a single stair run or navigation spine
+    (in the demo `_layout.py`, the low room's `strip_ramp()` calls therefore stay lit under other
+    `WALL_GRAMMAR` presets unless removed).
   - Custom tweaks accept a dict such as `{'base': 'ribbed', 'rib_spacing': 192, 'torches': False}`
     in `WALL_GRAMMAR` or `ZONE_GRAMMAR[theme]`, and `split_halves()` propagates `ZONE_GRAMMAR`
     and explicit strips to `_r` twin themes automatically.
-  - Risers still appear on edges only a step tall. Wall texture is anchored to
-    `ZONE_FLOOR + base_h` so courses line up continuously across openings and bands.
+  - Risers still appear on edges only a step tall. Wall texture stays anchored to
+    `ZONE_FLOOR + 32` across all grammars so coplanar walls sharing a texture between e.g.
+    `'courtyard'` and `'banded'` remain course-aligned.
 * **Non-solid fixtures** (`func_detail_illusionary`): wall lamps, panels, banners, and light trim
   that should never snag movement or block rockets (avoid `*` liquids or `sky*` on illusionary
   brushes — see gotcha 31). Substantial decorative architecture within reach (item plinths, column
@@ -861,8 +867,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **Light strips that change level** must meet the strip in the room above and below at every
   corner. `strip_ramp` (floor + offset) works when the stairwell's walls line up with the rooms;
   when a neighbouring wall meets the stairwell part-way up, start the climb before the stairs with
-  `strip_ramp_pos` (Circuit's cellar stairs). Clamps every 32: shift strips by half a clamp
-  (`STRIP_SHIFT`) when clamps should land on step corners.
+  `strip_ramp_pos` (Circuit's cellar stairs). Both `strip_ramp`/`strip_ramp_pos` and explicit
+  `carve(..., strip=...)` take precedence over the room's wall grammar (so they still emit glowing
+  strips under `'ashlar'`, `'ribbed'`, or `'courtyard'` unless removed). Clamps every 32: shift
+  strips by half a clamp (`STRIP_SHIFT`) when clamps should land on step corners.
 * Pictures (`panel`): emblems and banners on non-solid panels, the right way round from both
   sides; size them about two thirds of first instinct.
 * **Break wall-band monotony by grammar, not just hue.** Swapping textures while keeping the same
