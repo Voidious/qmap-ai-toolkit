@@ -798,6 +798,13 @@ inlay((-8, -72, 72, 8), 16, 'bk_stand', sym=False)        # the stand wholly ins
         self.assertEqual(_surface_tex_at(bs, 48, 140, -60, TOP), 'bk_cratetop')      # the inlaid half
         self.assertEqual(_surface_tex_at(bs, 48, 180, -60, TOP), 'bk_cratetop')      # the other half
 
+    def test_inlay_rejects_fractional_edges(self):
+        ns = _load_template('none', layout_src=self.ROOM, items_src='')
+        ns['inlay'](self.FLOOR_RECT, 0, 'bk_stand', sym=False)
+        with self.assertRaises(AssertionError):
+            ns['inlay']((-120.5, -72, 56, 40), 0, 'bk_stand', sym=False)
+        self.assertEqual(len(ns['FLOOR_DECALS']), 1)
+
     def test_on_grid_inlays_are_not_split(self):
         ns, mp, _ = self._build(self.GRID_INLAYS, 'grid')
         bs = ns['brushes']()

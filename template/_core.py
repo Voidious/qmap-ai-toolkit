@@ -723,6 +723,7 @@ def inlay(r, z, tex, ceiling=False, sym=True):
     off the 16-unit grid: the brushes it partly covers are cut at its edges. A crate, stand or
     pad takes the inlay only when the rect covers it wholly."""
     for rr in _both(r, sym):
+        assert all(float(v).is_integer() for v in rr), rr   # brush_text() writes %d plane points
         (CEIL_DECALS if ceiling else FLOOR_DECALS).append((*rr, z, tex))
 
 
