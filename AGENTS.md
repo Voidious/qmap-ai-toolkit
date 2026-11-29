@@ -136,6 +136,7 @@ surrounding file and keep diffs clean and scoped.
 | `README.md` | Human-facing overview, example prompts, workflow summary, model table, licensing. |
 | `GUIDE.md` | End-to-end map-making field guide (process, design, verticality, sizing, item economy, gotchas). |
 | `VERSION` | Single source of truth for toolkit SemVer (`MAJOR.MINOR.PATCH`). |
+| `LICENSE` | MIT License for the toolkit code and documentation. |
 | `CHANGES.md` | Release changelog (top heading must match `VERSION`). |
 | `gallery/` | Plans and renders for the nine gallery maps (`GALLERY.md`), verticality, CTF, combat & lighting benchmarks (`profiles/profiles.json`, `profiles/large_refs.json`, `profiles/ctf_refs.json`, `profiles/combat_refs.json`, `profiles/render_refs.json`), item-placement study (`items/`), and traffic MVD validation (`traffic/`). |
 | `examples/` | Four frozen, reproducible reference maps (`ca_lyceum`, `ctf_circuit`, `ctf_strata`, `ctf_bastion`). |
