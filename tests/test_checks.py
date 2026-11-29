@@ -583,6 +583,38 @@ class TestVprofilePassageWidth(unittest.TestCase):
         with self.assertRaises(ValueError):
             vprofile.targets(sample, ref='unknown')
 
+    def test_reference_tables_match_profile_jsons_min_max(self):
+        import contextlib
+        import io
+
+        duel_names = {'aerowalk', 'ztndm3', 'dapak12', 'naked3', 'naked4'}
+        profiles = json.loads(
+            (REPO_ROOT / 'gallery' / 'profiles' / 'profiles.json').read_text(encoding='utf-8')
+        )
+        duel_rows = [r for r in profiles if r['map'] in duel_names]
+        self.assertEqual({r['map'] for r in duel_rows}, duel_names)
+
+        large_rows = json.loads(
+            (REPO_ROOT / 'gallery' / 'profiles' / 'large_refs.json').read_text(encoding='utf-8')
+        )
+        self.assertEqual(len(large_rows), 10)
+
+        for ref, rows, table in (
+            ('duel', duel_rows, vprofile.REFERENCE),
+            ('large', large_rows, vprofile.REFERENCE_LARGE),
+        ):
+            for metric, (lo, hi, _, _) in table.items():
+                vals = [r[metric] for r in rows]
+                self.assertEqual(lo, min(vals), f'{ref} {metric} lo mismatch vs reference JSON')
+                self.assertEqual(hi, max(vals), f'{ref} {metric} hi mismatch vs reference JSON')
+            for row in rows:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    vprofile.targets(row, ref=ref)
+                out = buf.getvalue()
+                self.assertNotIn('LOW', out, f"{row['map']} flagged LOW against {ref} ref:\n{out}")
+                self.assertNotIn('HIGH', out, f"{row['map']} flagged HIGH against {ref} ref:\n{out}")
+
 
 if __name__ == '__main__':
     unittest.main()
