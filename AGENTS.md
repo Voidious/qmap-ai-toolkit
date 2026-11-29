@@ -198,8 +198,9 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 - `tests/test_primitives.py` -- non-box architectural primitives (`sloped_ceil`, `gable_ceil`,
   `barrel_vault`, pendant lamp placement, `arch_door`, `truss`, `buttress`, `curved_wall`,
   `rotunda`, `cylinder` continuous Valve 220 UV wrap, `diag_ramp`), v4.1 collision policy,
-  grouped prism separation & diagonal-ramp foot checks, and full `template/` demo validation
-  across `SYM='none'|'rotate'|'mirror'`.
+  grouped prism separation & diagonal-ramp foot checks, `FLOOR_MINLIGHT` skin coverage on floor
+  cells under `'diag'` stand-ins (prisms, `cylinder`, `chamfer`, floor-reaching `buttress`), and
+  full `template/` demo validation across `SYM='none'|'rotate'|'mirror'`.
 - `tests/test_texcheck.py` -- texture transforms, course/seam/portal phase, WAD/source parsing,
   sky overlap, dark compiled floors/player clearance, CLI contracts, and template anchor consistency.
 - `tests/test_render.py` -- synthetic BSP29/.lit parsing, RGB normalization and lightmap

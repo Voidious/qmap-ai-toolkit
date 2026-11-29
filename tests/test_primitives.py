@@ -9,6 +9,7 @@ import io
 import json
 import math
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -209,7 +210,7 @@ buttress((-384, 192, -352, 256), '-x', 0, 224, top_depth=8, solid=False, sym=Fal
 buttress((352, -256, 384, -192), '+x', 192, 320, top_depth=0, taper='bottom', solid=True, sym=False)
 room_lamps((-384, -384, 384, 384), 384, step=256, value=450, sym=False)
 spawn(-192, -192, 0, 45, 's1', sym=False)
-spawn(192, 192, 0, 225, 's2', sym=False)
+spawn(-64, 64, 0, 315, 's2', sym=False)
 """
         ns = _load_template('none', layout_src=layout, items_src='')
         self.assertTrue(ns['TRUSSES'][0][-1])    # high truss (256 - 32 = 224 >= 96) -> solid
@@ -543,6 +544,116 @@ spawn(128, 0, 0, 180, 's2', sym=False)
             z = ns['zone']('hall')
             report = texcheck.audit(mp, wad_paths=(str(wad_path),), wall_textures=(f'bk_{z}_wall',))
             self.assertEqual(report['findings'], [], f'coplanar courtyard/banded findings: {report["findings"]}')
+
+
+def _collar_cells(ns):
+    """(i, j, floor_top) of every grid cell holding a 'diag' stand-in above a walkable floor top,
+    i.e. the exposed floor slivers around prisms and floor-reaching buttresses."""
+    out = []
+    for i in range(ns['NX']):
+        for j in range(ns['NY']):
+            col = ns['cols'][i][j]
+            if not any(m == 'diag' for _a, _b, m in col):
+                continue
+            kept = [(a, b, m) for a, b, m in col if m != 'diag']
+            for f, c in ns['_air'](kept):
+                if c - f >= 56:
+                    out.append((i, j, f))
+    return out
+
+
+def _skin_at(ns, i, j, f):
+    """Whether cell (i, j) with floor top f is covered by a merged FLOOR_SKIN brush and by the
+    floor body brush ending at f - FLOOR_SKIN (the skin must be split off, not added on top)."""
+    x0, y0 = ns['XMIN'] + i * ns['C'], ns['YMIN'] + j * ns['C']
+    skin = body = False
+    for x1, y1, z1, x2, y2, z2, _m, sk in ns['brushes']():
+        if x1 <= x0 and x2 >= x0 + ns['C'] and y1 <= y0 and y2 >= y0 + ns['C']:
+            if sk and z1 == f - ns['FLOOR_SKIN'] and z2 == f:
+                skin = True
+            elif not sk and z2 == f - ns['FLOOR_SKIN']:
+                body = True
+    return skin, body
+
+
+class TestFloorSkinUnderPrismStandins(unittest.TestCase):
+    """CDEFG-51: 'diag' stand-ins must not suppress the FLOOR_MINLIGHT skin on collar floor cells."""
+    LAYOUT = """
+carve((-256, -256, 256, 256), 0, 224, 'dim', sym=False)
+cylinder(-96, -80, 40, 0, 224, sides=12, kind='pillar', parts=False, sym=False)
+chamfer((-256, -256, 256, 256), 'ne', 96, 0, 224, sym=False)
+buttress((-256, 96, -224, 224), '-x', 0, 160, top_depth=8, solid=True, sym=False)
+diag_wall(96, -160, 160, -96, 16, 0, 224, sym=False)
+curved_wall(96, 128, 40, 96, 200, 340, 0, 96, segs=4, sym=False)
+room_lamps((-256, -256, 256, 256), 224, step=512, value=120, sym=False)
+spawn(-192, -192, 0, 45, 's1', sym=False)
+spawn(-64, 64, 0, 315, 's2', sym=False)
+"""
+
+    def _collars_by_source(self, ns):
+        cells = _collar_cells(ns)
+        self.assertTrue(cells)
+        by_src = {k: 0 for k in ('cylinder', 'chamfer', 'buttress', 'diag_wall', 'curved_wall')}
+        for i, j, f in cells:
+            x, y = ns['XMIN'] + (i + 0.5) * ns['C'], ns['YMIN'] + (j + 0.5) * ns['C']
+            if math.hypot(x + 96, y + 80) < 40 + 24:
+                by_src['cylinder'] += 1
+            if x + y > 512 - 96 - 48 and x > 160 and y > 160:
+                by_src['chamfer'] += 1
+            if x < -224 and 96 <= y <= 224:
+                by_src['buttress'] += 1
+            if abs((x - y) - 256) < 48 and 0 < x < 256:
+                by_src['diag_wall'] += 1
+            if 24 < math.hypot(x - 96, y - 128) < 136:
+                by_src['curved_wall'] += 1
+        return by_src
+
+    def test_collar_floor_cells_receive_minlight_skin(self):
+        ns = _load_template('none', layout_src=self.LAYOUT, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _build_and_dump(ns, td)
+        cells = _collar_cells(ns)
+        self.assertTrue(cells)
+        by_src = self._collars_by_source(ns)
+        for src, n in by_src.items():
+            self.assertGreater(n, 0, f'no collar floor cells found around {src}')
+        for i, j, f in cells:
+            skin, body = _skin_at(ns, i, j, f)
+            self.assertTrue(skin, f'cell ({i}, {j}) floor {f} has no FLOOR_MINLIGHT skin brush')
+            self.assertTrue(body, f'cell ({i}, {j}) floor {f} lost its floor body brush below the skin')
+
+    def test_collar_skin_is_func_group_minlight_and_map_stays_clean(self):
+        ns = _load_template('none', layout_src=self.LAYOUT, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            mp, jp, data = _build_and_dump(ns, td)
+            _, warnings, _ = _parse_map_clean(mp)
+            self.assertEqual(warnings, [])
+            chk = check.check_map(data, quiet=True)
+            self.assertEqual(chk['problems'], [])
+            self.assertEqual(chk['prism_separation'], [])
+            self.assertEqual(chk['traps'], [])
+            text = mp.read_text(encoding='utf-8')
+        # the floor skins travel in one func_group carrying FLOOR_MINLIGHT, never in worldspawn
+        self.assertIn(f'"_minlight" "{ns["FLOOR_MINLIGHT"]}"', text)
+        heads = [ln for ln in text.splitlines() if '"classname"' in ln]
+        self.assertEqual(heads.count('"classname" "func_group"'), 1)
+        # every collar cell's footprint is covered by a floor-top brush inside that func_group block
+        grp = text.split('"classname" "func_group"')[1].split('"classname"')[0]
+        boxes = []
+        for brush in grp.split('{')[1:]:
+            pts = [tuple(map(float, m.groups())) for m in re.finditer(r'\( (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) \)', brush)]
+            if not pts:                                 # the next entity's opening brace
+                continue
+            boxes.append((min(p[0] for p in pts), min(p[1] for p in pts), min(p[2] for p in pts),
+                          max(p[0] for p in pts), max(p[1] for p in pts), max(p[2] for p in pts)))
+        self.assertTrue(boxes)
+        for i, j, f in _collar_cells(ns):
+            x0, y0 = ns['XMIN'] + i * ns['C'], ns['YMIN'] + j * ns['C']
+            # brush points carry +1u texture-axis offsets, hence the tolerance
+            self.assertTrue(any(b[0] <= x0 and b[3] >= x0 + ns['C'] - 1.5 and b[1] <= y0
+                                and b[4] >= y0 + ns['C'] - 1.5 and abs(b[2] - (f - ns['FLOOR_SKIN'])) < 1.5
+                                and abs(b[5] - f) < 1.5 for b in boxes),
+                            f'cell ({i}, {j}) floor {f} missing from the func_group block')
 
 
 class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
