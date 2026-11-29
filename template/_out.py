@@ -1,8 +1,9 @@
 # =========================================================================
 # OUTPUT - .map and .json writer (template, qmap-ai-toolkit)
-#   Per-face texturing: every wall face is textured from the AIR it faces, cut into bands
-#   (kickplate / wall / light strip / wall / cornice) at that room's heights. Detail (lamps,
-#   panels) is func_detail_illusionary: never collision. Walkable tops get a minlight skin.
+#   Per-face texturing: every wall face is textured from the AIR it faces, cut according to
+#   that room's wall grammar (WALL_GRAMMAR / ZONE_GRAMMAR: 'banded', 'ashlar', 'ribbed',
+#   'courtyard'). Detail (lamps, ribs, panels) is func_detail_illusionary: never collision.
+#   Walkable tops get a minlight skin.
 # =========================================================================
 def resolve_themes():
     """Structural solid takes the theme of the nearest carved cell (2D BFS)."""
@@ -70,10 +71,121 @@ WALL_PERIOD = {}    # zone -> vertical period of its wall texture when not 128 (
 
 EXTRA = {'world': [], 'skin': [], 'detail': []}    # v3: whole brushes written outside the grid
 
+WALL_GRAMMARS = {
+    'banded': {                                    # classic default: kickplate, glowing strip, cornice, sills/lintels
+        'base_h': 32,
+        'strip': True,
+        'cornice': True,
+        'sill': True,
+        'architrave': True,
+        'band_offset': None,
+        'band_min_h': 192,
+        'ribs': False,
+        'rib_spacing': 128,
+        'rib_width': 16,
+        'rib_depth': 8,
+        'torches': True,
+        'ramp_bands': ('base', 'strp'),
+    },
+    'ashlar': {                                    # clean ashlar / no-strip gothic stonework
+        'base_h': 32,
+        'strip': False,
+        'cornice': True,
+        'sill': True,
+        'architrave': True,
+        'band_offset': None,
+        'band_min_h': 192,
+        'ribs': False,
+        'rib_spacing': 128,
+        'rib_width': 16,
+        'rib_depth': 8,
+        'torches': True,
+        'ramp_bands': ('base',),
+    },
+    'ribbed': {                                    # ribbed industrial: kickplate, girder band, vertical detail ribs
+        'base_h': 32,
+        'strip': False,
+        'cornice': True,
+        'sill': True,
+        'architrave': True,
+        'band_offset': 128,
+        'band_min_h': 192,
+        'ribs': True,
+        'rib_spacing': 128,
+        'rib_width': 16,
+        'rib_depth': 8,
+        'torches': True,
+        'ramp_bands': ('base',),
+    },
+    'courtyard': {                                 # open courtyard / canyon: monolithic wall/cliff, no indoor trim
+        'base_h': 0,
+        'strip': False,
+        'cornice': False,
+        'sill': False,
+        'architrave': False,
+        'band_offset': None,
+        'band_min_h': 192,
+        'ribs': False,
+        'rib_spacing': 128,
+        'rib_width': 16,
+        'rib_depth': 8,
+        'torches': False,
+        'ramp_bands': (),
+    },
+}
+
+
+def wall_grammar(th):
+    """Resolved wall-grammar dict for theme th (ZONE_GRAMMAR[th] overrides WALL_GRAMMAR)."""
+    spec = ZONE_GRAMMAR.get(th, WALL_GRAMMAR)
+    if isinstance(spec, str):
+        if spec not in WALL_GRAMMARS:
+            raise ValueError(f'unknown wall grammar {spec!r} (expected one of {sorted(WALL_GRAMMARS)})')
+        return WALL_GRAMMARS[spec]
+    if isinstance(spec, dict):
+        base_name = spec.get('base', 'banded')
+        if base_name not in WALL_GRAMMARS:
+            raise ValueError(f'unknown base wall grammar {base_name!r} (expected one of {sorted(WALL_GRAMMARS)})')
+        out = dict(WALL_GRAMMARS[base_name])
+        for key, value in spec.items():
+            if key == 'base':
+                continue
+            if key not in out:
+                raise ValueError(f'unknown wall grammar option {key!r}')
+            out[key] = value
+        return out
+    raise TypeError(f'wall grammar must be a preset name or dict, got {type(spec).__name__}')
+
+
+def effective_strip_z(th, f, p=None, q=None):
+    """Light-strip height honoring the theme's wall grammar and explicit strip/ramp overrides."""
+    if p is not None:
+        x, y = XMIN + p * C + 8, YMIN + q * C + 8
+        for (x0, y0, x1, y1), *_ in STRIP_RAMPS_POS:
+            if x0 <= x < x1 and y0 <= y < y1:
+                return strip_z(th, f, p, q)
+        for (x0, y0, x1, y1), *_ in STRIP_RAMPS:
+            if x0 <= x < x1 and y0 <= y < y1:
+                return strip_z(th, f, p, q)
+    if wall_grammar(th)['strip'] or th in EXPLICIT_STRIP:
+        return strip_z(th, f, p, q)
+    return 10 ** 6
+
+
+def effective_trim_z(th, f, c):
+    """String-course ('band') height for theme th: explicit TRIM_Z wins, else grammar band_offset."""
+    if th in TRIM_Z:
+        return TRIM_Z[th]
+    g = wall_grammar(th)
+    off = g['band_offset']
+    if off is None or c - f < g['band_min_h']:
+        return None
+    return ZONE_FLOOR.get(th, f) + off
+
 
 def wall_anchor(th):
     """One course origin for lower/upper walls, custom strips, ramps, and prisms."""
-    return ZONE_FLOOR.get(th, 0) + 32
+    return ZONE_FLOOR.get(th, 0) + wall_grammar(th)['base_h']
 
 
 def band_role(n, mid):
@@ -166,30 +278,34 @@ def detail_pieces():
     def info(p, q, f, c):
         mats = {(a2, b2): m2 for a2, b2, m2 in cols[p][q]}
         th = room_theme(p, q, f, zmap)
+        g = wall_grammar(th)
         cm = next((m2 for (a2, b2), m2 in mats.items() if a2 == c), None)
         fm = next((m2 for (a2, b2), m2 in mats.items() if b2 == f), None)
+        nocap = (not g['cornice']) or cm in ('bridge', 'ceil_slope') or (p, q, c) in NOCAP
+        tz = effective_trim_z(th, f, c)
         cx_, cy_ = XMIN + p * C + C / 2, YMIN + q * C + C / 2
         # Catch the first 16u cell (d=0) of every ramp, where ramp() writes no 'ramp' stand-in
         # because h == z0; require exact f == rz0 so a stacked mezzanine above rz0 never matches.
         in_ramp = any(r[0] <= cx_ <= r[2] and r[1] <= cy_ <= r[3] and f == rz0
                       for r, _, _, rz0, _, _ in RAMPS)
         if fm == 'ramp' or in_ramp:
-            return dict(f=f, c=c, th=th, sz=10 ** 6, nocap=(cm in ('bridge', 'ceil_slope') or (p, q, c) in NOCAP), foot=None,
-                        door=door_only(p, q, f), tz=TRIM_Z.get(th), ramp=True)
-        if fm == 'bridge':
+            return dict(f=f, c=c, th=th, sz=10 ** 6, nocap=nocap, foot=None,
+                        door=door_only(p, q, f), tz=tz, ramp=True, sill=g['sill'], arch=g['architrave'])
+        bh = g['base_h']
+        if fm == 'bridge' or bh <= 0:
             foot = None
         elif fm == 'stair' and th not in STEP_KICK:
             rf = room_floor(p, q, f)
-            foot = rf + 32 if rf + 32 > f else None     # level with the room floor; steps climb in front
+            foot = rf + bh if rf + bh > f else None     # level with the room floor; steps climb in front
         else:
-            foot = f + 32
+            foot = f + bh
             if th not in STEP_KICK and room_floor(p, q, f) < f:
                 foot = None          # no kickplate on raised platforms (dais, landing, mezzanine, lofts)
-            sunk = [z0 for z0, z1, th2, dr in rooms.get((p, q), []) if not dr and f < z0 <= f + 32]
+            sunk = [z0 for z0, z1, th2, dr in rooms.get((p, q), []) if not dr and f < z0 <= f + bh]
             if foot is not None and sunk:
-                foot = max(sunk) + 32  # sunken channel: the kickplate stays level with the room's
-        return dict(f=f, c=c, th=th, sz=strip_z(th, f, p, q), nocap=(cm in ('bridge', 'ceil_slope') or (p, q, c) in NOCAP), foot=foot,
-                    door=door_only(p, q, f), tz=TRIM_Z.get(th))
+                foot = max(sunk) + bh  # sunken channel: the kickplate stays level with the room's
+        return dict(f=f, c=c, th=th, sz=effective_strip_z(th, f, p, q), nocap=nocap, foot=foot,
+                    door=door_only(p, q, f), tz=tz, sill=g['sill'], arch=g['architrave'])
 
     def proxy(i, j, d, n, a, b):
         """Room air in front of a coplanar wall next to this door-only face (flush door):
@@ -266,6 +382,12 @@ def detail_pieces():
                         cuts |= band_cuts(n)
                     elif n.get('proxy'):
                         cuts |= {z for z in band_cuts(n['proxy']) if n['f'] < z < n['c']}
+                def wants_sill(n):
+                    if n['door']:
+                        n = n.get('proxy')
+                        if not n:
+                            return False
+                    return n.get('sill', True)
                 # Mirrors the face role chain below (step-edge, cornice, sill, base, strp, architrave)
                 # so a + 16 is only cut when at least one face will render as architrave.
                 def wants_arch(n):
@@ -273,6 +395,8 @@ def detail_pieces():
                         n = n.get('proxy')
                         if not n:
                             return False
+                    if not n.get('arch', True):
+                        return False
                     mid_ = a + 8
                     if not (n['f'] < mid_ < n['c']):
                         return False
@@ -280,14 +404,14 @@ def detail_pieces():
                         return False
                     if mid_ >= n['c'] - 16 and not n['nocap']:
                         return False
-                    if ztop is not None and b - 16 <= mid_ < b and n['f'] < b and (n['f'] < b - 16 or ztop != n['th']):
+                    if ztop is not None and n.get('sill', True) and b - 16 <= mid_ < b and n['f'] < b and (n['f'] < b - 16 or ztop != n['th']):
                         return False
                     if n['foot'] is not None and mid_ < n['foot']:
                         return False
                     if n['sz'] <= mid_ < n['sz'] + 16:
                         return False
                     return n['c'] > a + 16 or zbot != n['th']
-                if ztop is not None and a < b - 16:
+                if ztop is not None and a < b - 16 and any(wants_sill(n) for n in allair):
                     cuts.add(b - 16)                      # sill band under a raised opening
                 if zbot is not None and a < b - 16 and (i, j, a) not in NOARCH and any(wants_arch(n) for n in allair):
                     cuts.add(a + 16)                      # architrave lintel at bottom of an overhang
@@ -318,13 +442,13 @@ def detail_pieces():
                             continue
                         if mid >= c - 16 and not n['nocap']:
                             role, anc = 'trim', c
-                        elif ztop is not None and b - 16 <= mid < b and q == b and f < b and (f < b - 16 or ztop != n['th']):
+                        elif ztop is not None and n.get('sill', True) and b - 16 <= mid < b and q == b and f < b and (f < b - 16 or ztop != n['th']):
                             role, anc = 'trim', b          # sill under a raised opening
                         elif n['foot'] is not None and mid < n['foot']:
                             role, anc = 'base', n['foot']
                         elif sz <= mid < sz + 16:
                             role, anc = 'strp', sz + 16      # (before band/architrave: never clobber a light strip)
-                        elif zbot is not None and (i, j, a) not in NOARCH and a <= mid < a + 16 and p == a and (c > a + 16 or zbot != n['th']):
+                        elif zbot is not None and n.get('arch', True) and (i, j, a) not in NOARCH and a <= mid < a + 16 and p == a and (c > a + 16 or zbot != n['th']):
                             role, anc = 'trim', a + 16       # architrave lintel framing overhang/doorway bottoms
                         elif n['tz'] is not None and n['tz'] <= mid < n['tz'] + TRIM_H and n['tz'] + TRIM_H < c - 16:
                             role, anc = 'band', n['tz'] + TRIM_H     # string course / seam (TRIM_H tall)
@@ -470,11 +594,16 @@ def detail_pieces():
         n1 = air_info(hd[0], hd[1], z1, z1 + 64)
         if not n0:
             continue
-        bands_ = [(z0, z1, 32, 'base')]                      # kickplate: 32 above the slope, all the way
-        if n0['sz'] < 10 ** 6:
+        g0 = wall_grammar(n0['th'])
+        bands_ = []
+        if g0['base_h'] > 0 and 'base' in g0['ramp_bands']:
+            bands_.append((z0, z1, g0['base_h'], 'base'))     # kickplate above the slope
+        if n0['sz'] < 10 ** 6 and 'strp' in g0['ramp_bands']:
             s0 = n0['sz']
             s1 = n1['sz'] if n1 and n1['sz'] < 10 ** 6 else z1 + (s0 - z0)
             bands_.append((s0, s1, 16, 'strp'))
+        if not bands_:
+            continue
         top_band = max(b_[1] + b_[2] for b_ in bands_)
         for (wn, wp) in lat:                                 # a wall along this side?
             ox, oy = wn[0] * 8, wn[1] * 8
@@ -950,15 +1079,116 @@ def ent(kv, body=''):
     return s + body + ('\n' if body else '') + '}\n'
 
 
+def wall_ribs():
+    """Non-solid vertical pilasters/ribs along straight structural walls in rooms whose grammar
+    enables ribs ('ribbed'). Emitted into func_detail_illusionary so they never snag movement.
+    Returns (brushes, boxes) where boxes is a list of ((x0, y0, x1, y1), z0, z1) for torch spacing."""
+    air = [[_air(cols[i][j]) for j in range(NY)] for i in range(NX)]
+    zmap = resolve_themes()
+
+    def wall_ok(p, q, z0, z1):
+        if not (0 <= p < NX and 0 <= q < NY):
+            return False
+        segs = [(a, b, m) for a, b, m in cols[p][q] if a < z1 and b > z0]
+        if not segs or any(m is not None for a, b, m in segs):
+            return False
+        return not any(a < z1 and b > z0 for a, b in air[p][q])
+
+    buttresses = BUTTRESSES if 'BUTTRESSES' in globals() else []
+    runs = {}
+    for i in range(NX):
+        for j in range(NY):
+            mats = {(a2, b2): m2 for a2, b2, m2 in cols[i][j]}
+            cx_, cy_ = XMIN + i * C + C / 2, YMIN + j * C + C / 2
+            for f, c in air[i][j]:
+                if f <= BOT or door_only(i, j, f):
+                    continue
+                th = room_theme(i, j, f, zmap)
+                g = wall_grammar(th)
+                if not g['ribs']:
+                    continue
+                fm = next((m2 for (a2, b2), m2 in mats.items() if b2 == f), None)
+                if fm in ('ramp', 'stair', 'bridge'):
+                    continue
+                if any(r[0] <= cx_ <= r[2] and r[1] <= cy_ <= r[3] and f == rz0
+                       for r, _, _, rz0, _, _ in RAMPS):
+                    continue
+                cm = next((m2 for (a2, b2), m2 in mats.items() if a2 == c), None)
+                bh = g['base_h']
+                has_foot = bh > 0 and (th in STEP_KICK or room_floor(i, j, f) >= f)
+                z0 = f + bh if has_foot else f
+                nocap = (not g['cornice']) or cm in ('bridge', 'ceil_slope') or (i, j, c) in NOCAP
+                z1 = c - 16 if not nocap else c
+                if z1 - z0 < 48:
+                    continue
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    if not wall_ok(i + di, j + dj, z0, z1):
+                        continue
+                    if di:
+                        runs.setdefault((di, dj, z0, z1, th, i), []).append(j)
+                    else:
+                        runs.setdefault((di, dj, z0, z1, th, j), []).append(i)
+
+    rib_brushes, rib_boxes = [], []
+    for (di, dj, z0, z1, th, line), idx in runs.items():
+        g = wall_grammar(th)
+        spacing = max(32, int(g['rib_spacing']))
+        rib_w = max(8, int(g['rib_width']))
+        rib_d = max(4, int(g['rib_depth']))
+        margin = max(32, rib_w // 2 + 32)
+        idx.sort()
+        groups, cur = [], [idx[0]]
+        for k in idx[1:]:
+            if k == cur[-1] + 1:
+                cur.append(k)
+            else:
+                groups.append(cur)
+                cur = [k]
+        groups.append(cur)
+        tex = textures('wall', th, 'trim')[2]
+        for grp in groups:
+            L = len(grp) * C
+            if L < 2 * margin:
+                continue
+            s0 = (XMIN if dj else YMIN) + grp[0] * C
+            mid = s0 + L / 2.0
+            k_max = int((L - 2 * margin) // spacing)
+            centers = [mid + (m - k_max / 2.0) * spacing for m in range(k_max + 1)]
+            for cc in centers:
+                if di:
+                    wx = XMIN + (line + 1) * C if di > 0 else XMIN + line * C
+                    bx = (wx - rib_d, cc - rib_w / 2.0, wx, cc + rib_w / 2.0) if di > 0 else \
+                         (wx, cc - rib_w / 2.0, wx + rib_d, cc + rib_w / 2.0)
+                else:
+                    wy = YMIN + (line + 1) * C if dj > 0 else YMIN + line * C
+                    bx = (cc - rib_w / 2.0, wy - rib_d, cc + rib_w / 2.0, wy) if dj > 0 else \
+                         (cc - rib_w / 2.0, wy, cc + rib_w / 2.0, wy + rib_d)
+                x0, y0, x1, y1 = bx
+                if fixture_blocked(bx, z0, z1):
+                    continue
+                if any(d[0] - 16 < x1 and d[3] + 16 > x0 and d[1] - 16 < y1 and d[4] + 16 > y0
+                       and d[2] - 8 < z1 and d[5] + 8 > z0 for d in decals):
+                    continue
+                if any(px0 - 8 < x1 and px1 + 8 > x0 and py0 - 8 < y1 and py1 + 8 > y0
+                       and pz0 - 8 < z1 and pz1 + 8 > z0 for px0, py0, pz0, px1, py1, pz1 in pipes):
+                    continue
+                if any(br[0] - 8 < x1 and br[2] + 8 > x0 and br[1] - 8 < y1 and br[3] + 8 > y0
+                       and bz0 - 8 < z1 and bz1 + 8 > z0 for br, _, bz0, bz1, *_ in buttresses):
+                    continue
+                rib_brushes.append(profile_brush([(x0, z0), (x1, z0), (x1, z1), (x0, z1)], 'x', y0, y1, tex))
+                rib_boxes.append((bx, z0, z1))
+    return rib_brushes, rib_boxes
+
+
 USE_TORCHES = True
 TORCH_LIGHT = 140
 TORCH_SPACING = 256
 
 
-def torches():
+def torches(rib_boxes=()):
     """b5: wall lamps on straight runs of room wall only (never pillars, crates, ledges or
     machinery), spaced evenly and centred on each run, >= 32 clear of corners and doorways,
-    at one height per run chosen to miss the light strip, the cornice, the kickplate and pipes."""
+    at one height per run chosen to miss the light strip, the cornice, the kickplate, ribs and pipes."""
     air = [[_air(cols[i][j]) for j in range(NY)] for i in range(NX)]
     zmap = resolve_themes()
 
@@ -972,19 +1202,23 @@ def torches():
 
     def blocked(th, f, c, z, box):
         lo, hi = z - 16, z + 16
+        g = wall_grammar(th)
         if fixture_blocked(box, lo, hi):
             return True
-        if lo < f + 40 or hi > c - 24:
+        if lo < f + max(40, g['base_h'] + 8) or hi > c - (24 if g['cornice'] else 8):
             return True
         x0_, y0_, x1_, y1_ = box                 # b5: the strip where this lamp would hang (ramps included)
-        szs = {strip_z(th, f, int((xx - XMIN) // C), int((yy - YMIN) // C))
+        szs = {effective_strip_z(th, f, int((xx - XMIN) // C), int((yy - YMIN) // C))
                for xx in (x0_ + 1, x1_ - 1) for yy in (y0_ + 1, y1_ - 1)}
         if any(lo < sz + 16 + 8 and hi > sz - 8 for sz in szs):
             return True
-        tz = TRIM_Z.get(th)
+        tz = effective_trim_z(th, f, c)
         if tz is not None and lo < tz + TRIM_H + 8 and hi > tz - 8:
             return True
         x0, y0, x1, y1 = box
+        if any(rb[0] - 8 < x1 and rb[2] + 8 > x0 and rb[1] - 8 < y1 and rb[3] + 8 > y0
+               and rz0 - 8 < hi and rz1 + 8 > lo for rb, rz0, rz1 in rib_boxes):
+            return True
         return any(px0 - 8 < x1 and px1 + 8 > x0 and py0 - 8 < y1 and py1 + 8 > y0 and pz0 - 8 < hi and pz1 + 8 > lo
                    for px0, py0, pz0, px1, py1, pz1 in pipes)
 
@@ -998,6 +1232,8 @@ def torches():
                 if door_only(i, j, f):
                     continue
                 th = room_theme(i, j, f, zmap)
+                if not wall_grammar(th)['torches']:
+                    continue
                 for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                     if not wall_ok(i + di, j + dj, f, min(c, f + 160)):
                         continue
@@ -1150,9 +1386,12 @@ def write_map(path):
         parts.append(ent({'classname': 'light', 'origin': f'{x} {y} {z}', 'light': v,
                           '_color': light_color(zmap[i][j] or 'room'),
                           'wait': str(L[4]) if len(L) > 4 else '0.75'}))
-    # b5: wall lamps (non-solid fixture + light) instead of flame torches
+    # wall ribs (non-solid vertical pilasters for 'ribbed' grammar) & wall lamps
+    rib_brushes, rib_boxes = wall_ribs()
+    if rib_brushes:
+        parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(rib_brushes)))
     wl = []
-    for ((x0, y0, x1, y1), z, di, dj, th) in (torches() if USE_TORCHES else []):
+    for ((x0, y0, x1, y1), z, di, dj, th) in (torches(rib_boxes=rib_boxes) if USE_TORCHES else []):
         x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
         z0, z1 = z - 16, z + 16
         wt = fixture_tex(th)
@@ -1204,6 +1443,8 @@ def dump(path):
                'trusses': TRUSSES if 'TRUSSES' in globals() else [],
                'buttresses': BUTTRESSES if 'BUTTRESSES' in globals() else [],
                'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
+               'wall_grammar': WALL_GRAMMAR,
+               'zone_grammar': ZONE_GRAMMAR,
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}, open(path, 'w'))
 
 

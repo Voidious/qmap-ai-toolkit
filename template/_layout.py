@@ -5,7 +5,7 @@
 # With SYM = 'rotate' or 'mirror', write the x > 0 half; calls with sym=True add the copy, and
 # pieces that straddle x = 0 (the middle) are written once with sym=False.
 # Primitives (see _core.py for every argument):
-#   carve(rect, floor, ceiling, theme, door=False, sky=False, strip=None)  hollow out a room
+#   carve(rect, floor, ceiling, theme, door=False, sky=False, strip=None, grammar=None)  hollow out a room
 #   fill(rect, z0, z1, mat)          solid: None = structure; 'pillar', 'crate', 'stand', 'pad', ...
 #   stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, rev=False)        a straight flight
 #   terrace(platform_rect, h, side, z0=0)  broad wall-to-wall steps down one side of a platform

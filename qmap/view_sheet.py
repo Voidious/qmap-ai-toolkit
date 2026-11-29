@@ -7,7 +7,50 @@ import re
 import numpy as np
 from PIL import Image, ImageDraw
 
-from render import BSP, add_render_arguments, check_camera, render, render_options, report_camera
+from render import (
+    BSP,
+    add_render_arguments,
+    brightness_stats,
+    check_camera,
+    render,
+    render_options,
+    report_camera,
+)
+
+
+def summarize_build_brightness(entries):
+    """Aggregate per-camera brightness, dynamic range, and floor shadow stats for one build."""
+    valid = [entry for entry in entries if entry is not None]
+    if not valid:
+        return None
+    means = [entry['mean'] for entry in valid]
+    floor_valid = [entry for entry in valid if entry.get('floor_p05') is not None and (entry.get('floor_share') or 0) >= 0.02]
+    flagged = [
+        {'camera': idx, 'flags': list(entry['flags'])}
+        for idx, entry in enumerate(entries)
+        if entry is not None and entry.get('flags')
+    ]
+    summary = {
+        'safe_cameras': len(valid),
+        'total_cameras': len(entries),
+        'mean': round(float(np.mean(means)), 2),
+        'mean_min': round(float(min(means)), 2),
+        'mean_max': round(float(max(means)), 2),
+        'camera_mean_spread': round(float(max(means) - min(means)), 2),
+        'p05_min': round(float(min(entry['p05'] for entry in valid)), 2),
+        'p05': round(float(np.median([entry['p05'] for entry in valid])), 2),
+        'p10': round(float(np.median([entry['p10'] for entry in valid])), 2),
+        'p50': round(float(np.median([entry['p50'] for entry in valid])), 2),
+        'p90': round(float(np.median([entry['p90'] for entry in valid])), 2),
+        'p95': round(float(np.median([entry['p95'] for entry in valid])), 2),
+        'range_p90_p10': round(float(np.median([entry['range_p90_p10'] for entry in valid])), 2),
+        'contrast_ratio': round(float(np.median([entry['contrast_ratio'] for entry in valid])), 2),
+        'floor_p05_min': round(float(min(entry['floor_p05'] for entry in floor_valid)), 2) if floor_valid else None,
+        'floor_p10_min': round(float(min(entry['floor_p10'] for entry in floor_valid)), 2) if floor_valid else None,
+        'floor_dark_share_max': round(float(max(entry['floor_dark_share'] for entry in floor_valid)), 4) if floor_valid else None,
+        'flagged_cameras': flagged,
+    }
+    return summary
 
 
 def previous_build(path):
@@ -76,30 +119,64 @@ def make_sheet(bsp, out, cameras, *, before=None, fov=105, width=640, height=360
         prefix = ('BEFORE' if build_index == 0 else 'AFTER') if before else 'PREVIEW'
         draw.text((title_x + 8, 25), f'{prefix}: {build.path.name} ({build.lighting})', fill=(255, 230, 80))
     means = [[] for _ in builds]
+    brightness = [[] for _ in builds]
     for camera_index, (label, position, yaw, pitch) in enumerate(cameras):
         for build_index, build in enumerate(builds):
             issues = diagnostics[build_index][camera_index]
-            tile = render(build, position, yaw, pitch, fov, width, height, camera_check='off', **options)
-            mean = float((np.asarray(tile) @ [0.299, 0.587, 0.114]).mean()) if not issues else None
+            tile, meta = render(build, position, yaw, pitch, fov, width, height,
+                                camera_check='off', return_meta=True, **options)
+            if not issues:
+                mean = float((np.asarray(tile) @ [0.299, 0.587, 0.114]).mean())
+                stats = brightness_stats(tile, **meta)
+            else:
+                mean = None
+                stats = None
             means[build_index].append(mean)
+            brightness[build_index].append(stats)
             column = build_index if before else camera_index % 2
             row = camera_index if before else camera_index // 2
             left, top = column * width, header_height + row * tile_height
             sheet.paste(tile, (left, top + label_height))
             caption = Image.new('RGB', (width, label_height), (110, 0, 0) if issues else (16, 18, 22))
             caption_draw = ImageDraw.Draw(caption)
-            caption_draw.text((6, 3), f'{camera_index}: {label}', fill='white')
-            detail = 'UNSAFE CAMERA: ' + issues[0] if issues else f'mean {mean:.1f}; eye {position}; yaw {yaw:g}, pitch {pitch:g}'
+            flag_badge = ''
+            title_fill = 'white'
+            if stats and stats['flags']:
+                flag_badge = ' [' + ', '.join(flag.upper() for flag in stats['flags']) + ']'
+                title_fill = (255, 170, 70)
+            caption_draw.text((6, 3), f'{camera_index}: {label}{flag_badge}', fill=title_fill)
+            if issues:
+                detail = 'UNSAFE CAMERA: ' + issues[0]
+            else:
+                flr_part = f"  flr p05 {stats['floor_p05']:.0f}" if stats['floor_p05'] is not None else ''
+                detail = (f"mean {mean:.1f}  p05/10/50/90 {stats['p05']:.0f}/{stats['p10']:.0f}/"
+                          f"{stats['p50']:.0f}/{stats['p90']:.0f}  rng {stats['range_p90_p10']:.0f}"
+                          f"{flr_part}  yaw {yaw:g}, pitch {pitch:g}")
             caption_draw.text((6, 22), detail, fill=(255, 220, 80))
             sheet.paste(caption, (left, top))
             if issues:
                 draw.rectangle((left, top, left + width - 1, top + tile_height - 1), outline=(255, 40, 40), width=3)
     sheet.save(out)
-    for build, values in zip(builds, means):
+    summaries = [summarize_build_brightness(entries) for entries in brightness]
+    for build, values, summary in zip(builds, means, summaries):
         valid = [value for value in values if value is not None]
-        brightness = f'{np.mean(valid):.1f}' if valid else 'n/a'
-        print(f'{build.path.name}: mean brightness {brightness} ({len(valid)}/{len(cameras)} safe cameras); {build.lighting}')
-    return {'builds': [str(path) for path in paths], 'cameras': cameras, 'means': means, 'warnings': diagnostics,
+        mean_str = f'{np.mean(valid):.1f}' if valid else 'n/a'
+        print(f'{build.path.name}: mean brightness {mean_str} ({len(valid)}/{len(cameras)} safe cameras); {build.lighting}')
+        if summary is not None:
+            flr_str = (f"; floor min p05 {summary['floor_p05_min']:.1f}, max dark<12 {summary['floor_dark_share_max'] * 100:.1f}%"
+                       if summary['floor_p05_min'] is not None else '')
+            print(f"  contrast: p05/p10/p50/p90/p95 {summary['p05']:.0f}/{summary['p10']:.0f}/"
+                  f"{summary['p50']:.0f}/{summary['p90']:.0f}/{summary['p95']:.0f}, "
+                  f"range {summary['range_p90_p10']:.1f} ({summary['contrast_ratio']:.1f}x), "
+                  f"cam spread {summary['camera_mean_spread']:.1f}{flr_str}")
+            if summary['flagged_cameras']:
+                flagged_str = ', '.join(
+                    f"cam {item['camera']} ({'/'.join(item['flags'])})"
+                    for item in summary['flagged_cameras']
+                )
+                print(f'  lighting flags: {flagged_str}')
+    return {'builds': [str(path) for path in paths], 'cameras': cameras, 'means': means,
+            'brightness': brightness, 'summary': summaries, 'warnings': diagnostics,
             'settings': dict(fov=fov, width=width, height=height, use_lit=use_lit, **options)}
 
 

@@ -210,6 +210,43 @@ wrapping, diagonal/elevated ramps, reusable slipgates, lifts, and button-operate
 complex trains and scripted moving machinery still need map-specific work (see section 4,
 *Extending the toolkit*).
 
+### Landmarks, silhouettes, and instant room identity (<0.5s)
+
+When a player spawns or pops out of a teleporter, they should recognize *which space they are in
+and which way they are facing* in under half a second — before reading a texture or spotting an
+item. Uniform medium-bright lighting plus the same `kickplate / wall / glowing strip / cornice`
+banding in every room makes even distinct floor plans blur together on first sight.
+
+Give every major combat space at least **two** unmistakable differentiators from its neighbors:
+
+1. **Ceiling profile and upper-frame silhouette.** Players read the ceiling line in peripheral
+   vision on frame one. Contrast a tall flat central hall with a `barrel_vault`, a pitched
+   `gable_ceil` with overhead `truss` bays, an open `oculus` or `sky=True` courtyard, a sloped
+   side alcove (`sloped_ceil`), or a 12-sided `rotunda`. Don't cap every room at the same flat
+   height.
+2. **Wall grammar and structural rhythm.** Don't default every room into horizontal neon strips.
+   Set `WALL_GRAMMAR` or per-room `ZONE_GRAMMAR` / `carve(..., grammar=...)` in `template/` to
+   match each space's architecture: `'ashlar'` (clean stonework with plinth and cornice, no glowing
+   strip), `'ribbed'` (non-glowing girder band plus vertical `func_detail_illusionary` wall ribs),
+   `'courtyard'` (monolithic outdoor cliff/courtyard walls meeting ground and sky without indoor
+   trim or automatic wall sconces), and reserve `'banded'` (or explicit `strip=`) for deliberate
+   navigation spines or team-coded bases.
+3. **One focal landmark per major room.** Anchor each arena around a single bold architectural
+   form — a stepped plinth, an arched bridge, a sky well, a buttressed colonnade, a recessed
+   slipgate, or a sunken lava/water basin — rather than scattering identical crates everywhere.
+   Keep landmarks directional (asymmetric north vs. south wall treatments, distinct bay profiles,
+   or warm vs. cool focal accents) so players never lose orientation, even in `SYM='rotate'` or
+   `'mirror'` layouts.
+4. **Distinct lighting mood across spaces.** Let adjacent spaces step clearly in brightness,
+   contrast, and color temperature — for example, a sunlit or high-key central court opening onto
+   dimmer vaulted flanks and a warm sconce-lit lower wing — so crossing a doorway registers as a
+   spatial transition immediately.
+
+**Greybox silhouette check:** before starting a visual pass, inspect `views.py` and `section.py`
+mentally ignoring blockout colors (or view them in grayscale). If two combat rooms can't be told
+apart in under half a second by silhouette, ceiling profile, and landmark alone, differentiate
+their geometry and wall grammar before painting textures.
+
 ### Interactive rhythm and sound cues
 
 Lifts, doors and teleporters are tactical commitments, not substitutes for an ordinary route.
@@ -553,14 +590,27 @@ Measure our new maps the same way once the group has played them.
 * **Faces are textured from the space they face**, not from the brush: a wall's texture comes
   from the room on that side. That keeps bands continuous round corners and lets one solid wall
   carry two rooms' looks.
-* **Wall bands** (bottom to top, `template/_out.py`'s default look): kickplate (`base`), wall,
-  light strip (`strp`, fullbright), wall, cornice (`trim`); a sill trim under raised openings;
-  a gated bottom overhang architrave (`NOARCH` / `carve(..., noarch=False)` opts out); risers on
-  edges only a step tall. Wall texture is anchored to the band below it (kickplate top, or the
-  room's own strip top), so panels line up — anchored to the room's nominal strip, not to a strip
-  climbing beside stairs. These bands are a default, not a requirement: outdoor areas, caverns, or
-  custom visual passes can omit strips (`strip=10**6`), skip caps/architraves (`nocap`, `noarch`),
-  or replace `_out.py`'s banding logic.
+* **Wall bands and wall-grammar presets** (`WALL_GRAMMAR` / `ZONE_GRAMMAR` / `carve(..., grammar=...)`
+  in `template/_core.py` & `_out.py`):
+  - `'banded'` *(default)*: kickplate (`base`), wall, glowing fullbright light strip (`strp`),
+    wall, cornice (`trim`), plus sill trim under raised openings, gated overhang architraves
+    (`NOARCH` / `noarch=True`), and sloped kickplate+strip overlays beside axial ramps.
+  - `'ashlar'`: clean gothic/stonework grammar — 32u plinth (`base`), uninterrupted full-height
+    wall courses, cornice, sills, and architraves, **without** glowing horizontal strips (unless
+    explicitly overridden via `strip=` or `strip_ramp`). Ramps get sloped plinths only.
+  - `'ribbed'`: industrial structural-bay grammar — 32u kickplate, non-glowing mid-height girder
+    band (`band`, in rooms ≥ 192u tall unless `TRIM_Z` overrides it), cornice, and evenly spaced
+    vertical `func_detail_illusionary` pilasters/ribs along straight wall runs (never collision;
+    wall lamps automatically clear ribs).
+  - `'courtyard'`: open courtyard / canyon grammar — monolithic wall/cliff face meeting ground and
+    sky directly with no indoor kickplate, light strip, cornice, sill, architrave, ramp trim
+    overlays, or automatic wall sconces (still honors `SPLIT_Z` geological strata and explicit
+    `TRIM_Z` / `strip=`).
+  - Custom tweaks accept a dict such as `{'base': 'ribbed', 'rib_spacing': 192, 'torches': False}`
+    in `WALL_GRAMMAR` or `ZONE_GRAMMAR[theme]`, and `split_halves()` propagates `ZONE_GRAMMAR`
+    and explicit strips to `_r` twin themes automatically.
+  - Risers still appear on edges only a step tall. Wall texture is anchored to
+    `ZONE_FLOOR + base_h` so courses line up continuously across openings and bands.
 * **Non-solid fixtures** (`func_detail_illusionary`): wall lamps, panels, banners, and light trim
   that should never snag movement or block rockets (avoid `*` liquids or `sky*` on illusionary
   brushes — see gotcha 31). Substantial decorative architecture within reach (item plinths, column
@@ -815,6 +865,13 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   (`STRIP_SHIFT`) when clamps should land on step corners.
 * Pictures (`panel`): emblems and banners on non-solid panels, the right way round from both
   sides; size them about two thirds of first instinct.
+* **Break wall-band monotony by grammar, not just hue.** Swapping textures while keeping the same
+  `kickplate / wall / glowing strip / cornice` recipe in every room makes maps feel structurally
+  identical. Reach for `grammar='ashlar'` (unbroken masonry), `grammar='ribbed'` (vertical
+  structural bays + non-glowing girder band), or `grammar='courtyard'` (raw rock/plaster faces)
+  where rooms don't want continuous neon trim, and reserve fullbright strips for intentional
+  sightline guides, ramps, or team-half coding. Build value contrast between floor, lower dado,
+  upper wall, and selective focal accents so shapes read clearly even without `.lit` color.
 * **Original look, not off-limits categories** — give each map its own synthesized textures,
   material palette, lighting mood, and room-by-room identity, and still pitch 3–4 concrete style
   options for the human to pick from. Don't veto a broad theme category (gothic stone, industrial
@@ -837,6 +894,24 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   camera list on both builds. Camera-in-solid and near-clip warnings appear on stderr and
   in red on sheets; `--strict-cameras` refuses unsafe views rather than saving misleading
   comparisons. See [camera lists and diff sheets](qmap/RENDERING.md#shared-cameras-and-safe-sheets).
+* **Design for contrast and dynamic range — mean brightness alone hides flat lighting.** A
+  uniformly medium-bright room (`p10=70, p90=85`, mean `78`) and a crisp, dramatic room
+  (`p10=25, p90=135`, mean `78`) report the exact same mean brightness, yet the first looks
+  washed-out and featureless while the second gives players instant depth and silhouette contrast.
+  `render.py` and `views.py` report full Rec.601 luminance percentiles (`p05/p10/p50/p90/p95`),
+  dynamic range (`p90 - p10` and `p90/p10` ratio), camera-to-camera mean spread across rooms, and
+  visible walkable-floor shadow percentiles (`floor p05`, `dark<12%`), flagging `[FLAT]`
+  (compressed spread), `[WASHED-OUT]` (elevated shadow floor with no dark accents), and
+  `[DARK-FLOOR]` (unreadable pitch-black floor pockets with `floor p05 < 6` or `>= 5%` crushed
+  floor pixels).
+* **Build pools of light, not uniform grids.** Don't blanket every room with identical
+  `room_lamps(..., step=256)` brightness. Anchor stronger pools over combat hubs, item stands,
+  stairs, and junctions while letting peripheral walls, ceiling vaults, and recessed corners drop
+  into readable shadow (`FLOOR_MINLIGHT` protects walkable footing without flattening wall
+  contrast). Mix overhead pools (`wait 0.75`), localized low sconces (`TORCH_LIGHT`, `wait 1.2`),
+  skylight/sun shafts (`sky=True` / `oculus` + `_sunlight`), and dimmer connecting passages so
+  both within-view range (`p90 - p10`) and room-to-room mood spread stay strong without creating
+  pitch-black floor pockets.
 * **Material changes brightness**: pale marble needed the global lamp scale cut by a third to
   sit with the other maps; black-painted walls needed lamps raised. Re-measure after a visual
   pass, not only after layout changes.

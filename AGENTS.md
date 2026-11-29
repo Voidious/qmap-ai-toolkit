@@ -144,13 +144,13 @@ surrounding file and keep diffs clean and scoped.
 
 | File | Responsibility |
 | --- | --- |
-| `_core.py` | Per-map settings (`NAME`, `TITLE`, `SYM`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `diag_ramp`, `prism`, `chamfer`, `diag_wall`, `sloped_ceil`, `gable_ceil`, `barrel_vault`, `arch_door`, `truss`, `buttress`, `curved_wall`, `rotunda`, `cylinder`, `teleporter`, `tele_gate`, `tele_recess`, `plat`, `door`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), lamp-aware ceiling helpers, and texture mapping. |
+| `_core.py` | Per-map settings (`NAME`, `TITLE`, `SYM`, `WALL_GRAMMAR`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `diag_ramp`, `prism`, `chamfer`, `diag_wall`, `sloped_ceil`, `gable_ceil`, `barrel_vault`, `arch_door`, `truss`, `buttress`, `curved_wall`, `rotunda`, `cylinder`, `teleporter`, `tele_gate`, `tele_recess`, `plat`, `door`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), lamp-aware ceiling helpers, and texture mapping. |
 | `_layout.py` | Demo room layout exercising axial and non-box primitives across all symmetry modes (replaced per map). |
 | `_itemh.py`, `_items.py` | Pickup placement helper and item list. |
-| `_out.py` | `.map` + `.json` writer: per-face texturing, wall bands, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers and aligned non-solid slipgate fixtures, and 16-unit floor minlight skins. |
+| `_out.py` | `.map` + `.json` writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers and aligned non-solid slipgate fixtures, and 16-unit floor minlight skins. |
 | `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks. |
 | `build.sh` | Concatenates `_core.._out` -> `gen_map.py` -> `qbsp` -> `vis` -> `light` -> `check.py` -> `vprofile.py --check --targets` (plus optional `TEXCHECK=1` `texcheck.py` lint). |
-| `plan.py`, `views.py` | Top-down multi-level floor plan and software-rendered preview sheet with ezQuake brightness readouts. |
+| `plan.py`, `views.py` | Top-down multi-level floor plan and software-rendered preview sheet with ezQuake brightness, dynamic-range, and floor-shadow diagnostics. |
 
 ### `qmap/` -- shared verification, analytics, rendering & texture tools
 
@@ -169,7 +169,7 @@ surrounding file and keep diffs clean and scoped.
 | `contact.py` | Clan Arena pacing proxy comparing spawn spread against a reference map. |
 | `itemprofile.py`, `ITEMS.md` | BSP29 pickup inventory, directed RL/LG/armor/MH route matrices (with `func_plat` lifts and optional `--rj` shortcut deltas & RJ-only perch resolution), trio diagnostics, and non-destructive `--move` evaluation. |
 | `itemcheck.py` | Offline verification of generated pickup coordinates against a captured MVDSV `edicts` dump. |
-| `render.py`, `view_sheet.py`, `RENDERING.md` | BSP29 previews with companion RGB lightmaps, ezQuake lighting controls, camera checks, and shared-camera before/after sheets. |
+| `render.py`, `view_sheet.py`, `RENDERING.md` | BSP29 previews with companion RGB lightmaps, ezQuake lighting controls, camera checks, luminance contrast / floor-shadow diagnostics, and shared-camera before/after sheets. |
 | `section.py`, `iso.py` | Vertical slice diagrams and multi-height isometric cutaways from generator JSON. |
 | `makewad.py` | Packs palette-quantized PNGs (including `_fbr` fullbrights) into a Quake WAD2 using `quake_palette.lmp`. |
 | `fsq.py` | 3x3-tiled serpentine Floyd-Steinberg error-diffusion quantizer over Quake palette subsets. |

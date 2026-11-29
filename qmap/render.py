@@ -225,7 +225,7 @@ def report_camera(issues, label, strict=False):
 
 
 def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
-           lightmode=1, modulate=1, near=2, camera_check='warn'):
+           lightmode=1, modulate=1, near=2, camera_check='warn', return_meta=False):
     validate_camera(cam, yaw, pitch, fov, W, H, near)
     if not np.isfinite([gamma, contrast, modulate]).all() or gamma <= 0 or contrast <= 0 or not 0.5 <= modulate <= 3:
         raise ValueError('require positive finite gamma/contrast and 0.5 <= modulate <= 3')
@@ -240,6 +240,8 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
     cam = np.array(cam, np.float64)
     zbuf = np.full((H, W), np.inf)
     img = np.zeros((H, W, 3), np.float32)
+    floor_mask = np.zeros((H, W), bool) if return_meta else None
+    sky_mask = np.zeros((H, W), bool) if return_meta else None
     px, py = np.meshgrid(np.arange(W) + 0.5, np.arange(H) + 0.5)
     # ray direction per pixel (world)
     dx = (px - W / 2) / f
@@ -344,8 +346,108 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
         sub = img[y0:y1, x0:x1]
         sub[ok] = out[ok]
         zb[ok] = t[ok]
+        if return_meta:
+            floor_mask[y0:y1, x0:x1][ok] = (not sky) and (n[2] >= 0.7)
+            sky_mask[y0:y1, x0:x1][ok] = sky
     corrected = 255 * np.clip(img / 255 * contrast, 0, 1) ** gamma
-    return Image.fromarray(corrected.astype(np.uint8))
+    image = Image.fromarray(corrected.astype(np.uint8))
+    if return_meta:
+        return image, {'floor_mask': floor_mask, 'sky_mask': sky_mask, 'hit_mask': np.isfinite(zbuf)}
+    return image
+
+
+def classify_brightness(stats):
+    """Flag flat/washed-out lighting and unreadable pitch-black floor pockets."""
+    flags = []
+    mean = stats['mean']
+    p10 = stats['p10']
+    p90 = stats['p90']
+    rel_range = stats['rel_range']
+    contrast_ratio = stats['contrast_ratio']
+    if mean >= 20.0 and rel_range < 0.40 and contrast_ratio < 1.50:
+        flags.append('flat')
+    if p10 >= 95.0 and mean >= 135.0:
+        flags.append('washed-out')
+    floor_share = stats.get('floor_share')
+    floor_p05 = stats.get('floor_p05')
+    floor_crushed = stats.get('floor_crushed_share')
+    if floor_share is not None and floor_share >= 0.02 and floor_p05 is not None:
+        if floor_p05 < 6.0 or (floor_crushed is not None and floor_crushed >= 0.05):
+            flags.append('dark-floor')
+    elif stats['crushed_share'] >= 0.20 or (mean < 12.0 and p90 < 30.0):
+        flags.append('crushed-shadows')
+    return flags
+
+
+def brightness_stats(image, *, floor_mask=None, sky_mask=None, hit_mask=None):
+    """Rec.601 luminance percentiles, dynamic range, and visible-floor shadow metrics."""
+    arr = np.asarray(image, dtype=np.float64)
+    lum = arr[..., :3] @ np.array([0.299, 0.587, 0.114])
+    mean = float(lum.mean())
+    lit_mask = None
+    if hit_mask is not None or sky_mask is not None:
+        mask = np.ones(lum.shape, dtype=bool)
+        if hit_mask is not None:
+            mask &= np.asarray(hit_mask, dtype=bool)
+        if sky_mask is not None:
+            mask &= ~np.asarray(sky_mask, dtype=bool)
+        if mask.any():
+            lit_mask = mask
+    sample = lum[lit_mask] if lit_mask is not None else lum.ravel()
+    p05, p10, p50, p90, p95 = [float(v) for v in np.percentile(sample, (5, 10, 50, 90, 95))]
+    rng = p90 - p10
+    stats = {
+        'mean': round(mean, 2),
+        'p05': round(p05, 2),
+        'p10': round(p10, 2),
+        'p50': round(p50, 2),
+        'p90': round(p90, 2),
+        'p95': round(p95, 2),
+        'range_p90_p10': round(rng, 2),
+        'contrast_ratio': round((p90 + 1.0) / (p10 + 1.0), 2),
+        'rel_range': round(rng / max(p50, 1.0), 3),
+        'dark_share': round(float((sample < 12.0).mean()), 4),
+        'crushed_share': round(float((sample < 6.0).mean()), 4),
+        'sky_share': round(float(np.asarray(sky_mask, dtype=bool).mean()), 4) if sky_mask is not None else None,
+        'floor_share': None,
+        'floor_mean': None,
+        'floor_p05': None,
+        'floor_p10': None,
+        'floor_p50': None,
+        'floor_p90': None,
+        'floor_dark_share': None,
+        'floor_crushed_share': None,
+    }
+    if floor_mask is not None:
+        fmask = np.asarray(floor_mask, dtype=bool)
+        stats['floor_share'] = round(float(fmask.mean()), 4)
+        if fmask.any():
+            flum = lum[fmask]
+            fp05, fp10, fp50, fp90 = [float(v) for v in np.percentile(flum, (5, 10, 50, 90))]
+            stats['floor_mean'] = round(float(flum.mean()), 2)
+            stats['floor_p05'] = round(fp05, 2)
+            stats['floor_p10'] = round(fp10, 2)
+            stats['floor_p50'] = round(fp50, 2)
+            stats['floor_p90'] = round(fp90, 2)
+            stats['floor_dark_share'] = round(float((flum < 12.0).mean()), 4)
+            stats['floor_crushed_share'] = round(float((flum < 6.0).mean()), 4)
+    stats['flags'] = classify_brightness(stats)
+    return stats
+
+
+def format_brightness_summary(stats):
+    """One-line human summary of brightness percentiles, dynamic range, and floor shadows."""
+    parts = [
+        f"mean {stats['mean']:.1f}",
+        f"p05/p10/p50/p90/p95 {stats['p05']:.0f}/{stats['p10']:.0f}/{stats['p50']:.0f}/{stats['p90']:.0f}/{stats['p95']:.0f}",
+        f"range {stats['range_p90_p10']:.1f} ({stats['contrast_ratio']:.1f}x)",
+    ]
+    if stats.get('floor_p05') is not None:
+        parts.append(f"floor p05 {stats['floor_p05']:.1f} (dark<12 {stats['floor_dark_share'] * 100:.1f}%)")
+    text = ', '.join(parts)
+    if stats.get('flags'):
+        text += f" [flags: {', '.join(stats['flags'])}]"
+    return text
 
 
 def add_render_arguments(parser):
@@ -375,11 +477,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         bsp = BSP(args.bsp, use_lit=not args.no_lit)
-        render(bsp, (args.x, args.y, args.z), args.yaw, args.pitch, args.fov, args.width, args.height,
-               camera_check='error' if args.strict_cameras else 'warn', **render_options(args)).save(args.out)
+        image, meta = render(bsp, (args.x, args.y, args.z), args.yaw, args.pitch, args.fov, args.width, args.height,
+                             camera_check='error' if args.strict_cameras else 'warn', return_meta=True,
+                             **render_options(args))
+        image.save(args.out)
+        stats = brightness_stats(image, **meta)
     except (OSError, ValueError) as error:
         parser.exit(2, f'{error}\n')
-    print(f'{args.out}: {bsp.lighting}; gamma={args.gamma:g}, contrast={args.contrast:g}, lightmode={args.lightmode}')
+    print(f'{args.out}: {bsp.lighting}; gamma={args.gamma:g}, contrast={args.contrast:g}, '
+          f'lightmode={args.lightmode}; {format_brightness_summary(stats)}')
 
 
 if __name__ == '__main__':

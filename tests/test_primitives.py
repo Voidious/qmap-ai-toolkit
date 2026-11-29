@@ -356,6 +356,117 @@ diag_ramp(0, 0, 64, 64, 64, 0, 128, sym=False)
             _load_template('none', layout_src=bad, items_src='')
 
 
+class TestWallGrammars(unittest.TestCase):
+    def _face_textures(self, map_path):
+        faces, _, _ = texcheck.map_data(map_path)
+        return {f.texture for f in faces}
+
+    def test_all_four_presets_emit_expected_bands_ribs_and_collision_parity(self):
+        layout = """
+WALL_GRAMMAR = {grammar!r}
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+fill((128, -256, 256, 256), BOT, 64, None, sym=False)
+ramp((0, -192, 128, -64), 'x', 0, 64, sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(192, 0, 64, 180, 's2', sym=False)
+"""
+        maps = {}
+        with tempfile.TemporaryDirectory() as td:
+            for preset in ('banded', 'ashlar', 'ribbed', 'courtyard'):
+                ns = _load_template('none', layout_src=layout.format(grammar=preset), items_src='')
+                mp, _, data = _build_and_dump(ns, td, f'gram_{preset}')
+                maps[preset] = mp
+                self.assertEqual(data['wall_grammar'], preset)
+                texs = self._face_textures(mp)
+                z = ns['zone']('hall')
+                strp_tex = f'bk_{z}_strp'
+                rib_brushes, rib_boxes = ns['wall_ribs']()
+                torch_list = ns['torches'](rib_boxes=rib_boxes)
+                if preset == 'banded':
+                    self.assertIn(strp_tex, texs)
+                    self.assertIn('bk_base', texs)
+                    self.assertIn('bk_trim', texs)
+                    self.assertEqual(len(rib_brushes), 0)
+                    self.assertGreater(len(torch_list), 0)
+                elif preset == 'ashlar':
+                    self.assertNotIn(strp_tex, texs)
+                    self.assertIn('bk_base', texs)
+                    self.assertIn('bk_trim', texs)
+                    self.assertEqual(len(rib_brushes), 0)
+                    self.assertGreater(len(torch_list), 0)
+                elif preset == 'ribbed':
+                    self.assertNotIn(strp_tex, texs)
+                    self.assertIn('bk_base', texs)
+                    self.assertIn('bk_trim', texs)
+                    self.assertGreater(len(rib_brushes), 0)
+                    # Wall lamps must never intersect vertical ribs
+                    for bx, zc, *_ in torch_list:
+                        for rb, rz0, rz1 in rib_boxes:
+                            overlap = (rb[0] < bx[2] and rb[2] > bx[0]
+                                       and rb[1] < bx[3] and rb[3] > bx[1]
+                                       and rz0 < zc + 16 and rz1 > zc - 16)
+                            self.assertFalse(overlap, f'torch {bx} z={zc} overlapped rib {rb} z={rz0}..{rz1}')
+                elif preset == 'courtyard':
+                    self.assertNotIn(strp_tex, texs)
+                    self.assertNotIn('bk_base', texs)
+                    self.assertNotIn('bk_trim', texs)
+                    self.assertEqual(len(rib_brushes), 0)
+                    self.assertEqual(len(torch_list), 0)
+                    self.assertEqual(ns['wall_anchor']('hall'), 0)
+
+                report = texcheck.audit(mp, wad_paths=[])
+                bad_codes = [f for f in report['findings'] if f['code'] in ('illusionary-contents', 'sky-overlap')]
+                self.assertEqual(bad_codes, [], f'{preset} hazards: {bad_codes}')
+
+            # Wall-grammar changes (including 'ribbed' func_detail_illusionary pilasters) must not alter collision
+            b_banded, w_banded, _ = _parse_map_clean(maps['banded'])
+            self.assertEqual(w_banded, [])
+            for preset in ('ashlar', 'ribbed', 'courtyard'):
+                b_other, w_other, _ = _parse_map_clean(maps[preset])
+                self.assertEqual(w_other, [])
+                for cls, label, differs, space in collide_cmp.CLASSES[:2]:
+                    diff, _, msg, _ = collide_cmp.compare(b_banded[cls], b_other[cls], 4, cls, label, differs, space)
+                    self.assertFalse(diff, f'{preset} altered {cls} vs banded: {msg}')
+
+    def test_mixed_zone_grammars_explicit_strip_split_halves_and_validation(self):
+        layout = """
+carve((64, -192, 448, 192), 0, 256, 'gothic', grammar='ashlar')
+carve((64, -192, 448, 192), 288, 544, 'factory', grammar='ribbed')
+carve((-64, -192, 64, 192), 0, 160, 'gothic', door=True, sym=False)
+carve((448, -128, 704, 128), 0, 256, 'gothic_lit', grammar='ashlar', strip=128)
+carve((448, 192, 704, 448), 0, 256, 'custom_bay', grammar={'base': 'ribbed', 'rib_spacing': 192, 'torches': False})
+split_halves(('gothic', 'factory', 'gothic_lit', 'custom_bay'))
+spawn(192, 0, 0, 0, 's1')
+"""
+        for sym in ('rotate', 'mirror'):
+            with self.subTest(sym=sym):
+                ns = _load_template(sym, layout_src=layout, items_src='')
+                self.assertEqual(ns['ZONE_GRAMMAR']['gothic_r'], 'ashlar')
+                self.assertEqual(ns['ZONE_GRAMMAR']['factory_r'], 'ribbed')
+                self.assertIn('gothic_lit_r', ns['EXPLICIT_STRIP'])
+                self.assertEqual(ns['effective_strip_z']('gothic', 0), 10 ** 6)
+                self.assertEqual(ns['effective_strip_z']('gothic_r', 0), 10 ** 6)
+                self.assertEqual(ns['effective_strip_z']('gothic_lit', 0), 128)
+                self.assertEqual(ns['effective_strip_z']('gothic_lit_r', 0), 128)
+                rib_brushes, rib_boxes = ns['wall_ribs']()
+                # Symmetric copies must double the ribs cleanly (even count)
+                self.assertGreater(len(rib_brushes), 0)
+                self.assertEqual(len(rib_brushes) % 2, 0)
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns, td, f'mixed_{sym}')
+                    texs = self._face_textures(mp)
+                    z_lit = ns['zone']('gothic_lit')
+                    self.assertIn(f'bk_{z_lit}_strp', texs)
+
+        # Invalid preset name and invalid dict option must raise ValueError
+        ns_bad = _load_template('none', layout_src="carve((-128, -128, 128, 128), 0, 192, 'a', grammar='bogus', sym=False)\n", items_src='')
+        with self.assertRaises(ValueError):
+            ns_bad['wall_grammar']('a')
+        ns_bad2 = _load_template('none', layout_src="carve((-128, -128, 128, 128), 0, 192, 'a', grammar={'base': 'ashlar', 'nope': 1}, sym=False)\n", items_src='')
+        with self.assertRaises(ValueError):
+            ns_bad2['wall_grammar']('a')
+
+
 class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
     def test_template_demo_builds_cleanly_in_all_three_sym_modes(self):
         counts = {}

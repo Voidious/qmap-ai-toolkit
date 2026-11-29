@@ -53,8 +53,33 @@ either build, reporting every unsafe build/camera pair in one run. Cameras are
 never moved automatically. A safe camera can still
 face a wall or give a poor composition; these checks establish clearance, not
 whether a screenshot is useful. The optional JSON report records the exact
-cameras, render settings, warnings, and per-view brightness (`null` for unsafe
-views).
+cameras, render settings, warnings, per-view mean brightness (`means`), full
+per-view contrast/percentile diagnostics (`brightness`, `null` for unsafe
+views), and per-build aggregates (`summary`).
+
+## Brightness contrast and shadow-floor diagnostics
+
+Mean brightness alone cannot tell a flat, uniformly lit room apart from a
+high-contrast space with crisp pools and shadows. Both `render.py` and
+`views.py` (`view_sheet.py`) compute Rec.601 luminance statistics over visible
+non-sky surfaces:
+
+- **Percentiles & dynamic range**: `p05`, `p10`, `p50`, `p90`, `p95`, dynamic
+  range `range_p90_p10` (`p90 - p10`), `contrast_ratio` (`(p90 + 1) / (p10 + 1)`),
+  and relative spread `rel_range` (`(p90 - p10) / max(p50, 1)`), plus
+  `camera_mean_spread` across safe cameras on a sheet.
+- **Visible floor shadow percentiles**: pixels belonging to non-sky upward-facing
+  walkable faces (`normal_z >= 0.7`) report `floor_share`, `floor_p05`,
+  `floor_p10`, `floor_p50`, `floor_p90`, `floor_dark_share` (`< 12`), and
+  `floor_crushed_share` (`< 6`).
+- **Advisory flags** (shown on tile captions, CLI stdout, and JSON `flags`):
+  - `flat`: compressed lighting spread (`mean >= 20`, `rel_range < 0.40`, and
+    `contrast_ratio < 1.50`).
+  - `washed-out`: elevated shadow floor (`p10 >= 95` and `mean >= 135`).
+  - `dark-floor`: visible walkable floor (`floor_share >= 2%`) with unreadable
+    pitch-black pockets (`floor_p05 < 6` or `floor_crushed_share >= 5%`).
+  - `crushed-shadows`: fallback when no walkable floor is in frame and `>= 20%`
+    of pixels are `< 6` (or `mean < 12` and `p90 < 30`).
 
 ## Client response and calibration
 

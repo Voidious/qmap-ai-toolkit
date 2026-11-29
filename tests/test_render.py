@@ -406,6 +406,102 @@ class TestViewSheet(RendererFixture):
             with self.assertRaises(ValueError):
                 view_sheet.camera_list(cameras)
 
+    def test_brightness_stats_flags_flat_washed_out_dark_floor_and_healthy_contrast(self):
+        flat = np.full((64, 64, 3), 78, dtype=np.uint8)
+        s_flat = render.brightness_stats(flat)
+        self.assertIn('flat', s_flat['flags'])
+        self.assertNotIn('washed-out', s_flat['flags'])
+        self.assertNotIn('dark-floor', s_flat['flags'])
+        self.assertEqual(s_flat['range_p90_p10'], 0.0)
+
+        washed = np.full((64, 64, 3), 155, dtype=np.uint8)
+        s_washed = render.brightness_stats(washed)
+        self.assertIn('flat', s_washed['flags'])
+        self.assertIn('washed-out', s_washed['flags'])
+
+        # Gradient with healthy contrast (24..144) and readable floor in bottom half
+        grad = np.zeros((64, 64, 3), dtype=np.uint8)
+        ramp = np.linspace(24, 144, 64).astype(np.uint8)
+        grad[:, :, :] = ramp[None, :, None]
+        floor_mask = np.zeros((64, 64), dtype=bool)
+        floor_mask[32:, :] = True
+        s_ok = render.brightness_stats(grad, floor_mask=floor_mask)
+        self.assertEqual(s_ok['flags'], [])
+        self.assertGreater(s_ok['range_p90_p10'], 80.0)
+        self.assertGreater(s_ok['floor_p05'], 20.0)
+
+        # Same high-contrast frame, but with a pitch-black pocket covering 12% of the floor
+        grad_dark = grad.copy()
+        grad_dark[32:40, :32, :] = 0
+        s_dark = render.brightness_stats(grad_dark, floor_mask=floor_mask)
+        self.assertIn('dark-floor', s_dark['flags'])
+        self.assertEqual(s_dark['floor_p05'], 0.0)
+        self.assertGreaterEqual(s_dark['floor_crushed_share'], 0.05)
+
+        # Bright sky pixels excluded from interior contrast so a flat room with skylight still flags 'flat'
+        with_sky = flat.copy()
+        sky_mask = np.zeros((64, 64), dtype=bool)
+        sky_mask[:16, :] = True
+        with_sky[sky_mask] = 240
+        s_sky = render.brightness_stats(with_sky, sky_mask=sky_mask)
+        self.assertIn('flat', s_sky['flags'])
+        self.assertAlmostEqual(s_sky['sky_share'], 0.25, places=3)
+
+    def test_render_meta_floor_mask_and_sheet_contrast_report(self):
+        # Build a 2-face BSP: a vertical bright wall (x=0) and a horizontal dark floor (z=-16)
+        lumps = [b''] * 15
+        lumps[0] = b'{"classname" "worldspawn"}\0'
+        lumps[1] = struct.pack('<4fi', 1, 0, 0, 0, 0) + struct.pack('<4fi', 0, 0, 1, -16, 2)
+        pixels = bytes([15] * 256)
+        lumps[2] = struct.pack('<ii', 1, 8) + struct.pack('<16sII4I', b'stone', 16, 16, 40, 0, 0, 0) + pixels
+        verts = [
+            (0, -32, -16), (0, 32, -16), (0, 32, 32), (0, -32, 32),   # wall
+            (0, -32, -16), (64, -32, -16), (64, 32, -16), (0, 32, -16),  # floor
+        ]
+        lumps[3] = b''.join(struct.pack('<3f', *v) for v in verts)
+        lumps[5] = struct.pack('<i2h6h2H', 0, -2, -1, -64, -64, -64, 64, 64, 64, 0, 2)
+        lumps[6] = (struct.pack('<8fii', 0, 1, 0, 0, 0, 0, -1, 0, 0, 0)
+                    + struct.pack('<8fii', 1, 0, 0, 0, 0, 1, 0, 0, 0, 0))
+        # Wall lightmap: 5x4 = 20 samples bright (180); Floor lightmap: 5x5 = 25 samples pitch-black (0)
+        lumps[7] = (struct.pack('<hhihh4Bi', 0, 0, 0, 4, 0, 0, 255, 255, 255, 0)
+                    + struct.pack('<hhihh4Bi', 1, 0, 4, 4, 1, 0, 255, 255, 255, 20))
+        lumps[8] = bytes([180] * 20 + [0] * 25)
+        lumps[10] = b''.join(struct.pack('<ii6h2H4B', c, -1, -64, -64, -64, 64, 64, 64, 0, 0, 0, 0, 0, 0)
+                             for c in (-2, -1))
+        edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4)]
+        lumps[12] = b''.join(struct.pack('<HH', a, b) for a, b in edges)
+        lumps[13] = struct.pack('<8i', *range(8))
+        lumps[14] = struct.pack('<9f7i', -64, -64, -64, 64, 64, 64, 0, 0, 0, 0, -1, -1, -1, 1, 0, 2)
+        offset = 124
+        header = struct.pack('<i', 29)
+        for lump in lumps:
+            header += struct.pack('<ii', offset, len(lump))
+            offset += len(lump)
+        bsp_path = Path(self.temp.name) / 'floor_contrast.bsp'
+        bsp_path.write_bytes(header + b''.join(lumps))
+
+        bsp = render.BSP(bsp_path)
+        image, meta = render.render(bsp, (32, 0, 8), 180, 20, 90, 48, 36, return_meta=True)
+        self.assertGreater(meta['floor_mask'].mean(), 0.2)
+        stats = render.brightness_stats(image, **meta)
+        self.assertIn('dark-floor', stats['flags'])
+        self.assertEqual(stats['floor_p05'], 0.0)
+        self.assertGreater(stats['p90'], 20.0)
+
+        # Verify view_sheet report JSON and stdout summary lines
+        out_png = Path(self.temp.name) / 'sheet.png'
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            report = view_sheet.make_sheet(bsp_path, out_png, [('dark floor', (32, 0, 8), 180, 20)],
+                                           width=48, height=36, fov=90)
+        text = stdout.getvalue()
+        self.assertIn('contrast:', text)
+        self.assertIn('floor min p05', text)
+        self.assertIn('lighting flags: cam 0 (dark-floor)', text)
+        self.assertEqual(report['summary'][0]['floor_p05_min'], 0.0)
+        self.assertEqual(report['summary'][0]['flagged_cameras'], [{'camera': 0, 'flags': ['dark-floor']}])
+        self.assertIn('dark-floor', report['brightness'][0][0]['flags'])
+
 
 if __name__ == '__main__':
     unittest.main()
