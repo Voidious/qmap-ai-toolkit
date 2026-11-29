@@ -765,6 +765,39 @@ inlay((-192, 160, 32, 224), 224, 'bk_stand', ceiling=True, sym=False)
                 if x < self.CEIL_RECT[2] and y < self.CEIL_RECT[3]:
                     self.assertTrue(_surface_tex_at(bs, 224, x, y, BOTTOM).startswith('sky'), (x, y))
 
+    def test_own_corner_tops_take_an_inlay_whole_or_not_at_all(self):
+        """A crate / stand / pad is textured from its own corner: a cut, or a cell run inside the rect
+        beside one outside, would restart its texture (a seam)."""
+        whole = """
+fill((128, -64, 192, 0), 0, 48, 'crate', sym=False)
+fill((0, -64, 64, 0), 0, 16, 'stand', sym=False)
+fill((128, 64, 192, 128), 0, 8, 'pad', sym=False)
+inlay((120, -72, 160, 8), 48, 'bk_stand', sym=False)      # half of the crate top: not inlaid
+inlay((128, 56, 184, 128), 8, 'bk_stand', sym=False)      # all of the pad's cells, one edge short of it
+inlay((-8, -72, 72, 8), 16, 'bk_stand', sym=False)        # the stand wholly inside: inlaid
+"""
+        _, mp, _ = self._build(whole, 'own')
+        _, mp0, _ = self._build(whole.replace('inlay(', '#inlay('), 'own_plain')
+        bs, bs0 = _map_brushes(mp), _map_brushes(mp0)
+        for (x0, y0, x1, y1), z in (((128, -64, 192, 0), 48), ((0, -64, 64, 0), 16), ((128, 64, 192, 128), 8)):
+            rect = (x0, y0, x1, y1)
+
+            def tops(b):
+                return [f for lo, hi, f in b if abs(hi[2] - z) < 0.5 and lo[0] < x1 and hi[0] > x0
+                        and lo[1] < y1 and hi[1] > y0]
+            self.assertEqual(len(tops(bs0)), 1, rect)         # sanity: one brush in the plain build
+        # the half-covered crate and the pad keep every face and offset they had without the inlays
+        for z, rect in ((48, (128, -64, 192, 0)), (8, (128, 64, 192, 128))):
+            x0, y0, x1, y1 = rect
+            same = lambda b: [f for lo, hi, f in b if abs(hi[2] - z) < 0.5 and lo[0] == x0 and lo[1] == y0]
+            self.assertEqual(same(bs), same(bs0), rect)
+        # the stand is one inlaid brush, anchored to the inlay rect's corner (-x0, y1)
+        stand = [b for b in bs if b[0] == (0.0, -64.0, 0.0) and b[1] == (64.0, 0.0, 16.0)]
+        self.assertEqual(len(stand), 1)
+        self.assertEqual(stand[0][2][TOP][1:], ('bk_stand', 8, 8))
+        self.assertEqual(_surface_tex_at(bs, 48, 140, -60, TOP), 'bk_cratetop')      # the inlaid half
+        self.assertEqual(_surface_tex_at(bs, 48, 180, -60, TOP), 'bk_cratetop')      # the other half
+
     def test_on_grid_inlays_are_not_split(self):
         ns, mp, _ = self._build(self.GRID_INLAYS, 'grid')
         bs = ns['brushes']()

@@ -526,7 +526,8 @@ Measure our new maps the same way once the group has played them.
   (steps on several sides, corners wrap), `lamp`/`room_lamps`, `spawn`, `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
-  to its own rect; its edges may sit off the 16-unit grid), `oculus` (ceiling becomes sky;
+  to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
+  takes it only when the rect covers it wholly), `oculus` (ceiling becomes sky;
   texture only), `strip_ramp` /
   `strip_ramp_pos` (light strips that follow stairs), `label` (plan text).
 * **Themes**: every carved space has a theme. The first carve of a theme sets its main floor

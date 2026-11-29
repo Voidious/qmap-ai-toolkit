@@ -1007,11 +1007,13 @@ def brushes():
                  for j in range(NY)] for i in range(NX)]
     for i, j, a, b, kind, top, bot, faces in detail_pieces():
         x, y = XMIN + i * C, YMIN + j * C
-        for x0, y0, x1, y1, z, t in FLOOR_DECALS:   # whole cells only (an off-grid edge: _split_offgrid_decals)
-            if x0 <= x and x + C <= x1 and y0 <= y and y + C <= y1 and b == z and kind != 'sky':
+        own = _own_corner(kind)
+        box = _own_rect(i, j, a, b, kind) if own and (FLOOR_DECALS or CEIL_DECALS) else (x, y, x + C, y + C)
+        for x0, y0, x1, y1, z, t in FLOOR_DECALS:   # (an off-grid edge: _split_offgrid_decals)
+            if x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1 and b == z and kind != 'sky':
                 top = t
         for x0, y0, x1, y1, z, t in CEIL_DECALS:
-            if x0 <= x and x + C <= x1 and y0 <= y and y + C <= y1 and a == z and kind != 'sky':
+            if x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1 and a == z and kind != 'sky':
                 bot = t
         if kind in ('crate', 'pillar', 'pbase', 'pcap'):
             parts = [(a, b, True)]            # free-standing blocks share the floor light minimum (no black sides)
@@ -1033,20 +1035,47 @@ def brushes():
     return _split_offgrid_decals(out)
 
 
+def _own_corner(kind):
+    """brush_text() starts every face of these at the brush's own corner (see its anchor branches)."""
+    return kind in ('crate', 'machine', 'lamp', 'pillar', 'pbase', 'pcap') or kind.startswith(('stand', 'pad'))
+
+
+def _own_rect(i, j, a, b, kind):
+    """Bounds of the fill() block a crate / stand / pad cell belongs to: the cells whose column holds
+    the same [a, b, kind] segment, connected to (i, j). Its top takes an inlay whole or not at all -
+    a brush cut at the inlay's edge, or a cell run inside the rect beside one outside, restarts
+    the block's texture. A cell without that exact segment is its own block."""
+    if not any((p, q) == (a, b) for p, q, m in cols[i][j] if m == kind):
+        return XMIN + i * C, YMIN + j * C, XMIN + (i + 1) * C, YMIN + (j + 1) * C
+    seen, stack = {(i, j)}, [(i, j)]
+    while stack:
+        p, q = stack.pop()
+        for u, v in ((p + 1, q), (p - 1, q), (p, q + 1), (p, q - 1)):
+            if 0 <= u < NX and 0 <= v < NY and (u, v) not in seen and \
+                    any((x, y) == (a, b) for x, y, m in cols[u][v] if m == kind):
+                seen.add((u, v))
+                stack.append((u, v))
+    return (XMIN + min(u for u, v in seen) * C, YMIN + min(v for u, v in seen) * C,
+            XMIN + (max(u for u, v in seen) + 1) * C, YMIN + (max(v for u, v in seen) + 1) * C)
+
+
 def _split_offgrid_decals(bs):
     """An inlay whose rect is off the 16-unit cell grid (ca_tell: a teleporter mat that starts
     24 into the recess, at the swirl's face). The per-cell pass above gives the inlay only to
     cells wholly inside the rect; a brush that the rect only partly covers is cut here at the
     rect's edges into up to 9 boxes - the same solid, so collision is unchanged - and the boxes
     inside take the inlay's texture while the rest keep the original. brush_text() anchors every
-    piece from the rect's own corner. Floors: brushes topped at z. Ceilings: brushes based at z."""
+    piece from the rect's own corner. Floors: brushes topped at z. Ceilings: brushes based at z.
+    A brush textured from its own corner (crate, machine, stand, pad, lamp, column) is never cut:
+    each piece would restart its texture at the cut. Such tops take an inlay whole or not at all
+    (brushes() tests the whole block against the rect)."""
     for ceiling, decals in ((False, FLOOR_DECALS), (True, CEIL_DECALS)):
         for x0, y0, x1, y1, z, t in decals:
             if all(v % C == 0 for v in (x0, y0, x1, y1)):
                 continue
             nb = []
             for bx0, by0, za, bx1, by1, zb, m, skin in bs:
-                if (za if ceiling else zb) != z or m[0] == 'sky' or \
+                if (za if ceiling else zb) != z or m[0] == 'sky' or _own_corner(m[0]) or \
                         bx1 <= x0 or bx0 >= x1 or by1 <= y0 or by0 >= y1:
                     nb.append((bx0, by0, za, bx1, by1, zb, m, skin))
                     continue

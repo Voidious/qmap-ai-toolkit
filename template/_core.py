@@ -720,7 +720,8 @@ FLOOR_OFFSET = {}   # texture -> (s, t) offsets: centre a floor pattern on its r
 def inlay(r, z, tex, ceiling=False, sym=True):
     """Floor (or ceiling) inlay: the surface at height z over rect r gets texture tex, starting at
     the rect's corner - so a 128 medallion fits a 128 plinth exactly. The rect's edges may sit
-    off the 16-unit grid: the brushes it partly covers are cut at its edges."""
+    off the 16-unit grid: the brushes it partly covers are cut at its edges. A crate, stand or
+    pad takes the inlay only when the rect covers it wholly."""
     for rr in _both(r, sym):
         (CEIL_DECALS if ceiling else FLOOR_DECALS).append((*rr, z, tex))
 
