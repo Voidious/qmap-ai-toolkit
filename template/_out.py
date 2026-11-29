@@ -384,9 +384,7 @@ def detail_pieces():
                         cuts |= {z for z in band_cuts(n['proxy']) if n['f'] < z < n['c']}
                 def wants_sill(n):
                     if n['door']:
-                        n = n.get('proxy')
-                        if not n:
-                            return False
+                        n = n.get('proxy') or n
                     return n.get('sill', True)
                 # Mirrors the face role chain below (step-edge, cornice, sill, base, strp, architrave)
                 # so a + 16 is only cut when at least one face will render as architrave.
@@ -411,7 +409,8 @@ def detail_pieces():
                     if n['sz'] <= mid_ < n['sz'] + 16:
                         return False
                     return n['c'] > a + 16 or zbot != n['th']
-                if ztop is not None and a < b - 16 and any(wants_sill(n) for n in allair):
+                if ztop is not None and a < b - 16 and (
+                        any(wants_sill(n) for n in allair) if allair else wall_grammar(ztop)['sill']):
                     cuts.add(b - 16)                      # sill band under a raised opening
                 if zbot is not None and a < b - 16 and (i, j, a) not in NOARCH and any(wants_arch(n) for n in allair):
                     cuts.add(a + 16)                      # architrave lintel at bottom of an overhang

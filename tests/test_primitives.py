@@ -466,6 +466,21 @@ spawn(192, 0, 0, 0, 's1')
         with self.assertRaises(ValueError):
             ns_bad2['wall_grammar']('a')
 
+    def test_sill_cut_preserves_buried_floor_brush_merging_for_banded(self):
+        layout = """
+WALL_GRAMMAR = '{grammar}'
+carve((-128, -128, 128, 128), 0, 192, 'room', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        ns_banded = _load_template('none', layout_src=layout.format(grammar='banded'), items_src='')
+        ns_yard = _load_template('none', layout_src=layout.format(grammar='courtyard'), items_src='')
+        # Under 'banded', every floor cell under the room shares the same sill cut at z = -16
+        # (so the subfloor merges cleanly into a single brush rather than splitting at door/buried cells).
+        banded_sub = [(a, b) for _, _, a, b, kind, *_ in ns_banded['detail_pieces']() if kind == 'wall' and b <= 0]
+        yard_sub = [(a, b) for _, _, a, b, kind, *_ in ns_yard['detail_pieces']() if kind == 'wall' and b <= 0]
+        self.assertTrue(any(b == -16 for _, b in banded_sub))
+        self.assertFalse(any(b == -16 for _, b in yard_sub))
+
 
 class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
     def test_template_demo_builds_cleanly_in_all_three_sym_modes(self):
