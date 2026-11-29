@@ -10,6 +10,7 @@ import json
 import math
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -654,6 +655,123 @@ spawn(-64, 64, 0, 315, 's2', sym=False)
                                 and b[4] >= y0 + ns['C'] - 1.5 and abs(b[2] - (f - ns['FLOOR_SKIN'])) < 1.5
                                 and abs(b[5] - f) < 1.5 for b in boxes),
                             f'cell ({i}, {j}) floor {f} missing from the func_group block')
+
+
+FACE_RE = re.compile(r'\( (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) \) \( (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) \) '
+             r'\( (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) \) (\S+) (-?\d+) (-?\d+) ')
+TOP, BOTTOM = 3, 2        # brush_text() face order: -x, -y, bottom, top, +y, +x
+
+
+def _map_brushes(map_path):
+    """Every worldspawn + func_group brush of a template map as (lo, hi, faces) with faces in
+    brush_text() order, each face (normal-point, tex, xo, yo)."""
+    text = pathlib.Path(map_path).read_text(encoding='utf-8')
+    brushes = []
+    for block in text.split('"classname" "worldspawn"')[1].split('"classname" "func_detail_illusionary"')[0].split('{')[1:]:
+        faces = FACE_RE.findall(block.split('}')[0])
+        if len(faces) != 6:
+            continue
+        pts = [tuple(float(v) for v in f[:3]) for f in faces]
+        brushes.append((pts[0], pts[TOP], [(pts[k], faces[k][9], int(faces[k][10]), int(faces[k][11]))
+                                           for k in range(6)]))
+    return brushes
+
+
+def _surface_tex_at(brushes, z, x, y, face):
+    """Texture of the horizontal face (top or bottom) at height z over point (x, y), or None."""
+    hits = []
+    for lo, hi, faces in brushes:
+        if lo[0] <= x < hi[0] and lo[1] <= y < hi[1] and abs((hi if face == TOP else lo)[2] - z) < 0.5:
+            hits.append(faces[face][1])
+    return hits[0] if len(hits) == 1 else None
+
+
+class TestOffGridInlays(unittest.TestCase):
+    """`inlay()` rects whose edges sit off the 16-unit grid, on a floor and on a ceiling."""
+    ROOM = """
+carve((-384, -256, 256, 256), 0, 224, 'hall', sym=False)
+fill((-256, 192, 256, 256), 0, 16, None, sym=False)     # a raised solid, its top at 16
+spawn(-224, -224, 0, 45, 's1', sym=False)
+spawn(-320, 224, 0, 225, 's2', sym=False)
+"""
+    FLOOR_RECT = (-120, -72, 56, 40)          # every edge off the grid
+    CEIL_RECT = (-200, 152, 24, 232)
+    OCULUS_RECT = (-96, 192, 16, 256)         # sky over the east end of the ceiling inlay
+    INLAYS = f"""
+inlay({FLOOR_RECT}, 0, 'bk_stand', sym=False)
+inlay({CEIL_RECT}, 224, 'bk_stand', ceiling=True, sym=False)
+"""
+    GRID_INLAYS = """
+inlay((-128, -64, 64, 32), 0, 'bk_stand', sym=False)
+inlay((-192, 160, 32, 224), 224, 'bk_stand', ceiling=True, sym=False)
+"""
+
+    def _build(self, layout, name):
+        ns = _load_template('none', layout_src=self.ROOM + layout, items_src='')
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        mp, _, data = _build_and_dump(ns, self._td.name, name)
+        return ns, mp, data
+
+    def test_offgrid_inlay_faces_are_exact_and_collision_is_unchanged(self):
+        ns, mp, data = self._build(self.INLAYS, 'inlaid')
+        _, mp0, _ = self._build('', 'plain')
+        _, warnings, _ = _parse_map_clean(mp)
+        self.assertEqual(warnings, [])
+        proc = subprocess.run([sys.executable, str(QMAP_DIR / 'collide_cmp.py'), str(mp0), str(mp)],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('collision: no difference found', proc.stdout)
+        self.assertIn('projectile collision: no difference found', proc.stdout)
+        self.assertEqual(check.check_map(data, quiet=True)['problems'], [])
+        bs, bs0 = _map_brushes(mp), _map_brushes(mp0)
+        for rect, z, face, label in ((self.FLOOR_RECT, 0, TOP, 'floor'), (self.CEIL_RECT, 224, BOTTOM, 'ceiling')):
+            x0, y0, x1, y1 = rect
+            inside_area = 0
+            for lo, hi, faces in bs:
+                if abs((hi if face == TOP else lo)[2] - z) > 0.5 or faces[face][1] != 'bk_stand':
+                    continue
+                # an inlay piece lies wholly inside the rect and is anchored to the rect's corner
+                self.assertTrue(x0 <= lo[0] and hi[0] <= x1 and y0 <= lo[1] and hi[1] <= y1, (label, lo, hi))
+                self.assertEqual(faces[face][2:], (-x0, y1), (label, lo, hi))
+                inside_area += (hi[0] - lo[0]) * (hi[1] - lo[1])
+            self.assertEqual(inside_area, (x1 - x0) * (y1 - y0), label)
+            # every face inside the rect has the inlay, every face outside keeps its original
+            for x in range(-384 + 4, 256, 8):
+                for y in range(-256 + 4, 192, 8):
+                    within = x0 <= x < x1 and y0 <= y < y1
+                    got = _surface_tex_at(bs, z, x, y, face)
+                    was = _surface_tex_at(bs0, z, x, y, face)
+                    if within:
+                        self.assertEqual(got, 'bk_stand', (label, x, y))
+                    elif was is not None:
+                        self.assertEqual(got, was, (label, x, y))
+        # a raised solid top (16) is not at either inlay height: untouched
+        self.assertEqual(_surface_tex_at(bs, 16, 0, 224, TOP), _surface_tex_at(bs0, 16, 0, 224, TOP))
+        self.assertIsNotNone(_surface_tex_at(bs, 16, 0, 224, TOP))
+
+    def test_ceiling_inlay_skips_sky_faces(self):
+        ns, mp, _ = self._build(self.INLAYS + f"oculus({self.OCULUS_RECT}, 224, sym=False)\n", 'oculus')
+        bs = _map_brushes(mp)
+        x0, y0, x1, y1 = self.OCULUS_RECT
+        for lo, hi, faces in bs:
+            if abs(lo[2] - 224) > 0.5:
+                continue
+            over_sky = lo[0] < x1 and hi[0] > x0 and lo[1] < y1 and hi[1] > y0
+            if over_sky:
+                self.assertTrue(faces[BOTTOM][1].startswith('sky'), (lo, hi))
+        for x in range(x0 + 4, x1, 8):
+            for y in range(y0 + 4, y1, 8):
+                if x < self.CEIL_RECT[2] and y < self.CEIL_RECT[3]:
+                    self.assertTrue(_surface_tex_at(bs, 224, x, y, BOTTOM).startswith('sky'), (x, y))
+
+    def test_on_grid_inlays_are_not_split(self):
+        ns, mp, _ = self._build(self.GRID_INLAYS, 'grid')
+        bs = ns['brushes']()
+        self.assertEqual(ns['_split_offgrid_decals'](bs), bs)
+        for lo, hi, faces in _map_brushes(mp):
+            for v in (lo[0], hi[0], lo[1], hi[1]):
+                self.assertEqual(v % ns['C'], 0, (lo, hi))
 
 
 class TestTemplateDemoAllSymmetryModes(unittest.TestCase):

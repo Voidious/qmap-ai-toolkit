@@ -1007,11 +1007,11 @@ def brushes():
                  for j in range(NY)] for i in range(NX)]
     for i, j, a, b, kind, top, bot, faces in detail_pieces():
         x, y = XMIN + i * C, YMIN + j * C
-        for x0, y0, x1, y1, z, t in FLOOR_DECALS:
-            if x0 <= x < x1 and y0 <= y < y1 and b == z and kind != 'sky':
+        for x0, y0, x1, y1, z, t in FLOOR_DECALS:   # whole cells only (an off-grid edge: _split_offgrid_decals)
+            if x0 <= x and x + C <= x1 and y0 <= y and y + C <= y1 and b == z and kind != 'sky':
                 top = t
         for x0, y0, x1, y1, z, t in CEIL_DECALS:
-            if x0 <= x < x1 and y0 <= y < y1 and a == z and kind != 'sky':
+            if x0 <= x and x + C <= x1 and y0 <= y and y + C <= y1 and a == z and kind != 'sky':
                 bot = t
         if kind in ('crate', 'pillar', 'pbase', 'pcap'):
             parts = [(a, b, True)]            # free-standing blocks share the floor light minimum (no black sides)
@@ -1030,7 +1030,36 @@ def brushes():
         for i0, j0, i1, j1, faces in _merge(cs, facemaps[key]):
             out.append((XMIN + i0 * C, YMIN + j0 * C, a, XMIN + (i1 + 1) * C, YMIN + (j1 + 1) * C, b,
                         (kind, top, bot, faces), skin))
-    return out
+    return _split_offgrid_decals(out)
+
+
+def _split_offgrid_decals(bs):
+    """An inlay whose rect is off the 16-unit cell grid (ca_tell: a teleporter mat that starts
+    24 into the recess, at the swirl's face). The per-cell pass above gives the inlay only to
+    cells wholly inside the rect; a brush that the rect only partly covers is cut here at the
+    rect's edges into up to 9 boxes - the same solid, so collision is unchanged - and the boxes
+    inside take the inlay's texture while the rest keep the original. brush_text() anchors every
+    piece from the rect's own corner. Floors: brushes topped at z. Ceilings: brushes based at z."""
+    for ceiling, decals in ((False, FLOOR_DECALS), (True, CEIL_DECALS)):
+        for x0, y0, x1, y1, z, t in decals:
+            if all(v % C == 0 for v in (x0, y0, x1, y1)):
+                continue
+            nb = []
+            for bx0, by0, za, bx1, by1, zb, m, skin in bs:
+                if (za if ceiling else zb) != z or m[0] == 'sky' or \
+                        bx1 <= x0 or bx0 >= x1 or by1 <= y0 or by0 >= y1:
+                    nb.append((bx0, by0, za, bx1, by1, zb, m, skin))
+                    continue
+                xs = sorted({bx0, bx1} | {v for v in (x0, x1) if bx0 < v < bx1})
+                ys = sorted({by0, by1} | {v for v in (y0, y1) if by0 < v < by1})
+                for xa, xb in zip(xs, xs[1:]):
+                    for ya, yc in zip(ys, ys[1:]):
+                        inside = x0 <= xa and xb <= x1 and y0 <= ya and yc <= y1
+                        nm = (m[0], m[1], t if inside else m[2], m[3]) if ceiling else \
+                             (m[0], t if inside else m[1], m[2], m[3])
+                        nb.append((xa, ya, za, xb, yc, zb, nm, skin))
+            bs = nb
+    return bs
 
 
 STRIP_SHIFT = 0     # shift strip textures along the wall (e.g. 16 to land clamps on 32-unit step corners)
