@@ -10,7 +10,19 @@ import struct
 
 import numpy as np
 
-from vprofile import BSP, _los, origin, profile
+from vprofile import (
+    BSP,
+    DEFAULT_RJ_HEALTH_COST,
+    DEFAULT_RJ_HEALTH_WEIGHT,
+    DEFAULT_RJ_MAX_HORIZ,
+    DEFAULT_RJ_MAX_Z,
+    DEFAULT_RJ_TIME_COST,
+    JUMP,
+    WALK_SPEED,
+    _los,
+    origin,
+    profile,
+)
 
 
 KINDS = {
@@ -56,7 +68,10 @@ def inventory(entities):
     return items, excluded
 
 
-def prepare(path, inventory_only=False):
+def prepare(path, inventory_only=False, *, rj=False, rj_max_z=DEFAULT_RJ_MAX_Z,
+            rj_max_horiz=DEFAULT_RJ_MAX_HORIZ,
+            rj_time_cost=DEFAULT_RJ_TIME_COST, rj_health_cost=DEFAULT_RJ_HEALTH_COST,
+            rj_health_weight=DEFAULT_RJ_HEALTH_WEIGHT):
     path = Path(path)
     encoded = path.read_bytes()
     if len(encoded) < 124 or struct.unpack_from('<i', encoded)[0] != 29:
@@ -66,7 +81,11 @@ def prepare(path, inventory_only=False):
         if path.read_bytes() != encoded:
             raise ValueError(f'{path}: BSP changed while reading; rerun on a stable build')
         return result
-    measured = profile(str(path), with_navigation=True)
+    measured = profile(
+        str(path), with_navigation=True, rj=rj,
+        rj_max_z=rj_max_z, rj_max_horiz=rj_max_horiz, rj_time_cost=rj_time_cost,
+        rj_health_cost=rj_health_cost, rj_health_weight=rj_health_weight,
+    )
     if path.read_bytes() != encoded:
         raise ValueError(f'{path}: BSP changed while profiling; rerun on a stable build')
     navigation = measured.pop('_navigation')
@@ -74,9 +93,12 @@ def prepare(path, inventory_only=False):
     measured.pop('_check')
     points = np.array([[drawing['x0'] + column * 16 + 8, drawing['y0'] + row * 16 + 8, floor]
                        for column, row, floor in drawing['nodes']], dtype=float)
-    return dict(path=path, sha256=hashlib.sha256(encoded).hexdigest(), bsp=navigation['bsp'],
-                navigation=navigation, profile=measured, points=points,
-                reachable=np.asarray(drawing['R'], dtype=bool))
+    prepared = dict(path=path, sha256=hashlib.sha256(encoded).hexdigest(), bsp=navigation['bsp'],
+                    navigation=navigation, profile=measured, points=points,
+                    reachable=np.asarray(drawing['R'], dtype=bool), rj=bool(rj))
+    if rj:
+        prepared['reachable_rj'] = np.asarray(navigation['reachable_rj'], dtype=bool)
+    return prepared
 
 
 def world_visible(bsp, first, second):
@@ -84,8 +106,9 @@ def world_visible(bsp, first, second):
                      bsp.pn, bsp.pd, *map(float, first), *map(float, second)))
 
 
-def project(item, prepared):
-    points, reachable = prepared['points'], prepared['reachable']
+def project(item, prepared, reachable_mask=None):
+    points = prepared['points']
+    reachable = prepared['reachable'] if reachable_mask is None else reachable_mask
     center = np.array(item['center_xy'])
     bottom = item['origin'][2] - (24 if item['classname'].startswith('item_artifact') else 0)
     horizontal = np.abs(points[:, :2] - center)
@@ -137,6 +160,29 @@ def supply(items):
                 overrides_present=[item['id'] for item in items if item['override_fields']])
 
 
+def _trace_route(source, target, routes_entry, adjacency, all_points, median, include_paths):
+    distances, previous = routes_entry
+    if target not in distances:
+        return dict(model_cost=None, reason='no directed route in the movement model')
+    route = [target]
+    while route[-1] != source:
+        route.append(previous[route[-1]])
+    route.reverse()
+    points = all_points[route]
+    changes = np.diff(points[:, 2])
+    kinds = Counter()
+    for start, end in zip(route, route[1:]):
+        options = [(cost, kind) for neighbor, cost, kind in adjacency[start] if neighbor == end]
+        kinds[min(options)[1]] += 1
+    cost = float(distances[target])
+    out = dict(model_cost=round(cost, 2), relative_to_map_median=round(cost / median, 3) if median else None,
+               ascent=round(float(changes[changes > 0].sum()), 2),
+               descent=round(float(-changes[changes < 0].sum()), 2), edge_kinds=dict(kinds))
+    if include_paths:
+        out['path'] = points.tolist()
+    return out
+
+
 def pair_route(first, second, nodes, routes, prepared, include_paths):
     result = dict(from_id=first['id'], to_id=second['id'], model_cost=None, world_eye_los=None)
     source, target = nodes.get(first['id']), nodes.get(second['id'])
@@ -146,31 +192,14 @@ def pair_route(first, second, nodes, routes, prepared, include_paths):
     endpoints = prepared['points'][[source, target]]
     result.update(direct_3d=round(float(np.linalg.norm(endpoints[1] - endpoints[0])), 2),
                   world_eye_los=world_visible(prepared['bsp'], endpoints[0] + [0, 0, 46], endpoints[1] + [0, 0, 46]))
-    distances, previous = routes[first['id']]
-    if target not in distances:
-        result['reason'] = 'no directed route in the movement model'
-        return result
-    route = [target]
-    while route[-1] != source:
-        route.append(previous[route[-1]])
-    route.reverse()
-    points = prepared['points'][route]
-    changes = np.diff(points[:, 2])
-    kinds = Counter()
-    for start, end in zip(route, route[1:]):
-        options = [(cost, kind) for neighbor, cost, kind in prepared['navigation']['adjacency'][start] if neighbor == end]
-        kinds[min(options)[1]] += 1
-    cost = float(distances[target])
-    median = prepared['profile']['travel_median']
-    result.update(model_cost=round(cost, 2), relative_to_map_median=round(cost / median, 3) if median else None,
-                  ascent=round(float(changes[changes > 0].sum()), 2),
-                  descent=round(float(-changes[changes < 0].sum()), 2), edge_kinds=dict(kinds))
-    if include_paths:
-        result['path'] = points.tolist()
+    traced = _trace_route(source, target, routes[first['id']],
+                          prepared['navigation']['adjacency'], prepared['points'],
+                          prepared['profile']['travel_median'], include_paths)
+    result.update(traced)
     return result
 
 
-def clusters(items, pairs, visible, vantage_points, median):
+def clusters(items, pairs, visible, vantage_points, median, *, rj_enabled=False):
     result = []
     lookup = {(pair['from_id'], pair['to_id']): pair for pair in pairs}
     rockets = [item for item in items if item['kind'] == 'RL']
@@ -200,6 +229,24 @@ def clusters(items, pairs, visible, vantage_points, median):
                       common_world_eye_samples=int(common.sum()) if common is not None else None,
                       tested_samples=len(vantage_points),
                       example_common_vantages=vantage_points[common][:3].tolist() if common is not None else [])
+        if rj_enabled:
+            rj_options = []
+            for rorder in itertools.permutations(identifiers):
+                rlegs = [(lookup[(rorder[idx], rorder[idx + 1])].get('rj') or {}).get('model_cost') for idx in range(2)]
+                if all(cost is not None for cost in rlegs):
+                    rj_options.append((sum(rlegs), rorder))
+            rj_cycles = []
+            for rorder in itertools.permutations(identifiers):
+                rlegs = [(lookup[(rorder[idx], rorder[(idx + 1) % 3])].get('rj') or {}).get('model_cost') for idx in range(3)]
+                if all(cost is not None for cost in rlegs):
+                    rj_cycles.append(sum(rlegs))
+            rj_min, rj_order = min(rj_options) if rj_options else (None, None)
+            record.update(
+                rj_minimum_visit_cost=round(rj_min, 2) if rj_min is not None else None,
+                rj_visit_order=rj_order,
+                rj_cycle_cost=round(min(rj_cycles), 2) if rj_cycles else None,
+                rj_visit_savings=round(max(0.0, minimum - rj_min), 2) if (minimum is not None and rj_min is not None) else None,
+            )
         result.append(record)
     return result
 
@@ -214,7 +261,9 @@ def analyze(prepared, moves=None, include_paths=False, vantage_samples=256):
         return report
     report['geometry_profile'] = {key: value for key, value in prepared['profile'].items()
                                   if key not in ('route_vert_per_1000', 'route_level_pairs', 'item_height_spread', 'key_items')}
+    rj_enabled = bool(prepared.get('rj') and 'adjacency_rj' in prepared['navigation'])
     nodes = {}
+    nodes_rj = {}
     for item in items:
         item['projection'], node = project(item, prepared)
         if 'requested_floor' in item and abs(item['projection'].get('floor', float('inf')) - item['requested_floor']) > 1:
@@ -222,12 +271,65 @@ def analyze(prepared, moves=None, include_paths=False, vantage_samples=256):
             node = None
         if node is not None:
             nodes[item['id']] = node
+            if rj_enabled:
+                nodes_rj[item['id']] = node
+        elif rj_enabled:
+            rj_proj, rj_node = project(item, prepared, reachable_mask=prepared['reachable_rj'])
+            if 'requested_floor' in item and abs(rj_proj.get('floor', float('inf')) - item['requested_floor']) > 1:
+                rj_proj.update(status='unresolved', reason='candidate does not settle on the requested floor')
+                rj_node = None
+            if rj_node is not None:
+                rj_proj['status'] = 'rj_only_' + rj_proj['status']
+                item['rj_projection'] = rj_proj
+                nodes_rj[item['id']] = rj_node
     key_items = [item for item in items if item['kind'] in KEYS]
     sources = [item for item in items if item['kind'] in KEYS or item['classname'].startswith('weapon_')]
     routes = {item['id']: prepared['navigation']['shortest_paths'](nodes[item['id']])
               for item in sources if item['id'] in nodes}
+    routes_rj = ({item['id']: prepared['navigation']['shortest_paths_rj'](nodes_rj[item['id']])
+                  for item in sources if item['id'] in nodes_rj} if rj_enabled else None)
+    rj_median = (prepared['profile'].get('rj_routing', {}).get('rj_travel_median')
+                 or prepared['profile']['travel_median']) if rj_enabled else None
+    health_cost = prepared['navigation']['rj_config']['health_cost'] if rj_enabled else 0.0
+    shortcuts = []
     for first, second in itertools.permutations(key_items, 2):
-        report['pairs'].append(pair_route(first, second, nodes, routes, prepared, include_paths))
+        pair = pair_route(first, second, nodes, routes, prepared, include_paths)
+        if rj_enabled:
+            src_r, dst_r = nodes_rj.get(first['id']), nodes_rj.get(second['id'])
+            if src_r is None or dst_r is None:
+                pair['rj'] = dict(model_cost=None, rj_hops=0, rj_health_cost=None, cost_delta=None,
+                                  time_saved_s=None, cost_reduction_pct=None, unlocked_by_rj=False,
+                                  reason='unresolved pickup stance')
+            else:
+                if pair.get('direct_3d') is None:
+                    endpoints = prepared['points'][[src_r, dst_r]]
+                    pair['direct_3d'] = round(float(np.linalg.norm(endpoints[1] - endpoints[0])), 2)
+                    pair['world_eye_los'] = world_visible(prepared['bsp'], endpoints[0] + [0, 0, 46], endpoints[1] + [0, 0, 46])
+                traced_r = _trace_route(src_r, dst_r, routes_rj[first['id']],
+                                        prepared['navigation']['adjacency_rj'], prepared['points'],
+                                        rj_median, include_paths)
+                rj_cost = traced_r['model_cost']
+                rj_hops = traced_r.get('edge_kinds', {}).get('rj', 0) if rj_cost is not None else 0
+                rj_hp = round(rj_hops * health_cost, 1) if rj_cost is not None else None
+                walk_cost = pair['model_cost']
+                unlocked = (walk_cost is None and rj_cost is not None)
+                if walk_cost is not None and rj_cost is not None:
+                    delta = round(max(0.0, walk_cost - rj_cost), 2)
+                    saved_s = round(delta / WALK_SPEED, 2)
+                    pct = round(100.0 * delta / walk_cost, 1) if walk_cost > 0 else 0.0
+                else:
+                    delta = saved_s = pct = None
+                traced_r.update(rj_hops=rj_hops, rj_health_cost=rj_hp, cost_delta=delta,
+                                time_saved_s=saved_s, cost_reduction_pct=pct, unlocked_by_rj=unlocked)
+                pair['rj'] = traced_r
+                if unlocked or (delta is not None and delta > 0 and rj_hops > 0):
+                    shortcuts.append(dict(
+                        from_id=first['id'], to_id=second['id'],
+                        walk_cost=walk_cost, rj_cost=rj_cost,
+                        cost_delta=delta, time_saved_s=saved_s, cost_reduction_pct=pct,
+                        rj_hops=rj_hops, rj_health_cost=rj_hp, unlocked_by_rj=unlocked,
+                    ))
+        report['pairs'].append(pair)
     for item in items:
         if item['kind'] not in MATCHING or item['id'] not in nodes:
             continue
@@ -252,8 +354,24 @@ def analyze(prepared, moves=None, include_paths=False, vantage_samples=256):
         visible[item['id']] = flags
     report['vantage_sampling'] = dict(seed=7, count=len(sample), radius=1200, world_only=True)
     report['rl_lg_resource_groups'] = clusters(key_items, report['pairs'], visible, vantage_points,
-                                               prepared['profile']['travel_median'])
+                                               prepared['profile']['travel_median'], rj_enabled=rj_enabled)
     report['unresolved_stances'] = [item['id'] for item in items if item['id'] not in nodes]
+    if rj_enabled:
+        improved = [s for s in shortcuts if not s['unlocked_by_rj'] and (s['cost_delta'] or 0) > 0]
+        unlocked_list = [s for s in shortcuts if s['unlocked_by_rj']]
+        shortcuts.sort(key=lambda s: (not s['unlocked_by_rj'], -(s['cost_delta'] or 0.0), s['from_id'], s['to_id']))
+        report['rj_shortcuts'] = dict(
+            rj_config=prepared['navigation']['rj_config'],
+            pairs_total=len(report['pairs']),
+            pairs_improved=len(improved),
+            pairs_unlocked=len(unlocked_list),
+            rj_only_items=[item['id'] for item in items if item['id'] not in nodes and item['id'] in nodes_rj],
+            unresolved_stances_rj=[item['id'] for item in items if item['id'] not in nodes_rj],
+            median_savings_cost=round(float(np.median([s['cost_delta'] for s in improved])), 2) if improved else 0.0,
+            median_savings_pct=round(float(np.median([s['cost_reduction_pct'] for s in improved])), 1) if improved else 0.0,
+            max_savings_cost=round(max(s['cost_delta'] for s in improved), 2) if improved else 0.0,
+            top_shortcuts=shortcuts[:15],
+        )
     return report
 
 
@@ -322,7 +440,31 @@ def print_report(report):
     print(f"  unresolved pickup stances: {report['unresolved_stances']} (model limits, not proof of unavailable items)")
     print('  RL + LG + armor/MH location sweeps (cost, not pickup timing or a balance grade):')
     for group in sorted(report['rl_lg_resource_groups'], key=lambda record: record['minimum_visit_cost'] if record['minimum_visit_cost'] is not None else float('inf'))[:6]:
-        print(f"    {group['ids']}: visit {group['minimum_visit_cost']}, cycle {group['cycle_cost']}, common eyes {group['common_world_eye_samples']}/{group['tested_samples']}")
+        rj_note = ''
+        if group.get('rj_minimum_visit_cost') is not None:
+            sav = group.get('rj_visit_savings')
+            rj_note = f", RJ visit {group['rj_minimum_visit_cost']}" + (f" (-{sav})" if sav else '')
+        print(f"    {group['ids']}: visit {group['minimum_visit_cost']}, cycle {group['cycle_cost']}{rj_note}, common eyes {group['common_world_eye_samples']}/{group['tested_samples']}")
+    rjs = report.get('rj_shortcuts')
+    if rjs:
+        cfg = rjs['rj_config']
+        print(f"  RJ shortcut deltas (max_z {cfg['max_z']:g}u, max_horiz {cfg['max_horiz']:g}u, +{cfg['time_cost_s']:g}s, {cfg['health_cost']:g} HP x {cfg['health_weight']:g}u): "
+              f"{rjs['pairs_improved']}/{rjs['pairs_total']} improved, {rjs['pairs_unlocked']} unlocked, "
+              f"median -{rjs['median_savings_cost']}u (-{rjs['median_savings_pct']}%), max -{rjs['max_savings_cost']}u")
+        if rjs['rj_only_items']:
+            print(f"    RJ-only resolved pickups: {rjs['rj_only_items']}")
+        for sc in rjs['top_shortcuts'][:6]:
+            if sc['unlocked_by_rj']:
+                print(f"    {sc['from_id']} -> {sc['to_id']}: walk none -> RJ {sc['rj_cost']} "
+                      f"[unlocked, {sc['rj_hops']} RJ, {sc['rj_health_cost']:g} HP]")
+            else:
+                print(f"    {sc['from_id']} -> {sc['to_id']}: walk {sc['walk_cost']} -> RJ {sc['rj_cost']} "
+                      f"(-{sc['cost_delta']}u / -{sc['cost_reduction_pct']}%, -{sc['time_saved_s']}s, {sc['rj_hops']} RJ, {sc['rj_health_cost']:g} HP)")
+        hgc = report['geometry_profile'].get('high_ground_counterability')
+        if hgc and hgc['platforms_total']:
+            print(f"  high-ground counterability: {hgc['platforms_total']} platforms "
+                  f"({hgc['walk_counterable']} walk, {hgc['rj_accelerated']} RJ-accelerated, {hgc['rj_only']} RJ-only), "
+                  f"inversion median {hgc['walk_inversion_median_s']}s -> {hgc['rj_inversion_median_s']}s")
 
 
 def parse_move(value):
@@ -346,18 +488,36 @@ def main():
     parser.add_argument('--png-dir', type=Path, help='write per-map location/matrix figures')
     parser.add_argument('--paths', action='store_true', help='include route coordinates in JSON')
     parser.add_argument('--move', type=parse_move, action='append', default=[], help='hypothetical pickup move; never edits a BSP')
+    parser.add_argument('--rj', action='store_true', help='augment movement graph with hull-1 ceiling-checked rocket jumps and report shortcut deltas')
+    parser.add_argument('--rj-max-z', type=float, default=DEFAULT_RJ_MAX_Z, help='maximum vertical RJ climb in units (default 240)')
+    parser.add_argument('--rj-max-horiz', type=float, default=DEFAULT_RJ_MAX_HORIZ, help='maximum horizontal RJ reach in units (default 192)')
+    parser.add_argument('--rj-time-cost', type=float, default=DEFAULT_RJ_TIME_COST, help='extra RJ setup/recovery time penalty in seconds (default 0.25)')
+    parser.add_argument('--rj-health-cost', type=float, default=DEFAULT_RJ_HEALTH_COST, help='self-damage HP per RJ (default 40; set 0 for CA)')
+    parser.add_argument('--rj-health-weight', type=float, default=DEFAULT_RJ_HEALTH_WEIGHT, help='walk-equivalent distance units per HP spent (default 4.0)')
     arguments = parser.parse_args()
     if arguments.move and (len(arguments.maps) != 1 or arguments.inventory_only):
         parser.error('--move requires one map and movement modeling')
     if arguments.png_dir and arguments.inventory_only:
         parser.error('--png-dir requires movement modeling')
+    if arguments.rj and arguments.inventory_only:
+        parser.error('--rj requires movement modeling')
+    if (arguments.rj_max_z <= JUMP or arguments.rj_max_horiz <= 0 or arguments.rj_time_cost < 0
+            or arguments.rj_health_cost < 0 or arguments.rj_health_weight < 0):
+        parser.error('invalid --rj parameters')
     moves = dict(arguments.move)
     if len(moves) != len(arguments.move):
         parser.error('each --move ID may appear only once')
     reports = []
     for path in arguments.maps:
         try:
-            prepared = prepare(path, arguments.inventory_only)
+            prepared = prepare(
+                path, arguments.inventory_only,
+                rj=arguments.rj, rj_max_z=arguments.rj_max_z,
+                rj_max_horiz=arguments.rj_max_horiz,
+                rj_time_cost=arguments.rj_time_cost,
+                rj_health_cost=arguments.rj_health_cost,
+                rj_health_weight=arguments.rj_health_weight,
+            )
             report = analyze(prepared, moves=moves, include_paths=arguments.paths)
         except (OSError, ValueError, AssertionError) as error:
             parser.error(str(error))

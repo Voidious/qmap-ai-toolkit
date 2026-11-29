@@ -62,10 +62,36 @@ Main JSON fields:
 
 Route costs are nullable. Unsupported endpoints and disconnected directions
 are never silently treated as zero or straight-line substitutes. The movement
-model includes ordinary steps/jumps, limited gap jumps, drops and the existing
+model includes ordinary steps/jumps, limited gap jumps, drops, `func_plat` lifts
+(parsed from submodel bounds + `height`/bbox travel and `speed`), and the existing
 teleport/pad approximations; it cannot certify all real QW movement tricks.
 Floor reachability is the existing union from recognized starts, not a claim
 that every modeled region belongs to one strongly connected arena.
+
+## Rocket-jump augmented routing (`--rj`)
+
+```bash
+python3 qmap/itemprofile.py /path/to/map.bsp --rj --json placement_rj.json
+python3 qmap/itemprofile.py /path/to/map.bsp --rj --rj-health-cost 0 --json placement_ca.json
+```
+
+Passing `--rj` builds a hull-1 ceiling-checked rocket-jump graph (up to
+`--rj-max-z`, default `240`u, and `--rj-max-horiz`, default `192`u, with
+configurable `--rj-time-cost`, `--rj-health-cost`, and `--rj-health-weight`;
+set `--rj-health-cost 0` for Clan Arena) **alongside** the default walk+lift
+graph:
+
+- `pairs[*].rj`: directed RJ route cost, `rj_hops`, `rj_health_cost`,
+  `cost_delta`, `time_saved_s`, `cost_reduction_pct`, and `unlocked_by_rj`
+  (routes newly opened from walk-unreachable perches).
+- `rj_shortcuts`: map-level count of improved and unlocked pairs, median/max
+  savings, `rj_only_items` (pickups resolved via `rj_projection` on RJ-only
+  perches), and `top_shortcuts`.
+- `rl_lg_resource_groups[*]`: adds `rj_minimum_visit_cost`, `rj_cycle_cost`,
+  and `rj_visit_savings` alongside walk+lift trio costs.
+- `geometry_profile.high_ground_counterability`: high-ground platform
+  classification (`walk`, `walk+rj`, `rj_only`, `none`) and paired
+  control-inversion speed from `vprofile.py --rj`.
 
 Projection looks below the spawn origin within the standard 256-unit item
 drop range. Centered armor/weapons and corner-origin health/ammo are treated

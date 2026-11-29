@@ -74,25 +74,25 @@ classics (`dm3`, `e2m2tdm`, `cmt3`, `e1m2`). Their full JSON is in `profiles/lar
 (original BSPs are not included; use `vprofile.py map.bsp --targets --ref large` to compare against
 this pool).
 
-| Map | Travel med (p90) | Floor (k) | Spawns | Stacked | Eff levels | Dom level | Overlook | X-sight | Route vert /1000 | Level pairs | Angled walls | Teles / pads |
+| Map | Travel med (p90) | Floor (k) | Spawns | Stacked | Eff levels | Dom level | Overlook | X-sight | Route vert /1000 | Level pairs | Angled walls | Teles / pads / plats |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **skull** | 905 (1745) | 2031 | 9 | 0.18 | 5.98 | 0.31 | 0.55 | 0.47 | 214 | 0.93 | 0.24 | 2 / 1 |
-| **bravado** | 966 (1478) | 1552 | 9 | 0.07 | 4.30 | 0.36 | 0.66 | 0.38 | 215 | 0.95 | 0.19 | 2 / 0 |
-| **spinev2** | 1014 (1959) | 1583 | 7 | 0.07 | 4.76 | 0.37 | 0.44 | 0.24 | 131 | 0.75 | 0.08 | 4 / 0 |
-| **ultrav** | 1097 (2108) | 1400 | 7 | 0.13 | 4.79 | 0.32 | 0.25 | 0.23 | 120 | 0.78 | 0.30 | 4 / 0 |
-| **schloss** | 1616 (2896) | 2993 | 9 | 0.20 | 6.67 | 0.29 | 0.48 | 0.36 | 195 | 0.91 | 0.12 | 2 / 1 |
-| **cmt4** | 1738 (3593) | 3453 | 11 | 0.26 | 7.55 | 0.30 | 0.40 | 0.24 | 187 | 0.93 | 0.04 | 3 / 0 |
-| **dm3** | 1939 (4828) | 4710 | 7 | 0.21 | 8.77 | 0.24 | 0.44 | 0.31 | 162 | 0.98 | 0.09 | 2 / 0 |
-| **e2m2tdm** | 2162 (4069) | 3598 | 7 | 0.26 | 5.85 | 0.37 | 0.29 | 0.18 | 87 | 0.84 | 0.22 | 2 / 0 |
-| **cmt3** | 2189 (4613) | 3861 | 9 | 0.17 | 8.98 | 0.22 | 0.46 | 0.30 | 187 | 0.97 | 0.21 | 2 / 1 |
-| **e1m2** | 2277 (3729) | 3902 | 14 | 0.22 | 5.33 | 0.36 | 0.44 | 0.17 | 212 | 0.90 | 0.03 | 7 / 0 |
-| **10-map range** | 905–2277 | 1400–4710 | 7–14 | 0.07–0.26 | 4.30–8.98 | 0.22–0.37 | 0.25–0.66 | 0.17–0.47 | 87–215 | 0.75–0.98 | 0.03–0.30 | 2–7 / 0–1 |
+| **skull** | 905 (1745) | 2031 | 9 | 0.18 | 5.98 | 0.31 | 0.55 | 0.47 | 214 | 0.93 | 0.24 | 2 / 1 / 0 |
+| **bravado** | 962 (1466) | 1552 | 9 | 0.07 | 4.30 | 0.36 | 0.66 | 0.38 | 215 | 0.95 | 0.19 | 2 / 0 / 1 |
+| **spinev2** | 1014 (1959) | 1583 | 7 | 0.07 | 4.76 | 0.37 | 0.44 | 0.24 | 131 | 0.75 | 0.08 | 4 / 0 / 0 |
+| **ultrav** | 1379 (3170) | 1400 | 7 | 0.13 | 4.79 | 0.32 | 0.25 | 0.23 | 122 | 0.82 | 0.30 | 4 / 0 / 1 |
+| **schloss** | 1616 (2896) | 2993 | 9 | 0.20 | 6.67 | 0.29 | 0.48 | 0.36 | 195 | 0.91 | 0.12 | 2 / 1 / 0 |
+| **cmt4** | 1837 (3361) | 3552 | 11 | 0.27 | 7.90 | 0.29 | 0.41 | 0.29 | 213 | 0.95 | 0.04 | 3 / 0 / 2 |
+| **dm3** | 2617 (5692) | 4710 | 7 | 0.21 | 8.77 | 0.24 | 0.44 | 0.31 | 177 | 0.98 | 0.09 | 2 / 0 / 3 |
+| **e2m2tdm** | 2363 (3780) | 3598 | 7 | 0.26 | 5.85 | 0.37 | 0.29 | 0.18 | 128 | 0.89 | 0.22 | 2 / 0 / 5 |
+| **cmt3** | 2189 (4613) | 3861 | 9 | 0.17 | 8.98 | 0.22 | 0.46 | 0.30 | 187 | 0.97 | 0.21 | 2 / 1 / 0 |
+| **e1m2** | 2208 (3625) | 3902 | 14 | 0.22 | 5.33 | 0.36 | 0.44 | 0.17 | 212 | 0.90 | 0.03 | 7 / 0 / 1 |
+| **10-map range** | 905–2617 | 1400–4710 | 7–14 | 0.07–0.27 | 4.30–8.98 | 0.22–0.37 | 0.25–0.66 | 0.17–0.47 | 122–215 | 0.75–0.98 | 0.03–0.30 | 2–7 / 0–1 / 0–5 |
 
 Key contrast against the five compact classics: every larger classic keeps `dominant_level <= 0.37`,
 adds more effective levels (`4.30–8.98`), uses angled walls (`0.03–0.30`) and `2–7` teleporters,
 and keeps `route_level_pairs` high (`0.75–0.98`), while `route_vert_per_1000` naturally drops to
-`87–215` as horizontal item-to-item runs lengthen. `dm2` is omitted from the table because ~20% of
-its floor is button/swim/rocket-jump-gated in `vprofile`'s walk+jump model.
+`122–215` as horizontal item-to-item runs lengthen. `dm2` is omitted from the table because ~20% of
+its floor is button/swim/rocket-jump-gated in `vprofile`'s walk+lift model (visible with `--rj`).
 
 ### Classic CTF reference maps (`profiles/ctf_refs.json`)
 
@@ -104,16 +104,16 @@ profiled **ten classic Threewave CTF maps** (`ctf1`, `ctf2`, `ctf3`, `ctf4`, `ct
 
 | Map | Travel med (p90) | Eff levels / dom / stacked | Route vert /1000 | Flag walk (s) | Walk mid LOS routes | Flag hook model (s, speedup) | Hook mid LOS routes | Single mid vantage cuts all? (walk / hook) | Notes |
 |---|---:|---|---:|---:|---:|---:|---:|---|---|
-| **ctf2m1** (McKinley Station) | 3019 (6655) | 5.77 / 0.34 / 0.34 | 127 | 6220u (20.2s) | **3** (1.0 / 1.16 / 1.50×) | 14.4s (1.40×) | **3** (1.0 / 1.14 / 1.43×) | **No / No** (bypass 1.16× / 1.14×) | Gold-standard 3-lane split: mid + south wing + high north (`12` teles) |
-| **ctf1** (McKinley Base) | 2620 (6316) | 5.94 / 0.32 / 0.31 | 159 | 5965u (19.0s) | 1 | 16.7s (1.13×) | 1 | Yes / Yes | Open central room + wide N/S kiting loops, single base-entry neck on plan |
+| **ctf2m1** (McKinley Station) | 3092 (6517) | 5.77 / 0.34 / 0.34 | 128 | 6220u (20.2s) | **3** (1.0 / 1.16 / 1.50×) | 14.4s (1.40×) | **3** (1.0 / 1.14 / 1.43×) | **No / No** (bypass 1.16× / 1.14×) | Gold-standard 3-lane split: mid + south wing + high north (`12` teles) |
+| **ctf1** (McKinley Base) | 2605 (6316) | 5.94 / 0.32 / 0.31 | 159 | 5965u (19.0s) | 1 | 16.7s (1.13×) | 1 | Yes / Yes | Open central room + wide N/S kiting loops, single base-entry neck on plan |
 | **ctf5** (Da Ancient War Grounds) | 2407 (4458) | 4.74 / 0.51 / 0.24 | 207 | 6096u (19.0s) | 1 | 13.1s (1.46×) | 1 | Yes / Yes | Open three-tier chasm (big hook speedup); single base gate on plan |
 | **ctf2m3** (Spill the Blood) | 2031 (4465) | 3.70 / 0.51 / 0.29 | 140 | 7408u (23.2s) | 1 | 16.7s (1.39×) | **2** (1.0 / 1.03×) | Yes / **No** (bypass 1.11×) | Horseshoe U-layout (`5.3×` winding); hook splits upper/lower east crossing |
-| **ctf8** (Strongbox) | 1919 (3583) | 3.14 / 0.52 / 0.17 | 119 | 4248u (13.3s) | 1 (2 spatial) | 11.0s (1.20×) | 1 | Yes / Yes | Open central court — two physical paths, one mid vantage sees both |
-| **ctf3** (DySpHoRiA) | 1712 (2663) | 5.95 / 0.42 / 0.34 | 305 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
-| **ctf4** (Forgotten Mines) | 777 (1793) | 5.59 / 0.40 / 0.12 | 234 | 6234u (20.3s) | 1 | 17.7s (1.15×) | 1 | Yes / Yes | Narrow linear mine tunnel with single center choke |
-| **ctf6** (Vertigo) | 2125 (5624) | 8.86 / 0.26 / 0.30 | 248 | 7121 / 2084u | 1 | 18.4 / 5.5s (1.22×) | 1 | Yes / Yes | Extreme `3.42×` one-way asymmetry, close flags (`1572u`), `mid_sees_flag = true` |
-| **ctf2** (The Kiln) | 830 (1690) | 4.53 / 0.46 / 0.54 | 254 | 1-way (2310u) | — | 1-way (4.8s) | — | — | Missing `func_plat` lifts (4) cut the return path in static hull model (`func_door` counts as open) |
-| **ctf2m4** (Ruins of NeoMinonk) | 2527 (5383) | 6.29 / 0.38 / 0.23 | 164 | Disconnected | — | 25.5s (hook unlocks) | 1 | — / Yes | Missing `func_plat` lifts (20) disconnect walk; hook bypasses lifts (`unlocks_flags = true`) |
+| **ctf8** (Strongbox) | 1861 (3436) | 3.14 / 0.52 / 0.17 | 119 | 4248u (13.3s) | 1 (2 spatial) | 11.0s (1.20×) | 1 | Yes / Yes | Open central court — two physical paths, one mid vantage sees both |
+| **ctf3** (DySpHoRiA) | 1590 (2460) | 5.95 / 0.42 / 0.34 | 289 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
+| **ctf4** (Forgotten Mines) | 1023 (2026) | 5.64 / 0.37 / 0.13 | 231 | 6234u (20.3s) | 1 | 17.7s (1.15×) | 1 | Yes / Yes | Narrow linear mine tunnel with single center choke |
+| **ctf6** (Vertigo) | 2114 (5624) | 8.86 / 0.26 / 0.30 | 248 | 7121 / 2084u | 1 | 18.4 / 5.5s (1.22×) | 1 | Yes / Yes | Extreme `3.42×` one-way asymmetry, close flags (`1572u`), `mid_sees_flag = true` |
+| **ctf2** (The Kiln) | 910 (1829) | 4.89 / 0.42 / 0.60 | 254 | 1-way (2310u) | — | 1-way (4.8s) | — | — | All 4 `func_plat` lifts modeled; return path still cut in static hull model (`func_door` counts as open) |
+| **ctf2m4** (Ruins of NeoMinonk) | 5130 (10488) | 6.33 / 0.38 / 0.23 | 165 | 12311u (38.5s) | 1 | 25.4s (1.51×) | 1 | Yes / Yes | Lift-heavy (`18/20` `func_plat` lifts modeled); walk flag route connected via lifts, hook speeds up `1.51×` |
 
 Takeaways: many early Threewave Episode 1 maps funnel through a single central room (`ctf8`), a
 linear spine (`ctf3`, `ctf4`), or a single base-mouth neck (`ctf1`, `ctf5`), which is why
@@ -121,7 +121,7 @@ linear spine (`ctf3`, `ctf4`), or a single base-mouth neck (`ctf1`, `ctf5`), whi
 hook (`1.0 / 1.16 / 1.50×` walk, `1.0 / 1.14 / 1.43×` hook). Full-scale playable classics cluster at
 **~5,900–6,700u flag-to-flag walking** (`~19–22 s`), **~13.1–16.7 s `ctfprofile.py` hook model time**
 (`1.1–1.5×` speedup; uncalibrated `650 u/s` pull + `0.35 s` latch model), and real multi-level
-verticality (`eff_levels 4.7–6.0`, `route_vert 127–207`). See [`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)
+verticality (`eff_levels 4.7–6.0`, `route_vert 128–207`). See [`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)
 (*CTF layout & route structure*).
 
 ### Classic combat & traffic references (`profiles/combat_refs.json`, `traffic/`)

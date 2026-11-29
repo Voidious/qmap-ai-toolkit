@@ -157,7 +157,7 @@ surrounding file and keep diffs clean and scoped.
 | Module | Responsibility |
 | --- | --- |
 | `check.py` | Grid-level checks on generator JSON: reachability, one-way traps, blind pockets, spawn sightlines, item margins, perches, stair feet, 16-unit slots, prism separation (`--min-prism-sep`), and conservative runtime-mechanics clearance diagnostics. |
-| `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, unreachable items), verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
+| `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, unreachable items), `func_plat` lift-climb modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
 | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag routes, LOS-separated midfield lanes, single-vantage choke detection, flag exits/sightlines, and two-panel PNG plots (`numba` required). |
 | `combatprofile.py`, `COMBATPROFILE.md` | Compiled BSP29 3D exposure, overlook asymmetry (kill boxes & oppressive perches), and disengage / time-to-cover analyzer calibrated against 15 classic QW maps, with floor-sliced PNG heatmaps and `--diff` mode (`numba` required). |
 | `trafficprofile.py`, `TRAFFICPROFILE.md` | Directed demand-weighted shortest-path betweenness, predicted dead wings and overloaded-choke candidates, floor-sliced PNGs and build diffs; human-demo correlation evidence in `gallery/traffic/`. |
@@ -167,7 +167,7 @@ surrounding file and keep diffs clean and scoped.
 | `routes.py`, `flagtime.py` | 8-way Dijkstra walking routes and timings on `check.py`'s floor graph. |
 | `sightlines.py` | Longest straight eye-level sightlines per floor level along X and Y. |
 | `contact.py` | Clan Arena pacing proxy comparing spawn spread against a reference map. |
-| `itemprofile.py`, `ITEMS.md` | BSP29 pickup inventory, directed RL/LG/armor/MH route matrices, trio diagnostics, and non-destructive `--move` evaluation. |
+| `itemprofile.py`, `ITEMS.md` | BSP29 pickup inventory, directed RL/LG/armor/MH route matrices (with `func_plat` lifts and optional `--rj` shortcut deltas & RJ-only perch resolution), trio diagnostics, and non-destructive `--move` evaluation. |
 | `itemcheck.py` | Offline verification of generated pickup coordinates against a captured MVDSV `edicts` dump. |
 | `render.py`, `view_sheet.py`, `RENDERING.md` | BSP29 previews with companion RGB lightmaps, ezQuake lighting controls, camera checks, and shared-camera before/after sheets. |
 | `section.py`, `iso.py` | Vertical slice diagrams and multi-height isometric cutaways from generator JSON. |
@@ -191,6 +191,10 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 
 - `tests/test_mechanics.py` -- symmetric aligned gate/recess fixtures, runtime plat/door/button
   entities and target wiring, source clearance diagnostics, and explicit runtime collision inventory.
+- `tests/test_rj_plat.py` -- `numba`-gated synthetic BSP29 tests for `func_plat` lift-climb edges
+  (explicit `height`, implicit `size_z - 8`, `speed` cost scaling, blocked-shaft rejection),
+  `--rj` hull-1 ceiling-checked rocket-jump routing and configurable time/health costs,
+  high-ground counterability classifications, and `itemprofile.py --rj` shortcut deltas & CLI.
 - `tests/test_primitives.py` -- non-box architectural primitives (`sloped_ceil`, `gable_ceil`,
   `barrel_vault`, pendant lamp placement, `arch_door`, `truss`, `buttress`, `curved_wall`,
   `rotunda`, `cylinder` continuous Valve 220 UV wrap, `diag_ramp`), v4.1 collision policy,
