@@ -1000,6 +1000,7 @@ def _merge(cs, facemap):
 
 def brushes():
     groups, facemaps = {}, {}
+    _inlay_notes = set()
     # 'diag' is the never-written stand-in of prisms and floor-reaching buttresses: a cell only
     # partly overlapped by one keeps a walkable sliver of floor, so the stand-in must not hide
     # that floor top (the prism brush simply buries the skin where it really is solid)
@@ -1007,12 +1008,23 @@ def brushes():
                  for j in range(NY)] for i in range(NX)]
     for i, j, a, b, kind, top, bot, faces in detail_pieces():
         x, y = XMIN + i * C, YMIN + j * C
-        for x0, y0, x1, y1, z, t in FLOOR_DECALS:
-            if x0 <= x < x1 and y0 <= y < y1 and b == z and kind != 'sky':
-                top = t
-        for x0, y0, x1, y1, z, t in CEIL_DECALS:
-            if x0 <= x < x1 and y0 <= y < y1 and a == z and kind != 'sky':
-                bot = t
+        own = _own_corner(kind)
+        box = _own_rect(i, j, a, b, kind) if own and (FLOOR_DECALS or CEIL_DECALS) else (x, y, x + C, y + C)
+        for ceiling, decals, at in ((False, FLOOR_DECALS, b), (True, CEIL_DECALS, a)):
+            for x0, y0, x1, y1, z, t in decals:   # (an off-grid edge: _split_offgrid_decals)
+                if at != z or kind == 'sky':
+                    continue
+                if x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1:
+                    if ceiling:
+                        bot = t
+                    else:
+                        top = t
+                elif own and x0 < box[2] and box[0] < x1 and y0 < box[3] and box[1] < y1 and (kind, box, z, t) not in _inlay_notes:
+                    _inlay_notes.add((kind, box, z, t))
+                    print(f'note: inlay({(x0, y0, x1, y1)}, z={z}{", ceiling" if ceiling else ""}) overlaps a '
+                          f'{kind} block {box} at z={z} without covering it: that top is left un-inlaid '
+                          f'(it is textured from its own corner, so it takes an inlay whole or not at all)',
+                          file=sys.stderr)
         if kind in ('crate', 'pillar', 'pbase', 'pcap'):
             parts = [(a, b, True)]            # free-standing blocks share the floor light minimum (no black sides)
         elif b in floor_at[i][j] and b - a > FLOOR_SKIN:
@@ -1030,7 +1042,63 @@ def brushes():
         for i0, j0, i1, j1, faces in _merge(cs, facemaps[key]):
             out.append((XMIN + i0 * C, YMIN + j0 * C, a, XMIN + (i1 + 1) * C, YMIN + (j1 + 1) * C, b,
                         (kind, top, bot, faces), skin))
-    return out
+    return _split_offgrid_decals(out)
+
+
+def _own_corner(kind):
+    """brush_text() starts every face of these at the brush's own corner (see its anchor branches)."""
+    return kind in ('crate', 'machine', 'lamp', 'pillar', 'pbase', 'pcap') or kind.startswith(('stand', 'pad'))
+
+
+def _own_rect(i, j, a, b, kind):
+    """Bounds of the fill() block a crate / stand / pad cell belongs to: the cells whose column holds
+    the same [a, b, kind] segment, connected to (i, j). Its top takes an inlay whole or not at all -
+    a brush cut at the inlay's edge, or a cell run inside the rect beside one outside, restarts
+    the block's texture. A cell without that exact segment is its own block."""
+    if not any((p, q) == (a, b) for p, q, m in cols[i][j] if m == kind):
+        return XMIN + i * C, YMIN + j * C, XMIN + (i + 1) * C, YMIN + (j + 1) * C
+    seen, stack = {(i, j)}, [(i, j)]
+    while stack:
+        p, q = stack.pop()
+        for u, v in ((p + 1, q), (p - 1, q), (p, q + 1), (p, q - 1)):
+            if 0 <= u < NX and 0 <= v < NY and (u, v) not in seen and \
+                    any((x, y) == (a, b) for x, y, m in cols[u][v] if m == kind):
+                seen.add((u, v))
+                stack.append((u, v))
+    return (XMIN + min(u for u, v in seen) * C, YMIN + min(v for u, v in seen) * C,
+            XMIN + (max(u for u, v in seen) + 1) * C, YMIN + (max(v for u, v in seen) + 1) * C)
+
+
+def _split_offgrid_decals(bs):
+    """An inlay whose rect is off the 16-unit cell grid (ca_tell: a teleporter mat that starts
+    24 into the recess, at the swirl's face). The per-cell pass above gives the inlay only to
+    cells wholly inside the rect; a brush that the rect only partly covers is cut here at the
+    rect's edges into up to 9 boxes - the same solid, so collision is unchanged - and the boxes
+    inside take the inlay's texture while the rest keep the original. brush_text() anchors every
+    piece from the rect's own corner. Floors: brushes topped at z. Ceilings: brushes based at z.
+    A brush textured from its own corner (crate, machine, stand, pad, lamp, column) is never cut:
+    each piece would restart its texture at the cut. Such tops take an inlay whole or not at all
+    (brushes() tests the whole block against the rect)."""
+    for ceiling, decals in ((False, FLOOR_DECALS), (True, CEIL_DECALS)):
+        for x0, y0, x1, y1, z, t in decals:
+            if all(v % C == 0 for v in (x0, y0, x1, y1)):
+                continue
+            nb = []
+            for bx0, by0, za, bx1, by1, zb, m, skin in bs:
+                if (za if ceiling else zb) != z or m[0] == 'sky' or _own_corner(m[0]) or \
+                        bx1 <= x0 or bx0 >= x1 or by1 <= y0 or by0 >= y1:
+                    nb.append((bx0, by0, za, bx1, by1, zb, m, skin))
+                    continue
+                xs = sorted({bx0, bx1} | {v for v in (x0, x1) if bx0 < v < bx1})
+                ys = sorted({by0, by1} | {v for v in (y0, y1) if by0 < v < by1})
+                for xa, xb in zip(xs, xs[1:]):
+                    for ya, yc in zip(ys, ys[1:]):
+                        inside = x0 <= xa and xb <= x1 and y0 <= ya and yc <= y1
+                        nm = (m[0], m[1], t if inside else m[2], m[3]) if ceiling else \
+                             (m[0], t if inside else m[1], m[2], m[3])
+                        nb.append((xa, ya, za, xb, yc, zb, nm, skin))
+            bs = nb
+    return bs
 
 
 STRIP_SHIFT = 0     # shift strip textures along the wall (e.g. 16 to land clamps on 32-unit step corners)

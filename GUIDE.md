@@ -526,7 +526,9 @@ Measure our new maps the same way once the group has played them.
   (steps on several sides, corners wrap), `lamp`/`room_lamps`, `spawn`, `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
-  to its own rect), `oculus` (ceiling becomes sky; texture only), `strip_ramp` /
+  to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
+  takes it only when the rect covers it wholly), `oculus` (ceiling becomes sky;
+  texture only), `strip_ramp` /
   `strip_ramp_pos` (light strips that follow stairs), `label` (plan text).
 * **Themes**: every carved space has a theme. The first carve of a theme sets its main floor
   (`ZONE_FLOOR`) and light-strip height (`STRIPE_Z`, default floor + 144). `textures()` maps
@@ -1042,9 +1044,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 24. **`trigger_teleport` brushes are invisible in-client** (`ca_saddle`): a bare `teleporter()`
     leaves players walking into unmarked wall patches. Pair each teleporter with a non-solid
     framed archway (`func_detail_illusionary`, locally anchored per face — not world-aligned
-    `0 0`), an animated `*` warp curtain (`func_illusionary`), a threshold floor inlay pulled
-    cleanly in front of the frame depth (not buried under the threshold), a beacon light, and an
-    exit landing pad. Exclude teleporter gates in `torches()` so wall lamps never clip behind the
+    `0 0`), an animated `*` warp curtain (`func_illusionary`), a threshold floor inlay with no
+    frame depth over it (not buried under the threshold; its back edge may run flush to the
+    swirl's face off the 16-unit grid, as `ca_tell` does), a beacon light, and an exit landing
+    pad. Exclude teleporter gates in `torches()` so wall lamps never clip behind the
     lintel.
 25. **ezQuake ignores `texinfo` translation offsets on `*` turbulent liquids** (`ca_saddle`):
     `render.py` now matches that world-coordinate projection, retaining the texture axes but
