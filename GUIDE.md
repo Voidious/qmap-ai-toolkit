@@ -22,41 +22,48 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 
 ```
 template/               START HERE for a new map
-  _core.py              settings (name, symmetry, bounds, light scale), the grid, every building
-                        primitive, texture mapping - edit the SETTINGS block. v3: ramps, prisms
-                        (chamfers, diagonal walls, octagonal pillars), team halves
-  _layout.py            the map itself - a small demo you replace
+  _core.py              settings (name, symmetry, wall grammar, bounds, light scale), the grid,
+                        building primitives (axial + sloped/vaulted ceilings, arches, trusses,
+                        buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
+                        aligned slipgates/lifts/doors, off-grid inlays, team halves), texture mapping
+  _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items
-  _out.py               .map + .json writer: per-face texturing, wall bands, lamp placer, skins;
-                        v3: ramp wedges with sloped bands, prisms with Valve 220 texture axes
-  texgen_blockout.py    plain zone-coloured textures for layout builds (height marks on walls)
+  _out.py               .map + .json writer: per-face texturing, wall-grammar presets (banded,
+                        ashlar, ribbed, courtyard), pendant lamps, Valve 220 axes, runtime movers,
+                        off-grid inlays, and 16-unit floor minlight skins
+  texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat)
   build.sh              generator -> qbsp -> vis -> light -> check.py -> vprofile.py --check --targets
-  plan.py, views.py     top-down plan image; preview renders with a brightness readout
+  plan.py, views.py     top-down plan image; preview renders with brightness/contrast/shadow readouts
 qmap/                   shared tools - reuse or extend as needed
   check.py              reachability (walk / jump / teleport / push), one-way traps, blind
-                        pockets, spawn sightlines, item placement, perches, stair feet, 16-unit
-                        slots, prism separation (< 64)
+                        pockets, spawn sightlines, item placement, perches, stair & diagonal-ramp
+                        feet, 16-unit slots, grouped prism separation (< 64), mover/gate clearances
   pick_spawns.py        spawn solver: the largest set of spots with no mutual line of sight
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
   routes.py             walking routes and times between flags (or any two points), per run
   sightlines.py         longest straight sightline per floor level
   contact.py            Clan Arena pacing proxy (compare against a map the group likes)
-  collide_cmp.py        audit visual-pass collision diffs (player + hull-0 voxel compare)
+  collide_cmp.py        audit visual-pass collision diffs (player + hull-0 voxel compare) and
+                        report excluded runtime movers/teleport wiring
   texcheck.py, TEXCHECK.md   texture course/seam/portal alignment, WAD/content/sky hazards,
                         and compiled standable-floor lightmap lint
   render.py, view_sheet.py, RENDERING.md   BSP previews with RGB lightmaps, ezQuake calibration,
-                        camera checks, and shared-camera before/after sheets
+                        contrast/floor-shadow diagnostics, camera checks, and before/after sheets
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers, palette quantising
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
   vprofile.py           compiled BSP29 player-hull check (--check: connectivity, traps, narrow
-                        passages, blind pockets) + verticality & travel-distance profile (--targets)
+                        passages, blind pockets), func_plat lifts, opt-in --rj routing & high-ground
+                        counterability, verticality & travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
   combatprofile.py, COMBATPROFILE.md   compiled BSP29 3D sightlines, overlook asymmetry (kill boxes &
                         perches), disengage / time-to-cover heatmaps, classic bands, and --diff mode
+  trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness, predicted dead
+                        wings/chokes, floor-sliced heatmaps & build diffs (MVD evidence in gallery/traffic/)
   itemprofile.py, itemcheck.py, ITEMS.md   BSP29 item-economy diagnostics (inventories, directed
-                        routes, RL/LG/resource trios, hypothetical --move) and MVDSV edict verification
+                        routes with func_plat lifts & optional --rj deltas, RL/LG/resource trios,
+                        hypothetical --move) and MVDSV edict verification
   section.py, iso.py    side-on slices and isometric cutaways of a map from its JSON
   flagtime.py, strip_ill.py   older CTF timing / visual-build helpers
 examples/               four finished maps whose Python sources rebuild cleanly from this folder
@@ -67,11 +74,13 @@ examples/               four finished maps whose Python sources rebuild cleanly 
                         diffusion, a sky oculus, columns with bases and capitals
   ctf_strata/           CTF, rotation; two stacked levels, covered side lanes, light wells;
                         stratified walls, team lights by half, direction signs, a sun
-gallery/                plan + preview sheet of the nine maps, GALLERY.md; profiles/: height & CTF
-                        surveys (JSON + comparison figures); items/: reference item-placement survey
-demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), and reference
-                        CA / CTF analysis scripts (ca_run.py, ctf_run.py)
-tests/                  checked-in unit & regression tests (collide_cmp, check/vprofile, versioning)
+gallery/                plan + preview sheet of the nine maps, GALLERY.md; profiles/: height, CTF,
+                        combat & lighting surveys (JSON + comparison figures); items/: reference
+                        item-placement survey; traffic/: MVD occupancy correlation evidence
+demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), occupancy vs.
+                        topology traffic (traffic.py), and reference CA / CTF scripts
+tests/                  checked-in unit & regression tests (primitives, mechanics, rj/plat, render,
+                        texcheck, combat/traffic/ctf/vprofile, collide_cmp, check, versioning)
 VERSION                 canonical SemVer version file
 ```
 

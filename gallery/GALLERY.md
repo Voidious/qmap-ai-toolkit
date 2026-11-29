@@ -124,7 +124,8 @@ hook (`1.0 / 1.16 / 1.50×` walk, `1.0 / 1.14 / 1.43×` hook). Full-scale playab
 verticality (`eff_levels 4.7–6.0`, `route_vert 128–207`). See [`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)
 (*CTF layout & route structure*).
 
-### Classic combat & traffic references (`profiles/combat_refs.json`, `traffic/`)
+### Classic combat, lighting & traffic references (`profiles/combat_refs.json`, `profiles/render_refs.json`, `traffic/`)
 
 - **3D combat exposure, overlook asymmetry & disengage (`profiles/combat_refs.json`)**: calibrated across all 15 classic QuakeWorld reference maps (the 5 compact duel classics and 10 larger classics above) via `qmap/combatprofile.py`; see [`qmap/COMBATPROFILE.md`](../qmap/COMBATPROFILE.md) for healthy/extreme reference bands and hotspot ceilings.
+- **Lighting contrast & floor-shadow envelope (`profiles/render_refs.json`)**: calibrated across all 15 classic QuakeWorld reference maps (105 safe DM spawn-eye views, 0/105 false flags) for `qmap/render.py` and `qmap/view_sheet.py` (`flat`, `washed-out`, `shadow-floor`, `crushed-shadows`); see [`qmap/RENDERING.md`](../qmap/RENDERING.md) for thresholds and recalibration steps.
 - **Topology traffic vs. human MVD occupancy (`traffic/`)**: aggregate rank-correlation study across 38 checked recordings (40 candidates) on `dm6`, `ztndm3`, `ca_agora`, and `ctf1` in [`traffic/VALIDATION.md`](traffic/VALIDATION.md) and [`traffic/reference.json`](traffic/reference.json).
