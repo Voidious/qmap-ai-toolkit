@@ -82,7 +82,7 @@ demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py),
 tests/                  checked-in unit & regression tests (primitives, mechanics, rj/plat, render,
                         texcheck, combat/traffic/ctf/vprofile, collide_cmp, check, versioning)
 VERSION                 canonical SemVer version file
-LICENSE                 MIT License for the toolkit code and documentation
+LICENSE                 MIT License (covers the repository, except qmap/quake_palette.lmp)
 ```
 
 Requirements: Python 3 with numpy, pillow, scipy, matplotlib, numba; **ericw-tools** (qbsp, vis, light)
@@ -1194,10 +1194,10 @@ the group's games are in section 3.
 
 ## 11. Licensing
 
-The toolkit code and documentation are licensed under the MIT License (`LICENSE`). All textures
-here are generated from code. The palette is LibreQuake's (BSD-3, notice included in
-`qmap/quake_palette.LICENSE.txt`). Don't copy id's or other maps' textures; don't redraw known
-emblems, logos or characters. Release maps with their `.map` source.
+Everything in this repository is licensed under the MIT License (`LICENSE`), except
+`qmap/quake_palette.lmp`. All textures here are generated from code. The palette is LibreQuake's
+(BSD-3, notice included in `qmap/quake_palette.LICENSE.txt`). Don't copy id's or other maps'
+textures; don't redraw known emblems, logos or characters. Release maps with their `.map` source.
 
 ---
 

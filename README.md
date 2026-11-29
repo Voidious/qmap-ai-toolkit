@@ -324,7 +324,7 @@ Starting with **`4.0.0`**, `qmap-ai-toolkit` follows [Semantic Versioning](https
 
 ## Licensing
 
-- **Code & docs**: [MIT License](LICENSE).
+- **Everything in this repository**: [MIT License](LICENSE), except [`qmap/quake_palette.lmp`](qmap/quake_palette.lmp) (LibreQuake, BSD-3-Clause; see below).
 - **Textures**: all textures are generated procedurally from code — no id Software or third-party map textures are included.
 - **Palette**: [`qmap/quake_palette.lmp`](qmap/quake_palette.lmp) is from [LibreQuake](https://github.com/MissLav/LibreQuake) (BSD-3-Clause; see [`qmap/quake_palette.LICENSE.txt`](qmap/quake_palette.LICENSE.txt)).
 - **Map compilers**: requires [`ericw-tools`](https://github.com/ericwa/ericw-tools) (GPL, not included).
