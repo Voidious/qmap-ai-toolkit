@@ -481,6 +481,49 @@ spawn(0, 0, 0, 0, 's1', sym=False)
         self.assertTrue(any(b == -16 for _, b in banded_sub))
         self.assertFalse(any(b == -16 for _, b in yard_sub))
 
+    def test_wall_ribs_dodge_perches_room_solids_and_fixtures(self):
+        layout = """
+WALL_GRAMMAR = {'base': 'ribbed', 'rib_spacing': 64, 'rib_depth': 24}
+carve((-256, -192, 256, 192), 0, 288, 'bay', sym=False)
+perch((-64, 160, 64, 192), 160, sym=False)
+fill((-64, -192, 64, -160), 0, 96, 'crate', sym=False)
+fill((160, -176, 192, -160), 0, 128, 'crate', sym=False)
+tele_recess(256, 0, 0, -192, 0, 0, 0, side='+x', th='bay', sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        rib_brushes, rib_boxes = ns['wall_ribs']()
+        self.assertGreater(len(rib_brushes), 0)
+        cols = ns['cols']
+        C, XMIN, YMIN = ns['C'], ns['XMIN'], ns['YMIN']
+        for (x0, y0, x1, y1), z0, z1 in rib_boxes:
+            # Must not sit over/under or pierce any perch
+            for pr, _pz in ns['perches']:
+                self.assertFalse(pr[0] - 8 < x1 and pr[2] + 8 > x0 and pr[1] - 8 < y1 and pr[3] + 8 > y0,
+                                 f'rib {(x0, y0, x1, y1)} overlapped perch {pr}')
+            # Must not overlap any room-side solid cell in cols across [z0, z1] (including 24u-deep rib vs crate)
+            i0 = int(math.floor((x0 - XMIN) / C))
+            i1 = int(math.ceil((x1 - XMIN) / C)) - 1
+            j0 = int(math.floor((y0 - YMIN) / C))
+            j1 = int(math.ceil((y1 - YMIN) / C)) - 1
+            for ci in range(i0, i1 + 1):
+                for cj in range(j0, j1 + 1):
+                    for a, b, m in cols[ci][cj]:
+                        self.assertFalse(a < z1 and b > z0,
+                                         f'rib {(x0, y0, x1, y1)} z={z0}..{z1} hit col ({ci},{cj}) {a}..{b} ({m})')
+            # Must not overlap tele_recess exclusion
+            self.assertFalse(ns['fixture_blocked']((x0, y0, x1, y1), z0, z1))
+
+        # Full template demo under WALL_GRAMMAR='ribbed' must also leave the east-wing perch clear
+        ns_demo = _load_template('rotate')
+        ns_demo['WALL_GRAMMAR'] = 'ribbed'
+        _, demo_boxes = ns_demo['wall_ribs']()
+        self.assertGreater(len(demo_boxes), 0)
+        for (x0, y0, x1, y1), z0, z1 in demo_boxes:
+            for pr, _pz in ns_demo['perches']:
+                self.assertFalse(pr[0] < x1 and pr[2] > x0 and pr[1] < y1 and pr[3] > y0,
+                                 f'demo rib {(x0, y0, x1, y1)} overlapped perch {pr}')
+
 
 class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
     def test_template_demo_builds_cleanly_in_all_three_sym_modes(self):

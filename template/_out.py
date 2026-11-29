@@ -1093,7 +1093,50 @@ def wall_ribs():
             return False
         return not any(a < z1 and b > z0 for a, b in air[p][q])
 
+    def poly_hits_box(pts, x0, y0, x1, y1, pad=0.0):
+        px0 = min(p[0] for p in pts) - pad
+        px1 = max(p[0] for p in pts) + pad
+        py0 = min(p[1] for p in pts) - pad
+        py1 = max(p[1] for p in pts) + pad
+        if px1 <= x0 or px0 >= x1 or py1 <= y0 or py0 >= y1:
+            return False
+        corners = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+        n = len(pts)
+        area = sum(pts[k][0] * pts[(k + 1) % n][1] - pts[(k + 1) % n][0] * pts[k][1] for k in range(n))
+        sgn = 1.0 if area >= 0 else -1.0
+        for k in range(n):
+            ax, ay = pts[k]
+            bx_, by_ = pts[(k + 1) % n]
+            ex, ey = bx_ - ax, by_ - ay
+            nx, ny = sgn * ey, -sgn * ex          # outward normal for CCW/CW polygon
+            elen = math.hypot(nx, ny)
+            if elen < 1e-9:
+                continue
+            limit = nx * ax + ny * ay + pad * elen
+            if all(nx * cx + ny * cy >= limit - 1e-6 for cx, cy in corners):
+                return False
+        return True
+
+    def room_clear(bx, z0, z1):
+        x0, y0, x1, y1 = bx
+        i0 = int(math.floor((x0 - XMIN) / C))
+        i1 = int(math.ceil((x1 - XMIN) / C)) - 1
+        j0 = int(math.floor((y0 - YMIN) / C))
+        j1 = int(math.ceil((y1 - YMIN) / C)) - 1
+        for ci in range(i0, i1 + 1):
+            for cj in range(j0, j1 + 1):
+                if not (0 <= ci < NX and 0 <= cj < NY):
+                    return False
+                if any(a < z1 and b > z0 for a, b, _ in cols[ci][cj]):
+                    return False
+        return True
+
     buttresses = BUTTRESSES if 'BUTTRESSES' in globals() else []
+    prisms_ = PRISMS if 'PRISMS' in globals() else []
+    diag_ramps_ = DIAG_RAMPS if 'DIAG_RAMPS' in globals() else []
+    trusses_ = TRUSSES if 'TRUSSES' in globals() else []
+    arch_trims_ = ARCH_TRIMS if 'ARCH_TRIMS' in globals() else []
+    perches_ = perches if 'perches' in globals() else []
     runs = {}
     for i in range(NX):
         for j in range(NY):
@@ -1107,12 +1150,14 @@ def wall_ribs():
                 if not g['ribs']:
                     continue
                 fm = next((m2 for (a2, b2), m2 in mats.items() if b2 == f), None)
-                if fm in ('ramp', 'stair', 'bridge'):
+                if fm in ('ramp', 'stair', 'bridge', 'perch'):
                     continue
                 if any(r[0] <= cx_ <= r[2] and r[1] <= cy_ <= r[3] and f == rz0
                        for r, _, _, rz0, _, _ in RAMPS):
                     continue
                 cm = next((m2 for (a2, b2), m2 in mats.items() if a2 == c), None)
+                if cm == 'perch':
+                    continue
                 bh = g['base_h']
                 has_foot = bh > 0 and (th in STEP_KICK or room_floor(i, j, f) >= f)
                 z0 = f + bh if has_foot else f
@@ -1163,6 +1208,12 @@ def wall_ribs():
                     bx = (cc - rib_w / 2.0, wy - rib_d, cc + rib_w / 2.0, wy) if dj > 0 else \
                          (cc - rib_w / 2.0, wy, cc + rib_w / 2.0, wy + rib_d)
                 x0, y0, x1, y1 = bx
+                # Check room-side grid cells, perches, fixtures, decals, pipes, buttresses, and non-grid geometry
+                if not room_clear(bx, z0, z1):
+                    continue
+                if any(pr[0] - 8 < x1 and pr[2] + 8 > x0 and pr[1] - 8 < y1 and pr[3] + 8 > y0
+                       for pr, _pz in perches_):
+                    continue
                 if fixture_blocked(bx, z0, z1):
                     continue
                 if any(d[0] - 16 < x1 and d[3] + 16 > x0 and d[1] - 16 < y1 and d[4] + 16 > y0
@@ -1173,6 +1224,36 @@ def wall_ribs():
                     continue
                 if any(br[0] - 8 < x1 and br[2] + 8 > x0 and br[1] - 8 < y1 and br[3] + 8 > y0
                        and bz0 - 8 < z1 and bz1 + 8 > z0 for br, _, bz0, bz1, *_ in buttresses):
+                    continue
+                if any(pz0 < z1 and pz1 > z0 and poly_hits_box(pts, x0, y0, x1, y1, pad=4.0)
+                       for pts, pz0, pz1, *_ in prisms_):
+                    continue
+                if any(tr[0] - 8 < x1 and tr[2] + 8 > x0 and tr[1] - 8 < y1 and tr[3] + 8 > y0
+                       and (zb - max(0, knee)) - 8 < z1 and max(zt, zb + bh) + 8 > z0
+                       for tr, _ax, zb, zt, bh, knee, *_ in trusses_):
+                    continue
+                if any(ar[0] - aw - ad < x1 and ar[2] + aw + ad > x0
+                       and ar[1] - aw - ad < y1 and ar[3] + aw + ad > y0
+                       and zsp < z1 and zcr + aw > z0
+                       for ar, _ax, zsp, zcr, _sg, ad, aw, _tx in arch_trims_):
+                    continue
+                diag_hit = False
+                for rx0, ry0, rx1, ry1, rw, dz0, dz1, dbase, dthick in diag_ramps_:
+                    rlo = (BOT if dbase is None else dbase) if dthick is None else min(dz0, dz1) - dthick
+                    rhi = max(dz0, dz1)
+                    if not (rlo < z1 and rhi > z0):
+                        continue
+                    dx_, dy_ = rx1 - rx0, ry1 - ry0
+                    rlen = math.hypot(dx_, dy_)
+                    if rlen < 1e-6:
+                        continue
+                    ux, uy = -dy_ / rlen * (rw / 2.0), dx_ / rlen * (rw / 2.0)
+                    rpts = ((rx0 + ux, ry0 + uy), (rx1 + ux, ry1 + uy),
+                            (rx1 - ux, ry1 - uy), (rx0 - ux, ry0 - uy))
+                    if poly_hits_box(rpts, x0, y0, x1, y1, pad=4.0):
+                        diag_hit = True
+                        break
+                if diag_hit:
                     continue
                 rib_brushes.append(profile_brush([(x0, z0), (x1, z0), (x1, z1), (x0, z1)], 'x', y0, y1, tex))
                 rib_boxes.append((bx, z0, z1))
