@@ -1,7 +1,8 @@
-"""Build a Quake WAD2 texture file from LibreQuake PNGs (BSD-licensed textures).
+"""Build a Quake WAD2 texture file from PNG textures.
 
 Usage: python3 makewad.py out.wad name=path.png [name=path.png ...]
-Textures are converted to the Quake palette; '_fbr' sources keep fullbright colors.
+Textures are quantized to the Quake palette (qmap/quake_palette.lmp, LibreQuake BSD-3-Clause);
+'_fbr' sources keep fullbright colors.
 """
 import os
 import struct

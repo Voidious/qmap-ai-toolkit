@@ -1,3 +1,9 @@
+# v4.3.1 (MIT license)
+
+* `LICENSE`, `README.md`, `GUIDE.md`, `AGENTS.md`, `qmap/makewad.py`, `VERSION`: **license the toolkit under the MIT License**:
+  - Added root `LICENSE` (MIT License) covering the repository while keeping `qmap/quake_palette.lmp` under its included LibreQuake BSD-3-Clause notice (`qmap/quake_palette.LICENSE.txt`).
+  - Updated licensing sections and repo inventories in `README.md` (`## Licensing`), `GUIDE.md` (sections 1 & 11), and `AGENTS.md`, and updated the stale `qmap/makewad.py` docstring that still referenced LibreQuake PNGs instead of generic PNGs quantized to the LibreQuake palette.
+
 # v4.3.0 (non-box architectural primitives, reusable QW mechanics, func_plat/--rj routing, wall-grammar presets & lighting contrast diagnostics)
 
 * `template/_core.py`, `template/_out.py`, `template/_layout.py`, `template/_items.py`, `template/views.py`, `qmap/check.py`, `GUIDE.md`, `AGENTS.md`, `tests/test_primitives.py`: **non-box architectural primitives — sloped/vaulted ceilings, arches, trusses, buttresses, curved walls/rotundas/cylinders & diagonal ramps**:
