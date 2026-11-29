@@ -4,7 +4,7 @@
 
 > [!IMPORTANT]
 > **AI agents building a Quake map with this toolkit: read [`GUIDE.md`](GUIDE.md) first.**
-> Read **Section 3** (designing fresh skeletons, *Design for height*, item economy, CTF route structure, and sizing by travel distance) before designing anything, and **Section 9** (32 hard-won gotchas) before texturing or running a visual pass.
+> Read **Section 3** (designing fresh skeletons, *Design for height*, item economy, CTF route structure, and sizing by travel distance) before designing anything, and **Section 9** (35 hard-won gotchas) before texturing or running a visual pass.
 
 ---
 
@@ -162,8 +162,7 @@ For TDM and FFA maps, `qmap/itemprofile.py` computes embedded inventories, direc
 
 ## Doing Your Own Map & Demo Analysis
 
-For compiled BSP previews, RGB `.lit` lighting, camera-clearance warnings, and same-camera
-before/after build sheets, see [Rendering and camera comparisons](qmap/RENDERING.md).
+For compiled BSP previews, RGB `.lit` lighting, lightmap-calibrated contrast / floor-shadow diagnostics, camera-clearance warnings, and same-camera before/after build sheets, see [Rendering and camera comparisons](qmap/RENDERING.md).
 
 The targets and pacing numbers in [`GUIDE.md`](GUIDE.md) came from one QuakeWorld group's 29 MVD demos and five classic reference maps (`aerowalk`, `ztndm3`, `dapak12`, `naked3`, `naked4`). If your group plays different maps, player counts, or mods (like CTF classics, 2v2/4v4 TDM, or FFA), you can run the same analysis on **your own `.bsp` maps and `.mvd` match demos** — both to calibrate design targets before building and to evaluate real playtests afterward.
 
@@ -171,10 +170,10 @@ The targets and pacing numbers in [`GUIDE.md`](GUIDE.md) came from one QuakeWorl
 
 [`qmap/vprofile.py`](qmap/vprofile.py), [`qmap/ctfprofile.py`](qmap/ctfprofile.py), [`qmap/combatprofile.py`](qmap/combatprofile.py), [`qmap/itemprofile.py`](qmap/itemprofile.py), and [`qmap/trafficprofile.py`](qmap/trafficprofile.py) all work directly on any compiled Quake 1 / QuakeWorld **BSP29** file — you don't need `.map` source. Point your agent at your local copies of the maps your group loves (or hates):
 
-- **Verticality & travel sizing (`vprofile.py`)** — Measure `travel_median`, `travel_p90`, effective levels, overlooks, route height change, and angled walls on your reference pool to calibrate sizing and verticality targets for your mode (supports both `--ref duel` and `--ref large`).
+- **Verticality, lifts & rocket-jump routing (`vprofile.py`)** — Measure `travel_median`, `travel_p90`, effective levels, overlooks, route height change, and angled walls on your reference pool (supports both `--ref duel` and `--ref large`), with `func_plat` lift-climb modeling and opt-in `--rj` rocket-jump routing & high-ground counterability.
 - **CTF route independence & hook/walk travel (`ctfprofile.py`)** — Measure bidirectional flag-to-flag time with hook off (walk/jump/tele/pad/swim) and hook on (grapple swings/climbs), count visually independent (LOS-separated) midfield routes, flag single-vantage center chokes, and check flag-room exits and sightlines (classic Threewave benchmarks in `gallery/profiles/ctf_refs.json`).
 - **3D combat exposure, overlook asymmetry & disengage (`combatprofile.py`)** — Measure exact 3D hull-0 sightlines across all azimuths/elevations, spot uncountered kill boxes vs. oppressive perches, and compute time-to-cover disengage calibrated to 15 classic QW maps (`gallery/profiles/combat_refs.json`), with floor-sliced PNG heatmaps and `--diff` build comparisons (see [`qmap/COMBATPROFILE.md`](qmap/COMBATPROFILE.md)).
-- **Item economy (`itemprofile.py`)** — Inspect embedded inventories, directed RL/LG/armor/MH route matrices, and pickup layouts across your favourite TDM/FFA maps, or test hypothetical moves on your own builds with `--move` (see [`qmap/ITEMS.md`](qmap/ITEMS.md) and [`gallery/items/README.md`](gallery/items/README.md)).
+- **Item economy (`itemprofile.py`)** — Inspect embedded inventories, directed RL/LG/armor/MH route matrices (with `func_plat` lifts and optional `--rj` shortcut deltas & RJ-only perch resolution), and pickup layouts across your favourite TDM/FFA maps, or test hypothetical moves on your own builds with `--move` (see [`qmap/ITEMS.md`](qmap/ITEMS.md) and [`gallery/items/README.md`](gallery/items/README.md)).
 - **Topology traffic (`trafficprofile.py`)** — Inspect mode-specific route concentration, predicted dead wings and overloaded-choke candidates with floor-sliced figures and build diffs. Compare against alive MVD occupancy using [`demos/traffic.py`](demos/traffic.py); the [measured validation](gallery/traffic/VALIDATION.md) shows weak/mixed predictive agreement, not a reliable balance gate (see [`qmap/TRAFFICPROFILE.md`](qmap/TRAFFICPROFILE.md)).
 
 ### Analyzing Your Group's Match Demos (`.mvd`)
@@ -206,7 +205,7 @@ qmap-ai-toolkit/
 ├── template/         Clean starting point for a new map (builds as-is into a small demo map)
 ├── qmap/             Shared checks, verticality/combat/traffic/item analytics, renderer, texture lint & WAD tools
 ├── examples/         Four finished maps that rebuild byte-identical from source
-├── gallery/          Plans, preview renders, height/CTF/combat benchmarks, item study, and traffic validation
+├── gallery/          Plans, preview renders, height/CTF/combat/lighting benchmarks, item study, and traffic validation
 ├── demos/            QuakeWorld MVD demo parser and match / verticality / occupancy analysis
 └── tests/            Self-contained regression test suite (stdlib + NumPy + Pillow; full suite adds Numba/SciPy/Matplotlib)
 ```
@@ -217,13 +216,13 @@ A plain-Python map generator split into small composable files that `build.sh` c
 
 | File | Role |
 |---|---|
-| `_core.py` | Per-map settings (`NAME`, `TITLE`, `SYM`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `prism`, `chamfer`, `diag_wall`, `teleporter`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), and texture mapping |
-| `_layout.py` | Room layout, stairs/ramps, lamps, and spawns (ships with a small demo featuring an octagonal chamfered hall, sloped ramp with side alcove, and octagonal pillar) |
+| `_core.py` | Per-map settings (`NAME`, `TITLE`, `SYM`, `WALL_GRAMMAR`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `diag_ramp`, `prism`, `chamfer`, `diag_wall`, `sloped_ceil`, `gable_ceil`, `barrel_vault`, `arch_door`, `truss`, `buttress`, `curved_wall`, `rotunda`, `cylinder`, `teleporter`, `tele_gate`, `tele_recess`, `plat`, `door`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), lamp-aware ceiling helpers, and texture mapping |
+| `_layout.py` | Room layout, stairs/ramps, lamps, and spawns (ships with a demo exercising octagonal chamfers, sloped/gabled/barrel-vaulted ceilings, arched doorways, trusses, buttresses, rotundas, curved walls, circular columns, axial & diagonal ramps, and reusable lifts, doors & recessed slipgates across all symmetry modes) |
 | `_itemh.py`, `_items.py` | Item placement helper and pickup list |
-| `_out.py` | `.map` + `.json` writer with room-facing per-face texturing, wall bands (kickplate / wall / fullbright light strip / cornice / overhang architrave), Valve 220 texture axes on prisms, sloped ramp bands, and 16-unit floor minlight skins |
-| `texgen_blockout.py` | Eight colour-coded blockout zone textures with 32/64/128-unit height and grid marks so layouts are judged purely as layouts |
+| `_out.py` | `.map` + `.json` writer with room-facing per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`) with non-solid vertical ribs, Valve 220 texture axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers & aligned non-solid slipgates, off-grid inlays, and 16-unit floor minlight skins |
+| `texgen_blockout.py` | Colour-coded blockout zone textures (plus warp-curtain and landing-mat textures) with 32/64/128-unit height and grid marks so layouts are judged purely as layouts |
 | `build.sh` | End-to-end pipeline: generator → `qbsp` → `vis` → `light` → `check.py` → `vprofile.py --check --targets` (plus optional `TEXCHECK=1` texture lint) |
-| `plan.py`, `views.py` | Auto-level top-down floor plan and software-rendered preview sheet (RGB `.lit`, ezQuake calibration, camera safety, `--before`/`--previous` comparisons) |
+| `plan.py`, `views.py` | Auto-level top-down floor plan and software-rendered preview sheet (RGB `.lit`, ezQuake calibration, brightness / dynamic-range / floor-shadow diagnostics, camera safety, `--before`/`--previous` comparisons) |
 
 Symmetry modes in `_core.py`: `'none'` (asymmetric), `'rotate'` (180° rotation about origin), and `'mirror'` (mirror across `x = 0`, keeping north = north for both teams).
 
@@ -231,9 +230,9 @@ Symmetry modes in `_core.py`: `'none'` (asymmetric), `'rotate'` (180° rotation 
 
 | Category | Tool | What it does |
 |---|---|---|
-| **Geometry & Collision** | `check.py` | Grid-level checks: spawn clearance and mutual sightlines, walk/jump/teleport/push reachability, one-way traps, blind pockets (`depth > width`, no item/spawn), unreached floor at all heights, stair/ramp foot clearance, 16-unit player-blocking slots, prism separation (`< 64`), item margins, and hook-only perches |
-| | `vprofile.py` | Real 32×32×56 player-hull check (`--check`: cut-off spawns, one-way traps, narrow passages below `--min-passage` with opposing solids, blind pockets, and unreachable items), verticality benchmark against compact duel (`--targets`) or larger QW classics (`--targets --ref large`), and travel-distance sizing (`travel_median` / `travel_p90`) on any BSP29 |
-| | `collide_cmp.py` | Dual-hull voxel collision comparator for auditing visual-pass builds (proving zero change on pure texture passes or verifying only declared decorative edits changed collision): checks both player collision (hulls 1/2) and hull 0 (`proj` solid, `sky*`, `*water`, `*slime`, `*lava`) across boxes and convex half-space brushes (ramps, prisms, veneers) down to sub-unit `--step` |
+| **Geometry & Collision** | `check.py` | Grid-level checks: spawn clearance and mutual sightlines, walk/jump/teleport/push reachability, one-way traps, blind pockets (`depth > width`, no item/spawn), unreached floor at all heights, stair/ramp foot clearance, 16-unit player-blocking slots, prism separation (`< 64`), item margins, hook-only perches, and conservative mover/teleport clearance diagnostics (not runtime simulation) |
+| | `vprofile.py` | Real 32×32×56 player-hull check (`--check`: cut-off spawns, one-way traps, narrow passages below `--min-passage` with opposing solids, blind pockets, and unreachable items), `func_plat` lift-climb modeling, opt-in `--rj` rocket-jump routing & high-ground counterability, verticality benchmark against compact duel (`--targets`) or larger QW classics (`--targets --ref large`), and travel-distance sizing (`travel_median` / `travel_p90`) on any BSP29 |
+| | `collide_cmp.py` | Static-world dual-hull voxel collision comparator for visual-pass builds: checks player collision (hulls 1/2) and hull 0 (`proj` solid, `sky*`, `*water`, `*slime`, `*lava`) across boxes and convex brushes down to sub-unit `--step`; separately inventories excluded runtime movers/teleport wiring, whose timing/swept collision still requires engine testing |
 | | `texcheck.py` | Texture course/corner/portal alignment, WAD/content/sky hazards, and compiled dark-floor lint with JSON reports (see [`qmap/TEXCHECK.md`](qmap/TEXCHECK.md)) |
 | **Spawns, Routes & Pacing** | `pick_spawns.py`, `pick_spawns_sym.py` | Solvers for the largest set of spawns with zero mutual eye-level line of sight (asymmetric or `rotate`/`mirror` symmetric) |
 | | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag times, LOS-separated midfield routes, single-vantage choke detection, flag exits/sightlines, and diagnostic plots |
@@ -242,9 +241,9 @@ Symmetry modes in `_core.py`: `'none'` (asymmetric), `'rotate'` (180° rotation 
 | | `routes.py`, `flagtime.py` | Named walking routes and timings between flags or arbitrary coordinates (carrier pace vs solo hook pace) |
 | | `sightlines.py` | Longest straight eye-level sightlines per floor level along X and Y |
 | | `contact.py` | Clan Arena pacing proxy comparing spawn spread against a reference map |
-| **Item Economy** | `itemprofile.py` | BSP29 pickup inventory, directed RL/LG/armor/MH route matrices on the player-hull graph, RL/LG/resource trio diagnostics, and non-destructive `--move` what-if evaluation (see [`qmap/ITEMS.md`](qmap/ITEMS.md)) |
+| **Item Economy** | `itemprofile.py` | BSP29 pickup inventory, directed RL/LG/armor/MH route matrices on the player-hull graph (with `func_plat` lifts and optional `--rj` shortcut deltas & RJ-only perch resolution), RL/LG/resource trio diagnostics, and non-destructive `--move` what-if evaluation (see [`qmap/ITEMS.md`](qmap/ITEMS.md)) |
 | | `itemcheck.py` | Offline verification of generated pickups against a captured MVDSV `edicts` dump after item settling |
-| **Visualization** | `render.py`, `view_sheet.py` | BSP29 previews with RGB `.lit` lightmaps, ezQuake lighting controls, camera diagnostics, and shared-camera before/after sheets (see [`qmap/RENDERING.md`](qmap/RENDERING.md)) |
+| **Visualization** | `render.py`, `view_sheet.py` | BSP29 previews with RGB `.lit` lightmaps, ezQuake lighting controls, luminance contrast / floor-shadow diagnostics, camera diagnostics, and shared-camera before/after sheets (see [`qmap/RENDERING.md`](qmap/RENDERING.md)) |
 | | `section.py`, `iso.py` | Vertical slice diagrams and multi-height isometric "dollhouse" cutaways from the generator's JSON |
 | **Textures & WADs** | `fsq.py` | 3×3-tiled serpentine Floyd-Steinberg error-diffusion quantizer over Quake palette subsets (synthesizes cream marble, plaster, and warm wood that nearest-colour quantization cannot hit) |
 | | `makewad.py` | Packs palette-quantized PNGs (with `_fbr` fullbright support) into a Quake WAD2 using `quake_palette.lmp` |
@@ -262,7 +261,7 @@ Each folder rebuilds **byte-identical** `.map` source from this repository — u
 
 ### `gallery/` & `demos/`
 
-- **`gallery/`** — Top-down plans and preview contact sheets for all nine maps (`ca_agora`, `ca_vigil`, `ca_crucible`, `relay`, `ca_cistern`, `ctf_bastion`, `ca_lyceum`, `ctf_circuit`, `ctf_strata`) documented in [`gallery/GALLERY.md`](gallery/GALLERY.md), plus the compact/large verticality, classic CTF, and 15-classic combat benchmarks (`gallery/profiles/`), five-classic item-placement survey (`gallery/items/`), and MVD traffic-correlation validation (`gallery/traffic/`).
+- **`gallery/`** — Top-down plans and preview contact sheets for all nine maps (`ca_agora`, `ca_vigil`, `ca_crucible`, `relay`, `ca_cistern`, `ctf_bastion`, `ca_lyceum`, `ctf_circuit`, `ctf_strata`) documented in [`gallery/GALLERY.md`](gallery/GALLERY.md), plus the compact/large verticality, classic CTF, 15-classic combat, and 15-classic lighting-contrast benchmarks (`gallery/profiles/`), five-classic item-placement survey (`gallery/items/`), and MVD traffic-correlation validation (`gallery/traffic/`).
 - **`demos/`** — Minimal QuakeWorld MVD reader (`mvd.py`), Clan Arena (`ca_run.py`) and CTF (`ctf_run.py`) analysis scripts, `vert.py` for measuring in-play floor height change per 1,000 units travelled and airborne share, and `traffic.py` for comparing topology traffic predictions against alive in-play player-seconds.
 
 ---
@@ -273,7 +272,7 @@ Each folder rebuilds **byte-identical** `.map` source from this repository — u
 
 ### Extending the Generator & Tools
 
-- **Let the map design lead**: Don't reshape a layout just to fit what `template/_core.py` already supports. Earlier maps added mirror symmetry, ramps, angled prisms, stair-climbing light strips, floor inlays, sky oculi, stratified walls, and team-split lighting because a specific map needed them. Known architectural frontiers listed in [`GUIDE.md` Section 3](GUIDE.md#3-design-fresh-takes-on-classics) include curved walls (beyond prism approximations), diagonal ramps, sloped ceilings, doors and lifts, and moving brushes.
+- **Let the map design lead**: Don't reshape a layout just to fit what `template/_core.py` already supports. Earlier maps added mirror symmetry, ramps, angled prisms, stair-climbing light strips, floor inlays, sky oculi, stratified walls, and team-split lighting because a specific map needed them. [`GUIDE.md` Section 3](GUIDE.md#3-design-fresh-takes-on-classics) now covers non-box architecture and interactive lifts, doors and slipgates; more complex trains and scripted machinery remain map-specific extensions.
 - **Prototype in one map first, then promote**: Build a new primitive or texture/analysis helper inside your current map folder while iterating. Once it survives a full compile, playtest, and check cycle, ask your agent to fold the clean, general version back into `template/` or `qmap/`.
 - **Keep reference maps reproducible & tests green**: Avoid modifying finished maps in `examples/` when evolving `template/` so they remain byte-identical build references, and run the regression suite (`tests/`) whenever you change shared tools in `qmap/` or versioning/documentation structure.
 

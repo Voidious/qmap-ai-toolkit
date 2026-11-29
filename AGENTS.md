@@ -137,39 +137,39 @@ surrounding file and keep diffs clean and scoped.
 | `GUIDE.md` | End-to-end map-making field guide (process, design, verticality, sizing, item economy, gotchas). |
 | `VERSION` | Single source of truth for toolkit SemVer (`MAJOR.MINOR.PATCH`). |
 | `CHANGES.md` | Release changelog (top heading must match `VERSION`). |
-| `gallery/` | Plans and renders for the nine gallery maps (`GALLERY.md`), verticality, CTF & combat benchmarks (`profiles/profiles.json`, `profiles/large_refs.json`, `profiles/ctf_refs.json`, `profiles/combat_refs.json`), item-placement study (`items/`), and traffic MVD validation (`traffic/`). |
+| `gallery/` | Plans and renders for the nine gallery maps (`GALLERY.md`), verticality, CTF, combat & lighting benchmarks (`profiles/profiles.json`, `profiles/large_refs.json`, `profiles/ctf_refs.json`, `profiles/combat_refs.json`, `profiles/render_refs.json`), item-placement study (`items/`), and traffic MVD validation (`traffic/`). |
 | `examples/` | Four frozen, reproducible reference maps (`ca_lyceum`, `ctf_circuit`, `ctf_strata`, `ctf_bastion`). |
 
 ### `template/` -- starting point for each new map
 
 | File | Responsibility |
 | --- | --- |
-| `_core.py` | Per-map settings (`NAME`, `TITLE`, `SYM`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `prism`, `chamfer`, `diag_wall`, `teleporter`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), and texture mapping. |
-| `_layout.py` | Demo room layout, stairs/ramps, lamps, and spawns (replaced per map). |
+| `_core.py` | Per-map settings (`NAME`, `TITLE`, `SYM`, `WALL_GRAMMAR`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `diag_ramp`, `prism`, `chamfer`, `diag_wall`, `sloped_ceil`, `gable_ceil`, `barrel_vault`, `arch_door`, `truss`, `buttress`, `curved_wall`, `rotunda`, `cylinder`, `teleporter`, `tele_gate`, `tele_recess`, `plat`, `door`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), lamp-aware ceiling helpers, and texture mapping. |
+| `_layout.py` | Demo room layout exercising axial and non-box primitives across all symmetry modes (replaced per map). |
 | `_itemh.py`, `_items.py` | Pickup placement helper and item list. |
-| `_out.py` | `.map` + `.json` writer: per-face texturing, wall bands, Valve 220 axes on prisms, sloped ramp bands, and 16-unit floor minlight skins. |
+| `_out.py` | `.map` + `.json` writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers and aligned non-solid slipgate fixtures, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
 | `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks. |
 | `build.sh` | Concatenates `_core.._out` -> `gen_map.py` -> `qbsp` -> `vis` -> `light` -> `check.py` -> `vprofile.py --check --targets` (plus optional `TEXCHECK=1` `texcheck.py` lint). |
-| `plan.py`, `views.py` | Top-down multi-level floor plan and software-rendered preview sheet with ezQuake brightness readouts. |
+| `plan.py`, `views.py` | Top-down multi-level floor plan and software-rendered preview sheet with ezQuake brightness, dynamic-range, and floor-shadow diagnostics. |
 
 ### `qmap/` -- shared verification, analytics, rendering & texture tools
 
 | Module | Responsibility |
 | --- | --- |
-| `check.py` | Grid-level checks on generator JSON: reachability, one-way traps, blind pockets, spawn sightlines, item margins, perches, stair feet, 16-unit slots, and prism separation (`--min-prism-sep`). |
-| `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, unreachable items), verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
+| `check.py` | Grid-level checks on generator JSON: reachability, one-way traps, blind pockets, spawn sightlines, item margins, perches, stair feet, 16-unit slots, prism separation (`--min-prism-sep`), and conservative runtime-mechanics clearance diagnostics. |
+| `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, unreachable items), `func_plat` lift-climb modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
 | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag routes, LOS-separated midfield lanes, single-vantage choke detection, flag exits/sightlines, and two-panel PNG plots (`numba` required). |
 | `combatprofile.py`, `COMBATPROFILE.md` | Compiled BSP29 3D exposure, overlook asymmetry (kill boxes & oppressive perches), and disengage / time-to-cover analyzer calibrated against 15 classic QW maps, with floor-sliced PNG heatmaps and `--diff` mode (`numba` required). |
 | `trafficprofile.py`, `TRAFFICPROFILE.md` | Directed demand-weighted shortest-path betweenness, predicted dead wings and overloaded-choke candidates, floor-sliced PNGs and build diffs; human-demo correlation evidence in `gallery/traffic/`. |
-| `collide_cmp.py` | Dual-hull (`solid` player hull + hull-0 `proj`/`sky`/`water`/`slime`/`lava`) voxel comparator auditing visual-pass collision diffs (proving zero change on texture-only builds or verifying only declared decorative edits). |
+| `collide_cmp.py` | Dual-hull (`solid` player hull + hull-0 `proj`/`sky`/`water`/`slime`/`lava`) static-world voxel comparator auditing visual-pass collision diffs (proving zero change on texture-only builds or verifying only declared decorative edits); separately inventories excluded runtime movers/teleport wiring. |
 | `texcheck.py`, `TEXCHECK.md` | Source/BSP texture alignment and visual hazards: courses, seams, portals, WADs, illusionary contents, sky overlaps, and dark standable floors; opt-in `TEXCHECK=1` build integration. |
 | `pick_spawns.py`, `pick_spawns_sym.py` | Spawn solvers maximizing spawns with zero mutual eye-level line of sight (asymmetric or `rotate`/`mirror`). |
 | `routes.py`, `flagtime.py` | 8-way Dijkstra walking routes and timings on `check.py`'s floor graph. |
 | `sightlines.py` | Longest straight eye-level sightlines per floor level along X and Y. |
 | `contact.py` | Clan Arena pacing proxy comparing spawn spread against a reference map. |
-| `itemprofile.py`, `ITEMS.md` | BSP29 pickup inventory, directed RL/LG/armor/MH route matrices, trio diagnostics, and non-destructive `--move` evaluation. |
+| `itemprofile.py`, `ITEMS.md` | BSP29 pickup inventory, directed RL/LG/armor/MH route matrices (with `func_plat` lifts and optional `--rj` shortcut deltas & RJ-only perch resolution), trio diagnostics, and non-destructive `--move` evaluation. |
 | `itemcheck.py` | Offline verification of generated pickup coordinates against a captured MVDSV `edicts` dump. |
-| `render.py`, `view_sheet.py`, `RENDERING.md` | BSP29 previews with companion RGB lightmaps, ezQuake lighting controls, camera checks, and shared-camera before/after sheets. |
+| `render.py`, `view_sheet.py`, `RENDERING.md` | BSP29 previews with companion RGB lightmaps, ezQuake lighting controls, camera checks, luminance contrast / floor-shadow diagnostics, and shared-camera before/after sheets. |
 | `section.py`, `iso.py` | Vertical slice diagrams and multi-height isometric cutaways from generator JSON. |
 | `makewad.py` | Packs palette-quantized PNGs (including `_fbr` fullbrights) into a Quake WAD2 using `quake_palette.lmp`. |
 | `fsq.py` | 3x3-tiled serpentine Floyd-Steinberg error-diffusion quantizer over Quake palette subsets. |
@@ -189,10 +189,25 @@ surrounding file and keep diffs clean and scoped.
 
 Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 
+- `tests/test_mechanics.py` -- symmetric aligned gate/recess fixtures, runtime plat/door/button
+  entities and target wiring, source clearance diagnostics, and explicit runtime collision inventory.
+- `tests/test_rj_plat.py` -- `numba`-gated synthetic BSP29 tests for `func_plat` lift-climb edges
+  (explicit `height`, implicit `size_z - 8`, `speed` cost scaling, blocked-shaft rejection),
+  `--rj` hull-1 ceiling-checked rocket-jump routing and configurable time/health costs,
+  high-ground counterability classifications, and `itemprofile.py --rj` shortcut deltas & CLI.
+- `tests/test_primitives.py` -- non-box architectural primitives (`sloped_ceil`, `gable_ceil`,
+  `barrel_vault`, pendant lamp placement, `arch_door`, `truss`, `buttress`, `curved_wall`,
+  `rotunda`, `cylinder` continuous Valve 220 UV wrap, `diag_ramp`), v4.1 collision policy,
+  grouped prism separation & diagonal-ramp foot checks, opt-in wall-grammar presets (`banded`,
+  `ashlar`, `ribbed`, `courtyard`), `FLOOR_MINLIGHT` skin coverage on floor cells under `'diag'`
+  stand-ins (prisms, `cylinder`, `chamfer`, floor-reaching `buttress`), off-grid floor/ceiling
+  inlays (brush splitting, sky exclusion, whole own-corner preservation), and full `template/`
+  demo validation across `SYM='none'|'rotate'|'mirror'`.
 - `tests/test_texcheck.py` -- texture transforms, course/seam/portal phase, WAD/source parsing,
   sky overlap, dark compiled floors/player clearance, CLI contracts, and template anchor consistency.
 - `tests/test_render.py` -- synthetic BSP29/.lit parsing, RGB normalization and lightmap
-  response, liquid UVs, fullbrights, camera solidity/near-plane intersections, and paired sheets.
+  response, liquid UVs, fullbrights, camera solidity/near-plane intersections, lightmap contrast /
+  floor-shadow diagnostics & `render_refs.json` classic-envelope parity, and paired sheets.
 - `tests/test_checks.py` -- `check.py` (prism separation, blind pockets, `exec()` globals
   compatibility, docstring coverage), `gallery/profiles/large_refs.json` invariants, and
   `numba`-gated `vprofile.py` checks (synthetic clipnode passage width, real-hull blind pockets,

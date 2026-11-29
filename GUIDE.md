@@ -22,41 +22,48 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 
 ```
 template/               START HERE for a new map
-  _core.py              settings (name, symmetry, bounds, light scale), the grid, every building
-                        primitive, texture mapping - edit the SETTINGS block. v3: ramps, prisms
-                        (chamfers, diagonal walls, octagonal pillars), team halves
-  _layout.py            the map itself - a small demo you replace
+  _core.py              settings (name, symmetry, wall grammar, bounds, light scale), the grid,
+                        building primitives (axial + sloped/vaulted ceilings, arches, trusses,
+                        buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
+                        aligned slipgates/lifts/doors, off-grid inlays, team halves), texture mapping
+  _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items
-  _out.py               .map + .json writer: per-face texturing, wall bands, lamp placer, skins;
-                        v3: ramp wedges with sloped bands, prisms with Valve 220 texture axes
-  texgen_blockout.py    plain zone-coloured textures for layout builds (height marks on walls)
+  _out.py               .map + .json writer: per-face texturing, wall-grammar presets (banded,
+                        ashlar, ribbed, courtyard), pendant lamps, Valve 220 axes, runtime movers,
+                        off-grid inlays, and 16-unit floor minlight skins
+  texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat)
   build.sh              generator -> qbsp -> vis -> light -> check.py -> vprofile.py --check --targets
-  plan.py, views.py     top-down plan image; preview renders with a brightness readout
+  plan.py, views.py     top-down plan image; preview renders with brightness/contrast/shadow readouts
 qmap/                   shared tools - reuse or extend as needed
   check.py              reachability (walk / jump / teleport / push), one-way traps, blind
-                        pockets, spawn sightlines, item placement, perches, stair feet, 16-unit
-                        slots, prism separation (< 64)
+                        pockets, spawn sightlines, item placement, perches, stair & diagonal-ramp
+                        feet, 16-unit slots, grouped prism separation (< 64), mover/gate clearances
   pick_spawns.py        spawn solver: the largest set of spots with no mutual line of sight
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
   routes.py             walking routes and times between flags (or any two points), per run
   sightlines.py         longest straight sightline per floor level
   contact.py            Clan Arena pacing proxy (compare against a map the group likes)
-  collide_cmp.py        audit visual-pass collision diffs (player + hull-0 voxel compare)
+  collide_cmp.py        audit visual-pass collision diffs (player + hull-0 voxel compare) and
+                        report excluded runtime movers/teleport wiring
   texcheck.py, TEXCHECK.md   texture course/seam/portal alignment, WAD/content/sky hazards,
                         and compiled standable-floor lightmap lint
   render.py, view_sheet.py, RENDERING.md   BSP previews with RGB lightmaps, ezQuake calibration,
-                        camera checks, and shared-camera before/after sheets
+                        contrast/floor-shadow diagnostics, camera checks, and before/after sheets
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers, palette quantising
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
   vprofile.py           compiled BSP29 player-hull check (--check: connectivity, traps, narrow
-                        passages, blind pockets) + verticality & travel-distance profile (--targets)
+                        passages, blind pockets), func_plat lifts, opt-in --rj routing & high-ground
+                        counterability, verticality & travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
   combatprofile.py, COMBATPROFILE.md   compiled BSP29 3D sightlines, overlook asymmetry (kill boxes &
                         perches), disengage / time-to-cover heatmaps, classic bands, and --diff mode
+  trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness, predicted dead
+                        wings/chokes, floor-sliced heatmaps & build diffs (MVD evidence in gallery/traffic/)
   itemprofile.py, itemcheck.py, ITEMS.md   BSP29 item-economy diagnostics (inventories, directed
-                        routes, RL/LG/resource trios, hypothetical --move) and MVDSV edict verification
+                        routes with func_plat lifts & optional --rj deltas, RL/LG/resource trios,
+                        hypothetical --move) and MVDSV edict verification
   section.py, iso.py    side-on slices and isometric cutaways of a map from its JSON
   flagtime.py, strip_ill.py   older CTF timing / visual-build helpers
 examples/               four finished maps whose Python sources rebuild cleanly from this folder
@@ -67,11 +74,13 @@ examples/               four finished maps whose Python sources rebuild cleanly 
                         diffusion, a sky oculus, columns with bases and capitals
   ctf_strata/           CTF, rotation; two stacked levels, covered side lanes, light wells;
                         stratified walls, team lights by half, direction signs, a sun
-gallery/                plan + preview sheet of the nine maps, GALLERY.md; profiles/: height & CTF
-                        surveys (JSON + comparison figures); items/: reference item-placement survey
-demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), and reference
-                        CA / CTF analysis scripts (ca_run.py, ctf_run.py)
-tests/                  checked-in unit & regression tests (collide_cmp, check/vprofile, versioning)
+gallery/                plan + preview sheet of the nine maps, GALLERY.md; profiles/: height, CTF,
+                        combat & lighting surveys (JSON + comparison figures); items/: reference
+                        item-placement survey; traffic/: MVD occupancy correlation evidence
+demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), occupancy vs.
+                        topology traffic (traffic.py), and reference CA / CTF scripts
+tests/                  checked-in unit & regression tests (primitives, mechanics, rj/plat, render,
+                        texcheck, combat/traffic/ctf/vprofile, collide_cmp, check, versioning)
 VERSION                 canonical SemVer version file
 ```
 
@@ -203,10 +212,64 @@ generator altogether when a concept wants one.
 design wanted it: mirror symmetry, light strips that follow stairs, floor and ceiling inlays,
 picture panels, a sky oculus, columns with bases and capitals, hook-only perches, teleporters,
 jump pads, liquids, team colours by half, stratified walls, signs, true ramps, angled walls
-(chamfers, diagonal walls, octagonal pillars), overhang architraves, and exposed-ramp veneers.
-Known gaps today: curved walls (beyond prism approximations), diagonal ramps, sloped ceilings,
-doors, lifts, and moving brushes. If a design needs one, build it (see section 4, *Extending the
-toolkit*).
+(chamfers, diagonal walls, octagonal pillars), overhang architraves, exposed-ramp veneers,
+sloped/gabled/vaulted ceilings with lamp-placement awareness, arched doorways, overhead trusses,
+wall buttresses/corbels, curved walls/rotundas/circular columns with continuous Valve 220 UV
+wrapping, diagonal/elevated ramps, reusable slipgates, lifts, and button-operated doors. More
+complex trains and scripted moving machinery still need map-specific work (see section 4,
+*Extending the toolkit*).
+
+### Landmarks, silhouettes, and instant room identity (<0.5s)
+
+When a player spawns or pops out of a teleporter, they should recognize *which space they are in
+and which way they are facing* in under half a second — before reading a texture or spotting an
+item. Uniform medium-bright lighting plus the same `kickplate / wall / glowing strip / cornice`
+banding in every room makes even distinct floor plans blur together on first sight.
+
+Give every major combat space at least **two** unmistakable differentiators from its neighbors:
+
+1. **Ceiling profile and upper-frame silhouette.** Players read the ceiling line in peripheral
+   vision on frame one. Contrast a tall flat central hall with a `barrel_vault`, a pitched
+   `gable_ceil` with overhead `truss` bays, an open `oculus` or `sky=True` courtyard, a sloped
+   side alcove (`sloped_ceil`), or a 12-sided `rotunda`. Don't cap every room at the same flat
+   height.
+2. **Wall grammar and structural rhythm.** Don't default every room into horizontal neon strips.
+   Set `WALL_GRAMMAR` or per-room `ZONE_GRAMMAR` / `carve(..., grammar=...)` in `template/` to
+   match each space's architecture: `'ashlar'` (clean stonework with plinth and cornice, no glowing
+   strip), `'ribbed'` (non-glowing girder band plus vertical `func_detail_illusionary` wall ribs),
+   `'courtyard'` (monolithic outdoor cliff/courtyard walls meeting ground and sky without indoor
+   trim or automatic wall sconces), and reserve `'banded'` (or explicit `strip=`) for deliberate
+   navigation spines or team-coded bases.
+3. **One focal landmark per major room.** Anchor each arena around a single bold architectural
+   form — a stepped plinth, an arched bridge, a sky well, a buttressed colonnade, a recessed
+   slipgate, or a sunken lava/water basin — rather than scattering identical crates everywhere.
+   Keep landmarks directional (asymmetric north vs. south wall treatments, distinct bay profiles,
+   or warm vs. cool focal accents) so players never lose orientation, even in `SYM='rotate'` or
+   `'mirror'` layouts.
+4. **Distinct lighting mood across spaces.** Let adjacent spaces step clearly in brightness,
+   contrast, and color temperature — for example, a sunlit or high-key central court opening onto
+   dimmer vaulted flanks and a warm sconce-lit lower wing — so crossing a doorway registers as a
+   spatial transition immediately.
+
+**Greybox silhouette check:** before starting a visual pass, inspect `views.py` and `section.py`
+mentally ignoring blockout colors (or view them in grayscale). If two combat rooms can't be told
+apart in under half a second by silhouette, ceiling profile, and landmark alone, differentiate
+their geometry and wall grammar before painting textures.
+
+### Interactive rhythm and sound cues
+
+Lifts, doors and teleporters are tactical commitments, not substitutes for an ordinary route.
+Give a lift a stairs/ramp alternative and a clear landing; keep its waiting area out of a single
+unanswerable firing lane. A door can briefly break LOS or announce a rotation, but avoid making
+the only spawn escape or flag route depend on a remote button. Test blocked/reversing movers,
+multiple players, server-mod round resets and both directions of travel in the real client.
+
+Place the lift motor, door movement, button click and teleport exit where opponents can hear
+the approach without seeing everything. A loud exit or lift beside an otherwise strong camping
+position creates an information tradeoff: the holder must move or reveal the rotation. Keep
+exits away from spawn bodies and give arrivals room to accelerate. Do not silence all machinery
+or stack competing noises until the useful cue becomes unreadable. Stock platform dwell is
+three seconds; changing a key named `wait` does not change that stock QW behavior.
 
 ### Design for height
 
@@ -217,19 +280,19 @@ collision hulls alone:
   `gallery/profiles/profiles.json`) — 1on1 / small-team maps (`travel_median` 823–1,148).
 * **Ten larger QuakeWorld classics** (`gallery/profiles/large_refs.json`) — six well-regarded
   custom multi-player maps (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`;
-  `travel_median` 905–1,738) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
-  `e1m2`; `travel_median` 1,939–2,277). (`dm2` is omitted from the automated `vprofile` ranges
-  because ~20% of its floor is button/swim/rocket-jump-gated in the walk+jump model.)
+  `travel_median` 905–1,837) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
+  `e1m2`; `travel_median` 2,189–2,617). (`dm2` is omitted from the automated `vprofile` ranges
+  because ~20% of its floor is button/swim/rocket-jump-gated in the walk+lift model.)
 
 The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
 
 | measure | 5 compact classics | 10 larger classics | our first nine maps |
 |---|---|---|---|
-| route height change per 1000 units, item to item | **251–551** | **87–215** *(6 customs: 120–215)* | 61–229 |
-| item pairs whose route changes level | 0.89–0.96 | 0.75–0.98 *(8 of 10 ≥ 0.84)* | 0.65–0.95 |
-| effective levels (64-unit bands) | 3.9–5.2 | **4.3–9.0** *(6 customs: 4.3–7.6)* | 2.0–4.1 |
+| route height change per 1000 units, item to item | **251–551** | **122–215** *(6 customs: 122–215)* | 61–229 |
+| item pairs whose route changes level | 0.89–0.96 | 0.75–0.98 *(8 of 10 ≥ 0.89)* | 0.65–0.95 |
+| effective levels (64-unit bands) | 3.9–5.2 | **4.3–9.0** *(6 customs: 4.3–7.9)* | 2.0–4.1 |
 | share of floor on the biggest level | 0.28–0.41 | **0.22–0.37** | 0.43–0.78 |
-| stacked share (two floors ≥ 64 apart) | 0.19–0.21 | 0.07–0.26 | 0.00–0.32 |
+| stacked share (two floors ≥ 64 apart) | 0.19–0.21 | 0.07–0.27 | 0.00–0.32 |
 | floor that can see floor ≥ 64 below it | 0.46–0.62 | 0.25–0.66 | 0.23–0.55 |
 | of what you see, share ≥ 64 above or below | 0.31–0.42 | 0.17–0.47 | 0.17–0.42 |
 | wall area that is not axis-aligned | 0.03–0.22 | 0.03–0.30 | 0 |
@@ -242,17 +305,17 @@ The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
   Our early maps sat at 0.43–0.78 because they treated one main floor as the default and hung side
   trips off it.
 * **Larger maps add *more* elevation bands, not wider flat slabs.** Effective levels climb from
-  3.9–5.2 on the compact classics to **4.3–7.6** on the six larger customs (`skull` 5.98,
-  `schloss` 6.67, `cmt4` 7.55) and **5.3–9.0** on `e1m2`/`e2m2tdm`/`dm3`/`cmt3`.
+  3.9–5.2 on the compact classics to **4.3–7.9** on the six larger customs (`skull` 5.98,
+  `schloss` 6.67, `cmt4` 7.90) and **5.3–9.0** on `e1m2`/`e2m2tdm`/`dm3`/`cmt3`.
 * **Every reference map uses angled walls (`0.03–0.30`) and active teleporters (`2–7`).**
   Teleporters are also what keep larger multi-level footprints tight to traverse (`skull` has
   2,031k sq units of floor yet plays at `travel_median` 905).
 * **Route height change per 1,000 units drops naturally with horizontal scale.** None of the 10
   larger classics hits the duel cohort's `≥ 250`: height span grows slowly (~270–688 units) while
-  horizontal travel between pickups roughly doubles, so `route_vert_per_1000` sits at **120–215**
-  on the six larger customs (`bravado` 215, `skull` 214, `schloss` 195, `cmt4` 187, `spinev2` 131,
-  `ultrav` 120) and **87–212** on the four 4v4 TDM classics (`e1m2` 212, `cmt3` 187, `dm3` 162,
-  `e2m2tdm` 87). Crucially, **`route_level_pairs` stays high (0.84–0.98 on 8 of 10)**: routes still
+  horizontal travel between pickups roughly doubles, so `route_vert_per_1000` sits at **122–215**
+  on the six larger customs (`bravado` 215, `skull` 214, `cmt4` 213, `schloss` 195, `spinev2` 131,
+  `ultrav` 122) and **128–212** on the four 4v4 TDM classics (`e1m2` 212, `cmt3` 187, `dm3` 177,
+  `e2m2tdm` 128). Crucially, **`route_level_pairs` stays high (0.89–0.98 on 8 of 10)**: routes still
   change level on almost every item trip, just over longer horizontal runs. Do not force duel-scale
   `≥ 250` onto a large map.
 * **Stacking and overlooks depend on architectural style.** `bravado` and `spinev2` both have
@@ -260,7 +323,7 @@ The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
   (`bravado`: `overlook 0.66`, `cross_sight 0.38`, `eff_levels 4.30`), while open/atrium-linked
   larger maps (`skull` 0.55/0.47, `schloss` 0.48/0.36, `dm3` 0.44/0.31, `cmt3` 0.46/0.30) keep
   high overlooks whereas walled room-and-corridor layouts (`ultrav` 0.25/0.23, `e2m2tdm` 0.29/0.18,
-  `cmt4` 0.40/0.24) trade wide sightlines for tighter compartmentalized fights.
+  `cmt4` 0.41/0.29) trade wide sightlines for tighter compartmentalized fights.
 
 **Stacked is not vertical.** Strata stacks more floor than any classic (0.32 of the footprint has
 a floor over or under it) and is still the flattest map to *play* (route height 61, dominant level
@@ -293,7 +356,9 @@ and section rather than chasing height statistics in the abstract.
 4. **Links inside rooms, not only between them.** Ramps and broad stairs within a room; drops
    (one-way down, cheap and fun); jump-ups to ledges (≤ 44 standing, more with a run); pads.
 5. **Teleporters** as vertical links where the mode suits (2–5 in the classics).
-6. **Angled walls** break the boxy read: chamfered corners, diagonal walls, octagonal pillars.
+6. **Non-box architecture** breaks the procedural grid read: chamfered corners, diagonal walls,
+   diagonal ramps, curved walls/rotundas, circular columns, arched doorways, sloped/gabled/vaulted
+   ceilings, overhead trusses, and tapered buttresses.
 
 **Section first.** Sketch a concept in section before the plan, and check every blockout with
 `section.py` (side-on slices) and `iso.py` (an isometric cutaway per level); `gallery/profiles/`
@@ -394,25 +459,24 @@ mid, yet one central vantage sees both).
   (`flags_mutual_los = false`, `mid_sees_flag = false`).
 * **Calibrate scale, verticality, and hook vs. walk together.** Across the playable full-scale
   Threewave classics (`ctf1`, `ctf5`, `ctf2m1`), flag-to-flag walking runs cluster tightly at
-  **~5,900–6,700 units** (`~18.8–21.6 s` on the walk/swim/tele graph; `travel_median ~2,400–3,020`),
+  **~5,900–6,700 units** (`~18.8–21.6 s` on the walk/swim/tele/lift graph; `travel_median ~2,400–3,092`),
   while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch — an uncalibrated
   model estimate, not demo-timed play, though its ~430–490 u/s effective pace sits near the ~460 u/s
   solo hook pace from demos) shortens flag runs by **~1.1–1.5×** (`~13.1–16.7 s` model time) and
-  opens an additional LOS-independent crossing on `ctf2m3` (and bridges lift-gated flags on
-  `ctf2m4`). Avoid tiny straight-spine runs (`ctf3`: `2,720u` / `8.6 s` walk, `6.8 s` model hook)
-  or extreme one-way asymmetry (`ctf6`: `3.42×`). Keep real height play rather than flat side tubes:
-  the playable classics maintain `eff_levels 4.7–6.0`, `stacked_share 0.24–0.34`, and
-  `route_vert_per_1000 127–207`.
+  opens an additional LOS-independent crossing on `ctf2m3` (and speeds up lift-heavy `ctf2m4` from
+  `38.5 s` walk to `25.4 s`, `1.51×`). Avoid tiny straight-spine runs (`ctf3`: `2,720u` / `8.6 s` walk,
+  `6.8 s` model hook) or extreme one-way asymmetry (`ctf6`: `3.42×`). Keep real height play rather than
+  flat side tubes: the playable classics maintain `eff_levels 4.7–6.0`, `stacked_share 0.24–0.34`, and
+  `route_vert_per_1000 128–207`.
 * **Diagnose every CTF blockout with `qmap/ctfprofile.py`.** Run
   `python3 qmap/ctfprofile.py map.bsp --png-dir figs/` to measure walk (hook-off) and grapple
   (hook-on) flag times, LOS-independent route counts and length ratios, sampled single-vantage
   mid chokes (128-unit grid across the band, not an exhaustive proof over every 16u cell),
   flag-room exits, flag sightlines, and whether the grapple unlocks otherwise walk-disconnected
-  flags (as on lift-heavy `ctf2m4`). Treat the output as a diagnostic, not a rigid gate; its
-  movement model covers walk/jump/teleporter/pad/swim and solid/sky grapple swings, and omits
-  moving brush entities (matching `vprofile.py`): `func_door` brushes count as always open
-  (optimistic for button-locked doors), while `func_plat` lifts are absent (pessimistic for
-  lift-dependent climbs).
+  flags. Treat the output as a diagnostic, not a rigid gate; its movement model covers
+  walk/jump/teleporter/pad/swim, free `func_plat` lifts (matching `vprofile.py`), and solid/sky
+  grapple swings, while `func_door` brushes count as always open (optimistic for button-locked
+  doors) and triggered `func_plat` (`targetname`) or other moving brush entities are omitted.
 
 **Reachable does not mean busy.** `python3 qmap/trafficprofile.py map.bsp --mode ca --png traffic.png`
 flags predicted dead wings and overloaded route hotspots on the player-hull graph. Use `tdm`
@@ -433,15 +497,15 @@ drops included) — and `build.sh` prints a size line.
 | travel median (90%) | reference & toolkit maps | typical mode / player count |
 |---|---|---|
 | 797–950 (1234–1745) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
-| 966–1160 (1478–2283) | bravado, naked4, spinev2, dapak12, crucible, lyceum, ultrav, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
-| 1200–1400 (2095–2260) | agora, vigil | Clan Arena / FFA / TDM 8–12+ |
-| 1600–2300 (2896–4828) | schloss, cmt4, dm3, e2m2tdm, cmt3, e1m2 | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
-| 1831–3045 (3506–6655) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
+| 962–1160 (1466–2283) | bravado, naked4, spinev2, dapak12, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
+| 1200–1400 (2095–3170) | agora, vigil, ultrav | Clan Arena / FFA / TDM 8–12+ |
+| 1600–2650 (2896–5692) | schloss, cmt4, cmt3, e1m2, e2m2tdm, dm3 | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
+| 1861–3092 (3436–6517) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
 
-**Mode changes the right travel band.** `travel_median` 1,600–2,300 is canonical 4v4 TDM territory
-(`schloss` 1,616, `cmt4` 1,738, `dm3` 1,939, `e2m2tdm` 2,162, `cmt3` 2,189, `e1m2` 2,277) because
+**Mode changes the right travel band.** `travel_median` 1,600–2,650 is canonical 4v4 TDM territory
+(`schloss` 1,616, `cmt4` 1,837, `cmt3` 2,189, `e1m2` 2,208, `e2m2tdm` 2,363, `dm3` 2,617) because
 teams hold wings, time items, and regroup. In Clan Arena, where there are no item timers and rounds
-end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,738) ran
+end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,837) ran
 a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (1,014), `dm6` (1,097),
 `ztndm3` (1,148), and `ca_agora` (1,273) sat cleanly in the **35–45 s** sweet spot. For an 8–12p
 CA map with strong verticality, aim travel at ~1,050–1,350 even if total floor area reaches
@@ -471,44 +535,172 @@ Measure our new maps the same way once the group has played them.
   (steps on several sides, corners wrap), `lamp`/`room_lamps`, `spawn`, `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
-  to its own rect), `oculus` (ceiling becomes sky; texture only), `strip_ramp` /
+  to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
+  takes it only when the rect covers it wholly), `oculus` (ceiling becomes sky;
+  texture only), `strip_ramp` /
   `strip_ramp_pos` (light strips that follow stairs), `label` (plan text).
 * **Themes**: every carved space has a theme. The first carve of a theme sets its main floor
   (`ZONE_FLOOR`) and light-strip height (`STRIPE_Z`, default floor + 144). `textures()` maps
   (kind, theme, band) to texture names — replace it in the visual pass.
+* **Interactive mechanics** (place before lamps; see the mechanics bay in `_layout.py`):
+  - `tele_gate(cx, cy, z, dx, dy, dz, ang, side='-y', th='room')` makes a wall-mounted
+    64-wide, 128-tall chamfered arch, `*bk_tele` curtain, matched trigger, 64-deep front mat,
+    beacon and 64-square exit mat. `side` points **into** the wall (`-x`, `+x`, `-y`, `+y`).
+    `tele_recess(...)` has the same API and carves a 64-deep recess with 16u overhead room.
+    The across-wall centre snaps to **32 mod 64**, and the return value lists the actual
+    centres. On X-facing walls that coordinate is Y, otherwise X. This aligns the curtain's
+    left edge to ezQuake's world-coordinate liquid UVs; texture shifts do not repair them.
+    Source and destination floors must already exist. Optional `height` (>=96, multiple of 16),
+    `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
+    **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
+    `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
+  - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread')` emits a
+    **`func_plat` drawn at the upper stop**, with explicit `height=z_high-z_low`; it starts
+    lowered and activates on entry. Carve its pit to `z_low-thickness` and the full shaft to
+    at least `z_high+64`. Footprint must be >=64 in each direction. The stock implicit 8u
+    platform lip is not a configurable `lip` key and is bypassed by this explicit height.
+  - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None)`
+    emits a **`func_door`**, touch-open by default. Angles are cardinal yaw, `-1` up or `-2`
+    down. Carve only its closed opening: the door may slide into a solid wall/lintel without
+    an empty storage pocket. Keep its swept bounds inside the map envelope. `wait=-1`
+    stays open; zero wait/lip are rejected because stock QW replaces zeros with defaults.
+    Button-driven doors use `DOOR_DONT_LINK`; ordinary doors retain stock auto-linking and
+    proximity activation (keep them physically separate if they should be independent).
+    Reserve the `qmap_door_` target-name prefix.
+    A button dict specifies `rect`, `z0`, `z1`, `angle`; optional `health=0` means touch,
+    positive `health` means **shoot instead of touch**. Elevated/across-pit shoot buttons need
+    an exposed activation face, not a touch stance; source checks do not prove firing LOS.
+    Button defaults: speed 40, lip 4,
+    wait 1, sounds 2, tex `bk_wlamp`; `wait=-1` makes a one-shot button. It may retract into
+    its mounting wall. For example:
+
+    ```python
+    door((544, -400, 672, -384), 0, 128,
+         button={'rect': (540, -368, 548, -336), 'z0': 32, 'z1': 64,
+                 'angle': 180, 'health': 1})
+    ```
+
+  All helpers support `sym=True` with correctly rewired copies and independent button targets. Mover/fixture
+  metadata is included in generator JSON. `check.py` reports conservative grid/architectural
+  lift swept-volume/rider headroom, door closed-opening/bounds, open-passage, button-stance and teleport-landing problems.
+  Fixture destinations also warn on overlapping 32x32 / 56-unit standing bodies at deathmatch
+  or team spawns; this is an overlap check, not a recommended tactical separation distance.
+  These checks use coarse stand-ins for angled geometry; inspect any warning against the BSP.
+  They do **not** simulate motion, waiting, obstruction reversal or exact trigger/hull margins.
+  Offline previews show authored brush positions (including the raised lift), not live poses.
+  `check.py`'s grid JSON reachability still omits lifts and treats doors as open; compiled BSP
+  routing (`vprofile.py` and `itemprofile.py`) parses `func_plat` lifts (`height` / bounding-box
+  travel and `speed`) into climb edges and supports `--rj` for hull-1 ceiling-checked rocket-jump
+  routing, high-ground counterability, and item shortcut deltas. A clean graph still does not
+  establish a usable timed route or cover door timing. `collide_cmp.py` separately inventories runtime
+  movers/teleport wiring and reports changed declarations, but its exit codes remain about
+  **static world hulls**: even exit 0 is not whole-map runtime equivalence. Test in-client.
+  Defaults follow stock [QW plats](https://github.com/id-Software/Quake/blob/master/qw-qc/plats.qc),
+  [doors](https://github.com/id-Software/Quake/blob/master/qw-qc/doors.qc) and
+  [buttons](https://github.com/id-Software/Quake/blob/master/qw-qc/buttons.qc); mods can differ.
 * **Faces are textured from the space they face**, not from the brush: a wall's texture comes
   from the room on that side. That keeps bands continuous round corners and lets one solid wall
   carry two rooms' looks.
-* **Wall bands** (bottom to top, `template/_out.py`'s default look): kickplate (`base`), wall,
-  light strip (`strp`, fullbright), wall, cornice (`trim`); a sill trim under raised openings;
-  a gated bottom overhang architrave (`NOARCH` / `carve(..., noarch=False)` opts out); risers on
-  edges only a step tall. Wall texture is anchored to the band below it (kickplate top, or the
-  room's own strip top), so panels line up — anchored to the room's nominal strip, not to a strip
-  climbing beside stairs. These bands are a default, not a requirement: outdoor areas, caverns, or
-  custom visual passes can omit strips (`strip=10**6`), skip caps/architraves (`nocap`, `noarch`),
-  or replace `_out.py`'s banding logic.
+* **Wall bands and wall-grammar presets** (`WALL_GRAMMAR` / `ZONE_GRAMMAR` / `carve(..., grammar=...)`
+  in `template/_core.py` & `_out.py`):
+  - `'banded'` *(default)*: kickplate (`base`), wall, glowing fullbright light strip (`strp`),
+    wall, cornice (`trim`), plus sill trim under raised openings, gated overhang architraves
+    (`NOARCH` / `noarch=True`), and sloped kickplate+strip overlays beside axial ramps.
+  - `'ashlar'`: clean gothic/stonework grammar — 32u plinth (`base`), uninterrupted full-height
+    wall courses, cornice, sills, and architraves, **without** glowing horizontal strips (unless
+    explicitly overridden via `strip=` or `strip_ramp`). Ramps get sloped plinths only.
+  - `'ribbed'`: industrial structural-bay grammar — 32u kickplate, non-glowing mid-height girder
+    band (`band`, in rooms ≥ 192u tall unless `TRIM_Z` overrides it), cornice, and evenly spaced
+    vertical `func_detail_illusionary` pilasters/ribs along straight wall runs (never collision;
+    wall lamps automatically clear ribs).
+  - `'courtyard'`: open courtyard / canyon grammar — monolithic wall/cliff face meeting ground and
+    sky directly with no indoor kickplate, light strip, cornice, sill, architrave, ramp trim
+    overlays, or automatic wall sconces (still honors `SPLIT_Z` geological strata and explicit
+    `TRIM_Z` / `strip=` / `strip_ramp`).
+  - **Explicit strip overrides win over the grammar**: `carve(..., strip=...)`, `strip_ramp()`, and
+    `strip_ramp_pos()` still emit fullbright strips even under `'ashlar'`, `'ribbed'`, or
+    `'courtyard'` — useful for deliberate accent strips on a single stair run or navigation spine
+    (in the demo `_layout.py`, the low room's `strip_ramp()` calls therefore stay lit under other
+    `WALL_GRAMMAR` presets unless removed).
+  - Custom tweaks accept a dict such as `{'base': 'ribbed', 'rib_spacing': 192, 'torches': False}`
+    in `WALL_GRAMMAR` or `ZONE_GRAMMAR[theme]`, and `split_halves()` propagates `ZONE_GRAMMAR`
+    and explicit strips to `_r` twin themes automatically.
+  - Risers still appear on edges only a step tall. Wall texture stays anchored to
+    `ZONE_FLOOR + 32` across all grammars so coplanar walls sharing a texture between e.g.
+    `'courtyard'` and `'banded'` remain course-aligned.
 * **Non-solid fixtures** (`func_detail_illusionary`): wall lamps, panels, banners, and light trim
   that should never snag movement or block rockets (avoid `*` liquids or `sky*` on illusionary
   brushes — see gotcha 31). Substantial decorative architecture within reach (item plinths, column
   bases, statues, arch frames) may be solid when kept snag-free; see section 5.
-* **Ramps** (v3): `ramp(rect, axis, z0, z1, rev=False)` — the floor over rect rises from z0 to z1
-  along +axis (`rev`: along −axis), as one wedge brush. Rise ≤ run (45°, QW's walkable limit);
-  15–35° plays best. The grid holds a stepped stand-in (mat `'ramp'`, never written) so the checks
-  see something walkable, and the ramp's foot is registered for the stair-feet check. Walls beside
-  a ramp get a **sloped kickplate and strip** (illusionary overlays) from the foot room's strip to
-  the head room's strip; give the head room its own `strip_ramp` / strip height so they meet. When
-  a ramp's lateral side faces a differently themed room, `_out.py` slices off a 1-unit `worldspawn`
-  veneer with that room's bands while keeping the walking wedge in the minlight floor skin.
-* **Prisms** (v3): `prism(points, z0, z1, kind=None)` — solid on a convex footprint, points
-  counter-clockwise from above; `chamfer(rect, corner, size, z0, z1)` cuts a room corner at 45°
-  (four make an octagon); `diag_wall(x0, y0, x1, y1, thick, z0, z1)`. Faces are written with
-  **Valve 220 texture axes** (qbsp reads the format per face, so they mix with standard faces),
-  so stone runs along an angled face without stretching. `kind=None`: each face is banded like
-  the room it faces (outward air probes march in 8-unit steps past `'diag'` cells so kickplate,
-  strip, and cornice continue round chamfers without reading through thin walls); other kinds
-  (`'pillar'`...) take that kind's textures. Every cell the prism overlaps gets grid stand-in
-  `'diag'` (replacing only air so floors underneath never leak; never written, never given a lamp),
-  while cells wholly inside a named-kind prism (`kind not in (None, 'ledge')`) keep that mat.
+* **Ramps & diagonal ramps**: `ramp(rect, axis, z0, z1, rev=False)` — the floor over rect rises
+  from z0 to z1 along +axis (`rev`: along −axis), as one wedge brush. Rise ≤ run (45°, QW's
+  walkable limit); 15–35° plays best. The grid holds a stepped stand-in (mat `'ramp'`, never
+  written) so the checks see something walkable, and the ramp's foot is registered for the
+  stair-feet check. Walls beside an axial ramp get a **sloped kickplate and strip** (illusionary
+  overlays) from the foot room's strip to the head room's strip; give the head room its own
+  `strip_ramp` / strip height so they meet. When an axial ramp's lateral side faces a differently
+  themed room, `_out.py` slices off a 1-unit `worldspawn` veneer with that room's bands while
+  keeping the walking wedge in the minlight floor skin. **`diag_ramp(x0, y0, x1, y1, width, z0, z1,
+  base=None, thick=None)`** generalizes ramps to arbitrary angles (from low centre `(x0, y0, z0)` to
+  high centre `(x1, y1, z1)`, Valve 220 walking surface in `EXTRA['skin']`, angled foot check in
+  `check.py`). Pass `thick=` (e.g. `16` or `24`) for an elevated sloped walkway slab that players can
+  pass underneath at the high end.
+* **Prisms, curved walls, rotundas & circular columns**: `prism(points, z0, z1, kind=None,
+  wrap_u=False, fit_u=False)` — solid on a convex footprint, points counter-clockwise from above;
+  `chamfer(rect, corner, size, z0, z1)` cuts a room corner at 45° (four make an octagon);
+  `diag_wall(x0, y0, x1, y1, thick, z0, z1)`. Faces are written with **Valve 220 texture axes**
+  (qbsp reads the format per face, so they mix with standard faces), so stone runs along an angled
+  face without stretching. `kind=None`: each face is banded like the room it faces (outward air
+  probes march in 8-unit steps past `'diag'` cells so kickplate, strip, and cornice continue round
+  chamfers without reading through thin walls); axis-aligned faces on `kind=None` prisms use
+  world-aligned `sface` so doorway jambs align seamlessly with adjoining walls. Set `wrap_u=True`
+  (and `fit_u=True` on closed loops) to wrap U continuously by cumulative chord length around every
+  facet. Built-in curved primitives use this automatically:
+  - `cylinder(cx, cy, radius, z0, z1, sides=12, kind='pillar', parts=None, fit_u=True)` —
+    multi-sided circular column with continuous UV wrap (and optional 32u base/shaft/capital when
+    `PILLAR_PARTS` is on).
+  - `curved_wall(cx, cy, r_in, r_out, a0, a1, z0, z1, segs=8, kind=None, fit_u=False)` —
+    segmented curved wall arc with continuous UV wrapping on both inner and outer arcs; its
+    segments share a `prism_groups` ID so `check.py` skips internal facet-to-facet pairs while
+    still enforcing `< 64` separation against other solids. Leave `≥ ~80u` radial clearance
+    between concentric curved walls (or between a curved baffle and its enclosing `rotunda()` wall)
+    so the 32×32 axial player box still has `≥ 64u` effective width against angled facets in
+    `vprofile.py --check`.
+  - `rotunda(cx, cy, radius, z0, z1, th, sides=12, openings=(), fit_u=True)` — leak-safe circular
+    room: carves the enclosing 16-grid box and tiles the outer spandrels with exact disjoint convex
+    perimeter wedges (no hollow cavities behind the curved wall), clipping any cardinal or
+    arbitrary-angle doorway `openings` cleanly (`(side_or_angle, width, z_top)`).
+* **Sloped, pitched & vaulted ceilings (lamp-aware)**: carve the room up to its **maximum height**
+  (`top_z` / ridge / crown) first so the grid shell seals the void leak-free, then add ceiling
+  wedges inside the carved air (all support `SYM='none'|'rotate'|'mirror'`, write `'ceil_slope'`
+  grid stand-ins, and automatically suppress jagged stepped cornices on adjacent walls):
+  - `sloped_ceil(r, axis, z_lo, z_hi, rev=False, top_z=None, tex=None)` — single-plane sloped
+    ceiling or slanted overhang (`top_z > z_hi` extends solidly up to the room ceiling).
+  - `gable_ceil(r, axis, z_eave, z_ridge, ridge=None, top_z=None, tex=None)` — pitched double-slope
+    gable roof spanning across `axis`.
+  - `barrel_vault(r, axis, z_spring, z_crown, segs=6, top_z=None, tex=None)` — segmented arched
+    vault spanning across `axis` with continuous Valve 220 UV wrapping across facets.
+  - **Lamp awareness**: call `room_lamps()` (or `lamp()`) *after* sloped ceilings and trusses.
+    `ceil_height_at()` queries `SLOPED_CEILS` over the lamp's 32×32 footprint; beneath angled roofs,
+    `lamp()` lowers the mount to a non-solid (`func_detail_illusionary`) pendant fixture + hanger
+    stem tucked cleanly into the slope and puts the light entity 40u below the lowest roof corner.
+    Truss dodging and the `≥ 96u` headroom filter are enforced by `room_lamps()` / `_lamp_spot()`,
+    not by direct `lamp()` calls (a direct `lamp()` under a `< 96u` eave still emits the pendant
+    and prints a stderr note), so prefer `room_lamps()` under sloped roofs or check
+    `ceil_height_at()` before calling `lamp()` directly.
+* **Arched doorways, ceiling trusses & buttresses** (following section 5's bounded decorative
+  collision policy):
+  - `arch_door(r, axis, z0, z1, th, arch_h=None, segs=6, trim=False)` — carves a `door=True`
+    passage and fills the upper spandrels via `barrel_vault`, enforcing jamb spring height
+    `z_spring >= z0 + 56` so players never snag. `trim=True` adds thin non-solid
+    (`func_detail_illusionary`) arch-ring trim proud of both doorway faces.
+  - `truss(r, axis, z_bot, z_top=None, beam_h=16, knee=0, tie=True, solid=None)` — flat overhead
+    beam or pitched king-post truss with optional diagonal knee braces. With `solid=None` (default),
+    trusses whose lowest underside sits `≥ 96u` above the floor compile as solid `worldspawn`
+    (real cast shadows and rocket collision), while lower beams drop to `func_detail_illusionary`.
+  - `buttress(r, side, z0, z1, top_depth=0, taper='top', solid=True)` — wall-mounted sloped
+    buttress (`taper='top'`, wide at bottom) or overhead cantilevered corbel (`taper='bottom'`, wide
+    at top). Set `solid=False` along tight strafe lanes for snag-free non-solid ribs.
 * **Team halves** (v3, Strata): `split_halves(themes)` at the end of the layout renames each
   listed theme to `<theme>_r` on the copy half (x < 0) and copies its heights, so `textures()`,
   `fixture_tex()` and `light_color()` can colour strips and lamps by team: `side_of(th)` gives
@@ -516,22 +708,23 @@ Measure our new maps the same way once the group has played them.
 * **More wall bands** (v3): `TRIM_Z[theme]` adds a string course `TRIM_H` tall (role `'band'`);
   `SPLIT_Z[theme]` gives walls below that height a second stone (role `'wall_lo'`), for tall
   rooms in layers. `SUN` holds the worldspawn sunlight keys for maps with sky. `room_lamps()`
-  nudges ceiling lamps off pillars/baffles and skips flush or recessed sky oculi.
+  nudges ceiling lamps off pillars/baffles/trusses, hangs pendants cleanly under sloped roofs, and
+  skips flush or recessed sky oculi.
 * **Floor minlight**: walkable tops get a 16-unit skin brush in a `func_group` with `_minlight`
-  so floors never go black while walls stay moody. Free-standing blocks (crates, columns) get it
-  too, so their sides aren't black.
+  so floors never go black while walls stay moody. Free-standing blocks (crates, columns —
+  including `cylinder` and `'pillar'` prisms) get it too, so their sides aren't black.
 * The generator writes a **JSON** (grid, themes, spawns, team spawns, items, perches, stair feet,
-  lights, labels, teleports, pushes, liquids, decals, ramps, prisms) that the checker, solvers,
-  route tools, and plan/section/iso renderers read.
+  lights, labels, teleports, pushes, liquids, decals, ramps, prisms, prism groups, sloped ceilings,
+  trusses, buttresses, diagonal ramps) that the checker, solvers, route tools, and plan/section/iso
+  renderers read.
 
 ### Extending the toolkit & evolving this guide
 
 Treat `template/` and `qmap/` as an evolving workshop, not a frozen specification:
 
 * **Let the map design lead.** When a layout wants geometry or mechanics the template lacks
-  (curved walls, diagonal ramps, sloped ceilings, doors, lifts, moving platforms, non-grid arches,
-  or custom lighting/banding), prototype it directly in that map's generator rather than bending
-  the design to fit the grid.
+  (doors, lifts, moving platforms, domed ceilings, or custom lighting/banding), prototype it
+  directly in that map's generator rather than bending the design to fit the grid.
 * **Add new checks and analyzers when real play reveals a blind spot.** Almost every tool in
   `qmap/` (`vprofile.py`, `itemprofile.py`, `collide_cmp.py`, `section.py`, `iso.py`, prism
   separation, passage width, blind pockets) was built because a real playtest caught something
@@ -566,7 +759,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `fill()` rect, and wall at walkable height (`check.py`, fails below 64; configurable via
   `--min-prism-sep N`). Walkable `'bridge'` slabs are skipped; wall-attached structural prisms
   (`chamfer`, `diag_wall`) are allowed flush contact with their mounting wall; freestanding prisms
-  (pillars, cover blocks) must stay clear of every solid.
+  (pillars, cover blocks) must stay clear of every solid. Because an axis-aligned 32×32 player
+  box loses effective width against angled facets, keep `≥ ~80u` radial clearance between
+  concentric curved walls so `vprofile.py --check` (`--min-passage 64`) stays clear too.
 * **Stair feet**: the floor in front of every stair's bottom step must be clear across its full
   width — catches stairs running into a pillar or a wall stub.
 * **16-unit slots**: gaps a player can see but not fit into (a notch between a stub and a step).
@@ -683,10 +878,19 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **Light strips that change level** must meet the strip in the room above and below at every
   corner. `strip_ramp` (floor + offset) works when the stairwell's walls line up with the rooms;
   when a neighbouring wall meets the stairwell part-way up, start the climb before the stairs with
-  `strip_ramp_pos` (Circuit's cellar stairs). Clamps every 32: shift strips by half a clamp
-  (`STRIP_SHIFT`) when clamps should land on step corners.
+  `strip_ramp_pos` (Circuit's cellar stairs). Both `strip_ramp`/`strip_ramp_pos` and explicit
+  `carve(..., strip=...)` take precedence over the room's wall grammar (so they still emit glowing
+  strips under `'ashlar'`, `'ribbed'`, or `'courtyard'` unless removed). Clamps every 32: shift
+  strips by half a clamp (`STRIP_SHIFT`) when clamps should land on step corners.
 * Pictures (`panel`): emblems and banners on non-solid panels, the right way round from both
   sides; size them about two thirds of first instinct.
+* **Break wall-band monotony by grammar, not just hue.** Swapping textures while keeping the same
+  `kickplate / wall / glowing strip / cornice` recipe in every room makes maps feel structurally
+  identical. Reach for `grammar='ashlar'` (unbroken masonry), `grammar='ribbed'` (vertical
+  structural bays + non-glowing girder band), or `grammar='courtyard'` (raw rock/plaster faces)
+  where rooms don't want continuous neon trim, and reserve fullbright strips for intentional
+  sightline guides, ramps, or team-half coding. Build value contrast between floor, lower dado,
+  upper wall, and selective focal accents so shapes read clearly even without `.lit` color.
 * **Original look, not off-limits categories** — give each map its own synthesized textures,
   material palette, lighting mood, and room-by-room identity, and still pitch 3–4 concrete style
   options for the human to pick from. Don't veto a broad theme category (gothic stone, industrial
@@ -709,6 +913,27 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   camera list on both builds. Camera-in-solid and near-clip warnings appear on stderr and
   in red on sheets; `--strict-cameras` refuses unsafe views rather than saving misleading
   comparisons. See [camera lists and diff sheets](qmap/RENDERING.md#shared-cameras-and-safe-sheets).
+* **Design for contrast and dynamic range — mean brightness alone hides flat lighting.** A
+  uniformly medium-bright room (`p10=70, p90=85`, mean `78`) and a crisp, dramatic room
+  (`p10=25, p90=135`, mean `78`) report the exact same mean brightness, yet the first looks
+  washed-out and featureless while the second gives players instant depth and silhouette contrast.
+  `render.py` and `views.py` report non-sky Rec.601 luminance percentiles (`p05/p10/p50/p90/p95`),
+  dynamic range (`p90 - p10` and `p90/p10` ratio), camera-to-camera mean spread across rooms, and
+  gamma/texture-independent **lightmap** contrast and walkable-floor shadow percentiles
+  (`lm range`, `floor lm p05`, `lm<4%`). Flags are calibrated strictly outside the 15-map classic
+  QW spawn-eye envelope in `gallery/profiles/render_refs.json` (0/105 classic false positives):
+  `[FLAT]` (compressed lightmap spread, `lm_range < 30` and ratio `< 1.4x`), `[WASHED-OUT]`
+  (elevated lightmap shadow floor `lm_p10 >= 150`, `lm_mean >= 180`), and `[SHADOW-FLOOR]`
+  (unreadable near-black floor lightmap pockets `floor_lm_p05 < 3` or `>= 6%` `< 4` — distinct
+  from `texcheck.py`'s compiled-BSP `dark-floor` check at `lightmap <= 0`).
+* **Build pools of light, not uniform grids.** Don't blanket every room with identical
+  `room_lamps(..., step=256)` brightness. Anchor stronger pools over combat hubs, item stands,
+  stairs, and junctions while letting peripheral walls, ceiling vaults, and recessed corners drop
+  into readable shadow (`FLOOR_MINLIGHT` protects walkable footing without flattening wall
+  contrast). Mix overhead pools (`wait 0.75`), localized low sconces (`TORCH_LIGHT`, `wait 1.2`),
+  skylight/sun shafts (`sky=True` / `oculus` + `_sunlight`), and dimmer connecting passages so
+  both within-view range (`p90 - p10`) and room-to-room mood spread stay strong without creating
+  pitch-black floor pockets.
 * **Material changes brightness**: pale marble needed the global lamp scale cut by a third to
   sit with the other maps; black-painted walls needed lamps raised. Re-measure after a visual
   pass, not only after layout changes.
@@ -828,9 +1053,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 24. **`trigger_teleport` brushes are invisible in-client** (`ca_saddle`): a bare `teleporter()`
     leaves players walking into unmarked wall patches. Pair each teleporter with a non-solid
     framed archway (`func_detail_illusionary`, locally anchored per face — not world-aligned
-    `0 0`), an animated `*` warp curtain (`func_illusionary`), a threshold floor inlay pulled
-    cleanly in front of the frame depth (not buried under the threshold), a beacon light, and an
-    exit landing pad. Exclude teleporter gates in `torches()` so wall lamps never clip behind the
+    `0 0`), an animated `*` warp curtain (`func_illusionary`), a threshold floor inlay with no
+    frame depth over it (not buried under the threshold; its back edge may run flush to the
+    swirl's face off the 16-unit grid, as `ca_tell` does), a beacon light, and an exit landing
+    pad. Exclude teleporter gates in `torches()` so wall lamps never clip behind the
     lintel.
 25. **ezQuake ignores `texinfo` translation offsets on `*` turbulent liquids** (`ca_saddle`):
     `render.py` now matches that world-coordinate projection, retaining the texture axes but
@@ -923,6 +1149,28 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     enforces prism separation (`< 64`, `--min-prism-sep`) and empty blind pockets (`depth > width`),
     and `vprofile.py --check` reports narrow passages (`--min-passage`, default `64`) with both
     opposing solids as well as real-hull blind pockets.
+33. **Sloped ceilings, trusses, perches & lamp placement order.** Always `carve()` a room up to its
+    maximum ridge/crown height (`top_z`) first, add `sloped_ceil` / `gable_ceil` / `barrel_vault`
+    wedges and `truss` beams inside that carved air, and call `room_lamps()` *last*. Calling
+    `room_lamps()` earlier lets lamps clip into sloped roofs or trusses; placing a hook `perch()`
+    under a gable eave with `< 56u` clearance above it (`z_eave - perch_z < 56`) leaves zero
+    standing room (`check.py` catches it via `'ceil_slope'` grid stand-ins). Also remember
+    `info()`'s ramp early-return path in `_out.py` must suppress cornices under `'ceil_slope'`,
+    otherwise a wall beside a ramp under a barrel vault grows a jagged stepped cornice.
+34. **Diagonal ramps meeting axis-aligned cliffs form acute `< 64u` pinches.** Running a solid
+    `diag_ramp()` obliquely into a straight platform wall creates a sharp triangular pocket where
+    the ramp's side approaches the cliff wall — triggering both `check.py` 16-unit slots and
+    `vprofile.py --check` narrow-passage failures. Land diagonal ramps onto an open platform corner
+    (obtuse angles on both sides), meet a 45° chamfered landing, fill the acute wedge solidly, or
+    use `thick=` for an elevated sloped walkway slab with clear headroom underneath.
+35. **Continuous Valve 220 UVs on curved walls and coplanar trim faces.** Resetting `u = 0` at each
+    facet vertex creates a visible vertical seam on every chord of a curved wall, rotunda, or
+    circular column. Accumulate chord length around the arc (`wrap_u=True`, and `fit_u=True` on
+    closed rings like `cylinder` and `rotunda` so even the closing seam wraps modulo texture
+    width), keep axis-aligned structural prism faces (such as rotunda doorway jambs) on world-aligned
+    `sface` so they match adjoining walls, and keep coplanar vertical side faces on multi-member
+    trusses and arch trim world-aligned rather than projecting per-rafter tilted UVs onto shared
+    side planes (`texcheck.py` flags tilted coplanar seams immediately).
 
 ---
 

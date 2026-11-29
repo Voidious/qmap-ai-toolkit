@@ -51,90 +51,8 @@ DEFAULT_MAX_SLICES = 4
 
 
 # ------------------------------------------------------------------ numba kernels
-@njit(cache=True)
-def _los_tree_exact(root, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
-    """Exact iterative hull-0 BSP visibility test for segment a -> b.
-
-    Returns True iff the segment never enters a solid (-2) or sky (-6) leaf.
-    Falls back to 8u stepping if tree depth exceeds the local stack limit.
-    """
-    MAXD = 128
-    st_num = np.empty(MAXD, np.int64)
-    st_x1 = np.empty(MAXD, np.float64)
-    st_y1 = np.empty(MAXD, np.float64)
-    st_z1 = np.empty(MAXD, np.float64)
-    st_x2 = np.empty(MAXD, np.float64)
-    st_y2 = np.empty(MAXD, np.float64)
-    st_z2 = np.empty(MAXD, np.float64)
-
-    sp = 0
-    num = root
-    p1x, p1y, p1z = ax, ay, az
-    p2x, p2y, p2z = bx, by, bz
-
-    while True:
-        while num >= 0:
-            p = nplane[num]
-            nx = pn[p, 0]
-            ny = pn[p, 1]
-            nz = pn[p, 2]
-            dist = pd[p]
-            t1 = nx * p1x + ny * p1y + nz * p1z - dist
-            t2 = nx * p2x + ny * p2y + nz * p2z - dist
-            if t1 >= 0.0 and t2 >= 0.0:
-                num = nchild[num, 0]
-                continue
-            if t1 < 0.0 and t2 < 0.0:
-                num = nchild[num, 1]
-                continue
-            denom = t1 - t2
-            if denom == 0.0:
-                num = nchild[num, 0]
-                continue
-            frac = t1 / denom
-            if frac < 0.0:
-                frac = 0.0
-            elif frac > 1.0:
-                frac = 1.0
-            mx = p1x + (p2x - p1x) * frac
-            my = p1y + (p2y - p1y) * frac
-            mz = p1z + (p2z - p1z) * frac
-            side = 1 if t1 < 0.0 else 0
-            if sp >= MAXD:
-                return vprofile._los(root, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz)
-            st_num[sp] = nchild[num, 1 - side]
-            st_x1[sp] = mx
-            st_y1[sp] = my
-            st_z1[sp] = mz
-            st_x2[sp] = p2x
-            st_y2[sp] = p2y
-            st_z2[sp] = p2z
-            sp += 1
-            num = nchild[num, side]
-            p2x, p2y, p2z = mx, my, mz
-
-        c = lcont[-1 - num]
-        if c == -2 or c == -6:
-            return False
-        if sp == 0:
-            return True
-        sp -= 1
-        num = st_num[sp]
-        p1x = st_x1[sp]
-        p1y = st_y1[sp]
-        p1z = st_z1[sp]
-        p2x = st_x2[sp]
-        p2y = st_y2[sp]
-        p2z = st_z2[sp]
-
-
-@njit(cache=True)
-def _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
-    """Exact hull-0 visibility across world model and all static func_wall submodels."""
-    for k in range(len(roots0)):
-        if not _los_tree_exact(roots0[k], nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
-            return False
-    return True
+_los_tree_exact = vprofile._los_tree_exact
+_los_multi_exact = vprofile._los_multi_exact
 
 
 @njit(parallel=True, cache=True)
@@ -724,8 +642,8 @@ REFERENCE_LARGE = {
     'killbox_share':              (0.026, 0.281, 0.380, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
     'perch_share':                (0.014, 0.098, 0.160, 'down', 'floor share on uncountered perches'),
     'disengage_p50_s':            (0.38,  0.47,  0.68,  'down', 'median disengage time to cover (s)'),
-    'disengage_p90_s':            (0.92,  1.38,  1.85,  'down', '90th-pct disengage time to cover (s)'),
-    'disengage_overlooked_p90_s': (0.73,  1.34,  1.75,  'down', '90th-pct disengage from overlooked floor (s)'),
+    'disengage_p90_s':            (0.91,  1.49,  1.95,  'down', '90th-pct disengage time to cover (s)'),
+    'disengage_overlooked_p90_s': (0.72,  1.34,  1.75,  'down', '90th-pct disengage from overlooked floor (s)'),
 }
 
 REFERENCE_ALL = {
@@ -744,7 +662,7 @@ REFERENCE_ALL = {
 # per-classic 'hotspots' records in gallery/profiles/combat_refs.json) so healthy classics
 # emit zero false spatial kill-box or perch warnings while layouts exceeding classics do.
 _HOTSPOT_CEILINGS_DUEL = dict(kb_overlooked_k=249.6, kb_area_k=233.5, pc_overlooks_k=386.0, pc_overlooks_share=0.288)
-_HOTSPOT_CEILINGS_LARGE = dict(kb_overlooked_k=249.9, kb_area_k=458.8, pc_overlooks_k=661.5, pc_overlooks_share=0.252)
+_HOTSPOT_CEILINGS_LARGE = dict(kb_overlooked_k=249.9, kb_area_k=440.6, pc_overlooks_k=645.9, pc_overlooks_share=0.252)
 HOTSPOT_CEILINGS = {
     'duel': _HOTSPOT_CEILINGS_DUEL,
     'large': _HOTSPOT_CEILINGS_LARGE,

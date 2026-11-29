@@ -53,8 +53,149 @@ either build, reporting every unsafe build/camera pair in one run. Cameras are
 never moved automatically. A safe camera can still
 face a wall or give a poor composition; these checks establish clearance, not
 whether a screenshot is useful. The optional JSON report records the exact
-cameras, render settings, warnings, and per-view brightness (`null` for unsafe
-views).
+cameras, render settings, warnings, per-view mean brightness (`means`), full
+per-view contrast/percentile diagnostics (`brightness`, `null` for unsafe
+views), and per-build aggregates (`summary`).
+
+## Brightness contrast and shadow-floor diagnostics
+
+Mean brightness alone cannot tell a flat, uniformly lit room apart from a
+high-contrast space with crisp pools and shadows. Both `render.py` and
+`views.py` (`view_sheet.py`) compute surface luminance statistics on a single
+consistent basis (visible non-sky hits) plus raw lightmap luminance (`0..255`
+scale, independent of client `--gamma`/`--contrast` and dark texture detail):
+
+- **Textured surface percentiles & dynamic range**: `mean`, `p05`, `p10`,
+  `p50`, `p90`, `p95`, dynamic range `range_p90_p10` (`p90 - p10`),
+  `contrast_ratio` (`(p90 + 1) / (p10 + 1)`), and `rel_range`
+  (`(p90 - p10) / max(p50, 1)`) over non-sky hit pixels (`image_mean` records
+  the whole-frame Rec.601 mean), plus `camera_mean_spread` across safe cameras
+  on a sheet.
+- **Lightmap contrast & visible floor shadows**: `render(..., return_meta=True)`
+  records per-pixel interpolated lightmap luminance (`lightmap_lum`, fullbright
+  pixels treated as `255`, liquids excluded from non-sky lightmap contrast),
+  reporting `lm_mean`, `lm_p10/p50/p90`, `lm_range`, `lm_contrast_ratio`, and
+  visible walkable-floor (`normal_z >= 0.7`, non-sky, non-liquid) metrics
+  `floor_share`, `floor_p05/p10/p25/p50/p90`, `floor_lm_p05/p10/p25/p50/p90`,
+  and `floor_lm_dark_share` (fraction of visible floor pixels with lightmap
+  `< 4`). Measuring floor shadows on the lightmap avoids false alarms from
+  dark grout lines or stone seams.
+- **Classic-calibrated advisory flags** (calibrated strictly outside the 15-map
+  classic QuakeWorld spawn-eye envelope in `gallery/profiles/render_refs.json`,
+  105 safe views, 0/105 false positives; shown on tile captions, CLI stdout,
+  and JSON `flags`):
+  - `flat`: compressed lightmap spread (`lm_mean >= 20`, `lm_range < 30`, and
+    `lm_contrast_ratio < 1.40`) — catches uniformly lit rooms even with busy
+    wall textures.
+  - `washed-out`: elevated lightmap shadow floor (`lm_p10 >= 150` and
+    `lm_mean >= 180`).
+  - `shadow-floor`: visible walkable floor (`floor_share >= 2%`) with
+    unreadable near-black lightmap pockets (`floor_lm_p05 < 3` or
+    `floor_lm_dark_share >= 6%`). Named `shadow-floor` to stay distinct from
+    `texcheck.py`'s compiled-BSP `dark-floor` check (`lightmap <= 0`).
+  - `crushed-shadows`: fallback when no walkable floor is in frame and
+    `>= 25%` of visible non-sky pixels have lightmap `< 4` (or `lm_mean < 12`
+    and `lm_p90 < 30`).
+  - Standalone image-only `brightness_stats(image)` calls (without
+    `lightmap_lum`) fall back to Rec.601 pixel thresholds.
+
+### Recalibrating `render_refs.json`
+
+`gallery/profiles/render_refs.json` summarizes the same 15 classic QuakeWorld
+maps as `gallery/profiles/combat_refs.json`. Each map is sampled from every
+safe `info_player_deathmatch` spawn at eye height `origin_z + 22`, facing the
+spawn's `angle` (`pitch 0`), `105°` horizontal FOV, `320×180`, monochrome BSP
+lighting (`use_lit=False`), `gamma=1`, `contrast=1`, `lightmode=1` (unsafe
+spawn cameras skipped via `render.check_camera()`).
+
+If a renderer or lightmap-scaling change shifts these metrics, regenerate
+`gallery/profiles/render_refs.json` from a local directory containing the 15
+classic `.bsp` files:
+
+```bash
+python3 - <<'EOF' /path/to/classic-bsps
+import json, pathlib, re, struct, sys
+import numpy as np
+sys.path.insert(0, 'qmap')
+import render
+
+bsp_dir = pathlib.Path(sys.argv[1])
+by_name = {p.stem.lower(): p for p in bsp_dir.iterdir()
+           if p.is_file() and p.suffix.lower() == '.bsp'}
+pools = [
+    ('duel',  ['aerowalk', 'dapak12', 'naked3', 'naked4', 'ztndm3']),
+    ('large', ['skull', 'bravado', 'spinev2', 'ultrav', 'schloss',
+               'cmt4', 'dm3', 'e2m2tdm', 'cmt3', 'e1m2']),
+]
+
+def dm_spawns(bsp_path):
+    raw = bsp_path.read_bytes()
+    off, length = struct.unpack_from('<ii', raw, 4)
+    ents = raw[off:off + length].decode('latin1')
+    out = []
+    for blk in re.findall(r'\{([^}]*)\}', ents):
+        kv = dict(re.findall(r'"([^"]*)"\s*"([^"]*)"', blk))
+        if kv.get('classname') == 'info_player_deathmatch' and 'origin' in kv:
+            x, y, z = [float(v) for v in kv['origin'].split()]
+            out.append(((x, y, z + 22.0), float(kv.get('angle', 0.0))))
+    return out
+
+rows = []
+for pool, names in pools:
+    for name in names:
+        p = by_name[name]
+        bsp = render.BSP(p, use_lit=False)
+        views = []
+        for eye, yaw in dm_spawns(p):
+            if render.check_camera(bsp, eye, yaw, 0.0, 105.0, 320, 180):
+                continue
+            img, meta = render.render(bsp, eye, yaw, 0.0, 105.0, 320, 180,
+                                      gamma=1.0, contrast=1.0, lightmode=1,
+                                      camera_check='off', return_meta=True)
+            views.append(render.brightness_stats(img, **meta))
+        fl = [v for v in views
+              if (v['floor_share'] or 0.0) >= render.RENDER_FLAG_THRESHOLDS['shadow_floor_share_min']]
+        med = lambda k: round(float(np.median([v[k] for v in views])), 2)
+        rows.append({
+            'map': name, 'pool': pool,
+            'cameras': len(views), 'floor_cameras': len(fl),
+            'flagged_cameras': sum(1 for v in views if v['flags']),
+            'metrics': {
+                'mean_median': med('mean'),
+                'p10_median': med('p10'),
+                'p50_median': med('p50'),
+                'p90_median': med('p90'),
+                'range_p90_p10_median': med('range_p90_p10'),
+                'contrast_ratio_median': med('contrast_ratio'),
+                'lm_mean_median': med('lm_mean'),
+                'lm_mean_max': round(max(v['lm_mean'] for v in views), 2),
+                'lm_p10_median': med('lm_p10'),
+                'lm_p10_max': round(max(v['lm_p10'] for v in views), 2),
+                'lm_p50_median': med('lm_p50'),
+                'lm_p90_median': med('lm_p90'),
+                'lm_range_median': med('lm_range'),
+                'lm_range_min': round(min(v['lm_range'] for v in views), 2),
+                'lm_contrast_ratio_median': med('lm_contrast_ratio'),
+                'lm_contrast_ratio_min': round(min(v['lm_contrast_ratio'] for v in views), 2),
+                'lm_dark_share_max': round(max(v['lm_dark_share'] for v in views), 4),
+                'floor_lm_p05_min': round(min(v['floor_lm_p05'] for v in fl), 2),
+                'floor_lm_p05_median': round(float(np.median([v['floor_lm_p05'] for v in fl])), 2),
+                'floor_lm_p10_min': round(min(v['floor_lm_p10'] for v in fl), 2),
+                'floor_lm_p25_min': round(min(v['floor_lm_p25'] for v in fl), 2),
+                'floor_lm_dark_share_max': round(max(v['floor_lm_dark_share'] for v in fl), 4),
+            },
+        })
+
+pathlib.Path('gallery/profiles/render_refs.json').write_text(json.dumps(rows, indent=1) + '\n')
+EOF
+```
+
+Then run `python3 -m unittest tests/test_render.py` — the parity test enforces
+zero classic false positives and checks every `RENDER_FLAG_THRESHOLDS` gate
+against the classic envelope. Note that `flat` has tight headroom on `skull`
+(`lm_range_min = 30.16` vs `< 30.0`, with `lm_contrast_ratio_min = 1.21`
+already below `< 1.40`), so re-check `skull` first if renderer sampling or
+lightmap filtering changes.
 
 ## Client response and calibration
 

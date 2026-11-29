@@ -1,0 +1,867 @@
+"""Unit and regression tests for non-box architectural primitives (template/_core.py, _out.py, check.py).
+
+Self-contained: no ericw-tools/qbsp binaries or external BSPs required.
+Run from the repository root:
+    python3 -m unittest discover -s tests
+"""
+import contextlib
+import io
+import json
+import math
+import pathlib
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+QMAP_DIR = REPO_ROOT / 'qmap'
+TEMPLATE_DIR = REPO_ROOT / 'template'
+if str(QMAP_DIR) not in sys.path:
+    sys.path.insert(0, str(QMAP_DIR))
+
+import check  # noqa: E402
+import collide_cmp  # noqa: E402
+import texcheck  # noqa: E402
+
+
+def _load_template(sym='none', layout_src=None, items_src=None):
+    """Execute concatenated template (_core + layout + _itemh + items + _out) in an isolated dict."""
+    core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+    core_src = core_src.replace("SYM = 'none'", f"SYM = '{sym}'", 1)
+    if layout_src is None:
+        layout_src = (TEMPLATE_DIR / '_layout.py').read_text(encoding='utf-8')
+    itemh_src = (TEMPLATE_DIR / '_itemh.py').read_text(encoding='utf-8')
+    if items_src is None:
+        items_src = (TEMPLATE_DIR / '_items.py').read_text(encoding='utf-8')
+    out_src = (TEMPLATE_DIR / '_out.py').read_text(encoding='utf-8')
+    ns = {'__name__': 'template_test_mod'}
+    combined = '\n'.join((core_src, layout_src, itemh_src, items_src, out_src))
+    exec(compile(combined, '<template>', 'exec'), ns)
+    return ns
+
+
+def _build_and_dump(ns, td, name='testmap'):
+    map_path = pathlib.Path(td) / f'{name}.map'
+    json_path = pathlib.Path(td) / f'{name}.json'
+    ns['write_map'](str(map_path))
+    ns['dump'](str(json_path))
+    return map_path, json_path, json.loads(json_path.read_text(encoding='utf-8'))
+
+
+def _parse_map_clean(map_path):
+    """Run collide_cmp.brushes() and assert zero degenerate/no-normal/mixed-contents warnings."""
+    err = io.StringIO()
+    with contextlib.redirect_stderr(err):
+        res = collide_cmp.brushes(str(map_path))
+    stderr = err.getvalue()
+    warnings = [ln for ln in stderr.splitlines() if ln.startswith('WARNING:')]
+    return res, warnings, stderr
+
+
+class TestSlopedAndVaultedCeilings(unittest.TestCase):
+    def test_sloped_gable_barrel_and_pendant_lamps(self):
+        layout = """
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+gable_ceil((-256, -256, 256, 256), 'x', 256, 384, sym=False)
+room_lamps((-256, -256, 256, 256), 384, step=256, value=400, sym=False)
+
+carve((256, -64, 384, 64), 0, 160, 'hall', door=True, sym=False)
+carve((384, -192, 768, 192), 0, 288, 'vault', sym=False)
+barrel_vault((384, -192, 768, 192), 'y', 192, 288, segs=6, sym=False)
+room_lamps((384, -192, 768, 192), 288, step=256, value=380, sym=False)
+
+carve((-384, -128, -256, 128), 0, 256, 'overhang', sym=False)
+sloped_ceil((-384, -128, -256, 128), 'x', 160, 224, top_z=256, sym=False)
+room_lamps((-384, -128, -256, 128), 256, step=128, value=320, sym=False)
+
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(576, 0, 0, 180, 's2', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        # Every ceiling lamp under sloped/vaulted ceilings must hang below the roof, never clip into it
+        self.assertGreater(len(ns['PENDANT_LAMPS']), 0)
+        for px, py, z_mount, z_stem_top in ns['PENDANT_LAMPS']:
+            # Verify pendant mount does not exceed actual ceiling height over its 32x32 footprint
+            ceil_ref = 384 if -256 <= px <= 256 else (288 if px >= 384 else 256)
+            roof_min = ns['ceil_height_at'](px, py, ceil_ref, half=16)
+            self.assertLessEqual(z_mount, roof_min + 1e-6)
+            self.assertGreaterEqual(z_stem_top, z_mount)
+        # Every light point must sit strictly below the sloped roof at its (x, y)
+        for lx, ly, lz, *_ in ns['lights']:
+            ceil_ref = 384 if -256 <= lx <= 256 else (288 if lx >= 384 else 256)
+            roof_pt = ns['ceil_height_at'](lx, ly, ceil_ref, half=0)
+            self.assertLess(lz, roof_pt - 16)
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, data = _build_and_dump(ns, td)
+            _, warnings, _ = _parse_map_clean(mp)
+            self.assertEqual(warnings, [])
+            chk = check.check_map(data, quiet=True)
+            self.assertEqual(chk['problems'], [])
+            self.assertEqual(chk['traps'], [])
+            # Verify continuous V UV across barrel vault facets
+            faces, _, _ = texcheck.map_data(mp)
+            vault_undersides = [
+                f for f in faces
+                if -0.999 < f.normal[2] < -0.05 and f.vertices[:, 0].min() >= 383.5 and f.vertices[:, 0].max() <= 768.5
+            ]
+            self.assertEqual(len(vault_undersides), 6)
+            vault_undersides.sort(key=lambda f: f.vertices[:, 1].mean())
+            for a, b in zip(vault_undersides, vault_undersides[1:]):
+                # Find shared edge y between consecutive facets
+                shared_y = a.vertices[:, 1].max()
+                pt_z = a.vertices[a.vertices[:, 1].argmax(), 2]
+                pt = [[576.0, float(shared_y), float(pt_z)]]
+                va = float(a.uv(pt)[0, 1])
+                vb = float(b.uv(pt)[0, 1])
+                self.assertAlmostEqual(va, vb, places=2)
+
+    def test_sloped_ceil_symmetry_modes(self):
+        layout = """
+carve((-256, -256, 256, 256), 0, 320, 'mid', sym=False)
+carve((256, -64, 384, 64), 0, 160, 'mid', door=True)
+carve((384, -256, 768, 256), 0, 320, 'wing')
+sloped_ceil((384, -256, 768, 256), 'x', 224, 320)
+room_lamps((384, -256, 768, 256), 320, step=256, value=380)
+spawn(576, 0, 0, 180, 'w')
+"""
+        for sym in ('rotate', 'mirror'):
+            ns = _load_template(sym, layout_src=layout, items_src='')
+            self.assertEqual(len(ns['SLOPED_CEILS']), 2)
+            orig, copy = ns['SLOPED_CEILS']
+            # In both rotate and mirror, x-axis slope flips sign (-1) on the x < 0 copy
+            self.assertEqual(orig[2], 1)
+            self.assertEqual(copy[2], -1)
+            # Height at inner edge (+384 and -384) must match z_lo (224); outer edge (+/-768) = 320
+            self.assertAlmostEqual(ns['ceil_height_at'](384 + 16, 0, 320, half=0),
+                                   ns['ceil_height_at'](-384 - 16, 0, 320, half=0), places=2)
+            with tempfile.TemporaryDirectory() as td:
+                mp, _, data = _build_and_dump(ns, td)
+                _, warnings, _ = _parse_map_clean(mp)
+                self.assertEqual(warnings, [])
+                chk = check.check_map(data, quiet=True)
+                self.assertEqual(chk['problems'], [])
+
+    def test_direct_lamp_under_low_slope_warns_while_room_lamps_skips(self):
+        # room_lamps() skips spots with < 96u headroom under a low eave; direct lamp() still places
+        # the pendant but emits a stderr note so low-eave mistakes aren't silent.
+        layout_room = """
+carve((-128, -128, 128, 128), 0, 128, 'low', sym=False)
+sloped_ceil((-128, -128, 128, 128), 'x', 64, 96, top_z=128, sym=False)
+room_lamps((-128, -128, 128, 128), 128, step=128, value=300, sym=False)
+"""
+        err1 = io.StringIO()
+        with contextlib.redirect_stderr(err1):
+            ns1 = _load_template('none', layout_src=layout_room, items_src='')
+        self.assertEqual(ns1['PENDANT_LAMPS'], [])
+        self.assertIn('placed 0 lamps', err1.getvalue())
+
+        layout_direct = """
+carve((-128, -128, 128, 128), 0, 128, 'low', sym=False)
+sloped_ceil((-128, -128, 128, 128), 'x', 64, 96, top_z=128, sym=False)
+lamp(0, 0, 128, value=300, sym=False)
+"""
+        err2 = io.StringIO()
+        with contextlib.redirect_stderr(err2):
+            ns2 = _load_template('none', layout_src=layout_direct, items_src='')
+        self.assertEqual(len(ns2['PENDANT_LAMPS']), 1)
+        self.assertIn('headroom (< 96)', err2.getvalue())
+
+
+class TestArchesTrussesAndButtresses(unittest.TestCase):
+    def test_arch_door_headroom_guard_and_illusionary_trim(self):
+        # Reject spring height below z0 + 56
+        bad_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'a', sym=False)
+arch_door((256, -64, 384, 64), 'y', 0, 96, 'a', arch_h=48, sym=False)
+"""
+        with self.assertRaises(AssertionError):
+            _load_template('none', layout_src=bad_layout, items_src='')
+
+        # trim=True vs trim=False must have IDENTICAL collision (trim is func_detail_illusionary)
+        base = """
+carve((-256, -256, 256, 256), 0, 256, 'a', sym=False)
+carve((384, -256, 768, 256), 0, 256, 'b', sym=False)
+arch_door((256, -64, 384, 64), 'y', 0, 160, 'a', arch_h=48, trim={trim}, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+spawn(576, 0, 0, 180, 's2', sym=False)
+"""
+        ns_plain = _load_template('none', layout_src=base.format(trim=False), items_src='')
+        ns_trim = _load_template('none', layout_src=base.format(trim=True), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            m1, _, _ = _build_and_dump(ns_plain, td, 'plain')
+            m2, _, _ = _build_and_dump(ns_trim, td, 'trim')
+            b1, w1, _ = _parse_map_clean(m1)
+            b2, w2, _ = _parse_map_clean(m2)
+            self.assertEqual(w1, [])
+            self.assertEqual(w2, [])
+            for cls, label, differs, space in collide_cmp.CLASSES[:2]:
+                diff, _, msg, _ = collide_cmp.compare(b1[cls], b2[cls], 8, cls, label, differs, space)
+                self.assertFalse(diff, msg)
+
+    def test_truss_and_buttress_v41_collision_policy(self):
+        # Overhead truss >= floor + 96 defaults to solid; low truss (< floor + 96) defaults to non-solid
+        layout = """
+carve((-384, -384, 384, 384), 0, 384, 'hall', sym=False)
+truss((-384, -12, 384, 12), 'x', 256, 384, beam_h=16, knee=32, sym=False)
+truss((-384, 116, 384, 140), 'x', 80, 96, beam_h=16, knee=0, sym=False)
+buttress((-384, -256, -352, -192), '-x', 0, 224, top_depth=8, solid=True, sym=False)
+buttress((-384, 192, -352, 256), '-x', 0, 224, top_depth=8, solid=False, sym=False)
+buttress((352, -256, 384, -192), '+x', 192, 320, top_depth=0, taper='bottom', solid=True, sym=False)
+room_lamps((-384, -384, 384, 384), 384, step=256, value=450, sym=False)
+spawn(-192, -192, 0, 45, 's1', sym=False)
+spawn(-64, 64, 0, 315, 's2', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        self.assertTrue(ns['TRUSSES'][0][-1])    # high truss (256 - 32 = 224 >= 96) -> solid
+        self.assertFalse(ns['TRUSSES'][1][-1])   # low beam (80 < 96) -> non-solid func_detail_illusionary
+        # No ceiling lamp may overlap the overhead trusses
+        for lx, ly, lz, *_ in ns['lights']:
+            self.assertFalse(ns['_truss_hits'](lx, ly, lz - 8, lz + 40, half=16))
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, data = _build_and_dump(ns, td)
+            _, warnings, _ = _parse_map_clean(mp)
+            self.assertEqual(warnings, [])
+            chk = check.check_map(data, quiet=True)
+            self.assertEqual(chk['problems'], [])
+            self.assertEqual(chk['traps'], [])
+
+
+class TestCurvedWallsRotundasAndCylinders(unittest.TestCase):
+    def test_cylinder_and_rotunda_continuous_uv_wrap(self):
+        layout = """
+_rb = rotunda(0, 0, 288, 0, 288, 'rot', sides=12, openings=[('+x', 128, 160)], sym=False)
+carve((288, -64, 448, 64), 0, 160, 'rot', door=True, sym=False)
+carve((448, -256, 832, 256), 0, 288, 'east', sym=False)
+cylinder(0, 0, 40, 0, 288, sides=12, kind='pillar', sym=False)
+curved_wall(608, 0, 64, 96, 120, 240, 0, 96, segs=4, sym=False)
+room_lamps(_rb, 288, step=256, value=460, sym=False)
+spawn(-160, 0, 0, 0, 's1', sym=False)
+spawn(736, 0, 0, 180, 's2', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, data = _build_and_dump(ns, td)
+            _, warnings, _ = _parse_map_clean(mp)
+            self.assertEqual(warnings, [])
+            chk = check.check_map(data, quiet=True)
+            self.assertEqual(chk['problems'], [])
+            self.assertEqual(chk['prism_separation'], [])
+            self.assertEqual(chk['traps'], [])
+            # Verify continuous UVs around cylinder (all 12 visible facets + closing seam)
+            faces, brushes_, _ = texcheck.map_data(mp)
+            vis_faces = texcheck.source_visibility(faces, brushes_)
+            # Assign synthetic texture periods to verify exact UV continuity with texcheck.alignment_checks
+            for f in vis_faces:
+                f.period = (64, 128) if f.texture in ('bk_pillar', 'bk_pbase', 'bk_pcap') else (128, 128)
+            pillar_faces = [f for f in vis_faces if f.texture == 'bk_pillar' and abs(f.normal[2]) < 1e-4]
+            self.assertEqual(len(pillar_faces), 12)
+            pillar_findings = texcheck.alignment_checks(pillar_faces, corner_u=True)
+            self.assertEqual(pillar_findings, [], pillar_findings)
+            # Verify curved_wall inner & outer arcs have zero U seam between consecutive segments
+            cw_faces = [
+                f for f in vis_faces
+                if abs(f.normal[2]) < 1e-4 and f.vertices[:, 0].min() >= 500 and f.vertices[:, 0].max() <= 620
+                and f.vertices[:, 2].min() >= 31 and f.vertices[:, 2].max() <= 97
+                and abs(f.normal[0]) < 0.999 and abs(f.normal[1]) < 0.999
+            ]
+            # Filter strictly curved arc faces (exclude 2 radial end-caps by checking radius from (608, 0))
+            arc_faces = []
+            for f in cw_faces:
+                c = f.vertices.mean(axis=0)
+                dx, dy = c[0] - 608.0, c[1]
+                r_c = math.hypot(dx, dy)
+                radial = abs((dx * f.normal[0] + dy * f.normal[1]) / max(1e-6, r_c))
+                if radial > 0.85:
+                    arc_faces.append(f)
+            self.assertGreaterEqual(len(arc_faces), 8)
+            self.assertEqual(texcheck.alignment_checks(arc_faces, corner_u=True), [])
+
+    def test_rotunda_still_flags_close_interior_pillar(self):
+        # Grouping rotunda wedges must NOT hide an interior pillar placed < 64u from the rotunda wall
+        layout = """
+rotunda(0, 0, 224, 0, 256, 'rot', sides=12, sym=False)
+cylinder(160, 0, 40, 0, 256, sides=8, kind='pillar', sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(0, 128, 0, 270, 's2', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns, td)
+            chk = check.check_map(data, quiet=True)
+            self.assertTrue(chk['prism_separation'], 'expected close pillar inside rotunda to be flagged')
+
+    def test_curved_wall_and_rotunda_symmetry(self):
+        layout = """
+carve((-256, -256, 256, 256), 0, 256, 'mid', sym=False)
+carve((256, -64, 384, 64), 0, 160, 'mid', door=True)
+rotunda(608, 0, 224, 0, 256, 'wing', sides=12, openings=[('-x', 128, 160)])
+curved_wall(608, 0, 64, 96, -45, 45, 0, 96, segs=4)
+spawn(512, 0, 0, 180, 's')
+"""
+        for sym in ('rotate', 'mirror'):
+            ns = _load_template(sym, layout_src=layout, items_src='')
+            with tempfile.TemporaryDirectory() as td:
+                mp, _, data = _build_and_dump(ns, td)
+                _, warnings, _ = _parse_map_clean(mp)
+                self.assertEqual(warnings, [])
+                chk = check.check_map(data, quiet=True)
+                self.assertEqual(chk['problems'], [])
+                self.assertEqual(chk['prism_separation'], [])
+
+
+class TestDiagonalRamps(unittest.TestCase):
+    def test_diag_ramp_walkable_and_elevated_slab(self):
+        layout = """
+carve((-384, -384, 384, 384), 0, 320, 'hall', sym=False)
+fill((128, -384, 384, -128), BOT, 128, None, sym=False)
+diag_ramp(-96, 96, 160, -160, 96, 0, 128, sym=False)
+# Second diagonal ramp as an elevated sloped slab (thick=24) in the NW quadrant, well clear of ramp 1
+fill((-384, 192, -192, 384), BOT, 96, None, sym=False)
+diag_ramp(-64, 192, -224, 320, 80, 0, 96, thick=24, sym=False)
+spawn(-256, -256, 0, 45, 'lo', sym=False)
+spawn(256, -256, 128, 135, 'hi1', sym=False)
+spawn(-288, 288, 96, 315, 'hi2', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, data = _build_and_dump(ns, td)
+            _, warnings, _ = _parse_map_clean(mp)
+            self.assertEqual(warnings, [])
+            chk = check.check_map(data, quiet=True)
+            self.assertEqual(chk['problems'], [])
+            self.assertEqual(chk['traps'], [])
+            self.assertEqual(chk['stair_feet'], [])
+
+    def test_diag_ramp_blocked_foot_flagged_by_check(self):
+        layout = """
+carve((-384, -384, 384, 384), 0, 256, 'hall', sym=False)
+fill((128, -384, 384, -128), BOT, 96, None, sym=False)
+diag_ramp(-32, 32, 160, -160, 96, 0, 96, sym=False)
+fill((-64, 32, 0, 96), 0, 128, 'crate', sym=False)
+spawn(-256, -256, 0, 45, 'lo', sym=False)
+spawn(256, -256, 96, 135, 'hi', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns, td)
+            chk = check.check_map(data, quiet=True)
+            self.assertTrue(any('diag_ramp foot' in s for s in chk['stair_feet']), chk['stair_feet'])
+
+    def test_diag_ramp_rejects_steeper_than_45_deg(self):
+        bad = """
+carve((-256, -256, 256, 256), 0, 256, 'h', sym=False)
+diag_ramp(0, 0, 64, 64, 64, 0, 128, sym=False)
+"""
+        with self.assertRaises(AssertionError):
+            _load_template('none', layout_src=bad, items_src='')
+
+
+class TestWallGrammars(unittest.TestCase):
+    def _face_textures(self, map_path):
+        faces, _, _ = texcheck.map_data(map_path)
+        return {f.texture for f in faces}
+
+    def test_all_four_presets_emit_expected_bands_ribs_and_collision_parity(self):
+        layout = """
+WALL_GRAMMAR = {grammar!r}
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+fill((128, -256, 256, 256), BOT, 64, None, sym=False)
+ramp((0, -192, 128, -64), 'x', 0, 64, sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(192, 0, 64, 180, 's2', sym=False)
+"""
+        maps = {}
+        with tempfile.TemporaryDirectory() as td:
+            for preset in ('banded', 'ashlar', 'ribbed', 'courtyard'):
+                ns = _load_template('none', layout_src=layout.format(grammar=preset), items_src='')
+                mp, _, data = _build_and_dump(ns, td, f'gram_{preset}')
+                maps[preset] = mp
+                self.assertEqual(data['wall_grammar'], preset)
+                texs = self._face_textures(mp)
+                z = ns['zone']('hall')
+                strp_tex = f'bk_{z}_strp'
+                rib_brushes, rib_boxes = ns['wall_ribs']()
+                torch_list = ns['torches'](rib_boxes=rib_boxes)
+                if preset == 'banded':
+                    self.assertIn(strp_tex, texs)
+                    self.assertIn('bk_base', texs)
+                    self.assertIn('bk_trim', texs)
+                    self.assertEqual(len(rib_brushes), 0)
+                    self.assertGreater(len(torch_list), 0)
+                elif preset == 'ashlar':
+                    self.assertNotIn(strp_tex, texs)
+                    self.assertIn('bk_base', texs)
+                    self.assertIn('bk_trim', texs)
+                    self.assertEqual(len(rib_brushes), 0)
+                    self.assertGreater(len(torch_list), 0)
+                elif preset == 'ribbed':
+                    self.assertNotIn(strp_tex, texs)
+                    self.assertIn('bk_base', texs)
+                    self.assertIn('bk_trim', texs)
+                    self.assertGreater(len(rib_brushes), 0)
+                    # Wall lamps must never intersect vertical ribs
+                    for bx, zc, *_ in torch_list:
+                        for rb, rz0, rz1 in rib_boxes:
+                            overlap = (rb[0] < bx[2] and rb[2] > bx[0]
+                                       and rb[1] < bx[3] and rb[3] > bx[1]
+                                       and rz0 < zc + 16 and rz1 > zc - 16)
+                            self.assertFalse(overlap, f'torch {bx} z={zc} overlapped rib {rb} z={rz0}..{rz1}')
+                elif preset == 'courtyard':
+                    self.assertNotIn(strp_tex, texs)
+                    self.assertNotIn('bk_base', texs)
+                    self.assertNotIn('bk_trim', texs)
+                    self.assertEqual(len(rib_brushes), 0)
+                    self.assertEqual(len(torch_list), 0)
+                    self.assertEqual(ns['wall_anchor']('hall'), 32)
+
+                report = texcheck.audit(mp, wad_paths=[])
+                bad_codes = [f for f in report['findings'] if f['code'] in ('illusionary-contents', 'sky-overlap')]
+                self.assertEqual(bad_codes, [], f'{preset} hazards: {bad_codes}')
+
+            # Wall-grammar changes (including 'ribbed' func_detail_illusionary pilasters) must not alter collision
+            b_banded, w_banded, _ = _parse_map_clean(maps['banded'])
+            self.assertEqual(w_banded, [])
+            for preset in ('ashlar', 'ribbed', 'courtyard'):
+                b_other, w_other, _ = _parse_map_clean(maps[preset])
+                self.assertEqual(w_other, [])
+                for cls, label, differs, space in collide_cmp.CLASSES[:2]:
+                    diff, _, msg, _ = collide_cmp.compare(b_banded[cls], b_other[cls], 4, cls, label, differs, space)
+                    self.assertFalse(diff, f'{preset} altered {cls} vs banded: {msg}')
+
+    def test_mixed_zone_grammars_explicit_strip_split_halves_and_validation(self):
+        layout = """
+carve((64, -192, 448, 192), 0, 256, 'gothic', grammar='ashlar')
+carve((64, -192, 448, 192), 288, 544, 'factory', grammar='ribbed')
+carve((-64, -192, 64, 192), 0, 160, 'gothic', door=True, sym=False)
+carve((448, -128, 704, 128), 0, 256, 'gothic_lit', grammar='ashlar', strip=128)
+carve((448, 192, 704, 448), 0, 256, 'custom_bay', grammar={'base': 'ribbed', 'rib_spacing': 192, 'torches': False})
+split_halves(('gothic', 'factory', 'gothic_lit', 'custom_bay'))
+spawn(192, 0, 0, 0, 's1')
+"""
+        for sym in ('rotate', 'mirror'):
+            with self.subTest(sym=sym):
+                ns = _load_template(sym, layout_src=layout, items_src='')
+                self.assertEqual(ns['ZONE_GRAMMAR']['gothic_r'], 'ashlar')
+                self.assertEqual(ns['ZONE_GRAMMAR']['factory_r'], 'ribbed')
+                self.assertIn('gothic_lit_r', ns['EXPLICIT_STRIP'])
+                self.assertEqual(ns['effective_strip_z']('gothic', 0), 10 ** 6)
+                self.assertEqual(ns['effective_strip_z']('gothic_r', 0), 10 ** 6)
+                self.assertEqual(ns['effective_strip_z']('gothic_lit', 0), 128)
+                self.assertEqual(ns['effective_strip_z']('gothic_lit_r', 0), 128)
+                rib_brushes, rib_boxes = ns['wall_ribs']()
+                # Symmetric copies must double the ribs cleanly (even count)
+                self.assertGreater(len(rib_brushes), 0)
+                self.assertEqual(len(rib_brushes) % 2, 0)
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns, td, f'mixed_{sym}')
+                    texs = self._face_textures(mp)
+                    z_lit = ns['zone']('gothic_lit')
+                    self.assertIn(f'bk_{z_lit}_strp', texs)
+
+        # Invalid preset name and invalid dict option must raise ValueError
+        ns_bad = _load_template('none', layout_src="carve((-128, -128, 128, 128), 0, 192, 'a', grammar='bogus', sym=False)\n", items_src='')
+        with self.assertRaises(ValueError):
+            ns_bad['wall_grammar']('a')
+        ns_bad2 = _load_template('none', layout_src="carve((-128, -128, 128, 128), 0, 192, 'a', grammar={'base': 'ashlar', 'nope': 1}, sym=False)\n", items_src='')
+        with self.assertRaises(ValueError):
+            ns_bad2['wall_grammar']('a')
+
+    def test_sill_cut_preserves_buried_floor_brush_merging_for_banded(self):
+        layout = """
+WALL_GRAMMAR = '{grammar}'
+carve((-128, -128, 128, 128), 0, 192, 'room', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        ns_banded = _load_template('none', layout_src=layout.format(grammar='banded'), items_src='')
+        ns_yard = _load_template('none', layout_src=layout.format(grammar='courtyard'), items_src='')
+        # Under 'banded', every floor cell under the room shares the same sill cut at z = -16
+        # (so the subfloor merges cleanly into a single brush rather than splitting at door/buried cells).
+        banded_sub = [(a, b) for _, _, a, b, kind, *_ in ns_banded['detail_pieces']() if kind == 'wall' and b <= 0]
+        yard_sub = [(a, b) for _, _, a, b, kind, *_ in ns_yard['detail_pieces']() if kind == 'wall' and b <= 0]
+        self.assertTrue(any(b == -16 for _, b in banded_sub))
+        self.assertFalse(any(b == -16 for _, b in yard_sub))
+
+    def test_wall_ribs_dodge_perches_room_solids_and_fixtures(self):
+        layout = """
+WALL_GRAMMAR = {'base': 'ribbed', 'rib_spacing': 64, 'rib_depth': 24}
+carve((-256, -192, 256, 192), 0, 288, 'bay', sym=False)
+perch((-64, 160, 64, 192), 160, sym=False)
+fill((-64, -192, 64, -160), 0, 96, 'crate', sym=False)
+fill((160, -176, 192, -160), 0, 128, 'crate', sym=False)
+tele_recess(256, 0, 0, -192, 0, 0, 0, side='+x', th='bay', sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        rib_brushes, rib_boxes = ns['wall_ribs']()
+        self.assertGreater(len(rib_brushes), 0)
+        cols = ns['cols']
+        C, XMIN, YMIN = ns['C'], ns['XMIN'], ns['YMIN']
+        for (x0, y0, x1, y1), z0, z1 in rib_boxes:
+            # Must not sit over/under or pierce any perch
+            for pr, _pz in ns['perches']:
+                self.assertFalse(pr[0] - 8 < x1 and pr[2] + 8 > x0 and pr[1] - 8 < y1 and pr[3] + 8 > y0,
+                                 f'rib {(x0, y0, x1, y1)} overlapped perch {pr}')
+            # Must not overlap any room-side solid cell in cols across [z0, z1] (including 24u-deep rib vs crate)
+            i0 = int(math.floor((x0 - XMIN) / C))
+            i1 = int(math.ceil((x1 - XMIN) / C)) - 1
+            j0 = int(math.floor((y0 - YMIN) / C))
+            j1 = int(math.ceil((y1 - YMIN) / C)) - 1
+            for ci in range(i0, i1 + 1):
+                for cj in range(j0, j1 + 1):
+                    for a, b, m in cols[ci][cj]:
+                        self.assertFalse(a < z1 and b > z0,
+                                         f'rib {(x0, y0, x1, y1)} z={z0}..{z1} hit col ({ci},{cj}) {a}..{b} ({m})')
+            # Must not overlap tele_recess exclusion
+            self.assertFalse(ns['fixture_blocked']((x0, y0, x1, y1), z0, z1))
+
+        # Full template demo under WALL_GRAMMAR='ribbed' must also leave the east-wing perch clear
+        ns_demo = _load_template('rotate')
+        ns_demo['WALL_GRAMMAR'] = 'ribbed'
+        _, demo_boxes = ns_demo['wall_ribs']()
+        self.assertGreater(len(demo_boxes), 0)
+        for (x0, y0, x1, y1), z0, z1 in demo_boxes:
+            for pr, _pz in ns_demo['perches']:
+                self.assertFalse(pr[0] < x1 and pr[2] > x0 and pr[1] < y1 and pr[3] > y0,
+                                 f'demo rib {(x0, y0, x1, y1)} overlapped perch {pr}')
+
+    def test_courtyard_coplanar_wall_with_banded_passes_texcheck_course_alignment(self):
+        from test_texcheck import write_wad
+        layout = """
+carve((-256, -192, 0, 192), 0, 256, 'hall', sym=False, grammar='banded')
+carve((0, -192, 256, 192), 0, 256, 'yard', sym=False, grammar='courtyard')
+ZONE_OF['yard'] = ZONE_OF['hall']
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(128, 0, 0, 180, 's2', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        self.assertEqual(ns['wall_anchor']('hall'), ns['wall_anchor']('yard'))
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns, td, 'coplanar_yard')
+            texs = {name: (128, 128) for name in self._face_textures(mp)}
+            wad_path = pathlib.Path(td) / 'mymap_b1.wad'
+            write_wad(wad_path, texs)
+            z = ns['zone']('hall')
+            report = texcheck.audit(mp, wad_paths=(str(wad_path),), wall_textures=(f'bk_{z}_wall',))
+            self.assertEqual(report['findings'], [], f'coplanar courtyard/banded findings: {report["findings"]}')
+
+
+def _collar_cells(ns):
+    """(i, j, floor_top) of every grid cell holding a 'diag' stand-in above a walkable floor top,
+    i.e. the exposed floor slivers around prisms and floor-reaching buttresses."""
+    out = []
+    for i in range(ns['NX']):
+        for j in range(ns['NY']):
+            col = ns['cols'][i][j]
+            if not any(m == 'diag' for _a, _b, m in col):
+                continue
+            kept = [(a, b, m) for a, b, m in col if m != 'diag']
+            for f, c in ns['_air'](kept):
+                if c - f >= 56:
+                    out.append((i, j, f))
+    return out
+
+
+def _skin_at(ns, i, j, f):
+    """Whether cell (i, j) with floor top f is covered by a merged FLOOR_SKIN brush and by the
+    floor body brush ending at f - FLOOR_SKIN (the skin must be split off, not added on top)."""
+    x0, y0 = ns['XMIN'] + i * ns['C'], ns['YMIN'] + j * ns['C']
+    skin = body = False
+    for x1, y1, z1, x2, y2, z2, _m, sk in ns['brushes']():
+        if x1 <= x0 and x2 >= x0 + ns['C'] and y1 <= y0 and y2 >= y0 + ns['C']:
+            if sk and z1 == f - ns['FLOOR_SKIN'] and z2 == f:
+                skin = True
+            elif not sk and z2 == f - ns['FLOOR_SKIN']:
+                body = True
+    return skin, body
+
+
+class TestFloorSkinUnderPrismStandins(unittest.TestCase):
+    """CDEFG-51: 'diag' stand-ins must not suppress the FLOOR_MINLIGHT skin on collar floor cells."""
+    LAYOUT = """
+carve((-256, -256, 256, 256), 0, 224, 'dim', sym=False)
+cylinder(-96, -80, 40, 0, 224, sides=12, kind='pillar', parts=False, sym=False)
+chamfer((-256, -256, 256, 256), 'ne', 96, 0, 224, sym=False)
+buttress((-256, 96, -224, 224), '-x', 0, 160, top_depth=8, solid=True, sym=False)
+diag_wall(96, -160, 160, -96, 16, 0, 224, sym=False)
+curved_wall(96, 128, 40, 96, 200, 340, 0, 96, segs=4, sym=False)
+room_lamps((-256, -256, 256, 256), 224, step=512, value=120, sym=False)
+spawn(-192, -192, 0, 45, 's1', sym=False)
+spawn(-64, 64, 0, 315, 's2', sym=False)
+"""
+
+    def _collars_by_source(self, ns):
+        cells = _collar_cells(ns)
+        self.assertTrue(cells)
+        by_src = {k: 0 for k in ('cylinder', 'chamfer', 'buttress', 'diag_wall', 'curved_wall')}
+        for i, j, f in cells:
+            x, y = ns['XMIN'] + (i + 0.5) * ns['C'], ns['YMIN'] + (j + 0.5) * ns['C']
+            if math.hypot(x + 96, y + 80) < 40 + 24:
+                by_src['cylinder'] += 1
+            if x + y > 512 - 96 - 48 and x > 160 and y > 160:
+                by_src['chamfer'] += 1
+            if x < -224 and 96 <= y <= 224:
+                by_src['buttress'] += 1
+            if abs((x - y) - 256) < 48 and 0 < x < 256:
+                by_src['diag_wall'] += 1
+            if 24 < math.hypot(x - 96, y - 128) < 136:
+                by_src['curved_wall'] += 1
+        return by_src
+
+    def test_collar_floor_cells_receive_minlight_skin(self):
+        ns = _load_template('none', layout_src=self.LAYOUT, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _build_and_dump(ns, td)
+        cells = _collar_cells(ns)
+        self.assertTrue(cells)
+        by_src = self._collars_by_source(ns)
+        for src, n in by_src.items():
+            self.assertGreater(n, 0, f'no collar floor cells found around {src}')
+        for i, j, f in cells:
+            skin, body = _skin_at(ns, i, j, f)
+            self.assertTrue(skin, f'cell ({i}, {j}) floor {f} has no FLOOR_MINLIGHT skin brush')
+            self.assertTrue(body, f'cell ({i}, {j}) floor {f} lost its floor body brush below the skin')
+
+    def test_collar_skin_is_func_group_minlight_and_map_stays_clean(self):
+        ns = _load_template('none', layout_src=self.LAYOUT, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            mp, jp, data = _build_and_dump(ns, td)
+            _, warnings, _ = _parse_map_clean(mp)
+            self.assertEqual(warnings, [])
+            chk = check.check_map(data, quiet=True)
+            self.assertEqual(chk['problems'], [])
+            self.assertEqual(chk['prism_separation'], [])
+            self.assertEqual(chk['traps'], [])
+            text = mp.read_text(encoding='utf-8')
+        # the floor skins travel in one func_group carrying FLOOR_MINLIGHT, never in worldspawn
+        self.assertIn(f'"_minlight" "{ns["FLOOR_MINLIGHT"]}"', text)
+        heads = [ln for ln in text.splitlines() if '"classname"' in ln]
+        self.assertEqual(heads.count('"classname" "func_group"'), 1)
+        # every collar cell's footprint is covered by a floor-top brush inside that func_group block
+        grp = text.split('"classname" "func_group"')[1].split('"classname"')[0]
+        boxes = []
+        for brush in grp.split('{')[1:]:
+            pts = [tuple(map(float, m.groups())) for m in re.finditer(r'\( (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) \)', brush)]
+            if not pts:                                 # the next entity's opening brace
+                continue
+            boxes.append((min(p[0] for p in pts), min(p[1] for p in pts), min(p[2] for p in pts),
+                          max(p[0] for p in pts), max(p[1] for p in pts), max(p[2] for p in pts)))
+        self.assertTrue(boxes)
+        for i, j, f in _collar_cells(ns):
+            x0, y0 = ns['XMIN'] + i * ns['C'], ns['YMIN'] + j * ns['C']
+            # brush points carry +1u texture-axis offsets, hence the tolerance
+            self.assertTrue(any(b[0] <= x0 and b[3] >= x0 + ns['C'] - 1.5 and b[1] <= y0
+                                and b[4] >= y0 + ns['C'] - 1.5 and abs(b[2] - (f - ns['FLOOR_SKIN'])) < 1.5
+                                and abs(b[5] - f) < 1.5 for b in boxes),
+                            f'cell ({i}, {j}) floor {f} missing from the func_group block')
+
+
+FACE_RE = re.compile(r'\( (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) \) \( (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) \) '
+             r'\( (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) \) (\S+) (-?\d+) (-?\d+) ')
+TOP, BOTTOM = 3, 2        # brush_text() face order: -x, -y, bottom, top, +y, +x
+
+
+def _map_brushes(map_path):
+    """Every worldspawn + func_group brush of a template map as (lo, hi, faces) with faces in
+    brush_text() order, each face (normal-point, tex, xo, yo)."""
+    text = pathlib.Path(map_path).read_text(encoding='utf-8')
+    brushes = []
+    for block in text.split('"classname" "worldspawn"')[1].split('"classname" "func_detail_illusionary"')[0].split('{')[1:]:
+        faces = FACE_RE.findall(block.split('}')[0])
+        if len(faces) != 6:
+            continue
+        pts = [tuple(float(v) for v in f[:3]) for f in faces]
+        brushes.append((pts[0], pts[TOP], [(pts[k], faces[k][9], int(faces[k][10]), int(faces[k][11]))
+                                           for k in range(6)]))
+    return brushes
+
+
+def _surface_tex_at(brushes, z, x, y, face):
+    """Texture of the horizontal face (top or bottom) at height z over point (x, y), or None."""
+    hits = []
+    for lo, hi, faces in brushes:
+        if lo[0] <= x < hi[0] and lo[1] <= y < hi[1] and abs((hi if face == TOP else lo)[2] - z) < 0.5:
+            hits.append(faces[face][1])
+    return hits[0] if len(hits) == 1 else None
+
+
+class TestOffGridInlays(unittest.TestCase):
+    """`inlay()` rects whose edges sit off the 16-unit grid, on a floor and on a ceiling."""
+    ROOM = """
+carve((-384, -256, 256, 256), 0, 224, 'hall', sym=False)
+fill((-256, 192, 256, 256), 0, 16, None, sym=False)     # a raised solid, its top at 16
+spawn(-224, -224, 0, 45, 's1', sym=False)
+spawn(-320, 224, 0, 225, 's2', sym=False)
+"""
+    FLOOR_RECT = (-120, -72, 56, 40)          # every edge off the grid
+    CEIL_RECT = (-200, 152, 24, 232)
+    OCULUS_RECT = (-96, 192, 16, 256)         # sky over the east end of the ceiling inlay
+    INLAYS = f"""
+inlay({FLOOR_RECT}, 0, 'bk_stand', sym=False)
+inlay({CEIL_RECT}, 224, 'bk_stand', ceiling=True, sym=False)
+"""
+    GRID_INLAYS = """
+inlay((-128, -64, 64, 32), 0, 'bk_stand', sym=False)
+inlay((-192, 160, 32, 224), 224, 'bk_stand', ceiling=True, sym=False)
+"""
+
+    def _build(self, layout, name):
+        ns = _load_template('none', layout_src=self.ROOM + layout, items_src='')
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        mp, _, data = _build_and_dump(ns, self._td.name, name)
+        return ns, mp, data
+
+    def test_offgrid_inlay_faces_are_exact_and_collision_is_unchanged(self):
+        ns, mp, data = self._build(self.INLAYS, 'inlaid')
+        _, mp0, _ = self._build('', 'plain')
+        _, warnings, _ = _parse_map_clean(mp)
+        self.assertEqual(warnings, [])
+        proc = subprocess.run([sys.executable, str(QMAP_DIR / 'collide_cmp.py'), str(mp0), str(mp)],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('collision: no difference found', proc.stdout)
+        self.assertIn('projectile collision: no difference found', proc.stdout)
+        self.assertEqual(check.check_map(data, quiet=True)['problems'], [])
+        bs, bs0 = _map_brushes(mp), _map_brushes(mp0)
+        for rect, z, face, label in ((self.FLOOR_RECT, 0, TOP, 'floor'), (self.CEIL_RECT, 224, BOTTOM, 'ceiling')):
+            x0, y0, x1, y1 = rect
+            inside_area = 0
+            for lo, hi, faces in bs:
+                if abs((hi if face == TOP else lo)[2] - z) > 0.5 or faces[face][1] != 'bk_stand':
+                    continue
+                # an inlay piece lies wholly inside the rect and is anchored to the rect's corner
+                self.assertTrue(x0 <= lo[0] and hi[0] <= x1 and y0 <= lo[1] and hi[1] <= y1, (label, lo, hi))
+                self.assertEqual(faces[face][2:], (-x0, y1), (label, lo, hi))
+                inside_area += (hi[0] - lo[0]) * (hi[1] - lo[1])
+            self.assertEqual(inside_area, (x1 - x0) * (y1 - y0), label)
+            # every face inside the rect has the inlay, every face outside keeps its original
+            for x in range(-384 + 4, 256, 8):
+                for y in range(-256 + 4, 192, 8):
+                    within = x0 <= x < x1 and y0 <= y < y1
+                    got = _surface_tex_at(bs, z, x, y, face)
+                    was = _surface_tex_at(bs0, z, x, y, face)
+                    if within:
+                        self.assertEqual(got, 'bk_stand', (label, x, y))
+                    elif was is not None:
+                        self.assertEqual(got, was, (label, x, y))
+        # a raised solid top (16) is not at either inlay height: untouched
+        self.assertEqual(_surface_tex_at(bs, 16, 0, 224, TOP), _surface_tex_at(bs0, 16, 0, 224, TOP))
+        self.assertIsNotNone(_surface_tex_at(bs, 16, 0, 224, TOP))
+
+    def test_ceiling_inlay_skips_sky_faces(self):
+        ns, mp, _ = self._build(self.INLAYS + f"oculus({self.OCULUS_RECT}, 224, sym=False)\n", 'oculus')
+        bs = _map_brushes(mp)
+        x0, y0, x1, y1 = self.OCULUS_RECT
+        for lo, hi, faces in bs:
+            if abs(lo[2] - 224) > 0.5:
+                continue
+            over_sky = lo[0] < x1 and hi[0] > x0 and lo[1] < y1 and hi[1] > y0
+            if over_sky:
+                self.assertTrue(faces[BOTTOM][1].startswith('sky'), (lo, hi))
+        for x in range(x0 + 4, x1, 8):
+            for y in range(y0 + 4, y1, 8):
+                if x < self.CEIL_RECT[2] and y < self.CEIL_RECT[3]:
+                    self.assertTrue(_surface_tex_at(bs, 224, x, y, BOTTOM).startswith('sky'), (x, y))
+
+    def test_own_corner_tops_take_an_inlay_whole_or_not_at_all(self):
+        """A crate / stand / pad is textured from its own corner: a cut, or a cell run inside the rect
+        beside one outside, would restart its texture (a seam)."""
+        whole = """
+fill((128, -64, 192, 0), 0, 48, 'crate', sym=False)
+fill((0, -64, 64, 0), 0, 16, 'stand', sym=False)
+fill((128, 64, 192, 128), 0, 8, 'pad', sym=False)
+inlay((120, -72, 160, 8), 48, 'bk_stand', sym=False)      # half of the crate top: not inlaid
+inlay((128, 56, 184, 128), 8, 'bk_stand', sym=False)      # all of the pad's cells, one edge short of it
+inlay((-8, -72, 72, 8), 16, 'bk_stand', sym=False)        # the stand wholly inside: inlaid
+"""
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            _, mp, _ = self._build(whole, 'own')
+            _, mp0, _ = self._build(whole.replace('inlay(', '#inlay('), 'own_plain')
+        # the build names each inlay that overlaps an own-corner block without covering it, once
+        self.assertEqual([ln for ln in err.getvalue().splitlines() if ln.startswith('note:')], [
+            'note: inlay((120, -72, 160, 8), z=48) overlaps a crate block (128, -64, 192, 0) at z=48 '
+            'without covering it: that top is left un-inlaid (it is textured from its own corner, '
+            'so it takes an inlay whole or not at all)',
+            'note: inlay((128, 56, 184, 128), z=8) overlaps a pad block (128, 64, 192, 128) at z=8 '
+            'without covering it: that top is left un-inlaid (it is textured from its own corner, '
+            'so it takes an inlay whole or not at all)'])
+        bs, bs0 = _map_brushes(mp), _map_brushes(mp0)
+        for (x0, y0, x1, y1), z in (((128, -64, 192, 0), 48), ((0, -64, 64, 0), 16), ((128, 64, 192, 128), 8)):
+            rect = (x0, y0, x1, y1)
+
+            def tops(b):
+                return [f for lo, hi, f in b if abs(hi[2] - z) < 0.5 and lo[0] < x1 and hi[0] > x0
+                        and lo[1] < y1 and hi[1] > y0]
+            self.assertEqual(len(tops(bs0)), 1, rect)         # sanity: one brush in the plain build
+        # the half-covered crate and the pad keep every face and offset they had without the inlays
+        for z, rect in ((48, (128, -64, 192, 0)), (8, (128, 64, 192, 128))):
+            x0, y0, x1, y1 = rect
+            same = lambda b: [f for lo, hi, f in b if abs(hi[2] - z) < 0.5 and lo[0] == x0 and lo[1] == y0]
+            self.assertEqual(same(bs), same(bs0), rect)
+        # the stand is one inlaid brush, anchored to the inlay rect's corner (-x0, y1)
+        stand = [b for b in bs if b[0] == (0.0, -64.0, 0.0) and b[1] == (64.0, 0.0, 16.0)]
+        self.assertEqual(len(stand), 1)
+        self.assertEqual(stand[0][2][TOP][1:], ('bk_stand', 8, 8))
+        self.assertEqual(_surface_tex_at(bs, 48, 140, -60, TOP), 'bk_cratetop')      # the inlaid half
+        self.assertEqual(_surface_tex_at(bs, 48, 180, -60, TOP), 'bk_cratetop')      # the other half
+
+    def test_inlay_rejects_fractional_edges(self):
+        ns = _load_template('none', layout_src=self.ROOM, items_src='')
+        ns['inlay'](self.FLOOR_RECT, 0, 'bk_stand', sym=False)
+        with self.assertRaises(AssertionError):
+            ns['inlay']((-120.5, -72, 56, 40), 0, 'bk_stand', sym=False)
+        self.assertEqual(len(ns['FLOOR_DECALS']), 1)
+
+    def test_on_grid_inlays_are_not_split(self):
+        ns, mp, _ = self._build(self.GRID_INLAYS, 'grid')
+        bs = ns['brushes']()
+        self.assertEqual(ns['_split_offgrid_decals'](bs), bs)
+        for lo, hi, faces in _map_brushes(mp):
+            for v in (lo[0], hi[0], lo[1], hi[1]):
+                self.assertEqual(v % ns['C'], 0, (lo, hi))
+
+
+class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
+    def test_template_demo_builds_cleanly_in_all_three_sym_modes(self):
+        counts = {}
+        for sym in ('none', 'rotate', 'mirror'):
+            with self.subTest(sym=sym):
+                ns = _load_template(sym)
+                counts[sym] = {
+                    'sloped_ceils': len(ns['SLOPED_CEILS']),
+                    'trusses': len(ns['TRUSSES']),
+                    'buttresses': len(ns['BUTTRESSES']),
+                    'diag_ramps': len(ns['DIAG_RAMPS']),
+                    'arch_trims': len(ns['ARCH_TRIMS']),
+                    'prism_groups': len({m.get('group') for m in ns['PRISM_META'] if m.get('group') is not None}),
+                    'cyl_prisms': sum(1 for _p, _z0, _z1, k in ns['PRISMS'] if k == 'pillar'),
+                }
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, data = _build_and_dump(ns, td, f'demo_{sym}')
+                    b, warnings, _ = _parse_map_clean(mp)
+                    self.assertEqual(warnings, [], f'SYM={sym} collide_cmp warnings: {warnings}')
+                    self.assertGreater(len(b['solid']), 100)
+                    chk = check.check_map(data, quiet=True)
+                    self.assertEqual(chk['problems'], [], f'SYM={sym} problems: {chk["problems"]}')
+                    self.assertEqual(chk['item_problems'], [], f'SYM={sym} item_problems: {chk["item_problems"]}')
+                    self.assertEqual(chk['traps'], [], f'SYM={sym} traps')
+                    self.assertEqual(chk['stair_feet'], [], f'SYM={sym} stair_feet: {chk["stair_feet"]}')
+                    self.assertEqual(chk['slots'], [], f'SYM={sym} slots: {chk["slots"]}')
+                    self.assertEqual(chk['prism_separation'], [], f'SYM={sym} prism_sep: {chk["prism_separation"]}')
+                    self.assertEqual(chk['pockets'], [], f'SYM={sym} pockets: {chk["pockets"]}')
+                    # Source-level texcheck: zero illusionary content hazards and zero sky overlaps
+                    report = texcheck.audit(mp, wad_paths=[])
+                    bad_codes = [f for f in report['findings'] if f['code'] in ('illusionary-contents', 'sky-overlap')]
+                    self.assertEqual(bad_codes, [], f'SYM={sym} hazards: {bad_codes}')
+        # Symmetric modes must actually emit copied geometry for every new primitive family
+        for sym in ('rotate', 'mirror'):
+            for key, base_n in counts['none'].items():
+                self.assertGreater(counts[sym][key], base_n,
+                                   f'SYM={sym} did not emit symmetric copies for {key}: {counts[sym][key]} <= {base_n}')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,8 +1,9 @@
 # =========================================================================
 # OUTPUT - .map and .json writer (template, qmap-ai-toolkit)
-#   Per-face texturing: every wall face is textured from the AIR it faces, cut into bands
-#   (kickplate / wall / light strip / wall / cornice) at that room's heights. Detail (lamps,
-#   panels) is func_detail_illusionary: never collision. Walkable tops get a minlight skin.
+#   Per-face texturing: every wall face is textured from the AIR it faces, cut according to
+#   that room's wall grammar (WALL_GRAMMAR / ZONE_GRAMMAR: 'banded', 'ashlar', 'ribbed',
+#   'courtyard'). Detail (lamps, ribs, panels) is func_detail_illusionary: never collision.
+#   Walkable tops get a minlight skin.
 # =========================================================================
 def resolve_themes():
     """Structural solid takes the theme of the nearest carved cell (2D BFS)."""
@@ -70,9 +71,122 @@ WALL_PERIOD = {}    # zone -> vertical period of its wall texture when not 128 (
 
 EXTRA = {'world': [], 'skin': [], 'detail': []}    # v3: whole brushes written outside the grid
 
+WALL_GRAMMARS = {
+    'banded': {                                    # classic default: kickplate, glowing strip, cornice, sills/lintels
+        'base_h': 32,
+        'strip': True,
+        'cornice': True,
+        'sill': True,
+        'architrave': True,
+        'band_offset': None,
+        'band_min_h': 192,
+        'ribs': False,
+        'rib_spacing': 128,
+        'rib_width': 16,
+        'rib_depth': 8,
+        'torches': True,
+        'ramp_bands': ('base', 'strp'),
+    },
+    'ashlar': {                                    # clean ashlar / no-strip gothic stonework
+        'base_h': 32,
+        'strip': False,
+        'cornice': True,
+        'sill': True,
+        'architrave': True,
+        'band_offset': None,
+        'band_min_h': 192,
+        'ribs': False,
+        'rib_spacing': 128,
+        'rib_width': 16,
+        'rib_depth': 8,
+        'torches': True,
+        'ramp_bands': ('base',),
+    },
+    'ribbed': {                                    # ribbed industrial: kickplate, girder band, vertical detail ribs
+        'base_h': 32,
+        'strip': False,
+        'cornice': True,
+        'sill': True,
+        'architrave': True,
+        'band_offset': 128,
+        'band_min_h': 192,
+        'ribs': True,
+        'rib_spacing': 128,
+        'rib_width': 16,
+        'rib_depth': 8,
+        'torches': True,
+        'ramp_bands': ('base',),
+    },
+    'courtyard': {                                 # open courtyard / canyon: monolithic wall/cliff, no indoor trim
+        'base_h': 0,
+        'strip': False,
+        'cornice': False,
+        'sill': False,
+        'architrave': False,
+        'band_offset': None,
+        'band_min_h': 192,
+        'ribs': False,
+        'rib_spacing': 128,
+        'rib_width': 16,
+        'rib_depth': 8,
+        'torches': False,
+        'ramp_bands': (),
+    },
+}
+
+
+def wall_grammar(th):
+    """Resolved wall-grammar dict for theme th (ZONE_GRAMMAR[th] overrides WALL_GRAMMAR)."""
+    spec = ZONE_GRAMMAR.get(th, WALL_GRAMMAR)
+    if isinstance(spec, str):
+        if spec not in WALL_GRAMMARS:
+            raise ValueError(f'unknown wall grammar {spec!r} (expected one of {sorted(WALL_GRAMMARS)})')
+        return WALL_GRAMMARS[spec]
+    if isinstance(spec, dict):
+        base_name = spec.get('base', 'banded')
+        if base_name not in WALL_GRAMMARS:
+            raise ValueError(f'unknown base wall grammar {base_name!r} (expected one of {sorted(WALL_GRAMMARS)})')
+        out = dict(WALL_GRAMMARS[base_name])
+        for key, value in spec.items():
+            if key == 'base':
+                continue
+            if key not in out:
+                raise ValueError(f'unknown wall grammar option {key!r}')
+            out[key] = value
+        return out
+    raise TypeError(f'wall grammar must be a preset name or dict, got {type(spec).__name__}')
+
+
+def effective_strip_z(th, f, p=None, q=None):
+    """Light-strip height honoring the theme's wall grammar and explicit strip/ramp overrides."""
+    if p is not None:
+        x, y = XMIN + p * C + 8, YMIN + q * C + 8
+        for (x0, y0, x1, y1), *_ in STRIP_RAMPS_POS:
+            if x0 <= x < x1 and y0 <= y < y1:
+                return strip_z(th, f, p, q)
+        for (x0, y0, x1, y1), *_ in STRIP_RAMPS:
+            if x0 <= x < x1 and y0 <= y < y1:
+                return strip_z(th, f, p, q)
+    if wall_grammar(th)['strip'] or th in EXPLICIT_STRIP:
+        return strip_z(th, f, p, q)
+    return 10 ** 6
+
+
+def effective_trim_z(th, f, c):
+    """String-course ('band') height for theme th: explicit TRIM_Z wins, else grammar band_offset."""
+    if th in TRIM_Z:
+        return TRIM_Z[th]
+    g = wall_grammar(th)
+    off = g['band_offset']
+    if off is None or c - f < g['band_min_h']:
+        return None
+    return ZONE_FLOOR.get(th, f) + off
+
 
 def wall_anchor(th):
-    """One course origin for lower/upper walls, custom strips, ramps, and prisms."""
+    """One course origin for lower/upper walls, custom strips, ramps, and prisms.
+    Kept at ZONE_FLOOR + 32 across all wall grammars so coplanar walls sharing a
+    texture between e.g. 'courtyard' (base_h=0) and 'banded' never shift V phase."""
     return ZONE_FLOOR.get(th, 0) + 32
 
 
@@ -117,6 +231,39 @@ def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1):
             f' {tex} [ {U[0]:.6f} {U[1]:.6f} {U[2]:.6f} {uoff:.3f} ] [ {V[0]:.6f} {V[1]:.6f} {V[2]:.6f} {voff:.3f} ] 0 {su:.6f} {sv:.6f}')
 
 
+def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bounds=None):
+    """Convex CCW (across, Z) extrusion, with per-face local texture anchors by default."""
+    def point(across, normal, height):
+        return (across, normal, height) if axis == 'x' else (normal, across, height)
+
+    vertices = [point(across, normal, height) for across, height in points for normal in (normal0, normal1)]
+    lower = [min(vertex[coordinate] for vertex in vertices) for coordinate in range(3)]
+    upper = [max(vertex[coordinate] for vertex in vertices) for coordinate in range(3)]
+    if texture_bounds is not None:
+        lower, upper = texture_bounds
+
+    def face(normal, position):
+        if not local:
+            return sface(normal, position, tex, 0, 0)
+        if abs(normal[2]) >= max(abs(normal[0]), abs(normal[1])):
+            offsets = (-lower[0], upper[1])
+        elif abs(normal[0]) >= abs(normal[1]):
+            offsets = (-lower[1], upper[2])
+        else:
+            offsets = (-lower[0], upper[2])
+        return sface(normal, position, tex, *offsets)
+
+    faces = []
+    for start, end in zip(points, points[1:] + points[:1]):
+        across_delta, height_delta = end[0] - start[0], end[1] - start[1]
+        normal = (height_delta, 0, -across_delta) if axis == 'x' else (0, height_delta, -across_delta)
+        faces.append(face(normal, point(start[0], normal0, start[1])))
+    front = (0, -1, 0) if axis == 'x' else (-1, 0, 0)
+    faces.append(face(front, point(points[0][0], normal0, points[0][1])))
+    faces.append(face(tuple(-value for value in front), point(points[0][0], normal1, points[0][1])))
+    return '{\n' + '\n'.join(faces) + '\n}'
+
+
 def detail_pieces():
     """b12: per-face texturing. Each wall piece is cut at every band edge of every
     neighbouring air, then EACH SIDE FACE is textured from the air it looks at:
@@ -133,30 +280,34 @@ def detail_pieces():
     def info(p, q, f, c):
         mats = {(a2, b2): m2 for a2, b2, m2 in cols[p][q]}
         th = room_theme(p, q, f, zmap)
+        g = wall_grammar(th)
         cm = next((m2 for (a2, b2), m2 in mats.items() if a2 == c), None)
         fm = next((m2 for (a2, b2), m2 in mats.items() if b2 == f), None)
+        nocap = (not g['cornice']) or cm in ('bridge', 'ceil_slope') or (p, q, c) in NOCAP
+        tz = effective_trim_z(th, f, c)
         cx_, cy_ = XMIN + p * C + C / 2, YMIN + q * C + C / 2
         # Catch the first 16u cell (d=0) of every ramp, where ramp() writes no 'ramp' stand-in
         # because h == z0; require exact f == rz0 so a stacked mezzanine above rz0 never matches.
         in_ramp = any(r[0] <= cx_ <= r[2] and r[1] <= cy_ <= r[3] and f == rz0
                       for r, _, _, rz0, _, _ in RAMPS)
         if fm == 'ramp' or in_ramp:
-            return dict(f=f, c=c, th=th, sz=10 ** 6, nocap=(p, q, c) in NOCAP, foot=None,
-                        door=door_only(p, q, f), tz=TRIM_Z.get(th), ramp=True)
-        if fm == 'bridge':
+            return dict(f=f, c=c, th=th, sz=10 ** 6, nocap=nocap, foot=None,
+                        door=door_only(p, q, f), tz=tz, ramp=True, sill=g['sill'], arch=g['architrave'])
+        bh = g['base_h']
+        if fm == 'bridge' or bh <= 0:
             foot = None
         elif fm == 'stair' and th not in STEP_KICK:
             rf = room_floor(p, q, f)
-            foot = rf + 32 if rf + 32 > f else None     # level with the room floor; steps climb in front
+            foot = rf + bh if rf + bh > f else None     # level with the room floor; steps climb in front
         else:
-            foot = f + 32
+            foot = f + bh
             if th not in STEP_KICK and room_floor(p, q, f) < f:
                 foot = None          # no kickplate on raised platforms (dais, landing, mezzanine, lofts)
-            sunk = [z0 for z0, z1, th2, dr in rooms.get((p, q), []) if not dr and f < z0 <= f + 32]
+            sunk = [z0 for z0, z1, th2, dr in rooms.get((p, q), []) if not dr and f < z0 <= f + bh]
             if foot is not None and sunk:
-                foot = max(sunk) + 32  # sunken channel: the kickplate stays level with the room's
-        return dict(f=f, c=c, th=th, sz=strip_z(th, f, p, q), nocap=(cm == 'bridge' or (p, q, c) in NOCAP), foot=foot,
-                    door=door_only(p, q, f), tz=TRIM_Z.get(th))
+                foot = max(sunk) + bh  # sunken channel: the kickplate stays level with the room's
+        return dict(f=f, c=c, th=th, sz=effective_strip_z(th, f, p, q), nocap=nocap, foot=foot,
+                    door=door_only(p, q, f), tz=tz, sill=g['sill'], arch=g['architrave'])
 
     def proxy(i, j, d, n, a, b):
         """Room air in front of a coplanar wall next to this door-only face (flush door):
@@ -195,8 +346,8 @@ def detail_pieces():
     for i in range(NX):
         for j in range(NY):
             for a, b, m in cols[i][j]:
-                if m in ('ramp', 'diag'):
-                    continue                              # v3 stand-ins: the ramp / prism brush is written instead
+                if m in ('ramp', 'diag', 'ceil_slope'):
+                    continue                              # stand-ins: ramp / prism / sloped-ceil brush is written instead
                 own = {(f, c): room_theme(i, j, f, zmap) for f, c in air[i][j]}
                 ztop = next((t for (f, c), t in own.items() if f == b), None)
                 zbot = next((t for (f, c), t in own.items() if c == a), None)
@@ -233,6 +384,10 @@ def detail_pieces():
                         cuts |= band_cuts(n)
                     elif n.get('proxy'):
                         cuts |= {z for z in band_cuts(n['proxy']) if n['f'] < z < n['c']}
+                def wants_sill(n):
+                    if n['door']:
+                        n = n.get('proxy') or n
+                    return n.get('sill', True)
                 # Mirrors the face role chain below (step-edge, cornice, sill, base, strp, architrave)
                 # so a + 16 is only cut when at least one face will render as architrave.
                 def wants_arch(n):
@@ -240,6 +395,8 @@ def detail_pieces():
                         n = n.get('proxy')
                         if not n:
                             return False
+                    if not n.get('arch', True):
+                        return False
                     mid_ = a + 8
                     if not (n['f'] < mid_ < n['c']):
                         return False
@@ -247,14 +404,15 @@ def detail_pieces():
                         return False
                     if mid_ >= n['c'] - 16 and not n['nocap']:
                         return False
-                    if ztop is not None and b - 16 <= mid_ < b and n['f'] < b and (n['f'] < b - 16 or ztop != n['th']):
+                    if ztop is not None and n.get('sill', True) and b - 16 <= mid_ < b and n['f'] < b and (n['f'] < b - 16 or ztop != n['th']):
                         return False
                     if n['foot'] is not None and mid_ < n['foot']:
                         return False
                     if n['sz'] <= mid_ < n['sz'] + 16:
                         return False
                     return n['c'] > a + 16 or zbot != n['th']
-                if ztop is not None and a < b - 16:
+                if ztop is not None and a < b - 16 and (
+                        any(wants_sill(n) for n in allair) if allair else wall_grammar(ztop)['sill']):
                     cuts.add(b - 16)                      # sill band under a raised opening
                 if zbot is not None and a < b - 16 and (i, j, a) not in NOARCH and any(wants_arch(n) for n in allair):
                     cuts.add(a + 16)                      # architrave lintel at bottom of an overhang
@@ -285,13 +443,13 @@ def detail_pieces():
                             continue
                         if mid >= c - 16 and not n['nocap']:
                             role, anc = 'trim', c
-                        elif ztop is not None and b - 16 <= mid < b and q == b and f < b and (f < b - 16 or ztop != n['th']):
+                        elif ztop is not None and n.get('sill', True) and b - 16 <= mid < b and q == b and f < b and (f < b - 16 or ztop != n['th']):
                             role, anc = 'trim', b          # sill under a raised opening
                         elif n['foot'] is not None and mid < n['foot']:
                             role, anc = 'base', n['foot']
                         elif sz <= mid < sz + 16:
                             role, anc = 'strp', sz + 16      # (before band/architrave: never clobber a light strip)
-                        elif zbot is not None and (i, j, a) not in NOARCH and a <= mid < a + 16 and p == a and (c > a + 16 or zbot != n['th']):
+                        elif zbot is not None and n.get('arch', True) and (i, j, a) not in NOARCH and a <= mid < a + 16 and p == a and (c > a + 16 or zbot != n['th']):
                             role, anc = 'trim', a + 16       # architrave lintel framing overhang/doorway bottoms
                         elif n['tz'] is not None and n['tz'] <= mid < n['tz'] + TRIM_H and n['tz'] + TRIM_H < c - 16:
                             role, anc = 'band', n['tz'] + TRIM_H     # string course / seam (TRIM_H tall)
@@ -437,11 +595,16 @@ def detail_pieces():
         n1 = air_info(hd[0], hd[1], z1, z1 + 64)
         if not n0:
             continue
-        bands_ = [(z0, z1, 32, 'base')]                      # kickplate: 32 above the slope, all the way
-        if n0['sz'] < 10 ** 6:
+        g0 = wall_grammar(n0['th'])
+        bands_ = []
+        if g0['base_h'] > 0 and 'base' in g0['ramp_bands']:
+            bands_.append((z0, z1, g0['base_h'], 'base'))     # kickplate above the slope
+        if n0['sz'] < 10 ** 6 and 'strp' in g0['ramp_bands']:
             s0 = n0['sz']
             s1 = n1['sz'] if n1 and n1['sz'] < 10 ** 6 else z1 + (s0 - z0)
             bands_.append((s0, s1, 16, 'strp'))
+        if not bands_:
+            continue
         top_band = max(b_[1] + b_[2] for b_ in bands_)
         for (wn, wp) in lat:                                 # a wall along this side?
             ox, oy = wn[0] * 8, wn[1] * 8
@@ -470,12 +633,25 @@ def detail_pieces():
                      [sface(n_, (p_[0], p_[1], 0), EDGE_TEX, 0, 0) for n_, p_ in ends]
                 EXTRA['detail'].append('{\n' + '\n'.join(fs) + '\n}')
 
-    for P, z0, z1, kind in PRISMS:
+    for p_idx, (P, z0, z1, kind) in enumerate(PRISMS):
         k_ = len(P)
+        meta = PRISM_META[p_idx] if 'PRISM_META' in globals() and p_idx < len(PRISM_META) else {}
+        wrap_u = bool(meta.get('wrap_u'))
+        fit_u = bool(meta.get('fit_u'))
+        u_per = meta.get('u_period')
+        edge_uvs = meta.get('edge_uvs') or {}
+        edge_lens = [math.hypot(P[(k + 1) % k_][0] - P[k][0], P[(k + 1) % k_][1] - P[k][1]) for k in range(k_)]
+        perim = sum(edge_lens)
+        if wrap_u and fit_u:
+            per_t = u_per if u_per is not None else (64 if kind in ('pillar', 'pbase', 'pcap') else 128)
+            wrap_su = perim / (max(1, round(perim / per_t)) * per_t)
+        else:
+            wrap_su = 1.0
         faces_ = []
+        s_acc = 0.0
         for k in range(k_):
             (ax, ay), (bx, by) = P[k], P[(k + 1) % k_]
-            L = math.hypot(bx - ax, by - ay)
+            L = edge_lens[k]
             n_ = ((by - ay) / L, -(bx - ax) / L, 0)
             mx_, my_ = (ax + bx) / 2, (ay + by) / 2
             # March outward in 8-unit steps past the prism's own 'diag' stand-in cells, stopping
@@ -491,20 +667,24 @@ def detail_pieces():
                     break
                 if not any(m2 == 'diag' and a2 < z1 and b2 > z0 for a2, b2, m2 in cols[pi_][pj_]):
                     break
-            faces_.append(((ax, ay), n_, ((bx - ax) / L, (by - ay) / L, 0), ni))
+            uv_spec = edge_uvs.get(k) if k in edge_uvs else ((s_acc, wrap_su) if wrap_u else None)
+            faces_.append(((ax, ay), n_, ((bx - ax) / L, (by - ay) / L, 0), ni, uv_spec))
+            s_acc += L
         cuts = {z0, z1}
-        for _, _, _, ni in faces_:
+        for _, _, _, ni, _ in faces_:
             if ni and kind is None:
                 cuts |= {z for z in band_cuts(ni) if z0 < z < z1}
         cuts = sorted(cuts)
         cx, cy = sum(p_[0] for p_ in P) / k_, sum(p_[1] for p_ in P) / k_
         tht = (air_info(cx, cy, z1, z1 + 64) or {'th': zmap[int((cx - XMIN) // C)][int((cy - YMIN) // C)] or 'room'})['th']
         thb = (air_info(cx, cy, z0 - 64, z0) or {'th': tht})['th']
+        top_tex = textures(kind, tht, None)[0] if kind is not None else textures('wall', tht, 'wall')[0]
+        bot_tex = textures(kind, thb, None)[1] if kind is not None else textures('wall', thb, 'wall')[1]
         for za, zb in zip(cuts, cuts[1:]):
             mid = (za + zb) / 2
-            fs = [sface((0, 0, -1), (P[0][0], P[0][1], za), textures('wall', thb, 'wall')[1], 0, 0),
-                  sface((0, 0, 1), (P[0][0], P[0][1], zb), textures('wall', tht, 'wall')[0], 0, 0)]
-            for (ax, ay), n_, U, ni in faces_:
+            fs = [sface((0, 0, -1), (P[0][0], P[0][1], za), bot_tex, 0, 0),
+                  sface((0, 0, 1), (P[0][0], P[0][1], zb), top_tex, 0, 0)]
+            for (ax, ay), n_, U, ni, uv_spec in faces_:
                 if kind is not None:
                     tex, voff = textures(kind, (ni or {'th': tht})['th'], None)[2], z1 % 128
                 elif ni is None or not (ni['f'] <= mid < ni['c']):
@@ -514,8 +694,273 @@ def detail_pieces():
                     role, anc = band_role(ni, mid)
                     per = WALL_PERIOD.get(zone(ni['th']), 128) if role in ('wall', 'wall_lo') else PERIOD[role]
                     tex, voff = textures('wall', ni['th'], role)[2], anc % per
-                fs.append(vface(n_, (ax, ay, za), tex, U, -(ax * U[0] + ay * U[1]) % 64, (0, 0, -1), voff, 1, 1))
-            EXTRA['world'].append('{\n' + '\n'.join(fs) + '\n}')
+                if uv_spec is not None:
+                    u_start, su = uv_spec
+                    uoff = (u_start - (ax * U[0] + ay * U[1])) / su
+                    fs.append(vface(n_, (ax, ay, za), tex, U, uoff, (0, 0, -1), voff, su, 1))
+                elif kind is None and (abs(U[0]) > 0.999 or abs(U[1]) > 0.999):
+                    fs.append(sface(n_, (ax, ay, za), tex, 0, voff))
+                else:
+                    fs.append(vface(n_, (ax, ay, za), tex, U, -(ax * U[0] + ay * U[1]) % 64, (0, 0, -1), voff, 1, 1))
+            EXTRA['skin' if kind in ('pillar', 'pbase', 'pcap', 'crate') else 'world'].append('{\n' + '\n'.join(fs) + '\n}')
+
+    # ---- non-box architecture: sloped/vaulted ceilings, pendant lamps, arch trims, trusses,
+    #      buttresses, and diagonal ramps ----
+    def _probe_theme(px, py, zlo, zhi, fallback):
+        ai = air_info(px, py, zlo, zhi)
+        if ai:
+            return ai['th']
+        pi, pj = min(max(int((px - XMIN) // C), 0), NX - 1), min(max(int((py - YMIN) // C), 0), NY - 1)
+        return zmap[pi][pj] or fallback
+
+    def _wall_side(n_, p_, px, py, zlo, zhi, fallback, force_tex=None):
+        th_f = _probe_theme(px, py, zlo, zhi, fallback)
+        if force_tex is not None:
+            return sface(n_, p_, force_tex, 0, wall_anchor(th_f) % WALL_PERIOD.get(zone(th_f), 128))
+        wt = textures('wall', th_f, 'wall')[2]
+        wa = wall_anchor(th_f) % WALL_PERIOD.get(zone(th_f), 128)
+        return sface(n_, p_, wt, 0, wa)
+
+    for rr, axis, sg, z_lo, z_hi, top_z, tex, v_base in (SLOPED_CEILS if 'SLOPED_CEILS' in globals() else []):
+        x0, y0, x1, y1 = rr
+        mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        th = _probe_theme(mx, my, z_lo - 64, z_lo, 'room')
+        ceil_tex = tex or textures('wall', th, 'wall')[1]
+        is_sky = ceil_tex.lower().startswith('sky')
+        side_force = ceil_tex if is_sky else None
+        h = (1, 0, 0) if axis == 'x' else (0, 1, 0)
+        run = (x1 - x0) if axis == 'x' else (y1 - y0)
+        rise = z_hi - z_lo
+        lo_c = (x0 if sg > 0 else x1) if axis == 'x' else (y0 if sg > 0 else y1)
+        hi_c = (x1 if sg > 0 else x0) if axis == 'x' else (y1 if sg > 0 else y0)
+        lo_p = (lo_c, y0, z_lo) if axis == 'x' else (x0, lo_c, z_lo)
+        hi_p = (hi_c, y0, z_hi) if axis == 'x' else (x0, hi_c, z_hi)
+        u0_p = (x0, y0, z_lo if sg > 0 else z_hi) if axis == 'x' else (x0, y0, z_lo if sg > 0 else z_hi)
+        fs = [sface((0, 0, 1), (x0, y0, top_z), ceil_tex, 0, 0)]
+        if rise <= 0.01:
+            T = (0, 1, 0) if axis == 'x' else (1, 0, 0)
+            S = (h[0], h[1], 0.0)
+            voff = v_base - (u0_p[0] * S[0] + u0_p[1] * S[1])
+            fs.append(vface((0, 0, -1), (x0, y0, z_lo), ceil_tex, T, 0, S, voff, 1, 1))
+            fs.append(_wall_side((-h[0], -h[1], 0), (x0, y0, z_lo), x0 - h[0] * 8, y0 - h[1] * 8, z_lo, top_z, th, side_force))
+            fs.append(_wall_side((h[0], h[1], 0), (x1, y1, z_lo), x1 + h[0] * 8, y1 + h[1] * 8, z_lo, top_z, th, side_force))
+        else:
+            bot_n = (sg * rise * h[0], sg * rise * h[1], -run)
+            L = math.hypot(run, rise)
+            T = (0, 1, 0) if axis == 'x' else (1, 0, 0)
+            S = (h[0] * run / L, h[1] * run / L, sg * rise / L)
+            voff = v_base - (u0_p[0] * S[0] + u0_p[1] * S[1] + u0_p[2] * S[2])
+            fs.append(vface(bot_n, lo_p, ceil_tex, T, 0, S, voff, 1, 1))
+            lo_mid = (lo_c - sg * 8, my) if axis == 'x' else (mx, lo_c - sg * 8)
+            fs.append(_wall_side((-sg * h[0], -sg * h[1], 0), lo_p, lo_mid[0], lo_mid[1], z_lo, top_z, th, side_force))
+            if top_z > z_hi + 0.01:
+                hi_mid = (hi_c + sg * 8, my) if axis == 'x' else (mx, hi_c + sg * 8)
+                fs.append(_wall_side((sg * h[0], sg * h[1], 0), hi_p, hi_mid[0], hi_mid[1], z_hi, top_z, th, side_force))
+        if axis == 'x':
+            fs.append(_wall_side((0, -1, 0), (x0, y0, z_lo), mx, y0 - 8, z_lo, top_z, th, side_force))
+            fs.append(_wall_side((0, 1, 0), (x0, y1, z_lo), mx, y1 + 8, z_lo, top_z, th, side_force))
+        else:
+            fs.append(_wall_side((-1, 0, 0), (x0, y0, z_lo), x0 - 8, my, z_lo, top_z, th, side_force))
+            fs.append(_wall_side((1, 0, 0), (x1, y0, z_lo), x1 + 8, my, z_lo, top_z, th, side_force))
+        EXTRA['world'].append('{\n' + '\n'.join(fs) + '\n}')
+
+    for px, py, z_mount, z_stem_top in (PENDANT_LAMPS if 'PENDANT_LAMPS' in globals() else []):
+        ltop, lbot, lside = textures('lamp', 'room', None)
+        x1_, y1_, z1_ = px - 16, py - 16, z_mount - 8
+        x2_, y2_, z2_ = px + 16, py + 16, z_mount
+        fs = [
+            sface((-1, 0, 0), (x1_, y1_, z1_), lside, 0, 0),
+            sface((1, 0, 0), (x2_, y1_, z1_), lside, 0, 0),
+            sface((0, -1, 0), (x1_, y1_, z1_), lside, 0, 0),
+            sface((0, 1, 0), (x1_, y2_, z1_), lside, 0, 0),
+            sface((0, 0, -1), (x1_, y1_, z1_), lbot, -x1_, y2_),
+            sface((0, 0, 1), (x1_, y1_, z2_), ltop, -x1_, y2_),
+        ]
+        EXTRA['detail'].append('{\n' + '\n'.join(fs) + '\n}')
+        if z_stem_top > z_mount:
+            st_z2 = z_stem_top + 4
+            sfs = [
+                sface((-1, 0, 0), (px - 4, py - 4, z_mount), lside, 0, 0),
+                sface((1, 0, 0), (px + 4, py - 4, z_mount), lside, 0, 0),
+                sface((0, -1, 0), (px - 4, py - 4, z_mount), lside, 0, 0),
+                sface((0, 1, 0), (px - 4, py + 4, z_mount), lside, 0, 0),
+                sface((0, 0, -1), (px - 4, py - 4, z_mount), lside, 0, 0),
+                sface((0, 0, 1), (px - 4, py - 4, st_z2), lside, 0, 0),
+            ]
+            EXTRA['detail'].append('{\n' + '\n'.join(sfs) + '\n}')
+
+    for rr, axis, z_spring, z_crown, segs, depth, width, ttex in (ARCH_TRIMS if 'ARCH_TRIMS' in globals() else []):
+        x0, y0, x1, y1 = rr
+        u0, u1 = (x0, x1) if axis == 'x' else (y0, y1)
+        v0, v1 = (y0, y1) if axis == 'x' else (x0, x1)
+        mid = (u0 + u1) / 2.0
+        half = (u1 - u0) / 2.0
+        h_arch = z_crown - z_spring
+        in_pts = []
+        for k in range(segs + 1):
+            ang = math.pi * (1.0 - k / segs)
+            in_pts.append((mid + half * math.cos(ang), z_spring + h_arch * math.sin(ang)))
+        h_ax = (1, 0, 0) if axis == 'x' else (0, 1, 0)
+        p_ax = (0, 1, 0) if axis == 'x' else (1, 0, 0)
+        for va, vb in ((v0 - depth, v0), (v1, v1 + depth)):
+            for k in range(segs):
+                ua, za = in_pts[k]
+                ub, zb = in_pts[k + 1]
+                du, dz = ub - ua, zb - za
+                L = math.hypot(du, dz)
+                if L < 1e-3:
+                    continue
+                # Inward normal of arch curve points downward/toward centre; outward goes into spandrel
+                in_u, in_z = dz / L, -du / L
+                out_u, out_z = -in_u, -in_z
+                pt_in = (ua, va, za) if axis == 'x' else (va, ua, za)
+                pt_out = (ua + out_u * width, va, za + out_z * width) if axis == 'x' else (va, ua + out_u * width, za + out_z * width)
+                pt_a = (ua, va, za) if axis == 'x' else (va, ua, za)
+                pt_b = (ub, va, zb) if axis == 'x' else (va, ub, zb)
+                pt_va = (ua, va, za) if axis == 'x' else (va, ua, za)
+                pt_vb = (ua, vb, za) if axis == 'x' else (vb, ua, za)
+                U_seg = (h_ax[0] * du / L, h_ax[1] * du / L, dz / L)
+                fs = [
+                    vface((h_ax[0] * in_u, h_ax[1] * in_u, in_z), pt_in, ttex, U_seg, 0, p_ax, 0, 1, 1),
+                    vface((h_ax[0] * out_u, h_ax[1] * out_u, out_z), pt_out, ttex, U_seg, 0, p_ax, 0, 1, 1),
+                    sface((-h_ax[0] * du / L, -h_ax[1] * du / L, -dz / L), pt_a, ttex, 0, 0),
+                    sface((h_ax[0] * du / L, h_ax[1] * du / L, dz / L), pt_b, ttex, 0, 0),
+                    sface((-p_ax[0], -p_ax[1], 0), pt_va, ttex, 0, 0),
+                    sface((p_ax[0], p_ax[1], 0), pt_vb, ttex, 0, 0),
+                ]
+                EXTRA['detail'].append('{\n' + '\n'.join(fs) + '\n}')
+
+    def _emit_beam(bucket, axis, ua, za, ub, zb, v0, v1, bh, ttex, cap_lo=None, cap_hi=None,
+                   omit_lo=False, omit_hi=False):
+        """Emit a convex beam/rafter spanning u in [ua, ub], v in [v0, v1], vertical height bh."""
+        du, dz = ub - ua, zb - za
+        if du <= 0.01 or bh <= 0.01 or v1 <= v0 + 0.01:
+            return
+        L = math.hypot(du, dz)
+        h = (1, 0, 0) if axis == 'x' else (0, 1, 0)
+        p_ax = (0, 1, 0) if axis == 'x' else (1, 0, 0)
+        pt_bot = (ua, v0, za) if axis == 'x' else (v0, ua, za)
+        pt_top = (ua, v0, za + bh) if axis == 'x' else (v0, ua, za + bh)
+        pt_ua = (ua, v0, za) if axis == 'x' else (v0, ua, za)
+        pt_ub = (ub, v0, zb) if axis == 'x' else (v0, ub, zb)
+        pt_v0 = (ua, v0, za) if axis == 'x' else (v0, ua, za)
+        pt_v1 = (ua, v1, za) if axis == 'x' else (v1, ua, za)
+        U_b = (h[0] * du / L, h[1] * du / L, dz / L)
+        bot_n = (dz * h[0], dz * h[1], -du)
+        top_n = (-dz * h[0], -dz * h[1], du)
+        fs = [
+            vface(bot_n, pt_bot, ttex, U_b, 0, p_ax, 0, 1, 1),
+            vface(top_n, pt_top, ttex, U_b, 0, p_ax, 0, 1, 1),
+            sface((-p_ax[0], -p_ax[1], 0), pt_v0, ttex, 0, 0),
+            sface((p_ax[0], p_ax[1], 0), pt_v1, ttex, 0, 0),
+        ]
+        if not omit_lo:
+            fs.append(sface((-h[0], -h[1], 0), pt_ua, ttex, 0, 0))
+        if not omit_hi:
+            fs.append(sface((h[0], h[1], 0), pt_ub, ttex, 0, 0))
+        if cap_lo is not None:
+            fs.append(sface((0, 0, -1), (ua, v0, cap_lo) if axis == 'x' else (v0, ua, cap_lo), ttex, 0, 0))
+        if cap_hi is not None:
+            fs.append(sface((0, 0, 1), (ua, v0, cap_hi) if axis == 'x' else (v0, ua, cap_hi), ttex, 0, 0))
+        EXTRA[bucket].append('{\n' + '\n'.join(fs) + '\n}')
+
+    for rr, axis, z_bot, z_top, beam_h, knee, tie, tex, solid in (TRUSSES if 'TRUSSES' in globals() else []):
+        x0, y0, x1, y1 = rr
+        u0, u1 = (x0, x1) if axis == 'x' else (y0, y1)
+        v0, v1 = (y0, y1) if axis == 'x' else (x0, x1)
+        u_mid = (u0 + u1) / 2.0
+        ttex = tex or EDGE_TEX
+        bucket = 'world' if solid else 'detail'
+        if tie:
+            _emit_beam(bucket, axis, u0, z_bot, u1, z_bot, v0, v1, beam_h, ttex)
+        if z_top > z_bot + beam_h + 0.01:
+            _emit_beam(bucket, axis, u0, z_bot, u_mid, z_top - beam_h, v0, v1, beam_h, ttex)
+            _emit_beam(bucket, axis, u_mid, z_top - beam_h, u1, z_bot, v0, v1, beam_h, ttex)
+            if tie and z_top - z_bot >= beam_h * 2 + 16:
+                kw = beam_h / 2.0
+                _emit_beam(bucket, axis, u_mid - kw, z_bot + beam_h, u_mid + kw, z_bot + beam_h, v0, v1,
+                           z_top - z_bot - beam_h * 2, ttex)
+        if knee > 0:
+            _emit_beam(bucket, axis, u0, z_bot - knee, u0 + knee, z_bot, v0, v1, beam_h, ttex,
+                       cap_hi=z_bot, omit_hi=True)
+            _emit_beam(bucket, axis, u1 - knee, z_bot, u1, z_bot - knee, v0, v1, beam_h, ttex,
+                       cap_hi=z_bot, omit_lo=True)
+
+    for rr, side, z0, z1, top_depth, taper, tex, solid in (BUTTRESSES if 'BUTTRESSES' in globals() else []):
+        x0, y0, x1, y1 = rr
+        mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        axis = 'x' if side in ('-x', '+x') else 'y'
+        h = (1, 0, 0) if axis == 'x' else (0, 1, 0)
+        sg = 1 if side in ('-x', '-y') else -1
+        depth = (x1 - x0) if axis == 'x' else (y1 - y0)
+        wall_u = x0 if side == '-x' else x1 if side == '+x' else y0 if side == '-y' else y1
+        d_bot = depth if taper == 'top' else top_depth
+        d_top = top_depth if taper == 'top' else depth
+        dd = d_bot - d_top
+        dz = z1 - z0
+        th = _probe_theme(mx + sg * h[0] * depth, my + sg * h[1] * depth, z0, z1, 'room')
+        btex = tex or textures('wall', th, 'wall')[2]
+        anc = wall_anchor(th) % WALL_PERIOD.get(zone(th), 128)
+        front_n = (sg * dz * h[0], sg * dz * h[1], dd)
+        L = math.hypot(dd, dz)
+        U_f = (0, 1, 0) if axis == 'x' else (1, 0, 0)
+        V_f = (sg * dd * h[0] / L, sg * dd * h[1] / L, -dz / L)
+        front_p = (wall_u + sg * d_bot, y0, z0) if axis == 'x' else (x0, wall_u + sg * d_bot, z0)
+        back_p = (wall_u, y0, z0) if axis == 'x' else (x0, wall_u, z0)
+        voff_f = (anc - (front_p[0] * V_f[0] + front_p[1] * V_f[1] + front_p[2] * V_f[2])) % 128
+        fs = [
+            vface(front_n, front_p, btex, U_f, 0, V_f, voff_f, 1, 1),
+            sface((-sg * h[0], -sg * h[1], 0), back_p, btex, 0, anc),
+        ]
+        if d_bot > 0.01:
+            fs.append(sface((0, 0, -1), back_p, btex, 0, 0))
+        if d_top > 0.01:
+            fs.append(sface((0, 0, 1), (back_p[0], back_p[1], z1), btex, 0, 0))
+        if axis == 'x':
+            fs.append(sface((0, -1, 0), (x0, y0, z0), btex, 0, anc))
+            fs.append(sface((0, 1, 0), (x0, y1, z0), btex, 0, anc))
+        else:
+            fs.append(sface((-1, 0, 0), (x0, y0, z0), btex, 0, anc))
+            fs.append(sface((1, 0, 0), (x1, y0, z0), btex, 0, anc))
+        EXTRA['world' if solid else 'detail'].append('{\n' + '\n'.join(fs) + '\n}')
+
+    for ax0, ay0, ax1, ay1, width, z0, z1, base, thick in (DIAG_RAMPS if 'DIAG_RAMPS' in globals() else []):
+        dx, dy = ax1 - ax0, ay1 - ay0
+        run = math.hypot(dx, dy)
+        rise = z1 - z0
+        fx, fy = dx / run, dy / run
+        lx, ly = -fy, fx
+        hw = width / 2.0
+        mx, my = (ax0 + ax1) / 2.0, (ay0 + ay1) / 2.0
+        th = _probe_theme(mx, my, z0, z1 + 64, 'room')
+        flr = textures('wall', th, 'wall')[0]
+        side = textures('ledge', th, None)[2]
+        side_anc = wall_anchor(th) % WALL_PERIOD.get(zone(th), 128)
+        L = math.hypot(run, rise)
+        top_n = (-rise * fx, -rise * fy, run)
+        U_top = (fx * run / L, fy * run / L, rise / L)
+        V_top = (lx, ly, 0.0)
+        z_base = z0 if base is None else base
+        p_r = (ax0 - lx * hw, ay0 - ly * hw, z0)
+        p_l = (ax0 + lx * hw, ay0 + ly * hw, z0)
+        fs = [
+            vface(top_n, (ax0, ay0, z0), flr, U_top, -(ax0 * U_top[0] + ay0 * U_top[1] + z0 * U_top[2]),
+                  V_top, -(ax0 * lx + ay0 * ly), 1, 1),
+            vface((fx, fy, 0), (ax1, ay1, z0), side, (lx, ly, 0), -(ax1 * lx + ay1 * ly) % 64, (0, 0, -1), side_anc, 1, 1),
+            vface((-lx, -ly, 0), p_r, side, (fx, fy, 0), -(p_r[0] * fx + p_r[1] * fy) % 64, (0, 0, -1), side_anc, 1, 1),
+            vface((lx, ly, 0), p_l, side, (-fx, -fy, 0), (p_l[0] * fx + p_l[1] * fy) % 64, (0, 0, -1), side_anc, 1, 1),
+        ]
+        if thick is not None:
+            fs.append(vface((-top_n[0], -top_n[1], -top_n[2]), (ax0, ay0, z0 - thick), flr,
+                            U_top, 0, V_top, 0, 1, 1))
+            fs.append(vface((-fx, -fy, 0), (ax0, ay0, z0), side, (-lx, -ly, 0), 0, (0, 0, -1), side_anc, 1, 1))
+            if base is not None:
+                fs.append(sface((0, 0, -1), (ax0, ay0, z_base), flr, 0, 0))
+        else:
+            fs.append(sface((0, 0, -1), (ax0, ay0, z_base), flr, 0, 0))
+            if z_base < z0 - 0.01:
+                fs.append(vface((-fx, -fy, 0), (ax0, ay0, z0), side, (-lx, -ly, 0), 0, (0, 0, -1), side_anc, 1, 1))
+        EXTRA['skin'].append('{\n' + '\n'.join(fs) + '\n}')
 
 
 def _merge(cs, facemap):
@@ -555,15 +1000,31 @@ def _merge(cs, facemap):
 
 def brushes():
     groups, facemaps = {}, {}
-    floor_at = [[{f for f, c in _air(cols[i][j]) if c - f >= 56} for j in range(NY)] for i in range(NX)]
+    _inlay_notes = set()
+    # 'diag' is the never-written stand-in of prisms and floor-reaching buttresses: a cell only
+    # partly overlapped by one keeps a walkable sliver of floor, so the stand-in must not hide
+    # that floor top (the prism brush simply buries the skin where it really is solid)
+    floor_at = [[{f for f, c in _air([(a, b, m) for a, b, m in cols[i][j] if m != 'diag']) if c - f >= 56}
+                 for j in range(NY)] for i in range(NX)]
     for i, j, a, b, kind, top, bot, faces in detail_pieces():
         x, y = XMIN + i * C, YMIN + j * C
-        for x0, y0, x1, y1, z, t in FLOOR_DECALS:
-            if x0 <= x < x1 and y0 <= y < y1 and b == z and kind != 'sky':
-                top = t
-        for x0, y0, x1, y1, z, t in CEIL_DECALS:
-            if x0 <= x < x1 and y0 <= y < y1 and a == z and kind != 'sky':
-                bot = t
+        own = _own_corner(kind)
+        box = _own_rect(i, j, a, b, kind) if own and (FLOOR_DECALS or CEIL_DECALS) else (x, y, x + C, y + C)
+        for ceiling, decals, at in ((False, FLOOR_DECALS, b), (True, CEIL_DECALS, a)):
+            for x0, y0, x1, y1, z, t in decals:   # (an off-grid edge: _split_offgrid_decals)
+                if at != z or kind == 'sky':
+                    continue
+                if x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1:
+                    if ceiling:
+                        bot = t
+                    else:
+                        top = t
+                elif own and x0 < box[2] and box[0] < x1 and y0 < box[3] and box[1] < y1 and (kind, box, z, t) not in _inlay_notes:
+                    _inlay_notes.add((kind, box, z, t))
+                    print(f'note: inlay({(x0, y0, x1, y1)}, z={z}{", ceiling" if ceiling else ""}) overlaps a '
+                          f'{kind} block {box} at z={z} without covering it: that top is left un-inlaid '
+                          f'(it is textured from its own corner, so it takes an inlay whole or not at all)',
+                          file=sys.stderr)
         if kind in ('crate', 'pillar', 'pbase', 'pcap'):
             parts = [(a, b, True)]            # free-standing blocks share the floor light minimum (no black sides)
         elif b in floor_at[i][j] and b - a > FLOOR_SKIN:
@@ -581,7 +1042,63 @@ def brushes():
         for i0, j0, i1, j1, faces in _merge(cs, facemaps[key]):
             out.append((XMIN + i0 * C, YMIN + j0 * C, a, XMIN + (i1 + 1) * C, YMIN + (j1 + 1) * C, b,
                         (kind, top, bot, faces), skin))
-    return out
+    return _split_offgrid_decals(out)
+
+
+def _own_corner(kind):
+    """brush_text() starts every face of these at the brush's own corner (see its anchor branches)."""
+    return kind in ('crate', 'machine', 'lamp', 'pillar', 'pbase', 'pcap') or kind.startswith(('stand', 'pad'))
+
+
+def _own_rect(i, j, a, b, kind):
+    """Bounds of the fill() block a crate / stand / pad cell belongs to: the cells whose column holds
+    the same [a, b, kind] segment, connected to (i, j). Its top takes an inlay whole or not at all -
+    a brush cut at the inlay's edge, or a cell run inside the rect beside one outside, restarts
+    the block's texture. A cell without that exact segment is its own block."""
+    if not any((p, q) == (a, b) for p, q, m in cols[i][j] if m == kind):
+        return XMIN + i * C, YMIN + j * C, XMIN + (i + 1) * C, YMIN + (j + 1) * C
+    seen, stack = {(i, j)}, [(i, j)]
+    while stack:
+        p, q = stack.pop()
+        for u, v in ((p + 1, q), (p - 1, q), (p, q + 1), (p, q - 1)):
+            if 0 <= u < NX and 0 <= v < NY and (u, v) not in seen and \
+                    any((x, y) == (a, b) for x, y, m in cols[u][v] if m == kind):
+                seen.add((u, v))
+                stack.append((u, v))
+    return (XMIN + min(u for u, v in seen) * C, YMIN + min(v for u, v in seen) * C,
+            XMIN + (max(u for u, v in seen) + 1) * C, YMIN + (max(v for u, v in seen) + 1) * C)
+
+
+def _split_offgrid_decals(bs):
+    """An inlay whose rect is off the 16-unit cell grid (ca_tell: a teleporter mat that starts
+    24 into the recess, at the swirl's face). The per-cell pass above gives the inlay only to
+    cells wholly inside the rect; a brush that the rect only partly covers is cut here at the
+    rect's edges into up to 9 boxes - the same solid, so collision is unchanged - and the boxes
+    inside take the inlay's texture while the rest keep the original. brush_text() anchors every
+    piece from the rect's own corner. Floors: brushes topped at z. Ceilings: brushes based at z.
+    A brush textured from its own corner (crate, machine, stand, pad, lamp, column) is never cut:
+    each piece would restart its texture at the cut. Such tops take an inlay whole or not at all
+    (brushes() tests the whole block against the rect)."""
+    for ceiling, decals in ((False, FLOOR_DECALS), (True, CEIL_DECALS)):
+        for x0, y0, x1, y1, z, t in decals:
+            if all(v % C == 0 for v in (x0, y0, x1, y1)):
+                continue
+            nb = []
+            for bx0, by0, za, bx1, by1, zb, m, skin in bs:
+                if (za if ceiling else zb) != z or m[0] == 'sky' or _own_corner(m[0]) or \
+                        bx1 <= x0 or bx0 >= x1 or by1 <= y0 or by0 >= y1:
+                    nb.append((bx0, by0, za, bx1, by1, zb, m, skin))
+                    continue
+                xs = sorted({bx0, bx1} | {v for v in (x0, x1) if bx0 < v < bx1})
+                ys = sorted({by0, by1} | {v for v in (y0, y1) if by0 < v < by1})
+                for xa, xb in zip(xs, xs[1:]):
+                    for ya, yc in zip(ys, ys[1:]):
+                        inside = x0 <= xa and xb <= x1 and y0 <= ya and yc <= y1
+                        nm = (m[0], m[1], t if inside else m[2], m[3]) if ceiling else \
+                             (m[0], t if inside else m[1], m[2], m[3])
+                        nb.append((xa, ya, za, xb, yc, zb, nm, skin))
+            bs = nb
+    return bs
 
 
 STRIP_SHIFT = 0     # shift strip textures along the wall (e.g. 16 to land clamps on 32-unit step corners)
@@ -635,15 +1152,197 @@ def ent(kv, body=''):
     return s + body + ('\n' if body else '') + '}\n'
 
 
+def wall_ribs():
+    """Non-solid vertical pilasters/ribs along straight structural walls in rooms whose grammar
+    enables ribs ('ribbed'). Emitted into func_detail_illusionary so they never snag movement.
+    Returns (brushes, boxes) where boxes is a list of ((x0, y0, x1, y1), z0, z1) for torch spacing."""
+    air = [[_air(cols[i][j]) for j in range(NY)] for i in range(NX)]
+    zmap = resolve_themes()
+
+    def wall_ok(p, q, z0, z1):
+        if not (0 <= p < NX and 0 <= q < NY):
+            return False
+        segs = [(a, b, m) for a, b, m in cols[p][q] if a < z1 and b > z0]
+        if not segs or any(m is not None for a, b, m in segs):
+            return False
+        return not any(a < z1 and b > z0 for a, b in air[p][q])
+
+    def poly_hits_box(pts, x0, y0, x1, y1, pad=0.0):
+        px0 = min(p[0] for p in pts) - pad
+        px1 = max(p[0] for p in pts) + pad
+        py0 = min(p[1] for p in pts) - pad
+        py1 = max(p[1] for p in pts) + pad
+        if px1 <= x0 or px0 >= x1 or py1 <= y0 or py0 >= y1:
+            return False
+        corners = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+        n = len(pts)
+        area = sum(pts[k][0] * pts[(k + 1) % n][1] - pts[(k + 1) % n][0] * pts[k][1] for k in range(n))
+        sgn = 1.0 if area >= 0 else -1.0
+        for k in range(n):
+            ax, ay = pts[k]
+            bx_, by_ = pts[(k + 1) % n]
+            ex, ey = bx_ - ax, by_ - ay
+            nx, ny = sgn * ey, -sgn * ex          # outward normal for CCW/CW polygon
+            elen = math.hypot(nx, ny)
+            if elen < 1e-9:
+                continue
+            limit = nx * ax + ny * ay + pad * elen
+            if all(nx * cx + ny * cy >= limit - 1e-6 for cx, cy in corners):
+                return False
+        return True
+
+    def room_clear(bx, z0, z1):
+        x0, y0, x1, y1 = bx
+        i0 = int(math.floor((x0 - XMIN) / C))
+        i1 = int(math.ceil((x1 - XMIN) / C)) - 1
+        j0 = int(math.floor((y0 - YMIN) / C))
+        j1 = int(math.ceil((y1 - YMIN) / C)) - 1
+        for ci in range(i0, i1 + 1):
+            for cj in range(j0, j1 + 1):
+                if not (0 <= ci < NX and 0 <= cj < NY):
+                    return False
+                if any(a < z1 and b > z0 for a, b, _ in cols[ci][cj]):
+                    return False
+        return True
+
+    buttresses = BUTTRESSES if 'BUTTRESSES' in globals() else []
+    prisms_ = PRISMS if 'PRISMS' in globals() else []
+    diag_ramps_ = DIAG_RAMPS if 'DIAG_RAMPS' in globals() else []
+    trusses_ = TRUSSES if 'TRUSSES' in globals() else []
+    arch_trims_ = ARCH_TRIMS if 'ARCH_TRIMS' in globals() else []
+    perches_ = perches if 'perches' in globals() else []
+    runs = {}
+    for i in range(NX):
+        for j in range(NY):
+            mats = {(a2, b2): m2 for a2, b2, m2 in cols[i][j]}
+            cx_, cy_ = XMIN + i * C + C / 2, YMIN + j * C + C / 2
+            for f, c in air[i][j]:
+                if f <= BOT or door_only(i, j, f):
+                    continue
+                th = room_theme(i, j, f, zmap)
+                g = wall_grammar(th)
+                if not g['ribs']:
+                    continue
+                fm = next((m2 for (a2, b2), m2 in mats.items() if b2 == f), None)
+                if fm in ('ramp', 'stair', 'bridge', 'perch'):
+                    continue
+                if any(r[0] <= cx_ <= r[2] and r[1] <= cy_ <= r[3] and f == rz0
+                       for r, _, _, rz0, _, _ in RAMPS):
+                    continue
+                cm = next((m2 for (a2, b2), m2 in mats.items() if a2 == c), None)
+                if cm == 'perch':
+                    continue
+                bh = g['base_h']
+                has_foot = bh > 0 and (th in STEP_KICK or room_floor(i, j, f) >= f)
+                z0 = f + bh if has_foot else f
+                nocap = (not g['cornice']) or cm in ('bridge', 'ceil_slope') or (i, j, c) in NOCAP
+                z1 = c - 16 if not nocap else c
+                if z1 - z0 < 48:
+                    continue
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    if not wall_ok(i + di, j + dj, z0, z1):
+                        continue
+                    if di:
+                        runs.setdefault((di, dj, z0, z1, th, i), []).append(j)
+                    else:
+                        runs.setdefault((di, dj, z0, z1, th, j), []).append(i)
+
+    rib_brushes, rib_boxes = [], []
+    for (di, dj, z0, z1, th, line), idx in runs.items():
+        g = wall_grammar(th)
+        spacing = max(32, int(g['rib_spacing']))
+        rib_w = max(8, int(g['rib_width']))
+        rib_d = max(4, int(g['rib_depth']))
+        margin = max(32, rib_w // 2 + 32)
+        idx.sort()
+        groups, cur = [], [idx[0]]
+        for k in idx[1:]:
+            if k == cur[-1] + 1:
+                cur.append(k)
+            else:
+                groups.append(cur)
+                cur = [k]
+        groups.append(cur)
+        tex = textures('wall', th, 'trim')[2]
+        for grp in groups:
+            L = len(grp) * C
+            if L < 2 * margin:
+                continue
+            s0 = (XMIN if dj else YMIN) + grp[0] * C
+            mid = s0 + L / 2.0
+            k_max = int((L - 2 * margin) // spacing)
+            centers = [mid + (m - k_max / 2.0) * spacing for m in range(k_max + 1)]
+            for cc in centers:
+                if di:
+                    wx = XMIN + (line + 1) * C if di > 0 else XMIN + line * C
+                    bx = (wx - rib_d, cc - rib_w / 2.0, wx, cc + rib_w / 2.0) if di > 0 else \
+                         (wx, cc - rib_w / 2.0, wx + rib_d, cc + rib_w / 2.0)
+                else:
+                    wy = YMIN + (line + 1) * C if dj > 0 else YMIN + line * C
+                    bx = (cc - rib_w / 2.0, wy - rib_d, cc + rib_w / 2.0, wy) if dj > 0 else \
+                         (cc - rib_w / 2.0, wy, cc + rib_w / 2.0, wy + rib_d)
+                x0, y0, x1, y1 = bx
+                # Check room-side grid cells, perches, fixtures, decals, pipes, buttresses, and non-grid geometry
+                if not room_clear(bx, z0, z1):
+                    continue
+                if any(pr[0] - 8 < x1 and pr[2] + 8 > x0 and pr[1] - 8 < y1 and pr[3] + 8 > y0
+                       for pr, _pz in perches_):
+                    continue
+                if fixture_blocked(bx, z0, z1):
+                    continue
+                if any(d[0] - 16 < x1 and d[3] + 16 > x0 and d[1] - 16 < y1 and d[4] + 16 > y0
+                       and d[2] - 8 < z1 and d[5] + 8 > z0 for d in decals):
+                    continue
+                if any(px0 - 8 < x1 and px1 + 8 > x0 and py0 - 8 < y1 and py1 + 8 > y0
+                       and pz0 - 8 < z1 and pz1 + 8 > z0 for px0, py0, pz0, px1, py1, pz1 in pipes):
+                    continue
+                if any(br[0] - 8 < x1 and br[2] + 8 > x0 and br[1] - 8 < y1 and br[3] + 8 > y0
+                       and bz0 - 8 < z1 and bz1 + 8 > z0 for br, _, bz0, bz1, *_ in buttresses):
+                    continue
+                if any(pz0 < z1 and pz1 > z0 and poly_hits_box(pts, x0, y0, x1, y1, pad=4.0)
+                       for pts, pz0, pz1, *_ in prisms_):
+                    continue
+                if any(tr[0] - 8 < x1 and tr[2] + 8 > x0 and tr[1] - 8 < y1 and tr[3] + 8 > y0
+                       and (zb - max(0, knee)) - 8 < z1 and max(zt, zb + bh) + 8 > z0
+                       for tr, _ax, zb, zt, bh, knee, *_ in trusses_):
+                    continue
+                if any(ar[0] - aw - ad < x1 and ar[2] + aw + ad > x0
+                       and ar[1] - aw - ad < y1 and ar[3] + aw + ad > y0
+                       and zsp < z1 and zcr + aw > z0
+                       for ar, _ax, zsp, zcr, _sg, ad, aw, _tx in arch_trims_):
+                    continue
+                diag_hit = False
+                for rx0, ry0, rx1, ry1, rw, dz0, dz1, dbase, dthick in diag_ramps_:
+                    rlo = (BOT if dbase is None else dbase) if dthick is None else min(dz0, dz1) - dthick
+                    rhi = max(dz0, dz1)
+                    if not (rlo < z1 and rhi > z0):
+                        continue
+                    dx_, dy_ = rx1 - rx0, ry1 - ry0
+                    rlen = math.hypot(dx_, dy_)
+                    if rlen < 1e-6:
+                        continue
+                    ux, uy = -dy_ / rlen * (rw / 2.0), dx_ / rlen * (rw / 2.0)
+                    rpts = ((rx0 + ux, ry0 + uy), (rx1 + ux, ry1 + uy),
+                            (rx1 - ux, ry1 - uy), (rx0 - ux, ry0 - uy))
+                    if poly_hits_box(rpts, x0, y0, x1, y1, pad=4.0):
+                        diag_hit = True
+                        break
+                if diag_hit:
+                    continue
+                rib_brushes.append(profile_brush([(x0, z0), (x1, z0), (x1, z1), (x0, z1)], 'x', y0, y1, tex))
+                rib_boxes.append((bx, z0, z1))
+    return rib_brushes, rib_boxes
+
+
 USE_TORCHES = True
 TORCH_LIGHT = 140
 TORCH_SPACING = 256
 
 
-def torches():
+def torches(rib_boxes=()):
     """b5: wall lamps on straight runs of room wall only (never pillars, crates, ledges or
     machinery), spaced evenly and centred on each run, >= 32 clear of corners and doorways,
-    at one height per run chosen to miss the light strip, the cornice, the kickplate and pipes."""
+    at one height per run chosen to miss the light strip, the cornice, the kickplate, ribs and pipes."""
     air = [[_air(cols[i][j]) for j in range(NY)] for i in range(NX)]
     zmap = resolve_themes()
 
@@ -657,17 +1356,23 @@ def torches():
 
     def blocked(th, f, c, z, box):
         lo, hi = z - 16, z + 16
-        if lo < f + 40 or hi > c - 24:
+        g = wall_grammar(th)
+        if fixture_blocked(box, lo, hi):
+            return True
+        if lo < f + max(40, g['base_h'] + 8) or hi > c - (24 if g['cornice'] else 8):
             return True
         x0_, y0_, x1_, y1_ = box                 # b5: the strip where this lamp would hang (ramps included)
-        szs = {strip_z(th, f, int((xx - XMIN) // C), int((yy - YMIN) // C))
+        szs = {effective_strip_z(th, f, int((xx - XMIN) // C), int((yy - YMIN) // C))
                for xx in (x0_ + 1, x1_ - 1) for yy in (y0_ + 1, y1_ - 1)}
         if any(lo < sz + 16 + 8 and hi > sz - 8 for sz in szs):
             return True
-        tz = TRIM_Z.get(th)
+        tz = effective_trim_z(th, f, c)
         if tz is not None and lo < tz + TRIM_H + 8 and hi > tz - 8:
             return True
         x0, y0, x1, y1 = box
+        if any(rb[0] - 8 < x1 and rb[2] + 8 > x0 and rb[1] - 8 < y1 and rb[3] + 8 > y0
+               and rz0 - 8 < hi and rz1 + 8 > lo for rb, rz0, rz1 in rib_boxes):
+            return True
         return any(px0 - 8 < x1 and px1 + 8 > x0 and py0 - 8 < y1 and py1 + 8 > y0 and pz0 - 8 < hi and pz1 + 8 > lo
                    for px0, py0, pz0, px1, py1, pz1 in pipes)
 
@@ -681,6 +1386,8 @@ def torches():
                 if door_only(i, j, f):
                     continue
                 th = room_theme(i, j, f, zmap)
+                if not wall_grammar(th)['torches']:
+                    continue
                 for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                     if not wall_ok(i + di, j + dj, f, min(c, f + 160)):
                         continue
@@ -782,12 +1489,48 @@ def write_map(path):
                           fy_[1], fx_[1], '}'])
     if decals:
         parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d) for d in decals)))
+    fixture_frames = []
+    for fixture in TELE_FIXTURES:
+        normal_axis = 0 if fixture['side'].endswith('x') else 1
+        axis = 'y' if normal_axis == 0 else 'x'
+        along = fixture['center'][1 - normal_axis]
+        wall = fixture['center'][normal_axis]
+        floor, height = fixture['z'], fixture['height']
+        sign = -1 if fixture['side'].startswith('-') else 1
+        surface = fixture['surface']
+        profile = [(-32, 0), (32, 0), (32, height - 16), (16, height), (-16, height), (-32, height - 16)]
+        curtain = profile_brush([(along + across, floor + vertical) for across, vertical in profile],
+                                 axis, min(surface, surface + sign * 4), max(surface, surface + sign * 4), fixture['warp'], local=False)
+        parts.append(ent({'classname': 'func_illusionary'}, curtain))
+        frame_profiles = [
+            [(-48, 0), (-32, 0), (-32, height - 16), (-48, height - 16)],
+            [(32, 0), (48, 0), (48, height - 16), (32, height - 16)],
+            [(-16, height), (16, height), (16, height + 16), (-16, height + 16)],
+            [(-48, height - 16), (-32, height - 16), (-16, height), (-16, height + 16)],
+            [(16, height), (32, height - 16), (48, height - 16), (16, height + 16)],
+        ]
+        frame_depth = 8 if fixture['recess'] else 16
+        normal0, normal1 = sorted((wall, wall - sign * frame_depth))
+        texture_bounds = (((along - 48, normal0, floor), (along + 48, normal1, floor + height + 16)) if axis == 'x' else
+                          ((normal0, along - 48, floor), (normal1, along + 48, floor + height + 16)))
+        for profile in frame_profiles:
+            fixture_frames.append(profile_brush([(along + across, floor + vertical) for across, vertical in profile],
+                                                axis, normal0, normal1, fixture['frame'], texture_bounds=texture_bounds))
+    if fixture_frames:
+        parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(fixture_frames)))
+    for mover in MOVERS:
+        bounds = mover['rect']
+        profile = [(bounds[0], mover['z0']), (bounds[2], mover['z0']),
+                   (bounds[2], mover['z1']), (bounds[0], mover['z1'])]
+        parts.append(ent(dict(classname=mover['classname'], **mover['keys']),
+                         profile_brush(profile, 'x', bounds[1], bounds[3], mover['tex'])))
     for (r, z, dx, dy, dz, speed, angles) in pushes:
         parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
                          box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
     for n, (r, z, dx, dy, dz, ang) in enumerate(teleports):
+        height = next((fixture['height'] for fixture in TELE_FIXTURES if fixture['index'] == n), 72)
         parts.append(ent({'classname': 'trigger_teleport', 'target': f'tele{n}'},
-                         box(r[0], r[1], z, r[2], r[3], z + 72, EDGE_TEX)))
+                         box(r[0], r[1], z, r[2], r[3], z + height, EDGE_TEX)))
         parts.append(ent({'classname': 'info_teleport_destination', 'targetname': f'tele{n}',
                           'origin': f'{dx} {dy} {dz + 32}', 'angle': ang}))
     zmap = resolve_themes()
@@ -797,9 +1540,12 @@ def write_map(path):
         parts.append(ent({'classname': 'light', 'origin': f'{x} {y} {z}', 'light': v,
                           '_color': light_color(zmap[i][j] or 'room'),
                           'wait': str(L[4]) if len(L) > 4 else '0.75'}))
-    # b5: wall lamps (non-solid fixture + light) instead of flame torches
+    # wall ribs (non-solid vertical pilasters for 'ribbed' grammar) & wall lamps
+    rib_brushes, rib_boxes = wall_ribs()
+    if rib_brushes:
+        parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(rib_brushes)))
     wl = []
-    for ((x0, y0, x1, y1), z, di, dj, th) in (torches() if USE_TORCHES else []):
+    for ((x0, y0, x1, y1), z, di, dj, th) in (torches(rib_boxes=rib_boxes) if USE_TORCHES else []):
         x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
         z0, z1 = z - 16, z + 16
         wt = fixture_tex(th)
@@ -839,10 +1585,20 @@ def write_map(path):
 
 
 def dump(path):
+    pgroups = [PRISM_META[k].get('group') if 'PRISM_META' in globals() and k < len(PRISM_META) else None
+               for k in range(len(PRISMS))]
     json.dump({'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
                'theme': theme, 'feet': stair_feet, 'spawns': spawns, 'team_spawns': team_spawns, 'perches': perches, 'items': items, 'lights': lights, 'labels': labels,
                'teleports': teleports, 'liquids': liquids, 'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
+               'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
+               'prism_groups': pgroups,
+               'sloped_ceils': SLOPED_CEILS if 'SLOPED_CEILS' in globals() else [],
+               'trusses': TRUSSES if 'TRUSSES' in globals() else [],
+               'buttresses': BUTTRESSES if 'BUTTRESSES' in globals() else [],
+               'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
+               'wall_grammar': WALL_GRAMMAR,
+               'zone_grammar': ZONE_GRAMMAR,
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}, open(path, 'w'))
 
 
