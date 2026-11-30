@@ -1516,6 +1516,15 @@ def write_map(path):
         for profile in frame_profiles:
             fixture_frames.append(profile_brush([(along + across, floor + vertical) for across, vertical in profile],
                                                 axis, normal0, normal1, fixture['frame'], texture_bounds=texture_bounds))
+        if fixture['recess']:
+            recess0, recess1 = sorted((wall, surface))
+            spandrel_profiles = [
+                [(-32, height - 16), (-16, height), (-32, height)],
+                [(16, height), (32, height - 16), (32, height)],
+            ]
+            for profile in spandrel_profiles:
+                fixture_frames.append(profile_brush([(along + across, floor + vertical) for across, vertical in profile],
+                                                    axis, recess0, recess1, fixture['frame'], texture_bounds=texture_bounds))
     if fixture_frames:
         parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(fixture_frames)))
     for mover in MOVERS:
