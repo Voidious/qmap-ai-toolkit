@@ -802,16 +802,20 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
                 if pz1 <= z or pz0 >= z + HEAD:
                     continue
                 dist = poly_poly_dist(item_box, P)
-                if dist < 16.0 - 1e-6 and (prism_hit is None or dist < prism_hit[0]):
-                    prism_hit = (dist, pidx, pkind or 'wall', pz0, pz1)
+                if dist < 16.0 - 1e-6:
+                    area = poly_clip_area(item_box, P) if dist <= 1e-6 else 0.0
+                    cand = (dist, -area, pidx, pkind or 'wall', pz0, pz1)
+                    if prism_hit is None or cand[:2] < prism_hit[:2]:
+                        prism_hit = cand
             if prism_hit is not None and prism_hit[0] <= 1e-6:
-                iprob.append(f'{lab} at {x},{y},{z}: clips prism #{prism_hit[1]} ({prism_hit[2]}, z={prism_hit[3]}..{prism_hit[4]})')
+                verb = 'clips' if -prism_hit[1] > 1e-6 else 'touches'
+                iprob.append(f'{lab} at {x},{y},{z}: {verb} prism #{prism_hit[2]} ({prism_hit[3]}, z={prism_hit[4]}..{prism_hit[5]})')
             elif not all(c in nodes for c in cells_):
                 iprob.append(f'{lab} at {x},{y},{z}: no floor/clearance under item')
             elif not all(c in nodes for c in margin):
                 iprob.append(f'{lab} at {x},{y},{z}: touches a wall/step edge (servers drop such items)')
             elif prism_hit is not None:
-                iprob.append(f'{lab} at {x},{y},{z}: within {prism_hit[0]:.1f}u of prism #{prism_hit[1]} ({prism_hit[2]}, z={prism_hit[3]}..{prism_hit[4]})')
+                iprob.append(f'{lab} at {x},{y},{z}: within {prism_hit[0]:.1f}u of prism #{prism_hit[2]} ({prism_hit[3]}, z={prism_hit[4]}..{prism_hit[5]})')
             elif any(r[0] <= x < r[2] and r[1] <= y < r[3] and z == pz for r, pz in d.get('perches', [])):
                 out(f'  note: {lab} at {x},{y},{z} is on a hook-only perch (by design)')
             elif not any(c in jump for c in cells_):

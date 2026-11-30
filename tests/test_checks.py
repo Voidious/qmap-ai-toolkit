@@ -642,6 +642,18 @@ class TestItemPrismClearance(unittest.TestCase):
             res['item_problems'],
         )
 
+        # Exact flush contact (zero intersection area): center (272, 272) -> NE corner (288, 288)
+        # lies right on x + y = 576 -> reports "touches prism #0" rather than "clips".
+        g_touch = self._arena()
+        g_touch.chamfer((-384, -384, 384, 384), 'ne', 192, 0, 256)
+        g_touch.carve((128, 128, 384, 384), 0, 256)
+        g_touch.item('item_spikes', 272, 272, 0, 'n')
+        res_touch = check.check_map(g_touch.to_dict(), quiet=True)
+        self.assertTrue(
+            any('touches prism #0' in p for p in res_touch['item_problems']),
+            res_touch['item_problems'],
+        )
+
         # Item within 16u of the prism face (not touching, 'diag' stripped): center (264, 264) ->
         # NE corner (280, 280) has x+y=560, perp distance to x+y=576 is 16/sqrt(2) ~= 11.3u < 16u
         g2 = self._arena()
