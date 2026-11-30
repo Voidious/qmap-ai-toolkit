@@ -499,7 +499,7 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
 
         if recess:
             recess_rect = _mechanic_rect(rect_at(min(wall, wall + sign * 64), max(wall, wall + sign * 64)))
-            carve(recess_rect, z, z + height + 16, th, door=True, nocap=True, noarch=True, sym=False)
+            carve(recess_rect, z, z + height, th, door=True, nocap=True, noarch=True, sym=False)
         surface = wall + sign * (16 if recess else -16)
         trigger_back = surface + sign * 32 if recess else wall
         trigger = _mechanic_rect(rect_at(min(surface, trigger_back), max(surface, trigger_back)))
