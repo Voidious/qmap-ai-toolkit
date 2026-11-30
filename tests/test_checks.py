@@ -1018,6 +1018,41 @@ class TestVprofileItemClearance(unittest.TestCase):
             self.assertNotIn('droptofloor fails', out)
             self.assertIn('every item reachable and clear of solid', out)
 
+    def test_droptofloor_stack_overflow_returns_unknown_not_trapped(self):
+        # 260 nested horizontal planes (> MAXD=256) all crossed by the vertical drop
+        # z=256 -> z=0; previously returned allsolid=True (false "trapped" failure).
+        depth = 260
+        pn = np.zeros((depth, 3), dtype=np.float64)
+        pn[:, 2] = 1.0
+        pd = np.array([1.0 + 0.5 * k for k in range(depth)], dtype=np.float64)
+        cplane = np.arange(depth, dtype=np.int64)
+        cchild = np.full((depth, 2), -2, dtype=np.int64)
+        cchild[:-1, 0] = np.arange(1, depth, dtype=np.int64)
+        cchild[-1, 0] = -1
+
+        status, _, _ = vprofile._droptofloor_tree1(0, cplane, cchild, pn, pd, 0.0, 0.0, 256.0, 0.0)
+        self.assertEqual(status, -1)
+
+        roots = np.array([0], dtype=np.int64)
+        drop_code, _ = vprofile._droptofloor1(roots, cplane, cchild, pn, pd, 0.0, 0.0, 256.0, 256.0)
+        self.assertEqual(drop_code, -1)
+
+        class DummyOverflowBSP:
+            ents = [{'classname': 'weapon_rocketlauncher', 'origin': '0 0 226'}]
+            nplane = np.zeros(1, dtype=np.int64)
+            nchild = np.full((1, 2), -1, dtype=np.int64)
+            lcont = np.array([-1], dtype=np.int64)
+
+        b = DummyOverflowBSP()
+        b.cplane, b.cchild, b.pn, b.pd = cplane, cchild, pn, pd
+        roots0 = np.array([-1], dtype=np.int64)
+        issues, notes = vprofile._check_items_solid(b, roots, roots0)
+        self.assertEqual(issues, [])
+        self.assertEqual(len(notes), 1, notes)
+        self.assertFalse(notes[0]['hull1_solid'])
+        self.assertFalse(notes[0]['no_floor'])
+        self.assertIn('depth limit (unknown)', notes[0]['reasons'][0])
+
     def test_clean_all_item_classes_pass(self):
         room = [
             (1, 0, 0, 0), (-1, 0, 0, -512),

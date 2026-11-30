@@ -481,8 +481,9 @@ def _droptofloor_tree1(root, cplane, cchild, pn, pd, x, y, z1, z2):
     """Exact iterative QuakeWorld SV_RecursiveHullCheck for a vertical drop (x,y,z1)->(x,y,z2)
     on one clipnode tree. Matches PF_droptofloor semantics: starting in solid sets startsolid
     but clears allsolid if the trace reaches empty space before hitting a floor.
-    Returns (allsolid, startsolid, frac):
-      allsolid: True iff the trace never left CONTENTS_SOLID along the segment
+    Returns (status, startsolid, frac):
+      status: 0 = normal trace (not allsolid), 1 = allsolid across segment,
+              -1 = trace stack overflow (result unknown)
       startsolid: True iff the trace entered/started in CONTENTS_SOLID
       frac: impact fraction in [0, 1) on an empty->solid hit, or 1.0 if no impact
     """
@@ -528,7 +529,7 @@ def _droptofloor_tree1(root, cplane, cchild, pn, pd, x, y, z1, z2):
             mz = cz1 + (cz2 - cz1) * frac
             side = 1 if t1 < 0.0 else 0
             if sp >= MAXD:
-                return allsolid, startsolid, 1.0
+                return -1, startsolid, 1.0
             st_num[sp] = cchild[num, 1 - side]
             st_f1[sp] = mf
             st_f2[sp] = p2f
@@ -545,7 +546,7 @@ def _droptofloor_tree1(root, cplane, cchild, pn, pd, x, y, z1, z2):
             startsolid = True
 
         if sp == 0:
-            return allsolid, startsolid, 1.0
+            return (1 if allsolid else 0), startsolid, 1.0
         sp -= 1
         far_num = st_num[sp]
         mf = st_f1[sp]
@@ -558,8 +559,8 @@ def _droptofloor_tree1(root, cplane, cchild, pn, pd, x, y, z1, z2):
             cz2 = st_z2[sp]
             continue
         if allsolid:
-            return True, startsolid, 1.0
-        return False, startsolid, mf
+            return 1, startsolid, 1.0
+        return 0, startsolid, mf
 
 
 @njit(cache=True)
@@ -567,19 +568,26 @@ def _droptofloor1(roots, cplane, cchild, pn, pd, x, y, z_start, max_drop=256.0):
     """Simulate QuakeWorld PlaceItem() -> droptofloor() in player hull-1 from (x, y, z_start)
     down to z_start - max_drop across world + func_wall models.
     Returns (code, hit_z):
+      -1 = trace stack overflow (unknown)
       0 = no solid floor within max_drop (fraction == 1 -> droptofloor fails)
       1 = allsolid across the drop (droptofloor fails)
       2 = landed cleanly at hull-1 origin hit_z (resting box-bottom floor = hit_z - 24.0)
     """
     best_frac = 2.0
+    overflow = False
     for r in roots:
-        allsolid, _, frac = _droptofloor_tree1(
+        status, _, frac = _droptofloor_tree1(
             r, cplane, cchild, pn, pd, x, y, z_start, z_start - max_drop
         )
-        if allsolid:
+        if status == 1:
             return 1, z_start
+        if status < 0:
+            overflow = True
+            continue
         if frac < 1.0 and frac < best_frac:
             best_frac = frac
+    if overflow:
+        return -1, z_start
     if best_frac < 1.0:
         return 2, z_start - best_frac * max_drop
     return 0, z_start - max_drop
@@ -1888,6 +1896,7 @@ def _check_items_solid(B, roots, roots0):
       notes (non-failing):
         - droptofloor() succeeded (floor_z is set), but hull-0 has no solid at floor_z - 2u
           across +/-15u (resting on a <1u step/bevel edge or a hull-1-only clip brush).
+        - droptofloor() clipnode trace exceeded MAXD depth limit (result unknown).
     """
     issues = []
     notes = []
@@ -1905,6 +1914,7 @@ def _check_items_solid(B, roots, roots0):
         h1_solid = (drop_code == 1)
         floor_z = (hit_z - 24.0) if drop_code == 2 else None
         no_floor = (drop_code == 0)
+        drop_unknown = (drop_code < 0)
         thin_floor = (
             drop_code == 2
             and not any(
@@ -1930,6 +1940,8 @@ def _check_items_solid(B, roots, roots0):
                 reasons.append(f'clips hull-0 solid ({h0_hits}/27 box samples)')
             if thin_floor:
                 reasons.append('rests on <1u hull-0 support (edge, bevel, or clip brush)')
+            if drop_unknown:
+                reasons.append('droptofloor trace exceeded clipnode depth limit (unknown)')
             issues.append(dict(
                 classname=cl,
                 origin=tuple(int(round(v)) for v in o),
@@ -1941,17 +1953,22 @@ def _check_items_solid(B, roots, roots0):
                 floor_z=None if floor_z is None else round(float(floor_z), 1),
                 reasons=reasons,
             ))
-        elif thin_floor:
+        elif thin_floor or drop_unknown:
+            note_reasons = []
+            if thin_floor:
+                note_reasons.append('rests on <1u hull-0 support (edge, bevel, or clip brush)')
+            if drop_unknown:
+                note_reasons.append('droptofloor trace exceeded clipnode depth limit (unknown)')
             notes.append(dict(
                 classname=cl,
                 origin=tuple(int(round(v)) for v in o),
                 center=(round(cx, 1), round(cy, 1)),
                 hull1_solid=False,
                 no_floor=False,
-                thin_floor=True,
+                thin_floor=thin_floor,
                 hull0_hits=0,
-                floor_z=round(float(floor_z), 1),
-                reasons=['rests on <1u hull-0 support (edge, bevel, or clip brush)'],
+                floor_z=None if floor_z is None else round(float(floor_z), 1),
+                reasons=note_reasons,
             ))
     return issues, notes
 
