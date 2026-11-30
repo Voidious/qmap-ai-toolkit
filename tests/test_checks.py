@@ -699,9 +699,11 @@ def _expand_inward_planes_hull1(hull0_planes):
 
 
 def _write_convex_room_bsp(path, *, hull0_planes, hull1_planes=None, bounds=(0, 0, 0, 384, 384, 256),
-                           spawns=(), items=()):
+                           spawns=(), items=(), slab_z=None):
     """Write a minimal self-contained BSP29 file for a convex empty room bounded by inward
-    half-spaces (nx, ny, nz, d) where n . p >= d is EMPTY and n . p < d is SOLID."""
+    half-spaces (nx, ny, nz, d) where n . p >= d is EMPTY and n . p < d is SOLID.
+    Optional slab_z=(z0, z1) inserts a horizontal solid floor/bridge slab across the room
+    (hull-0 solid for z0 < z < z1; hull-1 solid for z0 - 32 < z < z1 + 24)."""
     if hull1_planes is None:
         hull1_planes = _expand_inward_planes_hull1(hull0_planes)
 
@@ -718,16 +720,34 @@ def _write_convex_room_bsp(path, *, hull0_planes, hull1_planes=None, bounds=(0, 
     nodes = []
     for i, (nx, ny, nz, d) in enumerate(hull0_planes):
         p = add_plane(nx, ny, nz, d)
-        front = (i + 1) if i + 1 < len(hull0_planes) else -1   # leaf 0 -> CONTENTS_EMPTY (-1)
-        back = -2                                              # leaf 1 -> CONTENTS_SOLID (-2)
+        if i + 1 < len(hull0_planes):
+            front = i + 1
+        else:
+            front = len(hull0_planes) if slab_z is not None else -1  # leaf 0 -> CONTENTS_EMPTY (-1)
+        back = -2                                                    # leaf 1 -> CONTENTS_SOLID (-2)
         nodes.append((p, front, back))
+    if slab_z is not None:
+        sz0, sz1 = slab_z
+        p_hi = add_plane(0, 0, 1, sz1)
+        p_lo = add_plane(0, 0, -1, -sz0)
+        nodes.append((p_hi, -1, len(nodes) + 1))
+        nodes.append((p_lo, -1, -2))
 
     clipnodes = []
     for i, (nx, ny, nz, d) in enumerate(hull1_planes):
         p = add_plane(nx, ny, nz, d)
-        front = (i + 1) if i + 1 < len(hull1_planes) else -1   # CONTENTS_EMPTY (-1)
-        back = -2                                              # CONTENTS_SOLID (-2)
+        if i + 1 < len(hull1_planes):
+            front = i + 1
+        else:
+            front = len(hull1_planes) if slab_z is not None else -1  # CONTENTS_EMPTY (-1)
+        back = -2                                                    # CONTENTS_SOLID (-2)
         clipnodes.append((p, front, back))
+    if slab_z is not None:
+        sz0, sz1 = slab_z
+        p_hi = add_plane(0, 0, 1, sz1 + 24.0)
+        p_lo = add_plane(0, 0, -1, -(sz0 - 32.0))
+        clipnodes.append((p_hi, -1, len(clipnodes) + 1))
+        clipnodes.append((p_lo, -1, -2))
 
     ents = ['{\n"classname" "worldspawn"\n}\n']
     for sx, sy, sz in spawns:
@@ -1017,6 +1037,79 @@ class TestVprofileItemClearance(unittest.TestCase):
             self.assertIn('rests on <1u hull-0 support', out)
             self.assertNotIn('droptofloor fails', out)
             self.assertIn('every item reachable and clear of solid', out)
+
+    def test_item_slab_drop_through_flagged_and_high_open_air_drop_passes(self):
+        # Two-story room [0..256]^2 x [0..288] with a solid floor/bridge slab at z=128..144.
+        # Hull-1 slab spans z=96..168; lower floor is at z=0, upper floor is at z=144.
+        stacked_room = [
+            (1, 0, 0, 0), (-1, 0, 0, -256),
+            (0, 1, 0, 0), (0, -1, 0, -256),
+            (0, 0, 1, 0), (0, 0, -1, -288),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Item embedded in the upper slab (origin z=136 -> droptofloor start z_h1+6=166
+            #    starts in solid inside [96..168], exits underside, and lands cleanly on the
+            #    lower floor z~=0 with clear landed hull-0 box): must be flagged as slab drop-through.
+            p_drop = pathlib.Path(td) / 'slab_drop_through.bsp'
+            _write_convex_room_bsp(
+                p_drop, hull0_planes=stacked_room, bounds=(0, 0, 0, 256, 256, 288),
+                spawns=[(64, 64, 24), (192, 192, 24)],
+                items=[('weapon_rocketlauncher', 128, 128, 136)],
+                slab_z=(128, 144),
+            )
+            res_drop, out_drop = self._run_check(p_drop)
+            clipped = res_drop['_check']['items_clipped']
+            self.assertEqual(len(clipped), 1, clipped)
+            self.assertEqual(clipped[0]['classname'], 'weapon_rocketlauncher')
+            self.assertFalse(clipped[0]['hull1_solid'])
+            self.assertFalse(clipped[0]['no_floor'])
+            self.assertEqual(clipped[0]['hull0_hits'], 0)
+            self.assertTrue(clipped[0]['dropped_through'])
+            self.assertAlmostEqual(clipped[0]['floor_z'], 0.0, delta=0.2)
+            self.assertIn('drops through solid slab (authored base z=136 -> landed floor z=0)', out_drop)
+            self.assertNotIn('every item reachable and clear of solid', out_drop)
+
+            # 2. Control: item cleanly placed on top of the upper slab (origin z=152 -> floor z~=144)
+            p_top = pathlib.Path(td) / 'slab_top_ok.bsp'
+            _write_convex_room_bsp(
+                p_top, hull0_planes=stacked_room, bounds=(0, 0, 0, 256, 256, 288),
+                spawns=[(64, 64, 168), (192, 192, 168)],
+                items=[('weapon_rocketlauncher', 128, 128, 152)],
+                slab_z=(128, 144),
+            )
+            res_top, out_top = self._run_check(p_top)
+            self.assertEqual(res_top['_check']['items_clipped'], [], res_top['_check']['items_clipped'])
+            self.assertEqual(res_top['_check']['items_notes'], [], res_top['_check']['items_notes'])
+            self.assertIn('every item reachable and clear of solid', out_top)
+
+            # 3. High-placed item near a low ceiling (z=128) dropping >32u in open air to floor z=0:
+            #    origin z=72 -> z_h1+6=102 > hull-1 ceiling 96 (startsolid=True) and drop=72u > 32u,
+            #    but no hull-0 solid intervenes between base_z+2=74 and floor_z+2~=2 -> passes cleanly.
+            low_ceil_room = [
+                (1, 0, 0, 0), (-1, 0, 0, -256),
+                (0, 1, 0, 0), (0, -1, 0, -256),
+                (0, 0, 1, 0), (0, 0, -1, -128),
+            ]
+            p_air = pathlib.Path(td) / 'high_open_air_drop_ok.bsp'
+            _write_convex_room_bsp(
+                p_air, hull0_planes=low_ceil_room, bounds=(0, 0, 0, 256, 256, 128),
+                spawns=[(64, 64, 24), (192, 192, 24)],
+                items=[('weapon_rocketlauncher', 128, 128, 72)],
+            )
+            bsp_air = vprofile.BSP(str(p_air))
+            status, startsolid, frac = vprofile._droptofloor_tree1(
+                int(bsp_air.models[0]['h'][1]), bsp_air.cplane, bsp_air.cchild, bsp_air.pn, bsp_air.pd,
+                128.0, 128.0, 102.0, 102.0 - 256.0,
+            )
+            self.assertEqual(status, 0)
+            self.assertTrue(startsolid)
+            landed_floor = (102.0 - frac * 256.0) - 24.0
+            self.assertGreater(72.0 - landed_floor, 32.0)
+
+            res_air, out_air = self._run_check(p_air)
+            self.assertEqual(res_air['_check']['items_clipped'], [], res_air['_check']['items_clipped'])
+            self.assertEqual(res_air['_check']['items_notes'], [], res_air['_check']['items_notes'])
+            self.assertIn('every item reachable and clear of solid', out_air)
 
     def test_droptofloor_stack_overflow_returns_unknown_not_trapped(self):
         # 260 nested horizontal planes (> MAXD=256) all crossed by the vertical drop
