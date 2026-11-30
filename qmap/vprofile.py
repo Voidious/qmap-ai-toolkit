@@ -1878,18 +1878,19 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
 def _check_items_solid(B, roots, roots0):
     """Test every item_* / weapon_* entity against compiled BSP hull-1 and hull-0 geometry.
 
-    Checks:
-      1. Player hull-1 QuakeWorld PlaceItem() -> droptofloor() from (z_h1 + 6u) down 256u:
-         if allsolid across the entire drop, droptofloor() fails and servers remove the item.
-         (Starting in solid under an overhang/ceiling clears allsolid once the trace reaches
-         empty space, matching SV_RecursiveHullCheck / PF_droptofloor.)
-      2. Solid floor support underneath within 256u (hull-1 droptofloor landing + hull-0
-         solid floor support under the 32x32 footprint).
-      3. Hull-0 solid samples across the 32x32 footprint (+/-15u in X/Y, +2/+16/+30u above
-         resting floor) so angled walls/prisms clipping the item's visual/collision box are
-         flagged explicitly.
+    Returns (issues, notes):
+      issues (hard failures):
+        1. Player hull-1 QuakeWorld PlaceItem() -> droptofloor() from (z_h1 + 6u) down 256u:
+           allsolid across the drop -> droptofloor() fails and servers remove the item.
+        2. No solid hull-1 floor within 256u (fraction == 1.0) -> droptofloor() fails.
+        3. Hull-0 solid samples across the 32x32 footprint (+/-15u in X/Y, +2/+16/+30u above
+           resting floor) -> angled walls/prisms clipping the item's visual/collision box.
+      notes (non-failing):
+        - droptofloor() succeeded (floor_z is set), but hull-0 has no solid at floor_z - 2u
+          across +/-15u (resting on a <1u step/bevel edge or a hull-1-only clip brush).
     """
     issues = []
+    notes = []
     for e in B.ents:
         cl = e.get('classname', '')
         if not cl.startswith(('item_', 'weapon_')):
@@ -1904,12 +1905,14 @@ def _check_items_solid(B, roots, roots0):
         h1_solid = (drop_code == 1)
         floor_z = (hit_z - 24.0) if drop_code == 2 else None
         no_floor = (drop_code == 0)
-        if drop_code == 2 and not any(
-            _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, cx + dx, cy + dy, floor_z - 2.0)
-            for dx in (-15.0, 0.0, 15.0)
-            for dy in (-15.0, 0.0, 15.0)
-        ):
-            no_floor = True
+        thin_floor = (
+            drop_code == 2
+            and not any(
+                _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, cx + dx, cy + dy, floor_z - 2.0)
+                for dx in (-15.0, 0.0, 15.0)
+                for dy in (-15.0, 0.0, 15.0)
+            )
+        )
         z_ref = floor_z if floor_z is not None else base_z
         h0_hits = 0
         for dx in (-15.0, 0.0, 15.0):
@@ -1925,17 +1928,32 @@ def _check_items_solid(B, roots, roots0):
                 reasons.append('no solid floor support underneath (droptofloor fails)')
             if h0_hits > 0:
                 reasons.append(f'clips hull-0 solid ({h0_hits}/27 box samples)')
+            if thin_floor:
+                reasons.append('rests on <1u hull-0 support (edge, bevel, or clip brush)')
             issues.append(dict(
                 classname=cl,
                 origin=tuple(int(round(v)) for v in o),
                 center=(round(cx, 1), round(cy, 1)),
                 hull1_solid=h1_solid,
                 no_floor=no_floor,
+                thin_floor=thin_floor,
                 hull0_hits=h0_hits,
                 floor_z=None if floor_z is None else round(float(floor_z), 1),
                 reasons=reasons,
             ))
-    return issues
+        elif thin_floor:
+            notes.append(dict(
+                classname=cl,
+                origin=tuple(int(round(v)) for v in o),
+                center=(round(cx, 1), round(cy, 1)),
+                hull1_solid=False,
+                no_floor=False,
+                thin_floor=True,
+                hull0_hits=0,
+                floor_z=round(float(floor_z), 1),
+                reasons=['rests on <1u hull-0 support (edge, bevel, or clip brush)'],
+            ))
+    return issues, notes
 
 
 def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASSAGE,
@@ -1997,12 +2015,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     spawn_ents = [e for e in B.ents if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop')]
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
+    items_clipped, items_notes = _check_items_solid(B, roots, roots0)
     chk = dict(
         spawns_off_floor=[tuple(int(v) for v in o) for o, n in sp_nodes if n is None],
         spawn_pairs_cut=[],
         trapped=[],
         items_unreached=[],
-        items_clipped=_check_items_solid(B, roots, roots0),
+        items_clipped=items_clipped,
+        items_notes=items_notes,
         narrow_passages=[],
         pockets=[],
         min_passage=float(min_passage),
@@ -2432,6 +2452,10 @@ def check_report(res):
         cx_, cy_ = it['center']
         detail = '; '.join(it['reasons'])
         print(f"   ITEM {it['classname']} at {it['origin']} (center {cx_:g}, {cy_:g}): {detail}")
+    for it in c.get('items_notes', []):
+        cx_, cy_ = it['center']
+        detail = '; '.join(it['reasons'])
+        print(f"   note: ITEM {it['classname']} at {it['origin']} (center {cx_:g}, {cy_:g}): {detail}")
     rj = [(cl, o) for cl, o, r in c['items_unreached'] if r]
     for cl, o, r in c['items_unreached']:
         if not r:

@@ -973,6 +973,39 @@ class TestVprofileItemClearance(unittest.TestCase):
             self.assertTrue(clipped_nf[0]['no_floor'])
             self.assertIn('no solid floor support underneath', out_nf)
 
+    def test_item_on_clip_or_edge_support_is_non_failing_note(self):
+        # Hull-1 floor sits at z=0 (e.g. a clip brush), while hull-0 floor is at z=-16:
+        # droptofloor() succeeds cleanly at floor_z ~= 0, so it must NOT be flagged as a
+        # droptofloor failure — only reported as a non-failing note.
+        h0_room = [
+            (1, 0, 0, 0), (-1, 0, 0, -256),
+            (0, 1, 0, 0), (0, -1, 0, -256),
+            (0, 0, 1, -16), (0, 0, -1, -256),
+        ]
+        h1_room = _expand_inward_planes_hull1([
+            (1, 0, 0, 0), (-1, 0, 0, -256),
+            (0, 1, 0, 0), (0, -1, 0, -256),
+            (0, 0, 1, 0), (0, 0, -1, -256),
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'clip_floor.bsp'
+            _write_convex_room_bsp(
+                p, hull0_planes=h0_room, hull1_planes=h1_room,
+                bounds=(0, 0, -16, 256, 256, 256),
+                spawns=[(64, 64, 24), (192, 192, 24)],
+                items=[('weapon_rocketlauncher', 128, 128, 8)],
+            )
+            res, out = self._run_check(p)
+            self.assertEqual(res['_check']['items_clipped'], [])
+            notes = res['_check']['items_notes']
+            self.assertEqual(len(notes), 1, notes)
+            self.assertFalse(notes[0]['no_floor'])
+            self.assertTrue(notes[0]['thin_floor'])
+            self.assertIn('note: ITEM weapon_rocketlauncher', out)
+            self.assertIn('rests on <1u hull-0 support', out)
+            self.assertNotIn('droptofloor fails', out)
+            self.assertIn('every item reachable and clear of solid', out)
+
     def test_clean_all_item_classes_pass(self):
         room = [
             (1, 0, 0, 0), (-1, 0, 0, -512),
