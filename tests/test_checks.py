@@ -856,7 +856,7 @@ class TestVprofileItemClearance(unittest.TestCase):
             self.assertEqual(clipped[0]['center'], (248.0, 248.0))
             self.assertTrue(clipped[0]['hull1_solid'])
             self.assertGreater(clipped[0]['hull0_hits'], 0)
-            self.assertIn('starts in hull-1 solid', out_clip)
+            self.assertIn('trapped in hull-1 solid (droptofloor allsolid)', out_clip)
             self.assertIn('clips hull-0 solid', out_clip)
 
             # Moving item_spikes back to origin (200, 200, 8) -> center (216, 216), cx+cy=432 <= 480
@@ -872,26 +872,63 @@ class TestVprofileItemClearance(unittest.TestCase):
 
     def test_item_starting_in_hull1_solid_and_hull0_only_and_no_floor(self):
         with tempfile.TemporaryDirectory() as td:
-            # 1. Hull-1 solid at droptofloor start (low 60u ceiling: player spawn at z=24 stands
-            #    with 4u headroom, while item at origin z=8 -> droptofloor start z_h1+6=38 hits
-            #    ceiling at 38+32=70 > 60, even though hull-0 at +2..+30 is clear).
+            # 1a. Startsolid-then-empty under a low 60u ceiling: item at origin z=8 -> droptofloor
+            #     start z_h1+6=38 enters the ceiling (38+32=70 > 60), so startsolid=True, but the
+            #     trace drops into empty space [28..24] and lands at floor z~0.03 (allsolid=False).
+            #     Matches real QW SV_RecursiveHullCheck / PF_droptofloor -> must NOT be flagged!
             low_room = [
                 (1, 0, 0, 0), (-1, 0, 0, -256),
                 (0, 1, 0, 0), (0, -1, 0, -256),
                 (0, 0, 1, 0), (0, 0, -1, -60),
             ]
-            p_h1 = pathlib.Path(td) / 'hull1_solid.bsp'
+            p_low = pathlib.Path(td) / 'low_ceil_ok.bsp'
             _write_convex_room_bsp(
-                p_h1, hull0_planes=low_room, bounds=(0, 0, 0, 256, 256, 60),
+                p_low, hull0_planes=low_room, bounds=(0, 0, 0, 256, 256, 60),
                 spawns=[(64, 64, 24), (192, 192, 24)],
                 items=[('weapon_rocketlauncher', 128, 128, 8)],
+            )
+            res_low, out_low = self._run_check(p_low)
+            self.assertEqual(res_low['_check']['items_clipped'], [], res_low['_check']['items_clipped'])
+            self.assertIn('every item reachable and clear of solid', out_low)
+
+            # 1b. Genuinely buried item (origin below floor -> allsolid across entire 256u drop)
+            normal_room = [
+                (1, 0, 0, 0), (-1, 0, 0, -256),
+                (0, 1, 0, 0), (0, -1, 0, -256),
+                (0, 0, 1, 0), (0, 0, -1, -256),
+            ]
+            p_buried = pathlib.Path(td) / 'buried_allsolid.bsp'
+            _write_convex_room_bsp(
+                p_buried, hull0_planes=normal_room, bounds=(0, 0, 0, 256, 256, 256),
+                spawns=[(64, 64, 24), (192, 192, 24)],
+                items=[('weapon_rocketlauncher', 128, 128, -40)],
+            )
+            res_buried, out_buried = self._run_check(p_buried)
+            clipped_buried = res_buried['_check']['items_clipped']
+            self.assertEqual(len(clipped_buried), 1, clipped_buried)
+            self.assertTrue(clipped_buried[0]['hull1_solid'])
+            self.assertIn('trapped in hull-1 solid (droptofloor allsolid)', out_buried)
+
+            # 1c. Hull-1-only allsolid (e.g. CLIP-only wall at x<=224 while hull-0 extends to x=256):
+            #     item at x=232 is clear in hull-0 (+2..+30) but allsolid in hull-1 across all Z.
+            clip_wall_h1 = _expand_inward_planes_hull1([
+                (1, 0, 0, 0), (-1, 0, 0, -224),
+                (0, 1, 0, 0), (0, -1, 0, -256),
+                (0, 0, 1, 0), (0, 0, -1, -256),
+            ])
+            p_h1 = pathlib.Path(td) / 'hull1_allsolid_only.bsp'
+            _write_convex_room_bsp(
+                p_h1, hull0_planes=normal_room, hull1_planes=clip_wall_h1,
+                bounds=(0, 0, 0, 256, 256, 256),
+                spawns=[(64, 64, 24), (160, 192, 24)],
+                items=[('weapon_rocketlauncher', 232, 128, 8)],
             )
             res_h1, out_h1 = self._run_check(p_h1)
             clipped_h1 = res_h1['_check']['items_clipped']
             self.assertEqual(len(clipped_h1), 1, clipped_h1)
             self.assertTrue(clipped_h1[0]['hull1_solid'])
             self.assertEqual(clipped_h1[0]['hull0_hits'], 0)
-            self.assertIn('starts in hull-1 solid', out_h1)
+            self.assertIn('trapped in hull-1 solid (droptofloor allsolid)', out_h1)
 
             # 2. Hull-0 box intrusion while hull-1 is clear (explicitly decoupled hulls)
             wide_room = [

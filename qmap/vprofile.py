@@ -477,26 +477,110 @@ def _trace_clear1(roots, cplane, cchild, pn, pd, x1, y1, z1, x2, y2, z2):
 
 
 @njit(cache=True)
+def _droptofloor_tree1(root, cplane, cchild, pn, pd, x, y, z1, z2):
+    """Exact iterative QuakeWorld SV_RecursiveHullCheck for a vertical drop (x,y,z1)->(x,y,z2)
+    on one clipnode tree. Matches PF_droptofloor semantics: starting in solid sets startsolid
+    but clears allsolid if the trace reaches empty space before hitting a floor.
+    Returns (allsolid, startsolid, frac):
+      allsolid: True iff the trace never left CONTENTS_SOLID along the segment
+      startsolid: True iff the trace entered/started in CONTENTS_SOLID
+      frac: impact fraction in [0, 1) on an empty->solid hit, or 1.0 if no impact
+    """
+    MAXD = 256
+    st_num = np.empty(MAXD, np.int64)
+    st_f1 = np.empty(MAXD, np.float64)
+    st_f2 = np.empty(MAXD, np.float64)
+    st_z1 = np.empty(MAXD, np.float64)
+    st_z2 = np.empty(MAXD, np.float64)
+
+    sp = 0
+    num = root
+    p1f = 0.0
+    p2f = 1.0
+    cz1 = z1
+    cz2 = z2
+    allsolid = True
+    startsolid = False
+    eps = 0.03125
+
+    while True:
+        while num >= 0:
+            p = cplane[num]
+            nx = pn[p, 0]
+            ny = pn[p, 1]
+            nz = pn[p, 2]
+            dist = pd[p]
+            base = nx * x + ny * y - dist
+            t1 = base + nz * cz1
+            t2 = base + nz * cz2
+            if t1 >= 0.0 and t2 >= 0.0:
+                num = cchild[num, 0]
+                continue
+            if t1 < 0.0 and t2 < 0.0:
+                num = cchild[num, 1]
+                continue
+            frac = (t1 + eps) / (t1 - t2) if t1 < 0.0 else (t1 - eps) / (t1 - t2)
+            if frac < 0.0:
+                frac = 0.0
+            elif frac > 1.0:
+                frac = 1.0
+            mf = p1f + (p2f - p1f) * frac
+            mz = cz1 + (cz2 - cz1) * frac
+            side = 1 if t1 < 0.0 else 0
+            if sp >= MAXD:
+                return allsolid, startsolid, 1.0
+            st_num[sp] = cchild[num, 1 - side]
+            st_f1[sp] = mf
+            st_f2[sp] = p2f
+            st_z1[sp] = mz
+            st_z2[sp] = cz2
+            sp += 1
+            num = cchild[num, side]
+            p2f = mf
+            cz2 = mz
+
+        if num != -2:
+            allsolid = False
+        else:
+            startsolid = True
+
+        if sp == 0:
+            return allsolid, startsolid, 1.0
+        sp -= 1
+        far_num = st_num[sp]
+        mf = st_f1[sp]
+        mz = st_z1[sp]
+        if _clip(far_num, cplane, cchild, pn, pd, x, y, mz) != -2:
+            num = far_num
+            p1f = mf
+            p2f = st_f2[sp]
+            cz1 = mz
+            cz2 = st_z2[sp]
+            continue
+        if allsolid:
+            return True, startsolid, 1.0
+        return False, startsolid, mf
+
+
+@njit(cache=True)
 def _droptofloor1(roots, cplane, cchild, pn, pd, x, y, z_start, max_drop=256.0):
     """Simulate QuakeWorld PlaceItem() -> droptofloor() in player hull-1 from (x, y, z_start)
     down to z_start - max_drop across world + func_wall models.
     Returns (code, hit_z):
-      0 = no solid floor within max_drop (droptofloor fails)
-      1 = starts in CONTENTS_SOLID or allsolid (droptofloor fails)
+      0 = no solid floor within max_drop (fraction == 1 -> droptofloor fails)
+      1 = allsolid across the drop (droptofloor fails)
       2 = landed cleanly at hull-1 origin hit_z (resting box-bottom floor = hit_z - 24.0)
     """
-    if _solid1(roots, cplane, cchild, pn, pd, x, y, z_start):
-        return 1, z_start
     best_frac = 2.0
     for r in roots:
-        code, frac, _, _, _, _ = _rcheck_iter(
-            r, cplane, cchild, pn, pd, x, y, z_start, x, y, z_start - max_drop
+        allsolid, _, frac = _droptofloor_tree1(
+            r, cplane, cchild, pn, pd, x, y, z_start, z_start - max_drop
         )
-        if code == 1:
+        if allsolid:
             return 1, z_start
-        if code == 2 and frac < best_frac:
+        if frac < 1.0 and frac < best_frac:
             best_frac = frac
-    if best_frac <= 1.0:
+    if best_frac < 1.0:
         return 2, z_start - best_frac * max_drop
     return 0, z_start - max_drop
 
@@ -1795,8 +1879,10 @@ def _check_items_solid(B, roots, roots0):
     """Test every item_* / weapon_* entity against compiled BSP hull-1 and hull-0 geometry.
 
     Checks:
-      1. Player hull-1 at QuakeWorld PlaceItem() droptofloor start height (z_h1 + 6u):
-         if CONTENTS_SOLID, droptofloor() fails and servers drop or leave the item floating.
+      1. Player hull-1 QuakeWorld PlaceItem() -> droptofloor() from (z_h1 + 6u) down 256u:
+         if allsolid across the entire drop, droptofloor() fails and servers remove the item.
+         (Starting in solid under an overhang/ceiling clears allsolid once the trace reaches
+         empty space, matching SV_RecursiveHullCheck / PF_droptofloor.)
       2. Solid floor support underneath within 256u (hull-1 droptofloor landing + hull-0
          solid floor support under the 32x32 footprint).
       3. Hull-0 solid samples across the 32x32 footprint (+/-15u in X/Y, +2/+16/+30u above
@@ -1834,7 +1920,7 @@ def _check_items_solid(B, roots, roots0):
         if h1_solid or no_floor or h0_hits > 0:
             reasons = []
             if h1_solid:
-                reasons.append('starts in hull-1 solid (droptofloor fails)')
+                reasons.append('trapped in hull-1 solid (droptofloor allsolid)')
             if no_floor:
                 reasons.append('no solid floor support underneath (droptofloor fails)')
             if h0_hits > 0:
