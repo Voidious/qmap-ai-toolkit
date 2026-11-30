@@ -9,7 +9,8 @@ be measured the same way - ours and the classics.
 uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics);
 --check reports cut-off spawns, one-way traps, narrow passages (where the player fits with less than
 --min-passage effective width, default 64 = 32 spare on axial walls), blind pockets (floor with one way
-in/out, no item/spawn, and depth > opening width), and unreachable items on the map's REAL player hull:
+in/out, no item/spawn, and depth > opening width), solid-trapped/wall-clipping items (hull-1
+droptofloor/solid + hull-0 box footprint & floor support), and unreachable items on the map's REAL player hull:
 the authority on connectivity (check.py's grid can't see angled brushes or a 32-wide body on a step edge).
 --rj builds an RJ-augmented graph (hull-1 ceiling-checked rocket jumps up to --rj-max-z with configurable
 time and health cost) alongside the walk+lift graph, reporting RJ travel/route deltas and high-ground
@@ -54,6 +55,26 @@ DEFAULT_RJ_MAX_HORIZ = 192.0
 DEFAULT_RJ_TIME_COST = 0.25       # seconds of setup/recovery cadence
 DEFAULT_RJ_HEALTH_COST = 40.0     # typical unarmored self-damage HP (0 for CA)
 DEFAULT_RJ_HEALTH_WEIGHT = 4.0    # walk-equivalent distance units per HP spent
+
+# QuakeWorld items.qc bounding-box conventions (matches template/_itemh.py & _out.py CORNER):
+#   corner-origin [0..32] x [0..32] x [0..56]: health and the four ammo box classes
+#   center-origin [-16..16] x [-16..16] x [-24..32]: artifacts, keys, sigils
+#   center-origin [-16..16] x [-16..16] x [0..56]: armors, weapons, flags
+ITEM_CORNER_CLASSES = frozenset({
+    'item_health', 'item_shells', 'item_spikes', 'item_rockets', 'item_cells',
+})
+ITEM_CENTER_Z24_PREFIXES = ('item_artifact_', 'item_key', 'item_sigil')
+
+
+def _item_center_xy(cl, o):
+    """Horizontal center (cx, cy) of a QuakeWorld item/weapon entity from its origin."""
+    off = 16.0 if cl in ITEM_CORNER_CLASSES else 0.0
+    return float(o[0]) + off, float(o[1]) + off
+
+
+def _item_hull1_z(cl, o):
+    """Player hull-1 test Z for an item's spawn origin (hull-1 clip_mins_z = -24)."""
+    return float(o[2]) if cl.startswith(ITEM_CENTER_Z24_PREFIXES) else float(o[2]) + 24.0
 
 
 # ------------------------------------------------------------------ BSP
@@ -160,6 +181,15 @@ def _solid1(roots, cplane, cchild, pn, pd, x, y, z):
     """player-hull solid at origin: world or any func_wall"""
     for r in roots:
         if _clip(r, cplane, cchild, pn, pd, x, y, z) == -2:
+            return True
+    return False
+
+
+@njit(cache=True)
+def _solid0(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
+    """hull-0 CONTENTS_SOLID at point: world or any func_wall"""
+    for r in roots0:
+        if _leaf(r, nplane, nchild, lcont, pn, pd, x, y, z) == -2:
             return True
     return False
 
@@ -444,6 +474,123 @@ def _trace_clear1(roots, cplane, cchild, pn, pd, x1, y1, z1, x2, y2, z2):
         if code != 0:
             return False
     return True
+
+
+@njit(cache=True)
+def _droptofloor_tree1(root, cplane, cchild, pn, pd, x, y, z1, z2):
+    """Exact iterative QuakeWorld SV_RecursiveHullCheck for a vertical drop (x,y,z1)->(x,y,z2)
+    on one clipnode tree. Matches PF_droptofloor semantics: starting in solid sets startsolid
+    but clears allsolid if the trace reaches empty space before hitting a floor.
+    Returns (status, startsolid, frac):
+      status: 0 = normal trace (not allsolid), 1 = allsolid across segment,
+              -1 = trace stack overflow (result unknown)
+      startsolid: True iff the trace entered/started in CONTENTS_SOLID
+      frac: impact fraction in [0, 1) on an empty->solid hit, or 1.0 if no impact
+    """
+    MAXD = 256
+    st_num = np.empty(MAXD, np.int64)
+    st_f1 = np.empty(MAXD, np.float64)
+    st_f2 = np.empty(MAXD, np.float64)
+    st_z1 = np.empty(MAXD, np.float64)
+    st_z2 = np.empty(MAXD, np.float64)
+
+    sp = 0
+    num = root
+    p1f = 0.0
+    p2f = 1.0
+    cz1 = z1
+    cz2 = z2
+    allsolid = True
+    startsolid = False
+    eps = 0.03125
+
+    while True:
+        while num >= 0:
+            p = cplane[num]
+            nx = pn[p, 0]
+            ny = pn[p, 1]
+            nz = pn[p, 2]
+            dist = pd[p]
+            base = nx * x + ny * y - dist
+            t1 = base + nz * cz1
+            t2 = base + nz * cz2
+            if t1 >= 0.0 and t2 >= 0.0:
+                num = cchild[num, 0]
+                continue
+            if t1 < 0.0 and t2 < 0.0:
+                num = cchild[num, 1]
+                continue
+            frac = (t1 + eps) / (t1 - t2) if t1 < 0.0 else (t1 - eps) / (t1 - t2)
+            if frac < 0.0:
+                frac = 0.0
+            elif frac > 1.0:
+                frac = 1.0
+            mf = p1f + (p2f - p1f) * frac
+            mz = cz1 + (cz2 - cz1) * frac
+            side = 1 if t1 < 0.0 else 0
+            if sp >= MAXD:
+                return -1, startsolid, 1.0
+            st_num[sp] = cchild[num, 1 - side]
+            st_f1[sp] = mf
+            st_f2[sp] = p2f
+            st_z1[sp] = mz
+            st_z2[sp] = cz2
+            sp += 1
+            num = cchild[num, side]
+            p2f = mf
+            cz2 = mz
+
+        if num != -2:
+            allsolid = False
+        else:
+            startsolid = True
+
+        if sp == 0:
+            return (1 if allsolid else 0), startsolid, 1.0
+        sp -= 1
+        far_num = st_num[sp]
+        mf = st_f1[sp]
+        mz = st_z1[sp]
+        if _clip(far_num, cplane, cchild, pn, pd, x, y, mz) != -2:
+            num = far_num
+            p1f = mf
+            p2f = st_f2[sp]
+            cz1 = mz
+            cz2 = st_z2[sp]
+            continue
+        if allsolid:
+            return 1, startsolid, 1.0
+        return 0, startsolid, mf
+
+
+@njit(cache=True)
+def _droptofloor1(roots, cplane, cchild, pn, pd, x, y, z_start, max_drop=256.0):
+    """Simulate QuakeWorld PlaceItem() -> droptofloor() in player hull-1 from (x, y, z_start)
+    down to z_start - max_drop across world + func_wall models.
+    Returns (code, hit_z):
+      -1 = trace stack overflow (unknown)
+      0 = no solid floor within max_drop (fraction == 1 -> droptofloor fails)
+      1 = allsolid across the drop (droptofloor fails)
+      2 = landed cleanly at hull-1 origin hit_z (resting box-bottom floor = hit_z - 24.0)
+    """
+    best_frac = 2.0
+    overflow = False
+    for r in roots:
+        status, _, frac = _droptofloor_tree1(
+            r, cplane, cchild, pn, pd, x, y, z_start, z_start - max_drop
+        )
+        if status == 1:
+            return 1, z_start
+        if status < 0:
+            overflow = True
+            continue
+        if frac < 1.0 and frac < best_frac:
+            best_frac = frac
+    if overflow:
+        return -1, z_start
+    if best_frac < 1.0:
+        return 2, z_start - best_frac * max_drop
+    return 0, z_start - max_drop
 
 
 @njit(cache=True)
@@ -795,9 +942,8 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512):
             mark_near(o[0], o[1], o[2] - 24)
         elif cl.startswith(('item_', 'weapon_')):
             o = origin(e)
-            ox = o[0] + (16 if cl.startswith(('item_armor', 'item_health')) else 0)
-            oy = o[1] + (16 if cl.startswith(('item_armor', 'item_health')) else 0)
-            mark_near(ox, oy, o[2])
+            ox, oy = _item_center_xy(cl, o)
+            mark_near(ox, oy, _item_hull1_z(cl, o) - 24.0)
 
     def build_strips(axis):
         by_pos = defaultdict(list)
@@ -1737,6 +1883,96 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
     )
 
 
+def _check_items_solid(B, roots, roots0):
+    """Test every item_* / weapon_* entity against compiled BSP hull-1 and hull-0 geometry.
+
+    Returns (issues, notes):
+      issues (hard failures):
+        1. Player hull-1 QuakeWorld PlaceItem() -> droptofloor() from (z_h1 + 6u) down 256u:
+           allsolid across the drop -> droptofloor() fails and servers remove the item.
+        2. No solid hull-1 floor within 256u (fraction == 1.0) -> droptofloor() fails.
+        3. Hull-0 solid samples across the 32x32 footprint (+/-15u in X/Y, +2/+16/+30u above
+           resting floor) -> angled walls/prisms clipping the item's visual/collision box.
+      notes (non-failing):
+        - droptofloor() succeeded (floor_z is set), but hull-0 has no solid at floor_z - 2u
+          across +/-15u (resting on a <1u step/bevel edge or a hull-1-only clip brush).
+        - droptofloor() clipnode trace exceeded MAXD depth limit (result unknown).
+    """
+    issues = []
+    notes = []
+    for e in B.ents:
+        cl = e.get('classname', '')
+        if not cl.startswith(('item_', 'weapon_')):
+            continue
+        o = origin(e)
+        cx, cy = _item_center_xy(cl, o)
+        z_h1 = _item_hull1_z(cl, o)
+        base_z = z_h1 - 24.0
+        drop_code, hit_z = _droptofloor1(
+            roots, B.cplane, B.cchild, B.pn, B.pd, cx, cy, z_h1 + 6.0, 256.0
+        )
+        h1_solid = (drop_code == 1)
+        floor_z = (hit_z - 24.0) if drop_code == 2 else None
+        no_floor = (drop_code == 0)
+        drop_unknown = (drop_code < 0)
+        thin_floor = (
+            drop_code == 2
+            and not any(
+                _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, cx + dx, cy + dy, floor_z - 2.0)
+                for dx in (-15.0, 0.0, 15.0)
+                for dy in (-15.0, 0.0, 15.0)
+            )
+        )
+        z_ref = floor_z if floor_z is not None else base_z
+        h0_hits = 0
+        for dx in (-15.0, 0.0, 15.0):
+            for dy in (-15.0, 0.0, 15.0):
+                for dz in (2.0, 16.0, 30.0):
+                    if _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, cx + dx, cy + dy, z_ref + dz):
+                        h0_hits += 1
+        if h1_solid or no_floor or h0_hits > 0:
+            reasons = []
+            if h1_solid:
+                reasons.append('trapped in hull-1 solid (droptofloor allsolid)')
+            if no_floor:
+                reasons.append('no solid floor support underneath (droptofloor fails)')
+            if h0_hits > 0:
+                reasons.append(f'clips hull-0 solid ({h0_hits}/27 box samples)')
+            if thin_floor:
+                reasons.append('rests on <1u hull-0 support (edge, bevel, or clip brush)')
+            if drop_unknown:
+                reasons.append('droptofloor trace exceeded clipnode depth limit (unknown)')
+            issues.append(dict(
+                classname=cl,
+                origin=tuple(int(round(v)) for v in o),
+                center=(round(cx, 1), round(cy, 1)),
+                hull1_solid=h1_solid,
+                no_floor=no_floor,
+                thin_floor=thin_floor,
+                hull0_hits=h0_hits,
+                floor_z=None if floor_z is None else round(float(floor_z), 1),
+                reasons=reasons,
+            ))
+        elif thin_floor or drop_unknown:
+            note_reasons = []
+            if thin_floor:
+                note_reasons.append('rests on <1u hull-0 support (edge, bevel, or clip brush)')
+            if drop_unknown:
+                note_reasons.append('droptofloor trace exceeded clipnode depth limit (unknown)')
+            notes.append(dict(
+                classname=cl,
+                origin=tuple(int(round(v)) for v in o),
+                center=(round(cx, 1), round(cy, 1)),
+                hull1_solid=False,
+                no_floor=False,
+                thin_floor=thin_floor,
+                hull0_hits=0,
+                floor_z=None if floor_z is None else round(float(floor_z), 1),
+                reasons=note_reasons,
+            ))
+    return issues, notes
+
+
 def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASSAGE,
             rj=False, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_HORIZ,
             rj_time_cost=DEFAULT_RJ_TIME_COST, rj_health_cost=DEFAULT_RJ_HEALTH_COST,
@@ -1744,7 +1980,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     G = build_floor_graph(path)
     B = G['bsp']
     name = name or os.path.splitext(os.path.basename(path))[0]
-    roots, root0 = G['roots'], G['root0']
+    roots, roots0, root0 = G['roots'], G['roots0'], G['root0']
     x0, y0, nx, ny = G['x0'], G['y0'], G['nx'], G['ny']
     nodes, nid, colof, N, F = G['nodes'], G['nid'], G['colof'], G['N'], G['F']
     cxy, node_near = G['cxy'], G['node_near']
@@ -1796,11 +2032,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     spawn_ents = [e for e in B.ents if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop')]
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
+    items_clipped, items_notes = _check_items_solid(B, roots, roots0)
     chk = dict(
         spawns_off_floor=[tuple(int(v) for v in o) for o, n in sp_nodes if n is None],
         spawn_pairs_cut=[],
         trapped=[],
         items_unreached=[],
+        items_clipped=items_clipped,
+        items_notes=items_notes,
         narrow_passages=[],
         pockets=[],
         min_passage=float(min_passage),
@@ -1836,7 +2075,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             cl = e.get('classname', '')
             if cl.startswith(('item_', 'weapon_')):
                 o = origin(e)
-                n = node_near(o[0] + (16 if cl.startswith(('item_armor', 'item_health')) else 0), o[1] + (16 if cl.startswith(('item_armor', 'item_health')) else 0), o[2] + 24)
+                cx, cy = _item_center_xy(cl, o)
+                n = node_near(cx, cy, _item_hull1_z(cl, o))
                 if n is None or not R[n]:
                     chk['items_unreached'].append((cl, tuple(int(v) for v in o), n is not None and bool(RR[n])))
 
@@ -1992,7 +2232,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         lab = ITEMS.get(cl) or ('MH' if cl == 'item_health' and int(e.get('spawnflags', 0)) & 2 else None)
         if lab:
             o = origin(e)
-            n = node_near(o[0] + (16 if cl.startswith('item_a') else 0), o[1] + (16 if cl.startswith('item_a') else 0), o[2] + 24)
+            cx, cy = _item_center_xy(cl, o)
+            n = node_near(cx, cy, _item_hull1_z(cl, o))
             if n is not None and R[n]:
                 keys.append((lab, n))
     def dijk(s):
@@ -2059,7 +2300,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             lab = ITEMS.get(cl) or ('MH' if cl == 'item_health' and int(e.get('spawnflags', 0)) & 2 else None)
             if lab:
                 o = origin(e)
-                n = node_near(o[0] + (16 if cl.startswith('item_a') else 0), o[1] + (16 if cl.startswith('item_a') else 0), o[2] + 24)
+                cx, cy = _item_center_xy(cl, o)
+                n = node_near(cx, cy, _item_hull1_z(cl, o))
                 if n is not None and RR[n]:
                     rj_keys.append((lab, n))
         for a in range(len(rj_keys)):
@@ -2222,6 +2464,15 @@ def check_report(res):
         zr = f"{pk['zlo']}" if pk['zlo'] == pk['zhi'] else f"{pk['zlo']}..{pk['zhi']}"
         print(f"   BLIND POCKET: floor {zr}, x {pk['x0']}..{pk['x1']}, y {pk['y0']}..{pk['y1']} "
               f"(depth {pk['depth']} > opening {pk['width']}, no item/spawn)")
+    for it in c.get('items_clipped', []):
+        bad = True
+        cx_, cy_ = it['center']
+        detail = '; '.join(it['reasons'])
+        print(f"   ITEM {it['classname']} at {it['origin']} (center {cx_:g}, {cy_:g}): {detail}")
+    for it in c.get('items_notes', []):
+        cx_, cy_ = it['center']
+        detail = '; '.join(it['reasons'])
+        print(f"   note: ITEM {it['classname']} at {it['origin']} (center {cx_:g}, {cy_:g}): {detail}")
     rj = [(cl, o) for cl, o, r in c['items_unreached'] if r]
     for cl, o, r in c['items_unreached']:
         if not r:
@@ -2231,7 +2482,7 @@ def check_report(res):
         print(f'   note: {len(rj)} item(s) need the hook or a rocket jump (fine on perches): '
               + ', '.join(f"{cl.split('_', 1)[1]} {o}" for cl, o in rj[:6]) + (' ...' if len(rj) > 6 else ''))
     if not bad:
-        print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable')
+        print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid')
 
 
 def rj_report(res):

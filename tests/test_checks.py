@@ -3,10 +3,13 @@
 Run from the repository root:
     python3 -m unittest discover -s tests
 """
+import contextlib
 import importlib.util
+import io
 import json
 import math
 import pathlib
+import struct
 import subprocess
 import sys
 import tempfile
@@ -614,6 +617,536 @@ class TestVprofilePassageWidth(unittest.TestCase):
                 out = buf.getvalue()
                 self.assertNotIn('LOW', out, f"{row['map']} flagged LOW against {ref} ref:\n{out}")
                 self.assertNotIn('HIGH', out, f"{row['map']} flagged HIGH against {ref} ref:\n{out}")
+
+
+class TestItemPrismClearance(unittest.TestCase):
+    def _arena(self):
+        g = MiniGrid(-512, 512, -512, 512)
+        g.carve((-384, -384, 384, 384), 0, 256)
+        g.spawn(-256, -256, 0, 's1')
+        g.spawn(256, -256, 0, 's2')
+        return g
+
+    def test_item_clipping_prism_caught_even_when_later_carve_strips_diag(self):
+        # Reproduce CDEFG-56 gap #3: prism() places 'diag' stand-ins, then a later carve()
+        # overlapping the prism erases 'diag' from cols[][] while the solid brush stays in PRISMS[].
+        g = self._arena()
+        g.chamfer((-384, -384, 384, 384), 'ne', 192, 0, 256)  # hypotenuse x + y = 576
+        # Later carve strips 'diag' across the NE quadrant
+        g.carve((128, 128, 384, 384), 0, 256)
+        # Item centered at (288, 288): NE corner (304, 304) has x + y = 608 > 576 -> clips prism #0
+        g.item('item_spikes', 288, 288, 0, 'n')
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertTrue(
+            any('clips prism #0' in p for p in res['item_problems']),
+            res['item_problems'],
+        )
+
+        # Exact flush contact (zero intersection area): center (272, 272) -> NE corner (288, 288)
+        # lies right on x + y = 576 -> reports "touches prism #0" rather than "clips".
+        g_touch = self._arena()
+        g_touch.chamfer((-384, -384, 384, 384), 'ne', 192, 0, 256)
+        g_touch.carve((128, 128, 384, 384), 0, 256)
+        g_touch.item('item_spikes', 272, 272, 0, 'n')
+        res_touch = check.check_map(g_touch.to_dict(), quiet=True)
+        self.assertTrue(
+            any('touches prism #0' in p for p in res_touch['item_problems']),
+            res_touch['item_problems'],
+        )
+
+        # Item within 16u of the prism face (not touching, 'diag' stripped): center (264, 264) ->
+        # NE corner (280, 280) has x+y=560, perp distance to x+y=576 is 16/sqrt(2) ~= 11.3u < 16u
+        g2 = self._arena()
+        g2.chamfer((-384, -384, 384, 384), 'ne', 192, 0, 256)
+        g2.carve((128, 128, 384, 384), 0, 256)
+        g2.item('item_spikes', 264, 264, 0, 'n')
+        res2 = check.check_map(g2.to_dict(), quiet=True)
+        self.assertTrue(
+            any('of prism #0' in p for p in res2['item_problems']),
+            res2['item_problems'],
+        )
+
+        # Control: item moved clear of the chamfer (> 16u away) passes cleanly
+        g3 = self._arena()
+        g3.chamfer((-384, -384, 384, 384), 'ne', 192, 0, 256)
+        g3.carve((128, 128, 384, 384), 0, 256)
+        g3.item('item_spikes', 224, 224, 0, 'n')
+        res3 = check.check_map(g3.to_dict(), quiet=True)
+        self.assertEqual(res3['item_problems'], [])
+
+    def test_item_on_or_under_bridge_prism_not_flagged(self):
+        g = self._arena()
+        # Elevated walkable bridge slab z=96..128 (items under at z=0 have z+56=56 <= 96)
+        g.prism([(-128, -64), (128, -64), (128, 64), (-128, 64)], 96, 128, kind='bridge')
+        g.item('item_health', 0, 0, 0, 'h')
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertEqual(res['item_problems'], [])
+
+
+# ------------------------------------------------------------------ synthetic BSP29 item clearance tests
+def _expand_inward_planes_hull1(hull0_planes):
+    """Expand inward-pointing hull-0 half-spaces (nx, ny, nz, d) (n . p >= d inside empty)
+    by the Quake player hull-1 AABB (-16,-16,-24)..(+16,+16,+32)."""
+    out = []
+    for nx, ny, nz, d in hull0_planes:
+        L = math.sqrt(nx * nx + ny * ny + nz * nz)
+        ux, uy, uz, ud = nx / L, ny / L, nz / L, d / L
+        # Supporting distance of hull-1 box in the outward direction (-u):
+        # max_{v in [-16..16]x[-16..16]x[-24..32]} (-u . v)
+        shift = abs(ux) * 16.0 + abs(uy) * 16.0 + (24.0 * uz if uz > 0 else -32.0 * uz)
+        out.append((ux, uy, uz, ud + shift))
+    return out
+
+
+def _write_convex_room_bsp(path, *, hull0_planes, hull1_planes=None, bounds=(0, 0, 0, 384, 384, 256),
+                           spawns=(), items=()):
+    """Write a minimal self-contained BSP29 file for a convex empty room bounded by inward
+    half-spaces (nx, ny, nz, d) where n . p >= d is EMPTY and n . p < d is SOLID."""
+    if hull1_planes is None:
+        hull1_planes = _expand_inward_planes_hull1(hull0_planes)
+
+    planes = []
+
+    def add_plane(nx, ny, nz, d):
+        L = math.sqrt(nx * nx + ny * ny + nz * nz)
+        ux, uy, uz, ud = nx / L, ny / L, nz / L, d / L
+        ptype = 0 if abs(ux) == 1.0 else (1 if abs(uy) == 1.0 else (2 if abs(uz) == 1.0 else 3))
+        idx = len(planes)
+        planes.append((float(ux), float(uy), float(uz), float(ud), ptype))
+        return idx
+
+    nodes = []
+    for i, (nx, ny, nz, d) in enumerate(hull0_planes):
+        p = add_plane(nx, ny, nz, d)
+        front = (i + 1) if i + 1 < len(hull0_planes) else -1   # leaf 0 -> CONTENTS_EMPTY (-1)
+        back = -2                                              # leaf 1 -> CONTENTS_SOLID (-2)
+        nodes.append((p, front, back))
+
+    clipnodes = []
+    for i, (nx, ny, nz, d) in enumerate(hull1_planes):
+        p = add_plane(nx, ny, nz, d)
+        front = (i + 1) if i + 1 < len(hull1_planes) else -1   # CONTENTS_EMPTY (-1)
+        back = -2                                              # CONTENTS_SOLID (-2)
+        clipnodes.append((p, front, back))
+
+    ents = ['{\n"classname" "worldspawn"\n}\n']
+    for sx, sy, sz in spawns:
+        ents.append(f'{{\n"classname" "info_player_deathmatch"\n"origin" "{sx:g} {sy:g} {sz:g}"\n}}\n')
+    for it in items:
+        cl, ix, iy, iz = it[:4]
+        sf = it[4] if len(it) > 4 else 0
+        body = f'"classname" "{cl}"\n"origin" "{ix:g} {iy:g} {iz:g}"\n'
+        if sf:
+            body += f'"spawnflags" "{sf}"\n'
+        ents.append('{\n' + body + '}\n')
+
+    lump_ents = ''.join(ents).encode('latin1') + b'\x00'
+    lump_planes = b''.join(struct.pack('<3ffi', *p) for p in planes)
+    lump_miptex = struct.pack('<ii', 1, 8) + b'solid\x00' + b'\x00' * 10
+    lump_nodes = b''.join(struct.pack('<ihh3h3hHH', p, f, b, 0, 0, 0, 0, 0, 0, 0, 0) for p, f, b in nodes)
+    lump_clipnodes = b''.join(struct.pack('<ihh', p, f, b) for p, f, b in clipnodes)
+    # Leaf 0 = CONTENTS_EMPTY (-1), leaf 1 = CONTENTS_SOLID (-2)
+    lump_leaves = (
+        struct.pack('<ii3h3hHH4B', -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        + struct.pack('<ii3h3hHH4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    )
+    bx0, by0, bz0, bx1, by1, bz1 = bounds
+    lump_models = struct.pack(
+        '<3f3f3f4i3i',
+        float(bx0), float(by0), float(bz0),
+        float(bx1), float(by1), float(bz1),
+        0.0, 0.0, 0.0,
+        0, 0, 0, 0,
+        2, 0, 0,
+    )
+
+    lumps = [b''] * 15
+    lumps[0] = lump_ents
+    lumps[1] = lump_planes
+    lumps[2] = lump_miptex
+    lumps[5] = lump_nodes
+    lumps[9] = lump_clipnodes
+    lumps[10] = lump_leaves
+    lumps[14] = lump_models
+
+    header_size = 4 + 15 * 8
+    offset = header_size
+    directory = []
+    body = bytearray()
+    for data in lumps:
+        directory.append((offset, len(data)))
+        body.extend(data)
+        pad = (-len(data)) % 4
+        if pad:
+            body.extend(b'\x00' * pad)
+        offset += len(data) + pad
+
+    header = bytearray(struct.pack('<i', 29))
+    for off, length in directory:
+        header.extend(struct.pack('<ii', off, length))
+    pathlib.Path(path).write_bytes(bytes(header) + bytes(body))
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofileItemClearance(unittest.TestCase):
+    def _run_check(self, bsp_path):
+        res = vprofile.profile(str(bsp_path))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            vprofile.check_report(res)
+        return res, buf.getvalue()
+
+    def test_corner_origin_vs_center_origin_classes(self):
+        # Match QuakeWorld items.qc & template/_out.py CORNER set (not item_armor*)
+        self.assertEqual(
+            vprofile.ITEM_CORNER_CLASSES,
+            frozenset({'item_health', 'item_shells', 'item_spikes', 'item_rockets', 'item_cells'}),
+        )
+        room = [
+            (1, 0, 0, 0), (-1, 0, 0, -256),
+            (0, 1, 0, 0), (0, -1, 0, -256),
+            (0, 0, 1, 0), (0, 0, -1, -256),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            # Center-origin armor at x=236 (box [220..252], 4u clear of x=256 wall):
+            # the old buggy +16 armor offset would shift it to x=252 (inside wall).
+            p_ok = pathlib.Path(td) / 'armor_ok.bsp'
+            _write_convex_room_bsp(
+                p_ok, hull0_planes=room, bounds=(0, 0, 0, 256, 256, 256),
+                spawns=[(64, 64, 24), (64, 192, 24)],
+                items=[('item_armor2', 236, 128, 8)],
+            )
+            res_ok, out_ok = self._run_check(p_ok)
+            self.assertEqual(res_ok['_check']['items_clipped'], [])
+            self.assertEqual(res_ok['_check']['items_unreached'], [])
+            self.assertIn('every item reachable and clear of solid', out_ok)
+
+            # Corner-origin ammo box (item_spikes) at origin x=232 -> actual center x=248
+            # (box [232..264] clips 8u into east wall x=256). Old code skipped +16 on ammo!
+            p_bad = pathlib.Path(td) / 'ammo_clip.bsp'
+            _write_convex_room_bsp(
+                p_bad, hull0_planes=room, bounds=(0, 0, 0, 256, 256, 256),
+                spawns=[(64, 64, 24), (64, 192, 24)],
+                items=[('item_spikes', 232, 128, 8, 1)],
+            )
+            res_bad, out_bad = self._run_check(p_bad)
+            clipped = res_bad['_check']['items_clipped']
+            self.assertEqual(len(clipped), 1, clipped)
+            self.assertEqual(clipped[0]['classname'], 'item_spikes')
+            self.assertEqual(clipped[0]['center'], (248.0, 144.0))
+            self.assertTrue(clipped[0]['hull1_solid'])
+            self.assertGreater(clipped[0]['hull0_hits'], 0)
+            self.assertIn('ITEM item_spikes', out_bad)
+            self.assertNotIn('every item reachable and clear of solid', out_bad)
+
+    def test_ammo_box_clipping_angled_prism_wall_flagged(self):
+        # 384x384x256 room with a 45-degree NE spandrel prism (x + y <= 512).
+        # Hull-1 safe limit is cx + cy <= 480; hull-0 wall starts at x + y = 512.
+        s = math.sqrt(0.5)
+        angled_room = [
+            (1, 0, 0, 0), (-1, 0, 0, -384),
+            (0, 1, 0, 0), (0, -1, 0, -384),
+            (0, 0, 1, 0), (0, 0, -1, -256),
+            (-s, -s, 0, -512.0 * s),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            # item_spikes (flags=1) at origin (232, 232, 8) -> center (248, 248), cx+cy=496 > 480,
+            # NE box corner (263, 263) has x+y=526 > 512 (embedded in angled prism!).
+            # Open reachable floor sits right beside it (node_near succeeds -> items_unreached=[]).
+            p_clip = pathlib.Path(td) / 'angled_clip.bsp'
+            _write_convex_room_bsp(
+                p_clip, hull0_planes=angled_room, bounds=(0, 0, 0, 384, 384, 256),
+                spawns=[(64, 64, 24), (64, 304, 24)],
+                items=[('item_spikes', 232, 232, 8, 1)],
+            )
+            res_clip, out_clip = self._run_check(p_clip)
+            self.assertEqual(res_clip['_check']['items_unreached'], [])
+            clipped = res_clip['_check']['items_clipped']
+            self.assertEqual(len(clipped), 1, clipped)
+            self.assertEqual(clipped[0]['classname'], 'item_spikes')
+            self.assertEqual(clipped[0]['origin'], (232, 232, 8))
+            self.assertEqual(clipped[0]['center'], (248.0, 248.0))
+            self.assertTrue(clipped[0]['hull1_solid'])
+            self.assertGreater(clipped[0]['hull0_hits'], 0)
+            self.assertIn('trapped in hull-1 solid (droptofloor allsolid)', out_clip)
+            self.assertIn('clips hull-0 solid', out_clip)
+
+            # Moving item_spikes back to origin (200, 200, 8) -> center (216, 216), cx+cy=432 <= 480
+            p_clear = pathlib.Path(td) / 'angled_clear.bsp'
+            _write_convex_room_bsp(
+                p_clear, hull0_planes=angled_room, bounds=(0, 0, 0, 384, 384, 256),
+                spawns=[(64, 64, 24), (64, 304, 24)],
+                items=[('item_spikes', 200, 200, 8, 1)],
+            )
+            res_clear, out_clear = self._run_check(p_clear)
+            self.assertEqual(res_clear['_check']['items_clipped'], [])
+            self.assertIn('every item reachable and clear of solid', out_clear)
+
+    def test_item_starting_in_hull1_solid_and_hull0_only_and_no_floor(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1a. Startsolid-then-empty under a low 60u ceiling: item at origin z=8 -> droptofloor
+            #     start z_h1+6=38 enters the ceiling (38+32=70 > 60), so startsolid=True, but the
+            #     trace drops into empty space [28..24] and lands at floor z~0.03 (allsolid=False).
+            #     Matches real QW SV_RecursiveHullCheck / PF_droptofloor -> must NOT be flagged!
+            low_room = [
+                (1, 0, 0, 0), (-1, 0, 0, -256),
+                (0, 1, 0, 0), (0, -1, 0, -256),
+                (0, 0, 1, 0), (0, 0, -1, -60),
+            ]
+            p_low = pathlib.Path(td) / 'low_ceil_ok.bsp'
+            _write_convex_room_bsp(
+                p_low, hull0_planes=low_room, bounds=(0, 0, 0, 256, 256, 60),
+                spawns=[(64, 64, 24), (192, 192, 24)],
+                items=[('weapon_rocketlauncher', 128, 128, 8)],
+            )
+            res_low, out_low = self._run_check(p_low)
+            self.assertEqual(res_low['_check']['items_clipped'], [], res_low['_check']['items_clipped'])
+            self.assertIn('every item reachable and clear of solid', out_low)
+
+            # 1b. Genuinely buried item (origin below floor -> allsolid across entire 256u drop)
+            normal_room = [
+                (1, 0, 0, 0), (-1, 0, 0, -256),
+                (0, 1, 0, 0), (0, -1, 0, -256),
+                (0, 0, 1, 0), (0, 0, -1, -256),
+            ]
+            p_buried = pathlib.Path(td) / 'buried_allsolid.bsp'
+            _write_convex_room_bsp(
+                p_buried, hull0_planes=normal_room, bounds=(0, 0, 0, 256, 256, 256),
+                spawns=[(64, 64, 24), (192, 192, 24)],
+                items=[('weapon_rocketlauncher', 128, 128, -40)],
+            )
+            res_buried, out_buried = self._run_check(p_buried)
+            clipped_buried = res_buried['_check']['items_clipped']
+            self.assertEqual(len(clipped_buried), 1, clipped_buried)
+            self.assertTrue(clipped_buried[0]['hull1_solid'])
+            self.assertIn('trapped in hull-1 solid (droptofloor allsolid)', out_buried)
+
+            # 1c. Hull-1-only allsolid (e.g. CLIP-only wall at x<=224 while hull-0 extends to x=256):
+            #     item at x=232 is clear in hull-0 (+2..+30) but allsolid in hull-1 across all Z.
+            clip_wall_h1 = _expand_inward_planes_hull1([
+                (1, 0, 0, 0), (-1, 0, 0, -224),
+                (0, 1, 0, 0), (0, -1, 0, -256),
+                (0, 0, 1, 0), (0, 0, -1, -256),
+            ])
+            p_h1 = pathlib.Path(td) / 'hull1_allsolid_only.bsp'
+            _write_convex_room_bsp(
+                p_h1, hull0_planes=normal_room, hull1_planes=clip_wall_h1,
+                bounds=(0, 0, 0, 256, 256, 256),
+                spawns=[(64, 64, 24), (160, 192, 24)],
+                items=[('weapon_rocketlauncher', 232, 128, 8)],
+            )
+            res_h1, out_h1 = self._run_check(p_h1)
+            clipped_h1 = res_h1['_check']['items_clipped']
+            self.assertEqual(len(clipped_h1), 1, clipped_h1)
+            self.assertTrue(clipped_h1[0]['hull1_solid'])
+            self.assertEqual(clipped_h1[0]['hull0_hits'], 0)
+            self.assertIn('trapped in hull-1 solid (droptofloor allsolid)', out_h1)
+
+            # 2. Hull-0 box intrusion while hull-1 is clear (explicitly decoupled hulls)
+            wide_room = [
+                (1, 0, 0, 0), (-1, 0, 0, -384),
+                (0, 1, 0, 0), (0, -1, 0, -384),
+                (0, 0, 1, 0), (0, 0, -1, -256),
+            ]
+            s = math.sqrt(0.5)
+            h0_with_clip = wide_room + [(-s, -s, 0, -400.0 * s)]
+            p_h0 = pathlib.Path(td) / 'hull0_only.bsp'
+            _write_convex_room_bsp(
+                p_h0,
+                hull0_planes=h0_with_clip,
+                hull1_planes=_expand_inward_planes_hull1(wide_room),
+                bounds=(0, 0, 0, 384, 384, 256),
+                spawns=[(64, 64, 24), (64, 256, 24)],
+                items=[('item_cells', 192, 192, 8)],  # center (208,208), NE corner (223,223): 446 > 400
+            )
+            res_h0, out_h0 = self._run_check(p_h0)
+            clipped_h0 = res_h0['_check']['items_clipped']
+            self.assertEqual(len(clipped_h0), 1, clipped_h0)
+            self.assertFalse(clipped_h0[0]['hull1_solid'])
+            self.assertGreater(clipped_h0[0]['hull0_hits'], 0)
+            self.assertIn('clips hull-0 solid', out_h0)
+
+            # 3. Missing floor support underneath (> 256u drop -> droptofloor fails)
+            tall_room = [
+                (1, 0, 0, 0), (-1, 0, 0, -256),
+                (0, 1, 0, 0), (0, -1, 0, -256),
+                (0, 0, 1, 0), (0, 0, -1, -512),
+            ]
+            p_nf = pathlib.Path(td) / 'no_floor.bsp'
+            _write_convex_room_bsp(
+                p_nf, hull0_planes=tall_room, bounds=(0, 0, 0, 256, 256, 512),
+                spawns=[(64, 64, 24), (192, 192, 24)],
+                items=[('item_shells', 112, 112, 320)],
+            )
+            res_nf, out_nf = self._run_check(p_nf)
+            clipped_nf = res_nf['_check']['items_clipped']
+            self.assertEqual(len(clipped_nf), 1, clipped_nf)
+            self.assertFalse(clipped_nf[0]['hull1_solid'])
+            self.assertTrue(clipped_nf[0]['no_floor'])
+            self.assertIn('no solid floor support underneath', out_nf)
+
+    def test_item_on_clip_or_edge_support_is_non_failing_note(self):
+        # Hull-1 floor sits at z=0 (e.g. a clip brush), while hull-0 floor is at z=-16:
+        # droptofloor() succeeds cleanly at floor_z ~= 0, so it must NOT be flagged as a
+        # droptofloor failure — only reported as a non-failing note.
+        h0_room = [
+            (1, 0, 0, 0), (-1, 0, 0, -256),
+            (0, 1, 0, 0), (0, -1, 0, -256),
+            (0, 0, 1, -16), (0, 0, -1, -256),
+        ]
+        h1_room = _expand_inward_planes_hull1([
+            (1, 0, 0, 0), (-1, 0, 0, -256),
+            (0, 1, 0, 0), (0, -1, 0, -256),
+            (0, 0, 1, 0), (0, 0, -1, -256),
+        ])
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'clip_floor.bsp'
+            _write_convex_room_bsp(
+                p, hull0_planes=h0_room, hull1_planes=h1_room,
+                bounds=(0, 0, -16, 256, 256, 256),
+                spawns=[(64, 64, 24), (192, 192, 24)],
+                items=[('weapon_rocketlauncher', 128, 128, 8)],
+            )
+            res, out = self._run_check(p)
+            self.assertEqual(res['_check']['items_clipped'], [])
+            notes = res['_check']['items_notes']
+            self.assertEqual(len(notes), 1, notes)
+            self.assertFalse(notes[0]['no_floor'])
+            self.assertTrue(notes[0]['thin_floor'])
+            self.assertIn('note: ITEM weapon_rocketlauncher', out)
+            self.assertIn('rests on <1u hull-0 support', out)
+            self.assertNotIn('droptofloor fails', out)
+            self.assertIn('every item reachable and clear of solid', out)
+
+    def test_droptofloor_stack_overflow_returns_unknown_not_trapped(self):
+        # 260 nested horizontal planes (> MAXD=256) all crossed by the vertical drop
+        # z=256 -> z=0; previously returned allsolid=True (false "trapped" failure).
+        depth = 260
+        pn = np.zeros((depth, 3), dtype=np.float64)
+        pn[:, 2] = 1.0
+        pd = np.array([1.0 + 0.5 * k for k in range(depth)], dtype=np.float64)
+        cplane = np.arange(depth, dtype=np.int64)
+        cchild = np.full((depth, 2), -2, dtype=np.int64)
+        cchild[:-1, 0] = np.arange(1, depth, dtype=np.int64)
+        cchild[-1, 0] = -1
+
+        status, _, _ = vprofile._droptofloor_tree1(0, cplane, cchild, pn, pd, 0.0, 0.0, 256.0, 0.0)
+        self.assertEqual(status, -1)
+
+        roots = np.array([0], dtype=np.int64)
+        drop_code, _ = vprofile._droptofloor1(roots, cplane, cchild, pn, pd, 0.0, 0.0, 256.0, 256.0)
+        self.assertEqual(drop_code, -1)
+
+        class DummyOverflowBSP:
+            ents = [{'classname': 'weapon_rocketlauncher', 'origin': '0 0 226'}]
+            nplane = np.zeros(1, dtype=np.int64)
+            nchild = np.full((1, 2), -1, dtype=np.int64)
+            lcont = np.array([-1], dtype=np.int64)
+
+        b = DummyOverflowBSP()
+        b.cplane, b.cchild, b.pn, b.pd = cplane, cchild, pn, pd
+        roots0 = np.array([-1], dtype=np.int64)
+        issues, notes = vprofile._check_items_solid(b, roots, roots0)
+        self.assertEqual(issues, [])
+        self.assertEqual(len(notes), 1, notes)
+        self.assertFalse(notes[0]['hull1_solid'])
+        self.assertFalse(notes[0]['no_floor'])
+        self.assertIn('depth limit (unknown)', notes[0]['reasons'][0])
+
+    def test_clean_all_item_classes_pass(self):
+        room = [
+            (1, 0, 0, 0), (-1, 0, 0, -512),
+            (0, 1, 0, 0), (0, -1, 0, -512),
+            (0, 0, 1, 0), (0, 0, -1, -256),
+        ]
+        all_items = [
+            ('item_health', 64, 128, 8),
+            ('item_shells', 128, 128, 8),
+            ('item_spikes', 192, 128, 8, 1),
+            ('item_rockets', 256, 128, 8),
+            ('item_cells', 320, 128, 8),
+            ('item_armor1', 96, 256, 8),
+            ('item_armor2', 192, 256, 8),
+            ('item_armorInv', 288, 256, 8),
+            ('item_artifact_super_damage', 384, 256, 32),
+            ('weapon_rocketlauncher', 256, 384, 8),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'all_clean.bsp'
+            _write_convex_room_bsp(
+                p, hull0_planes=room, bounds=(0, 0, 0, 512, 512, 256),
+                spawns=[(64, 64, 24), (448, 448, 24)],
+                items=all_items,
+            )
+            res, out = self._run_check(p)
+            self.assertEqual(res['_check']['items_clipped'], [])
+            self.assertEqual(res['_check']['items_unreached'], [])
+            self.assertIn('every item reachable and clear of solid', out)
+
+    def test_bsp_pockets_uses_corrected_corner_origin_for_ammo(self):
+        # Main 256x256 room (i=0..15, j=0..15) + 320-long blind hall (i=16..35, j=4..9,
+        # cell centers y=72..152).
+        nodes = []
+        nid = {}
+        for i in range(16):
+            for j in range(16):
+                nid[(i, j)] = len(nodes)
+                nodes.append((i, j, 0.0))
+        for i in range(16, 36):
+            for j in range(4, 10):
+                nid[(i, j)] = len(nodes)
+                nodes.append((i, j, 0.0))
+        adj = {n: [] for n in range(len(nodes))}
+        for (i, j), u in nid.items():
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                v = nid.get((i + di, j + dj))
+                if v is not None:
+                    adj[u].append((v, 16.0, 'walk'))
+        R = np.ones(len(nodes), dtype=bool)
+
+        # 0. Control: with no item in the blind hall, _bsp_pockets detects 1 pocket.
+        class DummyEmptyBSP:
+            ents = [
+                {'classname': 'info_player_deathmatch', 'origin': '64 64 24'},
+            ]
+
+        self.assertEqual(len(vprofile._bsp_pockets(DummyEmptyBSP(), nodes, R, adj, 0.0, 0.0)), 1)
+
+        # 1. Corner-origin item_spikes at origin y=40: actual center y=56 (16u from j=4 center
+        #    y=72, within 24u POI radius -> suppresses pocket). By contrast, center-origin
+        #    item_armor2 at the same y=40 stays 32u away and leaves the pocket flagged.
+        class DummyAmmoBSP:
+            ents = [
+                {'classname': 'info_player_deathmatch', 'origin': '64 64 24'},
+                {'classname': 'item_spikes', 'origin': '536 40 8'},
+            ]
+
+        class DummyArmorFarBSP:
+            ents = [
+                {'classname': 'info_player_deathmatch', 'origin': '64 64 24'},
+                {'classname': 'item_armor2', 'origin': '536 40 8'},
+            ]
+
+        self.assertEqual(vprofile._bsp_pockets(DummyAmmoBSP(), nodes, R, adj, 0.0, 0.0), [])
+        self.assertEqual(len(vprofile._bsp_pockets(DummyArmorFarBSP(), nodes, R, adj, 0.0, 0.0)), 1)
+
+        # 2. Center-origin item_armor2 at origin y=168: actual center y=168 (16u from j=9 center
+        #    y=152, within 24u -> suppresses pocket). By contrast, corner-origin item_spikes at
+        #    y=168 shifts to center y=184 (32u away) and leaves the pocket flagged.
+        class DummyArmorBSP:
+            ents = [
+                {'classname': 'info_player_deathmatch', 'origin': '64 64 24'},
+                {'classname': 'item_armor2', 'origin': '536 168 8'},
+            ]
+
+        class DummyAmmoFarBSP:
+            ents = [
+                {'classname': 'info_player_deathmatch', 'origin': '64 64 24'},
+                {'classname': 'item_spikes', 'origin': '536 168 8'},
+            ]
+
+        self.assertEqual(vprofile._bsp_pockets(DummyArmorBSP(), nodes, R, adj, 0.0, 0.0), [])
+        self.assertEqual(len(vprofile._bsp_pockets(DummyAmmoFarBSP(), nodes, R, adj, 0.0, 0.0)), 1)
 
 
 if __name__ == '__main__':

@@ -789,14 +789,33 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
     iprob = []
     if items and snodes:
         jump = bfs(snodes[0], step=40)
+        prisms_ = d.get('prisms', [])
         for cls, x, y, z, flags, lab in items:
             i, j = int((x - XMIN) // C), int((y - YMIN) // C)
             cells_ = [(i + di, j + dj, z) for di in (-1, 0) for dj in (-1, 0)]
             margin = [(i + di, j + dj, z) for di in (-2, -1, 0, 1) for dj in (-2, -1, 0, 1)]
-            if not all(c in nodes for c in cells_):
+            # Test item's 32x32 footprint directly against prism polygons (a later carve()
+            # overlapping a prism erases its 'diag' grid stand-in while the brush remains).
+            item_box = [(x - 16, y - 16), (x + 16, y - 16), (x + 16, y + 16), (x - 16, y + 16)]
+            prism_hit = None
+            for pidx, (P, pz0, pz1, pkind) in enumerate(prisms_):
+                if pz1 <= z or pz0 >= z + HEAD:
+                    continue
+                dist = poly_poly_dist(item_box, P)
+                if dist < 16.0 - 1e-6:
+                    area = poly_clip_area(item_box, P) if dist <= 1e-6 else 0.0
+                    cand = (dist, -area, pidx, pkind or 'wall', pz0, pz1)
+                    if prism_hit is None or cand[:2] < prism_hit[:2]:
+                        prism_hit = cand
+            if prism_hit is not None and prism_hit[0] <= 1e-6:
+                verb = 'clips' if -prism_hit[1] > 1e-6 else 'touches'
+                iprob.append(f'{lab} at {x},{y},{z}: {verb} prism #{prism_hit[2]} ({prism_hit[3]}, z={prism_hit[4]}..{prism_hit[5]})')
+            elif not all(c in nodes for c in cells_):
                 iprob.append(f'{lab} at {x},{y},{z}: no floor/clearance under item')
             elif not all(c in nodes for c in margin):
                 iprob.append(f'{lab} at {x},{y},{z}: touches a wall/step edge (servers drop such items)')
+            elif prism_hit is not None:
+                iprob.append(f'{lab} at {x},{y},{z}: within {prism_hit[0]:.1f}u of prism #{prism_hit[2]} ({prism_hit[3]}, z={prism_hit[4]}..{prism_hit[5]})')
             elif any(r[0] <= x < r[2] and r[1] <= y < r[3] and z == pz for r, pz in d.get('perches', [])):
                 out(f'  note: {lab} at {x},{y},{z} is on a hook-only perch (by design)')
             elif not any(c in jump for c in cells_):
