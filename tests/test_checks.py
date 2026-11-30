@@ -1057,25 +1057,49 @@ class TestVprofileItemClearance(unittest.TestCase):
                     adj[u].append((v, 16.0, 'walk'))
         R = np.ones(len(nodes), dtype=bool)
 
+        # 0. Control: with no item in the blind hall, _bsp_pockets detects 1 pocket.
+        class DummyEmptyBSP:
+            ents = [
+                {'classname': 'info_player_deathmatch', 'origin': '64 64 24'},
+            ]
+
+        self.assertEqual(len(vprofile._bsp_pockets(DummyEmptyBSP(), nodes, R, adj, 0.0, 0.0)), 1)
+
         # 1. Corner-origin item_spikes at origin y=40: actual center y=56 (16u from j=4 center
-        #    y=72, within 24u POI radius -> suppresses pocket). Without +16, y=40 is 32u away!
+        #    y=72, within 24u POI radius -> suppresses pocket). By contrast, center-origin
+        #    item_armor2 at the same y=40 stays 32u away and leaves the pocket flagged.
         class DummyAmmoBSP:
             ents = [
                 {'classname': 'info_player_deathmatch', 'origin': '64 64 24'},
                 {'classname': 'item_spikes', 'origin': '536 40 8'},
             ]
 
+        class DummyArmorFarBSP:
+            ents = [
+                {'classname': 'info_player_deathmatch', 'origin': '64 64 24'},
+                {'classname': 'item_armor2', 'origin': '536 40 8'},
+            ]
+
         self.assertEqual(vprofile._bsp_pockets(DummyAmmoBSP(), nodes, R, adj, 0.0, 0.0), [])
+        self.assertEqual(len(vprofile._bsp_pockets(DummyArmorFarBSP(), nodes, R, adj, 0.0, 0.0)), 1)
 
         # 2. Center-origin item_armor2 at origin y=168: actual center y=168 (16u from j=9 center
-        #    y=152, within 24u -> suppresses pocket). With old buggy +16, y=184 was 32u away!
+        #    y=152, within 24u -> suppresses pocket). By contrast, corner-origin item_spikes at
+        #    y=168 shifts to center y=184 (32u away) and leaves the pocket flagged.
         class DummyArmorBSP:
             ents = [
                 {'classname': 'info_player_deathmatch', 'origin': '64 64 24'},
                 {'classname': 'item_armor2', 'origin': '536 168 8'},
             ]
 
+        class DummyAmmoFarBSP:
+            ents = [
+                {'classname': 'info_player_deathmatch', 'origin': '64 64 24'},
+                {'classname': 'item_spikes', 'origin': '536 168 8'},
+            ]
+
         self.assertEqual(vprofile._bsp_pockets(DummyArmorBSP(), nodes, R, adj, 0.0, 0.0), [])
+        self.assertEqual(len(vprofile._bsp_pockets(DummyAmmoFarBSP(), nodes, R, adj, 0.0, 0.0)), 1)
 
 
 if __name__ == '__main__':
