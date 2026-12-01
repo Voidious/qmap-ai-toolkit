@@ -548,7 +548,7 @@ Measure our new maps the same way once the group has played them.
     64-wide, 128-tall chamfered arch, `*bk_tele` curtain, matched trigger, 64-deep front mat,
     beacon and 64-square exit mat. `side` points **into** the wall (`-x`, `+x`, `-y`, `+y`).
     `tele_recess(...)` has the same API and carves a sealed 64-deep recess to `z + height`
-    with inner bevel spandrels meeting the recessed curtain.
+    with inner bevel spandrels running the full depth of the recess.
     The across-wall centre snaps to **32 mod 64**, and the return value lists the actual
     centres. On X-facing walls that coordinate is Y, otherwise X. This aligns the curtain's
     left edge to ezQuake's world-coordinate liquid UVs; texture shifts do not repair them.
