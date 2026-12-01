@@ -180,10 +180,7 @@ tele_recess({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', 
                     self.assertTrue(abs(pair[0].uv(seam_pt) - pair[1].uv(seam_pt)).max() < 0.01)
 
                 report = texcheck.audit(source, wad_paths=[])
-                self.assertFalse(any(finding['code'] == 'illusionary-contents' for finding in report['findings']))
-                self.assertFalse(any(finding['code'] == 'wall-u-phase' and
-                                     all(face['texture'] == 'bk_trim' for face in finding.get('faces', []))
-                                     for finding in report['findings']))
+                self.assertEqual(report['findings'], [])
 
     def test_fixture_alignment_symmetry_contents_and_clearance(self):
         for symmetry in ('none', 'rotate', 'mirror'):
