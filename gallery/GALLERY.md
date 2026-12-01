@@ -1,6 +1,6 @@
 # Gallery — the nine maps built so far
 
-Each map has a plan (`*_plan.jpg`) and a sheet of preview renders (`*_views.jpg`).
+Each map has a plan (`*_plan.jpg`) and a sheet of preview renders (`*_views.jpg`). The four maps with rebuildable source in [`examples/`](../examples) (`ca_lyceum`, `ctf_circuit`, `ctf_strata`, `ctf_bastion`) were rendered with the current `qmap/render.py` / `qmap/view_sheet.py` RGB `.lit` pipeline (`--gamma 0.5 --contrast 1.2`); the earlier five retain their original monochrome preview sheets.
 
 **How to use this.** It is a reference, not a blacklist. Reuse the building blocks and broad
 archetypes you see here freely — hubs, courts, cruciform halls, balconies, loops, broad stairs,
