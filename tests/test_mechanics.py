@@ -56,6 +56,7 @@ class TestMechanics(unittest.TestCase):
                 curtain = next(brushes for brushes, classname, _keys in entities if classname == 'func_illusionary')
                 frames = next(brushes for brushes, classname, _keys in entities if classname == 'func_detail_illusionary')
                 curtain_bounds = collide_cmp.parse_brush(curtain[0])[:2]
+                self.assertEqual(len(frames), 5)
                 for brush in frames:
                     frame_bounds = collide_cmp.parse_brush(brush)[:2]
                     self.assertLessEqual(frame_bounds[0][axis], curtain_bounds[0][axis])
@@ -65,6 +66,121 @@ class TestMechanics(unittest.TestCase):
                 self.assertEqual(sorted((wall, wall - sign * 16)), [trigger[axis], trigger[axis + 2]])
                 mat = template['FLOOR_DECALS'][0][:4]
                 self.assertIn(wall - sign * 16, (mat[axis], mat[axis + 2]))
+
+    def test_tele_recess_caps_ceiling_at_height_and_emits_full_depth_inner_spandrels(self):
+        floor, height = 16, 112
+        for side in ('-x', '+x', '-y', '+y'):
+            with self.subTest(side=side), tempfile.TemporaryDirectory() as temporary:
+                axis = 0 if side.endswith('x') else 1
+                across_axis = 1 - axis
+                sign = -1 if side.startswith('-') else 1
+                wall = sign * 256
+                along = 32
+                center = [wall, along] if axis == 0 else [along, wall]
+                layout = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 96}, 'room', sym=False)
+tele_recess({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+                template = _load_template(layout_src=layout, items_src='')
+                source, _, data = _build_and_dump(template, temporary)
+                _, warnings, _ = _parse_map_clean(source)
+                self.assertEqual(warnings, [])
+                self.assertEqual(check.check_mechanics(data), [])
+
+                # Carved recess ceiling sits flush at z + height (not z + height + 16)
+                air = check.build_air(data['cols'], data['NX'], data['NY'], data['BOT'], data['TOP'])
+                r_lo, r_hi = sorted((wall, wall + sign * 64))
+                c_step, xmin, ymin = data['C'], data['XMIN'], data['YMIN']
+                recess_cells = 0
+                for n_coord in range(r_lo, r_hi, c_step):
+                    for a_coord in range(along - 32, along + 32, c_step):
+                        x_coord, y_coord = (n_coord, a_coord) if axis == 0 else (a_coord, n_coord)
+                        ci = int((x_coord - xmin) // c_step)
+                        cj = int((y_coord - ymin) // c_step)
+                        self.assertEqual(air[ci][cj], [(floor, floor + height)])
+                        recess_cells += 1
+                self.assertEqual(recess_cells, 16)
+
+                # Arch frame (5 brushes) + 2 inner bevel spandrels running the full 64u recess depth
+                surface = wall + sign * 16
+                frame_span = tuple(sorted((wall, wall - sign * 8)))
+                recess_span = tuple(sorted((wall, wall + sign * 64)))
+                curtain_span = tuple(sorted((surface, surface + sign * 4)))
+                entities = list(collide_cmp.entities(source.read_text(), with_keys=True))
+                frames = next(brushes for brushes, classname, _keys in entities if classname == 'func_detail_illusionary')
+                self.assertEqual(len(frames), 7)
+
+                outer_frames, spandrels = [], []
+                for brush in frames:
+                    parsed = collide_cmp.parse_brush(brush)
+                    self.assertIsNotNone(parsed)
+                    lo, hi, (normals, _dists), _is_aabb, _geom, textures, no_normal = parsed
+                    self.assertEqual(no_normal, 0)
+                    self.assertTrue(all(tex == 'bk_trim' for tex in textures))
+                    span = (round(float(lo[axis])), round(float(hi[axis])))
+                    if span == frame_span:
+                        outer_frames.append(parsed)
+                    elif span == recess_span:
+                        spandrels.append(parsed)
+                    else:
+                        self.fail(f'unexpected func_detail_illusionary normal span {span}')
+                self.assertEqual(len(outer_frames), 5)
+                self.assertEqual(len(spandrels), 2)
+
+                spandrel_boxes = sorted(
+                    ((round(float(lo[across_axis])), round(float(hi[across_axis])),
+                      round(float(lo[2])), round(float(hi[2])), len(textures))
+                     for lo, hi, _planes, _is_aabb, _geom, textures, _nn in spandrels)
+                )
+                self.assertEqual(spandrel_boxes, [
+                    (along - 32, along - 16, floor + height - 16, floor + height, 5),
+                    (along + 16, along + 32, floor + height - 16, floor + height, 5),
+                ])
+
+                # Both spandrels expose inward-downward 45-degree bevel faces (CCW outward normals)
+                # and share an exact opposite-normal separating plane with the chamfered warp curtain
+                # (zero interior volume overlap across the curtain span).
+                curtain_brushes = next(brushes for brushes, classname, _keys in entities if classname == 'func_illusionary')
+                self.assertEqual(len(curtain_brushes), 1)
+                c_lo, c_hi, (c_normals, c_dists), *_c_rest = collide_cmp.parse_brush(curtain_brushes[0])
+                self.assertEqual((round(float(c_lo[axis])), round(float(c_hi[axis]))), curtain_span)
+                self.assertGreaterEqual(curtain_span[0], recess_span[0])
+                self.assertLessEqual(curtain_span[1], recess_span[1])
+
+                inv_sqrt2 = 1.0 / math.sqrt(2.0)
+                diag_signs = set()
+                for _lo, _hi, (normals, dists), *_rest in spandrels:
+                    diags = [
+                        (n, d) for n, d in zip(normals, dists)
+                        if abs(n[2] + inv_sqrt2) < 1e-4 and abs(abs(n[across_axis]) - inv_sqrt2) < 1e-4
+                    ]
+                    self.assertEqual(len(diags), 1)
+                    s_n, s_d = diags[0]
+                    diag_signs.add(1 if s_n[across_axis] > 0 else -1)
+                    opposing = [
+                        (cn, cd) for cn, cd in zip(c_normals, c_dists)
+                        if abs(float(cn @ s_n) + 1.0) < 1e-4 and abs(float(cd) + float(s_d)) < 1e-4
+                    ]
+                    self.assertEqual(len(opposing), 1)
+                self.assertEqual(diag_signs, {-1, 1})
+
+                # Spandrel bevel UV matches arch-frame shoulder inner bevel across the wall seam
+                faces, *_ = texcheck.map_data(source)
+                bevel_faces = [
+                    face for face in faces
+                    if face.texture == 'bk_trim'
+                    and abs(face.normal[2] + inv_sqrt2) < 1e-4
+                    and abs(abs(face.normal[across_axis]) - inv_sqrt2) < 1e-4
+                ]
+                self.assertEqual(len(bevel_faces), 4)
+                for across_sign, sample_across in ((1, along - 24.0), (-1, along + 24.0)):
+                    pair = [f for f in bevel_faces if (1 if f.normal[across_axis] > 0 else -1) == across_sign]
+                    self.assertEqual(len(pair), 2)
+                    seam_pt = (float(wall), sample_across, floor + height - 8.0) if axis == 0 else (sample_across, float(wall), floor + height - 8.0)
+                    self.assertTrue(abs(pair[0].uv(seam_pt) - pair[1].uv(seam_pt)).max() < 0.01)
+
+                report = texcheck.audit(source, wad_paths=[])
+                self.assertEqual(report['findings'], [])
 
     def test_fixture_alignment_symmetry_contents_and_clearance(self):
         for symmetry in ('none', 'rotate', 'mirror'):

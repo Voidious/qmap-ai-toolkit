@@ -53,8 +53,9 @@ qmap/                   shared tools - reuse or extend as needed
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
   vprofile.py           compiled BSP29 player-hull check (--check: connectivity, traps, narrow
-                        passages, blind pockets), func_plat lifts, opt-in --rj routing & high-ground
-                        counterability, verticality & travel-distance profile (--targets)
+                        passages, blind pockets, item solid/slab-drop clearance), func_plat lifts,
+                        opt-in --rj routing & high-ground counterability, verticality &
+                        travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
   combatprofile.py, COMBATPROFILE.md   compiled BSP29 3D sightlines, overlook asymmetry (kill boxes &
@@ -547,7 +548,8 @@ Measure our new maps the same way once the group has played them.
   - `tele_gate(cx, cy, z, dx, dy, dz, ang, side='-y', th='room')` makes a wall-mounted
     64-wide, 128-tall chamfered arch, `*bk_tele` curtain, matched trigger, 64-deep front mat,
     beacon and 64-square exit mat. `side` points **into** the wall (`-x`, `+x`, `-y`, `+y`).
-    `tele_recess(...)` has the same API and carves a 64-deep recess with 16u overhead room.
+    `tele_recess(...)` has the same API and carves a sealed 64-deep recess to `z + height`
+    with inner bevel spandrels running the full depth of the recess.
     The across-wall centre snaps to **32 mod 64**, and the return value lists the actual
     centres. On X-facing walls that coordinate is Y, otherwise X. This aligns the curtain's
     left edge to ezQuake's world-coordinate liquid UVs; texture shifts do not repair them.
@@ -813,9 +815,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     especially hull-0 projectile, sky, or liquid contents — is a bug to fix). **List every
     intentional collision change by location** in the build notes so the human knows what to
     re-test, and **re-run the full check suite** whenever collision changes: `check.py` (traps,
-    pockets, 16-unit slots, stair feet, prism separation, item margins, and spawn sightlines —
-    re-solving spawns if needed), `vprofile.py --check` (real 32×32×56 player hull: narrow
-    passages, traps, pockets, unreachable items), plus `itemprofile.py` / `sightlines.py` if
+    pockets, 16-unit slots, stair feet, prism separation, item margins & prism footprint clearance,
+    and spawn sightlines — re-solving spawns if needed), `vprofile.py --check` (real 32×32×56
+    player hull: narrow passages, traps, pockets, items in solid or dropping through slabs,
+    unreachable items), plus `itemprofile.py` / `sightlines.py` if
     pickups or major sightlines moved.
   - **Reading `collide_cmp.py` output**: check the exit code, not just the first stdout line — it
     compares both the player hull (hulls 1/2) and hull 0 (projectile solid, sky, and
@@ -838,12 +841,16 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **Player-hull check** (`vprofile.py map.bsp --check`, run by `build.sh`, v3.1): connectivity,
   one-way traps, **narrow passages** (`--min-passage`, default `64` effective width = `32` units
   to spare on axial walls, reporting `(x, y, z)` and the two opposing solids), **blind pockets**,
-  and unreachable items on the compiled map's **real collision** with a 32×32×56 player (walk,
+  **item hull-1/hull-0 solid clearance & slab drop-through** (catching items trapped in hull-1
+  solid, clipping hull-0 geometry, lacking floor support, or embedded in a solid slab and dropping
+  through to a lower floor — reported as `authored base z -> landed floor z, <N>u drop`, and
+  excluded from unreachable-item notes so slab-embedded items aren't misreported as perches), and
+  unreachable items on the compiled map's **real collision** with a 32×32×56 player (walk,
   jump, gaps, drops, teleporters, pads; no rocket jumps). It is the authority on whether you can
   get somewhere and back: `check.py`'s grid treats the player as one 16-unit cell, so it cannot
   see a gap narrower than 32 next to an angled brush, a tight pinch between two solids where a
   32×32 body barely fits, or a ceiling that catches a player still half on the step above.
-  Hook-only perches are listed as a note, not an error.
+  Hook-only perches and thin-edge/clip item support are listed as notes, not errors.
 * **Height** (`vprofile.py map.bsp --targets`, run by `build.sh`): each measure against the five
   classics' range — `ok`, `LOW`, `HIGH`, or `ok+` (past the range in the good direction). Works on
   any BSP29, so you can profile a map the group names as a reference. `--json` and `--png-dir`
