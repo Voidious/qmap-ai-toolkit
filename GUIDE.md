@@ -53,8 +53,9 @@ qmap/                   shared tools - reuse or extend as needed
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
   vprofile.py           compiled BSP29 player-hull check (--check: connectivity, traps, narrow
-                        passages, blind pockets), func_plat lifts, opt-in --rj routing & high-ground
-                        counterability, verticality & travel-distance profile (--targets)
+                        passages, blind pockets, item solid/slab-drop clearance), func_plat lifts,
+                        opt-in --rj routing & high-ground counterability, verticality &
+                        travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
   combatprofile.py, COMBATPROFILE.md   compiled BSP29 3D sightlines, overlook asymmetry (kill boxes &

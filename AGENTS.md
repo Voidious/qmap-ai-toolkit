@@ -158,7 +158,7 @@ surrounding file and keep diffs clean and scoped.
 | Module | Responsibility |
 | --- | --- |
 | `check.py` | Grid-level checks on generator JSON: reachability, one-way traps, blind pockets, spawn sightlines, item margins and prism footprint clearance, perches, stair feet, 16-unit slots, prism separation (`--min-prism-sep`), and conservative runtime-mechanics clearance diagnostics. |
-| `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, item hull-1/hull-0 solid clearance & floor support, unreachable items), `func_plat` lift-climb modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
+| `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, item hull-1/hull-0 solid clearance, slab drop-through & floor support, unreachable items), `func_plat` lift-climb modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
 | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag routes, LOS-separated midfield lanes, single-vantage choke detection, flag exits/sightlines, and two-panel PNG plots (`numba` required). |
 | `combatprofile.py`, `COMBATPROFILE.md` | Compiled BSP29 3D exposure, overlook asymmetry (kill boxes & oppressive perches), and disengage / time-to-cover analyzer calibrated against 15 classic QW maps, with floor-sliced PNG heatmaps and `--diff` mode (`numba` required). |
 | `trafficprofile.py`, `TRAFFICPROFILE.md` | Directed demand-weighted shortest-path betweenness, predicted dead wings and overloaded-choke candidates, floor-sliced PNGs and build diffs; human-demo correlation evidence in `gallery/traffic/`. |
@@ -190,8 +190,9 @@ surrounding file and keep diffs clean and scoped.
 
 Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 
-- `tests/test_mechanics.py` -- symmetric aligned gate/recess fixtures, runtime plat/door/button
-  entities and target wiring, source clearance diagnostics, and explicit runtime collision inventory.
+- `tests/test_mechanics.py` -- symmetric aligned gate/recess fixtures (including sealed arch
+  corners & full-depth inner bevel spandrels), runtime plat/door/button entities and target wiring,
+  source clearance diagnostics, and explicit runtime collision inventory.
 - `tests/test_rj_plat.py` -- `numba`-gated synthetic BSP29 tests for `func_plat` lift-climb edges
   (explicit `height`, implicit `size_z - 8`, `speed` cost scaling, blocked-shaft rejection),
   `--rj` hull-1 ceiling-checked rocket-jump routing and configurable time/health costs,
@@ -213,7 +214,7 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   blind pockets, `exec()` globals compatibility, docstring coverage),
   `gallery/profiles/large_refs.json` invariants, and `numba`-gated `vprofile.py` checks
   (synthetic clipnode passage width, real-hull blind pockets, compiled-BSP item hull-1/hull-0
-  clearance & corner-origin accuracy, `--targets --ref duel|large`).
+  clearance, slab drop-through & corner-origin accuracy, `--targets --ref duel|large`).
 - `tests/test_combatprofile.py` -- `gallery/profiles/combat_refs.json` schema, classic-only
   invariant, and `REFERENCE_*` min..max parity, plus `numba`-gated `combatprofile.py` checks
   (shared `vprofile.build_floor_graph()` parity + teleporters/push pads, exact hull-0 raycasting +
