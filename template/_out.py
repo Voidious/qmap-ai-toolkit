@@ -1517,7 +1517,7 @@ def write_map(path):
             fixture_frames.append(profile_brush([(along + across, floor + vertical) for across, vertical in profile],
                                                 axis, normal0, normal1, fixture['frame'], texture_bounds=texture_bounds))
         if fixture['recess']:
-            recess0, recess1 = sorted((wall, surface))
+            recess0, recess1 = sorted((wall, wall + sign * 64))
             spandrel_profiles = [
                 [(-32, height - 16), (-16, height), (-32, height)],
                 [(16, height), (32, height - 16), (32, height)],

@@ -101,10 +101,11 @@ tele_recess({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', 
                         recess_cells += 1
                 self.assertEqual(recess_cells, 16)
 
-                # Arch frame (5 brushes) + 2 inner bevel spandrels across sorted((wall, surface))
+                # Arch frame (5 brushes) + 2 inner bevel spandrels running the full 64u recess depth
                 surface = wall + sign * 16
                 frame_span = tuple(sorted((wall, wall - sign * 8)))
-                reveal_span = tuple(sorted((wall, surface)))
+                recess_span = tuple(sorted((wall, wall + sign * 64)))
+                curtain_span = tuple(sorted((surface, surface + sign * 4)))
                 entities = list(collide_cmp.entities(source.read_text(), with_keys=True))
                 frames = next(brushes for brushes, classname, _keys in entities if classname == 'func_detail_illusionary')
                 self.assertEqual(len(frames), 7)
@@ -119,7 +120,7 @@ tele_recess({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', 
                     span = (round(float(lo[axis])), round(float(hi[axis])))
                     if span == frame_span:
                         outer_frames.append(parsed)
-                    elif span == reveal_span:
+                    elif span == recess_span:
                         spandrels.append(parsed)
                     else:
                         self.fail(f'unexpected func_detail_illusionary normal span {span}')
@@ -137,12 +138,30 @@ tele_recess({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', 
                 ])
 
                 # Both spandrels expose inward-downward 45-degree bevel faces (CCW outward normals)
+                # and share an exact opposite-normal separating plane with the chamfered warp curtain
+                # (zero interior volume overlap across the curtain span).
+                curtain_brushes = next(brushes for brushes, classname, _keys in entities if classname == 'func_illusionary')
+                self.assertEqual(len(curtain_brushes), 1)
+                c_lo, c_hi, (c_normals, c_dists), *_c_rest = collide_cmp.parse_brush(curtain_brushes[0])
+                self.assertEqual((round(float(c_lo[axis])), round(float(c_hi[axis]))), curtain_span)
+                self.assertGreaterEqual(curtain_span[0], recess_span[0])
+                self.assertLessEqual(curtain_span[1], recess_span[1])
+
                 inv_sqrt2 = 1.0 / math.sqrt(2.0)
                 diag_signs = set()
-                for _lo, _hi, (normals, _dists), *_rest in spandrels:
-                    diags = [n for n in normals if abs(n[2] + inv_sqrt2) < 1e-4 and abs(abs(n[across_axis]) - inv_sqrt2) < 1e-4]
+                for _lo, _hi, (normals, dists), *_rest in spandrels:
+                    diags = [
+                        (n, d) for n, d in zip(normals, dists)
+                        if abs(n[2] + inv_sqrt2) < 1e-4 and abs(abs(n[across_axis]) - inv_sqrt2) < 1e-4
+                    ]
                     self.assertEqual(len(diags), 1)
-                    diag_signs.add(1 if diags[0][across_axis] > 0 else -1)
+                    s_n, s_d = diags[0]
+                    diag_signs.add(1 if s_n[across_axis] > 0 else -1)
+                    opposing = [
+                        (cn, cd) for cn, cd in zip(c_normals, c_dists)
+                        if abs(float(cn @ s_n) + 1.0) < 1e-4 and abs(float(cd) + float(s_d)) < 1e-4
+                    ]
+                    self.assertEqual(len(opposing), 1)
                 self.assertEqual(diag_signs, {-1, 1})
 
                 # Spandrel bevel UV matches arch-frame shoulder inner bevel across the wall seam
