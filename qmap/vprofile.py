@@ -1891,7 +1891,11 @@ def _check_items_solid(B, roots, roots0):
         1. Player hull-1 QuakeWorld PlaceItem() -> droptofloor() from (z_h1 + 6u) down 256u:
            allsolid across the drop -> droptofloor() fails and servers remove the item.
         2. No solid hull-1 floor within 256u (fraction == 1.0) -> droptofloor() fails.
-        3. Hull-0 solid samples across the 32x32 footprint (+/-15u in X/Y, +2/+16/+30u above
+        3. Hull-0 solid intervening between authored base_z + 2u and landed floor_z + 2u
+           (when floor_z < base_z) -> item embedded in an upper floor/bridge slab drops
+           through onto a lower floor instead of resting where authored (hull-0 only;
+           items embedded in a hull-1-only clip-brush slab are not flagged).
+        4. Hull-0 solid samples across the 32x32 footprint (+/-15u in X/Y, +2/+16/+30u above
            resting floor) -> angled walls/prisms clipping the item's visual/collision box.
       notes (non-failing):
         - droptofloor() succeeded (floor_z is set), but hull-0 has no solid at floor_z - 2u
@@ -1915,6 +1919,14 @@ def _check_items_solid(B, roots, roots0):
         floor_z = (hit_z - 24.0) if drop_code == 2 else None
         no_floor = (drop_code == 0)
         drop_unknown = (drop_code < 0)
+        dropped_through = (
+            drop_code == 2
+            and floor_z < base_z
+            and not _los_multi_exact(
+                roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                cx, cy, base_z + 2.0, cx, cy, floor_z + 2.0,
+            )
+        )
         thin_floor = (
             drop_code == 2
             and not any(
@@ -1930,12 +1942,20 @@ def _check_items_solid(B, roots, roots0):
                 for dz in (2.0, 16.0, 30.0):
                     if _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, cx + dx, cy + dy, z_ref + dz):
                         h0_hits += 1
-        if h1_solid or no_floor or h0_hits > 0:
+        if h1_solid or no_floor or dropped_through or h0_hits > 0:
             reasons = []
             if h1_solid:
                 reasons.append('trapped in hull-1 solid (droptofloor allsolid)')
             if no_floor:
                 reasons.append('no solid floor support underneath (droptofloor fails)')
+            if dropped_through:
+                bz = round(float(base_z), 1) + 0.0
+                fz = round(float(floor_z), 1) + 0.0
+                drop_u = round(bz - fz, 1) + 0.0
+                reasons.append(
+                    f'drops through solid slab (authored base z={bz:g}'
+                    f' -> landed floor z={fz:g}, {drop_u:g}u drop)'
+                )
             if h0_hits > 0:
                 reasons.append(f'clips hull-0 solid ({h0_hits}/27 box samples)')
             if thin_floor:
@@ -1948,6 +1968,7 @@ def _check_items_solid(B, roots, roots0):
                 center=(round(cx, 1), round(cy, 1)),
                 hull1_solid=h1_solid,
                 no_floor=no_floor,
+                dropped_through=dropped_through,
                 thin_floor=thin_floor,
                 hull0_hits=h0_hits,
                 floor_z=None if floor_z is None else round(float(floor_z), 1),
@@ -1965,6 +1986,7 @@ def _check_items_solid(B, roots, roots0):
                 center=(round(cx, 1), round(cy, 1)),
                 hull1_solid=False,
                 no_floor=False,
+                dropped_through=False,
                 thin_floor=thin_floor,
                 hull0_hits=0,
                 floor_z=None if floor_z is None else round(float(floor_z), 1),
@@ -2071,10 +2093,17 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             ci = np.mean([c[0] for c in comp]); cj = np.mean([c[1] for c in comp])
             chk['trapped'].append((len(comp) * C * C, round(x0 + ci * C + 8), round(y0 + cj * C + 8), round(min(c[2] for c in comp)), round(max(c[2] for c in comp))))
         chk['trapped'].sort(reverse=True)
+        dropped_items = {
+            (it['classname'], it['origin'])
+            for it in items_clipped
+            if it.get('dropped_through')
+        }
         for e in B.ents:
             cl = e.get('classname', '')
             if cl.startswith(('item_', 'weapon_')):
                 o = origin(e)
+                if (cl, tuple(int(round(v)) for v in o)) in dropped_items:
+                    continue
                 cx, cy = _item_center_xy(cl, o)
                 n = node_near(cx, cy, _item_hull1_z(cl, o))
                 if n is None or not R[n]:
