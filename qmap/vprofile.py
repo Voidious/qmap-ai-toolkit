@@ -2089,10 +2089,17 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             ci = np.mean([c[0] for c in comp]); cj = np.mean([c[1] for c in comp])
             chk['trapped'].append((len(comp) * C * C, round(x0 + ci * C + 8), round(y0 + cj * C + 8), round(min(c[2] for c in comp)), round(max(c[2] for c in comp))))
         chk['trapped'].sort(reverse=True)
+        dropped_items = {
+            (it['classname'], it['origin'])
+            for it in items_clipped
+            if it.get('dropped_through')
+        }
         for e in B.ents:
             cl = e.get('classname', '')
             if cl.startswith(('item_', 'weapon_')):
                 o = origin(e)
+                if (cl, tuple(int(round(v)) for v in o)) in dropped_items:
+                    continue
                 cx, cy = _item_center_xy(cl, o)
                 n = node_near(cx, cy, _item_hull1_z(cl, o))
                 if n is None or not R[n]:
