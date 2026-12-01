@@ -1066,7 +1066,7 @@ class TestVprofileItemClearance(unittest.TestCase):
             self.assertEqual(clipped[0]['hull0_hits'], 0)
             self.assertTrue(clipped[0]['dropped_through'])
             self.assertAlmostEqual(clipped[0]['floor_z'], 0.0, delta=0.2)
-            self.assertIn('drops through solid slab (authored base z=136 -> landed floor z=0)', out_drop)
+            self.assertIn('drops through solid slab (authored base z=136 -> landed floor z=0, 136u drop)', out_drop)
             self.assertEqual(res_drop['_check']['items_unreached'], [])
             self.assertNotIn('need the hook or a rocket jump', out_drop)
             self.assertNotIn('unreachable on foot', out_drop)

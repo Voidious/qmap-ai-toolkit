@@ -1949,9 +1949,12 @@ def _check_items_solid(B, roots, roots0):
             if no_floor:
                 reasons.append('no solid floor support underneath (droptofloor fails)')
             if dropped_through:
+                bz = round(float(base_z), 1) + 0.0
+                fz = round(float(floor_z), 1) + 0.0
+                drop_u = round(bz - fz, 1) + 0.0
                 reasons.append(
-                    f'drops through solid slab (authored base z={round(float(base_z), 1):g}'
-                    f' -> landed floor z={round(float(floor_z), 1):g})'
+                    f'drops through solid slab (authored base z={bz:g}'
+                    f' -> landed floor z={fz:g}, {drop_u:g}u drop)'
                 )
             if h0_hits > 0:
                 reasons.append(f'clips hull-0 solid ({h0_hits}/27 box samples)')
