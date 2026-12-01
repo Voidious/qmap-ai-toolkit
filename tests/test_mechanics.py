@@ -67,7 +67,7 @@ class TestMechanics(unittest.TestCase):
                 mat = template['FLOOR_DECALS'][0][:4]
                 self.assertIn(wall - sign * 16, (mat[axis], mat[axis + 2]))
 
-    def test_tele_recess_caps_ceiling_at_height_and_emits_inner_reveal_spandrels(self):
+    def test_tele_recess_caps_ceiling_at_height_and_emits_full_depth_inner_spandrels(self):
         floor, height = 16, 112
         for side in ('-x', '+x', '-y', '+y'):
             with self.subTest(side=side), tempfile.TemporaryDirectory() as temporary:
