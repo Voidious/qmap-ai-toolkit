@@ -1893,7 +1893,8 @@ def _check_items_solid(B, roots, roots0):
         2. No solid hull-1 floor within 256u (fraction == 1.0) -> droptofloor() fails.
         3. Hull-0 solid intervening between authored base_z + 2u and landed floor_z + 2u
            (when floor_z < base_z) -> item embedded in an upper floor/bridge slab drops
-           through onto a lower floor instead of resting where authored.
+           through onto a lower floor instead of resting where authored (hull-0 only;
+           items embedded in a hull-1-only clip-brush slab are not flagged).
         4. Hull-0 solid samples across the 32x32 footprint (+/-15u in X/Y, +2/+16/+30u above
            resting floor) -> angled walls/prisms clipping the item's visual/collision box.
       notes (non-failing):
