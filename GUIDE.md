@@ -967,8 +967,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   launches at 700 u/s while `700` sends the player out 10× too strong. Angle the push (pitch
   about −60 to −80) for jump pads. `jumppad()` in `template/_core.py` takes launch speed in u/s
   and writes `speed / 10`, or omit `speed` (and optionally `pitch`/`yaw`) to compute it from the
-  destination and pitch. `vprofile.py --check` compares each pad's simulated landing against the
-  destination in the companion JSON `pushes` and flags misses > 64 u away or on another floor.
+  destination and pitch. The solver does not inspect map geometry and assumes the destination is
+  near the target ledge edge — if the destination sits back behind a solid ledge lip, pass
+  `setback=<units>` (distance from the destination back toward the pad to the ledge edge) or a
+  steeper `pitch`, and let `vprofile.py --check` have the final say on compiled geometry (it
+  compares each pad's simulated landing against the companion JSON `pushes` and flags misses
+  > 64 u away or on another floor).
 * Liquids need texture names starting `*water` / `*slime` / `*lava` (packed via `makewad.py` using
   `name=path.png` pairs, e.g. `*bk_water=bktex/liquid_bk_water.png` in `wad_args.txt`).
 * **KTX CTF**: flags `item_flag_team1/2`; base spawns `info_player_team1/2` (also written as

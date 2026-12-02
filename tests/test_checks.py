@@ -1402,6 +1402,43 @@ class TestVprofilePushPads(unittest.TestCase):
             self.assertEqual(res['_check']['pad_misses'], [])
             self.assertIn('every item reachable and clear of solid; push pads on target', out)
 
+    def test_setback_clears_recessed_ledge_face_in_vprofile(self):
+        # Mirror of Opus 5.5's setback repro: pad at x=160..224 (center 192, z=8) aiming east
+        # at dest (416, 192, 224), with solid ledge edge at x=288 (128u in front of dest).
+        # Without setback, auto-pitch aims into the ledge face and vprofile flags the miss;
+        # with setback=128, the solver steepens the arc so the 32x32 hull clears the lip.
+        from test_primitives import _load_template
+        tpl = _load_template('none', layout_src='', items_src='')
+        pad_r = (160, 160, 224, 224)
+        dest = (416, 192, 224)
+        sp_no, p_no, y_no = tpl['_jumppad_params'](pad_r, 8, *dest)
+        sp_sb, p_sb, y_sb = tpl['_jumppad_params'](pad_r, 8, *dest, setback=128)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_miss = pathlib.Path(td) / 'ledge_miss.bsp'
+            _write_push_room_bsp(
+                bsp_miss,
+                bounds=(0, 0, 8, 576, 384, 512),
+                ledge_x=288,
+                ledge_z=224,
+                spawns=[(64, 64, 32), (480, 192, 248)],
+                pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_no:g} {y_no:g} 0', sp_no)],
+            )
+            res_miss, _ = self._run_check(bsp_miss, map_json={'pushes': [[list(pad_r), 8, *dest, 90]]})
+            self.assertEqual(len(res_miss['_check']['pad_misses']), 1, res_miss['_check']['pad_misses'])
+
+            bsp_ok = pathlib.Path(td) / 'ledge_ok.bsp'
+            _write_push_room_bsp(
+                bsp_ok,
+                bounds=(0, 0, 8, 576, 384, 512),
+                ledge_x=288,
+                ledge_z=224,
+                spawns=[(64, 64, 32), (480, 192, 248)],
+                pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_sb:g} {y_sb:g} 0', sp_sb)],
+            )
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'pushes': [[list(pad_r), 8, *dest, 90]]})
+            self.assertEqual(res_ok['_check']['pad_misses'], [], res_ok['_check']['pad_misses'])
+            self.assertIn('push pads on target', out_ok)
+
     def test_overspeed_10x_pad_hits_ceiling_and_is_flagged_as_miss(self):
         # Reproduce CDEFG-62: passing launch speed (~580 u/s) as raw trigger_push speed key
         # launches at 5,800 u/s (capped at 2,000), slams into ceiling, and misses the ledge.

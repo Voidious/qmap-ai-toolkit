@@ -522,6 +522,29 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
         with self.assertRaises(ValueError):
             template['_jumppad_params']((-32, -32, 32, 32), 0, 4096, 0, 128, pitch=-70)
 
+    def test_jumppad_setback_clears_recessed_ledge_lip_and_validates(self):
+        template = _load_template('none', layout_src='', items_src='')
+        # Opus repro: pad (-704, 544, -640, 608) at z=8 -> dest (-896, 576, 224),
+        # solid ledge edge at x=-768 (128u in front of destination).
+        sp0, p0, y0 = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224)
+        sp_s, p_s, y_s = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, setback=128)
+        self.assertEqual(y0, 180.0)
+        self.assertEqual(y_s, 180.0)
+        self.assertLess(p_s, p0)
+        self.assertGreater(sp_s, sp0)
+        # Explicit shallow pitch (-70) clips the ledge face at setback=128 and raises
+        with self.assertRaisesRegex(ValueError, 'clips ledge face'):
+            template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, pitch=-70, setback=128)
+        # Steeper explicit pitch (-78) clears the ledge lip at setback=128
+        sp_ok, p_ok, _ = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, pitch=-78, setback=128)
+        self.assertEqual(p_ok, -78.0)
+        self.assertGreater(sp_ok, 60.0)
+        # Negative or excessive setback raises ValueError
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, setback=-16)
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, setback=240)
+
 
 if __name__ == '__main__':
     unittest.main()
