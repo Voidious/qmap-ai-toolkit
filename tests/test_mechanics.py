@@ -491,21 +491,21 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
     def test_jumppad_auto_computes_speed_pitch_yaw_and_rejects_invalid_inputs(self):
         template = _load_template('none', layout_src='', items_src='')
         # Auto-computed speed from destination + explicit pitch (ca_drydock_b1 geometry:
-        # pad centered at (568, 136, -128) -> destination (448, 64, +160))
-        sp_key, pitch, yaw = template['_jumppad_params']((536, 104, 600, 168), -128, 448, 64, 160, pitch=-80)
+        # pad (672, 176, 736, 240) centered at (704, 208, -120) -> destination (448, 64, +160))
+        sp_key, pitch, yaw = template['_jumppad_params']((672, 176, 736, 240), -120, 448, 64, 160, pitch=-80)
         self.assertEqual(pitch, -80.0)
-        self.assertAlmostEqual(yaw, 211.0, places=1)
-        self.assertTrue(60.0 < sp_key < 75.0, f'expected tenths key ~67, got {sp_key}')
+        self.assertAlmostEqual(yaw, 209.4, places=1)
+        self.assertTrue(85.0 < sp_key < 92.0, f'expected tenths key ~88.3, got {sp_key}')
 
         # Auto-computed speed + pitch + yaw (all omitted)
-        sp_auto, p_auto, y_auto = template['_jumppad_params']((536, 104, 600, 168), -128, 448, 64, 160)
-        self.assertLess(p_auto, -75.0)
-        self.assertAlmostEqual(y_auto, 211.0, places=1)
-        self.assertTrue(60.0 < sp_auto < 80.0, f'expected tenths key ~69, got {sp_auto}')
+        sp_auto, p_auto, y_auto = template['_jumppad_params']((672, 176, 736, 240), -120, 448, 64, 160)
+        self.assertLess(p_auto, -68.0)
+        self.assertAlmostEqual(y_auto, 209.4, places=1)
+        self.assertTrue(65.0 < sp_auto < 76.0, f'expected tenths key ~70.9, got {sp_auto}')
 
         # Too-shallow pitch for steep climb (ascending-only at destination) raises ValueError
         with self.assertRaises(ValueError):
-            template['_jumppad_params']((536, 104, 600, 168), -128, 448, 64, 160, pitch=-60)
+            template['_jumppad_params']((672, 176, 736, 240), -120, 448, 64, 160, pitch=-55)
         # Non-negative pitch raises ValueError when solving speed
         with self.assertRaises(ValueError):
             template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, pitch=70)
