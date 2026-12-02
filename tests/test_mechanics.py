@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 import io
 import math
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -543,6 +544,20 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
         # Explicit shallow pitch (-70) clips the ledge face at setback=128 and raises
         with self.assertRaisesRegex(ValueError, 'clips ledge face'):
             template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, pitch=-70, setback=128)
+        # Near-zero clearance explicit pitches (within 16u margin) also raise, and following
+        # the reported 'need pitch steeper than -X.Y' advice succeeds
+        for gap, sb, bad_pitch in ((96, 64, -71.0), (160, 64, -63.5), (160, 128, -61.0)):
+            pad_r = (160, 160, 224, 224)  # center x=192
+            dest = (192 + gap + sb, 192, 224)
+            with self.subTest(gap=gap, setback=sb, pitch=bad_pitch):
+                with self.assertRaisesRegex(ValueError, r'clips ledge face.*16u margin') as ctx:
+                    template['_jumppad_params'](pad_r, 8, *dest, pitch=bad_pitch, setback=sb)
+                m = re.search(r'steeper than -(\d+\.\d+)', str(ctx.exception))
+                self.assertIsNotNone(m, str(ctx.exception))
+                advised_pitch = -round(float(m.group(1)) + 0.1, 1)
+                sp_adv, p_adv, _ = template['_jumppad_params'](pad_r, 8, *dest, pitch=advised_pitch, setback=sb)
+                self.assertEqual(p_adv, advised_pitch)
+                self.assertGreater(sp_adv, 50.0)
         # Steeper explicit pitch (-78) clears the ledge lip at setback=128
         sp_ok, p_ok, _ = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, pitch=-78, setback=128)
         self.assertEqual(p_ok, -78.0)

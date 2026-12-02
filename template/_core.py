@@ -637,8 +637,8 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
 
     The solver does not inspect map geometry and assumes the destination is near the target ledge
     edge. If the destination sits back behind a solid ledge lip, pass `setback` (horizontal distance
-    from (dx, dy) back toward the pad to the ledge edge) so the player's 32x32 hull clears z >= dz
-    at the edge; vprofile.py --check has the final say on compiled geometry.
+    from (dx, dy) back toward the pad to the ledge edge) so the player's 32x32 hull clears
+    z >= dz + 16 at the edge; vprofile.py --check has the final say on compiled geometry.
     """
     setback = float(setback)
     if not math.isfinite(setback) or setback < 0.0:
@@ -674,6 +674,7 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
         pitch = round(pitch, 1) + 0.0
         pr = math.radians(-pitch)
     else:
+        edge_margin = 16.0
         hull_r = 16.0 * (abs(dirx) + abs(diry))
         d_total = (dx - cx) * dirx + (dy - cy) * diry
 
@@ -695,7 +696,7 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
                 if d_edge_total <= 0.0:
                     raise ValueError('jumppad setback places the ledge edge inside the pad footprint')
                 theta = max(theta, math.atan2(hz * 1.25, d_edge_total))
-            for _ in range(6):
+            for _ in range(10):
                 s_exit = _exit_dist(theta)
                 x_e = cx + s_exit * math.cos(theta) * dirx
                 y_e = cy + s_exit * math.cos(theta) * diry
@@ -713,10 +714,14 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
                         tan_need = max(tan_need, math.tan(math.radians(88.5)))
                     else:
                         r_edge = d_edge / d_rem
-                        edge_tan = ((1.0 + r_edge) * dz_rem + 16.0 / (1.0 - r_edge)) / (r_edge * d_rem)
+                        edge_tan = ((1.0 + r_edge) * dz_rem + edge_margin / (1.0 - r_edge)) / (r_edge * d_rem)
                         tan_need = max(tan_need, edge_tan)
-                theta = max(math.radians(65.0), min(math.radians(88.5), math.atan(tan_need)))
-            pitch = -round(math.degrees(theta), 1) + 0.0
+                theta_next = max(math.radians(65.0), min(math.radians(88.5), math.atan(tan_need)))
+                if abs(theta_next - theta) < 1e-6:
+                    theta = theta_next
+                    break
+                theta = 0.5 * (theta + theta_next) if theta_next < theta else theta_next
+            pitch = -math.ceil(math.degrees(theta) * 10.0 - 1e-9) / 10.0 + 0.0
         else:
             pitch = float(pitch)
             if not math.isfinite(pitch) or not (-90.0 < pitch < 0.0):
@@ -749,11 +754,13 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
                 )
             r_edge = d_edge / d_rem
             z_edge = z_e + r_edge * (1.0 - r_edge) * d_rem * tan_t + (r_edge * r_edge) * dz_rem
-            if z_edge < dz - 1e-6:
-                min_edge_deg = math.degrees(math.atan(((1.0 + r_edge) * dz_rem) / (r_edge * d_rem)))
+            if z_edge < dz + edge_margin - 1e-6:
+                min_edge_tan = ((1.0 + r_edge) * dz_rem + edge_margin / (1.0 - r_edge)) / (r_edge * d_rem)
+                min_edge_deg = math.degrees(math.atan(min_edge_tan))
                 raise ValueError(
                     f'jumppad pitch {pitch:g} clips ledge face at setback={setback:g} '
-                    f'(feet z={z_edge:.1f} < {dz:g}); need pitch steeper than -{min_edge_deg:.1f}'
+                    f'(feet z={z_edge:.1f} < {dz + edge_margin:g} with {edge_margin:g}u margin); '
+                    f'need pitch steeper than -{min_edge_deg:.1f}'
                 )
         launch_speed = (d_rem / math.cos(pr)) * math.sqrt(800.0 / (2.0 * drop))
 

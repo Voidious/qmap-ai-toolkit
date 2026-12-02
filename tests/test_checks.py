@@ -9,6 +9,7 @@ import io
 import json
 import math
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -1438,6 +1439,26 @@ class TestVprofilePushPads(unittest.TestCase):
             res_ok, out_ok = self._run_check(bsp_ok, map_json={'pushes': [[list(pad_r), 8, *dest, 90]]})
             self.assertEqual(res_ok['_check']['pad_misses'], [], res_ok['_check']['pad_misses'])
             self.assertIn('push pads on target', out_ok)
+
+            # Explicit pitch near zero clearance (gap=160, setback=128, pitch=-61 -> ~1.9u analytic)
+            # is rejected with 16u margin, and following the advised pitch passes vprofile.
+            dest2 = (480, 192, 224)  # ledge_x=352 (gap=160), setback=128
+            with self.assertRaisesRegex(ValueError, r'steeper than -(\d+\.\d+)') as ctx:
+                tpl['_jumppad_params'](pad_r, 8, *dest2, pitch=-61.0, setback=128)
+            advised = -round(float(re.search(r'steeper than -(\d+\.\d+)', str(ctx.exception)).group(1)) + 0.1, 1)
+            sp_adv, p_adv, y_adv = tpl['_jumppad_params'](pad_r, 8, *dest2, pitch=advised, setback=128)
+            bsp_adv = pathlib.Path(td) / 'ledge_adv.bsp'
+            _write_push_room_bsp(
+                bsp_adv,
+                bounds=(0, 0, 8, 640, 384, 512),
+                ledge_x=352,
+                ledge_z=224,
+                spawns=[(64, 64, 32), (544, 192, 248)],
+                pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_adv:g} {y_adv:g} 0', sp_adv)],
+            )
+            res_adv, out_adv = self._run_check(bsp_adv, map_json={'pushes': [[list(pad_r), 8, *dest2, 90]]})
+            self.assertEqual(res_adv['_check']['pad_misses'], [], res_adv['_check']['pad_misses'])
+            self.assertIn('push pads on target', out_adv)
 
     def test_overspeed_10x_pad_hits_ceiling_and_is_flagged_as_miss(self):
         # Reproduce CDEFG-62: passing launch speed (~580 u/s) as raw trigger_push speed key
