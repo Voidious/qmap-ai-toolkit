@@ -648,8 +648,12 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
     hx, hy, hz = (x1 - x0) / 2.0 + 16.0, (y1 - y0) / 2.0 + 16.0, 48.0
     if yaw is None:
         if math.hypot(dx - cx, dy - cy) < 1e-6:
-            raise ValueError('jumppad destination is directly over the pad center; pass yaw explicitly')
-        yaw = math.degrees(math.atan2(dy - cy, dx - cx)) % 360.0
+            if speed is not None and pitch is not None and float(pitch) == -90.0:
+                yaw = 0.0
+            else:
+                raise ValueError('jumppad destination is directly over the pad center; pass yaw explicitly')
+        else:
+            yaw = math.degrees(math.atan2(dy - cy, dx - cx)) % 360.0
     else:
         yaw = float(yaw)
         if not math.isfinite(yaw):
@@ -671,8 +675,8 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
                 f'pass launch speed in u/s (e.g. {launch_speed * 10:g}) or omit speed to auto-compute'
             )
         pitch = -70.0 if pitch is None else float(pitch)
-        if not math.isfinite(pitch) or not (-90.0 < pitch < 0.0):
-            raise ValueError(f'jumppad pitch must be in (-90, 0) (negative = up), got {pitch}')
+        if not math.isfinite(pitch) or not (-90.0 <= pitch < 0.0):
+            raise ValueError(f'jumppad pitch must be in [-90, 0) (negative = up), got {pitch}')
         pitch = round(pitch, 1) + 0.0
         pr = math.radians(-pitch)
     else:

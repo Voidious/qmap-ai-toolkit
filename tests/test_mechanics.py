@@ -524,10 +524,18 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
             template['_jumppad_params']((-32, -32, 32, 32), 0, 4096, 0, 128, pitch=-70)
         with self.assertRaisesRegex(ValueError, 'sv_maxvelocity'):
             template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=3000, pitch=-70, yaw=0)
-        # Explicit speed also enforces pitch in (-90, 0) and finite inputs
-        for bad_pitch in (70, 0, -90, float('nan')):
+        # Explicit speed enforces pitch in [-90, 0) (allowing straight-up launchers) and finite inputs
+        for bad_pitch in (70, 0, -90.1, float('nan')):
             with self.subTest(bad_pitch=bad_pitch), self.assertRaises(ValueError):
                 template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=700, pitch=bad_pitch, yaw=0)
+        # Straight-up (-90) works with explicit speed (even with destination directly overhead),
+        # but is still rejected when auto-solving speed
+        self.assertEqual(
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 0, 0, 256, speed=700, pitch=-90),
+            (70, -90.0, 0.0),
+        )
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, pitch=-90)
         with self.assertRaises(ValueError):
             template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=float('inf'), pitch=-70, yaw=0)
 
