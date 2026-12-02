@@ -791,7 +791,9 @@ def jumppad(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, sym=True, setbac
     the destination (dx, dy, dz) and pitch (and omit `pitch`/`yaw` to compute those too). The
     solver assumes the destination is near the target ledge edge; pass `setback` (distance from
     (dx, dy) back toward the pad to the ledge lip) when aiming onto a recessed ledge, and verify
-    the compiled trajectory with vprofile.py --check."""
+    the compiled trajectory with vprofile.py --check. Standalone straight-up launchers (pitch=-90
+    with explicit speed, without an overhead redirect trigger) rely on player air-control, so
+    vprofile's zero-input sim bounces in place and reports them as a `no landing` miss."""
     push_speed, pitch, yaw = _jumppad_params(r, z, dx, dy, dz, speed=speed, pitch=pitch, yaw=yaw, setback=setback)
     fill(r, z - 8, z, 'pad', sym=sym)
     pushes.append((r, z, dx, dy, dz, push_speed, f'{pitch:g} {yaw:g} 0'))

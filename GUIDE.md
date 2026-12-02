@@ -972,7 +972,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `setback=<units>` (distance from the destination back toward the pad to the ledge edge) or a
   steeper `pitch`, and let `vprofile.py --check` have the final say on compiled geometry (it
   compares each pad's simulated landing against the companion JSON `pushes` and flags misses
-  > 64 u away or on another floor).
+  > 64 u away or on another floor). Standalone straight-up launchers (`pitch=-90` with explicit
+  `speed`, without an overhead redirect trigger) rely on player air-control, so `vprofile.py`'s
+  zero-input simulation bounces in place and reports them as a `no landing` miss (builds still
+  succeed since `--check` exits 0).
 * Liquids need texture names starting `*water` / `*slime` / `*lava` (packed via `makewad.py` using
   `name=path.png` pairs, e.g. `*bk_water=bktex/liquid_bk_water.png` in `wad_args.txt`).
 * **KTX CTF**: flags `item_flag_team1/2`; base spawns `info_player_team1/2` (also written as
