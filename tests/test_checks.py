@@ -1565,6 +1565,17 @@ class TestVprofilePushPads(unittest.TestCase):
             self.assertIn('PUSH PAD at (128, 192, 0): no landing', proc.stdout)
             self.assertIn('did not land within 6s', proc.stdout)
 
+            # 3. --map-json with multiple .bsp paths fails fast rather than applying one JSON to all maps
+            bsp_p2 = pathlib.Path(td) / 'other.bsp'
+            bsp_p2.write_bytes(bsp_p.read_bytes())
+            proc_multi = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(bsp_p), str(bsp_p2),
+                 '--check', '--map-json', str(custom_json)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc_multi.returncode, 2)
+            self.assertIn('--map-json cannot be used with multiple .bsp files', proc_multi.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

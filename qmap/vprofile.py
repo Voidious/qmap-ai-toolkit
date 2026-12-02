@@ -2800,6 +2800,10 @@ if __name__ == '__main__':
     rj_health_cost = float(args[args.index('--rj-health-cost') + 1]) if '--rj-health-cost' in args else DEFAULT_RJ_HEALTH_COST
     rj_health_weight = float(args[args.index('--rj-health-weight') + 1]) if '--rj-health-weight' in args else DEFAULT_RJ_HEALTH_WEIGHT
     paths = [a for a in args if a.endswith('.bsp')]
+    if mj is not None and len(paths) > 1:
+        print('error: --map-json cannot be used with multiple .bsp files '
+              '(omit --map-json to auto-load each sibling <stem>.json)', file=sys.stderr)
+        sys.exit(2)
     allres = []
     for p in paths:
         nm = os.path.splitext(os.path.basename(p))[0]
