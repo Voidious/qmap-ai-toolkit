@@ -2,6 +2,7 @@
 be measured the same way - ours and the classics.
 
     python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large] [--check] [--min-passage 64]
+                        [--map-json map.json]
                         [--rj] [--rj-max-z 240] [--rj-max-horiz 192] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0]
                         [--json out.json] [--png-dir figs/]
 
@@ -10,7 +11,9 @@ uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 
 --check reports cut-off spawns, one-way traps, narrow passages (where the player fits with less than
 --min-passage effective width, default 64 = 32 spare on axial walls), blind pockets (floor with one way
 in/out, no item/spawn, and depth > opening width), solid-trapped/wall-clipping items (hull-1
-droptofloor/solid + hull-0 box footprint & floor support), and unreachable items on the map's REAL player hull:
+droptofloor/solid + hull-0 box footprint & floor support), push-pad landing misses (comparing each
+simulated trigger_push landing against the destination in the companion JSON `pushes`, flagging misses
+> 64u away or on another floor), and unreachable items on the map's REAL player hull:
 the authority on connectivity (check.py's grid can't see angled brushes or a 32-wide body on a step edge).
 --rj builds an RJ-augmented graph (hull-1 ceiling-checked rocket jumps up to --rj-max-z with configurable
 time and health cost) alongside the walk+lift graph, reporting RJ travel/route deltas and high-ground
@@ -50,6 +53,8 @@ EYE, BODY = 46, 32
 WALK_SPEED = 320.0
 GRAVITY = 800.0
 DEFAULT_MIN_PASSAGE = 64.0
+PAD_MISS_XY = 64.0
+PAD_MISS_Z = float(STEP)          # beyond a walkable step (18u) = another floor
 DEFAULT_RJ_MAX_Z = float(RJ)
 DEFAULT_RJ_MAX_HORIZ = 192.0
 DEFAULT_RJ_TIME_COST = 0.25       # seconds of setup/recovery cadence
@@ -1280,32 +1285,47 @@ def build_floor_graph(bsp_or_path):
             continue
         pads += 1
         M = B.models[model_index(e)]
-        sp = float(e.get('speed', 1000)) * 10
+        sp_key = float(e.get('speed', 1000))
+        sp = sp_key * 10
         if 'angles' in e:
             p, yw, _ = [float(v) for v in e['angles'].split()]
         else:
             a = float(e.get('angle', 0))
             p, yw = (-90, 0) if a == -1 else (90, 0) if a == -2 else (0, a)
         pr, yr = math.radians(-p), math.radians(yw)
-        PUSH.append((M, np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -2000, 2000)))
+        PUSH.append((M, np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -2000, 2000), sp_key, (p, yw)))
 
     def in_push(pos):
         hit = None
-        for M, v0 in PUSH:
+        for M, v0, _sk, _ang in PUSH:
             if (M['mn'][0] - 16 <= pos[0] <= M['mx'][0] + 16 and M['mn'][1] - 16 <= pos[1] <= M['mx'][1] + 16
                     and M['mn'][2] - 32 <= pos[2] <= M['mx'][2] + 24):
                 hit = v0
         return hit
 
-    for M, v0 in PUSH:
+    pad_specs = []
+    for M, v0, sp_key, ang in PUSH:
         cx, cy = (M['mn'][0] + M['mx'][0]) / 2, (M['mn'][1] + M['mx'][1]) / 2
         src = [n for n, (i, j, f) in enumerate(nodes) if M['mn'][0] - 8 <= cxy(i, j)[0] <= M['mx'][0] + 8
                and M['mn'][1] - 8 <= cxy(i, j)[1] <= M['mx'][1] + 8 and M['mn'][2] - 56 <= f <= M['mx'][2]]
         if not src:
+            pad_specs.append(dict(
+                mn=(float(M['mn'][0]), float(M['mn'][1]), float(M['mn'][2])),
+                mx=(float(M['mx'][0]), float(M['mx'][1]), float(M['mx'][2])),
+                center=(float(cx), float(cy)),
+                speed_key=sp_key,
+                angles=ang,
+                src=0,
+                land=None,
+                land_pos=None,
+                landed_on_pad=False,
+                status='no_source_floor',
+            ))
             continue
         pos = np.array([cx, cy, min(F[s] for s in src) + 24 + 1], float)
         v = v0.copy()
         land = None
+        hit_solid = False
         for _ in range(600):
             pv = in_push(pos)
             if pv is not None:
@@ -1314,6 +1334,7 @@ def build_floor_graph(bsp_or_path):
             nxt = pos + v * 0.01
             if S1(*nxt):
                 if v[2] < 0 and in_push(nxt) is None:
+                    hit_solid = True
                     land = node_near(nxt[0], nxt[1], pos[2])
                     break
                 if S1(pos[0], pos[1], nxt[2]):
@@ -1325,6 +1346,29 @@ def build_floor_graph(bsp_or_path):
         if land is not None and land not in src:
             for s in src:
                 adj[s].append((land, 64, 'pad'))
+        if land is not None:
+            li, lj, lf = nodes[land]
+            lx, ly = cxy(li, lj)
+            land_pos = (float(lx), float(ly), float(lf))
+            status = 'landed'
+        elif hit_solid:
+            land_pos = None
+            status = 'no_landing_floor'
+        else:
+            land_pos = None
+            status = 'no_landing'
+        pad_specs.append(dict(
+            mn=(float(M['mn'][0]), float(M['mn'][1]), float(M['mn'][2])),
+            mx=(float(M['mx'][0]), float(M['mx'][1]), float(M['mx'][2])),
+            center=(float(cx), float(cy)),
+            speed_key=sp_key,
+            angles=ang,
+            src=len(src),
+            land=land,
+            land_pos=land_pos,
+            landed_on_pad=(land is not None and land in src),
+            status=status,
+        ))
     # func_plat lifts: parse submodel bounds (authored raised) + height / bbox travel & speed,
     # verify hull-1 shaft clearance and boarding/landing access, and add upward 'plat' edges.
     plats = 0
@@ -1473,7 +1517,7 @@ def build_floor_graph(bsp_or_path):
         nodes=nodes, nid=nid, colof=colof, N=N, F=F,
         cxy=cxy, floor_at=floor_at, node_near=node_near,
         adj=adj, drops=drops, jumps=jumps, graded=graded,
-        tele=tele, pads=pads, plats=plats, plat_specs=plat_specs,
+        tele=tele, pads=pads, pad_specs=pad_specs, plats=plats, plat_specs=plat_specs,
         spn=spn, bfs=bfs, R=R, D8=D8,
     )
 
@@ -1995,10 +2039,141 @@ def _check_items_solid(B, roots, roots0):
     return issues, notes
 
 
+def _load_map_pushes(bsp_path, map_json=None):
+    """Load intended push-pad entries from generator JSON (`pushes`), if available.
+
+    `map_json` may be:
+      - False: skip companion JSON lookup
+      - dict: already-parsed generator JSON
+      - str / os.PathLike: explicit path to generator JSON
+      - None: auto-load sibling `<stem>.json` beside `bsp_path` if present and a generator dict
+    """
+    if map_json is False:
+        return None
+    if isinstance(map_json, dict):
+        pushes = map_json.get('pushes')
+        return pushes if isinstance(pushes, list) else None
+    if map_json is not None:
+        with open(map_json, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return None
+        pushes = data.get('pushes')
+        return pushes if isinstance(pushes, list) else None
+    cand = os.path.splitext(str(bsp_path))[0] + '.json'
+    if not os.path.isfile(cand):
+        return None
+    try:
+        with open(cand, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and isinstance(data.get('pushes'), list):
+        return data['pushes']
+    return None
+
+
+def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_Z):
+    """Compare each push pad's simulated landing against the intended destination in JSON `pushes`.
+
+    Returns (misses, checked_count). A miss is reported when:
+      - no BSP trigger_push matches the JSON pad box,
+      - the simulated launch had no walkable landing,
+      - the landing is more than `max_xy` (64u) away horizontally, or
+      - the landing floor differs from intended `dz` by more than `max_z` (18u = STEP).
+    """
+    if not json_pushes:
+        return [], 0
+    misses = []
+    used = set()
+    checked = 0
+    for entry in json_pushes:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 5:
+            continue
+        r = entry[0]
+        if not isinstance(r, (list, tuple)) or len(r) != 4:
+            continue
+        checked += 1
+        z = float(entry[1])
+        dx, dy, dz = float(entry[2]), float(entry[3]), float(entry[4])
+        jcx = (float(r[0]) + float(r[2])) / 2.0
+        jcy = (float(r[1]) + float(r[3])) / 2.0
+        pad_center = (round(jcx, 1) + 0.0, round(jcy, 1) + 0.0, round(z, 1) + 0.0)
+        intended = (round(dx, 1) + 0.0, round(dy, 1) + 0.0, round(dz, 1) + 0.0)
+
+        best_idx = None
+        best_key = None
+        for idx, spec in enumerate(pad_specs):
+            if idx in used:
+                continue
+            dxy = math.hypot(spec['center'][0] - jcx, spec['center'][1] - jcy)
+            dz0 = abs(spec['mn'][2] - z)
+            if dxy <= 32.0 and dz0 <= 32.0:
+                key = (dxy, dz0)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_idx = idx
+
+        if best_idx is None:
+            misses.append(dict(
+                pad_center=pad_center,
+                intended=intended,
+                landed=None,
+                dist_xy=None,
+                dz=None,
+                speed_key=None,
+                reason='no matching trigger_push entity in BSP',
+            ))
+            continue
+
+        used.add(best_idx)
+        spec = pad_specs[best_idx]
+        if spec['land_pos'] is None:
+            status = spec.get('status')
+            if status == 'no_source_floor':
+                reason = 'no walkable floor on pad'
+            elif status == 'no_landing_floor':
+                reason = 'simulated launch did not land on walkable floor'
+            else:
+                reason = 'simulated launch did not land within 6s'
+            misses.append(dict(
+                pad_center=pad_center,
+                intended=intended,
+                landed=None,
+                dist_xy=None,
+                dz=None,
+                speed_key=spec['speed_key'],
+                reason=reason,
+            ))
+            continue
+
+        lx, ly, lf = spec['land_pos']
+        dist_xy = math.hypot(lx - dx, ly - dy)
+        dz_err = lf - dz
+        far_xy = dist_xy > max_xy
+        other_floor = abs(dz_err) > max_z
+        if far_xy or other_floor:
+            reasons = []
+            if far_xy:
+                reasons.append(f'{dist_xy:.0f}u away (> {max_xy:g}u)')
+            if other_floor:
+                reasons.append(f'on another floor (z={lf:g} vs intended {dz:g})')
+            misses.append(dict(
+                pad_center=pad_center,
+                intended=intended,
+                landed=(round(lx, 1) + 0.0, round(ly, 1) + 0.0, round(lf, 1) + 0.0),
+                dist_xy=round(dist_xy, 1),
+                dz=round(dz_err, 1) + 0.0,
+                speed_key=spec['speed_key'],
+                reason='; '.join(reasons),
+            ))
+    return misses, checked
+
+
 def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASSAGE,
             rj=False, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_HORIZ,
             rj_time_cost=DEFAULT_RJ_TIME_COST, rj_health_cost=DEFAULT_RJ_HEALTH_COST,
-            rj_health_weight=DEFAULT_RJ_HEALTH_WEIGHT):
+            rj_health_weight=DEFAULT_RJ_HEALTH_WEIGHT, map_json=None):
     G = build_floor_graph(path)
     B = G['bsp']
     name = name or os.path.splitext(os.path.basename(path))[0]
@@ -2055,6 +2230,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
     items_clipped, items_notes = _check_items_solid(B, roots, roots0)
+    json_pushes = _load_map_pushes(path, map_json=map_json)
+    pad_misses, pads_checked = _check_push_pads(G['pad_specs'], json_pushes)
     chk = dict(
         spawns_off_floor=[tuple(int(v) for v in o) for o, n in sp_nodes if n is None],
         spawn_pairs_cut=[],
@@ -2062,6 +2239,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         items_unreached=[],
         items_clipped=items_clipped,
         items_notes=items_notes,
+        pad_misses=pad_misses,
+        pads_checked=pads_checked,
         narrow_passages=[],
         pockets=[],
         min_passage=float(min_passage),
@@ -2502,6 +2681,18 @@ def check_report(res):
         cx_, cy_ = it['center']
         detail = '; '.join(it['reasons'])
         print(f"   note: ITEM {it['classname']} at {it['origin']} (center {cx_:g}, {cy_:g}): {detail}")
+    for pm in c.get('pad_misses', []):
+        bad = True
+        px_, py_, pz_ = pm['pad_center']
+        dx_, dy_, dz_ = pm['intended']
+        sk = f"; trigger_push speed={pm['speed_key']:g}" if pm.get('speed_key') is not None else ''
+        if pm['landed'] is not None:
+            lx_, ly_, lf_ = pm['landed']
+            print(f"   PUSH PAD at ({px_:g}, {py_:g}, {pz_:g}): landed at ({lx_:g}, {ly_:g}, {lf_:g}), "
+                  f"intended ({dx_:g}, {dy_:g}, {dz_:g}) ({pm['reason']}{sk})")
+        else:
+            print(f"   PUSH PAD at ({px_:g}, {py_:g}, {pz_:g}): no landing, "
+                  f"intended ({dx_:g}, {dy_:g}, {dz_:g}) ({pm['reason']}{sk})")
     rj = [(cl, o) for cl, o, r in c['items_unreached'] if r]
     for cl, o, r in c['items_unreached']:
         if not r:
@@ -2511,7 +2702,8 @@ def check_report(res):
         print(f'   note: {len(rj)} item(s) need the hook or a rocket jump (fine on perches): '
               + ', '.join(f"{cl.split('_', 1)[1]} {o}" for cl, o in rj[:6]) + (' ...' if len(rj) > 6 else ''))
     if not bad:
-        print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid')
+        pad_ok = '; push pads on target' if c.get('pads_checked') else ''
+        print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{pad_ok}')
 
 
 def rj_report(res):
@@ -2599,6 +2791,7 @@ def draw(res, out):
 if __name__ == '__main__':
     args = sys.argv[1:]
     js = args[args.index('--json') + 1] if '--json' in args else None
+    mj = args[args.index('--map-json') + 1] if '--map-json' in args else None
     pd_ = args[args.index('--png-dir') + 1] if '--png-dir' in args else None
     mp = float(args[args.index('--min-passage') + 1]) if '--min-passage' in args else DEFAULT_MIN_PASSAGE
     ref = args[args.index('--ref') + 1] if '--ref' in args else 'duel'
@@ -2617,6 +2810,7 @@ if __name__ == '__main__':
             rj_max_z=rj_max_z, rj_max_horiz=rj_max_horiz,
             rj_time_cost=rj_time_cost,
             rj_health_cost=rj_health_cost, rj_health_weight=rj_health_weight,
+            map_json=mj,
         )
         if pd_:
             os.makedirs(pd_, exist_ok=True)

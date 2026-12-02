@@ -623,16 +623,111 @@ def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True):
         decals.append((*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px))
 
 
-pushes = []        # (trigger rect, pad top z, dest x, dest y, dest floor z, speed, angles)
+pushes = []        # (trigger rect, pad top z, dest x, dest y, dest floor z, speed_key, angles)
 
 
-def jumppad(r, z, dx, dy, dz, speed, pitch, yaw, sym=True):
+def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None):
+    """Return (push_speed_key, pitch, yaw) for trigger_push on pad rect r (top z) targeting (dx, dy, dz).
+
+    QuakeWorld trigger_push sets velocity = speed_key * 10 (capped at sv_maxvelocity = 2000 u/s)
+    on every frame the player hull intersects [r[0], r[2]] x [r[1], r[3]] x [z, z + 48].
+    When `speed` is given, it is launch speed in u/s and written as speed / 10.
+    When `speed` is None, launch speed is solved from the destination (and pitch, auto-chosen if None)
+    accounting for the 48u trigger exit point and requiring a descending landing at (dx, dy, dz).
+    """
+    x0, y0, x1, y1 = r
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    hx, hy, hz = (x1 - x0) / 2.0 + 16.0, (y1 - y0) / 2.0 + 16.0, 48.0
+    if yaw is None:
+        if math.hypot(dx - cx, dy - cy) < 1e-6:
+            raise ValueError('jumppad destination is directly over the pad center; pass yaw explicitly')
+        yaw = math.degrees(math.atan2(dy - cy, dx - cx)) % 360.0
+    yaw = round(float(yaw) % 360.0, 1) % 360.0 + 0.0
+
+    if speed is not None:
+        launch_speed = float(speed)
+        if launch_speed <= 0:
+            raise ValueError(f'jumppad speed must be positive (in u/s), got {speed}')
+        pitch = -70.0 if pitch is None else float(pitch)
+        pitch = round(pitch, 1) + 0.0
+    else:
+        yr = math.radians(yaw)
+        dirx, diry = math.cos(yr), math.sin(yr)
+
+        def _exit_dist(pr):
+            ux, uy, uz = math.cos(pr) * dirx, math.cos(pr) * diry, math.sin(pr)
+            ts = []
+            if abs(ux) > 1e-9:
+                ts.append(hx / abs(ux))
+            if abs(uy) > 1e-9:
+                ts.append(hy / abs(uy))
+            if uz > 1e-9:
+                ts.append(hz / uz)
+            return min(ts) if ts else 0.0
+
+        if pitch is None:
+            theta = math.radians(65.0)
+            for _ in range(4):
+                s_exit = _exit_dist(theta)
+                x_e = cx + s_exit * math.cos(theta) * dirx
+                y_e = cy + s_exit * math.cos(theta) * diry
+                z_e = z + s_exit * math.sin(theta)
+                d_rem = (dx - x_e) * dirx + (dy - y_e) * diry
+                dz_rem = dz - z_e
+                if d_rem <= 0:
+                    raise ValueError('jumppad destination lies inside the trigger exit footprint')
+                h_apex = max(dz_rem, 0.0) + 48.0
+                u = 2.0 * (h_apex + math.sqrt(h_apex * (h_apex - dz_rem)))
+                theta = max(math.radians(65.0), min(math.radians(88.5), math.atan2(u, d_rem)))
+            pitch = -round(math.degrees(theta), 1) + 0.0
+        else:
+            pitch = round(float(pitch), 1) + 0.0
+            if not (-90.0 < pitch < 0.0):
+                raise ValueError(f'jumppad pitch must be in (-90, 0) (negative = up), got {pitch}')
+
+        pr = math.radians(-pitch)
+        s_exit = _exit_dist(pr)
+        x_e = cx + s_exit * math.cos(pr) * dirx
+        y_e = cy + s_exit * math.cos(pr) * diry
+        z_e = z + s_exit * math.sin(pr)
+        d_rem = (dx - x_e) * dirx + (dy - y_e) * diry
+        dz_rem = dz - z_e
+        if d_rem <= 0:
+            raise ValueError('jumppad destination lies inside the trigger exit footprint')
+        tan_t = math.tan(pr)
+        drop = d_rem * tan_t - dz_rem
+        if drop <= 0 or d_rem * tan_t <= 2.0 * dz_rem:
+            min_deg = math.degrees(math.atan2(max(2.0 * dz_rem, dz_rem), d_rem))
+            raise ValueError(
+                f'jumppad pitch {pitch:g} is too shallow to land descending at ({dx}, {dy}, {dz}); '
+                f'need pitch steeper than -{min_deg:.1f}'
+            )
+        launch_speed = (d_rem / math.cos(pr)) * math.sqrt(800.0 / (2.0 * drop))
+        ux, uy, uz = math.cos(pr) * dirx, math.cos(pr) * diry, math.sin(pr)
+        if launch_speed * max(abs(ux), abs(uy), abs(uz)) > 2000.0:
+            raise ValueError(
+                f'jumppad computed speed {launch_speed:.0f} u/s exceeds QuakeWorld sv_maxvelocity (2000 u/s)'
+            )
+
+    push_speed = max(0.1, round(launch_speed / 10.0, 1))
+    if push_speed == int(push_speed):
+        push_speed = int(push_speed)
+    return push_speed, pitch, yaw
+
+
+def jumppad(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, sym=True):
     """trigger_push REPLACES velocity while touched, so the push is angled (pitch about -60..-80):
-    it carries you forward as well as up. Pad block top at z."""
+    it carries you forward as well as up. Pad block top at z.
+
+    `speed` is launch speed in u/s (written to trigger_push as speed / 10, since id QC and KTX
+    multiply the entity `speed` key by 10). Omit `speed` (None) to compute it automatically from
+    the destination (dx, dy, dz) and pitch (and omit `pitch`/`yaw` to compute those too)."""
+    push_speed, pitch, yaw = _jumppad_params(r, z, dx, dy, dz, speed=speed, pitch=pitch, yaw=yaw)
     fill(r, z - 8, z, 'pad', sym=sym)
-    pushes.append((r, z, dx, dy, dz, speed, f'{pitch} {yaw} 0'))
+    pushes.append((r, z, dx, dy, dz, push_speed, f'{pitch:g} {yaw:g} 0'))
     if symmetric(sym):
-        pushes.append((rot(r), z, *sym_pt(dx, dy), dz, speed, f'{pitch} {sym_ang(yaw)} 0'))
+        syaw = round(sym_ang(yaw) % 360.0, 1) % 360.0 + 0.0
+        pushes.append((rot(r), z, *sym_pt(dx, dy), dz, push_speed, f'{pitch:g} {syaw:g} 0'))
 
 
 stair_feet = []     # (rect, z): the strip in front of each stair's bottom step must be open floor

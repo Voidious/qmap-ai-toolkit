@@ -467,6 +467,55 @@ door((-128,-64,0,-48),0,128,
                 self.assertEqual(len(buttons), 1 if symmetry == 'none' else 2)
                 self.assertTrue(all(keys['wait'] == '-1' for keys in buttons))
 
+    def test_jumppad_explicit_speed_writes_tenths_and_preserves_json_pushes(self):
+        layout = """
+carve((-512, -256, 512, 256), 0, 384, 'room', sym=False)
+jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
+"""
+        for symmetry, expected_yaws in (('none', [0.0]), ('rotate', [0.0, 180.0]), ('mirror', [0.0, 180.0])):
+            with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as temporary:
+                template = _load_template(symmetry, layout_src=layout, items_src='')
+                source, _, data = _build_and_dump(template, temporary)
+                push_ents = [keys for _brushes, classname, keys in collide_cmp.entities(source.read_text(), with_keys=True)
+                             if classname == 'trigger_push']
+                self.assertEqual(len(push_ents), len(expected_yaws))
+                self.assertEqual(len(data['pushes']), len(expected_yaws))
+                for ent_keys, exp_yaw in zip(push_ents, expected_yaws):
+                    # 650 u/s launch speed -> trigger_push speed key = 65 (x10 in id QC / KTX)
+                    self.assertEqual(ent_keys['speed'], '65')
+                    p, yw, roll = [float(v) for v in ent_keys['angles'].split()]
+                    self.assertEqual((p, yw, roll), (-70.0, exp_yaw, 0.0))
+                # JSON pushes keep [r, z, dx, dy, dz, ang] schema
+                self.assertEqual(data['pushes'][0][:5], [[64, -32, 128, 32], 0, 320, 0, 128])
+
+    def test_jumppad_auto_computes_speed_pitch_yaw_and_rejects_invalid_inputs(self):
+        template = _load_template('none', layout_src='', items_src='')
+        # Auto-computed speed from destination + explicit pitch (ca_drydock_b1 geometry:
+        # pad centered at (568, 136, -128) -> destination (448, 64, +160))
+        sp_key, pitch, yaw = template['_jumppad_params']((536, 104, 600, 168), -128, 448, 64, 160, pitch=-80)
+        self.assertEqual(pitch, -80.0)
+        self.assertAlmostEqual(yaw, 211.0, places=1)
+        self.assertTrue(60.0 < sp_key < 75.0, f'expected tenths key ~67, got {sp_key}')
+
+        # Auto-computed speed + pitch + yaw (all omitted)
+        sp_auto, p_auto, y_auto = template['_jumppad_params']((536, 104, 600, 168), -128, 448, 64, 160)
+        self.assertLess(p_auto, -75.0)
+        self.assertAlmostEqual(y_auto, 211.0, places=1)
+        self.assertTrue(60.0 < sp_auto < 80.0, f'expected tenths key ~69, got {sp_auto}')
+
+        # Too-shallow pitch for steep climb (ascending-only at destination) raises ValueError
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((536, 104, 600, 168), -128, 448, 64, 160, pitch=-60)
+        # Non-negative pitch raises ValueError when solving speed
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, pitch=70)
+        # Non-positive explicit speed raises ValueError
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=0, pitch=-70, yaw=0)
+        # Exceeding sv_maxvelocity (2000 u/s) raises ValueError
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 4096, 0, 128, pitch=-70)
+
 
 if __name__ == '__main__':
     unittest.main()
