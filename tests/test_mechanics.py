@@ -512,6 +512,12 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
         # Non-positive explicit speed raises ValueError
         with self.assertRaises(ValueError):
             template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=0, pitch=-70, yaw=0)
+        # Raw trigger_push key (< 150 u/s) raises ValueError instead of silently writing 10x weaker pad
+        for legacy_key in (58, 68, 91, 149):
+            with self.subTest(legacy_key=legacy_key), self.assertRaisesRegex(ValueError, 'raw trigger_push key'):
+                template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=legacy_key, pitch=-70, yaw=0)
+        sp_min, _, _ = template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=150, pitch=-70, yaw=0)
+        self.assertEqual(sp_min, 15)
         # Exceeding sv_maxvelocity (2000 u/s) raises ValueError
         with self.assertRaises(ValueError):
             template['_jumppad_params']((-32, -32, 32, 32), 0, 4096, 0, 128, pitch=-70)

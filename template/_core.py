@@ -648,6 +648,11 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None):
         launch_speed = float(speed)
         if launch_speed <= 0:
             raise ValueError(f'jumppad speed must be positive (in u/s), got {speed}')
+        if launch_speed < 150.0:
+            raise ValueError(
+                f'jumppad speed {launch_speed:g} is below 150 u/s and looks like a raw trigger_push key; '
+                f'pass launch speed in u/s (e.g. {launch_speed * 10:g}) or omit speed to auto-compute'
+            )
         pitch = -70.0 if pitch is None else float(pitch)
         pitch = round(pitch, 1) + 0.0
     else:
