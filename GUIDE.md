@@ -972,7 +972,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `setback=<units>` (distance from the destination back toward the pad to the ledge edge) or a
   steeper `pitch`, and let `vprofile.py --check` have the final say on compiled geometry (it
   compares each pad's simulated landing against the companion JSON `pushes` and flags misses
-  > 64 u away or on another floor). Standalone straight-up launchers (`pitch=-90` with explicit
+  > 64 u away or on another floor). Steep auto pads need roughly `(speed · sin pitch)² / 1600` u
+  of rise above the trigger exit (plus ~104 u for the 48 u trigger and 56 u player hull); if
+  `vprofile.py --check` reports a short landing under a low ceiling, move the pad back from the
+  ledge or reduce `setback`. Standalone straight-up launchers (`pitch=-90` with explicit
   `speed`, without an overhead redirect trigger) rely on player air-control, so `vprofile.py`'s
   zero-input simulation bounces in place and reports them as a `no landing` miss (builds still
   succeed since `--check` exits 0).
