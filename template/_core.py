@@ -650,11 +650,18 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
         if math.hypot(dx - cx, dy - cy) < 1e-6:
             raise ValueError('jumppad destination is directly over the pad center; pass yaw explicitly')
         yaw = math.degrees(math.atan2(dy - cy, dx - cx)) % 360.0
-    yaw = round(float(yaw) % 360.0, 1) % 360.0 + 0.0
+    else:
+        yaw = float(yaw)
+        if not math.isfinite(yaw):
+            raise ValueError(f'jumppad yaw must be finite, got {yaw}')
+    yaw = round(yaw % 360.0, 1) % 360.0 + 0.0
+
+    yr = math.radians(yaw)
+    dirx, diry = math.cos(yr), math.sin(yr)
 
     if speed is not None:
         launch_speed = float(speed)
-        if launch_speed <= 0:
+        if not math.isfinite(launch_speed) or launch_speed <= 0:
             raise ValueError(f'jumppad speed must be positive (in u/s), got {speed}')
         if launch_speed < 150.0:
             raise ValueError(
@@ -662,10 +669,11 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
                 f'pass launch speed in u/s (e.g. {launch_speed * 10:g}) or omit speed to auto-compute'
             )
         pitch = -70.0 if pitch is None else float(pitch)
+        if not math.isfinite(pitch) or not (-90.0 < pitch < 0.0):
+            raise ValueError(f'jumppad pitch must be in (-90, 0) (negative = up), got {pitch}')
         pitch = round(pitch, 1) + 0.0
+        pr = math.radians(-pitch)
     else:
-        yr = math.radians(yaw)
-        dirx, diry = math.cos(yr), math.sin(yr)
         hull_r = 16.0 * (abs(dirx) + abs(diry))
         d_total = (dx - cx) * dirx + (dy - cy) * diry
 
@@ -710,9 +718,10 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
                 theta = max(math.radians(65.0), min(math.radians(88.5), math.atan(tan_need)))
             pitch = -round(math.degrees(theta), 1) + 0.0
         else:
-            pitch = round(float(pitch), 1) + 0.0
-            if not (-90.0 < pitch < 0.0):
+            pitch = float(pitch)
+            if not math.isfinite(pitch) or not (-90.0 < pitch < 0.0):
                 raise ValueError(f'jumppad pitch must be in (-90, 0) (negative = up), got {pitch}')
+            pitch = round(pitch, 1) + 0.0
 
         pr = math.radians(-pitch)
         s_exit = _exit_dist(pr)
@@ -747,11 +756,13 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
                     f'(feet z={z_edge:.1f} < {dz:g}); need pitch steeper than -{min_edge_deg:.1f}'
                 )
         launch_speed = (d_rem / math.cos(pr)) * math.sqrt(800.0 / (2.0 * drop))
-        ux, uy, uz = math.cos(pr) * dirx, math.cos(pr) * diry, math.sin(pr)
-        if launch_speed * max(abs(ux), abs(uy), abs(uz)) > 2000.0:
-            raise ValueError(
-                f'jumppad computed speed {launch_speed:.0f} u/s exceeds QuakeWorld sv_maxvelocity (2000 u/s)'
-            )
+
+    ux, uy, uz = math.cos(pr) * dirx, math.cos(pr) * diry, math.sin(pr)
+    if launch_speed * max(abs(ux), abs(uy), abs(uz)) > 2000.0:
+        label = 'speed' if speed is not None else 'computed speed'
+        raise ValueError(
+            f'jumppad {label} {launch_speed:.0f} u/s exceeds QuakeWorld sv_maxvelocity (2000 u/s)'
+        )
 
     push_speed = max(0.1, round(launch_speed / 10.0, 1))
     if push_speed == int(push_speed):

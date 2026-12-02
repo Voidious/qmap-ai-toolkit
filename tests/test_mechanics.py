@@ -518,9 +518,17 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
                 template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=legacy_key, pitch=-70, yaw=0)
         sp_min, _, _ = template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=150, pitch=-70, yaw=0)
         self.assertEqual(sp_min, 15)
-        # Exceeding sv_maxvelocity (2000 u/s) raises ValueError
+        # Exceeding sv_maxvelocity (2000 u/s) raises ValueError (both auto and explicit speed)
         with self.assertRaises(ValueError):
             template['_jumppad_params']((-32, -32, 32, 32), 0, 4096, 0, 128, pitch=-70)
+        with self.assertRaisesRegex(ValueError, 'sv_maxvelocity'):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=3000, pitch=-70, yaw=0)
+        # Explicit speed also enforces pitch in (-90, 0) and finite inputs
+        for bad_pitch in (70, 0, -90, float('nan')):
+            with self.subTest(bad_pitch=bad_pitch), self.assertRaises(ValueError):
+                template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=700, pitch=bad_pitch, yaw=0)
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=float('inf'), pitch=-70, yaw=0)
 
     def test_jumppad_setback_clears_recessed_ledge_lip_and_validates(self):
         template = _load_template('none', layout_src='', items_src='')
