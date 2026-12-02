@@ -696,38 +696,37 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
             return min(ts) if ts else 0.0
 
         if pitch is None:
-            theta = math.radians(65.0)
-            if setback > 0.0:
-                d_edge_total = d_total - setback - hull_r
-                if d_edge_total <= 0.0:
-                    raise ValueError('jumppad setback places the ledge edge inside the pad footprint')
-                theta = max(theta, math.atan2(hz * 1.25, d_edge_total))
-            for _ in range(10):
-                s_exit = _exit_dist(theta)
-                x_e = cx + s_exit * math.cos(theta) * dirx
-                y_e = cy + s_exit * math.cos(theta) * diry
-                z_e = z + s_exit * math.sin(theta)
+            if setback > 0.0 and d_total - setback - hull_r <= 0.0:
+                raise ValueError('jumppad setback places the ledge edge inside the pad footprint')
+            chosen = None
+            for deg10 in range(650, 886):
+                pr_c = math.radians(deg10 / 10.0)
+                s_exit = _exit_dist(pr_c)
+                x_e = cx + s_exit * math.cos(pr_c) * dirx
+                y_e = cy + s_exit * math.cos(pr_c) * diry
+                z_e = z + s_exit * math.sin(pr_c)
                 d_rem = (dx - x_e) * dirx + (dy - y_e) * diry
                 dz_rem = dz - z_e
-                if d_rem <= 0:
-                    raise ValueError('jumppad destination lies inside the trigger exit footprint')
+                if d_rem <= 0.0:
+                    continue
+                tan_t = math.tan(pr_c)
+                drop = d_rem * tan_t - dz_rem
+                if drop <= 0.0 or d_rem * tan_t <= 2.0 * dz_rem:
+                    continue
                 h_apex = max(dz_rem, 0.0) + 48.0
-                u = 2.0 * (h_apex + math.sqrt(h_apex * (h_apex - dz_rem)))
-                tan_need = u / d_rem
+                if (d_rem * tan_t) ** 2 / (4.0 * drop) < h_apex - 1e-9:
+                    continue
                 if setback > 0.0:
                     d_edge = d_rem - setback - hull_r
                     if d_edge <= 0.0:
-                        tan_need = max(tan_need, math.tan(math.radians(88.5)))
-                    else:
-                        r_edge = d_edge / d_rem
-                        edge_tan = ((1.0 + r_edge) * dz_rem + edge_margin / (1.0 - r_edge)) / (r_edge * d_rem)
-                        tan_need = max(tan_need, edge_tan)
-                theta_next = max(math.radians(65.0), min(math.radians(88.5), math.atan(tan_need)))
-                if abs(theta_next - theta) < 1e-6:
-                    theta = theta_next
-                    break
-                theta = 0.5 * (theta + theta_next) if theta_next < theta else theta_next
-            pitch = -math.ceil(math.degrees(theta) * 10.0 - 1e-9) / 10.0 + 0.0
+                        continue
+                    r_edge = d_edge / d_rem
+                    z_edge = z_e + r_edge * (1.0 - r_edge) * d_rem * tan_t + (r_edge * r_edge) * dz_rem
+                    if z_edge < dz + edge_margin - 1e-6:
+                        continue
+                chosen = -deg10 / 10.0 + 0.0
+                break
+            pitch = chosen if chosen is not None else -88.5
         else:
             pitch = float(pitch)
             if not math.isfinite(pitch) or not (-90.0 < pitch < 0.0):

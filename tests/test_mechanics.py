@@ -566,6 +566,20 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
                 sp_adv, p_adv, _ = template['_jumppad_params'](pad_r, 8, *dest, pitch=advised_pitch, setback=sb)
                 self.assertEqual(p_adv, advised_pitch)
                 self.assertGreater(sp_adv, 50.0)
+        # Auto solver must always pick a pitch that satisfies its own edge check (no oscillation):
+        # 64x64 pad at z=8, 8u gap to a 48u ledge (top z=56), auto with setback 64/128/192.
+        pad_low = (160, 160, 224, 224)  # right edge x=224 -> 8u gap -> ledge edge x=232
+        for sb in (64, 128, 192):
+            with self.subTest(low_ledge_setback=sb):
+                sp_l, p_l, y_l = template['_jumppad_params'](pad_low, 8, 232 + sb, 192, 56, setback=sb)
+                self.assertEqual(y_l, 0.0)
+                self.assertTrue(-88.5 <= p_l <= -65.0, p_l)
+                self.assertGreater(sp_l, 25.0)
+                # Explicit re-check with the returned pitch must agree identically
+                self.assertEqual(
+                    template['_jumppad_params'](pad_low, 8, 232 + sb, 192, 56, pitch=p_l, setback=sb),
+                    (sp_l, p_l, y_l),
+                )
         # Steeper explicit pitch (-78) clears the ledge lip at setback=128
         sp_ok, p_ok, _ = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, pitch=-78, setback=128)
         self.assertEqual(p_ok, -78.0)

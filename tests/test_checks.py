@@ -1460,6 +1460,24 @@ class TestVprofilePushPads(unittest.TestCase):
             self.assertEqual(res_adv['_check']['pad_misses'], [], res_adv['_check']['pad_misses'])
             self.assertIn('push pads on target', out_adv)
 
+            # 64x64 pad at z=8, 8u gap to a 48u ledge (top z=56), auto with setback 64/128/192:
+            # auto scan picks a self-consistent pitch that clears the lip in vprofile.
+            for sb in (64, 128, 192):
+                dest_low = (232 + sb, 192, 56)
+                sp_l, p_l, y_l = tpl['_jumppad_params'](pad_r, 8, *dest_low, setback=sb)
+                bsp_low = pathlib.Path(td) / f'ledge_low_{sb}.bsp'
+                _write_push_room_bsp(
+                    bsp_low,
+                    bounds=(0, 0, 8, 232 + sb + 160, 384, 512),
+                    ledge_x=232,
+                    ledge_z=56,
+                    spawns=[(64, 64, 32), (232 + sb + 64, 192, 80)],
+                    pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_l:g} {y_l:g} 0', sp_l)],
+                )
+                res_l, out_l = self._run_check(bsp_low, map_json={'pushes': [[list(pad_r), 8, *dest_low, 90]]})
+                self.assertEqual(res_l['_check']['pad_misses'], [], (sb, res_l['_check']['pad_misses']))
+                self.assertIn('push pads on target', out_l)
+
     def test_overspeed_10x_pad_hits_ceiling_and_is_flagged_as_miss(self):
         # Reproduce CDEFG-62: passing launch speed (~580 u/s) as raw trigger_push speed key
         # launches at 5,800 u/s (capped at 2,000), slams into ceiling, and misses the ledge.
