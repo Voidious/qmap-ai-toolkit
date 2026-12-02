@@ -1318,7 +1318,6 @@ def build_floor_graph(bsp_or_path):
                 src=0,
                 land=None,
                 land_pos=None,
-                landed_on_pad=False,
                 status='no_source_floor',
             ))
             continue
@@ -1366,7 +1365,6 @@ def build_floor_graph(bsp_or_path):
             src=len(src),
             land=land,
             land_pos=land_pos,
-            landed_on_pad=(land is not None and land in src),
             status=status,
         ))
     # func_plat lifts: parse submodel bounds (authored raised) + height / bbox travel & speed,

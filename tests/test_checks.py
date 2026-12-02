@@ -1540,7 +1540,7 @@ class TestVprofilePushPads(unittest.TestCase):
         spec = [dict(
             mn=(96.0, 160.0, 0.0), mx=(160.0, 224.0, 48.0), center=(128.0, 192.0),
             speed_key=58.0, angles=(-70.0, 0.0), src=16, land=42,
-            land_pos=(384.0, 192.0, 144.0), landed_on_pad=False, status='landed',
+            land_pos=(384.0, 192.0, 144.0), status='landed',
         )]
         misses_step, n_step = vprofile._check_push_pads(spec, [[list(pad_r), 0, 384, 192, 128, 90]])
         self.assertEqual((misses_step, n_step), ([], 1))
