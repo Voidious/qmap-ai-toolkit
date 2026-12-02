@@ -660,6 +660,8 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
     dirx, diry = math.cos(yr), math.sin(yr)
 
     if speed is not None:
+        if setback > 0.0:
+            raise ValueError('jumppad setback requires an auto-computed speed (omit speed)')
         launch_speed = float(speed)
         if not math.isfinite(launch_speed) or launch_speed <= 0:
             raise ValueError(f'jumppad speed must be positive (in u/s), got {speed}')

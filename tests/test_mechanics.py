@@ -567,6 +567,12 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
             template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, setback=-16)
         with self.assertRaises(ValueError):
             template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, setback=240)
+        # Positive setback with explicit speed raises instead of silently ignoring setback
+        for sb in (128, 9999):
+            with self.subTest(setback=sb), self.assertRaisesRegex(ValueError, 'auto-computed speed'):
+                template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, speed=700, pitch=-70, setback=sb)
+        sp_zero_sb, _, _ = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, speed=700, pitch=-70, setback=0)
+        self.assertEqual(sp_zero_sb, 70)
 
 
 if __name__ == '__main__':
