@@ -695,7 +695,8 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
                 ts.append(hz / uz)
             return min(ts) if ts else 0.0
 
-        if pitch is None:
+        auto_pitch = pitch is None
+        if auto_pitch:
             if setback > 0.0 and d_total - setback - hull_r <= 0.0:
                 raise ValueError('jumppad setback places the ledge edge inside the pad footprint')
             chosen = None
@@ -745,6 +746,11 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
         tan_t = math.tan(pr)
         drop = d_rem * tan_t - dz_rem
         if drop <= 0 or d_rem * tan_t <= 2.0 * dz_rem:
+            if auto_pitch:
+                raise ValueError(
+                    f'jumppad auto-solver found no pitch in [-65, -88.5] to land descending at '
+                    f'({dx}, {dy}, {dz}); move the pad back or lower the destination'
+                )
             min_deg = math.degrees(math.atan2(max(2.0 * dz_rem, dz_rem), d_rem))
             raise ValueError(
                 f'jumppad pitch {pitch:g} is too shallow to land descending at ({dx}, {dy}, {dz}); '
@@ -753,6 +759,11 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
         if setback > 0.0:
             d_edge = d_rem - setback - hull_r
             if d_edge <= 0.0:
+                if auto_pitch:
+                    raise ValueError(
+                        f'jumppad auto-solver found no pitch in [-65, -88.5] exiting before the ledge edge '
+                        f'(setback={setback:g}); reduce setback or move the pad back'
+                    )
                 raise ValueError(
                     f'jumppad pitch {pitch:g} exits trigger past the ledge edge (setback={setback:g}); '
                     f'use a steeper pitch or smaller setback'
@@ -760,6 +771,12 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
             r_edge = d_edge / d_rem
             z_edge = z_e + r_edge * (1.0 - r_edge) * d_rem * tan_t + (r_edge * r_edge) * dz_rem
             if z_edge < dz + edge_margin - 1e-6:
+                if auto_pitch:
+                    raise ValueError(
+                        f'jumppad auto-solver found no pitch in [-65, -88.5] that clears the ledge lip '
+                        f'at setback={setback:g} (feet z={z_edge:.1f} < {dz + edge_margin:g} with '
+                        f'{edge_margin:g}u margin); reduce setback or move the pad back'
+                    )
                 min_edge_tan = ((1.0 + r_edge) * dz_rem + edge_margin / (1.0 - r_edge)) / (r_edge * d_rem)
                 min_edge_deg = math.degrees(math.atan(min_edge_tan))
                 raise ValueError(

@@ -589,6 +589,27 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
             template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, setback=-16)
         with self.assertRaises(ValueError):
             template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, setback=240)
+        # Auto-solver failure messages should explain the [-65, -88.5] scan failed rather than
+        # blaming an unpassed pitch or advising "steeper than -88.5"
+        with self.assertRaisesRegex(
+            ValueError,
+            r'auto-solver found no pitch in \[-65, -88\.5\] that clears the ledge lip.*reduce setback or move the pad back',
+        ) as ctx_lip:
+            template['_jumppad_params']((0, 0, 32, 32), 0, -123, 191, 320, setback=192)
+        self.assertNotIn('steeper than', str(ctx_lip.exception))
+        with self.assertRaisesRegex(
+            ValueError,
+            r'auto-solver found no pitch in \[-65, -88\.5\] exiting before the ledge edge.*reduce setback or move the pad back',
+        ):
+            # center=(16,16), d_total=80, hull_r=16 -> d_total - setback - hull_r = 0.5 > 0,
+            # but horizontal exit shift at -88.5 (~1.26u) pushes d_edge <= 0
+            template['_jumppad_params']((0, 0, 32, 32), 0, 96, 16, 128, setback=63.5)
+        with self.assertRaisesRegex(
+            ValueError,
+            r'auto-solver found no pitch in \[-65, -88\.5\] to land descending.*move the pad back or lower the destination',
+        ) as ctx_desc:
+            template['_jumppad_params']((0, 0, 32, 32), 0, 24, 16, 500)
+        self.assertNotIn('steeper than', str(ctx_desc.exception))
         # Positive setback with explicit speed raises instead of silently ignoring setback
         for sb in (128, 9999):
             with self.subTest(setback=sb), self.assertRaisesRegex(ValueError, 'auto-computed speed'):
