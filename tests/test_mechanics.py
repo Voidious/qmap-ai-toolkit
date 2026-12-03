@@ -627,6 +627,125 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
         sp_zero_sb, _, _ = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, speed=700, pitch=-70, setback=0)
         self.assertEqual(sp_zero_sb, 70)
 
+    def test_teleporter_exit_runway_drop_repro_and_safe_angle(self):
+        # Reproduce ca_splitlock_b1 tele_recess #2: exit 64u north of a 192u pit edge (48u from exit
+        # bbox), aimed 315 deg toward the pit -> flagged for dropping >=48u within 96u along angle.
+        # Turning angle to 0 deg (parallel to the pit, >=48u margin from exit bbox) passes cleanly.
+        tpl = """
+carve((-512, -512, 512, 512), -64, 384, 'hall', sym=False)
+fill((-512, 192, 512, 512), BOT, 128, None, sym=False)
+tele_recess(-512, 352, 128, -256, 256, 128, {ang}, side='-x', sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns_bad = _load_template(layout_src=tpl.format(ang=315), items_src='')
+            _, _, data_bad = _build_and_dump(ns_bad, td, 'bad')
+            findings_bad = check.check_mechanics(data_bad)
+            self.assertTrue(
+                any('exit runway drops 192u' in f and 'angle 315' in f for f in findings_bad),
+                findings_bad,
+            )
+
+            ns_ok = _load_template(layout_src=tpl.format(ang=0), items_src='')
+            _, _, data_ok = _build_and_dump(ns_ok, td, 'ok')
+            self.assertEqual(check.check_mechanics(data_ok), [])
+
+    def test_teleporter_exit_runway_wall_low_ceiling_and_walkable_up_stair(self):
+        # 1. Wall 64u ahead of exit center (player hits wall before 96u runway) -> flagged
+        layout_wall = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+fill((64, -128, 128, 128), 0, 256, 'crate', sym=False)
+tele_recess(-256, 32, 0, 0, 0, 0, 0, side='-x', sym=False)
+"""
+        # 2. Low ceiling (only 48u headroom) 64u ahead along runway -> flagged
+        layout_low_ceil = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+fill((64, -128, 128, 128), 48, 256, 'bridge', sym=False)
+tele_recess(-256, 32, 0, 0, 0, 0, 0, side='-x', sym=False)
+"""
+        # 3. Wall starting at x=112 (exact 96u center travel: front edge stops flush at 112) -> clear
+        layout_exact = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+fill((112, -128, 160, 128), 0, 256, 'crate', sym=False)
+tele_recess(-256, 32, 0, 0, 0, 0, 0, side='-x', sym=False)
+"""
+        # 4. Walkable upward stair (+16u per 32u run) along the exit runway -> NOT flagged as a wall
+        layout_stair = """
+carve((-256, -256, 512, 256), 0, 256, 'hall', sym=False)
+fill((160, -256, 512, 256), BOT, 64, None, sym=False)
+stairs(32, -128, 160, 128, 'x', 0, 64, run=32, sym=False)
+tele_recess(-256, 32, 0, 0, 0, 0, 0, side='-x', sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            for tag, src in (('wall', layout_wall), ('low_ceil', layout_low_ceil)):
+                _, _, data = _build_and_dump(_load_template(layout_src=src, items_src=''), td, tag)
+                findings = check.check_mechanics(data)
+                self.assertTrue(
+                    any('exit runway blocked by wall/low ceiling' in f for f in findings),
+                    f'{tag}: {findings}',
+                )
+            for tag, src in (('exact96', layout_exact), ('up_stair', layout_stair)):
+                _, _, data = _build_and_dump(_load_template(layout_src=src, items_src=''), td, tag)
+                self.assertEqual(check.check_mechanics(data), [], tag)
+
+    def test_teleporter_exit_nearby_drop_margin_and_parapet_wall(self):
+        # Exit facing parallel (angle=0) with a clear forward runway, next to a 96u drop on the south:
+        # 1. Open drop 32u from exit bbox (< 48u) -> flagged
+        layout_near = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((-512, -48, 512, 512), BOT, 96, None, sym=False)
+tele_recess(-512, 32, 96, 0, 0, 96, 0, side='-x', sym=False)
+"""
+        # 2. Same 32u drop separated by a 32u-tall solid parapet wall -> NOT flagged
+        layout_parapet = layout_near + "fill((-512, -48, 512, -32), 96, 128, 'ledge', sym=False)\n"
+        # 3. Drop at 48u from exit bbox (y = -64, exit bbox y = -16) -> passes (>= 48u margin)
+        layout_safe_margin = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((-512, -64, 512, 512), BOT, 96, None, sym=False)
+tele_recess(-512, 32, 96, 0, 0, 96, 0, side='-x', sym=False)
+"""
+        # 4. Shallow 48u drop (< 64u) 32u to the side -> passes (nearby margin targets >= 64u drops)
+        layout_shallow = """
+carve((-512, -512, 512, 512), 48, 320, 'hall', sym=False)
+fill((-512, -48, 512, 512), BOT, 96, None, sym=False)
+tele_recess(-512, 32, 96, 0, 0, 96, 0, side='-x', sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            _, _, d_near = _build_and_dump(_load_template(layout_src=layout_near, items_src=''), td, 'near')
+            f_near = check.check_mechanics(d_near)
+            self.assertTrue(
+                any('drop of 96u sits 32u from exit bbox' in f for f in f_near),
+                f_near,
+            )
+            for tag, src in (('parapet', layout_parapet), ('margin48', layout_safe_margin), ('shallow48', layout_shallow)):
+                _, _, data = _build_and_dump(_load_template(layout_src=src, items_src=''), td, tag)
+                self.assertEqual(check.check_mechanics(data), [], tag)
+
+    def test_bare_teleporter_and_symmetry_copies_checked_for_exit_runway(self):
+        # 1. Plain teleporter() (no tele_fixtures) gets runway & nearby-drop checks too
+        layout_raw = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((-512, -512, 64, 512), BOT, 128, None, sym=False)
+teleporter((-448, -32, -384, 32), 128, 0, 0, 128, 0, sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_raw = _build_and_dump(_load_template(layout_src=layout_raw, items_src=''), td, 'raw')
+            self.assertEqual(data_raw['tele_fixtures'], [])
+            f_raw = check.check_mechanics(data_raw)
+            self.assertTrue(any('exit runway drops 128u' in f for f in f_raw), f_raw)
+
+        # 2. Both symmetric copies flagged in rotate and mirror modes
+        for sym in ('rotate', 'mirror'):
+            layout_sym = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((-512, 192, -64, 512), BOT, 128, None)
+tele_recess(-512, 352, 128, -128, 256, 128, 0, side='-x')
+"""
+            with self.subTest(sym=sym), tempfile.TemporaryDirectory() as td:
+                _, _, data_sym = _build_and_dump(_load_template(sym, layout_src=layout_sym, items_src=''), td, sym)
+                f_sym = check.check_mechanics(data_sym)
+                runway_hits = [f for f in f_sym if 'exit runway drops 128u' in f]
+                self.assertEqual(len(runway_hits), 2, f'{sym}: {f_sym}')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -8,7 +8,7 @@
 - blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
-- runtime mechanics: conservative swept storage, rider headroom, button stances and teleporter landings
+- runtime mechanics: conservative swept storage, rider headroom, button stances and teleporter landings, exit runways and ledge-drop margins
 """
 import itertools
 import json
@@ -18,6 +18,10 @@ from collections import Counter, deque
 
 STEP, HEAD = 18, 56
 DEFAULT_MIN_PRISM_SEP = 64
+TELE_RUNWAY_DIST = 96      # forward exit center travel (112u front edge) clear of walls/drops under 300 u/s kick
+TELE_RUNWAY_DROP = 48      # floor drop depth flagged along the forward exit runway
+TELE_NEAR_DROP = 64        # drop depth flagged when unblocked within TELE_NEAR_MARGIN of exit bbox
+TELE_NEAR_MARGIN = 48      # minimum clearance from exit 32x32 bbox to an unblocked >=64u drop
 
 
 # ------------------------------------------------------------------ 2D polygon geometry
@@ -553,16 +557,24 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512):
 
 # ------------------------------------------------------------------ main check runner
 def check_mechanics(d):
-    """Conservative swept-box, rider headroom, activation and teleporter landing checks.
+    """Conservative swept-box, rider headroom, activation and teleporter landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Doors/buttons may retract into solid world; platforms require a clear shaft and pit.
+    Teleporter exits verify 32x32/56 stance, spawn telefrag clearance, a 96u forward runway along
+    `angle` free of walls and >=48u drops (modeling the 300 u/s Quake exit kick), and >=48u margin
+    from the exit bbox to any unblocked >=64u drop-off.
     """
-    if not d.get('movers') and not d.get('tele_fixtures'):
+    if not d.get('movers') and not d.get('tele_fixtures') and not d.get('teleports'):
         return []
     cell = d['C']
     xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
     air = build_air(d['cols'], nx, ny, d['BOT'], d['TOP'])
     findings = []
+
+    def col_at(horizontal, vertical):
+        gi = math.floor((horizontal - xmin) / cell)
+        gj = math.floor((vertical - ymin) / cell)
+        return air[gi][gj] if 0 <= gi < nx and 0 <= gj < ny else []
 
     def columns(rect):
         for horizontal in range(math.floor((rect[0] - xmin) / cell), math.ceil((rect[2] - xmin) / cell)):
@@ -577,6 +589,10 @@ def check_mechanics(d):
         rect = (horizontal - 16, vertical - 16, horizontal + 16, vertical + 16)
         return all(any(abs(bottom - floor) < 0.01 and top >= floor + HEAD for bottom, top in gaps)
                    for gaps in columns(rect))
+
+    def walkable_floor(gaps, z_ref):
+        floors = [bottom for bottom, top in gaps if bottom <= z_ref + STEP and top >= max(bottom, z_ref) + HEAD]
+        return max(floors) if floors else None
 
     sweeps = []
     for index, mover in enumerate(d.get('movers', [])):
@@ -629,7 +645,7 @@ def check_mechanics(d):
             findings.append(f'{name_a} / {name_b}: swept mover volumes overlap')
     for fixture in d.get('tele_fixtures', []):
         index = fixture['index']
-        rect, floor, dx, dy, dz, _angle = d['teleports'][index]
+        rect, floor, _dx, _dy, _dz, _angle = d['teleports'][index]
         axis = 0 if fixture['side'].endswith('x') else 1
         across = fixture['center'][1 - axis]
         if (across - 32) % 64:
@@ -639,13 +655,91 @@ def check_mechanics(d):
         position[axis] = fixture['surface'] - sign * 24
         if not stance(*position, floor):
             findings.append(f'teleporter #{index}: source threshold lacks supported 32x32 / 56-unit player clearance')
-        if not stance(dx, dy, dz):
+
+    for index, entry in enumerate(d.get('teleports', [])):
+        _rect, _floor, dx, dy, dz, angle = entry[:6]
+        exit_clear = stance(dx, dy, dz)
+        if not exit_clear:
             findings.append(f'teleporter #{index}: destination lacks supported 32x32 / 56-unit player clearance')
         for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
             for spawn_index, (spawn_x, spawn_y, spawn_z, *_rest) in enumerate(d.get(key, [])):
                 if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
                         dz < spawn_z + HEAD and dz + HEAD > spawn_z):
                     findings.append(f'teleporter #{index}: destination overlaps {kind} #{spawn_index} standing player body (telefrag risk)')
+        if not exit_clear:
+            continue
+
+        # Forward exit runway along `angle` (QuakeWorld 300 u/s exit kick)
+        rad = math.radians(angle)
+        fx, fy = math.cos(rad), math.sin(rad)
+        cur_z = dz
+        eps = 1e-3
+        wall_hit = None
+        drop_hit = None
+        for dist in range(8, TELE_RUNWAY_DIST + 1, 8):
+            px, py = dx + fx * dist, dy + fy * dist
+            footprint = (px - 16 + eps, py - 16 + eps, px + 16 - eps, py + 16 - eps)
+            fls = [walkable_floor(gaps, cur_z) for gaps in columns(footprint)]
+            if any(f is None for f in fls):
+                wall_hit = dist
+                break
+            min_f = min(fls)
+            if dz - min_f >= TELE_RUNWAY_DROP:
+                drop_hit = (dist, dz - min_f)
+                break
+            cur_z = max(fls)
+        if wall_hit is not None:
+            findings.append(
+                f'teleporter #{index}: exit runway blocked by wall/low ceiling {wall_hit}u ahead '
+                f'along angle {angle:g} (need {TELE_RUNWAY_DIST}u clear)'
+            )
+        elif drop_hit is not None:
+            findings.append(
+                f'teleporter #{index}: exit runway drops {drop_hit[1]:g}u at {drop_hit[0]}u ahead '
+                f'along angle {angle:g} (max drop < {TELE_RUNWAY_DROP}u over {TELE_RUNWAY_DIST}u)'
+            )
+
+        # Lateral / nearby ledge-drop margin: unblocked >=64u drop within <48u of exit 32x32 bbox
+        near_drop = None
+        i0 = max(0, math.floor((dx - 16 - TELE_NEAR_MARGIN - xmin) / cell))
+        i1 = min(nx, math.ceil((dx + 16 + TELE_NEAR_MARGIN - xmin) / cell))
+        j0 = max(0, math.floor((dy - 16 - TELE_NEAR_MARGIN - ymin) / cell))
+        j1 = min(ny, math.ceil((dy + 16 + TELE_NEAR_MARGIN - ymin) / cell))
+        for gi in range(i0, i1):
+            x0c, x1c = xmin + gi * cell, xmin + (gi + 1) * cell
+            cx_ = x0c + cell / 2.0
+            for gj in range(j0, j1):
+                y0c, y1c = ymin + gj * cell, ymin + (gj + 1) * cell
+                cy_ = y0c + cell / 2.0
+                ddx = max(0.0, (dx - 16) - x1c, x0c - (dx + 16))
+                ddy = max(0.0, (dy - 16) - y1c, y0c - (dy + 16))
+                dbox = math.hypot(ddx, ddy)
+                if dbox >= TELE_NEAR_MARGIN - 1e-6:
+                    continue
+                fl = walkable_floor(air[gi][gj], dz)
+                if fl is None or dz - fl < TELE_NEAR_DROP:
+                    continue
+                # Skip drops separated from the exit bbox by a solid wall or parapet (> STEP tall)
+                ex = min(max(cx_, dx - 16), dx + 16)
+                ey = min(max(cy_, dy - 16), dy + 16)
+                seg_len = math.hypot(cx_ - ex, cy_ - ey)
+                steps = max(1, int(math.ceil(seg_len / 4.0)))
+                walled_off = False
+                for step_k in range(1, steps):
+                    sx = ex + (cx_ - ex) * (step_k / steps)
+                    sy = ey + (cy_ - ey) * (step_k / steps)
+                    if walkable_floor(col_at(sx, sy), dz) is None:
+                        walled_off = True
+                        break
+                if not walled_off:
+                    cand = (dbox, dz - fl)
+                    if near_drop is None or cand[0] < near_drop[0]:
+                        near_drop = cand
+        if near_drop is not None:
+            findings.append(
+                f'teleporter #{index}: drop of {near_drop[1]:g}u sits {near_drop[0]:.0f}u from '
+                f'exit bbox (need >= {TELE_NEAR_MARGIN}u margin)'
+            )
     return findings
 
 
