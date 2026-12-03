@@ -148,7 +148,7 @@ surrounding file and keep diffs clean and scoped.
 | `_core.py` | Per-map settings (`NAME`, `TITLE`, `SYM`, `WALL_GRAMMAR`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `diag_ramp`, `prism`, `chamfer`, `diag_wall`, `sloped_ceil`, `gable_ceil`, `barrel_vault`, `arch_door`, `truss`, `buttress`, `curved_wall`, `rotunda`, `cylinder`, `teleporter`, `tele_gate`, `tele_recess`, `plat`, `door`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), lamp-aware ceiling helpers, and texture mapping. |
 | `_layout.py` | Demo room layout exercising axial and non-box primitives across all symmetry modes (replaced per map). |
 | `_itemh.py`, `_items.py` | Pickup placement helper and item list. |
-| `_out.py` | `.map` + `.json` writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers and aligned non-solid slipgate fixtures, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
+| `_out.py` | `.map` + `.json` writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`, `fortress`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers and aligned non-solid slipgate fixtures, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
 | `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks. |
 | `build.sh` | Concatenates `_core.._out` -> `gen_map.py` -> `qbsp` -> `vis` -> `light` -> `check.py` -> `vprofile.py --check --targets` (plus optional `TEXCHECK=1` `texcheck.py` lint). |
 | `plan.py`, `views.py` | Top-down multi-level floor plan and software-rendered preview sheet with ezQuake brightness, dynamic-range, and floor-shadow diagnostics. |
@@ -201,7 +201,7 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   `barrel_vault`, pendant lamp placement, `arch_door`, `truss`, `buttress`, `curved_wall`,
   `rotunda`, `cylinder` continuous Valve 220 UV wrap, `diag_ramp`), v4.1 collision policy,
   grouped prism separation & diagonal-ramp foot checks, opt-in wall-grammar presets (`banded`,
-  `ashlar`, `ribbed`, `courtyard`), `FLOOR_MINLIGHT` skin coverage on floor cells under `'diag'`
+  `ashlar`, `ribbed`, `courtyard`, `fortress`), `ZONE_FLOOR` first-carve trap warnings & `carve(..., primary=True)`, `FLOOR_MINLIGHT` skin coverage on floor cells under `'diag'`
   stand-ins (prisms, `cylinder`, `chamfer`, floor-reaching `buttress`), off-grid floor/ceiling
   inlays (brush splitting, sky exclusion, whole own-corner preservation), and full `template/`
   demo validation across `SYM='none'|'rotate'|'mirror'`.
