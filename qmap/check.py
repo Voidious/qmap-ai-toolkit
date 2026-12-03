@@ -735,7 +735,7 @@ def check_floating_solids(d):
                 if bridged:
                     break
             if not bridged:
-                z1 = min(ceil_neighbors) if ceil_neighbors else TOP
+                z1 = max(ceil_neighbors) if ceil_neighbors else TOP
                 mats = sorted({_mat_label(cell_mats[p]) for p in comp_2d})
                 if mats == ['None'] and z1 - a < MIN_CEIL_HANG_DEPTH:
                     continue

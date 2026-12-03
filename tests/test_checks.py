@@ -2353,6 +2353,18 @@ class TestFloatingSolids(unittest.TestCase):
             (256, 224, 256, ['pillar']),
         ])
 
+        # 3. Mixed-ceiling pier: hangs 288u below a 480 hall on three sides (west/north/south) and
+        #    48u below a 240 room on the east -> must NOT be exempted by the low eastern ceiling.
+        g_mix = MiniGrid(-384, 384, -384, 384, bot=-64, top=640)
+        g_mix.carve((-320, -320, 64, 320), 0, 480)      # tall 480 hall on W/N/S
+        g_mix.carve((64, -320, 320, 320), 0, 240)       # lower 240 room on E
+        g_mix.fill((-64, -64, 64, 64), -64, 640, None)  # full-height 128x128 square at boundary
+        g_mix.carve((-64, -64, 64, 64), 0, 192)         # undercut -> [192, TOP, None]
+        fs_mix = check.check_floating_solids(g_mix.to_dict())
+        self.assertEqual(len(fs_mix), 1, fs_mix)
+        self.assertEqual((fs_mix[0]['x0'], fs_mix[0]['y0'], fs_mix[0]['x1'], fs_mix[0]['y1']), (-64, -64, 64, 64))
+        self.assertEqual((fs_mix[0]['z0'], fs_mix[0]['z1']), (192, 480))
+
 
 if __name__ == '__main__':
     unittest.main()
