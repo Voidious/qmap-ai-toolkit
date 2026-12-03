@@ -1650,9 +1650,35 @@ class TestVprofilePushPads(unittest.TestCase):
 
 
 # ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
-def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), spawns=()):
+def _convex_poly_hulls(faces, bbox):
+    """Build exact (hull0_planes, hull1_planes) for a convex solid polyhedron defined by outward
+    half-spaces `[(nx, ny, nz, d), ...]` (inside iff n.p <= d) and axis-aligned `bbox`.
+    Applies Quake's exact player-box Minkowski expansion ([-16,16] x [-16,16] x [-24,32]) plus
+    axial bevel planes."""
+    h0 = []
+    h1 = []
+    for nx, ny, nz, d in faces:
+        L = math.sqrt(nx * nx + ny * ny + nz * nz)
+        ux, uy, uz, ud = nx / L, ny / L, nz / L, d / L
+        h0.append((ux, uy, uz, ud))
+        pad = 16.0 * abs(ux) + 16.0 * abs(uy) + (24.0 * uz if uz > 0.0 else -32.0 * uz)
+        h1.append((ux, uy, uz, ud + pad))
+    x0, y0, z0, x1, y1, z1 = bbox
+    h1.extend([
+        (-1.0, 0.0, 0.0, -(x0 - 16.0)),
+        (1.0, 0.0, 0.0, x1 + 16.0),
+        (0.0, -1.0, 0.0, -(y0 - 16.0)),
+        (0.0, 1.0, 0.0, y1 + 16.0),
+        (0.0, 0.0, -1.0, -(z0 - 32.0)),
+        (0.0, 0.0, 1.0, z1 + 24.0),
+    ])
+    return h0, h1
+
+
+def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), solid_hulls=(), spawns=()):
     """Write a self-contained BSP29 room `bounds=(bx0,by0,bz0,bx1,by1,bz1)` containing axis-aligned
-    `solid_boxes=[(x0,y0,z0,x1,y1,z1), ...]`, with exact Minkowski-expanded player hull-1 clipnodes."""
+    `solid_boxes=[(x0,y0,z0,x1,y1,z1), ...]` and optional convex `solid_hulls=[(h0_faces, h1_faces), ...]`,
+    with exact Minkowski-expanded player hull-1 clipnodes."""
     bx0, by0, bz0, bx1, by1, bz1 = bounds
     hull0_outer = [
         (1, 0, 0, bx0), (-1, 0, 0, -bx1),
@@ -1670,35 +1696,39 @@ def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), spawns=()):
         planes.append((float(ux), float(uy), float(uz), float(ud), ptype))
         return idx
 
-    def build_tree(outer_planes, boxes):
+    def _box_faces(b):
+        x0, y0, z0, x1, y1, z1 = b
+        return [
+            (-1, 0, 0, -x0), (1, 0, 0, x1),
+            (0, -1, 0, -y0), (0, 1, 0, y1),
+            (0, 0, -1, -z0), (0, 0, 1, z1),
+        ]
+
+    def build_tree(outer_planes, poly_face_lists):
         tree = []
-        # Outer room shell: front -> next plane (or first box), back -> solid (-2)
-        first_box = len(outer_planes) if boxes else -1
+        # Outer room shell: front -> next plane (or first solid), back -> solid (-2)
+        first_solid = len(outer_planes) if poly_face_lists else -1
         for i, (nx, ny, nz, d) in enumerate(outer_planes):
             p = add_plane(nx, ny, nz, d)
-            front = (i + 1) if i + 1 < len(outer_planes) else first_box
+            front = (i + 1) if i + 1 < len(outer_planes) else first_solid
             tree.append((p, front, -2))
-        # Chain of solid boxes: each box uses 6 planes; outside -> next box (or -1), inside -> -2
-        for bi, (x0, y0, z0, x1, y1, z1) in enumerate(boxes):
+        # Chain of convex solids: outside -> next solid (or -1), inside -> next face (or -2)
+        for pi, faces in enumerate(poly_face_lists):
             base = len(tree)
-            nxt = (base + 6) if bi + 1 < len(boxes) else -1
-            faces = [
-                (-1, 0, 0, -x0), (1, 0, 0, x1),
-                (0, -1, 0, -y0), (0, 1, 0, y1),
-                (0, 0, -1, -z0), (0, 0, 1, z1),
-            ]
+            nxt = (base + len(faces)) if pi + 1 < len(poly_face_lists) else -1
             for fi, (nx, ny, nz, d) in enumerate(faces):
                 p = add_plane(nx, ny, nz, d)
-                inside_child = (base + fi + 1) if fi < 5 else -2
+                inside_child = (base + fi + 1) if fi + 1 < len(faces) else -2
                 tree.append((p, nxt, inside_child))
         return tree
 
-    h1_boxes = [
-        (x0 - 16.0, y0 - 16.0, z0 - 32.0, x1 + 16.0, y1 + 16.0, z1 + 24.0)
+    h0_polys = [_box_faces(b) for b in solid_boxes] + [h0 for h0, _ in solid_hulls]
+    h1_polys = [
+        _box_faces((x0 - 16.0, y0 - 16.0, z0 - 32.0, x1 + 16.0, y1 + 16.0, z1 + 24.0))
         for x0, y0, z0, x1, y1, z1 in solid_boxes
-    ]
-    nodes = build_tree(hull0_outer, solid_boxes)
-    clipnodes = build_tree(hull1_outer, h1_boxes)
+    ] + [h1 for _, h1 in solid_hulls]
+    nodes = build_tree(hull0_outer, h0_polys)
+    clipnodes = build_tree(hull1_outer, h1_polys)
 
     ents = ['{\n"classname" "worldspawn"\n}\n']
     for sx, sy, sz in spawns:
@@ -1973,6 +2003,236 @@ class TestVprofileBlockedStairs(unittest.TestCase):
             self.assertEqual(len(res_bad['_check']['blocked_stairs']), 1, res_bad['_check']['blocked_stairs'])
             self.assertIn('BLOCKED STAIRS (1):', out_bad)
             self.assertIn('no walk path foot -> top', out_bad)
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofileDiagRamps(unittest.TestCase):
+    def _build_ramp_bsp(
+        self,
+        path,
+        *,
+        head_gap=0,
+        foot_gap=0,
+        partial_head_only=False,
+        block_head=False,
+    ):
+        # Room bounds x=[0, 768], y=[0, 320], z=[0, 320].
+        # Lower deck at z=40 (jumpable back from the z=0 pit since 40 <= JUMP=44, so no traps)
+        # for x in [0, 192 - foot_gap], stepped ramp from x=192..320 (4 steps of 16u up from z=40
+        # to z=104 across y in [96, 224], width=128), and upper deck at z=104 for
+        # x in [320 + head_gap, 768]. Keeping head_gap=40/64 < 128u ensures vprofile's running-jump
+        # 'gap' edges still connect the spawns (exact CDEFG-64 masking scenario).
+        boxes = []
+        if 192 - foot_gap > 0:
+            boxes.append((0, 0, 0, 192 - foot_gap, 320, 40))
+        for k in range(4):
+            h = 40 + 16 * (k + 1)
+            boxes.append((192 + 32 * k, 96, 0, 192 + 32 * (k + 1), 224, h))
+        if partial_head_only:
+            # Deck covers only one edge (y in [0, 128]) at x >= 320 while the rest of the ramp's
+            # top edge (y in [128, 224]) drops straight into the z=0 pit — mirrors ca_splitlock_b1
+            # where a single touching corner still yields a short walk-only path!
+            boxes.append((320, 0, 0, 768, 128, 104))
+        else:
+            boxes.append((320 + head_gap, 0, 0, 768, 320, 104))
+        if block_head:
+            boxes.append((320, 96, 104, 352, 224, 256))
+        _write_boxes_room_bsp(
+            path,
+            bounds=(0, 0, 0, 768, 320, 320),
+            solid_boxes=boxes,
+            spawns=[(64, 160, 64), (640, 64, 128)],
+        )
+        return [192, 160, 320, 160, 128, 40, 104, 0, None]
+
+    def _run_check(self, bsp_path, map_json=None):
+        res = vprofile.profile(str(bsp_path), map_json=map_json)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            vprofile.check_report(res)
+        return res, buf.getvalue()
+
+    def test_head_gap_under_128u_caught_despite_gap_jump_edges_and_flush_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1a. 40u head gap (< 128u running-jump limit): deck overhang node sits in [L+16, L+40]
+            #     and spawns connect via 'gap' edges, yet _check_diag_ramps flags BOTH hull-0 gap
+            #     and missing walk-only path foot <-> head.
+            bsp_gap40 = pathlib.Path(td) / 'ramp_gap40.bsp'
+            dr40 = self._build_ramp_bsp(bsp_gap40, head_gap=40)
+            res_gap40, out_gap40 = self._run_check(bsp_gap40, map_json={'diag_ramps': [dr40 + [False]]})
+            self.assertEqual(res_gap40['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_gap40['_check']['diag_ramps_checked'], 1)
+            issues40 = res_gap40['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues40), 1, issues40)
+            self.assertIn('head unsupported/gap', issues40[0]['reason'])
+            self.assertIn('no walk path', issues40[0]['reason'])
+            self.assertIn('DIAG RAMPS (1):', out_gap40)
+            self.assertNotIn('diag ramps continuous', out_gap40)
+
+            # 1b. 64u head gap (< 128u running-jump limit): spawns still connect via 'gap' edges,
+            #     yet no walkable floor exists in [L+16, L+40].
+            bsp_gap = pathlib.Path(td) / 'ramp_gap.bsp'
+            dr = self._build_ramp_bsp(bsp_gap, head_gap=64)
+            res_gap, out_gap = self._run_check(bsp_gap, map_json={'diag_ramps': [dr + [False]]})
+            self.assertEqual(res_gap['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_gap['_check']['diag_ramps_checked'], 1)
+            issues = res_gap['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues), 1, issues)
+            self.assertIn('head unsupported/gap', issues[0]['reason'])
+            self.assertIn('no walkable floor at head', issues[0]['reason'])
+            self.assertIn('DIAG RAMPS (1):', out_gap)
+            self.assertNotIn('diag ramps continuous', out_gap)
+
+            # 2. Opting in with gap_ok=True clears the intentional jump-gap
+            res_opt, out_opt = self._run_check(bsp_gap, map_json={'diag_ramps': [dr + [True]]})
+            self.assertEqual(res_opt['_check']['diag_ramps_checked'], 1)
+            self.assertEqual(res_opt['_check']['diag_ramp_issues'], [], res_opt['_check']['diag_ramp_issues'])
+            self.assertIn('diag ramps continuous', out_opt)
+
+            # 3. Flush deck (head_gap=0): passes cleanly and prints 'diag ramps continuous'
+            bsp_ok = pathlib.Path(td) / 'ramp_flush.bsp'
+            dr_ok = self._build_ramp_bsp(bsp_ok, head_gap=0)
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'diag_ramps': [dr_ok + [False]]})
+            self.assertEqual(res_ok['_check']['diag_ramps_checked'], 1)
+            self.assertEqual(res_ok['_check']['diag_ramp_issues'], [], res_ok['_check']['diag_ramp_issues'])
+            self.assertIn('diag ramps continuous', out_ok)
+
+            # 4. No companion JSON -> 0 checked, no issues, no suffix
+            res_none, out_none = self._run_check(bsp_ok)
+            self.assertEqual(res_none['_check']['diag_ramps_checked'], 0)
+            self.assertEqual(res_none['_check']['diag_ramp_issues'], [])
+            self.assertNotIn('diag ramps continuous', out_none)
+
+    def test_partial_edge_drop_foot_gap_and_solid_block_with_gap_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Partial head support (corner touches deck so walk-only path exists, rest drops off)
+            bsp_part = pathlib.Path(td) / 'ramp_partial.bsp'
+            dr_part = self._build_ramp_bsp(bsp_part, partial_head_only=True)
+            res_part, out_part = self._run_check(bsp_part, map_json={'diag_ramps': [dr_part + [False]]})
+            issues_p = res_part['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues_p), 1, issues_p)
+            self.assertIn('head unsupported/gap', issues_p[0]['reason'])
+            self.assertIn('DIAG RAMPS (1):', out_part)
+
+            # 2. Foot gap (64u drop before bottom edge) is flagged
+            bsp_fg = pathlib.Path(td) / 'ramp_foot_gap.bsp'
+            dr_fg = self._build_ramp_bsp(bsp_fg, foot_gap=64)
+            res_fg, _ = self._run_check(bsp_fg, map_json={'diag_ramps': [dr_fg + [False]]})
+            issues_fg = res_fg['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues_fg), 1, issues_fg)
+            self.assertIn('foot unsupported/gap', issues_fg[0]['reason'])
+
+            # 3. Solid wall blocking the head STILL fails even when gap_ok=True
+            bsp_blk = pathlib.Path(td) / 'ramp_blocked.bsp'
+            dr_blk = self._build_ramp_bsp(bsp_blk, block_head=True)
+            res_blk, _ = self._run_check(bsp_blk, map_json={'diag_ramps': [dr_blk + [True]]})
+            issues_blk = res_blk['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues_blk), 1, issues_blk)
+            self.assertIn('head blocked', issues_blk[0]['reason'])
+
+    def test_apron_outer_legs_catch_deck_48_out_gap_and_pass_when_flush(self):
+        # Self-contained oblique Sky-Bridge BSP matching the PR #27 fixture:
+        # diag_ramp(-96, 96, 256, -256, 112, 160, 192, thick=16, apron='head')
+        # Apron corner is (295.6, -295.6). Moving both decks 48u out from 288 to 336 leaves a
+        # 40.4u slit between the apron's outer legs and the decks (< 128u so running-jump 'gap'
+        # edges still connect spawns). vprofile must flag BOTH hull-0 apron-leg gaps and missing
+        # walk-only paths when decks=336, and pass cleanly when decks=288 (or on a single flush leg).
+        def build_skybridge_bsp(path, *, deck_x=288.0, deck_y=-288.0):
+            ax0, ay0, ax1, ay1, w, z0, z1, thick = -96.0, 96.0, 256.0, -256.0, 112.0, 160.0, 192.0, 16.0
+            dx, dy = ax1 - ax0, ay1 - ay0
+            run = math.hypot(dx, dy)
+            rise = z1 - z0
+            fx, fy = dx / run, dy / run
+            lx, ly = -fy, fx
+            hw = w / 2.0
+            # Exact oblique ramp brush (6 faces)
+            tn = (-rise * fx, -rise * fy, run)
+            ramp_faces = [
+                (tn[0], tn[1], tn[2], tn[0] * ax0 + tn[1] * ay0 + tn[2] * z0),
+                (-tn[0], -tn[1], -tn[2], -(tn[0] * ax0 + tn[1] * ay0 + tn[2] * (z0 - thick))),
+                (fx, fy, 0.0, fx * ax1 + fy * ay1),
+                (-fx, -fy, 0.0, -fx * ax0 - fy * ay0),
+                (lx, ly, 0.0, lx * (ax0 + lx * hw) + ly * (ay0 + ly * hw)),
+                (-lx, -ly, 0.0, -lx * (ax0 - lx * hw) - ly * (ay0 - ly * hw)),
+            ]
+            r_pts = [
+                (ax0 - lx * hw, ay0 - ly * hw), (ax0 + lx * hw, ay0 + ly * hw),
+                (ax1 - lx * hw, ay1 - ly * hw), (ax1 + lx * hw, ay1 + ly * hw),
+            ]
+            ramp_bbox = (
+                min(p[0] for p in r_pts), min(p[1] for p in r_pts), z0 - thick,
+                max(p[0] for p in r_pts), max(p[1] for p in r_pts), z1,
+            )
+            # Exact flush triangular head apron brush (5 faces)
+            p_a = (round(ax1 - lx * hw, 2), round(ay1 - ly * hw, 2))
+            p_b = (round(ax1 + lx * hw, 2), round(ay1 + ly * hw, 2))
+            cx_a = max(p_a[0], p_b[0])
+            cy_a = min(p_a[1], p_b[1])
+            apron_faces = [
+                (0.0, 0.0, 1.0, z1),
+                (0.0, 0.0, -1.0, -(z1 - thick)),
+                (1.0, 0.0, 0.0, cx_a),
+                (0.0, -1.0, 0.0, -cy_a),
+                (-fx, -fy, 0.0, -fx * ax1 - fy * ay1),
+            ]
+            apron_bbox = (min(p_a[0], p_b[0]), cy_a, z1 - thick, cx_a, max(p_a[1], p_b[1]), z1)
+            # Lower deck at z=160 (40u above z=120 floor -> jumpable back from any side, zero traps)
+            # and elevated upper deck slabs at z=[176, 192] (no lower walls -> zero narrow pinches).
+            boxes = [(-512.0, 64.0, 120.0, -64.0, 512.0, 160.0)]
+            if deck_x is not None:
+                boxes.append((deck_x, -512.0, 176.0, 512.0, -192.0, 192.0))
+            if deck_y is not None:
+                boxes.append((192.0, -512.0, 176.0, 512.0, deck_y, 192.0))
+            _write_boxes_room_bsp(
+                path,
+                bounds=(-512, -512, 120, 512, 512, 320),
+                solid_boxes=boxes,
+                solid_hulls=[
+                    _convex_poly_hulls(ramp_faces, ramp_bbox),
+                    _convex_poly_hulls(apron_faces, apron_bbox),
+                ],
+                spawns=[(-224, 224, 184), (448, -448, 216)],
+            )
+            return [ax0, ay0, ax1, ay1, w, z0, z1, None, thick]
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Flush decks at 288: apron legs overlap decks -> passes cleanly
+            bsp_ok = pathlib.Path(td) / 'apron_flush.bsp'
+            dr = build_skybridge_bsp(bsp_ok, deck_x=288.0, deck_y=-288.0)
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'diag_ramps': [dr + [False, 'head']]})
+            self.assertEqual(res_ok['_check']['diag_ramps_checked'], 1)
+            self.assertEqual(res_ok['_check']['diag_ramp_issues'], [], res_ok['_check']['diag_ramp_issues'])
+            self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [])
+            self.assertIn('diag ramps continuous', out_ok)
+
+            # 2. Decks moved 48u out to 336 (40.4u slit past apron legs at 295.6): spawns still
+            #    connect via running-jump 'gap' edges, yet vprofile flags apron-leg gaps + no walk path.
+            bsp_slit = pathlib.Path(td) / 'apron_slit336.bsp'
+            dr_s = build_skybridge_bsp(bsp_slit, deck_x=336.0, deck_y=-336.0)
+            res_s, out_s = self._run_check(bsp_slit, map_json={'diag_ramps': [dr_s + [False, 'head']]})
+            self.assertEqual(res_s['_check']['spawn_pairs_cut'], [])
+            issues_s = res_s['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues_s), 1, issues_s)
+            self.assertIn('head apron legs unsupported/blocked', issues_s[0]['reason'])
+            self.assertIn('no walk path', issues_s[0]['reason'])
+            self.assertIn('DIAG RAMPS (1):', out_s)
+            self.assertNotIn('diag ramps continuous', out_s)
+
+            # 3. Same 336 slit with gap_ok=True opts out cleanly
+            res_opt = vprofile.profile(str(bsp_slit), map_json={'diag_ramps': [dr_s + [True, 'head']]}, min_passage=0)
+            buf_opt = io.StringIO()
+            with contextlib.redirect_stdout(buf_opt):
+                vprofile.check_report(res_opt)
+            out_opt = buf_opt.getvalue()
+            self.assertEqual(res_opt['_check']['diag_ramp_issues'], [], res_opt['_check']['diag_ramp_issues'])
+            self.assertIn('diag ramps continuous', out_opt)
+
+            # 4. Single straight orthogonal deck on X-leg only (Y-side open drop-off) still passes
+            bsp_1leg = pathlib.Path(td) / 'apron_1leg.bsp'
+            dr_1 = build_skybridge_bsp(bsp_1leg, deck_x=288.0, deck_y=None)
+            res_1, out_1 = self._run_check(bsp_1leg, map_json={'diag_ramps': [dr_1 + [False, 'head']]})
+            self.assertEqual(res_1['_check']['diag_ramp_issues'], [], res_1['_check']['diag_ramp_issues'])
+            self.assertIn('diag ramps continuous', out_1)
 
 
 if __name__ == '__main__':

@@ -357,6 +357,149 @@ diag_ramp(0, 0, 64, 64, 64, 0, 128, sym=False)
         with self.assertRaises(AssertionError):
             _load_template('none', layout_src=bad, items_src='')
 
+    def test_diag_ramp_head_gap_flagged_and_apron_or_gap_ok_resolves(self):
+        # Reproduce ca_splitlock_b1 SE Sky-Bridge: oblique elevated diag_ramp ending short of an
+        # orthogonal upper deck leaves part of the top edge dropping into open air.
+        base_layout = """
+carve((-384, -384, 384, 384), 0, 320, 'hall', sym=False)
+fill((-384, 64, -64, 384), BOT, 160, None, sym=False)
+fill((288, -384, 384, -64), BOT, 192, None, sym=False)
+fill((64, -384, 384, -288), BOT, 192, None, sym=False)
+diag_ramp(-96, 96, 256, -256, 112, 160, 192, thick=16, sym=False{extra})
+spawn(-224, 224, 160, 315, 'lo', sym=False)
+spawn(320, -320, 192, 135, 'hi', sym=False)
+"""
+        # 1. Default (no apron, gap_ok=False): head gap flagged in check.py
+        ns_gap = _load_template('none', layout_src=base_layout.format(extra=''), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns_gap, td)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                chk = check.check_map(data, quiet=False)
+            self.assertTrue(any('diag_ramp head' in s and 'gap/drop' in s for s in chk['diag_ramps']), chk['diag_ramps'])
+            self.assertIn('DIAG RAMP CONTINUITY', buf.getvalue())
+
+        # 2. apron='head': emits flush triangular bridge prism, passes check.py & map parser cleanly
+        ns_apron = _load_template('none', layout_src=base_layout.format(extra=", apron='head'"), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, data = _build_and_dump(ns_apron, td)
+            _, warnings, _ = _parse_map_clean(mp)
+            self.assertEqual(warnings, [])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                chk = check.check_map(data, quiet=False)
+            self.assertEqual(chk['diag_ramps'], [], chk['diag_ramps'])
+            self.assertEqual(chk['stair_feet'], [], chk['stair_feet'])
+            self.assertEqual(chk['prism_separation'], [], chk['prism_separation'])
+            self.assertEqual(chk['problems'], [], chk['problems'])
+            self.assertIn('diag ramps: all 1 continuous', buf.getvalue())
+            self.assertEqual(data['diag_ramps'][0][10], 'head')
+            bridge_tris = [p for p in data['prisms'] if p[3] == 'bridge' and len(p[0]) == 3]
+            self.assertEqual(len(bridge_tris), 1)
+            self.assertEqual((bridge_tris[0][1], bridge_tris[0][2]), (176, 192))
+
+        # 2b. apron='head' with decks moved 48u out (to 336, leaving a 40u slit past the apron's
+        #     outer legs at 295.6): check.py must still flag the apron-to-deck gap!
+        slit_layout = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((-512, 64, -64, 512), BOT, 160, None, sym=False)
+fill((336, -512, 512, -64), BOT, 192, None, sym=False)
+fill((64, -512, 512, -336), BOT, 192, None, sym=False)
+diag_ramp(-96, 96, 256, -256, 112, 160, 192, thick=16, sym=False, apron='head')
+spawn(-224, 224, 160, 315, 'lo', sym=False)
+spawn(448, -448, 192, 135, 'hi', sym=False)
+"""
+        ns_slit = _load_template('none', layout_src=slit_layout, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns_slit, td)
+            chk = check.check_map(data, quiet=True)
+            self.assertTrue(
+                any('diag_ramp head' in s and 'neither apron leg meets floor' in s for s in chk['diag_ramps']),
+                chk['diag_ramps'],
+            )
+
+        # 3. gap_ok=True: opts out of gap failure while solid blocks are still flagged
+        ns_ok = _load_template('none', layout_src=base_layout.format(extra=', gap_ok=True'), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns_ok, td)
+            self.assertTrue(data['diag_ramps'][0][9])
+            chk = check.check_map(data, quiet=True)
+            self.assertEqual(chk['diag_ramps'], [], chk['diag_ramps'])
+            self.assertEqual(chk['stair_feet'], [], chk['stair_feet'])
+
+        blocked_layout = base_layout.format(extra=', gap_ok=True') + "\nfill((-128, 96, -96, 160), 160, 288, 'crate', sym=False)\n"
+        ns_blk = _load_template('none', layout_src=blocked_layout, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns_blk, td)
+            chk = check.check_map(data, quiet=True)
+            self.assertTrue(any('diag_ramp foot' in s and 'blocked' in s for s in chk['stair_feet']), chk['stair_feet'])
+            self.assertTrue(any('diag_ramp foot' in s and 'blocked' in s for s in chk['diag_ramps']), chk['diag_ramps'])
+
+    def test_diag_ramp_foot_gap_apron_both_30deg_and_symmetry(self):
+        # 1. Foot & head gaps on an elevated 30-deg ramp are flagged; apron='both' / True joins
+        #    orthogonal decks that reach the apron bounding boxes cleanly (single-leg join passes).
+        layout_foot_gap = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((-512, -512, -144, 0), BOT, 96, None, sym=False)
+fill((144, 32, 512, 512), BOT, 160, None, sym=False)
+diag_ramp(-128, -64, 128, 84, 96, 96, 160, thick=16, sym=False{extra})
+spawn(-320, -256, 96, 30, 'lo', sym=False)
+spawn(320, 256, 160, 210, 'hi', sym=False)
+"""
+        ns_bad = _load_template('none', layout_src=layout_foot_gap.format(extra=''), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns_bad, td)
+            chk = check.check_map(data, quiet=True)
+            self.assertTrue(any('diag_ramp foot' in s and 'gap/drop' in s for s in chk['stair_feet']), chk['stair_feet'])
+            self.assertTrue(any('diag_ramp head' in s and 'gap/drop' in s for s in chk['diag_ramps']), chk['diag_ramps'])
+
+        for apron_arg in ("apron='both'", 'apron=True'):
+            ns_fix = _load_template('none', layout_src=layout_foot_gap.format(extra=f', {apron_arg}'), items_src='')
+            with tempfile.TemporaryDirectory() as td:
+                mp, _, data = _build_and_dump(ns_fix, td)
+                _, warnings, _ = _parse_map_clean(mp)
+                self.assertEqual(warnings, [])
+                self.assertEqual(data['diag_ramps'][0][10], 'both')
+                chk = check.check_map(data, quiet=True)
+                self.assertEqual(chk['diag_ramps'], [], f'{apron_arg}: {chk["diag_ramps"]}')
+                self.assertEqual(chk['stair_feet'], [], f'{apron_arg}: {chk["stair_feet"]}')
+
+        # 2. Symmetric copies (rotate & mirror) emit CCW aprons on both sides cleanly
+        for sym_mode in ('rotate', 'mirror'):
+            sym_layout = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((256, 64, 512, 512), BOT, 128, None)
+fill((64, 256, 512, 512), BOT, 128, None)
+diag_ramp(96, 96, 224, 224, 96, 0, 128, thick=16, apron='head')
+spawn(0, -256, 0, 90, 'lo')
+spawn(384, 384, 128, 225, 'hi')
+"""
+            ns_sym = _load_template(sym_mode, layout_src=sym_layout, items_src='')
+            with tempfile.TemporaryDirectory() as td:
+                mp, _, data = _build_and_dump(ns_sym, td)
+                _, warnings, _ = _parse_map_clean(mp)
+                self.assertEqual(warnings, [], sym_mode)
+                chk = check.check_map(data, quiet=True)
+                self.assertEqual(chk['diag_ramps'], [], f'{sym_mode}: {chk["diag_ramps"]}')
+                self.assertEqual(chk['stair_feet'], [], f'{sym_mode}: {chk["stair_feet"]}')
+                bridge_tris = [p for p in data['prisms'] if p[3] == 'bridge' and len(p[0]) == 3]
+                self.assertEqual(len(bridge_tris), 2, sym_mode)
+
+    def test_diag_ramp_apron_validation(self):
+        bad_val = """
+carve((-256, -256, 256, 256), 0, 256, 'h', sym=False)
+diag_ramp(-64, -64, 64, 64, 64, 0, 64, sym=False, apron='side')
+"""
+        with self.assertRaises(ValueError):
+            _load_template('none', layout_src=bad_val, items_src='')
+
+        bad_axial = """
+carve((-256, -256, 256, 256), 0, 256, 'h', sym=False)
+diag_ramp(-64, 0, 64, 0, 64, 0, 64, sym=False, apron='head')
+"""
+        with self.assertRaises(ValueError):
+            _load_template('none', layout_src=bad_axial, items_src='')
+
 
 class TestWallGrammars(unittest.TestCase):
     def _face_textures(self, map_path):

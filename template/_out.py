@@ -924,7 +924,7 @@ def detail_pieces():
             fs.append(sface((1, 0, 0), (x1, y0, z0), btex, 0, anc))
         EXTRA['world' if solid else 'detail'].append('{\n' + '\n'.join(fs) + '\n}')
 
-    for ax0, ay0, ax1, ay1, width, z0, z1, base, thick in (DIAG_RAMPS if 'DIAG_RAMPS' in globals() else []):
+    for ax0, ay0, ax1, ay1, width, z0, z1, base, thick, *_ in (DIAG_RAMPS if 'DIAG_RAMPS' in globals() else []):
         dx, dy = ax1 - ax0, ay1 - ay0
         run = math.hypot(dx, dy)
         rise = z1 - z0
@@ -1312,7 +1312,7 @@ def wall_ribs():
                        for ar, _ax, zsp, zcr, _sg, ad, aw, _tx in arch_trims_):
                     continue
                 diag_hit = False
-                for rx0, ry0, rx1, ry1, rw, dz0, dz1, dbase, dthick in diag_ramps_:
+                for rx0, ry0, rx1, ry1, rw, dz0, dz1, dbase, dthick, *_ in diag_ramps_:
                     rlo = (BOT if dbase is None else dbase) if dthick is None else min(dz0, dz1) - dthick
                     rhi = max(dz0, dz1)
                     if not (rlo < z1 and rhi > z0):
