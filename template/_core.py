@@ -696,10 +696,10 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
             return min(ts) if ts else 0.0
 
         auto_pitch = pitch is None
+        chosen = None
         if auto_pitch:
             if setback > 0.0 and d_total - setback - hull_r <= 0.0:
                 raise ValueError('jumppad setback places the ledge edge inside the pad footprint')
-            chosen = None
             for deg10 in range(650, 886):
                 pr_c = math.radians(deg10 / 10.0)
                 s_exit = _exit_dist(pr_c)
@@ -784,6 +784,11 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
                     f'(feet z={z_edge:.1f} < {dz + edge_margin:g} with {edge_margin:g}u margin); '
                     f'need pitch steeper than -{min_edge_deg:.1f}'
                 )
+        if auto_pitch and chosen is None:
+            raise ValueError(
+                f'jumppad auto-solver found no pitch in [-65, -88.5] with 48u apex clearance at '
+                f'({dx}, {dy}, {dz}); move the pad back or lower the destination'
+            )
         launch_speed = (d_rem / math.cos(pr)) * math.sqrt(800.0 / (2.0 * drop))
 
     ux, uy, uz = math.cos(pr) * dirx, math.cos(pr) * diry, math.sin(pr)

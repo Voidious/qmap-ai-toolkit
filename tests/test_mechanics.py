@@ -610,6 +610,16 @@ jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
         ) as ctx_desc:
             template['_jumppad_params']((0, 0, 32, 32), 0, 24, 16, 500)
         self.assertNotIn('steeper than', str(ctx_desc.exception))
+        # When no pitch in [-65, -88.5] achieves 48u apex clearance (nearly straight-up tall climb),
+        # auto-pitch raises instead of silently falling back to -88.5; explicit pitch=-88.5 still works
+        with self.assertRaisesRegex(
+            ValueError,
+            r'auto-solver found no pitch in \[-65, -88\.5\] with 48u apex clearance.*move the pad back or lower the destination',
+        ):
+            template['_jumppad_params']((0, 0, 96, 32), 8, 23, 18, 408)
+        sp_exp885, p_exp885, y_exp885 = template['_jumppad_params']((0, 0, 96, 32), 8, 23, 18, 408, pitch=-88.5)
+        self.assertEqual((p_exp885, y_exp885), (-88.5, 175.4))
+        self.assertGreater(sp_exp885, 70.0)
         # Positive setback with explicit speed raises instead of silently ignoring setback
         for sb in (128, 9999):
             with self.subTest(setback=sb), self.assertRaisesRegex(ValueError, 'auto-computed speed'):
