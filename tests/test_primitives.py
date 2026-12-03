@@ -774,8 +774,15 @@ spawn(512, 0, 32, 0, 's1', sym=False)
         with tempfile.TemporaryDirectory() as td:
             buf = io.StringIO()
             with contextlib.redirect_stderr(buf):
-                ns_trap['write_map'](str(pathlib.Path(td) / 'trap.map'))
+                _, _, trap_data = _build_and_dump(ns_trap, td, 'trap')
             self.assertIn("'e_court'", buf.getvalue())
+            self.assertEqual(trap_data['zone_floor_warnings'], warns)
+            chk_out = io.StringIO()
+            with contextlib.redirect_stdout(chk_out):
+                chk_res = check.check_map(trap_data)
+            self.assertEqual(chk_res['zone_floor_warnings'], warns)
+            self.assertIn('ZONE_FLOOR WARNINGS:', chk_out.getvalue())
+            self.assertIn("'e_court'", chk_out.getvalue())
 
         # 2. primary=True on the main courtyard carve pins ZONE_FLOOR, auto STRIPE_Z, and grammar cleanly
         fixed_layout = """
@@ -793,9 +800,22 @@ spawn(512, 0, 32, 0, 's1', sym=False)
         with tempfile.TemporaryDirectory() as td:
             buf = io.StringIO()
             with contextlib.redirect_stderr(buf):
-                ns_fix['write_map'](str(pathlib.Path(td) / 'fixed.map'))
+                _, _, fix_data = _build_and_dump(ns_fix, td, 'fixed')
             self.assertNotIn('note:', buf.getvalue())
             self.assertNotIn('ZONE_FLOOR', buf.getvalue())
+            self.assertEqual(fix_data['zone_floor_warnings'], [])
+            chk_out = io.StringIO()
+            with contextlib.redirect_stdout(chk_out):
+                chk_res = check.check_map(fix_data)
+            self.assertEqual(chk_res['zone_floor_warnings'], [])
+            self.assertNotIn('ZONE_FLOOR WARNINGS', chk_out.getvalue())
+            # Legacy JSON without zone_floor_warnings key remains silent and compatible
+            legacy_data = {k: v for k, v in fix_data.items() if k != 'zone_floor_warnings'}
+            legacy_out = io.StringIO()
+            with contextlib.redirect_stdout(legacy_out):
+                legacy_res = check.check_map(legacy_data)
+            self.assertEqual(legacy_res['zone_floor_warnings'], [])
+            self.assertNotIn('ZONE_FLOOR WARNINGS', legacy_out.getvalue())
 
         # 3. primary=True respects an earlier explicit strip= or manual STRIPE_Z, while explicit strip= on primary wins
         strip_layout = """

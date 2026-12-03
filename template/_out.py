@@ -1660,6 +1660,7 @@ def dump(path):
                'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
                'wall_grammar': WALL_GRAMMAR,
                'zone_grammar': ZONE_GRAMMAR,
+               'zone_floor_warnings': zone_floor_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}, open(path, 'w'))
 
 

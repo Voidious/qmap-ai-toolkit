@@ -546,8 +546,8 @@ Measure our new maps the same way once the group has played them.
 * **Themes**: every carved space has a theme. By default, the first carve of a theme sets its main
   floor (`ZONE_FLOOR`) and light-strip height (`STRIPE_Z`, default floor + 144). Pass `primary=True`
   on the main room's `carve()` if a smaller stairwell or ramp bay of the same theme is carved first
-  — `write_map()` warns on stderr whenever another floor height for a theme covers `>= 4x` the area
-  of the anchored floor without `primary=True`. `textures()` maps
+  — `write_map()` warns on stderr (and `dump()` / `check.py` echoes `zone_floor_warnings`) whenever
+  another floor height for a theme covers `>= 4x` the area of the anchored floor without `primary=True`. `textures()` maps
   (kind, theme, band) to texture names — replace it in the visual pass.
 * **Interactive mechanics** (place before lamps; see the mechanics bay in `_layout.py`):
   - `tele_gate(cx, cy, z, dx, dy, dz, ang, side='-y', th='room')` makes a wall-mounted
@@ -1140,7 +1140,7 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     light strip into upper floors and breaks sloped ramp strips, and a small stairwell or ramp bay carved
     before the main room silently anchors every wall band and texture course to the wrong floor. Split tiers
     into sub-themes (`wing_lo/mid/hi`) or pass `primary=True` on the main room's `carve()` (`write_map()` warns
-    when another floor height in a theme covers `>= 4x` the anchored floor's area without `primary=True`). Avoid baking continuous horizontal straps into wall textures on multi-tier
+    on stderr and `check.py` echoes `zone_floor_warnings` from `<map>.json` when another floor height in a theme covers `>= 4x` the anchored floor's area without `primary=True`). Avoid baking continuous horizontal straps into wall textures on multi-tier
     or ramped hallways, and cover horizontal-to-slope light-strip bends with non-solid junction
     collars (`func_detail_illusionary`) so the 1–2u overlay parallax step never shows as a notch.
 27. **Size crate/object textures to exact height and width GCD** (`ca_saddle`): a 48-tall crate
