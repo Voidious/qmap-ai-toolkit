@@ -849,6 +849,8 @@ class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
                     self.assertEqual(chk['item_problems'], [], f'SYM={sym} item_problems: {chk["item_problems"]}')
                     self.assertEqual(chk['traps'], [], f'SYM={sym} traps')
                     self.assertEqual(chk['stair_feet'], [], f'SYM={sym} stair_feet: {chk["stair_feet"]}')
+                    self.assertEqual(chk['blocked_stairs'], [], f'SYM={sym} blocked_stairs: {chk["blocked_stairs"]}')
+                    self.assertGreater(len(data.get('stairs', [])), 0, f'SYM={sym} missing stairs in JSON')
                     self.assertEqual(chk['slots'], [], f'SYM={sym} slots: {chk["slots"]}')
                     self.assertEqual(chk['prism_separation'], [], f'SYM={sym} prism_sep: {chk["prism_separation"]}')
                     self.assertEqual(chk['pockets'], [], f'SYM={sym} pockets: {chk["pockets"]}')
@@ -861,6 +863,38 @@ class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
             for key, base_n in counts['none'].items():
                 self.assertGreater(counts[sym][key], base_n,
                                    f'SYM={sym} did not emit symmetric copies for {key}: {counts[sym][key]} <= {base_n}')
+
+    def test_stairs_records_flights_and_symmetry_rev_in_json(self):
+        layout = """
+carve((-768, -768, 768, 768), -64, 256, 'hall', sym=False)
+stairs(128, 64, 256, 128, 'x', -64, 0, run=32, rev=False)
+stairs(256, 256, 320, 384, 'y', -64, 0, run=32, rev=True)
+spawn(0, 0, -64, 0, 's', sym=False)
+"""
+        expected = {
+            'none': [
+                [[128, 64, 256, 128], 'x', -64, 0, False, 32],
+                [[256, 256, 320, 384], 'y', -64, 0, True, 32],
+            ],
+            'rotate': [
+                [[128, 64, 256, 128], 'x', -64, 0, False, 32],
+                [[-256, -128, -128, -64], 'x', -64, 0, True, 32],
+                [[256, 256, 320, 384], 'y', -64, 0, True, 32],
+                [[-320, -384, -256, -256], 'y', -64, 0, False, 32],
+            ],
+            'mirror': [
+                [[128, 64, 256, 128], 'x', -64, 0, False, 32],
+                [[-256, 64, -128, 128], 'x', -64, 0, True, 32],
+                [[256, 256, 320, 384], 'y', -64, 0, True, 32],
+                [[-320, 256, -256, 384], 'y', -64, 0, True, 32],
+            ],
+        }
+        for sym, want in expected.items():
+            with self.subTest(sym=sym):
+                ns = _load_template(sym, layout_src=layout, items_src='')
+                with tempfile.TemporaryDirectory() as td:
+                    _, _, data = _build_and_dump(ns, td, f'stairs_{sym}')
+                    self.assertEqual(data['stairs'], want)
 
 
 if __name__ == '__main__':

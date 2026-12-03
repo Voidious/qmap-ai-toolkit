@@ -717,9 +717,9 @@ Measure our new maps the same way once the group has played them.
   so floors never go black while walls stay moody. Free-standing blocks (crates, columns —
   including `cylinder` and `'pillar'` prisms) get it too, so their sides aren't black.
 * The generator writes a **JSON** (grid, themes, spawns, team spawns, items, perches, stair feet,
-  lights, labels, teleports, pushes, liquids, decals, ramps, prisms, prism groups, sloped ceilings,
-  trusses, buttresses, diagonal ramps) that the checker, solvers, route tools, and plan/section/iso
-  renderers read.
+  stairs, lights, labels, teleports, pushes, liquids, decals, ramps, prisms, prism groups, sloped
+  ceilings, trusses, buttresses, diagonal ramps) that the checker, solvers, route tools, and
+  plan/section/iso renderers read.
 
 ### Extending the toolkit & evolving this guide
 
@@ -765,8 +765,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   (pillars, cover blocks) must stay clear of every solid. Because an axis-aligned 32×32 player
   box loses effective width against angled facets, keep `≥ ~80u` radial clearance between
   concentric curved walls so `vprofile.py --check` (`--min-passage 64`) stays clear too.
-* **Stair feet**: the floor in front of every stair's bottom step must be clear across its full
-  width — catches stairs running into a pillar or a wall stub.
+* **Stair feet & stair walkability**: the floor in front of every stair's bottom step must be clear
+  across its full width — catches stairs running into a pillar or a wall stub. `check.py` also
+  enforces the 32-wide hull footprint on steps (3 grid cells clear to higher floor + 56 behind a
+  riser) and walks each flight recorded in `stairs` foot → top step and back, reporting
+  `BLOCKED STAIRS` when a stair cannot be climbed or detours beyond `2 × (length + 64)`.
 * **16-unit slots**: gaps a player can see but not fit into (a notch between a stub and a step).
 * **Items**: clear floor margin (QW servers drop items whose box starts in solid), not on a step
   edge, not on a spawn. **Perches** must need the hook (not reachable with a plain jump).
@@ -847,7 +850,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   excluded from unreachable-item notes so slab-embedded items aren't misreported as perches),
   **push-pad landing accuracy** (comparing each simulated `trigger_push` landing against the
   destination in the companion JSON `pushes`, flagging misses more than `64` units away or on
-  another floor), and unreachable items on the compiled map's **real collision** with a 32×32×56
+  another floor), **blocked stairs** (walking each flight recorded in companion JSON `stairs` from
+  foot to top step and back on the floor graph, reporting `BLOCKED STAIRS` when there is no walk
+  path or the path exceeds `2 × (stair length + 64)`), and unreachable items on the compiled map's
+  **real collision** with a 32×32×56
   player (walk, jump, gaps, drops, teleporters, pads; no rocket jumps). It is the authority on
   whether you can get somewhere and back: `check.py`'s grid treats the player as one 16-unit cell,
   so it cannot see a gap narrower than 32 next to an angled brush, a tight pinch between two solids
@@ -960,7 +966,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 
 * **Stairs**: avoid jagged 16-unit zigzag side treads on open flanks (they look messy and snag
   movement) — use broad wall-to-wall steps, walled stairwells, clean plinth flanks, or ramps. Keep
-  bottom steps from poking into doorways and leave clear floor across the stair foot.
+  bottom steps from poking into doorways and leave clear floor across the stair foot. A stairwell
+  opening must run at least one step past the bottom step — ending an overhead slab flush with the
+  bottom step is not enough, because a 32-unit player hull on a 32-unit step has zero room to rise
+  from step 1 to step 2 (everywhere else either the head hits the slab or the feet hit the next
+  riser).
 * Leave ≥ 64 behind cover near doors (32 = exactly a player, reads as blocked); no 16-unit notches.
 * **trigger_push replaces velocity, and its `speed` key is in tenths** — id QC and KTX set
   `velocity = speed × 10` (capped at `sv_maxvelocity`, 2,000 u/s), so a raw entity key of `70`

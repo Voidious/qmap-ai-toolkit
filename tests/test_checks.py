@@ -49,6 +49,7 @@ class MiniGrid:
         self.teleports = []
         self.pushes = []
         self.feet = []
+        self.stairs_list = []
         self.perches = []
 
     @staticmethod
@@ -134,13 +135,28 @@ class MiniGrid:
     def item(self, cls, x, y, z, label='it'):
         self.items.append([cls, x, y, z, 0, label])
 
+    def stairs(self, x0, y0, x1, y1, axis, z_from, z_to, run=32, rev=False, base=None):
+        n = (z_to - z_from) // 16
+        lo = ('-' if not rev else '+') + axis
+        ft = {'-x': (x0 - 32, y0, x0, y1), '+x': (x1, y0, x1 + 32, y1),
+              '-y': (x0, y0 - 32, x1, y0), '+y': (x0, y1, x1, y1 + 32)}[lo]
+        self.feet.append([list(ft), z_from])
+        self.stairs_list.append([[x0, y0, x1, y1], axis, z_from, z_to, bool(rev), run])
+        for k in range(n):
+            h = z_from + 16 * ((n - k) if rev else (k + 1))
+            if axis == 'x':
+                r = (x0 + run * k, y0, x0 + run * (k + 1), y1)
+            else:
+                r = (x0, y0 + run * k, x1, y0 + run * (k + 1))
+            self.fill(r, self.BOT if base is None else base, h, 'stair')
+
     def to_dict(self):
         return {
             'C': self.C, 'XMIN': self.XMIN, 'YMIN': self.YMIN,
             'NX': self.NX, 'NY': self.NY, 'BOT': self.BOT, 'TOP': self.TOP,
             'cols': self.cols, 'spawns': self.spawns, 'items': self.items,
             'prisms': self.prisms, 'teleports': self.teleports, 'pushes': self.pushes,
-            'feet': self.feet, 'perches': self.perches, 'team_spawns': [],
+            'feet': self.feet, 'stairs': self.stairs_list, 'perches': self.perches, 'team_spawns': [],
         }
 
 
@@ -1614,6 +1630,287 @@ class TestVprofilePushPads(unittest.TestCase):
             )
             self.assertEqual(proc_multi.returncode, 2)
             self.assertIn('--map-json cannot be used with multiple .bsp files', proc_multi.stderr)
+
+
+# ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
+def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), spawns=()):
+    """Write a self-contained BSP29 room `bounds=(bx0,by0,bz0,bx1,by1,bz1)` containing axis-aligned
+    `solid_boxes=[(x0,y0,z0,x1,y1,z1), ...]`, with exact Minkowski-expanded player hull-1 clipnodes."""
+    bx0, by0, bz0, bx1, by1, bz1 = bounds
+    hull0_outer = [
+        (1, 0, 0, bx0), (-1, 0, 0, -bx1),
+        (0, 1, 0, by0), (0, -1, 0, -by1),
+        (0, 0, 1, bz0), (0, 0, -1, -bz1),
+    ]
+    hull1_outer = _expand_inward_planes_hull1(hull0_outer)
+    planes = []
+
+    def add_plane(nx, ny, nz, d):
+        L = math.sqrt(nx * nx + ny * ny + nz * nz)
+        ux, uy, uz, ud = nx / L, ny / L, nz / L, d / L
+        ptype = 0 if abs(ux) == 1.0 else (1 if abs(uy) == 1.0 else (2 if abs(uz) == 1.0 else 3))
+        idx = len(planes)
+        planes.append((float(ux), float(uy), float(uz), float(ud), ptype))
+        return idx
+
+    def build_tree(outer_planes, boxes):
+        tree = []
+        # Outer room shell: front -> next plane (or first box), back -> solid (-2)
+        first_box = len(outer_planes) if boxes else -1
+        for i, (nx, ny, nz, d) in enumerate(outer_planes):
+            p = add_plane(nx, ny, nz, d)
+            front = (i + 1) if i + 1 < len(outer_planes) else first_box
+            tree.append((p, front, -2))
+        # Chain of solid boxes: each box uses 6 planes; outside -> next box (or -1), inside -> -2
+        for bi, (x0, y0, z0, x1, y1, z1) in enumerate(boxes):
+            base = len(tree)
+            nxt = (base + 6) if bi + 1 < len(boxes) else -1
+            faces = [
+                (-1, 0, 0, -x0), (1, 0, 0, x1),
+                (0, -1, 0, -y0), (0, 1, 0, y1),
+                (0, 0, -1, -z0), (0, 0, 1, z1),
+            ]
+            for fi, (nx, ny, nz, d) in enumerate(faces):
+                p = add_plane(nx, ny, nz, d)
+                inside_child = (base + fi + 1) if fi < 5 else -2
+                tree.append((p, nxt, inside_child))
+        return tree
+
+    h1_boxes = [
+        (x0 - 16.0, y0 - 16.0, z0 - 32.0, x1 + 16.0, y1 + 16.0, z1 + 24.0)
+        for x0, y0, z0, x1, y1, z1 in solid_boxes
+    ]
+    nodes = build_tree(hull0_outer, solid_boxes)
+    clipnodes = build_tree(hull1_outer, h1_boxes)
+
+    ents = ['{\n"classname" "worldspawn"\n}\n']
+    for sx, sy, sz in spawns:
+        ents.append(f'{{\n"classname" "info_player_deathmatch"\n"origin" "{sx:g} {sy:g} {sz:g}"\n}}\n')
+
+    lump_ents = ''.join(ents).encode('latin1') + b'\x00'
+    lump_planes = b''.join(struct.pack('<3ffi', *p) for p in planes)
+    lump_miptex = struct.pack('<ii', 1, 8) + b'solid\x00' + b'\x00' * 10
+    lump_nodes = b''.join(struct.pack('<ihh3h3hHH', p, f, b, 0, 0, 0, 0, 0, 0, 0, 0) for p, f, b in nodes)
+    lump_clipnodes = b''.join(struct.pack('<ihh', p, f, b) for p, f, b in clipnodes)
+    lump_leaves = (
+        struct.pack('<ii3h3hHH4B', -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        + struct.pack('<ii3h3hHH4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    )
+    lump_models = struct.pack(
+        '<3f3f3f4i3i',
+        float(bx0), float(by0), float(bz0),
+        float(bx1), float(by1), float(bz1),
+        0.0, 0.0, 0.0,
+        0, 0, 0, 0,
+        2, 0, 0,
+    )
+
+    lumps = [b''] * 15
+    lumps[0] = lump_ents
+    lumps[1] = lump_planes
+    lumps[2] = lump_miptex
+    lumps[5] = lump_nodes
+    lumps[9] = lump_clipnodes
+    lumps[10] = lump_leaves
+    lumps[14] = lump_models
+
+    header_size = 4 + 15 * 8
+    offset = header_size
+    directory = []
+    body = bytearray()
+    for data in lumps:
+        directory.append((offset, len(data)))
+        body.extend(data)
+        pad = (-len(data)) % 4
+        if pad:
+            body.extend(b'\x00' * pad)
+        offset += len(data) + pad
+
+    header = bytearray(struct.pack('<i', 29))
+    for off, length in directory:
+        header.extend(struct.pack('<ii', off, length))
+    pathlib.Path(path).write_bytes(bytes(header) + bytes(body))
+
+
+class TestCheckBlockedStairs(unittest.TestCase):
+    def _stair_under_slab(self, slab_end_x, *, with_detour=False):
+        # Reproduce ca_drydock_b1 geometry: lower quay z=-32 under slab bottom z=+48,
+        # stair rising +x from x=192..384 (6 steps, run=32, length=192) to upper gallery z=+64.
+        ymax = 896 if with_detour else 384
+        g = MiniGrid(-128, 768, -128, ymax, bot=-128, top=384)
+        # Lower quay under slab (x in [0, slab_end_x]) + open stairwell (x in [slab_end_x, 384])
+        g.carve((0, 0, slab_end_x, 256), -32, 48)
+        g.carve((slab_end_x, 0, 384, 256), -32, 256)
+        # Upper gallery (x in [384, 640], z=64..256) and upper floor over the slab
+        g.carve((0, 0, slab_end_x, 256), 64, 256)
+        g.carve((384, 0, 640, 256), 64, 256)
+        g.stairs(192, 64, 384, 192, 'x', -32, 64, run=32)
+        if with_detour:
+            # Long second route (> 2 * (192 + 64) = 512u) connecting quay and gallery cleanly
+            g.carve((0, 256, 128, 768), -32, 256)
+            g.carve((128, 640, 640, 768), -32, 256)
+            g.carve((512, 256, 640, 640), 64, 256)
+            g.fill((384, 640, 640, 768), -128, 64, None)
+            g.stairs(192, 640, 384, 768, 'x', -32, 64, run=32)
+        g.spawn(64, 128, -32, 'quay')
+        g.spawn(544, 128, 64, 'gallery')
+        return g
+
+    def test_slab_flush_with_bottom_step_is_blocked_and_one_step_back_is_clear(self):
+        # 1. Slab ends at x=192, flush with the bottom step (x=192..224): zero hull clearance
+        #    between slab edge and step-2 riser (x=224). Both connectivity and BLOCKED STAIRS fail.
+        g_blocked = self._stair_under_slab(slab_end_x=192)
+        buf_b = io.StringIO()
+        with contextlib.redirect_stdout(buf_b):
+            res_b = check.check_map(g_blocked.to_dict(), quiet=False)
+        self.assertTrue(res_b['problems'], 'flush slab must break walk connectivity in check.py')
+        self.assertEqual(len(res_b['blocked_stairs']), 1, res_b['blocked_stairs'])
+        self.assertIn('BLOCKED STAIRS', buf_b.getvalue())
+        self.assertIn('no walk path foot -> top', res_b['blocked_stairs'][0])
+        self.assertIn('no walk path top -> foot', res_b['blocked_stairs'][0])
+
+        # 2. Slab ends one step further back (x=160): >32u clear behind step-2 riser -> passes.
+        g_clear = self._stair_under_slab(slab_end_x=160)
+        buf_c = io.StringIO()
+        with contextlib.redirect_stdout(buf_c):
+            res_c = check.check_map(g_clear.to_dict(), quiet=False)
+        self.assertEqual(res_c['problems'], [], res_c['problems'])
+        self.assertEqual(res_c['traps'], [], res_c['traps'])
+        self.assertEqual(res_c['blocked_stairs'], [], res_c['blocked_stairs'])
+        self.assertIn('stairs: all 1 walkable', buf_c.getvalue())
+
+    def test_dual_route_still_flags_blocked_stair_detour_in_check(self):
+        # Mirror ca_drydock_b1: quay & gallery connect via a distant second stair, so spawns reach
+        # each other, yet check.py still flags the flush-slab stair as a BLOCKED STAIR detour.
+        g = self._stair_under_slab(slab_end_x=192, with_detour=True)
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertEqual(res['problems'], [], res['problems'])
+        self.assertEqual(len(res['blocked_stairs']), 1, res['blocked_stairs'])
+        self.assertIn('detour', res['blocked_stairs'][0])
+
+        g_ok = self._stair_under_slab(slab_end_x=160, with_detour=True)
+        res_ok = check.check_map(g_ok.to_dict(), quiet=True)
+        self.assertEqual(res_ok['blocked_stairs'], [], res_ok['blocked_stairs'])
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofileBlockedStairs(unittest.TestCase):
+    def _build_stair_bsp(self, path, *, slab_end_x, with_detour=False):
+        # Lower floor z=-32 across x in [0, 192], 6-step stair rising +x from x=192..384 (run=32)
+        # to upper floor z=+64 at x in [384, 640], overhead slab z=[48, 64] across x in [0, slab_end_x].
+        ymax = 896 if with_detour else 256
+        boxes = []
+        # Main stair steps (y in [0, 256] when single-route; y in [0, 256] beside a walled bypass when dual-route)
+        for k in range(6):
+            h = -32 + 16 * (k + 1)
+            boxes.append((192 + 32 * k, 0, -32, 192 + 32 * (k + 1), 256, h))
+        # Upper gallery solid under z=64 for x >= 384 (main room)
+        boxes.append((384, 0, -32, 640, 256, 64))
+        # Overhead slab z=48..64 over x in [0, slab_end_x], y in [0, 256]
+        if slab_end_x > 0:
+            boxes.append((0, 0, 48, slab_end_x, 256, 64))
+        stairs_meta = [[[192, 0, 384, 256], 'x', -32, 64, False, 32]]
+        if with_detour:
+            # Divider wall between main room (y<=256) and distant bypass stair (y in [704, 896])
+            # leaving openings at x in [0, 128] (quay side) and x in [512, 640] (gallery side).
+            boxes.append((128, 256, -32, 512, 704, 256))
+            # Elevated connector on the gallery side (x in [512, 640], y in [256, 896]) at z=64
+            boxes.append((512, 256, -32, 640, 896, 64))
+            boxes.append((384, 704, -32, 512, 896, 64))
+            # Open bypass stair along +x in x=192..384, y=704..896 (no overhead slab -> walkable)
+            for k in range(6):
+                h = -32 + 16 * (k + 1)
+                boxes.append((192 + 32 * k, 704, -32, 192 + 32 * (k + 1), 896, h))
+            stairs_meta.append([[192, 704, 384, 896], 'x', -32, 64, False, 32])
+        _write_boxes_room_bsp(
+            path,
+            bounds=(0, 0, -32, 640, ymax, 256),
+            solid_boxes=boxes,
+            spawns=[(64, 128, -8), (544, 128, 88)],
+        )
+        return stairs_meta
+
+    def _run_check(self, bsp_path, map_json=None):
+        res = vprofile.profile(str(bsp_path), map_json=map_json)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            vprofile.check_report(res)
+        return res, buf.getvalue()
+
+    def test_slab_flush_with_bottom_step_flagged_and_one_step_back_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Flush slab (x <= 192): step 1 -> step 2 has zero hull clearance -> BLOCKED STAIRS
+            bsp_bad = pathlib.Path(td) / 'stair_blocked.bsp'
+            stairs_bad = self._build_stair_bsp(bsp_bad, slab_end_x=192)
+            (pathlib.Path(td) / 'stair_blocked.json').write_text(
+                json.dumps({'stairs': stairs_bad}), encoding='utf-8'
+            )
+            res_bad, out_bad = self._run_check(bsp_bad)
+            self.assertEqual(res_bad['_check']['stairs_checked'], 1)
+            blocked = res_bad['_check']['blocked_stairs']
+            self.assertEqual(len(blocked), 1, blocked)
+            self.assertIsNone(blocked[0]['up_dist'])
+            self.assertIsNone(blocked[0]['down_dist'])
+            self.assertIn('BLOCKED STAIRS', out_bad)
+            self.assertNotIn('stairs walkable', out_bad)
+
+            # 2. Slab one step further back (x <= 160): player hull clears slab before step-2 riser
+            bsp_ok = pathlib.Path(td) / 'stair_clear.bsp'
+            stairs_ok = self._build_stair_bsp(bsp_ok, slab_end_x=160)
+            (pathlib.Path(td) / 'stair_clear.json').write_text(
+                json.dumps({'stairs': stairs_ok}), encoding='utf-8'
+            )
+            res_ok, out_ok = self._run_check(bsp_ok)
+            self.assertEqual(res_ok['_check']['stairs_checked'], 1)
+            self.assertEqual(res_ok['_check']['blocked_stairs'], [], res_ok['_check']['blocked_stairs'])
+            self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [])
+            self.assertIn('stairs walkable', out_ok)
+
+    def test_dual_route_detour_flags_only_blocked_stair_even_when_spawns_connect(self):
+        # Exact ca_drydock_b1 failure mode: spawns connect via the open bypass stair so
+        # spawn_pairs_cut and traps are empty, while the flush-slab stair forces a >512u detour.
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'drydock_repro.bsp'
+            stairs_meta = self._build_stair_bsp(bsp_p, slab_end_x=192, with_detour=True)
+            res, out = self._run_check(bsp_p, map_json={'stairs': stairs_meta})
+            self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res['_check']['trapped'], [])
+            self.assertEqual(res['_check']['stairs_checked'], 2)
+            blocked = res['_check']['blocked_stairs']
+            self.assertEqual(len(blocked), 1, blocked)
+            self.assertEqual(blocked[0]['rect'], (192.0, 0.0, 384.0, 256.0))
+            self.assertIsNotNone(blocked[0]['up_dist'])
+            self.assertGreater(blocked[0]['up_dist'], blocked[0]['max_dist'])
+            self.assertIn('BLOCKED STAIRS (1):', out)
+            self.assertIn('detour', out)
+
+            # Moving slab back one step makes both stairs pass cleanly
+            bsp_ok = pathlib.Path(td) / 'drydock_fixed.bsp'
+            stairs_ok = self._build_stair_bsp(bsp_ok, slab_end_x=160, with_detour=True)
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'stairs': stairs_ok})
+            self.assertEqual(res_ok['_check']['stairs_checked'], 2)
+            self.assertEqual(res_ok['_check']['blocked_stairs'], [], res_ok['_check']['blocked_stairs'])
+            self.assertIn('stairs walkable', out_ok)
+
+    def test_no_json_stairs_has_no_false_positives_and_missing_end_flagged(self):
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'stair_clear.bsp'
+            self._build_stair_bsp(bsp_p, slab_end_x=160)
+            # 1. No companion JSON -> 0 stairs checked, no suffix, no false positives
+            res_none, out_none = self._run_check(bsp_p)
+            self.assertEqual(res_none['_check']['stairs_checked'], 0)
+            self.assertEqual(res_none['_check']['blocked_stairs'], [])
+            self.assertNotIn('stairs walkable', out_none)
+
+            # 2. Bogus stair entry pointing into solid wall (wrong z) -> flagged via CLI --map-json
+            bad_json = pathlib.Path(td) / 'bad_stair.json'
+            bad_json.write_text(json.dumps({'stairs': [[[192, 0, 384, 256], 'x', -32, 128, False, 32]]}), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(bsp_p), '--check', '--map-json', str(bad_json)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn('BLOCKED STAIRS (1):', proc.stdout)
+            self.assertIn('no walkable floor at top step', proc.stdout)
 
 
 if __name__ == '__main__':
