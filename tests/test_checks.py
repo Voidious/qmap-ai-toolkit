@@ -2316,6 +2316,43 @@ class TestFloatingSolids(unittest.TestCase):
         g.fill((192, -32, 256, 32), 96, 112, 'overhang')
         self.assertEqual(check.check_floating_solids(g.to_dict()), [])
 
+    def test_shallow_ceiling_coffer_allowed_while_deep_hang_midair_and_pillar_flagged(self):
+        # 1. Shallow (<64u) mat=None drops flush to a solid z=256 ceiling (both via fill() and via
+        #    a lower carve() leaving [224, TOP, None]) pass as decorative ceiling coffers.
+        g_ok = MiniGrid(-384, 384, -256, 256, bot=-64, top=320)
+        g_ok.carve((-320, -192, 320, 192), 0, 256)
+        g_ok.fill((-256, -64, -128, 64), 224, 256, None)     # 32u drop via fill() (Pass 1)
+        g_ok.fill((64, -64, 192, 64), -64, 320, None)        # full-height column, then undercut to 224
+        g_ok.carve((32, -96, 224, 96), 0, 224)               # 32u drop merged into ceiling (Pass 2)
+        self.assertEqual(check.check_floating_solids(g_ok.to_dict()), [])
+
+        # 2. Deep (>=64u) mat=None ceiling drop (both fill() and ceiling-merged carve()), a thin 32u
+        #    midair mat=None slab with air above it, a 32u mat=None slab under open 'sky', and a 32u
+        #    ceiling-hung pillar are ALL still flagged.
+        g_bad = MiniGrid(-512, 512, -256, 256, bot=-64, top=320)
+        g_bad.carve((-448, -192, 448, 192), 0, 256)
+        # a) 64u deep ceiling drop via fill() (192..256)
+        g_bad.fill((-384, -32, -320, 32), 192, 256, None)
+        # b) 64u deep ceiling-merged undercut via carve() ([192, TOP, None])
+        g_bad.fill((-224, -32, -160, 32), -64, 320, None)
+        g_bad.carve((-256, -64, -128, 64), 0, 192)
+        # c) 32u thin mat=None slab floating in midair (air above AND below: 160..192)
+        g_bad.fill((-64, -32, 0, 32), 160, 192, None)
+        # d) 32u mat=None slab under open 'sky' (224..256 under sky 256..320)
+        g_bad.fill((96, -32, 160, 32), 256, 320, 'sky')
+        g_bad.fill((96, -32, 160, 32), 224, 256, None)
+        # e) 32u shallow ceiling-hung 'pillar' (224..256)
+        g_bad.fill((256, -32, 320, 32), 224, 256, 'pillar')
+        fs = check.check_floating_solids(g_bad.to_dict())
+        self.assertEqual(len(fs), 5, fs)
+        self.assertEqual([(r['x0'], r['z0'], r['z1'], r['mats']) for r in fs], [
+            (-384, 192, 256, ['None']),
+            (-224, 192, 256, ['None']),
+            (-64, 160, 192, ['None']),
+            (96, 224, 256, ['None']),
+            (256, 224, 256, ['pillar']),
+        ])
+
 
 if __name__ == '__main__':
     unittest.main()

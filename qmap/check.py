@@ -25,6 +25,7 @@ TELE_NEAR_DROP = 64        # drop depth flagged when unblocked within TELE_NEAR_
 TELE_NEAR_MARGIN = 48      # minimum clearance from exit 32x32 bbox to an unblocked >=64u drop
 STRUCTURAL_MATS = frozenset({None, 'pillar', 'pbase', 'pcap'})
 NON_SUPPORT_MATS = frozenset({'sky', 'lamp'})   # non-load-bearing grid markers (open sky / ceiling lamp boxes)
+MIN_CEIL_HANG_DEPTH = 64                        # shallow (<64u) mat=None drops flush to a solid ceiling are decorative coffers
 
 
 # ------------------------------------------------------------------ 2D polygon geometry
@@ -563,10 +564,13 @@ def check_floating_solids(d):
 
     A structural solid component is flagged when it has an exposed air bottom face (`z0 > BOT`)
     and is neither grounded (resting on `BOT` or on a supported solid below) nor laterally bridged
-    to a wall/grounded structure. Explicit suspended mats (`bridge`, `perch`, `overhang`, etc.)
-    are excluded from structural candidates, while non-load-bearing markers (`sky`, `lamp`) do not
-    provide support. Also catches ceiling-merged undercut piers (`[z0, TOP, None]` whose entire
-    exposed bottom hangs in open air below the surrounding ceiling with no lateral solid contact).
+    to a wall/grounded structure. Only `None` and pillar parts (`pillar`/`pbase`/`pcap`) are
+    checked, so `bridge`, `perch`, `overhang`, and other non-structural mats are skipped;
+    non-load-bearing markers (`sky`, `lamp`) do not provide support. Also catches ceiling-merged
+    undercut piers (`[z0, TOP, None]` whose exposed bottom hangs in open air below the surrounding
+    ceiling with no lateral solid contact). Shallow (< 64u) `mat=None` drops attached flush to a
+    supported solid ceiling above are treated as decorative ceiling coffers rather than floating
+    piers.
     """
     C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
     cols = d['cols']
@@ -654,14 +658,29 @@ def check_floating_solids(d):
         if not exp_bot:
             continue
         fp = {(i, j) for i, j, _a, _b, _m in comp}
+        z0 = min(a for _i, _j, a, _b, _m in comp)
+        z1 = max(b for _i, _j, _a, b, _m in comp)
+        mats = sorted({_mat_label(m) for _i, _j, _a, _b, m in comp})
+        # Shallow (<64u) mat=None drops attached flush across their top to a supported solid ceiling
+        # are decorative ceiling coffers, not floating piers (still flag midair/sky-topped slabs
+        # and any hanging pillar regardless of depth).
+        if mats == ['None'] and z1 - z0 < MIN_CEIL_HANG_DEPTH:
+            col_top = {}
+            for i, j, _a, b, _m in comp:
+                col_top[(i, j)] = max(col_top.get((i, j), b), b)
+            flush_to_ceil = all(
+                any(va == top_b and supported[v] for va, _vb, _vm, v in nodes.get((i, j), ()))
+                for (i, j), top_b in col_top.items()
+            )
+            if flush_to_ceil:
+                continue
         xs = [XMIN + i * C for i, _j in fp]
         ys = [YMIN + j * C for _i, j in fp]
         findings.append(dict(
             x0=min(xs), y0=min(ys), x1=max(xs) + C, y1=max(ys) + C,
-            z0=min(a for _i, _j, a, _b, _m in comp),
-            z1=max(b for _i, _j, _a, b, _m in comp),
+            z0=z0, z1=z1,
             cells=len(fp),
-            mats=sorted({_mat_label(m) for _i, _j, _a, _b, m in comp}),
+            mats=mats,
         ))
 
     # Pass 2: Catch ceiling-merged undercut piers ([z0, TOP, None] created when a later carve()
@@ -716,14 +735,17 @@ def check_floating_solids(d):
                 if bridged:
                     break
             if not bridged:
+                z1 = min(ceil_neighbors) if ceil_neighbors else TOP
+                mats = sorted({_mat_label(cell_mats[p]) for p in comp_2d})
+                if mats == ['None'] and z1 - a < MIN_CEIL_HANG_DEPTH:
+                    continue
                 xs = [XMIN + ci * C for ci, _cj in comp_2d]
                 ys = [YMIN + cj * C for _ci, cj in comp_2d]
-                z1 = min(ceil_neighbors) if ceil_neighbors else TOP
                 findings.append(dict(
                     x0=min(xs), y0=min(ys), x1=max(xs) + C, y1=max(ys) + C,
                     z0=a, z1=z1,
                     cells=len(comp_2d),
-                    mats=sorted({_mat_label(cell_mats[p]) for p in comp_2d}),
+                    mats=mats,
                 ))
 
     findings.sort(key=lambda r: (r['x0'], r['y0'], r['z0'], r['x1'], r['y1'], r['z1']))
