@@ -644,10 +644,13 @@ Measure our new maps the same way once the group has played them.
   `strip_ramp` / strip height so they meet. When an axial ramp's lateral side faces a differently
   themed room, `_out.py` slices off a 1-unit `worldspawn` veneer with that room's bands while
   keeping the walking wedge in the minlight floor skin. **`diag_ramp(x0, y0, x1, y1, width, z0, z1,
-  base=None, thick=None)`** generalizes ramps to arbitrary angles (from low centre `(x0, y0, z0)` to
-  high centre `(x1, y1, z1)`, Valve 220 walking surface in `EXTRA['skin']`, angled foot check in
-  `check.py`). Pass `thick=` (e.g. `16` or `24`) for an elevated sloped walkway slab that players can
-  pass underneath at the high end.
+  base=None, thick=None, gap_ok=False, apron=None)`** generalizes ramps to arbitrary angles (from
+  low centre `(x0, y0, z0)` to high centre `(x1, y1, z1)`, Valve 220 walking surface in
+  `EXTRA['skin']`, head & foot walk-continuity checks in `check.py` and `vprofile.py --check`). Pass
+  `thick=` (e.g. `16` or `24`) for an elevated sloped walkway slab that players can pass underneath
+  at the high end, `apron='head'|'foot'|'both'` (or `True` for both) to emit flush triangular
+  bridge-head apron prisms (`kind='bridge'`) where an oblique ramp meets orthogonal decks without a
+  corner jump-gap, or `gap_ok=True` for an intentional jump-gap ramp.
 * **Prisms, curved walls, rotundas & circular columns**: `prism(points, z0, z1, kind=None,
   wrap_u=False, fit_u=False)` — solid on a convex footprint, points counter-clockwise from above;
   `chamfer(rect, corner, size, z0, z1)` cuts a room corner at 45° (four make an octagon);
@@ -765,11 +768,13 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   (pillars, cover blocks) must stay clear of every solid. Because an axis-aligned 32×32 player
   box loses effective width against angled facets, keep `≥ ~80u` radial clearance between
   concentric curved walls so `vprofile.py --check` (`--min-passage 64`) stays clear too.
-* **Stair feet & stair walkability**: the floor in front of every stair's bottom step must be clear
-  across its full width — catches stairs running into a pillar or a wall stub. `check.py` also
-  enforces the 32-wide hull footprint on steps (3 grid cells clear to higher floor + 56 behind a
-  riser) and walks each flight recorded in `stairs` foot → top step and back, reporting
-  `BLOCKED STAIRS` when a stair cannot be climbed or detours beyond `2 × (length + 64)`.
+* **Stair feet, stair walkability & `diag_ramp` continuity**: the floor in front of every stair's
+  bottom step must be clear across its full width — catches stairs running into a pillar or a wall
+  stub. `check.py` also enforces the 32-wide hull footprint on steps (3 grid cells clear to higher
+  floor + 56 behind a riser), walks each flight recorded in `stairs` foot → top step and back
+  (reporting `BLOCKED STAIRS` when a stair cannot be climbed or detours beyond `2 × (length + 64)`),
+  and checks every `diag_ramp`'s foot (`z0`) and head (`z1`) for continuous floor support and
+  headroom (reporting `DIAG RAMP CONTINUITY` on unintended jump-gaps unless `gap_ok=True`).
 * **16-unit slots**: gaps a player can see but not fit into (a notch between a stub and a step).
 * **Items**: clear floor margin (QW servers drop items whose box starts in solid), not on a step
   edge, not on a spawn. **Perches** must need the hook (not reachable with a plain jump).
@@ -852,7 +857,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   destination in the companion JSON `pushes`, flagging misses more than `64` units away or on
   another floor), **blocked stairs** (walking each flight recorded in companion JSON `stairs` from
   foot to top step and back on the floor graph, reporting `BLOCKED STAIRS` when there is no walk
-  path or the path exceeds `2 × (stair length + 64)`), and unreachable items on the compiled map's
+  path or the path exceeds `2 × (stair length + 64)`), **`diag_ramp` head & foot walk-continuity**
+  (verifying hull-0 floor support across the full walkable width at `z0` and `z1` plus walk-only
+  foot ↔ head connectivity on companion JSON `diag_ramps`, so running-jump `'gap'` edges cannot
+  silently mask an unintended corner drop unless `gap_ok=True`), and unreachable items on the compiled map's
   **real collision** with a 32×32×56
   player (walk, jump, gaps, drops, teleporters, pads; no rocket jumps). It is the authority on
   whether you can get somewhere and back: `check.py`'s grid treats the player as one 16-unit cell,
@@ -1193,12 +1201,17 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     standing room (`check.py` catches it via `'ceil_slope'` grid stand-ins). Also remember
     `info()`'s ramp early-return path in `_out.py` must suppress cornices under `'ceil_slope'`,
     otherwise a wall beside a ramp under a barrel vault grows a jagged stepped cornice.
-34. **Diagonal ramps meeting axis-aligned cliffs form acute `< 64u` pinches.** Running a solid
-    `diag_ramp()` obliquely into a straight platform wall creates a sharp triangular pocket where
-    the ramp's side approaches the cliff wall — triggering both `check.py` 16-unit slots and
-    `vprofile.py --check` narrow-passage failures. Land diagonal ramps onto an open platform corner
-    (obtuse angles on both sides), meet a 45° chamfered landing, fill the acute wedge solidly, or
-    use `thick=` for an elevated sloped walkway slab with clear headroom underneath.
+34. **Diagonal ramps meeting orthogonal decks: acute `< 64u` pinches and corner jump-gaps.** Running
+    a solid `diag_ramp()` obliquely into a straight platform wall creates a sharp triangular pocket
+    where the ramp's side approaches the cliff wall — triggering both `check.py` 16-unit slots and
+    `vprofile.py --check` narrow-passage failures — while stopping an oblique ramp short of an
+    axis-aligned deck leaves part of the top or bottom edge dropping into open air (caught by
+    `check.py` and `vprofile.py --check` as `DIAG RAMP CONTINUITY` / `DIAG RAMPS`). Land diagonal
+    ramps onto an open platform corner (obtuse angles on both sides), meet a 45° chamfered landing,
+    fill the acute wedge solidly, use `apron='head'|'foot'|'both'` to add flush triangular
+    bridge-head aprons (`kind='bridge'`) meeting orthogonal decks cleanly, use `thick=` for an
+    elevated sloped walkway slab with clear headroom underneath, or pass `gap_ok=True` when a
+    jump-gap is intentional.
 35. **Continuous Valve 220 UVs on curved walls and coplanar trim faces.** Resetting `u = 0` at each
     facet vertex creates a visible vertical seam on every chord of a curved wall, rotunda, or
     circular column. Accumulate chord length around the arc (`wrap_u=True`, and `fit_u=True` on

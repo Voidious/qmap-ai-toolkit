@@ -297,7 +297,7 @@ PENDANT_LAMPS = [] # (x, y, z_mount, z_stem_top): non-solid pendant lamps hung b
 TRUSSES = []       # (rect, axis, z_bot, z_top, beam_h, knee, tie, tex, solid)
 BUTTRESSES = []    # (rect, side, z0, z1, top_depth, taper, tex, solid)
 ARCH_TRIMS = []    # (rect, axis, z_spring, z_crown, segs, depth, width, tex)
-DIAG_RAMPS = []    # (x0, y0, x1, y1, width, z0, z1, base, thick)
+DIAG_RAMPS = []    # (x0, y0, x1, y1, width, z0, z1, base, thick, gap_ok)
 PRISM_META = []    # parallel to PRISMS: dict(group, wrap_u, fit_u, u_period, edge_uvs)
 _GROUP_SEQ = 0
 
@@ -1656,25 +1656,62 @@ def rotunda(cx, cy, radius, z0, z1, th, sides=12, angle0=None, openings=(), sky=
     return r_box
 
 
-def diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, sym=True):
+def _diag_ramp_apron_tri(ex, ey, ox, oy, lx, ly, hw):
+    """CCW right triangle flush with a non-axial diag_ramp edge centered at (ex, ey),
+    extending on the outward side (ox, oy) to axis-aligned legs meeting orthogonal decks."""
+    p_a = (ex - lx * hw, ey - ly * hw)
+    p_b = (ex + lx * hw, ey + ly * hw)
+    cx = max(p_a[0], p_b[0]) if ox > 0 else min(p_a[0], p_b[0])
+    cy = max(p_a[1], p_b[1]) if oy > 0 else min(p_a[1], p_b[1])
+    tri = [
+        (round(p_a[0], 2), round(p_a[1], 2)),
+        (round(cx, 2), round(cy, 2)),
+        (round(p_b[0], 2), round(p_b[1], 2)),
+    ]
+    area2 = ((tri[1][0] - tri[0][0]) * (tri[2][1] - tri[0][1])
+             - (tri[1][1] - tri[0][1]) * (tri[2][0] - tri[0][0]))
+    if area2 < 0:
+        tri.reverse()
+    return tri
+
+
+def diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, sym=True,
+              gap_ok=False, apron=None):
     """Diagonal / non-axial ramp rising linearly from low centre (x0, y0, z0) to high centre
     (x1, y1, z1) with perpendicular width `width`. Walkable up to 45 degrees (0 < rise <= run);
     15-35 degrees plays best. Solid down to `base` (default z0), or a sloped elevated slab of
     vertical thickness `thick` so players can pass underneath the high end. Writes a stepped grid
-    stand-in ('ramp') for checks and a Valve 220 walking brush in the floor-minlight skin."""
+    stand-in ('ramp') for checks and a Valve 220 walking brush in the floor-minlight skin.
+
+    `gap_ok=True` opts out of head/foot continuous-floor-support checks in check.py and
+    vprofile.py --check for intentional jump-gap ramps.
+
+    `apron` ('head', 'foot', 'both', or True for both; None/False for none) emits flush
+    triangular bridge-head apron prism(s) (`kind='bridge'`) on the outward side of the chosen
+    end(s) so an oblique ramp meets orthogonal decks with zero jump-gap."""
     dx, dy = x1 - x0, y1 - y0
     run = math.hypot(dx, dy)
     rise = z1 - z0
     assert width >= 32 and 0 < rise <= run + 1e-6, (
         f'diag_ramp ({x0},{y0})->({x1},{y1}): rise {rise} over run {run:.1f} invalid or width {width} < 32'
     )
+    if apron not in (None, False, True, 'head', 'foot', 'both'):
+        raise ValueError(
+            f'diag_ramp apron must be None, False, True, "head", "foot", or "both", got {apron!r}'
+        )
+    apron_head = apron in (True, 'head', 'both')
+    apron_foot = apron in (True, 'foot', 'both')
+    if (apron_head or apron_foot) and (abs(dx) <= 1e-6 or abs(dy) <= 1e-6):
+        raise ValueError(
+            f'diag_ramp ({x0},{y0})->({x1},{y1}): apron={apron!r} requires a non-axial ramp'
+        )
     copies = [(x0, y0, x1, y1)]
     if symmetric(sym):
         sx0, sy0 = sym_pt(x0, y0)
         sx1, sy1 = sym_pt(x1, y1)
         copies.append((sx0, sy0, sx1, sy1))
     for ax0, ay0, ax1, ay1 in copies:
-        DIAG_RAMPS.append((ax0, ay0, ax1, ay1, width, z0, z1, base, thick))
+        DIAG_RAMPS.append((ax0, ay0, ax1, ay1, width, z0, z1, base, thick, bool(gap_ok)))
         ddx, ddy = ax1 - ax0, ay1 - ay0
         L = math.hypot(ddx, ddy)
         fx, fy = ddx / L, ddy / L
@@ -1703,3 +1740,16 @@ def diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, sym=True):
                 zlo_c = max(z_base, h - thick) if thick is not None else z_base
                 if h > zlo_c:
                     _fill_air(i, j, int(zlo_c), int(h), 'ramp')
+        if apron_head:
+            az0 = (max(base, z1 - thick) if base is not None else (z1 - thick)) if thick is not None else z_base
+            az0 = max(BOT, int(az0))
+            if z1 > az0:
+                prism(_diag_ramp_apron_tri(ax1, ay1, fx, fy, lx, ly, hw), az0, z1, kind='bridge', sym=False)
+        if apron_foot:
+            if thick is not None:
+                az0 = max(base, z0 - thick) if base is not None else (z0 - thick)
+            else:
+                az0 = base if (base is not None and base < z0) else (z0 - 16)
+            az0 = max(BOT, int(az0))
+            if z0 > az0:
+                prism(_diag_ramp_apron_tri(ax0, ay0, -fx, -fy, lx, ly, hw), az0, z0, kind='bridge', sym=False)

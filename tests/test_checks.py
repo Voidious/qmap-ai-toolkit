@@ -1975,5 +1975,131 @@ class TestVprofileBlockedStairs(unittest.TestCase):
             self.assertIn('no walk path foot -> top', out_bad)
 
 
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofileDiagRamps(unittest.TestCase):
+    def _build_ramp_bsp(
+        self,
+        path,
+        *,
+        head_gap=0,
+        foot_gap=0,
+        partial_head_only=False,
+        block_head=False,
+    ):
+        # Room bounds x=[0, 768], y=[0, 320], z=[0, 320].
+        # Lower deck at z=40 (jumpable back from the z=0 pit since 40 <= JUMP=44, so no traps)
+        # for x in [0, 192 - foot_gap], stepped ramp from x=192..320 (4 steps of 16u up from z=40
+        # to z=104 across y in [96, 224], width=128), and upper deck at z=104 for
+        # x in [320 + head_gap, 768]. Keeping head_gap=40/64 < 128u ensures vprofile's running-jump
+        # 'gap' edges still connect the spawns (exact CDEFG-64 masking scenario).
+        boxes = []
+        if 192 - foot_gap > 0:
+            boxes.append((0, 0, 0, 192 - foot_gap, 320, 40))
+        for k in range(4):
+            h = 40 + 16 * (k + 1)
+            boxes.append((192 + 32 * k, 96, 0, 192 + 32 * (k + 1), 224, h))
+        if partial_head_only:
+            # Deck covers only one edge (y in [0, 128]) at x >= 320 while the rest of the ramp's
+            # top edge (y in [128, 224]) drops straight into the z=0 pit — mirrors ca_splitlock_b1
+            # where a single touching corner still yields a short walk-only path!
+            boxes.append((320, 0, 0, 768, 128, 104))
+        else:
+            boxes.append((320 + head_gap, 0, 0, 768, 320, 104))
+        if block_head:
+            boxes.append((320, 96, 104, 352, 224, 256))
+        _write_boxes_room_bsp(
+            path,
+            bounds=(0, 0, 0, 768, 320, 320),
+            solid_boxes=boxes,
+            spawns=[(64, 160, 64), (640, 64, 128)],
+        )
+        return [192, 160, 320, 160, 128, 40, 104, 0, None]
+
+    def _run_check(self, bsp_path, map_json=None):
+        res = vprofile.profile(str(bsp_path), map_json=map_json)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            vprofile.check_report(res)
+        return res, buf.getvalue()
+
+    def test_head_gap_under_128u_caught_despite_gap_jump_edges_and_flush_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1a. 40u head gap (< 128u running-jump limit): deck overhang node sits in [L+16, L+40]
+            #     and spawns connect via 'gap' edges, yet _check_diag_ramps flags BOTH hull-0 gap
+            #     and missing walk-only path foot <-> head.
+            bsp_gap40 = pathlib.Path(td) / 'ramp_gap40.bsp'
+            dr40 = self._build_ramp_bsp(bsp_gap40, head_gap=40)
+            res_gap40, out_gap40 = self._run_check(bsp_gap40, map_json={'diag_ramps': [dr40 + [False]]})
+            self.assertEqual(res_gap40['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_gap40['_check']['diag_ramps_checked'], 1)
+            issues40 = res_gap40['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues40), 1, issues40)
+            self.assertIn('head unsupported/gap', issues40[0]['reason'])
+            self.assertIn('no walk path', issues40[0]['reason'])
+            self.assertIn('DIAG RAMPS (1):', out_gap40)
+            self.assertNotIn('diag ramps continuous', out_gap40)
+
+            # 1b. 64u head gap (< 128u running-jump limit): spawns still connect via 'gap' edges,
+            #     yet no walkable floor exists in [L+16, L+40].
+            bsp_gap = pathlib.Path(td) / 'ramp_gap.bsp'
+            dr = self._build_ramp_bsp(bsp_gap, head_gap=64)
+            res_gap, out_gap = self._run_check(bsp_gap, map_json={'diag_ramps': [dr + [False]]})
+            self.assertEqual(res_gap['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_gap['_check']['diag_ramps_checked'], 1)
+            issues = res_gap['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues), 1, issues)
+            self.assertIn('head unsupported/gap', issues[0]['reason'])
+            self.assertIn('no walkable floor at head', issues[0]['reason'])
+            self.assertIn('DIAG RAMPS (1):', out_gap)
+            self.assertNotIn('diag ramps continuous', out_gap)
+
+            # 2. Opting in with gap_ok=True clears the intentional jump-gap
+            res_opt, out_opt = self._run_check(bsp_gap, map_json={'diag_ramps': [dr + [True]]})
+            self.assertEqual(res_opt['_check']['diag_ramps_checked'], 1)
+            self.assertEqual(res_opt['_check']['diag_ramp_issues'], [], res_opt['_check']['diag_ramp_issues'])
+            self.assertIn('diag ramps continuous', out_opt)
+
+            # 3. Flush deck (head_gap=0): passes cleanly and prints 'diag ramps continuous'
+            bsp_ok = pathlib.Path(td) / 'ramp_flush.bsp'
+            dr_ok = self._build_ramp_bsp(bsp_ok, head_gap=0)
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'diag_ramps': [dr_ok + [False]]})
+            self.assertEqual(res_ok['_check']['diag_ramps_checked'], 1)
+            self.assertEqual(res_ok['_check']['diag_ramp_issues'], [], res_ok['_check']['diag_ramp_issues'])
+            self.assertIn('diag ramps continuous', out_ok)
+
+            # 4. No companion JSON -> 0 checked, no issues, no suffix
+            res_none, out_none = self._run_check(bsp_ok)
+            self.assertEqual(res_none['_check']['diag_ramps_checked'], 0)
+            self.assertEqual(res_none['_check']['diag_ramp_issues'], [])
+            self.assertNotIn('diag ramps continuous', out_none)
+
+    def test_partial_edge_drop_foot_gap_and_solid_block_with_gap_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Partial head support (corner touches deck so walk-only path exists, rest drops off)
+            bsp_part = pathlib.Path(td) / 'ramp_partial.bsp'
+            dr_part = self._build_ramp_bsp(bsp_part, partial_head_only=True)
+            res_part, out_part = self._run_check(bsp_part, map_json={'diag_ramps': [dr_part + [False]]})
+            issues_p = res_part['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues_p), 1, issues_p)
+            self.assertIn('head unsupported/gap', issues_p[0]['reason'])
+            self.assertIn('DIAG RAMPS (1):', out_part)
+
+            # 2. Foot gap (64u drop before bottom edge) is flagged
+            bsp_fg = pathlib.Path(td) / 'ramp_foot_gap.bsp'
+            dr_fg = self._build_ramp_bsp(bsp_fg, foot_gap=64)
+            res_fg, _ = self._run_check(bsp_fg, map_json={'diag_ramps': [dr_fg + [False]]})
+            issues_fg = res_fg['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues_fg), 1, issues_fg)
+            self.assertIn('foot unsupported/gap', issues_fg[0]['reason'])
+
+            # 3. Solid wall blocking the head STILL fails even when gap_ok=True
+            bsp_blk = pathlib.Path(td) / 'ramp_blocked.bsp'
+            dr_blk = self._build_ramp_bsp(bsp_blk, block_head=True)
+            res_blk, _ = self._run_check(bsp_blk, map_json={'diag_ramps': [dr_blk + [True]]})
+            issues_blk = res_blk['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues_blk), 1, issues_blk)
+            self.assertIn('head blocked', issues_blk[0]['reason'])
+
+
 if __name__ == '__main__':
     unittest.main()

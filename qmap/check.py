@@ -6,7 +6,7 @@
 - item floor margins, reachability, overlaps, and hook-only perches
 - one-way traps: reachable floor with no walk/jump route back to spawns
 - blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width
-- stair/ramp foot clearance, stair walkability (hull-footprint step checks), and 16-unit player-blocking slots
+- stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - runtime mechanics: conservative swept storage, rider headroom, button stances and teleporter landings
 """
@@ -935,33 +935,69 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
         if b:
             foot_bad.append(f'stair foot {rect} @ {z}: {len(b)} of {((rect[2]-rect[0])//C)*((rect[3]-rect[1])//C)} cells blocked, e.g. {b[:3]}')
     diag_ramps = d.get('diag_ramps', [])
+    diag_ramp_bad = []
     for dr in diag_ramps:
         ax0, ay0, ax1, ay1, w, z0 = dr[:6]
+        z1 = dr[6] if len(dr) >= 7 else None
+        gap_ok = bool(dr[9]) if len(dr) >= 10 else False
         L = math.hypot(ax1 - ax0, ay1 - ay0)
         if L <= 1e-6:
             continue
         fx, fy = (ax1 - ax0) / L, (ay1 - ay0) / L
         lx, ly = -fy, fx
         hw = w / 2.0
-        foot_poly = [
-            (ax0 - fx * 32 - lx * hw, ay0 - fy * 32 - ly * hw),
-            (ax0 - lx * hw, ay0 - ly * hw),
-            (ax0 + lx * hw, ay0 + ly * hw),
-            (ax0 - fx * 32 + lx * hw, ay0 - fy * 32 + ly * hw),
-        ]
-        xs, ys = [p[0] for p in foot_poly], [p[1] for p in foot_poly]
-        tot_c, bad_c = 0, []
-        for i in range(max(0, int(math.floor((min(xs) - XMIN) / C))), min(NX, int(math.ceil((max(xs) - XMIN) / C)))):
-            cx_ = XMIN + i * C + C / 2.0
-            for j in range(max(0, int(math.floor((min(ys) - YMIN) / C))), min(NY, int(math.ceil((max(ys) - YMIN) / C)))):
-                cy_ = YMIN + j * C + C / 2.0
-                if poly_pt_dist(foot_poly, cx_, cy_) > 1e-6:
-                    continue
-                tot_c += 1
-                if not any(a == z0 and b - a >= HEAD for a, b in AIR[i][j]):
-                    bad_c.append((XMIN + i * C, YMIN + j * C))
-        if bad_c:
-            foot_bad.append(f'diag_ramp foot ({ax0:.0f},{ay0:.0f})->({ax1:.0f},{ay1:.0f}) @ {z0}: {len(bad_c)} of {tot_c} cells blocked, e.g. {bad_c[:3]}')
+
+        def _strip_poly(t0, t1):
+            return [
+                (ax0 + fx * t0 - lx * hw, ay0 + fy * t0 - ly * hw),
+                (ax0 + fx * t1 - lx * hw, ay0 + fy * t1 - ly * hw),
+                (ax0 + fx * t1 + lx * hw, ay0 + fy * t1 + ly * hw),
+                (ax0 + fx * t0 + lx * hw, ay0 + fy * t0 + ly * hw),
+            ]
+
+        def _check_diag_end(t0, t1, ze, gap_t0, gap_t1):
+            poly = _strip_poly(t0, t1)
+            xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+            tot_c = gap_tot = 0
+            blk_c, gap_c = [], []
+            for i in range(max(0, int(math.floor((min(xs) - XMIN) / C))), min(NX, int(math.ceil((max(xs) - XMIN) / C)))):
+                cx_ = XMIN + i * C + C / 2.0
+                for j in range(max(0, int(math.floor((min(ys) - YMIN) / C))), min(NY, int(math.ceil((max(ys) - YMIN) / C)))):
+                    cy_ = YMIN + j * C + C / 2.0
+                    if poly_pt_dist(poly, cx_, cy_) > 1e-6:
+                        continue
+                    tot_c += 1
+                    t_c = (cx_ - ax0) * fx + (cy_ - ay0) * fy
+                    in_gap_band = (gap_t0 - 1e-6 <= t_c <= gap_t1 + 1e-6)
+                    if in_gap_band:
+                        gap_tot += 1
+                    if any(abs(a - ze) <= STEP and b - a >= HEAD for a, b in AIR[i][j]):
+                        continue
+                    pt = (XMIN + i * C, YMIN + j * C)
+                    if any(a < ze - STEP and b >= ze + HEAD for a, b in AIR[i][j]):
+                        if not gap_ok and in_gap_band:
+                            gap_c.append(pt)
+                    else:
+                        blk_c.append(pt)
+            if tot_c == 0:
+                return '0 cells inside map bounds'
+            if gap_c and blk_c:
+                return f'{len(gap_c)} gap + {len(blk_c)} blocked of {tot_c} cells, e.g. {(gap_c + blk_c)[:3]}'
+            if gap_c:
+                return f'{len(gap_c)} of {gap_tot} cells unsupported (gap/drop), e.g. {gap_c[:3]}'
+            if blk_c:
+                return f'{len(blk_c)} of {tot_c} cells blocked, e.g. {blk_c[:3]}'
+            return None
+
+        foot_issue = _check_diag_end(-32.0, 0.0, z0, -16.0, 0.0)
+        if foot_issue:
+            msg = f'diag_ramp foot ({ax0:.0f},{ay0:.0f})->({ax1:.0f},{ay1:.0f}) @ {z0}: {foot_issue}'
+            foot_bad.append(msg)
+            diag_ramp_bad.append(msg)
+        if z1 is not None:
+            head_issue = _check_diag_end(L, L + 16.0, z1, L, L + 16.0)
+            if head_issue:
+                diag_ramp_bad.append(f'diag_ramp head ({ax0:.0f},{ay0:.0f})->({ax1:.0f},{ay1:.0f}) @ {z1}: {head_issue}')
 
     def wall_at(i, j, z):
         if not (0 <= i < NX and 0 <= j < NY):
@@ -1071,6 +1107,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
                 out('  - ' + st)
         else:
             out(f'stairs: all {stairs_checked} walkable')
+    if diag_ramps:
+        if diag_ramp_bad:
+            out(f'DIAG RAMP CONTINUITY: {len(diag_ramp_bad)} PROBLEM(s) across {len(diag_ramps)} diag_ramp(s):')
+            for dr_msg in diag_ramp_bad:
+                out('  - ' + dr_msg)
+        else:
+            out(f'diag ramps: all {len(diag_ramps)} continuous (foot & head)')
     out('16-unit slots: ' + (f'{len(slots)} PROBLEM cells, e.g. {sorted(slots)[:6]}' if slots else 'none'))
 
     # ---------------------------------------------------------------- prism separation
@@ -1110,6 +1153,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
         traps=trap_groups,
         stair_feet=foot_bad,
         blocked_stairs=blocked_stairs,
+        diag_ramps=diag_ramp_bad,
         slots=sorted(slots),
         prism_separation=prism_bad,
         pockets=pockets,
