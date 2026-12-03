@@ -2235,5 +2235,87 @@ class TestVprofileDiagRamps(unittest.TestCase):
             self.assertIn('diag ramps continuous', out_1)
 
 
+class TestFloatingSolids(unittest.TestCase):
+    def test_undercut_sky_pier_repro_flagged_and_grounded_passes(self):
+        # Reproduce ca_splitlock_b1: an adjacent carve() undercuts an abutment beneath a framing
+        # pier, leaving mat=None hanging in midair above +32 court under open 'sky'.
+        g = MiniGrid(-256, 256, -256, 256, bot=-128, top=640)
+        g.carve((-192, -192, 192, 192), 32, 480)
+        g.fill((-192, -192, 192, 192), 480, 640, 'sky')
+        g.fill((32, -64, 128, 0), 192, 480, None)
+        g.spawn(-128, 0, 32, 's1')
+        g.spawn(-128, 128, 32, 's2')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = check.check_map(g.to_dict(), quiet=False)
+        fs = res['floating_solids']
+        self.assertEqual(len(fs), 1, fs)
+        self.assertEqual((fs[0]['x0'], fs[0]['y0'], fs[0]['x1'], fs[0]['y1']), (32, -64, 128, 0))
+        self.assertEqual((fs[0]['z0'], fs[0]['z1']), (192, 480))
+        self.assertEqual(fs[0]['mats'], ['None'])
+        self.assertIn('FLOATING SOLIDS: 1', buf.getvalue())
+
+        # Grounding the pier down to the +32 floor resolves the finding cleanly
+        g.fill((32, -64, 128, 0), 32, 192, None)
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok):
+            res_ok = check.check_map(g.to_dict(), quiet=False)
+        self.assertEqual(res_ok['floating_solids'], [])
+        self.assertIn('floating structural solids: none', buf_ok.getvalue())
+
+    def test_floating_pillars_and_ceiling_undercuts_flagged(self):
+        # 1. Midair pillar (including pbase/pillar/pcap parts) and ceiling-hung pillar
+        g = MiniGrid(-384, 384, -256, 256, bot=-64, top=320)
+        g.carve((-320, -192, 320, 192), 0, 256)
+        # Midair 3-part pillar (96..192)
+        g.fill((-256, -32, -192, 32), 96, 128, 'pbase')
+        g.fill((-256, -32, -192, 32), 128, 160, 'pillar')
+        g.fill((-256, -32, -192, 32), 160, 192, 'pcap')
+        # Ceiling-hung pillar (128..256) with open air below and on all 4 sides
+        g.fill((-64, -32, 0, 32), 128, 256, 'pillar')
+        # Grounded pillar (0..256) -> must NOT be flagged
+        g.fill((128, -32, 192, 32), 0, 256, 'pillar')
+        fs = check.check_floating_solids(g.to_dict())
+        self.assertEqual(len(fs), 2, fs)
+        self.assertEqual((fs[0]['x0'], fs[0]['x1'], fs[0]['z0'], fs[0]['z1'], fs[0]['mats']),
+                         (-256, -192, 96, 192, ['pillar']))
+        self.assertEqual((fs[1]['x0'], fs[1]['x1'], fs[1]['z0'], fs[1]['z1'], fs[1]['mats']),
+                         (-64, 0, 128, 256, ['pillar']))
+
+        # 2. Ceiling-merged undercut pier: uncarved [BOT, TOP, None] undercut by carve(0..128)
+        #    leaving [128, TOP, None] hanging below a z=256 ceiling
+        g2 = MiniGrid(-256, 256, -256, 256, bot=-64, top=320)
+        g2.carve((-192, -192, 192, 192), 0, 256)
+        g2.fill((-32, -32, 32, 32), -64, 320, None)   # full-height uncarved pier
+        g2.carve((-64, -64, 64, 64), 0, 128)          # undercuts pier -> [128, 320, None]
+        fs2 = check.check_floating_solids(g2.to_dict())
+        self.assertEqual(len(fs2), 1, fs2)
+        self.assertEqual((fs2[0]['x0'], fs2[0]['y0'], fs2[0]['x1'], fs2[0]['y1']), (-32, -32, 32, 32))
+        self.assertEqual((fs2[0]['z0'], fs2[0]['z1']), (128, 256))
+
+        # 3. Stepped multi-level floating mat=None block merges into a single component
+        g3 = MiniGrid(-256, 256, -256, 256, bot=-64, top=320)
+        g3.carve((-192, -192, 192, 192), 0, 256)
+        g3.fill((-64, -32, 0, 32), 96, 176, None)
+        g3.fill((0, -32, 64, 32), 128, 224, None)
+        fs3 = check.check_floating_solids(g3.to_dict())
+        self.assertEqual(len(fs3), 1, fs3)
+        self.assertEqual((fs3[0]['x0'], fs3[0]['x1'], fs3[0]['z0'], fs3[0]['z1']), (-64, 64, 96, 224))
+
+    def test_bridged_lintels_and_explicit_suspended_mats_pass(self):
+        g = MiniGrid(-384, 384, -384, 384, bot=-64, top=320)
+        g.carve((-320, -320, 320, 320), 0, 256)
+        # 1. Wall-bridged mat=None header/lintel spanning across the room (touches walls at x=+-320)
+        g.fill((-320, 192, 320, 256), 144, 256, None)
+        # 2. Pillar resting on a wall-bridged 'bridge' slab
+        g.fill((-320, -256, 320, -192), 112, 128, 'bridge')
+        g.fill((-32, -256, 32, -192), 128, 256, 'pillar')
+        # 3. Explicit floating 'bridge', 'perch', and 'overhang' slabs -> all excluded
+        g.fill((-256, -32, -192, 32), 96, 112, 'bridge')
+        g.fill((-32, -32, 32, 32), 128, 144, 'perch')
+        g.fill((192, -32, 256, 32), 96, 112, 'overhang')
+        self.assertEqual(check.check_floating_solids(g.to_dict()), [])
+
+
 if __name__ == '__main__':
     unittest.main()

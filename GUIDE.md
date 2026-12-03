@@ -768,6 +768,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   geodesic depth greater than its opening width (`check.py` on the grid, and `vprofile.py --check`
   on the real player hull so prism-sealed halls are caught too). Either open a second exit, shorten
   the alcove, or put a deliberate reward in it.
+* **Floating structural solids**: `check.py` (`check_floating_solids()`) warns (`FLOATING SOLIDS:`)
+  when a structural solid component (`mat=None` or `pillar`/`pbase`/`pcap`) has an exposed air
+  bottom face (`z0 > BOT`) and is neither grounded nor bridged laterally to a wall — catching piers
+  or columns accidentally undercut by an adjacent `carve()`. Explicit suspended mats (`bridge`,
+  `perch`, `overhang`) are excluded.
 * **Prism separation**: distance from every `prism()` obstacle footprint to every other prism,
   `fill()` rect, and wall at walkable height (`check.py`, fails below 64; configurable via
   `--min-prism-sep N`). Walkable `'bridge'` slabs are skipped; wall-attached structural prisms
