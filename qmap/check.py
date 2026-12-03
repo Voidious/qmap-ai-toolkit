@@ -6,6 +6,7 @@
 - item floor margins, reachability, overlaps, and hook-only perches
 - one-way traps: reachable floor with no walk/jump route back to spawns
 - blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width
+- floating structural solids: mat=None or pillar components with an exposed air bottom neither grounded nor bridged to a wall
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - runtime mechanics: conservative swept storage, rider headroom, button stances and teleporter landings, exit runways and ledge-drop margins
@@ -22,6 +23,9 @@ TELE_RUNWAY_DIST = 96      # forward exit center travel (112u front edge) clear 
 TELE_RUNWAY_DROP = 48      # floor drop depth flagged along the forward exit runway
 TELE_NEAR_DROP = 64        # drop depth flagged when unblocked within TELE_NEAR_MARGIN of exit bbox
 TELE_NEAR_MARGIN = 48      # minimum clearance from exit 32x32 bbox to an unblocked >=64u drop
+STRUCTURAL_MATS = frozenset({None, 'pillar', 'pbase', 'pcap'})
+NON_SUPPORT_MATS = frozenset({'sky', 'lamp'})   # non-load-bearing grid markers (open sky / ceiling lamp boxes)
+MIN_CEIL_HANG_DEPTH = 64                        # shallow (<64u) mat=None drops flush to a solid ceiling are decorative coffers
 
 
 # ------------------------------------------------------------------ 2D polygon geometry
@@ -553,6 +557,199 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512):
         ))
         used |= comp
     return kept
+
+
+def check_floating_solids(d):
+    """Detect unintended floating structural solid components (`mat=None` or `pillar`/`pbase`/`pcap`).
+
+    A structural solid component is flagged when it has an exposed air bottom face (`z0 > BOT`)
+    and is neither grounded (resting on `BOT` or on a supported solid below) nor laterally bridged
+    to a wall/grounded structure. Only `None` and pillar parts (`pillar`/`pbase`/`pcap`) are
+    checked, so `bridge`, `perch`, `overhang`, and other non-structural mats are skipped;
+    non-load-bearing markers (`sky`, `lamp`) do not provide support. Also catches ceiling-merged
+    undercut piers (`[z0, TOP, None]` whose exposed bottom hangs in open air below the surrounding
+    ceiling with no lateral solid contact). Shallow (< 64u) `mat=None` drops attached flush to a
+    supported solid ceiling above are treated as decorative ceiling coffers rather than floating
+    piers.
+    """
+    C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
+    cols = d['cols']
+
+    # Pass 1: 3D gravity + lateral-bridge support BFS over all load-bearing solid intervals.
+    # Support propagates upward from BOT (b1 == a2 in same column) and sideways across 4-neighbors
+    # (strict vertical overlap a1 < b2 and a2 < b1), never downward from a ceiling above.
+    nodes = {}
+    intervals = []
+    for i in range(NX):
+        for j in range(NY):
+            lst = []
+            for a, b, m in cols[i][j]:
+                if m in NON_SUPPORT_MATS:
+                    continue
+                idx = len(intervals)
+                intervals.append((i, j, a, b, m))
+                lst.append((a, b, m, idx))
+            if lst:
+                nodes[(i, j)] = lst
+
+    adj = [[] for _ in range(len(intervals))]
+    seeds = []
+    for (i, j), lst in nodes.items():
+        for p1, (a1, b1, _m1, id1) in enumerate(lst):
+            if a1 <= BOT:
+                seeds.append(id1)
+            for p2, (a2, b2, _m2, id2) in enumerate(lst):
+                if p1 != p2 and b1 == a2:
+                    adj[id1].append(id2)
+        for ni, nj in ((i + 1, j), (i, j + 1)):
+            nlst = nodes.get((ni, nj))
+            if not nlst:
+                continue
+            for a1, b1, _m1, id1 in lst:
+                for a2, b2, _m2, id2 in nlst:
+                    if a1 < b2 and a2 < b1:
+                        adj[id1].append(id2)
+                        adj[id2].append(id1)
+
+    supported = [False] * len(intervals)
+    dq = deque()
+    for s in seeds:
+        if not supported[s]:
+            supported[s] = True
+            dq.append(s)
+    while dq:
+        u = dq.popleft()
+        for v in adj[u]:
+            if not supported[v]:
+                supported[v] = True
+                dq.append(v)
+
+    def _mat_label(m):
+        return 'None' if m is None else ('pillar' if m in ('pillar', 'pbase', 'pcap') else str(m))
+
+    findings = []
+
+    unsup_struct = {idx for idx, (_i, _j, _a, _b, m) in enumerate(intervals)
+                    if not supported[idx] and m in STRUCTURAL_MATS}
+    seen = set()
+    for start in sorted(unsup_struct):
+        if start in seen:
+            continue
+        comp = []
+        q = deque([start])
+        seen.add(start)
+        while q:
+            u = q.popleft()
+            comp.append(intervals[u])
+            ui, uj, ua, ub, _ = intervals[u]
+            for va, vb, _vm, v in nodes.get((ui, uj), ()):
+                if v in unsup_struct and v not in seen and ua <= vb and va <= ub:
+                    seen.add(v)
+                    q.append(v)
+            for ni, nj in ((ui - 1, uj), (ui + 1, uj), (ui, uj - 1), (ui, uj + 1)):
+                for va, vb, _vm, v in nodes.get((ni, nj), ()):
+                    if v in unsup_struct and v not in seen and ua < vb and va < ub:
+                        seen.add(v)
+                        q.append(v)
+        exp_bot = any(
+            a > BOT and not any(bb == a and bm not in NON_SUPPORT_MATS for _ba, bb, bm in cols[i][j])
+            for i, j, a, _b, _m in comp
+        )
+        if not exp_bot:
+            continue
+        fp = {(i, j) for i, j, _a, _b, _m in comp}
+        z0 = min(a for _i, _j, a, _b, _m in comp)
+        z1 = max(b for _i, _j, _a, b, _m in comp)
+        mats = sorted({_mat_label(m) for _i, _j, _a, _b, m in comp})
+        # Shallow (<64u) mat=None drops attached flush across their top to a supported solid ceiling
+        # are decorative ceiling coffers, not floating piers (still flag midair/sky-topped slabs
+        # and any hanging pillar regardless of depth).
+        if mats == ['None'] and z1 - z0 < MIN_CEIL_HANG_DEPTH:
+            col_top = {}
+            for i, j, _a, b, _m in comp:
+                col_top[(i, j)] = max(col_top.get((i, j), b), b)
+            flush_to_ceil = all(
+                any(va == top_b and supported[v] for va, _vb, _vm, v in nodes.get((i, j), ()))
+                for (i, j), top_b in col_top.items()
+            )
+            if flush_to_ceil:
+                continue
+        xs = [XMIN + i * C for i, _j in fp]
+        ys = [YMIN + j * C for _i, j in fp]
+        findings.append(dict(
+            x0=min(xs), y0=min(ys), x1=max(xs) + C, y1=max(ys) + C,
+            z0=z0, z1=z1,
+            cells=len(fp),
+            mats=mats,
+        ))
+
+    # Pass 2: Catch ceiling-merged undercut piers ([z0, TOP, None] created when a later carve()
+    # undercuts an uncarved [BOT, TOP, None] column in a roofed room). Their upper [z_ceil, TOP]
+    # overlaps the room ceiling laterally, so Pass 1 marks them supported; detect them when their
+    # exposed bottom hangs in open air with zero lateral solid contact in [z0, z0 + C).
+    ceil_hang = {}
+    for idx, (i, j, a, b, m) in enumerate(intervals):
+        if not supported[idx] or m not in STRUCTURAL_MATS or a <= BOT or b < TOP:
+            continue
+        if any(bb == a and bm not in NON_SUPPORT_MATS for _ba, bb, bm in cols[i][j]):
+            continue
+        ceil_hang.setdefault(a, {})[(i, j)] = m
+
+    for a, cell_mats in sorted(ceil_hang.items()):
+        seen_2d = set()
+        for pt in sorted(cell_mats):
+            if pt in seen_2d:
+                continue
+            comp_2d = []
+            q = deque([pt])
+            seen_2d.add(pt)
+            while q:
+                u = q.popleft()
+                comp_2d.append(u)
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    v = (u[0] + di, u[1] + dj)
+                    if v in cell_mats and v not in seen_2d:
+                        seen_2d.add(v)
+                        q.append(v)
+            comp_set = set(comp_2d)
+            bridged = False
+            ceil_neighbors = []
+            for ci, cj in comp_2d:
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    ni, nj = ci + di, cj + dj
+                    if (ni, nj) in comp_set:
+                        continue
+                    if not (0 <= ni < NX and 0 <= nj < NY):
+                        bridged = True
+                        break
+                    for ba, bb, bm in cols[ni][nj]:
+                        if bm in NON_SUPPORT_MATS:
+                            continue
+                        if ba < a + C and bb > a:
+                            bridged = True
+                            break
+                        if ba > a and bb >= TOP:
+                            ceil_neighbors.append(ba)
+                    if bridged:
+                        break
+                if bridged:
+                    break
+            if not bridged:
+                z1 = max(ceil_neighbors) if ceil_neighbors else TOP
+                mats = sorted({_mat_label(cell_mats[p]) for p in comp_2d})
+                if mats == ['None'] and z1 - a < MIN_CEIL_HANG_DEPTH:
+                    continue
+                xs = [XMIN + ci * C for ci, _cj in comp_2d]
+                ys = [YMIN + cj * C for _ci, cj in comp_2d]
+                findings.append(dict(
+                    x0=min(xs), y0=min(ys), x1=max(xs) + C, y1=max(ys) + C,
+                    z0=a, z1=z1,
+                    cells=len(comp_2d),
+                    mats=mats,
+                ))
+
+    findings.sort(key=lambda r: (r['x0'], r['y0'], r['z0'], r['x1'], r['y1'], r['z1']))
+    return findings
 
 
 # ------------------------------------------------------------------ main check runner
@@ -1294,6 +1491,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
             out(f"  - floor {zr}: x {pk['x0']}..{pk['x1']}, y {pk['y0']}..{pk['y1']} "
                 f"(depth {pk['depth']} > opening {pk['width']}, {pk['cells']} cells)")
 
+    # ---------------------------------------------------------------- floating structural solids
+    floating_solids = check_floating_solids(d)
+    if not floating_solids:
+        out('floating structural solids: none')
+    else:
+        out(f'FLOATING SOLIDS: {len(floating_solids)} unsupported structural solid component(s):')
+        for fs in floating_solids:
+            mlabel = '/'.join(fs['mats'])
+            out(f"  - x {fs['x0']}..{fs['x1']}, y {fs['y0']}..{fs['y1']}, "
+                f"z {fs['z0']}..{fs['z1']} ({fs['cells']} cells, mat={mlabel})")
+
     mechanics_bad = check_mechanics(d)
     out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
     for finding in mechanics_bad:
@@ -1312,6 +1520,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
         slots=sorted(slots),
         prism_separation=prism_bad,
         pockets=pockets,
+        floating_solids=floating_solids,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,
             cols=cols, AIR=AIR, solid_at=solid_at, nodes=nodes,
