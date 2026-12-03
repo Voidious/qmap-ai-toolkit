@@ -259,6 +259,10 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
           '-y': (x0, y0 - 32, x1, y0), '+y': (x0, y1, x1, y1 + 32)}[lo]
     for rr in _both(ft, sym):
         stair_feet.append((rr, z_from))
+    STAIRS.append(((x0, y0, x1, y1), axis, z_from, z_to, bool(rev), run))
+    if symmetric(sym):
+        flip = SYM == 'rotate' or axis == 'x'
+        STAIRS.append((rot((x0, y0, x1, y1)), axis, z_from, z_to, (not rev) if flip else bool(rev), run))
     for k in range(n):
         h = z_from + 16 * ((n - k) if rev else (k + 1))
         if axis == 'x':
@@ -825,6 +829,7 @@ def jumppad(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, sym=True, setbac
 
 
 stair_feet = []     # (rect, z): the strip in front of each stair's bottom step must be open floor
+STAIRS = []         # (rect, axis, z_from, z_to, rev, run): flights recorded by stairs()
 
 
 def terrace(r, h, side, z0=0, sym=True):

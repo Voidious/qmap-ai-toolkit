@@ -6,7 +6,7 @@
 - item floor margins, reachability, overlaps, and hook-only perches
 - one-way traps: reachable floor with no walk/jump route back to spawns
 - blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width
-- stair/ramp foot clearance and 16-unit player-blocking slots
+- stair/ramp foot clearance, stair walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - runtime mechanics: conservative swept storage, rider headroom, button stances and teleporter landings
 """
@@ -538,9 +538,13 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512):
         xs = [XMIN + i * C for i, j, _ in comp]
         ys = [YMIN + j * C for i, j, _ in comp]
         zs = [zz for _, _, zz in comp]
+        x0, x1 = min(xs), max(xs) + C
+        y0, y1 = min(ys), max(ys) + C
+        if min(x1 - x0, y1 - y0) <= 32:
+            continue
         kept.append(dict(
             depth=depth, width=w, cells=len(comp),
-            x0=min(xs), x1=max(xs) + C, y0=min(ys), y1=max(ys) + C,
+            x0=x0, x1=x1, y0=y0, y1=y1,
             zlo=min(zs), zhi=max(zs),
         ))
         used |= comp
@@ -674,6 +678,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
             for j in range((r[1] - YMIN) // C, (r[3] - YMIN) // C):
                 TELEPORTS[(i, j, z)] = dest
 
+    def _clear_band(p, q, zlo, zhi):
+        return (0 <= p < NX and 0 <= q < NY
+                and any(lo <= zlo and hi >= zhi for lo, hi in AIR[p][q]))
+
     def _neighbours_walk(n, step=STEP):
         i, j, z = n
         top_here = next((b for a, b in AIR[i][j] if a == z), None)
@@ -688,6 +696,18 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
                     continue
                 if b < max(a, z) + HEAD or top_here < a + HEAD:
                     continue
+                if a > z:
+                    # Step/jump up: 32-wide hull needs >32u clear behind the riser at [a, a + HEAD]
+                    # (3 cells on the 16-grid: (i, j) already checked, plus 2 more behind it).
+                    if not (_clear_band(i - di, j - dj, a, a + HEAD)
+                            and _clear_band(i - 2 * di, j - 2 * dj, a, a + HEAD)):
+                        continue
+                elif a < z:
+                    # Step/drop down: 32-wide hull stays at z until >32u past the upper edge
+                    # (3 cells on the lower side: (a2, b2) already checked, plus 2 more past it).
+                    if not (_clear_band(i + 2 * di, j + 2 * dj, z, z + HEAD)
+                            and _clear_band(i + 3 * di, j + 3 * dj, z, z + HEAD)):
+                        continue
                 if (a2, b2, a) in nodes:
                     yield (a2, b2, a)
         if step > STEP:
@@ -956,6 +976,101 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
     out('stair feet: ' + (f'{len(foot_bad)} PROBLEMS' if foot_bad else f'all {n_feet} clear'))
     for t in foot_bad:
         out('  - ' + t)
+
+    # ---------------------------------------------------------------- recorded stairs walkability
+    def _stair_bfs_dist(sources, targets):
+        if not sources or not targets:
+            return None
+        target_set = set(targets)
+        seen_s = {}
+        dq = deque()
+        for s in sources:
+            if s in target_set:
+                return 0
+            if s not in seen_s:
+                seen_s[s] = 0
+                dq.append(s)
+        while dq:
+            u = dq.popleft()
+            du = seen_s[u]
+            for v in _neighbours_walk(u, STEP):
+                if abs(v[2] - u[2]) > STEP:
+                    continue
+                if v in target_set:
+                    return (du + 1) * C
+                if v not in seen_s:
+                    seen_s[v] = du + 1
+                    dq.append(v)
+        return None
+
+    blocked_stairs = []
+    stairs_checked = 0
+    for entry in d.get('stairs', []):
+        if not isinstance(entry, (list, tuple)) or len(entry) < 4:
+            continue
+        r = entry[0]
+        if not isinstance(r, (list, tuple)) or len(r) != 4:
+            continue
+        axis = entry[1]
+        if axis not in ('x', 'y'):
+            continue
+        x0s, y0s, x1s, y1s = map(int, r)
+        z_from, z_to = int(entry[2]), int(entry[3])
+        rev = bool(entry[4]) if len(entry) >= 5 else False
+        run = int(entry[5]) if len(entry) >= 6 else 32
+        stair_len = (x1s - x0s) if axis == 'x' else (y1s - y0s)
+        if stair_len <= 0 or z_to <= z_from or run <= 0:
+            continue
+        stairs_checked += 1
+        max_dist = 2 * (stair_len + 64)
+        top_span = min(stair_len, max(run, 32))
+        if axis == 'x':
+            foot_rect = (x1s, y0s, x1s + 32, y1s) if rev else (x0s - 32, y0s, x0s, y1s)
+            top_rect = (x0s, y0s, x0s + top_span, y1s) if rev else (x1s - top_span, y0s, x1s, y1s)
+        else:
+            foot_rect = (x0s, y1s, x1s, y1s + 32) if rev else (x0s, y0s - 32, x1s, y0s)
+            top_rect = (x0s, y0s, x1s, y0s + top_span) if rev else (x0s, y1s - top_span, x1s, y1s)
+        foot_nodes = [
+            (int((x - XMIN) // C), int((y - YMIN) // C), z_from)
+            for x in range(foot_rect[0], foot_rect[2], C)
+            for y in range(foot_rect[1], foot_rect[3], C)
+            if (int((x - XMIN) // C), int((y - YMIN) // C), z_from) in nodes
+        ]
+        top_nodes = [
+            (int((x - XMIN) // C), int((y - YMIN) // C), z_to)
+            for x in range(top_rect[0], top_rect[2], C)
+            for y in range(top_rect[1], top_rect[3], C)
+            if (int((x - XMIN) // C), int((y - YMIN) // C), z_to) in nodes
+        ]
+        up_dist = _stair_bfs_dist(foot_nodes, top_nodes)
+        down_dist = _stair_bfs_dist(top_nodes, foot_nodes)
+        reasons = []
+        if not foot_nodes:
+            reasons.append(f'no walkable floor at foot (z={z_from})')
+        if not top_nodes:
+            reasons.append(f'no walkable floor at top step (z={z_to})')
+        if foot_nodes and top_nodes:
+            if up_dist is None:
+                reasons.append('no walk path foot -> top')
+            elif up_dist > max_dist:
+                reasons.append(f'foot -> top {up_dist}u detour (limit {max_dist}u)')
+            if down_dist is None:
+                reasons.append('no walk path top -> foot')
+            elif down_dist > max_dist:
+                reasons.append(f'top -> foot {down_dist}u detour (limit {max_dist}u)')
+        if reasons:
+            dir_s = ('-' if rev else '+') + axis
+            blocked_stairs.append(
+                f'stair ({x0s}, {y0s})..({x1s}, {y1s}) {dir_s} z={z_from}->{z_to} '
+                f'(len {stair_len}u, run {run}u): ' + '; '.join(reasons)
+            )
+    if stairs_checked:
+        if blocked_stairs:
+            out(f'BLOCKED STAIRS: {len(blocked_stairs)} of {stairs_checked} stair(s) not walkable:')
+            for st in blocked_stairs:
+                out('  - ' + st)
+        else:
+            out(f'stairs: all {stairs_checked} walkable')
     out('16-unit slots: ' + (f'{len(slots)} PROBLEM cells, e.g. {sorted(slots)[:6]}' if slots else 'none'))
 
     # ---------------------------------------------------------------- prism separation
@@ -994,6 +1109,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
         item_problems=iprob,
         traps=trap_groups,
         stair_feet=foot_bad,
+        blocked_stairs=blocked_stairs,
         slots=sorted(slots),
         prism_separation=prism_bad,
         pockets=pockets,

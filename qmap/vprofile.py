@@ -13,7 +13,9 @@ uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 
 in/out, no item/spawn, and depth > opening width), solid-trapped/wall-clipping items (hull-1
 droptofloor/solid + hull-0 box footprint & floor support), push-pad landing misses (comparing each
 simulated trigger_push landing against the destination in the companion JSON `pushes`, flagging misses
-> 64u away or on another floor), and unreachable items on the map's REAL player hull:
+> 64u away or on another floor), blocked stairs (walking each flight in companion JSON `stairs` from
+foot to top step and back, flagging no path or detours > 2x (length + 64)), and unreachable items on
+the map's REAL player hull:
 the authority on connectivity (check.py's grid can't see angled brushes or a 32-wide body on a step edge).
 --rj builds an RJ-augmented graph (hull-1 ceiling-checked rocket jumps up to --rj-max-z with configurable
 time and health cost) alongside the walk+lift graph, reporting RJ travel/route deltas and high-ground
@@ -2037,27 +2039,23 @@ def _check_items_solid(B, roots, roots0):
     return issues, notes
 
 
-def _load_map_pushes(bsp_path, map_json=None):
-    """Load intended push-pad entries from generator JSON (`pushes`), if available.
+def _load_map_json(bsp_path, map_json=None):
+    """Load companion generator JSON dict, if available.
 
     `map_json` may be:
       - False: skip companion JSON lookup
       - dict: already-parsed generator JSON
       - str / os.PathLike: explicit path to generator JSON
-      - None: auto-load sibling `<stem>.json` beside `bsp_path` if present and a generator dict
+      - None: auto-load sibling `<stem>.json` beside `bsp_path` if present and a JSON dict
     """
     if map_json is False:
         return None
     if isinstance(map_json, dict):
-        pushes = map_json.get('pushes')
-        return pushes if isinstance(pushes, list) else None
+        return map_json
     if map_json is not None:
         with open(map_json, 'r', encoding='utf-8') as f:
             data = json.load(f)
-        if not isinstance(data, dict):
-            return None
-        pushes = data.get('pushes')
-        return pushes if isinstance(pushes, list) else None
+        return data if isinstance(data, dict) else None
     cand = os.path.splitext(str(bsp_path))[0] + '.json'
     if not os.path.isfile(cand):
         return None
@@ -2066,9 +2064,145 @@ def _load_map_pushes(bsp_path, map_json=None):
             data = json.load(f)
     except (OSError, ValueError):
         return None
-    if isinstance(data, dict) and isinstance(data.get('pushes'), list):
-        return data['pushes']
+    return data if isinstance(data, dict) else None
+
+
+def _load_map_pushes(bsp_path, map_json=None):
+    """Load intended push-pad entries from generator JSON (`pushes`), if available."""
+    data = _load_map_json(bsp_path, map_json=map_json)
+    if not data:
+        return None
+    pushes = data.get('pushes')
+    return pushes if isinstance(pushes, list) else None
+
+
+def _stair_walk_dist(walk_adj, sources, targets):
+    """Multi-source Dijkstra shortest walk distance from any source node to any target node."""
+    if not sources or not targets:
+        return None
+    target_set = set(targets)
+    dist = {}
+    h = []
+    for s in sources:
+        if s in target_set:
+            return 0.0
+        if s not in dist:
+            dist[s] = 0.0
+            h.append((0.0, s))
+    heapq.heapify(h)
+    while h:
+        d, u = heapq.heappop(h)
+        if d > dist.get(u, 1e18):
+            continue
+        if u in target_set:
+            return d
+        for v, c in walk_adj[u]:
+            nd = d + c
+            if nd < dist.get(v, 1e18):
+                dist[v] = nd
+                heapq.heappush(h, (nd, v))
     return None
+
+
+def _check_stairs(G, json_stairs):
+    """Walk each recorded stair in generator JSON `stairs` from foot to top step and back on
+    walk-only edges of the player-hull floor graph.
+
+    Returns (blocked, checked_count). A stair is flagged when its foot or top step has no
+    walkable player-hull floor at the expected height, when no walk path connects them in either
+    direction, or when the shortest walk exceeds 2 * (stair_length + 64).
+    """
+    if not json_stairs:
+        return [], 0
+    x0, y0, nx, ny = G['x0'], G['y0'], G['nx'], G['ny']
+    colof, nid, cxy = G['colof'], G['nid'], G['cxy']
+    walk_adj = [[(m, c) for m, c, k in G['adj'][u] if k == 'walk'] for u in range(G['N'])]
+
+    def _rect_nodes_at_z(rx0, ry0, rx1, ry1, z_target, tol=4.0):
+        i0 = max(0, int(math.floor((rx0 - x0) / C)))
+        i1 = min(nx - 1, int(math.ceil((rx1 - x0) / C)))
+        j0 = max(0, int(math.floor((ry0 - y0) / C)))
+        j1 = min(ny - 1, int(math.ceil((ry1 - y0) / C)))
+        out = []
+        for gi in range(i0, i1 + 1):
+            for gj in range(j0, j1 + 1):
+                fl = colof.get((gi, gj))
+                if not fl:
+                    continue
+                cx, cy = cxy(gi, gj)
+                if rx0 <= cx <= rx1 and ry0 <= cy <= ry1:
+                    for k, f in enumerate(fl):
+                        if abs(f - z_target) <= tol:
+                            out.append(nid[(gi, gj, k)])
+        return out
+
+    blocked = []
+    checked = 0
+    for entry in json_stairs:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 4:
+            continue
+        r = entry[0]
+        if not isinstance(r, (list, tuple)) or len(r) != 4:
+            continue
+        axis = entry[1]
+        if axis not in ('x', 'y'):
+            continue
+        x0s, y0s, x1s, y1s = map(float, r)
+        z_from, z_to = float(entry[2]), float(entry[3])
+        rev = bool(entry[4]) if len(entry) >= 5 else False
+        run = float(entry[5]) if len(entry) >= 6 else 32.0
+        stair_len = (x1s - x0s) if axis == 'x' else (y1s - y0s)
+        if stair_len <= 0.0 or z_to <= z_from or run <= 0.0:
+            continue
+        checked += 1
+        max_dist = 2.0 * (stair_len + 64.0)
+        top_span = min(stair_len, max(run, 32.0))
+        if axis == 'x':
+            foot_rect = (x1s, y0s, x1s + 32.0, y1s) if rev else (x0s - 32.0, y0s, x0s, y1s)
+            step1_rect = (x1s - run, y0s, x1s + 32.0, y1s) if rev else (x0s - 32.0, y0s, x0s + run, y1s)
+            top_rect = (x0s, y0s, x0s + top_span, y1s) if rev else (x1s - top_span, y0s, x1s, y1s)
+        else:
+            foot_rect = (x0s, y1s, x1s, y1s + 32.0) if rev else (x0s, y0s - 32.0, x1s, y0s)
+            step1_rect = (x0s, y1s - run, x1s, y1s + 32.0) if rev else (x0s, y0s - 32.0, x1s, y0s + run)
+            top_rect = (x0s, y0s, x1s, y0s + top_span) if rev else (x0s, y1s - top_span, x1s, y1s)
+        foot_nodes = _rect_nodes_at_z(*foot_rect, z_from)
+        if not foot_nodes and z_from + 16.0 < z_to:
+            # Side-entered stairs with a 32-deep foot against a wall or opposing stair cannot fit a
+            # 32-wide hull center at z_from in foot_rect; start from step 1 (z_from + 16), which
+            # still catches blocked step 1 -> step 2 transitions.
+            foot_nodes = _rect_nodes_at_z(*step1_rect, z_from + 16.0)
+        top_nodes = _rect_nodes_at_z(*top_rect, z_to)
+        up_dist = _stair_walk_dist(walk_adj, foot_nodes, top_nodes)
+        down_dist = _stair_walk_dist(walk_adj, top_nodes, foot_nodes)
+        reasons = []
+        if not foot_nodes:
+            reasons.append(f'no walkable floor at foot (z={z_from:g})')
+        if not top_nodes:
+            reasons.append(f'no walkable floor at top step (z={z_to:g})')
+        if foot_nodes and top_nodes:
+            if up_dist is None:
+                reasons.append('no walk path foot -> top')
+            elif up_dist > max_dist:
+                reasons.append(f'foot -> top {up_dist:.0f}u detour (limit {max_dist:g}u)')
+            if down_dist is None:
+                reasons.append('no walk path top -> foot')
+            elif down_dist > max_dist:
+                reasons.append(f'top -> foot {down_dist:.0f}u detour (limit {max_dist:g}u)')
+        if reasons:
+            blocked.append(dict(
+                rect=(round(x0s, 1) + 0.0, round(y0s, 1) + 0.0, round(x1s, 1) + 0.0, round(y1s, 1) + 0.0),
+                axis=axis,
+                z_from=round(z_from, 1) + 0.0,
+                z_to=round(z_to, 1) + 0.0,
+                rev=rev,
+                run=round(run, 1) + 0.0,
+                length=round(stair_len, 1) + 0.0,
+                max_dist=round(max_dist, 1) + 0.0,
+                up_dist=None if up_dist is None else round(up_dist, 1) + 0.0,
+                down_dist=None if down_dist is None else round(down_dist, 1) + 0.0,
+                reason='; '.join(reasons),
+            ))
+    return blocked, checked
 
 
 def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_Z):
@@ -2228,8 +2362,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
     items_clipped, items_notes = _check_items_solid(B, roots, roots0)
-    json_pushes = _load_map_pushes(path, map_json=map_json)
+    map_data = _load_map_json(path, map_json=map_json)
+    json_pushes = map_data.get('pushes') if (map_data and isinstance(map_data.get('pushes'), list)) else None
+    json_stairs = map_data.get('stairs') if (map_data and isinstance(map_data.get('stairs'), list)) else None
     pad_misses, pads_checked = _check_push_pads(G['pad_specs'], json_pushes)
+    blocked_stairs, stairs_checked = _check_stairs(G, json_stairs)
     chk = dict(
         spawns_off_floor=[tuple(int(v) for v in o) for o, n in sp_nodes if n is None],
         spawn_pairs_cut=[],
@@ -2239,6 +2376,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         items_notes=items_notes,
         pad_misses=pad_misses,
         pads_checked=pads_checked,
+        blocked_stairs=blocked_stairs,
+        stairs_checked=stairs_checked,
         narrow_passages=[],
         pockets=[],
         min_passage=float(min_passage),
@@ -2691,6 +2830,15 @@ def check_report(res):
         else:
             print(f"   PUSH PAD at ({px_:g}, {py_:g}, {pz_:g}): no landing, "
                   f"intended ({dx_:g}, {dy_:g}, {dz_:g}) ({pm['reason']}{sk})")
+    blocked_stairs = c.get('blocked_stairs', [])
+    if blocked_stairs:
+        bad = True
+        print(f'   BLOCKED STAIRS ({len(blocked_stairs)}):')
+        for st in blocked_stairs:
+            r = st['rect']
+            dir_s = ('-' if st['rev'] else '+') + st['axis']
+            print(f"     - ({r[0]:g}, {r[1]:g})..({r[2]:g}, {r[3]:g}) {dir_s} z={st['z_from']:g}->{st['z_to']:g} "
+                  f"(len {st['length']:g}u, run {st['run']:g}u): {st['reason']}")
     rj = [(cl, o) for cl, o, r in c['items_unreached'] if r]
     for cl, o, r in c['items_unreached']:
         if not r:
@@ -2700,8 +2848,13 @@ def check_report(res):
         print(f'   note: {len(rj)} item(s) need the hook or a rocket jump (fine on perches): '
               + ', '.join(f"{cl.split('_', 1)[1]} {o}" for cl, o in rj[:6]) + (' ...' if len(rj) > 6 else ''))
     if not bad:
-        pad_ok = '; push pads on target' if c.get('pads_checked') else ''
-        print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{pad_ok}')
+        extras = []
+        if c.get('pads_checked'):
+            extras.append('push pads on target')
+        if c.get('stairs_checked'):
+            extras.append('stairs walkable')
+        suffix = ('; ' + '; '.join(extras)) if extras else ''
+        print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
 
 
 def rj_report(res):
