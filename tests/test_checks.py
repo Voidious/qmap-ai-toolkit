@@ -1912,6 +1912,51 @@ class TestVprofileBlockedStairs(unittest.TestCase):
             self.assertIn('BLOCKED STAIRS (1):', proc.stdout)
             self.assertIn('no walkable floor at top step', proc.stdout)
 
+    def test_side_entered_stair_with_32_deep_foot_against_wall_passes_and_flush_slab_still_blocks(self):
+        # Reproduce ca_drydock_b2 dock/pond flights: stair rising +x from x=192..384 (y=128..256)
+        # with a solid wall at x <= 160 leaving an exactly 32-deep foot strip (x=160..192) entered
+        # from the open lower floor to the south (y=0..128, x=160..384 at z=-32). No player hull
+        # center rests at z=-32 inside the 32-deep foot strip, so _check_stairs falls back to step 1
+        # (z=-16) and passes when clear while still catching a flush slab over step 1.
+        def build_side_entered(path, *, with_flush_slab=False):
+            boxes = [
+                # Solid wall bounding the 32-deep foot strip at x <= 160
+                (0, 0, -32, 160, 256, 256),
+                # Upper gallery solid under z=64 for x >= 384
+                (384, 0, -32, 640, 256, 64),
+            ]
+            for k in range(6):
+                h = -32 + 16 * (k + 1)
+                boxes.append((192 + 32 * k, 128, -32, 192 + 32 * (k + 1), 256, h))
+            if with_flush_slab:
+                # Slab z=48..64 ending flush with bottom step at x=192
+                boxes.append((160, 128, 48, 192, 256, 64))
+            _write_boxes_room_bsp(
+                path,
+                bounds=(0, 0, -32, 640, 256, 256),
+                solid_boxes=boxes,
+                spawns=[(256, 64, -8), (544, 192, 88)],
+            )
+            return [[[192, 128, 384, 256], 'x', -32, 64, False, 32]]
+
+        with tempfile.TemporaryDirectory() as td:
+            bsp_ok = pathlib.Path(td) / 'side_ok.bsp'
+            stairs_ok = build_side_entered(bsp_ok, with_flush_slab=False)
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'stairs': stairs_ok})
+            self.assertEqual(res_ok['_check']['stairs_checked'], 1)
+            self.assertEqual(res_ok['_check']['blocked_stairs'], [], res_ok['_check']['blocked_stairs'])
+            self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [])
+            self.assertIn('stairs walkable', out_ok)
+
+            # With a flush slab at x=160..192, step 1 -> step 2 is still blocked even via step-1 fallback
+            bsp_bad = pathlib.Path(td) / 'side_blocked.bsp'
+            stairs_bad = build_side_entered(bsp_bad, with_flush_slab=True)
+            res_bad, out_bad = self._run_check(bsp_bad, map_json={'stairs': stairs_bad})
+            self.assertEqual(res_bad['_check']['stairs_checked'], 1)
+            self.assertEqual(len(res_bad['_check']['blocked_stairs']), 1, res_bad['_check']['blocked_stairs'])
+            self.assertIn('BLOCKED STAIRS (1):', out_bad)
+            self.assertIn('no walk path foot -> top', out_bad)
+
 
 if __name__ == '__main__':
     unittest.main()

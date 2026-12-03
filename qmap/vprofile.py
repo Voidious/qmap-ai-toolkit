@@ -2159,11 +2159,18 @@ def _check_stairs(G, json_stairs):
         top_span = min(stair_len, max(run, 32.0))
         if axis == 'x':
             foot_rect = (x1s, y0s, x1s + 32.0, y1s) if rev else (x0s - 32.0, y0s, x0s, y1s)
+            step1_rect = (x1s - run, y0s, x1s + 32.0, y1s) if rev else (x0s - 32.0, y0s, x0s + run, y1s)
             top_rect = (x0s, y0s, x0s + top_span, y1s) if rev else (x1s - top_span, y0s, x1s, y1s)
         else:
             foot_rect = (x0s, y1s, x1s, y1s + 32.0) if rev else (x0s, y0s - 32.0, x1s, y0s)
+            step1_rect = (x0s, y1s - run, x1s, y1s + 32.0) if rev else (x0s, y0s - 32.0, x1s, y0s + run)
             top_rect = (x0s, y0s, x1s, y0s + top_span) if rev else (x0s, y1s - top_span, x1s, y1s)
         foot_nodes = _rect_nodes_at_z(*foot_rect, z_from)
+        if not foot_nodes and z_from + 16.0 < z_to:
+            # Side-entered stairs with a 32-deep foot against a wall or opposing stair cannot fit a
+            # 32-wide hull center at z_from in foot_rect; start from step 1 (z_from + 16), which
+            # still catches blocked step 1 -> step 2 transitions.
+            foot_nodes = _rect_nodes_at_z(*step1_rect, z_from + 16.0)
         top_nodes = _rect_nodes_at_z(*top_rect, z_to)
         up_dist = _stair_walk_dist(walk_adj, foot_nodes, top_nodes)
         down_dist = _stair_walk_dist(walk_adj, top_nodes, foot_nodes)
