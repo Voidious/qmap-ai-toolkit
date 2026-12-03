@@ -554,9 +554,10 @@ Measure our new maps the same way once the group has played them.
     centres. On X-facing walls that coordinate is Y, otherwise X. This aligns the curtain's
     left edge to ezQuake's world-coordinate liquid UVs; texture shifts do not repair them.
     Source and destination floors must already exist. Leave a clear forward runway along `ang`
-    (`>= 96u` center travel without hitting a wall/low ceiling or dropping `>= 48u`, accounting for
-    QuakeWorld's `300 u/s` teleporter exit kick) and keep unblocked `>= 64u` drops at least `48u`
-    clear of the 32×32 exit bbox — `check.py` (`check_mechanics()`) verifies both on every
+    (`>= 96u` center travel for the 32×32 player hull — i.e., front edge out to `112u` from the
+    exit center — without hitting a wall/low ceiling or overhanging a `>= 48u` drop, accounting
+    for QuakeWorld's `300 u/s` teleporter exit kick) and keep unblocked `>= 64u` drops at least
+    `48u` clear of the 32×32 exit bbox — `check.py` (`check_mechanics()`) verifies both on every
     `teleporter()`, `tele_gate()`, and `tele_recess()`. Optional `height` (>=96, multiple of 16),
     `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
@@ -1107,9 +1108,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     frame depth over it (not buried under the threshold; its back edge may run flush to the
     swirl's face off the 16-unit grid, as `ca_tell` does), a beacon light, and an exit landing
     pad. Exclude teleporter gates in `torches()` so wall lamps never clip behind the
-    lintel. Aim every teleporter exit along a clear `>= 96u` runway (no walls or `>= 48u` drops
-    under QW's `300 u/s` exit kick) and keep unblocked `>= 64u` drops `>= 48u` away from the exit
-    bbox (`check.py` flags violations in `runtime mechanics`).
+    lintel. Aim every teleporter exit along a clear `>= 96u` runway (`112u` to the 32×32 hull's
+    front edge from the exit center — no walls/low ceilings or overhanging `>= 48u` drops under
+    QW's `300 u/s` exit kick) and keep unblocked `>= 64u` drops `>= 48u` away from the exit bbox
+    (`check.py` flags violations in `runtime mechanics`).
 25. **ezQuake ignores `texinfo` translation offsets on `*` turbulent liquids** (`ca_saddle`):
     `render.py` now matches that world-coordinate projection, retaining the texture axes but
     ignoring shifts, with a 64-unit repeat. Earlier previews could falsely center a shifted

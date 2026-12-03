@@ -561,8 +561,9 @@ def check_mechanics(d):
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Doors/buttons may retract into solid world; platforms require a clear shaft and pit.
     Teleporter exits verify 32x32/56 stance, spawn telefrag clearance, a 96u forward runway along
-    `angle` free of walls and >=48u drops (modeling the 300 u/s Quake exit kick), and >=48u margin
-    from the exit bbox to any unblocked >=64u drop-off.
+    `angle` (32x32 hull front edge out to 112u from exit center) free of walls/low ceilings and
+    overhanging >=48u drops (modeling the 300 u/s Quake exit kick), and >=48u margin from the
+    exit bbox to any unblocked >=64u drop-off.
     """
     if not d.get('movers') and not d.get('tele_fixtures') and not d.get('teleports'):
         return []
