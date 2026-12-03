@@ -649,8 +649,9 @@ Measure our new maps the same way once the group has played them.
   `EXTRA['skin']`, head & foot walk-continuity checks in `check.py` and `vprofile.py --check`). Pass
   `thick=` (e.g. `16` or `24`) for an elevated sloped walkway slab that players can pass underneath
   at the high end, `apron='head'|'foot'|'both'` (or `True` for both) to emit flush triangular
-  bridge-head apron prisms (`kind='bridge'`) where an oblique ramp meets orthogonal decks without a
-  corner jump-gap, or `gap_ok=True` for an intentional jump-gap ramp.
+  bridge-head apron prisms (`kind='bridge'`) extending to the ramp edge's axis-aligned bounding box
+  so an oblique ramp meets orthogonal decks that reach that bounding box without a corner jump-gap
+  (both checkers verify the apron's outer legs), or `gap_ok=True` for an intentional jump-gap ramp.
 * **Prisms, curved walls, rotundas & circular columns**: `prism(points, z0, z1, kind=None,
   wrap_u=False, fit_u=False)` — solid on a convex footprint, points counter-clockwise from above;
   `chamfer(rect, corner, size, z0, z1)` cuts a room corner at 45° (four make an octagon);
@@ -1209,9 +1210,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     `check.py` and `vprofile.py --check` as `DIAG RAMP CONTINUITY` / `DIAG RAMPS`). Land diagonal
     ramps onto an open platform corner (obtuse angles on both sides), meet a 45° chamfered landing,
     fill the acute wedge solidly, use `apron='head'|'foot'|'both'` to add flush triangular
-    bridge-head aprons (`kind='bridge'`) meeting orthogonal decks cleanly, use `thick=` for an
-    elevated sloped walkway slab with clear headroom underneath, or pass `gap_ok=True` when a
-    jump-gap is intentional.
+    bridge-head aprons (`kind='bridge'`) — sizing orthogonal decks to reach the ramp edge's
+    axis-aligned bounding box so the apron's legs meet them cleanly (both checkers verify the
+    apron's outer legs) — use `thick=` for an elevated sloped walkway slab with clear headroom
+    underneath, or pass `gap_ok=True` when a jump-gap is intentional.
 35. **Continuous Valve 220 UVs on curved walls and coplanar trim faces.** Resetting `u = 0` at each
     facet vertex creates a visible vertical seam on every chord of a curved wall, rotunda, or
     circular column. Accumulate chord length around the arc (`wrap_u=True`, and `fit_u=True` on

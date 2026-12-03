@@ -1688,7 +1688,10 @@ def diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, sym=True,
 
     `apron` ('head', 'foot', 'both', or True for both; None/False for none) emits flush
     triangular bridge-head apron prism(s) (`kind='bridge'`) on the outward side of the chosen
-    end(s) so an oblique ramp meets orthogonal decks with zero jump-gap."""
+    end(s), extending out to the axis-aligned bounding box of that ramp edge (rounded to 0.01).
+    Orthogonal decks must reach (or overlap) that bounding box so the apron's axis-aligned legs
+    meet them with zero jump-gap; check.py and vprofile.py --check verify floor support outside
+    the apron's outer legs."""
     dx, dy = x1 - x0, y1 - y0
     run = math.hypot(dx, dy)
     rise = z1 - z0
