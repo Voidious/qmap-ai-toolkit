@@ -623,16 +623,205 @@ def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True):
         decals.append((*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px))
 
 
-pushes = []        # (trigger rect, pad top z, dest x, dest y, dest floor z, speed, angles)
+pushes = []        # (trigger rect, pad top z, dest x, dest y, dest floor z, speed_key, angles)
 
 
-def jumppad(r, z, dx, dy, dz, speed, pitch, yaw, sym=True):
+def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=0):
+    """Return (push_speed_key, pitch, yaw) for trigger_push on pad rect r (top z) targeting (dx, dy, dz).
+
+    QuakeWorld trigger_push sets velocity = speed_key * 10 (capped at sv_maxvelocity = 2000 u/s)
+    on every frame the player hull intersects [r[0], r[2]] x [r[1], r[3]] x [z, z + 48].
+    When `speed` is given, it is launch speed in u/s and written as speed / 10.
+    When `speed` is None, launch speed is solved from the destination (and pitch, auto-chosen if None)
+    accounting for the 48u trigger exit point and requiring a descending landing at (dx, dy, dz).
+
+    The solver does not inspect map geometry and assumes the destination is near the target ledge
+    edge. If the destination sits back behind a solid ledge lip, pass `setback` (horizontal distance
+    from (dx, dy) back toward the pad to the ledge edge) so the player's 32x32 hull clears
+    z >= dz + 16 at the edge; vprofile.py --check has the final say on compiled geometry.
+    """
+    setback = float(setback)
+    if not math.isfinite(setback) or setback < 0.0:
+        raise ValueError(f'jumppad setback must be finite and >= 0, got {setback}')
+    x0, y0, x1, y1 = r
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    hx, hy, hz = (x1 - x0) / 2.0 + 16.0, (y1 - y0) / 2.0 + 16.0, 48.0
+    if yaw is None:
+        if math.hypot(dx - cx, dy - cy) < 1e-6:
+            if speed is not None and pitch is not None and float(pitch) == -90.0:
+                yaw = 0.0
+            else:
+                raise ValueError('jumppad destination is directly over the pad center; pass yaw explicitly')
+        else:
+            yaw = math.degrees(math.atan2(dy - cy, dx - cx)) % 360.0
+    else:
+        yaw = float(yaw)
+        if not math.isfinite(yaw):
+            raise ValueError(f'jumppad yaw must be finite, got {yaw}')
+    yaw = round(yaw % 360.0, 1) % 360.0 + 0.0
+
+    yr = math.radians(yaw)
+    dirx, diry = math.cos(yr), math.sin(yr)
+
+    if speed is not None:
+        if setback > 0.0:
+            raise ValueError('jumppad setback requires an auto-computed speed (omit speed)')
+        launch_speed = float(speed)
+        if not math.isfinite(launch_speed) or launch_speed <= 0:
+            raise ValueError(f'jumppad speed must be positive (in u/s), got {speed}')
+        if launch_speed < 150.0:
+            raise ValueError(
+                f'jumppad speed {launch_speed:g} is below 150 u/s and looks like a raw trigger_push key; '
+                f'pass launch speed in u/s (e.g. {launch_speed * 10:g}) or omit speed to auto-compute'
+            )
+        pitch = -70.0 if pitch is None else float(pitch)
+        if not math.isfinite(pitch) or not (-90.0 <= pitch < 0.0):
+            raise ValueError(f'jumppad pitch must be in [-90, 0) (negative = up), got {pitch}')
+        pitch = round(pitch, 1) + 0.0
+        pr = math.radians(-pitch)
+    else:
+        edge_margin = 16.0
+        hull_r = 16.0 * (abs(dirx) + abs(diry))
+        d_total = (dx - cx) * dirx + (dy - cy) * diry
+
+        def _exit_dist(pr):
+            ux, uy, uz = math.cos(pr) * dirx, math.cos(pr) * diry, math.sin(pr)
+            ts = []
+            if abs(ux) > 1e-9:
+                ts.append(hx / abs(ux))
+            if abs(uy) > 1e-9:
+                ts.append(hy / abs(uy))
+            if uz > 1e-9:
+                ts.append(hz / uz)
+            return min(ts) if ts else 0.0
+
+        auto_pitch = pitch is None
+        chosen = None
+        if auto_pitch:
+            if setback > 0.0 and d_total - setback - hull_r <= 0.0:
+                raise ValueError('jumppad setback places the ledge edge inside the pad footprint')
+            for deg10 in range(650, 886):
+                pr_c = math.radians(deg10 / 10.0)
+                s_exit = _exit_dist(pr_c)
+                x_e = cx + s_exit * math.cos(pr_c) * dirx
+                y_e = cy + s_exit * math.cos(pr_c) * diry
+                z_e = z + s_exit * math.sin(pr_c)
+                d_rem = (dx - x_e) * dirx + (dy - y_e) * diry
+                dz_rem = dz - z_e
+                if d_rem <= 0.0:
+                    continue
+                tan_t = math.tan(pr_c)
+                drop = d_rem * tan_t - dz_rem
+                if drop <= 0.0 or d_rem * tan_t <= 2.0 * dz_rem:
+                    continue
+                h_apex = max(dz_rem, 0.0) + 48.0
+                if (d_rem * tan_t) ** 2 / (4.0 * drop) < h_apex - 1e-9:
+                    continue
+                if setback > 0.0:
+                    d_edge = d_rem - setback - hull_r
+                    if d_edge <= 0.0:
+                        continue
+                    r_edge = d_edge / d_rem
+                    z_edge = z_e + r_edge * (1.0 - r_edge) * d_rem * tan_t + (r_edge * r_edge) * dz_rem
+                    if z_edge < dz + edge_margin - 1e-6:
+                        continue
+                chosen = -deg10 / 10.0 + 0.0
+                break
+            pitch = chosen if chosen is not None else -88.5
+        else:
+            pitch = float(pitch)
+            if not math.isfinite(pitch) or not (-90.0 < pitch < 0.0):
+                raise ValueError(f'jumppad pitch must be in (-90, 0) (negative = up), got {pitch}')
+            pitch = round(pitch, 1) + 0.0
+
+        pr = math.radians(-pitch)
+        s_exit = _exit_dist(pr)
+        x_e = cx + s_exit * math.cos(pr) * dirx
+        y_e = cy + s_exit * math.cos(pr) * diry
+        z_e = z + s_exit * math.sin(pr)
+        d_rem = (dx - x_e) * dirx + (dy - y_e) * diry
+        dz_rem = dz - z_e
+        if d_rem <= 0:
+            raise ValueError('jumppad destination lies inside the trigger exit footprint')
+        tan_t = math.tan(pr)
+        drop = d_rem * tan_t - dz_rem
+        if drop <= 0 or d_rem * tan_t <= 2.0 * dz_rem:
+            if auto_pitch:
+                raise ValueError(
+                    f'jumppad auto-solver found no pitch in [-65, -88.5] to land descending at '
+                    f'({dx}, {dy}, {dz}); move the pad back or lower the destination'
+                )
+            min_deg = math.degrees(math.atan2(max(2.0 * dz_rem, dz_rem), d_rem))
+            raise ValueError(
+                f'jumppad pitch {pitch:g} is too shallow to land descending at ({dx}, {dy}, {dz}); '
+                f'need pitch steeper than -{min_deg:.1f}'
+            )
+        if setback > 0.0:
+            d_edge = d_rem - setback - hull_r
+            if d_edge <= 0.0:
+                if auto_pitch:
+                    raise ValueError(
+                        f'jumppad auto-solver found no pitch in [-65, -88.5] exiting before the ledge edge '
+                        f'(setback={setback:g}); reduce setback or move the pad back'
+                    )
+                raise ValueError(
+                    f'jumppad pitch {pitch:g} exits trigger past the ledge edge (setback={setback:g}); '
+                    f'use a steeper pitch or smaller setback'
+                )
+            r_edge = d_edge / d_rem
+            z_edge = z_e + r_edge * (1.0 - r_edge) * d_rem * tan_t + (r_edge * r_edge) * dz_rem
+            if z_edge < dz + edge_margin - 1e-6:
+                if auto_pitch:
+                    raise ValueError(
+                        f'jumppad auto-solver found no pitch in [-65, -88.5] that clears the ledge lip '
+                        f'at setback={setback:g} (feet z={z_edge:.1f} < {dz + edge_margin:g} with '
+                        f'{edge_margin:g}u margin); reduce setback or move the pad back'
+                    )
+                min_edge_tan = ((1.0 + r_edge) * dz_rem + edge_margin / (1.0 - r_edge)) / (r_edge * d_rem)
+                min_edge_deg = math.degrees(math.atan(min_edge_tan))
+                raise ValueError(
+                    f'jumppad pitch {pitch:g} clips ledge face at setback={setback:g} '
+                    f'(feet z={z_edge:.1f} < {dz + edge_margin:g} with {edge_margin:g}u margin); '
+                    f'need pitch steeper than -{min_edge_deg:.1f}'
+                )
+        if auto_pitch and chosen is None:
+            raise ValueError(
+                f'jumppad auto-solver found no pitch in [-65, -88.5] with 48u apex clearance at '
+                f'({dx}, {dy}, {dz}); move the pad back or lower the destination'
+            )
+        launch_speed = (d_rem / math.cos(pr)) * math.sqrt(800.0 / (2.0 * drop))
+
+    ux, uy, uz = math.cos(pr) * dirx, math.cos(pr) * diry, math.sin(pr)
+    if launch_speed * max(abs(ux), abs(uy), abs(uz)) > 2000.0:
+        label = 'speed' if speed is not None else 'computed speed'
+        raise ValueError(
+            f'jumppad {label} {launch_speed:.0f} u/s exceeds QuakeWorld sv_maxvelocity (2000 u/s)'
+        )
+
+    push_speed = max(0.1, round(launch_speed / 10.0, 1))
+    if push_speed == int(push_speed):
+        push_speed = int(push_speed)
+    return push_speed, pitch, yaw
+
+
+def jumppad(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, sym=True, setback=0):
     """trigger_push REPLACES velocity while touched, so the push is angled (pitch about -60..-80):
-    it carries you forward as well as up. Pad block top at z."""
+    it carries you forward as well as up. Pad block top at z.
+
+    `speed` is launch speed in u/s (written to trigger_push as speed / 10, since id QC and KTX
+    multiply the entity `speed` key by 10). Omit `speed` (None) to compute it automatically from
+    the destination (dx, dy, dz) and pitch (and omit `pitch`/`yaw` to compute those too). The
+    solver assumes the destination is near the target ledge edge; pass `setback` (distance from
+    (dx, dy) back toward the pad to the ledge lip) when aiming onto a recessed ledge, and verify
+    the compiled trajectory with vprofile.py --check. Standalone straight-up launchers (pitch=-90
+    with explicit speed, without an overhead redirect trigger) rely on player air-control, so
+    vprofile's zero-input sim bounces in place and reports them as a `no landing` miss."""
+    push_speed, pitch, yaw = _jumppad_params(r, z, dx, dy, dz, speed=speed, pitch=pitch, yaw=yaw, setback=setback)
     fill(r, z - 8, z, 'pad', sym=sym)
-    pushes.append((r, z, dx, dy, dz, speed, f'{pitch} {yaw} 0'))
+    pushes.append((r, z, dx, dy, dz, push_speed, f'{pitch:g} {yaw:g} 0'))
     if symmetric(sym):
-        pushes.append((rot(r), z, *sym_pt(dx, dy), dz, speed, f'{pitch} {sym_ang(yaw)} 0'))
+        syaw = round(sym_ang(yaw) % 360.0, 1) % 360.0 + 0.0
+        pushes.append((rot(r), z, *sym_pt(dx, dy), dz, push_speed, f'{pitch:g} {syaw:g} 0'))
 
 
 stair_feet = []     # (rect, z): the strip in front of each stair's bottom step must be open floor

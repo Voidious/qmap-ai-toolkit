@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 import io
 import math
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -466,6 +467,165 @@ door((-128,-64,0,-48),0,128,
                            if classname == 'func_button']
                 self.assertEqual(len(buttons), 1 if symmetry == 'none' else 2)
                 self.assertTrue(all(keys['wait'] == '-1' for keys in buttons))
+
+    def test_jumppad_explicit_speed_writes_tenths_and_preserves_json_pushes(self):
+        layout = """
+carve((-512, -256, 512, 256), 0, 384, 'room', sym=False)
+jumppad((64, -32, 128, 32), 0, 320, 0, 128, 650, -70, 0)
+"""
+        for symmetry, expected_yaws in (('none', [0.0]), ('rotate', [0.0, 180.0]), ('mirror', [0.0, 180.0])):
+            with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as temporary:
+                template = _load_template(symmetry, layout_src=layout, items_src='')
+                source, _, data = _build_and_dump(template, temporary)
+                push_ents = [keys for _brushes, classname, keys in collide_cmp.entities(source.read_text(), with_keys=True)
+                             if classname == 'trigger_push']
+                self.assertEqual(len(push_ents), len(expected_yaws))
+                self.assertEqual(len(data['pushes']), len(expected_yaws))
+                for ent_keys, exp_yaw in zip(push_ents, expected_yaws):
+                    # 650 u/s launch speed -> trigger_push speed key = 65 (x10 in id QC / KTX)
+                    self.assertEqual(ent_keys['speed'], '65')
+                    p, yw, roll = [float(v) for v in ent_keys['angles'].split()]
+                    self.assertEqual((p, yw, roll), (-70.0, exp_yaw, 0.0))
+                # JSON pushes keep [r, z, dx, dy, dz, ang] schema
+                self.assertEqual(data['pushes'][0][:5], [[64, -32, 128, 32], 0, 320, 0, 128])
+
+    def test_jumppad_auto_computes_speed_pitch_yaw_and_rejects_invalid_inputs(self):
+        template = _load_template('none', layout_src='', items_src='')
+        # Auto-computed speed from destination + explicit pitch (ca_drydock_b1 geometry:
+        # pad (672, 176, 736, 240) centered at (704, 208, -120) -> destination (448, 64, +160))
+        sp_key, pitch, yaw = template['_jumppad_params']((672, 176, 736, 240), -120, 448, 64, 160, pitch=-80)
+        self.assertEqual(pitch, -80.0)
+        self.assertAlmostEqual(yaw, 209.4, places=1)
+        self.assertTrue(85.0 < sp_key < 92.0, f'expected tenths key ~88.3, got {sp_key}')
+
+        # Auto-computed speed + pitch + yaw (all omitted)
+        sp_auto, p_auto, y_auto = template['_jumppad_params']((672, 176, 736, 240), -120, 448, 64, 160)
+        self.assertLess(p_auto, -68.0)
+        self.assertAlmostEqual(y_auto, 209.4, places=1)
+        self.assertTrue(65.0 < sp_auto < 76.0, f'expected tenths key ~70.9, got {sp_auto}')
+
+        # Too-shallow pitch for steep climb (ascending-only at destination) raises ValueError
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((672, 176, 736, 240), -120, 448, 64, 160, pitch=-55)
+        # Non-negative pitch raises ValueError when solving speed
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, pitch=70)
+        # Non-positive explicit speed raises ValueError
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=0, pitch=-70, yaw=0)
+        # Raw trigger_push key (< 150 u/s) raises ValueError instead of silently writing 10x weaker pad
+        for legacy_key in (58, 68, 91, 149):
+            with self.subTest(legacy_key=legacy_key), self.assertRaisesRegex(ValueError, 'raw trigger_push key'):
+                template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=legacy_key, pitch=-70, yaw=0)
+        sp_min, _, _ = template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=150, pitch=-70, yaw=0)
+        self.assertEqual(sp_min, 15)
+        # Exceeding sv_maxvelocity (2000 u/s) raises ValueError (both auto and explicit speed)
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 4096, 0, 128, pitch=-70)
+        with self.assertRaisesRegex(ValueError, 'sv_maxvelocity'):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=3000, pitch=-70, yaw=0)
+        # Explicit speed enforces pitch in [-90, 0) (allowing straight-up launchers) and finite inputs
+        for bad_pitch in (70, 0, -90.1, float('nan')):
+            with self.subTest(bad_pitch=bad_pitch), self.assertRaises(ValueError):
+                template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=700, pitch=bad_pitch, yaw=0)
+        # Straight-up (-90) works with explicit speed (even with destination directly overhead),
+        # but is still rejected when auto-solving speed
+        self.assertEqual(
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 0, 0, 256, speed=700, pitch=-90),
+            (70, -90.0, 0.0),
+        )
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, pitch=-90)
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-32, -32, 32, 32), 0, 256, 0, 128, speed=float('inf'), pitch=-70, yaw=0)
+
+    def test_jumppad_setback_clears_recessed_ledge_lip_and_validates(self):
+        template = _load_template('none', layout_src='', items_src='')
+        # Opus repro: pad (-704, 544, -640, 608) at z=8 -> dest (-896, 576, 224),
+        # solid ledge edge at x=-768 (128u in front of destination).
+        sp0, p0, y0 = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224)
+        sp_s, p_s, y_s = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, setback=128)
+        self.assertEqual(y0, 180.0)
+        self.assertEqual(y_s, 180.0)
+        self.assertLess(p_s, p0)
+        self.assertGreater(sp_s, sp0)
+        # Explicit shallow pitch (-70) clips the ledge face at setback=128 and raises
+        with self.assertRaisesRegex(ValueError, 'clips ledge face'):
+            template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, pitch=-70, setback=128)
+        # Near-zero clearance explicit pitches (within 16u margin) also raise, and following
+        # the reported 'need pitch steeper than -X.Y' advice succeeds
+        for gap, sb, bad_pitch in ((96, 64, -71.0), (160, 64, -63.5), (160, 128, -61.0)):
+            pad_r = (160, 160, 224, 224)  # center x=192
+            dest = (192 + gap + sb, 192, 224)
+            with self.subTest(gap=gap, setback=sb, pitch=bad_pitch):
+                with self.assertRaisesRegex(ValueError, r'clips ledge face.*16u margin') as ctx:
+                    template['_jumppad_params'](pad_r, 8, *dest, pitch=bad_pitch, setback=sb)
+                m = re.search(r'steeper than -(\d+\.\d+)', str(ctx.exception))
+                self.assertIsNotNone(m, str(ctx.exception))
+                advised_pitch = -round(float(m.group(1)) + 0.1, 1)
+                sp_adv, p_adv, _ = template['_jumppad_params'](pad_r, 8, *dest, pitch=advised_pitch, setback=sb)
+                self.assertEqual(p_adv, advised_pitch)
+                self.assertGreater(sp_adv, 50.0)
+        # Auto solver must always pick a pitch that satisfies its own edge check (no oscillation):
+        # 64x64 pad at z=8, 8u gap to a 48u ledge (top z=56), auto with setback 64/128/192.
+        pad_low = (160, 160, 224, 224)  # right edge x=224 -> 8u gap -> ledge edge x=232
+        for sb in (64, 128, 192):
+            with self.subTest(low_ledge_setback=sb):
+                sp_l, p_l, y_l = template['_jumppad_params'](pad_low, 8, 232 + sb, 192, 56, setback=sb)
+                self.assertEqual(y_l, 0.0)
+                self.assertTrue(-88.5 <= p_l <= -65.0, p_l)
+                self.assertGreater(sp_l, 25.0)
+                # Explicit re-check with the returned pitch must agree identically
+                self.assertEqual(
+                    template['_jumppad_params'](pad_low, 8, 232 + sb, 192, 56, pitch=p_l, setback=sb),
+                    (sp_l, p_l, y_l),
+                )
+        # Steeper explicit pitch (-78) clears the ledge lip at setback=128
+        sp_ok, p_ok, _ = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, pitch=-78, setback=128)
+        self.assertEqual(p_ok, -78.0)
+        self.assertGreater(sp_ok, 60.0)
+        # Negative or excessive setback raises ValueError
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, setback=-16)
+        with self.assertRaises(ValueError):
+            template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, setback=240)
+        # Auto-solver failure messages should explain the [-65, -88.5] scan failed rather than
+        # blaming an unpassed pitch or advising "steeper than -88.5"
+        with self.assertRaisesRegex(
+            ValueError,
+            r'auto-solver found no pitch in \[-65, -88\.5\] that clears the ledge lip.*reduce setback or move the pad back',
+        ) as ctx_lip:
+            template['_jumppad_params']((0, 0, 32, 32), 0, -123, 191, 320, setback=192)
+        self.assertNotIn('steeper than', str(ctx_lip.exception))
+        with self.assertRaisesRegex(
+            ValueError,
+            r'auto-solver found no pitch in \[-65, -88\.5\] exiting before the ledge edge.*reduce setback or move the pad back',
+        ):
+            # center=(16,16), d_total=80, hull_r=16 -> d_total - setback - hull_r = 0.5 > 0,
+            # but horizontal exit shift at -88.5 (~1.26u) pushes d_edge <= 0
+            template['_jumppad_params']((0, 0, 32, 32), 0, 96, 16, 128, setback=63.5)
+        with self.assertRaisesRegex(
+            ValueError,
+            r'auto-solver found no pitch in \[-65, -88\.5\] to land descending.*move the pad back or lower the destination',
+        ) as ctx_desc:
+            template['_jumppad_params']((0, 0, 32, 32), 0, 24, 16, 500)
+        self.assertNotIn('steeper than', str(ctx_desc.exception))
+        # When no pitch in [-65, -88.5] achieves 48u apex clearance (nearly straight-up tall climb),
+        # auto-pitch raises instead of silently falling back to -88.5; explicit pitch=-88.5 still works
+        with self.assertRaisesRegex(
+            ValueError,
+            r'auto-solver found no pitch in \[-65, -88\.5\] with 48u apex clearance.*move the pad back or lower the destination',
+        ):
+            template['_jumppad_params']((0, 0, 96, 32), 8, 23, 18, 408)
+        sp_exp885, p_exp885, y_exp885 = template['_jumppad_params']((0, 0, 96, 32), 8, 23, 18, 408, pitch=-88.5)
+        self.assertEqual((p_exp885, y_exp885), (-88.5, 175.4))
+        self.assertGreater(sp_exp885, 70.0)
+        # Positive setback with explicit speed raises instead of silently ignoring setback
+        for sb in (128, 9999):
+            with self.subTest(setback=sb), self.assertRaisesRegex(ValueError, 'auto-computed speed'):
+                template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, speed=700, pitch=-70, setback=sb)
+        sp_zero_sb, _, _ = template['_jumppad_params']((-704, 544, -640, 608), 8, -896, 576, 224, speed=700, pitch=-70, setback=0)
+        self.assertEqual(sp_zero_sb, 70)
 
 
 if __name__ == '__main__':

@@ -844,12 +844,14 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   **item hull-1/hull-0 solid clearance & slab drop-through** (catching items trapped in hull-1
   solid, clipping hull-0 geometry, lacking floor support, or embedded in a solid slab and dropping
   through to a lower floor — reported as `authored base z -> landed floor z, <N>u drop`, and
-  excluded from unreachable-item notes so slab-embedded items aren't misreported as perches), and
-  unreachable items on the compiled map's **real collision** with a 32×32×56 player (walk,
-  jump, gaps, drops, teleporters, pads; no rocket jumps). It is the authority on whether you can
-  get somewhere and back: `check.py`'s grid treats the player as one 16-unit cell, so it cannot
-  see a gap narrower than 32 next to an angled brush, a tight pinch between two solids where a
-  32×32 body barely fits, or a ceiling that catches a player still half on the step above.
+  excluded from unreachable-item notes so slab-embedded items aren't misreported as perches),
+  **push-pad landing accuracy** (comparing each simulated `trigger_push` landing against the
+  destination in the companion JSON `pushes`, flagging misses more than `64` units away or on
+  another floor), and unreachable items on the compiled map's **real collision** with a 32×32×56
+  player (walk, jump, gaps, drops, teleporters, pads; no rocket jumps). It is the authority on
+  whether you can get somewhere and back: `check.py`'s grid treats the player as one 16-unit cell,
+  so it cannot see a gap narrower than 32 next to an angled brush, a tight pinch between two solids
+  where a 32×32 body barely fits, or a ceiling that catches a player still half on the step above.
   Hook-only perches and thin-edge/clip item support are listed as notes, not errors.
 * **Height** (`vprofile.py map.bsp --targets`, run by `build.sh`): each measure against the five
   classics' range — `ok`, `LOW`, `HIGH`, or `ok+` (past the range in the good direction). Works on
@@ -960,7 +962,23 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   movement) — use broad wall-to-wall steps, walled stairwells, clean plinth flanks, or ramps. Keep
   bottom steps from poking into doorways and leave clear floor across the stair foot.
 * Leave ≥ 64 behind cover near doors (32 = exactly a player, reads as blocked); no 16-unit notches.
-* **trigger_push replaces velocity** — angle the push (pitch about −60 to −80) for jump pads.
+* **trigger_push replaces velocity, and its `speed` key is in tenths** — id QC and KTX set
+  `velocity = speed × 10` (capped at `sv_maxvelocity`, 2,000 u/s), so a raw entity key of `70`
+  launches at 700 u/s while `700` sends the player out 10× too strong. Angle the push (pitch
+  about −60 to −80) for jump pads. `jumppad()` in `template/_core.py` takes launch speed in u/s
+  and writes `speed / 10`, or omit `speed` (and optionally `pitch`/`yaw`) to compute it from the
+  destination and pitch. The solver does not inspect map geometry and assumes the destination is
+  near the target ledge edge — if the destination sits back behind a solid ledge lip, pass
+  `setback=<units>` (distance from the destination back toward the pad to the ledge edge) or a
+  steeper `pitch`, and let `vprofile.py --check` have the final say on compiled geometry (it
+  compares each pad's simulated landing against the companion JSON `pushes` and flags misses
+  > 64 u away or on another floor). Steep auto pads need roughly `(v · sin pitch)² / 1600 + 104` u
+  of ceiling clearance above the pad top (where launch speed `v` is 10 × the written `speed` key,
+  and 104 u covers the 48 u trigger exit plus 56 u player hull); if `vprofile.py --check` reports
+  a short landing under a low ceiling, move the pad back from the ledge or reduce `setback`.
+  Standalone straight-up launchers (`pitch=-90` with explicit `speed`, without an overhead
+  redirect trigger) rely on player air-control, so `vprofile.py`'s zero-input simulation bounces
+  in place and reports them as a `no landing` miss (builds still succeed since `--check` exits 0).
 * Liquids need texture names starting `*water` / `*slime` / `*lava` (packed via `makewad.py` using
   `name=path.png` pairs, e.g. `*bk_water=bktex/liquid_bk_water.png` in `wad_args.txt`).
 * **KTX CTF**: flags `item_flag_team1/2`; base spawns `info_player_team1/2` (also written as

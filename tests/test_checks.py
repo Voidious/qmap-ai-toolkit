@@ -9,6 +9,7 @@ import io
 import json
 import math
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -16,9 +17,11 @@ import tempfile
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
 QMAP_DIR = REPO_ROOT / 'qmap'
-if str(QMAP_DIR) not in sys.path:
-    sys.path.insert(0, str(QMAP_DIR))
+for _d in (str(QMAP_DIR), str(TESTS_DIR)):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
 import check  # noqa: E402
 
@@ -1243,6 +1246,374 @@ class TestVprofileItemClearance(unittest.TestCase):
 
         self.assertEqual(vprofile._bsp_pockets(DummyArmorBSP(), nodes, R, adj, 0.0, 0.0), [])
         self.assertEqual(len(vprofile._bsp_pockets(DummyAmmoFarBSP(), nodes, R, adj, 0.0, 0.0)), 1)
+
+
+def _write_push_room_bsp(path, *, bounds=(0, 0, 0, 512, 384, 384), ledge_x=320, ledge_z=128,
+                         balcony_bottom=None, spawns=(), pushes=()):
+    """Write a minimal synthetic BSP29 room [0..bx1] x [0..by1] x [0..bz1] with an east raised
+    ledge/balcony at x >= ledge_x (top floor z = ledge_z) and optional trigger_push submodels.
+    If `balcony_bottom` is given (e.g. 96), the ledge is a floating slab [balcony_bottom..ledge_z]
+    with open walkable floor at z = 0 underneath it.
+    Each push in `pushes` is (mn_xyz, mx_xyz, angles_str, speed_key).
+    """
+    bx0, by0, bz0, bx1, by1, bz1 = bounds
+    hull0_outer = [
+        (1, 0, 0, bx0), (-1, 0, 0, -bx1),
+        (0, 1, 0, by0), (0, -1, 0, -by1),
+        (0, 0, 1, bz0), (0, 0, -1, -bz1),
+    ]
+    hull1_outer = _expand_inward_planes_hull1(hull0_outer)
+    planes = []
+
+    def add_plane(nx, ny, nz, d):
+        L = math.sqrt(nx * nx + ny * ny + nz * nz)
+        ux, uy, uz, ud = nx / L, ny / L, nz / L, d / L
+        ptype = 0 if abs(ux) == 1.0 else (1 if abs(uy) == 1.0 else (2 if abs(uz) == 1.0 else 3))
+        idx = len(planes)
+        planes.append((float(ux), float(uy), float(uz), float(ud), ptype))
+        return idx
+
+    nodes = []
+    for i, (nx, ny, nz, d) in enumerate(hull0_outer):
+        p = add_plane(nx, ny, nz, d)
+        front = i + 1 if i + 1 < len(hull0_outer) else (len(hull0_outer) if ledge_x is not None else -1)
+        nodes.append((p, front, -2))
+    if ledge_x is not None:
+        # Empty if x <= ledge_x, else empty if z >= ledge_z (or z <= balcony_bottom if slab)
+        p_lx = add_plane(-1, 0, 0, -ledge_x)
+        p_lz = add_plane(0, 0, 1, ledge_z)
+        base = len(nodes)
+        nodes.append((p_lx, -1, base + 1))
+        if balcony_bottom is not None:
+            p_lb = add_plane(0, 0, -1, -balcony_bottom)
+            nodes.append((p_lz, -1, base + 2))
+            nodes.append((p_lb, -1, -2))
+        else:
+            nodes.append((p_lz, -1, -2))
+
+    clipnodes = []
+    for i, (nx, ny, nz, d) in enumerate(hull1_outer):
+        p = add_plane(nx, ny, nz, d)
+        front = i + 1 if i + 1 < len(hull1_outer) else (len(hull1_outer) if ledge_x is not None else -1)
+        clipnodes.append((p, front, -2))
+    if ledge_x is not None:
+        # Hull-1 expansion of solid block x >= ledge_x, z in [bz0/balcony_bottom .. ledge_z]
+        p_lx1 = add_plane(-1, 0, 0, -(ledge_x - 16.0))
+        p_lz1 = add_plane(0, 0, 1, ledge_z + 24.0)
+        base = len(clipnodes)
+        clipnodes.append((p_lx1, -1, base + 1))
+        if balcony_bottom is not None:
+            p_lb1 = add_plane(0, 0, -1, -(balcony_bottom - 32.0))
+            clipnodes.append((p_lz1, -1, base + 2))
+            clipnodes.append((p_lb1, -1, -2))
+        else:
+            clipnodes.append((p_lz1, -1, -2))
+
+    ents = ['{\n"classname" "worldspawn"\n}\n']
+    for sx, sy, sz in spawns:
+        ents.append(f'{{\n"classname" "info_player_deathmatch"\n"origin" "{sx:g} {sy:g} {sz:g}"\n}}\n')
+    models = [(
+        (float(bx0), float(by0), float(bz0)),
+        (float(bx1), float(by1), float(bz1)),
+        (0.0, 0.0, 0.0),
+        (0, 0, 0, 0),
+        2, 0, 0,
+    )]
+    for mn, mx, angles_str, speed_key in pushes:
+        mi = len(models)
+        models.append((
+            tuple(float(v) for v in mn),
+            tuple(float(v) for v in mx),
+            (0.0, 0.0, 0.0),
+            (-1, -1, -1, 0),
+            1, 0, 0,
+        ))
+        ents.append(
+            f'{{\n"classname" "trigger_push"\n"model" "*{mi}"\n'
+            f'"angles" "{angles_str}"\n"speed" "{speed_key:g}"\n}}\n'
+        )
+
+    lump_ents = ''.join(ents).encode('latin1') + b'\x00'
+    lump_planes = b''.join(struct.pack('<3ffi', *p) for p in planes)
+    lump_miptex = struct.pack('<ii', 1, 8) + b'solid\x00' + b'\x00' * 10
+    lump_nodes = b''.join(struct.pack('<ihh3h3hHH', p, f, b, 0, 0, 0, 0, 0, 0, 0, 0) for p, f, b in nodes)
+    lump_clipnodes = b''.join(struct.pack('<ihh', p, f, b) for p, f, b in clipnodes)
+    lump_leaves = (
+        struct.pack('<ii3h3hHH4B', -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        + struct.pack('<ii3h3hHH4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    )
+    lump_models = b''.join(
+        struct.pack('<3f3f3f4i3i', *mn, *mx, *org, *hd, vl, ff, nf)
+        for mn, mx, org, hd, vl, ff, nf in models
+    )
+
+    lumps = [b''] * 15
+    lumps[0] = lump_ents
+    lumps[1] = lump_planes
+    lumps[2] = lump_miptex
+    lumps[5] = lump_nodes
+    lumps[9] = lump_clipnodes
+    lumps[10] = lump_leaves
+    lumps[14] = lump_models
+
+    header_size = 4 + 15 * 8
+    offset = header_size
+    directory = []
+    body = bytearray()
+    for data in lumps:
+        directory.append((offset, len(data)))
+        body.extend(data)
+        pad = (-len(data)) % 4
+        if pad:
+            body.extend(b'\x00' * pad)
+        offset += len(data) + pad
+
+    header = bytearray(struct.pack('<i', 29))
+    for off, length in directory:
+        header.extend(struct.pack('<ii', off, length))
+    pathlib.Path(path).write_bytes(bytes(header) + bytes(body))
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofilePushPads(unittest.TestCase):
+    def _run_check(self, bsp_path, map_json=None):
+        res = vprofile.profile(str(bsp_path), map_json=map_json)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            vprofile.check_report(res)
+        return res, buf.getvalue()
+
+    def test_auto_computed_jumppad_lands_on_target_and_passes_check(self):
+        from test_primitives import _load_template
+        tpl = _load_template('none', layout_src='', items_src='')
+        pad_r = (96, 160, 160, 224)
+        dest = (384, 192, 128)
+        sp_key, pitch, yaw = tpl['_jumppad_params'](pad_r, 0, *dest)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'pad_ok.bsp'
+            json_p = pathlib.Path(td) / 'pad_ok.json'
+            _write_push_room_bsp(
+                bsp_p,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), f'{pitch:g} {yaw:g} 0', sp_key)],
+            )
+            json_p.write_text(json.dumps({'pushes': [[list(pad_r), 0, *dest, 90]]}), encoding='utf-8')
+            res, out = self._run_check(bsp_p)
+            self.assertEqual(res['_check']['pads_checked'], 1)
+            self.assertEqual(res['_check']['pad_misses'], [])
+            self.assertIn('every item reachable and clear of solid; push pads on target', out)
+
+    def test_setback_clears_recessed_ledge_face_in_vprofile(self):
+        # Mirror of Opus 5.5's setback repro: pad at x=160..224 (center 192, z=8) aiming east
+        # at dest (416, 192, 224), with solid ledge edge at x=288 (128u in front of dest).
+        # Without setback, auto-pitch aims into the ledge face and vprofile flags the miss;
+        # with setback=128, the solver steepens the arc so the 32x32 hull clears the lip.
+        from test_primitives import _load_template
+        tpl = _load_template('none', layout_src='', items_src='')
+        pad_r = (160, 160, 224, 224)
+        dest = (416, 192, 224)
+        sp_no, p_no, y_no = tpl['_jumppad_params'](pad_r, 8, *dest)
+        sp_sb, p_sb, y_sb = tpl['_jumppad_params'](pad_r, 8, *dest, setback=128)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_miss = pathlib.Path(td) / 'ledge_miss.bsp'
+            _write_push_room_bsp(
+                bsp_miss,
+                bounds=(0, 0, 8, 576, 384, 512),
+                ledge_x=288,
+                ledge_z=224,
+                spawns=[(64, 64, 32), (480, 192, 248)],
+                pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_no:g} {y_no:g} 0', sp_no)],
+            )
+            res_miss, _ = self._run_check(bsp_miss, map_json={'pushes': [[list(pad_r), 8, *dest, 90]]})
+            self.assertEqual(len(res_miss['_check']['pad_misses']), 1, res_miss['_check']['pad_misses'])
+
+            bsp_ok = pathlib.Path(td) / 'ledge_ok.bsp'
+            _write_push_room_bsp(
+                bsp_ok,
+                bounds=(0, 0, 8, 576, 384, 512),
+                ledge_x=288,
+                ledge_z=224,
+                spawns=[(64, 64, 32), (480, 192, 248)],
+                pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_sb:g} {y_sb:g} 0', sp_sb)],
+            )
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'pushes': [[list(pad_r), 8, *dest, 90]]})
+            self.assertEqual(res_ok['_check']['pad_misses'], [], res_ok['_check']['pad_misses'])
+            self.assertIn('push pads on target', out_ok)
+
+            # Explicit pitch near zero clearance (gap=160, setback=128, pitch=-61 -> ~1.9u analytic)
+            # is rejected with 16u margin, and following the advised pitch passes vprofile.
+            dest2 = (480, 192, 224)  # ledge_x=352 (gap=160), setback=128
+            with self.assertRaisesRegex(ValueError, r'steeper than -(\d+\.\d+)') as ctx:
+                tpl['_jumppad_params'](pad_r, 8, *dest2, pitch=-61.0, setback=128)
+            advised = -round(float(re.search(r'steeper than -(\d+\.\d+)', str(ctx.exception)).group(1)) + 0.1, 1)
+            sp_adv, p_adv, y_adv = tpl['_jumppad_params'](pad_r, 8, *dest2, pitch=advised, setback=128)
+            bsp_adv = pathlib.Path(td) / 'ledge_adv.bsp'
+            _write_push_room_bsp(
+                bsp_adv,
+                bounds=(0, 0, 8, 640, 384, 512),
+                ledge_x=352,
+                ledge_z=224,
+                spawns=[(64, 64, 32), (544, 192, 248)],
+                pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_adv:g} {y_adv:g} 0', sp_adv)],
+            )
+            res_adv, out_adv = self._run_check(bsp_adv, map_json={'pushes': [[list(pad_r), 8, *dest2, 90]]})
+            self.assertEqual(res_adv['_check']['pad_misses'], [], res_adv['_check']['pad_misses'])
+            self.assertIn('push pads on target', out_adv)
+
+            # 64x64 pad at z=8, 8u gap to a 48u ledge (top z=56), auto with setback 64/128/192:
+            # auto scan picks a self-consistent pitch that clears the lip in vprofile.
+            for sb in (64, 128, 192):
+                dest_low = (232 + sb, 192, 56)
+                sp_l, p_l, y_l = tpl['_jumppad_params'](pad_r, 8, *dest_low, setback=sb)
+                bsp_low = pathlib.Path(td) / f'ledge_low_{sb}.bsp'
+                _write_push_room_bsp(
+                    bsp_low,
+                    bounds=(0, 0, 8, 232 + sb + 160, 384, 512),
+                    ledge_x=232,
+                    ledge_z=56,
+                    spawns=[(64, 64, 32), (232 + sb + 64, 192, 80)],
+                    pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_l:g} {y_l:g} 0', sp_l)],
+                )
+                res_l, out_l = self._run_check(bsp_low, map_json={'pushes': [[list(pad_r), 8, *dest_low, 90]]})
+                self.assertEqual(res_l['_check']['pad_misses'], [], (sb, res_l['_check']['pad_misses']))
+                self.assertIn('push pads on target', out_l)
+
+    def test_overspeed_10x_pad_hits_ceiling_and_is_flagged_as_miss(self):
+        # Reproduce CDEFG-62: passing launch speed (~580 u/s) as raw trigger_push speed key
+        # launches at 5,800 u/s (capped at 2,000), slams into ceiling, and misses the ledge.
+        pad_r = (96, 160, 160, 224)
+        dest = (384, 192, 128)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'pad_10x.bsp'
+            json_p = pathlib.Path(td) / 'pad_10x.json'
+            _write_push_room_bsp(
+                bsp_p,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), '-75 0 0', 914)],
+            )
+            json_p.write_text(json.dumps({'pushes': [[list(pad_r), 0, *dest, 90]]}), encoding='utf-8')
+            res, out = self._run_check(bsp_p)
+            misses = res['_check']['pad_misses']
+            self.assertEqual(len(misses), 1, misses)
+            self.assertEqual(misses[0]['speed_key'], 914.0)
+            self.assertIn('PUSH PAD at (128, 192, 0)', out)
+            self.assertIn('intended (384, 192, 128)', out)
+            self.assertNotIn('push pads on target', out)
+
+    def test_same_floor_far_landing_and_different_floor_under_balcony_both_flagged(self):
+        from test_primitives import _load_template
+        tpl = _load_template('none', layout_src='', items_src='')
+        pad_r = (96, 160, 160, 224)
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Lands on right floor (z=128) near x=368, but intended dest is x=480 (> 64u away)
+            sp_key, pitch, yaw = tpl['_jumppad_params'](pad_r, 0, 368, 192, 128)
+            bsp_far = pathlib.Path(td) / 'pad_far.bsp'
+            _write_push_room_bsp(
+                bsp_far,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), f'{pitch:g} {yaw:g} 0', sp_key)],
+            )
+            res_far, out_far = self._run_check(
+                bsp_far,
+                map_json={'pushes': [[list(pad_r), 0, 480, 192, 128, 90]]},
+            )
+            misses_far = res_far['_check']['pad_misses']
+            self.assertEqual(len(misses_far), 1, misses_far)
+            self.assertGreater(misses_far[0]['dist_xy'], 64.0)
+            self.assertEqual(misses_far[0]['dz'], 0.0)
+            self.assertIn('> 64u', out_far)
+
+            # 2. Lands within 64u horizontally (x~384) but on lower floor z=0 under a z=192 balcony
+            sp_low, p_low, y_low = tpl['_jumppad_params'](pad_r, 0, 384, 192, 0, pitch=-40)
+            bsp_under = pathlib.Path(td) / 'pad_under.bsp'
+            _write_push_room_bsp(
+                bsp_under,
+                ledge_z=192,
+                balcony_bottom=160,
+                spawns=[(64, 64, 24), (448, 192, 216)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), f'{p_low:g} {y_low:g} 0', sp_low)],
+            )
+            res_under, out_under = self._run_check(
+                bsp_under,
+                map_json={'pushes': [[list(pad_r), 0, 384, 192, 192, 90]]},
+            )
+            misses_under = res_under['_check']['pad_misses']
+            self.assertEqual(len(misses_under), 1, misses_under)
+            self.assertLessEqual(misses_under[0]['dist_xy'], 64.0)
+            self.assertEqual(misses_under[0]['dz'], -192.0)
+            self.assertIn('on another floor', out_under)
+
+    def test_missing_entity_and_non_generator_sibling_json_behavior(self):
+        pad_r = (96, 160, 160, 224)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'no_pad.bsp'
+            _write_push_room_bsp(
+                bsp_p,
+                spawns=[(64, 64, 24), (224, 192, 24)],
+                pushes=[],
+            )
+            # 1. No sibling JSON -> 0 checked, 0 misses (no false positives on classic BSPs)
+            res_none, out_none = self._run_check(bsp_p)
+            self.assertEqual(res_none['_check']['pads_checked'], 0)
+            self.assertEqual(res_none['_check']['pad_misses'], [])
+            self.assertNotIn('push pads on target', out_none)
+
+            # 2. Sibling JSON is a vprofile result list (not generator dict) -> gracefully ignored
+            (pathlib.Path(td) / 'no_pad.json').write_text('[{"map": "no_pad"}]', encoding='utf-8')
+            res_list, _ = self._run_check(bsp_p)
+            self.assertEqual(res_list['_check']['pads_checked'], 0)
+            self.assertEqual(res_list['_check']['pad_misses'], [])
+
+            # 3. Explicit map_json with push entry missing from BSP -> flagged as miss
+            res_miss, out_miss = self._run_check(
+                bsp_p,
+                map_json={'pushes': [[list(pad_r), 0, 384, 192, 128, 90]]},
+            )
+            self.assertEqual(res_miss['_check']['pads_checked'], 1)
+            self.assertEqual(len(res_miss['_check']['pad_misses']), 1)
+            self.assertIn('no matching trigger_push entity in BSP', out_miss)
+
+    def test_step_tolerance_no_landing_and_cli_map_json(self):
+        pad_r = (96, 160, 160, 224)
+        # 1. Step-height tolerance (16u <= STEP 18u) passes; > STEP (24u) fails
+        spec = [dict(
+            mn=(96.0, 160.0, 0.0), mx=(160.0, 224.0, 48.0), center=(128.0, 192.0),
+            speed_key=58.0, angles=(-70.0, 0.0), src=16, land=42,
+            land_pos=(384.0, 192.0, 144.0), status='landed',
+        )]
+        misses_step, n_step = vprofile._check_push_pads(spec, [[list(pad_r), 0, 384, 192, 128, 90]])
+        self.assertEqual((misses_step, n_step), ([], 1))
+        misses_floor, _ = vprofile._check_push_pads(spec, [[list(pad_r), 0, 384, 192, 120, 90]])
+        self.assertEqual(len(misses_floor), 1)
+        self.assertIn('on another floor', misses_floor[0]['reason'])
+
+        # 2. Straight-up pad (-90 deg) bounces on itself forever (no_landing) -> flagged via CLI --map-json
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'bounce.bsp'
+            custom_json = pathlib.Path(td) / 'custom_meta.json'
+            _write_push_room_bsp(
+                bsp_p,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), '-90 0 0', 80)],
+            )
+            custom_json.write_text(json.dumps({'pushes': [[list(pad_r), 0, 384, 192, 128, 90]]}), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(bsp_p), '--check', '--map-json', str(custom_json)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn('PUSH PAD at (128, 192, 0): no landing', proc.stdout)
+            self.assertIn('did not land within 6s', proc.stdout)
+
+            # 3. --map-json with multiple .bsp paths fails fast rather than applying one JSON to all maps
+            bsp_p2 = pathlib.Path(td) / 'other.bsp'
+            bsp_p2.write_bytes(bsp_p.read_bytes())
+            proc_multi = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(bsp_p), str(bsp_p2),
+                 '--check', '--map-json', str(custom_json)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc_multi.returncode, 2)
+            self.assertIn('--map-json cannot be used with multiple .bsp files', proc_multi.stderr)
 
 
 if __name__ == '__main__':
