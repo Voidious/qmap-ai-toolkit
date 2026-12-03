@@ -368,6 +368,23 @@ class TestBlindPockets(unittest.TestCase):
         res = check.check_map(g.to_dict(), quiet=True)
         self.assertEqual(res['pockets'], [])
 
+    def test_narrow_gutter_no_wider_than_player_not_reported_as_pocket(self):
+        # Reproduce ca_offset_b3 gutter: a 32-wide, 16-deep strip along a wall beside a floor-16
+        # room. The 32-wide hull step rule disconnects the sideways step up onto floor 16, leaving
+        # a dead-end strip <= 32 wide that a 32-wide player cannot enter; must not report a pocket.
+        g = MiniGrid(-512, 512, -512, 512)
+        g.carve((-384, -384, 384, 384), 0, 256)
+        g.fill((-192, -384, 384, 352), -128, 16, None)  # raises y < 352 to z=16, leaving 32u gutter y=352..384
+        g.spawn(-288, -256, 0, 's1')
+        g.spawn(256, 0, 16, 's2')
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertEqual(res['pockets'], [], res['pockets'])
+
+        # Control: a 48-wide empty dead-end corridor (> 32u) is still flagged as a blind pocket.
+        g_wide = self._arena_with_corridor(length=256, width=48)
+        res_wide = check.check_map(g_wide.to_dict(), quiet=True)
+        self.assertEqual(len(res_wide['pockets']), 1, res_wide['pockets'])
+
     def test_deep_corridor_with_item_at_far_end_passes(self):
         g = self._arena_with_corridor(length=320, width=128)
         g.item('weapon_supernailgun', 512, 0, 0, 'SNG')

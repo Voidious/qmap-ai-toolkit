@@ -538,9 +538,13 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512):
         xs = [XMIN + i * C for i, j, _ in comp]
         ys = [YMIN + j * C for i, j, _ in comp]
         zs = [zz for _, _, zz in comp]
+        x0, x1 = min(xs), max(xs) + C
+        y0, y1 = min(ys), max(ys) + C
+        if min(x1 - x0, y1 - y0) <= 32:
+            continue
         kept.append(dict(
             depth=depth, width=w, cells=len(comp),
-            x0=min(xs), x1=max(xs) + C, y0=min(ys), y1=max(ys) + C,
+            x0=x0, x1=x1, y0=y0, y1=y1,
             zlo=min(zs), zhi=max(zs),
         ))
         used |= comp
