@@ -940,12 +940,16 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
         ax0, ay0, ax1, ay1, w, z0 = dr[:6]
         z1 = dr[6] if len(dr) >= 7 else None
         gap_ok = bool(dr[9]) if len(dr) >= 10 else False
+        apron = dr[10] if len(dr) >= 11 else None
         L = math.hypot(ax1 - ax0, ay1 - ay0)
         if L <= 1e-6:
             continue
         fx, fy = (ax1 - ax0) / L, (ay1 - ay0) / L
         lx, ly = -fy, fx
         hw = w / 2.0
+        non_axial = abs(fx) > 1e-6 and abs(fy) > 1e-6
+        apron_foot = apron in (True, 'foot', 'both') and non_axial
+        apron_head = apron in (True, 'head', 'both') and non_axial
 
         def _strip_poly(t0, t1):
             return [
@@ -954,6 +958,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
                 (ax0 + fx * t1 + lx * hw, ay0 + fy * t1 + ly * hw),
                 (ax0 + fx * t0 + lx * hw, ay0 + fy * t0 + ly * hw),
             ]
+
+        def _format_cell_issue(tot_c, gap_tot, gap_c, blk_c):
+            if tot_c == 0:
+                return '0 cells inside map bounds'
+            if gap_c and blk_c:
+                return f'{len(gap_c)} gap + {len(blk_c)} blocked of {tot_c} cells, e.g. {(gap_c + blk_c)[:3]}'
+            if gap_c:
+                return f'{len(gap_c)} of {gap_tot} cells unsupported (gap/drop), e.g. {gap_c[:3]}'
+            if blk_c:
+                return f'{len(blk_c)} of {tot_c} cells blocked, e.g. {blk_c[:3]}'
+            return None
 
         def _check_diag_end(t0, t1, ze, gap_t0, gap_t1):
             poly = _strip_poly(t0, t1)
@@ -979,23 +994,68 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
                             gap_c.append(pt)
                     else:
                         blk_c.append(pt)
-            if tot_c == 0:
-                return '0 cells inside map bounds'
-            if gap_c and blk_c:
-                return f'{len(gap_c)} gap + {len(blk_c)} blocked of {tot_c} cells, e.g. {(gap_c + blk_c)[:3]}'
-            if gap_c:
-                return f'{len(gap_c)} of {gap_tot} cells unsupported (gap/drop), e.g. {gap_c[:3]}'
-            if blk_c:
-                return f'{len(blk_c)} of {tot_c} cells blocked, e.g. {blk_c[:3]}'
-            return None
+            return _format_cell_issue(tot_c, gap_tot, gap_c, blk_c)
 
-        foot_issue = _check_diag_end(-32.0, 0.0, z0, -16.0, 0.0)
+        def _check_apron_leg_rect(rx0, ry0, rx1, ry1, ze, gx0, gy0, gx1, gy1):
+            tot_c = gap_tot = 0
+            blk_c, gap_c = [], []
+            for i in range(max(0, int(math.floor((rx0 - XMIN) / C))), min(NX, int(math.ceil((rx1 - XMIN) / C)))):
+                cx_ = XMIN + i * C + C / 2.0
+                if not (rx0 - 1e-6 <= cx_ <= rx1 + 1e-6):
+                    continue
+                for j in range(max(0, int(math.floor((ry0 - YMIN) / C))), min(NY, int(math.ceil((ry1 - YMIN) / C)))):
+                    cy_ = YMIN + j * C + C / 2.0
+                    if not (ry0 - 1e-6 <= cy_ <= ry1 + 1e-6):
+                        continue
+                    tot_c += 1
+                    in_gap_band = (gx0 - 1e-6 <= cx_ <= gx1 + 1e-6 and gy0 - 1e-6 <= cy_ <= gy1 + 1e-6)
+                    if in_gap_band:
+                        gap_tot += 1
+                    if any(abs(a - ze) <= STEP and b - a >= HEAD for a, b in AIR[i][j]):
+                        continue
+                    pt = (XMIN + i * C, YMIN + j * C)
+                    if any(a < ze - STEP and b >= ze + HEAD for a, b in AIR[i][j]):
+                        if not gap_ok and in_gap_band:
+                            gap_c.append(pt)
+                    else:
+                        blk_c.append(pt)
+            return _format_cell_issue(tot_c, gap_tot, gap_c, blk_c)
+
+        def _check_apron_end(ex, ey, ox, oy, ze, block_depth):
+            p_a = (ex - lx * hw, ey - ly * hw)
+            p_b = (ex + lx * hw, ey + ly * hw)
+            x_lo, x_hi = min(p_a[0], p_b[0]), max(p_a[0], p_b[0])
+            y_lo, y_hi = min(p_a[1], p_b[1]), max(p_a[1], p_b[1])
+            sx = 1 if ox > 0 else -1
+            sy = 1 if oy > 0 else -1
+            cx_edge = x_hi if sx > 0 else x_lo
+            cy_edge = y_hi if sy > 0 else y_lo
+            # First grid line strictly past the apron's 'diag' stand-in cells (_overlaps eps=0.5)
+            x_g = math.ceil((cx_edge - 0.5) / C) * C if sx > 0 else math.floor((cx_edge + 0.5) / C) * C
+            y_g = math.ceil((cy_edge - 0.5) / C) * C if sy > 0 else math.floor((cy_edge + 0.5) / C) * C
+            gx0, gx1 = (x_g, x_g + C) if sx > 0 else (x_g - C, x_g)
+            bx0, bx1 = (x_g, x_g + block_depth) if sx > 0 else (x_g - block_depth, x_g)
+            leg_x = _check_apron_leg_rect(bx0, y_lo, bx1, y_hi, ze, gx0, y_lo, gx1, y_hi)
+            gy0, gy1 = (y_g, y_g + C) if sy > 0 else (y_g - C, y_g)
+            by0, by1 = (y_g, y_g + block_depth) if sy > 0 else (y_g - block_depth, y_g)
+            leg_y = _check_apron_leg_rect(x_lo, by0, x_hi, by1, ze, x_lo, gy0, x_hi, gy1)
+            if leg_x is None or leg_y is None:
+                return None
+            return f'neither apron leg meets floor (x-leg: {leg_x}; y-leg: {leg_y})'
+
+        foot_issue = (
+            _check_apron_end(ax0, ay0, -fx, -fy, z0, 32.0)
+            if apron_foot else _check_diag_end(-32.0, 0.0, z0, -16.0, 0.0)
+        )
         if foot_issue:
             msg = f'diag_ramp foot ({ax0:.0f},{ay0:.0f})->({ax1:.0f},{ay1:.0f}) @ {z0}: {foot_issue}'
             foot_bad.append(msg)
             diag_ramp_bad.append(msg)
         if z1 is not None:
-            head_issue = _check_diag_end(L, L + 16.0, z1, L, L + 16.0)
+            head_issue = (
+                _check_apron_end(ax1, ay1, fx, fy, z1, 16.0)
+                if apron_head else _check_diag_end(L, L + 16.0, z1, L, L + 16.0)
+            )
             if head_issue:
                 diag_ramp_bad.append(f'diag_ramp head ({ax0:.0f},{ay0:.0f})->({ax1:.0f},{ay1:.0f}) @ {z1}: {head_issue}')
 

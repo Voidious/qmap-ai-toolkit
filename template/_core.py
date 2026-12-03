@@ -297,7 +297,7 @@ PENDANT_LAMPS = [] # (x, y, z_mount, z_stem_top): non-solid pendant lamps hung b
 TRUSSES = []       # (rect, axis, z_bot, z_top, beam_h, knee, tie, tex, solid)
 BUTTRESSES = []    # (rect, side, z0, z1, top_depth, taper, tex, solid)
 ARCH_TRIMS = []    # (rect, axis, z_spring, z_crown, segs, depth, width, tex)
-DIAG_RAMPS = []    # (x0, y0, x1, y1, width, z0, z1, base, thick, gap_ok)
+DIAG_RAMPS = []    # (x0, y0, x1, y1, width, z0, z1, base, thick, gap_ok, apron)
 PRISM_META = []    # parallel to PRISMS: dict(group, wrap_u, fit_u, u_period, edge_uvs)
 _GROUP_SEQ = 0
 
@@ -1701,6 +1701,7 @@ def diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, sym=True,
         )
     apron_head = apron in (True, 'head', 'both')
     apron_foot = apron in (True, 'foot', 'both')
+    apron_norm = 'both' if (apron_head and apron_foot) else ('head' if apron_head else ('foot' if apron_foot else None))
     if (apron_head or apron_foot) and (abs(dx) <= 1e-6 or abs(dy) <= 1e-6):
         raise ValueError(
             f'diag_ramp ({x0},{y0})->({x1},{y1}): apron={apron!r} requires a non-axial ramp'
@@ -1711,7 +1712,7 @@ def diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, sym=True,
         sx1, sy1 = sym_pt(x1, y1)
         copies.append((sx0, sy0, sx1, sy1))
     for ax0, ay0, ax1, ay1 in copies:
-        DIAG_RAMPS.append((ax0, ay0, ax1, ay1, width, z0, z1, base, thick, bool(gap_ok)))
+        DIAG_RAMPS.append((ax0, ay0, ax1, ay1, width, z0, z1, base, thick, bool(gap_ok), apron_norm))
         ddx, ddy = ax1 - ax0, ay1 - ay0
         L = math.hypot(ddx, ddy)
         fx, fy = ddx / L, ddy / L

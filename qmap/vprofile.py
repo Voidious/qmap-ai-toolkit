@@ -2214,13 +2214,15 @@ def _check_diag_ramps(G, json_diag_ramps):
     Returns (issues, checked_count). For each ramp (ax0, ay0, ax1, ay1, width, z0, z1, ...):
       1. Hull-0 continuous edge support & player headroom across the walkable span
          u in [-(width/2 - 16), +(width/2 - 16)] just outside the foot (t = -6, z0) and head
-         (t = L + 6, z1). Solid obstructions always fail; unsupported jump-gaps fail unless
-         `gap_ok=True` (tuple index 9).
+         (t = L + 6, z1). When `apron` (tuple index 10) covers an end, checks 6u outside the
+         apron's two axis-aligned outer legs instead (requiring at least one leg to be clean)
+         so an apron cannot mask a gap between the apron and the deck. Solid obstructions always
+         fail; unsupported jump-gaps fail unless `gap_ok=True` (tuple index 9).
       2. Walk-only (`k == 'walk'`, excluding running-jump `'gap'`, `'jump'`, and `'drop'` edges)
-         shortest-path connectivity between the foot landing strip (t in [-40, -16] at z0 +/- STEP)
-         and head landing strip (t in [L + 16, L + 40] at z1 +/- STEP, strictly outside the
-         16u player-hull overhang of the ramp itself) in both directions within 2 * (L + 64),
-         unless `gap_ok=True`.
+         shortest-path connectivity between the foot landing strip (t in [-40, -16] at z0 +/- STEP,
+         or [16..40] outside the foot apron's outer legs) and head landing strip (t in [L + 16, L + 40]
+         at z1 +/- STEP, or [16..40] outside the head apron's outer legs — strictly outside the 16u
+         player-hull overhang of the ramp/apron itself) in both directions, unless `gap_ok=True`.
     """
     if not json_diag_ramps:
         return [], 0
@@ -2258,6 +2260,56 @@ def _check_diag_ramps(G, json_diag_ramps):
                             out.append(nid[(gi, gj, k)])
         return out
 
+    def _rect_nodes(rx0, ry0, rx1, ry1, z_target, tol=float(STEP)):
+        i0 = max(0, int(math.floor((rx0 - x0) / C)))
+        i1 = min(nx - 1, int(math.ceil((rx1 - x0) / C)))
+        j0 = max(0, int(math.floor((ry0 - y0) / C)))
+        j1 = min(ny - 1, int(math.ceil((ry1 - y0) / C)))
+        out = []
+        for gi in range(i0, i1 + 1):
+            for gj in range(j0, j1 + 1):
+                fl = colof.get((gi, gj))
+                if not fl:
+                    continue
+                cx, cy = cxy(gi, gj)
+                if rx0 - 1e-6 <= cx <= rx1 + 1e-6 and ry0 - 1e-6 <= cy <= ry1 + 1e-6:
+                    for k, f in enumerate(fl):
+                        if abs(f - z_target) <= tol:
+                            out.append(nid[(gi, gj, k)])
+        return out
+
+    def _apron_legs(ex, ey, ox, oy, lx, ly, hw):
+        p_a = (ex - lx * hw, ey - ly * hw)
+        p_b = (ex + lx * hw, ey + ly * hw)
+        x_lo, x_hi = min(p_a[0], p_b[0]), max(p_a[0], p_b[0])
+        y_lo, y_hi = min(p_a[1], p_b[1]), max(p_a[1], p_b[1])
+        sx = 1.0 if ox > 0 else -1.0
+        sy = 1.0 if oy > 0 else -1.0
+        cx_edge = x_hi if sx > 0 else x_lo
+        cy_edge = y_hi if sy > 0 else y_lo
+        return (
+            ('x', cx_edge, sx, y_lo, y_hi),
+            ('y', cy_edge, sy, x_lo, x_hi),
+        )
+
+    def _sample_edge_support(pts, ze):
+        gap_n = blk_n = 0
+        for px, py in pts:
+            blocked = any(
+                _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, px, py, ze + dz)
+                for dz in (20.0, 38.0, 54.0)
+            )
+            if blocked:
+                blk_n += 1
+                continue
+            supported = any(
+                _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, px, py, ze - dz)
+                for dz in (2.0, 10.0, 18.0)
+            )
+            if not supported:
+                gap_n += 1
+        return blk_n, gap_n
+
     issues = []
     checked = 0
     for entry in json_diag_ramps:
@@ -2265,6 +2317,7 @@ def _check_diag_ramps(G, json_diag_ramps):
             continue
         ax0, ay0, ax1, ay1, width, z0, z1 = map(float, entry[:7])
         gap_ok = bool(entry[9]) if len(entry) >= 10 else False
+        apron = entry[10] if len(entry) >= 11 else None
         dx, dy = ax1 - ax0, ay1 - ay0
         L = math.hypot(dx, dy)
         if L <= 1e-6 or width <= 0.0:
@@ -2273,40 +2326,77 @@ def _check_diag_ramps(G, json_diag_ramps):
         fx, fy = dx / L, dy / L
         lx, ly = -fy, fx
         hw = width / 2.0
+        non_axial = abs(fx) > 1e-6 and abs(fy) > 1e-6
+        apron_foot = apron in (True, 'foot', 'both') and non_axial
+        apron_head = apron in (True, 'head', 'both') and non_axial
         span = max(0.0, hw - 16.0)
         n_s = max(3, int(round(2.0 * span / 16.0)) + 1) if span > 0.0 else 1
         us = [0.0] if n_s == 1 else [-span + 2.0 * span * k / (n_s - 1) for k in range(n_s)]
         reasons = []
-        for end_name, t_s, ze in (('foot', -6.0, z0), ('head', L + 6.0, z1)):
-            gap_n = blk_n = 0
-            for u in us:
-                px = ax0 + fx * t_s + lx * u
-                py = ay0 + fy * t_s + ly * u
-                blocked = any(
-                    _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, px, py, ze + dz)
-                    for dz in (20.0, 38.0, 54.0)
-                )
-                if blocked:
-                    blk_n += 1
-                    continue
-                supported = any(
-                    _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, px, py, ze - dz)
-                    for dz in (2.0, 10.0, 18.0)
-                )
-                if not supported:
-                    gap_n += 1
-            if blk_n:
-                reasons.append(f'{end_name} blocked at z={ze:g} ({blk_n}/{n_s} samples)')
-            if gap_n and not gap_ok:
-                reasons.append(f'{end_name} unsupported/gap at z={ze:g} ({gap_n}/{n_s} samples)')
+        end_specs = (
+            ('foot', -6.0, z0, apron_foot, ax0, ay0, -fx, -fy),
+            ('head', L + 6.0, z1, apron_head, ax1, ay1, fx, fy),
+        )
+        for end_name, t_s, ze, has_apron, ex, ey, ox, oy in end_specs:
+            if not has_apron:
+                pts = [(ax0 + fx * t_s + lx * u, ay0 + fy * t_s + ly * u) for u in us]
+                blk_n, gap_n = _sample_edge_support(pts, ze)
+                if blk_n:
+                    reasons.append(f'{end_name} blocked at z={ze:g} ({blk_n}/{n_s} samples)')
+                if gap_n and not gap_ok:
+                    reasons.append(f'{end_name} unsupported/gap at z={ze:g} ({gap_n}/{n_s} samples)')
+            else:
+                leg_clean = False
+                leg_errs = []
+                for axis, edge_c, sgn, s_lo, s_hi in _apron_legs(ex, ey, ox, oy, lx, ly, hw):
+                    pad = min(16.0, 0.25 * (s_hi - s_lo))
+                    lo_s, hi_s = s_lo + pad, s_hi - pad
+                    n_l = max(3, int(round((hi_s - lo_s) / 16.0)) + 1) if hi_s > lo_s else 1
+                    vals = [0.5 * (s_lo + s_hi)] if n_l == 1 else [lo_s + (hi_s - lo_s) * k / (n_l - 1) for k in range(n_l)]
+                    if axis == 'x':
+                        pts = [(edge_c + sgn * 6.0, v) for v in vals]
+                    else:
+                        pts = [(v, edge_c + sgn * 6.0) for v in vals]
+                    blk_n, gap_n = _sample_edge_support(pts, ze)
+                    if blk_n == 0 and (gap_n == 0 or gap_ok):
+                        leg_clean = True
+                        break
+                    parts = []
+                    if blk_n:
+                        parts.append(f'blocked {blk_n}/{n_l}')
+                    if gap_n and not gap_ok:
+                        parts.append(f'gap {gap_n}/{n_l}')
+                    leg_errs.append(f'{axis}-leg ' + '+'.join(parts))
+                if not leg_clean:
+                    reasons.append(
+                        f'{end_name} apron legs unsupported/blocked at z={ze:g} (' + '; '.join(leg_errs) + ')'
+                    )
 
         up_dist = down_dist = None
-        max_dist = 2.0 * (L + 64.0)
+        apron_extra = (0.5 * width if apron_foot else 0.0) + (0.5 * width if apron_head else 0.0)
+        max_dist = 2.0 * (L + 64.0 + apron_extra)
         if not gap_ok:
-            # Sample strictly beyond the 16u hull-1 overhang of the ramp itself so a node
-            # overhanging the ramp edge cannot mask a jump-gap to the landing deck.
-            foot_nodes = _strip_nodes(ax0, ay0, fx, fy, lx, ly, hw, -40.0, -16.0, z0)
-            head_nodes = _strip_nodes(ax0, ay0, fx, fy, lx, ly, hw, L + 16.0, L + 40.0, z1)
+            # Sample strictly beyond the 16u hull-1 overhang of the ramp (or apron outer legs) so
+            # a node overhanging the ramp/apron edge cannot mask a jump-gap to the landing deck.
+            def _apron_landing_nodes(ex, ey, ox, oy, ze):
+                nodes_out = []
+                for axis, edge_c, sgn, s_lo, s_hi in _apron_legs(ex, ey, ox, oy, lx, ly, hw):
+                    if axis == 'x':
+                        rx0, rx1 = (edge_c + 16.0, edge_c + 40.0) if sgn > 0 else (edge_c - 40.0, edge_c - 16.0)
+                        nodes_out.extend(_rect_nodes(rx0, s_lo, rx1, s_hi, ze))
+                    else:
+                        ry0, ry1 = (edge_c + 16.0, edge_c + 40.0) if sgn > 0 else (edge_c - 40.0, edge_c - 16.0)
+                        nodes_out.extend(_rect_nodes(s_lo, ry0, s_hi, ry1, ze))
+                return list(dict.fromkeys(nodes_out))
+
+            foot_nodes = (
+                _apron_landing_nodes(ax0, ay0, -fx, -fy, z0)
+                if apron_foot else _strip_nodes(ax0, ay0, fx, fy, lx, ly, hw, -40.0, -16.0, z0)
+            )
+            head_nodes = (
+                _apron_landing_nodes(ax1, ay1, fx, fy, z1)
+                if apron_head else _strip_nodes(ax0, ay0, fx, fy, lx, ly, hw, L + 16.0, L + 40.0, z1)
+            )
             if not foot_nodes:
                 reasons.append(f'no walkable floor at foot (z={z0:g})')
             if not head_nodes:
@@ -2332,6 +2422,7 @@ def _check_diag_ramps(G, json_diag_ramps):
                 z1=round(z1, 1) + 0.0,
                 length=round(L, 1) + 0.0,
                 gap_ok=gap_ok,
+                apron=apron,
                 max_dist=round(max_dist, 1) + 0.0,
                 up_dist=None if up_dist is None else round(up_dist, 1) + 0.0,
                 down_dist=None if down_dist is None else round(down_dist, 1) + 0.0,

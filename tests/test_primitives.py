@@ -393,9 +393,30 @@ spawn(320, -320, 192, 135, 'hi', sym=False)
             self.assertEqual(chk['prism_separation'], [], chk['prism_separation'])
             self.assertEqual(chk['problems'], [], chk['problems'])
             self.assertIn('diag ramps: all 1 continuous', buf.getvalue())
+            self.assertEqual(data['diag_ramps'][0][10], 'head')
             bridge_tris = [p for p in data['prisms'] if p[3] == 'bridge' and len(p[0]) == 3]
             self.assertEqual(len(bridge_tris), 1)
             self.assertEqual((bridge_tris[0][1], bridge_tris[0][2]), (176, 192))
+
+        # 2b. apron='head' with decks moved 48u out (to 336, leaving a 40u slit past the apron's
+        #     outer legs at 295.6): check.py must still flag the apron-to-deck gap!
+        slit_layout = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((-512, 64, -64, 512), BOT, 160, None, sym=False)
+fill((336, -512, 512, -64), BOT, 192, None, sym=False)
+fill((64, -512, 512, -336), BOT, 192, None, sym=False)
+diag_ramp(-96, 96, 256, -256, 112, 160, 192, thick=16, sym=False, apron='head')
+spawn(-224, 224, 160, 315, 'lo', sym=False)
+spawn(448, -448, 192, 135, 'hi', sym=False)
+"""
+        ns_slit = _load_template('none', layout_src=slit_layout, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns_slit, td)
+            chk = check.check_map(data, quiet=True)
+            self.assertTrue(
+                any('diag_ramp head' in s and 'neither apron leg meets floor' in s for s in chk['diag_ramps']),
+                chk['diag_ramps'],
+            )
 
         # 3. gap_ok=True: opts out of gap failure while solid blocks are still flagged
         ns_ok = _load_template('none', layout_src=base_layout.format(extra=', gap_ok=True'), items_src='')
@@ -415,11 +436,12 @@ spawn(320, -320, 192, 135, 'hi', sym=False)
             self.assertTrue(any('diag_ramp foot' in s and 'blocked' in s for s in chk['diag_ramps']), chk['diag_ramps'])
 
     def test_diag_ramp_foot_gap_apron_both_30deg_and_symmetry(self):
-        # 1. Foot gap on elevated oblique ramp is flagged; apron='both' fixes both ends at 30 deg
+        # 1. Foot & head gaps on an elevated 30-deg ramp are flagged; apron='both' / True joins
+        #    orthogonal decks that reach the apron bounding boxes cleanly (single-leg join passes).
         layout_foot_gap = """
 carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
-fill((-512, -512, -160, -64), BOT, 96, None, sym=False)
-fill((160, 64, 512, 512), BOT, 160, None, sym=False)
+fill((-512, -512, -144, 0), BOT, 96, None, sym=False)
+fill((144, 32, 512, 512), BOT, 160, None, sym=False)
 diag_ramp(-128, -64, 128, 84, 96, 96, 160, thick=16, sym=False{extra})
 spawn(-320, -256, 96, 30, 'lo', sym=False)
 spawn(320, 256, 160, 210, 'hi', sym=False)
@@ -437,6 +459,7 @@ spawn(320, 256, 160, 210, 'hi', sym=False)
                 mp, _, data = _build_and_dump(ns_fix, td)
                 _, warnings, _ = _parse_map_clean(mp)
                 self.assertEqual(warnings, [])
+                self.assertEqual(data['diag_ramps'][0][10], 'both')
                 chk = check.check_map(data, quiet=True)
                 self.assertEqual(chk['diag_ramps'], [], f'{apron_arg}: {chk["diag_ramps"]}')
                 self.assertEqual(chk['stair_feet'], [], f'{apron_arg}: {chk["stair_feet"]}')
