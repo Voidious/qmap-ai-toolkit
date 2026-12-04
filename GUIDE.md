@@ -231,8 +231,8 @@ trade-offs* below) are welcome as long as the layout still plays cleanly.
    distinct identity (pacing, sightlines, vertical rhythm, intentional metric trade-offs, or mood)
    and what classic (if any) it riffs on so the human can choose purely on preference.
 
-**Skeletons worth exploring** (advisory ideas to remix or combine — revisiting a gallery archetype
-with a fresh elevation plan or twist is fine too):
+**Skeletons worth exploring** *(seeds, not a menu — invent new forms, combine ideas, or revisit a
+gallery archetype with a fresh elevation plan rather than picking the first three bullets)*:
 * **Twin-hub dumbbell / figure-8:** two distinct arenas joined by staggered multi-level connectors
   or two loops sharing a junction — no single dominant center room.
 * **Terraced canyon / stepped hillside:** a directional elevation cascade across 4–6 broad
@@ -544,8 +544,8 @@ shape leaves a huge amount of fun CTF design space unexplored.
   central canyon or hall (grapple-climbable when hook is on), or **staggered mid bridges and
   underpasses** where carriers can dip into a central fight and peel back out onto a sheltered
   flank.
-* **Explore varied CTF topologies** *(advisory shapes — don't pitch three copies of the same
-  3-lane skeleton)*:
+* **Explore varied CTF topologies** *(seeds, not a menu — invent or hybridize shapes freely rather
+  than mechanically picking from the list)*:
   - **Central arena + baffled flank(s):** a bold contested mid room or canyon with cross-links into
     it, paired with one or two visually baffled outer wings or an underpass so a mid camper still
     cannot lock down every run.
