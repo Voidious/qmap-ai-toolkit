@@ -531,10 +531,11 @@ rotations. Notice that among the ten classic Threewave CTF maps profiled in
 [`gallery/GALLERY.md`](gallery/GALLERY.md)), `ctf2m1` (*McKinley Station*) is the **only** one that
 reports 3 walk LOS-independent midfield routes (`6,220u` / `7,188u` `1.16×` / `9,313u` `1.50×`,
 `1,154u` lateral and `492u` vertical separation; grapple `14.4s` / `16.3s` `1.14×` / `20.5s`
-`1.43×`). The other nine — including beloved classics like `ctf1` (*McKinley Base*, wide N/S kiting
-loops around a big mid room) and `ctf5` (*Da Ancient War Grounds*, three-tier central chasm) —
-report `1` on walk (with `ctf2m3` splitting to `2` with grapple). Treating `ctf2m1`'s 3-tube split
-as the only valid shape leaves a huge amount of fun CTF design space unexplored.
+`1.43×`). Eight of the other nine — including beloved classics like `ctf1` (*McKinley Base*, wide
+N/S kiting loops around a big mid room) and `ctf5` (*Da Ancient War Grounds*, three-tier central
+chasm) — report `1` on walk (with `ctf2m3` splitting to `2` with grapple), while `ctf2` (*The Kiln*)
+is walk-disconnected in the static hull model. Treating `ctf2m1`'s 3-tube split as the only valid
+shape leaves a huge amount of fun CTF design space unexplored.
 
 * **Allow lively mid-map cross-connections — including into a big central arena.** You can have
   visually isolated bypasses *and* dynamic mid switching at the same time: **Z-baffled shoulder
