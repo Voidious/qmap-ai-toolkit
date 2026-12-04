@@ -172,23 +172,45 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
 
 ## 3. Design: fresh takes on classics
 
-**What went wrong once.** Three maps in a row (Relay, Cistern, Lyceum) came out with the same
-skeleton: a central hall at floor level, a broad stair up to a balcony strip along the north
-edge, a sunken band along the south, a tall room in the west. Nobody chose it. Each map was
-started by copying the previous map's files, the copied layout and heights became the default,
-and the demo finding "hub + satellite rooms" read as a recipe that confirmed the habit. The
-textures differed; the maps still felt alike. The group noticed before the builder did.
+**Hard invariants vs. advisory design guidance.** Keep these two categories separate:
+* **Hard mechanical invariants** (non-negotiable): every mechanical defect
+  [section 5](#5-checks--run-them-every-build) flags (qbsp leaks, mutual spawn LOS, spawn/item
+  connectivity, unintended unreached floor, traps, empty blind pockets, floating structural solids,
+  prism separation, narrow passages, stair/ramp walkability, 16-unit slots, item margins), plus
+  hook-off traversability in CTF and audited visual-pass collision (`collide_cmp.py`).
+* **Everything else in this section is advisory**: layout archetypes, route topologies, landmark
+  habits, and reference metric ranges are calibrated starting points — not rigid rules or a
+  conservative checklist. Bend, remix, or deliberately trade off individual targets whenever a
+  clear spatial idea calls for it.
+
+**What went wrong once (and newer habits to watch for).** Three early maps in a row (Relay,
+Cistern, Lyceum) came out with the same skeleton: a central hall at floor level, a broad stair up
+to a balcony strip along the north edge, a sunken band along the south, a tall room in the west.
+Nobody chose it — starting each map by copying the previous one turned that layout into an
+accidental default. Even when building from scratch, two subtler defaults now creep in when design
+guidance is read too conservatively:
+* **In Clan Arena / DM / TDM:** a *ring of rooms around a bridged central hall* (such as Agora,
+  Helix, and several subsequent builds). It is a great archetype — which is why players keep
+  picking it — and it effortlessly hits every verticality and sightline metric at once, so agents
+  default to it too often. Keep it in the vocabulary, not as the default skeleton: across 3 pitched
+  concepts, use a ring-around-center form in **at most one** option and push the other two into
+  genuinely different spatial forms.
+* **In CTF:** *three completely sealed parallel lanes with cross-connections only near each base*.
+  Solid, but formulaic when repeated every map; see *CTF layout & route structure* below for richer
+  topologies and mid-map cross-connections.
 
 **What "fresh" means — and what it doesn't.** Freshness lives in designing deliberately from
 scratch — how the spaces connect, where the levels sit, how routes loop, and each room's visual
-and architectural identity — rather than sleepwalking into a copy-pasted template. It does **not**
-mean banning proven building blocks *or* broad layout archetypes (hub + satellites, central court,
-cruciform hall, twin forts, multi-arc loop) just because an earlier map in `gallery/GALLERY.md`
-used one. Hubs, balconies, loops, broad stairs, high ground with two ways up, low routes with
-cover, and contested powerup rooms are the vocabulary of every good map, and two maps sharing a
-broad form can play completely differently once their elevations, sightlines, and focal spaces
-differ. Chasing novelty for its own sake leads straight to wacky, unplayable design. Aim for *a
-fresh take on a classic form*, not for something no one has seen.
+and architectural identity — rather than sleepwalking into a copy-pasted template or the safest
+metric-pleasing archetype. It does **not** mean banning proven building blocks *or* broad layout
+archetypes (hub + satellites, central court, cruciform hall, twin forts, multi-arc loop) just
+because an earlier map in `gallery/GALLERY.md` used one. Hubs, balconies, loops, broad stairs,
+high ground with two ways up, low routes with cover, and contested powerup rooms are the vocabulary
+of every good map, and two maps sharing a broad form can play completely differently once their
+elevations, sightlines, and focal spaces differ. At the same time, don't play it so safe that
+every concept looks like a minor variation on the same proven formula: creative risks, unfamiliar
+spatial forms, and deliberate metric trade-offs (see *Reference variance & deliberate metric
+trade-offs* below) are welcome as long as the layout still plays cleanly.
 
 **The concept step:**
 1. Skim the gallery (`gallery/GALLERY.md`) as reference for what has worked well (and its height
@@ -196,23 +218,39 @@ fresh take on a classic form*, not for something no one has seen.
 2. Sketch **three** candidates that genuinely differ *in skeleton* **from each other** — not
    minor variations of one room plan. (If the human already brought a specific layout or wants to
    co-design hands-on, sketch and refine that concept in plan and section instead of forcing
-   unrelated alternatives.) Revisiting a broad form seen in the gallery with a fresh elevation
-   plan, loop structure, or twist is fine; what to avoid is accidentally repeating an earlier
-   map's room-by-room layout out of habit. Ask: where is the high ground, where is the low ground,
-   how many loops, what is the middle (a hall? solid? a courtyard? a bridge?), where do players
-   meet first?
+   unrelated alternatives.) Avoid repeating an earlier map's room-by-room layout out of habit or
+   falling back on the default habits noted above. Ask: where is the high ground, where is the low
+   ground, how many loops, what is the middle (a hall? solid? a courtyard? a canyon? a shaft? no
+   center room at all?), where do players meet first, and what deliberate twist or metric trade-off
+   gives each concept its own feel?
 3. Measure before drawing conclusions: route lengths (`routes.py` on a quick blockout, or grid
    distance on the sketch), likely longest sightlines.
 4. Present all three as **equally viable choices** — do not label one "Recommended" or "(Default)"
    unless the human asks for a pick. For each option, summarize in a line or two what gives it a
-   distinct identity (pacing, sightlines, vertical rhythm, or mood) and what classic (if any) it
-   riffs on so the human can choose purely on preference.
+   distinct identity (pacing, sightlines, vertical rhythm, intentional metric trade-offs, or mood)
+   and what classic (if any) it riffs on so the human can choose purely on preference.
 
-**Other skeletons worth exploring** (ideas, not prescriptions — revisiting a gallery archetype
-with a fresh elevation plan or twist is fine too): a figure-8 (two loops sharing a courtyard); two
-hubs joined by parallel routes; a ring of rooms round an open court; one huge room broken by
-structure; a vertical map (a tower, a shaft with rooms opening off it at many heights); diagonal
-halls or octagonal rooms (buildable since v3). Strata did two full levels stacked.
+**Skeletons worth exploring** *(seeds, not a menu — invent new forms, combine ideas, or revisit a
+gallery archetype with a fresh elevation plan rather than picking the first three bullets)*:
+* **Twin-hub dumbbell / figure-8:** two distinct arenas joined by staggered multi-level connectors
+  or two loops sharing a junction — no single dominant center room.
+* **Terraced canyon / stepped hillside:** a directional elevation cascade across 4–6 broad
+  terraces, ledges, and underpasses with light stacking (like `bravado` or `spinev2`), trading low
+  `stacked_share` for crisp tiered sightlines and dramatic silhouette.
+* **Vertical tower / shaft:** a tight footprint wrapped around a multi-storey atrium, well, or
+  spiral core with combat rooms opening off at staggered heights and drops, lifts, or teleporters
+  linking tiers.
+* **Three-wing cloverleaf / tri-node loop:** three distinct combat spaces arranged in a triangle or
+  offset Y with overlapping upper and lower bypasses — no central arena at all.
+* **Split street / fortress trench network:** an exterior courtyard, canal, or sunken lane flanked
+  by asymmetrical buildings, rooftops, and tight interior cut-throughs (closer to `dm3`, `e1m2`, or
+  `ultrav`'s compartmentalized fights than a concentric ring).
+* **One great hall broken by bold structure:** a cathedral, foundry, or cavern split by angled
+  piers, suspended decks, and undercrofts (like Crucible) rather than perimeter satellite rooms.
+* **Ring of rooms round an open court / bridged hub:** perimeter galleries and combat rooms circling
+  a central court or bridged atrium (such as Agora).
+* **Diagonal, octagonal, or stacked-slab twists:** angled halls, `rotunda` chambers, or linked
+  stacked decks (Strata's light wells).
 
 **Starting from a copy anchors you.** Start a new map's layout from `template/` (an empty demo) —
 not by copying the previous map's room coordinates. Reuse techniques and custom primitives freely
@@ -237,13 +275,13 @@ and which way they are facing* in under half a second — before reading a textu
 item. Uniform medium-bright lighting plus the same `kickplate / wall / glowing strip / cornice`
 banding in every room makes even distinct floor plans blur together on first sight.
 
-Give every major combat space at least **two** unmistakable differentiators from its neighbors:
+Aim to give each major combat space a couple of unmistakable differentiators from its neighbors:
 
 1. **Ceiling profile and upper-frame silhouette.** Players read the ceiling line in peripheral
    vision on frame one. Contrast a tall flat central hall with a `barrel_vault`, a pitched
    `gable_ceil` with overhead `truss` bays, an open `oculus` or `sky=True` courtyard, a sloped
-   side alcove (`sloped_ceil`), or a 12-sided `rotunda`. Don't cap every room at the same flat
-   height.
+   side alcove (`sloped_ceil`), or a 12-sided `rotunda`, rather than capping every room at the same
+   flat height.
 2. **Wall grammar and structural rhythm.** Don't default every room into horizontal neon strips.
    Set `WALL_GRAMMAR` or per-room `ZONE_GRAMMAR` / `carve(..., grammar=...)` in `template/` to
    match each space's architecture: `'ashlar'` (clean stonework with plinth and cornice, no glowing
@@ -345,13 +383,49 @@ them. What counts is how often a route climbs or drops and what you see above an
 how many storeys there are. Its light wells (holes in the slab you can look through, drop down and
 hook back up) were the feature the group singled out.
 
-**Targets.** `build.sh` runs `vprofile.py --check --targets` (`VPROFILE=0` skips it). For larger
-multi-player or 4v4 TDM maps, run `vprofile.py map.bsp --targets --ref large` to compare against
-the ten larger classics instead of the five compact duel classics. Treat both reference tables as
-**diagnostics and comparisons, not release gates or proof of gameplay quality** — report where a
-map sits, and never add token teleporters or move good items solely to push a metric across a
-threshold. In particular, Clan Arena plays without item incentives, so item-route height cannot
-validate CA circulation on its own.
+**Targets.** `build.sh` runs `vprofile.py --check --targets` (`VPROFILE=0` skips it) using the
+default `--ref duel` table — so its `LOW` / `HIGH` labels mean little on 8–12p CA, 4v4 TDM, or CTF
+maps (run `vprofile.py map.bsp --targets --ref large` to compare larger maps against the ten larger
+classics instead). Treat both reference tables as **diagnostics and comparisons, not release gates,
+proof of gameplay quality, or a 9/9 checklist** — report where a map sits, and never add token
+teleporters or move good items solely to push a metric across a threshold. In particular, Clan Arena
+plays without item incentives, so item-route height cannot validate CA circulation on its own.
+
+**Reference variance & deliberate metric trade-offs.** Keep in mind how `--targets` bands are built:
+each row is simply the **min–max of a small sample** (5 compact classics for `--ref duel`, 10 larger
+classics for `--ref large`). On a 5-map sample, one classic often sets a tight boundary — for
+example, `dapak12` defines the low/worse edge of **5 of the 9** duel bands, and duel `stacked_share`
+happens to cluster at `0.19–0.21` (so a `0.18` prints `LOW` despite sitting right next to the
+classics). Across `gallery/profiles/profiles.json`, `large_refs.json`, and `ctf_refs.json`, beloved
+classics routinely trade off individual measures for a clear spatial identity:
+* **5 compact duel classics:** `dapak12` sets the low/worse edge on 5 metrics (`eff_levels 3.88`,
+  `dominant_level 0.41`, `overlook_share 0.46`, `cross_level_sight 0.31`, `route_vert_per_1000
+  251`) while leaning on **5 teleporters** and tight tiered loops; `ztndm3` sits low on
+  `angled_walls` (`0.03`, nearly orthogonal) and `teleporters` (`2`) while leading on `eff_levels`
+  (`5.15`); `naked3` spikes far above the rest on `route_vert_per_1000` (`551` vs. `251–304`).
+* **10 larger classics:** spreads across the pool are wide by design — `stacked_share` spans
+  `0.07–0.27` (**3.9×** — `bravado` and `spinev2` feel vertical through open terraces with almost no
+  stacking), `overlook_share` spans `0.25–0.66` (**2.6×** — `ultrav` and `e2m2tdm` trade wide
+  sightlines for tighter compartmentalized fights), `cross_level_sight` spans `0.17–0.47` (**2.8×**),
+  `eff_levels` spans `4.30–8.98` (**2.1×**), `route_level_pairs` dips to `0.75` on `spinev2`, and
+  `angled_walls` spans `0.03–0.30` (**10×**).
+* **Playable Threewave CTF classics vs. `large_refs`:** among the four well-regarded playable
+  full-scale classics (`ctf1`, `ctf5`, `ctf2m1`, `ctf2m3`), **3 of 4** (`ctf1`, `ctf5`, `ctf2m3`)
+  fall on the low/worse side of `large_refs` on **1–3 metrics** (`ctf5` and `ctf2m3` sit at
+  `dominant_level 0.51`; `ctf1` has `angled_walls 0.0` and `teleporters 1`; `ctf2m3` has
+  `eff_levels 3.70` and `cross_level_sight 0.15`), while `ctf2m1` itself sits above `large_refs` on
+  `stacked_share` (`0.34`) and `teleporters` (`12`).
+
+**Use that freedom deliberately.** You do not need 9/9 `ok` / `ok+` verdicts to ship a great map.
+Compromising on one metric — or a small number of them — is often *how* a layout achieves a
+distinct feel: e.g., going low on `stacked_share` (`0.05–0.12`) for an open terraced hillside,
+lower on `overlook_share` / `cross_level_sight` for a tight close-quarters fortress, slightly
+higher or lower on `eff_levels` to sharpen a two-tier contrast or a towering vertical shaft, fewer
+teleporters (`0–1`) on a compact ramp-and-drop arena, or near-orthogonal masonry (`angled_walls`
+near `0.03`) when the architecture wants clean classical lines. Stay broadly grounded across most
+metrics, and when a concept intentionally leans high or low on 1–2 of them, **say so explicitly**
+(what the trade-off buys in play) instead of contorting the geometry to erase a `LOW` or `HIGH`
+label.
 
 **Give high ground a spatial counter.** Verticality works best when an upper advantage has a local
 answer built into the fighting space: a short turn out of sight, a sheltered route passing
@@ -359,19 +433,21 @@ underneath, a second approach from another angle, or a drop that trades height f
 interception. Design a few concrete combat situations (attack, retreat, pursuit, counter) in plan
 and section rather than chasing height statistics in the abstract.
 
-**Techniques the classics use:**
-1. **Put the items at different heights** so every item-to-item run climbs or drops. Key items
-   on their own levels, with two ways up to each (one fast and exposed, one slow and covered).
+**Techniques the classics use** *(mix and match to fit the concept — no map needs all six)*:
+1. **Put the items at different heights** so item-to-item runs climb or drop. Key items on their
+   own levels, with two ways up to each (one fast and exposed, one slow and covered).
 2. **Many medium levels, not two slabs.** Steps of 48–128 between floors: terraces, ledges,
-   sunken pits, raised walkways inside a room. Break the biggest level up.
-3. **Overlooks everywhere.** Balconies, windows, holes in floors, low walls and railings: from
-   most of the floor you should see floor below you, and be seen from above.
+   sunken pits, raised walkways inside a room to break up any single dominant flat slab.
+3. **Vertical sightlines where the space wants them.** Balconies, windows, holes in floors, low
+   walls and railings let players read fights above and below them (or trade wide overlooks for
+   tighter compartmentalized rooms when the concept calls for closer ambush pacing).
 4. **Links inside rooms, not only between them.** Ramps and broad stairs within a room; drops
    (one-way down, cheap and fun); jump-ups to ledges (≤ 44 standing, more with a run); pads.
-5. **Teleporters** as vertical links where the mode suits (2–5 in the classics).
-6. **Non-box architecture** breaks the procedural grid read: chamfered corners, diagonal walls,
-   diagonal ramps, curved walls/rotundas, circular columns, arched doorways, sloped/gabled/vaulted
-   ceilings, overhead trusses, and tapered buttresses.
+5. **Teleporters** as vertical links where the mode suits (2–5 in the compact classics, 2–7 in the
+   larger classics, 0–12 in the CTF set).
+6. **Non-box architecture** breaks the procedural grid read when the architecture benefits from it:
+   chamfered corners, diagonal walls, diagonal ramps, curved walls/rotundas, circular columns,
+   arched doorways, sloped/gabled/vaulted ceilings, overhead trusses, and tapered buttresses.
 
 **Section first.** Sketch a concept in section before the plan, and check every blockout with
 `section.py` (side-on slices) and `iso.py` (an isometric cutaway per level); `gallery/profiles/`
@@ -439,57 +515,83 @@ do not move good resources simply to maximize a height statistic.
 
 ### CTF layout & route structure
 
-**Don't funnel every route through one open center.** A frequent first-layout failure in CTF is
-putting both bases on opposite sides of a single open central hall or courtyard — even with
-multiple bridges, pillars, or ramps inside it, **one mid defender has line of sight on every
-crossing** (classic `ctf8` Strongbox is the textbook example: two spatially distinct paths across
-mid, yet one central vantage sees both).
+**Core CTF goals — not one fixed floor plan.** Good CTF maps give attackers and flag carriers
+meaningful route choices, prevent a single mid defender from effortlessly watching or spamming
+every crossing (`ctf8` Strongbox is the classic cautionary case: two physical paths across an open
+central court, yet one central vantage sees both), keep flags out of mutual and central-mid LOS
+(`flags_mutual_los = false`, `mid_sees_flag = false`), and play cleanly with both hook off and hook
+on. Many different layouts satisfy those criteria.
 
-* **Build 2–3 genuinely distinct flag-to-flag routes, with at least one visually isolated bypass.**
-  Give attackers and carriers a route that is walled off from the central room — an outer wing or
-  arc, a covered side tunnel, or an enclosed underpass — so a single standing defender in mid
-  cannot watch or spam every flag run at once. Among the ten established Threewave CTF maps
-  profiled in [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json) (table in
-  [`gallery/GALLERY.md`](gallery/GALLERY.md)), `ctf2m1` (*McKinley Station*) is the clear
-  route-topology standout: **3 LOS-independent midfield routes** on both walk (`6,220u` / `7,188u`
-  `1.16×` / `9,313u` `1.50×`, `1,154u` lateral and `492u` vertical separation) and grapple hook
-  (`14.4s` / `16.3s` `1.14×` / `20.5s` `1.43×` model times), with no single sampled mid vantage
-  cutting all routes.
+**Route independence does not mean sealed tubes.** Three mostly separate parallel routes with
+cross-connections only near each base is a solid default, **but repeating it every map makes CTF
+formulaic** — and sealing lanes across all of midfield starves mid-run jukes and defender
+rotations. Notice that among the ten classic Threewave CTF maps profiled in
+[`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json) (table in
+[`gallery/GALLERY.md`](gallery/GALLERY.md)), `ctf2m1` (*McKinley Station*) is the **only** one that
+reports 3 walk LOS-independent midfield routes (`6,220u` / `7,188u` `1.16×` / `9,313u` `1.50×`,
+`1,154u` lateral and `492u` vertical separation; grapple `14.4s` / `16.3s` `1.14×` / `20.5s`
+`1.43×`). Eight of the other nine — including beloved classics like `ctf1` (*McKinley Base*, wide
+N/S kiting loops around a big mid room) and `ctf5` (*Da Ancient War Grounds*, three-tier central
+chasm) — report `1` on walk (with `ctf2m3` splitting to `2` with grapple), while `ctf2` (*The Kiln*)
+is only one-way connected on foot in the static hull model. Treating `ctf2m1`'s 3-tube split as the
+only valid shape leaves a huge amount of fun CTF design space unexplored.
+
+* **Allow lively mid-map cross-connections — including into a big central arena.** You can have
+  visually isolated bypasses *and* dynamic mid switching at the same time: **Z-baffled shoulder
+  connectors** (offset doors or dogleg stairs that let players cross between side wings and center
+  without leaking long sightlines), **one-way sally drops** from upper flank balconies into a
+  central canyon or hall (grapple-climbable when hook is on), or **staggered mid bridges and
+  underpasses** where carriers can dip into a central fight and peel back out onto a sheltered
+  flank.
+* **Explore varied CTF topologies** *(seeds, not a menu — invent or hybridize shapes freely rather
+  than mechanically picking from the list)*:
+  - **Central arena + baffled flank(s):** a bold contested mid room or canyon with cross-links into
+    it, paired with one or two visually baffled outer wings or an underpass so a mid camper still
+    cannot lock down every run.
+  - **Two-route vertical/asymmetric split:** two genuinely distinct major routes (for instance, a
+    high open ridge or bridge and a covered low canyon or undercroft) stitched together by mid
+    crossovers and elevation switches, rather than forcing a token third lane.
+  - **Split-core / no-center-room keep:** a solid central massif or stacked split halves with
+    braided routes weaving over, under, and around it (such as a "theta" or figure-8 core).
+  - **U-loop / horseshoe or offset bases:** bases placed side-by-side or diagonally rather than
+    strictly east–west along one axis (like `ctf2m3`), opening up looping kiting paths and unusual
+    flag approaches.
+  - **Classic 3-lane split (`ctf2m1`-style):** three parallel corridors with strong vertical and
+    lateral separation and deliberate base-to-mid transitions.
 * **Keep alternate routes competitive in length.** Aim for secondary routes around **~1.05×–1.35×**
-  the shortest flag-to-flag run (up to ~1.5× for a safer third flank like `ctf2m1`'s high north
+  the shortest flag-to-flag run (up to ~1.5× for a safer outer flank like `ctf2m1`'s high north
   wing). A 2× detour looks like a side route on a plan and gets ignored in play.
-* **Separate base-mouth exits from midfield lanes.** Multiple mid crossings lose much of their
-  value if they merge into a single doorway or corridor right outside each base — comparing
-  `ctfprofile.py`'s midfield (`0.30..0.70`) and base-to-base (`0.15..0.85`) bands flags when
-  multiple mid lanes collapse near the bases (e.g., `ctf2m1` drops from 3 midfield routes to 2
-  base-to-base), and inspecting the floor plans/route plots shows the same lesson on `ctf1`
-  (*McKinley Base*) and `ctf5` (*Da Ancient War Grounds*), where memorable midfights (`ctf1`'s
-  wide N/S kiting loops, `ctf5`'s three-tier chasm) still report 1 walk route in both bands and
-  funnel into one base-entry neck. Give
-  **both** the flag room (2–3 exits, verified visually on the plan — `ctfprofile.py`'s
-  `flag_exits` is a heuristic outward-shell estimate) **and** the base perimeter distinct connections into the
-  midfield lanes, and keep flags out of mutual LOS and out of central-mid LOS
-  (`flags_mutual_los = false`, `mid_sees_flag = false`).
+* **Give flag rooms and bases real exit options.** Multiple mid crossings lose value if every lane
+  collapses into one tiny choke right outside each flag room — comparing `ctfprofile.py`'s midfield
+  (`0.30..0.70`) and base-to-base (`0.15..0.85`) bands helps spot when mid routes merge back into a
+  single neck near the base (even `ctf2m1` drops from 3 midfield routes to 2 base-to-base, and
+  `ctf1`/`ctf5` funnel into a single base entry). Giving the flag room **2–3 exits** (verified
+  visually on the plan — `ctfprofile.py`'s `flag_exits` is a heuristic outward-shell estimate) and
+  varied base-perimeter links keeps flag escapes dynamic, though a deliberate contested mid-base
+  vestibule or tiered base court can still work when it has width, cover, and vertical options.
 * **Calibrate scale, verticality, and hook vs. walk together.** Across the playable full-scale
-  Threewave classics (`ctf1`, `ctf5`, `ctf2m1`), flag-to-flag walking runs cluster tightly at
-  **~5,900–6,700 units** (`~18.8–21.6 s` on the walk/swim/tele/lift graph; `travel_median ~2,400–3,092`),
-  while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch — an uncalibrated
-  model estimate, not demo-timed play, though its ~430–490 u/s effective pace sits near the ~460 u/s
-  solo hook pace from demos) shortens flag runs by **~1.1–1.5×** (`~13.1–16.7 s` model time) and
-  opens an additional LOS-independent crossing on `ctf2m3` (and speeds up lift-heavy `ctf2m4` from
-  `38.5 s` walk to `25.4 s`, `1.51×`). Avoid tiny straight-spine runs (`ctf3`: `2,720u` / `8.6 s` walk,
-  `6.8 s` model hook) or extreme one-way asymmetry (`ctf6`: `3.42×`). Keep real height play rather than
-  flat side tubes: the playable classics maintain `eff_levels 4.7–6.0`, `stacked_share 0.24–0.34`, and
-  `route_vert_per_1000 128–207`.
+  Threewave classics (`ctf1`, `ctf5`, `ctf2m1`), flag-to-flag walking runs cluster around
+  **~5,900–6,700 units** (`~18.8–21.6 s` on the walk/swim/tele/lift graph; `travel_median
+  ~2,400–3,092`), while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch
+  — an uncalibrated model estimate, not demo-timed play, though its ~430–490 u/s effective pace
+  sits near the ~460 u/s solo hook pace from demos) shortens flag runs by **~1.1–1.5×**
+  (`~13.1–16.7 s` model time) and opens an additional LOS-independent crossing on `ctf2m3` (and
+  speeds up lift-heavy `ctf2m4` from `38.5 s` walk to `25.4 s`, `1.51×`). Avoid tiny straight-spine
+  runs (`ctf3`: `2,720u` / `8.6 s` walk, `6.8 s` model hook) or accidental one-way asymmetry
+  (`ctf6`: `3.42×`). Aim for real height play rather than flat side tubes: `ctf1`, `ctf5`, `ctf2m1`,
+  and `ctf2m3` span `eff_levels 3.7–5.9`, `stacked_share 0.24–0.34`, and `route_vert_per_1000`
+  `128–207` — with plenty of room for intentional trade-offs on individual measures.
 * **Diagnose every CTF blockout with `qmap/ctfprofile.py`.** Run
   `python3 qmap/ctfprofile.py map.bsp --png-dir figs/` to measure walk (hook-off) and grapple
   (hook-on) flag times, LOS-independent route counts and length ratios, sampled single-vantage
   mid chokes (128-unit grid across the band, not an exhaustive proof over every 16u cell),
   flag-room exits, flag sightlines, and whether the grapple unlocks otherwise walk-disconnected
-  flags. Treat the output as a diagnostic, not a rigid gate; its movement model covers
-  walk/jump/teleporter/pad/swim, free `func_plat` lifts (matching `vprofile.py`), and solid/sky
-  grapple swings, while `func_door` brushes count as always open (optimistic for button-locked
-  doors) and triggered `func_plat` (`targetname`) or other moving brush entities are omitted.
+  flags. Treat the output as a **diagnostic, not a rigid gate** — 2 independent lanes with lively
+  baffled mid crossings can play far better than 3 isolated tubes.
+  Its movement model covers walk/jump/teleporter/pad/swim, free `func_plat` lifts (matching
+  `vprofile.py`), and solid/sky grapple swings, while `func_door` brushes count as always open
+  (optimistic for button-locked doors) and triggered `func_plat` (`targetname`) or other moving
+  brush entities are omitted.
 
 **Reachable does not mean busy.** `python3 qmap/trafficprofile.py map.bsp --mode ca --png traffic.png`
 flags predicted dead wings and overloaded route hotspots on the player-hull graph. Use `tdm`
