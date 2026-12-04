@@ -1091,7 +1091,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `template/texgen_blockout.py`; naming a blockout lava `*bk_lava` compiles as water and trips
   `collide_cmp.py` when renamed later). For custom visual passes, build water from dark-to-mid
   layered `fbm` ripples (`tex_water()` in `qmap/texgen_cistern.py`), and give lava strong contrast
-  between cooled dark crust and bright orange/yellow fullbright veins (palette `224–254`);
+  between cooled dark crust and bright orange/yellow fullbright veins (warm fullbright palette
+  indices `224–243` and `247–254`, skipping the blue/cyan fullbrights `244–246`);
   remember `*` turbulent faces tile at 64u in world space and ignore `texinfo` shifts (gotcha 25).
 * **Original look, not off-limits categories** — give each map its own synthesized textures,
   material palette, lighting mood, and room-by-room identity, and still pitch 3–4 concrete, equally
