@@ -322,6 +322,12 @@ def detail_pieces():
     reveals read as a single surface. Kickplate follows stairs up and down.
     Yields (i, j, a, b, kind, top_tex, bot_tex, faces[4]) with faces = (tex, yoff) or None."""
     air = [[_air(cols[i][j]) for j in range(NY)] for i in range(NX)]
+    # 'ceil_slope' is the stepped stand-in for sloped/gabled/vaulted ceilings (never written as
+    # brushes); the real ceiling wedge sits above the stepped Z over part of each cell, so wall
+    # faces beside it must see room air up to top_z (with nocap=True) rather than falling back to
+    # brush_text()'s ceiling texture on exposed triangular wall slivers under the slope.
+    wall_air = [[_air([(a, b, m) for a, b, m in cols[i][j] if m != 'ceil_slope']) for j in range(NY)]
+                for i in range(NX)]
     zmap = resolve_themes()
 
     def solid_at(i, j, z):
@@ -333,7 +339,10 @@ def detail_pieces():
         g = wall_grammar(th)
         cm = next((m2 for (a2, b2), m2 in mats.items() if a2 == c), None)
         fm = next((m2 for (a2, b2), m2 in mats.items() if b2 == f), None)
-        nocap = (not g['cornice']) or cm in ('bridge', 'ceil_slope') or (p, q, c) in NOCAP
+        has_slope = cm == 'ceil_slope' or any(
+            m2 == 'ceil_slope' and a2 < c and b2 > f for (a2, b2), m2 in mats.items()
+        )
+        nocap = (not g['cornice']) or cm == 'bridge' or has_slope or (p, q, c) in NOCAP
         tz = effective_trim_z(th, f, c)
         cx_, cy_ = XMIN + p * C + C / 2, YMIN + q * C + C / 2
         # Catch the first 16u cell (d=0) of every ramp, where ramp() writes no 'ramp' stand-in
@@ -372,7 +381,7 @@ def detail_pieces():
                 p, q = i + s * k * ai + di, j + s * k * aj + dj
                 if not (0 <= p < NX and 0 <= q < NY):
                     continue
-                for f2, c2 in air[p][q]:
+                for f2, c2 in wall_air[p][q]:
                     if f2 < n['c'] and c2 > n['f'] and not door_only(p, q, f2):
                         return info(p, q, f2, c2)
         return None
@@ -406,7 +415,7 @@ def detail_pieces():
                     p, q = i + di, j + dj
                     lst = []
                     if 0 <= p < NX and 0 <= q < NY:
-                        lst = [info(p, q, f, c) for f, c in air[p][q] if f < b and c > a]
+                        lst = [info(p, q, f, c) for f, c in wall_air[p][q] if f < b and c > a]
                         for n in lst:
                             if n['door'] and m is None:
                                 n['proxy'] = proxy(i, j, len(nbs), n, a, b)
@@ -530,12 +539,13 @@ def detail_pieces():
                 best = (ov, f, c)
         return info(p, q, best[1], best[2]) if best else None
 
+    ramp_tex = RAMP_TEX if 'RAMP_TEX' in globals() else {}
     for rr, axis, sg, z0, z1, bands in RAMPS:
         x0, y0, x1, y1 = rr
         mx, my = (x0 + x1) / 2, (y0 + y1) / 2
         nt = air_info(mx, my, z0, z1 + 64) or {'th': zmap[int((mx - XMIN) // C)][int((my - YMIN) // C)] or 'room'}
         th = nt['th']
-        flr = textures('wall', th, 'wall')[0]
+        flr = ramp_tex.get((rr, axis, sg, z0, z1)) or textures('wall', th, 'wall')[0]
         side = textures('ledge', th, None)[2]
         side_anchor = wall_anchor(th) % WALL_PERIOD.get(zone(th), 128)
         rise = z1 - z0
@@ -748,7 +758,7 @@ def detail_pieces():
                     u_start, su = uv_spec
                     uoff = (u_start - (ax * U[0] + ay * U[1])) / su
                     fs.append(vface(n_, (ax, ay, za), tex, U, uoff, (0, 0, -1), voff, su, 1))
-                elif kind is None and (abs(U[0]) > 0.999 or abs(U[1]) > 0.999):
+                elif (kind is None or not _own_corner(kind)) and (abs(U[0]) > 0.999 or abs(U[1]) > 0.999):
                     fs.append(sface(n_, (ax, ay, za), tex, 0, voff))
                 else:
                     fs.append(vface(n_, (ax, ay, za), tex, U, -(ax * U[0] + ay * U[1]) % 64, (0, 0, -1), voff, 1, 1))
@@ -974,6 +984,7 @@ def detail_pieces():
             fs.append(sface((1, 0, 0), (x1, y0, z0), btex, 0, anc))
         EXTRA['world' if solid else 'detail'].append('{\n' + '\n'.join(fs) + '\n}')
 
+    diag_ramp_tex = DIAG_RAMP_TEX if 'DIAG_RAMP_TEX' in globals() else {}
     for ax0, ay0, ax1, ay1, width, z0, z1, base, thick, *_ in (DIAG_RAMPS if 'DIAG_RAMPS' in globals() else []):
         dx, dy = ax1 - ax0, ay1 - ay0
         run = math.hypot(dx, dy)
@@ -983,7 +994,7 @@ def detail_pieces():
         hw = width / 2.0
         mx, my = (ax0 + ax1) / 2.0, (ay0 + ay1) / 2.0
         th = _probe_theme(mx, my, z0, z1 + 64, 'room')
-        flr = textures('wall', th, 'wall')[0]
+        flr = diag_ramp_tex.get((ax0, ay0, ax1, ay1, width, z0, z1)) or textures('wall', th, 'wall')[0]
         side = textures('ledge', th, None)[2]
         side_anc = wall_anchor(th) % WALL_PERIOD.get(zone(th), 128)
         L = math.hypot(run, rise)

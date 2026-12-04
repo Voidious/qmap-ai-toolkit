@@ -650,7 +650,7 @@ Measure our new maps the same way once the group has played them.
   that should never snag movement or block rockets (avoid `*` liquids or `sky*` on illusionary
   brushes — see gotcha 31). Substantial decorative architecture within reach (item plinths, column
   bases, statues, arch frames) may be solid when kept snag-free; see section 5.
-* **Ramps & diagonal ramps**: `ramp(rect, axis, z0, z1, rev=False)` — the floor over rect rises
+* **Ramps & diagonal ramps**: `ramp(rect, axis, z0, z1, rev=False, tex=None)` — the floor over rect rises
   from z0 to z1 along +axis (`rev`: along −axis), as one wedge brush. Rise ≤ run (45°, QW's
   walkable limit); 15–35° plays best. The grid holds a stepped stand-in (mat `'ramp'`, never
   written) so the checks see something walkable, and the ramp's foot is registered for the
@@ -659,7 +659,7 @@ Measure our new maps the same way once the group has played them.
   `strip_ramp` / strip height so they meet. When an axial ramp's lateral side faces a differently
   themed room, `_out.py` slices off a 1-unit `worldspawn` veneer with that room's bands while
   keeping the walking wedge in the minlight floor skin. **`diag_ramp(x0, y0, x1, y1, width, z0, z1,
-  base=None, thick=None, gap_ok=False, apron=None)`** generalizes ramps to arbitrary angles (from
+  base=None, thick=None, gap_ok=False, apron=None, tex=None)`** generalizes ramps to arbitrary angles (from
   low centre `(x0, y0, z0)` to high centre `(x1, y1, z1)`, Valve 220 walking surface in
   `EXTRA['skin']`, head & foot walk-continuity checks in `check.py` and `vprofile.py --check`). Pass
   `thick=` (e.g. `16` or `24`) for an elevated sloped walkway slab that players can pass underneath
@@ -668,6 +668,8 @@ Measure our new maps the same way once the group has played them.
   so an oblique ramp meets orthogonal decks that reach that bounding box without a corner jump-gap
   (both checkers pass once either outer apron leg meets a deck cleanly, so on an L-shaped corner
   make sure both decks reach the bounding box), or `gap_ok=True` for an intentional jump-gap ramp.
+  Because large geometric floor motifs can't stay aligned at both ends of a slope, pass `tex=` on
+  `ramp()` or `diag_ramp()` to give ramps a dedicated tread/stone texture when room floors are patterned.
 * **Prisms, curved walls, rotundas & circular columns**: `prism(points, z0, z1, kind=None,
   wrap_u=False, fit_u=False)` — solid on a convex footprint, points counter-clockwise from above;
   `chamfer(rect, corner, size, z0, z1)` cuts a room corner at 45° (four make an octagon);
