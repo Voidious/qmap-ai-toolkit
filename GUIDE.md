@@ -322,6 +322,38 @@ exits away from spawn bodies and give arrivals room to accelerate. Do not silenc
 or stack competing noises until the useful cue becomes unreadable. Stock platform dwell is
 three seconds; changing a key named `wait` does not change that stock QW behavior.
 
+### Water and lava (rare and purposeful)
+
+Water and lava should stay **rare and purposeful** — reach for them when they strengthen a clear
+spatial, acoustic, or visual idea, not as a new box to tick in every map.
+
+* **Gameplay water** (most natural in CTF, TDM, and larger arenas — **7 of 10** classic Threewave
+  CTF maps in [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json), including `ctf1`,
+  `ctf5`, and `ctf2m1`, use swimmable water):
+  - *Sunken flank and escape tunnels*: visually isolated bypasses that trade slower swim speed
+    (`~220 u/s`) and limited underwater combat for stealthy approach or carrier escape.
+  - *Vertical swim-up shafts*: an alternative vertical climb without a mechanical lift — make the
+    shaft at least `64×64` for clean 32×32 hull passage and keep the waterline within `≤ 32u` of the
+    exit lip so players waterjump out smoothly (`check.py` and `vprofile.py --check` both model
+    water swim-out edges, so properly lipped pools won't flag as traps).
+  - *Drop-in cushions and splash cues*: a deep pool beneath a high drop lets players bail safely
+    while broadcasting a loud splash that tips off nearby defenders — the same sound/stealth
+    trade-off as a lift or teleporter.
+  - *Underwater risk-reward*: tucking Mega Health, armour, or ammo underwater adds a deliberate
+    vulnerability window; keep spawns on dry ground (`pick_spawns*.py` skips water and hazardous
+    liquids automatically, and `check.py` flags submerged spawns).
+* **Decorative and hazard lava**:
+  - *Recessed channels, moats, and grates*: keep decorative lava clearly below walkable decks with
+    crisp kerbs, low parapets, or solid grated walkways (`fill(..., 'bridge')` over the basin) so
+    players never snag or accidentally step in during strafe fights.
+  - *Visual spectacle off the main lanes*: lava falls or glowing troughs behind arches, bars, or
+    recessed wall bays anchor a room's silhouette and colour contrast without turning primary paths
+    into instant-death traps.
+  - *Readable drop hazards*: when lava is an intentional hazard (such as under a central bridge or
+    powerup island like Crucible), make the edge unmistakable on sight and avoid blind landings over
+    it. Both `check.py` and `vprofile.py` exclude `*lava*`/`*slime*` basins from walkable floor, so
+    recessed lava pits won't trigger false trap warnings.
+
 ### Design for height
 
 **What the surveys found.** After nine maps the group felt the layouts lacked vertical complexity.
@@ -885,8 +917,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **Connectivity**: every spawn reaches every other; every item reachable. **Unreached floor**
   is reported at every height: crate tops and decoration are expected (say so), anything else
   is a bug.
-* **Traps**: every reachable spot has a walk/jump route back to the spawns (no one-way drops into
-  dead pits).
+* **Traps**: every reachable spot has a walk/jump/swim route back to the spawns (no one-way drops
+  into dead pits; `*lava*`/`*slime*` basins are excluded from walkable floor, and `*water*` pools
+  connect upward onto ledges within `≤ 32u` of the waterline).
 * **Blind pockets**: reachable floor with only one way in or out, no item and no spawn, and
   geodesic depth greater than its opening width (`check.py` on the grid, and `vprofile.py --check`
   on the real player hull so prism-sealed halls are caught too). Either open a second exit, shorten
@@ -998,7 +1031,7 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   foot ↔ head connectivity on companion JSON `diag_ramps`, so running-jump `'gap'` edges cannot
   silently mask an unintended corner drop unless `gap_ok=True`), and unreachable items on the compiled map's
   **real collision** with a 32×32×56
-  player (walk, jump, gaps, drops, teleporters, pads; no rocket jumps). It is the authority on
+  player (walk, jump, gaps, drops, water swim, lifts, teleporters, pads; no rocket jumps). It is the authority on
   whether you can get somewhere and back: `check.py`'s grid treats the player as one 16-unit cell,
   so it cannot see a gap narrower than 32 next to an angled brush, a tight pinch between two solids
   where a 32×32 body barely fits, or a ceiling that catches a player still half on the step above.
@@ -1053,6 +1086,14 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   where rooms don't want continuous neon trim, and reserve fullbright strips for intentional
   sightline guides, ramps, or team-half coding. Build value contrast between floor, lower dado,
   upper wall, and selective focal accents so shapes read clearly even without `.lit` color.
+* **Water and lava textures**: `ericw-tools qbsp` assigns liquid contents strictly from the prefix
+  right after `*` — `*lava*` → lava, `*slime*` → slime, any other `*` → water — so always lead
+  liquid names with the content type (blockouts use `*water_bk` and `*lava_bk` in
+  `template/texgen_blockout.py`; naming a blockout lava `*bk_lava` compiles as water and trips
+  `collide_cmp.py` when renamed later). For custom visual passes, build water from dark-to-mid
+  layered `fbm` ripples (`tex_water()` in `qmap/texgen_cistern.py`), and give lava strong contrast
+  between cooled dark crust and bright orange/yellow fullbright veins (palette `224–254`);
+  remember `*` turbulent faces tile at 64u in world space and ignore `texinfo` shifts (gotcha 25).
 * **Original look, not off-limits categories** — give each map its own synthesized textures,
   material palette, lighting mood, and room-by-room identity, and still pitch 3–4 concrete, equally
   viable style options (without marking one as recommended or default unless asked) for the human to
@@ -1104,6 +1145,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   Free-standing columns get unlit faces under a lamp directly above — light the lanes beside them.
 * Lamp colour carries mood; **team colour lives in textures and fullbright strips**, not in
   coloured lightmaps (not every client loads `.lit`).
+* **Lava and water basins need explicit lights**: `*lava*` renders fullbright in-engine and in
+  `render.py`, but it does **not** cast bounce light onto surrounding stone or grates by itself —
+  place warm orange-amber `light` entities (`_color` around `1 0.45 0.15`) along lava channels,
+  beneath grated bridges, and inside lava-fall recesses so nearby geometry picks up real molten
+  underglow. Give deep underwater tunnels subtle cool-tinted fill lights so submerged navigation
+  stays legible without washing out the room above.
 * **Sky** is a texture on a ceiling; in CTF the **grapple sticks to sky**, so keep sky out of
   reach or accept it as an anchor.
 
@@ -1136,8 +1183,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   Standalone straight-up launchers (`pitch=-90` with explicit `speed`, without an overhead
   redirect trigger) rely on player air-control, so `vprofile.py`'s zero-input simulation bounces
   in place and reports them as a `no landing` miss (builds still succeed since `--check` exits 0).
-* Liquids need texture names starting `*water` / `*slime` / `*lava` (packed via `makewad.py` using
-  `name=path.png` pairs, e.g. `*bk_water=bktex/liquid_bk_water.png` in `wad_args.txt`).
+* Liquids need texture names starting `*water` / `*slime` / `*lava` right after `*` (packed via
+  `makewad.py` using `name=path.png` pairs, e.g. `*water_bk=bktex/liquid_water_bk.png` and
+  `*lava_bk=bktex/liquid_lava_bk.png` in `wad_args.txt`). `check.py`, `pick_spawns*.py`, and
+  `vprofile.py` all read liquid contents: `*lava*`/`*slime*` are excluded from walkable floor and
+  spawns, while `*water*` adds swim-out edges and stays off automated spawn candidates.
 * **KTX CTF**: flags `item_flag_team1/2`; base spawns `info_player_team1/2` (also written as
   `..._deathmatch` for `k_ctf_based_spawn 2`); `info_player_deathmatch` are respawns *and* rune
   spots. KTX `ctf` defaults: deathmatch 3 (weapons stay), based spawn 1, hook off, runes off, GA

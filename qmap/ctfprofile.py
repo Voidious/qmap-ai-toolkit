@@ -251,33 +251,7 @@ def _build_hook_edges(roots, cplane, cchild, roots0, nplane, nchild, lcont, pn, 
 # ------------------------------------------------------------------ graph helpers
 def _add_water_swim_edges(B, adj, nodes, x0, y0, colof, nid, S1, LC):
     """Connect water-submerged floor nodes to adjacent ledges reachable by swimming up."""
-    in_water = []
-    for n, (i, j, f) in enumerate(nodes):
-        x, y = x0 + i * C + 8, y0 + j * C + 8
-        if LC(x, y, f + 8) == -3 or LC(x, y, f + 32) == -3:
-            in_water.append(n)
-    if not in_water:
-        return 0
-    added = 0
-    D8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
-    for n in in_water:
-        i, j, f = nodes[n]
-        x, y = x0 + i * C + 8, y0 + j * C + 8
-        z_top = f + 8.0
-        while z_top < f + 512.0 and LC(x, y, z_top) == -3 and not S1(x, y, z_top + 24.0):
-            z_top += 16.0
-        for di, dj in D8:
-            fl = colof.get((i + di, j + dj))
-            if not fl:
-                continue
-            nx_, ny_ = x0 + (i + di) * C + 8, y0 + (j + dj) * C + 8
-            for k, g in enumerate(fl):
-                if f + 18.0 < g <= z_top + 32.0 and not S1(nx_, ny_, g + 25.0):
-                    m = nid[(i + di, j + dj, k)]
-                    cost = C * math.hypot(di, dj) + (g - f) * 1.2
-                    adj[n].append((m, cost, 'swim'))
-                    added += 1
-    return added
+    return vprofile._add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC)
 
 
 def _dijk_single(adj, start, goal, forbidden=None):
@@ -711,7 +685,10 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
     S1 = lambda x, y, z: vprofile._solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x, y, z)
     LC = lambda x, y, z: vprofile._leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x, y, z)
 
-    swim_edges = _add_water_swim_edges(B, adj_walk, nodes, x0, y0, colof, nid, S1, LC)
+    if 'swim_edges' in nav:
+        swim_edges = int(nav['swim_edges'])
+    else:
+        swim_edges = _add_water_swim_edges(B, adj_walk, nodes, x0, y0, colof, nid, S1, LC)
 
     f1, o1 = _find_flag_node(B, 'item_flag_team1', P, R_init)
     f2, o2 = _find_flag_node(B, 'item_flag_team2', P, R_init)

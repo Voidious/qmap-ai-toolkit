@@ -68,8 +68,10 @@ for k, (ax, grid, name) in enumerate(panels):
     ax.imshow(to_idx(grid), origin='lower', extent=ext, cmap=cmap, vmin=-0.5, vmax=len(heights) - 0.5,
               interpolation='nearest')
     for (r, z0, z1, t) in d.get('liquids', []):
-        if not upper:
-            ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1], fc='#2f8fc0', ec='none', alpha=0.8))
+        if (not two) or ((z0 < SPLIT) if not upper else (z1 >= SPLIT)):
+            tl = (t or '').lower()
+            fc = '#d94f1e' if tl.startswith('*lava') else '#58a832' if tl.startswith('*slime') else '#2f8fc0'
+            ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1], fc=fc, ec='none', alpha=0.8))
     for kind_, t in [('t', t) for t in d.get('teleports', [])] + [('p', t) for t in d.get('pushes', [])]:
         r, z, dx, dy = t[0], t[1], t[2], t[3]
         if (z >= SPLIT) != upper:

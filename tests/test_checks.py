@@ -51,6 +51,8 @@ class MiniGrid:
         self.feet = []
         self.stairs_list = []
         self.perches = []
+        self.liquids = []
+        self.theme = [['hall' for _ in range(self.NY)] for _ in range(self.NX)]
 
     @staticmethod
     def _sub(col, z0, z1):
@@ -135,6 +137,9 @@ class MiniGrid:
     def item(self, cls, x, y, z, label='it'):
         self.items.append([cls, x, y, z, 0, label])
 
+    def liquid(self, r, z0, z1, tex='*water_bk'):
+        self.liquids.append([list(r), z0, z1, tex])
+
     def stairs(self, x0, y0, x1, y1, axis, z_from, z_to, run=32, rev=False, base=None):
         n = (z_to - z_from) // 16
         lo = ('-' if not rev else '+') + axis
@@ -157,6 +162,7 @@ class MiniGrid:
             'cols': self.cols, 'spawns': self.spawns, 'items': self.items,
             'prisms': self.prisms, 'teleports': self.teleports, 'pushes': self.pushes,
             'feet': self.feet, 'stairs': self.stairs_list, 'perches': self.perches, 'team_spawns': [],
+            'liquids': self.liquids, 'theme': self.theme,
         }
 
 
@@ -1675,9 +1681,11 @@ def _convex_poly_hulls(faces, bbox):
     return h0, h1
 
 
-def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), solid_hulls=(), spawns=()):
+def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), solid_hulls=(), spawns=(),
+                          liquid_boxes=(), extra_ents=()):
     """Write a self-contained BSP29 room `bounds=(bx0,by0,bz0,bx1,by1,bz1)` containing axis-aligned
-    `solid_boxes=[(x0,y0,z0,x1,y1,z1), ...]` and optional convex `solid_hulls=[(h0_faces, h1_faces), ...]`,
+    `solid_boxes=[(x0,y0,z0,x1,y1,z1), ...]`, optional convex `solid_hulls=[(h0_faces, h1_faces), ...]`,
+    and optional `liquid_boxes=[(box, contents), ...]` (contents: -3 water, -4 slime, -5 lava; hull 0 only),
     with exact Minkowski-expanded player hull-1 clipnodes."""
     bx0, by0, bz0, bx1, by1, bz1 = bounds
     hull0_outer = [
@@ -1712,36 +1720,43 @@ def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), solid_hulls=(), spawn
             p = add_plane(nx, ny, nz, d)
             front = (i + 1) if i + 1 < len(outer_planes) else first_solid
             tree.append((p, front, -2))
-        # Chain of convex solids: outside -> next solid (or -1), inside -> next face (or -2)
-        for pi, faces in enumerate(poly_face_lists):
+        # Chain of convex regions: outside -> next region (or -1), inside -> next face (or inside_leaf)
+        for pi, (faces, inside_leaf) in enumerate(poly_face_lists):
             base = len(tree)
             nxt = (base + len(faces)) if pi + 1 < len(poly_face_lists) else -1
             for fi, (nx, ny, nz, d) in enumerate(faces):
                 p = add_plane(nx, ny, nz, d)
-                inside_child = (base + fi + 1) if fi + 1 < len(faces) else -2
+                inside_child = (base + fi + 1) if fi + 1 < len(faces) else inside_leaf
                 tree.append((p, nxt, inside_child))
         return tree
 
-    h0_polys = [_box_faces(b) for b in solid_boxes] + [h0 for h0, _ in solid_hulls]
+    h0_polys = (
+        [(_box_faces(b), -2) for b in solid_boxes]
+        + [(h0, -2) for h0, _ in solid_hulls]
+        + [(_box_faces(b), int(c)) for b, c in liquid_boxes]
+    )
     h1_polys = [
-        _box_faces((x0 - 16.0, y0 - 16.0, z0 - 32.0, x1 + 16.0, y1 + 16.0, z1 + 24.0))
+        (_box_faces((x0 - 16.0, y0 - 16.0, z0 - 32.0, x1 + 16.0, y1 + 16.0, z1 + 24.0)), -2)
         for x0, y0, z0, x1, y1, z1 in solid_boxes
-    ] + [h1 for _, h1 in solid_hulls]
+    ] + [(h1, -2) for _, h1 in solid_hulls]
     nodes = build_tree(hull0_outer, h0_polys)
     clipnodes = build_tree(hull1_outer, h1_polys)
 
     ents = ['{\n"classname" "worldspawn"\n}\n']
     for sx, sy, sz in spawns:
         ents.append(f'{{\n"classname" "info_player_deathmatch"\n"origin" "{sx:g} {sy:g} {sz:g}"\n}}\n')
+    for ent in extra_ents:
+        lines = ['{'] + [f'"{k}" "{v}"' for k, v in ent.items()] + ['}\n']
+        ents.append('\n'.join(lines))
 
     lump_ents = ''.join(ents).encode('latin1') + b'\x00'
     lump_planes = b''.join(struct.pack('<3ffi', *p) for p in planes)
     lump_miptex = struct.pack('<ii', 1, 8) + b'solid\x00' + b'\x00' * 10
     lump_nodes = b''.join(struct.pack('<ihh3h3hHH', p, f, b, 0, 0, 0, 0, 0, 0, 0, 0) for p, f, b in nodes)
     lump_clipnodes = b''.join(struct.pack('<ihh', p, f, b) for p, f, b in clipnodes)
-    lump_leaves = (
-        struct.pack('<ii3h3hHH4B', -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-        + struct.pack('<ii3h3hHH4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    lump_leaves = b''.join(
+        struct.pack('<ii3h3hHH4B', cont, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        for cont in (-1, -2, -3, -4, -5)
     )
     lump_models = struct.pack(
         '<3f3f3f4i3i',
@@ -1749,7 +1764,7 @@ def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), solid_hulls=(), spawn
         float(bx1), float(by1), float(bz1),
         0.0, 0.0, 0.0,
         0, 0, 0, 0,
-        2, 0, 0,
+        5, 0, 0,
     )
 
     lumps = [b''] * 15
@@ -2364,6 +2379,202 @@ class TestFloatingSolids(unittest.TestCase):
         self.assertEqual(len(fs_mix), 1, fs_mix)
         self.assertEqual((fs_mix[0]['x0'], fs_mix[0]['y0'], fs_mix[0]['x1'], fs_mix[0]['y1']), (-64, -64, 64, 64))
         self.assertEqual((fs_mix[0]['z0'], fs_mix[0]['z1']), (192, 480))
+
+
+class TestCheckLiquids(unittest.TestCase):
+    def test_lava_and_slime_pits_excluded_without_false_traps_and_bridge_above_walkable(self):
+        # Room at z=0 with a -64 lava basin bridged by a solid walkway at z=0, plus a -64 slime basin
+        g = MiniGrid(-512, 512, -384, 384, bot=-128, top=320)
+        g.carve((-448, -320, 448, 320), 0, 256)
+        # Sunken lava moat x in [-96, 96], y in [-256, 256], floor -64, lava -64..-16
+        g.carve((-96, -256, 96, 256), -64, 256)
+        g.liquid((-96, -256, 96, 256), -64, -16, '*lava_bk')
+        # Solid bridge over the lava at z=-16..0 (walkable floor z=0 above lava)
+        g.fill((-96, -64, 96, 64), -16, 0, 'bridge')
+        # Sunken slime pit on the east side
+        g.carve((256, -256, 384, -128), -64, 256)
+        g.liquid((256, -256, 384, -128), -64, -16, '*slime_0')
+        g.spawn(-320, 0, 0, 's1')
+        g.spawn(224, 160, 0, 's2')
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertEqual(res['problems'], [], res['problems'])
+        self.assertEqual(res['traps'], [], res['traps'])
+        # Confirm lava/slime floor cells at -64 were excluded from nodes, while bridge cells at 0 remain
+        nodes = res['env']['nodes']
+        self.assertFalse(any(n[2] == -64 for n in nodes))
+        self.assertIn(((-32 - g.XMIN) // g.C, (0 - g.YMIN) // g.C, 0), nodes)
+
+    def test_spawns_and_items_in_lava_or_deep_water_flagged(self):
+        g = MiniGrid(-384, 384, -256, 256, bot=-128, top=320)
+        g.carve((-320, -192, 320, 192), 0, 256)
+        # Lava basin on the west, deep swimmable water pool on the east
+        g.carve((-256, -128, -128, 128), -64, 256)
+        g.liquid((-256, -128, -128, 128), -64, -16, '*lava_bk')
+        g.carve((128, -128, 256, 128), -64, 256)
+        g.liquid((128, -128, 256, 128), -64, -16, '*water_bk')
+        g.spawn(0, 0, 0, 'dry')
+        g.spawn(-192, -64, -64, 'in_lava')
+        g.spawn(192, -64, -64, 'in_water')
+        g.item('item_health', -192, 64, -64, 'bad_hp')
+        g.item('item_health', 192, 64, -64, 'wet_hp')
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertTrue(any('in_lava' in p and 'lava/slime' in p for p in res['problems']), res['problems'])
+        self.assertTrue(any('in_water' in p and 'submerged in water' in p for p in res['problems']), res['problems'])
+        self.assertTrue(any('bad_hp' in p for p in res['item_problems']), res['item_problems'])
+        self.assertFalse(any('wet_hp' in p for p in res['item_problems']), res['item_problems'])
+
+    def test_water_swim_out_connects_deep_pool_and_respects_lip_and_ceiling(self):
+        # 1. Deep -96 water pool (waterline -16 -> 16u lip <= 32u) separating two spawns + underwater MH
+        g = MiniGrid(-512, 512, -256, 256, bot=-192, top=320)
+        g.carve((-448, -192, 448, 192), 0, 256)
+        g.carve((-96, -192, 96, 192), -96, 256)
+        g.liquid((-96, -192, 96, 192), -96, -16, '*water_bk')
+        g.spawn(-320, 0, 0, 'west')
+        g.spawn(320, 0, 0, 'east')
+        g.item('item_health', 0, 0, -96, 'MH')
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertEqual(res['problems'], [], res['problems'])
+        self.assertEqual(res['traps'], [], res['traps'])
+        self.assertEqual(res['item_problems'], [], res['item_problems'])
+        self.assertEqual(res['pockets'], [], res['pockets'])
+
+        # 2. Negative control: waterline at -48 (48u lip > 32u) cannot be swum out -> flagged as TRAP
+        g_deep = MiniGrid(-512, 512, -256, 256, bot=-192, top=320)
+        g_deep.carve((-448, -192, 448, 192), 0, 256)
+        g_deep.carve((-96, -192, 96, 192), -128, 256)
+        g_deep.liquid((-96, -192, 96, 192), -128, -48, '*water_bk')
+        g_deep.spawn(-320, 0, 0, 'west')
+        res_deep = check.check_map(g_deep.to_dict(), quiet=True)
+        self.assertTrue(res_deep['traps'], 'waterline 48u below rim should be flagged as a trap')
+
+        # 3. Flooded tunnel (-128..-16) directly under a ceiling (-16..0) must NOT swim through the ceiling to z=0
+        g_ceil = MiniGrid(-512, 512, -256, 256, bot=-192, top=320)
+        g_ceil.carve((-448, -192, 448, 192), 0, 256)
+        # Drop-in shaft on west (-160..-96) into flooded dead-end tunnel (-96..96, ceiling -16)
+        g_ceil.carve((-160, -96, -96, 96), -128, 256)
+        g_ceil.carve((-96, -96, 96, 96), -128, -16)
+        g_ceil.liquid((-96, -96, 96, 96), -128, -16, '*water_bk')
+        g_ceil.spawn(-320, 0, 0, 'west')
+        res_ceil = check.check_map(g_ceil.to_dict(), quiet=True)
+        # West shaft has no water, tunnel has ceiling at -16 -> no swim-out up through the ceiling
+        self.assertTrue(res_ceil['traps'], 'flooded tunnel under ceiling must not bypass ceiling into upper room')
+
+    def test_pick_spawns_and_pick_spawns_sym_skip_lava_and_water(self):
+        # Symmetric map with a central water pool and outer lava pits so plenty of dry ground remains
+        g = MiniGrid(-768, 768, -512, 512, bot=-128, top=320)
+        g.carve((-704, -448, 704, 448), 0, 256)
+        # Central water pool on z=0 floor (water 0..48) and sunken lava pools on both halves
+        g.liquid((-192, -192, 192, 192), 0, 48, '*water_bk')
+        g.carve((256, -128, 448, 128), -64, 256)
+        g.liquid((256, -128, 448, 128), -64, -16, '*lava_bk')
+        g.carve((-448, -128, -256, 128), -64, 256)
+        g.liquid((-448, -128, -256, 128), -64, -16, '*lava_bk')
+        # Add sightline-blocking baffles on both halves so pick_spawns_sym finds >= 2 spawns on x > 64
+        g.fill((-64, -448, 64, -224), 0, 256)
+        g.fill((-64, 224, 64, 448), 0, 256)
+        g.fill((448, -64, 640, 64), 0, 256)
+        g.fill((-640, -64, -448, 64), 0, 256)
+        g.spawn(-576, -320, 0, 'seed')
+
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'liq.json'
+            jp.write_text(json.dumps(g.to_dict()), encoding='utf-8')
+            for script in ('pick_spawns.py', 'pick_spawns_sym.py'):
+                with self.subTest(script=script):
+                    proc = subprocess.run(
+                        [sys.executable, str(QMAP_DIR / script), str(jp)],
+                        capture_output=True, text=True, check=True,
+                    )
+                    coords = [
+                        (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                        for m in re.finditer(r'\((-?\d+),\s*(-?\d+),\s*(-?\d+),', proc.stdout)
+                    ]
+                    self.assertTrue(coords, proc.stdout)
+                    for sx, sy, sz in coords:
+                        # Must never pick lava (-64) or inside the water pool (-192..192, -192..192)
+                        self.assertEqual(sz, 0, f'{script} picked non-dry z={sz} at ({sx},{sy})')
+                        self.assertFalse(
+                            -192 <= sx < 192 and -192 <= sy < 192,
+                            f'{script} picked spawn inside water pool at ({sx},{sy},{sz})',
+                        )
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofileWaterSwim(unittest.TestCase):
+    def test_vprofile_build_floor_graph_swims_out_of_deep_water_and_avoids_false_trap(self):
+        # Room x in [0, 640], y in [0, 256], z in [-64, 256]:
+        # West shelf x in [0, 224] at z=0, east shelf x in [416, 640] at z=0,
+        # central basin x in [224, 416] floor z=-64 (64u lip > JUMP=44u).
+        shelves = [
+            (0, 0, -64, 224, 256, 0),
+            (416, 0, -64, 640, 256, 0),
+        ]
+        spawns = [(96, 128, 24), (544, 128, 24)]
+        extra_ents = [
+            {'classname': 'item_health', 'spawnflags': '2', 'origin': '320 128 -64'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            # 1. With water filling [-64, 0] -> swim edges bridge the 64u basin, 0 traps, item reached
+            bsp_wet = pathlib.Path(td) / 'wet_pool.bsp'
+            _write_boxes_room_bsp(
+                bsp_wet,
+                bounds=(0, 0, -64, 640, 256, 256),
+                solid_boxes=shelves,
+                liquid_boxes=[((224, 0, -64, 416, 256, 0), -3)],
+                spawns=spawns,
+                extra_ents=extra_ents,
+            )
+            g_wet = vprofile.build_floor_graph(str(bsp_wet))
+            self.assertGreater(g_wet['swim_edges'], 0)
+            res_wet = vprofile.profile(str(bsp_wet), with_navigation=True)
+            self.assertEqual(res_wet['_navigation']['swim_edges'], g_wet['swim_edges'])
+            self.assertEqual(res_wet['_check']['trapped'], [], res_wet['_check']['trapped'])
+            self.assertEqual(res_wet['_check']['spawn_pairs_cut'], [], res_wet['_check']['spawn_pairs_cut'])
+            self.assertEqual(res_wet['_check']['items_unreached'], [], res_wet['_check']['items_unreached'])
+
+            # 2. Negative control: identical dry 64u pit -> 0 swim edges, basin trapped, spawns cut
+            bsp_dry = pathlib.Path(td) / 'dry_pit.bsp'
+            _write_boxes_room_bsp(
+                bsp_dry,
+                bounds=(0, 0, -64, 640, 256, 256),
+                solid_boxes=shelves,
+                spawns=spawns,
+            )
+            g_dry = vprofile.build_floor_graph(str(bsp_dry))
+            self.assertEqual(g_dry['swim_edges'], 0)
+            res_dry = vprofile.profile(str(bsp_dry))
+            self.assertTrue(res_dry['_check']['trapped'], 'dry 64u pit should still report a trap')
+            self.assertTrue(res_dry['_check']['spawn_pairs_cut'], 'dry 64u pit should cut west/east spawns')
+
+    def test_ctfprofile_does_not_duplicate_vprofile_swim_edges(self):
+        import ctfprofile
+
+        shelves = [
+            (0, 0, -64, 224, 256, 0),
+            (416, 0, -64, 640, 256, 0),
+        ]
+        spawns = [(96, 128, 24), (544, 128, 24)]
+        extra_ents = [
+            {'classname': 'item_flag_team1', 'origin': '64 128 24'},
+            {'classname': 'item_flag_team2', 'origin': '576 128 24'},
+            {'classname': 'info_player_team1', 'origin': '96 128 24'},
+            {'classname': 'info_player_team2', 'origin': '544 128 24'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            bsp = pathlib.Path(td) / 'ctf_wet.bsp'
+            _write_boxes_room_bsp(
+                bsp,
+                bounds=(0, 0, -64, 640, 256, 256),
+                solid_boxes=shelves,
+                liquid_boxes=[((224, 0, -64, 416, 256, 0), -3)],
+                spawns=spawns,
+                extra_ents=extra_ents,
+            )
+            g = vprofile.build_floor_graph(str(bsp))
+            res = ctfprofile.ctf_profile(str(bsp), name='ctf_wet', with_hook=False)
+            self.assertGreater(g['swim_edges'], 0)
+            self.assertEqual(res['swim_edges'], g['swim_edges'])
+            self.assertTrue(res['walk']['connected'])
 
 
 if __name__ == '__main__':

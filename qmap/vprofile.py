@@ -1134,11 +1134,44 @@ def origin(e):
     return np.array([float(v) for v in e.get('origin', '0 0 0').split()])
 
 
+def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC):
+    """Connect water-submerged floor nodes to adjacent ledges reachable by swimming up."""
+    in_water = []
+    for n, (i, j, f) in enumerate(nodes):
+        x, y = x0 + i * C + 8, y0 + j * C + 8
+        if LC(x, y, f + 8) == -3 or LC(x, y, f + 32) == -3:
+            in_water.append(n)
+    if not in_water:
+        return 0
+    added = 0
+    D8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+    for n in in_water:
+        i, j, f = nodes[n]
+        x, y = x0 + i * C + 8, y0 + j * C + 8
+        z_top = f + 8.0 if LC(x, y, f + 8) == -3 else f + 32.0
+        while z_top < f + 512.0 and LC(x, y, z_top) == -3 and not S1(x, y, z_top + 24.0):
+            z_top += 16.0
+        for di, dj in D8:
+            fl = colof.get((i + di, j + dj))
+            if not fl:
+                continue
+            nx_, ny_ = x0 + (i + di) * C + 8, y0 + (j + dj) * C + 8
+            for k, g in enumerate(fl):
+                if f + STEP < g <= z_top + 32.0 and not S1(x, y, g + 25.0) and not S1(nx_, ny_, g + 25.0):
+                    if di and dj and (S1(nx_, y, g + 25.0) or S1(x, ny_, g + 25.0)):
+                        continue
+                    m = nid[(i + di, j + dj, k)]
+                    cost = C * math.hypot(di, dj) + (g - f) * 1.2
+                    adj[n].append((m, cost, 'swim'))
+                    added += 1
+    return added
+
+
 def build_floor_graph(bsp_or_path):
     """Build the 16-unit player-hull walkable floor graph and spawn reachability from a BSP29.
 
     Shared by profile() and downstream BSP analyzers (combatprofile.py, etc.) so movement rules
-    (walk/step/jump/drop/gap/tele/pad) and reachable floor nodes stay identical across tools.
+    (walk/step/jump/drop/gap/tele/pad/plat/swim) and reachable floor nodes stay identical across tools.
     """
     B = bsp_or_path if isinstance(bsp_or_path, BSP) else BSP(str(bsp_or_path))
     m0 = B.models[0]
@@ -1486,6 +1519,8 @@ def build_floor_graph(bsp_or_path):
         plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
                                travel=round(travel, 1), speed=speed,
                                src=len(src), dst=len(dst), blocked=False, triggered=False))
+    # water swim-up edges (CONTENTS_WATER == -3)
+    swim_edges = _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC)
     # spawns
     spn = []
     for e in B.ents:
@@ -1520,6 +1555,7 @@ def build_floor_graph(bsp_or_path):
         cxy=cxy, floor_at=floor_at, node_near=node_near,
         adj=adj, drops=drops, jumps=jumps, graded=graded,
         tele=tele, pads=pads, pad_specs=pad_specs, plats=plats, plat_specs=plat_specs,
+        swim_edges=swim_edges,
         spn=spn, bfs=bfs, R=R, D8=D8,
     )
 
@@ -2931,7 +2967,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     res['_draw'] = dict(x0=x0, y0=y0, nx=nx, ny=ny, nodes=nodes, F=F.tolist(), R=R.tolist(), RR=RR.tolist(),
                         keys=[(l, n) for l, n in keys], spawns=spn)
     if with_navigation:
-        nav = dict(bsp=B, adjacency=adj, shortest_paths=dijk, plats=plats, plat_specs=G['plat_specs'])
+        nav = dict(bsp=B, adjacency=adj, shortest_paths=dijk, plats=plats, plat_specs=G['plat_specs'],
+                   swim_edges=G['swim_edges'])
         if rj_bundle is not None:
             nav.update(
                 adjacency_rj=rj_bundle['adjacency_rj'],
