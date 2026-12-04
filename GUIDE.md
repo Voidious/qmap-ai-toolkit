@@ -533,8 +533,8 @@ reports 3 walk LOS-independent midfield routes (`6,220u` / `7,188u` `1.16×` / `
 `1.43×`). Eight of the other nine — including beloved classics like `ctf1` (*McKinley Base*, wide
 N/S kiting loops around a big mid room) and `ctf5` (*Da Ancient War Grounds*, three-tier central
 chasm) — report `1` on walk (with `ctf2m3` splitting to `2` with grapple), while `ctf2` (*The Kiln*)
-is walk-disconnected in the static hull model. Treating `ctf2m1`'s 3-tube split as the only valid
-shape leaves a huge amount of fun CTF design space unexplored.
+is only one-way connected on foot in the static hull model. Treating `ctf2m1`'s 3-tube split as the
+only valid shape leaves a huge amount of fun CTF design space unexplored.
 
 * **Allow lively mid-map cross-connections — including into a big central arena.** You can have
   visually isolated bypasses *and* dynamic mid switching at the same time: **Z-baffled shoulder
