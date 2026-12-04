@@ -967,11 +967,28 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
 
     # Index liquid volumes by grid column (i, j) -> [(z0, z1, kind)]
     liq_cols = {}
+    liq_name_warnings = []
+    seen_bad_liq = set()
     for entry in d.get('liquids', []):
         r, lz0, lz1, tex = entry[:4]
-        kind = liquid_kind(tex)
-        if kind is None or lz1 <= lz0:
+        if lz1 <= lz0:
             continue
+        t_low = (tex or '').lower()
+        kind = liquid_kind(tex)
+        if kind is None:
+            if tex not in seen_bad_liq:
+                seen_bad_liq.add(tex)
+                liq_name_warnings.append(
+                    f"liquid texture {tex!r} does not start with '*' (compiles solid in qbsp)"
+                )
+            continue
+        if kind == 'water' and ('lava' in t_low[1:] or 'slime' in t_low[1:]):
+            want = '*lava...' if 'lava' in t_low[1:] else '*slime...'
+            if tex not in seen_bad_liq:
+                seen_bad_liq.add(tex)
+                liq_name_warnings.append(
+                    f"liquid texture {tex!r} compiles as WATER in qbsp (rename to {want} for lava/slime)"
+                )
         i0 = max(0, int(math.floor((r[0] - XMIN) / C)))
         i1 = min(NX, int(math.ceil((r[2] - XMIN) / C)))
         j0 = max(0, int(math.floor((r[1] - YMIN) / C)))
@@ -1117,7 +1134,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
         return seen
 
     spawns = d['spawns']
-    problems = []
+    problems = list(liq_name_warnings)
     snodes = []
     for x, y, z, ang, lab in spawns:
         i, j = int((x - XMIN) // C), int((y - YMIN) // C)

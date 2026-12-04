@@ -2423,6 +2423,38 @@ class TestCheckLiquids(unittest.TestCase):
         self.assertTrue(any('bad_hp' in p for p in res['item_problems']), res['item_problems'])
         self.assertFalse(any('wet_hp' in p for p in res['item_problems']), res['item_problems'])
 
+    def test_misnamed_lava_and_slime_liquid_textures_flagged(self):
+        # qbsp reads only the prefix right after '*': *rv_lava and *toxic_slime silently compile as WATER,
+        # and a liquid brush without leading '*' compiles as SOLID.
+        for bad_tex, needle in (
+            ('*rv_lava', 'compiles as WATER'),
+            ('*bk_lava', 'compiles as WATER'),
+            ('*toxic_slime', 'compiles as WATER'),
+            ('lava_plain', "does not start with '*'"),
+        ):
+            with self.subTest(bad_tex=bad_tex):
+                g = MiniGrid(-256, 256, -256, 256, bot=-128, top=320)
+                g.carve((-192, -192, 192, 192), 0, 256)
+                g.carve((-64, -64, 64, 64), -64, 256)
+                g.liquid((-64, -64, 64, 64), -64, -16, bad_tex)
+                g.spawn(-128, 0, 0, 's1')
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertTrue(
+                    any(bad_tex in p and needle in p for p in res['problems']),
+                    res['problems'],
+                )
+
+        # Properly prefixed names (*lava_*, *slime_*, and non-hazard *rv_water) emit zero naming warnings
+        for good_tex in ('*lava_bk', '*slime_0', '*rv_water'):
+            with self.subTest(good_tex=good_tex):
+                g = MiniGrid(-256, 256, -256, 256, bot=-128, top=320)
+                g.carve((-192, -192, 192, 192), 0, 256)
+                g.carve((-64, -64, 64, 64), -64, 256)
+                g.liquid((-64, -64, 64, 64), -64, -16, good_tex)
+                g.spawn(-128, 0, 0, 's1')
+                res = check.check_map(g.to_dict(), quiet=True)
+                self.assertEqual(res['problems'], [], res['problems'])
+
     def test_water_swim_out_connects_deep_pool_and_respects_lip_and_ceiling(self):
         # 1. Deep -96 water pool (waterline -16 -> 16u lip <= 32u) separating two spawns + underwater MH
         g = MiniGrid(-512, 512, -256, 256, bot=-192, top=320)
