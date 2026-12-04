@@ -18,8 +18,6 @@ import math
 import sys
 from collections import Counter, deque
 
-import collide_cmp
-
 STEP, HEAD = 18, 56
 DEFAULT_MIN_PRISM_SEP = 64
 TELE_RUNWAY_DIST = 96      # forward exit center travel (112u front edge) clear of walls/drops under 300 u/s kick
@@ -32,9 +30,19 @@ MIN_CEIL_HANG_DEPTH = 64                        # shallow (<64u) mat=None drops 
 
 
 def liquid_kind(tex):
-    """Classify a '*' liquid texture name via collide_cmp.face_class ('lava', 'slime', 'water', or None)."""
-    cls = collide_cmp.face_class(tex or '')
-    return cls if cls in collide_cmp.LIQUID_TYPES else None
+    """Classify a '*' liquid texture name matching ericw-tools qbsp ('lava', 'slime', 'water', or None).
+
+    Kept inline and stdlib-only (tested against collide_cmp.face_class) so scripts that exec()
+    check.py from outside qmap/ do not need qmap/ on sys.path or numpy installed.
+    """
+    t = (tex or '').lower()
+    if not t.startswith('*'):
+        return None
+    if t[1:].startswith('lava'):
+        return 'lava'
+    if t[1:].startswith('slime'):
+        return 'slime'
+    return 'water'
 
 
 # ------------------------------------------------------------------ 2D polygon geometry

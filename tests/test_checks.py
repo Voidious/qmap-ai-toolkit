@@ -2382,6 +2382,51 @@ class TestFloatingSolids(unittest.TestCase):
 
 
 class TestCheckLiquids(unittest.TestCase):
+    def test_liquid_kind_matches_collide_cmp_and_check_exec_is_standalone(self):
+        import collide_cmp
+
+        names = (
+            '*lava1', '*LAVA_BK', '*slime0', '*SLIME_TOX',
+            '*rv_lava', '*bk_lava', '*toxic_slime',
+            '*water_bk', '*04water', '*',
+            'lava_plain', 'sky1', 'clip', 'hint', '!water', '',
+        )
+        for name in names:
+            with self.subTest(tex=name):
+                cls = collide_cmp.face_class(name)
+                expected = cls if cls in collide_cmp.LIQUID_TYPES else None
+                self.assertEqual(check.liquid_kind(name), expected)
+        self.assertIsNone(check.liquid_kind(None))
+
+        # Scripts like examples/ctf_circuit/routes.py exec(open(.../check.py).read()) from
+        # outside qmap/ without qmap/ on sys.path; check.py must stay stdlib-only and runnable.
+        g = MiniGrid(-256, 256, -256, 256, bot=-128, top=320)
+        g.carve((-192, -192, 192, 192), 0, 256)
+        g.carve((-64, -64, 64, 64), -64, 256)
+        g.liquid((-64, -64, 64, 64), -64, -16, '*water_bk')
+        g.spawn(-128, 0, 0, 's1')
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'exec_standalone.json'
+            jp.write_text(json.dumps(g.to_dict()), encoding='utf-8')
+            driver = (
+                "import io, contextlib, sys\n"
+                "json_path, check_py = sys.argv[1], sys.argv[2]\n"
+                "sys.argv = ['check.py', json_path]\n"
+                "ns = {}\n"
+                "with contextlib.redirect_stdout(io.StringIO()):\n"
+                "    exec(open(check_py, encoding='utf-8').read(), ns)\n"
+                "assert ns['liquid_kind']('*lava_bk') == 'lava'\n"
+                "assert ns['liquid_kind']('*water_bk') == 'water'\n"
+                "assert ns['_res']['problems'] == []\n"
+                "assert ns['water_nodes']\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, '-I', '-c', driver, str(jp), str(QMAP_DIR / 'check.py')],
+                cwd=td,
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+
     def test_lava_and_slime_pits_excluded_without_false_traps_and_bridge_above_walkable(self):
         # Room at z=0 with a -64 lava basin bridged by a solid walkway at z=0, plus a -64 slime basin
         g = MiniGrid(-512, 512, -384, 384, bot=-128, top=320)
