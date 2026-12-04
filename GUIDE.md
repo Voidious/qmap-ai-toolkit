@@ -410,10 +410,12 @@ its own pool and scoring it against its remaining peers (`gallery/profiles/profi
   fights), `cross_level_sight` spans `0.17–0.47` (**2.8×**), `eff_levels` spans `4.30–8.98`
   (**2.1×**), `route_level_pairs` dips to `0.75` on `spinev2`, and `angled_walls` spans `0.03–0.30`
   (**10×**).
-* **Playable Threewave CTF classics vs. `large_refs`:** **4 of 5** (`ctf1`, `ctf5`, `ctf8`,
-  `ctf2m3`) fall outside `large_refs` on 1–5 metrics (`ctf5` and `ctf2m3` sit at `dominant_level`
-  `0.51`; `ctf1` has `angled_walls 0.0` and `teleporters 1`; `ctf2m3` has `eff_levels 3.70` and
-  `cross_level_sight 0.15`).
+* **Playable Threewave CTF classics vs. `large_refs`:** among the four well-regarded playable
+  full-scale classics (`ctf1`, `ctf5`, `ctf2m1`, `ctf2m3`), **3 of 4** (`ctf1`, `ctf5`, `ctf2m3`)
+  fall on the low/worse side of `large_refs` on **1–3 metrics** (`ctf5` and `ctf2m3` sit at
+  `dominant_level 0.51`; `ctf1` has `angled_walls 0.0` and `teleporters 1`; `ctf2m3` has
+  `eff_levels 3.70` and `cross_level_sight 0.15`), while `ctf2m1` itself sits above `large_refs` on
+  `stacked_share` (`0.34`) and `teleporters` (`12`).
 
 **Use that freedom deliberately.** You do not need 9/9 `ok` / `ok+` verdicts to ship a great map.
 Compromising on one metric — or a small number of them — is often *how* a layout achieves a
