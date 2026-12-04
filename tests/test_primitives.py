@@ -168,6 +168,56 @@ lamp(0, 0, 128, value=300, sym=False)
         self.assertEqual(len(ns2['PENDANT_LAMPS']), 1)
         self.assertIn('headroom (< 96)', err2.getvalue())
 
+    def test_gable_and_sloped_ceil_walls_do_not_leak_ceiling_texture_or_course_seams(self):
+        from test_texcheck import write_wad
+        layout = """
+carve((-256, -192, 256, 192), -64, 416, 'nave', sym=False, grammar='ribbed')
+gable_ceil((-256, -192, 256, 192), 'y', 304, 416, sym=False)
+carve((-384, -192, -256, 192), 128, 352, 'alcove', sym=False, grammar='ashlar')
+sloped_ceil((-384, -192, -256, 192), 'x', 256, 352, sym=False)
+spawn(0, 0, -64, 0, 's1', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        nave_ceil_tex = ns['textures']('wall', 'nave', 'wall')[1]
+        nave_wall_tex = ns['textures']('wall', 'nave', 'wall')[2]
+        # No wall brush bordering the gable room may emit nave_ceil_tex on a side face
+        # or emit a cornice trim cut along the sloped-ceiling top band.
+        checked_east = 0
+        checked_west = 0
+        for i, j, a, b, kind, _top, _bot, faces in ns['detail_pieces']():
+            if kind != 'wall':
+                continue
+            wx = ns['XMIN'] + i * ns['C']
+            wy = ns['YMIN'] + j * ns['C']
+            # East wall of 'nave' sits at wx == 256 (west face faces[1] at x = 256 faces 'nave')
+            if wx == 256 and -192 <= wy < 192 and b > 304 and a < 416:
+                checked_east += 1
+                self.assertIsNotNone(faces[1], f'expected west face textured at ({wx},{wy}) {a}..{b}')
+                self.assertEqual(faces[1][0], nave_wall_tex,
+                                 f'gable east wall leaked {faces[1]} at ({wx},{wy}) {a}..{b}')
+                self.assertNotEqual(faces[1][0], nave_ceil_tex)
+                self.assertNotEqual(faces[1][0], 'bk_trim', 'gable wall must keep nocap=True')
+            # Upper west wall above 'alcove' sits at wx == -272 (east face faces[0] at x = -256 faces 'nave')
+            if wx == -272 and -192 <= wy < 192 and b > 352 and a < 416:
+                checked_west += 1
+                self.assertIsNotNone(faces[0], f'expected east face textured at ({wx},{wy}) {a}..{b}')
+                self.assertEqual(faces[0][0], nave_wall_tex,
+                                 f'gable west wall leaked {faces[0]} at ({wx},{wy}) {a}..{b}')
+                self.assertNotEqual(faces[0][0], nave_ceil_tex)
+                self.assertNotEqual(faces[0][0], 'bk_trim', 'gable wall must keep nocap=True')
+        self.assertGreater(checked_east, 0)
+        self.assertGreater(checked_west, 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns, td, 'gable_walls')
+            faces, _, _ = texcheck.map_data(mp)
+            texs = {f.texture: (128, 128) for f in faces}
+            wad_path = pathlib.Path(td) / 'gable_walls.wad'
+            write_wad(wad_path, texs)
+            report = texcheck.audit(mp, wad_paths=(str(wad_path),))
+            course_hits = [f for f in report['findings'] if f['code'] == 'wall-course']
+            self.assertEqual(course_hits, [], f'gable/sloped wall-course findings: {course_hits}')
+
 
 class TestArchesTrussesAndButtresses(unittest.TestCase):
     def test_arch_door_headroom_guard_and_illusionary_trim(self):
@@ -499,6 +549,50 @@ diag_ramp(-64, 0, 64, 0, 64, 0, 64, sym=False, apron='head')
 """
         with self.assertRaises(ValueError):
             _load_template('none', layout_src=bad_axial, items_src='')
+
+    def test_ramp_and_diag_ramp_tex_override_and_bridge_apron_u_phase(self):
+        from test_texcheck import write_wad
+        layout = """
+carve((-512, -512, 512, 512), 0, 320, 'court', sym=False)
+fill((128, 128, 384, 384), 112, 128, 'bridge', sym=False)
+fill((-384, -384, -128, -128), BOT, 64, None, sym=False)
+ramp((-128, -320, 0, -192), 'x', 0, 64, rev=True, sym=False, tex='bk_tread')
+diag_ramp(0, 0, 128, 128, 96, 0, 128, thick=16, sym=False, apron='head', tex='bk_tread')
+spawn(-64, 0, 0, 0, 's1', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        # RAMPS stays 6-tuples and DIAG_RAMPS stays 11-tuples for backward compatibility
+        self.assertEqual(len(ns['RAMPS'][0]), 6)
+        self.assertEqual(len(ns['DIAG_RAMPS'][0]), 11)
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns, td, 'ramp_tex_apron')
+            faces, _, _ = texcheck.map_data(mp)
+            sloped_texs = {f.texture for f in faces if 0.1 < f.normal[2] < 0.99}
+            self.assertEqual(sloped_texs, {'bk_tread'},
+                             f'expected both axial and diag ramps to use tex="bk_tread", got {sloped_texs}')
+            texs = {f.texture: (64, 64) for f in faces}
+            wad_path = pathlib.Path(td) / 'ramp_tex_apron.wad'
+            write_wad(wad_path, texs)
+            report = texcheck.audit(mp, wad_paths=(str(wad_path),))
+            u_hits = [f for f in report['findings'] if f['code'] == 'wall-u-phase']
+            self.assertEqual(u_hits, [], f'bridge apron wall-u-phase findings: {u_hits}')
+
+        # Symmetry propagates tex= to both copies cleanly
+        sym_layout = """
+carve((-512, -512, 512, 512), 0, 320, 'court', sym=False)
+fill((256, -128, 384, 128), BOT, 64, None)
+ramp((128, -64, 256, 64), 'x', 0, 64, tex='bk_tread')
+diag_ramp(64, 128, 192, 256, 64, 0, 64, tex='bk_tread')
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        ns_sym = _load_template('rotate', layout_src=sym_layout, items_src='')
+        self.assertEqual(len(ns_sym['RAMP_TEX']), 2)
+        self.assertEqual(len(ns_sym['DIAG_RAMP_TEX']), 2)
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns_sym, td, 'ramp_tex_sym')
+            faces, _, _ = texcheck.map_data(mp)
+            sloped_texs = {f.texture for f in faces if 0.1 < f.normal[2] < 0.99}
+            self.assertEqual(sloped_texs, {'bk_tread'})
 
 
 class TestWallGrammars(unittest.TestCase):

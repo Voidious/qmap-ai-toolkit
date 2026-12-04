@@ -14,8 +14,8 @@
 #   spawn(x, y, floor, angle, label) / team_spawn(x, y, floor, angle, team)
 #   perch(rect, z) / teleporter(...) / jumppad(...) / liquid(...) / panel(...) / inlay(...) / oculus(...)
 #   strip_ramp(...) / strip_ramp_pos(...)  light strips that follow stairs (see GUIDE section 6)
-#   ramp(rect, axis, z0, z1, rev=False)    true slope; walls beside it get sloped bands
-#   diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None)  diagonal / non-axial ramp
+#   ramp(rect, axis, z0, z1, rev=False, tex=None)  true slope; walls beside it get sloped bands
+#   diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, tex=None)  diagonal / non-axial ramp
 #   prism(points, z0, z1) / chamfer(rect, corner, size, z0, z1) / diag_wall(x0, y0, x1, y1, thick, z0, z1)
 #                                          angled walls, cut corners, many-sided pillars
 #   sloped_ceil / gable_ceil / barrel_vault  sloped, pitched & vaulted ceilings (lamp-aware)

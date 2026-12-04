@@ -328,6 +328,7 @@ TRUSSES = []       # (rect, axis, z_bot, z_top, beam_h, knee, tie, tex, solid)
 BUTTRESSES = []    # (rect, side, z0, z1, top_depth, taper, tex, solid)
 ARCH_TRIMS = []    # (rect, axis, z_spring, z_crown, segs, depth, width, tex)
 DIAG_RAMPS = []    # (x0, y0, x1, y1, width, z0, z1, base, thick, gap_ok, apron)
+DIAG_RAMP_TEX = {} # (x0, y0, x1, y1, width, z0, z1) -> optional walking-surface texture override
 PRISM_META = []    # parallel to PRISMS: dict(group, wrap_u, fit_u, u_period, edge_uvs)
 _GROUP_SEQ = 0
 
@@ -1038,9 +1039,10 @@ def split_halves(themes):
 # v3: RAMPS - true slopes, not steps
 # =========================================================================
 RAMPS = []          # (rect, axis, sign, z0, z1, bands): floor rises z0 -> z1 along sign*axis
+RAMP_TEX = {}       # (rect, axis, sign, z0, z1) -> optional walking-surface texture override
 
 
-def ramp(r, axis, z0, z1, rev=False, bands=True, sym=True):
+def ramp(r, axis, z0, z1, rev=False, bands=True, sym=True, tex=None):
     """A real slope: the floor over rect r rises from z0 at its low end to z1 at its high end, along
     +axis ('x' or 'y'; rev=True: along -axis). Ramps keep a player's speed where stairs bump it, and
     let them ramp-jump; QW maps are full of them. Walkable up to 45 degrees (rise <= run); 15-35
@@ -1048,7 +1050,8 @@ def ramp(r, axis, z0, z1, rev=False, bands=True, sym=True):
     The grid gets a stepped stand-in for the checks (mat 'ramp', never written as brushes); the .map
     gets one wedge brush. bands=True: where a wall runs along a side of the ramp, its kickplate and
     light strip are drawn on a slope (illusionary overlays) from the low room's bands to the high
-    room's, and that wall's own flat bands are left off over the ramp's length."""
+    room's, and that wall's own flat bands are left off over the ramp's length.
+    Pass tex= for a dedicated ramp tread texture when room floors use large geometric motifs."""
     run = (r[2] - r[0]) if axis == 'x' else (r[3] - r[1])
     assert 0 < z1 - z0 <= run, f'ramp {r}: rise {z1 - z0} over run {run} is steeper than 45 degrees'
     copies = [(r, -1 if rev else 1)]
@@ -1057,6 +1060,8 @@ def ramp(r, axis, z0, z1, rev=False, bands=True, sym=True):
         copies.append((rot(r), (1 if rev else -1) if flip else (-1 if rev else 1)))
     for rr, sg in copies:
         RAMPS.append((rr, axis, sg, z0, z1, bands))
+        if tex is not None:
+            RAMP_TEX[(rr, axis, sg, z0, z1)] = tex
         lo_edge = (rr[0] if sg > 0 else rr[2]) if axis == 'x' else (rr[1] if sg > 0 else rr[3])
         ft = ((lo_edge - 32, rr[1], lo_edge, rr[3]) if sg > 0 else (lo_edge, rr[1], lo_edge + 32, rr[3])) if axis == 'x' \
             else ((rr[0], lo_edge - 32, rr[2], lo_edge) if sg > 0 else (rr[0], lo_edge, rr[2], lo_edge + 32))
@@ -1707,12 +1712,13 @@ def _diag_ramp_apron_tri(ex, ey, ox, oy, lx, ly, hw):
 
 
 def diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, sym=True,
-              gap_ok=False, apron=None):
+              gap_ok=False, apron=None, tex=None):
     """Diagonal / non-axial ramp rising linearly from low centre (x0, y0, z0) to high centre
     (x1, y1, z1) with perpendicular width `width`. Walkable up to 45 degrees (0 < rise <= run);
     15-35 degrees plays best. Solid down to `base` (default z0), or a sloped elevated slab of
     vertical thickness `thick` so players can pass underneath the high end. Writes a stepped grid
     stand-in ('ramp') for checks and a Valve 220 walking brush in the floor-minlight skin.
+    Pass `tex=` for a dedicated ramp walking-surface texture (defaults to the room's floor).
 
     `gap_ok=True` opts out of head/foot continuous-floor-support checks in check.py and
     vprofile.py --check for intentional jump-gap ramps.
@@ -1747,6 +1753,8 @@ def diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, sym=True,
         copies.append((sx0, sy0, sx1, sy1))
     for ax0, ay0, ax1, ay1 in copies:
         DIAG_RAMPS.append((ax0, ay0, ax1, ay1, width, z0, z1, base, thick, bool(gap_ok), apron_norm))
+        if tex is not None:
+            DIAG_RAMP_TEX[(ax0, ay0, ax1, ay1, width, z0, z1)] = tex
         ddx, ddy = ax1 - ax0, ay1 - ay0
         L = math.hypot(ddx, ddy)
         fx, fy = ddx / L, ddy / L
