@@ -173,11 +173,11 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
 ## 3. Design: fresh takes on classics
 
 **Hard invariants vs. advisory design guidance.** Keep these two categories separate:
-* **Hard mechanical invariants** (non-negotiable): everything
-  [section 5](#5-checks--run-them-every-build) flags as a failure (qbsp leaks, mutual spawn LOS,
-  spawn/item connectivity, unintended unreached floor, traps, empty blind pockets, floating
-  structural solids, prism separation, narrow passages, stair/ramp walkability, 16-unit slots, item
-  margins), plus hook-off traversability in CTF and audited visual-pass collision (`collide_cmp.py`).
+* **Hard mechanical invariants** (non-negotiable): every mechanical defect
+  [section 5](#5-checks--run-them-every-build) flags (qbsp leaks, mutual spawn LOS, spawn/item
+  connectivity, unintended unreached floor, traps, empty blind pockets, floating structural solids,
+  prism separation, narrow passages, stair/ramp walkability, 16-unit slots, item margins), plus
+  hook-off traversability in CTF and audited visual-pass collision (`collide_cmp.py`).
 * **Everything else in this section is advisory**: layout archetypes, route topologies, landmark
   habits, and reference metric ranges are calibrated starting points — not rigid rules or a
   conservative checklist. Bend, remix, or deliberately trade off individual targets whenever a
