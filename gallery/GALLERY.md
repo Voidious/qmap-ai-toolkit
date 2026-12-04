@@ -92,9 +92,11 @@ Key contrast against the five compact classics: every larger classic keeps `domi
 adds more effective levels (`4.30–8.98`), uses angled walls (`0.03–0.30`) and `2–7` teleporters,
 and keeps `route_level_pairs` high (`0.75–0.98`), while `route_vert_per_1000` naturally drops to
 `122–215` as horizontal item-to-item runs lengthen. Individual classics still vary widely across
-measures (`stacked_share 0.07–0.27`, `overlook 0.25–0.66`, `angled_walls 0.03–0.30`), so treat the
-pool as a diagnostic spread rather than a 9/9 checklist (see [`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)). `dm2` is omitted from the table because ~20% of
-its floor is button/swim/rocket-jump-gated in `vprofile`'s walk+lift model (visible with `--rj`).
+measures (`stacked_share 0.07–0.27`, `overlook 0.25–0.66`, `cross_level_sight 0.17–0.47`), so treat
+the pool as a diagnostic spread rather than a 9/9 checklist (see
+[`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)). `dm2` is omitted from the
+table because ~20% of its floor is button/swim/rocket-jump-gated in `vprofile`'s walk+lift model
+(visible with `--rj`).
 
 ### Classic CTF reference maps (`profiles/ctf_refs.json`)
 
@@ -122,10 +124,12 @@ linear spine (`ctf3`, `ctf4`), or a single base-mouth neck (`ctf1`, `ctf5`), whi
 `ctf2m1` (*McKinley Station*) the sole 3-route walk outlier in the ten-map pool (`1.0 / 1.16 / 1.50×`
 walk, `1.0 / 1.14 / 1.43×` hook). That is a strong reference point, not the only valid CTF shape —
 contested central arenas with baffled flank bypasses and mid cross-links, two-route vertical splits,
-and horseshoe layouts like `ctf2m3` all play well. Full-scale playable classics cluster at
-**~5,900–6,700u flag-to-flag walking** (`~19–22 s`), **~13.1–16.7 s `ctfprofile.py` hook model time**
-(`1.1–1.5×` speedup; uncalibrated `650 u/s` pull + `0.35 s` latch model), and real multi-level
-verticality (`eff_levels 4.7–5.9` on `ctf1`/`ctf5`/`ctf2m1`, `3.7` on `ctf2m3`; `route_vert 128–207`). See [`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)
+and horseshoe layouts like `ctf2m3` all play well. Full-scale playable classics (`ctf1`, `ctf5`,
+`ctf2m1`) cluster at **~5,900–6,700u flag-to-flag walking** (`~19–22 s`), **~13.1–16.7 s
+`ctfprofile.py` hook model time** (`1.1–1.5×` speedup; uncalibrated `650 u/s` pull + `0.35 s` latch
+model), and real multi-level verticality (`eff_levels 4.7–5.9`, `route_vert 128–207`), while
+horseshoe `ctf2m3` walks `7,408u` (`23.2 s`; `16.7 s` hook) and still plays well at `eff_levels`
+`3.7` (`route_vert 140`). See [`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)
 (*CTF layout & route structure*).
 
 ### Classic combat, lighting & traffic references (`profiles/combat_refs.json`, `profiles/render_refs.json`, `traffic/`)
