@@ -2,7 +2,7 @@
 # OUTPUT - .map and .json writer (template, qmap-ai-toolkit)
 #   Per-face texturing: every wall face is textured from the AIR it faces, cut according to
 #   that room's wall grammar (WALL_GRAMMAR / ZONE_GRAMMAR: 'banded', 'ashlar', 'ribbed',
-#   'courtyard'). Detail (lamps, ribs, panels) is func_detail_illusionary: never collision.
+#   'courtyard', 'fortress'). Detail (lamps, ribs, panels) is func_detail_illusionary: never collision.
 #   Walkable tops get a minlight skin.
 # =========================================================================
 def resolve_themes():
@@ -132,7 +132,57 @@ WALL_GRAMMARS = {
         'torches': False,
         'ramp_bands': (),
     },
+    'fortress': {                                  # open-sky fortress / citadel courtyard: kickplate, pilasters, sconces, no cornice
+        'base_h': 32,
+        'strip': False,
+        'cornice': False,
+        'sill': True,
+        'architrave': True,
+        'band_offset': None,
+        'band_min_h': 192,
+        'ribs': True,
+        'rib_spacing': 128,
+        'rib_width': 16,
+        'rib_depth': 8,
+        'torches': True,
+        'ramp_bands': ('base',),
+    },
 }
+
+
+ZONE_FLOOR_AREA_RATIO = 4   # warn when another floor z0 of a theme covers >= 4x the anchored floor's area
+
+
+def zone_floor_warnings():
+    """Return warnings for themes whose ZONE_FLOOR was anchored by a much smaller first carve
+    than another carve at a different floor height (unless pinned via carve(..., primary=True))."""
+    out = []
+    if 'ZONE_CARVES' not in globals():
+        return out
+    primary = PRIMARY_FLOOR if 'PRIMARY_FLOOR' in globals() else set()
+    cell_area = C * C
+    for th, by_z in ZONE_CARVES.items():
+        if th in primary or len(by_z) < 2:
+            continue
+        anchored = ZONE_FLOOR.get(th)
+        if anchored is None or anchored not in by_z:
+            continue
+        anc_n = len(by_z[anchored])
+        if anc_n <= 0:
+            continue
+        best_z, best_cells = max(
+            ((z, cs) for z, cs in by_z.items() if z != anchored),
+            key=lambda kv: len(kv[1]),
+        )
+        best_n = len(best_cells)
+        if best_n >= ZONE_FLOOR_AREA_RATIO * anc_n:
+            ratio = best_n / anc_n
+            out.append(
+                f"note: theme {th!r} ZONE_FLOOR={anchored} was anchored by a smaller carve "
+                f"({anc_n * cell_area} u^2), while floor z={best_z} covers {best_n * cell_area} u^2 "
+                f"({ratio:.1f}x larger); pass primary=True on the main carve() or split into sub-themes"
+            )
+    return out
 
 
 def wall_grammar(th):
@@ -272,6 +322,12 @@ def detail_pieces():
     reveals read as a single surface. Kickplate follows stairs up and down.
     Yields (i, j, a, b, kind, top_tex, bot_tex, faces[4]) with faces = (tex, yoff) or None."""
     air = [[_air(cols[i][j]) for j in range(NY)] for i in range(NX)]
+    # 'ceil_slope' is the stepped stand-in for sloped/gabled/vaulted ceilings (never written as
+    # brushes); the real ceiling wedge sits above the stepped Z over part of each cell, so wall
+    # faces beside it must see room air up to top_z (with nocap=True) rather than falling back to
+    # brush_text()'s ceiling texture on exposed triangular wall slivers under the slope.
+    wall_air = [[_air([(a, b, m) for a, b, m in cols[i][j] if m != 'ceil_slope']) for j in range(NY)]
+                for i in range(NX)]
     zmap = resolve_themes()
 
     def solid_at(i, j, z):
@@ -283,7 +339,10 @@ def detail_pieces():
         g = wall_grammar(th)
         cm = next((m2 for (a2, b2), m2 in mats.items() if a2 == c), None)
         fm = next((m2 for (a2, b2), m2 in mats.items() if b2 == f), None)
-        nocap = (not g['cornice']) or cm in ('bridge', 'ceil_slope') or (p, q, c) in NOCAP
+        has_slope = cm == 'ceil_slope' or any(
+            m2 == 'ceil_slope' and a2 < c and b2 > f for (a2, b2), m2 in mats.items()
+        )
+        nocap = (not g['cornice']) or cm == 'bridge' or has_slope or (p, q, c) in NOCAP
         tz = effective_trim_z(th, f, c)
         cx_, cy_ = XMIN + p * C + C / 2, YMIN + q * C + C / 2
         # Catch the first 16u cell (d=0) of every ramp, where ramp() writes no 'ramp' stand-in
@@ -322,7 +381,7 @@ def detail_pieces():
                 p, q = i + s * k * ai + di, j + s * k * aj + dj
                 if not (0 <= p < NX and 0 <= q < NY):
                     continue
-                for f2, c2 in air[p][q]:
+                for f2, c2 in wall_air[p][q]:
                     if f2 < n['c'] and c2 > n['f'] and not door_only(p, q, f2):
                         return info(p, q, f2, c2)
         return None
@@ -356,7 +415,7 @@ def detail_pieces():
                     p, q = i + di, j + dj
                     lst = []
                     if 0 <= p < NX and 0 <= q < NY:
-                        lst = [info(p, q, f, c) for f, c in air[p][q] if f < b and c > a]
+                        lst = [info(p, q, f, c) for f, c in wall_air[p][q] if f < b and c > a]
                         for n in lst:
                             if n['door'] and m is None:
                                 n['proxy'] = proxy(i, j, len(nbs), n, a, b)
@@ -480,12 +539,13 @@ def detail_pieces():
                 best = (ov, f, c)
         return info(p, q, best[1], best[2]) if best else None
 
+    ramp_tex = RAMP_TEX if 'RAMP_TEX' in globals() else {}
     for rr, axis, sg, z0, z1, bands in RAMPS:
         x0, y0, x1, y1 = rr
         mx, my = (x0 + x1) / 2, (y0 + y1) / 2
         nt = air_info(mx, my, z0, z1 + 64) or {'th': zmap[int((mx - XMIN) // C)][int((my - YMIN) // C)] or 'room'}
         th = nt['th']
-        flr = textures('wall', th, 'wall')[0]
+        flr = ramp_tex.get((rr, axis, sg, z0, z1)) or textures('wall', th, 'wall')[0]
         side = textures('ledge', th, None)[2]
         side_anchor = wall_anchor(th) % WALL_PERIOD.get(zone(th), 128)
         rise = z1 - z0
@@ -698,7 +758,7 @@ def detail_pieces():
                     u_start, su = uv_spec
                     uoff = (u_start - (ax * U[0] + ay * U[1])) / su
                     fs.append(vface(n_, (ax, ay, za), tex, U, uoff, (0, 0, -1), voff, su, 1))
-                elif kind is None and (abs(U[0]) > 0.999 or abs(U[1]) > 0.999):
+                elif (kind is None or not _own_corner(kind)) and (abs(U[0]) > 0.999 or abs(U[1]) > 0.999):
                     fs.append(sface(n_, (ax, ay, za), tex, 0, voff))
                 else:
                     fs.append(vface(n_, (ax, ay, za), tex, U, -(ax * U[0] + ay * U[1]) % 64, (0, 0, -1), voff, 1, 1))
@@ -924,7 +984,8 @@ def detail_pieces():
             fs.append(sface((1, 0, 0), (x1, y0, z0), btex, 0, anc))
         EXTRA['world' if solid else 'detail'].append('{\n' + '\n'.join(fs) + '\n}')
 
-    for ax0, ay0, ax1, ay1, width, z0, z1, base, thick in (DIAG_RAMPS if 'DIAG_RAMPS' in globals() else []):
+    diag_ramp_tex = DIAG_RAMP_TEX if 'DIAG_RAMP_TEX' in globals() else {}
+    for ax0, ay0, ax1, ay1, width, z0, z1, base, thick, *_ in (DIAG_RAMPS if 'DIAG_RAMPS' in globals() else []):
         dx, dy = ax1 - ax0, ay1 - ay0
         run = math.hypot(dx, dy)
         rise = z1 - z0
@@ -933,7 +994,7 @@ def detail_pieces():
         hw = width / 2.0
         mx, my = (ax0 + ax1) / 2.0, (ay0 + ay1) / 2.0
         th = _probe_theme(mx, my, z0, z1 + 64, 'room')
-        flr = textures('wall', th, 'wall')[0]
+        flr = diag_ramp_tex.get((ax0, ay0, ax1, ay1, width, z0, z1)) or textures('wall', th, 'wall')[0]
         side = textures('ledge', th, None)[2]
         side_anc = wall_anchor(th) % WALL_PERIOD.get(zone(th), 128)
         L = math.hypot(run, rise)
@@ -1154,7 +1215,7 @@ def ent(kv, body=''):
 
 def wall_ribs():
     """Non-solid vertical pilasters/ribs along straight structural walls in rooms whose grammar
-    enables ribs ('ribbed'). Emitted into func_detail_illusionary so they never snag movement.
+    enables ribs ('ribbed', 'fortress'). Emitted into func_detail_illusionary so they never snag movement.
     Returns (brushes, boxes) where boxes is a list of ((x0, y0, x1, y1), z0, z1) for torch spacing."""
     air = [[_air(cols[i][j]) for j in range(NY)] for i in range(NX)]
     zmap = resolve_themes()
@@ -1312,7 +1373,7 @@ def wall_ribs():
                        for ar, _ax, zsp, zcr, _sg, ad, aw, _tx in arch_trims_):
                     continue
                 diag_hit = False
-                for rx0, ry0, rx1, ry1, rw, dz0, dz1, dbase, dthick in diag_ramps_:
+                for rx0, ry0, rx1, ry1, rw, dz0, dz1, dbase, dthick, *_ in diag_ramps_:
                     rlo = (BOT if dbase is None else dbase) if dthick is None else min(dz0, dz1) - dthick
                     rhi = max(dz0, dz1)
                     if not (rlo < z1 and rhi > z0):
@@ -1549,7 +1610,7 @@ def write_map(path):
         parts.append(ent({'classname': 'light', 'origin': f'{x} {y} {z}', 'light': v,
                           '_color': light_color(zmap[i][j] or 'room'),
                           'wait': str(L[4]) if len(L) > 4 else '0.75'}))
-    # wall ribs (non-solid vertical pilasters for 'ribbed' grammar) & wall lamps
+    # wall ribs (non-solid vertical pilasters for 'ribbed'/'fortress' grammars) & wall lamps
     rib_brushes, rib_boxes = wall_ribs()
     if rib_brushes:
         parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(rib_brushes)))
@@ -1590,6 +1651,8 @@ def write_map(path):
     parts.append(ent({'classname': 'info_player_start', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
     parts.append(ent({'classname': 'info_intermission', 'origin': INTERMISSION[0], 'mangle': INTERMISSION[1]}))
     open(path, 'w').write(''.join(parts))
+    for msg in zone_floor_warnings():
+        print(msg, file=sys.stderr)
     return len(bs)
 
 
@@ -1598,7 +1661,7 @@ def dump(path):
                for k in range(len(PRISMS))]
     json.dump({'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
-               'theme': theme, 'feet': stair_feet, 'spawns': spawns, 'team_spawns': team_spawns, 'perches': perches, 'items': items, 'lights': lights, 'labels': labels,
+               'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [], 'spawns': spawns, 'team_spawns': team_spawns, 'perches': perches, 'items': items, 'lights': lights, 'labels': labels,
                'teleports': teleports, 'liquids': liquids, 'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
                'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
                'prism_groups': pgroups,
@@ -1608,6 +1671,7 @@ def dump(path):
                'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
                'wall_grammar': WALL_GRAMMAR,
                'zone_grammar': ZONE_GRAMMAR,
+               'zone_floor_warnings': zone_floor_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}, open(path, 'w'))
 
 

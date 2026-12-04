@@ -25,20 +25,28 @@ def nearest(rgb, allow_fb):
     return bi
 
 
+def _flattened_pixels(im):
+    """Return flattened pixel iterable without Pillow 14 Image.getdata() deprecation warning."""
+    fn = getattr(im, 'get_flattened_data', None)
+    return fn() if fn is not None else im.getdata()
+
+
 def to_indices(path, allow_fb):
-    im = Image.open(path)
-    if im.mode == 'P':
-        pal = im.getpalette()[:768]
-        if pal == PAL[:len(pal)]:
-            return im.size, list(im.getdata())
-    im = im.convert('RGB')
+    with Image.open(path) as im:
+        if im.mode == 'P':
+            pal = im.getpalette()[:768]
+            if pal == PAL[:len(pal)]:
+                return im.size, list(_flattened_pixels(im))
+        rgb = im.convert('RGB')
+        size = rgb.size
+        pixels = _flattened_pixels(rgb)
     cache = {}
     out = []
-    for px in im.getdata():
+    for px in pixels:
         if px not in cache:
             cache[px] = nearest(px, allow_fb)
         out.append(cache[px])
-    return im.size, out
+    return size, out
 
 
 def mip(size, idx, level):

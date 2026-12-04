@@ -26,7 +26,7 @@ LIGHT_SCALE = 0.5                 # global lamp scale: pale materials need less,
 FLOOR_SKIN = 16                   # minlight skin on walkable tops (16, never 8: see GUIDE gotchas)
 FLOOR_MINLIGHT = 30               # no walkable floor goes black
 PILLAR_PARTS = True               # columns >= 96 tall get a 32-unit base and capital ('pbase'/'pcap')
-WALL_GRAMMAR = 'banded'           # wall-band preset: 'banded' | 'ashlar' | 'ribbed' | 'courtyard' (or dict)
+WALL_GRAMMAR = 'banded'           # wall-band preset: 'banded' | 'ashlar' | 'ribbed' | 'courtyard' | 'fortress' (or dict)
 C = 16                            # grid cell size (units)
 XMIN, XMAX = -1536, 1536
 YMIN, YMAX = -1536, 1536
@@ -190,26 +190,54 @@ SPLIT_Z = {}        # theme -> z below which walls take the 'wall_lo' stone (str
 SUN = {'_sunlight': '160', '_sun_mangle': '35 -62 0', '_sunlight2': '40'}   # worldspawn sky light
 STEP_KICK = set()   # themes whose kickplate steps up and down beside stairs (usually: none - it looks bad)
 ZONE_FLOOR = {}     # theme -> its main floor z (wall textures are anchored to it); set by carve()
+PRIMARY_FLOOR = set()   # themes whose ZONE_FLOOR was explicitly pinned via carve(..., primary=True)
 STRIPE_Z = {}       # theme -> z of its light strip; default floor + 144; 10**6 = no strip
 EXPLICIT_STRIP = set()  # themes whose light-strip height was set explicitly via carve(..., strip=...)
-ZONE_GRAMMAR = {}   # theme -> wall-grammar preset override ('banded'|'ashlar'|'ribbed'|'courtyard'|dict)
+AUTO_STRIPE_Z = {}  # theme -> auto-defaulted STRIPE_Z written by carve() (updated if primary=True runs later)
+ZONE_CARVES = {}    # theme -> {z0: set of (i, j) cells} for non-door carves (first-carve trap check)
+ZONE_GRAMMAR = {}   # theme -> wall-grammar preset override ('banded'|'ashlar'|'ribbed'|'courtyard'|'fortress'|dict)
 NOCAP = set()       # (i, j, ceiling z): openings whose low ceiling gets no cornice (arcades)
 NOARCH = set()      # (i, j, bottom z): overhangs whose bottom edge gets no architrave lintel
 
 
-def carve(r, z0, z1, th, sky=False, sym=True, door=False, nocap=False, noarch=False, strip=None, grammar=None):
+def carve(r, z0, z1, th, sky=False, sym=True, door=False, nocap=False, noarch=False, strip=None, grammar=None, primary=False):
     """Hollow out a room: air from floor z0 to ceiling z1 over rect r, theme th.
     door=True: a passage (framed, takes the colour of the rooms around it, no bands of its own).
     The first carve of a theme sets its main floor (ZONE_FLOOR), light-strip height (strip=,
-    default floor + 144; strip=10**6 for none), and optional wall grammar preset (grammar=)."""
+    default floor + 144; strip=10**6 for none), and optional wall grammar preset (grammar=).
+    Pass primary=True on a theme's main room carve to explicitly pin ZONE_FLOOR (and any
+    auto-defaulted STRIPE_Z / grammar) regardless of carve order."""
+    if door and primary:
+        raise ValueError('carve(..., door=True, primary=True) is invalid: doorways do not set ZONE_FLOOR')
     if not door:
         zone(th)
-        ZONE_FLOOR.setdefault(th, z0)
-        if strip is not None and th not in STRIPE_Z:
-            EXPLICIT_STRIP.add(th)
-        STRIPE_Z.setdefault(th, z0 + 144 if strip is None else strip)
-        if grammar is not None:
-            ZONE_GRAMMAR.setdefault(th, grammar)
+        if primary:
+            if th in PRIMARY_FLOOR and ZONE_FLOOR.get(th) != z0:
+                print(f'note: carve({r}, z0={z0}, {th!r}, primary=True) overrides earlier primary '
+                      f'ZONE_FLOOR={ZONE_FLOOR[th]}', file=sys.stderr)
+            ZONE_FLOOR[th] = z0
+            PRIMARY_FLOOR.add(th)
+            if strip is not None:
+                STRIPE_Z[th] = strip
+                EXPLICIT_STRIP.add(th)
+                AUTO_STRIPE_Z.pop(th, None)
+            elif th not in STRIPE_Z or (th not in EXPLICIT_STRIP and STRIPE_Z[th] == AUTO_STRIPE_Z.get(th)):
+                STRIPE_Z[th] = z0 + 144
+                AUTO_STRIPE_Z[th] = z0 + 144
+            if grammar is not None:
+                ZONE_GRAMMAR[th] = grammar
+        else:
+            ZONE_FLOOR.setdefault(th, z0)
+            if th not in STRIPE_Z:
+                if strip is not None:
+                    EXPLICIT_STRIP.add(th)
+                    STRIPE_Z[th] = strip
+                else:
+                    STRIPE_Z[th] = z0 + 144
+                    AUTO_STRIPE_Z[th] = z0 + 144
+            if grammar is not None:
+                ZONE_GRAMMAR.setdefault(th, grammar)
+    z_cells = ZONE_CARVES.setdefault(th, {}).setdefault(z0, set()) if not door else None
     for rr in _both(r, sym):
         if nocap:
             NOCAP.update((i, j, z1) for i, j in cells(rr))
@@ -218,6 +246,8 @@ def carve(r, z0, z1, th, sky=False, sym=True, door=False, nocap=False, noarch=Fa
         if door:
             doors.append((rr, z0, z1))
         for i, j in cells(rr):
+            if z_cells is not None:
+                z_cells.add((i, j))
             col = _subtract(cols[i][j], z0, z1)
             if sky:
                 for s in col:
@@ -259,6 +289,10 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
           '-y': (x0, y0 - 32, x1, y0), '+y': (x0, y1, x1, y1 + 32)}[lo]
     for rr in _both(ft, sym):
         stair_feet.append((rr, z_from))
+    STAIRS.append(((x0, y0, x1, y1), axis, z_from, z_to, bool(rev), run))
+    if symmetric(sym):
+        flip = SYM == 'rotate' or axis == 'x'
+        STAIRS.append((rot((x0, y0, x1, y1)), axis, z_from, z_to, (not rev) if flip else bool(rev), run))
     for k in range(n):
         h = z_from + 16 * ((n - k) if rev else (k + 1))
         if axis == 'x':
@@ -293,7 +327,8 @@ PENDANT_LAMPS = [] # (x, y, z_mount, z_stem_top): non-solid pendant lamps hung b
 TRUSSES = []       # (rect, axis, z_bot, z_top, beam_h, knee, tie, tex, solid)
 BUTTRESSES = []    # (rect, side, z0, z1, top_depth, taper, tex, solid)
 ARCH_TRIMS = []    # (rect, axis, z_spring, z_crown, segs, depth, width, tex)
-DIAG_RAMPS = []    # (x0, y0, x1, y1, width, z0, z1, base, thick)
+DIAG_RAMPS = []    # (x0, y0, x1, y1, width, z0, z1, base, thick, gap_ok, apron)
+DIAG_RAMP_TEX = {} # (x0, y0, x1, y1, width, z0, z1) -> optional walking-surface texture override
 PRISM_META = []    # parallel to PRISMS: dict(group, wrap_u, fit_u, u_period, edge_uvs)
 _GROUP_SEQ = 0
 
@@ -623,19 +658,209 @@ def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True):
         decals.append((*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px))
 
 
-pushes = []        # (trigger rect, pad top z, dest x, dest y, dest floor z, speed, angles)
+pushes = []        # (trigger rect, pad top z, dest x, dest y, dest floor z, speed_key, angles)
 
 
-def jumppad(r, z, dx, dy, dz, speed, pitch, yaw, sym=True):
+def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=0):
+    """Return (push_speed_key, pitch, yaw) for trigger_push on pad rect r (top z) targeting (dx, dy, dz).
+
+    QuakeWorld trigger_push sets velocity = speed_key * 10 (capped at sv_maxvelocity = 2000 u/s)
+    on every frame the player hull intersects [r[0], r[2]] x [r[1], r[3]] x [z, z + 48].
+    When `speed` is given, it is launch speed in u/s and written as speed / 10.
+    When `speed` is None, launch speed is solved from the destination (and pitch, auto-chosen if None)
+    accounting for the 48u trigger exit point and requiring a descending landing at (dx, dy, dz).
+
+    The solver does not inspect map geometry and assumes the destination is near the target ledge
+    edge. If the destination sits back behind a solid ledge lip, pass `setback` (horizontal distance
+    from (dx, dy) back toward the pad to the ledge edge) so the player's 32x32 hull clears
+    z >= dz + 16 at the edge; vprofile.py --check has the final say on compiled geometry.
+    """
+    setback = float(setback)
+    if not math.isfinite(setback) or setback < 0.0:
+        raise ValueError(f'jumppad setback must be finite and >= 0, got {setback}')
+    x0, y0, x1, y1 = r
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    hx, hy, hz = (x1 - x0) / 2.0 + 16.0, (y1 - y0) / 2.0 + 16.0, 48.0
+    if yaw is None:
+        if math.hypot(dx - cx, dy - cy) < 1e-6:
+            if speed is not None and pitch is not None and float(pitch) == -90.0:
+                yaw = 0.0
+            else:
+                raise ValueError('jumppad destination is directly over the pad center; pass yaw explicitly')
+        else:
+            yaw = math.degrees(math.atan2(dy - cy, dx - cx)) % 360.0
+    else:
+        yaw = float(yaw)
+        if not math.isfinite(yaw):
+            raise ValueError(f'jumppad yaw must be finite, got {yaw}')
+    yaw = round(yaw % 360.0, 1) % 360.0 + 0.0
+
+    yr = math.radians(yaw)
+    dirx, diry = math.cos(yr), math.sin(yr)
+
+    if speed is not None:
+        if setback > 0.0:
+            raise ValueError('jumppad setback requires an auto-computed speed (omit speed)')
+        launch_speed = float(speed)
+        if not math.isfinite(launch_speed) or launch_speed <= 0:
+            raise ValueError(f'jumppad speed must be positive (in u/s), got {speed}')
+        if launch_speed < 150.0:
+            raise ValueError(
+                f'jumppad speed {launch_speed:g} is below 150 u/s and looks like a raw trigger_push key; '
+                f'pass launch speed in u/s (e.g. {launch_speed * 10:g}) or omit speed to auto-compute'
+            )
+        pitch = -70.0 if pitch is None else float(pitch)
+        if not math.isfinite(pitch) or not (-90.0 <= pitch < 0.0):
+            raise ValueError(f'jumppad pitch must be in [-90, 0) (negative = up), got {pitch}')
+        pitch = round(pitch, 1) + 0.0
+        pr = math.radians(-pitch)
+    else:
+        edge_margin = 16.0
+        hull_r = 16.0 * (abs(dirx) + abs(diry))
+        d_total = (dx - cx) * dirx + (dy - cy) * diry
+
+        def _exit_dist(pr):
+            ux, uy, uz = math.cos(pr) * dirx, math.cos(pr) * diry, math.sin(pr)
+            ts = []
+            if abs(ux) > 1e-9:
+                ts.append(hx / abs(ux))
+            if abs(uy) > 1e-9:
+                ts.append(hy / abs(uy))
+            if uz > 1e-9:
+                ts.append(hz / uz)
+            return min(ts) if ts else 0.0
+
+        auto_pitch = pitch is None
+        chosen = None
+        if auto_pitch:
+            if setback > 0.0 and d_total - setback - hull_r <= 0.0:
+                raise ValueError('jumppad setback places the ledge edge inside the pad footprint')
+            for deg10 in range(650, 886):
+                pr_c = math.radians(deg10 / 10.0)
+                s_exit = _exit_dist(pr_c)
+                x_e = cx + s_exit * math.cos(pr_c) * dirx
+                y_e = cy + s_exit * math.cos(pr_c) * diry
+                z_e = z + s_exit * math.sin(pr_c)
+                d_rem = (dx - x_e) * dirx + (dy - y_e) * diry
+                dz_rem = dz - z_e
+                if d_rem <= 0.0:
+                    continue
+                tan_t = math.tan(pr_c)
+                drop = d_rem * tan_t - dz_rem
+                if drop <= 0.0 or d_rem * tan_t <= 2.0 * dz_rem:
+                    continue
+                h_apex = max(dz_rem, 0.0) + 48.0
+                if (d_rem * tan_t) ** 2 / (4.0 * drop) < h_apex - 1e-9:
+                    continue
+                if setback > 0.0:
+                    d_edge = d_rem - setback - hull_r
+                    if d_edge <= 0.0:
+                        continue
+                    r_edge = d_edge / d_rem
+                    z_edge = z_e + r_edge * (1.0 - r_edge) * d_rem * tan_t + (r_edge * r_edge) * dz_rem
+                    if z_edge < dz + edge_margin - 1e-6:
+                        continue
+                chosen = -deg10 / 10.0 + 0.0
+                break
+            pitch = chosen if chosen is not None else -88.5
+        else:
+            pitch = float(pitch)
+            if not math.isfinite(pitch) or not (-90.0 < pitch < 0.0):
+                raise ValueError(f'jumppad pitch must be in (-90, 0) (negative = up), got {pitch}')
+            pitch = round(pitch, 1) + 0.0
+
+        pr = math.radians(-pitch)
+        s_exit = _exit_dist(pr)
+        x_e = cx + s_exit * math.cos(pr) * dirx
+        y_e = cy + s_exit * math.cos(pr) * diry
+        z_e = z + s_exit * math.sin(pr)
+        d_rem = (dx - x_e) * dirx + (dy - y_e) * diry
+        dz_rem = dz - z_e
+        if d_rem <= 0:
+            raise ValueError('jumppad destination lies inside the trigger exit footprint')
+        tan_t = math.tan(pr)
+        drop = d_rem * tan_t - dz_rem
+        if drop <= 0 or d_rem * tan_t <= 2.0 * dz_rem:
+            if auto_pitch:
+                raise ValueError(
+                    f'jumppad auto-solver found no pitch in [-65, -88.5] to land descending at '
+                    f'({dx}, {dy}, {dz}); move the pad back or lower the destination'
+                )
+            min_deg = math.degrees(math.atan2(max(2.0 * dz_rem, dz_rem), d_rem))
+            raise ValueError(
+                f'jumppad pitch {pitch:g} is too shallow to land descending at ({dx}, {dy}, {dz}); '
+                f'need pitch steeper than -{min_deg:.1f}'
+            )
+        if setback > 0.0:
+            d_edge = d_rem - setback - hull_r
+            if d_edge <= 0.0:
+                if auto_pitch:
+                    raise ValueError(
+                        f'jumppad auto-solver found no pitch in [-65, -88.5] exiting before the ledge edge '
+                        f'(setback={setback:g}); reduce setback or move the pad back'
+                    )
+                raise ValueError(
+                    f'jumppad pitch {pitch:g} exits trigger past the ledge edge (setback={setback:g}); '
+                    f'use a steeper pitch or smaller setback'
+                )
+            r_edge = d_edge / d_rem
+            z_edge = z_e + r_edge * (1.0 - r_edge) * d_rem * tan_t + (r_edge * r_edge) * dz_rem
+            if z_edge < dz + edge_margin - 1e-6:
+                if auto_pitch:
+                    raise ValueError(
+                        f'jumppad auto-solver found no pitch in [-65, -88.5] that clears the ledge lip '
+                        f'at setback={setback:g} (feet z={z_edge:.1f} < {dz + edge_margin:g} with '
+                        f'{edge_margin:g}u margin); reduce setback or move the pad back'
+                    )
+                min_edge_tan = ((1.0 + r_edge) * dz_rem + edge_margin / (1.0 - r_edge)) / (r_edge * d_rem)
+                min_edge_deg = math.degrees(math.atan(min_edge_tan))
+                raise ValueError(
+                    f'jumppad pitch {pitch:g} clips ledge face at setback={setback:g} '
+                    f'(feet z={z_edge:.1f} < {dz + edge_margin:g} with {edge_margin:g}u margin); '
+                    f'need pitch steeper than -{min_edge_deg:.1f}'
+                )
+        if auto_pitch and chosen is None:
+            raise ValueError(
+                f'jumppad auto-solver found no pitch in [-65, -88.5] with 48u apex clearance at '
+                f'({dx}, {dy}, {dz}); move the pad back or lower the destination'
+            )
+        launch_speed = (d_rem / math.cos(pr)) * math.sqrt(800.0 / (2.0 * drop))
+
+    ux, uy, uz = math.cos(pr) * dirx, math.cos(pr) * diry, math.sin(pr)
+    if launch_speed * max(abs(ux), abs(uy), abs(uz)) > 2000.0:
+        label = 'speed' if speed is not None else 'computed speed'
+        raise ValueError(
+            f'jumppad {label} {launch_speed:.0f} u/s exceeds QuakeWorld sv_maxvelocity (2000 u/s)'
+        )
+
+    push_speed = max(0.1, round(launch_speed / 10.0, 1))
+    if push_speed == int(push_speed):
+        push_speed = int(push_speed)
+    return push_speed, pitch, yaw
+
+
+def jumppad(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, sym=True, setback=0):
     """trigger_push REPLACES velocity while touched, so the push is angled (pitch about -60..-80):
-    it carries you forward as well as up. Pad block top at z."""
+    it carries you forward as well as up. Pad block top at z.
+
+    `speed` is launch speed in u/s (written to trigger_push as speed / 10, since id QC and KTX
+    multiply the entity `speed` key by 10). Omit `speed` (None) to compute it automatically from
+    the destination (dx, dy, dz) and pitch (and omit `pitch`/`yaw` to compute those too). The
+    solver assumes the destination is near the target ledge edge; pass `setback` (distance from
+    (dx, dy) back toward the pad to the ledge lip) when aiming onto a recessed ledge, and verify
+    the compiled trajectory with vprofile.py --check. Standalone straight-up launchers (pitch=-90
+    with explicit speed, without an overhead redirect trigger) rely on player air-control, so
+    vprofile's zero-input sim bounces in place and reports them as a `no landing` miss."""
+    push_speed, pitch, yaw = _jumppad_params(r, z, dx, dy, dz, speed=speed, pitch=pitch, yaw=yaw, setback=setback)
     fill(r, z - 8, z, 'pad', sym=sym)
-    pushes.append((r, z, dx, dy, dz, speed, f'{pitch} {yaw} 0'))
+    pushes.append((r, z, dx, dy, dz, push_speed, f'{pitch:g} {yaw:g} 0'))
     if symmetric(sym):
-        pushes.append((rot(r), z, *sym_pt(dx, dy), dz, speed, f'{pitch} {sym_ang(yaw)} 0'))
+        syaw = round(sym_ang(yaw) % 360.0, 1) % 360.0 + 0.0
+        pushes.append((rot(r), z, *sym_pt(dx, dy), dz, push_speed, f'{pitch:g} {syaw:g} 0'))
 
 
 stair_feet = []     # (rect, z): the strip in front of each stair's bottom step must be open floor
+STAIRS = []         # (rect, axis, z_from, z_to, rev, run): flights recorded by stairs()
 
 
 def terrace(r, h, side, z0=0, sym=True):
@@ -800,22 +1025,24 @@ def split_halves(themes):
                 theme[i][j] += '_r'
             if (i, j) in rooms:
                 rooms[(i, j)] = [(z0, z1, th + '_r' if th in themes else th, d) for z0, z1, th, d in rooms[(i, j)]]
-    for d in (ZONE_FLOOR, STRIPE_Z, TRIM_Z, SPLIT_Z, GLASS_Z, ZONE_OF, ZONE_GRAMMAR):
+    for d in (ZONE_FLOOR, STRIPE_Z, AUTO_STRIPE_Z, TRIM_Z, SPLIT_Z, GLASS_Z, ZONE_OF, ZONE_GRAMMAR):
         for th in themes:
             if th in d:
                 d[th + '_r'] = d[th]
-    for th in themes:
-        if th in EXPLICIT_STRIP:
-            EXPLICIT_STRIP.add(th + '_r')
+    for s in (EXPLICIT_STRIP, PRIMARY_FLOOR):
+        for th in themes:
+            if th in s:
+                s.add(th + '_r')
 
 
 # =========================================================================
 # v3: RAMPS - true slopes, not steps
 # =========================================================================
 RAMPS = []          # (rect, axis, sign, z0, z1, bands): floor rises z0 -> z1 along sign*axis
+RAMP_TEX = {}       # (rect, axis, sign, z0, z1) -> optional walking-surface texture override
 
 
-def ramp(r, axis, z0, z1, rev=False, bands=True, sym=True):
+def ramp(r, axis, z0, z1, rev=False, bands=True, sym=True, tex=None):
     """A real slope: the floor over rect r rises from z0 at its low end to z1 at its high end, along
     +axis ('x' or 'y'; rev=True: along -axis). Ramps keep a player's speed where stairs bump it, and
     let them ramp-jump; QW maps are full of them. Walkable up to 45 degrees (rise <= run); 15-35
@@ -823,7 +1050,8 @@ def ramp(r, axis, z0, z1, rev=False, bands=True, sym=True):
     The grid gets a stepped stand-in for the checks (mat 'ramp', never written as brushes); the .map
     gets one wedge brush. bands=True: where a wall runs along a side of the ramp, its kickplate and
     light strip are drawn on a slope (illusionary overlays) from the low room's bands to the high
-    room's, and that wall's own flat bands are left off over the ramp's length."""
+    room's, and that wall's own flat bands are left off over the ramp's length.
+    Pass tex= for a dedicated ramp tread texture when room floors use large geometric motifs."""
     run = (r[2] - r[0]) if axis == 'x' else (r[3] - r[1])
     assert 0 < z1 - z0 <= run, f'ramp {r}: rise {z1 - z0} over run {run} is steeper than 45 degrees'
     copies = [(r, -1 if rev else 1)]
@@ -832,6 +1060,8 @@ def ramp(r, axis, z0, z1, rev=False, bands=True, sym=True):
         copies.append((rot(r), (1 if rev else -1) if flip else (-1 if rev else 1)))
     for rr, sg in copies:
         RAMPS.append((rr, axis, sg, z0, z1, bands))
+        if tex is not None:
+            RAMP_TEX[(rr, axis, sg, z0, z1)] = tex
         lo_edge = (rr[0] if sg > 0 else rr[2]) if axis == 'x' else (rr[1] if sg > 0 else rr[3])
         ft = ((lo_edge - 32, rr[1], lo_edge, rr[3]) if sg > 0 else (lo_edge, rr[1], lo_edge + 32, rr[3])) if axis == 'x' \
             else ((rr[0], lo_edge - 32, rr[2], lo_edge) if sg > 0 else (rr[0], lo_edge, rr[2], lo_edge + 32))
@@ -1462,25 +1692,69 @@ def rotunda(cx, cy, radius, z0, z1, th, sides=12, angle0=None, openings=(), sky=
     return r_box
 
 
-def diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, sym=True):
+def _diag_ramp_apron_tri(ex, ey, ox, oy, lx, ly, hw):
+    """CCW right triangle flush with a non-axial diag_ramp edge centered at (ex, ey),
+    extending on the outward side (ox, oy) to axis-aligned legs meeting orthogonal decks."""
+    p_a = (ex - lx * hw, ey - ly * hw)
+    p_b = (ex + lx * hw, ey + ly * hw)
+    cx = max(p_a[0], p_b[0]) if ox > 0 else min(p_a[0], p_b[0])
+    cy = max(p_a[1], p_b[1]) if oy > 0 else min(p_a[1], p_b[1])
+    tri = [
+        (round(p_a[0], 2), round(p_a[1], 2)),
+        (round(cx, 2), round(cy, 2)),
+        (round(p_b[0], 2), round(p_b[1], 2)),
+    ]
+    area2 = ((tri[1][0] - tri[0][0]) * (tri[2][1] - tri[0][1])
+             - (tri[1][1] - tri[0][1]) * (tri[2][0] - tri[0][0]))
+    if area2 < 0:
+        tri.reverse()
+    return tri
+
+
+def diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, sym=True,
+              gap_ok=False, apron=None, tex=None):
     """Diagonal / non-axial ramp rising linearly from low centre (x0, y0, z0) to high centre
     (x1, y1, z1) with perpendicular width `width`. Walkable up to 45 degrees (0 < rise <= run);
     15-35 degrees plays best. Solid down to `base` (default z0), or a sloped elevated slab of
     vertical thickness `thick` so players can pass underneath the high end. Writes a stepped grid
-    stand-in ('ramp') for checks and a Valve 220 walking brush in the floor-minlight skin."""
+    stand-in ('ramp') for checks and a Valve 220 walking brush in the floor-minlight skin.
+    Pass `tex=` for a dedicated ramp walking-surface texture (defaults to the room's floor).
+
+    `gap_ok=True` opts out of head/foot continuous-floor-support checks in check.py and
+    vprofile.py --check for intentional jump-gap ramps.
+
+    `apron` ('head', 'foot', 'both', or True for both; None/False for none) emits flush
+    triangular bridge-head apron prism(s) (`kind='bridge'`) on the outward side of the chosen
+    end(s), extending out to the axis-aligned bounding box of that ramp edge (rounded to 0.01).
+    Orthogonal decks must reach (or overlap) that bounding box so the apron's axis-aligned legs
+    meet them with zero jump-gap; check.py and vprofile.py --check verify floor support outside
+    the apron's outer legs."""
     dx, dy = x1 - x0, y1 - y0
     run = math.hypot(dx, dy)
     rise = z1 - z0
     assert width >= 32 and 0 < rise <= run + 1e-6, (
         f'diag_ramp ({x0},{y0})->({x1},{y1}): rise {rise} over run {run:.1f} invalid or width {width} < 32'
     )
+    if apron not in (None, False, True, 'head', 'foot', 'both'):
+        raise ValueError(
+            f'diag_ramp apron must be None, False, True, "head", "foot", or "both", got {apron!r}'
+        )
+    apron_head = apron in (True, 'head', 'both')
+    apron_foot = apron in (True, 'foot', 'both')
+    apron_norm = 'both' if (apron_head and apron_foot) else ('head' if apron_head else ('foot' if apron_foot else None))
+    if (apron_head or apron_foot) and (abs(dx) <= 1e-6 or abs(dy) <= 1e-6):
+        raise ValueError(
+            f'diag_ramp ({x0},{y0})->({x1},{y1}): apron={apron!r} requires a non-axial ramp'
+        )
     copies = [(x0, y0, x1, y1)]
     if symmetric(sym):
         sx0, sy0 = sym_pt(x0, y0)
         sx1, sy1 = sym_pt(x1, y1)
         copies.append((sx0, sy0, sx1, sy1))
     for ax0, ay0, ax1, ay1 in copies:
-        DIAG_RAMPS.append((ax0, ay0, ax1, ay1, width, z0, z1, base, thick))
+        DIAG_RAMPS.append((ax0, ay0, ax1, ay1, width, z0, z1, base, thick, bool(gap_ok), apron_norm))
+        if tex is not None:
+            DIAG_RAMP_TEX[(ax0, ay0, ax1, ay1, width, z0, z1)] = tex
         ddx, ddy = ax1 - ax0, ay1 - ay0
         L = math.hypot(ddx, ddy)
         fx, fy = ddx / L, ddy / L
@@ -1509,3 +1783,16 @@ def diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, sym=True):
                 zlo_c = max(z_base, h - thick) if thick is not None else z_base
                 if h > zlo_c:
                     _fill_air(i, j, int(zlo_c), int(h), 'ramp')
+        if apron_head:
+            az0 = (max(base, z1 - thick) if base is not None else (z1 - thick)) if thick is not None else z_base
+            az0 = max(BOT, int(az0))
+            if z1 > az0:
+                prism(_diag_ramp_apron_tri(ax1, ay1, fx, fy, lx, ly, hw), az0, z1, kind='bridge', sym=False)
+        if apron_foot:
+            if thick is not None:
+                az0 = max(base, z0 - thick) if base is not None else (z0 - thick)
+            else:
+                az0 = base if (base is not None and base < z0) else (z0 - 16)
+            az0 = max(BOT, int(az0))
+            if z0 > az0:
+                prism(_diag_ramp_apron_tri(ax0, ay0, -fx, -fy, lx, ly, hw), az0, z0, kind='bridge', sym=False)

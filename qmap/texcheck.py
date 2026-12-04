@@ -357,7 +357,10 @@ def alignment_checks(faces, band_gap=32, patterns=(), *, corner_u=False):
                     continue
                 origin = start - direction * (start @ direction)
                 points = origin + np.linspace(common_lower, common_upper, 3)[:, None] * direction
-                corner = np.dot(face.normal, other.normal) < 1 - EPSILON
+                dot = float(np.dot(face.normal, other.normal))
+                if dot <= -1 + EPSILON:
+                    continue  # anti-parallel back-to-back faces (buried solid-to-solid seam) are never co-visible
+                corner = dot < 1 - EPSILON
                 compare(face, other, points, (0, 1) if corner_u or not corner else (1,), corner)
             active.append((lower, upper, face, direction, start))
     planes = defaultdict(list)

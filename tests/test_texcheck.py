@@ -99,6 +99,16 @@ class TestAlignment(unittest.TestCase):
         second.vertices[:, 0] += 256
         self.assertEqual(texcheck.alignment_checks([first, second]), [])
 
+    def test_antiparallel_back_to_back_faces_are_not_compared_as_corners(self):
+        # Back-to-back coplanar faces with opposite normals (buried solid-to-solid interface
+        # in .map-only scans, e.g. gable_ceil end face pressed against adjacent wall brush)
+        # cannot be co-visible and must not raise a false corner wall-course finding.
+        front = wall('front', shifts=(0, 32))
+        back = texcheck.Face('back', 'stone', front.vertices[::-1].copy(), -front.normal,
+                             front.axes.copy(), np.array([0., 16.]), (128, 128))
+        self.assertEqual(texcheck.alignment_checks([front, back]), [])
+        self.assertEqual(texcheck.alignment_checks([front, back], corner_u=True), [])
+
     def test_coplanar_u_mismatches_remain_enabled_by_default(self):
         first = wall('first')
         second = wall('second', start=64, end=128, shifts=(8, 32))
@@ -416,6 +426,42 @@ class TestTemplateAnchors(unittest.TestCase):
         texture = environment['textures']('wall', 'test', 'wall')[2]
         phases = {face.shifts[1] for face in faces if face.texture == texture}
         self.assertEqual(phases, {48})
+
+
+class TestMakewad(unittest.TestCase):
+    def test_to_indices_and_miptex_avoid_pillow_getdata_deprecation_warning(self):
+        import warnings
+        from PIL import Image
+        import makewad
+
+        with tempfile.TemporaryDirectory() as temporary:
+            pal_path = Path(temporary) / 'pal.png'
+            rgb_path = Path(temporary) / 'rgb.png'
+            im_p = Image.new('P', (16, 16), 7)
+            im_p.putpalette(makewad.PAL)
+            im_p.save(pal_path)
+            Image.new('RGB', (16, 16), tuple(makewad.PAL[:3])).save(rgb_path)
+
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                sz_p, idx_p = makewad.to_indices(str(pal_path), allow_fb=False)
+                sz_rgb, idx_rgb = makewad.to_indices(str(rgb_path), allow_fb=False)
+                blob = makewad.miptex('test_p', str(pal_path))
+
+            dep = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+            self.assertEqual(dep, [], f'unexpected DeprecationWarning: {[str(w.message) for w in dep]}')
+            self.assertEqual(sz_p, (16, 16))
+            self.assertEqual(idx_p, [7] * 256)
+            self.assertEqual(sz_rgb, (16, 16))
+            self.assertEqual(idx_rgb, [0] * 256)
+            self.assertGreater(len(blob), 40)
+
+        # Fallback path when an image-like object lacks get_flattened_data()
+        class _LegacyImage:
+            def getdata(self):
+                return [1, 2, 3]
+
+        self.assertEqual(list(makewad._flattened_pixels(_LegacyImage())), [1, 2, 3])
 
 
 if __name__ == '__main__':

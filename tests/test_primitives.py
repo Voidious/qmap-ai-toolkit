@@ -168,6 +168,56 @@ lamp(0, 0, 128, value=300, sym=False)
         self.assertEqual(len(ns2['PENDANT_LAMPS']), 1)
         self.assertIn('headroom (< 96)', err2.getvalue())
 
+    def test_gable_and_sloped_ceil_walls_do_not_leak_ceiling_texture_or_course_seams(self):
+        from test_texcheck import write_wad
+        layout = """
+carve((-256, -192, 256, 192), -64, 416, 'nave', sym=False, grammar='ribbed')
+gable_ceil((-256, -192, 256, 192), 'y', 304, 416, sym=False)
+carve((-384, -192, -256, 192), 128, 352, 'alcove', sym=False, grammar='ashlar')
+sloped_ceil((-384, -192, -256, 192), 'x', 256, 352, sym=False)
+spawn(0, 0, -64, 0, 's1', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        nave_ceil_tex = ns['textures']('wall', 'nave', 'wall')[1]
+        nave_wall_tex = ns['textures']('wall', 'nave', 'wall')[2]
+        # No wall brush bordering the gable room may emit nave_ceil_tex on a side face
+        # or emit a cornice trim cut along the sloped-ceiling top band.
+        checked_east = 0
+        checked_west = 0
+        for i, j, a, b, kind, _top, _bot, faces in ns['detail_pieces']():
+            if kind != 'wall':
+                continue
+            wx = ns['XMIN'] + i * ns['C']
+            wy = ns['YMIN'] + j * ns['C']
+            # East wall of 'nave' sits at wx == 256 (west face faces[1] at x = 256 faces 'nave')
+            if wx == 256 and -192 <= wy < 192 and b > 304 and a < 416:
+                checked_east += 1
+                self.assertIsNotNone(faces[1], f'expected west face textured at ({wx},{wy}) {a}..{b}')
+                self.assertEqual(faces[1][0], nave_wall_tex,
+                                 f'gable east wall leaked {faces[1]} at ({wx},{wy}) {a}..{b}')
+                self.assertNotEqual(faces[1][0], nave_ceil_tex)
+                self.assertNotEqual(faces[1][0], 'bk_trim', 'gable wall must keep nocap=True')
+            # Upper west wall above 'alcove' sits at wx == -272 (east face faces[0] at x = -256 faces 'nave')
+            if wx == -272 and -192 <= wy < 192 and b > 352 and a < 416:
+                checked_west += 1
+                self.assertIsNotNone(faces[0], f'expected east face textured at ({wx},{wy}) {a}..{b}')
+                self.assertEqual(faces[0][0], nave_wall_tex,
+                                 f'gable west wall leaked {faces[0]} at ({wx},{wy}) {a}..{b}')
+                self.assertNotEqual(faces[0][0], nave_ceil_tex)
+                self.assertNotEqual(faces[0][0], 'bk_trim', 'gable wall must keep nocap=True')
+        self.assertGreater(checked_east, 0)
+        self.assertGreater(checked_west, 0)
+
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns, td, 'gable_walls')
+            faces, _, _ = texcheck.map_data(mp)
+            texs = {f.texture: (128, 128) for f in faces}
+            wad_path = pathlib.Path(td) / 'gable_walls.wad'
+            write_wad(wad_path, texs)
+            report = texcheck.audit(mp, wad_paths=(str(wad_path),))
+            course_hits = [f for f in report['findings'] if f['code'] == 'wall-course']
+            self.assertEqual(course_hits, [], f'gable/sloped wall-course findings: {course_hits}')
+
 
 class TestArchesTrussesAndButtresses(unittest.TestCase):
     def test_arch_door_headroom_guard_and_illusionary_trim(self):
@@ -357,6 +407,193 @@ diag_ramp(0, 0, 64, 64, 64, 0, 128, sym=False)
         with self.assertRaises(AssertionError):
             _load_template('none', layout_src=bad, items_src='')
 
+    def test_diag_ramp_head_gap_flagged_and_apron_or_gap_ok_resolves(self):
+        # Reproduce ca_splitlock_b1 SE Sky-Bridge: oblique elevated diag_ramp ending short of an
+        # orthogonal upper deck leaves part of the top edge dropping into open air.
+        base_layout = """
+carve((-384, -384, 384, 384), 0, 320, 'hall', sym=False)
+fill((-384, 64, -64, 384), BOT, 160, None, sym=False)
+fill((288, -384, 384, -64), BOT, 192, None, sym=False)
+fill((64, -384, 384, -288), BOT, 192, None, sym=False)
+diag_ramp(-96, 96, 256, -256, 112, 160, 192, thick=16, sym=False{extra})
+spawn(-224, 224, 160, 315, 'lo', sym=False)
+spawn(320, -320, 192, 135, 'hi', sym=False)
+"""
+        # 1. Default (no apron, gap_ok=False): head gap flagged in check.py
+        ns_gap = _load_template('none', layout_src=base_layout.format(extra=''), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns_gap, td)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                chk = check.check_map(data, quiet=False)
+            self.assertTrue(any('diag_ramp head' in s and 'gap/drop' in s for s in chk['diag_ramps']), chk['diag_ramps'])
+            self.assertIn('DIAG RAMP CONTINUITY', buf.getvalue())
+
+        # 2. apron='head': emits flush triangular bridge prism, passes check.py & map parser cleanly
+        ns_apron = _load_template('none', layout_src=base_layout.format(extra=", apron='head'"), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, data = _build_and_dump(ns_apron, td)
+            _, warnings, _ = _parse_map_clean(mp)
+            self.assertEqual(warnings, [])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                chk = check.check_map(data, quiet=False)
+            self.assertEqual(chk['diag_ramps'], [], chk['diag_ramps'])
+            self.assertEqual(chk['stair_feet'], [], chk['stair_feet'])
+            self.assertEqual(chk['prism_separation'], [], chk['prism_separation'])
+            self.assertEqual(chk['problems'], [], chk['problems'])
+            self.assertIn('diag ramps: all 1 continuous', buf.getvalue())
+            self.assertEqual(data['diag_ramps'][0][10], 'head')
+            bridge_tris = [p for p in data['prisms'] if p[3] == 'bridge' and len(p[0]) == 3]
+            self.assertEqual(len(bridge_tris), 1)
+            self.assertEqual((bridge_tris[0][1], bridge_tris[0][2]), (176, 192))
+
+        # 2b. apron='head' with decks moved 48u out (to 336, leaving a 40u slit past the apron's
+        #     outer legs at 295.6): check.py must still flag the apron-to-deck gap!
+        slit_layout = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((-512, 64, -64, 512), BOT, 160, None, sym=False)
+fill((336, -512, 512, -64), BOT, 192, None, sym=False)
+fill((64, -512, 512, -336), BOT, 192, None, sym=False)
+diag_ramp(-96, 96, 256, -256, 112, 160, 192, thick=16, sym=False, apron='head')
+spawn(-224, 224, 160, 315, 'lo', sym=False)
+spawn(448, -448, 192, 135, 'hi', sym=False)
+"""
+        ns_slit = _load_template('none', layout_src=slit_layout, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns_slit, td)
+            chk = check.check_map(data, quiet=True)
+            self.assertTrue(
+                any('diag_ramp head' in s and 'neither apron leg meets floor' in s for s in chk['diag_ramps']),
+                chk['diag_ramps'],
+            )
+
+        # 3. gap_ok=True: opts out of gap failure while solid blocks are still flagged
+        ns_ok = _load_template('none', layout_src=base_layout.format(extra=', gap_ok=True'), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns_ok, td)
+            self.assertTrue(data['diag_ramps'][0][9])
+            chk = check.check_map(data, quiet=True)
+            self.assertEqual(chk['diag_ramps'], [], chk['diag_ramps'])
+            self.assertEqual(chk['stair_feet'], [], chk['stair_feet'])
+
+        blocked_layout = base_layout.format(extra=', gap_ok=True') + "\nfill((-128, 96, -96, 160), 160, 288, 'crate', sym=False)\n"
+        ns_blk = _load_template('none', layout_src=blocked_layout, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns_blk, td)
+            chk = check.check_map(data, quiet=True)
+            self.assertTrue(any('diag_ramp foot' in s and 'blocked' in s for s in chk['stair_feet']), chk['stair_feet'])
+            self.assertTrue(any('diag_ramp foot' in s and 'blocked' in s for s in chk['diag_ramps']), chk['diag_ramps'])
+
+    def test_diag_ramp_foot_gap_apron_both_30deg_and_symmetry(self):
+        # 1. Foot & head gaps on an elevated 30-deg ramp are flagged; apron='both' / True joins
+        #    orthogonal decks that reach the apron bounding boxes cleanly (single-leg join passes).
+        layout_foot_gap = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((-512, -512, -144, 0), BOT, 96, None, sym=False)
+fill((144, 32, 512, 512), BOT, 160, None, sym=False)
+diag_ramp(-128, -64, 128, 84, 96, 96, 160, thick=16, sym=False{extra})
+spawn(-320, -256, 96, 30, 'lo', sym=False)
+spawn(320, 256, 160, 210, 'hi', sym=False)
+"""
+        ns_bad = _load_template('none', layout_src=layout_foot_gap.format(extra=''), items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(ns_bad, td)
+            chk = check.check_map(data, quiet=True)
+            self.assertTrue(any('diag_ramp foot' in s and 'gap/drop' in s for s in chk['stair_feet']), chk['stair_feet'])
+            self.assertTrue(any('diag_ramp head' in s and 'gap/drop' in s for s in chk['diag_ramps']), chk['diag_ramps'])
+
+        for apron_arg in ("apron='both'", 'apron=True'):
+            ns_fix = _load_template('none', layout_src=layout_foot_gap.format(extra=f', {apron_arg}'), items_src='')
+            with tempfile.TemporaryDirectory() as td:
+                mp, _, data = _build_and_dump(ns_fix, td)
+                _, warnings, _ = _parse_map_clean(mp)
+                self.assertEqual(warnings, [])
+                self.assertEqual(data['diag_ramps'][0][10], 'both')
+                chk = check.check_map(data, quiet=True)
+                self.assertEqual(chk['diag_ramps'], [], f'{apron_arg}: {chk["diag_ramps"]}')
+                self.assertEqual(chk['stair_feet'], [], f'{apron_arg}: {chk["stair_feet"]}')
+
+        # 2. Symmetric copies (rotate & mirror) emit CCW aprons on both sides cleanly
+        for sym_mode in ('rotate', 'mirror'):
+            sym_layout = """
+carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
+fill((256, 64, 512, 512), BOT, 128, None)
+fill((64, 256, 512, 512), BOT, 128, None)
+diag_ramp(96, 96, 224, 224, 96, 0, 128, thick=16, apron='head')
+spawn(0, -256, 0, 90, 'lo')
+spawn(384, 384, 128, 225, 'hi')
+"""
+            ns_sym = _load_template(sym_mode, layout_src=sym_layout, items_src='')
+            with tempfile.TemporaryDirectory() as td:
+                mp, _, data = _build_and_dump(ns_sym, td)
+                _, warnings, _ = _parse_map_clean(mp)
+                self.assertEqual(warnings, [], sym_mode)
+                chk = check.check_map(data, quiet=True)
+                self.assertEqual(chk['diag_ramps'], [], f'{sym_mode}: {chk["diag_ramps"]}')
+                self.assertEqual(chk['stair_feet'], [], f'{sym_mode}: {chk["stair_feet"]}')
+                bridge_tris = [p for p in data['prisms'] if p[3] == 'bridge' and len(p[0]) == 3]
+                self.assertEqual(len(bridge_tris), 2, sym_mode)
+
+    def test_diag_ramp_apron_validation(self):
+        bad_val = """
+carve((-256, -256, 256, 256), 0, 256, 'h', sym=False)
+diag_ramp(-64, -64, 64, 64, 64, 0, 64, sym=False, apron='side')
+"""
+        with self.assertRaises(ValueError):
+            _load_template('none', layout_src=bad_val, items_src='')
+
+        bad_axial = """
+carve((-256, -256, 256, 256), 0, 256, 'h', sym=False)
+diag_ramp(-64, 0, 64, 0, 64, 0, 64, sym=False, apron='head')
+"""
+        with self.assertRaises(ValueError):
+            _load_template('none', layout_src=bad_axial, items_src='')
+
+    def test_ramp_and_diag_ramp_tex_override_and_bridge_apron_u_phase(self):
+        from test_texcheck import write_wad
+        layout = """
+carve((-512, -512, 512, 512), 0, 320, 'court', sym=False)
+fill((128, 128, 384, 384), 112, 128, 'bridge', sym=False)
+fill((-384, -384, -128, -128), BOT, 64, None, sym=False)
+ramp((-128, -320, 0, -192), 'x', 0, 64, rev=True, sym=False, tex='bk_tread')
+diag_ramp(0, 0, 128, 128, 96, 0, 128, thick=16, sym=False, apron='head', tex='bk_tread')
+spawn(-64, 0, 0, 0, 's1', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        # RAMPS stays 6-tuples and DIAG_RAMPS stays 11-tuples for backward compatibility
+        self.assertEqual(len(ns['RAMPS'][0]), 6)
+        self.assertEqual(len(ns['DIAG_RAMPS'][0]), 11)
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns, td, 'ramp_tex_apron')
+            faces, _, _ = texcheck.map_data(mp)
+            sloped_texs = {f.texture for f in faces if 0.1 < f.normal[2] < 0.99}
+            self.assertEqual(sloped_texs, {'bk_tread'},
+                             f'expected both axial and diag ramps to use tex="bk_tread", got {sloped_texs}')
+            texs = {f.texture: (64, 64) for f in faces}
+            wad_path = pathlib.Path(td) / 'ramp_tex_apron.wad'
+            write_wad(wad_path, texs)
+            report = texcheck.audit(mp, wad_paths=(str(wad_path),))
+            u_hits = [f for f in report['findings'] if f['code'] == 'wall-u-phase']
+            self.assertEqual(u_hits, [], f'bridge apron wall-u-phase findings: {u_hits}')
+
+        # Symmetry propagates tex= to both copies cleanly
+        sym_layout = """
+carve((-512, -512, 512, 512), 0, 320, 'court', sym=False)
+fill((256, -128, 384, 128), BOT, 64, None)
+ramp((128, -64, 256, 64), 'x', 0, 64, tex='bk_tread')
+diag_ramp(64, 128, 192, 256, 64, 0, 64, tex='bk_tread')
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        ns_sym = _load_template('rotate', layout_src=sym_layout, items_src='')
+        self.assertEqual(len(ns_sym['RAMP_TEX']), 2)
+        self.assertEqual(len(ns_sym['DIAG_RAMP_TEX']), 2)
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns_sym, td, 'ramp_tex_sym')
+            faces, _, _ = texcheck.map_data(mp)
+            sloped_texs = {f.texture for f in faces if 0.1 < f.normal[2] < 0.99}
+            self.assertEqual(sloped_texs, {'bk_tread'})
+
 
 class TestWallGrammars(unittest.TestCase):
     def _face_textures(self, map_path):
@@ -374,7 +611,7 @@ spawn(192, 0, 64, 180, 's2', sym=False)
 """
         maps = {}
         with tempfile.TemporaryDirectory() as td:
-            for preset in ('banded', 'ashlar', 'ribbed', 'courtyard'):
+            for preset in ('banded', 'ashlar', 'ribbed', 'courtyard', 'fortress'):
                 ns = _load_template('none', layout_src=layout.format(grammar=preset), items_src='')
                 mp, _, data = _build_and_dump(ns, td, f'gram_{preset}')
                 maps[preset] = mp
@@ -396,11 +633,12 @@ spawn(192, 0, 64, 180, 's2', sym=False)
                     self.assertIn('bk_trim', texs)
                     self.assertEqual(len(rib_brushes), 0)
                     self.assertGreater(len(torch_list), 0)
-                elif preset == 'ribbed':
+                elif preset in ('ribbed', 'fortress'):
                     self.assertNotIn(strp_tex, texs)
                     self.assertIn('bk_base', texs)
                     self.assertIn('bk_trim', texs)
                     self.assertGreater(len(rib_brushes), 0)
+                    self.assertGreater(len(torch_list), 0)
                     # Wall lamps must never intersect vertical ribs
                     for bx, zc, *_ in torch_list:
                         for rb, rz0, rz1 in rib_boxes:
@@ -420,10 +658,10 @@ spawn(192, 0, 64, 180, 's2', sym=False)
                 bad_codes = [f for f in report['findings'] if f['code'] in ('illusionary-contents', 'sky-overlap')]
                 self.assertEqual(bad_codes, [], f'{preset} hazards: {bad_codes}')
 
-            # Wall-grammar changes (including 'ribbed' func_detail_illusionary pilasters) must not alter collision
+            # Wall-grammar changes (including 'ribbed'/'fortress' func_detail_illusionary pilasters) must not alter collision
             b_banded, w_banded, _ = _parse_map_clean(maps['banded'])
             self.assertEqual(w_banded, [])
-            for preset in ('ashlar', 'ribbed', 'courtyard'):
+            for preset in ('ashlar', 'ribbed', 'courtyard', 'fortress'):
                 b_other, w_other, _ = _parse_map_clean(maps[preset])
                 self.assertEqual(w_other, [])
                 for cls, label, differs, space in collide_cmp.CLASSES[:2]:
@@ -545,6 +783,219 @@ spawn(128, 0, 0, 180, 's2', sym=False)
             z = ns['zone']('hall')
             report = texcheck.audit(mp, wad_paths=(str(wad_path),), wall_textures=(f'bk_{z}_wall',))
             self.assertEqual(report['findings'], [], f'coplanar courtyard/banded findings: {report["findings"]}')
+
+    def test_fortress_open_sky_has_no_cornice_and_full_height_pilasters_with_sills_and_architraves(self):
+        layout = """
+carve((-256, -256, 256, 256), 0, 320, 'court', sky=True, sym=False, grammar='fortress')
+fill((128, -256, 256, 256), BOT, 64, None, sym=False)
+fill((-256, 160, -64, 256), 192, 320, None, sym=False)
+ramp((0, -192, 128, -64), 'x', 0, 64, sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(192, 0, 64, 180, 's2', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        g = ns['wall_grammar']('court')
+        self.assertEqual(g['base_h'], 32)
+        self.assertFalse(g['strip'])
+        self.assertFalse(g['cornice'])
+        self.assertTrue(g['sill'])
+        self.assertTrue(g['architrave'])
+        self.assertTrue(g['ribs'])
+        self.assertTrue(g['torches'])
+        self.assertEqual(g['ramp_bands'], ('base',))
+
+        pieces = list(ns['detail_pieces']())
+        # No indoor ceiling cornice band at [304, 320] on any wall
+        cornice_faces = [
+            (a, b) for _, _, a, b, kind, _top, _bot, faces in pieces
+            if kind == 'wall' and a == 304 and b == 320
+            and any(f is not None and f[0] == 'bk_trim' for f in faces)
+        ]
+        self.assertEqual(cornice_faces, [], 'fortress must not emit an indoor ceiling cornice')
+        # Sill band on raised ledge [48, 64] and architrave lintel on overhang [192, 208]
+        sill_faces = [
+            (a, b) for _, _, a, b, kind, _top, _bot, faces in pieces
+            if kind == 'wall' and a == 48 and b == 64
+            and any(f is not None and f[0] == 'bk_trim' for f in faces)
+        ]
+        arch_faces = [
+            (a, b) for _, _, a, b, kind, _top, _bot, faces in pieces
+            if kind == 'wall' and a == 192 and b == 208
+            and any(f is not None and f[0] == 'bk_trim' for f in faces)
+        ]
+        self.assertGreater(len(sill_faces), 0, 'fortress must emit sill trim under raised ledges')
+        self.assertGreater(len(arch_faces), 0, 'fortress must emit architrave lintels on overhangs')
+
+        # Vertical pilasters reach the open sky ceiling (z1 == 320, not 304) and torches dodge them
+        rib_brushes, rib_boxes = ns['wall_ribs']()
+        self.assertGreater(len(rib_brushes), 0)
+        self.assertTrue(any(rz1 == 320 for _, _rz0, rz1 in rib_boxes),
+                        f'expected fortress pilasters reaching sky z=320, got {rib_boxes}')
+        torch_list = ns['torches'](rib_boxes=rib_boxes)
+        self.assertGreater(len(torch_list), 0)
+        for bx, zc, *_ in torch_list:
+            for rb, rz0, rz1 in rib_boxes:
+                overlap = (rb[0] < bx[2] and rb[2] > bx[0]
+                           and rb[1] < bx[3] and rb[3] > bx[1]
+                           and rz0 < zc + 16 and rz1 > zc - 16)
+                self.assertFalse(overlap, f'fortress torch {bx} z={zc} overlapped rib {rb} z={rz0}..{rz1}')
+
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns, td, 'fortress_sky')
+            _, warns, _ = _parse_map_clean(mp)
+            self.assertEqual(warns, [])
+            report = texcheck.audit(mp, wad_paths=[])
+            bad_codes = [f for f in report['findings'] if f['code'] in ('illusionary-contents', 'sky-overlap')]
+            self.assertEqual(bad_codes, [], f'fortress sky hazards: {bad_codes}')
+
+    def test_zone_floor_first_carve_trap_warning_and_primary_override(self):
+        # 1. Repro of ca_splitlock e_court: small stairwell (-48) before main courtyard (+32) warns
+        trap_layout = """
+carve((224, 192, 352, 320), -48, 480, 'e_court', sky=True, sym=False, grammar='fortress')
+carve((352, 192, 480, 320), -48, 480, 'e_court', sky=True, sym=False, grammar='fortress')
+carve((256, -224, 768, 416), 32, 480, 'e_court', sky=True, sym=False, grammar='fortress')
+spawn(512, 0, 32, 0, 's1', sym=False)
+"""
+        ns_trap = _load_template('none', layout_src=trap_layout, items_src='')
+        self.assertEqual(ns_trap['ZONE_FLOOR']['e_court'], -48)
+        self.assertEqual(ns_trap['wall_anchor']('e_court'), -16)
+        warns = ns_trap['zone_floor_warnings']()
+        self.assertEqual(len(warns), 1, f'expected 1 ZONE_FLOOR trap warning, got {warns}')
+        self.assertIn("'e_court'", warns[0])
+        self.assertIn('ZONE_FLOOR=-48', warns[0])
+        self.assertIn('z=32', warns[0])
+        self.assertIn('primary=True', warns[0])
+        with tempfile.TemporaryDirectory() as td:
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                _, _, trap_data = _build_and_dump(ns_trap, td, 'trap')
+            self.assertIn("'e_court'", buf.getvalue())
+            self.assertEqual(trap_data['zone_floor_warnings'], warns)
+            chk_out = io.StringIO()
+            with contextlib.redirect_stdout(chk_out):
+                chk_res = check.check_map(trap_data)
+            self.assertEqual(chk_res['zone_floor_warnings'], warns)
+            self.assertIn('ZONE_FLOOR WARNINGS:', chk_out.getvalue())
+            self.assertIn("'e_court'", chk_out.getvalue())
+
+        # 2. primary=True on the main courtyard carve pins ZONE_FLOOR, auto STRIPE_Z, and grammar cleanly
+        fixed_layout = """
+carve((224, 192, 352, 320), -48, 480, 'e_court', sky=True, sym=False, grammar='courtyard')
+carve((352, 192, 480, 320), -48, 480, 'e_court', sky=True, sym=False, grammar='courtyard')
+carve((256, -224, 768, 416), 32, 480, 'e_court', sky=True, sym=False, grammar='fortress', primary=True)
+spawn(512, 0, 32, 0, 's1', sym=False)
+"""
+        ns_fix = _load_template('none', layout_src=fixed_layout, items_src='')
+        self.assertEqual(ns_fix['ZONE_FLOOR']['e_court'], 32)
+        self.assertEqual(ns_fix['STRIPE_Z']['e_court'], 32 + 144)
+        self.assertEqual(ns_fix['ZONE_GRAMMAR']['e_court'], 'fortress')
+        self.assertEqual(ns_fix['wall_anchor']('e_court'), 64)
+        self.assertEqual(ns_fix['zone_floor_warnings'](), [])
+        with tempfile.TemporaryDirectory() as td:
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                _, _, fix_data = _build_and_dump(ns_fix, td, 'fixed')
+            self.assertNotIn('note:', buf.getvalue())
+            self.assertNotIn('ZONE_FLOOR', buf.getvalue())
+            self.assertEqual(fix_data['zone_floor_warnings'], [])
+            chk_out = io.StringIO()
+            with contextlib.redirect_stdout(chk_out):
+                chk_res = check.check_map(fix_data)
+            self.assertEqual(chk_res['zone_floor_warnings'], [])
+            self.assertNotIn('ZONE_FLOOR WARNINGS', chk_out.getvalue())
+            # Legacy JSON without zone_floor_warnings key remains silent and compatible
+            legacy_data = {k: v for k, v in fix_data.items() if k != 'zone_floor_warnings'}
+            legacy_out = io.StringIO()
+            with contextlib.redirect_stdout(legacy_out):
+                legacy_res = check.check_map(legacy_data)
+            self.assertEqual(legacy_res['zone_floor_warnings'], [])
+            self.assertNotIn('ZONE_FLOOR WARNINGS', legacy_out.getvalue())
+
+        # 3. primary=True respects an earlier explicit strip= or manual STRIPE_Z, while explicit strip= on primary wins
+        strip_layout = """
+carve((-256, -128, -128, 0), -48, 256, 'explicit_early', sym=False, strip=128)
+carve((-128, -256, 256, 256), 32, 256, 'explicit_early', sym=False, primary=True)
+carve((-256, 0, -128, 128), -48, 256, 'manual_strip', sym=False)
+STRIPE_Z['manual_strip'] = 200
+carve((256, -256, 640, 256), 32, 256, 'manual_strip', sym=False, primary=True)
+carve((-256, 128, -128, 256), -48, 256, 'explicit_primary', sym=False)
+carve((640, -256, 1024, 256), 32, 256, 'explicit_primary', sym=False, primary=True, strip=208)
+spawn(0, 0, 32, 0, 's1', sym=False)
+"""
+        ns_strip = _load_template('none', layout_src=strip_layout, items_src='')
+        self.assertEqual(ns_strip['STRIPE_Z']['explicit_early'], 128)
+        self.assertIn('explicit_early', ns_strip['EXPLICIT_STRIP'])
+        self.assertEqual(ns_strip['STRIPE_Z']['manual_strip'], 200)
+        self.assertEqual(ns_strip['STRIPE_Z']['explicit_primary'], 208)
+        self.assertIn('explicit_primary', ns_strip['EXPLICIT_STRIP'])
+        self.assertEqual(ns_strip['zone_floor_warnings'](), [])
+
+        # 4. Intentional primary=True on a small first carve suppresses warning even when a later carve is 10x larger
+        small_primary = """
+carve((224, 192, 352, 320), -48, 480, 'crypt', sym=False, primary=True)
+carve((256, -224, 768, 416), 32, 480, 'crypt', sym=False)
+spawn(512, 0, 32, 0, 's1', sym=False)
+"""
+        ns_sp = _load_template('none', layout_src=small_primary, items_src='')
+        self.assertEqual(ns_sp['ZONE_FLOOR']['crypt'], -48)
+        self.assertEqual(ns_sp['zone_floor_warnings'](), [])
+
+        # 5. Non-false-positives: dominant total area at first z (e_terrace pattern), comparable (<4x) multi-level room,
+        #    same-floor carves, and large door=True carves at a different floor height
+        benign_layout = """
+carve((768, -448, 832, -288), 96, 480, 'e_terrace', sym=False)
+carve((832, -480, 1024, -288), -32, 480, 'e_terrace', sym=False)
+carve((768, -288, 1088, 416), 96, 480, 'e_terrace', sym=False)
+carve((-256, -128, 0, 128), 0, 256, 'two_tier', sym=False)
+carve((0, -256, 256, 256), 64, 320, 'two_tier', sym=False)
+carve((-512, -64, -384, 64), 0, 256, 'with_door', sym=False)
+carve((-1024, -384, -512, 384), -64, 256, 'with_door', door=True, sym=False)
+spawn(0, 0, 64, 0, 's1', sym=False)
+"""
+        ns_benign = _load_template('none', layout_src=benign_layout, items_src='')
+        self.assertEqual(ns_benign['zone_floor_warnings'](), [])
+
+        # 6. Validation: door=True + primary=True raises ValueError; conflicting primary=True notes on stderr
+        with self.assertRaises(ValueError):
+            _load_template('none', layout_src="carve((-128, -128, 128, 128), 0, 192, 'a', door=True, primary=True, sym=False)\n", items_src='')
+
+        conflict_layout = """
+carve((-256, -128, 0, 128), 0, 256, 'dup', sym=False, primary=True)
+carve((0, -128, 256, 128), 0, 256, 'dup', sym=False, primary=True)
+carve((256, -128, 512, 128), 64, 320, 'dup', sym=False, primary=True)
+"""
+        buf_conflict = io.StringIO()
+        with contextlib.redirect_stderr(buf_conflict):
+            ns_conf = _load_template('none', layout_src=conflict_layout, items_src='')
+        self.assertEqual(ns_conf['ZONE_FLOOR']['dup'], 64)
+        self.assertIn("overrides earlier primary ZONE_FLOOR=0", buf_conflict.getvalue())
+        self.assertEqual(buf_conflict.getvalue().count('overrides earlier primary'), 1)
+
+        # 7. Symmetry, carve_pair, split_halves, and full template demo produce clean results
+        sym_layout = """
+carve_pair((64, 64, 192, 192), -48, 256, 'blue', 'red')
+carve_pair((192, -256, 704, 256), 32, 256, 'blue', 'red', primary=True)
+carve((64, -384, 192, -256), -48, 256, 'shared')
+carve((192, -512, 704, -256), 32, 256, 'shared')
+split_halves(('shared',))
+spawn(320, 0, 32, 0, 's1')
+"""
+        for sym in ('rotate', 'mirror'):
+            with self.subTest(sym=sym):
+                ns_sym = _load_template(sym, layout_src=sym_layout, items_src='')
+                self.assertEqual(ns_sym['ZONE_FLOOR']['blue'], 32)
+                self.assertEqual(ns_sym['ZONE_FLOOR']['red'], 32)
+                self.assertIn('blue', ns_sym['PRIMARY_FLOOR'])
+                self.assertIn('red', ns_sym['PRIMARY_FLOOR'])
+                # Warning for 'shared' emitted once (not duplicated for 'shared_r')
+                w_sym = ns_sym['zone_floor_warnings']()
+                self.assertEqual(len(w_sym), 1, f'{sym}: expected 1 warning for shared, got {w_sym}')
+                self.assertIn("'shared'", w_sym[0])
+
+        for sym in ('none', 'rotate', 'mirror'):
+            with self.subTest(demo_sym=sym):
+                ns_demo = _load_template(sym)
+                self.assertEqual(ns_demo['zone_floor_warnings'](), [])
 
 
 def _collar_cells(ns):
@@ -849,6 +1300,8 @@ class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
                     self.assertEqual(chk['item_problems'], [], f'SYM={sym} item_problems: {chk["item_problems"]}')
                     self.assertEqual(chk['traps'], [], f'SYM={sym} traps')
                     self.assertEqual(chk['stair_feet'], [], f'SYM={sym} stair_feet: {chk["stair_feet"]}')
+                    self.assertEqual(chk['blocked_stairs'], [], f'SYM={sym} blocked_stairs: {chk["blocked_stairs"]}')
+                    self.assertGreater(len(data.get('stairs', [])), 0, f'SYM={sym} missing stairs in JSON')
                     self.assertEqual(chk['slots'], [], f'SYM={sym} slots: {chk["slots"]}')
                     self.assertEqual(chk['prism_separation'], [], f'SYM={sym} prism_sep: {chk["prism_separation"]}')
                     self.assertEqual(chk['pockets'], [], f'SYM={sym} pockets: {chk["pockets"]}')
@@ -861,6 +1314,38 @@ class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
             for key, base_n in counts['none'].items():
                 self.assertGreater(counts[sym][key], base_n,
                                    f'SYM={sym} did not emit symmetric copies for {key}: {counts[sym][key]} <= {base_n}')
+
+    def test_stairs_records_flights_and_symmetry_rev_in_json(self):
+        layout = """
+carve((-768, -768, 768, 768), -64, 256, 'hall', sym=False)
+stairs(128, 64, 256, 128, 'x', -64, 0, run=32, rev=False)
+stairs(256, 256, 320, 384, 'y', -64, 0, run=32, rev=True)
+spawn(0, 0, -64, 0, 's', sym=False)
+"""
+        expected = {
+            'none': [
+                [[128, 64, 256, 128], 'x', -64, 0, False, 32],
+                [[256, 256, 320, 384], 'y', -64, 0, True, 32],
+            ],
+            'rotate': [
+                [[128, 64, 256, 128], 'x', -64, 0, False, 32],
+                [[-256, -128, -128, -64], 'x', -64, 0, True, 32],
+                [[256, 256, 320, 384], 'y', -64, 0, True, 32],
+                [[-320, -384, -256, -256], 'y', -64, 0, False, 32],
+            ],
+            'mirror': [
+                [[128, 64, 256, 128], 'x', -64, 0, False, 32],
+                [[-256, 64, -128, 128], 'x', -64, 0, True, 32],
+                [[256, 256, 320, 384], 'y', -64, 0, True, 32],
+                [[-320, 256, -256, 384], 'y', -64, 0, True, 32],
+            ],
+        }
+        for sym, want in expected.items():
+            with self.subTest(sym=sym):
+                ns = _load_template(sym, layout_src=layout, items_src='')
+                with tempfile.TemporaryDirectory() as td:
+                    _, _, data = _build_and_dump(ns, td, f'stairs_{sym}')
+                    self.assertEqual(data['stairs'], want)
 
 
 if __name__ == '__main__':

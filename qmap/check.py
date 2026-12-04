@@ -6,9 +6,10 @@
 - item floor margins, reachability, overlaps, and hook-only perches
 - one-way traps: reachable floor with no walk/jump route back to spawns
 - blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width
-- stair/ramp foot clearance and 16-unit player-blocking slots
+- floating structural solids: mat=None or pillar components with an exposed air bottom neither grounded nor bridged to a wall
+- stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
-- runtime mechanics: conservative swept storage, rider headroom, button stances and teleporter landings
+- runtime mechanics: conservative swept storage, rider headroom, button stances and teleporter landings, exit runways and ledge-drop margins
 """
 import itertools
 import json
@@ -18,6 +19,13 @@ from collections import Counter, deque
 
 STEP, HEAD = 18, 56
 DEFAULT_MIN_PRISM_SEP = 64
+TELE_RUNWAY_DIST = 96      # forward exit center travel (112u front edge) clear of walls/drops under 300 u/s kick
+TELE_RUNWAY_DROP = 48      # floor drop depth flagged along the forward exit runway
+TELE_NEAR_DROP = 64        # drop depth flagged when unblocked within TELE_NEAR_MARGIN of exit bbox
+TELE_NEAR_MARGIN = 48      # minimum clearance from exit 32x32 bbox to an unblocked >=64u drop
+STRUCTURAL_MATS = frozenset({None, 'pillar', 'pbase', 'pcap'})
+NON_SUPPORT_MATS = frozenset({'sky', 'lamp'})   # non-load-bearing grid markers (open sky / ceiling lamp boxes)
+MIN_CEIL_HANG_DEPTH = 64                        # shallow (<64u) mat=None drops flush to a solid ceiling are decorative coffers
 
 
 # ------------------------------------------------------------------ 2D polygon geometry
@@ -538,27 +546,233 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512):
         xs = [XMIN + i * C for i, j, _ in comp]
         ys = [YMIN + j * C for i, j, _ in comp]
         zs = [zz for _, _, zz in comp]
+        x0, x1 = min(xs), max(xs) + C
+        y0, y1 = min(ys), max(ys) + C
+        if min(x1 - x0, y1 - y0) <= 32:
+            continue
         kept.append(dict(
             depth=depth, width=w, cells=len(comp),
-            x0=min(xs), x1=max(xs) + C, y0=min(ys), y1=max(ys) + C,
+            x0=x0, x1=x1, y0=y0, y1=y1,
             zlo=min(zs), zhi=max(zs),
         ))
         used |= comp
     return kept
 
 
+def check_floating_solids(d):
+    """Detect unintended floating structural solid components (`mat=None` or `pillar`/`pbase`/`pcap`).
+
+    A structural solid component is flagged when it has an exposed air bottom face (`z0 > BOT`)
+    and is neither grounded (resting on `BOT` or on a supported solid below) nor laterally bridged
+    to a wall/grounded structure. Only `None` and pillar parts (`pillar`/`pbase`/`pcap`) are
+    checked, so `bridge`, `perch`, `overhang`, and other non-structural mats are skipped;
+    non-load-bearing markers (`sky`, `lamp`) do not provide support. Also catches ceiling-merged
+    undercut piers (`[z0, TOP, None]` whose exposed bottom hangs in open air below the surrounding
+    ceiling with no lateral solid contact). Shallow (< 64u) `mat=None` drops attached flush to a
+    supported solid ceiling above are treated as decorative ceiling coffers rather than floating
+    piers.
+    """
+    C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
+    cols = d['cols']
+
+    # Pass 1: 3D gravity + lateral-bridge support BFS over all load-bearing solid intervals.
+    # Support propagates upward from BOT (b1 == a2 in same column) and sideways across 4-neighbors
+    # (strict vertical overlap a1 < b2 and a2 < b1), never downward from a ceiling above.
+    nodes = {}
+    intervals = []
+    for i in range(NX):
+        for j in range(NY):
+            lst = []
+            for a, b, m in cols[i][j]:
+                if m in NON_SUPPORT_MATS:
+                    continue
+                idx = len(intervals)
+                intervals.append((i, j, a, b, m))
+                lst.append((a, b, m, idx))
+            if lst:
+                nodes[(i, j)] = lst
+
+    adj = [[] for _ in range(len(intervals))]
+    seeds = []
+    for (i, j), lst in nodes.items():
+        for p1, (a1, b1, _m1, id1) in enumerate(lst):
+            if a1 <= BOT:
+                seeds.append(id1)
+            for p2, (a2, b2, _m2, id2) in enumerate(lst):
+                if p1 != p2 and b1 == a2:
+                    adj[id1].append(id2)
+        for ni, nj in ((i + 1, j), (i, j + 1)):
+            nlst = nodes.get((ni, nj))
+            if not nlst:
+                continue
+            for a1, b1, _m1, id1 in lst:
+                for a2, b2, _m2, id2 in nlst:
+                    if a1 < b2 and a2 < b1:
+                        adj[id1].append(id2)
+                        adj[id2].append(id1)
+
+    supported = [False] * len(intervals)
+    dq = deque()
+    for s in seeds:
+        if not supported[s]:
+            supported[s] = True
+            dq.append(s)
+    while dq:
+        u = dq.popleft()
+        for v in adj[u]:
+            if not supported[v]:
+                supported[v] = True
+                dq.append(v)
+
+    def _mat_label(m):
+        return 'None' if m is None else ('pillar' if m in ('pillar', 'pbase', 'pcap') else str(m))
+
+    findings = []
+
+    unsup_struct = {idx for idx, (_i, _j, _a, _b, m) in enumerate(intervals)
+                    if not supported[idx] and m in STRUCTURAL_MATS}
+    seen = set()
+    for start in sorted(unsup_struct):
+        if start in seen:
+            continue
+        comp = []
+        q = deque([start])
+        seen.add(start)
+        while q:
+            u = q.popleft()
+            comp.append(intervals[u])
+            ui, uj, ua, ub, _ = intervals[u]
+            for va, vb, _vm, v in nodes.get((ui, uj), ()):
+                if v in unsup_struct and v not in seen and ua <= vb and va <= ub:
+                    seen.add(v)
+                    q.append(v)
+            for ni, nj in ((ui - 1, uj), (ui + 1, uj), (ui, uj - 1), (ui, uj + 1)):
+                for va, vb, _vm, v in nodes.get((ni, nj), ()):
+                    if v in unsup_struct and v not in seen and ua < vb and va < ub:
+                        seen.add(v)
+                        q.append(v)
+        exp_bot = any(
+            a > BOT and not any(bb == a and bm not in NON_SUPPORT_MATS for _ba, bb, bm in cols[i][j])
+            for i, j, a, _b, _m in comp
+        )
+        if not exp_bot:
+            continue
+        fp = {(i, j) for i, j, _a, _b, _m in comp}
+        z0 = min(a for _i, _j, a, _b, _m in comp)
+        z1 = max(b for _i, _j, _a, b, _m in comp)
+        mats = sorted({_mat_label(m) for _i, _j, _a, _b, m in comp})
+        # Shallow (<64u) mat=None drops attached flush across their top to a supported solid ceiling
+        # are decorative ceiling coffers, not floating piers (still flag midair/sky-topped slabs
+        # and any hanging pillar regardless of depth).
+        if mats == ['None'] and z1 - z0 < MIN_CEIL_HANG_DEPTH:
+            col_top = {}
+            for i, j, _a, b, _m in comp:
+                col_top[(i, j)] = max(col_top.get((i, j), b), b)
+            flush_to_ceil = all(
+                any(va == top_b and supported[v] for va, _vb, _vm, v in nodes.get((i, j), ()))
+                for (i, j), top_b in col_top.items()
+            )
+            if flush_to_ceil:
+                continue
+        xs = [XMIN + i * C for i, _j in fp]
+        ys = [YMIN + j * C for _i, j in fp]
+        findings.append(dict(
+            x0=min(xs), y0=min(ys), x1=max(xs) + C, y1=max(ys) + C,
+            z0=z0, z1=z1,
+            cells=len(fp),
+            mats=mats,
+        ))
+
+    # Pass 2: Catch ceiling-merged undercut piers ([z0, TOP, None] created when a later carve()
+    # undercuts an uncarved [BOT, TOP, None] column in a roofed room). Their upper [z_ceil, TOP]
+    # overlaps the room ceiling laterally, so Pass 1 marks them supported; detect them when their
+    # exposed bottom hangs in open air with zero lateral solid contact in [z0, z0 + C).
+    ceil_hang = {}
+    for idx, (i, j, a, b, m) in enumerate(intervals):
+        if not supported[idx] or m not in STRUCTURAL_MATS or a <= BOT or b < TOP:
+            continue
+        if any(bb == a and bm not in NON_SUPPORT_MATS for _ba, bb, bm in cols[i][j]):
+            continue
+        ceil_hang.setdefault(a, {})[(i, j)] = m
+
+    for a, cell_mats in sorted(ceil_hang.items()):
+        seen_2d = set()
+        for pt in sorted(cell_mats):
+            if pt in seen_2d:
+                continue
+            comp_2d = []
+            q = deque([pt])
+            seen_2d.add(pt)
+            while q:
+                u = q.popleft()
+                comp_2d.append(u)
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    v = (u[0] + di, u[1] + dj)
+                    if v in cell_mats and v not in seen_2d:
+                        seen_2d.add(v)
+                        q.append(v)
+            comp_set = set(comp_2d)
+            bridged = False
+            ceil_neighbors = []
+            for ci, cj in comp_2d:
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    ni, nj = ci + di, cj + dj
+                    if (ni, nj) in comp_set:
+                        continue
+                    if not (0 <= ni < NX and 0 <= nj < NY):
+                        bridged = True
+                        break
+                    for ba, bb, bm in cols[ni][nj]:
+                        if bm in NON_SUPPORT_MATS:
+                            continue
+                        if ba < a + C and bb > a:
+                            bridged = True
+                            break
+                        if ba > a and bb >= TOP:
+                            ceil_neighbors.append(ba)
+                    if bridged:
+                        break
+                if bridged:
+                    break
+            if not bridged:
+                z1 = max(ceil_neighbors) if ceil_neighbors else TOP
+                mats = sorted({_mat_label(cell_mats[p]) for p in comp_2d})
+                if mats == ['None'] and z1 - a < MIN_CEIL_HANG_DEPTH:
+                    continue
+                xs = [XMIN + ci * C for ci, _cj in comp_2d]
+                ys = [YMIN + cj * C for _ci, cj in comp_2d]
+                findings.append(dict(
+                    x0=min(xs), y0=min(ys), x1=max(xs) + C, y1=max(ys) + C,
+                    z0=a, z1=z1,
+                    cells=len(comp_2d),
+                    mats=mats,
+                ))
+
+    findings.sort(key=lambda r: (r['x0'], r['y0'], r['z0'], r['x1'], r['y1'], r['z1']))
+    return findings
+
+
 # ------------------------------------------------------------------ main check runner
 def check_mechanics(d):
-    """Conservative swept-box, rider headroom, activation and teleporter landing checks.
+    """Conservative swept-box, rider headroom, activation and teleporter landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Doors/buttons may retract into solid world; platforms require a clear shaft and pit.
+    Teleporter exits verify 32x32/56 stance, spawn telefrag clearance, a 96u forward runway along
+    `angle` (32x32 hull front edge out to 112u from exit center) free of walls/low ceilings and
+    overhanging >=48u drops (modeling the 300 u/s Quake exit kick), and >=48u margin from the
+    exit bbox to any unblocked >=64u drop-off.
     """
-    if not d.get('movers') and not d.get('tele_fixtures'):
+    if not d.get('movers') and not d.get('tele_fixtures') and not d.get('teleports'):
         return []
     cell = d['C']
     xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
     air = build_air(d['cols'], nx, ny, d['BOT'], d['TOP'])
     findings = []
+
+    def col_at(horizontal, vertical):
+        gi = math.floor((horizontal - xmin) / cell)
+        gj = math.floor((vertical - ymin) / cell)
+        return air[gi][gj] if 0 <= gi < nx and 0 <= gj < ny else []
 
     def columns(rect):
         for horizontal in range(math.floor((rect[0] - xmin) / cell), math.ceil((rect[2] - xmin) / cell)):
@@ -573,6 +787,10 @@ def check_mechanics(d):
         rect = (horizontal - 16, vertical - 16, horizontal + 16, vertical + 16)
         return all(any(abs(bottom - floor) < 0.01 and top >= floor + HEAD for bottom, top in gaps)
                    for gaps in columns(rect))
+
+    def walkable_floor(gaps, z_ref):
+        floors = [bottom for bottom, top in gaps if bottom <= z_ref + STEP and top >= max(bottom, z_ref) + HEAD]
+        return max(floors) if floors else None
 
     sweeps = []
     for index, mover in enumerate(d.get('movers', [])):
@@ -625,7 +843,7 @@ def check_mechanics(d):
             findings.append(f'{name_a} / {name_b}: swept mover volumes overlap')
     for fixture in d.get('tele_fixtures', []):
         index = fixture['index']
-        rect, floor, dx, dy, dz, _angle = d['teleports'][index]
+        rect, floor, _dx, _dy, _dz, _angle = d['teleports'][index]
         axis = 0 if fixture['side'].endswith('x') else 1
         across = fixture['center'][1 - axis]
         if (across - 32) % 64:
@@ -635,13 +853,91 @@ def check_mechanics(d):
         position[axis] = fixture['surface'] - sign * 24
         if not stance(*position, floor):
             findings.append(f'teleporter #{index}: source threshold lacks supported 32x32 / 56-unit player clearance')
-        if not stance(dx, dy, dz):
+
+    for index, entry in enumerate(d.get('teleports', [])):
+        _rect, _floor, dx, dy, dz, angle = entry[:6]
+        exit_clear = stance(dx, dy, dz)
+        if not exit_clear:
             findings.append(f'teleporter #{index}: destination lacks supported 32x32 / 56-unit player clearance')
         for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
             for spawn_index, (spawn_x, spawn_y, spawn_z, *_rest) in enumerate(d.get(key, [])):
                 if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
                         dz < spawn_z + HEAD and dz + HEAD > spawn_z):
                     findings.append(f'teleporter #{index}: destination overlaps {kind} #{spawn_index} standing player body (telefrag risk)')
+        if not exit_clear:
+            continue
+
+        # Forward exit runway along `angle` (QuakeWorld 300 u/s exit kick)
+        rad = math.radians(angle)
+        fx, fy = math.cos(rad), math.sin(rad)
+        cur_z = dz
+        eps = 1e-3
+        wall_hit = None
+        drop_hit = None
+        for dist in range(8, TELE_RUNWAY_DIST + 1, 8):
+            px, py = dx + fx * dist, dy + fy * dist
+            footprint = (px - 16 + eps, py - 16 + eps, px + 16 - eps, py + 16 - eps)
+            fls = [walkable_floor(gaps, cur_z) for gaps in columns(footprint)]
+            if any(f is None for f in fls):
+                wall_hit = dist
+                break
+            min_f = min(fls)
+            if dz - min_f >= TELE_RUNWAY_DROP:
+                drop_hit = (dist, dz - min_f)
+                break
+            cur_z = max(fls)
+        if wall_hit is not None:
+            findings.append(
+                f'teleporter #{index}: exit runway blocked by wall/low ceiling {wall_hit}u ahead '
+                f'along angle {angle:g} (need {TELE_RUNWAY_DIST}u clear)'
+            )
+        elif drop_hit is not None:
+            findings.append(
+                f'teleporter #{index}: exit runway drops {drop_hit[1]:g}u at {drop_hit[0]}u ahead '
+                f'along angle {angle:g} (max drop < {TELE_RUNWAY_DROP}u over {TELE_RUNWAY_DIST}u)'
+            )
+
+        # Lateral / nearby ledge-drop margin: unblocked >=64u drop within <48u of exit 32x32 bbox
+        near_drop = None
+        i0 = max(0, math.floor((dx - 16 - TELE_NEAR_MARGIN - xmin) / cell))
+        i1 = min(nx, math.ceil((dx + 16 + TELE_NEAR_MARGIN - xmin) / cell))
+        j0 = max(0, math.floor((dy - 16 - TELE_NEAR_MARGIN - ymin) / cell))
+        j1 = min(ny, math.ceil((dy + 16 + TELE_NEAR_MARGIN - ymin) / cell))
+        for gi in range(i0, i1):
+            x0c, x1c = xmin + gi * cell, xmin + (gi + 1) * cell
+            cx_ = x0c + cell / 2.0
+            for gj in range(j0, j1):
+                y0c, y1c = ymin + gj * cell, ymin + (gj + 1) * cell
+                cy_ = y0c + cell / 2.0
+                ddx = max(0.0, (dx - 16) - x1c, x0c - (dx + 16))
+                ddy = max(0.0, (dy - 16) - y1c, y0c - (dy + 16))
+                dbox = math.hypot(ddx, ddy)
+                if dbox >= TELE_NEAR_MARGIN - 1e-6:
+                    continue
+                fl = walkable_floor(air[gi][gj], dz)
+                if fl is None or dz - fl < TELE_NEAR_DROP:
+                    continue
+                # Skip drops separated from the exit bbox by a solid wall or parapet (> STEP tall)
+                ex = min(max(cx_, dx - 16), dx + 16)
+                ey = min(max(cy_, dy - 16), dy + 16)
+                seg_len = math.hypot(cx_ - ex, cy_ - ey)
+                steps = max(1, int(math.ceil(seg_len / 4.0)))
+                walled_off = False
+                for step_k in range(1, steps):
+                    sx = ex + (cx_ - ex) * (step_k / steps)
+                    sy = ey + (cy_ - ey) * (step_k / steps)
+                    if walkable_floor(col_at(sx, sy), dz) is None:
+                        walled_off = True
+                        break
+                if not walled_off:
+                    cand = (dbox, dz - fl)
+                    if near_drop is None or cand[0] < near_drop[0]:
+                        near_drop = cand
+        if near_drop is not None:
+            findings.append(
+                f'teleporter #{index}: drop of {near_drop[1]:g}u sits {near_drop[0]:.0f}u from '
+                f'exit bbox (need >= {TELE_NEAR_MARGIN}u margin)'
+            )
     return findings
 
 
@@ -674,6 +970,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
             for j in range((r[1] - YMIN) // C, (r[3] - YMIN) // C):
                 TELEPORTS[(i, j, z)] = dest
 
+    def _clear_band(p, q, zlo, zhi):
+        return (0 <= p < NX and 0 <= q < NY
+                and any(lo <= zlo and hi >= zhi for lo, hi in AIR[p][q]))
+
     def _neighbours_walk(n, step=STEP):
         i, j, z = n
         top_here = next((b for a, b in AIR[i][j] if a == z), None)
@@ -688,6 +988,18 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
                     continue
                 if b < max(a, z) + HEAD or top_here < a + HEAD:
                     continue
+                if a > z:
+                    # Step/jump up: 32-wide hull needs >32u clear behind the riser at [a, a + HEAD]
+                    # (3 cells on the 16-grid: (i, j) already checked, plus 2 more behind it).
+                    if not (_clear_band(i - di, j - dj, a, a + HEAD)
+                            and _clear_band(i - 2 * di, j - 2 * dj, a, a + HEAD)):
+                        continue
+                elif a < z:
+                    # Step/drop down: 32-wide hull stays at z until >32u past the upper edge
+                    # (3 cells on the lower side: (a2, b2) already checked, plus 2 more past it).
+                    if not (_clear_band(i + 2 * di, j + 2 * dj, z, z + HEAD)
+                            and _clear_band(i + 3 * di, j + 3 * dj, z, z + HEAD)):
+                        continue
                 if (a2, b2, a) in nodes:
                     yield (a2, b2, a)
         if step > STEP:
@@ -915,33 +1227,129 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
         if b:
             foot_bad.append(f'stair foot {rect} @ {z}: {len(b)} of {((rect[2]-rect[0])//C)*((rect[3]-rect[1])//C)} cells blocked, e.g. {b[:3]}')
     diag_ramps = d.get('diag_ramps', [])
+    diag_ramp_bad = []
     for dr in diag_ramps:
         ax0, ay0, ax1, ay1, w, z0 = dr[:6]
+        z1 = dr[6] if len(dr) >= 7 else None
+        gap_ok = bool(dr[9]) if len(dr) >= 10 else False
+        apron = dr[10] if len(dr) >= 11 else None
         L = math.hypot(ax1 - ax0, ay1 - ay0)
         if L <= 1e-6:
             continue
         fx, fy = (ax1 - ax0) / L, (ay1 - ay0) / L
         lx, ly = -fy, fx
         hw = w / 2.0
-        foot_poly = [
-            (ax0 - fx * 32 - lx * hw, ay0 - fy * 32 - ly * hw),
-            (ax0 - lx * hw, ay0 - ly * hw),
-            (ax0 + lx * hw, ay0 + ly * hw),
-            (ax0 - fx * 32 + lx * hw, ay0 - fy * 32 + ly * hw),
-        ]
-        xs, ys = [p[0] for p in foot_poly], [p[1] for p in foot_poly]
-        tot_c, bad_c = 0, []
-        for i in range(max(0, int(math.floor((min(xs) - XMIN) / C))), min(NX, int(math.ceil((max(xs) - XMIN) / C)))):
-            cx_ = XMIN + i * C + C / 2.0
-            for j in range(max(0, int(math.floor((min(ys) - YMIN) / C))), min(NY, int(math.ceil((max(ys) - YMIN) / C)))):
-                cy_ = YMIN + j * C + C / 2.0
-                if poly_pt_dist(foot_poly, cx_, cy_) > 1e-6:
+        non_axial = abs(fx) > 1e-6 and abs(fy) > 1e-6
+        apron_foot = apron in (True, 'foot', 'both') and non_axial
+        apron_head = apron in (True, 'head', 'both') and non_axial
+
+        def _strip_poly(t0, t1):
+            return [
+                (ax0 + fx * t0 - lx * hw, ay0 + fy * t0 - ly * hw),
+                (ax0 + fx * t1 - lx * hw, ay0 + fy * t1 - ly * hw),
+                (ax0 + fx * t1 + lx * hw, ay0 + fy * t1 + ly * hw),
+                (ax0 + fx * t0 + lx * hw, ay0 + fy * t0 + ly * hw),
+            ]
+
+        def _format_cell_issue(tot_c, gap_tot, gap_c, blk_c):
+            if tot_c == 0:
+                return '0 cells inside map bounds'
+            if gap_c and blk_c:
+                return f'{len(gap_c)} gap + {len(blk_c)} blocked of {tot_c} cells, e.g. {(gap_c + blk_c)[:3]}'
+            if gap_c:
+                return f'{len(gap_c)} of {gap_tot} cells unsupported (gap/drop), e.g. {gap_c[:3]}'
+            if blk_c:
+                return f'{len(blk_c)} of {tot_c} cells blocked, e.g. {blk_c[:3]}'
+            return None
+
+        def _check_diag_end(t0, t1, ze, gap_t0, gap_t1):
+            poly = _strip_poly(t0, t1)
+            xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+            tot_c = gap_tot = 0
+            blk_c, gap_c = [], []
+            for i in range(max(0, int(math.floor((min(xs) - XMIN) / C))), min(NX, int(math.ceil((max(xs) - XMIN) / C)))):
+                cx_ = XMIN + i * C + C / 2.0
+                for j in range(max(0, int(math.floor((min(ys) - YMIN) / C))), min(NY, int(math.ceil((max(ys) - YMIN) / C)))):
+                    cy_ = YMIN + j * C + C / 2.0
+                    if poly_pt_dist(poly, cx_, cy_) > 1e-6:
+                        continue
+                    tot_c += 1
+                    t_c = (cx_ - ax0) * fx + (cy_ - ay0) * fy
+                    in_gap_band = (gap_t0 - 1e-6 <= t_c <= gap_t1 + 1e-6)
+                    if in_gap_band:
+                        gap_tot += 1
+                    if any(abs(a - ze) <= STEP and b - a >= HEAD for a, b in AIR[i][j]):
+                        continue
+                    pt = (XMIN + i * C, YMIN + j * C)
+                    if any(a < ze - STEP and b >= ze + HEAD for a, b in AIR[i][j]):
+                        if not gap_ok and in_gap_band:
+                            gap_c.append(pt)
+                    else:
+                        blk_c.append(pt)
+            return _format_cell_issue(tot_c, gap_tot, gap_c, blk_c)
+
+        def _check_apron_leg_rect(rx0, ry0, rx1, ry1, ze, gx0, gy0, gx1, gy1):
+            tot_c = gap_tot = 0
+            blk_c, gap_c = [], []
+            for i in range(max(0, int(math.floor((rx0 - XMIN) / C))), min(NX, int(math.ceil((rx1 - XMIN) / C)))):
+                cx_ = XMIN + i * C + C / 2.0
+                if not (rx0 - 1e-6 <= cx_ <= rx1 + 1e-6):
                     continue
-                tot_c += 1
-                if not any(a == z0 and b - a >= HEAD for a, b in AIR[i][j]):
-                    bad_c.append((XMIN + i * C, YMIN + j * C))
-        if bad_c:
-            foot_bad.append(f'diag_ramp foot ({ax0:.0f},{ay0:.0f})->({ax1:.0f},{ay1:.0f}) @ {z0}: {len(bad_c)} of {tot_c} cells blocked, e.g. {bad_c[:3]}')
+                for j in range(max(0, int(math.floor((ry0 - YMIN) / C))), min(NY, int(math.ceil((ry1 - YMIN) / C)))):
+                    cy_ = YMIN + j * C + C / 2.0
+                    if not (ry0 - 1e-6 <= cy_ <= ry1 + 1e-6):
+                        continue
+                    tot_c += 1
+                    in_gap_band = (gx0 - 1e-6 <= cx_ <= gx1 + 1e-6 and gy0 - 1e-6 <= cy_ <= gy1 + 1e-6)
+                    if in_gap_band:
+                        gap_tot += 1
+                    if any(abs(a - ze) <= STEP and b - a >= HEAD for a, b in AIR[i][j]):
+                        continue
+                    pt = (XMIN + i * C, YMIN + j * C)
+                    if any(a < ze - STEP and b >= ze + HEAD for a, b in AIR[i][j]):
+                        if not gap_ok and in_gap_band:
+                            gap_c.append(pt)
+                    else:
+                        blk_c.append(pt)
+            return _format_cell_issue(tot_c, gap_tot, gap_c, blk_c)
+
+        def _check_apron_end(ex, ey, ox, oy, ze, block_depth):
+            p_a = (ex - lx * hw, ey - ly * hw)
+            p_b = (ex + lx * hw, ey + ly * hw)
+            x_lo, x_hi = min(p_a[0], p_b[0]), max(p_a[0], p_b[0])
+            y_lo, y_hi = min(p_a[1], p_b[1]), max(p_a[1], p_b[1])
+            sx = 1 if ox > 0 else -1
+            sy = 1 if oy > 0 else -1
+            cx_edge = x_hi if sx > 0 else x_lo
+            cy_edge = y_hi if sy > 0 else y_lo
+            # First grid line strictly past the apron's 'diag' stand-in cells (_overlaps eps=0.5)
+            x_g = math.ceil((cx_edge - 0.5) / C) * C if sx > 0 else math.floor((cx_edge + 0.5) / C) * C
+            y_g = math.ceil((cy_edge - 0.5) / C) * C if sy > 0 else math.floor((cy_edge + 0.5) / C) * C
+            gx0, gx1 = (x_g, x_g + C) if sx > 0 else (x_g - C, x_g)
+            bx0, bx1 = (x_g, x_g + block_depth) if sx > 0 else (x_g - block_depth, x_g)
+            leg_x = _check_apron_leg_rect(bx0, y_lo, bx1, y_hi, ze, gx0, y_lo, gx1, y_hi)
+            gy0, gy1 = (y_g, y_g + C) if sy > 0 else (y_g - C, y_g)
+            by0, by1 = (y_g, y_g + block_depth) if sy > 0 else (y_g - block_depth, y_g)
+            leg_y = _check_apron_leg_rect(x_lo, by0, x_hi, by1, ze, x_lo, gy0, x_hi, gy1)
+            if leg_x is None or leg_y is None:
+                return None
+            return f'neither apron leg meets floor (x-leg: {leg_x}; y-leg: {leg_y})'
+
+        foot_issue = (
+            _check_apron_end(ax0, ay0, -fx, -fy, z0, 32.0)
+            if apron_foot else _check_diag_end(-32.0, 0.0, z0, -16.0, 0.0)
+        )
+        if foot_issue:
+            msg = f'diag_ramp foot ({ax0:.0f},{ay0:.0f})->({ax1:.0f},{ay1:.0f}) @ {z0}: {foot_issue}'
+            foot_bad.append(msg)
+            diag_ramp_bad.append(msg)
+        if z1 is not None:
+            head_issue = (
+                _check_apron_end(ax1, ay1, fx, fy, z1, 16.0)
+                if apron_head else _check_diag_end(L, L + 16.0, z1, L, L + 16.0)
+            )
+            if head_issue:
+                diag_ramp_bad.append(f'diag_ramp head ({ax0:.0f},{ay0:.0f})->({ax1:.0f},{ay1:.0f}) @ {z1}: {head_issue}')
 
     def wall_at(i, j, z):
         if not (0 <= i < NX and 0 <= j < NY):
@@ -956,6 +1364,108 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
     out('stair feet: ' + (f'{len(foot_bad)} PROBLEMS' if foot_bad else f'all {n_feet} clear'))
     for t in foot_bad:
         out('  - ' + t)
+
+    # ---------------------------------------------------------------- recorded stairs walkability
+    def _stair_bfs_dist(sources, targets):
+        if not sources or not targets:
+            return None
+        target_set = set(targets)
+        seen_s = {}
+        dq = deque()
+        for s in sources:
+            if s in target_set:
+                return 0
+            if s not in seen_s:
+                seen_s[s] = 0
+                dq.append(s)
+        while dq:
+            u = dq.popleft()
+            du = seen_s[u]
+            for v in _neighbours_walk(u, STEP):
+                if abs(v[2] - u[2]) > STEP:
+                    continue
+                if v in target_set:
+                    return (du + 1) * C
+                if v not in seen_s:
+                    seen_s[v] = du + 1
+                    dq.append(v)
+        return None
+
+    blocked_stairs = []
+    stairs_checked = 0
+    for entry in d.get('stairs', []):
+        if not isinstance(entry, (list, tuple)) or len(entry) < 4:
+            continue
+        r = entry[0]
+        if not isinstance(r, (list, tuple)) or len(r) != 4:
+            continue
+        axis = entry[1]
+        if axis not in ('x', 'y'):
+            continue
+        x0s, y0s, x1s, y1s = map(int, r)
+        z_from, z_to = int(entry[2]), int(entry[3])
+        rev = bool(entry[4]) if len(entry) >= 5 else False
+        run = int(entry[5]) if len(entry) >= 6 else 32
+        stair_len = (x1s - x0s) if axis == 'x' else (y1s - y0s)
+        if stair_len <= 0 or z_to <= z_from or run <= 0:
+            continue
+        stairs_checked += 1
+        max_dist = 2 * (stair_len + 64)
+        top_span = min(stair_len, max(run, 32))
+        if axis == 'x':
+            foot_rect = (x1s, y0s, x1s + 32, y1s) if rev else (x0s - 32, y0s, x0s, y1s)
+            top_rect = (x0s, y0s, x0s + top_span, y1s) if rev else (x1s - top_span, y0s, x1s, y1s)
+        else:
+            foot_rect = (x0s, y1s, x1s, y1s + 32) if rev else (x0s, y0s - 32, x1s, y0s)
+            top_rect = (x0s, y0s, x1s, y0s + top_span) if rev else (x0s, y1s - top_span, x1s, y1s)
+        foot_nodes = [
+            (int((x - XMIN) // C), int((y - YMIN) // C), z_from)
+            for x in range(foot_rect[0], foot_rect[2], C)
+            for y in range(foot_rect[1], foot_rect[3], C)
+            if (int((x - XMIN) // C), int((y - YMIN) // C), z_from) in nodes
+        ]
+        top_nodes = [
+            (int((x - XMIN) // C), int((y - YMIN) // C), z_to)
+            for x in range(top_rect[0], top_rect[2], C)
+            for y in range(top_rect[1], top_rect[3], C)
+            if (int((x - XMIN) // C), int((y - YMIN) // C), z_to) in nodes
+        ]
+        up_dist = _stair_bfs_dist(foot_nodes, top_nodes)
+        down_dist = _stair_bfs_dist(top_nodes, foot_nodes)
+        reasons = []
+        if not foot_nodes:
+            reasons.append(f'no walkable floor at foot (z={z_from})')
+        if not top_nodes:
+            reasons.append(f'no walkable floor at top step (z={z_to})')
+        if foot_nodes and top_nodes:
+            if up_dist is None:
+                reasons.append('no walk path foot -> top')
+            elif up_dist > max_dist:
+                reasons.append(f'foot -> top {up_dist}u detour (limit {max_dist}u)')
+            if down_dist is None:
+                reasons.append('no walk path top -> foot')
+            elif down_dist > max_dist:
+                reasons.append(f'top -> foot {down_dist}u detour (limit {max_dist}u)')
+        if reasons:
+            dir_s = ('-' if rev else '+') + axis
+            blocked_stairs.append(
+                f'stair ({x0s}, {y0s})..({x1s}, {y1s}) {dir_s} z={z_from}->{z_to} '
+                f'(len {stair_len}u, run {run}u): ' + '; '.join(reasons)
+            )
+    if stairs_checked:
+        if blocked_stairs:
+            out(f'BLOCKED STAIRS: {len(blocked_stairs)} of {stairs_checked} stair(s) not walkable:')
+            for st in blocked_stairs:
+                out('  - ' + st)
+        else:
+            out(f'stairs: all {stairs_checked} walkable')
+    if diag_ramps:
+        if diag_ramp_bad:
+            out(f'DIAG RAMP CONTINUITY: {len(diag_ramp_bad)} PROBLEM(s) across {len(diag_ramps)} diag_ramp(s):')
+            for dr_msg in diag_ramp_bad:
+                out('  - ' + dr_msg)
+        else:
+            out(f'diag ramps: all {len(diag_ramps)} continuous (foot & head)')
     out('16-unit slots: ' + (f'{len(slots)} PROBLEM cells, e.g. {sorted(slots)[:6]}' if slots else 'none'))
 
     # ---------------------------------------------------------------- prism separation
@@ -981,6 +1491,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
             out(f"  - floor {zr}: x {pk['x0']}..{pk['x1']}, y {pk['y0']}..{pk['y1']} "
                 f"(depth {pk['depth']} > opening {pk['width']}, {pk['cells']} cells)")
 
+    # ---------------------------------------------------------------- floating structural solids
+    floating_solids = check_floating_solids(d)
+    if not floating_solids:
+        out('floating structural solids: none')
+    else:
+        out(f'FLOATING SOLIDS: {len(floating_solids)} unsupported structural solid component(s):')
+        for fs in floating_solids:
+            mlabel = '/'.join(fs['mats'])
+            out(f"  - x {fs['x0']}..{fs['x1']}, y {fs['y0']}..{fs['y1']}, "
+                f"z {fs['z0']}..{fs['z1']} ({fs['cells']} cells, mat={mlabel})")
+
     mechanics_bad = check_mechanics(d)
     out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
     for finding in mechanics_bad:
@@ -988,15 +1509,25 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
     if d.get('movers'):
         out('NOT SIMULATED: runtime movers are absent from this static reachability graph; test activation, waiting and riding in-client')
 
+    zf_warns = list(d.get('zone_floor_warnings') or [])
+    if zf_warns:
+        out(f'ZONE_FLOOR WARNINGS: {len(zf_warns)} theme(s) anchored by a smaller carve:')
+        for msg in zf_warns:
+            out('  - ' + msg)
+
     return dict(
         mechanics=mechanics_bad,
         problems=problems,
         item_problems=iprob,
         traps=trap_groups,
         stair_feet=foot_bad,
+        blocked_stairs=blocked_stairs,
+        diag_ramps=diag_ramp_bad,
         slots=sorted(slots),
         prism_separation=prism_bad,
         pockets=pockets,
+        floating_solids=floating_solids,
+        zone_floor_warnings=zf_warns,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,
             cols=cols, AIR=AIR, solid_at=solid_at, nodes=nodes,

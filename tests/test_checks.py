@@ -9,6 +9,7 @@ import io
 import json
 import math
 import pathlib
+import re
 import struct
 import subprocess
 import sys
@@ -16,9 +17,11 @@ import tempfile
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
 QMAP_DIR = REPO_ROOT / 'qmap'
-if str(QMAP_DIR) not in sys.path:
-    sys.path.insert(0, str(QMAP_DIR))
+for _d in (str(QMAP_DIR), str(TESTS_DIR)):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
 import check  # noqa: E402
 
@@ -46,6 +49,7 @@ class MiniGrid:
         self.teleports = []
         self.pushes = []
         self.feet = []
+        self.stairs_list = []
         self.perches = []
 
     @staticmethod
@@ -131,13 +135,28 @@ class MiniGrid:
     def item(self, cls, x, y, z, label='it'):
         self.items.append([cls, x, y, z, 0, label])
 
+    def stairs(self, x0, y0, x1, y1, axis, z_from, z_to, run=32, rev=False, base=None):
+        n = (z_to - z_from) // 16
+        lo = ('-' if not rev else '+') + axis
+        ft = {'-x': (x0 - 32, y0, x0, y1), '+x': (x1, y0, x1 + 32, y1),
+              '-y': (x0, y0 - 32, x1, y0), '+y': (x0, y1, x1, y1 + 32)}[lo]
+        self.feet.append([list(ft), z_from])
+        self.stairs_list.append([[x0, y0, x1, y1], axis, z_from, z_to, bool(rev), run])
+        for k in range(n):
+            h = z_from + 16 * ((n - k) if rev else (k + 1))
+            if axis == 'x':
+                r = (x0 + run * k, y0, x0 + run * (k + 1), y1)
+            else:
+                r = (x0, y0 + run * k, x1, y0 + run * (k + 1))
+            self.fill(r, self.BOT if base is None else base, h, 'stair')
+
     def to_dict(self):
         return {
             'C': self.C, 'XMIN': self.XMIN, 'YMIN': self.YMIN,
             'NX': self.NX, 'NY': self.NY, 'BOT': self.BOT, 'TOP': self.TOP,
             'cols': self.cols, 'spawns': self.spawns, 'items': self.items,
             'prisms': self.prisms, 'teleports': self.teleports, 'pushes': self.pushes,
-            'feet': self.feet, 'perches': self.perches, 'team_spawns': [],
+            'feet': self.feet, 'stairs': self.stairs_list, 'perches': self.perches, 'team_spawns': [],
         }
 
 
@@ -348,6 +367,23 @@ class TestBlindPockets(unittest.TestCase):
         g = self._arena_with_corridor(length=96, width=128)
         res = check.check_map(g.to_dict(), quiet=True)
         self.assertEqual(res['pockets'], [])
+
+    def test_narrow_gutter_no_wider_than_player_not_reported_as_pocket(self):
+        # Reproduce ca_offset_b3 gutter: a 32-wide, 16-deep strip along a wall beside a floor-16
+        # room. The 32-wide hull step rule disconnects the sideways step up onto floor 16, leaving
+        # a dead-end strip <= 32 wide that a 32-wide player cannot enter; must not report a pocket.
+        g = MiniGrid(-512, 512, -512, 512)
+        g.carve((-384, -384, 384, 384), 0, 256)
+        g.fill((-192, -384, 384, 352), -128, 16, None)  # raises y < 352 to z=16, leaving 32u gutter y=352..384
+        g.spawn(-288, -256, 0, 's1')
+        g.spawn(256, 0, 16, 's2')
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertEqual(res['pockets'], [], res['pockets'])
+
+        # Control: a 48-wide empty dead-end corridor (> 32u) is still flagged as a blind pocket.
+        g_wide = self._arena_with_corridor(length=256, width=48)
+        res_wide = check.check_map(g_wide.to_dict(), quiet=True)
+        self.assertEqual(len(res_wide['pockets']), 1, res_wide['pockets'])
 
     def test_deep_corridor_with_item_at_far_end_passes(self):
         g = self._arena_with_corridor(length=320, width=128)
@@ -1243,6 +1279,1091 @@ class TestVprofileItemClearance(unittest.TestCase):
 
         self.assertEqual(vprofile._bsp_pockets(DummyArmorBSP(), nodes, R, adj, 0.0, 0.0), [])
         self.assertEqual(len(vprofile._bsp_pockets(DummyAmmoFarBSP(), nodes, R, adj, 0.0, 0.0)), 1)
+
+
+def _write_push_room_bsp(path, *, bounds=(0, 0, 0, 512, 384, 384), ledge_x=320, ledge_z=128,
+                         balcony_bottom=None, spawns=(), pushes=()):
+    """Write a minimal synthetic BSP29 room [0..bx1] x [0..by1] x [0..bz1] with an east raised
+    ledge/balcony at x >= ledge_x (top floor z = ledge_z) and optional trigger_push submodels.
+    If `balcony_bottom` is given (e.g. 96), the ledge is a floating slab [balcony_bottom..ledge_z]
+    with open walkable floor at z = 0 underneath it.
+    Each push in `pushes` is (mn_xyz, mx_xyz, angles_str, speed_key).
+    """
+    bx0, by0, bz0, bx1, by1, bz1 = bounds
+    hull0_outer = [
+        (1, 0, 0, bx0), (-1, 0, 0, -bx1),
+        (0, 1, 0, by0), (0, -1, 0, -by1),
+        (0, 0, 1, bz0), (0, 0, -1, -bz1),
+    ]
+    hull1_outer = _expand_inward_planes_hull1(hull0_outer)
+    planes = []
+
+    def add_plane(nx, ny, nz, d):
+        L = math.sqrt(nx * nx + ny * ny + nz * nz)
+        ux, uy, uz, ud = nx / L, ny / L, nz / L, d / L
+        ptype = 0 if abs(ux) == 1.0 else (1 if abs(uy) == 1.0 else (2 if abs(uz) == 1.0 else 3))
+        idx = len(planes)
+        planes.append((float(ux), float(uy), float(uz), float(ud), ptype))
+        return idx
+
+    nodes = []
+    for i, (nx, ny, nz, d) in enumerate(hull0_outer):
+        p = add_plane(nx, ny, nz, d)
+        front = i + 1 if i + 1 < len(hull0_outer) else (len(hull0_outer) if ledge_x is not None else -1)
+        nodes.append((p, front, -2))
+    if ledge_x is not None:
+        # Empty if x <= ledge_x, else empty if z >= ledge_z (or z <= balcony_bottom if slab)
+        p_lx = add_plane(-1, 0, 0, -ledge_x)
+        p_lz = add_plane(0, 0, 1, ledge_z)
+        base = len(nodes)
+        nodes.append((p_lx, -1, base + 1))
+        if balcony_bottom is not None:
+            p_lb = add_plane(0, 0, -1, -balcony_bottom)
+            nodes.append((p_lz, -1, base + 2))
+            nodes.append((p_lb, -1, -2))
+        else:
+            nodes.append((p_lz, -1, -2))
+
+    clipnodes = []
+    for i, (nx, ny, nz, d) in enumerate(hull1_outer):
+        p = add_plane(nx, ny, nz, d)
+        front = i + 1 if i + 1 < len(hull1_outer) else (len(hull1_outer) if ledge_x is not None else -1)
+        clipnodes.append((p, front, -2))
+    if ledge_x is not None:
+        # Hull-1 expansion of solid block x >= ledge_x, z in [bz0/balcony_bottom .. ledge_z]
+        p_lx1 = add_plane(-1, 0, 0, -(ledge_x - 16.0))
+        p_lz1 = add_plane(0, 0, 1, ledge_z + 24.0)
+        base = len(clipnodes)
+        clipnodes.append((p_lx1, -1, base + 1))
+        if balcony_bottom is not None:
+            p_lb1 = add_plane(0, 0, -1, -(balcony_bottom - 32.0))
+            clipnodes.append((p_lz1, -1, base + 2))
+            clipnodes.append((p_lb1, -1, -2))
+        else:
+            clipnodes.append((p_lz1, -1, -2))
+
+    ents = ['{\n"classname" "worldspawn"\n}\n']
+    for sx, sy, sz in spawns:
+        ents.append(f'{{\n"classname" "info_player_deathmatch"\n"origin" "{sx:g} {sy:g} {sz:g}"\n}}\n')
+    models = [(
+        (float(bx0), float(by0), float(bz0)),
+        (float(bx1), float(by1), float(bz1)),
+        (0.0, 0.0, 0.0),
+        (0, 0, 0, 0),
+        2, 0, 0,
+    )]
+    for mn, mx, angles_str, speed_key in pushes:
+        mi = len(models)
+        models.append((
+            tuple(float(v) for v in mn),
+            tuple(float(v) for v in mx),
+            (0.0, 0.0, 0.0),
+            (-1, -1, -1, 0),
+            1, 0, 0,
+        ))
+        ents.append(
+            f'{{\n"classname" "trigger_push"\n"model" "*{mi}"\n'
+            f'"angles" "{angles_str}"\n"speed" "{speed_key:g}"\n}}\n'
+        )
+
+    lump_ents = ''.join(ents).encode('latin1') + b'\x00'
+    lump_planes = b''.join(struct.pack('<3ffi', *p) for p in planes)
+    lump_miptex = struct.pack('<ii', 1, 8) + b'solid\x00' + b'\x00' * 10
+    lump_nodes = b''.join(struct.pack('<ihh3h3hHH', p, f, b, 0, 0, 0, 0, 0, 0, 0, 0) for p, f, b in nodes)
+    lump_clipnodes = b''.join(struct.pack('<ihh', p, f, b) for p, f, b in clipnodes)
+    lump_leaves = (
+        struct.pack('<ii3h3hHH4B', -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        + struct.pack('<ii3h3hHH4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    )
+    lump_models = b''.join(
+        struct.pack('<3f3f3f4i3i', *mn, *mx, *org, *hd, vl, ff, nf)
+        for mn, mx, org, hd, vl, ff, nf in models
+    )
+
+    lumps = [b''] * 15
+    lumps[0] = lump_ents
+    lumps[1] = lump_planes
+    lumps[2] = lump_miptex
+    lumps[5] = lump_nodes
+    lumps[9] = lump_clipnodes
+    lumps[10] = lump_leaves
+    lumps[14] = lump_models
+
+    header_size = 4 + 15 * 8
+    offset = header_size
+    directory = []
+    body = bytearray()
+    for data in lumps:
+        directory.append((offset, len(data)))
+        body.extend(data)
+        pad = (-len(data)) % 4
+        if pad:
+            body.extend(b'\x00' * pad)
+        offset += len(data) + pad
+
+    header = bytearray(struct.pack('<i', 29))
+    for off, length in directory:
+        header.extend(struct.pack('<ii', off, length))
+    pathlib.Path(path).write_bytes(bytes(header) + bytes(body))
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofilePushPads(unittest.TestCase):
+    def _run_check(self, bsp_path, map_json=None):
+        res = vprofile.profile(str(bsp_path), map_json=map_json)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            vprofile.check_report(res)
+        return res, buf.getvalue()
+
+    def test_auto_computed_jumppad_lands_on_target_and_passes_check(self):
+        from test_primitives import _load_template
+        tpl = _load_template('none', layout_src='', items_src='')
+        pad_r = (96, 160, 160, 224)
+        dest = (384, 192, 128)
+        sp_key, pitch, yaw = tpl['_jumppad_params'](pad_r, 0, *dest)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'pad_ok.bsp'
+            json_p = pathlib.Path(td) / 'pad_ok.json'
+            _write_push_room_bsp(
+                bsp_p,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), f'{pitch:g} {yaw:g} 0', sp_key)],
+            )
+            json_p.write_text(json.dumps({'pushes': [[list(pad_r), 0, *dest, 90]]}), encoding='utf-8')
+            res, out = self._run_check(bsp_p)
+            self.assertEqual(res['_check']['pads_checked'], 1)
+            self.assertEqual(res['_check']['pad_misses'], [])
+            self.assertIn('every item reachable and clear of solid; push pads on target', out)
+
+    def test_setback_clears_recessed_ledge_face_in_vprofile(self):
+        # Mirror of Opus 5.5's setback repro: pad at x=160..224 (center 192, z=8) aiming east
+        # at dest (416, 192, 224), with solid ledge edge at x=288 (128u in front of dest).
+        # Without setback, auto-pitch aims into the ledge face and vprofile flags the miss;
+        # with setback=128, the solver steepens the arc so the 32x32 hull clears the lip.
+        from test_primitives import _load_template
+        tpl = _load_template('none', layout_src='', items_src='')
+        pad_r = (160, 160, 224, 224)
+        dest = (416, 192, 224)
+        sp_no, p_no, y_no = tpl['_jumppad_params'](pad_r, 8, *dest)
+        sp_sb, p_sb, y_sb = tpl['_jumppad_params'](pad_r, 8, *dest, setback=128)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_miss = pathlib.Path(td) / 'ledge_miss.bsp'
+            _write_push_room_bsp(
+                bsp_miss,
+                bounds=(0, 0, 8, 576, 384, 512),
+                ledge_x=288,
+                ledge_z=224,
+                spawns=[(64, 64, 32), (480, 192, 248)],
+                pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_no:g} {y_no:g} 0', sp_no)],
+            )
+            res_miss, _ = self._run_check(bsp_miss, map_json={'pushes': [[list(pad_r), 8, *dest, 90]]})
+            self.assertEqual(len(res_miss['_check']['pad_misses']), 1, res_miss['_check']['pad_misses'])
+
+            bsp_ok = pathlib.Path(td) / 'ledge_ok.bsp'
+            _write_push_room_bsp(
+                bsp_ok,
+                bounds=(0, 0, 8, 576, 384, 512),
+                ledge_x=288,
+                ledge_z=224,
+                spawns=[(64, 64, 32), (480, 192, 248)],
+                pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_sb:g} {y_sb:g} 0', sp_sb)],
+            )
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'pushes': [[list(pad_r), 8, *dest, 90]]})
+            self.assertEqual(res_ok['_check']['pad_misses'], [], res_ok['_check']['pad_misses'])
+            self.assertIn('push pads on target', out_ok)
+
+            # Explicit pitch near zero clearance (gap=160, setback=128, pitch=-61 -> ~1.9u analytic)
+            # is rejected with 16u margin, and following the advised pitch passes vprofile.
+            dest2 = (480, 192, 224)  # ledge_x=352 (gap=160), setback=128
+            with self.assertRaisesRegex(ValueError, r'steeper than -(\d+\.\d+)') as ctx:
+                tpl['_jumppad_params'](pad_r, 8, *dest2, pitch=-61.0, setback=128)
+            advised = -round(float(re.search(r'steeper than -(\d+\.\d+)', str(ctx.exception)).group(1)) + 0.1, 1)
+            sp_adv, p_adv, y_adv = tpl['_jumppad_params'](pad_r, 8, *dest2, pitch=advised, setback=128)
+            bsp_adv = pathlib.Path(td) / 'ledge_adv.bsp'
+            _write_push_room_bsp(
+                bsp_adv,
+                bounds=(0, 0, 8, 640, 384, 512),
+                ledge_x=352,
+                ledge_z=224,
+                spawns=[(64, 64, 32), (544, 192, 248)],
+                pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_adv:g} {y_adv:g} 0', sp_adv)],
+            )
+            res_adv, out_adv = self._run_check(bsp_adv, map_json={'pushes': [[list(pad_r), 8, *dest2, 90]]})
+            self.assertEqual(res_adv['_check']['pad_misses'], [], res_adv['_check']['pad_misses'])
+            self.assertIn('push pads on target', out_adv)
+
+            # 64x64 pad at z=8, 8u gap to a 48u ledge (top z=56), auto with setback 64/128/192:
+            # auto scan picks a self-consistent pitch that clears the lip in vprofile.
+            for sb in (64, 128, 192):
+                dest_low = (232 + sb, 192, 56)
+                sp_l, p_l, y_l = tpl['_jumppad_params'](pad_r, 8, *dest_low, setback=sb)
+                bsp_low = pathlib.Path(td) / f'ledge_low_{sb}.bsp'
+                _write_push_room_bsp(
+                    bsp_low,
+                    bounds=(0, 0, 8, 232 + sb + 160, 384, 512),
+                    ledge_x=232,
+                    ledge_z=56,
+                    spawns=[(64, 64, 32), (232 + sb + 64, 192, 80)],
+                    pushes=[((pad_r[0], pad_r[1], 8), (pad_r[2], pad_r[3], 56), f'{p_l:g} {y_l:g} 0', sp_l)],
+                )
+                res_l, out_l = self._run_check(bsp_low, map_json={'pushes': [[list(pad_r), 8, *dest_low, 90]]})
+                self.assertEqual(res_l['_check']['pad_misses'], [], (sb, res_l['_check']['pad_misses']))
+                self.assertIn('push pads on target', out_l)
+
+    def test_overspeed_10x_pad_hits_ceiling_and_is_flagged_as_miss(self):
+        # Reproduce CDEFG-62: passing launch speed (~580 u/s) as raw trigger_push speed key
+        # launches at 5,800 u/s (capped at 2,000), slams into ceiling, and misses the ledge.
+        pad_r = (96, 160, 160, 224)
+        dest = (384, 192, 128)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'pad_10x.bsp'
+            json_p = pathlib.Path(td) / 'pad_10x.json'
+            _write_push_room_bsp(
+                bsp_p,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), '-75 0 0', 914)],
+            )
+            json_p.write_text(json.dumps({'pushes': [[list(pad_r), 0, *dest, 90]]}), encoding='utf-8')
+            res, out = self._run_check(bsp_p)
+            misses = res['_check']['pad_misses']
+            self.assertEqual(len(misses), 1, misses)
+            self.assertEqual(misses[0]['speed_key'], 914.0)
+            self.assertIn('PUSH PAD at (128, 192, 0)', out)
+            self.assertIn('intended (384, 192, 128)', out)
+            self.assertNotIn('push pads on target', out)
+
+    def test_same_floor_far_landing_and_different_floor_under_balcony_both_flagged(self):
+        from test_primitives import _load_template
+        tpl = _load_template('none', layout_src='', items_src='')
+        pad_r = (96, 160, 160, 224)
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Lands on right floor (z=128) near x=368, but intended dest is x=480 (> 64u away)
+            sp_key, pitch, yaw = tpl['_jumppad_params'](pad_r, 0, 368, 192, 128)
+            bsp_far = pathlib.Path(td) / 'pad_far.bsp'
+            _write_push_room_bsp(
+                bsp_far,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), f'{pitch:g} {yaw:g} 0', sp_key)],
+            )
+            res_far, out_far = self._run_check(
+                bsp_far,
+                map_json={'pushes': [[list(pad_r), 0, 480, 192, 128, 90]]},
+            )
+            misses_far = res_far['_check']['pad_misses']
+            self.assertEqual(len(misses_far), 1, misses_far)
+            self.assertGreater(misses_far[0]['dist_xy'], 64.0)
+            self.assertEqual(misses_far[0]['dz'], 0.0)
+            self.assertIn('> 64u', out_far)
+
+            # 2. Lands within 64u horizontally (x~384) but on lower floor z=0 under a z=192 balcony
+            sp_low, p_low, y_low = tpl['_jumppad_params'](pad_r, 0, 384, 192, 0, pitch=-40)
+            bsp_under = pathlib.Path(td) / 'pad_under.bsp'
+            _write_push_room_bsp(
+                bsp_under,
+                ledge_z=192,
+                balcony_bottom=160,
+                spawns=[(64, 64, 24), (448, 192, 216)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), f'{p_low:g} {y_low:g} 0', sp_low)],
+            )
+            res_under, out_under = self._run_check(
+                bsp_under,
+                map_json={'pushes': [[list(pad_r), 0, 384, 192, 192, 90]]},
+            )
+            misses_under = res_under['_check']['pad_misses']
+            self.assertEqual(len(misses_under), 1, misses_under)
+            self.assertLessEqual(misses_under[0]['dist_xy'], 64.0)
+            self.assertEqual(misses_under[0]['dz'], -192.0)
+            self.assertIn('on another floor', out_under)
+
+    def test_missing_entity_and_non_generator_sibling_json_behavior(self):
+        pad_r = (96, 160, 160, 224)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'no_pad.bsp'
+            _write_push_room_bsp(
+                bsp_p,
+                spawns=[(64, 64, 24), (224, 192, 24)],
+                pushes=[],
+            )
+            # 1. No sibling JSON -> 0 checked, 0 misses (no false positives on classic BSPs)
+            res_none, out_none = self._run_check(bsp_p)
+            self.assertEqual(res_none['_check']['pads_checked'], 0)
+            self.assertEqual(res_none['_check']['pad_misses'], [])
+            self.assertNotIn('push pads on target', out_none)
+
+            # 2. Sibling JSON is a vprofile result list (not generator dict) -> gracefully ignored
+            (pathlib.Path(td) / 'no_pad.json').write_text('[{"map": "no_pad"}]', encoding='utf-8')
+            res_list, _ = self._run_check(bsp_p)
+            self.assertEqual(res_list['_check']['pads_checked'], 0)
+            self.assertEqual(res_list['_check']['pad_misses'], [])
+
+            # 3. Explicit map_json with push entry missing from BSP -> flagged as miss
+            res_miss, out_miss = self._run_check(
+                bsp_p,
+                map_json={'pushes': [[list(pad_r), 0, 384, 192, 128, 90]]},
+            )
+            self.assertEqual(res_miss['_check']['pads_checked'], 1)
+            self.assertEqual(len(res_miss['_check']['pad_misses']), 1)
+            self.assertIn('no matching trigger_push entity in BSP', out_miss)
+
+    def test_step_tolerance_no_landing_and_cli_map_json(self):
+        pad_r = (96, 160, 160, 224)
+        # 1. Step-height tolerance (16u <= STEP 18u) passes; > STEP (24u) fails
+        spec = [dict(
+            mn=(96.0, 160.0, 0.0), mx=(160.0, 224.0, 48.0), center=(128.0, 192.0),
+            speed_key=58.0, angles=(-70.0, 0.0), src=16, land=42,
+            land_pos=(384.0, 192.0, 144.0), status='landed',
+        )]
+        misses_step, n_step = vprofile._check_push_pads(spec, [[list(pad_r), 0, 384, 192, 128, 90]])
+        self.assertEqual((misses_step, n_step), ([], 1))
+        misses_floor, _ = vprofile._check_push_pads(spec, [[list(pad_r), 0, 384, 192, 120, 90]])
+        self.assertEqual(len(misses_floor), 1)
+        self.assertIn('on another floor', misses_floor[0]['reason'])
+
+        # 2. Straight-up pad (-90 deg) bounces on itself forever (no_landing) -> flagged via CLI --map-json
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'bounce.bsp'
+            custom_json = pathlib.Path(td) / 'custom_meta.json'
+            _write_push_room_bsp(
+                bsp_p,
+                spawns=[(64, 64, 24), (448, 192, 152)],
+                pushes=[((pad_r[0], pad_r[1], 0), (pad_r[2], pad_r[3], 48), '-90 0 0', 80)],
+            )
+            custom_json.write_text(json.dumps({'pushes': [[list(pad_r), 0, 384, 192, 128, 90]]}), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(bsp_p), '--check', '--map-json', str(custom_json)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn('PUSH PAD at (128, 192, 0): no landing', proc.stdout)
+            self.assertIn('did not land within 6s', proc.stdout)
+
+            # 3. --map-json with multiple .bsp paths fails fast rather than applying one JSON to all maps
+            bsp_p2 = pathlib.Path(td) / 'other.bsp'
+            bsp_p2.write_bytes(bsp_p.read_bytes())
+            proc_multi = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(bsp_p), str(bsp_p2),
+                 '--check', '--map-json', str(custom_json)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc_multi.returncode, 2)
+            self.assertIn('--map-json cannot be used with multiple .bsp files', proc_multi.stderr)
+
+
+# ------------------------------------------------------------------ blocked stair tests (CDEFG-61)
+def _convex_poly_hulls(faces, bbox):
+    """Build exact (hull0_planes, hull1_planes) for a convex solid polyhedron defined by outward
+    half-spaces `[(nx, ny, nz, d), ...]` (inside iff n.p <= d) and axis-aligned `bbox`.
+    Applies Quake's exact player-box Minkowski expansion ([-16,16] x [-16,16] x [-24,32]) plus
+    axial bevel planes."""
+    h0 = []
+    h1 = []
+    for nx, ny, nz, d in faces:
+        L = math.sqrt(nx * nx + ny * ny + nz * nz)
+        ux, uy, uz, ud = nx / L, ny / L, nz / L, d / L
+        h0.append((ux, uy, uz, ud))
+        pad = 16.0 * abs(ux) + 16.0 * abs(uy) + (24.0 * uz if uz > 0.0 else -32.0 * uz)
+        h1.append((ux, uy, uz, ud + pad))
+    x0, y0, z0, x1, y1, z1 = bbox
+    h1.extend([
+        (-1.0, 0.0, 0.0, -(x0 - 16.0)),
+        (1.0, 0.0, 0.0, x1 + 16.0),
+        (0.0, -1.0, 0.0, -(y0 - 16.0)),
+        (0.0, 1.0, 0.0, y1 + 16.0),
+        (0.0, 0.0, -1.0, -(z0 - 32.0)),
+        (0.0, 0.0, 1.0, z1 + 24.0),
+    ])
+    return h0, h1
+
+
+def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), solid_hulls=(), spawns=()):
+    """Write a self-contained BSP29 room `bounds=(bx0,by0,bz0,bx1,by1,bz1)` containing axis-aligned
+    `solid_boxes=[(x0,y0,z0,x1,y1,z1), ...]` and optional convex `solid_hulls=[(h0_faces, h1_faces), ...]`,
+    with exact Minkowski-expanded player hull-1 clipnodes."""
+    bx0, by0, bz0, bx1, by1, bz1 = bounds
+    hull0_outer = [
+        (1, 0, 0, bx0), (-1, 0, 0, -bx1),
+        (0, 1, 0, by0), (0, -1, 0, -by1),
+        (0, 0, 1, bz0), (0, 0, -1, -bz1),
+    ]
+    hull1_outer = _expand_inward_planes_hull1(hull0_outer)
+    planes = []
+
+    def add_plane(nx, ny, nz, d):
+        L = math.sqrt(nx * nx + ny * ny + nz * nz)
+        ux, uy, uz, ud = nx / L, ny / L, nz / L, d / L
+        ptype = 0 if abs(ux) == 1.0 else (1 if abs(uy) == 1.0 else (2 if abs(uz) == 1.0 else 3))
+        idx = len(planes)
+        planes.append((float(ux), float(uy), float(uz), float(ud), ptype))
+        return idx
+
+    def _box_faces(b):
+        x0, y0, z0, x1, y1, z1 = b
+        return [
+            (-1, 0, 0, -x0), (1, 0, 0, x1),
+            (0, -1, 0, -y0), (0, 1, 0, y1),
+            (0, 0, -1, -z0), (0, 0, 1, z1),
+        ]
+
+    def build_tree(outer_planes, poly_face_lists):
+        tree = []
+        # Outer room shell: front -> next plane (or first solid), back -> solid (-2)
+        first_solid = len(outer_planes) if poly_face_lists else -1
+        for i, (nx, ny, nz, d) in enumerate(outer_planes):
+            p = add_plane(nx, ny, nz, d)
+            front = (i + 1) if i + 1 < len(outer_planes) else first_solid
+            tree.append((p, front, -2))
+        # Chain of convex solids: outside -> next solid (or -1), inside -> next face (or -2)
+        for pi, faces in enumerate(poly_face_lists):
+            base = len(tree)
+            nxt = (base + len(faces)) if pi + 1 < len(poly_face_lists) else -1
+            for fi, (nx, ny, nz, d) in enumerate(faces):
+                p = add_plane(nx, ny, nz, d)
+                inside_child = (base + fi + 1) if fi + 1 < len(faces) else -2
+                tree.append((p, nxt, inside_child))
+        return tree
+
+    h0_polys = [_box_faces(b) for b in solid_boxes] + [h0 for h0, _ in solid_hulls]
+    h1_polys = [
+        _box_faces((x0 - 16.0, y0 - 16.0, z0 - 32.0, x1 + 16.0, y1 + 16.0, z1 + 24.0))
+        for x0, y0, z0, x1, y1, z1 in solid_boxes
+    ] + [h1 for _, h1 in solid_hulls]
+    nodes = build_tree(hull0_outer, h0_polys)
+    clipnodes = build_tree(hull1_outer, h1_polys)
+
+    ents = ['{\n"classname" "worldspawn"\n}\n']
+    for sx, sy, sz in spawns:
+        ents.append(f'{{\n"classname" "info_player_deathmatch"\n"origin" "{sx:g} {sy:g} {sz:g}"\n}}\n')
+
+    lump_ents = ''.join(ents).encode('latin1') + b'\x00'
+    lump_planes = b''.join(struct.pack('<3ffi', *p) for p in planes)
+    lump_miptex = struct.pack('<ii', 1, 8) + b'solid\x00' + b'\x00' * 10
+    lump_nodes = b''.join(struct.pack('<ihh3h3hHH', p, f, b, 0, 0, 0, 0, 0, 0, 0, 0) for p, f, b in nodes)
+    lump_clipnodes = b''.join(struct.pack('<ihh', p, f, b) for p, f, b in clipnodes)
+    lump_leaves = (
+        struct.pack('<ii3h3hHH4B', -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        + struct.pack('<ii3h3hHH4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    )
+    lump_models = struct.pack(
+        '<3f3f3f4i3i',
+        float(bx0), float(by0), float(bz0),
+        float(bx1), float(by1), float(bz1),
+        0.0, 0.0, 0.0,
+        0, 0, 0, 0,
+        2, 0, 0,
+    )
+
+    lumps = [b''] * 15
+    lumps[0] = lump_ents
+    lumps[1] = lump_planes
+    lumps[2] = lump_miptex
+    lumps[5] = lump_nodes
+    lumps[9] = lump_clipnodes
+    lumps[10] = lump_leaves
+    lumps[14] = lump_models
+
+    header_size = 4 + 15 * 8
+    offset = header_size
+    directory = []
+    body = bytearray()
+    for data in lumps:
+        directory.append((offset, len(data)))
+        body.extend(data)
+        pad = (-len(data)) % 4
+        if pad:
+            body.extend(b'\x00' * pad)
+        offset += len(data) + pad
+
+    header = bytearray(struct.pack('<i', 29))
+    for off, length in directory:
+        header.extend(struct.pack('<ii', off, length))
+    pathlib.Path(path).write_bytes(bytes(header) + bytes(body))
+
+
+class TestCheckBlockedStairs(unittest.TestCase):
+    def _stair_under_slab(self, slab_end_x, *, with_detour=False):
+        # Reproduce ca_drydock_b1 geometry: lower quay z=-32 under slab bottom z=+48,
+        # stair rising +x from x=192..384 (6 steps, run=32, length=192) to upper gallery z=+64.
+        ymax = 896 if with_detour else 384
+        g = MiniGrid(-128, 768, -128, ymax, bot=-128, top=384)
+        # Lower quay under slab (x in [0, slab_end_x]) + open stairwell (x in [slab_end_x, 384])
+        g.carve((0, 0, slab_end_x, 256), -32, 48)
+        g.carve((slab_end_x, 0, 384, 256), -32, 256)
+        # Upper gallery (x in [384, 640], z=64..256) and upper floor over the slab
+        g.carve((0, 0, slab_end_x, 256), 64, 256)
+        g.carve((384, 0, 640, 256), 64, 256)
+        g.stairs(192, 64, 384, 192, 'x', -32, 64, run=32)
+        if with_detour:
+            # Long second route (> 2 * (192 + 64) = 512u) connecting quay and gallery cleanly
+            g.carve((0, 256, 128, 768), -32, 256)
+            g.carve((128, 640, 640, 768), -32, 256)
+            g.carve((512, 256, 640, 640), 64, 256)
+            g.fill((384, 640, 640, 768), -128, 64, None)
+            g.stairs(192, 640, 384, 768, 'x', -32, 64, run=32)
+        g.spawn(64, 128, -32, 'quay')
+        g.spawn(544, 128, 64, 'gallery')
+        return g
+
+    def test_slab_flush_with_bottom_step_is_blocked_and_one_step_back_is_clear(self):
+        # 1. Slab ends at x=192, flush with the bottom step (x=192..224): zero hull clearance
+        #    between slab edge and step-2 riser (x=224). Both connectivity and BLOCKED STAIRS fail.
+        g_blocked = self._stair_under_slab(slab_end_x=192)
+        buf_b = io.StringIO()
+        with contextlib.redirect_stdout(buf_b):
+            res_b = check.check_map(g_blocked.to_dict(), quiet=False)
+        self.assertTrue(res_b['problems'], 'flush slab must break walk connectivity in check.py')
+        self.assertEqual(len(res_b['blocked_stairs']), 1, res_b['blocked_stairs'])
+        self.assertIn('BLOCKED STAIRS', buf_b.getvalue())
+        self.assertIn('no walk path foot -> top', res_b['blocked_stairs'][0])
+        self.assertIn('no walk path top -> foot', res_b['blocked_stairs'][0])
+
+        # 2. Slab ends one step further back (x=160): >32u clear behind step-2 riser -> passes.
+        g_clear = self._stair_under_slab(slab_end_x=160)
+        buf_c = io.StringIO()
+        with contextlib.redirect_stdout(buf_c):
+            res_c = check.check_map(g_clear.to_dict(), quiet=False)
+        self.assertEqual(res_c['problems'], [], res_c['problems'])
+        self.assertEqual(res_c['traps'], [], res_c['traps'])
+        self.assertEqual(res_c['blocked_stairs'], [], res_c['blocked_stairs'])
+        self.assertIn('stairs: all 1 walkable', buf_c.getvalue())
+
+    def test_dual_route_still_flags_blocked_stair_detour_in_check(self):
+        # Mirror ca_drydock_b1: quay & gallery connect via a distant second stair, so spawns reach
+        # each other, yet check.py still flags the flush-slab stair as a BLOCKED STAIR detour.
+        g = self._stair_under_slab(slab_end_x=192, with_detour=True)
+        res = check.check_map(g.to_dict(), quiet=True)
+        self.assertEqual(res['problems'], [], res['problems'])
+        self.assertEqual(len(res['blocked_stairs']), 1, res['blocked_stairs'])
+        self.assertIn('detour', res['blocked_stairs'][0])
+
+        g_ok = self._stair_under_slab(slab_end_x=160, with_detour=True)
+        res_ok = check.check_map(g_ok.to_dict(), quiet=True)
+        self.assertEqual(res_ok['blocked_stairs'], [], res_ok['blocked_stairs'])
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofileBlockedStairs(unittest.TestCase):
+    def _build_stair_bsp(self, path, *, slab_end_x, with_detour=False):
+        # Lower floor z=-32 across x in [0, 192], 6-step stair rising +x from x=192..384 (run=32)
+        # to upper floor z=+64 at x in [384, 640], overhead slab z=[48, 64] across x in [0, slab_end_x].
+        ymax = 896 if with_detour else 256
+        boxes = []
+        # Main stair steps (y in [0, 256] when single-route; y in [0, 256] beside a walled bypass when dual-route)
+        for k in range(6):
+            h = -32 + 16 * (k + 1)
+            boxes.append((192 + 32 * k, 0, -32, 192 + 32 * (k + 1), 256, h))
+        # Upper gallery solid under z=64 for x >= 384 (main room)
+        boxes.append((384, 0, -32, 640, 256, 64))
+        # Overhead slab z=48..64 over x in [0, slab_end_x], y in [0, 256]
+        if slab_end_x > 0:
+            boxes.append((0, 0, 48, slab_end_x, 256, 64))
+        stairs_meta = [[[192, 0, 384, 256], 'x', -32, 64, False, 32]]
+        if with_detour:
+            # Divider wall between main room (y<=256) and distant bypass stair (y in [704, 896])
+            # leaving openings at x in [0, 128] (quay side) and x in [512, 640] (gallery side).
+            boxes.append((128, 256, -32, 512, 704, 256))
+            # Elevated connector on the gallery side (x in [512, 640], y in [256, 896]) at z=64
+            boxes.append((512, 256, -32, 640, 896, 64))
+            boxes.append((384, 704, -32, 512, 896, 64))
+            # Open bypass stair along +x in x=192..384, y=704..896 (no overhead slab -> walkable)
+            for k in range(6):
+                h = -32 + 16 * (k + 1)
+                boxes.append((192 + 32 * k, 704, -32, 192 + 32 * (k + 1), 896, h))
+            stairs_meta.append([[192, 704, 384, 896], 'x', -32, 64, False, 32])
+        _write_boxes_room_bsp(
+            path,
+            bounds=(0, 0, -32, 640, ymax, 256),
+            solid_boxes=boxes,
+            spawns=[(64, 128, -8), (544, 128, 88)],
+        )
+        return stairs_meta
+
+    def _run_check(self, bsp_path, map_json=None):
+        res = vprofile.profile(str(bsp_path), map_json=map_json)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            vprofile.check_report(res)
+        return res, buf.getvalue()
+
+    def test_slab_flush_with_bottom_step_flagged_and_one_step_back_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Flush slab (x <= 192): step 1 -> step 2 has zero hull clearance -> BLOCKED STAIRS
+            bsp_bad = pathlib.Path(td) / 'stair_blocked.bsp'
+            stairs_bad = self._build_stair_bsp(bsp_bad, slab_end_x=192)
+            (pathlib.Path(td) / 'stair_blocked.json').write_text(
+                json.dumps({'stairs': stairs_bad}), encoding='utf-8'
+            )
+            res_bad, out_bad = self._run_check(bsp_bad)
+            self.assertEqual(res_bad['_check']['stairs_checked'], 1)
+            blocked = res_bad['_check']['blocked_stairs']
+            self.assertEqual(len(blocked), 1, blocked)
+            self.assertIsNone(blocked[0]['up_dist'])
+            self.assertIsNone(blocked[0]['down_dist'])
+            self.assertIn('BLOCKED STAIRS', out_bad)
+            self.assertNotIn('stairs walkable', out_bad)
+
+            # 2. Slab one step further back (x <= 160): player hull clears slab before step-2 riser
+            bsp_ok = pathlib.Path(td) / 'stair_clear.bsp'
+            stairs_ok = self._build_stair_bsp(bsp_ok, slab_end_x=160)
+            (pathlib.Path(td) / 'stair_clear.json').write_text(
+                json.dumps({'stairs': stairs_ok}), encoding='utf-8'
+            )
+            res_ok, out_ok = self._run_check(bsp_ok)
+            self.assertEqual(res_ok['_check']['stairs_checked'], 1)
+            self.assertEqual(res_ok['_check']['blocked_stairs'], [], res_ok['_check']['blocked_stairs'])
+            self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [])
+            self.assertIn('stairs walkable', out_ok)
+
+    def test_dual_route_detour_flags_only_blocked_stair_even_when_spawns_connect(self):
+        # Exact ca_drydock_b1 failure mode: spawns connect via the open bypass stair so
+        # spawn_pairs_cut and traps are empty, while the flush-slab stair forces a >512u detour.
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'drydock_repro.bsp'
+            stairs_meta = self._build_stair_bsp(bsp_p, slab_end_x=192, with_detour=True)
+            res, out = self._run_check(bsp_p, map_json={'stairs': stairs_meta})
+            self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res['_check']['trapped'], [])
+            self.assertEqual(res['_check']['stairs_checked'], 2)
+            blocked = res['_check']['blocked_stairs']
+            self.assertEqual(len(blocked), 1, blocked)
+            self.assertEqual(blocked[0]['rect'], (192.0, 0.0, 384.0, 256.0))
+            self.assertIsNotNone(blocked[0]['up_dist'])
+            self.assertGreater(blocked[0]['up_dist'], blocked[0]['max_dist'])
+            self.assertIn('BLOCKED STAIRS (1):', out)
+            self.assertIn('detour', out)
+
+            # Moving slab back one step makes both stairs pass cleanly
+            bsp_ok = pathlib.Path(td) / 'drydock_fixed.bsp'
+            stairs_ok = self._build_stair_bsp(bsp_ok, slab_end_x=160, with_detour=True)
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'stairs': stairs_ok})
+            self.assertEqual(res_ok['_check']['stairs_checked'], 2)
+            self.assertEqual(res_ok['_check']['blocked_stairs'], [], res_ok['_check']['blocked_stairs'])
+            self.assertIn('stairs walkable', out_ok)
+
+    def test_no_json_stairs_has_no_false_positives_and_missing_end_flagged(self):
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'stair_clear.bsp'
+            self._build_stair_bsp(bsp_p, slab_end_x=160)
+            # 1. No companion JSON -> 0 stairs checked, no suffix, no false positives
+            res_none, out_none = self._run_check(bsp_p)
+            self.assertEqual(res_none['_check']['stairs_checked'], 0)
+            self.assertEqual(res_none['_check']['blocked_stairs'], [])
+            self.assertNotIn('stairs walkable', out_none)
+
+            # 2. Bogus stair entry pointing into solid wall (wrong z) -> flagged via CLI --map-json
+            bad_json = pathlib.Path(td) / 'bad_stair.json'
+            bad_json.write_text(json.dumps({'stairs': [[[192, 0, 384, 256], 'x', -32, 128, False, 32]]}), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(bsp_p), '--check', '--map-json', str(bad_json)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn('BLOCKED STAIRS (1):', proc.stdout)
+            self.assertIn('no walkable floor at top step', proc.stdout)
+
+    def test_side_entered_stair_with_32_deep_foot_against_wall_passes_and_flush_slab_still_blocks(self):
+        # Reproduce ca_drydock_b2 dock/pond flights: stair rising +x from x=192..384 (y=128..256)
+        # with a solid wall at x <= 160 leaving an exactly 32-deep foot strip (x=160..192) entered
+        # from the open lower floor to the south (y=0..128, x=160..384 at z=-32). No player hull
+        # center rests at z=-32 inside the 32-deep foot strip, so _check_stairs falls back to step 1
+        # (z=-16) and passes when clear while still catching a flush slab over step 1.
+        def build_side_entered(path, *, with_flush_slab=False):
+            boxes = [
+                # Solid wall bounding the 32-deep foot strip at x <= 160
+                (0, 0, -32, 160, 256, 256),
+                # Upper gallery solid under z=64 for x >= 384
+                (384, 0, -32, 640, 256, 64),
+            ]
+            for k in range(6):
+                h = -32 + 16 * (k + 1)
+                boxes.append((192 + 32 * k, 128, -32, 192 + 32 * (k + 1), 256, h))
+            if with_flush_slab:
+                # Slab z=48..64 ending flush with bottom step at x=192
+                boxes.append((160, 128, 48, 192, 256, 64))
+            _write_boxes_room_bsp(
+                path,
+                bounds=(0, 0, -32, 640, 256, 256),
+                solid_boxes=boxes,
+                spawns=[(256, 64, -8), (544, 192, 88)],
+            )
+            return [[[192, 128, 384, 256], 'x', -32, 64, False, 32]]
+
+        with tempfile.TemporaryDirectory() as td:
+            bsp_ok = pathlib.Path(td) / 'side_ok.bsp'
+            stairs_ok = build_side_entered(bsp_ok, with_flush_slab=False)
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'stairs': stairs_ok})
+            self.assertEqual(res_ok['_check']['stairs_checked'], 1)
+            self.assertEqual(res_ok['_check']['blocked_stairs'], [], res_ok['_check']['blocked_stairs'])
+            self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [])
+            self.assertIn('stairs walkable', out_ok)
+
+            # With a flush slab at x=160..192, step 1 -> step 2 is still blocked even via step-1 fallback
+            bsp_bad = pathlib.Path(td) / 'side_blocked.bsp'
+            stairs_bad = build_side_entered(bsp_bad, with_flush_slab=True)
+            res_bad, out_bad = self._run_check(bsp_bad, map_json={'stairs': stairs_bad})
+            self.assertEqual(res_bad['_check']['stairs_checked'], 1)
+            self.assertEqual(len(res_bad['_check']['blocked_stairs']), 1, res_bad['_check']['blocked_stairs'])
+            self.assertIn('BLOCKED STAIRS (1):', out_bad)
+            self.assertIn('no walk path foot -> top', out_bad)
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofileDiagRamps(unittest.TestCase):
+    def _build_ramp_bsp(
+        self,
+        path,
+        *,
+        head_gap=0,
+        foot_gap=0,
+        partial_head_only=False,
+        block_head=False,
+    ):
+        # Room bounds x=[0, 768], y=[0, 320], z=[0, 320].
+        # Lower deck at z=40 (jumpable back from the z=0 pit since 40 <= JUMP=44, so no traps)
+        # for x in [0, 192 - foot_gap], stepped ramp from x=192..320 (4 steps of 16u up from z=40
+        # to z=104 across y in [96, 224], width=128), and upper deck at z=104 for
+        # x in [320 + head_gap, 768]. Keeping head_gap=40/64 < 128u ensures vprofile's running-jump
+        # 'gap' edges still connect the spawns (exact CDEFG-64 masking scenario).
+        boxes = []
+        if 192 - foot_gap > 0:
+            boxes.append((0, 0, 0, 192 - foot_gap, 320, 40))
+        for k in range(4):
+            h = 40 + 16 * (k + 1)
+            boxes.append((192 + 32 * k, 96, 0, 192 + 32 * (k + 1), 224, h))
+        if partial_head_only:
+            # Deck covers only one edge (y in [0, 128]) at x >= 320 while the rest of the ramp's
+            # top edge (y in [128, 224]) drops straight into the z=0 pit — mirrors ca_splitlock_b1
+            # where a single touching corner still yields a short walk-only path!
+            boxes.append((320, 0, 0, 768, 128, 104))
+        else:
+            boxes.append((320 + head_gap, 0, 0, 768, 320, 104))
+        if block_head:
+            boxes.append((320, 96, 104, 352, 224, 256))
+        _write_boxes_room_bsp(
+            path,
+            bounds=(0, 0, 0, 768, 320, 320),
+            solid_boxes=boxes,
+            spawns=[(64, 160, 64), (640, 64, 128)],
+        )
+        return [192, 160, 320, 160, 128, 40, 104, 0, None]
+
+    def _run_check(self, bsp_path, map_json=None):
+        res = vprofile.profile(str(bsp_path), map_json=map_json)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            vprofile.check_report(res)
+        return res, buf.getvalue()
+
+    def test_head_gap_under_128u_caught_despite_gap_jump_edges_and_flush_passes(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1a. 40u head gap (< 128u running-jump limit): deck overhang node sits in [L+16, L+40]
+            #     and spawns connect via 'gap' edges, yet _check_diag_ramps flags BOTH hull-0 gap
+            #     and missing walk-only path foot <-> head.
+            bsp_gap40 = pathlib.Path(td) / 'ramp_gap40.bsp'
+            dr40 = self._build_ramp_bsp(bsp_gap40, head_gap=40)
+            res_gap40, out_gap40 = self._run_check(bsp_gap40, map_json={'diag_ramps': [dr40 + [False]]})
+            self.assertEqual(res_gap40['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_gap40['_check']['diag_ramps_checked'], 1)
+            issues40 = res_gap40['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues40), 1, issues40)
+            self.assertIn('head unsupported/gap', issues40[0]['reason'])
+            self.assertIn('no walk path', issues40[0]['reason'])
+            self.assertIn('DIAG RAMPS (1):', out_gap40)
+            self.assertNotIn('diag ramps continuous', out_gap40)
+
+            # 1b. 64u head gap (< 128u running-jump limit): spawns still connect via 'gap' edges,
+            #     yet no walkable floor exists in [L+16, L+40].
+            bsp_gap = pathlib.Path(td) / 'ramp_gap.bsp'
+            dr = self._build_ramp_bsp(bsp_gap, head_gap=64)
+            res_gap, out_gap = self._run_check(bsp_gap, map_json={'diag_ramps': [dr + [False]]})
+            self.assertEqual(res_gap['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_gap['_check']['diag_ramps_checked'], 1)
+            issues = res_gap['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues), 1, issues)
+            self.assertIn('head unsupported/gap', issues[0]['reason'])
+            self.assertIn('no walkable floor at head', issues[0]['reason'])
+            self.assertIn('DIAG RAMPS (1):', out_gap)
+            self.assertNotIn('diag ramps continuous', out_gap)
+
+            # 2. Opting in with gap_ok=True clears the intentional jump-gap
+            res_opt, out_opt = self._run_check(bsp_gap, map_json={'diag_ramps': [dr + [True]]})
+            self.assertEqual(res_opt['_check']['diag_ramps_checked'], 1)
+            self.assertEqual(res_opt['_check']['diag_ramp_issues'], [], res_opt['_check']['diag_ramp_issues'])
+            self.assertIn('diag ramps continuous', out_opt)
+
+            # 3. Flush deck (head_gap=0): passes cleanly and prints 'diag ramps continuous'
+            bsp_ok = pathlib.Path(td) / 'ramp_flush.bsp'
+            dr_ok = self._build_ramp_bsp(bsp_ok, head_gap=0)
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'diag_ramps': [dr_ok + [False]]})
+            self.assertEqual(res_ok['_check']['diag_ramps_checked'], 1)
+            self.assertEqual(res_ok['_check']['diag_ramp_issues'], [], res_ok['_check']['diag_ramp_issues'])
+            self.assertIn('diag ramps continuous', out_ok)
+
+            # 4. No companion JSON -> 0 checked, no issues, no suffix
+            res_none, out_none = self._run_check(bsp_ok)
+            self.assertEqual(res_none['_check']['diag_ramps_checked'], 0)
+            self.assertEqual(res_none['_check']['diag_ramp_issues'], [])
+            self.assertNotIn('diag ramps continuous', out_none)
+
+    def test_partial_edge_drop_foot_gap_and_solid_block_with_gap_ok(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Partial head support (corner touches deck so walk-only path exists, rest drops off)
+            bsp_part = pathlib.Path(td) / 'ramp_partial.bsp'
+            dr_part = self._build_ramp_bsp(bsp_part, partial_head_only=True)
+            res_part, out_part = self._run_check(bsp_part, map_json={'diag_ramps': [dr_part + [False]]})
+            issues_p = res_part['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues_p), 1, issues_p)
+            self.assertIn('head unsupported/gap', issues_p[0]['reason'])
+            self.assertIn('DIAG RAMPS (1):', out_part)
+
+            # 2. Foot gap (64u drop before bottom edge) is flagged
+            bsp_fg = pathlib.Path(td) / 'ramp_foot_gap.bsp'
+            dr_fg = self._build_ramp_bsp(bsp_fg, foot_gap=64)
+            res_fg, _ = self._run_check(bsp_fg, map_json={'diag_ramps': [dr_fg + [False]]})
+            issues_fg = res_fg['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues_fg), 1, issues_fg)
+            self.assertIn('foot unsupported/gap', issues_fg[0]['reason'])
+
+            # 3. Solid wall blocking the head STILL fails even when gap_ok=True
+            bsp_blk = pathlib.Path(td) / 'ramp_blocked.bsp'
+            dr_blk = self._build_ramp_bsp(bsp_blk, block_head=True)
+            res_blk, _ = self._run_check(bsp_blk, map_json={'diag_ramps': [dr_blk + [True]]})
+            issues_blk = res_blk['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues_blk), 1, issues_blk)
+            self.assertIn('head blocked', issues_blk[0]['reason'])
+
+    def test_apron_outer_legs_catch_deck_48_out_gap_and_pass_when_flush(self):
+        # Self-contained oblique Sky-Bridge BSP matching the PR #27 fixture:
+        # diag_ramp(-96, 96, 256, -256, 112, 160, 192, thick=16, apron='head')
+        # Apron corner is (295.6, -295.6). Moving both decks 48u out from 288 to 336 leaves a
+        # 40.4u slit between the apron's outer legs and the decks (< 128u so running-jump 'gap'
+        # edges still connect spawns). vprofile must flag BOTH hull-0 apron-leg gaps and missing
+        # walk-only paths when decks=336, and pass cleanly when decks=288 (or on a single flush leg).
+        def build_skybridge_bsp(path, *, deck_x=288.0, deck_y=-288.0):
+            ax0, ay0, ax1, ay1, w, z0, z1, thick = -96.0, 96.0, 256.0, -256.0, 112.0, 160.0, 192.0, 16.0
+            dx, dy = ax1 - ax0, ay1 - ay0
+            run = math.hypot(dx, dy)
+            rise = z1 - z0
+            fx, fy = dx / run, dy / run
+            lx, ly = -fy, fx
+            hw = w / 2.0
+            # Exact oblique ramp brush (6 faces)
+            tn = (-rise * fx, -rise * fy, run)
+            ramp_faces = [
+                (tn[0], tn[1], tn[2], tn[0] * ax0 + tn[1] * ay0 + tn[2] * z0),
+                (-tn[0], -tn[1], -tn[2], -(tn[0] * ax0 + tn[1] * ay0 + tn[2] * (z0 - thick))),
+                (fx, fy, 0.0, fx * ax1 + fy * ay1),
+                (-fx, -fy, 0.0, -fx * ax0 - fy * ay0),
+                (lx, ly, 0.0, lx * (ax0 + lx * hw) + ly * (ay0 + ly * hw)),
+                (-lx, -ly, 0.0, -lx * (ax0 - lx * hw) - ly * (ay0 - ly * hw)),
+            ]
+            r_pts = [
+                (ax0 - lx * hw, ay0 - ly * hw), (ax0 + lx * hw, ay0 + ly * hw),
+                (ax1 - lx * hw, ay1 - ly * hw), (ax1 + lx * hw, ay1 + ly * hw),
+            ]
+            ramp_bbox = (
+                min(p[0] for p in r_pts), min(p[1] for p in r_pts), z0 - thick,
+                max(p[0] for p in r_pts), max(p[1] for p in r_pts), z1,
+            )
+            # Exact flush triangular head apron brush (5 faces)
+            p_a = (round(ax1 - lx * hw, 2), round(ay1 - ly * hw, 2))
+            p_b = (round(ax1 + lx * hw, 2), round(ay1 + ly * hw, 2))
+            cx_a = max(p_a[0], p_b[0])
+            cy_a = min(p_a[1], p_b[1])
+            apron_faces = [
+                (0.0, 0.0, 1.0, z1),
+                (0.0, 0.0, -1.0, -(z1 - thick)),
+                (1.0, 0.0, 0.0, cx_a),
+                (0.0, -1.0, 0.0, -cy_a),
+                (-fx, -fy, 0.0, -fx * ax1 - fy * ay1),
+            ]
+            apron_bbox = (min(p_a[0], p_b[0]), cy_a, z1 - thick, cx_a, max(p_a[1], p_b[1]), z1)
+            # Lower deck at z=160 (40u above z=120 floor -> jumpable back from any side, zero traps)
+            # and elevated upper deck slabs at z=[176, 192] (no lower walls -> zero narrow pinches).
+            boxes = [(-512.0, 64.0, 120.0, -64.0, 512.0, 160.0)]
+            if deck_x is not None:
+                boxes.append((deck_x, -512.0, 176.0, 512.0, -192.0, 192.0))
+            if deck_y is not None:
+                boxes.append((192.0, -512.0, 176.0, 512.0, deck_y, 192.0))
+            _write_boxes_room_bsp(
+                path,
+                bounds=(-512, -512, 120, 512, 512, 320),
+                solid_boxes=boxes,
+                solid_hulls=[
+                    _convex_poly_hulls(ramp_faces, ramp_bbox),
+                    _convex_poly_hulls(apron_faces, apron_bbox),
+                ],
+                spawns=[(-224, 224, 184), (448, -448, 216)],
+            )
+            return [ax0, ay0, ax1, ay1, w, z0, z1, None, thick]
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Flush decks at 288: apron legs overlap decks -> passes cleanly
+            bsp_ok = pathlib.Path(td) / 'apron_flush.bsp'
+            dr = build_skybridge_bsp(bsp_ok, deck_x=288.0, deck_y=-288.0)
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'diag_ramps': [dr + [False, 'head']]})
+            self.assertEqual(res_ok['_check']['diag_ramps_checked'], 1)
+            self.assertEqual(res_ok['_check']['diag_ramp_issues'], [], res_ok['_check']['diag_ramp_issues'])
+            self.assertEqual(res_ok['_check']['spawn_pairs_cut'], [])
+            self.assertIn('diag ramps continuous', out_ok)
+
+            # 2. Decks moved 48u out to 336 (40.4u slit past apron legs at 295.6): spawns still
+            #    connect via running-jump 'gap' edges, yet vprofile flags apron-leg gaps + no walk path.
+            bsp_slit = pathlib.Path(td) / 'apron_slit336.bsp'
+            dr_s = build_skybridge_bsp(bsp_slit, deck_x=336.0, deck_y=-336.0)
+            res_s, out_s = self._run_check(bsp_slit, map_json={'diag_ramps': [dr_s + [False, 'head']]})
+            self.assertEqual(res_s['_check']['spawn_pairs_cut'], [])
+            issues_s = res_s['_check']['diag_ramp_issues']
+            self.assertEqual(len(issues_s), 1, issues_s)
+            self.assertIn('head apron legs unsupported/blocked', issues_s[0]['reason'])
+            self.assertIn('no walk path', issues_s[0]['reason'])
+            self.assertIn('DIAG RAMPS (1):', out_s)
+            self.assertNotIn('diag ramps continuous', out_s)
+
+            # 3. Same 336 slit with gap_ok=True opts out cleanly
+            res_opt = vprofile.profile(str(bsp_slit), map_json={'diag_ramps': [dr_s + [True, 'head']]}, min_passage=0)
+            buf_opt = io.StringIO()
+            with contextlib.redirect_stdout(buf_opt):
+                vprofile.check_report(res_opt)
+            out_opt = buf_opt.getvalue()
+            self.assertEqual(res_opt['_check']['diag_ramp_issues'], [], res_opt['_check']['diag_ramp_issues'])
+            self.assertIn('diag ramps continuous', out_opt)
+
+            # 4. Single straight orthogonal deck on X-leg only (Y-side open drop-off) still passes
+            bsp_1leg = pathlib.Path(td) / 'apron_1leg.bsp'
+            dr_1 = build_skybridge_bsp(bsp_1leg, deck_x=288.0, deck_y=None)
+            res_1, out_1 = self._run_check(bsp_1leg, map_json={'diag_ramps': [dr_1 + [False, 'head']]})
+            self.assertEqual(res_1['_check']['diag_ramp_issues'], [], res_1['_check']['diag_ramp_issues'])
+            self.assertIn('diag ramps continuous', out_1)
+
+
+class TestFloatingSolids(unittest.TestCase):
+    def test_undercut_sky_pier_repro_flagged_and_grounded_passes(self):
+        # Reproduce ca_splitlock_b1: an adjacent carve() undercuts an abutment beneath a framing
+        # pier, leaving mat=None hanging in midair above +32 court under open 'sky'.
+        g = MiniGrid(-256, 256, -256, 256, bot=-128, top=640)
+        g.carve((-192, -192, 192, 192), 32, 480)
+        g.fill((-192, -192, 192, 192), 480, 640, 'sky')
+        g.fill((32, -64, 128, 0), 192, 480, None)
+        g.spawn(-128, 0, 32, 's1')
+        g.spawn(-128, 128, 32, 's2')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = check.check_map(g.to_dict(), quiet=False)
+        fs = res['floating_solids']
+        self.assertEqual(len(fs), 1, fs)
+        self.assertEqual((fs[0]['x0'], fs[0]['y0'], fs[0]['x1'], fs[0]['y1']), (32, -64, 128, 0))
+        self.assertEqual((fs[0]['z0'], fs[0]['z1']), (192, 480))
+        self.assertEqual(fs[0]['mats'], ['None'])
+        self.assertIn('FLOATING SOLIDS: 1', buf.getvalue())
+
+        # Grounding the pier down to the +32 floor resolves the finding cleanly
+        g.fill((32, -64, 128, 0), 32, 192, None)
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok):
+            res_ok = check.check_map(g.to_dict(), quiet=False)
+        self.assertEqual(res_ok['floating_solids'], [])
+        self.assertIn('floating structural solids: none', buf_ok.getvalue())
+
+    def test_floating_pillars_and_ceiling_undercuts_flagged(self):
+        # 1. Midair pillar (including pbase/pillar/pcap parts) and ceiling-hung pillar
+        g = MiniGrid(-384, 384, -256, 256, bot=-64, top=320)
+        g.carve((-320, -192, 320, 192), 0, 256)
+        # Midair 3-part pillar (96..192)
+        g.fill((-256, -32, -192, 32), 96, 128, 'pbase')
+        g.fill((-256, -32, -192, 32), 128, 160, 'pillar')
+        g.fill((-256, -32, -192, 32), 160, 192, 'pcap')
+        # Ceiling-hung pillar (128..256) with open air below and on all 4 sides
+        g.fill((-64, -32, 0, 32), 128, 256, 'pillar')
+        # Grounded pillar (0..256) -> must NOT be flagged
+        g.fill((128, -32, 192, 32), 0, 256, 'pillar')
+        fs = check.check_floating_solids(g.to_dict())
+        self.assertEqual(len(fs), 2, fs)
+        self.assertEqual((fs[0]['x0'], fs[0]['x1'], fs[0]['z0'], fs[0]['z1'], fs[0]['mats']),
+                         (-256, -192, 96, 192, ['pillar']))
+        self.assertEqual((fs[1]['x0'], fs[1]['x1'], fs[1]['z0'], fs[1]['z1'], fs[1]['mats']),
+                         (-64, 0, 128, 256, ['pillar']))
+
+        # 2. Ceiling-merged undercut pier: uncarved [BOT, TOP, None] undercut by carve(0..128)
+        #    leaving [128, TOP, None] hanging below a z=256 ceiling
+        g2 = MiniGrid(-256, 256, -256, 256, bot=-64, top=320)
+        g2.carve((-192, -192, 192, 192), 0, 256)
+        g2.fill((-32, -32, 32, 32), -64, 320, None)   # full-height uncarved pier
+        g2.carve((-64, -64, 64, 64), 0, 128)          # undercuts pier -> [128, 320, None]
+        fs2 = check.check_floating_solids(g2.to_dict())
+        self.assertEqual(len(fs2), 1, fs2)
+        self.assertEqual((fs2[0]['x0'], fs2[0]['y0'], fs2[0]['x1'], fs2[0]['y1']), (-32, -32, 32, 32))
+        self.assertEqual((fs2[0]['z0'], fs2[0]['z1']), (128, 256))
+
+        # 3. Stepped multi-level floating mat=None block merges into a single component
+        g3 = MiniGrid(-256, 256, -256, 256, bot=-64, top=320)
+        g3.carve((-192, -192, 192, 192), 0, 256)
+        g3.fill((-64, -32, 0, 32), 96, 176, None)
+        g3.fill((0, -32, 64, 32), 128, 224, None)
+        fs3 = check.check_floating_solids(g3.to_dict())
+        self.assertEqual(len(fs3), 1, fs3)
+        self.assertEqual((fs3[0]['x0'], fs3[0]['x1'], fs3[0]['z0'], fs3[0]['z1']), (-64, 64, 96, 224))
+
+    def test_bridged_lintels_and_explicit_suspended_mats_pass(self):
+        g = MiniGrid(-384, 384, -384, 384, bot=-64, top=320)
+        g.carve((-320, -320, 320, 320), 0, 256)
+        # 1. Wall-bridged mat=None header/lintel spanning across the room (touches walls at x=+-320)
+        g.fill((-320, 192, 320, 256), 144, 256, None)
+        # 2. Pillar resting on a wall-bridged 'bridge' slab
+        g.fill((-320, -256, 320, -192), 112, 128, 'bridge')
+        g.fill((-32, -256, 32, -192), 128, 256, 'pillar')
+        # 3. Explicit floating 'bridge', 'perch', and 'overhang' slabs -> all excluded
+        g.fill((-256, -32, -192, 32), 96, 112, 'bridge')
+        g.fill((-32, -32, 32, 32), 128, 144, 'perch')
+        g.fill((192, -32, 256, 32), 96, 112, 'overhang')
+        self.assertEqual(check.check_floating_solids(g.to_dict()), [])
+
+    def test_shallow_ceiling_coffer_allowed_while_deep_hang_midair_and_pillar_flagged(self):
+        # 1. Shallow (<64u) mat=None drops flush to a solid z=256 ceiling (both via fill() and via
+        #    a lower carve() leaving [224, TOP, None]) pass as decorative ceiling coffers.
+        g_ok = MiniGrid(-384, 384, -256, 256, bot=-64, top=320)
+        g_ok.carve((-320, -192, 320, 192), 0, 256)
+        g_ok.fill((-256, -64, -128, 64), 224, 256, None)     # 32u drop via fill() (Pass 1)
+        g_ok.fill((64, -64, 192, 64), -64, 320, None)        # full-height column, then undercut to 224
+        g_ok.carve((32, -96, 224, 96), 0, 224)               # 32u drop merged into ceiling (Pass 2)
+        self.assertEqual(check.check_floating_solids(g_ok.to_dict()), [])
+
+        # 2. Deep (>=64u) mat=None ceiling drop (both fill() and ceiling-merged carve()), a thin 32u
+        #    midair mat=None slab with air above it, a 32u mat=None slab under open 'sky', and a 32u
+        #    ceiling-hung pillar are ALL still flagged.
+        g_bad = MiniGrid(-512, 512, -256, 256, bot=-64, top=320)
+        g_bad.carve((-448, -192, 448, 192), 0, 256)
+        # a) 64u deep ceiling drop via fill() (192..256)
+        g_bad.fill((-384, -32, -320, 32), 192, 256, None)
+        # b) 64u deep ceiling-merged undercut via carve() ([192, TOP, None])
+        g_bad.fill((-224, -32, -160, 32), -64, 320, None)
+        g_bad.carve((-256, -64, -128, 64), 0, 192)
+        # c) 32u thin mat=None slab floating in midair (air above AND below: 160..192)
+        g_bad.fill((-64, -32, 0, 32), 160, 192, None)
+        # d) 32u mat=None slab under open 'sky' (224..256 under sky 256..320)
+        g_bad.fill((96, -32, 160, 32), 256, 320, 'sky')
+        g_bad.fill((96, -32, 160, 32), 224, 256, None)
+        # e) 32u shallow ceiling-hung 'pillar' (224..256)
+        g_bad.fill((256, -32, 320, 32), 224, 256, 'pillar')
+        fs = check.check_floating_solids(g_bad.to_dict())
+        self.assertEqual(len(fs), 5, fs)
+        self.assertEqual([(r['x0'], r['z0'], r['z1'], r['mats']) for r in fs], [
+            (-384, 192, 256, ['None']),
+            (-224, 192, 256, ['None']),
+            (-64, 160, 192, ['None']),
+            (96, 224, 256, ['None']),
+            (256, 224, 256, ['pillar']),
+        ])
+
+        # 3. Mixed-ceiling pier: hangs 288u below a 480 hall on three sides (west/north/south) and
+        #    48u below a 240 room on the east -> must NOT be exempted by the low eastern ceiling.
+        g_mix = MiniGrid(-384, 384, -384, 384, bot=-64, top=640)
+        g_mix.carve((-320, -320, 64, 320), 0, 480)      # tall 480 hall on W/N/S
+        g_mix.carve((64, -320, 320, 320), 0, 240)       # lower 240 room on E
+        g_mix.fill((-64, -64, 64, 64), -64, 640, None)  # full-height 128x128 square at boundary
+        g_mix.carve((-64, -64, 64, 64), 0, 192)         # undercut -> [192, TOP, None]
+        fs_mix = check.check_floating_solids(g_mix.to_dict())
+        self.assertEqual(len(fs_mix), 1, fs_mix)
+        self.assertEqual((fs_mix[0]['x0'], fs_mix[0]['y0'], fs_mix[0]['x1'], fs_mix[0]['y1']), (-64, -64, 64, 64))
+        self.assertEqual((fs_mix[0]['z0'], fs_mix[0]['z1']), (192, 480))
 
 
 if __name__ == '__main__':

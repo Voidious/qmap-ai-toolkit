@@ -5,7 +5,7 @@
 # With SYM = 'rotate' or 'mirror', write the x > 0 half; calls with sym=True add the copy, and
 # pieces that straddle x = 0 (the middle) are written once with sym=False.
 # Primitives (see _core.py for every argument):
-#   carve(rect, floor, ceiling, theme, door=False, sky=False, strip=None, grammar=None)  hollow out a room
+#   carve(rect, floor, ceiling, theme, door=False, sky=False, strip=None, grammar=None, primary=False)  hollow out a room
 #   fill(rect, z0, z1, mat)          solid: None = structure; 'pillar', 'crate', 'stand', 'pad', ...
 #   stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, rev=False)        a straight flight
 #   terrace(platform_rect, h, side, z0=0)  broad wall-to-wall steps down one side of a platform
@@ -14,8 +14,8 @@
 #   spawn(x, y, floor, angle, label) / team_spawn(x, y, floor, angle, team)
 #   perch(rect, z) / teleporter(...) / jumppad(...) / liquid(...) / panel(...) / inlay(...) / oculus(...)
 #   strip_ramp(...) / strip_ramp_pos(...)  light strips that follow stairs (see GUIDE section 6)
-#   ramp(rect, axis, z0, z1, rev=False)    true slope; walls beside it get sloped bands
-#   diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None)  diagonal / non-axial ramp
+#   ramp(rect, axis, z0, z1, rev=False, tex=None)  true slope; walls beside it get sloped bands
+#   diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, tex=None)  diagonal / non-axial ramp
 #   prism(points, z0, z1) / chamfer(rect, corner, size, z0, z1) / diag_wall(x0, y0, x1, y1, thick, z0, z1)
 #                                          angled walls, cut corners, many-sided pillars
 #   sloped_ceil / gable_ceil / barrel_vault  sloped, pitched & vaulted ceilings (lamp-aware)

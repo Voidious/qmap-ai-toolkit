@@ -148,7 +148,7 @@ surrounding file and keep diffs clean and scoped.
 | `_core.py` | Per-map settings (`NAME`, `TITLE`, `SYM`, `WALL_GRAMMAR`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `diag_ramp`, `prism`, `chamfer`, `diag_wall`, `sloped_ceil`, `gable_ceil`, `barrel_vault`, `arch_door`, `truss`, `buttress`, `curved_wall`, `rotunda`, `cylinder`, `teleporter`, `tele_gate`, `tele_recess`, `plat`, `door`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), lamp-aware ceiling helpers, and texture mapping. |
 | `_layout.py` | Demo room layout exercising axial and non-box primitives across all symmetry modes (replaced per map). |
 | `_itemh.py`, `_items.py` | Pickup placement helper and item list. |
-| `_out.py` | `.map` + `.json` writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers and aligned non-solid slipgate fixtures, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
+| `_out.py` | `.map` + `.json` writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`, `fortress`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers and aligned non-solid slipgate fixtures, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
 | `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks. |
 | `build.sh` | Concatenates `_core.._out` -> `gen_map.py` -> `qbsp` -> `vis` -> `light` -> `check.py` -> `vprofile.py --check --targets` (plus optional `TEXCHECK=1` `texcheck.py` lint). |
 | `plan.py`, `views.py` | Top-down multi-level floor plan and software-rendered preview sheet with ezQuake brightness, dynamic-range, and floor-shadow diagnostics. |
@@ -157,8 +157,8 @@ surrounding file and keep diffs clean and scoped.
 
 | Module | Responsibility |
 | --- | --- |
-| `check.py` | Grid-level checks on generator JSON: reachability, one-way traps, blind pockets, spawn sightlines, item margins and prism footprint clearance, perches, stair feet, 16-unit slots, prism separation (`--min-prism-sep`), and conservative runtime-mechanics clearance diagnostics. |
-| `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, item hull-1/hull-0 solid clearance, slab drop-through & floor support, unreachable items), `func_plat` lift-climb modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
+| `check.py` | Grid-level checks on generator JSON: reachability (32-wide hull-footprint steps), one-way traps, blind pockets, floating structural solids, spawn sightlines, item margins and prism footprint clearance, perches, stair feet & blocked stairs, `diag_ramp` head/foot continuity, 16-unit slots, prism separation (`--min-prism-sep`), conservative runtime-mechanics & teleporter exit runway/ledge-drop diagnostics, and `ZONE_FLOOR` warning echoes. |
+| `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, item hull-1/hull-0 solid clearance, slab drop-through & floor support, unreachable items, plus companion-JSON push-pad landing, blocked-stair & `diag_ramp` continuity checks), `func_plat` lift-climb modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
 | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag routes, LOS-separated midfield lanes, single-vantage choke detection, flag exits/sightlines, and two-panel PNG plots (`numba` required). |
 | `combatprofile.py`, `COMBATPROFILE.md` | Compiled BSP29 3D exposure, overlook asymmetry (kill boxes & oppressive perches), and disengage / time-to-cover analyzer calibrated against 15 classic QW maps, with floor-sliced PNG heatmaps and `--diff` mode (`numba` required). |
 | `trafficprofile.py`, `TRAFFICPROFILE.md` | Directed demand-weighted shortest-path betweenness, predicted dead wings and overloaded-choke candidates, floor-sliced PNGs and build diffs; human-demo correlation evidence in `gallery/traffic/`. |
@@ -191,29 +191,33 @@ surrounding file and keep diffs clean and scoped.
 Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 
 - `tests/test_mechanics.py` -- symmetric aligned gate/recess fixtures (including sealed arch
-  corners & full-depth inner bevel spandrels), runtime plat/door/button entities and target wiring,
-  source clearance diagnostics, and explicit runtime collision inventory.
+  corners & full-depth inner bevel spandrels), `jumppad()` u/s scaling & destination auto-solver,
+  runtime plat/door/button entities and target wiring, teleporter exit runway/ledge-drop & source
+  clearance diagnostics, and explicit runtime collision inventory.
 - `tests/test_rj_plat.py` -- `numba`-gated synthetic BSP29 tests for `func_plat` lift-climb edges
   (explicit `height`, implicit `size_z - 8`, `speed` cost scaling, blocked-shaft rejection),
   `--rj` hull-1 ceiling-checked rocket-jump routing and configurable time/health costs,
   high-ground counterability classifications, and `itemprofile.py --rj` shortcut deltas & CLI.
 - `tests/test_primitives.py` -- non-box architectural primitives (`sloped_ceil`, `gable_ceil`,
   `barrel_vault`, pendant lamp placement, `arch_door`, `truss`, `buttress`, `curved_wall`,
-  `rotunda`, `cylinder` continuous Valve 220 UV wrap, `diag_ramp`), v4.1 collision policy,
-  grouped prism separation & diagonal-ramp foot checks, opt-in wall-grammar presets (`banded`,
-  `ashlar`, `ribbed`, `courtyard`), `FLOOR_MINLIGHT` skin coverage on floor cells under `'diag'`
+  `rotunda`, `cylinder` continuous Valve 220 UV wrap, `diag_ramp` with `apron=` & `tex=`), v4.1
+  collision policy, grouped prism separation, `diag_ramp` head/foot continuity & bridge apron
+  U-phase, gable/sloped wall course alignment, opt-in wall-grammar presets (`banded`, `ashlar`,
+  `ribbed`, `courtyard`, `fortress`), `ZONE_FLOOR` first-carve trap warnings & `carve(..., primary=True)`, `FLOOR_MINLIGHT` skin coverage on floor cells under `'diag'`
   stand-ins (prisms, `cylinder`, `chamfer`, floor-reaching `buttress`), off-grid floor/ceiling
   inlays (brush splitting, sky exclusion, whole own-corner preservation), and full `template/`
   demo validation across `SYM='none'|'rotate'|'mirror'`.
-- `tests/test_texcheck.py` -- texture transforms, course/seam/portal phase, WAD/source parsing,
+- `tests/test_texcheck.py` -- texture transforms, course/seam/portal phase (including anti-parallel
+  back-to-back face exclusion), WAD/source parsing, `makewad.py` Pillow 14 deprecation silence,
   sky overlap, dark compiled floors/player clearance, CLI contracts, and template anchor consistency.
 - `tests/test_render.py` -- synthetic BSP29/.lit parsing, RGB normalization and lightmap
   response, liquid UVs, fullbrights, camera solidity/near-plane intersections, lightmap contrast /
   floor-shadow diagnostics & `render_refs.json` classic-envelope parity, and paired sheets.
 - `tests/test_checks.py` -- `check.py` (prism separation, item-vs-prism footprint clearance,
-  blind pockets, `exec()` globals compatibility, docstring coverage),
-  `gallery/profiles/large_refs.json` invariants, and `numba`-gated `vprofile.py` checks
-  (synthetic clipnode passage width, real-hull blind pockets, compiled-BSP item hull-1/hull-0
+  blind pockets, floating structural solids, blocked stairs, `exec()` globals compatibility,
+  docstring coverage), `gallery/profiles/large_refs.json` invariants, and `numba`-gated
+  `vprofile.py` checks (synthetic clipnode passage width, real-hull blind pockets, push-pad
+  landing, blocked-stair & `diag_ramp` continuity checks, compiled-BSP item hull-1/hull-0
   clearance, slab drop-through & corner-origin accuracy, `--targets --ref duel|large`).
 - `tests/test_combatprofile.py` -- `gallery/profiles/combat_refs.json` schema, classic-only
   invariant, and `REFERENCE_*` min..max parity, plus `numba`-gated `combatprofile.py` checks
