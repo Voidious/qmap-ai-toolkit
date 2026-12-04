@@ -35,9 +35,10 @@ template/               START HERE for a new map
   build.sh              generator -> qbsp -> vis -> light -> check.py -> vprofile.py --check --targets
   plan.py, views.py     top-down plan image; preview renders with brightness/contrast/shadow readouts
 qmap/                   shared tools - reuse or extend as needed
-  check.py              reachability (walk / jump / teleport / push), one-way traps, blind
-                        pockets, spawn sightlines, item placement, perches, stair & diagonal-ramp
-                        feet, 16-unit slots, grouped prism separation (< 64), mover/gate clearances
+  check.py              reachability (walk / jump / teleport / push, 32u hull steps), one-way traps,
+                        blind pockets, floating structural solids, spawn sightlines, item placement,
+                        perches, stair walkability & diagonal-ramp continuity, 16-unit slots, grouped
+                        prism separation (< 64), mover/teleporter runway & ledge clearances, ZONE_FLOOR notes
   pick_spawns.py        spawn solver: the largest set of spots with no mutual line of sight
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
   routes.py             walking routes and times between flags (or any two points), per run
@@ -53,7 +54,8 @@ qmap/                   shared tools - reuse or extend as needed
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
   vprofile.py           compiled BSP29 player-hull check (--check: connectivity, traps, narrow
-                        passages, blind pockets, item solid/slab-drop clearance), func_plat lifts,
+                        passages, blind pockets, item solid/slab-drop clearance, plus JSON-backed
+                        push-pad landing, blocked-stair & diag_ramp continuity checks), func_plat lifts,
                         opt-in --rj routing & high-ground counterability, verticality &
                         travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
