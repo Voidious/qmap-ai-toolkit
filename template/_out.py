@@ -2,7 +2,7 @@
 # OUTPUT - .map and .json writer (template, qmap-ai-toolkit)
 #   Per-face texturing: every wall face is textured from the AIR it faces, cut according to
 #   that room's wall grammar (WALL_GRAMMAR / ZONE_GRAMMAR: 'banded', 'ashlar', 'ribbed',
-#   'courtyard'). Detail (lamps, ribs, panels) is func_detail_illusionary: never collision.
+#   'courtyard', 'fortress'). Detail (lamps, ribs, panels) is func_detail_illusionary: never collision.
 #   Walkable tops get a minlight skin.
 # =========================================================================
 def resolve_themes():
@@ -132,7 +132,57 @@ WALL_GRAMMARS = {
         'torches': False,
         'ramp_bands': (),
     },
+    'fortress': {                                  # open-sky fortress / citadel courtyard: kickplate, pilasters, sconces, no cornice
+        'base_h': 32,
+        'strip': False,
+        'cornice': False,
+        'sill': True,
+        'architrave': True,
+        'band_offset': None,
+        'band_min_h': 192,
+        'ribs': True,
+        'rib_spacing': 128,
+        'rib_width': 16,
+        'rib_depth': 8,
+        'torches': True,
+        'ramp_bands': ('base',),
+    },
 }
+
+
+ZONE_FLOOR_AREA_RATIO = 4   # warn when another floor z0 of a theme covers >= 4x the anchored floor's area
+
+
+def zone_floor_warnings():
+    """Return warnings for themes whose ZONE_FLOOR was anchored by a much smaller first carve
+    than another carve at a different floor height (unless pinned via carve(..., primary=True))."""
+    out = []
+    if 'ZONE_CARVES' not in globals():
+        return out
+    primary = PRIMARY_FLOOR if 'PRIMARY_FLOOR' in globals() else set()
+    cell_area = C * C
+    for th, by_z in ZONE_CARVES.items():
+        if th in primary or len(by_z) < 2:
+            continue
+        anchored = ZONE_FLOOR.get(th)
+        if anchored is None or anchored not in by_z:
+            continue
+        anc_n = len(by_z[anchored])
+        if anc_n <= 0:
+            continue
+        best_z, best_cells = max(
+            ((z, cs) for z, cs in by_z.items() if z != anchored),
+            key=lambda kv: len(kv[1]),
+        )
+        best_n = len(best_cells)
+        if best_n >= ZONE_FLOOR_AREA_RATIO * anc_n:
+            ratio = best_n / anc_n
+            out.append(
+                f"note: theme {th!r} ZONE_FLOOR={anchored} was anchored by a smaller carve "
+                f"({anc_n * cell_area} u^2), while floor z={best_z} covers {best_n * cell_area} u^2 "
+                f"({ratio:.1f}x larger); pass primary=True on the main carve() or split into sub-themes"
+            )
+    return out
 
 
 def wall_grammar(th):
@@ -1154,7 +1204,7 @@ def ent(kv, body=''):
 
 def wall_ribs():
     """Non-solid vertical pilasters/ribs along straight structural walls in rooms whose grammar
-    enables ribs ('ribbed'). Emitted into func_detail_illusionary so they never snag movement.
+    enables ribs ('ribbed', 'fortress'). Emitted into func_detail_illusionary so they never snag movement.
     Returns (brushes, boxes) where boxes is a list of ((x0, y0, x1, y1), z0, z1) for torch spacing."""
     air = [[_air(cols[i][j]) for j in range(NY)] for i in range(NX)]
     zmap = resolve_themes()
@@ -1549,7 +1599,7 @@ def write_map(path):
         parts.append(ent({'classname': 'light', 'origin': f'{x} {y} {z}', 'light': v,
                           '_color': light_color(zmap[i][j] or 'room'),
                           'wait': str(L[4]) if len(L) > 4 else '0.75'}))
-    # wall ribs (non-solid vertical pilasters for 'ribbed' grammar) & wall lamps
+    # wall ribs (non-solid vertical pilasters for 'ribbed'/'fortress' grammars) & wall lamps
     rib_brushes, rib_boxes = wall_ribs()
     if rib_brushes:
         parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(rib_brushes)))
@@ -1590,6 +1640,8 @@ def write_map(path):
     parts.append(ent({'classname': 'info_player_start', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
     parts.append(ent({'classname': 'info_intermission', 'origin': INTERMISSION[0], 'mangle': INTERMISSION[1]}))
     open(path, 'w').write(''.join(parts))
+    for msg in zone_floor_warnings():
+        print(msg, file=sys.stderr)
     return len(bs)
 
 
@@ -1608,6 +1660,7 @@ def dump(path):
                'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
                'wall_grammar': WALL_GRAMMAR,
                'zone_grammar': ZONE_GRAMMAR,
+               'zone_floor_warnings': zone_floor_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}, open(path, 'w'))
 
 

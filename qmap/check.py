@@ -1509,6 +1509,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
     if d.get('movers'):
         out('NOT SIMULATED: runtime movers are absent from this static reachability graph; test activation, waiting and riding in-client')
 
+    zf_warns = list(d.get('zone_floor_warnings') or [])
+    if zf_warns:
+        out(f'ZONE_FLOOR WARNINGS: {len(zf_warns)} theme(s) anchored by a smaller carve:')
+        for msg in zf_warns:
+            out('  - ' + msg)
+
     return dict(
         mechanics=mechanics_bad,
         problems=problems,
@@ -1521,6 +1527,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
         prism_separation=prism_bad,
         pockets=pockets,
         floating_solids=floating_solids,
+        zone_floor_warnings=zf_warns,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,
             cols=cols, AIR=AIR, solid_at=solid_at, nodes=nodes,

@@ -26,7 +26,7 @@ LIGHT_SCALE = 0.5                 # global lamp scale: pale materials need less,
 FLOOR_SKIN = 16                   # minlight skin on walkable tops (16, never 8: see GUIDE gotchas)
 FLOOR_MINLIGHT = 30               # no walkable floor goes black
 PILLAR_PARTS = True               # columns >= 96 tall get a 32-unit base and capital ('pbase'/'pcap')
-WALL_GRAMMAR = 'banded'           # wall-band preset: 'banded' | 'ashlar' | 'ribbed' | 'courtyard' (or dict)
+WALL_GRAMMAR = 'banded'           # wall-band preset: 'banded' | 'ashlar' | 'ribbed' | 'courtyard' | 'fortress' (or dict)
 C = 16                            # grid cell size (units)
 XMIN, XMAX = -1536, 1536
 YMIN, YMAX = -1536, 1536
@@ -190,26 +190,54 @@ SPLIT_Z = {}        # theme -> z below which walls take the 'wall_lo' stone (str
 SUN = {'_sunlight': '160', '_sun_mangle': '35 -62 0', '_sunlight2': '40'}   # worldspawn sky light
 STEP_KICK = set()   # themes whose kickplate steps up and down beside stairs (usually: none - it looks bad)
 ZONE_FLOOR = {}     # theme -> its main floor z (wall textures are anchored to it); set by carve()
+PRIMARY_FLOOR = set()   # themes whose ZONE_FLOOR was explicitly pinned via carve(..., primary=True)
 STRIPE_Z = {}       # theme -> z of its light strip; default floor + 144; 10**6 = no strip
 EXPLICIT_STRIP = set()  # themes whose light-strip height was set explicitly via carve(..., strip=...)
-ZONE_GRAMMAR = {}   # theme -> wall-grammar preset override ('banded'|'ashlar'|'ribbed'|'courtyard'|dict)
+AUTO_STRIPE_Z = {}  # theme -> auto-defaulted STRIPE_Z written by carve() (updated if primary=True runs later)
+ZONE_CARVES = {}    # theme -> {z0: set of (i, j) cells} for non-door carves (first-carve trap check)
+ZONE_GRAMMAR = {}   # theme -> wall-grammar preset override ('banded'|'ashlar'|'ribbed'|'courtyard'|'fortress'|dict)
 NOCAP = set()       # (i, j, ceiling z): openings whose low ceiling gets no cornice (arcades)
 NOARCH = set()      # (i, j, bottom z): overhangs whose bottom edge gets no architrave lintel
 
 
-def carve(r, z0, z1, th, sky=False, sym=True, door=False, nocap=False, noarch=False, strip=None, grammar=None):
+def carve(r, z0, z1, th, sky=False, sym=True, door=False, nocap=False, noarch=False, strip=None, grammar=None, primary=False):
     """Hollow out a room: air from floor z0 to ceiling z1 over rect r, theme th.
     door=True: a passage (framed, takes the colour of the rooms around it, no bands of its own).
     The first carve of a theme sets its main floor (ZONE_FLOOR), light-strip height (strip=,
-    default floor + 144; strip=10**6 for none), and optional wall grammar preset (grammar=)."""
+    default floor + 144; strip=10**6 for none), and optional wall grammar preset (grammar=).
+    Pass primary=True on a theme's main room carve to explicitly pin ZONE_FLOOR (and any
+    auto-defaulted STRIPE_Z / grammar) regardless of carve order."""
+    if door and primary:
+        raise ValueError('carve(..., door=True, primary=True) is invalid: doorways do not set ZONE_FLOOR')
     if not door:
         zone(th)
-        ZONE_FLOOR.setdefault(th, z0)
-        if strip is not None and th not in STRIPE_Z:
-            EXPLICIT_STRIP.add(th)
-        STRIPE_Z.setdefault(th, z0 + 144 if strip is None else strip)
-        if grammar is not None:
-            ZONE_GRAMMAR.setdefault(th, grammar)
+        if primary:
+            if th in PRIMARY_FLOOR and ZONE_FLOOR.get(th) != z0:
+                print(f'note: carve({r}, z0={z0}, {th!r}, primary=True) overrides earlier primary '
+                      f'ZONE_FLOOR={ZONE_FLOOR[th]}', file=sys.stderr)
+            ZONE_FLOOR[th] = z0
+            PRIMARY_FLOOR.add(th)
+            if strip is not None:
+                STRIPE_Z[th] = strip
+                EXPLICIT_STRIP.add(th)
+                AUTO_STRIPE_Z.pop(th, None)
+            elif th not in STRIPE_Z or (th not in EXPLICIT_STRIP and STRIPE_Z[th] == AUTO_STRIPE_Z.get(th)):
+                STRIPE_Z[th] = z0 + 144
+                AUTO_STRIPE_Z[th] = z0 + 144
+            if grammar is not None:
+                ZONE_GRAMMAR[th] = grammar
+        else:
+            ZONE_FLOOR.setdefault(th, z0)
+            if th not in STRIPE_Z:
+                if strip is not None:
+                    EXPLICIT_STRIP.add(th)
+                    STRIPE_Z[th] = strip
+                else:
+                    STRIPE_Z[th] = z0 + 144
+                    AUTO_STRIPE_Z[th] = z0 + 144
+            if grammar is not None:
+                ZONE_GRAMMAR.setdefault(th, grammar)
+    z_cells = ZONE_CARVES.setdefault(th, {}).setdefault(z0, set()) if not door else None
     for rr in _both(r, sym):
         if nocap:
             NOCAP.update((i, j, z1) for i, j in cells(rr))
@@ -218,6 +246,8 @@ def carve(r, z0, z1, th, sky=False, sym=True, door=False, nocap=False, noarch=Fa
         if door:
             doors.append((rr, z0, z1))
         for i, j in cells(rr):
+            if z_cells is not None:
+                z_cells.add((i, j))
             col = _subtract(cols[i][j], z0, z1)
             if sky:
                 for s in col:
@@ -994,13 +1024,14 @@ def split_halves(themes):
                 theme[i][j] += '_r'
             if (i, j) in rooms:
                 rooms[(i, j)] = [(z0, z1, th + '_r' if th in themes else th, d) for z0, z1, th, d in rooms[(i, j)]]
-    for d in (ZONE_FLOOR, STRIPE_Z, TRIM_Z, SPLIT_Z, GLASS_Z, ZONE_OF, ZONE_GRAMMAR):
+    for d in (ZONE_FLOOR, STRIPE_Z, AUTO_STRIPE_Z, TRIM_Z, SPLIT_Z, GLASS_Z, ZONE_OF, ZONE_GRAMMAR):
         for th in themes:
             if th in d:
                 d[th + '_r'] = d[th]
-    for th in themes:
-        if th in EXPLICIT_STRIP:
-            EXPLICIT_STRIP.add(th + '_r')
+    for s in (EXPLICIT_STRIP, PRIMARY_FLOOR):
+        for th in themes:
+            if th in s:
+                s.add(th + '_r')
 
 
 # =========================================================================

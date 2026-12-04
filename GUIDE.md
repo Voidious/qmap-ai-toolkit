@@ -29,7 +29,7 @@ template/               START HERE for a new map
   _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items
   _out.py               .map + .json writer: per-face texturing, wall-grammar presets (banded,
-                        ashlar, ribbed, courtyard), pendant lamps, Valve 220 axes, runtime movers,
+                        ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes, runtime movers,
                         off-grid inlays, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat)
   build.sh              generator -> qbsp -> vis -> light -> check.py -> vprofile.py --check --targets
@@ -240,7 +240,9 @@ Give every major combat space at least **two** unmistakable differentiators from
    match each space's architecture: `'ashlar'` (clean stonework with plinth and cornice, no glowing
    strip), `'ribbed'` (non-glowing girder band plus vertical `func_detail_illusionary` wall ribs),
    `'courtyard'` (monolithic outdoor cliff/courtyard walls meeting ground and sky without indoor
-   trim or automatic wall sconces), and reserve `'banded'` (or explicit `strip=`) for deliberate
+   trim or automatic wall sconces), `'fortress'` (open-sky fortress/citadel courtyards with 32u
+   kickplate, sills/architraves, non-solid pilasters, and wall sconces, but no indoor ceiling
+   cornice or glowing strip), and reserve `'banded'` (or explicit `strip=`) for deliberate
    navigation spines or team-coded bases.
 3. **One focal landmark per major room.** Anchor each arena around a single bold architectural
    form — a stepped plinth, an arched bridge, a sky well, a buttressed colonnade, a recessed
@@ -541,8 +543,11 @@ Measure our new maps the same way once the group has played them.
   takes it only when the rect covers it wholly), `oculus` (ceiling becomes sky;
   texture only), `strip_ramp` /
   `strip_ramp_pos` (light strips that follow stairs), `label` (plan text).
-* **Themes**: every carved space has a theme. The first carve of a theme sets its main floor
-  (`ZONE_FLOOR`) and light-strip height (`STRIPE_Z`, default floor + 144). `textures()` maps
+* **Themes**: every carved space has a theme. By default, the first carve of a theme sets its main
+  floor (`ZONE_FLOOR`) and light-strip height (`STRIPE_Z`, default floor + 144). Pass `primary=True`
+  on the main room's `carve()` if a smaller stairwell or ramp bay of the same theme is carved first
+  — `write_map()` warns on stderr (and `dump()` / `check.py` echoes `zone_floor_warnings`) whenever
+  another floor height for a theme covers `>= 4x` the area of the anchored floor without `primary=True`. `textures()` maps
   (kind, theme, band) to texture names — replace it in the visual pass.
 * **Interactive mechanics** (place before lamps; see the mechanics bay in `_layout.py`):
   - `tele_gate(cx, cy, z, dx, dy, dz, ang, side='-y', th='room')` makes a wall-mounted
@@ -625,9 +630,14 @@ Measure our new maps the same way once the group has played them.
     sky directly with no indoor kickplate, light strip, cornice, sill, architrave, ramp trim
     overlays, or automatic wall sconces (still honors `SPLIT_Z` geological strata and explicit
     `TRIM_Z` / `strip=` / `strip_ramp`).
+  - `'fortress'`: open-sky fortress / citadel courtyard grammar — 32u kickplate (`base`), sills,
+    architraves, sloped ramp kickplates, vertical `func_detail_illusionary` pilasters/ribs, and
+    wall sconces (`torches`), with **no** glowing strip and **no** indoor ceiling cornice so stone
+    courtyard walls meet open sky cleanly without turning into bare uniform-brick boxes (still
+    honors `SPLIT_Z`, `TRIM_Z`, and explicit `strip=` / `strip_ramp`).
   - **Explicit strip overrides win over the grammar**: `carve(..., strip=...)`, `strip_ramp()`, and
-    `strip_ramp_pos()` still emit fullbright strips even under `'ashlar'`, `'ribbed'`, or
-    `'courtyard'` — useful for deliberate accent strips on a single stair run or navigation spine
+    `strip_ramp_pos()` still emit fullbright strips even under `'ashlar'`, `'ribbed'`,
+    `'courtyard'`, or `'fortress'` — useful for deliberate accent strips on a single stair run or navigation spine
     (in the demo `_layout.py`, the low room's `strip_ramp()` calls therefore stay lit under other
     `WALL_GRAMMAR` presets unless removed).
   - Custom tweaks accept a dict such as `{'base': 'ribbed', 'rib_spacing': 192, 'torches': False}`
@@ -917,14 +927,16 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   when a neighbouring wall meets the stairwell part-way up, start the climb before the stairs with
   `strip_ramp_pos` (Circuit's cellar stairs). Both `strip_ramp`/`strip_ramp_pos` and explicit
   `carve(..., strip=...)` take precedence over the room's wall grammar (so they still emit glowing
-  strips under `'ashlar'`, `'ribbed'`, or `'courtyard'` unless removed). Clamps every 32: shift
+  strips under `'ashlar'`, `'ribbed'`, `'courtyard'`, or `'fortress'` unless removed). Clamps every 32: shift
   strips by half a clamp (`STRIP_SHIFT`) when clamps should land on step corners.
 * Pictures (`panel`): emblems and banners on non-solid panels, the right way round from both
   sides; size them about two thirds of first instinct.
 * **Break wall-band monotony by grammar, not just hue.** Swapping textures while keeping the same
   `kickplate / wall / glowing strip / cornice` recipe in every room makes maps feel structurally
   identical. Reach for `grammar='ashlar'` (unbroken masonry), `grammar='ribbed'` (vertical
-  structural bays + non-glowing girder band), or `grammar='courtyard'` (raw rock/plaster faces)
+  structural bays + non-glowing girder band), `grammar='courtyard'` (raw rock/plaster faces), or
+  `grammar='fortress'` (open-sky masonry courtyards with kickplate, pilasters, sills, and sconces
+  but no ceiling cornice)
   where rooms don't want continuous neon trim, and reserve fullbright strips for intentional
   sightline guides, ramps, or team-half coding. Build value contrast between floor, lower dado,
   upper wall, and selective focal accents so shapes read clearly even without `.lit` color.
@@ -1123,11 +1135,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     ignoring shifts, with a 64-unit repeat. Earlier previews could falsely center a shifted
     swirl. Align 64-wide teleporter portals so `(cx - 32) % 64 == 0` and verify the animated
     result in-client; the preview shows the unwarped surface.
-26. **Multi-tier wings with ramps need per-level sub-themes** (`ca_saddle`): the first `carve()`
-    of a theme pins `STRIPE_Z` to that floor, so a climbing flank sharing one theme drops its
-    light strip into upper floors and breaks sloped ramp strips. Split tiers into sub-themes
-    (`wing_lo/mid/hi`) so every tier's strip sits at `floor + 144` and sloped ramp strips connect
-    corner-to-corner. Avoid baking continuous horizontal straps into wall textures on multi-tier
+26. **Multi-tier wings with ramps need per-level sub-themes (and beware the `ZONE_FLOOR` first-carve trap)** (`ca_saddle`, `ca_splitlock`): the first `carve()`
+    of a theme pins `ZONE_FLOOR` and `STRIPE_Z` to that floor, so a climbing flank sharing one theme drops its
+    light strip into upper floors and breaks sloped ramp strips, and a small stairwell or ramp bay carved
+    before the main room silently anchors every wall band and texture course to the wrong floor. Split tiers
+    into sub-themes (`wing_lo/mid/hi`) or pass `primary=True` on the main room's `carve()` (`write_map()` warns
+    on stderr and `check.py` echoes `zone_floor_warnings` from `<map>.json` when another floor height in a theme covers `>= 4x` the anchored floor's area without `primary=True`). Avoid baking continuous horizontal straps into wall textures on multi-tier
     or ramped hallways, and cover horizontal-to-slope light-strip bends with non-solid junction
     collars (`func_detail_illusionary`) so the 1–2u overlay parallax step never shows as a notch.
 27. **Size crate/object textures to exact height and width GCD** (`ca_saddle`): a 48-tall crate
