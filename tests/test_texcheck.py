@@ -99,6 +99,16 @@ class TestAlignment(unittest.TestCase):
         second.vertices[:, 0] += 256
         self.assertEqual(texcheck.alignment_checks([first, second]), [])
 
+    def test_antiparallel_back_to_back_faces_are_not_compared_as_corners(self):
+        # Back-to-back coplanar faces with opposite normals (buried solid-to-solid interface
+        # in .map-only scans, e.g. gable_ceil end face pressed against adjacent wall brush)
+        # cannot be co-visible and must not raise a false corner wall-course finding.
+        front = wall('front', shifts=(0, 32))
+        back = texcheck.Face('back', 'stone', front.vertices[::-1].copy(), -front.normal,
+                             front.axes.copy(), np.array([0., 16.]), (128, 128))
+        self.assertEqual(texcheck.alignment_checks([front, back]), [])
+        self.assertEqual(texcheck.alignment_checks([front, back], corner_u=True), [])
+
     def test_coplanar_u_mismatches_remain_enabled_by_default(self):
         first = wall('first')
         second = wall('second', start=64, end=128, shifts=(8, 32))
