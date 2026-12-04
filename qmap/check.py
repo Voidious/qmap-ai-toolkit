@@ -1111,7 +1111,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
                     continue
                 if b < a + HEAD or top_here < a + HEAD:
                     continue
-                if not _clear_band(i - di, j - dj, a, a + HEAD):
+                # Swim-out up onto a ledge: match _neighbours_walk's 32-wide hull rule
+                # (>32u clear behind the riser at [a, a + HEAD]: 3 cells on the 16-grid).
+                if not (_clear_band(i - di, j - dj, a, a + HEAD)
+                        and _clear_band(i - 2 * di, j - 2 * dj, a, a + HEAD)):
                     continue
                 if (a2, b2, a) in nodes:
                     yield (a2, b2, a)

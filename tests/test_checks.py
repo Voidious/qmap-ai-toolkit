@@ -2491,6 +2491,31 @@ class TestCheckLiquids(unittest.TestCase):
         # West shaft has no water, tunnel has ceiling at -16 -> no swim-out up through the ceiling
         self.assertTrue(res_ceil['traps'], 'flooded tunnel under ceiling must not bypass ceiling into upper room')
 
+        # 4. Swim-up shaft width: 64x64 shaft connects cleanly, whereas a 32-wide shaft (exact 32u
+        #    player hull with zero margin) is rejected just like _neighbours_walk's step-up rule.
+        for shaft_w, expect_ok in ((64, True), (32, False)):
+            with self.subTest(shaft_w=shaft_w):
+                g_sh = MiniGrid(-384, 384, -256, 256, bot=-192, top=320)
+                # West upper room (-320..0) at z=0, east upper room (shaft_w..320) at z=0
+                g_sh.carve((-320, -128, -64, 128), 0, 256)
+                g_sh.carve((shaft_w, -128, 320, 128), 0, 256)
+                # Lower flooded tunnel (-192..shaft_w) at z=-128..-64 connecting into vertical shaft (0..shaft_w)
+                g_sh.carve((-192, -64, 0, 64), -128, 256)   # drop-in basin on west
+                g_sh.carve((0, -64, shaft_w, 64), -128, 256)  # vertical shaft up to east room
+                g_sh.fill((-64, -128, 0, 128), -64, 256)    # wall separating west room from shaft
+                g_sh.liquid((-192, -64, shaft_w, 64), -128, -16, '*water_bk')
+                g_sh.spawn(-256, 0, 0, 'west')
+                g_sh.spawn(224, 0, 0, 'east')
+                res_sh = check.check_map(g_sh.to_dict(), quiet=True)
+                if expect_ok:
+                    self.assertEqual(res_sh['problems'], [], res_sh['problems'])
+                    self.assertEqual(res_sh['traps'], [], res_sh['traps'])
+                else:
+                    self.assertTrue(
+                        any("from west cannot walk to: ['east']" in p for p in res_sh['problems']),
+                        f'32-wide shaft should not connect west->east: {res_sh["problems"]}',
+                    )
+
     def test_pick_spawns_and_pick_spawns_sym_skip_lava_and_water(self):
         # Symmetric map with a central water pool and outer lava pits so plenty of dry ground remains
         g = MiniGrid(-768, 768, -512, 512, bot=-128, top=320)
