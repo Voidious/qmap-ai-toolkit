@@ -442,8 +442,8 @@ and section rather than chasing height statistics in the abstract.
    tighter compartmentalized rooms when the concept calls for closer ambush pacing).
 4. **Links inside rooms, not only between them.** Ramps and broad stairs within a room; drops
    (one-way down, cheap and fun); jump-ups to ledges (≤ 44 standing, more with a run); pads.
-5. **Teleporters** as vertical links where the mode suits (2–5 in the compact classics, 0–7 across
-   larger and CTF maps).
+5. **Teleporters** as vertical links where the mode suits (2–5 in the compact classics, 2–7 in the
+   larger classics, 0–12 in the CTF set).
 6. **Non-box architecture** breaks the procedural grid read when the architecture benefits from it:
    chamfered corners, diagonal walls, diagonal ramps, curved walls/rotundas, circular columns,
    arched doorways, sloped/gabled/vaulted ceilings, overhead trusses, and tapered buttresses.
