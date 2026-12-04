@@ -642,8 +642,8 @@ REFERENCE_LARGE = {
     'killbox_share':              (0.026, 0.281, 0.380, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
     'perch_share':                (0.014, 0.098, 0.160, 'down', 'floor share on uncountered perches'),
     'disengage_p50_s':            (0.38,  0.47,  0.68,  'down', 'median disengage time to cover (s)'),
-    'disengage_p90_s':            (0.91,  1.49,  1.95,  'down', '90th-pct disengage time to cover (s)'),
-    'disengage_overlooked_p90_s': (0.72,  1.34,  1.75,  'down', '90th-pct disengage from overlooked floor (s)'),
+    'disengage_p90_s':            (0.91,  1.35,  1.95,  'down', '90th-pct disengage time to cover (s)'),
+    'disengage_overlooked_p90_s': (0.72,  1.27,  1.75,  'down', '90th-pct disengage from overlooked floor (s)'),
 }
 
 REFERENCE_ALL = {

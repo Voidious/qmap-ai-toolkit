@@ -2999,12 +2999,12 @@ REFERENCE = {
 # spinev2, ultrav, schloss, cmt4) plus four canonical 4v4 TDM classics (dm3, e2m2tdm, cmt3, e1m2),
 # measured with this tool in Nov 2026 (see gallery/profiles/large_refs.json).
 REFERENCE_LARGE = {
-    'stacked_share':       (0.07, 0.27, 'up',   'floor with another floor directly over or under it'),
+    'stacked_share':       (0.07, 0.26, 'up',   'floor with another floor directly over or under it'),
     'eff_levels':          (4.30, 8.98, 'up',   'effective number of levels (64-unit bands)'),
     'dominant_level':      (0.22, 0.37, 'down', 'share of floor on the single biggest level'),
     'overlook_share':      (0.25, 0.66, 'up',   'floor that can see floor >= 64 below it'),
-    'cross_level_sight':   (0.17, 0.47, 'up',   'of what you can see, share >= 64 above or below'),
-    'route_vert_per_1000': (122, 215,   'up',   'height changed per 1000 units, item to item'),
+    'cross_level_sight':   (0.16, 0.47, 'up',   'of what you can see, share >= 64 above or below'),
+    'route_vert_per_1000': (122, 254,   'up',   'height changed per 1000 units, item to item'),
     'route_level_pairs':   (0.75, 0.98, 'up',   'item pairs whose route changes level'),
     'angled_walls':        (0.03, 0.30, 'up',   'wall area that is not axis-aligned'),
     'teleporters':         (2, 7,       'up',   'teleporters'),
