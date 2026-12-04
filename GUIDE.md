@@ -383,33 +383,32 @@ them. What counts is how often a route climbs or drops and what you see above an
 how many storeys there are. Its light wells (holes in the slab you can look through, drop down and
 hook back up) were the feature the group singled out.
 
-**Targets.** `build.sh` runs `vprofile.py --check --targets` (`VPROFILE=0` skips it). For larger
-multi-player or 4v4 TDM maps, run `vprofile.py map.bsp --targets --ref large` to compare against
-the ten larger classics instead of the five compact duel classics. Treat both reference tables as
-**diagnostics and comparisons, not release gates, proof of gameplay quality, or a 9/9 checklist** —
-report where a map sits, and never add token teleporters or move good items solely to push a metric
-across a threshold. In particular, Clan Arena plays without item incentives, so item-route height
-cannot validate CA circulation on its own.
+**Targets.** `build.sh` runs `vprofile.py --check --targets` (`VPROFILE=0` skips it) using the
+default `--ref duel` table — so its `LOW` / `HIGH` labels mean little on 8–12p CA, 4v4 TDM, or CTF
+maps (run `vprofile.py map.bsp --targets --ref large` to compare larger maps against the ten larger
+classics instead). Treat both reference tables as **diagnostics and comparisons, not release gates,
+proof of gameplay quality, or a 9/9 checklist** — report where a map sits, and never add token
+teleporters or move good items solely to push a metric across a threshold. In particular, Clan Arena
+plays without item incentives, so item-route height cannot validate CA circulation on its own.
 
-**Reference variance & deliberate metric trade-offs.** Even beloved QuakeWorld classics do **not**
-cluster neatly inside every reference band — strong spatial identities routinely lean low or high
-on one or two measures while staying broadly grounded across the rest. Leaving each classic out of
-its own pool and scoring it against its remaining peers (`gallery/profiles/profiles.json`,
-`large_refs.json`, `ctf_refs.json`) makes this concrete:
-* **5 compact duel classics:** `dapak12` sits on the low/worse edge of its other four peers on
-  **5 of 9 metrics** (`eff_levels 3.88`, `dominant_level 0.41`, `overlook_share 0.46`,
-  `cross_level_sight 0.31`, `route_vert_per_1000 251`) while leaning on **5 teleporters** and tight
-  tiered loops; `ztndm3` sits below the others on `angled_walls` (`0.03`, nearly orthogonal) and
-  `teleporters` (`2`) while leading on `eff_levels` (`5.15`) and `stacked_share` (`0.21`); `naked3`
-  spikes far above the rest on `route_vert_per_1000` (`551` vs. `251–304`).
-* **10 larger classics:** **8 of 10** fall outside their other nine peers on at least one metric,
-  and 4 of 10 (`bravado`, `spinev2`, `ultrav`, `e1m2`) sit on the low edge on 1–2 metrics. Spreads
-  across the pool are wide by design: `stacked_share` spans `0.07–0.27` (**3.9×** — `bravado` and
-  `spinev2` feel vertical through open terraces with almost no stacking), `overlook_share` spans
-  `0.25–0.66` (**2.6×** — `ultrav` and `e2m2tdm` trade wide sightlines for tighter compartmentalized
-  fights), `cross_level_sight` spans `0.17–0.47` (**2.8×**), `eff_levels` spans `4.30–8.98`
-  (**2.1×**), `route_level_pairs` dips to `0.75` on `spinev2`, and `angled_walls` spans `0.03–0.30`
-  (**10×**).
+**Reference variance & deliberate metric trade-offs.** Keep in mind how `--targets` bands are built:
+each row is simply the **min–max of a small sample** (5 compact classics for `--ref duel`, 10 larger
+classics for `--ref large`). On a 5-map sample, one classic often sets a tight boundary — for
+example, `dapak12` defines the low/worse edge of **5 of the 9** duel bands, and duel `stacked_share`
+happens to cluster at `0.19–0.21` (so a `0.18` prints `LOW` despite sitting right next to the
+classics). Across `gallery/profiles/profiles.json`, `large_refs.json`, and `ctf_refs.json`, beloved
+classics routinely trade off individual measures for a clear spatial identity:
+* **5 compact duel classics:** `dapak12` sets the low/worse edge on 5 metrics (`eff_levels 3.88`,
+  `dominant_level 0.41`, `overlook_share 0.46`, `cross_level_sight 0.31`, `route_vert_per_1000
+  251`) while leaning on **5 teleporters** and tight tiered loops; `ztndm3` sits low on
+  `angled_walls` (`0.03`, nearly orthogonal) and `teleporters` (`2`) while leading on `eff_levels`
+  (`5.15`); `naked3` spikes far above the rest on `route_vert_per_1000` (`551` vs. `251–304`).
+* **10 larger classics:** spreads across the pool are wide by design — `stacked_share` spans
+  `0.07–0.27` (**3.9×** — `bravado` and `spinev2` feel vertical through open terraces with almost no
+  stacking), `overlook_share` spans `0.25–0.66` (**2.6×** — `ultrav` and `e2m2tdm` trade wide
+  sightlines for tighter compartmentalized fights), `cross_level_sight` spans `0.17–0.47` (**2.8×**),
+  `eff_levels` spans `4.30–8.98` (**2.1×**), `route_level_pairs` dips to `0.75` on `spinev2`, and
+  `angled_walls` spans `0.03–0.30` (**10×**).
 * **Playable Threewave CTF classics vs. `large_refs`:** among the four well-regarded playable
   full-scale classics (`ctf1`, `ctf5`, `ctf2m1`, `ctf2m3`), **3 of 4** (`ctf1`, `ctf5`, `ctf2m3`)
   fall on the low/worse side of `large_refs` on **1–3 metrics** (`ctf5` and `ctf2m3` sit at
