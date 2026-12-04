@@ -333,9 +333,10 @@ spatial, acoustic, or visual idea, not as a new box to tick in every map.
   - *Sunken flank and escape tunnels*: visually isolated bypasses that trade slower swim speed
     (`~220 u/s`) and limited underwater combat for stealthy approach or carrier escape.
   - *Vertical swim-up shafts*: an alternative vertical climb without a mechanical lift — make the
-    shaft at least `64×64` for clean 32×32 hull passage and keep the waterline within `≤ 32u` of the
-    exit lip so players waterjump out smoothly (`check.py` and `vprofile.py --check` both model
-    water swim-out edges, so properly lipped pools won't flag as traps).
+    shaft at least `64×64` for clean 32×32 hull passage and keep the waterline within `≤ 16u` (at
+    most `24u`) of the exit lip so players waterjump out reliably (QW waterjump caps out near
+    `~28u`, while `check.py` and `vprofile.py --check` allow up to `32u` on the 16u grid when
+    modeling swim-out edges so properly lipped pools won't flag as traps).
   - *Drop-in cushions and splash cues*: a deep pool beneath a high drop lets players bail safely
     while broadcasting a loud splash that tips off nearby defenders — the same sound/stealth
     trade-off as a lift or teleporter.
