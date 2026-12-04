@@ -218,12 +218,11 @@ trade-offs* below) are welcome as long as the layout still plays cleanly.
 2. Sketch **three** candidates that genuinely differ *in skeleton* **from each other** — not
    minor variations of one room plan. (If the human already brought a specific layout or wants to
    co-design hands-on, sketch and refine that concept in plan and section instead of forcing
-   unrelated alternatives.) Avoid repeating an earlier map's room-by-room layout out of habit, and
-   avoid defaulting multiple concepts to the same safe archetype (for example, at most one
-   ring-around-center layout in CA, and don't make every CTF pitch three sealed parallel lanes).
-   Ask: where is the high ground, where is the low ground, how many loops, what is the middle
-   (a hall? solid? a courtyard? a canyon? a shaft? no center room at all?), where do players meet
-   first, and what deliberate twist or metric trade-off gives each concept its own feel?
+   unrelated alternatives.) Avoid repeating an earlier map's room-by-room layout out of habit or
+   falling back on the default habits noted above. Ask: where is the high ground, where is the low
+   ground, how many loops, what is the middle (a hall? solid? a courtyard? a canyon? a shaft? no
+   center room at all?), where do players meet first, and what deliberate twist or metric trade-off
+   gives each concept its own feel?
 3. Measure before drawing conclusions: route lengths (`routes.py` on a quick blockout, or grid
    distance on the sketch), likely longest sightlines.
 4. Present all three as **equally viable choices** — do not label one "Recommended" or "(Default)"
@@ -248,8 +247,8 @@ gallery archetype with a fresh elevation plan rather than picking the first thre
   `ultrav`'s compartmentalized fights than a concentric ring).
 * **One great hall broken by bold structure:** a cathedral, foundry, or cavern split by angled
   piers, suspended decks, and undercrofts (like Crucible) rather than perimeter satellite rooms.
-* **Ring of rooms round an open court / bridged hub:** a strong classic form — great as *one* of
-  the three concepts when you have a fresh twist on it, just not the default for every map.
+* **Ring of rooms round an open court / bridged hub:** perimeter galleries and combat rooms circling
+  a central court or bridged atrium (such as Agora).
 * **Diagonal, octagonal, or stacked-slab twists:** angled halls, `rotunda` chambers, or linked
   stacked decks (Strata's light wells).
 
@@ -557,8 +556,8 @@ shape leaves a huge amount of fun CTF design space unexplored.
   - **U-loop / horseshoe or offset bases:** bases placed side-by-side or diagonally rather than
     strictly east–west along one axis (like `ctf2m3`), opening up looping kiting paths and unusual
     flag approaches.
-  - **Classic 3-lane split (`ctf2m1`-style):** still a great choice in the mix — just one option
-    among several rather than the automatic template.
+  - **Classic 3-lane split (`ctf2m1`-style):** three parallel corridors with strong vertical and
+    lateral separation and deliberate base-to-mid transitions.
 * **Keep alternate routes competitive in length.** Aim for secondary routes around **~1.05×–1.35×**
   the shortest flag-to-flag run (up to ~1.5× for a safer outer flank like `ctf2m1`'s high north
   wing). A 2× detour looks like a side route on a plan and gets ignored in play.
@@ -587,8 +586,8 @@ shape leaves a huge amount of fun CTF design space unexplored.
   (hook-on) flag times, LOS-independent route counts and length ratios, sampled single-vantage
   mid chokes (128-unit grid across the band, not an exhaustive proof over every 16u cell),
   flag-room exits, flag sightlines, and whether the grapple unlocks otherwise walk-disconnected
-  flags. Treat the output as a **diagnostic, not a rigid gate or a demand for 3 sealed lanes** —
-  2 independent lanes with lively baffled mid crossings can play far better than 3 isolated tubes.
+  flags. Treat the output as a **diagnostic, not a rigid gate** — 2 independent lanes with lively
+  baffled mid crossings can play far better than 3 isolated tubes.
   Its movement model covers walk/jump/teleporter/pad/swim, free `func_plat` lifts (matching
   `vprofile.py`), and solid/sky grapple swings, while `func_door` brushes count as always open
   (optimistic for button-locked doors) and triggered `func_plat` (`targetname`) or other moving
