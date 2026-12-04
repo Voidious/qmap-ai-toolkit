@@ -123,13 +123,14 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    can adapt the loop to their lead while keeping the same checks, renders, and `_bN` build
    hygiene. Size the map for its mode and player count by **travel distance**, not floor area
    (section 3, *Sizing a map*).
-2. **Concept.** Before any blockout, draw two or three *structurally different* overall shapes
-   as a one-page sketch (see section 3), with a recommendation and rough route lengths. Use the
-   gallery as reference rather than a veto list — overlapping a fundamental form is fine as long
-   as the design is built fresh rather than copied from a previous map. The human picks. **Draw
-   each one in section (side-on) as well as in plan**: where the levels are, what looks down on
-   what, which routes climb. A plan alone hides exactly the thing our maps were short of
-   (section 3, *Design for height*).
+2. **Concept.** Before any blockout, draw **three** *structurally different* overall shapes as
+   equally viable options on a one-page sketch (see section 3), with rough route lengths and each
+   option's distinct feel and trade-offs — **do not** mark one as "Recommended" or "(Default)"
+   unless the human asks for a pick. Use the gallery as reference rather than a veto list —
+   overlapping a fundamental form is fine as long as the design is built fresh rather than copied
+   from a previous map. The human picks. **Draw each one in section (side-on) as well as in plan**:
+   where the levels are, what looks down on what, which routes climb. A plan alone hides exactly
+   the thing our maps were short of (section 3, *Design for height*).
 3. **Layout blockout** with the blockout textures. Deliver `.bsp`, `.map`, `.wad`, a top-down
    **plan image**, **sections** and an **iso cutaway** (`section.py`, `iso.py`), **preview
    renders**, a README. The human runs around in game and reports.
@@ -137,8 +138,10 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    profile (`build.sh` prints it) each build. **Settle the layout before the visual pass**: signs,
    inlays, bands and lamps are anchored to the geometry, so a structural change after the visual
    pass costs a texture round as well.
-5. **Visual pass** — ask the human to pick a style: pitch 3–4 concrete, distinct options with a
-   recommendation. Don't rule out a broad theme category (gothic stone, industrial base, runic
+5. **Visual pass** — ask the human to pick a style: pitch **3–4 concrete, distinct, equally viable
+   options**, describing each style's material palette, lighting mood, and room-by-room identity —
+   **do not** mark one as "Recommended" or "(Default)" unless the human asks for a pick. Don't rule
+   out a broad theme category (gothic stone, industrial base, runic
    foundry, temple, etc.) just because a gallery map used it — original Quake made dozens of
    distinctive maps from only a few broad visual styles. Aim for original textures, lighting, and
    room-by-room identity rather than avoiding category overlap. Structural changes (rooms, doors,
@@ -154,8 +157,9 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    renderer can't: palette tints, lightmap seams, misaligned edges. Fix the whole *class* of
    problem each time, not just the pictured spot.
 7. **When the human dislikes something but can't say what**, don't describe alternatives:
-   **mock up 2–3 options and render them from the human's own screenshot angles.** (Lyceum's
-   duel hall: the pick was instant once three versions were on screen.)
+   **mock up 2–3 options, render them from the human's own screenshot angles, and present them
+   neutrally without recommending one** (unless asked). (Lyceum's duel hall: the pick was instant
+   once three versions were on screen.)
 8. **Every build gets a new filename** (`name_bN`). QuakeWorld clients cache maps by name and
    will not re-download a changed map that kept its name.
 9. For each fix, send a **before/after render** of the exact spot and say what caused it.
@@ -189,7 +193,7 @@ fresh take on a classic form*, not for something no one has seen.
 **The concept step:**
 1. Skim the gallery (`gallery/GALLERY.md`) as reference for what has worked well (and its height
    profiles) — not as a blacklist of off-limits layouts.
-2. Sketch two or three candidates that genuinely differ *in skeleton* **from each other** — not
+2. Sketch **three** candidates that genuinely differ *in skeleton* **from each other** — not
    minor variations of one room plan. (If the human already brought a specific layout or wants to
    co-design hands-on, sketch and refine that concept in plan and section instead of forcing
    unrelated alternatives.) Revisiting a broad form seen in the gallery with a fresh elevation
@@ -199,7 +203,10 @@ fresh take on a classic form*, not for something no one has seen.
    meet first?
 3. Measure before drawing conclusions: route lengths (`routes.py` on a quick blockout, or grid
    distance on the sketch), likely longest sightlines.
-4. Recommend one, say in a line what makes it distinct and what classic it riffs on.
+4. Present all three as **equally viable choices** — do not label one "Recommended" or "(Default)"
+   unless the human asks for a pick. For each option, summarize in a line or two what gives it a
+   distinct identity (pacing, sightlines, vertical rhythm, or mood) and what classic (if any) it
+   riffs on so the human can choose purely on preference.
 
 **Other skeletons worth exploring** (ideas, not prescriptions — revisiting a gallery archetype
 with a fresh elevation plan or twist is fine too): a figure-8 (two loops sharing a courtyard); two
@@ -945,8 +952,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   sightline guides, ramps, or team-half coding. Build value contrast between floor, lower dado,
   upper wall, and selective focal accents so shapes read clearly even without `.lit` color.
 * **Original look, not off-limits categories** — give each map its own synthesized textures,
-  material palette, lighting mood, and room-by-room identity, and still pitch 3–4 concrete style
-  options for the human to pick from. Don't veto a broad theme category (gothic stone, industrial
+  material palette, lighting mood, and room-by-room identity, and still pitch 3–4 concrete, equally
+  viable style options (without marking one as recommended or default unless asked) for the human to
+  pick from. Don't veto a broad theme category (gothic stone, industrial
   base, runic lava foundry, temple, etc.) just because a gallery or earlier map already used it:
   original Quake built dozens of memorable, distinct-looking maps out of only a handful of visual
   themes.

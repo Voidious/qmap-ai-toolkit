@@ -54,7 +54,7 @@ I'm looking to make a Clan Arena 8-12 player map that also supports TDM and FFA.
 https://github.com/Voidious/qmap-ai-toolkit
 ```
 
-That's enough for the agent to read `GUIDE.md`, ask any quick clarifying questions (like favourite or disliked maps), and pitch 2–3 distinct layout concepts in plan and section before building anything.
+That's enough for the agent to read `GUIDE.md`, ask any quick clarifying questions (like favourite or disliked maps), and pitch 3 distinct, equally viable layout concepts in plan and section before building anything.
 
 #### Medium — adding symmetry, pacing references, and a visual direction
 
@@ -113,11 +113,11 @@ The codebase is a **starting point, not a framework and not a cage**. Each new m
 The iterative human + AI loop (detailed in [`GUIDE.md` Section 2](GUIDE.md#2-working-with-the-human-the-process-that-worked)):
 
 1. **Spec** — You share the mode (CA / FFA / TDM / CTF), player count, symmetry, and favourite or disliked maps. The agent sizes the map by **travel distance**, not floor area.
-2. **Concept in plan *and* section** — Before writing any geometry, the agent sketches 2–3 structurally distinct skeletons (using [`gallery/GALLERY.md`](gallery/GALLERY.md) as reference, not a blacklist) showing vertical levels, overlooks, and climbing routes so you can pick the best direction up front.
+2. **Concept in plan *and* section** — Before writing any geometry, the agent sketches 3 structurally distinct, equally viable skeletons (using [`gallery/GALLERY.md`](gallery/GALLERY.md) as reference, not a blacklist) showing vertical levels, overlooks, and climbing routes so you can pick the direction you like best up front.
 3. **Layout blockout** — The agent generates a playable `.bsp` with neutral height-marked zone textures (`template/texgen_blockout.py`), runs automated geometry and player-hull checks, and delivers the build alongside a floor plan, vertical sections, an isometric cutaway, and software-rendered preview shots.
 4. **Layout fix rounds** — You run around in-client and give layout feedback; the agent iterates on structure and verticality until the layout feels settled (structural edits after a visual pass force texture rework). Every build gets a new filename (`name_bN`) because QuakeWorld clients cache maps by name.
-5. **Visual pass** — Once the layout is locked, you pick a visual theme from concrete proposals. The agent synthesizes an original procedural texture set and lighting pass (plus optional bounded decorative architecture like `≤ 16u` item plinths, column bases, arch frames, or wall reliefs), audits collision diffs with `qmap/collide_cmp.py` so only declared spots change (zero change on pure texture passes), and re-runs the full check suite if collision changed.
-6. **In-client screenshot & demo rounds** — You send ezQuake screenshots of anything that looks off — the agent fixes whole classes of visual issues at once, and mocks up 2–3 rendered options from your camera angle when a choice is subjective. Once your group plays real matches on the map, the `demos/` tools can analyze MVD recordings for pacing and movement verticality.
+5. **Visual pass** — Once the layout is locked, you pick a visual theme from 3–4 concrete, equally viable proposals. The agent synthesizes an original procedural texture set and lighting pass (plus optional bounded decorative architecture like `≤ 16u` item plinths, column bases, arch frames, or wall reliefs), audits collision diffs with `qmap/collide_cmp.py` so only declared spots change (zero change on pure texture passes), and re-runs the full check suite if collision changed.
+6. **In-client screenshot & demo rounds** — You send ezQuake screenshots of anything that looks off — the agent fixes whole classes of visual issues at once, and mocks up 2–3 unranked rendered options from your camera angle when a choice is subjective. Once your group plays real matches on the map, the `demos/` tools can analyze MVD recordings for pacing and movement verticality.
 
 **Prefer to co-design hands-on?** The loop above is the default, not a rigid script — you can bring your own sketch, room ideas, or visual direction up front and steer the design directly while still using the same automated checks, renders, and build pipeline.
 
