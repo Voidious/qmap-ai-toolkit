@@ -157,8 +157,9 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    renderer can't: palette tints, lightmap seams, misaligned edges. Fix the whole *class* of
    problem each time, not just the pictured spot.
 7. **When the human dislikes something but can't say what**, don't describe alternatives:
-   **mock up 2–3 options and render them from the human's own screenshot angles.** (Lyceum's
-   duel hall: the pick was instant once three versions were on screen.)
+   **mock up 2–3 options, render them from the human's own screenshot angles, and present them
+   neutrally without recommending one** (unless asked). (Lyceum's duel hall: the pick was instant
+   once three versions were on screen.)
 8. **Every build gets a new filename** (`name_bN`). QuakeWorld clients cache maps by name and
    will not re-download a changed map that kept its name.
 9. For each fix, send a **before/after render** of the exact spot and say what caused it.
