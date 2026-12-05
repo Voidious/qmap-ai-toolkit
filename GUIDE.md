@@ -35,11 +35,13 @@ template/               START HERE for a new map
   build.sh              generator -> qbsp -> vis -> light -> check.py -> vprofile.py --check --targets
   plan.py, views.py     top-down plan image; preview renders with brightness/contrast/shadow readouts
 qmap/                   shared tools - reuse or extend as needed
-  check.py              reachability (walk / jump / teleport / push, 32u hull steps), one-way traps,
-                        blind pockets, floating structural solids, spawn sightlines, item placement,
-                        perches, stair walkability & diagonal-ramp continuity, 16-unit slots, grouped
-                        prism separation (< 64), mover/teleporter runway & ledge clearances, ZONE_FLOOR notes
-  pick_spawns.py        spawn solver: the largest set of spots with no mutual line of sight
+  check.py              reachability (walk / jump / swim / teleport / push, 32u hull steps),
+                        liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures),
+                        one-way traps, blind pockets, floating structural solids, spawn sightlines,
+                        item placement, perches, stair walkability & diagonal-ramp continuity, 16-unit
+                        slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
+                        runway/ledge clearances, ZONE_FLOOR notes
+  pick_spawns.py        spawn solver: the largest set of spots with no mutual line of sight (dry floor)
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
   routes.py             walking routes and times between flags (or any two points), per run
   sightlines.py         longest straight sightline per floor level
@@ -55,9 +57,9 @@ qmap/                   shared tools - reuse or extend as needed
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
   vprofile.py           compiled BSP29 player-hull check (--check: connectivity, traps, narrow
                         passages, blind pockets, item solid/slab-drop clearance, plus JSON-backed
-                        push-pad landing, blocked-stair & diag_ramp continuity checks), func_plat lifts,
-                        opt-in --rj routing & high-ground counterability, verticality &
-                        travel-distance profile (--targets)
+                        push-pad landing, blocked-stair & diag_ramp continuity checks), func_plat lifts
+                        & water swim edges, opt-in --rj routing & high-ground counterability,
+                        verticality & travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
   combatprofile.py, COMBATPROFILE.md   compiled BSP29 3D sightlines, overlook asymmetry (kill boxes &
@@ -65,8 +67,9 @@ qmap/                   shared tools - reuse or extend as needed
   trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness, predicted dead
                         wings/chokes, floor-sliced heatmaps & build diffs (MVD evidence in gallery/traffic/)
   itemprofile.py, itemcheck.py, ITEMS.md   BSP29 item-economy diagnostics (inventories, directed
-                        routes with func_plat lifts & optional --rj deltas, RL/LG/resource trios,
-                        hypothetical --move) and MVDSV edict verification
+                        routes with func_plat lifts, water swim edges, walk-time & major-resource
+                        transit/1000u sound-range summaries, optional --rj deltas, RL/LG/resource
+                        trios, hypothetical --move) and MVDSV edict verification
   section.py, iso.py    side-on slices and isometric cutaways of a map from its JSON
   flagtime.py, strip_ill.py   older CTF timing / visual-build helpers
 examples/               four finished maps whose Python sources rebuild cleanly from this folder
