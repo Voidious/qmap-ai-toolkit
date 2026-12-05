@@ -554,9 +554,9 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
     def test_itemprofile_est_walk_s_and_major_resource_transit_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = pathlib.Path(tmp) / 'timing.bsp'
-            # Narrow long hall (x=0..1280, y=0..192) keeps node count small (~850) while making
-            # RA1<->YA1 (544u) audible (<=1000u) and RA1<->MH1 (1088u) silent (>1000u), plus
-            # an isolated high perch at z=320 holding YA2 (walk-unresolved).
+            # Narrow long hall (x=0..1280, y=0..192) keeps node count small (~850) while exercising
+            # all three 1000u sound bands: RA1<->YA1 (544u, within), RA1<->MH1 (1089u, near clip),
+            # and RA1<->YA2 (1166u, beyond; also on an isolated z=320 perch, walk-unresolved).
             _write_synthetic_bsp(
                 p,
                 room=(0.0, 0.0, 0.0, 1280.0, 192.0, 448.0),
@@ -564,9 +564,9 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
                 spawns=[(96, 96, 24)],
                 items=[
                     ('item_armorInv', 96, 96, 8),          # RA1
-                    ('item_armor2', 640, 96, 8),           # YA1 (544u from RA1 -> audible)
-                    ('item_health', 1168, 128, 8, 2),      # MH1 (corner-origin -> center 1184,144; >1000u from RA1 -> silent)
-                    ('item_armor2', 1216, 48, 328),        # YA2 on high perch (unresolved in walk)
+                    ('item_armor2', 640, 96, 8),           # YA1 (544u from RA1 -> within 1000u)
+                    ('item_health', 1168, 128, 8, 2),      # MH1 (center 1184,144; 1089u from RA1 -> near 1000u clip)
+                    ('item_armor2', 1216, 48, 328),        # YA2 on high perch (1166u -> beyond 1000u; walk-unresolved)
                     ('weapon_rocketlauncher', 352, 96, 8),
                     ('weapon_lightning', 896, 96, 8),
                 ],
@@ -593,8 +593,9 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
                 itemprofile.print_report(rep)
             out = buf.getvalue()
             self.assertIn('major resource transit', out)
-            self.assertRegex(out, r'RA1 <-> YA1:.*walk cycle.*\(audible\)')
-            self.assertRegex(out, r'RA1 <-> MH1:.*walk cycle.*\(silent\)')
+            self.assertRegex(out, r'RA1 <-> YA1:.*walk cycle.*\(within 1000u\)')
+            self.assertRegex(out, r'RA1 <-> MH1:.*walk cycle.*\(near 1000u clip\)')
+            self.assertRegex(out, r'RA1 <-> YA2:.*\(beyond 1000u\)')
             self.assertRegex(out, r'RA1 -> nearest RL/LG: RL: \d+ \(~\d+\.\ds\), LG: \d+ \(~\d+\.\ds\)')
 
 

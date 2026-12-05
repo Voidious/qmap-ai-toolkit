@@ -40,7 +40,8 @@ MATCHING = {'rockets': {'RL', 'GL'}, 'cells': {'LG'}, 'nails': {'SNG', 'NG'}, 's
 KEYS = {'RL', 'LG', 'RA', 'YA', 'GA', 'MH', 'QUAD', 'PENT', 'RING'}
 ARMOR_HEALTH = {'RA', 'YA', 'GA', 'MH'}
 MAJOR_RESOURCES = {'RA', 'YA', 'MH'}
-SOUND_HEAR_DIST = 1000.0  # stock QW ATTN_NORM linear clip distance in 3D units
+SOUND_HEAR_DIST = 1000.0  # stock QW ATTN_NORM linear clip distance in 3D units (within server PHS)
+SOUND_EDGE_BAND = 100.0   # +/- uncertainty band around SOUND_HEAR_DIST for item-center proxy
 
 
 def inventory(entities):
@@ -434,6 +435,14 @@ def _fmt_walk_cost(cost):
     return f"{cost} (~{cost / WALK_SPEED:.1f}s)"
 
 
+def _sound_band(distance_3d):
+    if distance_3d < SOUND_HEAR_DIST - SOUND_EDGE_BAND:
+        return f"within {SOUND_HEAR_DIST:g}u"
+    if distance_3d <= SOUND_HEAR_DIST + SOUND_EDGE_BAND:
+        return f"near {SOUND_HEAR_DIST:g}u clip"
+    return f"beyond {SOUND_HEAR_DIST:g}u"
+
+
 def print_report(report):
     print(f"{report['map']}{' (hypothetical)' if report['hypothetical'] else ''}: {report['supply']['counts']}")
     print(f"  regular health {report['supply']['regular_health']}; standard loose ammo {report['supply']['loose_ammo']}")
@@ -460,7 +469,7 @@ def print_report(report):
     if len(majors) >= 2:
         rj_cfg = (report.get('rj_shortcuts') or {}).get('rj_config') or {}
         hp_pen = float(rj_cfg.get('health_cost', 0.0)) * float(rj_cfg.get('health_weight', 0.0))
-        print(f"  major resource transit (est. walk s at {WALK_SPEED:g} u/s; 3D <= {SOUND_HEAR_DIST:g}u audible):")
+        print(f"  major resource transit (est. walk s at {WALK_SPEED:g} u/s; 3D vs {SOUND_HEAR_DIST:g}u ATTN_NORM clip, PHS-gated):")
         for first, second in itertools.combinations(majors, 2):
             p_ab = pair_map.get((first['id'], second['id']), {})
             p_ba = pair_map.get((second['id'], first['id']), {})
@@ -470,7 +479,7 @@ def print_report(report):
                                      [*second['center_xy'], second['origin'][2]]))
             else:
                 d3 = round(d3)
-            aud = 'audible' if d3 <= SOUND_HEAR_DIST else 'silent'
+            band = _sound_band(d3)
 
             def _leg(pair):
                 wc = pair.get('model_cost')
@@ -487,7 +496,7 @@ def print_report(report):
             s_ab, w_ab = _leg(p_ab)
             s_ba, w_ba = _leg(p_ba)
             cyc = f", walk cycle {round(w_ab + w_ba)} (~{(w_ab + w_ba) / WALK_SPEED:.1f}s)" if (w_ab is not None and w_ba is not None) else ''
-            print(f"    {first['id']} <-> {second['id']}: -> {s_ab} | <- {s_ba}{cyc}; 3D {d3}u ({aud})")
+            print(f"    {first['id']} <-> {second['id']}: -> {s_ab} | <- {s_ba}{cyc}; 3D {d3}u ({band})")
     print(f"  unresolved pickup stances: {report['unresolved_stances']} (model limits, not proof of unavailable items)")
     print(f"  RL + LG + armor/MH location sweeps (model cost / est. walk s at {WALK_SPEED:g} u/s, not pickup timing or a balance grade):")
     for group in sorted(report['rl_lg_resource_groups'], key=lambda record: record['minimum_visit_cost'] if record['minimum_visit_cost'] is not None else float('inf'))[:6]:

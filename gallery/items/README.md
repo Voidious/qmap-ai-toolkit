@@ -130,13 +130,13 @@ typical QW bunnyhop `~450–500 u/s` runs ~1.4–1.6× faster on flat corridors)
 For RJ-unlocked legs, physical time strips the synthetic `40 HP × 4u` health
 weight and lists the RJ hop count explicitly:
 
-| Map | `RA → YA` / `YA → RA` | `RA ↔ YA` cycle | `RA ↔ MH` cycle | Best 3-item `RA/YA/MH` cycle | `RA ↔ YA` / `RA ↔ MH` 3D (≤1,000u audible) |
+| Map | `RA → YA` / `YA → RA` | `RA ↔ YA` cycle | `RA ↔ MH` cycle | Best 3-item `RA/YA/MH` cycle | `RA ↔ YA` / `RA ↔ MH` 3D (vs. 1,000u clip) |
 | --- | --- | --- | --- | --- | --- |
-| aerowalk | 3.2s / 5.4s *(1 RJ)* | 8.6s *(1 RJ)* | 6.0s *(1 RJ)* | 8.6s *(1 RJ)* | 1,077u *(silent)* / 721u *(audible)* |
-| ztndm3 | 3.5s / 6.5s *(4.2s w/ 1 RJ)* | 9.9s walk *(6.6s bhop)* | 4.4s walk *(2.9s bhop)* | 10.5s walk *(7.0s bhop)* | 839u *(audible)* / 453u *(audible)* |
-| dapak12 | 1.8s / 6.4s *(4.5s w/ 1 RJ)* | 8.2s walk *(5.5s bhop)* | 10.3s *(2 RJ)* | 10.6s *(2 RJ)* | 856u *(audible)* / 1,290u *(silent)* |
-| naked3 | 2.5s / 4.0s *(2 RJ)* | 6.5s *(2 RJ)* | 6.0s *(2 RJ)* | 8.6s *(2 RJ)* | 792u *(audible)* / 260u *(audible)* |
-| naked4 | 4.3s / 5.2s *(2 RJ)* *(YA2: 2.6s/3.0s, 1 RJ)* | 9.5s *(2 RJ)* *(YA2: 5.6s, 1 RJ)* | 10.4s *(2 RJ)* | 11.3s *(2 RJ, YA2)* / 12.0s *(2 RJ, YA1)* | 831u *(audible)* *(YA2 1,728u silent)* / 1,353u *(silent)* |
+| aerowalk | 3.2s / 5.4s *(1 RJ)* | 8.6s *(1 RJ)* | 6.0s *(1 RJ)* | 8.6s *(1 RJ)* | 1,077u *(near clip)* / 721u *(within)* |
+| ztndm3 | 3.5s / 6.5s *(4.2s w/ 1 RJ)* | 9.9s walk *(6.6s bhop)* | 4.4s walk *(2.9s bhop)* | 10.5s walk *(7.0s bhop)* | 839u *(within)* / 453u *(within)* |
+| dapak12 | 1.8s / 6.4s *(4.5s w/ 1 RJ)* | 8.2s walk *(5.5s bhop)* | 10.3s *(2 RJ)* | 10.6s *(2 RJ)* | 856u *(within)* / 1,290u *(beyond)* |
+| naked3 | 2.5s / 4.0s *(2 RJ)* | 6.5s *(2 RJ)* | 6.0s *(2 RJ)* | 8.6s *(2 RJ)* | 792u *(within)* / 260u *(within)* |
+| naked4 | 4.3s / 5.2s *(2 RJ)* *(YA2: 2.6s/3.0s, 1 RJ)* | 9.5s *(2 RJ)* *(YA2: 5.6s, 1 RJ)* | 10.4s *(2 RJ)* | 11.3s *(2 RJ, YA2)* / 12.0s *(2 RJ, YA1)* | 831u *(within)* *(YA2 1,728u beyond)* / 1,353u *(beyond)* |
 
 With `--rj` resolving the previously unknown perches, the **resource → nearest
 RL / LG** table also completes for the four missing rows: `dapak12` MH → RL
@@ -160,16 +160,23 @@ Four gameplay patterns stand out across all five duel classics:
    clock, one player cannot passively park on all three majors without giving
    the opponent an opening.
 3. **1,000u pickup hearing range splits acoustic hubs from quiet wings:** stock
-   QuakeWorld pickup sounds (`ATTN_NORM`) clip linearly to zero at **1,000u in
-   3D regardless of walls**. Three maps deliberately push one major pair beyond
-   `1,000u` while placing a third major in earshot of both (`aerowalk` RA↔YA
-   `1,077u` silent while MH hears RA `721u` and YA `416u`; `dapak12` RA↔MH
-   `1,290u` silent while YA hears RA `856u` and MH `537u`; `naked4` RA silent
-   from MH `1,353u` and YA2 `1,728u` while MH hears YA1 `711u` and YA2 `989u`).
-   Meanwhile `ztndm3` and `naked3` keep all three majors mutually audible. On
-   **all five maps**, 100% of minor pickups (`H15`/`H25`/ammo, median `328–473u`
-   to nearest major) lie within `1,000u` of at least one major — making every
-   minor pickup a real stealth-versus-supply tradeoff.
+   QuakeWorld pickup sounds (`ATTN_NORM`) are multicast to clients in the
+   server's **PHS** (Potentially Hearable Set) and attenuate linearly to zero
+   at **1,000u in 3D** (volume is already faint near 850–950u, and actual
+   distance is player-origin to listener-origin rather than item center to item
+   center, so item-to-item 3D distance is banded as `< 900u` within,
+   `900–1,100u` near clip, `> 1,100u` beyond). Two maps place a major pair
+   cleanly beyond `1,000u` while keeping a third major within range of both
+   (`dapak12` RA↔MH `1,290u` beyond while YA sits at `856u` from RA and `537u`
+   from MH; `naked4` RA↔MH `1,353u` and RA↔YA2 `1,728u` beyond while MH sits
+   at `711u` from YA1 and near the clip at `989u` from YA2), and `aerowalk`
+   places RA↔YA right near the clip (`1,077u`) while MH sits well inside range
+   of both (`721u` / `416u`). Meanwhile `ztndm3` (`453–841u`) and `naked3`
+   (`260–948u`, with MH↔YA near the clip at `948u`) keep all three majors under
+   `1,000u`. On **all five maps**, 100% of minor pickups (`H15`/`H25`/ammo,
+   median `328–473u` to nearest major, farthest `869u` on `aerowalk`) lie
+   within `1,000u` of at least one major — making minor pickups a real
+   stealth-versus-supply tradeoff.
 4. **Minor supplies live in compact pockets, not open-floor confetti:** across
    the five maps, **103 of 123 (~84%)** minor pickups (`H15`/`H25`/ammo) sit in
    2–5-item caches (`2×H25`, `2×rockets`, `2×cells`, `3×H15` hallway runs, or

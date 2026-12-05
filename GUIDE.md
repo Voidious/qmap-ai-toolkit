@@ -323,17 +323,21 @@ or stack competing noises until the useful cue becomes unreadable. Stock platfor
 three seconds; changing a key named `wait` does not change that stock QW behavior.
 
 **Pickup sound cues work the same way.** In stock QuakeWorld, item pickups (`ATTN_NORM` — armor
-clanks, health/MH pulses, weapon and ammo clicks) attenuate linearly to silence at **`~1,000`
-units in 3D straight through walls**. Treat pickups as acoustic beacons as well as resources:
-* Placing small health, ammo, or GA along common approach lanes creates a deliberate stealth
-  versus resupply choice — an out-of-control player must decide whether grabbing 25 HP or rockets
-  is worth broadcasting their exact wing.
-* Spacing major resources just inside versus just outside `1,000u` sets who can hear whom without
-  leaving post: in the five duel classics ([`gallery/items/README.md`](gallery/items/README.md)),
-  `aerowalk` puts `RA↔YA` just outside earshot (`1,077u`) while `MH` hears both (`721u` / `416u`),
-  and `dapak12` puts `RA↔MH` silent (`1,290u`) while `YA` hears both (`856u` / `537u`), whereas
-  `ztndm3` keeps all three mutually audible (`453–841u`). Across all five maps, every minor pickup
-  sits within `1,000u` of at least one major resource.
+clanks, health/MH pulses, weapon and ammo clicks) are broadcast to clients in the server's
+**Potentially Hearable Set (PHS)** — so sounds carry through walls within the PHS — and attenuate
+linearly with 3D distance to silence at **`~1,000` units** (already faint by ~850–950u, measured
+between the picking-up player's origin and the listener's position rather than item centers).
+Item-to-item 3D distance is still a useful design proxy for acoustic tradeoffs:
+* Placing small health, ammo, or GA along common approach lanes creates a stealth versus resupply
+  choice — an out-of-control player must decide whether grabbing 25 HP or rockets is worth
+  broadcasting their wing.
+* Spacing major resources comfortably inside versus near or beyond `1,000u` shapes who can hear
+  whom without leaving post: in the five duel classics
+  ([`gallery/items/README.md`](gallery/items/README.md)), `dapak12` puts `RA↔MH` beyond the clip
+  (`1,290u`) while `YA` sits within range of both (`856u` / `537u`), `aerowalk` puts `RA↔YA` right
+  near the clip (`1,077u`) while `MH` sits well inside range of both (`721u` / `416u`), and
+  `ztndm3` keeps all three inside `1,000u` (`453–841u`). Across all five maps, every minor pickup
+  sits within `1,000u` of at least one major resource (farthest is `869u` on `aerowalk`).
 
 ### Water and lava (rare and purposeful)
 
