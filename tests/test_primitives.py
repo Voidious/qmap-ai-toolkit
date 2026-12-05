@@ -1347,6 +1347,38 @@ spawn(0, 0, -64, 0, 's', sym=False)
                     _, _, data = _build_and_dump(ns, td, f'stairs_{sym}')
                     self.assertEqual(data['stairs'], want)
 
+    def test_blockout_liquid_textures_carry_qbsp_content_prefixes(self):
+        import subprocess
+        import collide_cmp
+
+        # 1. texgen_blockout.py emits *water_bk and *lava_bk (never *bk_lava, which qbsp compiles as water)
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run(
+                [sys.executable, str(TEMPLATE_DIR / 'texgen_blockout.py'), 'bktex'],
+                cwd=td, check=True, capture_output=True, text=True,
+            )
+            wad_args = (pathlib.Path(td) / 'wad_args.txt').read_text(encoding='utf-8').splitlines()
+            entries = dict(line.split('=', 1) for line in wad_args if '=' in line)
+            self.assertIn('*water_bk', entries)
+            self.assertIn('*lava_bk', entries)
+            self.assertNotIn('*bk_water', entries)
+            self.assertNotIn('*bk_lava', entries)
+            self.assertEqual(collide_cmp.face_class('*water_bk'), 'water')
+            self.assertEqual(collide_cmp.face_class('*lava_bk'), 'lava')
+            self.assertTrue((pathlib.Path(td) / entries['*water_bk']).is_file())
+            self.assertTrue((pathlib.Path(td) / entries['*lava_bk']).is_file())
+
+        # 2. template/_core.py liquid() defaults to '*water_bk' and preserves explicit '*lava_bk'
+        layout = """
+carve((-256, -256, 256, 256), -64, 256, 'hall', sym=False)
+liquid((-128, -128, 0, 128), -64, -16, sym=False)
+liquid((64, -128, 192, 128), -64, -16, '*lava_bk', sym=False)
+spawn(-192, 0, -64, 0, 's', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        self.assertEqual(ns['liquids'][0][3], '*water_bk')
+        self.assertEqual(ns['liquids'][1][3], '*lava_bk')
+
 
 if __name__ == '__main__':
     unittest.main()

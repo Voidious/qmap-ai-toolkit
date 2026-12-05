@@ -610,12 +610,19 @@ class TestCtfRouteIndependence(unittest.TestCase):
             pn=pn, pd=pd, nplane=nplane, nchild=nchild, lcont=lcont,
             cplane=cplane, cchild=cchild,
         )
+        # vprofile.build_floor_graph() now supplies water swim edges in _navigation
+        colof = {(i, j): [f] for (i, j, f) in nodes}
+        nid3 = {(i, j, 0): u for u, (i, j, _) in enumerate(nodes)}
+        roots = np.array([0], np.int64)
+        S1 = lambda x, y, z: ctfprofile.vprofile._solid1(roots, cplane, cchild, pn, pd, x, y, z)
+        LC = lambda x, y, z: ctfprofile.vprofile._leaf(0, nplane, nchild, lcont, pn, pd, x, y, z)
+        swim_edges = ctfprofile.vprofile._add_water_swim_edges(adj, nodes, x0, y0, colof, nid3, S1, LC)
         fake_vp = dict(
             floor_area_k=100, travel_median=300, travel_p90=500,
             eff_levels=2.0, dominant_level=0.8, stacked_share=0.0,
             overlook_share=0.1, cross_level_sight=0.1, route_vert_per_1000=50,
             angled_walls=0.0, teleporters=0, pads=0,
-            _navigation=dict(bsp=fake_bsp, adjacency=adj),
+            _navigation=dict(bsp=fake_bsp, adjacency=adj, swim_edges=swim_edges),
             _draw=dict(nodes=nodes, x0=x0, y0=y0, R=[True] * len(nodes)),
             _check={},
         )

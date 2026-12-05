@@ -11,7 +11,8 @@ def mat_under(i, j, z):
 cand = []
 for (i, j, z) in reach:
     if i % 2 or j % 2: continue
-    ok = all((i + di, j + dj, z) in reach and mat_under(i + di, j + dj, z) in (None, 'ledge')
+    ok = all((i + di, j + dj, z) in reach and (i + di, j + dj, z) not in water_nodes
+             and mat_under(i + di, j + dj, z) in (None, 'ledge')
              for di in (-2, -1, 0, 1) for dj in (-2, -1, 0, 1))
     if not ok: continue
     x, y = XMIN + i * C, YMIN + j * C
