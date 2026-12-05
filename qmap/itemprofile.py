@@ -535,28 +535,31 @@ def print_report(report):
                         w_best = (total, order)
                 if rjs:
                     r_legs = []
+                    uses_rj_stance = False
                     for leg in legs:
-                        _, _, best_cost, best_hops = _format_major_leg(leg, hp_pen)
+                        _, walk_cost, best_cost, best_hops = _format_major_leg(leg, hp_pen)
                         if best_cost is None:
                             r_legs = None
                             break
+                        if walk_cost is None:
+                            uses_rj_stance = True
                         r_legs.append((best_cost, best_hops))
                     if r_legs is not None:
                         total = sum(c for c, _ in r_legs)
                         hops_sum = sum(h for _, h in r_legs)
                         if r_best is None or total < r_best[0]:
-                            r_best = (total, hops_sum, order)
+                            r_best = (total, hops_sum, uses_rj_stance, order)
             parts_3 = [f"walk {round(w_best[0])} (~{w_best[0] / WALK_SPEED:.1f}s, {'->'.join(w_best[1])})"
                        if w_best is not None else "walk None"]
             if rjs:
                 if r_best is not None:
                     if r_best[1] > 0:
                         hop_note = f", {r_best[1]}RJ"
-                    elif w_best is None:
+                    elif r_best[2]:
                         hop_note = ", via RJ stance"
                     else:
                         hop_note = ""
-                    parts_3.append(f"RJ {round(r_best[0])} (~{r_best[0] / WALK_SPEED:.1f}s{hop_note}, {'->'.join(r_best[2])})")
+                    parts_3.append(f"RJ {round(r_best[0])} (~{r_best[0] / WALK_SPEED:.1f}s{hop_note}, {'->'.join(r_best[3])})")
                 else:
                     parts_3.append("RJ None")
             print(f"    3-item cycle ({ra_id}/{ya_id}/{mh_id}): {', '.join(parts_3)}")
