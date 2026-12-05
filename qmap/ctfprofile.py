@@ -3,17 +3,18 @@
 Measures flag-to-flag distance/symmetry, visually independent (LOS-separated) routes
 across midfield (0.30..0.70) and base-to-base (0.15..0.85) geodesic bands, sampled
 single-vantage midfield chokes, heuristic flag-room exits, flag sightline exposure, and
-both hook-off (walk/jump/tele/pad/swim) and hook-on (grapple swing/climb) flag routes on
+both hook-off (walk/jump/lift/tele/pad/swim) and hook-on (grapple swing/climb) flag routes on
 the compiled BSP29 collision hulls.
 
     python3 ctfprofile.py map.bsp [more.bsp ...] [--json out.json] [--png-dir figs/] [--no-hook] [--vantage-grid 128]
 
 Treats outputs as design diagnostics, not release gates. Movement model: walk/step 18,
-jump 44, running gaps up to 128, drops, teleporters (0.15 s), push pads, and water swimming
-(220 u/s) for hook-off, plus uncalibrated kinematic grapple swings/climbs anchored to solid
-or sky (650 u/s pull + 0.35 s latch) for hook-on. Moving brush entities are omitted from
-static collision (matching vprofile.py): func_door brushes count as always open (optimistic
-for button-locked doors), while func_plat lifts are absent (pessimistic for lift climbs).
+jump 44, running gaps up to 128, drops, standard func_plat lifts (untriggered), teleporters
+(0.15 s), push pads, and water swimming (220 u/s) for hook-off, plus uncalibrated kinematic
+grapple swings/climbs anchored to solid or sky (650 u/s pull + 0.35 s latch) for hook-on.
+Moving brush entities are omitted from static collision (matching vprofile.py): func_door
+brushes count as always open (optimistic for button-locked doors), while standard func_plat
+lift climbs are modeled via vprofile.py's shared floor graph (triggered targetname lifts omitted).
 """
 import argparse
 import heapq
