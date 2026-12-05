@@ -2415,13 +2415,14 @@ class TestCheckLiquids(unittest.TestCase):
                 "ns = {}\n"
                 "with contextlib.redirect_stdout(io.StringIO()):\n"
                 "    exec(open(check_py, encoding='utf-8').read(), ns)\n"
+                "assert 'numpy' not in sys.modules\n"
                 "assert ns['liquid_kind']('*lava_bk') == 'lava'\n"
                 "assert ns['liquid_kind']('*water_bk') == 'water'\n"
                 "assert ns['_res']['problems'] == []\n"
                 "assert ns['water_nodes']\n"
             )
             proc = subprocess.run(
-                [sys.executable, '-I', '-c', driver, str(jp), str(QMAP_DIR / 'check.py')],
+                [sys.executable, '-I', '-S', '-c', driver, str(jp), str(QMAP_DIR / 'check.py')],
                 cwd=td,
                 capture_output=True, text=True,
             )
