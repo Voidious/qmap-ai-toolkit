@@ -580,13 +580,14 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
   corner into a meaningful risk-reward dip (and both `check.py` and `vprofile.py --check` already
   exempt item-holding alcoves from `BLIND POCKET` warnings). Do not answer every quiet corner with
   another premium item or bundle every useful resource in one safe spot.
-* **Pace bare transit stretches without cluttering fight arenas.** Across the five duel classics,
-  **103 of 123 (~84%)** minor pickups live in compact 2–5-item caches (`10–15` distinct supply
-  pockets per map, like `aerowalk`'s `2×H25`/`2×cells`/`2×rockets` alcoves or `ztndm3`'s `3×H15`
-  corridor run), with only a few single boxes pacing longer empty hallways. Keep open duel/combat
-  floors clean so players don't accidentally burn health or clip into unwanted pickups mid-fight;
-  place trail pickups along connectors where they break visual emptiness and create clear audio
-  cues.
+* **Pace bare transit stretches without cluttering fight arenas.** Across the five duel classics
+  (single-linkage 3D clustering at `≤ 128u` on pickup centers), **103 of 123 (~84%)** minor
+  pickups live in **7–10 multi-item pockets per map** (2–5 items each, like `aerowalk`'s
+  `2×H25`/`2×cells`/`2×rockets` alcoves or `ztndm3`'s `3×H15` corridor run), with only `2–7`
+  single boxes per map (`10–15` total minor clusters) pacing longer empty hallways. Keep open
+  duel/combat floors clean so players don't accidentally burn health or clip into unwanted pickups
+  mid-fight; place trail pickups along connectors where they break visual emptiness and create
+  clear audio cues.
 * **Split local weapon ammo from rotation reserves.** Some ammo belongs beside its gun; some
   belongs along alternate routes paired with modest health so an out-of-control player or carrier
   has a real recovery loop away from RL/RA hot zones.

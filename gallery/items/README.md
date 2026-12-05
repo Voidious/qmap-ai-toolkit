@@ -176,16 +176,20 @@ Four gameplay patterns stand out across all five duel classics:
    places RA↔YA right near the clip (`1,077u`) while MH sits well inside range
    of both (`721u` / `416u`). Meanwhile `ztndm3` (`453–841u`) and `naked3`
    (`260–948u`, with MH↔YA near the clip at `948u`) keep all three majors under
-   `1,000u`. On **all five maps**, 100% of minor pickups (`H15`/`H25`/ammo,
-   median `328–473u` to nearest major, farthest `869u` on `aerowalk`) lie
-   within `1,000u` of at least one major — making minor pickups a real
-   stealth-versus-supply tradeoff.
-4. **Minor supplies live in compact pockets, not open-floor confetti:** across
-   the five maps, **103 of 123 (~84%)** minor pickups (`H15`/`H25`/ammo) sit in
-   2–5-item caches (`2×H25`, `2×rockets`, `2×cells`, `3×H15` hallway runs, or
-   health+ammo alcove pairs) grouped into just **10–15 distinct pockets per
-   map**, leaving main duel arenas uncluttered while giving corners, side
-   alcoves, and transit bends a clear purpose.
+   `1,000u`. On **all five maps**, 100% of minor pickups (`H15`/`H25`/ammo;
+   per-map medians `348–464u` and max `869u` on `aerowalk`, measured by 3D
+   distance between `[center_xy[0], center_xy[1], origin[2]]` points to the
+   nearest `RA`/`YA`/`MH`) lie within `1,000u` of at least one major — making
+   minor pickups a real stealth-versus-supply tradeoff.
+4. **Minor supplies live in compact pockets, not open-floor confetti:**
+   single-linkage 3D clustering at `≤ 128u` on minor pickup centers
+   (`[center_xy[0], center_xy[1], origin[2]]` across `H15`/`H25`/ammo) puts
+   **103 of 123 (~84%)** minor pickups into **7–10 multi-item pockets per map**
+   (2–5 items each: `aerowalk` 8, `ztndm3` 7, `dapak12` 9, `naked3` 8, `naked4`
+   10 — such as `2×H25`, `2×rockets`, `2×cells`, `3×H15` hallway runs, or
+   health+ammo alcove pairs), plus **2–7 singleton boxes** (`10–15` total minor
+   clusters per map), leaving main duel arenas uncluttered while giving
+   corners, side alcoves, and transit bends a clear purpose.
 
 ## Larger QuakeWorld reference maps
 
