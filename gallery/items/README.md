@@ -158,8 +158,8 @@ Four gameplay patterns stand out across all five duel classics:
    on every map, leaving RA for YA is cheaper than returning (`ztndm3`
    `3.5s` down vs. `6.5s` walk / `4.2s` w/ 1 RJ back up; `dapak12` `1.8s` down
    vs. `6.4s` walk / `4.5s` w/ 1 RJ back up; `aerowalk`, `naked3`, and `naked4`
-   require 1–2 RJs / `40–80 HP` or tight gap jumps in the model to climb back
-   to RA). Combined with MH's floating decay clock, contesting that slower or
+   require 1–2 RJs or tight gap jumps in the model (default 40 HP per RJ) to
+   climb back to RA). Combined with MH's floating decay clock, contesting that slower or
    HP-taxed return — not raw transit duration exceeding 20 s — is what gives
    the trailing player an opening to break a lockout.
 3. **1,000u pickup hearing range splits acoustic hubs from quiet wings:** stock
