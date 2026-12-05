@@ -520,10 +520,12 @@ seconds** (`model_cost / 320` walking; typical QW bunnyhop at `~450–500 u/s` r
 on flat runs) against those timers, not abstract units:
 * **Five duel classics (`aerowalk`, `ztndm3`, `dapak12`/`ztndm6`, `naked3`, `naked4`):** full
   `itemprofile.py --rj` timing matrices in [`gallery/items/README.md`](gallery/items/README.md)
-  show one-way major-to-major legs at **`~1.2–6.5 s`** walking (`~0.8–4.3 s` bhop), **2-item
-  `RA↔YA` round-trips at `~6.5–9.9 s`** (~33–50% of the 20 s armor clock), and **3-item
-  `RA↔YA↔MH` cycles at `~8.6–12.0 s`** (~43–60% of the 20 s clock, plus 1–2 RJ hops / 40–80 HP on
-  four of five maps).
+  show one-way major-to-major legs at **`~1.2–6.4 s` best w/ RJ** (`~1.2–6.5 s` walk-only on
+  walk-connected legs; `~0.8–4.3 s` bhop), **2-item `RA↔YA` round-trips at `~6.3–9.5 s` best
+  w/ RJ** (`5.6 s` via `naked4` `YA2`; `8.2–9.9 s` walk-only on `dapak12` and `ztndm3`), and
+  **3-item `RA↔YA↔MH` cycles at `~8.6–12.0 s` best w/ RJ** (1–2 RJ hops / 40–80 HP on all five
+  maps; `10.5 s` walk-only on `ztndm3`, the only map with a walk-connected 3-item loop in the
+  model).
 * **Use drop-versus-climb asymmetry to earn control and break 3-item lockouts.** On `ztndm3`
   (`RA→YA` `3.5 s` vs. `YA→RA` `6.5 s`) and `dapak12` (`1.8 s` vs. `6.4 s`), dropping away from
   RA is fast while climbing back is slow or costs a rocket jump (`aerowalk`, `naked3`, `naked4`).

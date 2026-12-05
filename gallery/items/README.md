@@ -130,13 +130,13 @@ typical QW bunnyhop `~450–500 u/s` runs ~1.4–1.6× faster on flat corridors)
 For RJ-unlocked legs, physical time strips the synthetic `40 HP × 4u` health
 weight and lists the RJ hop count explicitly:
 
-| Map | `RA → YA` / `YA → RA` | `RA ↔ YA` cycle | `RA ↔ MH` cycle | Best 3-item `RA/YA/MH` cycle | `RA ↔ YA` / `RA ↔ MH` 3D (vs. 1,000u clip) |
-| --- | --- | --- | --- | --- | --- |
-| aerowalk | 3.2s / 5.4s *(1 RJ)* | 8.6s *(1 RJ)* | 6.0s *(1 RJ)* | 8.6s *(1 RJ)* | 1,077u *(near clip)* / 721u *(within)* |
-| ztndm3 | 3.5s / 6.5s *(4.2s w/ 1 RJ)* | 9.9s walk *(6.6s bhop)* | 4.4s walk *(2.9s bhop)* | 10.5s walk *(7.0s bhop)* | 839u *(within)* / 453u *(within)* |
-| dapak12 | 1.8s / 6.4s *(4.5s w/ 1 RJ)* | 8.2s walk *(5.5s bhop)* | 10.3s *(2 RJ)* | 10.6s *(2 RJ)* | 856u *(within)* / 1,290u *(beyond)* |
-| naked3 | 2.5s / 4.0s *(2 RJ)* | 6.5s *(2 RJ)* | 6.0s *(2 RJ)* | 8.6s *(2 RJ)* | 792u *(within)* / 260u *(within)* |
-| naked4 | 4.3s / 5.2s *(2 RJ)* *(YA2: 2.6s/3.0s, 1 RJ)* | 9.5s *(2 RJ)* *(YA2: 5.6s, 1 RJ)* | 10.4s *(2 RJ)* | 11.3s *(2 RJ, YA2)* / 12.0s *(2 RJ, YA1)* | 831u *(within)* *(YA2 1,728u beyond)* / 1,353u *(beyond)* |
+| Map | `RA → YA` / `YA → RA` (walk; w/ RJ) | `RA ↔ YA` walk | `RA ↔ YA` w/ RJ | `RA ↔ MH` (walk; w/ RJ) | 3-item walk | 3-item w/ RJ | `RA ↔ YA` / `RA ↔ MH` 3D (vs. 1,000u clip) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| aerowalk | 3.2s / —; 3.2s / 5.4s *(1 RJ)* | — | 8.6s *(1 RJ)* | —; 6.0s *(1 RJ)* | — | 8.6s *(1 RJ)* | 1,077u *(near clip)* / 721u *(within)* |
+| ztndm3 | 3.5s / 6.5s; 3.5s / 4.2s *(1 RJ)* | 9.9s | 7.7s *(1 RJ)* | 4.4s; 4.4s *(0 RJ)* | 10.5s | 9.5s *(1 RJ)* | 839u *(within)* / 453u *(within)* |
+| dapak12 | 1.8s / 6.4s; 1.8s / 4.5s *(1 RJ)* | 8.2s | 6.3s *(1 RJ)* | —; 10.3s *(2 RJ)* | — | 10.6s *(2 RJ)* | 856u *(within)* / 1,290u *(beyond)* |
+| naked3 | —; 2.5s / 4.0s *(2 RJ)* | — | 6.5s *(2 RJ)* | —; 6.0s *(2 RJ)* | — | 8.6s *(2 RJ)* | 792u *(within)* / 260u *(within)* |
+| naked4 | —; 4.3s / 5.2s *(2 RJ)* *(YA2: 2.6s/3.0s, 1 RJ)* | — | 9.5s *(2 RJ)* *(YA2: 5.6s, 1 RJ)* | —; 10.4s *(2 RJ)* | — | 12.0s *(2 RJ, YA1)* / 11.3s *(2 RJ, YA2)* | 831u *(within)* *(YA2 1,728u beyond)* / 1,353u *(beyond)* |
 
 With `--rj` resolving the previously unknown perches, the **resource → nearest
 RL / LG** table also completes for the four missing rows: `dapak12` MH → RL
@@ -148,17 +148,18 @@ LG `788u` (`2.5s`, 0 RJ); `naked4` RA → RL `215u` (`0.7s`, 0 RJ) / LG `1,035u`
 Four gameplay patterns stand out across all five duel classics:
 
 1. **2-item armor cycling is earned, not free:** `RA ↔ YA` round-trips take
-   **~6.5–9.9 s** walking/RJ (~33–50% of the 20 s armor clock; ~5.5–6.6 s
-   bunnyhopping), with steep drop-versus-climb asymmetry (`ztndm3` `3.5s` down
-   vs. `6.5s` back up; `dapak12` `1.8s` down vs. `6.4s` back up; `aerowalk`,
-   `naked3`, and `naked4` requiring gap jumps or RJs back to RA). An in-control
-   player can hold a staggered RA/YA cycle, but synced timers or a contest on
-   the climb back force a real choice.
+   **8.2–9.9 s** walk-only on the two walk-connected maps (`dapak12`, `ztndm3`)
+   and **6.3–9.5 s** best-with-RJ across all five maps (`5.6 s` via `naked4`
+   `YA2`), with steep drop-versus-climb asymmetry (`ztndm3` `3.5s` down vs.
+   `6.5s` walk / `4.2s` w/ 1 RJ back up; `dapak12` `1.8s` down vs. `6.4s` walk /
+   `4.5s` w/ 1 RJ back up; `aerowalk`, `naked3`, and `naked4` requiring gap
+   jumps or RJs back to RA). An in-control player can hold a staggered RA/YA
+   cycle, but synced timers or a contest on the climb back force a real choice.
 2. **3-item lockouts are structurally fragile:** sweeping `RA + YA + MH` takes
-   **~8.6–12.0 s** of pure transit (~43–60% of a 20 s armor cycle, plus 1–2 RJ
-   hops / 40–80 HP on four of five maps). Paired with MH's floating decay
-   clock, one player cannot passively park on all three majors without giving
-   the opponent an opening.
+   **8.6–12.0 s** best-with-RJ across all five maps (1–2 RJ hops / 40–80 HP;
+   only `ztndm3` has a walk-only 3-item loop in the model, at **10.5 s**).
+   Paired with MH's floating decay clock, one player cannot passively park on
+   all three majors without giving the opponent an opening.
 3. **1,000u pickup hearing range splits acoustic hubs from quiet wings:** stock
    QuakeWorld pickup sounds (`ATTN_NORM`) are multicast to clients in the
    server's **PHS** (Potentially Hearable Set) and attenuate linearly to zero
