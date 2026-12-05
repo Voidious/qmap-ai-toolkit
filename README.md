@@ -4,7 +4,7 @@
 
 > [!IMPORTANT]
 > **AI agents building a Quake map with this toolkit: read [`GUIDE.md`](GUIDE.md) first.**
-> Read **Section 3** (designing fresh skeletons, *Design for height*, item economy, CTF route structure, and sizing by travel distance) before designing anything, and **Section 9** (36 hard-won gotchas) before texturing or running a visual pass.
+> Read **Section 3** (designing fresh skeletons, *Design for height*, item economy, interactive rhythm & sound cues, water & lava, CTF route structure, and sizing by travel distance) before designing anything, and **Section 9** (36 hard-won gotchas) before texturing or running a visual pass.
 
 ---
 
