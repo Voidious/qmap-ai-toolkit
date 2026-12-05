@@ -42,21 +42,28 @@ Main JSON fields:
   `nearby_touch_stance`, or `unresolved`. A missing stance is not proof that a
   classic-map item is unavailable to a real player.
 - `pairs`: **directed** RL/LG/armor/MH/powerup routes. `model_cost` is the
-  existing graph's cost: horizontal movement plus jump/gap costs and fixed
-  teleporter/pad links. It is not exact physical distance or seconds. Ascent,
-  descent, edge kinds and ratio to map travel median retain context. `--paths`
-  adds stance coordinates for inspecting the actual modeled route.
+  existing graph's cost: horizontal movement plus jump/gap costs, lift rides,
+  swim-out edges, and fixed teleporter/pad links. `est_walk_s` divides
+  `model_cost` by stock QuakeWorld walk speed (`320 u/s`) for a rough walking
+  transit estimate (bunnyhopping at `~450–500 u/s` is ~1.4–1.6× faster on flat
+  runs; this is still a model estimate, not demo-timed play). Ascent, descent,
+  edge kinds and ratio to map travel median retain context. `--paths` adds
+  stance coordinates for inspecting the actual modeled route.
 - `world_eye_los`: world-BSP rays at the projected standing eye positions. It
   is not a complete projectile/splash or moving-door/func_wall visibility test.
 - `nearest_matching_weapon`: nearest matching gun **to** an ammo cache by
   directed model cost. Shells can also support the spawn shotgun; not every
   distant reserve needs an SSG beside it.
 - `rl_lg_resource_groups`: each RL + LG + armor/MH trio. Minimum visit cost
-  considers all orders, and cycle cost considers return to the start. These
+  considers all orders, and cycle cost considers return to the start (both also
+  reported as `minimum_visit_walk_s` and `cycle_walk_s` at `320 u/s`). These
   visit locations, not necessarily three simultaneously available pickups.
   Common-eye counts sample up to 256 reachable stances, seed 7, with a 1,200-unit
   three-dimensional radius to each target. Zero means no sampled common view,
   not no possible control position. An unresolved target gives `null`, not 0.
+- CLI text output also summarizes directed major-resource (`RA`/`YA`/`MH`)
+  transit legs, two-item round-trip cycles, and straight-line 3D separation
+  against QuakeWorld's `1,000u` (`ATTN_NORM`) pickup sound hearing clip.
 - `geometry_profile`: the input map's geometry/travel context, excluding old
   item-route measures that would become misleading after a hypothetical move.
 

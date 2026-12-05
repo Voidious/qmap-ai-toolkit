@@ -111,6 +111,70 @@ client inspection. All raw pickups remain in inventory; unsupported costs and
 common-eye results are null. No universal reference ranges are derived by
 silently replacing these unknowns with zero or Euclidean distance.
 
+Running `qmap/itemprofile.py --rj` on the same five SHA256-matched BSPs resolves
+**every** walk-unresolved major pickup above (`naked3` RA1/MH1, `naked4` RA1,
+`dapak12` MH1/QUAD1, `ztndm3` H251/QUAD1, plus the climb back onto `aerowalk`
+RA1); only `dapak12`'s deep supply stash stays unresolved.
+
+## Duel respawn timing, cycling geometry, and sound range (5 classics)
+
+To relate spatial spacing to QuakeWorld's live clocks — **20 s** armor (`RA`,
+`YA`, `GA`) and ordinary health (`H15`, `H25`), **30 s** weapons and ammo
+(`dmm1`), and **MH** floating **20 s after** the picker's overstack decays back
+to 100 HP — the table below converts directed `itemprofile.py --rj` routes on
+the five duel classics (`dapak12` is the same 36-item layout as `ztndm6`, *The
+Vomitorium*) into estimated transit seconds at stock walking speed (`320 u/s`;
+typical QW bunnyhop `~450–500 u/s` runs ~1.4–1.6× faster on flat corridors).
+For RJ-unlocked legs, physical time strips the synthetic `40 HP × 4u` health
+weight and lists the RJ hop count explicitly:
+
+| Map | `RA → YA` / `YA → RA` | `RA ↔ YA` cycle | `RA ↔ MH` cycle | Best 3-item `RA/YA/MH` cycle | `RA ↔ YA` / `RA ↔ MH` 3D (≤1,000u audible) |
+| --- | --- | --- | --- | --- | --- |
+| aerowalk | 3.2s / 5.4s *(1 RJ)* | 8.6s *(1 RJ)* | 6.0s *(1 RJ)* | 8.6s *(1 RJ)* | 1,077u *(silent)* / 721u *(audible)* |
+| ztndm3 | 3.5s / 6.5s *(4.2s w/ 1 RJ)* | 9.9s walk *(6.6s bhop)* | 4.4s walk *(2.9s bhop)* | 10.5s walk *(7.0s bhop)* | 839u *(audible)* / 453u *(audible)* |
+| dapak12 | 1.8s / 6.4s *(4.5s w/ 1 RJ)* | 8.2s walk *(5.5s bhop)* | 10.3s *(2 RJ)* | 10.6s *(2 RJ)* | 856u *(audible)* / 1,290u *(silent)* |
+| naked3 | 2.5s / 4.0s *(2 RJ)* | 6.5s *(2 RJ)* | 6.0s *(2 RJ)* | 8.6s *(2 RJ)* | 792u *(audible)* / 260u *(audible)* |
+| naked4 | 4.3s / 5.2s *(2 RJ)* *(YA2: 2.6s/3.0s, 1 RJ)* | 9.5s *(2 RJ)* *(YA2: 5.6s, 1 RJ)* | 10.4s *(2 RJ)* | 11.3s *(2 RJ, YA2)* / 12.0s *(2 RJ, YA1)* | 831u *(audible)* *(YA2 1,728u silent)* / 1,353u *(silent)* |
+
+With `--rj` resolving the previously unknown perches, the **resource → nearest
+RL / LG** table also completes for the four missing rows: `dapak12` MH → RL
+`1,095u` (`2.9s`, 1 RJ) / LG `893u` (`2.8s`, 0 RJ); `naked3` RA → RL `660u`
+(`1.6s`, 1 RJ) / LG `775u` (`2.4s`, 0 RJ) and MH → RL `160u` (`0.5s`, 0 RJ) /
+LG `788u` (`2.5s`, 0 RJ); `naked4` RA → RL `215u` (`0.7s`, 0 RJ) / LG `1,035u`
+(`3.2s`, 0 RJ).
+
+Four gameplay patterns stand out across all five duel classics:
+
+1. **2-item armor cycling is earned, not free:** `RA ↔ YA` round-trips take
+   **~6.5–9.9 s** walking/RJ (~33–50% of the 20 s armor clock; ~5.5–6.6 s
+   bunnyhopping), with steep drop-versus-climb asymmetry (`ztndm3` `3.5s` down
+   vs. `6.5s` back up; `dapak12` `1.8s` down vs. `6.4s` back up; `aerowalk`,
+   `naked3`, and `naked4` requiring gap jumps or RJs back to RA). An in-control
+   player can hold a staggered RA/YA cycle, but synced timers or a contest on
+   the climb back force a real choice.
+2. **3-item lockouts are structurally fragile:** sweeping `RA + YA + MH` takes
+   **~8.6–12.0 s** of pure transit (~43–60% of a 20 s armor cycle, plus 1–2 RJ
+   hops / 40–80 HP on four of five maps). Paired with MH's floating decay
+   clock, one player cannot passively park on all three majors without giving
+   the opponent an opening.
+3. **1,000u pickup hearing range splits acoustic hubs from quiet wings:** stock
+   QuakeWorld pickup sounds (`ATTN_NORM`) clip linearly to zero at **1,000u in
+   3D regardless of walls**. Three maps deliberately push one major pair beyond
+   `1,000u` while placing a third major in earshot of both (`aerowalk` RA↔YA
+   `1,077u` silent while MH hears RA `721u` and YA `416u`; `dapak12` RA↔MH
+   `1,290u` silent while YA hears RA `856u` and MH `537u`; `naked4` RA silent
+   from MH `1,353u` and YA2 `1,728u` while MH hears YA1 `711u` and YA2 `989u`).
+   Meanwhile `ztndm3` and `naked3` keep all three majors mutually audible. On
+   **all five maps**, 100% of minor pickups (`H15`/`H25`/ammo, median `328–473u`
+   to nearest major) lie within `1,000u` of at least one major — making every
+   minor pickup a real stealth-versus-supply tradeoff.
+4. **Minor supplies live in compact pockets, not open-floor confetti:** across
+   the five maps, **103 of 123 (~84%)** minor pickups (`H15`/`H25`/ammo) sit in
+   2–5-item caches (`2×H25`, `2×rockets`, `2×cells`, `3×H15` hallway runs, or
+   health+ammo alcove pairs) grouped into just **10–15 distinct pockets per
+   map**, leaving main duel arenas uncluttered while giving corners, side
+   alcoves, and transit bends a clear purpose.
+
 ## Larger QuakeWorld reference maps
 
 Running the same `qmap/itemprofile.py` pipeline on ten well-regarded larger QW maps (six custom
@@ -133,7 +197,9 @@ embedded inventory and trio-control picture beyond compact duel maps:
 Two patterns stand out alongside the five compact classics:
 1. **Zero common-eye trio control holds at every scale:** every single supported RL + LG +
    armor/MH trio across `spinev2`, `skull`, `ultrav`, `dm3`, `cmt3`, and `e2m2tdm` (38 trios across
-   six maps, matching `aerowalk`, `ztndm3`, and `dapak12`) has **0 / 256 common-eye samples**.
+   six maps) has **0 / 256 common-eye samples**, matching all supported `RL + LG + RA/MH` trios on
+   the five compact classics (only `RL1 + LG1 + YA1` on `ztndm3` at `7 / 256` and `naked4` at
+   `4 / 256` show small slivers).
 2. **4v4 TDM scales into powerups and recovery, not extra RLs:** whereas the custom multi-player
    maps carry 2–3 RLs, the four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`, `e1m2`) all
    keep **1 RL** and **2–3 armors**, shifting supply into 1–3 MHs, Quad/Pent/Ring, and substantial
@@ -148,6 +214,12 @@ python3 qmap/itemprofile.py \
   /your/maps/aerowalk.bsp /your/maps/ztndm3.bsp /your/maps/dapak12.bsp \
   /your/maps/naked3.bsp /your/maps/naked4.bsp \
   --json gallery/items/reference.json --png-dir gallery/items
+
+# With rocket-jump routing to resolve RJ/gap-gated major perches and full 5-map timing cycles:
+python3 qmap/itemprofile.py \
+  /your/maps/aerowalk.bsp /your/maps/ztndm3.bsp /your/maps/dapak12.bsp \
+  /your/maps/naked3.bsp /your/maps/naked4.bsp \
+  --rj --json /tmp/duel_items_rj.json
 ```
 
 Requires the same NumPy/numba stack as vprofile, plus matplotlib for figures.

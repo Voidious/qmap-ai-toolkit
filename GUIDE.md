@@ -322,6 +322,19 @@ exits away from spawn bodies and give arrivals room to accelerate. Do not silenc
 or stack competing noises until the useful cue becomes unreadable. Stock platform dwell is
 three seconds; changing a key named `wait` does not change that stock QW behavior.
 
+**Pickup sound cues work the same way.** In stock QuakeWorld, item pickups (`ATTN_NORM` — armor
+clanks, health/MH pulses, weapon and ammo clicks) attenuate linearly to silence at **`~1,000`
+units in 3D straight through walls**. Treat pickups as acoustic beacons as well as resources:
+* Placing small health, ammo, or GA along common approach lanes creates a deliberate stealth
+  versus resupply choice — an out-of-control player must decide whether grabbing 25 HP or rockets
+  is worth broadcasting their exact wing.
+* Spacing major resources just inside versus just outside `1,000u` sets who can hear whom without
+  leaving post: in the five duel classics ([`gallery/items/README.md`](gallery/items/README.md)),
+  `aerowalk` puts `RA↔YA` just outside earshot (`1,077u`) while `MH` hears both (`721u` / `416u`),
+  and `dapak12` puts `RA↔MH` silent (`1,290u`) while `YA` hears both (`856u` / `537u`), whereas
+  `ztndm3` keeps all three mutually audible (`453–841u`). Across all five maps, every minor pickup
+  sits within `1,000u` of at least one major resource.
+
 ### Water and lava (rare and purposeful)
 
 Water and lava should stay **rare and purposeful** — reach for them when they strengthen a clear
@@ -486,13 +499,38 @@ and section rather than chasing height statistics in the abstract.
 shows Strata's two slabs at a glance. If every section looks like a layer cake, the routes will run
 along the layers.
 
-### Item economy and relative placement (v3.4)
+### Item economy and relative placement
 
-For TDM/FFA, design a resource circuit, not a scatter of pickups. Mark RL, LG,
+For duel, TDM, and FFA, design a resource circuit, not a scatter of pickups. Mark RL, LG,
 each armor, MH and powerups in plan **and section** before small supplies. Give
 each a role: premium control, an alternate strong weapon, lower-tier recovery,
 an exposed commitment, or an interceptable timing route. CA's mod may suppress
 items, so resource incentives cannot repair its physical circulation.
+
+**Respawn timing and cycling geometry.** Every major item sits on a real QuakeWorld clock —
+**20 s** for armor (`RA`, `YA`, `GA`) and ordinary health (`H15`, `H25`), **30 s** for weapons
+and ammo in `dmm1` (weapon-stay `dmm3` changes gun scarcity, not armor/health clocks), **floating
+20 s after decay back to 100 HP** for Megahealth (`MH`), and **60 s / 300 s** for Quad / Pent &
+Ring. Judge spacing in **transit seconds** (`model_cost / 320` walking; typical QW bunnyhop at
+`~450–500 u/s` runs ~1.4–1.6× faster on flat runs) against those timers, not abstract units:
+* **Five duel classics (`aerowalk`, `ztndm3`, `dapak12`/`ztndm6`, `naked3`, `naked4`):** full
+  `itemprofile.py --rj` timing matrices in [`gallery/items/README.md`](gallery/items/README.md)
+  show one-way major-to-major legs at **`~1.2–6.5 s`** walking (`~0.8–4.3 s` bhop), **2-item
+  `RA↔YA` round-trips at `~6.5–9.9 s`** (~33–50% of the 20 s armor clock), and **3-item
+  `RA↔YA↔MH` cycles at `~8.6–12.0 s`** (~43–60% of the 20 s clock, plus 1–2 RJ hops / 40–80 HP on
+  four of five maps).
+* **Use drop-versus-climb asymmetry to earn control and break 3-item lockouts.** On `ztndm3`
+  (`RA→YA` `3.5 s` vs. `YA→RA` `6.5 s`) and `dapak12` (`1.8 s` vs. `6.4 s`), dropping away from
+  RA is fast while climbing back is slow or costs a rocket jump (`aerowalk`, `naked3`, `naked4`).
+  That makes a staggered 2-item cycle holdable under pressure while keeping synced timers and
+  3-item sweeps contestable. Packing RA + YA + MH into a symmetric `< 4 s` loop lets one player
+  lock out the map passively; pushing two armors `> 10 s` one-way apart eats the whole 20 s cycle
+  and stalls duel into passive side-trading.
+* **Match the timing game to the mode.** **Duel** revolves around the 20 s RA/YA clock, floating
+  MH overstack, and 30 s RL/LG denial (the five duel classics all carry 2 RLs + 1 LG + 3–4 armors).
+  **4v4 TDM** hinges on scarce guns (1 RL + 1 LG on `dm3`/`cmt3`/`e2m2tdm`), 60 s/300 s powerups,
+  and deep recovery pockets. **FFA** needs tighter overlapping recovery and mid-tier weapon loops
+  so spawning players stay active without letting one room snowball.
 
 **Read clusters, not just pairs.** RL near RA can be intentional; adding the
 only LG to the same easily controlled fight can remove the other team's strong
@@ -515,27 +553,41 @@ armor absorption, weapon pickup ammo, backpacks, and configured respawn rules ar
 interchangeable — never multiply a duel map's inventory by floor area or player count.
 
 **What holds across all reference sizes for trio control:** on every map with supported RL + LG +
-armor/MH trios across both the compact survey (`aerowalk`, `ztndm3`, `dapak12`) and the larger
-survey (`spinev2`, `skull`, `ultrav`, `dm3`, `cmt3`, `e2m2tdm`), `itemprofile.py` measures **0 /
-256 common-eye samples** — no single sampled standing position can lock down both strong weapons
-plus a major armor or Megahealth. (On maps like `cmt4`, `schloss`, `bravado`, and `e1m2`, one or
-more endpoints are unresolved in the walk+jump model and stay reported as unknown rather than 0.)
+RA/MH trios across both the compact survey (`aerowalk`, `ztndm3`, `dapak12`, `naked4` MH) and the
+larger survey (`spinev2`, `skull`, `ultrav`, `dm3`, `cmt3`, `e2m2tdm`), `itemprofile.py` measures
+**0 / 256 common-eye samples** — no single sampled standing position can lock down both strong
+weapons plus RA or Megahealth (even on `RL + LG + YA`, only tiny slivers exist: `7 / 256` on
+`ztndm3` and `4 / 256` on `naked4`). (On maps like `cmt4`, `schloss`, `bravado`, and `e1m2`, one
+or more endpoints are unresolved in the walk+lift model and stay reported as unknown rather than 0.)
 
-**Give small supplies a reason.** In our group's TDM demos, spawn and mid-tier weapons (SG, SSG,
-SNG) account for ~36% of kills and combat distance shrinks ~80–100 units compared to CA (195–216u
-vs 291u) as teams fight over item pockets and recovery routes. Some ammo belongs near its gun;
-some belongs on an alternate route to sustain a carrier's or out-of-control team's rotation. Paired
-modest health and shell/nail caches away from RL/RA hot zones give trailing players a real recovery
-loop. A dead-end reward should justify the commitment, but do not answer every quiet corner with
-another premium item or bundle every useful resource in one safe spot.
+**Minor-item spatial craft: corners, dead ends, and transit lanes.** In our group's TDM demos,
+spawn and mid-tier weapons (SG, SSG, SNG) account for ~36% of kills and combat distance shrinks
+~80–100 units compared to CA (195–216u vs 291u) as teams fight over item pockets and recovery
+routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than uniform scatter:
+* **Give dead ends and quiet corners a real commitment reward.** Tucking a paired health/ammo
+  cache (`2×H25`, `H25 + rockets/cells`, or `GA`) into a side alcove turns an otherwise dead
+  corner into a meaningful risk-reward dip (and both `check.py` and `vprofile.py --check` already
+  exempt item-holding alcoves from `BLIND POCKET` warnings). Do not answer every quiet corner with
+  another premium item or bundle every useful resource in one safe spot.
+* **Pace bare transit stretches without cluttering fight arenas.** Across the five duel classics,
+  **103 of 123 (~84%)** minor pickups live in compact 2–5-item caches (`10–15` distinct supply
+  pockets per map, like `aerowalk`'s `2×H25`/`2×cells`/`2×rockets` alcoves or `ztndm3`'s `3×H15`
+  corridor run), with only a few single boxes pacing longer empty hallways. Keep open duel/combat
+  floors clean so players don't accidentally burn health or clip into unwanted pickups mid-fight;
+  place trail pickups along connectors where they break visual emptiness and create clear audio
+  cues.
+* **Split local weapon ammo from rotation reserves.** Some ammo belongs beside its gun; some
+  belongs along alternate routes paired with modest health so an out-of-control player or carrier
+  has a real recovery loop away from RL/RA hot zones.
 
-Use `qmap/itemprofile.py map.bsp --json items.json --png-dir figures` for
-inventories, directed matrices and diagnostic trios. `--inventory-only` is fast;
-`--move LG1=x,y,floor` compares a hypothetical placement without editing a BSP.
-See [`qmap/ITEMS.md`](qmap/ITEMS.md) and the evidence in
-[`gallery/items/README.md`](gallery/items/README.md). Unknown routes stay unknown;
-a sampled eye ray is not a promise about splash, all vantages, or real movement.
-No single distance or diagnostic score establishes good balance.
+Use `qmap/itemprofile.py map.bsp --json items.json --png-dir figures` (add `--rj` to resolve
+gap/RJ-gated perches and measure rocket-jump shortcut deltas) for inventories, directed matrices,
+estimated walk seconds (`est_walk_s = model_cost / 320`), major-resource transit & `1,000u`
+sound-range summaries, and diagnostic trios. `--inventory-only` is fast; `--move LG1=x,y,floor`
+compares a hypothetical placement without editing a BSP. See [`qmap/ITEMS.md`](qmap/ITEMS.md) and
+the evidence in [`gallery/items/README.md`](gallery/items/README.md). Unknown routes stay unknown;
+a sampled eye ray is not a promise about splash, all vantages, or real movement. No single
+distance or diagnostic score establishes good balance.
 
 After an item pass, re-run the full generator/compiled collision checks and
 spawn margins, inspect the updated plan/sections, and verify live item settling
