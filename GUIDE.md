@@ -569,7 +569,7 @@ larger survey (`spinev2`, `skull`, `ultrav`, `dm3`, `cmt3`, `e2m2tdm`), `itempro
 **0 / 256 common-eye samples** — no single sampled standing position can lock down both strong
 weapons plus RA or Megahealth (even on `RL + LG + YA`, only tiny slivers exist: `7 / 256` on
 `ztndm3` and `4 / 256` on `naked4`). (On maps like `cmt4`, `schloss`, `bravado`, and `e1m2`, one
-or more endpoints are unresolved in the walk+lift model and stay reported as unknown rather than 0.)
+or more endpoints are unresolved in the walk+jump+lift model and stay reported as unknown rather than 0.)
 
 **Minor-item spatial craft: corners, dead ends, and transit lanes.** In our group's TDM demos,
 spawn and mid-tier weapons (SG, SSG, SNG) account for ~36% of kills and combat distance shrinks

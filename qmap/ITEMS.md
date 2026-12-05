@@ -43,8 +43,9 @@ Main JSON fields:
   classic-map item is unavailable to a real player.
 - `pairs`: **directed** RL/LG/armor/MH/powerup routes. `model_cost` is the
   existing graph's cost: horizontal movement plus jump/gap costs, lift rides,
-  swim-out edges, and fixed teleporter/pad links. `est_walk_s` divides
-  `model_cost` by stock QuakeWorld walk speed (`320 u/s`) for a rough walking
+  swim-out edges, and fixed teleporter/pad links. `est_walk_s` divides the full
+  `model_cost` — including jump/gap penalties and fixed teleporter/pad link
+  costs — by stock QuakeWorld walk speed (`320 u/s`) for a rough walking
   transit estimate (bunnyhopping at `~450–500 u/s` is ~1.4–1.6× faster on flat
   runs; this is still a model estimate, not demo-timed play). Ascent, descent,
   edge kinds and ratio to map travel median retain context. `--paths` adds
@@ -90,7 +91,7 @@ python3 qmap/itemprofile.py /path/to/map.bsp --rj --rj-health-cost 0 --json plac
 Passing `--rj` builds a hull-1 ceiling-checked rocket-jump graph (up to
 `--rj-max-z`, default `240`u, and `--rj-max-horiz`, default `192`u, with
 configurable `--rj-time-cost`, `--rj-health-cost`, and `--rj-health-weight`;
-set `--rj-health-cost 0` for Clan Arena) **alongside** the default walk+lift
+set `--rj-health-cost 0` for Clan Arena) **alongside** the default walk+jump+lift
 graph:
 
 - `pairs[*].rj`: directed RJ route cost, `rj_hops`, `rj_health_cost`,
@@ -100,7 +101,7 @@ graph:
   savings, `rj_only_items` (pickups resolved via `rj_projection` on RJ-only
   perches), and `top_shortcuts`.
 - `rl_lg_resource_groups[*]`: adds `rj_minimum_visit_cost`, `rj_cycle_cost`,
-  and `rj_visit_savings` alongside walk+lift trio costs.
+  and `rj_visit_savings` alongside walk+jump+lift trio costs.
 - `geometry_profile.high_ground_counterability`: high-ground platform
   classification (`walk`, `walk+rj`, `rj_only`, `none`) and paired
   control-inversion speed from `vprofile.py --rj`.
