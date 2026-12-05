@@ -556,17 +556,17 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
             p = pathlib.Path(tmp) / 'timing.bsp'
             # Narrow long hall (x=0..1280, y=0..192) keeps node count small (~850) while exercising
             # all three 1000u sound bands: RA1<->YA1 (544u, within), RA1<->MH1 (1089u, near clip),
-            # and RA1<->YA2 (1166u, beyond; also on an isolated z=320 perch, walk-unresolved).
+            # and RA1<->YA2 (1132u, beyond; on a z=160 perch -> walk-unresolved, 1-RJ reachable).
             _write_synthetic_bsp(
                 p,
-                room=(0.0, 0.0, 0.0, 1280.0, 192.0, 448.0),
-                world_boxes=[(1152.0, 0.0, 0.0, 1280.0, 96.0, 320.0)],
+                room=(0.0, 0.0, 0.0, 1280.0, 192.0, 384.0),
+                world_boxes=[(1152.0, 0.0, 0.0, 1280.0, 96.0, 160.0)],
                 spawns=[(96, 96, 24)],
                 items=[
                     ('item_armorInv', 96, 96, 8),          # RA1
                     ('item_armor2', 640, 96, 8),           # YA1 (544u from RA1 -> within 1000u)
                     ('item_health', 1168, 128, 8, 2),      # MH1 (center 1184,144; 1089u from RA1 -> near 1000u clip)
-                    ('item_armor2', 1216, 48, 328),        # YA2 on high perch (1166u -> beyond 1000u; walk-unresolved)
+                    ('item_armor2', 1216, 48, 168),        # YA2 on z=160 perch (1132u -> beyond 1000u; RJ-only)
                     ('weapon_rocketlauncher', 352, 96, 8),
                     ('weapon_lightning', 896, 96, 8),
                 ],
@@ -596,7 +596,30 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
             self.assertRegex(out, r'RA1 <-> YA1:.*walk cycle.*\(within 1000u\)')
             self.assertRegex(out, r'RA1 <-> MH1:.*walk cycle.*\(near 1000u clip\)')
             self.assertRegex(out, r'RA1 <-> YA2:.*\(beyond 1000u\)')
+            self.assertRegex(out, r'3-item cycle \(RA1/YA1/MH1\): walk \d+ \(~\d+\.\ds,')
+            self.assertRegex(out, r'3-item cycle \(RA1/YA2/MH1\): walk None')
             self.assertRegex(out, r'RA1 -> nearest RL/LG: RL: \d+ \(~\d+\.\ds\), LG: \d+ \(~\d+\.\ds\)')
+
+            # Also verify --rj branch: HP-penalty subtraction on 1-RJ climb, 'via RJ stance' on 0-RJ drop,
+            # 2-item and 3-item RJ cycles, and updated --rj unresolved pickup stances line.
+            rep_rj = itemprofile.analyze(itemprofile.prepare(p, rj=True))
+            cfg = rep_rj['rj_shortcuts']['rj_config']
+            hp_pen = cfg['health_cost'] * cfg['health_weight']
+            rj_ra_ya2 = next(pr for pr in rep_rj['pairs'] if pr['from_id'] == 'RA1' and pr['to_id'] == 'YA2')['rj']
+            rj_ya2_ra = next(pr for pr in rep_rj['pairs'] if pr['from_id'] == 'YA2' and pr['to_id'] == 'RA1')['rj']
+            self.assertGreaterEqual(rj_ra_ya2['rj_hops'], 1)
+            self.assertEqual(rj_ya2_ra['rj_hops'], 0)
+            phys_up = max(0.0, rj_ra_ya2['model_cost'] - rj_ra_ya2['rj_hops'] * hp_pen)
+            phys_dn = rj_ya2_ra['model_cost']
+            buf_rj = io.StringIO()
+            with redirect_stdout(buf_rj):
+                itemprofile.print_report(rep_rj)
+            out_rj = buf_rj.getvalue()
+            self.assertIn(f"{round(phys_up)} (~{phys_up / vprofile.WALK_SPEED:.1f}s, {rj_ra_ya2['rj_hops']}RJ)", out_rj)
+            self.assertIn(f"{round(phys_dn)} (~{phys_dn / vprofile.WALK_SPEED:.1f}s, via RJ stance)", out_rj)
+            self.assertIn(f"RJ cycle {round(phys_up + phys_dn)} (~{(phys_up + phys_dn) / vprofile.WALK_SPEED:.1f}s, {rj_ra_ya2['rj_hops']}RJ)", out_rj)
+            self.assertRegex(out_rj, r'3-item cycle \(RA1/YA2/MH1\): walk None, RJ \d+ \(~\d+\.\ds, \d+RJ,')
+            self.assertIn("unresolved pickup stances: walk ['YA2'], --rj []", out_rj)
 
 
 if __name__ == '__main__':

@@ -231,7 +231,7 @@ python3 qmap/itemprofile.py \
   /your/maps/naked3.bsp /your/maps/naked4.bsp \
   --json gallery/items/reference.json --png-dir gallery/items
 
-# With rocket-jump routing to resolve RJ/gap-gated major perches and full 5-map timing cycles:
+# With rocket-jump routing (CLI stdout prints all walk/RJ 2-item & 3-item cycles and 3D clip bands):
 python3 qmap/itemprofile.py \
   /your/maps/aerowalk.bsp /your/maps/ztndm3.bsp /your/maps/dapak12.bsp \
   /your/maps/naked3.bsp /your/maps/naked4.bsp \

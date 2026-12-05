@@ -443,6 +443,31 @@ def _sound_band(distance_3d):
     return f"beyond {SOUND_HEAR_DIST:g}u"
 
 
+def _rj_phys_cost(pair, hp_pen):
+    rj = pair.get('rj') or {}
+    rc = rj.get('model_cost')
+    if rc is None:
+        return None, 0
+    hops = int(rj.get('rj_hops', 0))
+    return max(0.0, rc - hops * hp_pen), hops
+
+
+def _format_major_leg(pair, hp_pen):
+    """Format a directed major-resource leg; return (label, walk_cost, best_phys_cost, best_hops)."""
+    wc = pair.get('model_cost')
+    rc_phys, hops = _rj_phys_cost(pair, hp_pen)
+    if wc is not None:
+        if rc_phys is not None and hops > 0 and rc_phys < wc - 1e-6:
+            return (f"{round(wc)} (~{wc / WALK_SPEED:.1f}s; {rc_phys / WALK_SPEED:.1f}s w/ {hops}RJ)",
+                    wc, rc_phys, hops)
+        return f"{round(wc)} (~{wc / WALK_SPEED:.1f}s)", wc, wc, 0
+    if rc_phys is not None:
+        if hops > 0:
+            return f"{round(rc_phys)} (~{rc_phys / WALK_SPEED:.1f}s, {hops}RJ)", None, rc_phys, hops
+        return f"{round(rc_phys)} (~{rc_phys / WALK_SPEED:.1f}s, via RJ stance)", None, rc_phys, 0
+    return 'None', None, None, 0
+
+
 def print_report(report):
     print(f"{report['map']}{' (hypothetical)' if report['hypothetical'] else ''}: {report['supply']['counts']}")
     print(f"  regular health {report['supply']['regular_health']}; standard loose ammo {report['supply']['loose_ammo']}")
@@ -466,8 +491,9 @@ def print_report(report):
                 parts.append(f"{weapon}: None")
         print(f"  {item['id']} -> nearest RL/LG: {', '.join(parts)}; {item['projection']['status']}")
     majors = [item for item in report['items'] if item['kind'] in MAJOR_RESOURCES]
+    rjs = report.get('rj_shortcuts')
     if len(majors) >= 2:
-        rj_cfg = (report.get('rj_shortcuts') or {}).get('rj_config') or {}
+        rj_cfg = (rjs or {}).get('rj_config') or {}
         hp_pen = float(rj_cfg.get('health_cost', 0.0)) * float(rj_cfg.get('health_weight', 0.0))
         print(f"  major resource transit (est. walk s at {WALK_SPEED:g} u/s; 3D vs {SOUND_HEAR_DIST:g}u ATTN_NORM clip, PHS-gated):")
         for first, second in itertools.combinations(majors, 2):
@@ -480,24 +506,63 @@ def print_report(report):
             else:
                 d3 = round(d3)
             band = _sound_band(d3)
-
-            def _leg(pair):
-                wc = pair.get('model_cost')
-                if wc is not None:
-                    return f"{round(wc)} (~{wc / WALK_SPEED:.1f}s)", wc
-                rj = pair.get('rj') or {}
-                rc = rj.get('model_cost')
-                if rc is not None:
-                    hops = rj.get('rj_hops', 0)
-                    phys = max(0.0, rc - hops * hp_pen)
-                    return f"RJ {round(rc)} (~{phys / WALK_SPEED:.1f}s, {hops}RJ)", None
-                return 'None', None
-
-            s_ab, w_ab = _leg(p_ab)
-            s_ba, w_ba = _leg(p_ba)
-            cyc = f", walk cycle {round(w_ab + w_ba)} (~{(w_ab + w_ba) / WALK_SPEED:.1f}s)" if (w_ab is not None and w_ba is not None) else ''
+            s_ab, w_ab, b_ab, h_ab = _format_major_leg(p_ab, hp_pen)
+            s_ba, w_ba, b_ba, h_ba = _format_major_leg(p_ba, hp_pen)
+            cyc_parts = []
+            if w_ab is not None and w_ba is not None:
+                w_cyc = w_ab + w_ba
+                cyc_parts.append(f"walk cycle {round(w_cyc)} (~{w_cyc / WALK_SPEED:.1f}s)")
+            if rjs and b_ab is not None and b_ba is not None:
+                b_cyc = b_ab + b_ba
+                b_hops = h_ab + h_ba
+                if w_ab is None or w_ba is None or b_cyc < (w_ab + w_ba) - 1e-6:
+                    hop_note = f", {b_hops}RJ" if b_hops > 0 else ", via RJ stance"
+                    cyc_parts.append(f"RJ cycle {round(b_cyc)} (~{b_cyc / WALK_SPEED:.1f}s{hop_note})")
+            cyc = (', ' + ', '.join(cyc_parts)) if cyc_parts else ''
             print(f"    {first['id']} <-> {second['id']}: -> {s_ab} | <- {s_ba}{cyc}; 3D {d3}u ({band})")
-    print(f"  unresolved pickup stances: {report['unresolved_stances']} (model limits, not proof of unavailable items)")
+        ras = [item['id'] for item in majors if item['kind'] == 'RA']
+        yas = [item['id'] for item in majors if item['kind'] == 'YA']
+        mhs = [item['id'] for item in majors if item['kind'] == 'MH']
+        for ra_id, ya_id, mh_id in itertools.product(ras, yas, mhs):
+            w_best = None
+            r_best = None
+            for order in itertools.permutations((ra_id, ya_id, mh_id)):
+                legs = [pair_map.get((order[i], order[(i + 1) % 3]), {}) for i in range(3)]
+                w_costs = [leg.get('model_cost') for leg in legs]
+                if all(c is not None for c in w_costs):
+                    total = sum(w_costs)
+                    if w_best is None or total < w_best[0]:
+                        w_best = (total, order)
+                if rjs:
+                    r_legs = []
+                    for leg in legs:
+                        wc = leg.get('model_cost')
+                        rc_phys, hops = _rj_phys_cost(leg, hp_pen)
+                        if wc is not None and (rc_phys is None or rc_phys >= wc - 1e-6):
+                            r_legs.append((wc, 0))
+                        elif rc_phys is not None:
+                            r_legs.append((rc_phys, hops))
+                        else:
+                            r_legs = None
+                            break
+                    if r_legs is not None:
+                        total = sum(c for c, _ in r_legs)
+                        hops_sum = sum(h for _, h in r_legs)
+                        if r_best is None or total < r_best[0]:
+                            r_best = (total, hops_sum, order)
+            parts_3 = [f"walk {round(w_best[0])} (~{w_best[0] / WALK_SPEED:.1f}s, {'->'.join(w_best[1])})"
+                       if w_best is not None else "walk None"]
+            if rjs:
+                if r_best is not None:
+                    hop_note = f", {r_best[1]}RJ" if r_best[1] > 0 else ""
+                    parts_3.append(f"RJ {round(r_best[0])} (~{r_best[0] / WALK_SPEED:.1f}s{hop_note}, {'->'.join(r_best[2])})")
+                else:
+                    parts_3.append("RJ None")
+            print(f"    3-item cycle ({ra_id}/{ya_id}/{mh_id}): {', '.join(parts_3)}")
+    if rjs:
+        print(f"  unresolved pickup stances: walk {report['unresolved_stances']}, --rj {rjs['unresolved_stances_rj']} (model limits, not proof of unavailable items)")
+    else:
+        print(f"  unresolved pickup stances: {report['unresolved_stances']} (model limits, not proof of unavailable items)")
     print(f"  RL + LG + armor/MH location sweeps (model cost / est. walk s at {WALK_SPEED:g} u/s, not pickup timing or a balance grade):")
     for group in sorted(report['rl_lg_resource_groups'], key=lambda record: record['minimum_visit_cost'] if record['minimum_visit_cost'] is not None else float('inf'))[:6]:
         rj_note = ''
@@ -505,7 +570,6 @@ def print_report(report):
             sav = group.get('rj_visit_savings')
             rj_note = f", RJ visit {group['rj_minimum_visit_cost']}" + (f" (-{sav})" if sav else '')
         print(f"    {group['ids']}: visit {_fmt_walk_cost(group['minimum_visit_cost'])}, cycle {_fmt_walk_cost(group['cycle_cost'])}{rj_note}, common eyes {group['common_world_eye_samples']}/{group['tested_samples']}")
-    rjs = report.get('rj_shortcuts')
     if rjs:
         cfg = rjs['rj_config']
         print(f"  RJ shortcut deltas (max_z {cfg['max_z']:g}u, max_horiz {cfg['max_horiz']:g}u, +{cfg['time_cost_s']:g}s, {cfg['health_cost']:g} HP x {cfg['health_weight']:g}u): "

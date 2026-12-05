@@ -62,11 +62,13 @@ Main JSON fields:
   three-dimensional radius to each target. Zero means no sampled common view,
   not no possible control position. An unresolved target gives `null`, not 0.
 - CLI text output also summarizes directed major-resource (`RA`/`YA`/`MH`)
-  transit legs, two-item round-trip cycles, and item-to-item 3D separation as a
-  rough acoustic proxy against QuakeWorld's PHS-gated `1,000u` (`ATTN_NORM`)
-  linear clip (`within 1000u` `< 900u`, `near 1000u clip` `900–1,100u`,
-  `beyond 1000u` `> 1,100u`). Actual audibility depends on server PHS, linear
-  falloff, and player/listener origins rather than item centers.
+  transit legs, two-item and three-item (`RA`/`YA`/`MH`) round-trip cycles
+  (walk-only, plus best-with-RJ physical transit with the `health_cost ×
+  health_weight` penalty stripped when `--rj` is passed), and item-to-item 3D
+  separation as a rough acoustic proxy against QuakeWorld's PHS-gated `1,000u`
+  (`ATTN_NORM`) linear clip (`within 1000u` `< 900u`, `near 1000u clip`
+  `900–1,100u`, `beyond 1000u` `> 1,100u`). Actual audibility depends on server
+  PHS, linear falloff, and player/listener origins rather than item centers.
 - `geometry_profile`: the input map's geometry/travel context, excluding old
   item-route measures that would become misleading after a hypothetical move.
 
