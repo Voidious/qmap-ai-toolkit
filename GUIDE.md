@@ -766,12 +766,18 @@ Measure our new maps the same way once the group has played them.
     The across-wall centre snaps to **32 mod 64**, and the return value lists the actual
     centres. On X-facing walls that coordinate is Y, otherwise X. This aligns the curtain's
     left edge to ezQuake's world-coordinate liquid UVs; texture shifts do not repair them.
+    Leave `>= 80u` of solid wall depth behind `tele_recess()` (`64u` carved pocket + `>= 16u`
+    solid backing), `>= 48u` of solid lateral margin on both sides (measured from the snapped
+    `32 mod 64` centre), and `>= 16u` solid floor/ceiling seals; use `tele_gate()` on thin walls
+    where a 64u pocket won't fit (keeping `>= 16u` solid backing across its 96u frame width so it
+    cannot straddle a doorway or open corner).
     Source and destination floors must already exist. Leave a clear forward runway along `ang`
     (`>= 96u` center travel for the 32×32 player hull — i.e., front edge out to `112u` from the
     exit center — without hitting a wall/low ceiling or overhanging a `>= 48u` drop, accounting
     for QuakeWorld's `300 u/s` teleporter exit kick) and keep unblocked `>= 64u` drops at least
-    `48u` clear of the 32×32 exit bbox — `check.py` (`check_mechanics()`) verifies both on every
-    `teleporter()`, `tele_gate()`, and `tele_recess()`. Optional `height` (>=96, multiple of 16),
+    `48u` clear of the 32×32 exit bbox — `check.py` (`check_mechanics()`) verifies enclosure/backing
+    walls on fixtures plus exit runway and drop margins on every `teleporter()`, `tele_gate()`, and
+    `tele_recess()`. Optional `height` (>=96, multiple of 16),
     `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
@@ -1481,6 +1487,17 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     `sface` so they match adjoining walls, and keep coplanar vertical side faces on multi-member
     trusses and arch trim world-aligned rather than projecting per-rafter tilted UVs onto shared
     side planes (`texcheck.py` flags tilted coplanar seams immediately).
+36. **`tele_recess()` needs `>= 80u` solid wall depth and `>= 48u` lateral margin (`ca_viaduct_b1`).**
+    Because `tele_recess()` carves a 64u-deep pocket into `side` and snaps its across-wall centre
+    to `32 mod 64`, placing it against a thin wall or near an adjacent room/corridor can silently
+    punch through the back, jamb, floor, or ceiling into neighboring air with zero leaks — leaving
+    the `*warp` curtain and frame floating in an open wall cutaway. Leave at least `80u` of solid
+    wall depth behind the mounting wall (`64u` recess + `>= 16u` solid backing), `>= 48u` of solid
+    lateral margin on both sides after the `32 mod 64` snap, and `>= 16u` solid floor/ceiling seals;
+    on thin walls where a 64u pocket won't fit, use surface-mounted `tele_gate()` instead (which
+    still needs `>= 16u` of solid wall backing across its 96u frame width so it cannot straddle a
+    doorway or open corner). `check.py` (`check_mechanics()`) verifies `tele_recess()` enclosure
+    walls and `tele_gate()` backing walls on every build.
 
 ---
 

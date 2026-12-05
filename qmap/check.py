@@ -10,7 +10,7 @@
 - floating structural solids: mat=None or pillar components with an exposed air bottom neither grounded nor bridged to a wall
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
-- runtime mechanics: conservative swept storage, rider headroom, button stances and teleporter landings, exit runways and ledge-drop margins
+- runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure and gate backing walls, and teleporter landings, exit runways and ledge-drop margins
 """
 import itertools
 import json
@@ -771,9 +771,12 @@ def check_floating_solids(d):
 
 # ------------------------------------------------------------------ main check runner
 def check_mechanics(d):
-    """Conservative swept-box, rider headroom, activation and teleporter landing/exit checks.
+    """Conservative swept-box, rider headroom, activation and teleporter enclosure/landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Doors/buttons may retract into solid world; platforms require a clear shaft and pit.
+    Teleporter fixtures verify 32 mod 64 UV phase, front standing clearance, sealed 1-cell solid
+    enclosure around tele_recess() pockets (back, left/right jambs, floor, ceiling), and solid
+    backing wall behind tele_gate() frames.
     Teleporter exits verify 32x32/56 stance, spawn telefrag clearance, a 96u forward runway along
     `angle` (32x32 hull front edge out to 112u from exit center) free of walls/low ceilings and
     overhanging >=48u drops (modeling the 300 u/s Quake exit kick), and >=48u margin from the
@@ -783,7 +786,9 @@ def check_mechanics(d):
         return []
     cell = d['C']
     xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
-    air = build_air(d['cols'], nx, ny, d['BOT'], d['TOP'])
+    z_bot, z_top = d['BOT'], d['TOP']
+    cols = d['cols']
+    air = build_air(cols, nx, ny, z_bot, z_top)
     findings = []
 
     def col_at(horizontal, vertical):
@@ -799,6 +804,20 @@ def check_mechanics(d):
     def clear(rect, lower, upper):
         return all(any(bottom <= lower + 0.01 and top >= upper - 0.01 for bottom, top in gaps)
                    for gaps in columns(rect))
+
+    def is_solid(rect, lower, upper):
+        if lower < z_bot - 0.01 or upper > z_top + 0.01:
+            return False
+        for gi in range(math.floor((rect[0] - xmin) / cell), math.ceil((rect[2] - xmin) / cell)):
+            for gj in range(math.floor((rect[1] - ymin) / cell), math.ceil((rect[3] - ymin) / cell)):
+                if not (0 <= gi < nx and 0 <= gj < ny):
+                    return False
+                if any(bottom < upper - 0.01 and top_ > lower + 0.01 for bottom, top_ in air[gi][gj]):
+                    return False
+                if any(mat == 'sky' and bottom < upper - 0.01 and top_ > lower + 0.01
+                       for bottom, top_, mat in cols[gi][gj]):
+                    return False
+        return True
 
     def stance(horizontal, vertical, floor):
         rect = (horizontal - 16, vertical - 16, horizontal + 16, vertical + 16)
@@ -863,6 +882,8 @@ def check_mechanics(d):
         rect, floor, _dx, _dy, _dz, _angle = d['teleports'][index]
         axis = 0 if fixture['side'].endswith('x') else 1
         across = fixture['center'][1 - axis]
+        wall = fixture['center'][axis]
+        height = fixture['height']
         if (across - 32) % 64:
             findings.append(f'teleporter #{index}: portal world-UV phase is not 32 mod 64')
         sign = -1 if fixture['side'].startswith('-') else 1
@@ -870,6 +891,52 @@ def check_mechanics(d):
         position[axis] = fixture['surface'] - sign * 24
         if not stance(*position, floor):
             findings.append(f'teleporter #{index}: source threshold lacks supported 32x32 / 56-unit player clearance')
+
+        left_sign = sign if axis == 0 else -sign
+        right_sign = -left_sign
+        along_axis = 'y' if axis == 0 else 'x'
+        left_label = f'left jamb ({"+" if left_sign > 0 else "-"}{along_axis})'
+        right_label = f'right jamb ({"+" if right_sign > 0 else "-"}{along_axis})'
+
+        def fixture_rect(n0, n1, a0, a1):
+            nl, nh = sorted((n0, n1))
+            al, ah = sorted((a0, a1))
+            return (nl, al, nh, ah) if axis == 0 else (al, nl, ah, nh)
+
+        if fixture.get('recess'):
+            wall_checks = (
+                ('back', fixture_rect(wall + sign * 64, wall + sign * (64 + cell), across - 32, across + 32),
+                 floor, floor + height),
+                (left_label, fixture_rect(wall, wall + sign * 64, across + left_sign * 32, across + left_sign * 48),
+                 floor, floor + height),
+                (right_label, fixture_rect(wall, wall + sign * 64, across + right_sign * 32, across + right_sign * 48),
+                 floor, floor + height),
+                ('floor', fixture_rect(wall, wall + sign * 64, across - 32, across + 32),
+                 floor - cell, floor),
+                ('ceiling', fixture_rect(wall, wall + sign * 64, across - 32, across + 32),
+                 floor + height, floor + height + cell),
+            )
+            breaches = [label for label, box, z0, z1 in wall_checks if not is_solid(box, z0, z1)]
+            if breaches:
+                findings.append(
+                    f"teleporter #{index}: tele_recess enclosure breached on {', '.join(breaches)} "
+                    f"(need >= {64 + cell}u solid wall depth and >= 48u solid lateral margin)"
+                )
+        else:
+            backing_checks = (
+                ('portal', fixture_rect(wall, wall + sign * cell, across - 32, across + 32),
+                 floor, floor + height),
+                (left_label, fixture_rect(wall, wall + sign * cell, across + left_sign * 32, across + left_sign * 48),
+                 floor, floor + height),
+                (right_label, fixture_rect(wall, wall + sign * cell, across + right_sign * 32, across + right_sign * 48),
+                 floor, floor + height),
+            )
+            breaches = [label for label, box, z0, z1 in backing_checks if not is_solid(box, z0, z1)]
+            if breaches:
+                findings.append(
+                    f"teleporter #{index}: tele_gate backing wall breached on {', '.join(breaches)} "
+                    f"(need >= {cell}u solid wall backing across 96u frame width)"
+                )
 
     for index, entry in enumerate(d.get('teleports', [])):
         _rect, _floor, dx, dy, dz, angle = entry[:6]
