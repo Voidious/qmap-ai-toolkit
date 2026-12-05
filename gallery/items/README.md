@@ -119,9 +119,11 @@ RA1); only `dapak12`'s deep supply stash stays unresolved.
 ## Duel respawn timing, cycling geometry, and sound range (5 classics)
 
 To relate spatial spacing to QuakeWorld's live clocks — **20 s** armor (`RA`,
-`YA`, `GA`) and ordinary health (`H15`, `H25`), **30 s** weapons and ammo
-(`dmm1`), and **MH** floating **20 s after** the picker's overstack decays back
-to 100 HP — the table below converts directed `itemprofile.py --rj` routes on
+`YA`, `GA`) and ordinary health (`H15`, `H25`), **30 s** ammo (weapons also
+respawn on a **30 s** clock in `dmm1`/TDM, while standard QW KTX `/1on1` runs
+`dmm3` weapon-stay so duel weapon control is positional rather than
+timer-based), and **MH** floating **20 s after** the picker's overstack decays
+back to 100 HP — the table below converts directed `itemprofile.py --rj` routes on
 the five duel classics (`dapak12` is the same 36-item layout as `ztndm6`, *The
 Vomitorium*) into estimated transit seconds at stock walking speed (`320 u/s`;
 typical QW bunnyhop `~450–500 u/s` runs ~1.4–1.6× faster on flat corridors).
