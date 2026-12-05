@@ -42,7 +42,7 @@ All metrics are computed on every reachable 16-unit player-hull floor node (`eye
    - Also reports absolute high-ground area in thousands of square units (`overlooked_by_area_k_p90`, `overlooks_area_k_p90`) and clustered `killbox_share` / `perch_share` so kill-box and perch severity remain comparable across compact duel maps (`~1,080k–1,600k`) and large multi-player maps (`~1,400k–4,710k`).
 
 3. **Disengage / Time-to-Cover (`disengage_*`)**
-   - Minimum walking distance (and time at QuakeWorld's `320 u/s` `sv_maxspeed`) along `vprofile.build_floor_graph()`'s player-hull movement graph (walk/step, jump, drop, gap jump, push pad, and teleporters at `48u` = `0.15s`) to reach real cover via **any** of:
+   - Minimum walking distance (and time at QuakeWorld's `320 u/s` `sv_maxspeed`) along `vprofile.build_floor_graph()`'s player-hull movement graph (walk/step, jump, drop, gap jump, lift, water swim, push pad, and teleporters at `48u` = `0.15s`) to reach real cover via **any** of:
      - **Regional overlooker escape**: break hull-0 LOS from **`>= 50%`** of the dominant overlooker's high-ground region (active overlooking samples within `192u` horizontally and `<= 48u` vertically of the highest-threat vantage) **and** cut total `overlooked_by` area by **`>= 50%`**, without stepping into significantly higher exposure (`<= 1.15×`, or `<= 1.5×` when eliminating all overlookers completely),
      - **Exposure halving**: cut total visible-floor exposure area by **`>= 50%`**,
      - **Active-watcher break**: break LOS from **`>= 50%`** of the floor currently watching the starting cell without stepping into significantly higher total exposure (`<= 1.15×`) or newly overlooked ground (so turning a 90° corridor corner counts as real cover while open shooting galleries stay exposed), or
@@ -70,8 +70,8 @@ Measured across all 15 classic QuakeWorld reference maps in `gallery/profiles/co
 | `killbox_share` (share) | `0.061..0.211` | `> 0.300` | `0.026..0.281` | `> 0.380` |
 | `perch_share` (share) | `0.040..0.074` | `> 0.140` | `0.014..0.098` | `> 0.160` |
 | `disengage_p50_s` (s) | `0.37..0.50` | `> 0.70` | `0.38..0.47` | `> 0.68` |
-| `disengage_p90_s` (s) | `0.89..1.25` | `> 1.70` | `0.91..1.49` | `> 1.95` |
-| `disengage_overlooked_p90_s` (s) | `0.84..1.16` | `> 1.55` | `0.72..1.34` | `> 1.75` |
+| `disengage_p90_s` (s) | `0.89..1.25` | `> 1.70` | `0.91..1.35` | `> 1.95` |
+| `disengage_overlooked_p90_s` (s) | `0.84..1.16` | `> 1.55` | `0.72..1.27` | `> 1.75` |
 
 ### Recalibrating `combat_refs.json`
 

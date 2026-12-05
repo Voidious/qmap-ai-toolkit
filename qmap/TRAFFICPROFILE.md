@@ -56,8 +56,8 @@ real exits into one shell component. Adaptive shell expansion is not implemented
 Flag projection is bounded to nearby supported floor (64 XY / 96 Z), but does
 not test wall/LOS separation, so a stance across a thin partition remains a
 possible false match. Wall-aware projection is not implemented.
-CTF uses the shared ground-floor graph,
-**not** ctfprofile's extra free-swim/grapple graph. Hook-only travel is absent.
+CTF uses the shared floor/swim graph,
+**not** ctfprofile's grapple graph. Hook-only travel is absent.
 
 At most `--max-pairs 256` ordered pairs are sampled without replacement by
 default, stratified across families with `--seed 0`. Family weight is preserved

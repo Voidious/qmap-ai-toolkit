@@ -35,11 +35,13 @@ template/               START HERE for a new map
   build.sh              generator -> qbsp -> vis -> light -> check.py -> vprofile.py --check --targets
   plan.py, views.py     top-down plan image; preview renders with brightness/contrast/shadow readouts
 qmap/                   shared tools - reuse or extend as needed
-  check.py              reachability (walk / jump / teleport / push, 32u hull steps), one-way traps,
-                        blind pockets, floating structural solids, spawn sightlines, item placement,
-                        perches, stair walkability & diagonal-ramp continuity, 16-unit slots, grouped
-                        prism separation (< 64), mover/teleporter runway & ledge clearances, ZONE_FLOOR notes
-  pick_spawns.py        spawn solver: the largest set of spots with no mutual line of sight
+  check.py              reachability (walk / jump / swim / teleport / push, 32u hull steps),
+                        liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures),
+                        one-way traps, blind pockets, floating structural solids, spawn sightlines,
+                        item placement, perches, stair walkability & diagonal-ramp continuity, 16-unit
+                        slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
+                        runway/ledge clearances, ZONE_FLOOR notes
+  pick_spawns.py        spawn solver: the largest set of spots with no mutual line of sight (dry floor)
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
   routes.py             walking routes and times between flags (or any two points), per run
   sightlines.py         longest straight sightline per floor level
@@ -55,9 +57,9 @@ qmap/                   shared tools - reuse or extend as needed
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
   vprofile.py           compiled BSP29 player-hull check (--check: connectivity, traps, narrow
                         passages, blind pockets, item solid/slab-drop clearance, plus JSON-backed
-                        push-pad landing, blocked-stair & diag_ramp continuity checks), func_plat lifts,
-                        opt-in --rj routing & high-ground counterability, verticality &
-                        travel-distance profile (--targets)
+                        push-pad landing, blocked-stair & diag_ramp continuity checks), func_plat lifts
+                        & water swim edges, opt-in --rj routing & high-ground counterability,
+                        verticality & travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
   combatprofile.py, COMBATPROFILE.md   compiled BSP29 3D sightlines, overlook asymmetry (kill boxes &
@@ -65,8 +67,9 @@ qmap/                   shared tools - reuse or extend as needed
   trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness, predicted dead
                         wings/chokes, floor-sliced heatmaps & build diffs (MVD evidence in gallery/traffic/)
   itemprofile.py, itemcheck.py, ITEMS.md   BSP29 item-economy diagnostics (inventories, directed
-                        routes with func_plat lifts & optional --rj deltas, RL/LG/resource trios,
-                        hypothetical --move) and MVDSV edict verification
+                        routes with func_plat lifts, water swim edges, walk-time & major-resource
+                        transit/1000u sound-range summaries, optional --rj deltas, RL/LG/resource
+                        trios, hypothetical --move) and MVDSV edict verification
   section.py, iso.py    side-on slices and isometric cutaways of a map from its JSON
   flagtime.py, strip_ill.py   older CTF timing / visual-build helpers
 examples/               four finished maps whose Python sources rebuild cleanly from this folder
@@ -123,13 +126,14 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    can adapt the loop to their lead while keeping the same checks, renders, and `_bN` build
    hygiene. Size the map for its mode and player count by **travel distance**, not floor area
    (section 3, *Sizing a map*).
-2. **Concept.** Before any blockout, draw two or three *structurally different* overall shapes
-   as a one-page sketch (see section 3), with a recommendation and rough route lengths. Use the
-   gallery as reference rather than a veto list — overlapping a fundamental form is fine as long
-   as the design is built fresh rather than copied from a previous map. The human picks. **Draw
-   each one in section (side-on) as well as in plan**: where the levels are, what looks down on
-   what, which routes climb. A plan alone hides exactly the thing our maps were short of
-   (section 3, *Design for height*).
+2. **Concept.** Before any blockout, draw **three** *structurally different* overall shapes as
+   equally viable options on a one-page sketch (see section 3), with rough route lengths and each
+   option's distinct feel and trade-offs — **do not** mark one as "Recommended" or "(Default)"
+   unless the human asks for a pick. Use the gallery as reference rather than a veto list —
+   overlapping a fundamental form is fine as long as the design is built fresh rather than copied
+   from a previous map. The human picks. **Draw each one in section (side-on) as well as in plan**:
+   where the levels are, what looks down on what, which routes climb. A plan alone hides exactly
+   the thing our maps were short of (section 3, *Design for height*).
 3. **Layout blockout** with the blockout textures. Deliver `.bsp`, `.map`, `.wad`, a top-down
    **plan image**, **sections** and an **iso cutaway** (`section.py`, `iso.py`), **preview
    renders**, a README. The human runs around in game and reports.
@@ -137,8 +141,10 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    profile (`build.sh` prints it) each build. **Settle the layout before the visual pass**: signs,
    inlays, bands and lamps are anchored to the geometry, so a structural change after the visual
    pass costs a texture round as well.
-5. **Visual pass** — ask the human to pick a style: pitch 3–4 concrete, distinct options with a
-   recommendation. Don't rule out a broad theme category (gothic stone, industrial base, runic
+5. **Visual pass** — ask the human to pick a style: pitch **3–4 concrete, distinct, equally viable
+   options**, describing each style's material palette, lighting mood, and room-by-room identity —
+   **do not** mark one as "Recommended" or "(Default)" unless the human asks for a pick. Don't rule
+   out a broad theme category (gothic stone, industrial base, runic
    foundry, temple, etc.) just because a gallery map used it — original Quake made dozens of
    distinctive maps from only a few broad visual styles. Aim for original textures, lighting, and
    room-by-room identity rather than avoiding category overlap. Structural changes (rooms, doors,
@@ -154,8 +160,9 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    renderer can't: palette tints, lightmap seams, misaligned edges. Fix the whole *class* of
    problem each time, not just the pictured spot.
 7. **When the human dislikes something but can't say what**, don't describe alternatives:
-   **mock up 2–3 options and render them from the human's own screenshot angles.** (Lyceum's
-   duel hall: the pick was instant once three versions were on screen.)
+   **mock up 2–3 options, render them from the human's own screenshot angles, and present them
+   neutrally without recommending one** (unless asked). (Lyceum's duel hall: the pick was instant
+   once three versions were on screen.)
 8. **Every build gets a new filename** (`name_bN`). QuakeWorld clients cache maps by name and
    will not re-download a changed map that kept its name.
 9. For each fix, send a **before/after render** of the exact spot and say what caused it.
@@ -168,44 +175,85 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
 
 ## 3. Design: fresh takes on classics
 
-**What went wrong once.** Three maps in a row (Relay, Cistern, Lyceum) came out with the same
-skeleton: a central hall at floor level, a broad stair up to a balcony strip along the north
-edge, a sunken band along the south, a tall room in the west. Nobody chose it. Each map was
-started by copying the previous map's files, the copied layout and heights became the default,
-and the demo finding "hub + satellite rooms" read as a recipe that confirmed the habit. The
-textures differed; the maps still felt alike. The group noticed before the builder did.
+**Hard invariants vs. advisory design guidance.** Keep these two categories separate:
+* **Hard mechanical invariants** (non-negotiable): every mechanical defect
+  [section 5](#5-checks--run-them-every-build) flags (qbsp leaks, mutual spawn LOS, spawn/item
+  connectivity, unintended unreached floor, traps, empty blind pockets, floating structural solids,
+  prism separation, narrow passages, stair/ramp walkability, 16-unit slots, item margins), plus
+  hook-off traversability in CTF and audited visual-pass collision (`collide_cmp.py`).
+* **Everything else in this section is advisory**: layout archetypes, route topologies, landmark
+  habits, and reference metric ranges are calibrated starting points — not rigid rules or a
+  conservative checklist. Bend, remix, or deliberately trade off individual targets whenever a
+  clear spatial idea calls for it.
+
+**What went wrong once (and newer habits to watch for).** Three early maps in a row (Relay,
+Cistern, Lyceum) came out with the same skeleton: a central hall at floor level, a broad stair up
+to a balcony strip along the north edge, a sunken band along the south, a tall room in the west.
+Nobody chose it — starting each map by copying the previous one turned that layout into an
+accidental default. Even when building from scratch, two subtler defaults now creep in when design
+guidance is read too conservatively:
+* **In Clan Arena / DM / TDM:** a *ring of rooms around a bridged central hall* (such as Agora,
+  Helix, and several subsequent builds). It is a great archetype — which is why players keep
+  picking it — and it effortlessly hits every verticality and sightline metric at once, so agents
+  default to it too often. Keep it in the vocabulary, not as the default skeleton: across 3 pitched
+  concepts, use a ring-around-center form in **at most one** option and push the other two into
+  genuinely different spatial forms.
+* **In CTF:** *three completely sealed parallel lanes with cross-connections only near each base*.
+  Solid, but formulaic when repeated every map; see *CTF layout & route structure* below for richer
+  topologies and mid-map cross-connections.
 
 **What "fresh" means — and what it doesn't.** Freshness lives in designing deliberately from
 scratch — how the spaces connect, where the levels sit, how routes loop, and each room's visual
-and architectural identity — rather than sleepwalking into a copy-pasted template. It does **not**
-mean banning proven building blocks *or* broad layout archetypes (hub + satellites, central court,
-cruciform hall, twin forts, multi-arc loop) just because an earlier map in `gallery/GALLERY.md`
-used one. Hubs, balconies, loops, broad stairs, high ground with two ways up, low routes with
-cover, and contested powerup rooms are the vocabulary of every good map, and two maps sharing a
-broad form can play completely differently once their elevations, sightlines, and focal spaces
-differ. Chasing novelty for its own sake leads straight to wacky, unplayable design. Aim for *a
-fresh take on a classic form*, not for something no one has seen.
+and architectural identity — rather than sleepwalking into a copy-pasted template or the safest
+metric-pleasing archetype. It does **not** mean banning proven building blocks *or* broad layout
+archetypes (hub + satellites, central court, cruciform hall, twin forts, multi-arc loop) just
+because an earlier map in `gallery/GALLERY.md` used one. Hubs, balconies, loops, broad stairs,
+high ground with two ways up, low routes with cover, and contested powerup rooms are the vocabulary
+of every good map, and two maps sharing a broad form can play completely differently once their
+elevations, sightlines, and focal spaces differ. At the same time, don't play it so safe that
+every concept looks like a minor variation on the same proven formula: creative risks, unfamiliar
+spatial forms, and deliberate metric trade-offs (see *Reference variance & deliberate metric
+trade-offs* below) are welcome as long as the layout still plays cleanly.
 
 **The concept step:**
 1. Skim the gallery (`gallery/GALLERY.md`) as reference for what has worked well (and its height
    profiles) — not as a blacklist of off-limits layouts.
-2. Sketch two or three candidates that genuinely differ *in skeleton* **from each other** — not
+2. Sketch **three** candidates that genuinely differ *in skeleton* **from each other** — not
    minor variations of one room plan. (If the human already brought a specific layout or wants to
    co-design hands-on, sketch and refine that concept in plan and section instead of forcing
-   unrelated alternatives.) Revisiting a broad form seen in the gallery with a fresh elevation
-   plan, loop structure, or twist is fine; what to avoid is accidentally repeating an earlier
-   map's room-by-room layout out of habit. Ask: where is the high ground, where is the low ground,
-   how many loops, what is the middle (a hall? solid? a courtyard? a bridge?), where do players
-   meet first?
+   unrelated alternatives.) Avoid repeating an earlier map's room-by-room layout out of habit or
+   falling back on the default habits noted above. Ask: where is the high ground, where is the low
+   ground, how many loops, what is the middle (a hall? solid? a courtyard? a canyon? a shaft? no
+   center room at all?), where do players meet first, and what deliberate twist or metric trade-off
+   gives each concept its own feel?
 3. Measure before drawing conclusions: route lengths (`routes.py` on a quick blockout, or grid
    distance on the sketch), likely longest sightlines.
-4. Recommend one, say in a line what makes it distinct and what classic it riffs on.
+4. Present all three as **equally viable choices** — do not label one "Recommended" or "(Default)"
+   unless the human asks for a pick. For each option, summarize in a line or two what gives it a
+   distinct identity (pacing, sightlines, vertical rhythm, intentional metric trade-offs, or mood)
+   and what classic (if any) it riffs on so the human can choose purely on preference.
 
-**Other skeletons worth exploring** (ideas, not prescriptions — revisiting a gallery archetype
-with a fresh elevation plan or twist is fine too): a figure-8 (two loops sharing a courtyard); two
-hubs joined by parallel routes; a ring of rooms round an open court; one huge room broken by
-structure; a vertical map (a tower, a shaft with rooms opening off it at many heights); diagonal
-halls or octagonal rooms (buildable since v3). Strata did two full levels stacked.
+**Skeletons worth exploring** *(seeds, not a menu — invent new forms, combine ideas, or revisit a
+gallery archetype with a fresh elevation plan rather than picking the first three bullets)*:
+* **Twin-hub dumbbell / figure-8:** two distinct arenas joined by staggered multi-level connectors
+  or two loops sharing a junction — no single dominant center room.
+* **Terraced canyon / stepped hillside:** a directional elevation cascade across 4–6 broad
+  terraces, ledges, and underpasses with light stacking (like `bravado` or `spinev2`), trading low
+  `stacked_share` for crisp tiered sightlines and dramatic silhouette.
+* **Vertical tower / shaft:** a tight footprint wrapped around a multi-storey atrium, well, or
+  spiral core with combat rooms opening off at staggered heights and drops, lifts, or teleporters
+  linking tiers.
+* **Three-wing cloverleaf / tri-node loop:** three distinct combat spaces arranged in a triangle or
+  offset Y with overlapping upper and lower bypasses — no central arena at all.
+* **Split street / fortress trench network:** an exterior courtyard, canal, or sunken lane flanked
+  by asymmetrical buildings, rooftops, and tight interior cut-throughs (closer to `dm3`, `e1m2`, or
+  `ultrav`'s compartmentalized fights than a concentric ring).
+* **One great hall broken by bold structure:** a cathedral, foundry, or cavern split by angled
+  piers, suspended decks, and undercrofts (like Crucible) rather than perimeter satellite rooms.
+* **Ring of rooms round an open court / bridged hub:** perimeter galleries and combat rooms circling
+  a central court or bridged atrium (such as Agora).
+* **Diagonal, octagonal, or stacked-slab twists:** angled halls, `rotunda` chambers, or linked
+  stacked decks (Strata's light wells).
 
 **Starting from a copy anchors you.** Start a new map's layout from `template/` (an empty demo) —
 not by copying the previous map's room coordinates. Reuse techniques and custom primitives freely
@@ -230,13 +278,13 @@ and which way they are facing* in under half a second — before reading a textu
 item. Uniform medium-bright lighting plus the same `kickplate / wall / glowing strip / cornice`
 banding in every room makes even distinct floor plans blur together on first sight.
 
-Give every major combat space at least **two** unmistakable differentiators from its neighbors:
+Aim to give each major combat space a couple of unmistakable differentiators from its neighbors:
 
 1. **Ceiling profile and upper-frame silhouette.** Players read the ceiling line in peripheral
    vision on frame one. Contrast a tall flat central hall with a `barrel_vault`, a pitched
    `gable_ceil` with overhead `truss` bays, an open `oculus` or `sky=True` courtyard, a sloped
-   side alcove (`sloped_ceil`), or a 12-sided `rotunda`. Don't cap every room at the same flat
-   height.
+   side alcove (`sloped_ceil`), or a 12-sided `rotunda`, rather than capping every room at the same
+   flat height.
 2. **Wall grammar and structural rhythm.** Don't default every room into horizontal neon strips.
    Set `WALL_GRAMMAR` or per-room `ZONE_GRAMMAR` / `carve(..., grammar=...)` in `template/` to
    match each space's architecture: `'ashlar'` (clean stonework with plinth and cornice, no glowing
@@ -277,6 +325,56 @@ exits away from spawn bodies and give arrivals room to accelerate. Do not silenc
 or stack competing noises until the useful cue becomes unreadable. Stock platform dwell is
 three seconds; changing a key named `wait` does not change that stock QW behavior.
 
+**Pickup sound cues work the same way.** In stock QuakeWorld, item pickups (`ATTN_NORM` — armor
+clanks, health/MH pulses, weapon and ammo clicks) are broadcast to clients in the server's
+**Potentially Hearable Set (PHS)** — so sounds carry through walls within the PHS — and attenuate
+linearly with 3D distance to silence at **`~1,000` units** (already faint by ~850–950u, measured
+between the picking-up player's origin and the listener's position rather than item centers).
+Item-to-item 3D distance is still a useful design proxy for acoustic tradeoffs:
+* Placing small health, ammo, or GA along common approach lanes creates a stealth versus resupply
+  choice — an out-of-control player must decide whether grabbing 25 HP or rockets is worth
+  broadcasting their wing.
+* Spacing major resources comfortably inside versus near or beyond `1,000u` shapes who can hear
+  whom without leaving post: in the five duel classics
+  ([`gallery/items/README.md`](gallery/items/README.md)), `dapak12` puts `RA↔MH` beyond the clip
+  (`1,290u`) while `YA` sits within range of both (`856u` / `537u`), `aerowalk` puts `RA↔YA` right
+  near the clip (`1,077u`) while `MH` sits well inside range of both (`721u` / `416u`), and
+  `ztndm3` keeps all three inside `1,000u` (`453–841u`). Across all five maps, every minor pickup
+  sits within `1,000u` of at least one major resource (farthest is `869u` on `aerowalk`).
+
+### Water and lava (rare and purposeful)
+
+Water and lava should stay **rare and purposeful** — reach for them when they strengthen a clear
+spatial, acoustic, or visual idea, not as a new box to tick in every map.
+
+* **Gameplay water** (most natural in CTF, TDM, and larger arenas — **7 of 10** classic Threewave
+  CTF maps in [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json), including `ctf1`,
+  `ctf5`, and `ctf2m1`, use swimmable water):
+  - *Sunken flank and escape tunnels*: visually isolated bypasses that trade slower swim speed
+    (`~220 u/s`) and limited underwater combat for stealthy approach or carrier escape.
+  - *Vertical swim-up shafts*: an alternative vertical climb without a mechanical lift — make the
+    shaft at least `64×64` for clean 32×32 hull passage and keep the waterline within `≤ 16u` (at
+    most `24u`) of the exit lip so players waterjump out reliably (QW waterjump caps out near
+    `~28u`, while `check.py` and `vprofile.py --check` allow up to `32u` on the 16u grid when
+    modeling swim-out edges so properly lipped pools won't flag as traps).
+  - *Drop-in cushions and splash cues*: a deep pool beneath a high drop lets players bail safely
+    while broadcasting a loud splash that tips off nearby defenders — the same sound/stealth
+    trade-off as a lift or teleporter.
+  - *Underwater risk-reward*: tucking Mega Health, armour, or ammo underwater adds a deliberate
+    vulnerability window; keep spawns on dry ground (`pick_spawns*.py` skips water and hazardous
+    liquids automatically, and `check.py` flags submerged spawns).
+* **Decorative and hazard lava**:
+  - *Recessed channels, moats, and grates*: keep decorative lava clearly below walkable decks with
+    crisp kerbs, low parapets, or solid grated walkways (`fill(..., 'bridge')` over the basin) so
+    players never snag or accidentally step in during strafe fights.
+  - *Visual spectacle off the main lanes*: lava falls or glowing troughs behind arches, bars, or
+    recessed wall bays anchor a room's silhouette and colour contrast without turning primary paths
+    into instant-death traps.
+  - *Readable drop hazards*: when lava is an intentional hazard (such as under a central bridge or
+    powerup island like Crucible), make the edge unmistakable on sight and avoid blind landings over
+    it. Both `check.py` and `vprofile.py` exclude `*lava*`/`*slime*` basins from walkable floor, so
+    recessed lava pits won't trigger false trap warnings.
+
 ### Design for height
 
 **What the surveys found.** After nine maps the group felt the layouts lacked vertical complexity.
@@ -286,21 +384,21 @@ collision hulls alone:
   `gallery/profiles/profiles.json`) — 1on1 / small-team maps (`travel_median` 823–1,148).
 * **Ten larger QuakeWorld classics** (`gallery/profiles/large_refs.json`) — six well-regarded
   custom multi-player maps (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`;
-  `travel_median` 905–1,837) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
-  `e1m2`; `travel_median` 2,189–2,617). (`dm2` is omitted from the automated `vprofile` ranges
-  because ~20% of its floor is button/swim/rocket-jump-gated in the walk+lift model.)
+  `travel_median` 905–1,802) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
+  `e1m2`; `travel_median` 2,189–2,301). (`dm2` is omitted from the automated `vprofile` ranges
+  because significant floor remains button- and rocket-jump-gated in the walk+lift+swim model.)
 
 The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
 
 | measure | 5 compact classics | 10 larger classics | our first nine maps |
 |---|---|---|---|
-| route height change per 1000 units, item to item | **251–551** | **122–215** *(6 customs: 122–215)* | 61–229 |
+| route height change per 1000 units, item to item | **251–551** | **122–254** *(6 customs: 122–254)* | 61–229 |
 | item pairs whose route changes level | 0.89–0.96 | 0.75–0.98 *(8 of 10 ≥ 0.89)* | 0.65–0.95 |
-| effective levels (64-unit bands) | 3.9–5.2 | **4.3–9.0** *(6 customs: 4.3–7.9)* | 2.0–4.1 |
+| effective levels (64-unit bands) | 3.9–5.2 | **4.3–9.0** *(6 customs: 4.3–7.8)* | 2.0–4.1 |
 | share of floor on the biggest level | 0.28–0.41 | **0.22–0.37** | 0.43–0.78 |
-| stacked share (two floors ≥ 64 apart) | 0.19–0.21 | 0.07–0.27 | 0.00–0.32 |
+| stacked share (two floors ≥ 64 apart) | 0.19–0.21 | 0.07–0.26 | 0.00–0.32 |
 | floor that can see floor ≥ 64 below it | 0.46–0.62 | 0.25–0.66 | 0.23–0.55 |
-| of what you see, share ≥ 64 above or below | 0.31–0.42 | 0.17–0.47 | 0.17–0.42 |
+| of what you see, share ≥ 64 above or below | 0.31–0.42 | 0.16–0.47 | 0.17–0.42 |
 | wall area that is not axis-aligned | 0.03–0.22 | 0.03–0.30 | 0 |
 | teleporters | 2–5 | 2–7 | 0–2 |
 
@@ -311,25 +409,24 @@ The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
   Our early maps sat at 0.43–0.78 because they treated one main floor as the default and hung side
   trips off it.
 * **Larger maps add *more* elevation bands, not wider flat slabs.** Effective levels climb from
-  3.9–5.2 on the compact classics to **4.3–7.9** on the six larger customs (`skull` 5.98,
-  `schloss` 6.67, `cmt4` 7.90) and **5.3–9.0** on `e1m2`/`e2m2tdm`/`dm3`/`cmt3`.
+  3.9–5.2 on the compact classics to **4.3–7.8** on the six larger customs (`skull` 5.98,
+  `schloss` 6.67, `cmt4` 7.80) and **5.3–9.0** on `e1m2`/`e2m2tdm`/`dm3`/`cmt3`.
 * **Every reference map uses angled walls (`0.03–0.30`) and active teleporters (`2–7`).**
   Teleporters are also what keep larger multi-level footprints tight to traverse (`skull` has
   2,031k sq units of floor yet plays at `travel_median` 905).
-* **Route height change per 1,000 units drops naturally with horizontal scale.** None of the 10
-  larger classics hits the duel cohort's `≥ 250`: height span grows slowly (~270–688 units) while
-  horizontal travel between pickups roughly doubles, so `route_vert_per_1000` sits at **122–215**
-  on the six larger customs (`bravado` 215, `skull` 214, `cmt4` 213, `schloss` 195, `spinev2` 131,
-  `ultrav` 122) and **128–212** on the four 4v4 TDM classics (`e1m2` 212, `cmt3` 187, `dm3` 177,
-  `e2m2tdm` 128). Crucially, **`route_level_pairs` stays high (0.89–0.98 on 8 of 10)**: routes still
-  change level on almost every item trip, just over longer horizontal runs. Do not force duel-scale
-  `≥ 250` onto a large map.
+* **Route height change per 1,000 units drops naturally with horizontal scale.** Only `cmt4` (`254`,
+  with vertical water shafts) reaches the bottom of the duel cohort's `≥ 250`: height span grows
+  slowly (~270–688 units) while horizontal travel between pickups roughly doubles, so the other nine
+  larger classics sit at **122–221** (`skull` 221, `bravado` 216, `e1m2` 210, `schloss` 194, `cmt3`
+  187, `dm3` 180, `spinev2` 133, `e2m2tdm` 128, `ultrav` 122). Crucially, **`route_level_pairs`
+  stays high (0.89–0.98 on 8 of 10)**: routes still change level on almost every item trip, just
+  over longer horizontal runs. Do not force duel-scale `≥ 250` onto a large map.
 * **Stacking and overlooks depend on architectural style.** `bravado` and `spinev2` both have
   `stacked_share = 0.07` and still feel strongly vertical through terraced levels and sightlines
   (`bravado`: `overlook 0.66`, `cross_sight 0.38`, `eff_levels 4.30`), while open/atrium-linked
   larger maps (`skull` 0.55/0.47, `schloss` 0.48/0.36, `dm3` 0.44/0.31, `cmt3` 0.46/0.30) keep
-  high overlooks whereas walled room-and-corridor layouts (`ultrav` 0.25/0.23, `e2m2tdm` 0.29/0.18,
-  `cmt4` 0.41/0.29) trade wide sightlines for tighter compartmentalized fights.
+  high overlooks whereas walled room-and-corridor layouts (`ultrav` 0.25/0.23, `e2m2tdm` 0.26/0.16,
+  `cmt4` 0.38/0.30) trade wide sightlines for tighter compartmentalized fights.
 
 **Stacked is not vertical.** Strata stacks more floor than any classic (0.32 of the footprint has
 a floor over or under it) and is still the flattest map to *play* (route height 61, dominant level
@@ -338,13 +435,49 @@ them. What counts is how often a route climbs or drops and what you see above an
 how many storeys there are. Its light wells (holes in the slab you can look through, drop down and
 hook back up) were the feature the group singled out.
 
-**Targets.** `build.sh` runs `vprofile.py --check --targets` (`VPROFILE=0` skips it). For larger
-multi-player or 4v4 TDM maps, run `vprofile.py map.bsp --targets --ref large` to compare against
-the ten larger classics instead of the five compact duel classics. Treat both reference tables as
-**diagnostics and comparisons, not release gates or proof of gameplay quality** — report where a
-map sits, and never add token teleporters or move good items solely to push a metric across a
-threshold. In particular, Clan Arena plays without item incentives, so item-route height cannot
-validate CA circulation on its own.
+**Targets.** `build.sh` runs `vprofile.py --check --targets` (`VPROFILE=0` skips it) using the
+default `--ref duel` table — so its `LOW` / `HIGH` labels mean little on 8–12p CA, 4v4 TDM, or CTF
+maps (run `vprofile.py map.bsp --targets --ref large` to compare larger maps against the ten larger
+classics instead). Treat both reference tables as **diagnostics and comparisons, not release gates,
+proof of gameplay quality, or a 9/9 checklist** — report where a map sits, and never add token
+teleporters or move good items solely to push a metric across a threshold. In particular, Clan Arena
+plays without item incentives, so item-route height cannot validate CA circulation on its own.
+
+**Reference variance & deliberate metric trade-offs.** Keep in mind how `--targets` bands are built:
+each row is simply the **min–max of a small sample** (5 compact classics for `--ref duel`, 10 larger
+classics for `--ref large`). On a 5-map sample, one classic often sets a tight boundary — for
+example, `dapak12` defines the low/worse edge of **5 of the 9** duel bands, and duel `stacked_share`
+happens to cluster at `0.19–0.21` (so a `0.18` prints `LOW` despite sitting right next to the
+classics). Across `gallery/profiles/profiles.json`, `large_refs.json`, and `ctf_refs.json`, beloved
+classics routinely trade off individual measures for a clear spatial identity:
+* **5 compact duel classics:** `dapak12` sets the low/worse edge on 5 metrics (`eff_levels 3.88`,
+  `dominant_level 0.41`, `overlook_share 0.46`, `cross_level_sight 0.31`, `route_vert_per_1000
+  251`) while leaning on **5 teleporters** and tight tiered loops; `ztndm3` sits low on
+  `angled_walls` (`0.03`, nearly orthogonal) and `teleporters` (`2`) while leading on `eff_levels`
+  (`5.15`); `naked3` spikes far above the rest on `route_vert_per_1000` (`551` vs. `251–304`).
+* **10 larger classics:** spreads across the pool are wide by design — `stacked_share` spans
+  `0.07–0.26` (**3.7×** — `bravado` and `spinev2` feel vertical through open terraces with almost no
+  stacking), `overlook_share` spans `0.25–0.66` (**2.6×** — `ultrav` and `e2m2tdm` trade wide
+  sightlines for tighter compartmentalized fights), `cross_level_sight` spans `0.16–0.47` (**2.9×**),
+  `eff_levels` spans `4.30–8.98` (**2.1×**), `route_level_pairs` dips to `0.75` on `spinev2`, and
+  `angled_walls` spans `0.03–0.30` (**10×**).
+* **Playable Threewave CTF classics vs. `large_refs`:** among the four well-regarded playable
+  full-scale classics (`ctf1`, `ctf5`, `ctf2m1`, `ctf2m3`), **3 of 4** (`ctf1`, `ctf5`, `ctf2m3`)
+  fall on the low/worse side of `large_refs` on **1–3 metrics** (`ctf5` and `ctf2m3` sit at
+  `dominant_level 0.51`; `ctf1` has `angled_walls 0.0` and `teleporters 1`; `ctf2m3` has
+  `eff_levels 3.70` and `cross_level_sight 0.15`), while `ctf2m1` itself sits above `large_refs` on
+  `stacked_share` (`0.34`) and `teleporters` (`12`).
+
+**Use that freedom deliberately.** You do not need 9/9 `ok` / `ok+` verdicts to ship a great map.
+Compromising on one metric — or a small number of them — is often *how* a layout achieves a
+distinct feel: e.g., going low on `stacked_share` (`0.05–0.12`) for an open terraced hillside,
+lower on `overlook_share` / `cross_level_sight` for a tight close-quarters fortress, slightly
+higher or lower on `eff_levels` to sharpen a two-tier contrast or a towering vertical shaft, fewer
+teleporters (`0–1`) on a compact ramp-and-drop arena, or near-orthogonal masonry (`angled_walls`
+near `0.03`) when the architecture wants clean classical lines. Stay broadly grounded across most
+metrics, and when a concept intentionally leans high or low on 1–2 of them, **say so explicitly**
+(what the trade-off buys in play) instead of contorting the geometry to erase a `LOW` or `HIGH`
+label.
 
 **Give high ground a spatial counter.** Verticality works best when an upper advantage has a local
 answer built into the fighting space: a short turn out of sight, a sheltered route passing
@@ -352,32 +485,67 @@ underneath, a second approach from another angle, or a drop that trades height f
 interception. Design a few concrete combat situations (attack, retreat, pursuit, counter) in plan
 and section rather than chasing height statistics in the abstract.
 
-**Techniques the classics use:**
-1. **Put the items at different heights** so every item-to-item run climbs or drops. Key items
-   on their own levels, with two ways up to each (one fast and exposed, one slow and covered).
+**Techniques the classics use** *(mix and match to fit the concept — no map needs all six)*:
+1. **Put the items at different heights** so item-to-item runs climb or drop. Key items on their
+   own levels, with two ways up to each (one fast and exposed, one slow and covered).
 2. **Many medium levels, not two slabs.** Steps of 48–128 between floors: terraces, ledges,
-   sunken pits, raised walkways inside a room. Break the biggest level up.
-3. **Overlooks everywhere.** Balconies, windows, holes in floors, low walls and railings: from
-   most of the floor you should see floor below you, and be seen from above.
+   sunken pits, raised walkways inside a room to break up any single dominant flat slab.
+3. **Vertical sightlines where the space wants them.** Balconies, windows, holes in floors, low
+   walls and railings let players read fights above and below them (or trade wide overlooks for
+   tighter compartmentalized rooms when the concept calls for closer ambush pacing).
 4. **Links inside rooms, not only between them.** Ramps and broad stairs within a room; drops
    (one-way down, cheap and fun); jump-ups to ledges (≤ 44 standing, more with a run); pads.
-5. **Teleporters** as vertical links where the mode suits (2–5 in the classics).
-6. **Non-box architecture** breaks the procedural grid read: chamfered corners, diagonal walls,
-   diagonal ramps, curved walls/rotundas, circular columns, arched doorways, sloped/gabled/vaulted
-   ceilings, overhead trusses, and tapered buttresses.
+5. **Teleporters** as vertical links where the mode suits (2–5 in the compact classics, 2–7 in the
+   larger classics, 0–12 in the CTF set).
+6. **Non-box architecture** breaks the procedural grid read when the architecture benefits from it:
+   chamfered corners, diagonal walls, diagonal ramps, curved walls/rotundas, circular columns,
+   arched doorways, sloped/gabled/vaulted ceilings, overhead trusses, and tapered buttresses.
 
 **Section first.** Sketch a concept in section before the plan, and check every blockout with
 `section.py` (side-on slices) and `iso.py` (an isometric cutaway per level); `gallery/profiles/`
 shows Strata's two slabs at a glance. If every section looks like a layer cake, the routes will run
 along the layers.
 
-### Item economy and relative placement (v3.4)
+### Item economy and relative placement
 
-For TDM/FFA, design a resource circuit, not a scatter of pickups. Mark RL, LG,
+For duel, TDM, and FFA, design a resource circuit, not a scatter of pickups. Mark RL, LG,
 each armor, MH and powerups in plan **and section** before small supplies. Give
 each a role: premium control, an alternate strong weapon, lower-tier recovery,
 an exposed commitment, or an interceptable timing route. CA's mod may suppress
 items, so resource incentives cannot repair its physical circulation.
+
+**Respawn timing and cycling geometry.** Every major item sits on a real QuakeWorld clock —
+**20 s** for armor (`RA`, `YA`, `GA`) and ordinary health (`H15`, `H25`), ammo **30 s** in
+`dmm1` and **15 s** in `dmm3`, **30 s** for weapons in `dmm1` (standard QW KTX `/1on1` runs
+`dmm3` weapon-stay, so guns remain on the floor), **floating 20 s after decay back to 100 HP** for
+Megahealth (`MH`), and **60 s / 300 s** for Quad / Pent & Ring. Judge spacing in **transit
+seconds** (`model_cost / 320` walking; typical QW bunnyhop at `~450–500 u/s` runs ~1.4–1.6× faster
+on flat runs) against those timers, not abstract units:
+* **Five duel classics (`aerowalk`, `ztndm3`, `dapak12`/`ztndm6`, `naked3`, `naked4`):** full
+  `itemprofile.py --rj` timing matrices in [`gallery/items/README.md`](gallery/items/README.md)
+  show one-way major-to-major legs at **`~1.2–6.4 s` best w/ RJ** (`~1.2–6.5 s` walk-only on
+  walk-connected legs; `~0.8–4.3 s` bhop), **2-item `RA↔YA` round-trips at `~6.3–9.5 s` best
+  w/ RJ** (`5.6 s` via `naked4` `YA2`; `8.2–9.9 s` walk-only on `dapak12` and `ztndm3`), and
+  **3-item `RA↔YA↔MH` cycles at `~8.6–12.0 s` best w/ RJ** (1–2 RJ hops in the model, default
+  40 HP per RJ, on all five maps; `10.5 s` walk-only on `ztndm3`, the only map with a
+  walk-connected 3-item loop in the model).
+* **Use drop-versus-climb asymmetry — not extreme distance — to make cycles contestable.** At
+  `~8.6–12.0 s` for a 3-item sweep against a `20 s` armor clock, raw transit time alone still
+  leaves `~8–11 s` of slack: an uncontested player *can* sweep all three majors on these classics.
+  What keeps control contestable is route asymmetry and climb cost: on `ztndm3` (`RA→YA` `3.5 s`
+  vs. `YA→RA` `6.5 s` walk / `4.2 s` w/ 1 RJ) and `dapak12` (`1.8 s` vs. `6.4 s` walk / `4.5 s`
+  w/ 1 RJ), dropping from RA to YA is fast while climbing back is slow or spends a rocket jump
+  (`aerowalk`, `naked3`, `naked4` all require 1–2 RJs or tight gap jumps to return in the model,
+  at the default 40 HP per RJ).
+  Design contest points on those return climbs alongside MH's floating decay clock, rather than
+  relying on transit distance alone to break a lockout.
+* **Match the timing game to the mode.** **Duel** (KTX `/1on1`, `dmm3` weapon-stay on) revolves
+  around the 20 s RA/YA clock, floating MH overstack, and positional control of RL/LG rooms plus
+  15 s ammo and spawns — not a 30 s weapon respawn timer (the five duel classics all carry 2 RLs +
+  1 LG + 3–4 armors). **4v4 TDM** (`dmm1`, weapon-stay off) hinges on scarce 30 s guns (1 RL +
+  1 LG on `dm3`/`cmt3`/`e2m2tdm`), 60 s/300 s powerups, and deep recovery pockets. **FFA** needs
+  tighter overlapping recovery and mid-tier weapon loops so spawning players stay active without
+  letting one room snowball.
 
 **Read clusters, not just pairs.** RL near RA can be intentional; adding the
 only LG to the same easily controlled fight can remove the other team's strong
@@ -400,27 +568,42 @@ armor absorption, weapon pickup ammo, backpacks, and configured respawn rules ar
 interchangeable — never multiply a duel map's inventory by floor area or player count.
 
 **What holds across all reference sizes for trio control:** on every map with supported RL + LG +
-armor/MH trios across both the compact survey (`aerowalk`, `ztndm3`, `dapak12`) and the larger
-survey (`spinev2`, `skull`, `ultrav`, `dm3`, `cmt3`, `e2m2tdm`), `itemprofile.py` measures **0 /
-256 common-eye samples** — no single sampled standing position can lock down both strong weapons
-plus a major armor or Megahealth. (On maps like `cmt4`, `schloss`, `bravado`, and `e1m2`, one or
-more endpoints are unresolved in the walk+jump model and stay reported as unknown rather than 0.)
+RA/MH trios across both the compact survey (`aerowalk`, `ztndm3`, `dapak12`, `naked4` MH) and the
+larger survey (`spinev2`, `skull`, `ultrav`, `dm3`, `cmt3`, `e2m2tdm`), `itemprofile.py` measures
+**0 / 256 common-eye samples** — no single sampled standing position can lock down both strong
+weapons plus RA or Megahealth (even on `RL + LG + YA`, only tiny slivers exist: `7 / 256` on
+`ztndm3` and `4 / 256` on `naked4`). (On maps like `cmt4`, `schloss`, `bravado`, and `e1m2`, one
+or more endpoints are unresolved in the walk+jump+lift model and stay reported as unknown rather than 0.)
 
-**Give small supplies a reason.** In our group's TDM demos, spawn and mid-tier weapons (SG, SSG,
-SNG) account for ~36% of kills and combat distance shrinks ~80–100 units compared to CA (195–216u
-vs 291u) as teams fight over item pockets and recovery routes. Some ammo belongs near its gun;
-some belongs on an alternate route to sustain a carrier's or out-of-control team's rotation. Paired
-modest health and shell/nail caches away from RL/RA hot zones give trailing players a real recovery
-loop. A dead-end reward should justify the commitment, but do not answer every quiet corner with
-another premium item or bundle every useful resource in one safe spot.
+**Minor-item spatial craft: corners, dead ends, and transit lanes.** In our group's TDM demos,
+spawn and mid-tier weapons (SG, SSG, SNG) account for ~36% of kills and combat distance shrinks
+~80–100 units compared to CA (195–216u vs 291u) as teams fight over item pockets and recovery
+routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than uniform scatter:
+* **Give dead ends and quiet corners a real commitment reward.** Tucking a paired health/ammo
+  cache (`2×H25`, `H25 + rockets/cells`, or `GA`) into a side alcove turns an otherwise dead
+  corner into a meaningful risk-reward dip (and both `check.py` and `vprofile.py --check` already
+  exempt item-holding alcoves from `BLIND POCKET` warnings). Do not answer every quiet corner with
+  another premium item or bundle every useful resource in one safe spot.
+* **Pace bare transit stretches without cluttering fight arenas.** Across the five duel classics
+  (single-linkage 3D clustering at `≤ 128u` on pickup centers), **103 of 123 (~84%)** minor
+  pickups live in **7–10 multi-item pockets per map** (2–5 items each, like `aerowalk`'s
+  `2×H25`/`2×cells`/`2×rockets` alcoves or `ztndm3`'s `3×H15` corridor run), with only `2–7`
+  single boxes per map (`10–15` total minor clusters) pacing longer empty hallways. Keep open
+  duel/combat floors clean so players don't accidentally burn health or clip into unwanted pickups
+  mid-fight; place trail pickups along connectors where they break visual emptiness and create
+  clear audio cues.
+* **Split local weapon ammo from rotation reserves.** Some ammo belongs beside its gun; some
+  belongs along alternate routes paired with modest health so an out-of-control player or carrier
+  has a real recovery loop away from RL/RA hot zones.
 
-Use `qmap/itemprofile.py map.bsp --json items.json --png-dir figures` for
-inventories, directed matrices and diagnostic trios. `--inventory-only` is fast;
-`--move LG1=x,y,floor` compares a hypothetical placement without editing a BSP.
-See [`qmap/ITEMS.md`](qmap/ITEMS.md) and the evidence in
-[`gallery/items/README.md`](gallery/items/README.md). Unknown routes stay unknown;
-a sampled eye ray is not a promise about splash, all vantages, or real movement.
-No single distance or diagnostic score establishes good balance.
+Use `qmap/itemprofile.py map.bsp --json items.json --png-dir figures` (add `--rj` to resolve
+gap/RJ-gated perches and measure rocket-jump shortcut deltas) for inventories, directed matrices,
+estimated walk seconds (`est_walk_s = model_cost / 320`), major-resource transit & `1,000u`
+sound-range summaries, and diagnostic trios. `--inventory-only` is fast; `--move LG1=x,y,floor`
+compares a hypothetical placement without editing a BSP. See [`qmap/ITEMS.md`](qmap/ITEMS.md) and
+the evidence in [`gallery/items/README.md`](gallery/items/README.md). Unknown routes stay unknown;
+a sampled eye ray is not a promise about splash, all vantages, or real movement. No single
+distance or diagnostic score establishes good balance.
 
 After an item pass, re-run the full generator/compiled collision checks and
 spawn margins, inspect the updated plan/sections, and verify live item settling
@@ -432,57 +615,83 @@ do not move good resources simply to maximize a height statistic.
 
 ### CTF layout & route structure
 
-**Don't funnel every route through one open center.** A frequent first-layout failure in CTF is
-putting both bases on opposite sides of a single open central hall or courtyard — even with
-multiple bridges, pillars, or ramps inside it, **one mid defender has line of sight on every
-crossing** (classic `ctf8` Strongbox is the textbook example: two spatially distinct paths across
-mid, yet one central vantage sees both).
+**Core CTF goals — not one fixed floor plan.** Good CTF maps give attackers and flag carriers
+meaningful route choices, prevent a single mid defender from effortlessly watching or spamming
+every crossing (`ctf8` Strongbox is the classic cautionary case: two physical paths across an open
+central court, yet one central vantage sees both), keep flags out of mutual and central-mid LOS
+(`flags_mutual_los = false`, `mid_sees_flag = false`), and play cleanly with both hook off and hook
+on. Many different layouts satisfy those criteria.
 
-* **Build 2–3 genuinely distinct flag-to-flag routes, with at least one visually isolated bypass.**
-  Give attackers and carriers a route that is walled off from the central room — an outer wing or
-  arc, a covered side tunnel, or an enclosed underpass — so a single standing defender in mid
-  cannot watch or spam every flag run at once. Among the ten established Threewave CTF maps
-  profiled in [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json) (table in
-  [`gallery/GALLERY.md`](gallery/GALLERY.md)), `ctf2m1` (*McKinley Station*) is the clear
-  route-topology standout: **3 LOS-independent midfield routes** on both walk (`6,220u` / `7,188u`
-  `1.16×` / `9,313u` `1.50×`, `1,154u` lateral and `492u` vertical separation) and grapple hook
-  (`14.4s` / `16.3s` `1.14×` / `20.5s` `1.43×` model times), with no single sampled mid vantage
-  cutting all routes.
+**Route independence does not mean sealed tubes.** Three mostly separate parallel routes with
+cross-connections only near each base is a solid default, **but repeating it every map makes CTF
+formulaic** — and sealing lanes across all of midfield starves mid-run jukes and defender
+rotations. Notice that among the ten classic Threewave CTF maps profiled in
+[`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json) (table in
+[`gallery/GALLERY.md`](gallery/GALLERY.md)), `ctf2m1` (*McKinley Station*) is the **only** one that
+reports 3 walk LOS-independent midfield routes (`6,220u` / `7,188u` `1.16×` / `9,313u` `1.50×`,
+`1,154u` lateral and `492u` vertical separation; grapple `14.4s` / `16.3s` `1.14×` / `20.5s`
+`1.43×`). Eight of the other nine — including beloved classics like `ctf1` (*McKinley Base*, wide
+N/S kiting loops around a big mid room) and `ctf5` (*Da Ancient War Grounds*, three-tier central
+chasm) — report `1` on walk (with `ctf2m3` splitting to `2` with grapple), while `ctf2` (*The Kiln*)
+is only one-way connected on foot in the static hull model. Treating `ctf2m1`'s 3-tube split as the
+only valid shape leaves a huge amount of fun CTF design space unexplored.
+
+* **Allow lively mid-map cross-connections — including into a big central arena.** You can have
+  visually isolated bypasses *and* dynamic mid switching at the same time: **Z-baffled shoulder
+  connectors** (offset doors or dogleg stairs that let players cross between side wings and center
+  without leaking long sightlines), **one-way sally drops** from upper flank balconies into a
+  central canyon or hall (grapple-climbable when hook is on), or **staggered mid bridges and
+  underpasses** where carriers can dip into a central fight and peel back out onto a sheltered
+  flank.
+* **Explore varied CTF topologies** *(seeds, not a menu — invent or hybridize shapes freely rather
+  than mechanically picking from the list)*:
+  - **Central arena + baffled flank(s):** a bold contested mid room or canyon with cross-links into
+    it, paired with one or two visually baffled outer wings or an underpass so a mid camper still
+    cannot lock down every run.
+  - **Two-route vertical/asymmetric split:** two genuinely distinct major routes (for instance, a
+    high open ridge or bridge and a covered low canyon or undercroft) stitched together by mid
+    crossovers and elevation switches, rather than forcing a token third lane.
+  - **Split-core / no-center-room keep:** a solid central massif or stacked split halves with
+    braided routes weaving over, under, and around it (such as a "theta" or figure-8 core).
+  - **U-loop / horseshoe or offset bases:** bases placed side-by-side or diagonally rather than
+    strictly east–west along one axis (like `ctf2m3`), opening up looping kiting paths and unusual
+    flag approaches.
+  - **Classic 3-lane split (`ctf2m1`-style):** three parallel corridors with strong vertical and
+    lateral separation and deliberate base-to-mid transitions.
 * **Keep alternate routes competitive in length.** Aim for secondary routes around **~1.05×–1.35×**
-  the shortest flag-to-flag run (up to ~1.5× for a safer third flank like `ctf2m1`'s high north
+  the shortest flag-to-flag run (up to ~1.5× for a safer outer flank like `ctf2m1`'s high north
   wing). A 2× detour looks like a side route on a plan and gets ignored in play.
-* **Separate base-mouth exits from midfield lanes.** Multiple mid crossings lose much of their
-  value if they merge into a single doorway or corridor right outside each base — comparing
-  `ctfprofile.py`'s midfield (`0.30..0.70`) and base-to-base (`0.15..0.85`) bands flags when
-  multiple mid lanes collapse near the bases (e.g., `ctf2m1` drops from 3 midfield routes to 2
-  base-to-base), and inspecting the floor plans/route plots shows the same lesson on `ctf1`
-  (*McKinley Base*) and `ctf5` (*Da Ancient War Grounds*), where memorable midfights (`ctf1`'s
-  wide N/S kiting loops, `ctf5`'s three-tier chasm) still report 1 walk route in both bands and
-  funnel into one base-entry neck. Give
-  **both** the flag room (2–3 exits, verified visually on the plan — `ctfprofile.py`'s
-  `flag_exits` is a heuristic outward-shell estimate) **and** the base perimeter distinct connections into the
-  midfield lanes, and keep flags out of mutual LOS and out of central-mid LOS
-  (`flags_mutual_los = false`, `mid_sees_flag = false`).
+* **Give flag rooms and bases real exit options.** Multiple mid crossings lose value if every lane
+  collapses into one tiny choke right outside each flag room — comparing `ctfprofile.py`'s midfield
+  (`0.30..0.70`) and base-to-base (`0.15..0.85`) bands helps spot when mid routes merge back into a
+  single neck near the base (even `ctf2m1` drops from 3 midfield routes to 2 base-to-base, and
+  `ctf1`/`ctf5` funnel into a single base entry). Giving the flag room **2–3 exits** (verified
+  visually on the plan — `ctfprofile.py`'s `flag_exits` is a heuristic outward-shell estimate) and
+  varied base-perimeter links keeps flag escapes dynamic, though a deliberate contested mid-base
+  vestibule or tiered base court can still work when it has width, cover, and vertical options.
 * **Calibrate scale, verticality, and hook vs. walk together.** Across the playable full-scale
-  Threewave classics (`ctf1`, `ctf5`, `ctf2m1`), flag-to-flag walking runs cluster tightly at
-  **~5,900–6,700 units** (`~18.8–21.6 s` on the walk/swim/tele/lift graph; `travel_median ~2,400–3,092`),
-  while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch — an uncalibrated
-  model estimate, not demo-timed play, though its ~430–490 u/s effective pace sits near the ~460 u/s
-  solo hook pace from demos) shortens flag runs by **~1.1–1.5×** (`~13.1–16.7 s` model time) and
-  opens an additional LOS-independent crossing on `ctf2m3` (and speeds up lift-heavy `ctf2m4` from
-  `38.5 s` walk to `25.4 s`, `1.51×`). Avoid tiny straight-spine runs (`ctf3`: `2,720u` / `8.6 s` walk,
-  `6.8 s` model hook) or extreme one-way asymmetry (`ctf6`: `3.42×`). Keep real height play rather than
-  flat side tubes: the playable classics maintain `eff_levels 4.7–6.0`, `stacked_share 0.24–0.34`, and
-  `route_vert_per_1000 128–207`.
+  Threewave classics (`ctf1`, `ctf5`, `ctf2m1`), flag-to-flag walking runs cluster around
+  **~5,900–6,700 units** (`~18.8–21.6 s` on the walk/swim/tele/lift graph; `travel_median
+  ~2,559–3,042`), while `ctfprofile.py`'s kinematic grapple model (`650 u/s` pull + `0.35 s` latch
+  — an uncalibrated model estimate, not demo-timed play, though its ~430–490 u/s effective pace
+  sits near the ~460 u/s solo hook pace from demos) shortens flag runs by **~1.1–1.5×**
+  (`~13.1–16.7 s` model time) and opens an additional LOS-independent crossing on `ctf2m3` (and
+  speeds up lift-heavy `ctf2m4` from `38.5 s` walk to `25.4 s`, `1.51×`). Avoid tiny straight-spine
+  runs (`ctf3`: `2,720u` / `8.6 s` walk, `6.8 s` model hook) or accidental one-way asymmetry
+  (`ctf6`: `3.42×`). Aim for real height play rather than flat side tubes: `ctf1`, `ctf5`, `ctf2m1`,
+  and `ctf2m3` span `eff_levels 3.7–5.9`, `stacked_share 0.24–0.34`, and `route_vert_per_1000`
+  `139–333` — with plenty of room for intentional trade-offs on individual measures.
 * **Diagnose every CTF blockout with `qmap/ctfprofile.py`.** Run
   `python3 qmap/ctfprofile.py map.bsp --png-dir figs/` to measure walk (hook-off) and grapple
   (hook-on) flag times, LOS-independent route counts and length ratios, sampled single-vantage
   mid chokes (128-unit grid across the band, not an exhaustive proof over every 16u cell),
   flag-room exits, flag sightlines, and whether the grapple unlocks otherwise walk-disconnected
-  flags. Treat the output as a diagnostic, not a rigid gate; its movement model covers
-  walk/jump/teleporter/pad/swim, free `func_plat` lifts (matching `vprofile.py`), and solid/sky
-  grapple swings, while `func_door` brushes count as always open (optimistic for button-locked
-  doors) and triggered `func_plat` (`targetname`) or other moving brush entities are omitted.
+  flags. Treat the output as a **diagnostic, not a rigid gate** — 2 independent lanes with lively
+  baffled mid crossings can play far better than 3 isolated tubes.
+  Its movement model covers walk/jump/teleporter/pad/swim, free `func_plat` lifts (matching
+  `vprofile.py`), and solid/sky grapple swings, while `func_door` brushes count as always open
+  (optimistic for button-locked doors) and triggered `func_plat` (`targetname`) or other moving
+  brush entities are omitted.
 
 **Reachable does not mean busy.** `python3 qmap/trafficprofile.py map.bsp --mode ca --png traffic.png`
 flags predicted dead wings and overloaded route hotspots on the player-hull graph. Use `tdm`
@@ -505,13 +714,13 @@ drops included) — and `build.sh` prints a size line.
 | 797–950 (1234–1745) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
 | 962–1160 (1466–2283) | bravado, naked4, spinev2, dapak12, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
 | 1200–1400 (2095–3170) | agora, vigil, ultrav | Clan Arena / FFA / TDM 8–12+ |
-| 1600–2650 (2896–5692) | schloss, cmt4, cmt3, e1m2, e2m2tdm, dm3 | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
-| 1861–3092 (3436–6517) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
+| 1600–2350 (2896–4752) | schloss, cmt4, cmt3, e1m2, dm3, e2m2tdm | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
+| 1861–3042 (3436–5785) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
 
-**Mode changes the right travel band.** `travel_median` 1,600–2,650 is canonical 4v4 TDM territory
-(`schloss` 1,616, `cmt4` 1,837, `cmt3` 2,189, `e1m2` 2,208, `e2m2tdm` 2,363, `dm3` 2,617) because
+**Mode changes the right travel band.** `travel_median` 1,600–2,350 is canonical 4v4 TDM territory
+(`schloss` 1,616, `cmt4` 1,802, `cmt3` 2,189, `e1m2` 2,208, `dm3` 2,209, `e2m2tdm` 2,301) because
 teams hold wings, time items, and regroup. In Clan Arena, where there are no item timers and rounds
-end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,837) ran
+end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,802) ran
 a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (1,014), `dm6` (1,097),
 `ztndm3` (1,148), and `ca_agora` (1,273) sat cleanly in the **35–45 s** sweet spot. For an 8–12p
 CA map with strong verticality, aim travel at ~1,050–1,350 even if total floor area reaches
@@ -560,12 +769,20 @@ Measure our new maps the same way once the group has played them.
     The across-wall centre snaps to **32 mod 64**, and the return value lists the actual
     centres. On X-facing walls that coordinate is Y, otherwise X. This aligns the curtain's
     left edge to ezQuake's world-coordinate liquid UVs; texture shifts do not repair them.
+    Leave `>= 80u` of solid wall depth behind `tele_recess()` (`64u` carved pocket + `>= 16u`
+    solid backing), solid jambs out to `±48u` from the snapped `32 mod 64` centre (`>= 16u` past
+    each edge of the 64u pocket — pass a centre already on `32 mod 64`, or plan for solid out to
+    `±80u` from an unsnapped coordinate since the snap can shift up to `32u`), and `>= 16u` solid
+    floor/ceiling seals; use `tele_gate()` on thin walls where a 64u pocket won't fit (keeping
+    `>= 16u` solid backing across its 96u frame width and up to `height + 16u` behind the arch
+    crown so it cannot straddle a doorway, low partition, or open corner).
     Source and destination floors must already exist. Leave a clear forward runway along `ang`
     (`>= 96u` center travel for the 32×32 player hull — i.e., front edge out to `112u` from the
     exit center — without hitting a wall/low ceiling or overhanging a `>= 48u` drop, accounting
     for QuakeWorld's `300 u/s` teleporter exit kick) and keep unblocked `>= 64u` drops at least
-    `48u` clear of the 32×32 exit bbox — `check.py` (`check_mechanics()`) verifies both on every
-    `teleporter()`, `tele_gate()`, and `tele_recess()`. Optional `height` (>=96, multiple of 16),
+    `48u` clear of the 32×32 exit bbox — `check.py` (`check_mechanics()`) verifies enclosure/backing
+    walls on fixtures plus exit runway and drop margins on every `teleporter()`, `tele_gate()`, and
+    `tele_recess()`. Optional `height` (>=96, multiple of 16),
     `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
@@ -776,8 +993,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **Connectivity**: every spawn reaches every other; every item reachable. **Unreached floor**
   is reported at every height: crate tops and decoration are expected (say so), anything else
   is a bug.
-* **Traps**: every reachable spot has a walk/jump route back to the spawns (no one-way drops into
-  dead pits).
+* **Traps**: every reachable spot has a walk/jump/swim route back to the spawns (no one-way drops
+  into dead pits; `*lava*`/`*slime*` basins are excluded from walkable floor, and `*water*` pools
+  connect upward onto ledges within `≤ 32u` of the waterline).
 * **Blind pockets**: reachable floor with only one way in or out, no item and no spawn, and
   geodesic depth greater than its opening width (`check.py` on the grid, and `vprofile.py --check`
   on the real player hull so prism-sealed halls are caught too). Either open a second exit, shorten
@@ -889,7 +1107,7 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   foot ↔ head connectivity on companion JSON `diag_ramps`, so running-jump `'gap'` edges cannot
   silently mask an unintended corner drop unless `gap_ok=True`), and unreachable items on the compiled map's
   **real collision** with a 32×32×56
-  player (walk, jump, gaps, drops, teleporters, pads; no rocket jumps). It is the authority on
+  player (walk, jump, gaps, drops, water swim, lifts, teleporters, pads; no rocket jumps). It is the authority on
   whether you can get somewhere and back: `check.py`'s grid treats the player as one 16-unit cell,
   so it cannot see a gap narrower than 32 next to an angled brush, a tight pinch between two solids
   where a 32×32 body barely fits, or a ceiling that catches a player still half on the step above.
@@ -944,9 +1162,19 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   where rooms don't want continuous neon trim, and reserve fullbright strips for intentional
   sightline guides, ramps, or team-half coding. Build value contrast between floor, lower dado,
   upper wall, and selective focal accents so shapes read clearly even without `.lit` color.
+* **Water and lava textures**: `ericw-tools qbsp` assigns liquid contents strictly from the prefix
+  right after `*` — `*lava*` → lava, `*slime*` → slime, any other `*` → water — so always lead
+  liquid names with the content type (blockouts use `*water_bk` and `*lava_bk` in
+  `template/texgen_blockout.py`; naming a blockout lava `*bk_lava` compiles as water and trips
+  `collide_cmp.py` when renamed later). For custom visual passes, build water from dark-to-mid
+  layered `fbm` ripples (`tex_water()` in `qmap/texgen_cistern.py`), and give lava strong contrast
+  between cooled dark crust and bright orange/yellow fullbright veins (warm fullbright palette
+  indices `224–243` and `247–254`, skipping the blue/cyan fullbrights `244–246`);
+  remember `*` turbulent faces tile at 64u in world space and ignore `texinfo` shifts (gotcha 25).
 * **Original look, not off-limits categories** — give each map its own synthesized textures,
-  material palette, lighting mood, and room-by-room identity, and still pitch 3–4 concrete style
-  options for the human to pick from. Don't veto a broad theme category (gothic stone, industrial
+  material palette, lighting mood, and room-by-room identity, and still pitch 3–4 concrete, equally
+  viable style options (without marking one as recommended or default unless asked) for the human to
+  pick from. Don't veto a broad theme category (gothic stone, industrial
   base, runic lava foundry, temple, etc.) just because a gallery or earlier map already used it:
   original Quake built dozens of memorable, distinct-looking maps out of only a handful of visual
   themes.
@@ -994,6 +1222,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   Free-standing columns get unlit faces under a lamp directly above — light the lanes beside them.
 * Lamp colour carries mood; **team colour lives in textures and fullbright strips**, not in
   coloured lightmaps (not every client loads `.lit`).
+* **Lava and water basins need explicit lights**: `*lava*` renders fullbright in-engine and in
+  `render.py`, but it does **not** cast bounce light onto surrounding stone or grates by itself —
+  place warm orange-amber `light` entities (`_color` around `1 0.45 0.15`) along lava channels,
+  beneath grated bridges, and inside lava-fall recesses so nearby geometry picks up real molten
+  underglow. Give deep underwater tunnels subtle cool-tinted fill lights so submerged navigation
+  stays legible without washing out the room above.
 * **Sky** is a texture on a ceiling; in CTF the **grapple sticks to sky**, so keep sky out of
   reach or accept it as an anchor.
 
@@ -1026,8 +1260,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   Standalone straight-up launchers (`pitch=-90` with explicit `speed`, without an overhead
   redirect trigger) rely on player air-control, so `vprofile.py`'s zero-input simulation bounces
   in place and reports them as a `no landing` miss (builds still succeed since `--check` exits 0).
-* Liquids need texture names starting `*water` / `*slime` / `*lava` (packed via `makewad.py` using
-  `name=path.png` pairs, e.g. `*bk_water=bktex/liquid_bk_water.png` in `wad_args.txt`).
+* Liquids need texture names starting `*water` / `*slime` / `*lava` right after `*` (packed via
+  `makewad.py` using `name=path.png` pairs, e.g. `*water_bk=bktex/liquid_water_bk.png` and
+  `*lava_bk=bktex/liquid_lava_bk.png` in `wad_args.txt`). `check.py`, `pick_spawns*.py`, and
+  `vprofile.py` all read liquid contents: `*lava*`/`*slime*` are excluded from walkable floor and
+  spawns, while `*water*` adds swim-out edges and stays off automated spawn candidates.
 * **KTX CTF**: flags `item_flag_team1/2`; base spawns `info_player_team1/2` (also written as
   `..._deathmatch` for `k_ctf_based_spawn 2`); `info_player_deathmatch` are respawns *and* rune
   spots. KTX `ctf` defaults: deathmatch 3 (weapons stay), based spawn 1, hook off, runes off, GA
@@ -1255,6 +1492,20 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     `sface` so they match adjoining walls, and keep coplanar vertical side faces on multi-member
     trusses and arch trim world-aligned rather than projecting per-rafter tilted UVs onto shared
     side planes (`texcheck.py` flags tilted coplanar seams immediately).
+36. **`tele_recess()` needs `>= 80u` solid wall depth and solid jambs to `±48u` from the snapped centre (`ca_viaduct_b1`).**
+    Because `tele_recess()` carves a 64u-wide, 64u-deep pocket into `side` and snaps its across-wall
+    centre to `32 mod 64`, placing it against a thin wall or near an adjacent room/corridor can
+    silently punch through the back, jamb, floor, or ceiling into neighboring air with zero leaks —
+    leaving the `*warp` curtain and frame floating in an open wall cutaway. Leave at least `80u` of
+    solid wall depth behind the mounting wall (`64u` recess + `>= 16u` solid backing), solid jambs
+    out to `±48u` from the snapped `32 mod 64` centre (`>= 16u` past each pocket edge; pass a
+    `32 mod 64` coordinate directly or leave solid out to `±80u` from an unsnapped coordinate since
+    snapping can move the centre up to `32u`), and `>= 16u` solid floor/ceiling seals. On thin walls
+    where a 64u pocket won't fit, use surface-mounted `tele_gate()` instead (which still needs
+    `>= 16u` of solid wall backing across its 96u frame width and up to `height + 16u` behind the
+    arch crown so it cannot straddle a doorway, low wall, or open corner). `check.py`
+    (`check_mechanics()`) verifies `tele_recess()` enclosure walls and `tele_gate()` backing walls on
+    every build.
 
 ---
 

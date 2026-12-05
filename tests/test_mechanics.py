@@ -746,6 +746,287 @@ tele_recess(-512, 352, 128, -128, 256, 128, 0, side='-x')
                 runway_hits = [f for f in f_sym if 'exit runway drops 128u' in f]
                 self.assertEqual(len(runway_hits), 2, f'{sym}: {f_sym}')
 
+    def test_tele_recess_enclosure_sealed_and_exact_margins(self):
+        # Exact minimum solid enclosure around tele_recess() on all four sides:
+        # 16u back wall (wall + sign*80), 16u side jambs (along +/- 48), 16u floor (z - 16),
+        # and 16u ceiling (z + height + 16) all pass cleanly.
+        floor, height = 64, 128
+        for side in ('-x', '+x', '-y', '+y'):
+            axis = 0 if side.endswith('x') else 1
+            sign = -1 if side.startswith('-') else 1
+            wall = sign * 256
+            along = 32
+            center = [wall, along] if axis == 0 else [along, wall]
+
+            def rect_at(n0, n1, a0, a1):
+                nl, nh = sorted((n0, n1))
+                al, ah = sorted((a0, a1))
+                return (nl, al, nh, ah) if axis == 0 else (al, nl, ah, nh)
+
+            back_room = rect_at(wall + sign * 80, wall + sign * 208, along - 128, along + 128)
+            side_neg = rect_at(wall, wall + sign * 64, along - 176, along - 48)
+            side_pos = rect_at(wall, wall + sign * 64, along + 48, along + 176)
+            stack_rect = rect_at(wall, wall + sign * 64, along - 64, along + 64)
+            layout = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({back_room}, {floor}, {floor + height}, 'back', sym=False)
+carve({side_neg}, {floor}, {floor + height}, 'side_neg', sym=False)
+carve({side_pos}, {floor}, {floor + height}, 'side_pos', sym=False)
+carve({stack_rect}, {floor - 128}, {floor - 16}, 'below', sym=False)
+carve({stack_rect}, {floor + height + 16}, {floor + height + 144}, 'above', sym=False)
+tele_recess({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            with self.subTest(side=side), tempfile.TemporaryDirectory() as td:
+                _, _, data = _build_and_dump(_load_template(layout_src=layout, items_src=''), td, f'ok_{side}')
+                self.assertEqual(check.check_mechanics(data), [])
+
+    def test_tele_recess_enclosure_breaches_and_viaduct_repro(self):
+        # 1. Real repro from ca_viaduct_b1: tele_recess at (544, -640, 64, side='-y') punches
+        # into SE tunnel on the back wall (y=-720..-704) and South Vault on the west (-x) jamb.
+        layout_repro = """
+carve((448, -640, 1344, 640), 64, 512, 'nave', sym=False)
+carve((-512, -1024, 512, -576), 0, 256, 'vault', sym=False)
+carve((512, -896, 768, -704), 0, 224, 'tunnel', sym=False)
+tele_recess(544, -640, 64, 704, 0, 64, 0, side='-y', sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data = _build_and_dump(_load_template(layout_src=layout_repro, items_src=''), td, 'viaduct')
+            findings = check.check_mechanics(data)
+            self.assertEqual(len(findings), 1, findings)
+            self.assertEqual(
+                findings[0],
+                'teleporter #0: tele_recess enclosure breached on back, right jamb (-x) '
+                '(need >= 80u solid wall depth; >= 16u solid past pocket sides (+/-48u from snapped center))',
+            )
+
+        # 2. Individual side breaches across all four orientations (back, left jamb, right jamb,
+        # partial-height duct, floor, ceiling, combined floor+ceiling, and sky ceiling)
+        floor, height = 64, 128
+        for side in ('-x', '+x', '-y', '+y'):
+            axis = 0 if side.endswith('x') else 1
+            sign = -1 if side.startswith('-') else 1
+            left_sign = sign if axis == 0 else -sign
+            right_sign = -left_sign
+            along_name = 'y' if axis == 0 else 'x'
+            left_dir = f'{"+" if left_sign > 0 else "-"}{along_name}'
+            right_dir = f'{"+" if right_sign > 0 else "-"}{along_name}'
+            wall = sign * 256
+            along = 32
+            center = [wall, along] if axis == 0 else [along, wall]
+
+            def rect_at(n0, n1, a0, a1):
+                nl, nh = sorted((n0, n1))
+                al, ah = sorted((a0, a1))
+                return (nl, al, nh, ah) if axis == 0 else (al, nl, ah, nh)
+
+            cases = [
+                ('back', f"carve({rect_at(wall + sign * 64, wall + sign * 192, along - 64, along + 64)}, {floor}, {floor + height}, 'adj', sym=False)", 'back', 'need >= 80u solid wall depth'),
+                ('back_duct', f"carve({rect_at(wall + sign * 64, wall + sign * 192, along - 16, along + 16)}, {floor + 48}, {floor + 80}, 'duct', sym=False)", 'back', 'need >= 80u solid wall depth'),
+                ('left', f"carve({rect_at(wall, wall + sign * 64, along + left_sign * 32, along + left_sign * 160)}, {floor}, {floor + height}, 'adj', sym=False)", f'left jamb ({left_dir})', 'need >= 16u solid past pocket sides (+/-48u from snapped center)'),
+                ('right', f"carve({rect_at(wall, wall + sign * 64, along + right_sign * 32, along + right_sign * 160)}, {floor}, {floor + height}, 'adj', sym=False)", f'right jamb ({right_dir})', 'need >= 16u solid past pocket sides (+/-48u from snapped center)'),
+                ('floor', f"carve({rect_at(wall + sign * 16, wall + sign * 64, along - 32, along + 32)}, {floor - 64}, {floor}, 'below', sym=False)", 'floor', 'need >= 16u solid seal below pocket'),
+                ('ceiling', f"carve({rect_at(wall, wall + sign * 64, along - 32, along + 32)}, {floor + height}, {floor + height + 64}, 'above', sym=False)", 'ceiling', 'need >= 16u solid seal above pocket'),
+                (
+                    'floor_ceiling',
+                    f"carve({rect_at(wall + sign * 16, wall + sign * 64, along - 32, along + 32)}, {floor - 64}, {floor}, 'below', sym=False)\n"
+                    f"carve({rect_at(wall, wall + sign * 64, along - 32, along + 32)}, {floor + height}, {floor + height + 64}, 'above', sym=False)",
+                    'floor, ceiling',
+                    'need >= 16u solid seals below/above pocket',
+                ),
+            ]
+            for tag, extra_carve, expected_side, expected_hint in cases:
+                layout = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+{extra_carve}
+tele_recess({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+                with self.subTest(side=side, case=tag), tempfile.TemporaryDirectory() as td:
+                    _, _, data = _build_and_dump(_load_template(layout_src=layout, items_src=''), td, f'{side}_{tag}')
+                    findings = check.check_mechanics(data)
+                    self.assertEqual(len(findings), 1, findings)
+                    self.assertEqual(
+                        findings[0],
+                        f'teleporter #0: tele_recess enclosure breached on {expected_side} ({expected_hint})',
+                    )
+
+        # 3. Open sky directly capping the recess ceiling is caught as a ceiling breach
+        layout_sky = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+tele_recess(256, 32, 0, 0, 0, 0, 0, side='+x', height=128, sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_sky = _build_and_dump(_load_template(layout_src=layout_sky, items_src=''), td, 'sky')
+            gi = int((256 - data_sky['XMIN']) // data_sky['C'])
+            gj = int((32 - data_sky['YMIN']) // data_sky['C'])
+            data_sky['cols'][gi][gj] = [[data_sky['BOT'], 0, None], [128, data_sky['TOP'], 'sky']]
+            findings = check.check_mechanics(data_sky)
+            self.assertEqual(len(findings), 1, findings)
+            self.assertEqual(
+                findings[0],
+                'teleporter #0: tele_recess enclosure breached on ceiling (need >= 16u solid seal above pocket)',
+            )
+
+        # 4. Both symmetric copies flagged in rotate and mirror modes
+        for sym in ('rotate', 'mirror'):
+            layout_sym = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+carve((320, -128, 448, 128), 0, 128, 'back')
+tele_recess(256, 32, 0, 0, 0, 0, 0, side='+x')
+"""
+            with self.subTest(sym=sym), tempfile.TemporaryDirectory() as td:
+                _, _, data_sym = _build_and_dump(_load_template(sym, layout_src=layout_sym, items_src=''), td, sym)
+                hits = [f for f in check.check_mechanics(data_sym) if 'tele_recess enclosure breached on back' in f]
+                self.assertEqual(len(hits), 2, f'{sym}: {hits}')
+
+    def test_tele_gate_backing_wall_thin_wall_doorway_and_open_corner(self):
+        # 1. Surface-mounted tele_gate on a 16u-thin solid wall (too thin for tele_recess) passes
+        floor, height = 0, 128
+        for side in ('-x', '+x', '-y', '+y'):
+            axis = 0 if side.endswith('x') else 1
+            sign = -1 if side.startswith('-') else 1
+            left_sign = sign if axis == 0 else -sign
+            right_sign = -left_sign
+            along_name = 'y' if axis == 0 else 'x'
+            left_dir = f'{"+" if left_sign > 0 else "-"}{along_name}'
+            right_dir = f'{"+" if right_sign > 0 else "-"}{along_name}'
+            wall = sign * 256
+            along = 32
+            center = [wall, along] if axis == 0 else [along, wall]
+
+            def rect_at(n0, n1, a0, a1):
+                nl, nh = sorted((n0, n1))
+                al, ah = sorted((a0, a1))
+                return (nl, al, nh, ah) if axis == 0 else (al, nl, ah, nh)
+
+            layout_thin = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({rect_at(wall + sign * 16, wall + sign * 144, along - 128, along + 128)}, {floor}, {floor + height + 128}, 'behind', sym=False)
+tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            # 2. Mounted across an open doorway (64u portal opening) -> fails on portal
+            layout_door = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({rect_at(wall, wall + sign * 128, along - 32, along + 32)}, {floor}, {floor + height}, 'doorway', door=True, sym=False)
+tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            # 3. Mounted across a wide 128u opening -> fails on portal, left jamb, right jamb
+            layout_wide = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({rect_at(wall, wall + sign * 128, along - 64, along + 64)}, {floor}, {floor + height}, 'opening', door=True, sym=False)
+tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            # 4. Hanging off an open corner on the left or right jamb -> fails naming that jamb
+            layout_left_corner = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({rect_at(wall, wall + sign * 128, along + left_sign * 32, along + left_sign * 128)}, {floor}, {floor + height}, 'corner', sym=False)
+tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            layout_right_corner = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({rect_at(wall, wall + sign * 128, along + right_sign * 32, along + right_sign * 128)}, {floor}, {floor + height}, 'corner', sym=False)
+tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            with self.subTest(side=side), tempfile.TemporaryDirectory() as td:
+                _, _, d_thin = _build_and_dump(_load_template(layout_src=layout_thin, items_src=''), td, f'thin_{side}')
+                self.assertEqual(check.check_mechanics(d_thin), [])
+
+                _, _, d_door = _build_and_dump(_load_template(layout_src=layout_door, items_src=''), td, f'door_{side}')
+                f_door = check.check_mechanics(d_door)
+                self.assertEqual(len(f_door), 1, f_door)
+                self.assertIn('tele_gate backing wall breached on portal ', f_door[0])
+
+                _, _, d_wide = _build_and_dump(_load_template(layout_src=layout_wide, items_src=''), td, f'wide_{side}')
+                f_wide = check.check_mechanics(d_wide)
+                self.assertEqual(len(f_wide), 1, f_wide)
+                self.assertIn(
+                    f'tele_gate backing wall breached on portal, left jamb ({left_dir}), right jamb ({right_dir}) ',
+                    f_wide[0],
+                )
+
+                _, _, d_lc = _build_and_dump(_load_template(layout_src=layout_left_corner, items_src=''), td, f'lc_{side}')
+                f_lc = check.check_mechanics(d_lc)
+                self.assertEqual(len(f_lc), 1, f_lc)
+                self.assertIn(f'tele_gate backing wall breached on left jamb ({left_dir}) ', f_lc[0])
+
+                _, _, d_rc = _build_and_dump(_load_template(layout_src=layout_right_corner, items_src=''), td, f'rc_{side}')
+                f_rc = check.check_mechanics(d_rc)
+                self.assertEqual(len(f_rc), 1, f_rc)
+                self.assertIn(f'tele_gate backing wall breached on right jamb ({right_dir}) ', f_rc[0])
+
+        # 5. Partial-height window behind tele_gate portal is caught
+        layout_window = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+carve((256, 16, 384, 48), 48, 96, 'window', door=True, sym=False)
+tele_gate(256, 32, 0, 0, 0, 0, 0, side='+x', height=128, sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            _, _, d_win = _build_and_dump(_load_template(layout_src=layout_window, items_src=''), td, 'window')
+            f_win = check.check_mechanics(d_win)
+            self.assertEqual(len(f_win), 1, f_win)
+            self.assertEqual(
+                f_win[0],
+                'teleporter #0: tele_gate backing wall breached on portal '
+                '(need >= 16u solid wall backing across 96u frame width)',
+            )
+
+        # 6. Arch crown backing (z+height..z+height+16 across along +/- 32):
+        #    - Wall stopping at z+height (balcony / upper room behind it) fails on crown
+        #    - Wall reaching exact z+height+16 passes
+        #    - Full-height opening fails on portal, crown, left jamb, right jamb with both hints
+        for side in ('-x', '+x', '-y', '+y'):
+            axis = 0 if side.endswith('x') else 1
+            sign = -1 if side.startswith('-') else 1
+            left_sign = sign if axis == 0 else -sign
+            right_sign = -left_sign
+            along_name = 'y' if axis == 0 else 'x'
+            left_dir = f'{"+" if left_sign > 0 else "-"}{along_name}'
+            right_dir = f'{"+" if right_sign > 0 else "-"}{along_name}'
+            wall = sign * 256
+            along = 32
+            center = [wall, along] if axis == 0 else [along, wall]
+
+            def rect_at(n0, n1, a0, a1):
+                nl, nh = sorted((n0, n1))
+                al, ah = sorted((a0, a1))
+                return (nl, al, nh, ah) if axis == 0 else (al, nl, ah, nh)
+
+            layout_crown_breach = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({rect_at(wall, wall + sign * 128, along - 64, along + 64)}, {floor + height}, {floor + height + 128}, 'balcony', sym=False)
+tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            layout_crown_exact = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({rect_at(wall, wall + sign * 128, along - 64, along + 64)}, {floor + height + 16}, {floor + height + 128}, 'balcony', sym=False)
+tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            layout_full_open = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({rect_at(wall, wall + sign * 128, along - 64, along + 64)}, {floor}, {floor + height + 64}, 'open', door=True, sym=False)
+tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            with self.subTest(crown_side=side), tempfile.TemporaryDirectory() as td:
+                _, _, d_cb = _build_and_dump(_load_template(layout_src=layout_crown_breach, items_src=''), td, f'cb_{side}')
+                f_cb = check.check_mechanics(d_cb)
+                self.assertEqual(len(f_cb), 1, f_cb)
+                self.assertEqual(
+                    f_cb[0],
+                    'teleporter #0: tele_gate backing wall breached on crown '
+                    '(need >= 16u solid backing behind arch crown (height + 16u))',
+                )
+
+                _, _, d_ce = _build_and_dump(_load_template(layout_src=layout_crown_exact, items_src=''), td, f'ce_{side}')
+                self.assertEqual(check.check_mechanics(d_ce), [])
+
+                _, _, d_fo = _build_and_dump(_load_template(layout_src=layout_full_open, items_src=''), td, f'fo_{side}')
+                f_fo = check.check_mechanics(d_fo)
+                self.assertEqual(len(f_fo), 1, f_fo)
+                self.assertEqual(
+                    f_fo[0],
+                    f'teleporter #0: tele_gate backing wall breached on portal, crown, left jamb ({left_dir}), right jamb ({right_dir}) '
+                    '(need >= 16u solid wall backing across 96u frame width; >= 16u solid backing behind arch crown (height + 16u))',
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

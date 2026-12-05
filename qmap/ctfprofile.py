@@ -3,17 +3,18 @@
 Measures flag-to-flag distance/symmetry, visually independent (LOS-separated) routes
 across midfield (0.30..0.70) and base-to-base (0.15..0.85) geodesic bands, sampled
 single-vantage midfield chokes, heuristic flag-room exits, flag sightline exposure, and
-both hook-off (walk/jump/tele/pad/swim) and hook-on (grapple swing/climb) flag routes on
+both hook-off (walk/jump/lift/tele/pad/swim) and hook-on (grapple swing/climb) flag routes on
 the compiled BSP29 collision hulls.
 
     python3 ctfprofile.py map.bsp [more.bsp ...] [--json out.json] [--png-dir figs/] [--no-hook] [--vantage-grid 128]
 
 Treats outputs as design diagnostics, not release gates. Movement model: walk/step 18,
-jump 44, running gaps up to 128, drops, teleporters (0.15 s), push pads, and water swimming
-(220 u/s) for hook-off, plus uncalibrated kinematic grapple swings/climbs anchored to solid
-or sky (650 u/s pull + 0.35 s latch) for hook-on. Moving brush entities are omitted from
-static collision (matching vprofile.py): func_door brushes count as always open (optimistic
-for button-locked doors), while func_plat lifts are absent (pessimistic for lift climbs).
+jump 44, running gaps up to 128, drops, standard func_plat lifts (untriggered), teleporters
+(0.15 s), push pads, and water swimming (220 u/s) for hook-off, plus uncalibrated kinematic
+grapple swings/climbs anchored to solid or sky (650 u/s pull + 0.35 s latch) for hook-on.
+Moving brush entities are omitted from static collision (matching vprofile.py): func_door
+brushes count as always open (optimistic for button-locked doors), while standard func_plat
+lift climbs are modeled via vprofile.py's shared floor graph (triggered targetname lifts omitted).
 """
 import argparse
 import heapq
@@ -249,37 +250,6 @@ def _build_hook_edges(roots, cplane, cchild, roots0, nplane, nchild, lcont, pn, 
 
 
 # ------------------------------------------------------------------ graph helpers
-def _add_water_swim_edges(B, adj, nodes, x0, y0, colof, nid, S1, LC):
-    """Connect water-submerged floor nodes to adjacent ledges reachable by swimming up."""
-    in_water = []
-    for n, (i, j, f) in enumerate(nodes):
-        x, y = x0 + i * C + 8, y0 + j * C + 8
-        if LC(x, y, f + 8) == -3 or LC(x, y, f + 32) == -3:
-            in_water.append(n)
-    if not in_water:
-        return 0
-    added = 0
-    D8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
-    for n in in_water:
-        i, j, f = nodes[n]
-        x, y = x0 + i * C + 8, y0 + j * C + 8
-        z_top = f + 8.0
-        while z_top < f + 512.0 and LC(x, y, z_top) == -3 and not S1(x, y, z_top + 24.0):
-            z_top += 16.0
-        for di, dj in D8:
-            fl = colof.get((i + di, j + dj))
-            if not fl:
-                continue
-            nx_, ny_ = x0 + (i + di) * C + 8, y0 + (j + dj) * C + 8
-            for k, g in enumerate(fl):
-                if f + 18.0 < g <= z_top + 32.0 and not S1(nx_, ny_, g + 25.0):
-                    m = nid[(i + di, j + dj, k)]
-                    cost = C * math.hypot(di, dj) + (g - f) * 1.2
-                    adj[n].append((m, cost, 'swim'))
-                    added += 1
-    return added
-
-
 def _dijk_single(adj, start, goal, forbidden=None):
     """Shortest path from start to goal avoiding forbidden node ids (except start/goal)."""
     dist = {start: 0.0}
@@ -685,16 +655,7 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
         P[n, 1] = y0 + j * C + 8.0
         P[n, 2] = f
 
-    # Reconstruct column index and clip/leaf lookups for water swim + hook kernels
-    colof = defaultdict(list)
-    nid = {}
-    for n, (i, j, f) in enumerate(nodes):
-        colof[(i, j)].append(f)
-    for key in colof:
-        colof[key].sort()
-    for n, (i, j, f) in enumerate(nodes):
-        nid[(i, j, colof[(i, j)].index(f))] = n
-
+    # Collect hull-1 and hull-0 roots for LOS and hook kernels (swim edges are already in nav)
     m0 = B.models[0]
     roots = [int(m0['h'][1])]
     roots0 = [int(m0['h'][0])]
@@ -707,11 +668,7 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
                 roots0.append(int(B.models[mi]['h'][0]))
     roots = np.array(roots, np.int64)
     roots0 = np.array(roots0, np.int64)
-    root0 = int(m0['h'][0])
-    S1 = lambda x, y, z: vprofile._solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x, y, z)
-    LC = lambda x, y, z: vprofile._leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x, y, z)
-
-    swim_edges = _add_water_swim_edges(B, adj_walk, nodes, x0, y0, colof, nid, S1, LC)
+    swim_edges = int(nav['swim_edges'])
 
     f1, o1 = _find_flag_node(B, 'item_flag_team1', P, R_init)
     f2, o2 = _find_flag_node(B, 'item_flag_team2', P, R_init)

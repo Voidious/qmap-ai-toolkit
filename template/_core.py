@@ -474,7 +474,7 @@ liquids = []       # (rect, z0, z1, texture): lava etc., written as world brushe
 teleports = []     # (pad rect, pad top z, dest x, dest y, dest floor z, dest angle)
 
 
-def liquid(r, z0, z1, tex='*bk_water', sym=True):
+def liquid(r, z0, z1, tex='*water_bk', sym=True):
     """Water / slime / lava volume (texture name decides: '*water..', '*slime..', '*lava..')."""
     for rr in _both(r, sym):
         liquids.append((rr, z0, z1, tex))

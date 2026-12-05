@@ -6,7 +6,7 @@ so a layout is judged as a layout and no earlier map's look leaks into a new one
                                   grid - so heights and distances can be read off a screenshot.
   bk_base, bk_trim, bk_tread, bk_riser, bk_pillar, bk_pbase, bk_pcap, bk_perch, bk_crate,
   bk_cratetop, bk_stand, bk_pad, bk_lampbox, bk_light, bk_wlamp, bk_panel, sky_bk,
-  *bk_water, *bk_lava, *bk_tele, bk_telemat
+  *water_bk, *lava_bk, *bk_tele, bk_telemat
 All generated here, quantized to the Quake palette (LibreQuake's, BSD-3).
 Usage: python3 texgen_blockout.py outdir   (writes outdir/*.png and wad_args.txt for makewad.py)
 """
@@ -129,8 +129,10 @@ def main(outdir):
     bi = R.quantize(back)
     fi = np.zeros((128, 128), np.uint8)
     put('sky_bk', np.concatenate([fi, bi], 1))
-    put('*bk_water', plain(64, 64, (40, 70, 100), 16, (('y', 16, 0.85),)))
-    put('*bk_lava', plain(64, 64, (180, 70, 20), 17, (('x', 16, 0.8),)))
+    # qbsp classifies liquids strictly by the prefix right after '*': '*lava*' -> lava,
+    # '*slime*' -> slime, any other '*' -> water. Keep the content prefix first.
+    put('*water_bk', plain(64, 64, (40, 70, 100), 16, (('y', 16, 0.85),)))
+    put('*lava_bk', plain(64, 64, (180, 70, 20), 17, (('x', 16, 0.8),)))
     tele_y, tele_x = np.mgrid[0:64, 0:64]
     tele_radius = np.hypot(tele_x - 31.5, tele_y - 31.5)
     tele_angle = np.arctan2(tele_y - 31.5, tele_x - 31.5)

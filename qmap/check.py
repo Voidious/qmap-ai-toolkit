@@ -1,7 +1,8 @@
 """Gameplay and layout checks on the generator's column grid and prism list.
 
 - every spawn stands on floor with player clearance, spacing, and mutual sightlines
-- walking/jumping/teleport/push graph: every spawn reaches every other
+- walking/jumping/swimming/teleport/push graph: every spawn reaches every other
+- liquid volumes (`liquids`): `*lava*`/`*slime*` excluded from walkable floor and spawns; `*water*` adds swim-out edges and is excluded from spawn placement
 - unreached floor at all heights (excluding hook-only perches)
 - item floor margins, reachability, overlaps, and hook-only perches
 - one-way traps: reachable floor with no walk/jump route back to spawns
@@ -9,7 +10,7 @@
 - floating structural solids: mat=None or pillar components with an exposed air bottom neither grounded nor bridged to a wall
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
-- runtime mechanics: conservative swept storage, rider headroom, button stances and teleporter landings, exit runways and ledge-drop margins
+- runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure and gate backing walls, and teleporter landings, exit runways and ledge-drop margins
 """
 import itertools
 import json
@@ -26,6 +27,22 @@ TELE_NEAR_MARGIN = 48      # minimum clearance from exit 32x32 bbox to an unbloc
 STRUCTURAL_MATS = frozenset({None, 'pillar', 'pbase', 'pcap'})
 NON_SUPPORT_MATS = frozenset({'sky', 'lamp'})   # non-load-bearing grid markers (open sky / ceiling lamp boxes)
 MIN_CEIL_HANG_DEPTH = 64                        # shallow (<64u) mat=None drops flush to a solid ceiling are decorative coffers
+
+
+def liquid_kind(tex):
+    """Classify a '*' liquid texture name matching ericw-tools qbsp ('lava', 'slime', 'water', or None).
+
+    Kept inline and stdlib-only (tested against collide_cmp.face_class) so scripts that exec()
+    check.py from outside qmap/ do not need qmap/ on sys.path or numpy installed.
+    """
+    t = (tex or '').lower()
+    if not t.startswith('*'):
+        return None
+    if t[1:].startswith('lava'):
+        return 'lava'
+    if t[1:].startswith('slime'):
+        return 'slime'
+    return 'water'
 
 
 # ------------------------------------------------------------------ 2D polygon geometry
@@ -754,9 +771,12 @@ def check_floating_solids(d):
 
 # ------------------------------------------------------------------ main check runner
 def check_mechanics(d):
-    """Conservative swept-box, rider headroom, activation and teleporter landing/exit checks.
+    """Conservative swept-box, rider headroom, activation and teleporter enclosure/landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Doors/buttons may retract into solid world; platforms require a clear shaft and pit.
+    Teleporter fixtures verify 32 mod 64 UV phase, front standing clearance, sealed 1-cell solid
+    enclosure around tele_recess() pockets (back, left/right jambs, floor, ceiling), and solid
+    backing wall behind tele_gate() frames.
     Teleporter exits verify 32x32/56 stance, spawn telefrag clearance, a 96u forward runway along
     `angle` (32x32 hull front edge out to 112u from exit center) free of walls/low ceilings and
     overhanging >=48u drops (modeling the 300 u/s Quake exit kick), and >=48u margin from the
@@ -766,7 +786,9 @@ def check_mechanics(d):
         return []
     cell = d['C']
     xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
-    air = build_air(d['cols'], nx, ny, d['BOT'], d['TOP'])
+    z_bot, z_top = d['BOT'], d['TOP']
+    cols = d['cols']
+    air = build_air(cols, nx, ny, z_bot, z_top)
     findings = []
 
     def col_at(horizontal, vertical):
@@ -782,6 +804,20 @@ def check_mechanics(d):
     def clear(rect, lower, upper):
         return all(any(bottom <= lower + 0.01 and top >= upper - 0.01 for bottom, top in gaps)
                    for gaps in columns(rect))
+
+    def is_solid(rect, lower, upper):
+        if lower < z_bot - 0.01 or upper > z_top + 0.01:
+            return False
+        for gi in range(math.floor((rect[0] - xmin) / cell), math.ceil((rect[2] - xmin) / cell)):
+            for gj in range(math.floor((rect[1] - ymin) / cell), math.ceil((rect[3] - ymin) / cell)):
+                if not (0 <= gi < nx and 0 <= gj < ny):
+                    return False
+                if any(bottom < upper - 0.01 and top_ > lower + 0.01 for bottom, top_ in air[gi][gj]):
+                    return False
+                if any(mat == 'sky' and bottom < upper - 0.01 and top_ > lower + 0.01
+                       for bottom, top_, mat in cols[gi][gj]):
+                    return False
+        return True
 
     def stance(horizontal, vertical, floor):
         rect = (horizontal - 16, vertical - 16, horizontal + 16, vertical + 16)
@@ -846,6 +882,8 @@ def check_mechanics(d):
         rect, floor, _dx, _dy, _dz, _angle = d['teleports'][index]
         axis = 0 if fixture['side'].endswith('x') else 1
         across = fixture['center'][1 - axis]
+        wall = fixture['center'][axis]
+        height = fixture['height']
         if (across - 32) % 64:
             findings.append(f'teleporter #{index}: portal world-UV phase is not 32 mod 64')
         sign = -1 if fixture['side'].startswith('-') else 1
@@ -853,6 +891,70 @@ def check_mechanics(d):
         position[axis] = fixture['surface'] - sign * 24
         if not stance(*position, floor):
             findings.append(f'teleporter #{index}: source threshold lacks supported 32x32 / 56-unit player clearance')
+
+        left_sign = sign if axis == 0 else -sign
+        right_sign = -left_sign
+        along_axis = 'y' if axis == 0 else 'x'
+        left_label = f'left jamb ({"+" if left_sign > 0 else "-"}{along_axis})'
+        right_label = f'right jamb ({"+" if right_sign > 0 else "-"}{along_axis})'
+
+        def fixture_rect(n0, n1, a0, a1):
+            nl, nh = sorted((n0, n1))
+            al, ah = sorted((a0, a1))
+            return (nl, al, nh, ah) if axis == 0 else (al, nl, ah, nh)
+
+        if fixture.get('recess'):
+            wall_checks = (
+                ('back', fixture_rect(wall + sign * 64, wall + sign * (64 + cell), across - 32, across + 32),
+                 floor, floor + height),
+                (left_label, fixture_rect(wall, wall + sign * 64, across + left_sign * 32, across + left_sign * 48),
+                 floor, floor + height),
+                (right_label, fixture_rect(wall, wall + sign * 64, across + right_sign * 32, across + right_sign * 48),
+                 floor, floor + height),
+                ('floor', fixture_rect(wall, wall + sign * 64, across - 32, across + 32),
+                 floor - cell, floor),
+                ('ceiling', fixture_rect(wall, wall + sign * 64, across - 32, across + 32),
+                 floor + height, floor + height + cell),
+            )
+            breaches = [label for label, box, z0, z1 in wall_checks if not is_solid(box, z0, z1)]
+            if breaches:
+                hints = []
+                if 'back' in breaches:
+                    hints.append(f'>= {64 + cell}u solid wall depth')
+                if left_label in breaches or right_label in breaches:
+                    hints.append(f'>= {cell}u solid past pocket sides (+/-48u from snapped center)')
+                if 'floor' in breaches and 'ceiling' in breaches:
+                    hints.append(f'>= {cell}u solid seals below/above pocket')
+                elif 'floor' in breaches:
+                    hints.append(f'>= {cell}u solid seal below pocket')
+                elif 'ceiling' in breaches:
+                    hints.append(f'>= {cell}u solid seal above pocket')
+                findings.append(
+                    f"teleporter #{index}: tele_recess enclosure breached on {', '.join(breaches)} "
+                    f"(need {'; '.join(hints)})"
+                )
+        else:
+            backing_checks = (
+                ('portal', fixture_rect(wall, wall + sign * cell, across - 32, across + 32),
+                 floor, floor + height),
+                ('crown', fixture_rect(wall, wall + sign * cell, across - 32, across + 32),
+                 floor + height, floor + height + cell),
+                (left_label, fixture_rect(wall, wall + sign * cell, across + left_sign * 32, across + left_sign * 48),
+                 floor, floor + height),
+                (right_label, fixture_rect(wall, wall + sign * cell, across + right_sign * 32, across + right_sign * 48),
+                 floor, floor + height),
+            )
+            breaches = [label for label, box, z0, z1 in backing_checks if not is_solid(box, z0, z1)]
+            if breaches:
+                hints = []
+                if any(label != 'crown' for label in breaches):
+                    hints.append(f'>= {cell}u solid wall backing across 96u frame width')
+                if 'crown' in breaches:
+                    hints.append(f'>= {cell}u solid backing behind arch crown (height + {cell}u)')
+                findings.append(
+                    f"teleporter #{index}: tele_gate backing wall breached on {', '.join(breaches)} "
+                    f"(need {'; '.join(hints)})"
+                )
 
     for index, entry in enumerate(d.get('teleports', [])):
         _rect, _floor, dx, dy, dz, angle = entry[:6]
@@ -956,12 +1058,79 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
             return True
         return not any(a < z < b for a, b in AIR[i][j])
 
+    # Index liquid volumes by grid column (i, j) -> [(z0, z1, kind)]
+    liq_cols = {}
+    liq_name_warnings = []
+    seen_bad_liq = set()
+    for entry in d.get('liquids', []):
+        r, lz0, lz1, tex = entry[:4]
+        if lz1 <= lz0:
+            continue
+        t_low = (tex or '').lower()
+        kind = liquid_kind(tex)
+        if kind is None:
+            if tex not in seen_bad_liq:
+                seen_bad_liq.add(tex)
+                liq_name_warnings.append(
+                    f"liquid texture {tex!r} does not start with '*' (compiles solid in qbsp)"
+                )
+            continue
+        if kind == 'water' and ('lava' in t_low[1:] or 'slime' in t_low[1:]):
+            want = '*lava...' if 'lava' in t_low[1:] else '*slime...'
+            if tex not in seen_bad_liq:
+                seen_bad_liq.add(tex)
+                liq_name_warnings.append(
+                    f"liquid texture {tex!r} compiles as WATER in qbsp (rename to {want} for lava/slime)"
+                )
+        i0 = max(0, int(math.floor((r[0] - XMIN) / C)))
+        i1 = min(NX, int(math.ceil((r[2] - XMIN) / C)))
+        j0 = max(0, int(math.floor((r[1] - YMIN) / C)))
+        j1 = min(NY, int(math.ceil((r[3] - YMIN) / C)))
+        for ci in range(i0, i1):
+            cx = XMIN + ci * C + C / 2.0
+            if not (r[0] <= cx < r[2]):
+                continue
+            for cj in range(j0, j1):
+                cy = YMIN + cj * C + C / 2.0
+                if r[1] <= cy < r[3]:
+                    liq_cols.setdefault((ci, cj), []).append((lz0, lz1, kind))
+
+    def hazard_at(i, j, z):
+        vols = liq_cols.get((i, j))
+        return bool(vols and any(k in ('lava', 'slime') and lz0 < z + HEAD and lz1 > z for lz0, lz1, k in vols))
+
+    def water_top_at(i, j, z, top_here=None):
+        vols = liq_cols.get((i, j))
+        if not vols:
+            return None
+        if top_here is None:
+            top_here = next((b for a, b in AIR[i][j] if a == z), None)
+            if top_here is None:
+                return None
+        wvols = sorted((lz0, lz1) for lz0, lz1, k in vols if k == 'water' and lz1 > z and lz0 < top_here)
+        if not wvols:
+            return None
+        cur_top = None
+        for lz0, lz1 in wvols:
+            if cur_top is None:
+                if lz0 <= z + 32:
+                    cur_top = min(lz1, top_here)
+            elif lz0 <= cur_top:
+                cur_top = max(cur_top, min(lz1, top_here))
+        return cur_top
+
     nodes = set()
+    water_nodes = {}
     for i in range(NX):
         for j in range(NY):
             for a, b in AIR[i][j]:
                 if a > BOT and b - a >= HEAD:
+                    if hazard_at(i, j, a):
+                        continue
                     nodes.add((i, j, a))
+                    wt = water_top_at(i, j, a, b)
+                    if wt is not None:
+                        water_nodes[(i, j, a)] = wt
 
     TELEPORTS = {}
     for (r, z, dx, dy, dz, ang) in d.get('teleports', []) + d.get('pushes', []):
@@ -1017,8 +1186,35 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
                     for a in land:
                         yield (p, q, a)
 
+    def _neighbours_swim(n):
+        w_top = water_nodes.get(n)
+        if w_top is None:
+            return
+        i, j, z = n
+        top_here = next((b for a, b in AIR[i][j] if a == z), None)
+        if top_here is None:
+            return
+        z_swim_max = min(w_top, top_here - HEAD)
+        for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            a2, b2 = i + di, j + dj
+            if not (0 <= a2 < NX and 0 <= b2 < NY):
+                continue
+            for a, b in AIR[a2][b2]:
+                if a <= z + STEP or a > z_swim_max + 32:
+                    continue
+                if b < a + HEAD or top_here < a + HEAD:
+                    continue
+                # Swim-out up onto a ledge: match _neighbours_walk's 32-wide hull rule
+                # (>32u clear behind the riser at [a, a + HEAD]: 3 cells on the 16-grid).
+                if not (_clear_band(i - di, j - dj, a, a + HEAD)
+                        and _clear_band(i - 2 * di, j - 2 * dj, a, a + HEAD)):
+                    continue
+                if (a2, b2, a) in nodes:
+                    yield (a2, b2, a)
+
     def neighbours(n, step=STEP):
         yield from _neighbours_walk(n, step)
+        yield from _neighbours_swim(n)
         if n in TELEPORTS and TELEPORTS[n] in nodes:
             yield TELEPORTS[n]
 
@@ -1034,17 +1230,27 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
         return seen
 
     spawns = d['spawns']
-    problems = []
+    problems = list(liq_name_warnings)
     snodes = []
     for x, y, z, ang, lab in spawns:
         i, j = int((x - XMIN) // C), int((y - YMIN) // C)
         ok = True
+        in_hazard = False
+        submerged = False
         for di in (-1, 0):
             for dj in (-1, 0):
+                if hazard_at(i + di, j + dj, z):
+                    in_hazard = True
+                wt = water_nodes.get((i + di, j + dj, z))
+                if wt is not None and wt > z + 24:
+                    submerged = True
                 if (i + di, j + dj, z) not in nodes:
                     ok = False
         if not ok:
-            problems.append(f'spawn {lab} at {x},{y},{z} lacks floor/clearance')
+            reason = ' (in lava/slime)' if in_hazard else ''
+            problems.append(f'spawn {lab} at {x},{y},{z} lacks floor/clearance{reason}')
+        elif submerged:
+            problems.append(f'spawn {lab} at {x},{y},{z} is submerged in water')
         if (i, j, z) not in nodes:                    # v2: inside solid / off the floor - report, don't crash
             alt = [(i + di, j + dj, z) for di in (-1, 0) for dj in (-1, 0) if (i + di, j + dj, z) in nodes]
             problems.append(f'spawn {lab} at {x},{y},{z} is not on a floor cell' + (' (using a neighbour)' if alt else ''))
@@ -1530,7 +1736,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
         zone_floor_warnings=zf_warns,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,
-            cols=cols, AIR=AIR, solid_at=solid_at, nodes=nodes,
+            cols=cols, AIR=AIR, solid_at=solid_at, nodes=nodes, water_nodes=water_nodes,
             neighbours=neighbours, bfs=bfs, spawns=spawns, snodes=snodes,
             reach=reach, r0=r0, TELEPORTS=TELEPORTS,
         ),
