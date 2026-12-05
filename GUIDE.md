@@ -512,9 +512,9 @@ an exposed commitment, or an interceptable timing route. CA's mod may suppress
 items, so resource incentives cannot repair its physical circulation.
 
 **Respawn timing and cycling geometry.** Every major item sits on a real QuakeWorld clock —
-**20 s** for armor (`RA`, `YA`, `GA`) and ordinary health (`H15`, `H25`), **30 s** for ammo in
-both `dmm1` and `dmm3` and **30 s** for weapons in `dmm1` (standard QW KTX `/1on1` runs `dmm3`
-weapon-stay, so guns remain on the floor), **floating 20 s after decay back to 100 HP** for
+**20 s** for armor (`RA`, `YA`, `GA`) and ordinary health (`H15`, `H25`), ammo **30 s** in
+`dmm1` and **15 s** in `dmm3`, **30 s** for weapons in `dmm1` (standard QW KTX `/1on1` runs
+`dmm3` weapon-stay, so guns remain on the floor), **floating 20 s after decay back to 100 HP** for
 Megahealth (`MH`), and **60 s / 300 s** for Quad / Pent & Ring. Judge spacing in **transit
 seconds** (`model_cost / 320` walking; typical QW bunnyhop at `~450–500 u/s` runs ~1.4–1.6× faster
 on flat runs) against those timers, not abstract units:
@@ -537,7 +537,7 @@ on flat runs) against those timers, not abstract units:
   relying on transit distance alone to break a lockout.
 * **Match the timing game to the mode.** **Duel** (KTX `/1on1`, `dmm3` weapon-stay on) revolves
   around the 20 s RA/YA clock, floating MH overstack, and positional control of RL/LG rooms plus
-  30 s ammo and spawns — not a 30 s weapon respawn timer (the five duel classics all carry 2 RLs +
+  15 s ammo and spawns — not a 30 s weapon respawn timer (the five duel classics all carry 2 RLs +
   1 LG + 3–4 armors). **4v4 TDM** (`dmm1`, weapon-stay off) hinges on scarce 30 s guns (1 RL +
   1 LG on `dm3`/`cmt3`/`e2m2tdm`), 60 s/300 s powerups, and deep recovery pockets. **FFA** needs
   tighter overlapping recovery and mid-tier weapon loops so spawning players stay active without
