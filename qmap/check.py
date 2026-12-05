@@ -937,6 +937,8 @@ def check_mechanics(d):
             backing_checks = (
                 ('portal', fixture_rect(wall, wall + sign * cell, across - 32, across + 32),
                  floor, floor + height),
+                ('crown', fixture_rect(wall, wall + sign * cell, across - 32, across + 32),
+                 floor + height, floor + height + cell),
                 (left_label, fixture_rect(wall, wall + sign * cell, across + left_sign * 32, across + left_sign * 48),
                  floor, floor + height),
                 (right_label, fixture_rect(wall, wall + sign * cell, across + right_sign * 32, across + right_sign * 48),
@@ -944,9 +946,14 @@ def check_mechanics(d):
             )
             breaches = [label for label, box, z0, z1 in backing_checks if not is_solid(box, z0, z1)]
             if breaches:
+                hints = []
+                if any(label != 'crown' for label in breaches):
+                    hints.append(f'>= {cell}u solid wall backing across 96u frame width')
+                if 'crown' in breaches:
+                    hints.append(f'>= {cell}u solid backing behind arch crown (height + {cell}u)')
                 findings.append(
                     f"teleporter #{index}: tele_gate backing wall breached on {', '.join(breaches)} "
-                    f"(need >= {cell}u solid wall backing across 96u frame width)"
+                    f"(need {'; '.join(hints)})"
                 )
 
     for index, entry in enumerate(d.get('teleports', [])):

@@ -963,7 +963,69 @@ tele_gate(256, 32, 0, 0, 0, 0, 0, side='+x', height=128, sym=False)
             _, _, d_win = _build_and_dump(_load_template(layout_src=layout_window, items_src=''), td, 'window')
             f_win = check.check_mechanics(d_win)
             self.assertEqual(len(f_win), 1, f_win)
-            self.assertIn('tele_gate backing wall breached on portal ', f_win[0])
+            self.assertEqual(
+                f_win[0],
+                'teleporter #0: tele_gate backing wall breached on portal '
+                '(need >= 16u solid wall backing across 96u frame width)',
+            )
+
+        # 6. Arch crown backing (z+height..z+height+16 across along +/- 32):
+        #    - Wall stopping at z+height (balcony / upper room behind it) fails on crown
+        #    - Wall reaching exact z+height+16 passes
+        #    - Full-height opening fails on portal, crown, left jamb, right jamb with both hints
+        for side in ('-x', '+x', '-y', '+y'):
+            axis = 0 if side.endswith('x') else 1
+            sign = -1 if side.startswith('-') else 1
+            left_sign = sign if axis == 0 else -sign
+            right_sign = -left_sign
+            along_name = 'y' if axis == 0 else 'x'
+            left_dir = f'{"+" if left_sign > 0 else "-"}{along_name}'
+            right_dir = f'{"+" if right_sign > 0 else "-"}{along_name}'
+            wall = sign * 256
+            along = 32
+            center = [wall, along] if axis == 0 else [along, wall]
+
+            def rect_at(n0, n1, a0, a1):
+                nl, nh = sorted((n0, n1))
+                al, ah = sorted((a0, a1))
+                return (nl, al, nh, ah) if axis == 0 else (al, nl, ah, nh)
+
+            layout_crown_breach = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({rect_at(wall, wall + sign * 128, along - 64, along + 64)}, {floor + height}, {floor + height + 128}, 'balcony', sym=False)
+tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            layout_crown_exact = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({rect_at(wall, wall + sign * 128, along - 64, along + 64)}, {floor + height + 16}, {floor + height + 128}, 'balcony', sym=False)
+tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            layout_full_open = f"""
+carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
+carve({rect_at(wall, wall + sign * 128, along - 64, along + 64)}, {floor}, {floor + height + 64}, 'open', door=True, sym=False)
+tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
+"""
+            with self.subTest(crown_side=side), tempfile.TemporaryDirectory() as td:
+                _, _, d_cb = _build_and_dump(_load_template(layout_src=layout_crown_breach, items_src=''), td, f'cb_{side}')
+                f_cb = check.check_mechanics(d_cb)
+                self.assertEqual(len(f_cb), 1, f_cb)
+                self.assertEqual(
+                    f_cb[0],
+                    'teleporter #0: tele_gate backing wall breached on crown '
+                    '(need >= 16u solid backing behind arch crown (height + 16u))',
+                )
+
+                _, _, d_ce = _build_and_dump(_load_template(layout_src=layout_crown_exact, items_src=''), td, f'ce_{side}')
+                self.assertEqual(check.check_mechanics(d_ce), [])
+
+                _, _, d_fo = _build_and_dump(_load_template(layout_src=layout_full_open, items_src=''), td, f'fo_{side}')
+                f_fo = check.check_mechanics(d_fo)
+                self.assertEqual(len(f_fo), 1, f_fo)
+                self.assertEqual(
+                    f_fo[0],
+                    f'teleporter #0: tele_gate backing wall breached on portal, crown, left jamb ({left_dir}), right jamb ({right_dir}) '
+                    '(need >= 16u solid wall backing across 96u frame width; >= 16u solid backing behind arch crown (height + 16u))',
+                )
 
 
 if __name__ == '__main__':
