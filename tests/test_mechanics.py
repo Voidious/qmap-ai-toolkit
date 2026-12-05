@@ -793,10 +793,14 @@ tele_recess(544, -640, 64, 704, 0, 64, 0, side='-y', sym=False)
             _, _, data = _build_and_dump(_load_template(layout_src=layout_repro, items_src=''), td, 'viaduct')
             findings = check.check_mechanics(data)
             self.assertEqual(len(findings), 1, findings)
-            self.assertIn('teleporter #0: tele_recess enclosure breached on back, right jamb (-x)', findings[0])
+            self.assertEqual(
+                findings[0],
+                'teleporter #0: tele_recess enclosure breached on back, right jamb (-x) '
+                '(need >= 80u solid wall depth; >= 16u solid past pocket sides (+/-48u from snapped center))',
+            )
 
         # 2. Individual side breaches across all four orientations (back, left jamb, right jamb,
-        # partial-height duct, floor, ceiling, and sky ceiling)
+        # partial-height duct, floor, ceiling, combined floor+ceiling, and sky ceiling)
         floor, height = 64, 128
         for side in ('-x', '+x', '-y', '+y'):
             axis = 0 if side.endswith('x') else 1
@@ -816,14 +820,21 @@ tele_recess(544, -640, 64, 704, 0, 64, 0, side='-y', sym=False)
                 return (nl, al, nh, ah) if axis == 0 else (al, nl, ah, nh)
 
             cases = [
-                ('back', f"carve({rect_at(wall + sign * 64, wall + sign * 192, along - 64, along + 64)}, {floor}, {floor + height}, 'adj', sym=False)", 'back'),
-                ('back_duct', f"carve({rect_at(wall + sign * 64, wall + sign * 192, along - 16, along + 16)}, {floor + 48}, {floor + 80}, 'duct', sym=False)", 'back'),
-                ('left', f"carve({rect_at(wall, wall + sign * 64, along + left_sign * 32, along + left_sign * 160)}, {floor}, {floor + height}, 'adj', sym=False)", f'left jamb ({left_dir})'),
-                ('right', f"carve({rect_at(wall, wall + sign * 64, along + right_sign * 32, along + right_sign * 160)}, {floor}, {floor + height}, 'adj', sym=False)", f'right jamb ({right_dir})'),
-                ('floor', f"carve({rect_at(wall + sign * 16, wall + sign * 64, along - 32, along + 32)}, {floor - 64}, {floor}, 'below', sym=False)", 'floor'),
-                ('ceiling', f"carve({rect_at(wall, wall + sign * 64, along - 32, along + 32)}, {floor + height}, {floor + height + 64}, 'above', sym=False)", 'ceiling'),
+                ('back', f"carve({rect_at(wall + sign * 64, wall + sign * 192, along - 64, along + 64)}, {floor}, {floor + height}, 'adj', sym=False)", 'back', 'need >= 80u solid wall depth'),
+                ('back_duct', f"carve({rect_at(wall + sign * 64, wall + sign * 192, along - 16, along + 16)}, {floor + 48}, {floor + 80}, 'duct', sym=False)", 'back', 'need >= 80u solid wall depth'),
+                ('left', f"carve({rect_at(wall, wall + sign * 64, along + left_sign * 32, along + left_sign * 160)}, {floor}, {floor + height}, 'adj', sym=False)", f'left jamb ({left_dir})', 'need >= 16u solid past pocket sides (+/-48u from snapped center)'),
+                ('right', f"carve({rect_at(wall, wall + sign * 64, along + right_sign * 32, along + right_sign * 160)}, {floor}, {floor + height}, 'adj', sym=False)", f'right jamb ({right_dir})', 'need >= 16u solid past pocket sides (+/-48u from snapped center)'),
+                ('floor', f"carve({rect_at(wall + sign * 16, wall + sign * 64, along - 32, along + 32)}, {floor - 64}, {floor}, 'below', sym=False)", 'floor', 'need >= 16u solid seal below pocket'),
+                ('ceiling', f"carve({rect_at(wall, wall + sign * 64, along - 32, along + 32)}, {floor + height}, {floor + height + 64}, 'above', sym=False)", 'ceiling', 'need >= 16u solid seal above pocket'),
+                (
+                    'floor_ceiling',
+                    f"carve({rect_at(wall + sign * 16, wall + sign * 64, along - 32, along + 32)}, {floor - 64}, {floor}, 'below', sym=False)\n"
+                    f"carve({rect_at(wall, wall + sign * 64, along - 32, along + 32)}, {floor + height}, {floor + height + 64}, 'above', sym=False)",
+                    'floor, ceiling',
+                    'need >= 16u solid seals below/above pocket',
+                ),
             ]
-            for tag, extra_carve, expected_side in cases:
+            for tag, extra_carve, expected_side, expected_hint in cases:
                 layout = f"""
 carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False)
 {extra_carve}
@@ -833,7 +844,10 @@ tele_recess({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', 
                     _, _, data = _build_and_dump(_load_template(layout_src=layout, items_src=''), td, f'{side}_{tag}')
                     findings = check.check_mechanics(data)
                     self.assertEqual(len(findings), 1, findings)
-                    self.assertIn(f'tele_recess enclosure breached on {expected_side} ', findings[0])
+                    self.assertEqual(
+                        findings[0],
+                        f'teleporter #0: tele_recess enclosure breached on {expected_side} ({expected_hint})',
+                    )
 
         # 3. Open sky directly capping the recess ceiling is caught as a ceiling breach
         layout_sky = """
@@ -847,7 +861,10 @@ tele_recess(256, 32, 0, 0, 0, 0, 0, side='+x', height=128, sym=False)
             data_sky['cols'][gi][gj] = [[data_sky['BOT'], 0, None], [128, data_sky['TOP'], 'sky']]
             findings = check.check_mechanics(data_sky)
             self.assertEqual(len(findings), 1, findings)
-            self.assertIn('tele_recess enclosure breached on ceiling ', findings[0])
+            self.assertEqual(
+                findings[0],
+                'teleporter #0: tele_recess enclosure breached on ceiling (need >= 16u solid seal above pocket)',
+            )
 
         # 4. Both symmetric copies flagged in rotate and mirror modes
         for sym in ('rotate', 'mirror'):

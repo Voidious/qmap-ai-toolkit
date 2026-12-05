@@ -918,9 +918,20 @@ def check_mechanics(d):
             )
             breaches = [label for label, box, z0, z1 in wall_checks if not is_solid(box, z0, z1)]
             if breaches:
+                hints = []
+                if 'back' in breaches:
+                    hints.append(f'>= {64 + cell}u solid wall depth')
+                if left_label in breaches or right_label in breaches:
+                    hints.append(f'>= {cell}u solid past pocket sides (+/-48u from snapped center)')
+                if 'floor' in breaches and 'ceiling' in breaches:
+                    hints.append(f'>= {cell}u solid seals below/above pocket')
+                elif 'floor' in breaches:
+                    hints.append(f'>= {cell}u solid seal below pocket')
+                elif 'ceiling' in breaches:
+                    hints.append(f'>= {cell}u solid seal above pocket')
                 findings.append(
                     f"teleporter #{index}: tele_recess enclosure breached on {', '.join(breaches)} "
-                    f"(need >= {64 + cell}u solid wall depth and >= 48u solid lateral margin)"
+                    f"(need {'; '.join(hints)})"
                 )
         else:
             backing_checks = (
