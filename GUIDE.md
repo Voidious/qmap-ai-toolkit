@@ -526,13 +526,15 @@ on flat runs) against those timers, not abstract units:
   **3-item `RA↔YA↔MH` cycles at `~8.6–12.0 s` best w/ RJ** (1–2 RJ hops / 40–80 HP on all five
   maps; `10.5 s` walk-only on `ztndm3`, the only map with a walk-connected 3-item loop in the
   model).
-* **Use drop-versus-climb asymmetry to earn control and break 3-item lockouts.** On `ztndm3`
-  (`RA→YA` `3.5 s` vs. `YA→RA` `6.5 s`) and `dapak12` (`1.8 s` vs. `6.4 s`), dropping away from
-  RA is fast while climbing back is slow or costs a rocket jump (`aerowalk`, `naked3`, `naked4`).
-  That makes a staggered 2-item cycle holdable under pressure while keeping synced timers and
-  3-item sweeps contestable. Packing RA + YA + MH into a symmetric `< 4 s` loop lets one player
-  lock out the map passively; pushing two armors `> 10 s` one-way apart eats the whole 20 s cycle
-  and stalls duel into passive side-trading.
+* **Use drop-versus-climb asymmetry — not extreme distance — to make cycles contestable.** At
+  `~8.6–12.0 s` for a 3-item sweep against a `20 s` armor clock, raw transit time alone still
+  leaves `~8–11 s` of slack: an uncontested player *can* sweep all three majors on these classics.
+  What keeps control contestable is route asymmetry and climb cost: on `ztndm3` (`RA→YA` `3.5 s`
+  vs. `YA→RA` `6.5 s` walk / `4.2 s` w/ 1 RJ) and `dapak12` (`1.8 s` vs. `6.4 s` walk / `4.5 s`
+  w/ 1 RJ), dropping away from RA is fast while climbing back is slow or spends a rocket jump
+  (`aerowalk`, `naked3`, `naked4` all require 1–2 RJs / `40–80 HP` or tight gap jumps to return).
+  Design contest points on those return climbs alongside MH's floating decay clock, rather than
+  relying on transit distance alone to break a lockout.
 * **Match the timing game to the mode.** **Duel** (KTX `/1on1`, `dmm3` weapon-stay on) revolves
   around the 20 s RA/YA clock, floating MH overstack, and positional control of RL/LG rooms plus
   30 s ammo and spawns — not a 30 s weapon respawn timer (the five duel classics all carry 2 RLs +

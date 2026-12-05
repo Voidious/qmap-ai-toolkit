@@ -147,19 +147,21 @@ LG `788u` (`2.5s`, 0 RJ); `naked4` RA → RL `215u` (`0.7s`, 0 RJ) / LG `1,035u`
 
 Four gameplay patterns stand out across all five duel classics:
 
-1. **2-item armor cycling is earned, not free:** `RA ↔ YA` round-trips take
+1. **Uncontested sweeps fit inside the 20 s clock:** `RA ↔ YA` round-trips take
    **8.2–9.9 s** walk-only on the two walk-connected maps (`dapak12`, `ztndm3`)
    and **6.3–9.5 s** best-with-RJ across all five maps (`5.6 s` via `naked4`
-   `YA2`), with steep drop-versus-climb asymmetry (`ztndm3` `3.5s` down vs.
-   `6.5s` walk / `4.2s` w/ 1 RJ back up; `dapak12` `1.8s` down vs. `6.4s` walk /
-   `4.5s` w/ 1 RJ back up; `aerowalk`, `naked3`, and `naked4` requiring gap
-   jumps or RJs back to RA). An in-control player can hold a staggered RA/YA
-   cycle, but synced timers or a contest on the climb back force a real choice.
-2. **3-item lockouts are structurally fragile:** sweeping `RA + YA + MH` takes
-   **8.6–12.0 s** best-with-RJ across all five maps (1–2 RJ hops / 40–80 HP;
-   only `ztndm3` has a walk-only 3-item loop in the model, at **10.5 s**).
-   Paired with MH's floating decay clock, one player cannot passively park on
-   all three majors without giving the opponent an opening.
+   `YA2`), while 3-item `RA + YA + MH` sweeps take **8.6–12.0 s** best-with-RJ
+   (`10.5 s` walk-only on `ztndm3`). Transit time alone leaves ~8–11 s of
+   margin inside a 20 s armor cycle, so an uncontested player *can* run a 2- or
+   3-item loop.
+2. **Drop-versus-climb asymmetry and RJ/HP taxes create the contest points:**
+   on every map, leaving RA is noticeably cheaper than returning (`ztndm3`
+   `3.5s` down vs. `6.5s` walk / `4.2s` w/ 1 RJ back up; `dapak12` `1.8s` down
+   vs. `6.4s` walk / `4.5s` w/ 1 RJ back up; `aerowalk`, `naked3`, and `naked4`
+   require 1–2 RJs / `40–80 HP` or tight gap jumps in the model to climb back
+   to RA). Combined with MH's floating decay clock, contesting that slower or
+   HP-taxed return — not raw transit duration exceeding 20 s — is what gives
+   the trailing player an opening to break a lockout.
 3. **1,000u pickup hearing range splits acoustic hubs from quiet wings:** stock
    QuakeWorld pickup sounds (`ATTN_NORM`) are multicast to clients in the
    server's **PHS** (Potentially Hearable Set) and attenuate linearly to zero
