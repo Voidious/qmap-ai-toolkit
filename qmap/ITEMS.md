@@ -42,21 +42,34 @@ Main JSON fields:
   `nearby_touch_stance`, or `unresolved`. A missing stance is not proof that a
   classic-map item is unavailable to a real player.
 - `pairs`: **directed** RL/LG/armor/MH/powerup routes. `model_cost` is the
-  existing graph's cost: horizontal movement plus jump/gap costs and fixed
-  teleporter/pad links. It is not exact physical distance or seconds. Ascent,
-  descent, edge kinds and ratio to map travel median retain context. `--paths`
-  adds stance coordinates for inspecting the actual modeled route.
+  existing graph's cost: horizontal movement plus jump/gap costs, lift rides,
+  swim-out edges, and fixed teleporter/pad links. `est_walk_s` divides the full
+  `model_cost` — including jump/gap penalties and fixed teleporter/pad link
+  costs — by stock QuakeWorld walk speed (`320 u/s`) for a rough walking
+  transit estimate (bunnyhopping at `~450–500 u/s` is ~1.4–1.6× faster on flat
+  runs; this is still a model estimate, not demo-timed play). Ascent, descent,
+  edge kinds and ratio to map travel median retain context. `--paths` adds
+  stance coordinates for inspecting the actual modeled route.
 - `world_eye_los`: world-BSP rays at the projected standing eye positions. It
   is not a complete projectile/splash or moving-door/func_wall visibility test.
 - `nearest_matching_weapon`: nearest matching gun **to** an ammo cache by
   directed model cost. Shells can also support the spawn shotgun; not every
   distant reserve needs an SSG beside it.
 - `rl_lg_resource_groups`: each RL + LG + armor/MH trio. Minimum visit cost
-  considers all orders, and cycle cost considers return to the start. These
+  considers all orders, and cycle cost considers return to the start (both also
+  reported as `minimum_visit_walk_s` and `cycle_walk_s` at `320 u/s`). These
   visit locations, not necessarily three simultaneously available pickups.
   Common-eye counts sample up to 256 reachable stances, seed 7, with a 1,200-unit
   three-dimensional radius to each target. Zero means no sampled common view,
   not no possible control position. An unresolved target gives `null`, not 0.
+- CLI text output also summarizes directed major-resource (`RA`/`YA`/`MH`)
+  transit legs, two-item and three-item (`RA`/`YA`/`MH`) round-trip cycles
+  (walk-only, plus best-with-RJ physical transit with the `health_cost ×
+  health_weight` penalty stripped when `--rj` is passed), and item-to-item 3D
+  separation as a rough acoustic proxy against QuakeWorld's PHS-gated `1,000u`
+  (`ATTN_NORM`) linear clip (`within 1000u` `< 900u`, `near 1000u clip`
+  `900–1,100u`, `beyond 1000u` `> 1,100u`). Actual audibility depends on server
+  PHS, linear falloff, and player/listener origins rather than item centers.
 - `geometry_profile`: the input map's geometry/travel context, excluding old
   item-route measures that would become misleading after a hypothetical move.
 
@@ -78,7 +91,7 @@ python3 qmap/itemprofile.py /path/to/map.bsp --rj --rj-health-cost 0 --json plac
 Passing `--rj` builds a hull-1 ceiling-checked rocket-jump graph (up to
 `--rj-max-z`, default `240`u, and `--rj-max-horiz`, default `192`u, with
 configurable `--rj-time-cost`, `--rj-health-cost`, and `--rj-health-weight`;
-set `--rj-health-cost 0` for Clan Arena) **alongside** the default walk+lift
+set `--rj-health-cost 0` for Clan Arena) **alongside** the default walk+jump+lift
 graph:
 
 - `pairs[*].rj`: directed RJ route cost, `rj_hops`, `rj_health_cost`,
@@ -88,7 +101,7 @@ graph:
   savings, `rj_only_items` (pickups resolved via `rj_projection` on RJ-only
   perches), and `top_shortcuts`.
 - `rl_lg_resource_groups[*]`: adds `rj_minimum_visit_cost`, `rj_cycle_cost`,
-  and `rj_visit_savings` alongside walk+lift trio costs.
+  and `rj_visit_savings` alongside walk+jump+lift trio costs.
 - `geometry_profile.high_ground_counterability`: high-ground platform
   classification (`walk`, `walk+rj`, `rj_only`, `none`) and paired
   control-inversion speed from `vprofile.py --rj`.

@@ -551,6 +551,152 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
             res_w = vprofile.profile(str(walled_bsp), rj=True, rj_health_cost=0.0)
             self.assertEqual(res_w['high_ground_counterability']['platforms_total'], 0)
 
+    def test_itemprofile_est_walk_s_and_major_resource_transit_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'timing.bsp'
+            # Narrow long hall (x=0..1280, y=0..192) keeps node count small (~850) while exercising
+            # all three 1000u sound bands: RA1<->YA1 (544u, within), RA1<->MH1 (1089u, near clip),
+            # and RA1<->YA2 (1132u, beyond; on a z=160 perch -> walk-unresolved, 1-RJ reachable).
+            _write_synthetic_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 1280.0, 192.0, 384.0),
+                world_boxes=[(1152.0, 0.0, 0.0, 1280.0, 96.0, 160.0)],
+                spawns=[(96, 96, 24)],
+                items=[
+                    ('item_armorInv', 96, 96, 8),          # RA1
+                    ('item_armor2', 640, 96, 8),           # YA1 (544u from RA1 -> within 1000u)
+                    ('item_health', 1168, 128, 8, 2),      # MH1 (center 1184,144; 1089u from RA1 -> near 1000u clip)
+                    ('item_armor2', 1216, 48, 168),        # YA2 on z=160 perch (1132u -> beyond 1000u; RJ-only)
+                    ('weapon_rocketlauncher', 352, 96, 8),
+                    ('weapon_lightning', 896, 96, 8),
+                ],
+            )
+            rep = itemprofile.analyze(itemprofile.prepare(p))
+            for pr in rep['pairs']:
+                if pr['model_cost'] is not None:
+                    self.assertEqual(pr['est_walk_s'], round(pr['model_cost'] / vprofile.WALK_SPEED, 2))
+                else:
+                    self.assertIsNone(pr['est_walk_s'])
+            ra_ya2 = next(pr for pr in rep['pairs'] if pr['from_id'] == 'RA1' and pr['to_id'] == 'YA2')
+            self.assertIsNone(ra_ya2['model_cost'])
+            self.assertIsNone(ra_ya2['est_walk_s'])
+
+            ya1_trio = next(g for g in rep['rl_lg_resource_groups'] if 'YA1' in g['ids'])
+            self.assertEqual(ya1_trio['minimum_visit_walk_s'], round(ya1_trio['minimum_visit_cost'] / vprofile.WALK_SPEED, 2))
+            self.assertEqual(ya1_trio['cycle_walk_s'], round(ya1_trio['cycle_cost'] / vprofile.WALK_SPEED, 2))
+            ya2_trio = next(g for g in rep['rl_lg_resource_groups'] if 'YA2' in g['ids'])
+            self.assertIsNone(ya2_trio['minimum_visit_walk_s'])
+            self.assertIsNone(ya2_trio['cycle_walk_s'])
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                itemprofile.print_report(rep)
+            out = buf.getvalue()
+            self.assertIn('major resource transit', out)
+            self.assertRegex(out, r'RA1 <-> YA1:.*walk cycle.*\(within 1000u\)')
+            self.assertRegex(out, r'RA1 <-> MH1:.*walk cycle.*\(near 1000u clip\)')
+            self.assertRegex(out, r'RA1 <-> YA2:.*\(beyond 1000u\)')
+            self.assertRegex(out, r'3-item cycle \(RA1/YA1/MH1\): walk \d+ \(~\d+\.\ds,')
+            self.assertRegex(out, r'3-item cycle \(RA1/YA2/MH1\): walk None')
+            self.assertRegex(out, r'RA1 -> nearest RL/LG: RL: \d+ \(~\d+\.\ds\), LG: \d+ \(~\d+\.\ds\)')
+
+            # Also verify --rj branch: HP-penalty subtraction on 1-RJ climb, 'via RJ stance' on 0-RJ drop,
+            # 2-item and 3-item RJ cycles, and updated --rj unresolved pickup stances line.
+            rep_rj = itemprofile.analyze(itemprofile.prepare(p, rj=True))
+            cfg = rep_rj['rj_shortcuts']['rj_config']
+            hp_pen = cfg['health_cost'] * cfg['health_weight']
+            rj_ra_ya2 = next(pr for pr in rep_rj['pairs'] if pr['from_id'] == 'RA1' and pr['to_id'] == 'YA2')['rj']
+            rj_ya2_ra = next(pr for pr in rep_rj['pairs'] if pr['from_id'] == 'YA2' and pr['to_id'] == 'RA1')['rj']
+            self.assertGreaterEqual(rj_ra_ya2['rj_hops'], 1)
+            self.assertEqual(rj_ya2_ra['rj_hops'], 0)
+            phys_up = max(0.0, rj_ra_ya2['model_cost'] - rj_ra_ya2['rj_hops'] * hp_pen)
+            phys_dn = rj_ya2_ra['model_cost']
+            buf_rj = io.StringIO()
+            with redirect_stdout(buf_rj):
+                itemprofile.print_report(rep_rj)
+            out_rj = buf_rj.getvalue()
+            self.assertIn(f"{round(phys_up)} (~{phys_up / vprofile.WALK_SPEED:.1f}s, {rj_ra_ya2['rj_hops']}RJ)", out_rj)
+            self.assertIn(f"{round(phys_dn)} (~{phys_dn / vprofile.WALK_SPEED:.1f}s, via RJ stance)", out_rj)
+            self.assertIn(f"RJ cycle {round(phys_up + phys_dn)} (~{(phys_up + phys_dn) / vprofile.WALK_SPEED:.1f}s, {rj_ra_ya2['rj_hops']}RJ)", out_rj)
+            self.assertRegex(out_rj, r'3-item cycle \(RA1/YA2/MH1\): walk None, RJ \d+ \(~\d+\.\ds, \d+RJ,')
+            self.assertIn("unresolved pickup stances: walk ['YA2'], --rj []", out_rj)
+
+    def test_itemprofile_three_item_via_rj_stance_labels(self):
+        def _run_report(pairs):
+            rep = {
+                'map': 'stance_test',
+                'hypothetical': False,
+                'supply': {'counts': {'RA': 1, 'YA': 1, 'MH': 1}, 'regular_health': 0, 'loose_ammo': 0},
+                'geometry_profile': {},
+                'items': [
+                    {'id': 'RA1', 'kind': 'RA', 'center_xy': [0.0, 0.0], 'origin': [0.0, 0.0, 0.0], 'projection': {'status': 'resolved'}},
+                    {'id': 'YA1', 'kind': 'YA', 'center_xy': [320.0, 0.0], 'origin': [320.0, 0.0, 0.0], 'projection': {'status': 'resolved'}},
+                    {'id': 'MH1', 'kind': 'MH', 'center_xy': [0.0, 320.0], 'origin': [0.0, 320.0, 0.0], 'projection': {'status': 'resolved'}},
+                ],
+                'pairs': pairs,
+                'unresolved_stances': [],
+                'rl_lg_resource_groups': [],
+                'rj_shortcuts': {
+                    'rj_config': {'max_z': 240.0, 'max_horiz': 192.0, 'time_cost_s': 0.25, 'health_cost': 40.0, 'health_weight': 4.0},
+                    'pairs_improved': 0, 'pairs_total': len(pairs), 'pairs_unlocked': 1,
+                    'median_savings_cost': 0, 'median_savings_pct': 0, 'max_savings_cost': 0,
+                    'rj_only_items': [], 'top_shortcuts': [], 'unresolved_stances_rj': [],
+                },
+            }
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                itemprofile.print_report(rep)
+            return buf.getvalue()
+
+        def _leg(src, dst, walk_cost, rj_cost, rj_hops=0):
+            return {
+                'from_id': src, 'to_id': dst, 'model_cost': walk_cost, 'direct_3d': 320.0,
+                'rj': {'model_cost': rj_cost, 'rj_hops': rj_hops},
+            }
+
+        # 1. No walk cycle at all; 0-hop RJ-stance cycle resolves 3-item cycle.
+        out_no_walk = _run_report([
+            _leg('RA1', 'YA1', None, 320.0, 0),
+            _leg('YA1', 'MH1', 320.0, 320.0, 0),
+            _leg('MH1', 'RA1', 320.0, 320.0, 0),
+            _leg('RA1', 'MH1', None, None, 0),
+            _leg('MH1', 'YA1', None, None, 0),
+            _leg('YA1', 'RA1', None, None, 0),
+        ])
+        self.assertIn(
+            '3-item cycle (RA1/YA1/MH1): walk None, RJ 960 (~3.0s, via RJ stance, RA1->YA1->MH1)',
+            out_no_walk,
+        )
+
+        # 2. Walk cycle exists in one direction (3200), but cheaper opposite direction (960)
+        #    relies on a 0-hop RJ-stance leg -> must still label 'via RJ stance'.
+        out_opp_dir = _run_report([
+            _leg('RA1', 'YA1', 1000.0, 1000.0, 0),
+            _leg('YA1', 'MH1', 1100.0, 1100.0, 0),
+            _leg('MH1', 'RA1', 1100.0, 1100.0, 0),
+            _leg('RA1', 'MH1', None, 320.0, 0),
+            _leg('MH1', 'YA1', 320.0, 320.0, 0),
+            _leg('YA1', 'RA1', 320.0, 320.0, 0),
+        ])
+        self.assertIn(
+            '3-item cycle (RA1/YA1/MH1): walk 3200 (~10.0s, RA1->YA1->MH1), RJ 960 (~3.0s, via RJ stance, RA1->MH1->YA1)',
+            out_opp_dir,
+        )
+
+        # 3. Plain walk cycle is already cheapest -> omit 'via RJ stance'.
+        out_walk_wins = _run_report([
+            _leg('RA1', 'YA1', 320.0, 320.0, 0),
+            _leg('YA1', 'MH1', 320.0, 320.0, 0),
+            _leg('MH1', 'RA1', 320.0, 320.0, 0),
+            _leg('RA1', 'MH1', None, 1000.0, 0),
+            _leg('MH1', 'YA1', 1000.0, 1000.0, 0),
+            _leg('YA1', 'RA1', 1000.0, 1000.0, 0),
+        ])
+        self.assertIn(
+            '3-item cycle (RA1/YA1/MH1): walk 960 (~3.0s, RA1->YA1->MH1), RJ 960 (~3.0s, RA1->YA1->MH1)',
+            out_walk_wins,
+        )
+
 
 if __name__ == '__main__':
     unittest.main()
