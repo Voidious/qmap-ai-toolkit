@@ -531,7 +531,7 @@ on flat runs) against those timers, not abstract units:
   leaves `~8–11 s` of slack: an uncontested player *can* sweep all three majors on these classics.
   What keeps control contestable is route asymmetry and climb cost: on `ztndm3` (`RA→YA` `3.5 s`
   vs. `YA→RA` `6.5 s` walk / `4.2 s` w/ 1 RJ) and `dapak12` (`1.8 s` vs. `6.4 s` walk / `4.5 s`
-  w/ 1 RJ), dropping away from RA is fast while climbing back is slow or spends a rocket jump
+  w/ 1 RJ), dropping from RA to YA is fast while climbing back is slow or spends a rocket jump
   (`aerowalk`, `naked3`, `naked4` all require 1–2 RJs / `40–80 HP` or tight gap jumps to return).
   Design contest points on those return climbs alongside MH's floating decay clock, rather than
   relying on transit distance alone to break a lockout.

@@ -155,7 +155,7 @@ Four gameplay patterns stand out across all five duel classics:
    margin inside a 20 s armor cycle, so an uncontested player *can* run a 2- or
    3-item loop.
 2. **Drop-versus-climb asymmetry and RJ/HP taxes create the contest points:**
-   on every map, leaving RA is noticeably cheaper than returning (`ztndm3`
+   on every map, leaving RA for YA is cheaper than returning (`ztndm3`
    `3.5s` down vs. `6.5s` walk / `4.2s` w/ 1 RJ back up; `dapak12` `1.8s` down
    vs. `6.4s` walk / `4.5s` w/ 1 RJ back up; `aerowalk`, `naked3`, and `naked4`
    require 1–2 RJs / `40–80 HP` or tight gap jumps in the model to climb back
