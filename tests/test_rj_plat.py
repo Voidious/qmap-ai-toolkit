@@ -621,6 +621,82 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
             self.assertRegex(out_rj, r'3-item cycle \(RA1/YA2/MH1\): walk None, RJ \d+ \(~\d+\.\ds, \d+RJ,')
             self.assertIn("unresolved pickup stances: walk ['YA2'], --rj []", out_rj)
 
+    def test_itemprofile_three_item_via_rj_stance_labels(self):
+        def _run_report(pairs):
+            rep = {
+                'map': 'stance_test',
+                'hypothetical': False,
+                'supply': {'counts': {'RA': 1, 'YA': 1, 'MH': 1}, 'regular_health': 0, 'loose_ammo': 0},
+                'geometry_profile': {},
+                'items': [
+                    {'id': 'RA1', 'kind': 'RA', 'center_xy': [0.0, 0.0], 'origin': [0.0, 0.0, 0.0], 'projection': {'status': 'resolved'}},
+                    {'id': 'YA1', 'kind': 'YA', 'center_xy': [320.0, 0.0], 'origin': [320.0, 0.0, 0.0], 'projection': {'status': 'resolved'}},
+                    {'id': 'MH1', 'kind': 'MH', 'center_xy': [0.0, 320.0], 'origin': [0.0, 320.0, 0.0], 'projection': {'status': 'resolved'}},
+                ],
+                'pairs': pairs,
+                'unresolved_stances': [],
+                'rl_lg_resource_groups': [],
+                'rj_shortcuts': {
+                    'rj_config': {'max_z': 240.0, 'max_horiz': 192.0, 'time_cost_s': 0.25, 'health_cost': 40.0, 'health_weight': 4.0},
+                    'pairs_improved': 0, 'pairs_total': len(pairs), 'pairs_unlocked': 1,
+                    'median_savings_cost': 0, 'median_savings_pct': 0, 'max_savings_cost': 0,
+                    'rj_only_items': [], 'top_shortcuts': [], 'unresolved_stances_rj': [],
+                },
+            }
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                itemprofile.print_report(rep)
+            return buf.getvalue()
+
+        def _leg(src, dst, walk_cost, rj_cost, rj_hops=0):
+            return {
+                'from_id': src, 'to_id': dst, 'model_cost': walk_cost, 'direct_3d': 320.0,
+                'rj': {'model_cost': rj_cost, 'rj_hops': rj_hops},
+            }
+
+        # 1. No walk cycle at all; 0-hop RJ-stance cycle resolves 3-item cycle.
+        out_no_walk = _run_report([
+            _leg('RA1', 'YA1', None, 320.0, 0),
+            _leg('YA1', 'MH1', 320.0, 320.0, 0),
+            _leg('MH1', 'RA1', 320.0, 320.0, 0),
+            _leg('RA1', 'MH1', None, None, 0),
+            _leg('MH1', 'YA1', None, None, 0),
+            _leg('YA1', 'RA1', None, None, 0),
+        ])
+        self.assertIn(
+            '3-item cycle (RA1/YA1/MH1): walk None, RJ 960 (~3.0s, via RJ stance, RA1->YA1->MH1)',
+            out_no_walk,
+        )
+
+        # 2. Walk cycle exists in one direction (3200), but cheaper opposite direction (960)
+        #    relies on a 0-hop RJ-stance leg -> must still label 'via RJ stance'.
+        out_opp_dir = _run_report([
+            _leg('RA1', 'YA1', 1000.0, 1000.0, 0),
+            _leg('YA1', 'MH1', 1100.0, 1100.0, 0),
+            _leg('MH1', 'RA1', 1100.0, 1100.0, 0),
+            _leg('RA1', 'MH1', None, 320.0, 0),
+            _leg('MH1', 'YA1', 320.0, 320.0, 0),
+            _leg('YA1', 'RA1', 320.0, 320.0, 0),
+        ])
+        self.assertIn(
+            '3-item cycle (RA1/YA1/MH1): walk 3200 (~10.0s, RA1->YA1->MH1), RJ 960 (~3.0s, via RJ stance, RA1->MH1->YA1)',
+            out_opp_dir,
+        )
+
+        # 3. Plain walk cycle is already cheapest -> omit 'via RJ stance'.
+        out_walk_wins = _run_report([
+            _leg('RA1', 'YA1', 320.0, 320.0, 0),
+            _leg('YA1', 'MH1', 320.0, 320.0, 0),
+            _leg('MH1', 'RA1', 320.0, 320.0, 0),
+            _leg('RA1', 'MH1', None, 1000.0, 0),
+            _leg('MH1', 'YA1', 1000.0, 1000.0, 0),
+            _leg('YA1', 'RA1', 1000.0, 1000.0, 0),
+        ])
+        self.assertIn(
+            '3-item cycle (RA1/YA1/MH1): walk 960 (~3.0s, RA1->YA1->MH1), RJ 960 (~3.0s, RA1->YA1->MH1)',
+            out_walk_wins,
+        )
+
 
 if __name__ == '__main__':
     unittest.main()
