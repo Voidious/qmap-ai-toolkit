@@ -1556,13 +1556,16 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                 if exclusive_tele:
                     tele_nodes.add(n)
     if exclusive_tele and tele_vols:
-        # Redirect drops that fall through an elevated mid-air trigger_teleport before landing.
+        # Redirect drops and descending gap jumps that fall through an elevated mid-air
+        # trigger_teleport before landing on a lower dry pit floor.
         for n, (i, j, f) in enumerate(nodes):
             if n in tele_nodes or not adj[n]:
                 continue
             new_edges = None
             for idx_e, (m, cost, kind) in enumerate(adj[n]):
-                if kind != 'drop' or m in tele_nodes:
+                if kind not in ('drop', 'gap', 'momentum_gap') or m in tele_nodes or F[m] >= f:
+                    if new_edges is not None:
+                        new_edges.append((m, cost, kind))
                     continue
                 mi, mj, mf = nodes[m]
                 mx_, my_ = cxy(mi, mj)

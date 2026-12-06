@@ -841,7 +841,36 @@ class TestVprofileRaceMode(unittest.TestCase):
             self.assertEqual(chk_elev['race_teleporter_issues'], [])
             self.assertEqual(chk_elev['trapped'], [])
 
-            # 3) Negative control: trigger walled off from the course is still flagged unreachable
+            # 3) Elevated reset_zone 64u above a 176u-deep dry pit floor (standing in pit does not touch trigger;
+            #    verifies drop redirection preserves subsequent walk/jump/gap edges on pit-rim nodes)
+            p_high = pathlib.Path(td) / 'elev64_pit240.bsp'
+            _write_synthetic_bsp(
+                p_high, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 1024.0, 256.0, 448.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 176.0),
+                    (624.0, 0.0, 0.0, 1024.0, 256.0, 176.0),
+                ],
+                spawns=[(96.0, 128.0, 200.0)],
+                teleports=[dict(
+                    box=(384.0, 0.0, 64.0, 624.0, 256.0, 112.0),
+                    target='reset_start',
+                    dest=(128.0, 128.0, 200.0),
+                    race_flags=1,
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 200', race_route_name='HighElev', target='fin'),
+                    dict(classname='race_route_marker', origin='832 128 200', targetname='fin'),
+                ],
+            )
+            res_high = vprofile.profile(str(p_high), mode='race', race_max_gap=256.0)
+            chk_high = res_high['_check']
+            self.assertEqual(chk_high['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
+            self.assertEqual(chk_high['race_problems'], [])
+            self.assertEqual(chk_high['race_teleporter_issues'], [])
+            self.assertEqual(chk_high['trapped'], [])
+
+            # 4) Negative control: trigger walled off from the course is still flagged unreachable
             p_sealed = pathlib.Path(td) / 'sealed_tele.bsp'
             spec_sealed = self._race_course_spec(with_reset=True, wall_finish=True)
             spec_sealed['teleports'].append(dict(
