@@ -3258,7 +3258,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             for e in B.ents
             if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
         }
-        reach_indices = [int(n_) for n_ in np.nonzero(R)[0]]
+        reach_mask = (R | RR) if rj else R
+        reach_indices = [int(n_) for n_ in np.nonzero(reach_mask)[0]]
         reach_pts = [(cxy(nodes[n_][0], nodes[n_][1]), float(nodes[n_][2])) for n_ in reach_indices]
         max_fall_horiz = max(race_max_gap, 128.0)
 

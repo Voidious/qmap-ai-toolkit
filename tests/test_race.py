@@ -889,6 +889,42 @@ class TestVprofileRaceMode(unittest.TestCase):
             self.assertEqual(res_rj['_check']['race_routes'][0]['segments'][1]['via'], 'rj')
             self.assertEqual(res_rj['_check']['race_problems'], [])
 
+    def test_rj_only_portal_not_flagged_unreachable_with_rj(self):
+        with tempfile.TemporaryDirectory() as td:
+            # Start floor at z=0 (0..384), high RJ-only ledge at z=160 (384..512) with a portal
+            # to an isolated finish room (768..1152) separated by a solid divider wall (512..768).
+            p = pathlib.Path(td) / 'rj_portal.bsp'
+            _write_synthetic_bsp(
+                p, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 1152.0, 256.0, 384.0),
+                world_boxes=[
+                    (384.0, 0.0, 0.0, 512.0, 256.0, 160.0),    # high RJ-only ledge
+                    (512.0, 0.0, 0.0, 768.0, 256.0, 384.0),    # solid divider wall
+                ],
+                spawns=[(96.0, 128.0, 24.0)],
+                teleports=[dict(
+                    box=(384.0, 0.0, 160.0, 512.0, 256.0, 232.0),
+                    target='to_finish',
+                    dest=(832.0, 128.0, 24.0),
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 24', race_route_name='RjPortal', target='fin'),
+                    dict(classname='race_route_marker', origin='1024 128 24', targetname='fin'),
+                ],
+            )
+            res_no_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=False)
+            self.assertEqual(res_no_rj['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
+            self.assertTrue(
+                any('source trigger is unreachable' in m for m in res_no_rj['_check']['race_teleporter_issues'])
+            )
+
+            res_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=True)
+            chk_rj = res_rj['_check']
+            self.assertEqual(chk_rj['race_routes'][0]['segments'][0]['via'], 'rj')
+            self.assertEqual(chk_rj['race_problems'], [])
+            self.assertEqual(chk_rj['race_teleporter_issues'], [])
+            self.assertEqual(chk_rj['trapped'], [])
+
     def test_external_ktx_route_file_auto_discovered(self):
         spec = self._race_course_spec(with_reset=True, embed_route=False)
         with tempfile.TemporaryDirectory() as td:
