@@ -157,36 +157,131 @@ class TestPickSpawnsDuelMode(unittest.TestCase):
                                (sp[j]['x'], sp[j]['y'], sp[j]['z']))
                 self.assertGreaterEqual(d3, 320.0)
 
-    def test_max_mode_matches_original_reach_order_and_is_deterministic(self):
-        # Preserve original --mode max candidate ordering (iterating check.py's reach set
-        # directly rather than sorting) so existing layouts keep identical coordinates.
-        g = MiniGrid(-512, 512, -512, 512, bot=-64, top=256)
-        g.carve((-384, -384, 384, 384), 0, 192)
-        g.fill((-64, -224, 64, 224), 0, 192)
-        g.fill((-224, -64, 224, 64), 0, 192)
-        g.spawn(-256, -256, 0, 'sw')
-        g.item('weapon_rocketlauncher', 256, 256, 0, 'RL')
+    def test_max_mode_matches_legacy_main_output(self):
+        # Verify default (--mode max) pick_spawns.py matches pre-PR main (f82962c)
+        # byte-for-byte: exact candidate set/order (iterating check.py's reach set
+        # directly rather than sorting), best_key, spawn coordinates/angles, and CLI stdout.
+        import itertools
+        import random
+
+        g = MiniGrid(-384, 384, -384, 384, bot=-64, top=256)
+        g.carve((-288, -288, 288, 288), 0, 192)
+        g.fill((-48, -160, 48, 160), 0, 192)
+        g.fill((-160, -48, 160, 48), 0, 192)
+        g.spawn(-192, -192, 0, 'sw')
+        g.item('weapon_rocketlauncher', 192, 192, 0, 'RL')
+
+        def run_legacy_main(json_path):
+            env = pick_spawns._load_check_env(json_path)
+            d, C = env['d'], env['C']
+            XMIN, YMIN = env['XMIN'], env['YMIN']
+            cols, water_nodes, solid_at = env['cols'], env['water_nodes'], env['solid_at']
+            reach = env['bfs'](env['snodes'][0], step=18)
+            items_, theme = d['items'], d['theme']
+
+            def mat_under(i, j, z):
+                return next((m for a, b, m in cols[i][j] if b == z), None)
+
+            cand = []
+            for (i, j, z) in reach:
+                if i % 2 or j % 2:
+                    continue
+                ok = all(
+                    (i + di, j + dj, z) in reach and (i + di, j + dj, z) not in water_nodes
+                    and mat_under(i + di, j + dj, z) in (None, 'ledge')
+                    for di in (-2, -1, 0, 1) for dj in (-2, -1, 0, 1)
+                )
+                if not ok:
+                    continue
+                x, y = XMIN + i * C, YMIN + j * C
+                if any(
+                    math.dist((x, y), it[1:3]) < (192 if it[0].startswith(('weapon', 'item_armor')) or it[4] & 2 else 96)
+                    and abs(it[3] - z) < 64
+                    for it in items_
+                ):
+                    continue
+                if any(
+                    math.dist((x, y), ((t[0][0] + t[0][2]) / 2, (t[0][1] + t[0][3]) / 2)) < 96
+                    or math.dist((x, y), (t[2], t[3])) < 96
+                    for t in d.get('teleports', []) + d.get('pushes', [])
+                ):
+                    continue
+                cand.append((x, y, z, theme[i][j] or 'passage'))
+
+            def los(a, b):
+                xa, ya, za = a[0], a[1], a[2] + 46
+                xb, yb, zb = b[0], b[1], b[2] + 46
+                n_steps = int(math.dist((xa, ya, za), (xb, yb, zb)) // 4)
+                return all(
+                    not solid_at(xa + (xb - xa) * t / n_steps, ya + (yb - ya) * t / n_steps, za + (zb - za) * t / n_steps)
+                    for t in range(1, n_steps)
+                )
+
+            def openness(p):
+                best_r, ang = -1, 0
+                for a in range(0, 360, 45):
+                    r = 0
+                    while r < 800 and not solid_at(p[0] + math.cos(math.radians(a)) * r, p[1] + math.sin(math.radians(a)) * r, p[2] + 46):
+                        r += 16
+                    if r > best_r:
+                        best_r, ang = r, a
+                return ang
+
+            n_cand = len(cand)
+            conf = [set() for _ in range(n_cand)]
+            for a_, b_ in itertools.combinations(range(n_cand), 2):
+                if math.dist(cand[a_][:3], cand[b_][:3]) < 224 or los(cand[a_], cand[b_]):
+                    conf[a_].add(b_)
+                    conf[b_].add(a_)
+            best = None
+            for seed in range(600):
+                rnd = random.Random(seed)
+                alive = set(range(n_cand))
+                sel = []
+                while alive:
+                    m = min(len(conf[v] & alive) for v in alive)
+                    pool = [v for v in alive if len(conf[v] & alive) <= m + 1]
+                    v = rnd.choice(pool)
+                    sel.append(v)
+                    alive -= conf[v] | {v}
+                zones_hit = len({cand[v][3] for v in sel})
+                dmin = min(math.dist(cand[a_][:3], cand[b_][:3]) for a_, b_ in itertools.combinations(sel, 2))
+                key = (len(sel), zones_hit, dmin)
+                if best is None or key > best[0]:
+                    best = (key, sel)
+            spawns_out = [
+                dict(x=int(cand[v][0]), y=int(cand[v][1]), z=cand[v][2],
+                     angle=openness(cand[v]), zone=cand[v][3])
+                for v in best[1]
+            ]
+            lines = [f"best (count, zones, min spacing): {best[0]} from {n_cand} candidates"]
+            for s in spawns_out:
+                lines.append(f"    ({s['x']}, {s['y']}, {s['z']}, {s['angle']}, '{s['zone']}'),")
+            return best[0], n_cand, spawns_out, lines
+
         with tempfile.TemporaryDirectory() as td:
             jp = pathlib.Path(td) / 'max_parity.json'
             jp.write_text(json.dumps(g.to_dict()), encoding='utf-8')
-            res1 = pick_spawns.solve_spawns(str(jp), mode='max', seeds=60)
-            res2 = pick_spawns.solve_spawns(str(jp), mode='max', seeds=60)
 
+            # Confirm fixture exercises unsorted vs. sorted reach ordering
             env = pick_spawns._load_check_env(str(jp))
             cand_unsorted, _ = pick_spawns._build_candidates(env, 192, sort_candidates=False)
             cand_sorted, _ = pick_spawns._build_candidates(env, 192, sort_candidates=True)
             self.assertEqual(len(cand_unsorted), len(cand_sorted))
             self.assertNotEqual(cand_unsorted, cand_sorted)
-            self.assertEqual(res1['candidates'], len(cand_unsorted))
-            # Exact deterministic coordinates across runs and valid pairwise spacing
-            self.assertEqual(res1['spawns'], res2['spawns'])
-            self.assertGreaterEqual(res1['count'], 4)
-            sp = res1['spawns']
-            for i in range(len(sp)):
-                for j in range(i + 1, len(sp)):
-                    d3 = math.dist((sp[i]['x'], sp[i]['y'], sp[i]['z']),
-                                   (sp[j]['x'], sp[j]['y'], sp[j]['z']))
-                    self.assertGreaterEqual(d3, 224.0)
+
+            legacy_key, legacy_n, legacy_spawns, legacy_lines = run_legacy_main(str(jp))
+            res = pick_spawns.solve_spawns(str(jp), mode='max')
+            self.assertEqual(res['candidates'], legacy_n)
+            self.assertEqual(res['best_key'], legacy_key)
+            self.assertEqual(res['spawns'], legacy_spawns)
+
+            # Default CLI invocation (no --mode) must match legacy stdout line-for-line
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'pick_spawns.py'), str(jp)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(proc.stdout.splitlines(), legacy_lines)
 
     def test_duel_mode_cli_and_json_output(self):
         g = self._build_duel_grid()
