@@ -536,46 +536,46 @@ _Q2_WEAPONS: Dict[str, WeaponSpec] = {
     'blaster': WeaponSpec(
         name='blaster',
         classname='weapon_blaster',
-        damage=15.0,          # q2pro src/game/p_weapon.c:752 (15 in deathmatch, 10 in SP)
+        damage=15.0,          # q2pro src/game/p_weapon.c:767-770 (15 in deathmatch, 10 in SP)
         speed=1000.0,         # q2pro src/game/p_weapon.c:749 (Blaster_Fire -> fire_blaster speed 1000)
         ammo_per_shot=0,      # q2pro src/game/g_items.c:1162
-        source='q2pro 601a8df src/game/p_weapon.c:749-755',
+        source='q2pro 601a8df src/game/p_weapon.c:749,767-770',
     ),
     'shotgun': WeaponSpec(
         name='shotgun',
         classname='weapon_shotgun',
         damage=48.0,          # 12 pellets * 4 damage (p_weapon.c:1066-1085)
         speed=None,           # hitscan
-        ammo_per_shot=1,      # q2pro src/game/g_items.c:1192
+        ammo_per_shot=1,      # q2pro src/game/g_items.c:1193
         ammo_type='shells',
-        source='q2pro 601a8df src/game/p_weapon.c:1066-1085, g_items.c:1182',
+        source='q2pro 601a8df src/game/p_weapon.c:1066-1085, g_items.c:1182,1193',
     ),
     'supershotgun': WeaponSpec(
         name='supershotgun',
         classname='weapon_supershotgun',
-        damage=120.0,         # 20 pellets * 6 damage (p_weapon.c:1126-1142)
+        damage=120.0,         # 20 pellets * 6 damage (p_weapon.c:1126-1144)
         speed=None,           # hitscan
-        ammo_per_shot=2,      # q2pro src/game/g_items.c:1217
+        ammo_per_shot=2,      # q2pro src/game/g_items.c:1218
         ammo_type='shells',
-        source='q2pro 601a8df src/game/p_weapon.c:1126-1142, g_items.c:1207',
+        source='q2pro 601a8df src/game/p_weapon.c:1126-1144, g_items.c:1207,1218',
     ),
     'machinegun': WeaponSpec(
         name='machinegun',
         classname='weapon_machinegun',
-        damage=8.0,           # 8 damage per bullet (p_weapon.c:918)
+        damage=8.0,           # 8 damage per bullet (p_weapon.c:862)
         speed=None,           # hitscan
-        ammo_per_shot=1,      # q2pro src/game/g_items.c:1241
+        ammo_per_shot=1,      # q2pro src/game/g_items.c:1242
         ammo_type='bullets',
-        source='q2pro 601a8df src/game/p_weapon.c:918, g_items.c:1231',
+        source='q2pro 601a8df src/game/p_weapon.c:862, g_items.c:1231,1242',
     ),
     'chaingun': WeaponSpec(
         name='chaingun',
         classname='weapon_chaingun',
-        damage=6.0,           # 6 damage per bullet in DM (8 in SP; p_weapon.c:1009)
+        damage=6.0,           # 6 damage per bullet in DM (8 in SP; p_weapon.c:952-955)
         speed=None,           # hitscan
-        ammo_per_shot=1,      # q2pro src/game/g_items.c:1269
+        ammo_per_shot=1,      # q2pro src/game/g_items.c:1270
         ammo_type='bullets',
-        source='q2pro 601a8df src/game/p_weapon.c:1009, g_items.c:1259',
+        source='q2pro 601a8df src/game/p_weapon.c:952-955, g_items.c:1259,1270',
     ),
     'hand_grenade': WeaponSpec(
         name='hand_grenade',
@@ -595,52 +595,52 @@ _Q2_WEAPONS: Dict[str, WeaponSpec] = {
         damage=120.0,         # q2pro src/game/p_weapon.c:633-647
         splash_damage=120.0,
         splash_radius=160.0,  # radius = damage + 40 = 160 (p_weapon.c:635)
-        speed=600.0,          # q2pro src/game/p_weapon.c:644 (fire_grenade speed 600)
-        ammo_per_shot=1,      # q2pro src/game/g_items.c:1330
+        speed=600.0,          # q2pro src/game/p_weapon.c:647 (fire_grenade speed 600)
+        ammo_per_shot=1,      # q2pro src/game/g_items.c:1331
         ammo_type='grenades',
-        timer=2.5,            # q2pro src/game/p_weapon.c:644 (2.5 s timer)
-        source='q2pro 601a8df src/game/p_weapon.c:633-647',
+        timer=2.5,            # q2pro src/game/p_weapon.c:647 (2.5 s timer)
+        source='q2pro 601a8df src/game/p_weapon.c:633-647, g_items.c:1320,1331',
     ),
     'rocket': WeaponSpec(
         name='rocket',
         classname='weapon_rocketlauncher',
-        damage=100.0,         # q2pro src/game/p_weapon.c:686-701 (100 + rand(20) direct)
-        damage_rand=20.0,     # q2pro src/game/p_weapon.c:690
-        splash_damage=120.0,  # q2pro src/game/p_weapon.c:691 (radius_damage = 120)
-        splash_radius=120.0,  # q2pro src/game/p_weapon.c:692 (damage_radius = 120)
-        speed=650.0,          # q2pro src/game/p_weapon.c:700 (fire_rocket speed 650)
-        ammo_per_shot=1,      # q2pro src/game/g_items.c:1357
+        damage=100.0,         # q2pro src/game/p_weapon.c:686 (100 + rand(20) direct)
+        damage_rand=20.0,     # q2pro src/game/p_weapon.c:686
+        splash_damage=120.0,  # q2pro src/game/p_weapon.c:687 (radius_damage = 120)
+        splash_radius=120.0,  # q2pro src/game/p_weapon.c:688 (damage_radius = 120)
+        speed=650.0,          # q2pro src/game/p_weapon.c:701 (fire_rocket speed 650)
+        ammo_per_shot=1,      # q2pro src/game/g_items.c:1358
         ammo_type='rockets',
-        source='q2pro 601a8df src/game/p_weapon.c:686-701',
+        source='q2pro 601a8df src/game/p_weapon.c:686-688,701, g_items.c:1347,1358',
     ),
     'hyperblaster': WeaponSpec(
         name='hyperblaster',
         classname='weapon_hyperblaster',
-        damage=15.0,          # q2pro src/game/p_weapon.c:838 (15 in DM, 20 in SP)
+        damage=15.0,          # q2pro src/game/p_weapon.c:811-814 (15 in DM, 20 in SP)
         speed=1000.0,         # q2pro src/game/p_weapon.c:749 (Blaster_Fire speed 1000)
-        ammo_per_shot=1,      # q2pro src/game/g_items.c:1385
+        ammo_per_shot=1,      # q2pro src/game/g_items.c:1386
         ammo_type='cells',
-        source='q2pro 601a8df src/game/p_weapon.c:749,838',
+        source='q2pro 601a8df src/game/p_weapon.c:749,811-814, g_items.c:1375,1386',
     ),
     'rail': WeaponSpec(
         name='rail',
         classname='weapon_railgun',
         damage=100.0,         # q2pro src/game/p_weapon.c:1185 (100 in deathmatch, 150 in SP)
         speed=None,           # hitscan
-        ammo_per_shot=1,      # q2pro src/game/g_items.c:1414
+        ammo_per_shot=1,      # q2pro src/game/g_items.c:1415
         ammo_type='slugs',
-        source='q2pro 601a8df src/game/p_weapon.c:1185',
+        source='q2pro 601a8df src/game/p_weapon.c:1185, g_items.c:1404,1415',
     ),
     'bfg': WeaponSpec(
         name='bfg',
         classname='weapon_bfg',
-        damage=200.0,         # q2pro src/game/p_weapon.c:1240-1281 (200 in DM, 500 in SP)
+        damage=200.0,         # q2pro src/game/p_weapon.c:1242-1245 (200 in DM, 500 in SP)
         splash_damage=200.0,
-        splash_radius=1000.0, # q2pro src/game/p_weapon.c:1241 (damage_radius = 1000)
-        speed=400.0,          # q2pro src/game/p_weapon.c:1278 (fire_bfg speed 400)
-        ammo_per_shot=50,     # q2pro src/game/g_items.c:1439
+        splash_radius=1000.0, # q2pro src/game/p_weapon.c:1240 (damage_radius = 1000)
+        speed=400.0,          # q2pro src/game/p_weapon.c:1281 (fire_bfg speed 400)
+        ammo_per_shot=50,     # q2pro src/game/g_items.c:1440
         ammo_type='cells',
-        source='q2pro 601a8df src/game/p_weapon.c:1240-1281',
+        source='q2pro 601a8df src/game/p_weapon.c:1240-1245,1281, g_items.c:1429,1440',
     ),
 }
 
