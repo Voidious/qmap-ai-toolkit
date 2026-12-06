@@ -1492,10 +1492,6 @@ def build_floor_graph(bsp_or_path, max_gap=128.0):
                 m = floor_at(ti, tj, f + rise_hi)
                 if m is None or F[m] < f - drop_lo:
                     continue
-                if is_momentum and F[m] < f - 64:
-                    # Do not stop short on a deep pit floor while scanning for the far ledge
-                    # (still allow a genuine lower-deck landing if the gap ahead is open).
-                    pass
                 ok = True
                 for t in range(1, s):
                     mi, mj = i + di * t, j + dj * t
