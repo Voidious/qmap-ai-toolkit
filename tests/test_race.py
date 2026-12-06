@@ -419,6 +419,27 @@ race_route(
             fn('bad_fs', [(0, 0, 0), (128, 0, 0)], falsestart='maybe')
         with self.assertRaises(ValueError):
             fn('bad_timeout', [(0, 0, 0), (128, 0, 0)], timeout=1000)
+        with self.assertRaises(ValueError):
+            fn('The "Big" One', [(0, 0, 0), (128, 0, 0)])
+        with self.assertRaises(ValueError):
+            fn('Quoted Desc', [(0, 0, 0), (128, 0, 0)], desc='has "quotes"')
+        with self.assertRaises(ValueError):
+            fn('Line\nBreak', [(0, 0, 0), (128, 0, 0)])
+
+    def test_entity_writer_sanitizes_quotes_if_race_routes_injected_directly(self):
+        layout = """
+carve((-256, -128, 256, 128), 0, 256, 'start', sym=False, primary=True)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+RACE_ROUTES.append(dict(
+    name='The "Big" One', desc='desc "quoted"', timeout=30,
+    weapon_mode='no', falsestart='no',
+    nodes=[[-128, 0, 0, 0, 0], [128, 0, 0, 0, 0]],
+))
+"""
+        overrides = "NAME = 'race_q'\nMODE = 'race'\nSYM = 'none'\nXMIN, XMAX = -384, 384\nYMIN, YMAX = -256, 256\n"
+        map_text, _data, _route = _run_template_generator(layout, core_overrides=overrides)
+        self.assertIn('"race_route_name" "The \'Big\' One"', map_text)
+        self.assertIn('"race_route_description" "desc \'quoted\'"', map_text)
 
 
 # ------------------------------------------------------------------ 2. check.py --mode race

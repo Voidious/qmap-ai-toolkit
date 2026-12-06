@@ -527,6 +527,10 @@ def race_route(name, nodes, desc='', timeout=60, weapon_mode='no', falsestart='n
     weapon_mode in ('no', 'allowed', '2s'), falsestart in ('no', 'yes')."""
     if not isinstance(name, str) or not name.strip():
         raise ValueError('race_route name must be a non-empty string')
+    if any(ch in name for ch in ('"', '\n', '\r')):
+        raise ValueError('race_route name cannot contain double quotes or newlines (breaks Quake .map entities and KTX .route files)')
+    if isinstance(desc, str) and any(ch in desc for ch in ('"', '\n', '\r')):
+        raise ValueError('race_route desc cannot contain double quotes or newlines (breaks Quake .map entities and KTX .route files)')
     if len(RACE_ROUTES) >= 20:
         raise ValueError('KTX supports at most 20 race routes per map')
     if not isinstance(nodes, (list, tuple)) or len(nodes) < 2:

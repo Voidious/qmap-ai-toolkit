@@ -1621,11 +1621,13 @@ def write_map(path):
             if len(rnodes) < 2:
                 continue
             sx, sy, sz, syaw = rnodes[0][:4]
+            rname = rt['name'].replace('"', "'").replace('\r', ' ').replace('\n', ' ')
+            rdesc = (rt.get('desc') or rt['name']).replace('"', "'").replace('\r', ' ').replace('\n', ' ')
             parts.append(ent({
                 'classname': 'race_route_start',
                 'origin': f'{sx:g} {sy:g} {sz + 24:g}',
-                'race_route_name': rt['name'],
-                'race_route_description': rt.get('desc') or rt['name'],
+                'race_route_name': rname,
+                'race_route_description': rdesc,
                 'race_route_timeout': int(round(rt['timeout'])),
                 'race_route_weapon_mode': w_codes[rt['weapon_mode']],
                 'race_route_falsestart_mode': f_codes[rt['falsestart']],
@@ -1713,8 +1715,8 @@ def write_route(path):
             yaw = pt[3] if len(pt) >= 4 else 0
             pitch = pt[4] if len(pt) >= 5 else 0
             lines.append(f'    race_add_route_node {nx:g} {ny:g} {nz + 24:g} {pitch:g} {yaw:g}')
-        rname = rt['name'].replace('"', "'")
-        rdesc = (rt.get('desc') or rt['name']).replace('"', "'")
+        rname = rt['name'].replace('"', "'").replace('\r', ' ').replace('\n', ' ')
+        rdesc = (rt.get('desc') or rt['name']).replace('"', "'").replace('\r', ' ').replace('\n', ' ')
         lines.append('')
         lines.append(f'    race_set_route_name "{rname}" "{rdesc}"')
         lines.append(f'    race_set_route_timeout {rt["timeout"]:g}')
