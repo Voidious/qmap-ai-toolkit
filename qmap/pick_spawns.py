@@ -35,6 +35,11 @@ TRAPPED_WEAPON_S = 2.5
 TRAPPED_COMBO_S = 4.5
 TRAPPED_RACE_INTERCEPT_S = 1.5
 
+# Five-classic worst-spawn recovery ceilings (kept identical to duelprofile.REFERENCE)
+CLASSIC_WEAPON_MAX_S = 2.01
+CLASSIC_ARMOR_MAX_S = 3.43
+CLASSIC_COMBO_MAX_S = 3.89
+
 VIABLE_WEAPON_CLASSES = frozenset({
     'weapon_rocketlauncher',
     'weapon_lightning',
@@ -609,6 +614,22 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
     rw_vals = [s['duel']['rec_weapon_s'] for s in spawns_out if s['duel']['rec_weapon_s'] is not None]
     ra_vals = [s['duel']['rec_armor_s'] for s in spawns_out if s['duel']['rec_armor_s'] is not None]
     combo_vals = [s['duel']['weapon_plus_armor_s'] for s in spawns_out if s['duel']['weapon_plus_armor_s'] is not None]
+    rec_weapon_max_s = max(rw_vals) if rw_vals else None
+    rec_armor_max_s = max(ra_vals) if ra_vals else None
+    weapon_plus_armor_max_s = max(combo_vals) if combo_vals else None
+    recovery_warnings = []
+    if rec_weapon_max_s is not None and rec_weapon_max_s > CLASSIC_WEAPON_MAX_S:
+        recovery_warnings.append(
+            f'weapon {rec_weapon_max_s:.2f}s > {CLASSIC_WEAPON_MAX_S:.2f}s'
+        )
+    if rec_armor_max_s is not None and rec_armor_max_s > CLASSIC_ARMOR_MAX_S:
+        recovery_warnings.append(
+            f'armor {rec_armor_max_s:.2f}s > {CLASSIC_ARMOR_MAX_S:.2f}s'
+        )
+    if weapon_plus_armor_max_s is not None and weapon_plus_armor_max_s > CLASSIC_COMBO_MAX_S:
+        recovery_warnings.append(
+            f'weapon+armor {weapon_plus_armor_max_s:.2f}s > {CLASSIC_COMBO_MAX_S:.2f}s'
+        )
     summary = dict(
         target_count=count,
         selected_count=len(spawns_out),
@@ -621,9 +642,10 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         audible_from_ra=sum(1 for s in spawns_out if s['duel']['dist_ra_3d'] is not None and s['duel']['dist_ra_3d'] <= SOUND_HEAR_DIST),
         safe_weapon_race=sum(1 for s in spawns_out if s['duel']['weapon_race_margin_s'] is not None and s['duel']['weapon_race_margin_s'] > 0.0),
         intercept_min_s=min(int_vals) if int_vals else None,
-        rec_weapon_max_s=max(rw_vals) if rw_vals else None,
-        rec_armor_max_s=max(ra_vals) if ra_vals else None,
-        weapon_plus_armor_max_s=max(combo_vals) if combo_vals else None,
+        rec_weapon_max_s=rec_weapon_max_s,
+        rec_armor_max_s=rec_armor_max_s,
+        weapon_plus_armor_max_s=weapon_plus_armor_max_s,
+        recovery_warnings=recovery_warnings,
     )
     return dict(
         mode='duel',
@@ -673,6 +695,9 @@ def main():
               f"audible RA {sm['audible_from_ra']}/{sm['selected_count']}, "
               f"safe weapon race {sm['safe_weapon_race']}/{sm['selected_count']}, "
               f"max rec weap {sm['rec_weapon_max_s']}s / arm {sm['rec_armor_max_s']}s / combo {sm['weapon_plus_armor_max_s']}s)")
+        if sm.get('recovery_warnings'):
+            print(f"WARNING: worst-spawn recovery exceeds classic duel ceiling "
+                  f"({'; '.join(sm['recovery_warnings'])}; check YA/GA/weapon placement)")
         for s in res['spawns']:
             print(f"    ({s['x']}, {s['y']}, {s['z']}, {s['angle']}, '{s['zone']}'),")
         print("duel per-spawn diagnostics:")

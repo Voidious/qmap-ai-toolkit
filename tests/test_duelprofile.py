@@ -140,11 +140,14 @@ class TestPickSpawnsDuelMode(unittest.TestCase):
         self.assertGreaterEqual(sm['safe_weapon_race'], 3)
 
         if HAS_NUMBA:
-            # Thresholds must stay unified between pick_spawns.py and duelprofile.py
+            # Thresholds and classic ceilings must stay unified between pick_spawns.py and duelprofile.py
             self.assertEqual(pick_spawns.HOT_INTERCEPT_S, duelprofile.HOT_INTERCEPT_S)
             self.assertEqual(pick_spawns.TRAPPED_ARMOR_S, duelprofile.TRAPPED_ARMOR_S)
             self.assertEqual(pick_spawns.TRAPPED_WEAPON_S, duelprofile.TRAPPED_WEAPON_S)
             self.assertEqual(pick_spawns.TRAPPED_RACE_INTERCEPT_S, duelprofile.TRAPPED_RACE_INTERCEPT_S)
+            self.assertEqual(pick_spawns.CLASSIC_WEAPON_MAX_S, duelprofile.REFERENCE['recovery_weapon_max_s'][1])
+            self.assertEqual(pick_spawns.CLASSIC_ARMOR_MAX_S, duelprofile.REFERENCE['recovery_armor_max_s'][1])
+            self.assertEqual(pick_spawns.CLASSIC_COMBO_MAX_S, duelprofile.REFERENCE['weapon_plus_armor_max_s'][1])
 
         # Verify pairwise spacing >= 320
         sp = res['spawns']
@@ -201,6 +204,28 @@ class TestPickSpawnsDuelMode(unittest.TestCase):
             data = json.loads(out_json.read_text(encoding='utf-8'))
             self.assertEqual(data['mode'], 'duel')
             self.assertEqual(data['count'], 6)
+            self.assertEqual(data['summary']['recovery_warnings'], [])
+            self.assertNotIn('WARNING:', proc.stdout)
+
+    def test_duel_mode_warns_when_recovery_exceeds_classic_ceiling(self):
+        # Single YA in one far corner of a baffled 1792x1792 arena forces at least one
+        # spawn's armor / weapon+armor recovery above the five-classic ceilings (3.43s / 3.89s).
+        g = self._build_duel_grid()
+        g.items = [it for it in g.items if it[0] != 'item_armor1']  # remove GA, leaving only NW YA
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'duel_sparse_armor.json'
+            out_json = pathlib.Path(td) / 'picked.json'
+            jp.write_text(json.dumps(g.to_dict()), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'pick_spawns.py'), str(jp),
+                 '--mode', 'duel', '--count', '6', '--seeds', '80', '--json', str(out_json)],
+                capture_output=True, text=True, check=True,
+            )
+            data = json.loads(out_json.read_text(encoding='utf-8'))
+            sm = data['summary']
+            self.assertGreater(sm['rec_armor_max_s'], pick_spawns.CLASSIC_ARMOR_MAX_S)
+            self.assertTrue(any(w.startswith('armor ') for w in sm['recovery_warnings']))
+            self.assertIn('WARNING: worst-spawn recovery exceeds classic duel ceiling', proc.stdout)
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for duelprofile tests')
