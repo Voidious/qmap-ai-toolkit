@@ -1621,6 +1621,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                 m = floor_at(ti, tj, f + rise_hi)
                 if m is None or F[m] < f - drop_lo:
                     continue
+                lx, ly = cxy(ti, tj)
+                lf = F[m]
                 ok = True
                 hit_block = False
                 seen_hazard = False
@@ -1654,11 +1656,13 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                     if exclusive_tele and race_tele_vols:
                         zf = _jump_arc_z(f, F[m], t / s)
                         for M_ in race_tele_vols:
+                            if (M_['mn'][0] - 16 < lx < M_['mx'][0] + 16
+                                    and M_['mn'][1] - 16 < ly < M_['mx'][1] + 16
+                                    and M_['mn'][2] - 56 < lf < M_['mx'][2]):
+                                continue
                             if M_['mn'][0] - 16 < px < M_['mx'][0] + 16 and M_['mn'][1] - 16 < py < M_['mx'][1] + 16:
                                 if M_['mn'][2] < zf + 56.0 and M_['mx'][2] > zf:
                                     ok = False
-                                    if M_['mn'][2] < f + 56.0 and M_['mx'][2] >= f + 45.5625:
-                                        hit_block = True
                                     break
                                 if M_['mn'][2] < f + 56.0 and M_['mx'][2] > f and S1(px, py, zf + 24.0):
                                     ok = False

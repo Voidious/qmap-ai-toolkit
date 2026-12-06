@@ -1204,7 +1204,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 cy_ = YMIN + j * C + C / 2.0
                 if not (r[1] <= cy_ < r[3]):
                     continue
-                TELE_BY_COL.setdefault((i, j), []).append((tz0, tz1, dest))
+                TELE_BY_COL.setdefault((i, j), []).append((tidx, tz0, tz1, dest))
                 for a, _b in AIR[i][j]:
                     if (i, j, a) in nodes and tz0 < a + HEAD and tz1 > a:
                         TELE_ONLY.setdefault((i, j, a), []).append(dest)
@@ -1278,7 +1278,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                         check_tele and lo <= z and (
                                             (mi, mj, lo) in TELE_ONLY
                                             or any(tz0 < lo + HEAD and tz1 > lo
-                                                   for tz0, tz1, _ in TELE_BY_COL.get((mi, mj), ()))
+                                                   for _tidx, tz0, tz1, _ in TELE_BY_COL.get((mi, mj), ()))
                                         )
                                     )
                                 )
@@ -1293,6 +1293,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         break
                     for a in land:
                         if check_tele and TELE_BY_COL:
+                            land_tids = {
+                                tidx_ for tidx_, tz0_, tz1_, _ in TELE_BY_COL.get((p, q), ())
+                                if tz0_ < a + HEAD and tz1_ > a
+                            }
                             hit_tele = False
                             for k in range(1, dist):
                                 mi, mj = i + k * di, j + k * dj
@@ -1301,7 +1305,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     continue
                                 air_lo, air_hi = mid_air[k - 1]
                                 zf = _jump_arc_z(z, a, k / dist)
-                                for tz0, tz1, _dst in tvols:
+                                for tidx_, tz0, tz1, _dst in tvols:
+                                    if tidx_ in land_tids:
+                                        continue
                                     if tz0 >= air_hi or tz1 <= air_lo:
                                         continue
                                     if tz0 < zf + HEAD and tz1 > zf:
@@ -1360,7 +1366,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             if m[2] < nz and m not in TELE_ONLY:
                 tvols = TELE_BY_COL.get((m[0], m[1]))
                 if tvols:
-                    caught = [dst for tz0, tz1, dst in tvols if tz0 < nz + HEAD and tz1 > m[2]]
+                    caught = [dst for _tidx, tz0, tz1, dst in tvols if tz0 < nz + HEAD and tz1 > m[2]]
                     if caught:
                         for dst in caught:
                             if dst in nodes:

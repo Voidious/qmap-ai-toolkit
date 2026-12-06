@@ -693,6 +693,36 @@ class TestCheckRaceMode(unittest.TestCase):
         self.assertEqual(res['race_problems'], [])
         self.assertEqual(res['traps'], [])
 
+    def test_portal_overhanging_pit_is_reachable(self):
+        from test_checks import MiniGrid
+        # 192u pit (0..192) onto a far portal platform (192..256) separated from an isolated
+        # finish room (512..896) by solid rock; portal trigger overhangs the pit by 16/32/64u.
+        for overhang in (16, 32, 64):
+            g = MiniGrid(xmin=-512, xmax=1024, ymin=-256, ymax=256, bot=-128, top=320)
+            g.carve((-384, -128, 0, 128), 64, 256)
+            g.carve((0, -128, 192, 128), 0, 256)
+            g.carve((192, -128, 256, 128), 64, 256)
+            g.carve((512, -128, 896, 128), 64, 256)
+            g.teleports.append(((0, -128, 192, 128), 0, -256, 0, 64, 0))
+            g.teleports.append(((192 - overhang, -128, 256, 128), 64, 576, 0, 64, 0))
+            g.spawns = [(-256, 0, 64, 0, 's1')]
+            d = g.to_dict()
+            d['mode'] = 'race'
+            d['tele_meta'] = {
+                '0': {'height': 48, 'race_flags': 1, 'kind': 'reset'},
+                '1': {'height': 72},
+            }
+            d['race_routes'] = [dict(name=f'Overhang{overhang}', nodes=[[-256, 0, 64, 0, 0], [768, 0, 64, 0, 0]])]
+            res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
+            self.assertEqual(
+                res['race_routes'][0]['segments'][0]['via'],
+                'momentum-gap',
+                f'overhang={overhang}',
+            )
+            self.assertEqual(res['race_problems'], [], f'overhang={overhang}')
+            self.assertEqual(res['problems'], [], f'overhang={overhang}')
+            self.assertEqual(res['traps'], [], f'overhang={overhang}')
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):
@@ -1221,6 +1251,48 @@ class TestVprofileRaceMode(unittest.TestCase):
             self.assertEqual(chk['race_problems'], [])
             self.assertEqual(chk['race_teleporter_issues'], [])
             self.assertEqual(chk['trapped'], [])
+
+            # Portal trigger extending 16u, 32u, or 64u past the platform edge over the pit
+            for overhang in (16.0, 32.0, 64.0):
+                p_ov = pathlib.Path(td) / f'jump_into_portal_ov{int(overhang)}.bsp'
+                _write_synthetic_bsp(
+                    p_ov, bsp_format='bsp29',
+                    room=(0.0, 0.0, 0.0, 1280.0, 256.0, 320.0),
+                    world_boxes=[
+                        (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                        (576.0, 0.0, 0.0, 640.0, 256.0, 64.0),
+                        (640.0, 0.0, 0.0, 896.0, 256.0, 320.0),
+                        (896.0, 0.0, 0.0, 1280.0, 256.0, 64.0),
+                    ],
+                    spawns=[(96.0, 128.0, 88.0)],
+                    teleports=[
+                        dict(
+                            box=(384.0, 0.0, 0.0, 576.0, 256.0, 48.0),
+                            target='reset_start',
+                            dest=(128.0, 128.0, 88.0),
+                            race_flags=1,
+                        ),
+                        dict(
+                            box=(576.0 - overhang, 0.0, 64.0, 640.0, 256.0, 136.0),
+                            target='to_finish',
+                            dest=(960.0, 128.0, 88.0),
+                        ),
+                    ],
+                    extra_ents=[
+                        dict(classname='race_route_start', origin='128 128 88', race_route_name=f'PortalOv{int(overhang)}', target='fin'),
+                        dict(classname='race_route_marker', origin='1152 128 88', targetname='fin'),
+                    ],
+                )
+                res_ov = vprofile.profile(str(p_ov), mode='race', race_max_gap=256.0)
+                chk_ov = res_ov['_check']
+                self.assertEqual(
+                    chk_ov['race_routes'][0]['segments'][0]['via'],
+                    'momentum-gap',
+                    f'overhang={overhang}',
+                )
+                self.assertEqual(chk_ov['race_problems'], [], f'overhang={overhang}')
+                self.assertEqual(chk_ov['race_teleporter_issues'], [], f'overhang={overhang}')
+                self.assertEqual(chk_ov['trapped'], [], f'overhang={overhang}')
 
     def test_upper_deck_teleporter_does_not_block_jump_below_in_vprofile(self):
         with tempfile.TemporaryDirectory() as td:
