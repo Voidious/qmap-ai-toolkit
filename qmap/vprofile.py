@@ -1371,12 +1371,14 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC):
     return added
 
 
-def build_floor_graph(bsp_or_path, max_gap=128.0):
+def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
     """Build the 16-unit player-hull walkable floor graph and spawn reachability from a BSP29/BSP2.
 
     Shared by profile() and downstream BSP analyzers (combatprofile.py, etc.) so movement rules
     (walk/step/jump/drop/gap/tele/pad/plat/swim) and reachable floor nodes stay identical across tools.
     When max_gap > 128 (e.g. --mode race), adds 'momentum_gap' edges up to max_gap units.
+    When exclusive_tele is True (race mode), floor inside a trigger_teleport has only its teleport
+    edge(s) as outgoing transitions so players cannot walk or jump across a reset zone.
     """
     B = bsp_or_path if isinstance(bsp_or_path, BSP) else BSP(str(bsp_or_path))
     m0 = B.models[0]
@@ -1509,6 +1511,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0):
                     break
     # teleporters
     tele = 0
+    tele_nodes = set()
     dest = {e.get('targetname'): origin(e) for e in B.ents if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')}
     for e in B.ents:
         if e.get('classname') != 'trigger_teleport' or model_index(e) is None:
@@ -1523,8 +1526,18 @@ def build_floor_graph(bsp_or_path, max_gap=128.0):
             continue
         for n, (i, j, f) in enumerate(nodes):
             x, y = cxy(i, j)
-            if M['mn'][0] - 16 <= x <= M['mx'][0] + 16 and M['mn'][1] - 16 <= y <= M['mx'][1] + 16 and M['mn'][2] - 56 <= f <= M['mx'][2]:
+            if exclusive_tele:
+                in_trig = (M['mn'][0] - 16 < x < M['mx'][0] + 16
+                           and M['mn'][1] - 16 < y < M['mx'][1] + 16
+                           and M['mn'][2] - 56 < f < M['mx'][2])
+            else:
+                in_trig = (M['mn'][0] - 16 <= x <= M['mx'][0] + 16
+                           and M['mn'][1] - 16 <= y <= M['mx'][1] + 16
+                           and M['mn'][2] - 56 <= f <= M['mx'][2])
+            if in_trig:
                 adj[n].append((d, 0, 'tele'))
+                if exclusive_tele:
+                    tele_nodes.add(n)
     # push pads: simulate the launch. v3.1: trigger_push sets the velocity on EVERY frame the player
     # touches it, so a tall push volume keeps pushing to its top, and a second push volume on the way
     # (aerowalk's redirect at the top of its lift) takes over; start from standing on the pad.
@@ -1734,6 +1747,9 @@ def build_floor_graph(bsp_or_path, max_gap=128.0):
                                src=len(src), dst=len(dst), blocked=False, triggered=False))
     # water swim-up edges (CONTENTS_WATER == -3)
     swim_edges = _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC)
+    if exclusive_tele and tele_nodes:
+        for n in tele_nodes:
+            adj[n] = [edge for edge in adj[n] if edge[2] == 'tele']
     # spawns
     spn = []
     for e in B.ents:
@@ -1767,7 +1783,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0):
         nodes=nodes, nid=nid, colof=colof, N=N, F=F,
         cxy=cxy, floor_at=floor_at, node_near=node_near,
         adj=adj, drops=drops, jumps=jumps, graded=graded,
-        tele=tele, pads=pads, pad_specs=pad_specs, plats=plats, plat_specs=plat_specs,
+        tele=tele, tele_nodes=tele_nodes, exclusive_tele=exclusive_tele,
+        pads=pads, pad_specs=pad_specs, plats=plats, plat_specs=plat_specs,
         swim_edges=swim_edges,
         spn=spn, bfs=bfs, R=R, D8=D8,
     )
@@ -1872,8 +1889,11 @@ def build_rj_graph(G, *, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_
 
     rj_edges = []
     rj_launch = set()
+    tele_block = G.get('tele_nodes', ()) if G.get('exclusive_tele') else ()
     for k in range(len(out_u)):
         u = int(out_u[k])
+        if u in tele_block:
+            continue
         v = int(out_v[k])
         c = float(out_c[k])
         adj_rj[u].append((v, c, 'rj'))
@@ -2787,7 +2807,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     race_max_gap = float(race_max_gap)
     if not math.isfinite(race_max_gap) or race_max_gap < 0.0:
         raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
-    G = build_floor_graph(path, max_gap=(race_max_gap if mode == 'race' else 128.0))
+    G = build_floor_graph(
+        path,
+        max_gap=(race_max_gap if mode == 'race' else 128.0),
+        exclusive_tele=(mode == 'race'),
+    )
     B = G['bsp']
     name = name or os.path.splitext(os.path.basename(path))[0]
     roots, roots0, root0 = G['roots'], G['roots0'], G['root0']

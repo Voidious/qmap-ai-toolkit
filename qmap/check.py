@@ -1158,11 +1158,20 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         water_nodes[(i, j, a)] = wt
 
     TELEPORTS = {}
-    for (r, z, dx, dy, dz, ang) in d.get('teleports', []) + d.get('pushes', []):
+    TELE_ONLY = {}
+    PUSH_MAP = {}
+    for (r, z, dx, dy, dz, ang) in d.get('teleports', []):
         dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
         for i in range((r[0] - XMIN) // C, (r[2] - XMIN) // C):
             for j in range((r[1] - YMIN) // C, (r[3] - YMIN) // C):
                 TELEPORTS[(i, j, z)] = dest
+                TELE_ONLY.setdefault((i, j, z), []).append(dest)
+    for (r, z, dx, dy, dz, ang) in d.get('pushes', []):
+        dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
+        for i in range((r[0] - XMIN) // C, (r[2] - XMIN) // C):
+            for j in range((r[1] - YMIN) // C, (r[3] - YMIN) // C):
+                TELEPORTS[(i, j, z)] = dest
+                PUSH_MAP[(i, j, z)] = dest
 
     def _clear_band(p, q, zlo, zhi):
         return (0 <= p < NX and 0 <= q < NY
@@ -1248,11 +1257,22 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         if n in TELEPORTS and TELEPORTS[n] in nodes:
             yield TELEPORTS[n]
 
-    def race_neighbours(n, step=40):
-        yield from _neighbours_walk(n, step, max_gap=race_max_gap)
+    def _race_neigh(n, step=40, max_gap=None):
+        if n in TELE_ONLY:
+            for dst in TELE_ONLY[n]:
+                if dst in nodes:
+                    yield dst
+            return
+        yield from _neighbours_walk(n, step, max_gap=max_gap)
         yield from _neighbours_swim(n)
-        if n in TELEPORTS and TELEPORTS[n] in nodes:
-            yield TELEPORTS[n]
+        if n in PUSH_MAP and PUSH_MAP[n] in nodes:
+            yield PUSH_MAP[n]
+
+    def race_walk_neighbours(n, step=40):
+        yield from _race_neigh(n, step, max_gap=None)
+
+    def race_neighbours(n, step=40):
+        yield from _race_neigh(n, step, max_gap=race_max_gap)
 
     def bfs(start, step=STEP):
         seen = {start: 0}
@@ -1395,7 +1415,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 via = 'unreached'
                 dist_u = None
                 if src_c is not None and dst_c is not None:
-                    w_dist = _dijk_grid(src_c, neighbours, step=40)
+                    w_dist = _dijk_grid(src_c, race_walk_neighbours, step=40)
                     if dst_c in w_dist:
                         via = 'walk'
                         dist_u = round(w_dist[dst_c])

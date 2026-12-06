@@ -462,6 +462,23 @@ class TestCheckRaceMode(unittest.TestCase):
         with self.assertRaises(ValueError):
             check.check_map(d, quiet=True, mode='invalid')
 
+    def test_shallow_wide_reset_pit_cannot_be_walked_across(self):
+        from test_checks import MiniGrid
+        g = MiniGrid(xmin=-512, xmax=1280, ymin=-256, ymax=256, bot=-128, top=384)
+        g.carve((-384, -128, 0, 128), 64, 320)
+        # 640u-wide pit, only 32u deep (jumpable out of if there were no reset_zone)
+        g.carve((0, -128, 640, 128), 32, 320)
+        g.teleports.append(((0, -128, 640, 128), 32, -256, 0, 64, 0))
+        g.carve((640, -128, 1152, 128), 64, 320)
+        g.spawns = [(-256, 0, 64, 0, 's1')]
+        d = g.to_dict()
+        d['mode'] = 'race'
+        d['tele_meta'] = {'0': {'height': 32, 'race_flags': 1, 'kind': 'reset'}}
+        d['race_routes'] = [dict(name='WidePit', nodes=[[-256, 0, 64, 0, 0], [896, 0, 64, 0, 0]])]
+        res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
+        self.assertEqual(res['race_routes'][0]['segments'][0]['via'], 'unreached')
+        self.assertTrue(any('start->finish' in m for m in res['race_problems']))
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):
@@ -661,6 +678,37 @@ class TestVprofileRaceMode(unittest.TestCase):
             txt = buf.getvalue()
             self.assertIn("ROUTE 'External KTX'", txt)
             self.assertIn('race course checks clear', txt)
+
+    def test_shallow_wide_reset_pit_cannot_be_walked_across_in_vprofile(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'wide_shallow_reset.bsp'
+            # 640u-wide pit (384..1024), only 32u deep (floor 32 vs deck 64), fully covered by reset_zone
+            _write_synthetic_bsp(
+                p, bsp_format='bsp29',
+                room=(0.0, 0.0, 32.0, 1408.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 32.0, 384.0, 256.0, 64.0),
+                    (1024.0, 0.0, 32.0, 1408.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[dict(
+                    box=(384.0, 0.0, 32.0, 1024.0, 256.0, 80.0),
+                    target='reset_start',
+                    dest=(128.0, 128.0, 88.0),
+                    race_flags=1,
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='WidePit', target='fin'),
+                    dict(classname='race_route_marker', origin='1216 128 88', targetname='fin'),
+                ],
+            )
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            chk = res['_check']
+            self.assertEqual(chk['race_routes'][0]['segments'][0]['via'], 'unreached')
+            self.assertTrue(any('start->finish' in m for m in chk['race_problems']))
+            # Even with --rj, touching the reset zone teleports you before you can RJ out
+            res_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=True)
+            self.assertEqual(res_rj['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
 
 
 if __name__ == '__main__':
