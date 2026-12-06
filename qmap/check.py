@@ -31,6 +31,15 @@ KTX_WEAPON_MODES = ('no', 'allowed', '2s')
 KTX_FALSESTART_MODES = ('no', 'yes')
 RACE_WALK_SPEED = 320.0
 RACE_BHOP_SPEED = 550.0
+
+
+def _jump_arc_z(f0, f1, u):
+    """Player feet Z along a QuakeWorld jump arc (v0=270, g=800) from f0 to f1 at fraction u in [0, 1]."""
+    dz = f1 - f0
+    disc = 270.0 * 270.0 - 1600.0 * dz
+    t_tot = (270.0 + math.sqrt(disc if disc > 0.0 else 0.0)) / 800.0
+    t = u * t_tot
+    return f0 + 270.0 * t - 400.0 * t * t
 TELE_RUNWAY_DIST = 96      # forward exit center travel (112u front edge) clear of walls/drops under 300 u/s kick
 TELE_RUNWAY_DROP = 48      # floor drop depth flagged along the forward exit runway
 TELE_NEAR_DROP = 64        # drop depth flagged when unblocked within TELE_NEAR_MARGIN of exit bbox
@@ -1210,7 +1219,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         return (0 <= p < NX and 0 <= q < NY
                 and any(lo <= zlo and hi >= zhi for lo, hi in AIR[p][q]))
 
-    def _neighbours_walk(n, step=STEP, max_gap=None):
+    def _neighbours_walk(n, step=STEP, max_gap=None, check_tele=False):
         i, j, z = n
         top_here = next((b for a, b in AIR[i][j] if a == z), None)
         if top_here is None:          # not a floor cell (e.g. a spawn placed inside solid)
@@ -1262,6 +1271,25 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if not mid_ok:
                         break
                     for a in land:
+                        if check_tele and TELE_BY_COL:
+                            hit_tele = False
+                            for k in range(1, dist):
+                                mi, mj = i + k * di, j + k * dj
+                                tvols = TELE_BY_COL.get((mi, mj))
+                                if not tvols:
+                                    continue
+                                zf = _jump_arc_z(z, a, k / dist)
+                                for tz0, tz1, _dst in tvols:
+                                    if tz0 < zf + HEAD and tz1 > zf:
+                                        hit_tele = True
+                                        break
+                                    if tz1 > z and not any(lo <= z - 24 and hi >= tz1 + HEAD for lo, hi in AIR[mi][mj]):
+                                        hit_tele = True
+                                        break
+                                if hit_tele:
+                                    break
+                            if hit_tele:
+                                continue
                         yield (p, q, a)
 
     def _neighbours_swim(n):
@@ -1303,7 +1331,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     yield dst, True
             return
         _ni, _nj, nz = n
-        for m in _neighbours_walk(n, step, max_gap=max_gap):
+        for m in _neighbours_walk(n, step, max_gap=max_gap, check_tele=True):
             # Mid-air reset trigger catching a drop before reaching a lower dry pit floor.
             if m[2] < nz and m not in TELE_ONLY:
                 tvols = TELE_BY_COL.get((m[0], m[1]))

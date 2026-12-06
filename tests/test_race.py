@@ -578,6 +578,36 @@ class TestCheckRaceMode(unittest.TestCase):
         self.assertLess(seg['dist'], 450)
         self.assertLess(seg['walk_s'], 1.5)
 
+    def test_midair_reset_triggers_block_gap_jumps(self):
+        from test_checks import MiniGrid
+        # 1) 192u pit (0..192, z=64 vs deck z=128) with floor-to-ceiling trigger across middle 96u (48..144)
+        g_mid = MiniGrid(xmin=-512, xmax=768, ymin=-256, ymax=256, bot=-128, top=384)
+        g_mid.carve((-384, -128, 0, 128), 128, 320)
+        g_mid.carve((0, -128, 192, 128), 64, 320)
+        g_mid.teleports.append(((48, -128, 144, 128), 64, -256, 0, 128, 0))
+        g_mid.carve((192, -128, 576, 128), 128, 320)
+        g_mid.spawns = [(-256, 0, 128, 0, 's1')]
+        d_mid = g_mid.to_dict()
+        d_mid['mode'] = 'race'
+        d_mid['tele_meta'] = {'0': {'height': 256, 'race_flags': 1, 'kind': 'reset'}}
+        d_mid['race_routes'] = [dict(name='MidCurtain', nodes=[[-256, 0, 128, 0, 0], [448, 0, 128, 0, 0]])]
+        res_mid = check.check_map(d_mid, quiet=True, mode='race', race_max_gap=256)
+        self.assertEqual(res_mid['race_routes'][0]['segments'][0]['via'], 'unreached')
+
+        # 2) 192u pit with full-pit trigger too tall to jump over (z=64..192 -> 64u above deck z=128)
+        g_tall = MiniGrid(xmin=-512, xmax=768, ymin=-256, ymax=256, bot=-128, top=384)
+        g_tall.carve((-384, -128, 0, 128), 128, 320)
+        g_tall.carve((0, -128, 192, 128), 64, 320)
+        g_tall.teleports.append(((0, -128, 192, 128), 64, -256, 0, 128, 0))
+        g_tall.carve((192, -128, 576, 128), 128, 320)
+        g_tall.spawns = [(-256, 0, 128, 0, 's1')]
+        d_tall = g_tall.to_dict()
+        d_tall['mode'] = 'race'
+        d_tall['tele_meta'] = {'0': {'height': 128, 'race_flags': 1, 'kind': 'reset'}}
+        d_tall['race_routes'] = [dict(name='TallPit', nodes=[[-256, 0, 128, 0, 0], [448, 0, 128, 0, 0]])]
+        res_tall = check.check_map(d_tall, quiet=True, mode='race', race_max_gap=256)
+        self.assertEqual(res_tall['race_routes'][0]['segments'][0]['via'], 'unreached')
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):
@@ -935,6 +965,54 @@ class TestVprofileRaceMode(unittest.TestCase):
             )
             res_far = vprofile.profile(str(p_far), mode='race', race_max_gap=256.0)
             self.assertEqual(res_far['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
+
+    def test_midair_reset_triggers_block_gap_jumps_in_vprofile(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1) 192u pit (384..576) with floor-to-ceiling trigger across middle 96u (432..528)
+            p_mid = pathlib.Path(td) / 'mid_curtain.bsp'
+            _write_synthetic_bsp(
+                p_mid, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 960.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                    (576.0, 0.0, 0.0, 960.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[dict(
+                    box=(432.0, 0.0, 0.0, 528.0, 256.0, 320.0),
+                    target='reset_start',
+                    dest=(128.0, 128.0, 88.0),
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='MidCurtain', target='fin'),
+                    dict(classname='race_route_marker', origin='768 128 88', targetname='fin'),
+                ],
+            )
+            res_mid = vprofile.profile(str(p_mid), mode='race', race_max_gap=256.0)
+            self.assertEqual(res_mid['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
+
+            # 2) 192u pit with full-pit trigger too tall to jump over (z=0..128 -> 64u above deck z=64)
+            p_tall = pathlib.Path(td) / 'tall_pit.bsp'
+            _write_synthetic_bsp(
+                p_tall, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 960.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                    (576.0, 0.0, 0.0, 960.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[dict(
+                    box=(384.0, 0.0, 0.0, 576.0, 256.0, 128.0),
+                    target='reset_start',
+                    dest=(128.0, 128.0, 88.0),
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='TallPit', target='fin'),
+                    dict(classname='race_route_marker', origin='768 128 88', targetname='fin'),
+                ],
+            )
+            res_tall = vprofile.profile(str(p_tall), mode='race', race_max_gap=256.0)
+            self.assertEqual(res_tall['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
 
 
 if __name__ == '__main__':

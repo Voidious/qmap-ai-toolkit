@@ -57,6 +57,15 @@ STEP, JUMP, RJ = 18, 44, 240
 EYE, BODY = 46, 32
 WALK_SPEED = 320.0
 GRAVITY = 800.0
+
+
+def _jump_arc_z(f0, f1, u):
+    """Player feet Z along a QuakeWorld jump arc (v0=270, g=800) from f0 to f1 at fraction u in [0, 1]."""
+    dz = f1 - f0
+    disc = 270.0 * 270.0 - 1600.0 * dz
+    t_tot = (270.0 + math.sqrt(disc if disc > 0.0 else 0.0)) / 800.0
+    t = u * t_tot
+    return f0 + 270.0 * t - 400.0 * t * t
 DEFAULT_MIN_PASSAGE = 64.0
 VALID_MODES = ('arena', 'race')
 DEFAULT_RACE_MAX_GAP = 256.0       # horizontal bhop/pre-strafe gap allowance in --mode race
@@ -1444,6 +1453,31 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
     adj = defaultdict(list)                # n -> [(m, cost, kind)]
     drops, jumps, graded = set(), set(), set()
     D8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+    max_gap_f = float(max_gap)
+    race_gap_mode = exclusive_tele or max_gap_f > 128.0
+    if race_gap_mode:
+        max_s = (int(math.floor(max_gap_f / C)) + 1) if max_gap_f >= C else 0
+    else:
+        max_s = 8
+    # Pre-index trigger_teleport volumes for race mode so gap jumps check mid-air trigger clearance
+    # without altering arena-mode graph construction or edge ordering.
+    race_tele_vols = []
+    if exclusive_tele:
+        _dest_pre = {
+            e.get('targetname'): origin(e)
+            for e in B.ents
+            if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
+        }
+        for _e in B.ents:
+            if _e.get('classname') != 'trigger_teleport' or model_index(_e) is None:
+                continue
+            _o = _dest_pre.get(_e.get('target'))
+            if _o is None:
+                continue
+            _d = node_near(_o[0], _o[1], _o[2])
+            if _d is None:
+                continue
+            race_tele_vols.append(B.models[model_index(_e)])
     for n, (i, j, f) in enumerate(nodes):
         x, y = cxy(i, j)
         for di, dj in D8:
@@ -1479,12 +1513,6 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                     if F[m] < f - 40:
                         drops.add(n)
         # running gap jumps (2..8 cells <= 128u in arena mode; up to max_gap clear pit width in race mode)
-        max_gap_f = float(max_gap)
-        race_gap_mode = exclusive_tele or max_gap_f > 128.0
-        if race_gap_mode:
-            max_s = (int(math.floor(max_gap_f / C)) + 1) if max_gap_f >= C else 0
-        else:
-            max_s = 8
         for di, dj in D8:
             step_h = C * math.hypot(di, dj)
             for s in range(2, max_s + 1):
@@ -1515,6 +1543,20 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                         ok = False         # not a gap: plain floor, walk covers it
                         hit_block = True
                         break
+                    if exclusive_tele and race_tele_vols:
+                        zf = _jump_arc_z(f, F[m], t / s)
+                        for M_ in race_tele_vols:
+                            if M_['mn'][0] - 16 < px < M_['mx'][0] + 16 and M_['mn'][1] - 16 < py < M_['mx'][1] + 16:
+                                if M_['mn'][2] < zf + 56.0 and M_['mx'][2] > zf:
+                                    ok = False
+                                    if M_['mn'][2] < f + 56.0 and M_['mx'][2] >= f + 45.5625:
+                                        hit_block = True
+                                    break
+                                if M_['mx'][2] > f and S1(px, py, zf + 24.0):
+                                    ok = False
+                                    break
+                        if not ok:
+                            break
                 if ok:
                     adj[n].append((m, h_dist + 16, 'momentum_gap' if is_momentum else 'gap'))
                 if race_gap_mode:
