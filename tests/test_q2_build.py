@@ -1,0 +1,464 @@
+"""Tests for the Quake 2 smoke harness and template/build.sh GAME=q2 plumbing.
+
+Self-contained: requires no ericw-tools binaries, no external BSPs, and no network access.
+
+Run from the repository root:
+    python3 -m unittest tests/test_q2_build.py -v
+"""
+import importlib.util
+import json
+import os
+import pathlib
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+TEMPLATE_DIR = REPO_ROOT / 'template'
+Q2SMOKE_DIR = TEMPLATE_DIR / 'q2smoke'
+BUILD_SH = TEMPLATE_DIR / 'build.sh'
+
+FACE_RE = re.compile(
+    r'^\(\s*[-\d.]+\s+[-\d.]+\s+[-\d.]+\s*\)\s*'
+    r'\(\s*[-\d.]+\s+[-\d.]+\s+[-\d.]+\s*\)\s*'
+    r'\(\s*[-\d.]+\s+[-\d.]+\s+[-\d.]+\s*\)\s*'
+    r'(\S+)\s+'
+    r'\[\s*([^\]]+)\]\s+\[\s*([^\]]+)\]\s+'
+    r'([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)(.*)$'
+)
+
+
+def _find_bash():
+    """Return a bash executable that can run scripts against native filesystem paths."""
+    if os.name != 'nt':
+        return shutil.which('bash')
+    for candidate in (
+        r'C:\Program Files\Git\bin\bash.exe',
+        r'C:\Program Files\Git\usr\bin\bash.exe',
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _parse_map_entities(text):
+    """Minimal parser returning [(props_dict, [brush_faces_list])] for a .map file."""
+    entities = []
+    depth = 0
+    props = None
+    brushes = None
+    brush = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith('//'):
+            continue
+        if line == '{':
+            depth += 1
+            if depth == 1:
+                props = {}
+                brushes = []
+            elif depth == 2:
+                brush = []
+        elif line == '}':
+            if depth == 2:
+                brushes.append(brush)
+                brush = None
+            elif depth == 1:
+                entities.append((props, brushes))
+                props = None
+                brushes = None
+            depth -= 1
+        elif depth == 1:
+            m = re.match(r'^"([^"]+)"\s+"([^"]*)"$', line)
+            if m:
+                props[m.group(1)] = m.group(2)
+        elif depth == 2:
+            m = FACE_RE.match(line)
+            if not m:
+                raise AssertionError(f'Unrecognized brush face line: {line!r}')
+            brush.append({
+                'texture': m.group(1),
+                'u_axis': [float(x) for x in m.group(2).split()],
+                'v_axis': [float(x) for x in m.group(3).split()],
+                'rot': float(m.group(4)),
+                'sx': float(m.group(5)),
+                'sy': float(m.group(6)),
+                'extra': m.group(7).strip(),
+            })
+    if depth != 0:
+        raise AssertionError(f'Unbalanced braces in .map (final depth {depth})')
+    return entities
+
+
+def _png_info(path):
+    """Return (width, height, bit_depth, color_type) from a PNG file's IHDR chunk."""
+    data = path.read_bytes()
+    if data[:8] != b'\x89PNG\r\n\x1a\n':
+        raise AssertionError(f'{path} is not a PNG file')
+    length, tag = struct.unpack_from('>I4s', data, 8)
+    if tag != b'IHDR' or length != 13:
+        raise AssertionError(f'{path} has malformed IHDR chunk')
+    w, h, bit_depth, color_type = struct.unpack_from('>IIBB', data, 16)
+    return w, h, bit_depth, color_type
+
+
+def _load_gen_textures():
+    spec = importlib.util.spec_from_file_location('q2smoke_gen_textures', Q2SMOKE_DIR / 'gen_textures.py')
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class TestQ2SmokeHarness(unittest.TestCase):
+    def test_smoke_map_entities_and_sidecars(self):
+        map_path = Q2SMOKE_DIR / 'maps' / 'smoke.map'
+        self.assertTrue(map_path.is_file(), f'Missing {map_path}')
+        entities = _parse_map_entities(map_path.read_text(encoding='utf-8'))
+        self.assertGreaterEqual(len(entities), 5)
+
+        world_props, world_brushes = entities[0]
+        self.assertEqual(world_props.get('classname'), 'worldspawn')
+        # Invalid/Q1-only keys that trigger Q2 engine warnings must not appear
+        for forbidden in ('wad', 'syntax'):
+            self.assertNotIn(forbidden, world_props)
+
+        classnames = {props.get('classname') for props, _ in entities[1:]}
+        # Both info_player_start (Yamagi) and info_player_deathmatch (Q2PRO/DM) are required
+        self.assertIn('info_player_start', classnames)
+        self.assertIn('info_player_deathmatch', classnames)
+        self.assertIn('item_health', classnames)
+        self.assertIn('weapon_rocketlauncher', classnames)
+
+        self.assertGreaterEqual(len(world_brushes), 8)
+        tex_root = Q2SMOKE_DIR / 'textures'
+        used_textures = set()
+        sidecars = {}
+        for brush in world_brushes:
+            brush_contents = set()
+            for face in brush:
+                tex = face['texture']
+                used_textures.add(tex)
+                # Trailing Q2 face ints are omitted so qbsp reads contents/flags/value from .wal_json
+                self.assertEqual(face['extra'], '', f'Expected .wal_json-driven face without trailing ints: {face}')
+                # Unit-scale Valve 220 axes (1:1 texel/unit)
+                self.assertEqual(face['sx'], 1.0)
+                self.assertEqual(face['sy'], 1.0)
+                if tex not in sidecars:
+                    wal_json = tex_root / f'{tex}.wal_json'
+                    png_path = tex_root / f'{tex}.png'
+                    self.assertTrue(wal_json.is_file(), f'Missing sidecar {wal_json}')
+                    self.assertTrue(png_path.is_file(), f'Missing PNG {png_path}')
+                    meta = json.loads(wal_json.read_text(encoding='utf-8'))
+                    w, h, bit_depth, color_type = _png_info(png_path)
+                    self.assertEqual(bit_depth, 8)
+                    self.assertEqual(color_type, 2, f'{png_path} should be 24-bit RGB PNG')
+                    self.assertEqual(meta.get('width'), w)
+                    self.assertEqual(meta.get('height'), h)
+                    sidecars[tex] = (meta, (w, h))
+                brush_contents.add(sidecars[tex][0].get('contents', 'SOLID').upper())
+            # Never mix SOLID and MIST on the same brush (causes qbsp mixed-contents warning)
+            self.assertEqual(len(brush_contents), 1, f'Mixed face contents on brush: {brush_contents}')
+
+        # Verify every smoke-test surface role is covered
+        sky_tex = [t for t, (m, _) in sidecars.items() if 'SKY' in [f.upper() for f in m.get('flags', [])]]
+        light_tex = [
+            t for t, (m, _) in sidecars.items()
+            if 'LIGHT' in [f.upper() for f in m.get('flags', [])] and m.get('value', 0) > 0
+        ]
+        mist_tex = [
+            t for t, (m, _) in sidecars.items()
+            if m.get('contents', '').upper() == 'MIST'
+            and 'NODRAW' not in [f.upper() for f in m.get('flags', [])]
+        ]
+        nonsquare_tex = [t for t, (_, (w, h)) in sidecars.items() if w != h]
+        self.assertTrue(sky_tex, 'Expected a SKY surface in q2smoke')
+        self.assertTrue(light_tex, 'Expected an emissive LIGHT surface with positive value in q2smoke')
+        self.assertTrue(mist_tex, 'Expected a visible non-solid MIST brush in q2smoke')
+        self.assertTrue(nonsquare_tex, 'Expected a non-square PNG texture in q2smoke')
+        self.assertIn((128, 32), [sidecars[t][1] for t in nonsquare_tex])
+
+    def test_smoke_pngs_match_procedural_generator_bytes(self):
+        gen = _load_gen_textures()
+        expected = gen.build_smoke_textures()
+        tex_dir = Q2SMOKE_DIR / 'textures' / 'bktex'
+        actual_pngs = {p.name for p in tex_dir.glob('*.png')}
+        self.assertEqual(actual_pngs, set(expected.keys()))
+        for name, png_bytes in expected.items():
+            self.assertEqual(
+                (tex_dir / name).read_bytes(),
+                png_bytes,
+                f'{name} differs from gen_textures.py output',
+            )
+
+    def test_no_compiled_artifacts_left_in_q2smoke(self):
+        maps_dir = Q2SMOKE_DIR / 'maps'
+        files = sorted(p.name for p in maps_dir.iterdir())
+        self.assertEqual(files, ['smoke.map'], f'Unexpected generated files in {maps_dir}: {files}')
+
+    def test_agents_md_records_ericw_q2_and_q2smoke(self):
+        agents = (REPO_ROOT / 'AGENTS.md').read_text(encoding='utf-8')
+        self.assertIn('ERICW_Q2', agents)
+        self.assertIn('GAME=q2', agents)
+        self.assertIn('q2smoke/', agents)
+
+
+@unittest.skipUnless(_find_bash() is not None, 'bash executable not available')
+class TestBuildShPlumbing(unittest.TestCase):
+    BASH = _find_bash()
+
+    def _make_stub_tools(self, root, tag, log_file):
+        """Create stub qbsp/vis/light executables that record their tag and argv."""
+        for tool in ('qbsp', 'vis', 'light'):
+            tool_dir = root / tool
+            tool_dir.mkdir(parents=True, exist_ok=True)
+            script = tool_dir / tool
+            body = (
+                '#!/bin/bash\n'
+                f'printf "%s\\t%s" "{tag}" "{tool}" >> "{log_file.as_posix()}"\n'
+                f'for a in "$@"; do printf "\\t%s" "$a" >> "{log_file.as_posix()}"; done\n'
+                f'printf "\\n" >> "{log_file.as_posix()}"\n'
+            )
+            if tool == 'qbsp':
+                body += 'last="${!#}"\n'
+                body += 'base="${last%.map}"\n'
+                body += 'printf "IBSP\\x26\\x00\\x00\\x00" > "${base}.bsp"\n'
+            script.write_text(body, encoding='utf-8', newline='\n')
+            script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    def _make_stub_qmap(self, root, log_file):
+        root.mkdir(parents=True, exist_ok=True)
+        for name in ('check.py', 'vprofile.py', 'texcheck.py'):
+            (root / name).write_text(
+                'import sys\n'
+                f'with open({str(log_file)!r}, "a", encoding="utf-8") as f:\n'
+                f'    f.write("qmap\\t{name}\\t" + "\\t".join(sys.argv[1:]) + "\\n")\n',
+                encoding='utf-8',
+                newline='\n',
+            )
+
+    def _run_build(self, work_dir, args, env_overrides):
+        env = os.environ.copy()
+        for k in ('GAME', 'ERICW', 'ERICW_Q2', 'QMAP_CORE', 'MAP', 'Q2_PATH', 'Q2_MINLIGHT', 'VPROFILE', 'TEXCHECK'):
+            env.pop(k, None)
+        # Ensure `python3` resolves to the current interpreter even under Windows Git Bash
+        shim_dir = work_dir / '_bin'
+        shim_dir.mkdir(exist_ok=True)
+        py_shim = shim_dir / 'python3'
+        py_exec = pathlib.Path(sys.executable)
+        py_shim.write_text(
+            f'#!/bin/bash\nexec "{py_exec.as_posix()}" "$@"\n',
+            encoding='utf-8',
+            newline='\n',
+        )
+        py_shim.chmod(py_shim.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        env['PATH'] = str(shim_dir) + os.pathsep + env.get('PATH', '')
+        env.update(env_overrides)
+        return subprocess.run(
+            [self.BASH, (work_dir / 'template' / 'build.sh').as_posix(), *args],
+            cwd=str(work_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def _setup_workspace(self, tmp):
+        root = pathlib.Path(tmp)
+        tpl = root / 'template'
+        tpl.mkdir()
+        # Preserve LF endings when copying build.sh
+        (tpl / 'build.sh').write_bytes(BUILD_SH.read_bytes())
+        shutil.copytree(Q2SMOKE_DIR, tpl / 'q2smoke')
+        log_file = root / 'calls.tsv'
+        tools_q1 = root / 'ericw_q1'
+        tools_q2 = root / 'ericw_q2'
+        qmap_dir = root / 'qmap_stub'
+        self._make_stub_tools(tools_q1, 'q1tools', log_file)
+        self._make_stub_tools(tools_q2, 'q2tools', log_file)
+        self._make_stub_qmap(qmap_dir, log_file)
+        return root, tools_q1, tools_q2, qmap_dir, log_file
+
+    def _read_calls(self, log_file):
+        if not log_file.is_file():
+            return []
+        return [line.split('\t') for line in log_file.read_text(encoding='utf-8').splitlines() if line]
+
+    def test_q2_uses_ericw_q2_flags_minlight_and_skips_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
+            res = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW': tools_q1.as_posix(),
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'TEXCHECK': '1',
+                },
+            )
+            self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
+            calls = self._read_calls(log_file)
+            self.assertEqual(len(calls), 3, f'Expected only qbsp/vis/light in Q2 mode, got {calls}')
+            qbsp_call, vis_call, light_call = calls
+
+            self.assertEqual(qbsp_call[:2], ['q2tools', 'qbsp'])
+            self.assertIn('-q2bsp', qbsp_call)
+            self.assertIn('-nodefaultpaths', qbsp_call)
+            self.assertIn('-path', qbsp_call)
+            self.assertEqual(qbsp_call[qbsp_call.index('-path') + 1], '..')
+
+            self.assertEqual(vis_call[:2], ['q2tools', 'vis'])
+            self.assertIn('-nodefaultpaths', vis_call)
+            self.assertEqual(vis_call[vis_call.index('-path') + 1], '..')
+
+            self.assertEqual(light_call[:2], ['q2tools', 'light'])
+            self.assertIn('-nodefaultpaths', light_call)
+            self.assertEqual(light_call[light_call.index('-path') + 1], '..')
+            self.assertIn('-minlight', light_call)
+            minlight = float(light_call[light_call.index('-minlight') + 1])
+            self.assertGreater(minlight, 0.0)
+            self.assertLessEqual(minlight, 1.0)
+
+            self.assertIn('SKIP: check.py', res.stdout)
+            self.assertIn('SKIP: vprofile.py', res.stdout)
+            self.assertIn('SKIP: texcheck.py', res.stdout)
+
+    def test_q2_falls_back_to_ericw_when_ericw_q2_unset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tools_q1, _tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
+            res = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW': tools_q1.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'VPROFILE': '0',
+                },
+            )
+            self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
+            calls = self._read_calls(log_file)
+            self.assertEqual([c[0] for c in calls], ['q1tools', 'q1tools', 'q1tools'])
+            self.assertIn('SKIP: check.py', res.stdout)
+            self.assertNotIn('SKIP: vprofile.py', res.stdout)
+
+    def test_q2_rejects_out_of_range_minlight_and_unknown_game(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp)
+            bad_ml = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'Q2_MINLIGHT': '5',
+                },
+            )
+            self.assertNotEqual(bad_ml.returncode, 0)
+            self.assertIn('0..1', bad_ml.stderr)
+
+            bad_game = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q3',
+                    'ERICW': tools_q1.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                },
+            )
+            self.assertNotEqual(bad_game.returncode, 0)
+            self.assertIn("Unsupported GAME='q3'", bad_game.stderr)
+
+    def test_q2_path_defaults_to_dot_when_textures_beside_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
+            flat = root / 'flatmap'
+            (flat / 'textures' / 'bktex').mkdir(parents=True)
+            shutil.copy(Q2SMOKE_DIR / 'maps' / 'smoke.map', flat / 'demo.map')
+            res = self._run_build(
+                root,
+                ['flatmap/demo.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                },
+            )
+            self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
+            qbsp_call = self._read_calls(log_file)[0]
+            self.assertEqual(qbsp_call[qbsp_call.index('-path') + 1], '.')
+
+    def test_q2_explicit_path_and_minlight_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
+            custom_tex = root / 'custom_assets'
+            custom_tex.mkdir()
+            res = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'Q2_PATH': 'custom_assets',
+                    'Q2_MINLIGHT': '0.12',
+                },
+            )
+            self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
+            qbsp_call, vis_call, light_call = self._read_calls(log_file)
+            self.assertTrue(qbsp_call[qbsp_call.index('-path') + 1].endswith('/custom_assets'))
+            self.assertEqual(
+                qbsp_call[qbsp_call.index('-path') + 1],
+                vis_call[vis_call.index('-path') + 1],
+            )
+            self.assertEqual(
+                qbsp_call[qbsp_call.index('-path') + 1],
+                light_call[light_call.index('-path') + 1],
+            )
+            self.assertEqual(light_call[light_call.index('-minlight') + 1], '0.12')
+
+    def test_q1_default_unchanged_and_ignores_ericw_q2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
+            tpl = root / 'template'
+            (tpl / '_core.py').write_text("NAME = 'demo_b1'\n", encoding='utf-8')
+            for part in ('_layout.py', '_itemh.py', '_items.py'):
+                (tpl / part).write_text('', encoding='utf-8')
+            (tpl / '_out.py').write_text(
+                'import pathlib\n'
+                'pathlib.Path(NAME + ".map").write_text("{\\n}\\n", encoding="utf-8")\n'
+                'pathlib.Path(NAME + ".json").write_text("{}", encoding="utf-8")\n',
+                encoding='utf-8',
+            )
+            res = self._run_build(
+                root,
+                [],
+                {
+                    'ERICW': tools_q1.as_posix(),
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                },
+            )
+            self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
+            calls = self._read_calls(log_file)
+            self.assertEqual(len(calls), 5, f'Expected qbsp/vis/light/check/vprofile, got {calls}')
+            qbsp_call, vis_call, light_call, check_call, vp_call = calls
+            self.assertEqual(qbsp_call[:2], ['q1tools', 'qbsp'])
+            self.assertNotIn('-q2bsp', qbsp_call)
+            self.assertNotIn('-nodefaultpaths', qbsp_call)
+            self.assertEqual(vis_call[:2], ['q1tools', 'vis'])
+            self.assertEqual(light_call[:2], ['q1tools', 'light'])
+            self.assertEqual(light_call[light_call.index('-minlight') + 1], '5')
+            self.assertEqual(check_call[:2], ['qmap', 'check.py'])
+            self.assertEqual(vp_call[:2], ['qmap', 'vprofile.py'])
+
+
+if __name__ == '__main__':
+    unittest.main()
