@@ -29,11 +29,17 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
     `ctfprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, or `gallery/profiles/`.
 - **Map compilation** (only needed to smoke-test `template/build.sh` or rebuild `examples/`):
   [`ericw-tools`](https://github.com/ericwa/ericw-tools) built from source with `ERICW` pointing
-  to the build directory containing `qbsp/qbsp`, `vis/vis`, and `light/light`, plus `bash`. On
+  to the build directory containing `qbsp/qbsp`, `vis/vis`, and `light/light`, plus `bash`. For
+  Quake 2 builds (`GAME=q2`), `template/build.sh` uses `ERICW_Q2` when set and falls back to
+  `ERICW` otherwise, keeping Q1 and Q2 compiler lines separate while letting a single ericw-tools
+  2.0 checkout work unchanged; it passes `-q2bsp`, `-path`, and `-nodefaultpaths` (no `baseq2`
+  install needed) and uses a `0..1` `-minlight` scale (`Q2_MINLIGHT`, default `0.04`; in Q2 mode
+  `1.0` is roughly lightmap byte `128`, so `0.04` matches Q1's `5`). On
   Windows, run `build.sh` (and `numba`-dependent checks if `numba` is installed in WSL) from
   WSL/Linux.
 - **Optional playtest tools**: a QuakeWorld client (such as `ezQuake`) for visual inspection and
-  screenshots, and `mvdsv` for capturing `edicts` dumps for `qmap/itemcheck.py`.
+  screenshots, `mvdsv` for capturing `edicts` dumps for `qmap/itemcheck.py`, and Q2PRO / Yamagi
+  Quake II for checking Q2 BSP38 builds.
 
 ## Build / test / verify
 
@@ -66,6 +72,17 @@ python3 views.py mymap_b1.bsp views.png
 Clean up all generated files in `template/` afterwards (`gen_map.py`, `bktex/`, `wad_args.txt`,
 `*.wad`, `*.map`, `*.bsp`, `*.json`, `*.log`, `*.prt`, `*.lit`, `*.vis`, `*.pts`, `*.png`) --
 there is no `.gitignore` filtering build outputs, so check `git status` before committing.
+
+To smoke-test the Q2 build pipeline (`IBSP` version 38, PNG textures + `.wal_json` sidecars, no
+`baseq2`):
+
+```bash
+export ERICW_Q2=/path/to/ericw-tools/build   # optional if ERICW already points to ericw-tools 2.0
+GAME=q2 bash template/build.sh template/q2smoke/maps/smoke.map
+```
+
+Clean up the generated files under `template/q2smoke/maps/` afterwards (`smoke.bsp`, `smoke.prt`,
+`smoke.pts`, `smoke.texinfo.json`, `smoke.content.json`, `*.log`).
 
 There is no configured formatter, linter, or pre-commit hook yet. Match the style of the
 surrounding file and keep diffs clean and scoped.
@@ -150,7 +167,8 @@ surrounding file and keep diffs clean and scoped.
 | `_itemh.py`, `_items.py` | Pickup placement helper and item list. |
 | `_out.py` | `.map` + `.json` writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`, `fortress`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers and aligned non-solid slipgate fixtures, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
 | `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks. |
-| `build.sh` | Concatenates `_core.._out` -> `gen_map.py` -> `qbsp` -> `vis` -> `light` -> `check.py` -> `vprofile.py --check --targets` (plus optional `TEXCHECK=1` `texcheck.py` lint). |
+| `build.sh` | Concatenates `_core.._out` -> `gen_map.py` (or compiles an explicit `.map` arg / `BUILD_MAP=`) -> `qbsp` -> `vis` -> `light` -> `check.py` -> `vprofile.py --check --targets` (plus optional `TEXCHECK=1` `texcheck.py` lint). Accepts `GAME=q1` (default) or `GAME=q2` (`ERICW_Q2` fallback to `ERICW`, `-q2bsp -path ... -nodefaultpaths`, `0..1` `-minlight`, and skips checks that do not support Q2 yet). |
+| `q2smoke/` | Hand-written one-room Q2 smoke harness (`maps/smoke.map`, procedural 24-bit PNGs + `.wal_json` sidecars under `textures/bktex/`, and `gen_textures.py` with zero id assets) covering `IBSP` v38 compile, `info_player_start` + `info_player_deathmatch`, `SURF_LIGHT`, `SURF_SKY`, non-solid `CONTENTS_MIST`, and 1:1 scale on a non-square 128x32 PNG. |
 | `plan.py`, `views.py` | Top-down multi-level floor plan and software-rendered preview sheet with ezQuake brightness, dynamic-range, and floor-shadow diagnostics. |
 
 ### `qmap/` -- shared verification, analytics, rendering & texture tools
@@ -241,6 +259,11 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 - `tests/test_collide_cmp.py` -- `collide_cmp.py` (7x11 entity x texture matrix, hull-0 and
   player-hull CLI scenarios, ROI merging/overlap masking against brute force, `.map` parser
   comment/brushDef/quoting hardening).
+- `tests/test_q2_build.py` -- `template/q2smoke/` fixture integrity (valid Q2 worldspawn/spawn/item
+  entities, `.wal_json` sidecars, deterministic procedural PNGs, pure `MIST` brush, 128x32
+  non-square PNG) and stubbed `template/build.sh` plumbing (`GAME=q2`, `ERICW_Q2`/`ERICW`
+  selection, `-q2bsp`/`-path`/`-nodefaultpaths`, `0..1` `-minlight` validation, clear Q2 skip
+  messages, and unchanged Q1 defaults).
 - `tests/test_version.py` -- `VERSION` SemVer format, `CHANGES.md` heading alignment, absence of
   hardcoded version numbers or `qmap-toolkit` in doc titles and `template/` banners, and
   `README.md` local link/anchor validation.
