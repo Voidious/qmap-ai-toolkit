@@ -290,6 +290,45 @@ class TestDuelProfile(unittest.TestCase):
         self.assertGreater(t_pen, 0.0)
         self.assertEqual(t_pen, t_zero)
 
+    def test_ya_mh_best_cycle_uses_true_fastest_with_multiple_yas(self):
+        # Two YAs: YA1 sits right next to MH in the open court under RA's balcony (fast,
+        # NOT sheltered from RA overlook), while YA2 sits farther away in the sheltered
+        # south corridor (slower, sheltered). ya_mh_best_cycle_s must report the true
+        # minimum (YA1), while ya_mh_sheltered_available / ya_mh_sheltered_overlook_cycle_s
+        # still report the sheltered YA2 loop.
+        balcony = (0.0, 448.0, 0.0, 896.0, 640.0, 128.0)
+        curtain = (128.0, 160.0, 0.0, 768.0, 192.0, 320.0)
+        west_baffle = (0.0, 256.0, 0.0, 224.0, 288.0, 320.0)
+        east_baffle = (672.0, 256.0, 0.0, 896.0, 288.0, 320.0)
+        with tempfile.TemporaryDirectory() as td:
+            bsp_path = pathlib.Path(td) / 'two_ya.bsp'
+            _write_synthetic_bsp(
+                bsp_path,
+                room=(0.0, 0.0, 0.0, 896.0, 640.0, 320.0),
+                world_boxes=[balcony, curtain, west_baffle, east_baffle],
+                spawns=[
+                    (80.0, 80.0, 24.0),
+                    (816.0, 80.0, 24.0),
+                    (448.0, 528.0, 152.0),
+                ],
+                items=[
+                    ('item_armorInv', 448.0, 528.0, 128.0),   # RA on balcony
+                    ('item_armor2', 640.0, 320.0, 0.0),       # YA1: exposed in court, close to MH
+                    ('item_armor2', 80.0, 80.0, 0.0),         # YA2: far SW sheltered tunnel
+                    ('item_health', 816.0, 80.0, 0.0, 2),     # MH: SE sheltered tunnel
+                ],
+            )
+            rep, _ = duelprofile.duel_profile(bsp_path, rj=False)
+
+        by_ya = {lp['ya_id']: lp for lp in rep['ya_mh_loops']}
+        self.assertFalse(by_ya['YA1']['sheltered_without_ra_overlook'])
+        self.assertTrue(by_ya['YA2']['sheltered_without_ra_overlook'])
+        self.assertLess(by_ya['YA1']['shortest_cycle_s'], by_ya['YA2']['shortest_cycle_s'])
+        m = rep['metrics']
+        self.assertEqual(m['ya_mh_best_cycle_s'], by_ya['YA1']['shortest_cycle_s'])
+        self.assertTrue(m['ya_mh_sheltered_available'])
+        self.assertEqual(m['ya_mh_sheltered_overlook_cycle_s'], by_ya['YA2']['sheltered_cycle_ra_overlook_s'])
+
     def test_cli_json_png_and_missing_items_graceful(self):
         with tempfile.TemporaryDirectory() as td:
             bsp_path = pathlib.Path(td) / 'minimal.bsp'

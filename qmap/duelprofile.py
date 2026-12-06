@@ -765,14 +765,31 @@ def analyze(prepared):
     hot_count = sum(1 for s in spawn_reports if s['hot_spawn'])
     trapped_count = sum(1 for s in spawn_reports if s['trapped_recovery'])
 
-    best_loop = None
+    fastest_loop = None
+    best_sheltered_ov_loop = None
+    best_sheltered_st_loop = None
+    draw_loop = None
     if ya_mh_loops:
         valid_loops = [lp for lp in ya_mh_loops if lp['shortest_cycle_s'] is not None]
         if valid_loops:
-            best_loop = min(valid_loops, key=lambda lp: (
+            fastest_loop = min(valid_loops, key=lambda lp: (
+                lp['shortest_cycle_s'],
                 not lp['sheltered_without_ra_overlook'],
-                lp['sheltered_cycle_ra_overlook_s'] if lp['sheltered_cycle_ra_overlook_s'] is not None else lp['shortest_cycle_s'],
             ))
+            sheltered_ov = [lp for lp in valid_loops if lp['sheltered_cycle_ra_overlook_s'] is not None]
+            if sheltered_ov:
+                best_sheltered_ov_loop = min(sheltered_ov, key=lambda lp: (
+                    not lp['sheltered_without_ra_overlook'],
+                    lp['sheltered_cycle_ra_overlook_s'],
+                ))
+            sheltered_st = [lp for lp in valid_loops if lp['sheltered_cycle_ra_stance_s'] is not None]
+            if sheltered_st:
+                best_sheltered_st_loop = min(sheltered_st, key=lambda lp: lp['sheltered_cycle_ra_stance_s'])
+            draw_loop = (
+                best_sheltered_ov_loop
+                if (best_sheltered_ov_loop and best_sheltered_ov_loop['sheltered_without_ra_overlook'])
+                else fastest_loop
+            )
 
     metrics = dict(
         dm_spawns=len(dm_ents),
@@ -809,12 +826,18 @@ def analyze(prepared):
         weapon_plus_armor_max_s=_round_opt(max(rec_combo)) if rec_combo else None,
         safe_weapon_race_count=safe_w_races,
         safe_weapon_race_share=_round_opt(safe_w_races / n_sp, 3) if n_sp else None,
-        ya_mh_best_cycle_s=best_loop['shortest_cycle_s'] if best_loop else None,
-        ya_mh_sheltered_overlook_cycle_s=best_loop['sheltered_cycle_ra_overlook_s'] if best_loop else None,
-        ya_mh_sheltered_stance_cycle_s=best_loop['sheltered_cycle_ra_stance_s'] if best_loop else None,
-        ya_mh_sheltered_available=bool(best_loop and best_loop['sheltered_without_ra_overlook']),
-        ya_mh_to_ra_ya_ratio=best_loop['ya_mh_to_ra_ya_ratio'] if best_loop else None,
-        ra_ya_best_cycle_s=best_loop['ra_ya_cycle_s'] if best_loop else None,
+        ya_mh_best_cycle_s=fastest_loop['shortest_cycle_s'] if fastest_loop else None,
+        ya_mh_sheltered_overlook_cycle_s=(
+            best_sheltered_ov_loop['sheltered_cycle_ra_overlook_s'] if best_sheltered_ov_loop else None
+        ),
+        ya_mh_sheltered_stance_cycle_s=(
+            best_sheltered_st_loop['sheltered_cycle_ra_stance_s'] if best_sheltered_st_loop else None
+        ),
+        ya_mh_sheltered_available=bool(
+            best_sheltered_ov_loop and best_sheltered_ov_loop['sheltered_without_ra_overlook']
+        ),
+        ya_mh_to_ra_ya_ratio=fastest_loop['ya_mh_to_ra_ya_ratio'] if fastest_loop else None,
+        ra_ya_best_cycle_s=fastest_loop['ra_ya_cycle_s'] if fastest_loop else None,
     )
 
     grades = {
@@ -827,7 +850,7 @@ def analyze(prepared):
     draw_paths = []
     for lp in ya_mh_loops:
         paths = lp.pop('_sheltered_paths', None)
-        if lp is best_loop and paths:
+        if lp is draw_loop and paths:
             draw_paths = paths
         clean_loops.append(lp)
 
