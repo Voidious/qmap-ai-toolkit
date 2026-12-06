@@ -259,6 +259,37 @@ class TestDuelProfile(unittest.TestCase):
         self.assertIsNotNone(lp_sh['sheltered_cycle_ra_overlook_s'])
         self.assertEqual(lp_sh['shortest_exposure_ra_overlook']['ya_to_mh'], 0.0)
 
+    def test_time_to_los_strips_rj_health_penalty(self):
+        # Room split by a 160u wall-ledge: RA at west floor (z=0) cannot walk up to the
+        # z=160 overlook deck, so gaining LOS onto east spawn S0 requires one RJ hop.
+        # Physical time_to_los_s must be invariant to rj_health_cost * rj_health_weight.
+        with tempfile.TemporaryDirectory() as td:
+            bsp_path = pathlib.Path(td) / 'rj_tlos.bsp'
+            _write_synthetic_bsp(
+                bsp_path,
+                room=(0.0, 0.0, 0.0, 896.0, 384.0, 384.0),
+                world_boxes=[(288.0, 0.0, 0.0, 448.0, 384.0, 160.0)],
+                spawns=[
+                    (704.0, 192.0, 24.0),   # S0: east floor, hidden from RA
+                    (368.0, 192.0, 184.0),  # S1: seeds walk reachability on z=160 ledge
+                    (128.0, 192.0, 24.0),   # S2: seeds walk reachability on west floor
+                ],
+                items=[
+                    ('item_armorInv', 192.0, 192.0, 0.0),
+                ],
+            )
+            rep_pen, _ = duelprofile.duel_profile(
+                bsp_path, rj=True, rj_health_cost=40.0, rj_health_weight=4.0,
+            )
+            rep_zero, _ = duelprofile.duel_profile(
+                bsp_path, rj=True, rj_health_cost=0.0, rj_health_weight=0.0,
+            )
+        t_pen = {s['id']: s['time_to_los_s'] for s in rep_pen['spawns']}['S0']
+        t_zero = {s['id']: s['time_to_los_s'] for s in rep_zero['spawns']}['S0']
+        self.assertIsNotNone(t_pen)
+        self.assertGreater(t_pen, 0.0)
+        self.assertEqual(t_pen, t_zero)
+
     def test_cli_json_png_and_missing_items_graceful(self):
         with tempfile.TemporaryDirectory() as td:
             bsp_path = pathlib.Path(td) / 'minimal.bsp'

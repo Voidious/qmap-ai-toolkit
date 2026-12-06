@@ -51,10 +51,10 @@ Measured across the five classic QuakeWorld duel maps (`aerowalk`, `ztndm3`, `da
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
 | `aerowalk` | classic | 6 | 0 | 1.89s | 0.23s | 1.68s | 3.02s | 3.89s | 5/6 (83%) | 2.60s *(2.60s)* | 0.30× |
 | `ztndm3` | classic | 7 | 1 | 2.33s | 0.61s | 2.01s | 2.90s | 3.66s | 3/7 (43%) | 7.94s *(8.63s stance; ledge crosses MH pit)* | 1.04× |
-| `dapak12` | classic | 6 | 1 | 2.32s | 1.44s | 1.75s | 2.30s | 2.84s | 4/6 (67%) | 5.34s *(5.34s)* | 0.85× |
+| `dapak12` | classic | 6 | 1 | 2.32s | 1.20s | 1.75s | 2.30s | 2.84s | 4/6 (67%) | 5.34s *(5.34s)* | 0.85× |
 | `naked3` | classic | 5 | 0 | 2.01s | 0.00s | 0.87s | 1.97s | 2.06s | 4/5 (80%) | 5.92s *(5.92s)* | 0.91× |
 | `naked4` | classic | 6 | 0 | 2.00s | 1.11s | 1.42s | 3.43s | 3.82s | 5/6 (83%) | 5.17s *(5.17s; YA2 6.59s)* | 0.55× |
-| **`dm4`** | **neg. control** | **6** | **1** | **2.86s** | **2.19s** | **1.59s** | **5.34s (HIGH)** | **5.76s (HIGH)** | **5/6 (83%)** | **14.87s *(15.49s, HIGH)*** | **3.23× (HIGH)** |
+| **`dm4`** | **neg. control** | **6** | **1** | **2.86s** | **1.69s** | **1.59s** | **5.34s (HIGH)** | **5.76s (HIGH)** | **5/6 (83%)** | **14.87s *(15.49s, HIGH)*** | **3.23× (HIGH)** |
 
 Four diagnostic contrasts explain why `dm4` plays so punishably in 1v1 despite having the same item counts as the five classics:
 - **Broken `YA + MH` comeback engine:** on all five classics, `YA <-> MH` runs in **2.6–7.9s** (`0.30×–1.04×` of `RA <-> YA`), and on four of five (`aerowalk`, `dapak12`, `naked3`, `naked4`) with **0% exposure** to both `RA` and `RA`'s dominant overlook (`ztndm3`'s MH sits directly underneath `RA`'s balcony, still `8.6s` avoiding `RA`'s stance). On `dm4`, `RA + RL2 + YA` stack tightly (`RA <-> YA` `4.6s` w/ 1 RJ, `473u` 3D; `RA -> RL2` `0.2s`) while `MH` sits in a deep dead-end corridor (`YA <-> MH` `14.9s` / `15.5s` sheltered — **`3.23×` slower than `RA <-> YA`**).

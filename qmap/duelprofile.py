@@ -67,7 +67,7 @@ REFERENCE = {
     'dm_spawns':                     (5,     7,     'range', 'info_player_deathmatch count'),
     'spawn_mutual_los_pairs':        (0,     1,     'down',  'DM spawn pairs with mutual eye LOS'),
     'intercept_min_median_s':        (1.89,  2.33,  'range', 'median RA/MH interception time to spawns (s)'),
-    'time_to_los_median_s':          (0.0,   1.44,  'range', 'median RA/MH time to gain LOS on spawns (s)'),
+    'time_to_los_median_s':          (0.0,   1.2,   'range', 'median RA/MH time to gain LOS on spawns (s)'),
     'recovery_weapon_max_s':         (0.87,  2.01,  'down',  'worst-spawn time to a viable weapon (s)'),
     'recovery_armor_max_s':          (1.97,  3.43,  'down',  'worst-spawn time to YA or GA (s)'),
     'weapon_plus_armor_max_s':       (2.06,  3.89,  'down',  'worst-spawn time to viable weapon + YA/GA (s)'),
@@ -218,6 +218,30 @@ def _trace_phys_time(src, dst, dist_prev, adjacency, hp_pen=0.0):
                 rj_hops += 1
     phys_cost = max(0.0, float(dists[dst]) - rj_hops * hp_pen)
     return phys_cost / WALK_SPEED, path, rj_hops
+
+
+def _build_phys_time_map(src, dist_prev, adjacency, hp_pen=0.0):
+    """Map every node in a Dijkstra tree to physical time (s), stripping RJ HP penalties."""
+    dists, prev = dist_prev
+    if hp_pen <= 0.0:
+        return {u: float(d) / WALK_SPEED for u, d in dists.items()}
+    rj_hops = {src: 0}
+    for node in dists:
+        if node in rj_hops:
+            continue
+        chain = []
+        cur = node
+        while cur not in rj_hops:
+            chain.append(cur)
+            cur = prev[cur]
+        hops = rj_hops[cur]
+        for nxt in reversed(chain):
+            p = prev[nxt]
+            opts = [(cost, kind) for nb, cost, kind in adjacency[p] if nb == nxt]
+            if opts and min(opts)[1] == 'rj':
+                hops += 1
+            rj_hops[nxt] = hops
+    return {u: max(0.0, float(d) - rj_hops[u] * hp_pen) / WALK_SPEED for u, d in dists.items()}
 
 
 def _sheltered_dijkstra(src, dst, adjacency, exposed_mask, hp_pen=0.0):
@@ -419,10 +443,15 @@ def analyze(prepared):
     # 4. Precompute shortest paths from control items, YA/MH, and recovery items
     dijk_from_eff = {}
     dijk_from_walk = {}
+    ctrl_phys_time = {}
     need_eff = set(ctrl_ids) | {it['id'] for it in ya_items} | {it['id'] for it in mh_items}
     for iid in need_eff:
         if iid in inodes_eff:
             dijk_from_eff[iid] = dijk_eff(inodes_eff[iid])
+            if iid in ctrl_ids:
+                ctrl_phys_time[iid] = _build_phys_time_map(
+                    inodes_eff[iid], dijk_from_eff[iid], adj_eff, hp_pen
+                )
         if iid in inodes_walk:
             dijk_from_walk[iid] = dijk_walk(inodes_walk[iid])
 
@@ -516,17 +545,17 @@ def analyze(prepared):
             seeing_nodes = obs_idx[see_mask]
             best_t = float('inf')
             for cid in ctrl_ids:
-                if cid not in dijk_from_eff:
+                if cid not in ctrl_phys_time:
                     continue
-                dmap = dijk_from_eff[cid][0]
+                tmap = ctrl_phys_time[cid]
                 # Direct LOS from control stance itself -> 0.0s
                 if _los_pair(bsp, roots0, pts[inodes_eff[cid]], spt) and float(np.linalg.norm(pts[inodes_eff[cid]] - spt)) <= LOS_RANGE:
                     best_t = 0.0
                     break
                 for onode in seeing_nodes:
                     onode = int(onode)
-                    if onode in dmap:
-                        t_est = float(dmap[onode]) / WALK_SPEED
+                    if onode in tmap:
+                        t_est = tmap[onode]
                         if t_est < best_t:
                             best_t = t_est
             if math.isfinite(best_t):

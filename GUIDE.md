@@ -662,7 +662,7 @@ Place*) as a negative control makes the failure modes concrete.
     least 1–2 spawns outside `RA`'s `1,000u` `ATTN_NORM` sound ring where geometry permits so the
     leader cannot effortlessly read every respawn from one spot.
   - **Fast, raceable recovery on every spawn:** on the five classics, median `RA`/`MH` interception
-    is `1.89–2.33 s` (`time_to_los` median `0.0–1.44 s`), creating genuine respawn tension — yet
+    is `1.89–2.33 s` (`time_to_los` median `0.0–1.20 s`), creating genuine respawn tension — yet
     **every single spawn reaches a viable combat weapon (`RL`/`LG`/`GL`/`SNG`/`SSG`) in `<= 2.0 s`
     (`0.87–2.01 s` max), a recovery armor (`YA`/`GA`) in `<= 3.4 s` (`1.97–3.43 s` max), and weapon
     + armor in `<= 3.9 s` (`2.06–3.89 s` max)**, with `43–83%` of spawns beating `RA`/`MH` in the
