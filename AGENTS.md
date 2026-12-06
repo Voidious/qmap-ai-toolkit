@@ -16,17 +16,18 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
 
 - **Unit tests**: Python 3 stdlib + `numpy` + `pillow` (renderer tests). `collide_cmp.py`
   needs only stdlib + `numpy`. No `ericw-tools` or external `.bsp` files are required for tests.
-- **Full toolkit** (`vprofile.py`, `ctfprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, `texcheck.py`, `render.py`, `view_sheet.py`, `section.py`,
+- **Full toolkit** (`vprofile.py`, `ctfprofile.py`, `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, `texcheck.py`, `render.py`, `view_sheet.py`, `section.py`,
   `iso.py`, `makewad.py`, `texgen*.py`, `plan.py`, `views.py`, `demos/`): `numpy`, `pillow`,
   `scipy`, `matplotlib`, `numba`.
-  - `qmap/vprofile.py` (and `qmap/ctfprofile.py` / `qmap/combatprofile.py` / `qmap/itemprofile.py` / `qmap/trafficprofile.py`, which import it) requires
+  - `qmap/vprofile.py` (and `qmap/ctfprofile.py` / `qmap/duelprofile.py` / `qmap/combatprofile.py` / `qmap/itemprofile.py` / `qmap/trafficprofile.py`, which import it) requires
     `numba`. Without `numba`, the `TestVprofilePassageWidth` tests in `tests/test_checks.py`,
-    `TestCtfRouteIndependence` tests in `tests/test_ctfprofile.py`, and
+    `TestCtfRouteIndependence` tests in `tests/test_ctfprofile.py`,
+    `TestDuelProfile` tests in `tests/test_duelprofile.py`,
     `TestCombatProfile` tests in `tests/test_combatprofile.py` and traffic tests in
     `tests/test_trafficprofile.py` are skipped rather than failing. Traffic analysis also
     needs SciPy, and PNG tests require Matplotlib (the full toolkit environment).
     Run in a Python environment with `numba` installed whenever you touch `vprofile.py`,
-    `ctfprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, or `gallery/profiles/`.
+    `ctfprofile.py`, `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, or `gallery/profiles/`.
 - **Map compilation** (only needed to smoke-test `template/build.sh` or rebuild `examples/`):
   [`ericw-tools`](https://github.com/ericwa/ericw-tools) built from source with `ERICW` pointing
   to the build directory containing `qbsp/qbsp`, `vis/vis`, and `light/light`, plus `bash`. On
@@ -83,7 +84,7 @@ surrounding file and keep diffs clean and scoped.
   - Root `VERSION` holds 3-part SemVer (`MAJOR.MINOR.PATCH`, trailing newline required).
   - The top heading in `CHANGES.md` must match `VERSION` (`# v<VERSION> ...`). Keep ticket IDs
     out of `CHANGES.md` bullets.
-  - Top-level doc headings (`README.md`, `GUIDE.md`, `qmap/ITEMS.md`, `qmap/RENDERING.md`, `qmap/TEXCHECK.md`, `qmap/COMBATPROFILE.md`, `qmap/TRAFFICPROFILE.md`)
+  - Top-level doc headings (`README.md`, `GUIDE.md`, `qmap/ITEMS.md`, `qmap/RENDERING.md`, `qmap/TEXCHECK.md`, `qmap/COMBATPROFILE.md`, `qmap/DUELPROFILE.md`, `qmap/TRAFFICPROFILE.md`)
     and `template/` file banners (`_core.py`, `_out.py`, `plan.py`, `texgen_blockout.py`, `views.py`) must not
     hardcode release numbers or the old name `qmap-toolkit`. `tests/test_version.py` enforces
     all of these plus valid relative links/anchors in `README.md`.
@@ -160,11 +161,12 @@ surrounding file and keep diffs clean and scoped.
 | `check.py` | Grid-level checks on generator JSON: reachability (32-wide hull-footprint steps, water swim-out edges, lava/slime exclusion), submerged spawns & misnamed liquid texture warnings, one-way traps, blind pockets, floating structural solids, spawn sightlines, item margins and prism footprint clearance, perches, stair feet & blocked stairs, `diag_ramp` head/foot continuity, 16-unit slots, prism separation (`--min-prism-sep`), conservative runtime-mechanics, `tele_recess` enclosure / `tele_gate` backing-wall & teleporter exit runway/ledge-drop diagnostics, and `ZONE_FLOOR` warning echoes. |
 | `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, item hull-1/hull-0 solid clearance, slab drop-through & floor support, unreachable items, plus companion-JSON push-pad landing, blocked-stair & `diag_ramp` continuity checks), `func_plat` lift-climb & water swim-out modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
 | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag routes, LOS-separated midfield lanes, single-vantage choke detection, flag exits/sightlines, and two-panel PNG plots (`numba` required). |
+| `duelprofile.py`, `DUELPROFILE.md` | Compiled BSP29 duel spawn vulnerability (`1,000u` sound/LOS, `RA`/`MH` interception & time-to-LOS), per-spawn walk recovery & weapon-race margin, and `YA ↔ MH` comeback loop vs. `RA`'s dominant overlook, calibrated to 5 duel classics + `dm4` negative control in `gallery/profiles/duel_refs.json` (`numba` required). |
 | `combatprofile.py`, `COMBATPROFILE.md` | Compiled BSP29 3D exposure, overlook asymmetry (kill boxes & oppressive perches), and disengage / time-to-cover analyzer calibrated against 15 classic QW maps, with floor-sliced PNG heatmaps and `--diff` mode (`numba` required). |
 | `trafficprofile.py`, `TRAFFICPROFILE.md` | Directed demand-weighted shortest-path betweenness, predicted dead wings and overloaded-choke candidates, floor-sliced PNGs and build diffs; human-demo correlation evidence in `gallery/traffic/`. |
 | `collide_cmp.py` | Dual-hull (`solid` player hull + hull-0 `proj`/`sky`/`water`/`slime`/`lava`) static-world voxel comparator auditing visual-pass collision diffs (proving zero change on texture-only builds or verifying only declared decorative edits); separately inventories excluded runtime movers/teleport wiring. |
 | `texcheck.py`, `TEXCHECK.md` | Source/BSP texture alignment and visual hazards: courses, seams, portals, WADs, illusionary contents, sky overlaps, and dark standable floors; opt-in `TEXCHECK=1` build integration. |
-| `pick_spawns.py`, `pick_spawns_sym.py` | Spawn solvers maximizing spawns with zero mutual eye-level line of sight (asymmetric or `rotate`/`mirror`, skipping liquid basins). |
+| `pick_spawns.py`, `pick_spawns_sym.py` | Spawn solvers finding mutually invisible dry-floor spots: maximum set (`--mode max`, asymmetric or `rotate`/`mirror`) or duel-scored 5–7 spawn sets (`--mode duel`) balancing fast weapon/armor recovery, zone/height spread, and soft RA/MH pressure. |
 | `routes.py`, `flagtime.py` | 8-way Dijkstra walking routes and timings on `check.py`'s floor graph. |
 | `sightlines.py` | Longest straight eye-level sightlines per floor level along X and Y. |
 | `contact.py` | Clan Arena pacing proxy comparing spawn spread against a reference map. |
@@ -233,6 +235,12 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 - `tests/test_trafficprofile.py` -- tied shortest-path multiplicity, directed missing demand,
   log-count overflow, mode families/base exits, connected floor regions, source-safe JSON/PNG
   diffs, no-demand coverage, and synthetic MVD windows/occupancy/correlation/CLI behavior.
+- `tests/test_duelprofile.py` -- `gallery/profiles/duel_refs.json` schema, 5-classic + `dm4`
+  negative-control invariant, and `REFERENCE` min..max parity, `pick_spawns.py --mode duel`
+  duel-count, RA/MH-LOS avoidance, recovery scoring, and JSON/CLI behavior, plus `numba`-gated
+  synthetic BSP29 `duelprofile.py` checks (DM vs `info_player_start` counting, `1,000u` sound &
+  LOS vulnerability, weapon-race margin, sheltered vs. RA-overlooked `YA <-> MH` comeback loops,
+  and JSON/PNG CLI outputs).
 - `tests/test_ctfprofile.py` -- `gallery/profiles/ctf_refs.json` schema & classic-only invariant,
   plus `numba`-gated `ctfprofile.py` checks (single open center vs. walled side tunnels, off-route
   vantage-grid chokes and route-1 pre-filtering, geodesic U-shape progress, flag exits, walk-time

@@ -41,7 +41,8 @@ qmap/                   shared tools - reuse or extend as needed
                         item placement, perches, stair walkability & diagonal-ramp continuity, 16-unit
                         slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
                         runway/ledge clearances, ZONE_FLOOR notes
-  pick_spawns.py        spawn solver: the largest set of spots with no mutual line of sight (dry floor)
+  pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
+                        with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
   routes.py             walking routes and times between flags (or any two points), per run
   sightlines.py         longest straight sightline per floor level
@@ -62,6 +63,9 @@ qmap/                   shared tools - reuse or extend as needed
                         verticality & travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
+  duelprofile.py, DUELPROFILE.md   compiled BSP29 duel spawn vulnerability (1,000u sound/LOS & RA/MH
+                        interception), out-of-control recovery & race margin, and YA+MH comeback loop vs.
+                        RA dominant overlook (classic bands + dm4 negative control in gallery/profiles/duel_refs.json)
   combatprofile.py, COMBATPROFILE.md   compiled BSP29 3D sightlines, overlook asymmetry (kill boxes &
                         perches), disengage / time-to-cover heatmaps, classic bands, and --diff mode
   trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness, predicted dead
@@ -613,6 +617,89 @@ verticality changes when the key-item set changes: adding GA can lower that
 metric without flattening any geometry. Keep the item-set change explicit and
 do not move good resources simply to maximize a height statistic.
 
+### Duel layout, control & spawn design
+
+Quake 1 / QuakeWorld 1v1 (KTX `/1on1`, `dmm3` weapon-stay on, powerups off) is a map-control game
+governed by **20 s armor clocks (`RA`, `YA`, `GA`)**, a **floating Megahealth clock** (`20 s` after
+overstack decays back to `100 HP`), positional control of strong weapons (`2×RL`, `1×LG`) and
+`15 s` ammo, acoustic reads inside QuakeWorld's `1,000u` `ATTN_NORM` hearing radius, and crisp
+respawn loops. The five duel classics profiled in this repo (`aerowalk`, `ztndm3`, `dapak12`/`ztndm6`,
+`naked3`, `naked4`) share tight quantitative signatures — and comparing them against `dm4` (*The Bad
+Place*) as a negative control makes the failure modes concrete.
+
+* **Inventory & major-item timing baseline (`itemprofile.py --rj`):** stick close to the five-classic
+  duel spec — **1 RA, 1–2 YA, 1–2 GA** (3–4 armors total), **1 MH**, **2 RLs, 1 LG**, mid-tier
+  combat guns (`GL`, `SSG`, `SNG`), and `~155–235` ordinary HP grouped into `7–10` compact minor
+  pockets (`gallery/items/README.md`). Target `0 / 256` common-eye samples on every `RL + LG + RA/MH`
+  trio, `~6.3–9.5 s` `RA ↔ YA` and `~8.6–12.0 s` 3-item `RA ↔ YA ↔ MH` cycles with `--rj`, and use
+  **drop-versus-climb asymmetry** (fast drops from RA, slower or RJ-taxed climbs back up) so control
+  is rewarding when uncontested yet always contestable on the return climb.
+* **Compact scale, verticality & clean disengage (`vprofile.py --targets --ref duel` + `combatprofile.py --ref duel`):**
+  aim for `travel_median ~820–1,150` (`floor_area_k ~1,083k–1,600k`), `stacked_share ~0.19–0.21`,
+  `eff_levels 3.88–5.15`, `overlook_share 0.46–0.62`, `route_vert_per_1000 251–551`, and `2–5`
+  teleporters. On `combatprofile.py --ref duel`, keep 90th-percentile 3D sightlines around
+  `936–1,236u` (max `1,176–1,585u`), `overlook_net_p95 <= 0.134`, and `disengage_p90_s <= 1.25 s`.
+  Notice why `dm4` feels oppressive even at `1,019k` sq u: `combatprofile.py` flags it at
+  `disengage_p90_s = 3.29 s` (**EXTREME** vs. `0.89–1.25 s`) and `overlook_net_p95 = 0.152` (**HIGH**).
+* **Protect the trailing player's `YA + MH` comeback loop (`duelprofile.py`):** obtainable `YA + MH`
+  is what lets an out-of-control player build stack and swing a duel. Across all five classics
+  ([`gallery/profiles/duel_refs.json`](gallery/profiles/duel_refs.json)), `YA ↔ MH` cycles in
+  **`2.6–7.9 s`** — **`0.30×–1.04×`** the time of `RA ↔ YA` — and on four of five (`aerowalk`,
+  `dapak12`, `naked3`, `naked4`), both legs have **0% exposure** to `RA` and `RA`'s dominant local
+  overlook (`ztndm3` places MH beneath RA's balcony, so `YA ↔ MH` still runs in `7.9 s` / `8.6 s`
+  avoiding RA's stance while making the MH pit dive a deliberate risk). By contrast, `dm4` stacks
+  `RA + RL2 + YA` together (`RA ↔ YA` `4.6 s` w/ 1 RJ, `473u` 3D; `RA → RL2` `0.2 s`) while burying
+  `MH` in a deep dead-end corridor, ballooning `YA ↔ MH` to **`14.9 s` (`15.5 s` sheltered) —
+  `3.23×` slower than `RA ↔ YA`**. Never bury `MH` in a slow one-way wing opposite a tight `RA + YA`
+  cluster, and check that neither `YA` nor `MH` sits in `RA`'s direct dominant overlook.
+* **Duel spawn rules — 5–7 spawns, tension without helplessness (`pick_spawns.py --mode duel` + `duelprofile.py`):**
+  - **Keep the spawn set compact (`5–7` `info_player_deathmatch` spawns):** `naked3` uses `5`,
+    `aerowalk`/`dapak12`/`naked4` use `6`, and `ztndm3` uses `7` (`info_player_start` is separate
+    and unused for QW deathmatch respawns). Do **not** use `pick_spawns.py`'s default 16-spawn `max`
+    mode for duel; run `python3 qmap/pick_spawns.py map.json --mode duel --count 7` (or `--count 6`)
+    instead.
+  - **Zero (or at most 1) mutual spawn LOS pairs**, spread across zones and elevation tiers. The
+    `1,000u` `ATTN_NORM` sound radius is a pacing knob rather than a hard floor: compact classics
+    like `ztndm3` (`7/7`) and `naked3` (`5/5`) put every spawn inside `RA`'s `1,000u` ring, whereas
+    `aerowalk` (`4/6`), `dapak12` (`3/6`), and `naked4` (`3/6`) leave `2–3` spawns outside `RA`'s
+    ring (while `83–100%` remain within `1,000u` of *either* `RA` or `MH`).
+  - **Fast, raceable recovery on every spawn (this is what separates the classics from `dm4`):**
+    on the five classics, median `RA`/`MH` interception is `1.89–2.33 s` (`time_to_los` median
+    `0.0–1.20 s`), and all five include **`1–3` hot spawns** (`dapak12` 1, `ztndm3`/`naked4` 2,
+    `aerowalk`/`naked3` 3 — including `0–3` in direct LOS of `RA` or `MH`: `aerowalk` 3, `naked3` 3,
+    `naked4` 2) plus `0–2` spawns that lose a contested weapon race under `< 1.5 s` pressure. Yet
+    **every single classic spawn reaches a viable combat weapon (`RL`/`LG`/`GL`/`SNG`/`SSG`) in
+    `<= 2.0 s` (`0.87–2.01 s` max), a recovery armor (`YA`/`GA`) in `<= 3.4 s` (`1.97–3.43 s` max),
+    and weapon + armor in `<= 3.9 s` (`2.06–3.89 s` max)**, with `43–83%` of spawns beating
+    `RA`/`MH` in the footrace to their nearest viable weapon. Don't sterilize a map trying to ban
+    every hot or RA/MH-visible spawn; instead avoid stranding any spawn far from armor/weapon
+    recovery (like `dm4`'s MH spawn at `5.34 s` to nearest armor and `5.76 s` to weapon + armor).
+    `pick_spawns.py --mode duel` checks these three classic ceilings (`2.01 s` weapon, `3.43 s`
+    armor, `3.89 s` weapon + armor) automatically and prints a `WARNING:` line (also recorded in
+    `summary.recovery_warnings` with `--json`) whenever the selected set's worst spawn exceeds any
+    of them.
+* **Dual-purpose Quad placement (great for FFA/TDM, invisible in duel):** because KTX `/1on1`
+  suppresses powerups, including a **Quad** makes a duel map double cleanly for FFA and 2v2/4v4 TDM
+  — **provided Quad is never central to the duel layout.** Both profiled duel classics that ship
+  Quad (`ztndm3` and `dapak12`/`ztndm6`, recorded in `quad_placement` in
+  [`gallery/profiles/duel_refs.json`](gallery/profiles/duel_refs.json)) place it on an **off-loop
+  RJ-only perch** (`rj_only = True`, zero eye-level LOS to `RA`, `YA`, `MH`, or either `RL`;
+  `812–1,724u` away on `ztndm3` and `604–1,059u` on `dapak12`), overlooking or flanking a secondary
+  fight space (such as `ztndm3`'s high ledge above LG/SNG). Alternatively, tuck Quad on a risky
+  pedestal or in a side alcove that still holds a minor health/ammo/weapon role in duel. Never build
+  a dedicated dead-end wing whose only occupant is Quad — when `/1on1` strips powerups, that room
+  becomes wasted floor (and a `BLIND POCKET` in play).
+* **Full duel diagnostic pass (run on every duel blockout):**
+  ```bash
+  python3 qmap/pick_spawns.py map_b1.json --mode duel --count 7
+  python3 qmap/vprofile.py map_b1.bsp --check --targets --ref duel --rj
+  python3 qmap/itemprofile.py map_b1.bsp --rj --json map_b1.items.json --png-dir figs/
+  python3 qmap/combatprofile.py map_b1.bsp --ref duel --png figs/map_b1.combat.png
+  python3 qmap/duelprofile.py map_b1.bsp --json map_b1.duel.json --png figs/map_b1.duel.png
+  ```
+  See [`qmap/DUELPROFILE.md`](qmap/DUELPROFILE.md) for metric definitions, classic reference bands,
+  and `dm4` negative-control numbers.
+
 ### CTF layout & route structure
 
 **Core CTF goals — not one fixed floor plan.** Good CTF maps give attackers and flag carriers
@@ -982,9 +1069,15 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 ## 5. Checks — run them every build
 
 * **qbsp leak** = failure. **Spawns**: no two can see each other (`pick_spawns*.py` solves for
-  the largest set; ~16 is good headroom for 8–12 players, while classic duel and 4v4 maps often
-  use 6–14); typical defaults are spacing ≥ ~256–288, ≥ 192 from weapons, armour and powerups, and
-  out of flag rooms. Re-solve after any geometry change.
+  the largest set in default `--mode max` — ~16 is good headroom for 8–12 players — while
+  `pick_spawns.py --mode duel --count 7` selects a classic 5–7 spawn duel set balancing fast
+  weapon/armor recovery, zone/height spread, and soft RA/MH pressure); typical defaults are spacing ≥ ~256–288 (`320` in duel mode),
+  ≥ 192 from weapons, armour and powerups, and out of flag rooms. Re-solve after any geometry change.
+* **Duel spawn & comeback check** (`duelprofile.py map.bsp --png duel.png`): on compiled duel BSPs,
+  measures `info_player_deathmatch` spacing/LOS, `1,000u` sound exposure, `RA`/`MH` interception and
+  time-to-LOS, per-spawn walk recovery to a viable weapon + `YA`/`GA` (with weapon-race margin vs.
+  the controller), and whether the trailing player can cycle `YA ↔ MH` without crossing `RA`'s
+  dominant overlook (see section 3, *Duel layout, control & spawn design*, and [`qmap/DUELPROFILE.md`](qmap/DUELPROFILE.md)).
 * **Exit codes vs diagnostic output**: `check.py` and `vprofile.py --check` exit 0 by default so
   `build.sh` (which runs under `set -e`) completes and prints every diagnostic section in one run
   — read their stdout headings (`PROBLEMS:`, `TRAPS:`, `BLIND POCKETS:`, `NARROW PASSAGE`, etc.)
