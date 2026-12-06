@@ -266,20 +266,27 @@ def tex_name(texset: str, name: str) -> str:
 def resolve_q2_texset(outdir: Union[str, os.PathLike], texset: Optional[str] = None) -> str:
     """Infer the `textures/`-relative set path from `outdir`, or validate an explicit `texset`.
 
-    Raises `ValueError` if `outdir` lies under `textures/<set>` and an explicit `texset`
-    names a different set, or if `outdir` points directly at `textures/` itself.
+    Resolves `outdir` with `os.path.abspath()` so relative paths run from inside
+    `textures/` or `textures/<set>/` (such as `bktex`, `sub/bktex`, or `.`) are checked
+    against the enclosing `textures/` tree. Raises `ValueError` if the resolved path lies
+    under `textures/<set>` and an explicit `texset` names a different set, or if it points
+    directly at `textures/` itself.
 
     Examples:
       - `textures/bktex` -> `'bktex'`
       - `/tmp/map/textures/sub/bktex` -> `'sub/bktex'`
-      - `bktex` -> `'bktex'`
+      - `.` inside `/tmp/map/textures/bktex` -> `'bktex'`
+      - `bktex` (outside `textures/`) -> `'bktex'`
       - `/tmp/out` with `texset='bktex'` -> `'bktex'`
       - `textures/bktex` with `texset='other'` -> raises ValueError
       - `textures` -> raises ValueError
     """
+    raw = os.fspath(outdir)
+    if not raw:
+        raise ValueError('Output directory must not be empty')
     explicit = validate_texset(texset) if texset is not None else None
-    path = pathlib.Path(os.path.normpath(os.fspath(outdir)))
-    parts = [p for p in path.parts if p not in ('', os.sep, os.altsep)]
+    path = pathlib.Path(os.path.abspath(raw))
+    parts = [p for p in path.parts if p not in ('', path.anchor, os.sep, os.altsep)]
     tex_idx = None
     for idx, part in enumerate(parts):
         if part.lower() == 'textures':
@@ -300,7 +307,7 @@ def resolve_q2_texset(outdir: Union[str, os.PathLike], texset: Optional[str] = N
         return inferred
     if explicit is not None:
         return explicit
-    if not parts or parts[-1] in ('.', '..'):
+    if not parts:
         raise ValueError(f'Cannot infer Q2 texture set name from {str(outdir)!r}; pass --texset')
     return validate_texset(parts[-1])
 

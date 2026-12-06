@@ -121,6 +121,8 @@ class TestQ2TexCore(unittest.TestCase):
         self.assertEqual(q2tex.resolve_q2_texset('/tmp/out', texset='bktex'), 'bktex')
 
         with self.assertRaises(ValueError):
+            q2tex.resolve_q2_texset('')
+        with self.assertRaises(ValueError):
             q2tex.resolve_q2_texset('textures')
         with self.assertRaises(ValueError):
             q2tex.resolve_q2_texset('textures', texset='bktex')
@@ -128,6 +130,33 @@ class TestQ2TexCore(unittest.TestCase):
             q2tex.resolve_q2_texset('textures/bktex', texset='other')
         with self.assertRaises(ValueError):
             q2tex.resolve_q2_texset('/tmp/map/textures/sub/bktex', texset='bktex')
+
+        # Relative paths evaluated from inside textures/ or textures/<set>/
+        with tempfile.TemporaryDirectory() as td:
+            tex_root = pathlib.Path(td) / 'textures'
+            bktex_dir = tex_root / 'bktex'
+            bktex_dir.mkdir(parents=True)
+            orig_cwd = os.getcwd()
+            try:
+                os.chdir(tex_root)
+                self.assertEqual(q2tex.resolve_q2_texset('bktex'), 'bktex')
+                self.assertEqual(q2tex.resolve_q2_texset('sub/bktex'), 'sub/bktex')
+                with self.assertRaises(ValueError):
+                    q2tex.resolve_q2_texset('bktex', texset='other')
+                with self.assertRaises(ValueError):
+                    q2tex.resolve_q2_texset('.')
+                with self.assertRaises(ValueError):
+                    q2tex.resolve_q2_texset('.', texset='bktex')
+
+                os.chdir(bktex_dir)
+                self.assertEqual(q2tex.resolve_q2_texset('.'), 'bktex')
+                self.assertEqual(q2tex.resolve_q2_texset('.', texset='bktex'), 'bktex')
+                with self.assertRaises(ValueError):
+                    q2tex.resolve_q2_texset('.', texset='other')
+                with self.assertRaises(ValueError):
+                    q2tex.resolve_q2_texset('..')
+            finally:
+                os.chdir(orig_cwd)
         with self.assertRaises(ValueError):
             q2tex.tex_name('textures/bktex', 'wall_a')
         with self.assertRaises(ValueError):
@@ -312,6 +341,42 @@ class TestTexgenQ2Modes(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0)
             self.assertIn('contradicts', res.stderr)
             self.assertFalse(out_dir.exists())
+
+        # Same check when invoked from inside textures/ or textures/bktex/ with relative paths
+        with tempfile.TemporaryDirectory() as td:
+            tex_root = pathlib.Path(td) / 'textures'
+            tex_root.mkdir()
+            res = subprocess.run(
+                [sys.executable, str(TEMPLATE_DIR / 'texgen_blockout.py'), 'bktex', '--game', 'q2', '--texset', 'other'],
+                cwd=str(tex_root),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('contradicts', res.stderr)
+            self.assertFalse((tex_root / 'bktex').exists())
+
+            bktex_dir = tex_root / 'bktex'
+            bktex_dir.mkdir()
+            res = subprocess.run(
+                [sys.executable, str(TEMPLATE_DIR / 'texgen_blockout.py'), '.', '--game', 'q2', '--texset', 'other'],
+                cwd=str(bktex_dir),
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('contradicts', res.stderr)
+            self.assertEqual(list(bktex_dir.iterdir()), [])
+
+            subprocess.run(
+                [sys.executable, str(TEMPLATE_DIR / 'texgen_blockout.py'), '.', '--game', 'q2'],
+                cwd=str(bktex_dir),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            metas = self._assert_valid_q2_output_dir(bktex_dir, 'bktex', min_count=55)
+            self.assertEqual(metas['bk_pulse_0']['animation'], 'bktex/bk_pulse_1')
 
     def test_qmap_texgen_generators_q2_mode(self):
         cases = [
