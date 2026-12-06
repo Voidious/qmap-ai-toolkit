@@ -112,10 +112,11 @@ class GameSpec:
 
     # Pickup box & origin conventions
     pickup_box: BBox                             # standard centered pickup bbox
-    pickup_origin_z: float                       # nominal spawn origin Z above floor
+    pickup_origin_z: float                       # resting origin Z above floor after droptofloor()
+    pickup_write_z: float                        # map-file spawn origin Z above floor (clears startsolid in droptofloor)
     corner_pickup_box: Optional[BBox]            # QW health/ammo corner-origin box; None in Q2
     artifact_pickup_box: Optional[BBox]          # QW artifact/key/sigil centered z=-24..32 box; None in Q2
-    artifact_origin_z: float                     # QW artifact spawn Z above floor (32); Q2 same as pickup_origin_z (15)
+    artifact_origin_z: float                     # QW artifact spawn Z above floor (32); Q2 same as pickup_write_z (16)
     corner_origin_classes: FrozenSet[str]        # QW CORNER set; empty frozenset in Q2
     corner_origin_shift: float                   # 16.0 in QW, 0.0 in Q2
     center_z24_prefixes: Tuple[str, ...]         # QW z=-24..32 item prefixes; () in Q2
@@ -199,13 +200,15 @@ class GameSpec:
         """Return map-file entity origin (ox, oy, oz) for a pickup centered at (cx, cy) on floor_z.
 
         Under QW, corner-origin boxes shift XY by -16 and sit at floor_z + 8 (artifacts + 32).
-        Under Q2, every pickup is written centered at (cx, cy, floor_z + 15) with no CORNER shift.
+        Under Q2, every pickup is written centered at (cx, cy, floor_z + 16) with no CORNER shift:
+        droptofloor() traces the -15..15 box downward and deletes startsolid items placed flush at +15
+        (q2pro 601a8df src/game/g_items.c:866-885).
         """
         shift = self.corner_origin_shift if classname in self.corner_origin_classes else 0.0
         if self.center_z24_prefixes and classname.startswith(self.center_z24_prefixes):
             oz = float(floor_z) + self.artifact_origin_z
         else:
-            oz = float(floor_z) + self.pickup_origin_z
+            oz = float(floor_z) + self.pickup_write_z
         return float(cx) - shift, float(cy) - shift, oz
 
     def item_hull1_z(self, classname: str, origin_z: float) -> float:
@@ -452,6 +455,7 @@ QW = GameSpec(
     # Item boxes: id-Software/Quake QW/progs/items.qc
     pickup_box=BBox((-16.0, -16.0, 0.0), (16.0, 16.0, 56.0)),
     pickup_origin_z=8.0,              # template/_out.py:1645 (armor/weapon/health/ammo origin above floor)
+    pickup_write_z=8.0,               # template/_out.py:1645 (writes 8u above floor before droptofloor)
     corner_pickup_box=BBox((0.0, 0.0, 0.0), (32.0, 32.0, 56.0)),
     artifact_pickup_box=BBox((-16.0, -16.0, -24.0), (16.0, 16.0, 32.0)),
     artifact_origin_z=32.0,           # template/_out.py:1643 (artifact bbox mins_z = -24 -> +32 drops 8u)
@@ -921,12 +925,14 @@ Q2 = GameSpec(
     ducked_view_height=-2.0,          # q2pro src/common/pmove/template.c:867
     eye_height=46.0,                  # 22 - (-24) = 46u above feet
     body_height=32.0,                 # mid-torso height above feet
-    # Pickup box: q2pro 601a8df src/game/g_items.c:866-867 (centred -15..15, origin 15u above floor)
+    # Pickup box: q2pro 601a8df src/game/g_items.c:866-885 (centred -15..15, rests at floor + 15;
+    # map entities must be written at floor + 16 so droptofloor() does not startsolid and G_FreeEdict)
     pickup_box=BBox((-15.0, -15.0, -15.0), (15.0, 15.0, 15.0)),
-    pickup_origin_z=15.0,             # q2pro src/game/g_items.c:866-867 (no Q1 CORNER shift)
+    pickup_origin_z=15.0,             # q2pro src/game/g_items.c:866-867 (resting height after droptofloor)
+    pickup_write_z=16.0,              # q2pro src/game/g_items.c:880-885 (+16 clears startsolid; matches .def -16..16)
     corner_pickup_box=None,
     artifact_pickup_box=None,
-    artifact_origin_z=15.0,
+    artifact_origin_z=16.0,
     corner_origin_classes=frozenset(),  # empty: Q2 has no corner-origin items
     corner_origin_shift=0.0,
     center_z24_prefixes=(),

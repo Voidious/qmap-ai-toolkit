@@ -165,10 +165,13 @@ All Quake 2 numbers below come from [q2pro](https://github.com/q2pro/q2pro) at `
 
 Key structural differences from QuakeWorld:
 
-- **Centred pickup box (`droptofloor`, `g_items.c:861-867`)**: every Q2 pickup uses a
-  centred `-15 -15 -15` to `15 15 15` bounding box with its origin 15 units above the floor.
-  There is no Q1-style corner-origin shift for health or ammo boxes (`GAME=q2` writes and
-  analyses all items centred).
+- **Centred pickup box (`droptofloor`, `g_items.c:861-885`)**: every Q2 pickup uses a
+  centred `-15 -15 -15` to `15 15 15` bounding box that rests with its origin 15 units
+  above the floor after `droptofloor()`. Map entities must be written at `floor + 16`
+  (matching Q2 editor `.def` `-16..16` boxes), because placing a `-15..15` box flush at
+  `floor + 15` triggers `startsolid` in `droptofloor()` and deletes the item via
+  `G_FreeEdict`. There is no Q1-style corner-origin shift for health or ammo boxes
+  (`GAME=q2` writes and analyses all items centred).
 - **No spawnflags on ordinary items (`SpawnItem`, `g_items.c:985-993`)**: `SpawnItem()`
   zeroes `spawnflags` on ordinary pickups, so health variants are four distinct classnames
   (`item_health_small`, `item_health`, `item_health_large`, `item_health_mega`) rather than

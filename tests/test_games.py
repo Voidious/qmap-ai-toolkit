@@ -55,10 +55,11 @@ class TestGameSpecs(unittest.TestCase):
         self.assertEqual(q2.ducked_box.maxs, (16.0, 16.0, 4.0))
         self.assertEqual(q2.ducked_height, 28.0)
 
-        # Pickup boxes: Q2 centered -15..15 origin +15; QW keeps CORNER
+        # Pickup boxes: Q2 centered -15..15 rests at +15, written at +16 to clear droptofloor startsolid; QW keeps CORNER
         self.assertEqual(q2.pickup_box.mins, (-15.0, -15.0, -15.0))
         self.assertEqual(q2.pickup_box.maxs, (15.0, 15.0, 15.0))
         self.assertEqual(q2.pickup_origin_z, 15.0)
+        self.assertEqual(q2.pickup_write_z, 16.0)
         self.assertEqual(q2.corner_origin_classes, frozenset())
         self.assertEqual(q2.corner_origin_shift, 0.0)
         self.assertFalse(q2.spawnflags_on_items)
@@ -235,7 +236,7 @@ class TestCenteredQ2ItemsAndWriter(unittest.TestCase):
     def test_q2_item_center_and_write_origin_have_no_corner_shift(self):
         for cls in ('item_health', 'item_health_large', 'ammo_rockets', 'weapon_rocketlauncher', 'item_quad'):
             self.assertEqual(games.Q2.item_center_xy(cls, (128, -64, 15)), (128.0, -64.0))
-            self.assertEqual(games.Q2.item_write_origin(cls, 128, -64, 0), (128.0, -64.0, 15.0))
+            self.assertEqual(games.Q2.item_write_origin(cls, 128, -64, 0), (128.0, -64.0, 16.0))
             self.assertEqual(games.Q2.item_hull1_z(cls, 15.0), 24.0)
 
         # QW retains CORNER +/-16 shift on health/ammo and +32 Z on artifacts
@@ -268,11 +269,11 @@ class TestCenteredQ2ItemsAndWriter(unittest.TestCase):
             "item('item_quad', 0, 0, 0, sym=False)\n"
         )
         map_q2 = run_template(q2_items)
-        # No -16 CORNER shift, origin z = floor + 15, and no spawnflags written for Q2 items
-        self.assertIn('"classname" "item_health"\n"origin" "64 32 15"\n}', map_q2)
-        self.assertIn('"classname" "ammo_rockets"\n"origin" "-64 32 15"\n}', map_q2)
-        self.assertIn('"classname" "weapon_railgun"\n"origin" "0 64 15"\n}', map_q2)
-        self.assertIn('"classname" "item_quad"\n"origin" "0 0 15"\n}', map_q2)
+        # No -16 CORNER shift, origin z = floor + 16 (clears droptofloor startsolid), no spawnflags
+        self.assertIn('"classname" "item_health"\n"origin" "64 32 16"\n}', map_q2)
+        self.assertIn('"classname" "ammo_rockets"\n"origin" "-64 32 16"\n}', map_q2)
+        self.assertIn('"classname" "weapon_railgun"\n"origin" "0 64 16"\n}', map_q2)
+        self.assertIn('"classname" "item_quad"\n"origin" "0 0 16"\n}', map_q2)
 
         # Default Q1 keeps CORNER shift and spawnflags unchanged
         q1_items = "item('item_health', 64, 32, 0, flags=2, sym=False)\n"
@@ -338,7 +339,7 @@ class TestAnalyzerParityAndDocs(unittest.TestCase):
         self.assertEqual(by_cls['item_health_mega']['kind'], 'MH')
 
         itemprofile.apply_moves(inv, {'H101': (128.0, 256.0, 0.0)}, game=games.Q2)
-        self.assertEqual(by_cls['item_health']['origin'], [128.0, 256.0, 15.0])
+        self.assertEqual(by_cls['item_health']['origin'], [128.0, 256.0, 16.0])
         self.assertEqual(by_cls['item_health']['center_xy'], [128.0, 256.0])
 
     def test_items_md_documents_q2_respawn_table_and_sources(self):

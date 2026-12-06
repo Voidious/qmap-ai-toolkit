@@ -1640,9 +1640,11 @@ def write_map(path):
     game_mode = (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower()
     for cls, x, y, z, flags, lab in items:
         if game_mode == 'q2':
-            # Q2 pickups are centred (-15..15) with origin 15u above floor (no Q1 CORNER shift;
-            # SpawnItem() zeroes spawnflags on ordinary items, q2pro g_items.c:866-867,985-993).
-            ox, oy, oz = x, y, z + 15
+            # Q2 pickups use a centred -15..15 box that rests at floor + 15 after droptofloor(),
+            # but must be written at floor + 16 (matching Q2 .def -16..16 boxes) because an entity
+            # placed flush at +15 hits startsolid and is deleted by G_FreeEdict (g_items.c:866-885).
+            # No Q1 CORNER shift; SpawnItem() zeroes spawnflags on ordinary items (g_items.c:985-993).
+            ox, oy, oz = x, y, z + 16
             kv = {'classname': cls, 'origin': f'{ox} {oy} {oz}'}
         else:
             if cls in CORNER:
