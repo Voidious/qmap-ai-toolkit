@@ -1,0 +1,295 @@
+"""Self-contained tests for duel spawn diagnostics (duelprofile.py, duel_refs.json)
+and duel spawn solver mode (pick_spawns.py --mode duel).
+
+Run from the repository root:
+    python3 -m unittest discover -s tests -v
+"""
+import importlib.util
+import json
+import math
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+QMAP_DIR = REPO_ROOT / 'qmap'
+TESTS_DIR = REPO_ROOT / 'tests'
+for p in (str(QMAP_DIR), str(TESTS_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import pick_spawns  # noqa: E402
+from test_checks import MiniGrid  # noqa: E402
+
+HAS_NUMBA = importlib.util.find_spec('numba') is not None
+HAS_MATPLOTLIB = importlib.util.find_spec('matplotlib') is not None
+if HAS_NUMBA:
+    import duelprofile  # noqa: E402
+    from test_rj_plat import _write_synthetic_bsp  # noqa: E402
+
+
+class TestDuelRefsSchema(unittest.TestCase):
+    def test_duel_refs_contains_five_classics_and_dm4_negative_control(self):
+        refs_path = REPO_ROOT / 'gallery' / 'profiles' / 'duel_refs.json'
+        self.assertTrue(refs_path.is_file(), f'Missing {refs_path}')
+        refs = json.loads(refs_path.read_text(encoding='utf-8'))
+        self.assertIsInstance(refs, list)
+
+        classics = {r['map']: r for r in refs if r.get('role') == 'classic'}
+        negatives = {r['map']: r for r in refs if r.get('role') == 'negative_control'}
+        self.assertEqual(
+            set(classics.keys()),
+            {'aerowalk', 'ztndm3', 'dapak12', 'naked3', 'naked4'},
+            'duel_refs.json classic pool must contain the exact 5 duel classics',
+        )
+        self.assertEqual(
+            set(negatives.keys()),
+            {'dm4'},
+            'duel_refs.json negative_control must contain dm4',
+        )
+
+        # dm4 negative control must sit clearly above classic ceilings on recovery & YA+MH loop
+        dm4 = negatives['dm4']['metrics']
+        for metric in ('recovery_armor_max_s', 'weapon_plus_armor_max_s',
+                       'ya_mh_best_cycle_s', 'ya_mh_to_ra_ya_ratio'):
+            classic_max = max(r['metrics'][metric] for r in classics.values())
+            self.assertGreater(
+                dm4[metric], classic_max,
+                f'Expected dm4 {metric}={dm4[metric]} > classic max {classic_max}',
+            )
+
+        if HAS_NUMBA:
+            for key, (lo, hi, direction, _desc) in duelprofile.REFERENCE.items():
+                vals = [r['metrics'][key] for r in classics.values()]
+                self.assertEqual(min(vals), lo, f'REFERENCE[{key!r}] lo mismatch vs duel_refs.json')
+                self.assertEqual(max(vals), hi, f'REFERENCE[{key!r}] hi mismatch vs duel_refs.json')
+                for name, rec in classics.items():
+                    grade = duelprofile._grade(rec['metrics'][key], lo, hi, direction)
+                    self.assertEqual(grade, 'ok', f'Classic {name} failed {key}: {grade}')
+
+
+class TestPickSpawnsDuelMode(unittest.TestCase):
+    def _build_duel_grid(self):
+        """Multi-room arena with baffled quadrants, RA/YA/GA/MH, weapons, and one remote corner."""
+        g = MiniGrid(-1024, 1024, -1024, 1024, bot=-128, top=320)
+        g.carve((-896, -896, 896, 896), 0, 256)
+        # Cross baffles so quadrants have no mutual eye LOS across the center
+        g.fill((-128, -512, 128, 512), 0, 256)
+        g.fill((-512, -128, 512, 128), 0, 256)
+        # Corner pillars for extra sightline breaks
+        g.fill((-640, -640, -384, -384), 0, 256)
+        g.fill((384, 384, 640, 640), 0, 256)
+        g.fill((-640, 384, -384, 640), 0, 256)
+        g.fill((384, -640, 640, -384), 0, 256)
+        g.spawn(-768, -768, 0, 'sw')
+
+        # Standard duel inventory
+        g.item('item_armorInv', 768, 768, 0, 'RA')
+        g.item('item_armor2', -768, 768, 0, 'YA')
+        g.item('item_armor1', 768, -768, 0, 'GA')
+        g.items.append(['item_health', -768, -256, 0, 2, 'MH'])
+        g.item('weapon_rocketlauncher', 256, 768, 0, 'RL1')
+        g.item('weapon_rocketlauncher', -256, -768, 0, 'RL2')
+        g.item('weapon_lightning', -768, 256, 0, 'LG')
+        g.item('weapon_supernailgun', 768, -256, 0, 'SNG')
+        g.item('item_health', 256, -768, 0, 'H25')
+        return g
+
+    def test_duel_mode_selects_compact_set_avoiding_ra_mh_los(self):
+        g = self._build_duel_grid()
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'duel.json'
+            jp.write_text(json.dumps(g.to_dict()), encoding='utf-8')
+            res = pick_spawns.solve_spawns(str(jp), mode='duel', count=6, min_dist=320, seeds=120)
+
+        self.assertEqual(res['mode'], 'duel')
+        self.assertEqual(res['count'], 6)
+        sm = res['summary']
+        self.assertEqual(sm['direct_los_ctrl'], 0, f'Expected 0 RA/MH direct LOS spawns: {res["spawns"]}')
+        self.assertEqual(sm['trapped_recovery'], 0, f'Expected 0 trapped recovery spawns: {res["spawns"]}')
+        self.assertGreaterEqual(sm['min_spacing_3d'], 320.0)
+        self.assertGreaterEqual(sm['safe_weapon_race'], 4)
+
+        # Verify pairwise spacing >= 320
+        sp = res['spawns']
+        for i in range(len(sp)):
+            for j in range(i + 1, len(sp)):
+                d3 = math.dist((sp[i]['x'], sp[i]['y'], sp[i]['z']),
+                               (sp[j]['x'], sp[j]['y'], sp[j]['z']))
+                self.assertGreaterEqual(d3, 320.0)
+
+    def test_duel_mode_cli_and_json_output(self):
+        g = self._build_duel_grid()
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'duel.json'
+            out_json = pathlib.Path(td) / 'picked.json'
+            jp.write_text(json.dumps(g.to_dict()), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'pick_spawns.py'), str(jp),
+                 '--mode', 'duel', '--count', '6', '--seeds', '80', '--json', str(out_json)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn('duel spawns:', proc.stdout)
+            self.assertIn('duel per-spawn diagnostics:', proc.stdout)
+            data = json.loads(out_json.read_text(encoding='utf-8'))
+            self.assertEqual(data['mode'], 'duel')
+            self.assertEqual(data['count'], 6)
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for duelprofile tests')
+class TestDuelProfile(unittest.TestCase):
+    def test_dm_spawn_counting_sound_los_and_recovery_margin(self):
+        # Long room x in [0, 1600], y in [0, 512], z in [0, 256]
+        # Divider wall at x in [480, 544], y in [0, 384] leaving a doorway at y in [384, 512].
+        # RA at (128, 128, 0):
+        #   - S0 at (320, 128, 0): direct LOS from RA, within 1000u, hot spawn
+        #   - S1 at (768, 128, 0): behind divider wall -> NO direct LOS from RA, within 1000u (d=640u)
+        #   - S2 at (1472, 128, 0): far east -> beyond 1000u from RA (d=1344u), next to RL1 & YA1
+        # Plus 1 info_player_start (must be counted separately from info_player_deathmatch).
+        with tempfile.TemporaryDirectory() as td:
+            bsp_path = pathlib.Path(td) / 'duel_basic.bsp'
+            _write_synthetic_bsp(
+                bsp_path,
+                room=(0.0, 0.0, 0.0, 1600.0, 512.0, 256.0),
+                world_boxes=[(480.0, 0.0, 0.0, 544.0, 384.0, 256.0)],
+                spawns=[
+                    (320.0, 128.0, 24.0),
+                    (768.0, 128.0, 24.0),
+                    (1472.0, 128.0, 24.0),
+                ],
+                extra_ents=[
+                    '{\n"classname" "info_player_start"\n"origin" "128 384 24"\n}\n',
+                ],
+                items=[
+                    ('item_armorInv', 128.0, 128.0, 0.0),
+                    ('item_armor2', 1472.0, 256.0, 0.0),
+                    ('item_health', 128.0, 256.0, 0.0, 2),  # MH on west side beside RA
+                    ('weapon_rocketlauncher', 1472.0, 384.0, 0.0),
+                    ('weapon_lightning', 800.0, 256.0, 0.0),
+                ],
+            )
+            rep, _prep = duelprofile.duel_profile(bsp_path, rj=False)
+
+        m = rep['metrics']
+        self.assertEqual(m['dm_spawns'], 3)
+        self.assertEqual(m['resolved_dm_spawns'], 3)
+        self.assertEqual(m['info_player_start_count'], 1)
+        self.assertEqual(m['audible_from_ra_count'], 2)  # S0 (192u) and S1 (640u), not S2 (1344u)
+        self.assertEqual(m['direct_los_from_ctrl_count'], 1)
+
+        by_id = {s['id']: s for s in rep['spawns']}
+        # S0: direct LOS from RA, hot, loses race to LG/RL
+        self.assertTrue(by_id['S0']['direct_los_from_ra'])
+        self.assertTrue(by_id['S0']['hot_spawn'])
+        self.assertEqual(by_id['S0']['time_to_los_s'], 0.0)
+        # S1: behind divider, audible from RA, no direct RA LOS
+        self.assertFalse(by_id['S1']['direct_los_from_ra'])
+        self.assertTrue(by_id['S1']['audible_from_ra'])
+        self.assertGreater(by_id['S1']['time_to_los_s'], 0.0)
+        # S2: far east, beyond 1000u from RA, right next to RL1 & YA1 -> fast recovery & positive race margin
+        self.assertFalse(by_id['S2']['audible_from_ra'])
+        self.assertLess(by_id['S2']['recovery_viable_weapon']['walk_s'], 1.2)
+        self.assertLess(by_id['S2']['recovery_armor']['walk_s'], 0.8)
+        self.assertGreater(by_id['S2']['recovery_viable_weapon']['race_margin_s'], 0.0)
+
+    def test_ya_mh_sheltered_vs_ra_overlooked_comeback_loop(self):
+        # Room x in [0, 896], y in [0, 640], z in [0, 320]:
+        # Elevated RA balcony on north edge: box (0, 448, 0, 896, 640, 128) -> floor at z=128
+        # overlooking the central lower court y in [192, 448] at z=0 (dz = 128 >= 64).
+        # Full-width south corridor y in [0, 160] separated by a curtain wall (128..768, y=160..192)
+        # plus L-baffle sightline shields at (0..192, y=256..288) and (704..896, y=256..288) so the
+        # north RA balcony cannot see diagonally into the south tunnel or YA/MH endpoints, while
+        # players can still walk freely between the south tunnel and the central court.
+        # Case A (tunnel_plug): plugging x in [416, 480], y in [0, 160] forces YA <-> MH out into
+        #   the central court directly under RA's dominant overlook.
+        # Case B (open tunnel): removing tunnel_plug lets YA <-> MH run 100% sheltered from RA!
+        balcony = (0.0, 448.0, 0.0, 896.0, 640.0, 128.0)
+        curtain = (128.0, 160.0, 0.0, 768.0, 192.0, 320.0)
+        west_baffle = (0.0, 256.0, 0.0, 224.0, 288.0, 320.0)
+        east_baffle = (672.0, 256.0, 0.0, 896.0, 288.0, 320.0)
+        tunnel_plug = (416.0, 0.0, 0.0, 480.0, 160.0, 320.0)
+
+        common_items = [
+            ('item_armorInv', 448.0, 528.0, 128.0),               # RA on z=128 balcony
+            ('item_armor2', 80.0, 80.0, 0.0),                     # YA in SW sheltered tunnel
+            ('item_health', 816.0, 80.0, 0.0, 2),                 # MH in SE sheltered tunnel
+            ('weapon_rocketlauncher', 80.0, 352.0, 0.0),
+            ('weapon_lightning', 816.0, 352.0, 0.0),
+        ]
+        common_spawns = [
+            (80.0, 80.0, 24.0),
+            (816.0, 80.0, 24.0),
+            (448.0, 528.0, 152.0),  # seed reachability on balcony too
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            bsp_exposed = pathlib.Path(td) / 'exposed.bsp'
+            bsp_sheltered = pathlib.Path(td) / 'sheltered.bsp'
+            _write_synthetic_bsp(
+                bsp_exposed,
+                room=(0.0, 0.0, 0.0, 896.0, 640.0, 320.0),
+                world_boxes=[balcony, curtain, west_baffle, east_baffle, tunnel_plug],
+                spawns=common_spawns,
+                items=common_items,
+            )
+            _write_synthetic_bsp(
+                bsp_sheltered,
+                room=(0.0, 0.0, 0.0, 896.0, 640.0, 320.0),
+                world_boxes=[balcony, curtain, west_baffle, east_baffle],
+                spawns=common_spawns,
+                items=common_items,
+            )
+            rep_exp, _ = duelprofile.duel_profile(bsp_exposed, rj=False)
+            rep_sh, _ = duelprofile.duel_profile(bsp_sheltered, rj=False)
+
+        lp_exp = rep_exp['ya_mh_loops'][0]
+        lp_sh = rep_sh['ya_mh_loops'][0]
+
+        # Both cases hide YA and MH endpoints themselves behind the west/east shields
+        self.assertFalse(lp_exp['ya_seen_by_ra_overlook'])
+        self.assertFalse(lp_exp['mh_seen_by_ra_overlook'])
+        # Exposed case must cross RA's overlook -> no sheltered route exists
+        self.assertGreater(lp_exp['shortest_exposure_ra_overlook']['ya_to_mh'], 0.0)
+        self.assertFalse(lp_exp['sheltered_without_ra_overlook'])
+        self.assertIsNone(lp_exp['sheltered_cycle_ra_overlook_s'])
+        # Sheltered case has an unexposed south corridor -> sheltered route succeeds!
+        self.assertTrue(lp_sh['sheltered_without_ra_overlook'])
+        self.assertIsNotNone(lp_sh['sheltered_cycle_ra_overlook_s'])
+        self.assertEqual(lp_sh['shortest_exposure_ra_overlook']['ya_to_mh'], 0.0)
+
+    def test_cli_json_png_and_missing_items_graceful(self):
+        with tempfile.TemporaryDirectory() as td:
+            bsp_path = pathlib.Path(td) / 'minimal.bsp'
+            out_json = pathlib.Path(td) / 'minimal.duel.json'
+            out_png = pathlib.Path(td) / 'minimal.duel.png'
+            _write_synthetic_bsp(
+                bsp_path,
+                room=(0.0, 0.0, 0.0, 512.0, 512.0, 256.0),
+                spawns=[(96.0, 96.0, 24.0), (416.0, 416.0, 24.0)],
+                items=[('weapon_rocketlauncher', 256.0, 256.0, 0.0)],
+            )
+            cmd = [
+                sys.executable, str(QMAP_DIR / 'duelprofile.py'), str(bsp_path),
+                '--no-rj', '--json', str(out_json),
+            ]
+            if HAS_MATPLOTLIB:
+                cmd += ['--png', str(out_png)]
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn('duel profile of minimal', proc.stdout)
+
+            payload = json.loads(out_json.read_text(encoding='utf-8'))
+            self.assertEqual(payload['schema_version'], 1)
+            self.assertEqual(len(payload['maps']), 1)
+            m = payload['maps'][0]['metrics']
+            self.assertEqual(m['dm_spawns'], 2)
+            self.assertIsNone(m['ya_mh_best_cycle_s'])
+            self.assertIsNone(m['intercept_min_median_s'])
+            if HAS_MATPLOTLIB:
+                self.assertTrue(out_png.is_file() and out_png.stat().st_size > 1000)
+
+
+if __name__ == '__main__':
+    unittest.main()
