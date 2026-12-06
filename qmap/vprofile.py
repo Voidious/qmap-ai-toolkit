@@ -1548,8 +1548,6 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                 m = floor_at(ti, tj, f + rise_hi)
                 if m is None or F[m] < f - drop_lo:
                     continue
-                if exclusive_tele and m in race_tele_nodes:
-                    continue
                 ok = True
                 hit_block = False
                 seen_hazard = False
@@ -1604,7 +1602,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                     # of landing runway so the jump arc can clear the trigger lip.
                     if hit_block:
                         break
-                    if F[m] > f - 24 and (ok or not race_tele_vols or post_plain >= 2):
+                    if F[m] > f - 24 and m not in race_tele_nodes and (ok or not race_tele_vols or post_plain >= 2):
                         break
                 else:
                     break

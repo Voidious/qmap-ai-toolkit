@@ -1137,6 +1137,46 @@ class TestVprofileRaceMode(unittest.TestCase):
             res_lc = vprofile.profile(str(p_lowceil), mode='race', race_max_gap=256.0)
             self.assertEqual(res_lc['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
 
+    def test_gap_jump_can_land_directly_in_portal_teleporter(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 192u pit (384..576) onto a 64u landing platform (576..640) fully covered by a portal
+            # teleporter to an isolated finish room (896..1280).
+            p = pathlib.Path(td) / 'jump_into_portal.bsp'
+            _write_synthetic_bsp(
+                p, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 1280.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),       # start runway
+                    (576.0, 0.0, 0.0, 640.0, 256.0, 64.0),     # 64u portal landing platform
+                    (640.0, 0.0, 0.0, 896.0, 256.0, 320.0),    # solid divider wall
+                    (896.0, 0.0, 0.0, 1280.0, 256.0, 64.0),    # finish room
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[
+                    dict(
+                        box=(384.0, 0.0, 0.0, 576.0, 256.0, 48.0),
+                        target='reset_start',
+                        dest=(128.0, 128.0, 88.0),
+                        race_flags=1,
+                    ),
+                    dict(
+                        box=(576.0, 0.0, 64.0, 640.0, 256.0, 136.0),
+                        target='to_finish',
+                        dest=(960.0, 128.0, 88.0),
+                    ),
+                ],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='PortalLand', target='fin'),
+                    dict(classname='race_route_marker', origin='1152 128 88', targetname='fin'),
+                ],
+            )
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            chk = res['_check']
+            self.assertEqual(chk['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
+            self.assertEqual(chk['race_problems'], [])
+            self.assertEqual(chk['race_teleporter_issues'], [])
+            self.assertEqual(chk['trapped'], [])
+
 
 if __name__ == '__main__':
     unittest.main()
