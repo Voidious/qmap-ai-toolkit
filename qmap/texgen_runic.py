@@ -8,7 +8,7 @@ Zones (callout colour):
   rust  - rusted iron      furnaces    rune glow: red-orange
   verd  - verdigris copper conduits    rune glow: pale blue
   gun   - gunmetal         corridors   rune glow: pale blue
-Usage: python3 texgen_runic.py outdir
+Usage: python3 texgen_runic.py outdir [--game q1|q2] [--texset name]
 """
 import os
 import sys
@@ -16,11 +16,17 @@ import sys
 import numpy as np
 from PIL import Image
 
+import q2tex
 import texgen as T  # noqa: E402
 from texgen import HM, fbm, vnoise, colorize, grime_map  # noqa: E402
 
-PAL = T.PAL
 T.ALBEDO = 0.84
+
+
+def __getattr__(name):
+    if name == 'PAL':
+        return T.PAL
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
 def quantize(rgb, fb_mask=None):
@@ -135,7 +141,7 @@ def glyph(rng, size=12):
     return m
 
 
-def tex_rune(z, seed):
+def tex_rune(z, seed, return_rgb=False):
     """64x16 band: dark iron frame, recessed channel with glowing runes (fullbright)."""
     glow = np.array(ZONES[z][3], float)
     hm = HM(16, 64)
@@ -152,6 +158,8 @@ def tex_rune(z, seed):
         sub |= g
     rgb[fb] = glow
     rgb[0] = rgb[15] = np.array(COPPER) * 0.9
+    if return_rgb:
+        return rgb
     return quantize(rgb, fb)
 
 
@@ -200,7 +208,7 @@ def tex_pillar(seed):            # iron column, banded with copper
     return rgb
 
 
-def tex_block(seed, top=False, h=64):  # iron casting block with a rune seal; h = block height (side fits exactly)
+def tex_block(seed, top=False, h=64, return_rgb=False):  # iron casting block with a rune seal; h = block height (side fits exactly)
     hm = HM(h, 64)
     hm.plate(0, 0, 64, h, 1.0, 1)
     hm.plate(5, 5, 59, h - 5, 0.5, 2, mode='add')
@@ -213,6 +221,8 @@ def tex_block(seed, top=False, h=64):  # iron casting block with a rune seal; h 
         y0 = h // 2 - 6
         fb[y0:y0 + 12, 26:38] = g
         rgb[fb] = (255, 120, 30)
+    if return_rgb:
+        return rgb
     return quantize(rgb, fb)
 
 
@@ -227,7 +237,7 @@ def tex_grate(seed):
     return rgb
 
 
-def tex_pad(seed):               # teleporter: rune circle, fullbright
+def tex_pad(seed, return_rgb=False):               # teleporter: rune circle, fullbright
     y, x = np.mgrid[0:64, 0:64]
     r = np.hypot(x - 31.5, y - 31.5)
     rgb = np.zeros((64, 64, 3)) + np.array(IRON)
@@ -243,6 +253,8 @@ def tex_pad(seed):               # teleporter: rune circle, fullbright
     rgb[core] = np.array([170, 210, 255])
     fb |= core
     rgb[fb & ~core] = (140, 190, 255)
+    if return_rgb:
+        return rgb
     return quantize(rgb, fb)
 
 
@@ -252,12 +264,14 @@ def tex_cage(seed):
     return colorize(IRON, hm.shade(), fbm(16, 32, seed))
 
 
-def tex_flame(seed):             # lamp underside: brazier glow behind iron bars
+def tex_flame(seed, return_rgb=False):             # lamp underside: brazier glow behind iron bars
     y, x = np.mgrid[0:32, 0:32]
     glow = 1 - np.hypot(x - 15.5, y - 15.5) / 22
     rgb = np.array([255, 170, 70]) * np.clip(glow, 0.3, 1)[..., None]
     bars = ((x % 8) < 2) | (x < 3) | (x > 28) | (y < 3) | (y > 28)
     rgb[bars] = IRON
+    if return_rgb:
+        return rgb
     return quantize(rgb, ~bars)
 
 
@@ -339,7 +353,7 @@ def emblem_shape(kind, n=256):
     raise ValueError(kind)
 
 
-def tex_sigil(kind, seed):
+def tex_sigil(kind, seed, return_rgb=False):
     """256x256 cast-metal medallion: riveted copper plaque, iron field, glowing rune ring,
     raised shaded emblem (brass hammer / steel anvil) with a fullbright molten outline."""
     from scipy.ndimage import distance_transform_edt as edt
@@ -401,19 +415,54 @@ def tex_sigil(kind, seed):
     ring = (np.abs(r - 112) < 1.2)
     fb |= ring
     rgb[ring] = glow * 0.8
+    if return_rgb:
+        return np.clip(rgb, 0, 255)
     return quantize(np.clip(rgb, 0, 255), fb)
 
 
 def save(outdir, name, idx):
     assert len(name) <= 15, name
     im = Image.fromarray(idx.astype(np.uint8), 'P')
-    im.putpalette(PAL.astype(np.uint8).flatten().tolist())
+    im.putpalette(T._get_pal().astype(np.uint8).flatten().tolist())
     im.save(os.path.join(outdir, name + '.png'))
 
 
-def main(outdir):
+def main(outdir, game=None, texset=None):
+    mode = q2tex.resolve_game_mode(game)
     os.makedirs(outdir, exist_ok=True)
     names = []
+
+    if mode == 'q2':
+        tset = q2tex.resolve_q2_texset(outdir, texset)
+
+        def put_q2(name, rgb, preset='solid_wall', **kwargs):
+            names.append(q2tex.save_q2(outdir, name, rgb, texset=tset, preset=preset, **kwargs))
+
+        for k, z in enumerate(ZONES):
+            s = 5000 + 43 * k
+            put_q2(f'cr_{z}_wall', tex_wall(z, s), preset='solid_wall')
+            put_q2(f'cr_{z}_flr', tex_floor(z, s + 1), preset='floor')
+            put_q2(f'cr_{z}_ceil', tex_ceil(z, s + 2), preset='floor')
+            put_q2(f'cr_{z}_rune', tex_rune(z, s + 3, return_rgb=True), preset='light', value=120)
+        put_q2('cr_base', tex_base(51), preset='solid_wall')
+        put_q2('cr_trim', tex_trim(52), preset='solid_wall')
+        put_q2('cr_tread', tex_tread(53), preset='floor')
+        put_q2('cr_riser', tex_riser(54), preset='solid_wall')
+        put_q2('cr_pillar', tex_pillar(55), preset='solid_wall')
+        put_q2('cr_block', tex_block(56, return_rgb=True), preset='solid_wall')
+        put_q2('cr_blocktop', tex_block(57, top=True, return_rgb=True), preset='floor')
+        put_q2('cr_block48', tex_block(56, h=48, return_rgb=True), preset='solid_wall')
+        put_q2('cr_grate', tex_grate(58), preset='solid_wall')
+        put_q2('cr_pad', tex_pad(59, return_rgb=True), preset='light', value=150)
+        put_q2('cr_cage', tex_cage(60), preset='solid_wall')
+        put_q2('cr_flame', tex_flame(61, return_rgb=True), preset='light', value=300)
+        put_q2('cr_sig_hammer', tex_sigil('hammer', 62, return_rgb=True), preset='light', value=120)
+        put_q2('cr_sig_anvil', tex_sigil('anvil', 63, return_rgb=True), preset='light', value=120)
+        for k, extra in enumerate(('sword', 'axe', 'flame')):
+            q2tex.save_q2(outdir, f'cand_{extra}', tex_sigil(extra, 70 + k, return_rgb=True),
+                          texset=tset, preset='light', value=120)   # candidates
+        print(' '.join(names))
+        return names
 
     def put(name, img):
         save(outdir, name, img if img.ndim == 2 else quantize(img))
@@ -442,7 +491,9 @@ def main(outdir):
     for k, extra in enumerate(('sword', 'axe', 'flame')):
         save(outdir, f'cand_{extra}', tex_sigil(extra, 70 + k))   # candidates (not packed)
     print(' '.join(names))
+    return names
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    args = q2tex.parse_texgen_args(description='Generate ca_crucible procedural textures (Q1 WAD PNGs or Q2 PNG + .wal_json).')
+    main(args.outdir, game=args.game, texset=args.texset)

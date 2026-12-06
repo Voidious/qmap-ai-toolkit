@@ -11,6 +11,7 @@ wall, a curved room, a new kind of fixture), extend it. Every map so far added s
 """
 import json
 import math
+import os
 import sys
 
 # =========================================================================
@@ -42,6 +43,19 @@ INTERMISSION = ('0 0 400', '30 45 0')       # origin, mangle
 ZONE_OF = {}                      # theme -> blockout zone 'z0'..'z7' (blue z0, red z7; others in carve order)
 BK_ZONES = ('z0', 'z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z7')
 GLASS_Z = {}                      # theme -> z of a 96-tall window band (optional)
+TEXSET = 'bktex'                  # Q2 only: texture directory relative to textures/ (e.g. bktex/bk_z0_wall)
+
+
+def _is_q2_mode():
+    return (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower() == 'q2'
+
+
+def map_tex(name):
+    """Return the .map texture name for the active game: flat WAD name in Q1, `<TEXSET>/<name>` in Q2."""
+    if not _is_q2_mode():
+        return name
+    clean = name.lstrip('*')
+    return clean if '/' in clean else f'{TEXSET}/{clean}'
 
 
 def zone(th):
@@ -67,23 +81,31 @@ def textures(kind, th, role):
     if kind == 'wall':
         side = {'wall': f'bk_{z}_wall', 'wall_lo': f'bk_{z}_wall', 'base': 'bk_base', 'strp': f'bk_{z}_strp',
                 'trim': 'bk_trim', 'band': 'bk_trim', 'frame': f'bk_{z}_wall', 'glass': f'bk_{z}_wall'}[role]
-        return flr, ceil, side
-    return {
-        'ledge': (flr, ceil, f'bk_{z}_wall'),
-        'rail': ('bk_tread', ceil, 'bk_base'),
-        'stair': ('bk_tread', ceil, 'bk_riser'),
-        'flank': ('bk_tread', ceil, 'bk_riser'),
-        'bridge': ('bk_tread', ceil, 'bk_trim'),
-        'pillar': ('bk_pillar',) * 3,
-        'pbase': ('bk_pbase',) * 3,
-        'pcap': ('bk_pcap',) * 3,
-        'perch': ('bk_perch',) * 3,
-        'crate': ('bk_cratetop', 'bk_cratetop', 'bk_crate'),
-        'stand': ('bk_stand', ceil, 'bk_riser'),
-        'pad': ('bk_pad', ceil, 'bk_trim'),
-        'lamp': ('bk_lampbox', 'bk_light', 'bk_lampbox'),
-        'sky': ('sky_bk',) * 3,
-    }[kind]
+        trio = (flr, ceil, side)
+    else:
+        trio = {
+            'ledge': (flr, ceil, f'bk_{z}_wall'),
+            'rail': ('bk_tread', ceil, 'bk_base'),
+            'stair': ('bk_tread', ceil, 'bk_riser'),
+            'flank': ('bk_tread', ceil, 'bk_riser'),
+            'bridge': ('bk_tread', ceil, 'bk_trim'),
+            'pillar': ('bk_pillar',) * 3,
+            'pbase': ('bk_pbase',) * 3,
+            'pcap': ('bk_pcap',) * 3,
+            'perch': ('bk_perch',) * 3,
+            'crate': ('bk_cratetop', 'bk_cratetop', 'bk_crate'),
+            'stand': ('bk_stand', ceil, 'bk_riser'),
+            'pad': ('bk_pad', ceil, 'bk_trim'),
+            'lamp': ('bk_lampbox', 'bk_light', 'bk_lampbox'),
+            'sky': ('sky_bk',) * 3,
+            'mist': ('bk_mist',) * 3,
+            'player_clip': ('bk_clip',) * 3,
+            'liquid': ('water_bk',) * 3,
+            'water': ('water_bk',) * 3,
+            'lava': ('lava_bk',) * 3,
+            'slime': ('slime_bk',) * 3,
+        }[kind]
+    return tuple(map_tex(t) for t in trio)
 
 
 EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes
@@ -91,7 +113,7 @@ EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes
 
 def fixture_tex(th):
     """Wall lamp texture for a room of theme th."""
-    return 'bk_wlamp'
+    return map_tex('bk_wlamp')
 
 
 def light_color(th):

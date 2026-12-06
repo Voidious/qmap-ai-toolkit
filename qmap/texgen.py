@@ -7,7 +7,7 @@ Zones and accent colours:
   court   steel   (silver)      upper  blue
   gallery bronze                hall   green
   annex   rust
-Usage: python3 texgen.py outdir
+Usage: python3 texgen.py outdir [--game q1|q2] [--texset name]
 """
 import os
 import sys
@@ -15,15 +15,31 @@ import sys
 import numpy as np
 from PIL import Image
 
-PAL = np.frombuffer(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'quake_palette.lmp'), 'rb').read(),
-                    np.uint8).reshape(256, 3).astype(np.float32)
+import q2tex
+
+_PAL = None
 W8 = np.array([2.0, 4.0, 3.0], np.float32)
+
+
+def _get_pal():
+    global _PAL
+    if _PAL is None:
+        pal_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'quake_palette.lmp')
+        with open(pal_path, 'rb') as f:
+            _PAL = np.frombuffer(f.read(), np.uint8).reshape(256, 3).astype(np.float32)
+    return _PAL
+
+
+def __getattr__(name):
+    if name == 'PAL':
+        return _get_pal()
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
 def quantize(rgb, fullbright=False):
     """rgb HxWx3 float -> HxW palette indices (nearest, weighted). No fullbrights unless asked."""
     h, w, _ = rgb.shape
-    pal = PAL if fullbright else PAL[:224]
+    pal = _get_pal() if fullbright else _get_pal()[:224]
     # fine grain breaks up palette banding (stable per texture size)
     grain = np.random.default_rng(h * 1000 + w).normal(0, 3.2, (h, w, 1))
     px = np.clip((rgb + grain).reshape(-1, 3), 0, 255)
@@ -382,8 +398,8 @@ def tex_housing(seed):
     return colorize(GUN, hm.shade(), fbm(16, 32, seed))
 
 
-def tex_sky(seed):
-    """256x128: left half = front (alpha, index 0 transparent), right = back layer."""
+def tex_sky(seed, return_rgb=False):
+    """256x128 Q1 scrolling sky (or 128x128 RGB composite when return_rgb=True for Q2)."""
     back = fbm(128, 128, seed, base=3, octaves=5)
     back = np.clip((back - 0.3) * 1.6, 0, 1)
     c0 = np.array([34, 40, 62])
@@ -392,6 +408,9 @@ def tex_sky(seed):
     front = fbm(128, 128, seed + 50, base=4, octaves=4)
     fa = np.clip((front - 0.44) * 2.6, 0, 1)
     frgb = np.array([150, 150, 168]) * (0.6 + 0.4 * fa[..., None])
+    if return_rgb:
+        alpha = np.where(fa > 0.12, fa, 0.0)[..., None]
+        return brgb * (1.0 - alpha) + frgb * alpha
     bi = quantize(brgb)
     fi = quantize(frgb)
     fi = np.where(fi == 0, 1, fi)  # keep 0 for transparency only
@@ -405,13 +424,43 @@ ZONE_OF = {'court': 'steel', 'upper': 'blue', 'gallery': 'bronze', 'hall': 'gree
 def save(outdir, name, idx):
     assert len(name) <= 15, name
     im = Image.fromarray(idx.astype(np.uint8), 'P')
-    im.putpalette(PAL.astype(np.uint8).flatten().tolist())
+    im.putpalette(_get_pal().astype(np.uint8).flatten().tolist())
     im.save(os.path.join(outdir, name + '.png'))
 
 
-def main(outdir):
+def main(outdir, game=None, texset=None):
+    mode = q2tex.resolve_game_mode(game)
     os.makedirs(outdir, exist_ok=True)
     names = []
+
+    if mode == 'q2':
+        tset = q2tex.resolve_q2_texset(outdir, texset)
+
+        def put_q2(name, rgb, preset='solid_wall', **kwargs):
+            names.append(q2tex.save_q2(outdir, name, rgb, texset=tset, preset=preset, **kwargs))
+
+        for k, z in enumerate(ZONES):
+            s = 1000 + 37 * k
+            put_q2(f'ag_{z}_wall', tex_wall(z, s), preset='solid_wall')
+            put_q2(f'ag_{z}_flr', tex_floor(z, s + 1), preset='floor')
+            put_q2(f'ag_{z}_ceil', tex_ceil(z, s + 2), preset='floor')
+            put_q2(f'ag_{z}_strp', tex_stripe(z, s + 3), preset='solid_wall')
+        put_q2('ag_base', tex_base(11), preset='solid_wall')
+        put_q2('ag_trim', tex_trim(12), preset='solid_wall')
+        put_q2('ag_frame', tex_frame(13), preset='solid_wall')
+        put_q2('ag_tread', tex_tread(14), preset='floor')
+        put_q2('ag_riser', tex_riser(15), preset='solid_wall')
+        put_q2('ag_pillar', tex_pillar(16), preset='solid_wall')
+        put_q2('ag_ledge', tex_ledge(17), preset='solid_wall')
+        put_q2('ag_crate', tex_crate(18), preset='solid_wall')
+        put_q2('ag_cratetop', tex_crate(19, top=True), preset='floor')
+        put_q2('ag_grate', tex_grate(20), preset='solid_wall')
+        put_q2('ag_housing', tex_housing(21), preset='solid_wall')
+        rgb, _inner = tex_light(22)
+        put_q2('ag_light', rgb, preset='light', value=300)
+        put_q2('sky_agora', tex_sky(23, return_rgb=True), preset='sky')
+        print(' '.join(names))
+        return names
 
     def put(name, rgb, fb=False):
         save(outdir, name, quantize(rgb, fb))
@@ -442,7 +491,9 @@ def main(outdir):
     save(outdir, 'sky_agora', tex_sky(23))
     names.append('sky_agora')
     print(' '.join(names))
+    return names
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    args = q2tex.parse_texgen_args(description='Generate ca_agora procedural textures (Q1 WAD PNGs or Q2 PNG + .wal_json).')
+    main(args.outdir, game=args.game, texset=args.texset)

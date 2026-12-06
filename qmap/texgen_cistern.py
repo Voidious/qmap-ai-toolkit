@@ -9,7 +9,7 @@ stains and algae, glowing glass light-strips. Zones (callout = wall stone + stri
   pump   - pump room    red-brown brick, iron bands      amber strip
   east   - east wing    slate panels in bronze frames    gold strip
   pass   - passages     rough dark brick                 (no strip)
-Usage: python3 texgen_cistern.py outdir
+Usage: python3 texgen_cistern.py outdir [--game q1|q2] [--texset name]
 """
 import os
 import sys
@@ -17,6 +17,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.environ.get('QMAP_CORE') or os.path.join(os.path.dirname(os.path.abspath(__file__)), *(['..', '..', 'qmap'] if 'examples' in os.path.abspath(__file__) else ['..', 'qmap'] if 'demos' in os.path.abspath(__file__) else [])))
+import q2tex  # noqa: E402
 import texgen_runic as R  # noqa: E402  (quantize / save / helpers)
 from texgen import HM, fbm, colorize, grime_map  # noqa: E402
 
@@ -36,6 +37,16 @@ ZONES = {
 BRONZE = (78, 128, 106)     # verdigris
 BRONZE_D = (46, 78, 66)
 IRON = (54, 54, 58)
+# True-colour equivalents of each zone's (core, edge) conduit glow for Q2 24-bit PNGs
+ZONE_STRIP_RGB = {
+    'hall':  ((171, 231, 255), (127, 191, 255)),   # cyan
+    'col':   ((255, 255, 255), (215, 255, 255)),   # white
+    'tower': ((171, 231, 255), (127, 191, 255)),   # cyan
+    'cist':  ((171, 231, 255), (127, 191, 255)),   # cyan
+    'pump':  ((231, 171, 95), (219, 127, 59)),     # amber
+    'east':  ((255, 243, 147), (183, 155, 55)),    # gold
+    'pass':  ((171, 231, 255), (127, 191, 255)),   # cyan
+}
 
 
 def stains(rgb, seed, amt=0.4, col=(40, 62, 46)):
@@ -145,7 +156,7 @@ def tex_ceil(z, seed):
     return stains(colorize(ce, hm.shade(0.8), fbm(64, 64, seed, base=4)), seed, 0.3)
 
 
-def tex_strip(z, seed):
+def tex_strip(z, seed, return_rgb=False):
     """64x16 band: verdigris bronze housing, glowing glass tube between clamps (fullbright core)."""
     core_i, edge_i = ZONES[z][3]
     hm = HM(16, 64)
@@ -155,9 +166,16 @@ def tex_strip(z, seed):
     rivet_row(hm, 14, 8, 64, 16, r=1.0)
     rgb = colorize(BRONZE, hm.shade(1.0), fbm(16, 64, seed, base=4))
     rgb[3:13] *= 0.35
-    idx = R.quantize(rgb)
     x = np.arange(64)
     clamp = ((x % 32) >= 13) & ((x % 32) < 19)
+    if return_rgb:
+        core_rgb, edge_rgb = ZONE_STRIP_RGB[z]
+        out = rgb.copy()
+        for row, col in ((5, edge_rgb), (6, core_rgb), (7, core_rgb), (8, core_rgb), (9, core_rgb), (10, edge_rgb)):
+            out[row, ~clamp] = col
+        out[3:13, clamp] = np.array(BRONZE, float) * 1.15
+        return out
+    idx = R.quantize(rgb)
     for row, pi in ((5, edge_i), (6, core_i), (7, core_i), (8, core_i), (9, core_i), (10, edge_i)):
         idx[row, ~clamp] = pi
     cl = R.quantize(np.zeros((1, 1, 3)) + np.array(BRONZE) * 1.15)[0, 0]
@@ -275,28 +293,45 @@ def tex_lampbox(seed):
     return colorize(BRONZE_D, hm.shade(), fbm(16, 32, seed))
 
 
-def tex_light(seed):               # hanging lamp underside: warm glass behind a bronze cross-grille
+def tex_light(seed, return_rgb=False):               # hanging lamp underside: warm glass behind a bronze cross-grille
     y, x = np.mgrid[0:32, 0:32]
-    idx = np.full((32, 32), 253, np.uint8)
     r = np.hypot(x - 15.5, y - 15.5)
+    frame = (x < 3) | (x > 28) | (y < 3) | (y > 28)
+    cross = (abs(x - 15.5) < 1.2) | (abs(y - 15.5) < 1.2)
+    if return_rgb:
+        rgb = np.empty((32, 32, 3), float)
+        rgb[:] = (255, 247, 199)
+        rgb[r < 6] = (255, 255, 255)
+        rgb[frame | cross] = BRONZE_D
+        return rgb
+    idx = np.full((32, 32), 253, np.uint8)
     idx[r < 6] = 254
     br = R.quantize(np.zeros((1, 1, 3)) + np.array(BRONZE_D))[0, 0]
-    idx[(x < 3) | (x > 28) | (y < 3) | (y > 28)] = br
-    idx[(abs(x - 15.5) < 1.2) | (abs(y - 15.5) < 1.2)] = br
+    idx[frame] = br
+    idx[cross] = br
     return idx
 
 
-def tex_wlamp(seed):               # wall sconce 32x32: bronze frame, warm glass with a cross-bar
+def tex_wlamp(seed, return_rgb=False):               # wall sconce 32x32: bronze frame, warm glass with a cross-bar
     y, x = np.mgrid[0:32, 0:32]
     hm = HM(32, 32)
     hm.plate(0, 0, 32, 32, 1.5, 3)
     rivet_row(hm, 2, 2, 32, 28, r=1.0)
     rivet_row(hm, 29, 2, 32, 28, r=1.0)
-    idx = R.quantize(colorize(BRONZE, hm.shade(), fbm(32, 32, seed)))
+    base_rgb = colorize(BRONZE, hm.shade(), fbm(32, 32, seed))
     glass = (x >= 7) & (x < 25) & (y >= 6) & (y < 26)
+    edge = glass & ((x == 7) | (x == 24) | (y == 6) | (y == 25))
+    bar = glass & (abs(y - 15.5) < 1)
+    if return_rgb:
+        rgb = base_rgb.copy()
+        rgb[glass] = (255, 247, 199)
+        rgb[edge] = (255, 243, 147)
+        rgb[bar] = BRONZE_D
+        return rgb
+    idx = R.quantize(base_rgb)
     idx[glass] = 253
-    idx[glass & ((x == 7) | (x == 24) | (y == 6) | (y == 25))] = 252
-    idx[glass & (abs(y - 15.5) < 1)] = R.quantize(np.zeros((1, 1, 3)) + np.array(BRONZE_D))[0, 0]
+    idx[edge] = 252
+    idx[bar] = R.quantize(np.zeros((1, 1, 3)) + np.array(BRONZE_D))[0, 0]
     return idx
 
 
@@ -323,24 +358,66 @@ def tex_water(seed):               # murky green-teal, slow ripples
     return c0 + (c1 - c0) * v[..., None]
 
 
-def tex_sky(seed):                 # dusk overcast: dim blue-grey back with a few stars, slate clouds
+def tex_sky(seed, return_rgb=False):                 # dusk overcast: dim blue-grey back with a few stars, slate clouds
     back = R.fbm(128, 128, seed, base=3, octaves=5)
     c0, c1 = np.array([18, 24, 34]), np.array([52, 62, 78])
-    bi = R.quantize(c0 + (c1 - c0) * np.clip(back * 1.3 - 0.2, 0, 1)[..., None])
+    brgb = c0 + (c1 - c0) * np.clip(back * 1.3 - 0.2, 0, 1)[..., None]
+    front = R.fbm(128, 128, seed + 50, base=4, octaves=4)
+    fa = np.clip((front - 0.45) * 2.4, 0, 1)
+    frgb = np.array([58, 64, 72]) * (0.65 + 0.45 * fa[..., None])
+    if return_rgb:
+        out = brgb.copy()
+        rng = np.random.default_rng(seed)
+        for _ in range(30):
+            out[rng.integers(0, 128), rng.integers(0, 128)] = (255, 255, 255) if rng.random() < 0.3 else (171, 231, 255)
+        alpha = np.where(fa > 0.12, fa, 0.0)[..., None]
+        return out * (1.0 - alpha) + frgb * alpha
+    bi = R.quantize(brgb)
     rng = np.random.default_rng(seed)
     for _ in range(30):
         bi[rng.integers(0, 128), rng.integers(0, 128)] = 254 if rng.random() < 0.3 else 245
-    front = R.fbm(128, 128, seed + 50, base=4, octaves=4)
-    fa = np.clip((front - 0.45) * 2.4, 0, 1)
-    fi = R.quantize(np.array([58, 64, 72]) * (0.65 + 0.45 * fa[..., None]))
+    fi = R.quantize(frgb)
     fi = np.where(fi == 0, 1, fi)
     fi = np.where(fa > 0.12, fi, 0)
     return np.concatenate([fi, bi], 1)
 
 
-def main(outdir):
+def main(outdir, game=None, texset=None):
+    mode = q2tex.resolve_game_mode(game)
     os.makedirs(outdir, exist_ok=True)
     names = []
+
+    if mode == 'q2':
+        tset = q2tex.resolve_q2_texset(outdir, texset)
+
+        def put_q2(name, rgb, preset='solid_wall', **kwargs):
+            names.append(q2tex.save_q2(outdir, name, rgb, texset=tset, preset=preset, **kwargs))
+
+        for k, z in enumerate(ZONES):
+            s = 9100 + 53 * k
+            put_q2(f'cs_{z}_wall', tex_wall(z, s), preset='solid_wall')
+            put_q2(f'cs_{z}_flr', tex_floor(z, s + 1), preset='floor')
+            put_q2(f'cs_{z}_ceil', tex_ceil(z, s + 2), preset='floor')
+            put_q2(f'cs_{z}_cond', tex_strip(z, s + 3, return_rgb=True), preset='light', value=120)
+        put_q2('cs_base', tex_base(91), preset='solid_wall')
+        put_q2('cs_trim', tex_trim(92), preset='solid_wall')
+        put_q2('cs_tread', tex_tread(93), preset='floor')
+        put_q2('cs_riser', tex_riser(94), preset='solid_wall')
+        put_q2('cs_pillar', tex_pillar(95), preset='solid_wall')
+        put_q2('cs_crate', tex_block(96), preset='solid_wall')
+        put_q2('cs_cratetop', tex_block(97, top=True), preset='floor')
+        put_q2('cs_grate', tex_grate(98), preset='solid_wall')
+        put_q2('cs_machine', tex_machine(107), preset='solid_wall')
+        put_q2('cs_machtop', tex_machine(108, top=True), preset='floor')
+        put_q2('cs_lampbox', tex_lampbox(100), preset='solid_wall')
+        put_q2('cs_light', tex_light(101, return_rgb=True), preset='light', value=300)
+        put_q2('cs_wlamp', tex_wlamp(102, return_rgb=True), preset='light', value=200)
+        put_q2('cs_pipeh', _pipe(105, False), preset='solid_wall')
+        put_q2('cs_pipev', _pipe(106, True), preset='solid_wall')
+        put_q2('water_cs', tex_water(103), preset='water')
+        put_q2('sky_cistern', tex_sky(104, return_rgb=True), preset='sky')
+        print(' '.join(names))
+        return names
 
     def put(name, img):
         R.save(outdir, name, img if img.ndim == 2 else R.quantize(img))
@@ -371,7 +448,9 @@ def main(outdir):
     put('sky_cistern', tex_sky(104))
     open(os.path.join(outdir, '..', 'ctex_names.txt'), 'w').write('\n'.join(names) + '\n')
     print(' '.join(names))
+    return names
 
 
 if __name__ == '__main__':
-    main(sys.argv[1])
+    args = q2tex.parse_texgen_args(description='Generate ca_cistern procedural textures (Q1 WAD PNGs or Q2 PNG + .wal_json).')
+    main(args.outdir, game=args.game, texset=args.texset)
