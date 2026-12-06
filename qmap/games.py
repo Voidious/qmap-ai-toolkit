@@ -544,20 +544,20 @@ _Q2_WEAPONS: Dict[str, WeaponSpec] = {
     'shotgun': WeaponSpec(
         name='shotgun',
         classname='weapon_shotgun',
-        damage=48.0,          # 12 pellets * 4 damage (p_weapon.c:1066-1085)
+        damage=48.0,          # 12 pellets * 4 damage (p_weapon.c:1063-1085)
         speed=None,           # hitscan
         ammo_per_shot=1,      # q2pro src/game/g_items.c:1193
         ammo_type='shells',
-        source='q2pro 601a8df src/game/p_weapon.c:1066-1085, g_items.c:1182,1193',
+        source='q2pro 601a8df src/game/p_weapon.c:1063-1085, g_items.c:1182,1193',
     ),
     'supershotgun': WeaponSpec(
         name='supershotgun',
         classname='weapon_supershotgun',
-        damage=120.0,         # 20 pellets * 6 damage (p_weapon.c:1126-1144)
+        damage=120.0,         # 20 pellets * 6 damage (p_weapon.c:1116-1144)
         speed=None,           # hitscan
         ammo_per_shot=2,      # q2pro src/game/g_items.c:1218
         ammo_type='shells',
-        source='q2pro 601a8df src/game/p_weapon.c:1126-1144, g_items.c:1207,1218',
+        source='q2pro 601a8df src/game/p_weapon.c:1116-1144, g_items.c:1207,1218',
     ),
     'machinegun': WeaponSpec(
         name='machinegun',
@@ -594,7 +594,7 @@ _Q2_WEAPONS: Dict[str, WeaponSpec] = {
         classname='weapon_grenadelauncher',
         damage=120.0,         # q2pro src/game/p_weapon.c:633-647
         splash_damage=120.0,
-        splash_radius=160.0,  # radius = damage + 40 = 160 (p_weapon.c:635)
+        splash_radius=160.0,  # radius = damage + 40 = 160 (p_weapon.c:636)
         speed=600.0,          # q2pro src/game/p_weapon.c:647 (fire_grenade speed 600)
         ammo_per_shot=1,      # q2pro src/game/g_items.c:1331
         ammo_type='grenades',
