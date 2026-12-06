@@ -198,16 +198,6 @@ class TestQ2TexCore(unittest.TestCase):
                 self.assertEqual(meta['value'], 180)
                 self.assertEqual(_png_ihdr(out_dir / f'{leaf}.png')[2:], (8, 2))
 
-            # Non-looping animation omits 'animation' on final frame
-            q2tex.save_q2_anim(
-                out_dir,
-                [('once_a', f0), ('once_b', f1)],
-                preset='solid_wall',
-                loop=False,
-            )
-            self.assertEqual(json.loads((out_dir / 'once_a.wal_json').read_text(encoding='utf-8'))['animation'], 'bktex/once_b')
-            self.assertNotIn('animation', json.loads((out_dir / 'once_b.wal_json').read_text(encoding='utf-8')))
-
             # Reject Q1 +0/+1 names and single-frame sequences
             with self.assertRaises(ValueError):
                 q2tex.save_q2_anim(out_dir, [('+0bad', f0), ('+1bad', f1)])

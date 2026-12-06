@@ -436,15 +436,15 @@ def save_q2_anim(
     contents: Optional[Union[str, Iterable[str]]] = None,
     flags: Optional[Union[str, Iterable[str]]] = None,
     value: Optional[int] = None,
-    loop: bool = True,
     color: Optional[Sequence[int]] = None,
 ) -> List[str]:
-    """Write an animated Q2 texture sequence linked by `.wal_json` `"animation"` keys.
+    """Write a looping animated Q2 texture sequence linked by `.wal_json` `"animation"` keys.
 
     `frames` is a sequence of `(frame_name, rgb_array)` pairs (`len >= 2`). Each frame
     receives a 24-bit RGB PNG and `<frame_name>.wal_json` whose `"animation"` key points
-    to the next frame's `textures/`-relative `.map` name (looping back to frame 0 when
-    `loop=True`). Q1 `+0..+9` prefixes are rejected.
+    to the next frame's `textures/`-relative `.map` name, looping back to frame 0 (matching
+    `ericw-tools` `qbsp/map.cc:491`, which always closes animation chains into a cycle).
+    Q1 `+0..+9` prefixes are rejected.
     """
     if len(frames) < 2:
         raise ValueError(f'Animated Q2 texture requires at least 2 frames, got {len(frames)}')
@@ -456,12 +456,7 @@ def save_q2_anim(
     written: List[str] = []
     n = len(frames)
     for idx, (frame_name, rgb) in enumerate(frames):
-        if idx + 1 < n:
-            next_name: Optional[str] = map_names[idx + 1]
-        elif loop:
-            next_name = map_names[0]
-        else:
-            next_name = None
+        next_name = map_names[(idx + 1) % n]
         written.append(
             save_q2(
                 outdir,
