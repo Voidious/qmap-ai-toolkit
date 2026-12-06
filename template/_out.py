@@ -1649,7 +1649,7 @@ def write_map(path):
         else:
             if cls in CORNER:
                 ox, oy, oz = x - 16, y - 16, z + 8
-            elif cls.startswith('item_artifact'):
+            elif cls.startswith(('item_artifact_', 'item_key', 'item_sigil')):
                 ox, oy, oz = x, y, z + 32
             else:
                 ox, oy, oz = x, y, z + 8

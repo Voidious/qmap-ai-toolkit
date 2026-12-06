@@ -270,7 +270,8 @@ class TestCenteredQ2ItemsAndWriter(unittest.TestCase):
 
         q2_items = (
             "GAME = 'q2'\n"
-            "item('item_health', 64, 32, 0, flags=2, sym=False)\n"
+            "item('item_health', 64, 32, 0, sym=False)\n"
+            "item('item_health_mega', 96, 32, 0, sym=False)\n"
             "item('ammo_rockets', -64, 32, 0, sym=False)\n"
             "item('weapon_railgun', 0, 64, 0, sym=False)\n"
             "item('item_quad', 0, 0, 0, sym=False)\n"
@@ -278,9 +279,15 @@ class TestCenteredQ2ItemsAndWriter(unittest.TestCase):
         map_q2 = run_template(q2_items)
         # No -16 CORNER shift, origin z = floor + 16 (clears droptofloor startsolid), no spawnflags
         self.assertIn('"classname" "item_health"\n"origin" "64 32 16"\n}', map_q2)
+        self.assertIn('"classname" "item_health_mega"\n"origin" "96 32 16"\n}', map_q2)
         self.assertIn('"classname" "ammo_rockets"\n"origin" "-64 32 16"\n}', map_q2)
         self.assertIn('"classname" "weapon_railgun"\n"origin" "0 64 16"\n}', map_q2)
         self.assertIn('"classname" "item_quad"\n"origin" "0 0 16"\n}', map_q2)
+
+        # Passing Q1-style spawnflags under GAME=q2 raises a clear error pointing at Q2 health classnames
+        with self.assertRaises(ValueError) as ctx:
+            run_template("GAME = 'q2'\nitem('item_health', 64, 32, 0, flags=2, sym=False)\n")
+        self.assertIn('item_health_mega', str(ctx.exception))
 
         # Default Q1 keeps CORNER shift and spawnflags unchanged
         q1_items = "item('item_health', 64, 32, 0, flags=2, sym=False)\n"

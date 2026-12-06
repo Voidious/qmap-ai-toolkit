@@ -18,6 +18,9 @@ import math
 import sys
 from collections import Counter, deque
 
+# Scripts such as examples/ctf_circuit/routes.py exec() check.py from outside qmap/ without
+# qmap/ on sys.path. Keep a QW-only fallback for those standalone callers; Q2 mode (Q2-04)
+# will require games.py to be importable.
 try:
     import games as _games
 except ImportError:

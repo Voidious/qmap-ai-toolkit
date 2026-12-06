@@ -482,7 +482,7 @@ QW = GameSpec(
     air_control='qw_air_accelerate',  # QW/client/pmove.c:PM_AirAccelerate (cap 30, sv_airaccelerate 10)
     air_accelerate=10.0,              # QW/client/pmove.c (sv_airaccelerate 10)
     air_wishspeed_cap=30.0,           # QW/client/pmove.c:PM_AirAccelerate (if wishspd > 30: wishspd = 30)
-    server_fps=77,                    # standard QuakeWorld 77 Hz physics tick
+    server_fps=77,                    # QW runs physics per client packet; 77 Hz is the usual competitive cl_maxfps/sv_mintic cap
     server_fps_variants=(77,),
     sound_hear_dist=1000.0,           # QW/client/snd_dma.c (ATTN_NORM linear clip = 1000u)
     push_default_speed=1000.0,        # QW/progs/triggers.qc:trigger_push

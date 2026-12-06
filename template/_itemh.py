@@ -39,8 +39,12 @@ def item(cls, x, y, z, flags=0, sym=True):
     import os
     game_mode = (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower()
     if game_mode == 'q2':
+        if flags:
+            hint = ' (use item_health_small / item_health_large / item_health_mega)' if cls == 'item_health' else ''
+            raise ValueError(
+                f'Q2 SpawnItem() zeroes spawnflags on ordinary items: {cls!r} got flags={flags}{hint}'
+            )
         lab = Q2_SHORT[cls]
-        flags = 0  # SpawnItem() zeroes spawnflags on ordinary Q2 items (q2pro g_items.c:985-993)
     else:
         lab = SHORT[cls]
         if cls == 'item_health' and flags & 2:
