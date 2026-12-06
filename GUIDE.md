@@ -674,6 +674,10 @@ Place*) as a negative control makes the failure modes concrete.
     `RA`/`MH` in the footrace to their nearest viable weapon. Don't sterilize a map trying to ban
     every hot or RA/MH-visible spawn; instead avoid stranding any spawn far from armor/weapon
     recovery (like `dm4`'s MH spawn at `5.34 s` to nearest armor and `5.76 s` to weapon + armor).
+    `pick_spawns.py --mode duel` checks these three classic ceilings (`2.01 s` weapon, `3.43 s`
+    armor, `3.89 s` weapon + armor) automatically and prints a `WARNING:` line (also recorded in
+    `summary.recovery_warnings` with `--json`) whenever the selected set's worst spawn exceeds any
+    of them.
 * **Dual-purpose Quad placement (great for FFA/TDM, invisible in duel):** because KTX `/1on1`
   suppresses powerups, including a **Quad** makes a duel map double cleanly for FFA and 2v2/4v4 TDM
   — **provided Quad is never central to the duel layout.** Both profiled duel classics that ship
