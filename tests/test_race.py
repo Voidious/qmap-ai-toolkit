@@ -1062,6 +1062,10 @@ class TestVprofileRaceMode(unittest.TestCase):
             )
             res_mid = vprofile.profile(str(p_mid), mode='race', race_max_gap=256.0)
             self.assertEqual(res_mid['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
+            # --rj must also refuse rocket jumps flying through the floor-to-ceiling reset trigger
+            res_mid_rj = vprofile.profile(str(p_mid), mode='race', race_max_gap=256.0, rj=True)
+            self.assertEqual(res_mid_rj['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
+            self.assertTrue(any('start->finish' in m for m in res_mid_rj['_check']['race_problems']))
 
             # 2) 192u pit with full-pit trigger too tall to jump over (z=0..128 -> 64u above deck z=64)
             p_tall = pathlib.Path(td) / 'tall_pit.bsp'
