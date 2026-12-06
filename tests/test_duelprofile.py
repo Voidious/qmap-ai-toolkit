@@ -97,7 +97,7 @@ class TestPickSpawnsDuelMode(unittest.TestCase):
         g.item('item_health', 256, -768, 0, 'H25')
         return g
 
-    def test_duel_mode_selects_compact_set_avoiding_ra_mh_los(self):
+    def test_duel_mode_selects_compact_set_with_fast_recovery(self):
         g = self._build_duel_grid()
         with tempfile.TemporaryDirectory() as td:
             jp = pathlib.Path(td) / 'duel.json'
@@ -107,10 +107,20 @@ class TestPickSpawnsDuelMode(unittest.TestCase):
         self.assertEqual(res['mode'], 'duel')
         self.assertEqual(res['count'], 6)
         sm = res['summary']
-        self.assertEqual(sm['direct_los_ctrl'], 0, f'Expected 0 RA/MH direct LOS spawns: {res["spawns"]}')
-        self.assertEqual(sm['trapped_recovery'], 0, f'Expected 0 trapped recovery spawns: {res["spawns"]}')
+        self.assertEqual(sm['stranded_recovery'], 0, f'Expected 0 stranded recovery spawns: {res["spawns"]}')
+        self.assertLessEqual(sm['hot_spawns'], 3, f'Expected <= 3 hot spawns: {res["spawns"]}')
+        self.assertIsNotNone(sm['weapon_plus_armor_max_s'])
+        self.assertLessEqual(sm['rec_armor_max_s'], pick_spawns.TRAPPED_ARMOR_S)
+        self.assertLessEqual(sm['weapon_plus_armor_max_s'], pick_spawns.TRAPPED_COMBO_S)
         self.assertGreaterEqual(sm['min_spacing_3d'], 320.0)
-        self.assertGreaterEqual(sm['safe_weapon_race'], 4)
+        self.assertGreaterEqual(sm['safe_weapon_race'], 3)
+
+        if HAS_NUMBA:
+            # Thresholds must stay unified between pick_spawns.py and duelprofile.py
+            self.assertEqual(pick_spawns.HOT_INTERCEPT_S, duelprofile.HOT_INTERCEPT_S)
+            self.assertEqual(pick_spawns.TRAPPED_ARMOR_S, duelprofile.TRAPPED_ARMOR_S)
+            self.assertEqual(pick_spawns.TRAPPED_WEAPON_S, duelprofile.TRAPPED_WEAPON_S)
+            self.assertEqual(pick_spawns.TRAPPED_RACE_INTERCEPT_S, duelprofile.TRAPPED_RACE_INTERCEPT_S)
 
         # Verify pairwise spacing >= 320
         sp = res['spawns']

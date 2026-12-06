@@ -658,18 +658,22 @@ Place*) as a negative control makes the failure modes concrete.
     and unused for QW deathmatch respawns). Do **not** use `pick_spawns.py`'s default 16-spawn `max`
     mode for duel; run `python3 qmap/pick_spawns.py map.json --mode duel --count 7` (or `--count 6`)
     instead.
-  - **Zero (or at most 1) mutual spawn LOS pairs**, spread across zones and elevation tiers, with at
-    least 1–2 spawns outside `RA`'s `1,000u` `ATTN_NORM` sound ring where geometry permits so the
-    leader cannot effortlessly read every respawn from one spot.
-  - **Fast, raceable recovery on every spawn:** on the five classics, median `RA`/`MH` interception
-    is `1.89–2.33 s` (`time_to_los` median `0.0–1.20 s`), creating genuine respawn tension — yet
-    **every single spawn reaches a viable combat weapon (`RL`/`LG`/`GL`/`SNG`/`SSG`) in `<= 2.0 s`
-    (`0.87–2.01 s` max), a recovery armor (`YA`/`GA`) in `<= 3.4 s` (`1.97–3.43 s` max), and weapon
-    + armor in `<= 3.9 s` (`2.06–3.89 s` max)**, with `43–83%` of spawns beating `RA`/`MH` in the
-    footrace to their nearest viable weapon. One "hot" spawn (`< 1.0 s` intercept or direct LOS,
-    like `aerowalk` RA or `ztndm3` MH) adds excitement; stranding a spawn `5.34 s` from the nearest
-    armor (`dm4`'s MH spawn, `5.76 s` weapon + armor) or putting a spawn inside a closed RA+RL
-    deathbox (`dm4` `S4`, `68u` from RA) turns pressure into spawn-trapping.
+  - **Zero (or at most 1) mutual spawn LOS pairs**, spread across zones and elevation tiers. The
+    `1,000u` `ATTN_NORM` sound radius is a pacing knob rather than a hard floor: compact classics
+    like `ztndm3` (`7/7`) and `naked3` (`5/5`) put every spawn inside `RA`'s `1,000u` ring, whereas
+    `aerowalk` (`4/6`), `dapak12` (`3/6`), and `naked4` (`3/6`) leave `2–3` spawns outside `RA`'s
+    ring (while `83–100%` remain within `1,000u` of *either* `RA` or `MH`).
+  - **Fast, raceable recovery on every spawn (this is what separates the classics from `dm4`):**
+    on the five classics, median `RA`/`MH` interception is `1.89–2.33 s` (`time_to_los` median
+    `0.0–1.20 s`), and all five include **`1–3` hot spawns** (`dapak12` 1, `ztndm3`/`naked4` 2,
+    `aerowalk`/`naked3` 3 — including `0–3` in direct LOS of `RA` or `MH`: `aerowalk` 3, `naked3` 3,
+    `naked4` 2) plus `0–2` spawns that lose a contested weapon race under `< 1.5 s` pressure. Yet
+    **every single classic spawn reaches a viable combat weapon (`RL`/`LG`/`GL`/`SNG`/`SSG`) in
+    `<= 2.0 s` (`0.87–2.01 s` max), a recovery armor (`YA`/`GA`) in `<= 3.4 s` (`1.97–3.43 s` max),
+    and weapon + armor in `<= 3.9 s` (`2.06–3.89 s` max)**, with `43–83%` of spawns beating
+    `RA`/`MH` in the footrace to their nearest viable weapon. Don't sterilize a map trying to ban
+    every hot or RA/MH-visible spawn; instead avoid stranding any spawn far from armor/weapon
+    recovery (like `dm4`'s MH spawn at `5.34 s` to nearest armor and `5.76 s` to weapon + armor).
 * **Dual-purpose Quad placement (great for FFA/TDM, invisible in duel):** because KTX `/1on1`
   suppresses powerups, including a **Quad** makes a duel map double cleanly for FFA and 2v2/4v4 TDM
   — **provided Quad is never central to the duel layout.** All three surveyed duel classics that ship

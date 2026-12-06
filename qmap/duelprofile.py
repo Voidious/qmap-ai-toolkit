@@ -50,6 +50,12 @@ RA_LEDGE_RADIUS = 160.0
 RA_LEDGE_DZ = 32.0
 OVERLOOK_DZ = 64.0
 
+# Shared spawn-flag thresholds (kept identical in qmap/pick_spawns.py --mode duel)
+HOT_INTERCEPT_S = 1.0
+TRAPPED_ARMOR_S = 4.0
+TRAPPED_WEAPON_S = 2.5
+TRAPPED_RACE_INTERCEPT_S = 1.5
+
 VIABLE_WEAPONS = frozenset({'RL', 'LG', 'GL', 'SNG', 'SSG'})
 STRONG_WEAPONS = frozenset({'RL', 'LG'})
 RECOVERY_ARMOR = frozenset({'YA', 'GA'})
@@ -626,12 +632,12 @@ def analyze(prepared):
                     if combo_best is None or tot < combo_best:
                         combo_best = tot
 
-        hot_spawn = bool((int_min_s is not None and int_min_s < 1.0) or los_ra or los_mh)
+        hot_spawn = bool((int_min_s is not None and int_min_s < HOT_INTERCEPT_S) or los_ra or los_mh)
         trapped_recovery = bool(
-            (rec_armor['walk_s'] is not None and rec_armor['walk_s'] > 4.0)
-            or (rec_viable['walk_s'] is not None and rec_viable['walk_s'] > 2.5)
+            (rec_armor['walk_s'] is not None and rec_armor['walk_s'] > TRAPPED_ARMOR_S)
+            or (rec_viable['walk_s'] is not None and rec_viable['walk_s'] > TRAPPED_WEAPON_S)
             or (rec_viable['race_margin_s'] is not None and rec_viable['race_margin_s'] < 0.0
-                and int_min_s is not None and int_min_s < 1.5)
+                and int_min_s is not None and int_min_s < TRAPPED_RACE_INTERCEPT_S)
         )
 
         spawn_reports.append(dict(

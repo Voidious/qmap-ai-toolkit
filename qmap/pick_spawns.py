@@ -5,8 +5,9 @@ Modes:
                LOS, zone coverage, and minimum spacing (MIND=224, ITEMR=192).
   --mode duel  Selects a classic duel set (default --count 7, matching the 5-7 DM spawns
                of classic duel maps) balancing zero mutual LOS, wide 3D/zone/height spread,
-               avoiding RA/MH direct LOS and instant-rush spawns, fast viable weapon +
-               YA/GA recovery with positive weapon-race margin, and 1,000u sound diversity.
+               fast worst-case viable weapon, YA/GA, and weapon+armor recovery (avoiding
+               stranded recovery corners), positive weapon-race margins, and soft RA/MH LOS
+               / hot-spawn limits matching the five classics (1-3 hot spawns).
 
 Usage:
     python3 qmap/pick_spawns.py map.json
@@ -26,6 +27,13 @@ import sys
 WALK_SPEED = 320.0
 SOUND_HEAR_DIST = 1000.0
 TELE_COST = 48.0  # 0.15s teleporter transit equivalent in walk units
+
+# Shared spawn-flag thresholds (kept identical in qmap/duelprofile.py)
+HOT_INTERCEPT_S = 1.0
+TRAPPED_ARMOR_S = 4.0
+TRAPPED_WEAPON_S = 2.5
+TRAPPED_COMBO_S = 4.5
+TRAPPED_RACE_INTERCEPT_S = 1.5
 
 VIABLE_WEAPON_CLASSES = frozenset({
     'weapon_rocketlauncher',
@@ -252,6 +260,20 @@ def _evaluate_duel_candidates(g, cand, reach, los):
     armor_rev = {r['idx']: _dijkstra(rev, r['node']) for r in armor_items}
     health_rev = {r['idx']: _dijkstra(rev, r['node']) for r in health_items}
 
+    # Forward Dijkstra between viable weapons and recovery armors (for weapon + armor combo time)
+    weap_to_best_armor = {}
+    if weap_items and armor_items:
+        for w in weap_items:
+            wf = _dijkstra(fwd, w['node'])
+            arr = [wf[a['node']] / WALK_SPEED for a in armor_items if a['node'] in wf]
+            weap_to_best_armor[w['idx']] = min(arr) if arr else None
+    armor_to_best_weap = {}
+    if weap_items and armor_items:
+        for a in armor_items:
+            af = _dijkstra(fwd, a['node'])
+            arr = [af[w['node']] / WALK_SPEED for w in weap_items if w['node'] in af]
+            armor_to_best_weap[a['idx']] = min(arr) if arr else None
+
     # Controller arrival times at each viable weapon (for weapon-race margin)
     ctrl_to_weap = {}
     for w in weap_items:
@@ -297,6 +319,21 @@ def _evaluate_duel_candidates(g, cand, reach, los):
                     best_a = (t_a, a['label'])
         rec_a_s, rec_a_lbl = best_a if best_a is not None else (None, None)
 
+        # Combined viable weapon + recovery armor time (in either order)
+        combo_s = None
+        for w in weap_items:
+            wt = weap_to_best_armor.get(w['idx'])
+            if wt is not None and cnode in weap_rev[w['idx']]:
+                tot = weap_rev[w['idx']][cnode] / WALK_SPEED + wt
+                if combo_s is None or tot < combo_s:
+                    combo_s = tot
+        for a in armor_items:
+            at = armor_to_best_weap.get(a['idx'])
+            if at is not None and cnode in armor_rev[a['idx']]:
+                tot = armor_rev[a['idx']][cnode] / WALK_SPEED + at
+                if combo_s is None or tot < combo_s:
+                    combo_s = tot
+
         # Nearest health
         best_h = None
         for h in health_items:
@@ -306,34 +343,45 @@ def _evaluate_duel_candidates(g, cand, reach, los):
                     best_h = (t_h, h['label'])
         rec_h_s, rec_h_lbl = best_h if best_h is not None else (None, None)
 
-        hot = bool(los_ra or los_mh or (int_min is not None and int_min < 1.0))
+        hot = bool(los_ra or los_mh or (int_min is not None and int_min < HOT_INTERCEPT_S))
+        stranded = bool(
+            (rec_a_s is not None and rec_a_s > TRAPPED_ARMOR_S)
+            or (rec_w_s is not None and rec_w_s > TRAPPED_WEAPON_S)
+            or (combo_s is not None and combo_s > TRAPPED_COMBO_S)
+        )
         trapped = bool(
-            (rec_a_s is not None and rec_a_s > 3.5)
-            or (rec_w_s is not None and rec_w_s > 2.2)
-            or (w_margin is not None and w_margin < 0.0 and int_min is not None and int_min < 1.5)
+            (rec_a_s is not None and rec_a_s > TRAPPED_ARMOR_S)
+            or (rec_w_s is not None and rec_w_s > TRAPPED_WEAPON_S)
+            or (w_margin is not None and w_margin < 0.0
+                and int_min is not None and int_min < TRAPPED_RACE_INTERCEPT_S)
         )
 
-        # Scalar individual quality score (higher = healthier duel spawn)
+        # Scalar individual quality score (higher = healthier duel spawn).
+        # Direct RA/MH LOS and hot-spawn pressure are soft penalties (the five classics
+        # have 0-3 RA/MH LOS spawns and 1-3 hot spawns), while slow armor and weapon+armor
+        # recovery carry stronger weight because those separate dm4 from the classics.
         score = 0.0
         if los_ra or los_mh:
-            score -= 8.0
+            score -= 1.5
         if int_min is not None:
-            if int_min < 1.0:
-                score -= 6.0
-            elif int_min < 1.5:
-                score -= 2.0
-            elif 1.8 <= int_min <= 4.0:
-                score += 2.0
-            elif int_min > 4.0:
-                score += 1.0
+            if int_min < 0.5:
+                score -= 3.0
+            elif int_min < HOT_INTERCEPT_S:
+                score -= 1.0
+            elif 1.5 <= int_min <= 3.5:
+                score += 1.5
+            elif int_min > 3.5:
+                score += 0.75
         if rec_w_s is not None:
-            score += max(-4.0, 2.2 - rec_w_s) * 1.5
+            score += max(-5.0, 2.0 - rec_w_s) * 1.5
         if w_margin is not None:
-            score += 2.0 if w_margin > 0.3 else (-2.5 if w_margin < 0.0 else 0.5)
+            score += 1.5 if w_margin > 0.3 else (-1.5 if w_margin < 0.0 else 0.5)
         if rec_a_s is not None:
-            score += max(-4.0, 3.0 - rec_a_s) * 1.0
+            score += max(-6.0, 3.0 - rec_a_s) * 1.5
+        if combo_s is not None:
+            score += max(-6.0, 3.8 - combo_s) * 1.2
         if d_ra is not None and d_ra > SOUND_HEAR_DIST:
-            score += 0.75
+            score += 0.35
 
         metrics.append(dict(
             dist_ra_3d=round(d_ra, 1) if d_ra is not None else None,
@@ -348,9 +396,11 @@ def _evaluate_duel_candidates(g, cand, reach, los):
             weapon_race_margin_s=round(w_margin, 2) if w_margin is not None else None,
             rec_armor=rec_a_lbl,
             rec_armor_s=round(rec_a_s, 2) if rec_a_s is not None else None,
+            weapon_plus_armor_s=round(combo_s, 2) if combo_s is not None else None,
             rec_health=rec_h_lbl,
             rec_health_s=round(rec_h_s, 2) if rec_h_s is not None else None,
             hot=hot,
+            stranded=stranded,
             trapped=trapped,
             score=round(score, 3),
         ))
@@ -440,34 +490,43 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
 
     def _set_key(sel):
         k = len(sel)
-        los_bad = sum(1 for v in sel if cmetrics[v]['los_ra'] or cmetrics[v]['los_mh'])
-        trapped_cnt = sum(1 for v in sel if cmetrics[v]['trapped'])
+        stranded_cnt = sum(1 for v in sel if cmetrics[v]['stranded'])
         hot_cnt = sum(1 for v in sel if cmetrics[v]['hot'])
         zones_hit = len({cand[v][3] for v in sel})
         z_levels = len({round(cand[v][2] / 64.0) for v in sel})
+        arm_vals = [cmetrics[v]['rec_armor_s'] for v in sel if cmetrics[v]['rec_armor_s'] is not None]
+        combo_vals = [cmetrics[v]['weapon_plus_armor_s'] for v in sel if cmetrics[v]['weapon_plus_armor_s'] is not None]
+        weap_vals = [cmetrics[v]['rec_weapon_s'] for v in sel if cmetrics[v]['rec_weapon_s'] is not None]
+        worst_arm = max(arm_vals) if arm_vals else 0.0
+        worst_combo = max(combo_vals) if combo_vals else 0.0
+        worst_weap = max(weap_vals) if weap_vals else 0.0
+        # Excess above five-classic ceilings (3.43s armor, 3.89s weapon+armor, 2.01s weapon)
+        rec_ceiling_excess = (
+            max(0.0, worst_arm - 3.5)
+            + max(0.0, worst_combo - 4.0)
+            + max(0.0, worst_weap - 2.1)
+        )
         safe_races = sum(
             1 for v in sel
             if cmetrics[v]['weapon_race_margin_s'] is not None and cmetrics[v]['weapon_race_margin_s'] > 0.0
         )
-        ra_quiet = sum(
-            1 for v in sel
-            if cmetrics[v]['dist_ra_3d'] is not None and cmetrics[v]['dist_ra_3d'] > SOUND_HEAR_DIST
-        )
         dmin = (min(math.dist(cand[a_][:3], cand[b_][:3]) for a_, b_ in itertools.combinations(sel, 2))
                 if k >= 2 else 0.0)
         mean_score = sum(cmetrics[v]['score'] for v in sel) / max(1, k)
-        # Allow at most 1 hot spawn gently; strongly prefer 0 RA/MH direct-LOS & 0 trapped
-        hot_excess = max(0, hot_cnt - 1)
+        # Classics have 1-3 hot spawns (dapak12 1, ztndm3/naked4 2, aerowalk/naked3 3)
+        # and 43%-83% winning weapon races; allow up to 3 hot spawns without penalty.
+        hot_excess = max(0, hot_cnt - 3)
+        min_safe_target = max(1, (k + 1) // 2)
+        rec_bonus = -0.6 * worst_arm - 0.5 * worst_combo
         return (
-            k,                       # reach requested duel target count (capped at count)
-            -los_bad,                # avoid spawns in direct LOS of RA/MH
-            -trapped_cnt,            # avoid trapped recovery spawns
-            -hot_excess,             # at most 1 hot spawn
-            zones_hit,               # spread across distinct zones
-            z_levels,                # spread across height tiers
-            safe_races,              # spawns beating RA/MH to nearest viable weapon
-            min(2, ra_quiet),        # at least 1-2 spawns outside RA's 1,000u sound clip when possible
-            round(mean_score + min(dmin, 800.0) / 200.0, 4),
+            k,                               # reach requested duel target count (capped at count)
+            -stranded_cnt,                   # avoid spawns stranded beyond classic recovery ceilings
+            -hot_excess,                     # allow 1-3 hot spawns (classics have 1-3)
+            -round(rec_ceiling_excess, 2),   # keep worst-case armor / weapon+armor within classic ceilings
+            zones_hit,                       # spread across distinct zones
+            z_levels,                        # spread across height tiers
+            min(safe_races, min_safe_target),  # at least half beating RA/MH to nearest viable weapon
+            round(mean_score + rec_bonus + min(dmin, 800.0) / 200.0, 4),
             round(dmin, 2),
         )
 
@@ -549,6 +608,7 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
     int_vals = [s['duel']['intercept_min_s'] for s in spawns_out if s['duel']['intercept_min_s'] is not None]
     rw_vals = [s['duel']['rec_weapon_s'] for s in spawns_out if s['duel']['rec_weapon_s'] is not None]
     ra_vals = [s['duel']['rec_armor_s'] for s in spawns_out if s['duel']['rec_armor_s'] is not None]
+    combo_vals = [s['duel']['weapon_plus_armor_s'] for s in spawns_out if s['duel']['weapon_plus_armor_s'] is not None]
     summary = dict(
         target_count=count,
         selected_count=len(spawns_out),
@@ -556,12 +616,14 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         min_spacing_3d=dmin,
         direct_los_ctrl=sum(1 for s in spawns_out if s['duel']['los_ra'] or s['duel']['los_mh']),
         hot_spawns=sum(1 for s in spawns_out if s['duel']['hot']),
+        stranded_recovery=sum(1 for s in spawns_out if s['duel']['stranded']),
         trapped_recovery=sum(1 for s in spawns_out if s['duel']['trapped']),
         audible_from_ra=sum(1 for s in spawns_out if s['duel']['dist_ra_3d'] is not None and s['duel']['dist_ra_3d'] <= SOUND_HEAR_DIST),
         safe_weapon_race=sum(1 for s in spawns_out if s['duel']['weapon_race_margin_s'] is not None and s['duel']['weapon_race_margin_s'] > 0.0),
         intercept_min_s=min(int_vals) if int_vals else None,
         rec_weapon_max_s=max(rw_vals) if rw_vals else None,
         rec_armor_max_s=max(ra_vals) if ra_vals else None,
+        weapon_plus_armor_max_s=max(combo_vals) if combo_vals else None,
     )
     return dict(
         mode='duel',
@@ -606,10 +668,11 @@ def main():
         sm = res['summary']
         print(f"duel spawns: {sm['selected_count']}/{sm['target_count']} selected from {res['candidates']} candidates "
               f"(zones {sm['zones_hit']}, min 3D {sm['min_spacing_3d']}u, "
-              f"RA/MH LOS {sm['direct_los_ctrl']}, hot {sm['hot_spawns']}, trapped {sm['trapped_recovery']}, "
+              f"RA/MH LOS {sm['direct_los_ctrl']}, hot {sm['hot_spawns']}, "
+              f"stranded {sm['stranded_recovery']}, trapped {sm['trapped_recovery']}, "
               f"audible RA {sm['audible_from_ra']}/{sm['selected_count']}, "
               f"safe weapon race {sm['safe_weapon_race']}/{sm['selected_count']}, "
-              f"max rec weap {sm['rec_weapon_max_s']}s / arm {sm['rec_armor_max_s']}s)")
+              f"max rec weap {sm['rec_weapon_max_s']}s / arm {sm['rec_armor_max_s']}s / combo {sm['weapon_plus_armor_max_s']}s)")
         for s in res['spawns']:
             print(f"    ({s['x']}, {s['y']}, {s['z']}, {s['angle']}, '{s['zone']}'),")
         print("duel per-spawn diagnostics:")
@@ -622,7 +685,8 @@ def main():
                   f"dRA={dra_str} dMH={dmh_str} "
                   f"los(RA={dm['los_ra']},MH={dm['los_mh']}) int={dm['intercept_min_s']}s | "
                   f"weap={dm['rec_weapon']}({dm['rec_weapon_s']}s, race {m_str}) "
-                  f"arm={dm['rec_armor']}({dm['rec_armor_s']}s) hp={dm['rec_health']}({dm['rec_health_s']}s)")
+                  f"arm={dm['rec_armor']}({dm['rec_armor_s']}s) combo={dm['weapon_plus_armor_s']}s "
+                  f"hp={dm['rec_health']}({dm['rec_health_s']}s)")
 
     if args.out_json:
         with open(args.out_json, 'w', encoding='utf-8') as f:
