@@ -523,6 +523,22 @@ class TestCheckRaceMode(unittest.TestCase):
         res_sealed = check.check_map(d_sealed, quiet=True, mode='race')
         self.assertTrue(any('unreachable from the course' in m for m in res_sealed['race_problems']))
 
+    def test_race_max_gap_256_accepts_256u_pit_and_rejects_272u(self):
+        from test_checks import MiniGrid
+        for pit_w, expect_via in ((256, 'momentum-gap'), (272, 'unreached')):
+            g = MiniGrid(xmin=-512, xmax=1024, ymin=-256, ymax=256, bot=-128, top=384)
+            g.carve((-384, -128, 0, 128), 128, 320)
+            g.carve((0, -128, pit_w, 128), 64, 320)
+            g.teleports.append(((0, -128, pit_w, 128), 64, -256, 0, 128, 0))
+            g.carve((pit_w, -128, pit_w + 384, 128), 128, 320)
+            g.spawns = [(-256, 0, 128, 0, 's1')]
+            d = g.to_dict()
+            d['mode'] = 'race'
+            d['tele_meta'] = {'0': {'height': 48, 'race_flags': 1, 'kind': 'reset'}}
+            d['race_routes'] = [dict(name=f'Gap{pit_w}', nodes=[[-256, 0, 128, 0, 0], [pit_w + 256, 0, 128, 0, 0]])]
+            res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
+            self.assertEqual(res['race_routes'][0]['segments'][0]['via'], expect_via, f'pit_w={pit_w}')
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):
@@ -801,6 +817,56 @@ class TestVprofileRaceMode(unittest.TestCase):
             self.assertTrue(
                 any('source trigger is unreachable' in m for m in res_sealed['_check']['race_teleporter_issues'])
             )
+
+    def test_race_max_gap_256_passes_over_64u_deep_pit_and_rejects_oversized_gap(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 256u-wide, 64u-deep pit (previously broke early on F[m] == f - 64)
+            p_ok = pathlib.Path(td) / 'gap256_d64.bsp'
+            _write_synthetic_bsp(
+                p_ok, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 1024.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                    (640.0, 0.0, 0.0, 1024.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[dict(
+                    box=(384.0, 0.0, 0.0, 640.0, 256.0, 48.0),
+                    target='reset_start',
+                    dest=(128.0, 128.0, 88.0),
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='Gap256', target='fin'),
+                    dict(classname='race_route_marker', origin='832 128 88', targetname='fin'),
+                ],
+            )
+            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0)
+            self.assertEqual(res_ok['_check']['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
+            self.assertEqual(res_ok['_check']['race_problems'], [])
+            self.assertEqual(res_ok['_check']['trapped'], [])
+
+            # 320u-wide, 64u-deep pit exceeds --race-max-gap 256
+            p_far = pathlib.Path(td) / 'gap320_d64.bsp'
+            _write_synthetic_bsp(
+                p_far, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 1088.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                    (704.0, 0.0, 0.0, 1088.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[dict(
+                    box=(384.0, 0.0, 0.0, 704.0, 256.0, 48.0),
+                    target='reset_start',
+                    dest=(128.0, 128.0, 88.0),
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='Gap320', target='fin'),
+                    dict(classname='race_route_marker', origin='896 128 88', targetname='fin'),
+                ],
+            )
+            res_far = vprofile.profile(str(p_far), mode='race', race_max_gap=256.0)
+            self.assertEqual(res_far['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
 
 
 if __name__ == '__main__':

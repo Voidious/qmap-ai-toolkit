@@ -1240,11 +1240,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     yield (a2, b2, a)
         if step > STEP:
             # running jump across a real gap (floor at least 24 lower): up to 96u in arena mode,
-            # or up to max_gap (default 256u) in race mode for bhop / pre-strafe jumps.
-            gap_lim = 96 if max_gap is None else max_gap
-            max_dist = int(gap_lim // C)
-            drop_lo = 128 if max_gap is None else 256
-            rise_hi = 8 if max_gap is None else 32
+            # or up to max_gap clear pit width (default 256u) in race mode for bhop / pre-strafe jumps.
+            if max_gap is None:
+                max_dist = 96 // C
+                drop_lo = 128
+                rise_hi = 8
+            else:
+                # Clear pit width between takeoff cell i and landing cell i + dist is (dist - 1) * C,
+                # so a 256u pit spans 16 empty cells between takeoff and landing (dist = 17).
+                max_dist = (int(max_gap // C) + 1) if max_gap >= C else 0
+                drop_lo = 256
+                rise_hi = 32
             for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 for dist in range(2, max_dist + 1):
                     p, q = i + dist * di, j + dist * dj
@@ -1314,7 +1320,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             yield PUSH_MAP[n]
 
     def race_walk_neighbours(n, step=40):
-        yield from _race_neigh(n, step, max_gap=None)
+        walk_gap = None if race_max_gap >= 96 else race_max_gap
+        yield from _race_neigh(n, step, max_gap=walk_gap)
 
     def race_neighbours(n, step=40):
         yield from _race_neigh(n, step, max_gap=race_max_gap)

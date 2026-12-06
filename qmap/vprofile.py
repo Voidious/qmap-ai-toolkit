@@ -1478,14 +1478,21 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                     adj[n].append((m, h, 'drop'))
                     if F[m] < f - 40:
                         drops.add(n)
-        # running gap jumps (2..8 cells <= 128u in arena mode; up to max_gap in race mode) over a lower gap
+        # running gap jumps (2..8 cells <= 128u in arena mode; up to max_gap clear pit width in race mode)
         max_gap_f = float(max_gap)
-        max_s = max(8, int(math.ceil(max_gap_f / C))) if max_gap_f > 128.0 else 8
+        race_gap_mode = exclusive_tele or max_gap_f > 128.0
+        if race_gap_mode:
+            max_s = (int(math.floor(max_gap_f / C)) + 1) if max_gap_f >= C else 0
+        else:
+            max_s = 8
         for di, dj in D8:
             step_h = C * math.hypot(di, dj)
             for s in range(2, max_s + 1):
                 h_dist = step_h * s
-                if h_dist > max_gap_f:
+                if race_gap_mode:
+                    if (s - 1) * step_h > max_gap_f + 1e-6:
+                        break
+                elif h_dist > max_gap_f:
                     break
                 ti, tj = i + di * s, j + dj * s
                 is_momentum = h_dist > 128.0
@@ -1495,19 +1502,27 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                 if m is None or F[m] < f - drop_lo:
                     continue
                 ok = True
+                hit_block = False
                 for t in range(1, s):
                     mi, mj = i + di * t, j + dj * t
                     px, py = cxy(mi, mj)
                     if S1(px, py, f + 24 + 24):
                         ok = False
+                        hit_block = True
                         break
                     mm = floor_at(mi, mj, f + rise_hi)
                     if mm is not None and F[mm] > f - 24:
                         ok = False         # not a gap: plain floor, walk covers it
+                        hit_block = True
                         break
                 if ok:
                     adj[n].append((m, h_dist + 16, 'momentum_gap' if is_momentum else 'gap'))
-                if not is_momentum or F[m] >= f - 64:
+                if race_gap_mode:
+                    # Keep scanning across pit floors (<= f - 24) to reach the far ledge;
+                    # stop once blocked by a wall/level floor or upon landing on a far ledge (> f - 24).
+                    if hit_block or F[m] > f - 24:
+                        break
+                else:
                     break
     # teleporters
     tele = 0
