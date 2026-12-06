@@ -381,12 +381,15 @@ class TestTexgenQ2Modes(unittest.TestCase):
 
     def test_template_core_q2_texture_names_relative_to_textures(self):
         core = _load_module('template_core_q2_test', TEMPLATE_DIR / '_core.py')
-        # Q1 default stays flat WAD names
+        # Q1 default stays flat WAD names and preserves KeyError for non-grid materials
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('GAME', None)
             self.assertEqual(core.textures('wall', 'blue', 'wall'), ('bk_z0_flr', 'bk_z0_ceil', 'bk_z0_wall'))
             self.assertEqual(core.textures('sky', 'blue', None), ('sky_bk', 'sky_bk', 'sky_bk'))
             self.assertEqual(core.fixture_tex('blue'), 'bk_wlamp')
+            for invalid in ('mist', 'player_clip', 'liquid', 'water', 'lava', 'slime'):
+                with self.assertRaises(KeyError):
+                    core.textures(invalid, 'blue', None)
 
         # Q2 mode returns <TEXSET>/<name> relative to textures/
         with mock.patch.dict(os.environ, {'GAME': 'q2'}):
@@ -399,12 +402,10 @@ class TestTexgenQ2Modes(unittest.TestCase):
                 core.textures('lamp', 'blue', None),
                 ('bktex/bk_lampbox', 'bktex/bk_light', 'bktex/bk_lampbox'),
             )
-            self.assertEqual(core.textures('mist', 'blue', None), ('bktex/bk_mist',) * 3)
-            self.assertEqual(core.textures('player_clip', 'blue', None), ('bktex/bk_clip',) * 3)
-            self.assertEqual(core.textures('liquid', 'blue', None), ('bktex/water_bk',) * 3)
-            self.assertEqual(core.textures('lava', 'blue', None), ('bktex/lava_bk',) * 3)
             self.assertEqual(core.fixture_tex('blue'), 'bktex/bk_wlamp')
             self.assertEqual(core.map_tex('*water_bk'), 'bktex/water_bk')
+            self.assertEqual(core.map_tex('bk_mist'), 'bktex/bk_mist')
+            self.assertEqual(core.map_tex('bk_clip'), 'bktex/bk_clip')
 
     def test_agents_md_documents_q2_zero_id_assets_arrangement(self):
         agents = (REPO_ROOT / 'AGENTS.md').read_text(encoding='utf-8')

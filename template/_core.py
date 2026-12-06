@@ -98,12 +98,6 @@ def textures(kind, th, role):
             'pad': ('bk_pad', ceil, 'bk_trim'),
             'lamp': ('bk_lampbox', 'bk_light', 'bk_lampbox'),
             'sky': ('sky_bk',) * 3,
-            'mist': ('bk_mist',) * 3,
-            'player_clip': ('bk_clip',) * 3,
-            'liquid': ('water_bk',) * 3,
-            'water': ('water_bk',) * 3,
-            'lava': ('lava_bk',) * 3,
-            'slime': ('slime_bk',) * 3,
         }[kind]
     return tuple(map_tex(t) for t in trio)
 
