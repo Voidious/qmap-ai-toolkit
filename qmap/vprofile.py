@@ -1459,9 +1459,10 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
         max_s = (int(math.floor(max_gap_f / C)) + 1) if max_gap_f >= C else 0
     else:
         max_s = 8
-    # Pre-index trigger_teleport volumes for race mode so gap jumps check mid-air trigger clearance
-    # without altering arena-mode graph construction or edge ordering.
+    # Pre-index trigger_teleport volumes and nodes for race mode so gap jumps check mid-air trigger
+    # clearance and can take off slightly before a rim trigger without altering arena-mode behavior.
     race_tele_vols = []
+    race_tele_nodes = set()
     if exclusive_tele:
         _dest_pre = {
             e.get('targetname'): origin(e)
@@ -1477,7 +1478,14 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
             _d = node_near(_o[0], _o[1], _o[2])
             if _d is None:
                 continue
-            race_tele_vols.append(B.models[model_index(_e)])
+            _M = B.models[model_index(_e)]
+            race_tele_vols.append(_M)
+            for _n, (_i, _j, _f) in enumerate(nodes):
+                _x, _y = cxy(_i, _j)
+                if (_M['mn'][0] - 16 < _x < _M['mx'][0] + 16
+                        and _M['mn'][1] - 16 < _y < _M['mx'][1] + 16
+                        and _M['mn'][2] - 56 < _f < _M['mx'][2]):
+                    race_tele_nodes.add(_n)
     for n, (i, j, f) in enumerate(nodes):
         x, y = cxy(i, j)
         for di, dj in D8:
@@ -1513,8 +1521,17 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                     if F[m] < f - 40:
                         drops.add(n)
         # running gap jumps (2..8 cells <= 128u in arena mode; up to max_gap clear pit width in race mode)
+        if exclusive_tele and n in race_tele_nodes:
+            continue
         for di, dj in D8:
             step_h = C * math.hypot(di, dj)
+            pre_tele_runway = 0
+            if exclusive_tele and race_tele_nodes:
+                for k_pre in range(1, 4):
+                    mm_pre = floor_at(i + di * k_pre, j + dj * k_pre, f + 32)
+                    if mm_pre is not None and mm_pre in race_tele_nodes and F[mm_pre] > f - 24:
+                        pre_tele_runway = k_pre
+                        break
             for s in range(2, max_s + 1):
                 h_dist = step_h * s
                 if race_gap_mode:
@@ -1529,8 +1546,12 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                 m = floor_at(ti, tj, f + rise_hi)
                 if m is None or F[m] < f - drop_lo:
                     continue
+                if exclusive_tele and m in race_tele_nodes:
+                    continue
                 ok = True
                 hit_block = False
+                seen_hazard = False
+                post_plain = 0
                 for t in range(1, s):
                     mi, mj = i + di * t, j + dj * t
                     px, py = cxy(mi, mj)
@@ -1539,10 +1560,24 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                         hit_block = True
                         break
                     mm = floor_at(mi, mj, f + rise_hi)
-                    if mm is not None and F[mm] > f - 24:
-                        ok = False         # not a gap: plain floor, walk covers it
-                        hit_block = True
-                        break
+                    is_plain = (mm is not None and F[mm] > f - 24
+                                and not (exclusive_tele and mm in race_tele_nodes))
+                    if not is_plain:
+                        if post_plain > 0:
+                            ok = False
+                            hit_block = True
+                            break
+                        seen_hazard = True
+                    elif not seen_hazard:
+                        if t >= pre_tele_runway:
+                            ok = False         # not a gap: plain floor, walk covers it
+                            hit_block = True
+                            break
+                    else:
+                        post_plain += 1
+                        if post_plain > 2:
+                            ok = False
+                            break
                     if exclusive_tele and race_tele_vols:
                         zf = _jump_arc_z(f, F[m], t / s)
                         for M_ in race_tele_vols:
@@ -1557,12 +1592,17 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                                     break
                         if not ok:
                             break
+                if race_gap_mode and not seen_hazard:
+                    ok = False
                 if ok:
                     adj[n].append((m, h_dist + 16, 'momentum_gap' if is_momentum else 'gap'))
                 if race_gap_mode:
                     # Keep scanning across pit floors (<= f - 24) to reach the far ledge;
-                    # stop once blocked by a wall/level floor or upon landing on a far ledge (> f - 24).
-                    if hit_block or F[m] > f - 24:
+                    # when a raised reset trigger rims the far ledge, allow up to 2 extra cells
+                    # of landing runway so the jump arc can clear the trigger lip.
+                    if hit_block:
+                        break
+                    if F[m] > f - 24 and (ok or not race_tele_vols or post_plain >= 2):
                         break
                 else:
                     break

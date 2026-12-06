@@ -608,6 +608,26 @@ class TestCheckRaceMode(unittest.TestCase):
         res_tall = check.check_map(d_tall, quiet=True, mode='race', race_max_gap=256)
         self.assertEqual(res_tall['race_routes'][0]['segments'][0]['via'], 'unreached')
 
+    def test_slightly_raised_reset_trigger_over_128u_pit_is_jumpable(self):
+        from test_checks import MiniGrid
+        # 128u pit, 32u deep (floor=32 vs deck=64) with default reset_zone height=48 (rises 16u above deck)
+        for trig_h, expect_via in ((48, 'momentum-gap'), (80, 'unreached')):
+            g = MiniGrid(xmin=-512, xmax=768, ymin=-256, ymax=256, bot=-128, top=320)
+            g.carve((-384, -128, 0, 128), 64, 256)
+            g.carve((0, -128, 128, 128), 32, 256)
+            g.teleports.append(((0, -128, 128, 128), 32, -256, 0, 64, 0))
+            g.carve((128, -128, 512, 128), 64, 256)
+            g.spawns = [(-256, 0, 64, 0, 's1')]
+            d = g.to_dict()
+            d['mode'] = 'race'
+            d['tele_meta'] = {'0': {'height': trig_h, 'race_flags': 1, 'kind': 'reset'}}
+            d['race_routes'] = [dict(name=f'Lip{trig_h}', nodes=[[-256, 0, 64, 0, 0], [384, 0, 64, 0, 0]])]
+            res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
+            self.assertEqual(res['race_routes'][0]['segments'][0]['via'], expect_via, f'trig_h={trig_h}')
+            if expect_via != 'unreached':
+                self.assertEqual(res['race_problems'], [])
+                self.assertEqual(res['traps'], [])
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):
@@ -1013,6 +1033,80 @@ class TestVprofileRaceMode(unittest.TestCase):
             )
             res_tall = vprofile.profile(str(p_tall), mode='race', race_max_gap=256.0)
             self.assertEqual(res_tall['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
+
+    def test_slightly_raised_reset_trigger_over_128u_pit_is_jumpable_in_vprofile(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 128u pit (384..512), 32u deep (floor 32 vs deck 64) with default reset_zone height=48 (rises 16u above deck)
+            p_ok = pathlib.Path(td) / 'lip16_gap128.bsp'
+            _write_synthetic_bsp(
+                p_ok, bsp_format='bsp29',
+                room=(0.0, 0.0, 32.0, 896.0, 256.0, 256.0),
+                world_boxes=[
+                    (0.0, 0.0, 32.0, 384.0, 256.0, 64.0),
+                    (512.0, 0.0, 32.0, 896.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[dict(
+                    box=(384.0, 0.0, 32.0, 512.0, 256.0, 80.0),
+                    target='reset_start',
+                    dest=(128.0, 128.0, 88.0),
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='Lip16', target='fin'),
+                    dict(classname='race_route_marker', origin='704 128 88', targetname='fin'),
+                ],
+            )
+            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0)
+            chk_ok = res_ok['_check']
+            self.assertEqual(chk_ok['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
+            self.assertEqual(chk_ok['race_problems'], [])
+            self.assertEqual(chk_ok['trapped'], [])
+
+            # Negative control: trigger rising 48u above deck (z=32..112) cannot be cleared by a 45.6u jump
+            p_hi = pathlib.Path(td) / 'lip48_gap128.bsp'
+            _write_synthetic_bsp(
+                p_hi, bsp_format='bsp29',
+                room=(0.0, 0.0, 32.0, 896.0, 256.0, 256.0),
+                world_boxes=[
+                    (0.0, 0.0, 32.0, 384.0, 256.0, 64.0),
+                    (512.0, 0.0, 32.0, 896.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[dict(
+                    box=(384.0, 0.0, 32.0, 512.0, 256.0, 112.0),
+                    target='reset_start',
+                    dest=(128.0, 128.0, 88.0),
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='Lip48', target='fin'),
+                    dict(classname='race_route_marker', origin='704 128 88', targetname='fin'),
+                ],
+            )
+            res_hi = vprofile.profile(str(p_hi), mode='race', race_max_gap=256.0)
+            self.assertEqual(res_hi['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
+
+            # Negative control: 16u lip under a 72u ceiling (z=136 -> headroom 72u above deck 64) blocks clearing it
+            p_lowceil = pathlib.Path(td) / 'lip16_lowceil.bsp'
+            _write_synthetic_bsp(
+                p_lowceil, bsp_format='bsp29',
+                room=(0.0, 0.0, 32.0, 896.0, 256.0, 136.0),
+                world_boxes=[
+                    (0.0, 0.0, 32.0, 384.0, 256.0, 64.0),
+                    (512.0, 0.0, 32.0, 896.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[dict(
+                    box=(384.0, 0.0, 32.0, 512.0, 256.0, 80.0),
+                    target='reset_start',
+                    dest=(128.0, 128.0, 88.0),
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='LipLowCeil', target='fin'),
+                    dict(classname='race_route_marker', origin='704 128 88', targetname='fin'),
+                ],
+            )
+            res_lc = vprofile.profile(str(p_lowceil), mode='race', race_max_gap=256.0)
+            self.assertEqual(res_lc['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
 
 
 if __name__ == '__main__':
