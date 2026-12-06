@@ -19,6 +19,8 @@ import sys
 NAME = 'mymap_b1'                 # every build gets a new name: QW clients cache maps by name
 TITLE = 'My Map (beta 1)'         # worldspawn message
 MODE = 'arena'                    # 'arena' (DM/CA/CTF/duel) | 'race' (directed start->finish course)
+RACE_ROUTE_FORMAT = 'bsp'         # 'bsp' (in-BSP entities only) | 'route' (<NAME>.route only, preserves start pitch)
+                                  # | 'both' (emit both; never install both on the same KTX server)
 SYM = 'none'                      # 'none'   - asymmetric (write everything; ca_lyceum)
                                   # 'rotate' - 180-degree rotation about the origin (ctf_bastion)
                                   # 'mirror' - mirror about x = 0, north stays north (ctf_circuit)
@@ -518,7 +520,8 @@ def reset_zone(r, z, dx, dy, dz, ang, height=48, fail_run=False, sym=False):
 
 def race_route(name, nodes, desc='', timeout=60, weapon_mode='no', falsestart='no'):
     """Declare a directed start -> [checkpoints...] -> finish race route (KTX /race + standalone).
-    Emits in-BSP race_route_start/race_route_marker entities and a companion <NAME>.route file.
+    Controlled by RACE_ROUTE_FORMAT: 'bsp' (default, embeds race_route_start/race_route_marker
+    entities in the .map), 'route' (writes <NAME>.route only, preserving start pitch), or 'both'.
     Each node is (x, y, floor_z) or (x, y, floor_z, yaw) or (x, y, floor_z, yaw, pitch).
     KTX limits: <= 20 routes/map, 2..20 nodes/route, timeout 1..999s,
     weapon_mode in ('no', 'allowed', '2s'), falsestart in ('no', 'yes')."""

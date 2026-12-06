@@ -378,17 +378,30 @@ race_route(
         self.assertEqual(len(teles), 1)
         self.assertEqual(teles[0].get('race_flags'), '1')
 
-        # Companion KTX .route file
-        self.assertIsNotNone(route_text)
-        self.assertIn('race_route_add_start', route_text)
-        self.assertIn('race_add_route_node -448 0 152 10 0', route_text)
-        self.assertIn('race_add_route_node 192 0 152 0 0', route_text)
-        self.assertIn('race_add_route_node 512 0 152 0 0', route_text)
-        self.assertIn('race_set_route_name "Sprint 1" "start -> mid -> finish"', route_text)
-        self.assertIn('race_set_route_timeout 30', route_text)
-        self.assertIn('race_set_route_weapon_mode raceWeapon2s', route_text)
-        self.assertIn('race_set_route_falsestart_mode raceFalseStartYes', route_text)
-        self.assertIn('race_route_add_end', route_text)
+        # Default RACE_ROUTE_FORMAT='bsp' omits .route file so KTX doesn't load duplicate routes
+        self.assertIsNone(route_text)
+
+        # Opt-in RACE_ROUTE_FORMAT='route' emits <NAME>.route (preserving start pitch) without BSP route entities
+        overrides_route = overrides + "RACE_ROUTE_FORMAT = 'route'\n"
+        map_text_r, _data_r, route_text_r = _run_template_generator(layout, core_overrides=overrides_route)
+        self.assertNotIn('"classname" "race_route_start"', map_text_r)
+        self.assertNotIn('"classname" "race_route_marker"', map_text_r)
+        self.assertIsNotNone(route_text_r)
+        self.assertIn('race_route_add_start', route_text_r)
+        self.assertIn('race_add_route_node -448 0 152 10 0', route_text_r)
+        self.assertIn('race_add_route_node 192 0 152 0 0', route_text_r)
+        self.assertIn('race_add_route_node 512 0 152 0 0', route_text_r)
+        self.assertIn('race_set_route_name "Sprint 1" "start -> mid -> finish"', route_text_r)
+        self.assertIn('race_set_route_timeout 30', route_text_r)
+        self.assertIn('race_set_route_weapon_mode raceWeapon2s', route_text_r)
+        self.assertIn('race_set_route_falsestart_mode raceFalseStartYes', route_text_r)
+        self.assertIn('race_route_add_end', route_text_r)
+
+        # Opt-in RACE_ROUTE_FORMAT='both' emits both BSP entities and .route file
+        overrides_both = overrides + "RACE_ROUTE_FORMAT = 'both'\n"
+        map_text_b, _data_b, route_text_b = _run_template_generator(layout, core_overrides=overrides_both)
+        self.assertIn('"classname" "race_route_start"', map_text_b)
+        self.assertIsNotNone(route_text_b)
 
     def test_race_route_validation_rejects_ktx_limit_violations(self):
         ns = {}

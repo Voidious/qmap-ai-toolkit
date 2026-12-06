@@ -28,7 +28,7 @@ template/               START HERE for a new map
                         aligned slipgates/lifts/doors, reset_zone/race_route, off-grid inlays, team halves), texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items
-  _out.py               .map + .json (+ KTX .route) writer: per-face texturing, wall-grammar presets (banded,
+  _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
                         ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes, runtime movers,
                         KTX race_route_start/marker chains, off-grid inlays, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat)
@@ -791,18 +791,23 @@ arena traps or spawn sightlines.
 
 * **Dual-compatible target contract (KTX `/race` + standalone):**
   - Call `race_route(name, nodes, desc=..., timeout=60, weapon_mode='no', falsestart='no')` in
-    `_layout.py`, where each node is `(x, y, floor_z[, yaw[, pitch]])`. `_out.py` automatically
-    writes **both** KTX in-BSP entities (`race_route_start` chained via `target` → `targetname`
-    through `race_route_marker` nodes, which KTX loads in `/race` mode and quietly ignores in
-    standard DM/CA) **and** a companion `<NAME>.route` file in KTX `race/routes/<mapname>.route`
-    syntax.
+    `_layout.py`, where each node is `(x, y, floor_z[, yaw[, pitch]])`. By default
+    (`RACE_ROUTE_FORMAT = 'bsp'`), `_out.py` embeds KTX in-BSP entities (`race_route_start`
+    chained via `target` → `targetname` through `race_route_marker` nodes, which KTX loads in
+    `/race` mode and quietly ignores in standard DM/CA) and does **not** write a `.route` file.
+  - **Do not install both on KTX:** KTX loads routes embedded in the BSP *and*
+    `race/routes/<mapname>.route` without deduplicating, listing every route twice (and hitting
+    KTX's 20-route cap at 11 routes). Set `RACE_ROUTE_FORMAT = 'route'` when you want an external
+    `race/routes/<mapname>.route` file instead of embedded BSP entities (omits BSP route entities
+    and preserves non-zero start `pitch`), or `RACE_ROUTE_FORMAT = 'both'` only for inspection —
+    never ship both to the same KTX server.
   - **KTX limits & quirk:** KTX caps a map at **20 routes** (`MAX_ROUTES`) and **20 nodes per
     route** (`MAX_ROUTE_NODES`, counting start + checkpoints + finish), `timeout` in `1..999` s,
     `weapon_mode` in `('no', 'allowed', '2s')`, and `falsestart` in `('no', 'yes')`. Node origin
     Z is `floor_z + 24` (`VEC_HULL_MIN.z = -24`). Because KTX `src/g_spawn.c` maps
     `race_route_start_pitch` onto the same field offset as `race_route_start_yaw`, `_out.py`
-    deliberately omits `race_route_start_pitch` on BSP entities and preserves pitch in the
-    companion `.route` file.
+    deliberately omits `race_route_start_pitch` on BSP entities; use `RACE_ROUTE_FORMAT = 'route'`
+    when a route needs non-zero start pitch.
   - Use `reset_zone(r, z, dx, dy, dz, ang, height=48, fail_run=False)` for floor-covering fall-pit
     reset teleporters. Pass `fail_run=True` to set KTX `race_flags = 1`
     (`RACEFLAG_TOUCH_RACEFAIL`) so falling aborts the KTX run, or leave `fail_run=False` to
