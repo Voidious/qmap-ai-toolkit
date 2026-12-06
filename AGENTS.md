@@ -33,7 +33,8 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
   Quake 2 builds (`GAME=q2`), `template/build.sh` uses `ERICW_Q2` when set and falls back to
   `ERICW` otherwise, keeping Q1 and Q2 compiler lines separate while letting a single ericw-tools
   2.0 checkout work unchanged; it passes `-q2bsp`, `-path`, and `-nodefaultpaths` (no `baseq2`
-  install needed) and uses a `0..1` `-minlight` scale (`Q2_MINLIGHT`, default `0.04`). On
+  install needed) and uses a `0..1` `-minlight` scale (`Q2_MINLIGHT`, default `0.04`; in Q2 mode
+  `1.0` is roughly lightmap byte `128`, so `0.04` matches Q1's `5`). On
   Windows, run `build.sh` (and `numba`-dependent checks if `numba` is installed in WSL) from
   WSL/Linux.
 - **Optional playtest tools**: a QuakeWorld client (such as `ezQuake`) for visual inspection and

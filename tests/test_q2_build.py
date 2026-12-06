@@ -198,7 +198,13 @@ class TestQ2SmokeHarness(unittest.TestCase):
     def test_no_compiled_artifacts_left_in_q2smoke(self):
         maps_dir = Q2SMOKE_DIR / 'maps'
         files = sorted(p.name for p in maps_dir.iterdir())
-        self.assertEqual(files, ['smoke.map'], f'Unexpected generated files in {maps_dir}: {files}')
+        self.assertEqual(
+            files,
+            ['smoke.map'],
+            f'Unexpected generated files in {maps_dir}: {files} '
+            '(clean up smoke.bsp, smoke.prt, smoke.pts, smoke.texinfo.json, '
+            'smoke.content.json, and *.log per AGENTS.md)',
+        )
 
     def test_agents_md_records_ericw_q2_and_q2smoke(self):
         agents = (REPO_ROOT / 'AGENTS.md').read_text(encoding='utf-8')
