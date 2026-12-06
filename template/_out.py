@@ -1597,12 +1597,47 @@ def write_map(path):
     for (r, z, dx, dy, dz, speed, angles) in pushes:
         parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
                          box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
+    tele_meta = TELE_META if 'TELE_META' in globals() else {}
     for n, (r, z, dx, dy, dz, ang) in enumerate(teleports):
-        height = next((fixture['height'] for fixture in TELE_FIXTURES if fixture['index'] == n), 72)
-        parts.append(ent({'classname': 'trigger_teleport', 'target': f'tele{n}'},
-                         box(r[0], r[1], z, r[2], r[3], z + height, EDGE_TEX)))
+        meta = tele_meta.get(n) or tele_meta.get(str(n)) or {}
+        height = meta.get('height') or next((fixture['height'] for fixture in TELE_FIXTURES if fixture['index'] == n), 72)
+        tkv = {'classname': 'trigger_teleport', 'target': f'tele{n}'}
+        if meta.get('race_flags'):
+            tkv['race_flags'] = int(meta['race_flags'])
+        parts.append(ent(tkv, box(r[0], r[1], z, r[2], r[3], z + height, EDGE_TEX)))
         parts.append(ent({'classname': 'info_teleport_destination', 'targetname': f'tele{n}',
                           'origin': f'{dx} {dy} {dz + 32}', 'angle': ang}))
+    # KTX /race embedded route entities (ignored quietly when server is not in /race mode).
+    # Note: KTX g_spawn.c maps race_route_start_pitch to FOFS(race_route_start_yaw), so omit
+    # race_route_start_pitch here (pitch is preserved cleanly in the companion .route file).
+    w_codes = {'no': 1, 'allowed': 2, '2s': 3}
+    f_codes = {'no': 1, 'yes': 2}
+    for ridx, rt in enumerate(RACE_ROUTES if 'RACE_ROUTES' in globals() else []):
+        rnodes = rt['nodes']
+        if len(rnodes) < 2:
+            continue
+        sx, sy, sz, syaw = rnodes[0][:4]
+        parts.append(ent({
+            'classname': 'race_route_start',
+            'origin': f'{sx:g} {sy:g} {sz + 24:g}',
+            'race_route_name': rt['name'],
+            'race_route_description': rt.get('desc') or rt['name'],
+            'race_route_timeout': int(round(rt['timeout'])),
+            'race_route_weapon_mode': w_codes[rt['weapon_mode']],
+            'race_route_falsestart_mode': f_codes[rt['falsestart']],
+            'race_route_start_yaw': f'{syaw:g}',
+            'target': f'race_r{ridx}_n1',
+        }))
+        for k in range(1, len(rnodes)):
+            mx, my, mz = rnodes[k][:3]
+            mkv = {
+                'classname': 'race_route_marker',
+                'origin': f'{mx:g} {my:g} {mz + 24:g}',
+                'targetname': f'race_r{ridx}_n{k}',
+            }
+            if k < len(rnodes) - 1:
+                mkv['target'] = f'race_r{ridx}_n{k + 1}'
+            parts.append(ent(mkv))
     zmap = resolve_themes()
     for L in lights:
         x, y, z, v = L[:4]
@@ -1656,27 +1691,66 @@ def write_map(path):
     return len(bs)
 
 
+def write_route(path):
+    """Write a KTX race/routes/<mapname>.route file for all declared RACE_ROUTES."""
+    routes = RACE_ROUTES if 'RACE_ROUTES' in globals() else []
+    if not routes:
+        return 0
+    w_tok = {'no': 'raceWeaponNo', 'allowed': 'raceWeaponAllowed', '2s': 'raceWeapon2s'}
+    f_tok = {'no': 'raceFalseStartNo', 'yes': 'raceFalseStartYes'}
+    lines = []
+    for rt in routes:
+        rnodes = rt['nodes']
+        if len(rnodes) < 2:
+            continue
+        lines.append('race_route_add_start')
+        for pt in rnodes:
+            nx, ny, nz = pt[0], pt[1], pt[2]
+            yaw = pt[3] if len(pt) >= 4 else 0
+            pitch = pt[4] if len(pt) >= 5 else 0
+            lines.append(f'    race_add_route_node {nx:g} {ny:g} {nz + 24:g} {pitch:g} {yaw:g}')
+        rname = rt['name'].replace('"', "'")
+        rdesc = (rt.get('desc') or rt['name']).replace('"', "'")
+        lines.append('')
+        lines.append(f'    race_set_route_name "{rname}" "{rdesc}"')
+        lines.append(f'    race_set_route_timeout {rt["timeout"]:g}')
+        lines.append(f'    race_set_route_weapon_mode {w_tok[rt["weapon_mode"]]}')
+        lines.append(f'    race_set_route_falsestart_mode {f_tok[rt["falsestart"]]}')
+        lines.append('race_route_add_end')
+        lines.append('')
+    with open(path, 'w') as fh:
+        fh.write('\n'.join(lines))
+    return len(routes)
+
+
 def dump(path):
     pgroups = [PRISM_META[k].get('group') if 'PRISM_META' in globals() and k < len(PRISM_META) else None
                for k in range(len(PRISMS))]
-    json.dump({'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
-               'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
-               'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [], 'spawns': spawns, 'team_spawns': team_spawns, 'perches': perches, 'items': items, 'lights': lights, 'labels': labels,
-               'teleports': teleports, 'liquids': liquids, 'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
-               'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
-               'prism_groups': pgroups,
-               'sloped_ceils': SLOPED_CEILS if 'SLOPED_CEILS' in globals() else [],
-               'trusses': TRUSSES if 'TRUSSES' in globals() else [],
-               'buttresses': BUTTRESSES if 'BUTTRESSES' in globals() else [],
-               'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
-               'wall_grammar': WALL_GRAMMAR,
-               'zone_grammar': ZONE_GRAMMAR,
-               'zone_floor_warnings': zone_floor_warnings(),
-               'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}, open(path, 'w'))
+    tele_meta = {str(k): v for k, v in (TELE_META.items() if 'TELE_META' in globals() else ())}
+    with open(path, 'w') as fh:
+        json.dump({'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
+                   'mode': MODE if 'MODE' in globals() else 'arena',
+                   'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
+                   'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [], 'spawns': spawns, 'team_spawns': team_spawns, 'perches': perches, 'items': items, 'lights': lights, 'labels': labels,
+                   'teleports': teleports, 'tele_meta': tele_meta,
+                   'race_routes': RACE_ROUTES if 'RACE_ROUTES' in globals() else [],
+                   'liquids': liquids, 'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
+                   'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
+                   'prism_groups': pgroups,
+                   'sloped_ceils': SLOPED_CEILS if 'SLOPED_CEILS' in globals() else [],
+                   'trusses': TRUSSES if 'TRUSSES' in globals() else [],
+                   'buttresses': BUTTRESSES if 'BUTTRESSES' in globals() else [],
+                   'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
+                   'wall_grammar': WALL_GRAMMAR,
+                   'zone_grammar': ZONE_GRAMMAR,
+                   'zone_floor_warnings': zone_floor_warnings(),
+                   'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}, fh)
 
 
 if __name__ == '__main__':
     out = sys.argv[1] if len(sys.argv) > 1 else '.'
     n = write_map(f'{out}/{NAME}.map')
     dump(f'{out}/{NAME}.json')
-    print(f'{n} brushes, {len(lights)} lights, {len(spawns)} spawns, {len(items)} items')
+    n_routes = write_route(f'{out}/{NAME}.route')
+    rt_note = f', {n_routes} race route(s) -> {NAME}.route' if n_routes else ''
+    print(f'{n} brushes, {len(lights)} lights, {len(spawns)} spawns, {len(items)} items{rt_note}')

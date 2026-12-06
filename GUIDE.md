@@ -22,25 +22,26 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 
 ```
 template/               START HERE for a new map
-  _core.py              settings (name, symmetry, wall grammar, bounds, light scale), the grid,
+  _core.py              settings (name, mode, symmetry, wall grammar, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
-                        aligned slipgates/lifts/doors, off-grid inlays, team halves), texture mapping
+                        aligned slipgates/lifts/doors, reset_zone/race_route, off-grid inlays, team halves), texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items
-  _out.py               .map + .json writer: per-face texturing, wall-grammar presets (banded,
+  _out.py               .map + .json (+ KTX .route) writer: per-face texturing, wall-grammar presets (banded,
                         ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes, runtime movers,
-                        off-grid inlays, and 16-unit floor minlight skins
+                        KTX race_route_start/marker chains, off-grid inlays, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat)
-  build.sh              generator -> qbsp -> vis -> light -> check.py -> vprofile.py --check --targets
-  plan.py, views.py     top-down plan image; preview renders with brightness/contrast/shadow readouts
+  build.sh              generator -> qbsp (BSP2=1 for -bsp2) -> vis -> light -> check.py -> vprofile.py (--mode race when MODE=race)
+  plan.py, views.py     top-down plan image (with race route overlay); preview renders with brightness/contrast/shadow readouts
 qmap/                   shared tools - reuse or extend as needed
   check.py              reachability (walk / jump / swim / teleport / push, 32u hull steps),
                         liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures),
                         one-way traps, blind pockets, floating structural solids, spawn sightlines,
                         item placement, perches, stair walkability & diagonal-ramp continuity, 16-unit
                         slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
-                        runway/ledge clearances, ZONE_FLOOR notes
+                        runway/ledge clearances, ZONE_FLOOR notes, plus --mode race (directed start->finish
+                        route checks, momentum gaps, relaxed one-way traps, reset-teleporter validation)
   pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
                         with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
@@ -56,11 +57,11 @@ qmap/                   shared tools - reuse or extend as needed
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers, palette quantising
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
-  vprofile.py           compiled BSP29 player-hull check (--check: connectivity, traps, narrow
+  vprofile.py           compiled BSP29/BSP2/BSP2rmq player-hull check (--check: connectivity, traps, narrow
                         passages, blind pockets, item solid/slab-drop clearance, plus JSON-backed
-                        push-pad landing, blocked-stair & diag_ramp continuity checks), func_plat lifts
-                        & water swim edges, opt-in --rj routing & high-ground counterability,
-                        verticality & travel-distance profile (--targets)
+                        push-pad landing, blocked-stair & diag_ramp continuity checks), --mode race
+                        directed course & reset-teleporter checks, func_plat lifts & water swim edges,
+                        opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
   duelprofile.py, DUELPROFILE.md   compiled BSP29 duel spawn vulnerability (1,000u sound/LOS & RA/MH
@@ -780,6 +781,65 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
   (optimistic for button-locked doors) and triggered `func_plat` (`targetname`) or other moving
   brush entities are omitted.
 
+### Race map design & KTX `/race` workflow
+
+Race and jump maps are **directed `start → checkpoint → finish` movement courses**, not
+strongly-connected arenas. Set `MODE = 'race'` in `template/_core.py` (and `SYM = 'none'` unless
+building a parallel mirror course) so the build and check pipeline validates directed progression,
+intentional one-way drops, hazard resets, and clustered start spawns instead of rejecting them as
+arena traps or spawn sightlines.
+
+* **Dual-compatible target contract (KTX `/race` + standalone):**
+  - Call `race_route(name, nodes, desc=..., timeout=60, weapon_mode='no', falsestart='no')` in
+    `_layout.py`, where each node is `(x, y, floor_z[, yaw[, pitch]])`. `_out.py` automatically
+    writes **both** KTX in-BSP entities (`race_route_start` chained via `target` → `targetname`
+    through `race_route_marker` nodes, which KTX loads in `/race` mode and quietly ignores in
+    standard DM/CA) **and** a companion `<NAME>.route` file in KTX `race/routes/<mapname>.route`
+    syntax.
+  - **KTX limits & quirk:** KTX caps a map at **20 routes** (`MAX_ROUTES`) and **20 nodes per
+    route** (`MAX_ROUTE_NODES`, counting start + checkpoints + finish), `timeout` in `1..999` s,
+    `weapon_mode` in `('no', 'allowed', '2s')`, and `falsestart` in `('no', 'yes')`. Node origin
+    Z is `floor_z + 24` (`VEC_HULL_MIN.z = -24`). Because KTX `src/g_spawn.c` maps
+    `race_route_start_pitch` onto the same field offset as `race_route_start_yaw`, `_out.py`
+    deliberately omits `race_route_start_pitch` on BSP entities and preserves pitch in the
+    companion `.route` file.
+  - Use `reset_zone(r, z, dx, dy, dz, ang, height=48, fail_run=False)` for floor-covering fall-pit
+    reset teleporters. Pass `fail_run=True` to set KTX `race_flags = 1`
+    (`RACEFLAG_TOUCH_RACEFAIL`) so falling aborts the KTX run, or leave `fail_run=False` to
+    return players to a stage checkpoint without resetting the timer. Always leave `≥ 128u` of
+    clean runway ahead of reset destinations to absorb QuakeWorld's `300 u/s` teleport exit kick.
+* **QuakeWorld race geometry & pacing numbers:**
+  - **Speeds & gaps:** walk is `320 u/s`, pre-strafe/bunnyhop runs at `450–800+ u/s`, standing
+    jump is `44u`, plain running gaps clear `~128u`, and bhop gaps comfortably span `~160–256u+`
+    depending on approach runway and turn room. Give bhop runways `≥ 160–192u` overhead clearance
+    (and `≥ 256–320u` on jumppad/RJ arcs) so players never clip ceilings mid-arc.
+  - **Course readability & landmarks:** give each stage a distinct theme/colour zone, clear
+    directional sightline into the next jump or turn, forgiving reset pits (cover the *entire* pit
+    floor with `reset_zone` so no dry rim leaves a stuck player), and clustered start spawns
+    facing the opening runway.
+  - **Shallow water-skips:** a `16–32u` deep `*water*` basin lets racers bounce across the surface
+    while still allowing easy swim-out if they drop in.
+* **Verification (`--mode race`):**
+  - `check.py map.json --mode race [--race-max-gap 256]` and
+    `vprofile.py map.bsp --check --mode race [--race-max-gap 256] [--rj] [--route-file map.route]`
+    validate directed `start → checkpoint → finish` segment reachability (classifying each leg as
+    `walk`, `momentum-gap`, `rj`, or `UNREACHED`, with estimated times at `320 u/s` walk and
+    `550 u/s` bhop), reset-teleporter source/destination liveness, real-hull narrow passages,
+    push-pad landings, and stair/ramp continuity.
+  - **Directed-liveness trap check:** intentional one-way drops toward later stages pass; any
+    reachable floor (such as an unprotected pit or stuck ledge) that can reach **neither** the
+    finish **nor** a reset teleporter leading back onto the course still fails as `TRAP`. Race
+    route nodes and teleporter exits are registered as POIs so 1-exit start/finish rooms pass the
+    blind-pocket check while unintended empty side alcoves are still caught.
+  - Because static checks do not simulate full bhop air-accel or chained RJs, treat an `UNREACHED`
+    segment on an intentional chained-RJ or `> 256u` high-speed gap as a cue to verify in-client
+    (or raise `--race-max-gap` / add `--rj`); downstream stages are still seeded from route nodes
+    so narrow-passage and trap checks never skip the rest of the course.
+* **Long linear courses & BSP2:** classic BSP29 caps world coordinates at `±4096` (and clipnodes
+  at 32k). `check.py` notes whenever map bounds exceed `±4096`. Compile long courses with
+  `BSP2=1 bash build.sh` (`qbsp -bsp2`); `vprofile.py`, `render.py`, and `texcheck.py` all read
+  BSP29, BSP2, and BSP2rmq natively.
+
 **Reachable does not mean busy.** `python3 qmap/trafficprofile.py map.bsp --mode ca --png traffic.png`
 flags predicted dead wings and overloaded route hotspots on the player-hull graph. Use `tdm`
 for major-item demand, `ffa` for both spawn and item demand, or `ctf` for flag/base-exit demand;
@@ -1116,6 +1176,14 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **16-unit slots**: gaps a player can see but not fit into (a notch between a stub and a step).
 * **Items**: clear floor margin (QW servers drop items whose box starts in solid), not on a step
   edge, not on a spawn. **Perches** must need the hook (not reachable with a plain jump).
+* **Race mode (`--mode race`)**: for directed movement courses (`MODE = 'race'` in `_core.py`),
+  `check.py map.json --mode race` and `vprofile.py map.bsp --check --mode race [--race-max-gap 256] [--rj]`
+  replace mutual-spawn connectivity with directed `start → checkpoint → finish` segment checks
+  (from in-BSP `race_route_start`/`race_route_marker` entities, sibling `<map>.route`, or JSON
+  `race_routes`), allow clustered start spawns and intentional one-way drops while still catching
+  unprotected dead pits (`TRAP`) and broken reset teleporters, and exclude 1-exit start/finish
+  rooms from blind-pocket false positives. Use `BSP2=1 bash build.sh` when a long linear course
+  exceeds classic BSP29 `±4096` bounds (see section 3, *Race map design & KTX `/race` workflow*).
 * **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
   units and seconds at 320 u/s (real carriers in our demos) and 460 u/s (a solo hook run).
 * **CTF route independence & hook/walk travel** (`ctfprofile.py map.bsp --png-dir figs/`): on
