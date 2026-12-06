@@ -331,23 +331,23 @@ def _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, 
 
 
 @njit(cache=True)
-def _filter_los_lower_nodes(roots0, nplane, nchild, lcont, pn, pd, low_pts, rep_pts, max_r2):
+def _filter_los_lower_nodes(roots0, nplane, nchild, lcont, pn, pd, low_pts, rep_pts, max_r2, eye, body):
     """Return mask of lower nodes with eye<->body hull-0 LOS to at least one platform representative."""
     M = len(low_pts)
     K = len(rep_pts)
     keep = np.zeros(M, np.bool_)
     for i in range(M):
         lx, ly, lz = low_pts[i, 0], low_pts[i, 1], low_pts[i, 2]
-        lez = lz + EYE
-        lbz = lz + BODY
+        lez = lz + eye
+        lbz = lz + body
         for j in range(K):
             px, py, pz = rep_pts[j, 0], rep_pts[j, 1], rep_pts[j, 2]
             dx = px - lx
             dy = py - ly
             if dx * dx + dy * dy > max_r2:
                 continue
-            if (_los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, lx, ly, lez, px, py, pz + BODY)
-                    or _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, px, py, pz + EYE, lx, ly, lbz)):
+            if (_los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, lx, ly, lez, px, py, pz + body)
+                    or _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, px, py, pz + eye, lx, ly, lbz)):
                 keep[i] = True
                 break
     return keep
@@ -623,12 +623,12 @@ def _climb_headroom1(roots, cplane, cchild, pn, pd, x, y, z0, max_climb):
 
 
 @njit(cache=True)
-def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroom):
+def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroom, hull_z, gravity):
     """Check hull-1 ceiling & obstacle clearance for a rocket jump from (x1,y1,f1) to (x2,y2,f2).
     Tries Path A (steep vertical rise in takeoff column then clear ledge step-over) and falls back
-    to Path B (6-segment ballistic parabola under GRAVITY) for outward-arcing launches under lips."""
-    z_start = f1 + HULL_Z + 0.5
-    z_end = f2 + HULL_Z + 0.5
+    to Path B (6-segment ballistic parabola under gravity) for outward-arcing launches under lips."""
+    z_start = f1 + hull_z + 0.5
+    z_end = f2 + hull_z + 0.5
     z_apex = z_end + 4.0
     if headroom >= (z_apex - z_start):
         if (_trace_clear1(roots, cplane, cchild, pn, pd, x1, y1, z_apex, x2, y2, z_apex)
@@ -638,10 +638,10 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
     dz_dn = z_apex - z_end
     if dz_up <= 0.0:
         return False
-    t_up = math.sqrt(2.0 * dz_up / GRAVITY)
-    t_dn = math.sqrt(2.0 * dz_dn / GRAVITY)
+    t_up = math.sqrt(2.0 * dz_up / gravity)
+    t_dn = math.sqrt(2.0 * dz_dn / gravity)
     total_t = t_up + t_dn
-    vz0 = GRAVITY * t_up
+    vz0 = gravity * t_up
     px, py, pz = x1, y1, z_start
     nseg = 6
     for seg in range(1, nseg + 1):
@@ -649,7 +649,7 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
         t = s * total_t
         qx = x1 + (x2 - x1) * s
         qy = y1 + (y2 - y1) * s
-        qz = z_start + vz0 * t - 0.5 * GRAVITY * t * t
+        qz = z_start + vz0 * t - 0.5 * gravity * t * t
         if not _trace_clear1(roots, cplane, cchild, pn, pd, px, py, pz, qx, qy, qz):
             return False
         px, py, pz = qx, qy, qz
@@ -660,20 +660,21 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
 def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
                           node_i, node_j, node_f, x0, y0, nx, ny,
                           col_start, col_count, col_nodes,
-                          rj_max_z, rj_max_horiz, rj_time_cost, rj_health_cost, rj_health_weight):
+                          rj_max_z, rj_max_horiz, rj_time_cost, rj_health_cost, rj_health_weight,
+                          hull_z, jump, gravity, walk_speed):
     """Build hull-1 ceiling-checked rocket-jump climb edges, keeping the minimum-cost feasible
     landing per (16 angular sectors x 8 relative 32u height bands) around each launch node."""
     N = len(node_i)
     r_cells = int(math.ceil(rj_max_horiz / 16.0))
     max_h2 = rj_max_horiz * rj_max_horiz
-    fixed_penalty = rj_time_cost * WALK_SPEED + rj_health_cost * rj_health_weight
+    fixed_penalty = rj_time_cost * walk_speed + rj_health_cost * rj_health_weight
 
     # Precompute takeoff headroom once per node
     headroom = np.empty(N, np.float64)
     for u in range(N):
         ux = x0 + node_i[u] * 16.0 + 8.0
         uy = y0 + node_j[u] * 16.0 + 8.0
-        headroom[u] = _climb_headroom1(roots, cplane, cchild, pn, pd, ux, uy, node_f[u] + HULL_Z + 0.5, rj_max_z + 16.0)
+        headroom[u] = _climb_headroom1(roots, cplane, cchild, pn, pd, ux, uy, node_f[u] + hull_z + 0.5, rj_max_z + 16.0)
 
     # Offsets sorted by squared distance ascending so closest feasible targets prune distant traces
     max_off = (2 * r_cells + 1) * (2 * r_cells + 1)
@@ -742,20 +743,20 @@ def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
             for k in range(start, start + cnt):
                 v = col_nodes[k]
                 dz = node_f[v] - uf
-                if dz <= JUMP or dz > rj_max_z:
+                if dz <= jump or dz > rj_max_z:
                     continue
-                band = int((dz - JUMP) / 32.0)
+                band = int((dz - jump) / 32.0)
                 if band < 0:
                     band = 0
                 elif band > 7:
                     band = 7
-                t_up = math.sqrt(2.0 * (dz + 4.0) / GRAVITY)
-                t_dn = math.sqrt(2.0 * 4.0 / GRAVITY)
-                flight = (t_up + t_dn) * WALK_SPEED
+                t_up = math.sqrt(2.0 * (dz + 4.0) / gravity)
+                t_dn = math.sqrt(2.0 * 4.0 / gravity)
+                flight = (t_up + t_dn) * walk_speed
                 cost = (horiz if horiz > flight else flight) + fixed_penalty
                 if cost >= best_cost[sec, band]:
                     continue
-                if _rj_arc_clear(roots, cplane, cchild, pn, pd, ux, uy, uf, vx, vy, node_f[v], hr):
+                if _rj_arc_clear(roots, cplane, cchild, pn, pd, ux, uy, uf, vx, vy, node_f[v], hr, hull_z, gravity):
                     best_cost[sec, band] = cost
                     best_node[sec, band] = v
                     any_found = True
@@ -770,11 +771,11 @@ def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
 
 
 @njit(cache=True)
-def _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, maxd):
+def _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, maxd, hull_z, step):
     """Trace horizontally along (dx, dy) in player hull 1 from floor f, stepping over
-    walkable steps <= STEP (18u) so stair treads do not read as walls."""
+    walkable steps <= step so stair treads do not read as walls."""
     z_base = f + 25.0
-    z_step = f + HULL_Z + STEP + 0.5
+    z_step = f + hull_z + step + 0.5
     cur_d = 0.0
     z_cur = z_base
     for _ in range(4):
@@ -812,7 +813,7 @@ def _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, maxd):
 
 
 @njit(cache=True)
-def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
+def _scan_passages_numba(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare, hull_z, step, hull_half):
     """Probe 8 opposing ray pairs per reachable player-hull node to find pinches where the
     32x32 player fits with < max_spare lateral clearance between two opposing vertical solids."""
     M = len(xs)
@@ -841,7 +842,7 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
         found = False
         for a in range(8):
             dx, dy = dirs[a, 0], dirs[a, 1]
-            hit1, d1, n1x, n1y, n1z, p1 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, max_spare)
+            hit1, d1, n1x, n1y, n1z, p1 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, max_spare, hull_z, step)
             if not hit1 or d1 >= max_spare:
                 continue
             if abs(n1z) >= 0.7:
@@ -849,7 +850,7 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
             c1 = -(n1x * dx + n1y * dy)
             if c1 < 0.5:
                 continue
-            hit2, d2, n2x, n2y, n2z, p2 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, -dx, -dy, max_spare - d1)
+            hit2, d2, n2x, n2y, n2z, p2 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, -dx, -dy, max_spare - d1, hull_z, step)
             if not hit2:
                 continue
             tot = d1 + d2
@@ -862,8 +863,8 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
                 continue
             if n1x * n2x + n1y * n2y > -0.5:
                 continue
-            e1 = 16.0 * (abs(n1x) + abs(n1y))
-            e2 = 16.0 * (abs(n2x) + abs(n2y))
+            e1 = hull_half * (abs(n1x) + abs(n1y))
+            e2 = hull_half * (abs(n2x) + abs(n2y))
             h1x = x + dx * d1 - n1x * e1
             h1y = y + dy * d1 - n1y * e1
             h2x = x - dx * d2 - n2x * e2
@@ -886,6 +887,17 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
             out_n1.append(best_n1)
             out_n2.append(best_n2)
     return out_idx, out_spare, out_phys, out_h1, out_h2, out_n1, out_n2
+
+
+def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare,
+                   hull_z=None, step=None, hull_half=None):
+    """Python wrapper forwarding live game-physics values into the cached numba kernel."""
+    return _scan_passages_numba(
+        roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare,
+        float(HULL_Z) if hull_z is None else float(hull_z),
+        float(STEP) if step is None else float(step),
+        float(HULL_HALF) if hull_half is None else float(hull_half),
+    )
 
 
 def _format_normal(nx, ny):
@@ -1662,6 +1674,7 @@ def build_rj_graph(G, *, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_
         col_start, col_count, col_nodes,
         float(rj_max_z), float(rj_max_horiz),
         float(rj_time_cost), float(rj_health_cost), float(rj_health_weight),
+        float(HULL_Z), float(JUMP), float(GRAVITY), float(WALK_SPEED),
     )
 
     rj_edges = []
@@ -1875,7 +1888,7 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
         # Restrict lower ground to nodes with hull-0 eye<->body LOS to the platform
         keep = _filter_los_lower_nodes(
             G['roots0'], B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-            all_pts[cand_idx], rep_pts, max_los_r2,
+            all_pts[cand_idx], rep_pts, max_los_r2, float(EYE), float(BODY),
         )
         lower_nodes = reach_all[cand_idx[keep]]
         if len(lower_nodes) < min_lower_cells:
@@ -2707,7 +2720,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             rys = np.array([y0 + nodes[n][1] * C + 8 for n in reach_ids], np.float64)
             rfs = np.array([nodes[n][2] for n in reach_ids], np.float64)
             pidx, pspare, pphys, ph1, ph2, pn1, pn2 = _scan_passages(
-                roots, B.cplane, B.cchild, B.pn, B.pd, rxs, rys, rfs, max_spare
+                roots, B.cplane, B.cchild, B.pn, B.pd, rxs, rys, rfs, max_spare,
+                HULL_Z, float(STEP), HULL_HALF,
             )
             cmap = {}
             for k in range(len(pidx)):

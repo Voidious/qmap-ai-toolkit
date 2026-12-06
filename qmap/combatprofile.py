@@ -60,14 +60,14 @@ _los_multi_exact = vprofile._los_multi_exact
 
 @njit(parallel=True, cache=True)
 def _rep_overlook_power(roots0, nplane, nchild, lcont, pn, pd,
-                        rep_pts, rep_w, overlook_range, overlook_dz):
+                        rep_pts, rep_w, overlook_range, overlook_dz, eye, body):
     """Weighted floor area each observer representative can shoot down at (>= overlook_dz below)."""
     M = len(rep_pts)
     power = np.zeros(M, np.float64)
     r2 = overlook_range * overlook_range
     for j in prange(M):
         jx, jy, jz = rep_pts[j, 0], rep_pts[j, 1], rep_pts[j, 2]
-        jez = jz + EYE
+        jez = jz + eye
         acc = 0.0
         for k in range(M):
             if k == j:
@@ -80,7 +80,7 @@ def _rep_overlook_power(roots0, nplane, nchild, lcont, pn, pd,
             if dx * dx + dy * dy > r2:
                 continue
             if _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd,
-                                jx, jy, jez, rep_pts[k, 0], rep_pts[k, 1], kz + BODY):
+                                jx, jy, jez, rep_pts[k, 0], rep_pts[k, 1], kz + body):
                 acc += rep_w[k]
         power[j] = acc
     return power
@@ -89,7 +89,7 @@ def _rep_overlook_power(roots0, nplane, nchild, lcont, pn, pd,
 @njit(parallel=True, cache=True)
 def _compute_visibility_metrics(roots0, nplane, nchild, lcont, pn, pd,
                                 pts, rep_pts, rep_w, rep_node_idx, rep_power,
-                                overlook_range, max_sightline, overlook_dz):
+                                overlook_range, max_sightline, overlook_dz, eye, body):
     """Per-cell 3D sightlines, exposure, overlook counts, dominant overlooker, and obs_sees matrix."""
     N = len(pts)
     M = len(rep_pts)
@@ -110,8 +110,8 @@ def _compute_visibility_metrics(roots0, nplane, nchild, lcont, pn, pd,
 
     for i in prange(N):
         ix, iy, iz = pts[i, 0], pts[i, 1], pts[i, 2]
-        iez = iz + EYE
-        ibz = iz + BODY
+        iez = iz + eye
+        ibz = iz + body
 
         best_d3 = 0.0
         best_d2 = 0.0
@@ -135,9 +135,9 @@ def _compute_visibility_metrics(roots0, nplane, nchild, lcont, pn, pd,
             if d3_sq > r_max2:
                 if (not capped_i) or (d3_sq > best_d3 * best_d3):
                     if (_los_multi_exact(roots0, nplane, nchild, lcont, pn, pd,
-                                         jx, jy, jz + EYE, ix, iy, ibz)
+                                         jx, jy, jz + eye, ix, iy, ibz)
                             or _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd,
-                                                ix, iy, iez, jx, jy, jz + BODY)):
+                                                ix, iy, iez, jx, jy, jz + body)):
                         best_d3 = math.sqrt(d3_sq)
                         best_d2 = math.sqrt(d2_sq)
                         best_dz = dz
@@ -151,7 +151,7 @@ def _compute_visibility_metrics(roots0, nplane, nchild, lcont, pn, pd,
                 continue
 
             j_sees_i = _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd,
-                                        jx, jy, jz + EYE, ix, iy, ibz)
+                                        jx, jy, jz + eye, ix, iy, ibz)
             if j_sees_i:
                 obs_sees[j, i] = 1
                 exp_acc += rep_w[j]
@@ -173,7 +173,7 @@ def _compute_visibility_metrics(roots0, nplane, nchild, lcont, pn, pd,
             need_rev_sl = (not j_sees_i) and (d3_sq > best_d3 * best_d3)
             if need_rev_ov or need_rev_sl:
                 i_sees_j = _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd,
-                                            ix, iy, iez, jx, jy, jz + BODY)
+                                            ix, iy, iez, jx, jy, jz + body)
                 if i_sees_j:
                     if need_rev_ov:
                         ov_acc += rep_w[j]
@@ -739,6 +739,7 @@ def combat_profile(path, name=None, *,
     rep_power = _rep_overlook_power(
         roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
         rep_pts, rep_w, float(overlook_range), float(overlook_dz),
+        float(EYE), float(BODY),
     )
 
     # 2. Full N x M 3D visibility pass
@@ -747,6 +748,7 @@ def combat_profile(path, name=None, *,
         roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
         pts, rep_pts, rep_w, rep_node_idx, rep_power,
         float(overlook_range), float(max_sightline), float(overlook_dz),
+        float(EYE), float(BODY),
     )
     max_sl_3d = np.minimum(max_sl_3d_raw, float(max_sightline))
     sightline_capped_cells = int(sl_capped.sum())

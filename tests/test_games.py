@@ -5,6 +5,7 @@ Self-contained: requires no ericw-tools binaries, no external BSPs, and no netwo
 Run from the repository root:
     python3 -m unittest tests/test_games.py -v
 """
+import ast
 import os
 import pathlib
 import subprocess
@@ -361,6 +362,58 @@ class TestAnalyzerParityAndDocs(unittest.TestCase):
         itemprofile.apply_moves(inv, {'H101': (128.0, 256.0, 0.0)}, game=games.Q2)
         self.assertEqual(by_cls['item_health']['origin'], [128.0, 256.0, 16.0])
         self.assertEqual(by_cls['item_health']['center_xy'], [128.0, 256.0])
+
+    @unittest.skipUnless(HAS_NUMBA, 'numba not installed')
+    def test_cached_numba_kernels_do_not_bake_games_constants(self):
+        import numpy as np
+        import vprofile
+
+        game_globals = {
+            'STEP', 'JUMP', 'EYE', 'BODY', 'HULL_Z', 'HULL_TOP', 'HULL_HALF',
+            'HEAD', 'WALK_SPEED', 'GRAVITY', 'MAX_VELOCITY', 'PUSH_DEFAULT_SPEED',
+        }
+        for fname in ('vprofile.py', 'combatprofile.py'):
+            tree = ast.parse((QMAP_DIR / fname).read_text(encoding='utf-8'))
+            for node in tree.body:
+                if not isinstance(node, ast.FunctionDef):
+                    continue
+                is_njit = any(
+                    (isinstance(d, ast.Name) and d.id == 'njit')
+                    or (isinstance(d, ast.Call) and isinstance(d.func, ast.Name) and d.func.id == 'njit')
+                    for d in node.decorator_list
+                )
+                if not is_njit:
+                    continue
+                leaked = sorted({
+                    n.id for n in ast.walk(node)
+                    if isinstance(n, ast.Name) and n.id in game_globals
+                })
+                self.assertEqual(
+                    leaked, [],
+                    f'{fname}:{node.lineno} @njit {node.name} closes over games.py globals {leaked}',
+                )
+
+        # Runtime check: a 40u step wall at x=16 blocks at step=18 but is stepped over at step=60
+        # using the exact same compiled/cached _trace_wall1 kernel.
+        # Solid block occupies x >= 16 AND z <= 64 (hull-1 ceiling of a 40u step above floor f=0).
+        pn = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        pd = np.array([16.0, 64.0], dtype=np.float64)
+        # Clipnode 0: x >= 16 (front=child 0 -> node 1; back=child 1 -> empty -1)
+        # Clipnode 1: z >= 64 (front=child 0 -> empty -1; back=child 1 -> solid -2)
+        cplane = np.array([0, 1], dtype=np.int32)
+        cchild = np.array([[1, -1], [-1, -2]], dtype=np.int32)
+        roots = np.array([0], dtype=np.int64)
+
+        hit18, d18, _, _, _, _ = vprofile._trace_wall1(
+            roots, cplane, cchild, pn, pd, 0.0, 0.0, 0.0, 1.0, 0.0, 64.0, 24.0, 18.0
+        )
+        hit60, d60, _, _, _, _ = vprofile._trace_wall1(
+            roots, cplane, cchild, pn, pd, 0.0, 0.0, 0.0, 1.0, 0.0, 64.0, 24.0, 60.0
+        )
+        self.assertTrue(hit18)
+        self.assertAlmostEqual(d18, 16.0, delta=0.2)
+        self.assertFalse(hit60)
+        self.assertAlmostEqual(d60, 64.0, delta=0.2)
 
     def test_items_md_documents_q2_respawn_table_and_sources(self):
         text = (QMAP_DIR / 'ITEMS.md').read_text(encoding='utf-8')
