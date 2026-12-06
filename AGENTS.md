@@ -81,6 +81,13 @@ export ERICW_Q2=/path/to/ericw-tools/build   # optional if ERICW already points 
 GAME=q2 bash template/build.sh template/q2smoke/maps/smoke.map
 ```
 
+To generate Q2 blockout or themed textures directly as 24-bit RGB PNGs + `.wal_json` sidecars
+(no `fsq.py`, no `makewad.py`, no `wad_args.txt`):
+
+```bash
+python3 template/texgen_blockout.py textures/bktex --game q2
+```
+
 Clean up the generated files under `template/q2smoke/maps/` afterwards (`smoke.bsp`, `smoke.prt`,
 `smoke.pts`, `smoke.texinfo.json`, `smoke.content.json`, `*.log`).
 
@@ -126,12 +133,19 @@ surrounding file and keep diffs clean and scoped.
   Keep the `if globals().get('__name__') in ('__main__', None):` block and
   `globals().update(_res['env'])` intact -- `test_exec_compat_for_contact_sightlines_and_routes`
   guards this.
-- **Zero third-party or id Software assets**: never commit third-party or id Software `.bsp`
-  files, `.wad` files, textures, or map sources. All textures are synthesized procedurally from
-  code and quantized to `qmap/quake_palette.lmp` (LibreQuake, BSD-3-Clause; keep
-  `qmap/quake_palette.LICENSE.txt`). Reference benchmarks in `gallery/profiles/`,
-  `gallery/items/`, and `gallery/traffic/` store aggregate measurement JSON/tables only -- never redistribute reference
-  BSPs.
+- **Zero third-party or id Software assets**: never commit third-party or id Software `.bsp`,
+  `.wad`, `.wal`, `.pak`, palette (`colormap.pcx`), texture, or map files. All textures are
+  synthesized procedurally from code:
+  - **Quake 1 / QuakeWorld**: quantized to `qmap/quake_palette.lmp` (LibreQuake, BSD-3-Clause;
+    keep `qmap/quake_palette.LICENSE.txt`) and packed into a WAD2 via `qmap/makewad.py`.
+  - **Quake 2**: written directly as unquantized 24-bit RGB `.png` files paired with `.wal_json`
+    sidecars under `textures/<set>/` (`qmap/q2tex.py`, `--game q2` / `GAME=q2`) — no palette
+    file, no `.wal`, no `.pak`, and no `baseq2` install (`fsq.py` and `makewad.py` are not
+    involved; `ericw-tools` compiles PNG + `.wal_json` with `-path <dir> -nodefaultpaths` and
+    Q2PRO / Yamagi load the `.png` directly when no `.wal` exists).
+
+  Reference benchmarks in `gallery/profiles/`, `gallery/items/`, and `gallery/traffic/` store
+  aggregate measurement JSON/tables only -- never redistribute reference BSPs.
 - **Keep `examples/` reproducible**: `examples/ca_lyceum`, `examples/ctf_circuit`,
   `examples/ctf_strata`, and `examples/ctf_bastion` are frozen reference snapshots that rebuild
   cleanly (with byte-identical `.map` output) from this repo. Do not edit `examples/` when
@@ -166,7 +180,7 @@ surrounding file and keep diffs clean and scoped.
 | `_layout.py` | Demo room layout exercising axial and non-box primitives across all symmetry modes (replaced per map). |
 | `_itemh.py`, `_items.py` | Pickup placement helper and item list. |
 | `_out.py` | `.map` + `.json` writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`, `fortress`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers and aligned non-solid slipgate fixtures, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
-| `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks. |
+| `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks (`--game q1` WAD PNGs + `wad_args.txt`; `--game q2` 24-bit RGB PNGs + `.wal_json` sidecars covering walls, floors, sky, lights, `MIST`, liquids, `PLAYERCLIP`, and sidecar-linked animations). |
 | `build.sh` | Concatenates `_core.._out` -> `gen_map.py` (or compiles an explicit `.map` arg / `BUILD_MAP=`) -> `qbsp` -> `vis` -> `light` -> `check.py` -> `vprofile.py --check --targets` (plus optional `TEXCHECK=1` `texcheck.py` lint). Accepts `GAME=q1` (default) or `GAME=q2` (`ERICW_Q2` fallback to `ERICW`, `-q2bsp -path ... -nodefaultpaths`, `0..1` `-minlight`, and skips checks that do not support Q2 yet). |
 | `q2smoke/` | Hand-written one-room Q2 smoke harness (`maps/smoke.map`, procedural 24-bit PNGs + `.wal_json` sidecars under `textures/bktex/`, and `gen_textures.py` with zero id assets) covering `IBSP` v38 compile, `info_player_start` + `info_player_deathmatch`, `SURF_LIGHT`, `SURF_SKY`, non-solid `CONTENTS_MIST`, and 1:1 scale on a non-square 128x32 PNG. |
 | `plan.py`, `views.py` | Top-down multi-level floor plan and software-rendered preview sheet with ezQuake brightness, dynamic-range, and floor-shadow diagnostics. |
@@ -193,7 +207,8 @@ surrounding file and keep diffs clean and scoped.
 | `section.py`, `iso.py` | Vertical slice diagrams and multi-height isometric cutaways from generator JSON. |
 | `makewad.py` | Packs palette-quantized PNGs (including `_fbr` fullbrights) into a Quake WAD2 using `quake_palette.lmp`. |
 | `fsq.py` | 3x3-tiled serpentine Floyd-Steinberg error-diffusion quantizer over Quake palette subsets. |
-| `texgen.py`, `texgen_cistern.py`, `texgen_runic.py` | Reusable procedural texture generators and palette quantization helpers. |
+| `q2tex.py` | Quake 2 24-bit RGB PNG + `.wal_json` sidecar writer, surface-role presets (`solid_wall`, `floor`, `sky`, `light`, `mist`, `liquid`/`water`/`lava`/`slime`, `player_clip`), `textures/`-relative `.map` texture naming (`<set>/<name>`), and sidecar `"animation"` chain writer (no palette, no `.wal`, no `fsq.py`/`makewad.py`). |
+| `texgen.py`, `texgen_cistern.py`, `texgen_runic.py` | Reusable procedural texture generators (`--game q1` palette-quantized PNGs; `--game q2` unquantized 24-bit RGB PNGs + `.wal_json` sidecars) and palette quantization helpers. |
 | `strip_ill.py` | Legacy helper for stripping illusionary entities from `.map` files. |
 
 ### `demos/` -- QuakeWorld MVD analysis
@@ -269,6 +284,11 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   non-square PNG) and stubbed `template/build.sh` plumbing (`GAME=q2`, `ERICW_Q2`/`ERICW`
   selection, `-q2bsp`/`-path`/`-nodefaultpaths`, `0..1` `-minlight` validation, clear Q2 skip
   messages, and unchanged Q1 defaults).
+- `tests/test_q2tex.py` -- `qmap/q2tex.py` presets, `.wal_json` schema/validation, `textures/`-relative
+  `.map` naming, sidecar `"animation"` chains (rejecting Q1 `+0..+9` prefixes), unquantized 24-bit
+  RGB PNG output across `texgen_blockout.py` and `qmap/texgen*.py` in Q2 mode without touching
+  `quake_palette.lmp`/`fsq.py`/`makewad.py`, `template/_core.py` Q2 texture mapping, and
+  `AGENTS.md` zero-id-assets Q2 documentation.
 - `tests/test_version.py` -- `VERSION` SemVer format, `CHANGES.md` heading alignment, absence of
   hardcoded version numbers or `qmap-toolkit` in doc titles and `template/` banners, and
   `README.md` local link/anchor validation.
