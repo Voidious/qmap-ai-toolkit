@@ -1,6 +1,6 @@
 """Self-contained tests for race map support (CDEFG-52):
 - template/ race primitives (race_route, reset_zone, KTX .route & BSP entity emission)
-- qmap/check.py --mode race (directed routes, momentum gaps, relaxed traps, reset teles, POIs, BSP29 bounds)
+- qmap/check.py --mode race (directed routes, momentum gaps, relaxed traps, reset teles, POIs, QW +/-4096 bounds)
 - BSP2 & BSP2rmq parsing in qmap/vprofile.py, qmap/render.py, and qmap/texcheck.py
 - qmap/vprofile.py --check --mode race (numba-gated synthetic BSP29 & BSP2 courses)
 
@@ -427,7 +427,7 @@ class TestCheckRaceMode(unittest.TestCase):
         d = _build_race_grid(with_reset=True)
         res = check.check_map(d, quiet=True, mode='race')
         self.assertEqual(res['mode'], 'race')
-        self.assertFalse(res['bsp29_bounds_exceeded'])
+        self.assertFalse(res['qw_coord_bounds_exceeded'])
         self.assertEqual(res['problems'], [])
         self.assertEqual(res['race_problems'], [])
         self.assertEqual(res['traps'], [])
@@ -468,14 +468,15 @@ class TestCheckRaceMode(unittest.TestCase):
         res = check.check_map(d, quiet=True, mode='race')
         self.assertTrue(any('cannot reach course finish' in msg for msg in res['race_problems']))
 
-    def test_bsp29_bounds_warning_triggered_over_4096(self):
+    def test_qw_coord_bounds_warning_triggered_over_4096(self):
         d = _build_race_grid(with_reset=True, xmin=-4608, xmax=1536)
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             res = check.check_map(d, quiet=False, mode='race')
-        self.assertTrue(res['bsp29_bounds_exceeded'])
-        self.assertIn('BSP29', buf.getvalue())
-        self.assertIn('BSP2=1', buf.getvalue())
+        self.assertTrue(res['qw_coord_bounds_exceeded'])
+        self.assertIn('sv_bigcoords 1', buf.getvalue())
+        self.assertIn('+/-4096', buf.getvalue())
+        self.assertNotIn('BSP2=1', buf.getvalue())
 
     def test_invalid_mode_raises(self):
         d = _build_race_grid()

@@ -11,7 +11,7 @@
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure and gate backing walls, and teleporter landings, exit runways and ledge-drop margins
-- race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and BSP29 +/-4096 bounds notices
+- race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
 """
 import heapq
 import itertools
@@ -24,7 +24,7 @@ STEP, HEAD = 18, 56
 DEFAULT_MIN_PRISM_SEP = 64
 VALID_MODES = ('arena', 'race')
 DEFAULT_RACE_MAX_GAP = 256         # horizontal bhop/pre-strafe gap allowance in --mode race
-BSP29_COORD_LIMIT = 4096           # classic BSP29 +/-4096 world coordinate limit
+QW_COORD_LIMIT = 4096              # standard QuakeWorld 16-bit (1/8u) network coordinate limit (+/-4096)
 KTX_MAX_ROUTES = 20                # KTX MAX_ROUTES (include/g_consts.h)
 KTX_MAX_ROUTE_NODES = 20           # KTX MAX_ROUTE_NODES (start + checkpoints + finish)
 KTX_WEAPON_MODES = ('no', 'allowed', '2s')
@@ -1066,7 +1066,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
     C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
     XMAX, YMAX = XMIN + NX * C, YMIN + NY * C
-    bsp29_bounds_exceeded = max(abs(XMIN), abs(XMAX), abs(YMIN), abs(YMAX), abs(BOT), abs(TOP)) > BSP29_COORD_LIMIT
+    qw_coord_bounds_exceeded = max(abs(XMIN), abs(XMAX), abs(YMIN), abs(YMAX), abs(BOT), abs(TOP)) > QW_COORD_LIMIT
     cols = d['cols']
     AIR = build_air(cols, NX, NY, BOT, TOP)
 
@@ -1074,8 +1074,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         if not quiet:
             print(*args, **kw)
 
-    if bsp29_bounds_exceeded:
-        out(f'note: map bounds x={XMIN}..{XMAX}, y={YMIN}..{YMAX}, z={BOT}..{TOP} exceed classic BSP29 +/-{BSP29_COORD_LIMIT} limit; compile with qbsp -bsp2 (BSP2=1)')
+    if qw_coord_bounds_exceeded:
+        out(f'note: map bounds x={XMIN}..{XMAX}, y={YMIN}..{YMAX}, z={BOT}..{TOP} exceed standard QuakeWorld +/-{QW_COORD_LIMIT} network coordinate limit (requires sv_bigcoords 1 on mvdsv and float-coord clients; stay within +/-{QW_COORD_LIMIT} for default servers)')
 
     def solid_at(x, y, z):
         i, j = int((x - XMIN) // C), int((y - YMIN) // C)
@@ -2066,7 +2066,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
     return dict(
         mode=mode,
-        bsp29_bounds_exceeded=bsp29_bounds_exceeded,
+        qw_coord_bounds_exceeded=qw_coord_bounds_exceeded,
         race_routes=race_route_reports,
         race_problems=race_problems,
         mechanics=mechanics_bad,

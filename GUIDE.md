@@ -840,10 +840,16 @@ arena traps or spawn sightlines.
     segment on an intentional chained-RJ or `> 256u` high-speed gap as a cue to verify in-client
     (or raise `--race-max-gap` / add `--rj`); downstream stages are still seeded from route nodes
     so narrow-passage and trap checks never skip the rest of the course.
-* **Long linear courses & BSP2:** classic BSP29 caps world coordinates at `±4096` (and clipnodes
-  at 32k). `check.py` notes whenever map bounds exceed `±4096`. Compile long courses with
-  `BSP2=1 bash build.sh` (`qbsp -bsp2`); `vprofile.py`, `render.py`, and `texcheck.py` all read
-  BSP29, BSP2, and BSP2rmq natively.
+* **Long courses, `±4096` coordinates & BSP2:**
+  - Standard QuakeWorld network coordinates are 16-bit (`1/8` unit), capping playable world
+    coordinates at **`±4096`** regardless of BSP format. Prefer keeping courses inside `±4096`
+    (using foldbacks, vertical stacking, or teleporter-linked stages); extending past `±4096`
+    requires `sv_bigcoords 1` on `mvdsv` and clients with float-coordinate support. `check.py`
+    prints a note whenever map bounds exceed `±4096`.
+  - **BSP2 (`BSP2=1 bash build.sh`, `qbsp -bsp2`)** lifts BSP29's structural table limits (32k
+    clipnodes, 64k faces/edges/vertices/nodes) for large or geometry-heavy maps — it does *not*
+    lift QuakeWorld's `±4096` network coordinate limit. `vprofile.py`, `render.py`, and
+    `texcheck.py` all read BSP29, BSP2, and BSP2rmq natively.
 
 **Reachable does not mean busy.** `python3 qmap/trafficprofile.py map.bsp --mode ca --png traffic.png`
 flags predicted dead wings and overloaded route hotspots on the player-hull graph. Use `tdm`
@@ -1187,8 +1193,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   (from in-BSP `race_route_start`/`race_route_marker` entities, sibling `<map>.route`, or JSON
   `race_routes`), allow clustered start spawns and intentional one-way drops while still catching
   unprotected dead pits (`TRAP`) and broken reset teleporters, and exclude 1-exit start/finish
-  rooms from blind-pocket false positives. Use `BSP2=1 bash build.sh` when a long linear course
-  exceeds classic BSP29 `±4096` bounds (see section 3, *Race map design & KTX `/race` workflow*).
+  rooms from blind-pocket false positives. Stay within `±4096` world coordinates for default
+  QuakeWorld servers (larger extents require `sv_bigcoords 1`), and use `BSP2=1 bash build.sh`
+  when a large map hits BSP29 clipnode or geometry limits (see section 3, *Race map design &
+  KTX `/race` workflow*).
 * **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
   units and seconds at 320 u/s (real carriers in our demos) and 460 u/s (a solo hook run).
 * **CTF route independence & hook/walk travel** (`ctfprofile.py map.bsp --png-dir figs/`): on
