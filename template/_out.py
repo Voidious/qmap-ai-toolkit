@@ -1636,16 +1636,26 @@ def write_map(path):
             parts.append(ent({'classname': cls, 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
     for n, (x, y, z, ang, lab) in enumerate(spawns):
         parts.append(ent({'classname': 'info_player_deathmatch', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
+    import os
+    game_mode = (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower()
     for cls, x, y, z, flags, lab in items:
-        if cls in CORNER:
-            ox, oy, oz = x - 16, y - 16, z + 8
-        elif cls.startswith('item_artifact'):
-            ox, oy, oz = x, y, z + 32
+        if game_mode == 'q2':
+            # Q2 pickups use a centred -15..15 box that rests at floor + 15 after droptofloor(),
+            # but must be written at floor + 16 (matching Q2 .def -16..16 boxes) because an entity
+            # placed flush at +15 hits startsolid and is deleted by G_FreeEdict (g_items.c:866-885).
+            # No Q1 CORNER shift; SpawnItem() zeroes spawnflags on ordinary items (g_items.c:985-993).
+            ox, oy, oz = x, y, z + 16
+            kv = {'classname': cls, 'origin': f'{ox} {oy} {oz}'}
         else:
-            ox, oy, oz = x, y, z + 8
-        kv = {'classname': cls, 'origin': f'{ox} {oy} {oz}'}
-        if flags:
-            kv['spawnflags'] = flags
+            if cls in CORNER:
+                ox, oy, oz = x - 16, y - 16, z + 8
+            elif cls.startswith(('item_artifact_', 'item_key', 'item_sigil')):
+                ox, oy, oz = x, y, z + 32
+            else:
+                ox, oy, oz = x, y, z + 8
+            kv = {'classname': cls, 'origin': f'{ox} {oy} {oz}'}
+            if flags:
+                kv['spawnflags'] = flags
         parts.append(ent(kv))
     x, y, z, ang, _ = (spawns or [(0, 0, 0, 0, '')])[0]
     parts.append(ent({'classname': 'info_player_start', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))

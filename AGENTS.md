@@ -175,6 +175,7 @@ surrounding file and keep diffs clean and scoped.
 
 | Module | Responsibility |
 | --- | --- |
+| `games.py` | Stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats, full QW & Q2 multiplayer item/respawn tables, and spawn/teleporter/push entity metadata (`games.QW`, `games.Q2`, `get_game()`), with primary-source citations. |
 | `check.py` | Grid-level checks on generator JSON: reachability (32-wide hull-footprint steps, water swim-out edges, lava/slime exclusion), submerged spawns & misnamed liquid texture warnings, one-way traps, blind pockets, floating structural solids, spawn sightlines, item margins and prism footprint clearance, perches, stair feet & blocked stairs, `diag_ramp` head/foot continuity, 16-unit slots, prism separation (`--min-prism-sep`), conservative runtime-mechanics, `tele_recess` enclosure / `tele_gate` backing-wall & teleporter exit runway/ledge-drop diagnostics, and `ZONE_FLOOR` warning echoes. |
 | `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, item hull-1/hull-0 solid clearance, slab drop-through & floor support, unreachable items, plus companion-JSON push-pad landing, blocked-stair & `diag_ramp` continuity checks), `func_plat` lift-climb & water swim-out modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
 | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag routes, LOS-separated midfield lanes, single-vantage choke detection, flag exits/sightlines, and two-panel PNG plots (`numba` required). |
@@ -259,6 +260,10 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 - `tests/test_collide_cmp.py` -- `collide_cmp.py` (7x11 entity x texture matrix, hull-0 and
   player-hull CLI scenarios, ROI merging/overlap masking against brute force, `.map` parser
   comment/brushDef/quoting hardening).
+- `tests/test_games.py` -- `qmap/games.py` QW and Q2 physics, bounding boxes, weapon numbers,
+  all 33 placeable Q2 multiplayer items and respawn timers, spawn/teleporter/push entity tables, centered
+  Q2 item writing/analysis with no `CORNER` shift, analyzer constant parity (`vprofile`, `check`,
+  `combatprofile`, `itemprofile`), stdlib-only isolation, and `qmap/ITEMS.md` Q2 respawn table.
 - `tests/test_q2_build.py` -- `template/q2smoke/` fixture integrity (valid Q2 worldspawn/spawn/item
   entities, `.wal_json` sidecars, deterministic procedural PNGs, pure `MIST` brush, 128x32
   non-square PNG) and stubbed `template/build.sh` plumbing (`GAME=q2`, `ERICW_Q2`/`ERICW`

@@ -51,11 +51,24 @@ from collections import defaultdict, deque
 import numpy as np
 from numba import njit
 
+import games
+
+_GAME = games.QW
+
 C = 16                     # grid
-STEP, JUMP, RJ = 18, 44, 240
-EYE, BODY = 46, 32
-WALK_SPEED = 320.0
-GRAVITY = 800.0
+STEP = _GAME.step_height
+JUMP = _GAME.jump_height
+RJ = 240
+EYE = int(_GAME.eye_height)
+BODY = int(_GAME.body_height)
+HULL_Z = -_GAME.standing_box.mins[2]      # 24.0u from feet to standing player origin
+HULL_TOP = _GAME.standing_box.maxs[2]     # 32.0u from standing player origin to head
+HULL_HALF = _GAME.standing_box.width / 2.0  # 16.0u player half-width
+HEAD = _GAME.standing_height              # 56.0u standing player height
+WALK_SPEED = _GAME.max_speed
+GRAVITY = _GAME.gravity
+MAX_VELOCITY = _GAME.max_velocity
+PUSH_DEFAULT_SPEED = _GAME.push_default_speed
 DEFAULT_MIN_PASSAGE = 64.0
 PAD_MISS_XY = 64.0
 PAD_MISS_Z = float(STEP)          # beyond a walkable step (18u) = another floor
@@ -65,25 +78,19 @@ DEFAULT_RJ_TIME_COST = 0.25       # seconds of setup/recovery cadence
 DEFAULT_RJ_HEALTH_COST = 40.0     # typical unarmored self-damage HP (0 for CA)
 DEFAULT_RJ_HEALTH_WEIGHT = 4.0    # walk-equivalent distance units per HP spent
 
-# QuakeWorld items.qc bounding-box conventions (matches template/_itemh.py & _out.py CORNER):
-#   corner-origin [0..32] x [0..32] x [0..56]: health and the four ammo box classes
-#   center-origin [-16..16] x [-16..16] x [-24..32]: artifacts, keys, sigils
-#   center-origin [-16..16] x [-16..16] x [0..56]: armors, weapons, flags
-ITEM_CORNER_CLASSES = frozenset({
-    'item_health', 'item_shells', 'item_spikes', 'item_rockets', 'item_cells',
-})
-ITEM_CENTER_Z24_PREFIXES = ('item_artifact_', 'item_key', 'item_sigil')
+# Item bounding-box conventions from games.py (QW keeps CORNER; Q2 is always centered):
+ITEM_CORNER_CLASSES = _GAME.corner_origin_classes
+ITEM_CENTER_Z24_PREFIXES = _GAME.center_z24_prefixes
 
 
-def _item_center_xy(cl, o):
-    """Horizontal center (cx, cy) of a QuakeWorld item/weapon entity from its origin."""
-    off = 16.0 if cl in ITEM_CORNER_CLASSES else 0.0
-    return float(o[0]) + off, float(o[1]) + off
+def _item_center_xy(cl, o, game=_GAME):
+    """Horizontal center (cx, cy) of an item/weapon entity from its map origin."""
+    return game.item_center_xy(cl, o)
 
 
-def _item_hull1_z(cl, o):
-    """Player hull-1 test Z for an item's spawn origin (hull-1 clip_mins_z = -24)."""
-    return float(o[2]) if cl.startswith(ITEM_CENTER_Z24_PREFIXES) else float(o[2]) + 24.0
+def _item_hull1_z(cl, o, game=_GAME):
+    """Standing player-origin Z corresponding to an item's bottom plane."""
+    return game.item_hull1_z(cl, o[2])
 
 
 # ------------------------------------------------------------------ BSP
@@ -324,23 +331,23 @@ def _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, 
 
 
 @njit(cache=True)
-def _filter_los_lower_nodes(roots0, nplane, nchild, lcont, pn, pd, low_pts, rep_pts, max_r2):
+def _filter_los_lower_nodes(roots0, nplane, nchild, lcont, pn, pd, low_pts, rep_pts, max_r2, eye, body):
     """Return mask of lower nodes with eye<->body hull-0 LOS to at least one platform representative."""
     M = len(low_pts)
     K = len(rep_pts)
     keep = np.zeros(M, np.bool_)
     for i in range(M):
         lx, ly, lz = low_pts[i, 0], low_pts[i, 1], low_pts[i, 2]
-        lez = lz + EYE
-        lbz = lz + BODY
+        lez = lz + eye
+        lbz = lz + body
         for j in range(K):
             px, py, pz = rep_pts[j, 0], rep_pts[j, 1], rep_pts[j, 2]
             dx = px - lx
             dy = py - ly
             if dx * dx + dy * dy > max_r2:
                 continue
-            if (_los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, lx, ly, lez, px, py, pz + BODY)
-                    or _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, px, py, pz + EYE, lx, ly, lbz)):
+            if (_los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, lx, ly, lez, px, py, pz + body)
+                    or _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, px, py, pz + eye, lx, ly, lbz)):
                 keep[i] = True
                 break
     return keep
@@ -616,12 +623,12 @@ def _climb_headroom1(roots, cplane, cchild, pn, pd, x, y, z0, max_climb):
 
 
 @njit(cache=True)
-def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroom):
+def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroom, hull_z, gravity):
     """Check hull-1 ceiling & obstacle clearance for a rocket jump from (x1,y1,f1) to (x2,y2,f2).
     Tries Path A (steep vertical rise in takeoff column then clear ledge step-over) and falls back
-    to Path B (6-segment ballistic parabola under GRAVITY) for outward-arcing launches under lips."""
-    z_start = f1 + 24.5
-    z_end = f2 + 24.5
+    to Path B (6-segment ballistic parabola under gravity) for outward-arcing launches under lips."""
+    z_start = f1 + hull_z + 0.5
+    z_end = f2 + hull_z + 0.5
     z_apex = z_end + 4.0
     if headroom >= (z_apex - z_start):
         if (_trace_clear1(roots, cplane, cchild, pn, pd, x1, y1, z_apex, x2, y2, z_apex)
@@ -631,10 +638,10 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
     dz_dn = z_apex - z_end
     if dz_up <= 0.0:
         return False
-    t_up = math.sqrt(2.0 * dz_up / GRAVITY)
-    t_dn = math.sqrt(2.0 * dz_dn / GRAVITY)
+    t_up = math.sqrt(2.0 * dz_up / gravity)
+    t_dn = math.sqrt(2.0 * dz_dn / gravity)
     total_t = t_up + t_dn
-    vz0 = GRAVITY * t_up
+    vz0 = gravity * t_up
     px, py, pz = x1, y1, z_start
     nseg = 6
     for seg in range(1, nseg + 1):
@@ -642,7 +649,7 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
         t = s * total_t
         qx = x1 + (x2 - x1) * s
         qy = y1 + (y2 - y1) * s
-        qz = z_start + vz0 * t - 0.5 * GRAVITY * t * t
+        qz = z_start + vz0 * t - 0.5 * gravity * t * t
         if not _trace_clear1(roots, cplane, cchild, pn, pd, px, py, pz, qx, qy, qz):
             return False
         px, py, pz = qx, qy, qz
@@ -653,20 +660,21 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
 def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
                           node_i, node_j, node_f, x0, y0, nx, ny,
                           col_start, col_count, col_nodes,
-                          rj_max_z, rj_max_horiz, rj_time_cost, rj_health_cost, rj_health_weight):
+                          rj_max_z, rj_max_horiz, rj_time_cost, rj_health_cost, rj_health_weight,
+                          hull_z, jump, gravity, walk_speed):
     """Build hull-1 ceiling-checked rocket-jump climb edges, keeping the minimum-cost feasible
     landing per (16 angular sectors x 8 relative 32u height bands) around each launch node."""
     N = len(node_i)
     r_cells = int(math.ceil(rj_max_horiz / 16.0))
     max_h2 = rj_max_horiz * rj_max_horiz
-    fixed_penalty = rj_time_cost * WALK_SPEED + rj_health_cost * rj_health_weight
+    fixed_penalty = rj_time_cost * walk_speed + rj_health_cost * rj_health_weight
 
     # Precompute takeoff headroom once per node
     headroom = np.empty(N, np.float64)
     for u in range(N):
         ux = x0 + node_i[u] * 16.0 + 8.0
         uy = y0 + node_j[u] * 16.0 + 8.0
-        headroom[u] = _climb_headroom1(roots, cplane, cchild, pn, pd, ux, uy, node_f[u] + 24.5, rj_max_z + 16.0)
+        headroom[u] = _climb_headroom1(roots, cplane, cchild, pn, pd, ux, uy, node_f[u] + hull_z + 0.5, rj_max_z + 16.0)
 
     # Offsets sorted by squared distance ascending so closest feasible targets prune distant traces
     max_off = (2 * r_cells + 1) * (2 * r_cells + 1)
@@ -735,20 +743,20 @@ def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
             for k in range(start, start + cnt):
                 v = col_nodes[k]
                 dz = node_f[v] - uf
-                if dz <= JUMP or dz > rj_max_z:
+                if dz <= jump or dz > rj_max_z:
                     continue
-                band = int((dz - JUMP) / 32.0)
+                band = int((dz - jump) / 32.0)
                 if band < 0:
                     band = 0
                 elif band > 7:
                     band = 7
-                t_up = math.sqrt(2.0 * (dz + 4.0) / GRAVITY)
-                t_dn = math.sqrt(2.0 * 4.0 / GRAVITY)
-                flight = (t_up + t_dn) * WALK_SPEED
+                t_up = math.sqrt(2.0 * (dz + 4.0) / gravity)
+                t_dn = math.sqrt(2.0 * 4.0 / gravity)
+                flight = (t_up + t_dn) * walk_speed
                 cost = (horiz if horiz > flight else flight) + fixed_penalty
                 if cost >= best_cost[sec, band]:
                     continue
-                if _rj_arc_clear(roots, cplane, cchild, pn, pd, ux, uy, uf, vx, vy, node_f[v], hr):
+                if _rj_arc_clear(roots, cplane, cchild, pn, pd, ux, uy, uf, vx, vy, node_f[v], hr, hull_z, gravity):
                     best_cost[sec, band] = cost
                     best_node[sec, band] = v
                     any_found = True
@@ -763,11 +771,11 @@ def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
 
 
 @njit(cache=True)
-def _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, maxd):
+def _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, maxd, hull_z, step):
     """Trace horizontally along (dx, dy) in player hull 1 from floor f, stepping over
-    walkable steps <= STEP (18u) so stair treads do not read as walls."""
-    z_base = f + 25.0
-    z_step = f + 24.0 + STEP + 0.5
+    walkable steps <= step so stair treads do not read as walls."""
+    z_base = f + hull_z + 1.0
+    z_step = f + hull_z + step + 0.5
     cur_d = 0.0
     z_cur = z_base
     for _ in range(4):
@@ -805,7 +813,7 @@ def _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, maxd):
 
 
 @njit(cache=True)
-def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
+def _scan_passages_numba(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare, hull_z, step, hull_half):
     """Probe 8 opposing ray pairs per reachable player-hull node to find pinches where the
     32x32 player fits with < max_spare lateral clearance between two opposing vertical solids."""
     M = len(xs)
@@ -834,7 +842,7 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
         found = False
         for a in range(8):
             dx, dy = dirs[a, 0], dirs[a, 1]
-            hit1, d1, n1x, n1y, n1z, p1 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, max_spare)
+            hit1, d1, n1x, n1y, n1z, p1 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, max_spare, hull_z, step)
             if not hit1 or d1 >= max_spare:
                 continue
             if abs(n1z) >= 0.7:
@@ -842,7 +850,7 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
             c1 = -(n1x * dx + n1y * dy)
             if c1 < 0.5:
                 continue
-            hit2, d2, n2x, n2y, n2z, p2 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, -dx, -dy, max_spare - d1)
+            hit2, d2, n2x, n2y, n2z, p2 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, -dx, -dy, max_spare - d1, hull_z, step)
             if not hit2:
                 continue
             tot = d1 + d2
@@ -855,8 +863,8 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
                 continue
             if n1x * n2x + n1y * n2y > -0.5:
                 continue
-            e1 = 16.0 * (abs(n1x) + abs(n1y))
-            e2 = 16.0 * (abs(n2x) + abs(n2y))
+            e1 = hull_half * (abs(n1x) + abs(n1y))
+            e2 = hull_half * (abs(n2x) + abs(n2y))
             h1x = x + dx * d1 - n1x * e1
             h1y = y + dy * d1 - n1y * e1
             h2x = x - dx * d2 - n2x * e2
@@ -879,6 +887,17 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
             out_n1.append(best_n1)
             out_n2.append(best_n2)
     return out_idx, out_spare, out_phys, out_h1, out_h2, out_n1, out_n2
+
+
+def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare,
+                   hull_z=None, step=None, hull_half=None):
+    """Python wrapper forwarding live game-physics values into the cached numba kernel."""
+    return _scan_passages_numba(
+        roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare,
+        float(HULL_Z) if hull_z is None else float(hull_z),
+        float(STEP) if step is None else float(step),
+        float(HULL_HALF) if hull_half is None else float(hull_half),
+    )
 
 
 def _format_normal(nx, ny):
@@ -946,13 +965,13 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512):
 
     for e in B.ents:
         cl = e.get('classname', '')
-        if cl in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
+        if cl in _GAME.spawn_classes:
             o = origin(e)
-            mark_near(o[0], o[1], o[2] - 24)
+            mark_near(o[0], o[1], o[2] - HULL_Z)
         elif cl.startswith(('item_', 'weapon_')):
             o = origin(e)
             ox, oy = _item_center_xy(cl, o)
-            mark_near(ox, oy, _item_hull1_z(cl, o) - 24.0)
+            mark_near(ox, oy, _item_hull1_z(cl, o) - HULL_Z)
 
     def build_strips(axis):
         by_pos = defaultdict(list)
@@ -1149,7 +1168,7 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC):
         i, j, f = nodes[n]
         x, y = x0 + i * C + 8, y0 + j * C + 8
         z_top = f + 8.0 if LC(x, y, f + 8) == -3 else f + 32.0
-        while z_top < f + 512.0 and LC(x, y, z_top) == -3 and not S1(x, y, z_top + 24.0):
+        while z_top < f + 512.0 and LC(x, y, z_top) == -3 and not S1(x, y, z_top + HULL_Z):
             z_top += 16.0
         for di, dj in D8:
             fl = colof.get((i + di, j + dj))
@@ -1157,8 +1176,8 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC):
                 continue
             nx_, ny_ = x0 + (i + di) * C + 8, y0 + (j + dj) * C + 8
             for k, g in enumerate(fl):
-                if f + STEP < g <= z_top + 32.0 and not S1(x, y, g + 25.0) and not S1(nx_, ny_, g + 25.0):
-                    if di and dj and (S1(nx_, y, g + 25.0) or S1(x, ny_, g + 25.0)):
+                if f + STEP < g <= z_top + 32.0 and not S1(x, y, g + HULL_Z + 1.0) and not S1(nx_, ny_, g + HULL_Z + 1.0):
+                    if di and dj and (S1(nx_, y, g + HULL_Z + 1.0) or S1(x, ny_, g + HULL_Z + 1.0)):
                         continue
                     m = nid[(i + di, j + dj, k)]
                     cost = C * math.hypot(di, dj) + (g - f) * 1.2
@@ -1198,7 +1217,7 @@ def build_floor_graph(bsp_or_path):
         c = LC(x, y, oz - 20)                     # contents at the feet
         if c in (-4, -5):                         # slime, lava: not floor
             continue
-        cols[(i, j)].append(oz - 24.0)
+        cols[(i, j)].append(oz - HULL_Z)
     nodes = []
     nid = {}
     colof = {}
@@ -1228,8 +1247,8 @@ def build_floor_graph(bsp_or_path):
     def node_near(x, y, z):
         i, j = int((x - x0) // C), int((y - y0) // C)
         for di, dj in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
-            n = floor_at(i + di, j + dj, z - 24 + 12)
-            if n is not None and z - 24 - F[n] < 96:
+            n = floor_at(i + di, j + dj, z - HULL_Z + 12)
+            if n is not None and z - HULL_Z - F[n] < 96:
                 return n
         return None
 
@@ -1249,23 +1268,23 @@ def build_floor_graph(bsp_or_path):
             for k, g in enumerate(fl):
                 dz = g - f
                 if -STEP <= dz <= STEP:
-                    if di and dj and (S1(nx_, y, max(f, g) + 24 + 1) or S1(x, ny_, max(f, g) + 24 + 1)):
+                    if di and dj and (S1(nx_, y, max(f, g) + HULL_Z + 1) or S1(x, ny_, max(f, g) + HULL_Z + 1)):
                         continue
                     # v3.1: the whole move happens at the higher of the two heights (step up in place,
                     # or walk on at our height before dropping): a step down into a low tunnel is
                     # blocked while the body still rests on the step above (ctf concept C's trench)
-                    if S1(x, y, max(f, g) + 24 + 1) or S1(nx_, ny_, max(f, g) + 24 + 1):
+                    if S1(x, y, max(f, g) + HULL_Z + 1) or S1(nx_, ny_, max(f, g) + HULL_Z + 1):
                         continue
                     m = nid[(i + di, j + dj, k)]
                     adj[n].append((m, h, 'walk'))
                     if 2 <= abs(dz):
                         graded.add(n)
-                elif STEP < dz <= JUMP and not S1(x, y, f + 24 + dz + 4) and not S1(nx_, ny_, g + 24):
+                elif STEP < dz <= JUMP and not S1(x, y, f + HULL_Z + dz + 4) and not S1(nx_, ny_, g + HULL_Z):
                     m = nid[(i + di, j + dj, k)]
                     adj[n].append((m, h + 32, 'jump'))
                     jumps.add(n)
             # drop: walk off the edge at our height, fall to the first floor below
-            if not S1(nx_, ny_, f + 24 + 1):
+            if not S1(nx_, ny_, f + HULL_Z + 1):
                 m = floor_at(i + di, j + dj, f)
                 if m is not None and F[m] < f - STEP:
                     adj[n].append((m, h, 'drop'))
@@ -1284,7 +1303,7 @@ def build_floor_graph(bsp_or_path):
                 for t in range(1, s):
                     mi, mj = i + di * t, j + dj * t
                     px, py = cxy(mi, mj)
-                    if S1(px, py, f + 24 + 24):
+                    if S1(px, py, f + HULL_Z + 24):
                         ok = False
                         break
                     mm = floor_at(mi, mj, f + 8)
@@ -1296,9 +1315,9 @@ def build_floor_graph(bsp_or_path):
                 break
     # teleporters
     tele = 0
-    dest = {e.get('targetname'): origin(e) for e in B.ents if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')}
+    dest = {e.get('targetname'): origin(e) for e in B.ents if e.get('classname') in _GAME.teleporter_dests and e.get('targetname')}
     for e in B.ents:
-        if e.get('classname') != 'trigger_teleport' or model_index(e) is None:
+        if e.get('classname') not in _GAME.teleporter_triggers or model_index(e) is None:
             continue
         o = dest.get(e.get('target'))
         if o is None:
@@ -1310,7 +1329,7 @@ def build_floor_graph(bsp_or_path):
             continue
         for n, (i, j, f) in enumerate(nodes):
             x, y = cxy(i, j)
-            if M['mn'][0] - 16 <= x <= M['mx'][0] + 16 and M['mn'][1] - 16 <= y <= M['mx'][1] + 16 and M['mn'][2] - 56 <= f <= M['mx'][2]:
+            if M['mn'][0] - HULL_HALF <= x <= M['mx'][0] + HULL_HALF and M['mn'][1] - HULL_HALF <= y <= M['mx'][1] + HULL_HALF and M['mn'][2] - HEAD <= f <= M['mx'][2]:
                 adj[n].append((d, 0, 'tele'))
     # push pads: simulate the launch. v3.1: trigger_push sets the velocity on EVERY frame the player
     # touches it, so a tall push volume keeps pushing to its top, and a second push volume on the way
@@ -1318,11 +1337,11 @@ def build_floor_graph(bsp_or_path):
     pads = 0
     PUSH = []
     for e in B.ents:
-        if e.get('classname') != 'trigger_push' or model_index(e) is None:
+        if e.get('classname') != _GAME.push_trigger or model_index(e) is None:
             continue
         pads += 1
         M = B.models[model_index(e)]
-        sp_key = float(e.get('speed', 1000))
+        sp_key = float(e.get('speed', PUSH_DEFAULT_SPEED))
         sp = sp_key * 10
         if 'angles' in e:
             p, yw, _ = [float(v) for v in e['angles'].split()]
@@ -1330,13 +1349,13 @@ def build_floor_graph(bsp_or_path):
             a = float(e.get('angle', 0))
             p, yw = (-90, 0) if a == -1 else (90, 0) if a == -2 else (0, a)
         pr, yr = math.radians(-p), math.radians(yw)
-        PUSH.append((M, np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -2000, 2000), sp_key, (p, yw)))
+        PUSH.append((M, np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -MAX_VELOCITY, MAX_VELOCITY), sp_key, (p, yw)))
 
     def in_push(pos):
         hit = None
         for M, v0, _sk, _ang in PUSH:
-            if (M['mn'][0] - 16 <= pos[0] <= M['mx'][0] + 16 and M['mn'][1] - 16 <= pos[1] <= M['mx'][1] + 16
-                    and M['mn'][2] - 32 <= pos[2] <= M['mx'][2] + 24):
+            if (M['mn'][0] - HULL_HALF <= pos[0] <= M['mx'][0] + HULL_HALF and M['mn'][1] - HULL_HALF <= pos[1] <= M['mx'][1] + HULL_HALF
+                    and M['mn'][2] - HULL_TOP <= pos[2] <= M['mx'][2] + HULL_Z):
                 hit = v0
         return hit
 
@@ -1344,7 +1363,7 @@ def build_floor_graph(bsp_or_path):
     for M, v0, sp_key, ang in PUSH:
         cx, cy = (M['mn'][0] + M['mx'][0]) / 2, (M['mn'][1] + M['mx'][1]) / 2
         src = [n for n, (i, j, f) in enumerate(nodes) if M['mn'][0] - 8 <= cxy(i, j)[0] <= M['mx'][0] + 8
-               and M['mn'][1] - 8 <= cxy(i, j)[1] <= M['mx'][1] + 8 and M['mn'][2] - 56 <= f <= M['mx'][2]]
+               and M['mn'][1] - 8 <= cxy(i, j)[1] <= M['mx'][1] + 8 and M['mn'][2] - HEAD <= f <= M['mx'][2]]
         if not src:
             pad_specs.append(dict(
                 mn=(float(M['mn'][0]), float(M['mn'][1]), float(M['mn'][2])),
@@ -1358,7 +1377,7 @@ def build_floor_graph(bsp_or_path):
                 status='no_source_floor',
             ))
             continue
-        pos = np.array([cx, cy, min(F[s] for s in src) + 24 + 1], float)
+        pos = np.array([cx, cy, min(F[s] for s in src) + HULL_Z + 1], float)
         v = v0.copy()
         land = None
         hit_solid = False
@@ -1366,7 +1385,7 @@ def build_floor_graph(bsp_or_path):
             pv = in_push(pos)
             if pv is not None:
                 v = pv.copy()
-            v[2] -= 800 * 0.01
+            v[2] -= GRAVITY * 0.01
             nxt = pos + v * 0.01
             if S1(*nxt):
                 if v[2] < 0 and in_push(nxt) is None:
@@ -1452,7 +1471,7 @@ def build_floor_graph(bsp_or_path):
                 rider_cands.append((cx, py))
         clear_cols = [
             (px, py) for px, py in rider_cands
-            if _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, px, py, z_low + 24.5, px, py, z_top + 24.5)
+            if _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, px, py, z_low + HULL_Z + 0.5, px, py, z_top + HULL_Z + 0.5)
         ]
         if not clear_cols:
             plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
@@ -1487,8 +1506,8 @@ def build_floor_graph(bsp_or_path):
             else:
                 if not (z_low - STEP <= f <= z_low + STEP):
                     continue
-            z_step = max(f, z_low) + 25.0
-            if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, sx, sy, f + 24.5, sx, sy, z_step):
+            z_step = max(f, z_low) + HULL_Z + 1.0
+            if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, sx, sy, f + HULL_Z + 0.5, sx, sy, z_step):
                 continue
             if any(_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, sx, sy, z_step, rx, ry, z_step)
                    for rx, ry in clear_cols):
@@ -1499,10 +1518,10 @@ def build_floor_graph(bsp_or_path):
             for n, dx_, dy_, f in _plat_box_nodes(pad_xy):
                 if f < z_low + STEP + 1.0 or not (z_top - 40.0 <= f <= z_top + STEP):
                     continue
-                z_exit = max(z_top, f) + 25.0
-                if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, dx_, dy_, z_exit, dx_, dy_, f + 24.5):
+                z_exit = max(z_top, f) + HULL_Z + 1.0
+                if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, dx_, dy_, z_exit, dx_, dy_, f + HULL_Z + 0.5):
                     continue
-                if any(_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, rx, ry, z_top + 24.5, rx, ry, z_exit)
+                if any(_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, rx, ry, z_top + HULL_Z + 0.5, rx, ry, z_exit)
                        and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, rx, ry, z_exit, dx_, dy_, z_exit)
                        for rx, ry in clear_cols):
                     dst.append((n, dx_, dy_))
@@ -1524,7 +1543,7 @@ def build_floor_graph(bsp_or_path):
     # spawns
     spn = []
     for e in B.ents:
-        if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
+        if e.get('classname') in _GAME.spawn_classes:
             o = origin(e)
             n = node_near(o[0], o[1], o[2])
             if n is not None:
@@ -1655,6 +1674,7 @@ def build_rj_graph(G, *, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_
         col_start, col_count, col_nodes,
         float(rj_max_z), float(rj_max_horiz),
         float(rj_time_cost), float(rj_health_cost), float(rj_health_weight),
+        float(HULL_Z), float(JUMP), float(GRAVITY), float(WALK_SPEED),
     )
 
     rj_edges = []
@@ -1868,7 +1888,7 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
         # Restrict lower ground to nodes with hull-0 eye<->body LOS to the platform
         keep = _filter_los_lower_nodes(
             G['roots0'], B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-            all_pts[cand_idx], rep_pts, max_los_r2,
+            all_pts[cand_idx], rep_pts, max_los_r2, float(EYE), float(BODY),
         )
         lower_nodes = reach_all[cand_idx[keep]]
         if len(lower_nodes) < min_lower_cells:
@@ -1993,12 +2013,12 @@ def _check_items_solid(B, roots, roots0):
         o = origin(e)
         cx, cy = _item_center_xy(cl, o)
         z_h1 = _item_hull1_z(cl, o)
-        base_z = z_h1 - 24.0
+        base_z = z_h1 - HULL_Z
         drop_code, hit_z = _droptofloor1(
             roots, B.cplane, B.cchild, B.pn, B.pd, cx, cy, z_h1 + 6.0, 256.0
         )
         h1_solid = (drop_code == 1)
-        floor_z = (hit_z - 24.0) if drop_code == 2 else None
+        floor_z = (hit_z - HULL_Z) if drop_code == 2 else None
         no_floor = (drop_code == 0)
         drop_unknown = (drop_code < 0)
         dropped_through = (
@@ -2620,7 +2640,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     for n in range(N):
         for m in fwd[n]:
             rev[m].append(n)
-    spawn_ents = [e for e in B.ents if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop')]
+    spawn_ents = [e for e in B.ents if e.get('classname') in _GAME.spawn_classes]
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
     items_clipped, items_notes = _check_items_solid(B, roots, roots0)
@@ -2700,7 +2720,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             rys = np.array([y0 + nodes[n][1] * C + 8 for n in reach_ids], np.float64)
             rfs = np.array([nodes[n][2] for n in reach_ids], np.float64)
             pidx, pspare, pphys, ph1, ph2, pn1, pn2 = _scan_passages(
-                roots, B.cplane, B.cchild, B.pn, B.pd, rxs, rys, rfs, max_spare
+                roots, B.cplane, B.cchild, B.pn, B.pd, rxs, rys, rfs, max_spare,
+                HULL_Z, float(STEP), HULL_HALF,
             )
             cmap = {}
             for k in range(len(pidx)):
@@ -2834,9 +2855,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         if max(comp) - min(comp) >= 48:
             runs += 1
     # routes between the main items
-    ITEMS = {'item_armorInv': 'RA', 'item_armor2': 'YA', 'item_armor1': 'GA', 'item_artifact_super_damage': 'Quad',
-             'item_artifact_invulnerability': 'Pent', 'item_artifact_invisibility': 'Ring', 'weapon_rocketlauncher': 'RL',
-             'weapon_lightning': 'LG', 'weapon_grenadelauncher': 'GL', 'item_flag_team1': 'flag', 'item_flag_team2': 'flag'}
+    ITEMS = _GAME.vprofile_item_labels
     keys = []
     for e in B.ents:
         cl = e.get('classname')
