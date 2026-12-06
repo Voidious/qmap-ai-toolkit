@@ -1754,6 +1754,7 @@ def dump(path):
 
 
 if __name__ == '__main__':
+    import os
     out = sys.argv[1] if len(sys.argv) > 1 else '.'
     route_fmt = RACE_ROUTE_FORMAT if 'RACE_ROUTE_FORMAT' in globals() else 'bsp'
     if route_fmt not in ('bsp', 'route', 'both'):
@@ -1761,7 +1762,14 @@ if __name__ == '__main__':
     n = write_map(f'{out}/{NAME}.map')
     dump(f'{out}/{NAME}.json')
     routes_decl = RACE_ROUTES if 'RACE_ROUTES' in globals() else []
-    n_route_file = write_route(f'{out}/{NAME}.route') if route_fmt in ('route', 'both') else 0
+    route_path = f'{out}/{NAME}.route'
+    n_route_file = write_route(route_path) if route_fmt in ('route', 'both') else 0
+    if route_fmt == 'bsp' and os.path.exists(route_path):
+        print(
+            f"warning: stale {NAME}.route exists while RACE_ROUTE_FORMAT='bsp' embeds routes in {NAME}.map "
+            f"(remove {NAME}.route so KTX does not load duplicate routes)",
+            file=sys.stderr,
+        )
     if route_fmt == 'bsp' and routes_decl:
         rt_note = f', {len(routes_decl)} race route(s) embedded in {NAME}.map'
     elif route_fmt == 'route' and n_route_file:

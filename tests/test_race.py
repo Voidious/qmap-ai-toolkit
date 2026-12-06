@@ -441,6 +441,30 @@ RACE_ROUTES.append(dict(
         self.assertIn('"race_route_name" "The \'Big\' One"', map_text)
         self.assertIn('"race_route_description" "desc \'quoted\'"', map_text)
 
+    def test_stale_route_file_warns_when_switched_to_bsp_format(self):
+        core = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+        itemh = (TEMPLATE_DIR / '_itemh.py').read_text(encoding='utf-8')
+        out = (TEMPLATE_DIR / '_out.py').read_text(encoding='utf-8')
+        layout = """
+carve((-256, -128, 256, 128), 0, 256, 'start', sym=False, primary=True)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+race_route('Sprint', [(-128, 0, 0, 0), (128, 0, 0)])
+"""
+        base_ov = "NAME = 'race_stale'\nMODE = 'race'\nSYM = 'none'\nXMIN, XMAX = -384, 384\nYMIN, YMAX = -256, 256\n"
+        with tempfile.TemporaryDirectory() as td:
+            gen_path = pathlib.Path(td) / 'gen_map.py'
+            # First build with RACE_ROUTE_FORMAT='route' creates race_stale.route
+            gen_path.write_text('\n'.join([core, base_ov + "RACE_ROUTE_FORMAT = 'route'\n", layout, itemh, out]), encoding='utf-8')
+            p1 = subprocess.run([sys.executable, str(gen_path), td], capture_output=True, text=True, check=True)
+            self.assertEqual(p1.stderr, '')
+            self.assertTrue((pathlib.Path(td) / 'race_stale.route').is_file())
+
+            # Rebuilding in the same directory with RACE_ROUTE_FORMAT='bsp' warns about the stale .route file
+            gen_path.write_text('\n'.join([core, base_ov + "RACE_ROUTE_FORMAT = 'bsp'\n", layout, itemh, out]), encoding='utf-8')
+            p2 = subprocess.run([sys.executable, str(gen_path), td], capture_output=True, text=True, check=True)
+            self.assertIn('stale race_stale.route', p2.stderr)
+            self.assertIn('duplicate routes', p2.stderr)
+
 
 # ------------------------------------------------------------------ 2. check.py --mode race
 class TestCheckRaceMode(unittest.TestCase):
