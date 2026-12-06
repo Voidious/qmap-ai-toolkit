@@ -811,7 +811,9 @@ arena traps or spawn sightlines.
   - Use `reset_zone(r, z, dx, dy, dz, ang, height=48, fail_run=False)` for floor-covering fall-pit
     reset teleporters. Pass `fail_run=True` to set KTX `race_flags = 1`
     (`RACEFLAG_TOUCH_RACEFAIL`) so falling aborts the KTX run, or leave `fail_run=False` to
-    return players to a stage checkpoint without resetting the timer. Always leave `≥ 128u` of
+    return players to a stage checkpoint without resetting the timer. Keep `z + height <= deck_z`
+    when you want full pit-width jump clearance (a trigger rising above the deck acts as a hurdle
+    and forces an earlier takeoff). Always leave `≥ 128u` of
     clean runway ahead of reset destinations to absorb QuakeWorld's `300 u/s` teleport exit kick.
 * **QuakeWorld race geometry & pacing numbers:**
   - **Speeds & gaps:** walk is `320 u/s`, pre-strafe/bunnyhop runs at `450–800+ u/s`, standing
@@ -827,10 +829,11 @@ arena traps or spawn sightlines.
 * **Verification (`--mode race`):**
   - `check.py map.json --mode race [--race-max-gap 256]` and
     `vprofile.py map.bsp --check --mode race [--race-max-gap 256] [--rj] [--route-file map.route]`
-    validate directed `start → checkpoint → finish` segment reachability (classifying each leg as
-    `walk`, `momentum-gap`, `rj`, or `UNREACHED`, with estimated times at `320 u/s` walk and
-    `550 u/s` bhop), reset-teleporter source/destination liveness, real-hull narrow passages,
-    push-pad landings, and stair/ramp continuity.
+    validate directed `start → checkpoint → finish` segment reachability (measuring `--race-max-gap`
+    as clear pit width in both tools, rejecting gap jumps whose arc clips a mid-air reset trigger,
+    and classifying each leg as `walk`, `momentum-gap`, `rj`, or `UNREACHED`, with estimated times
+    at `320 u/s` walk and `550 u/s` bhop), reset-teleporter source/destination liveness, real-hull
+    narrow passages, push-pad landings, and stair/ramp continuity.
   - **Directed-liveness trap check:** intentional one-way drops toward later stages pass; any
     reachable floor (such as an unprotected pit or stuck ledge) that can reach **neither** the
     finish **nor** a reset teleporter leading back onto the course still fails as `TRAP`. Race

@@ -1456,7 +1456,9 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
     max_gap_f = float(max_gap)
     race_gap_mode = exclusive_tele or max_gap_f > 128.0
     if race_gap_mode:
-        max_s = (int(math.floor(max_gap_f / C)) + 1) if max_gap_f >= C else 0
+        # Hull-1 floor overhangs each 16u-aligned pit edge by 8u (16u total), so a pit of clear
+        # width W has center-to-center distance h_dist = W - C, i.e. (s + 1) * C == W.
+        max_s = max(0, int(math.floor(max_gap_f / C)) - 1)
     else:
         max_s = 8
     # Pre-index trigger_teleport volumes and nodes for race mode so gap jumps check mid-air trigger
@@ -1535,7 +1537,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
             for s in range(2, max_s + 1):
                 h_dist = step_h * s
                 if race_gap_mode:
-                    if (s - 1) * step_h > max_gap_f + 1e-6:
+                    if (s + 1) * step_h > max_gap_f + 1e-6:
                         break
                 elif h_dist > max_gap_f:
                     break

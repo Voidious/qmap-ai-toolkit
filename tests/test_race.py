@@ -963,28 +963,33 @@ class TestVprofileRaceMode(unittest.TestCase):
             self.assertEqual(res_ok['_check']['race_problems'], [])
             self.assertEqual(res_ok['_check']['trapped'], [])
 
-            # 320u-wide, 64u-deep pit exceeds --race-max-gap 256
-            p_far = pathlib.Path(td) / 'gap320_d64.bsp'
-            _write_synthetic_bsp(
-                p_far, bsp_format='bsp29',
-                room=(0.0, 0.0, 0.0, 1088.0, 256.0, 320.0),
-                world_boxes=[
-                    (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
-                    (704.0, 0.0, 0.0, 1088.0, 256.0, 64.0),
-                ],
-                spawns=[(96.0, 128.0, 88.0)],
-                teleports=[dict(
-                    box=(384.0, 0.0, 0.0, 704.0, 256.0, 48.0),
-                    target='reset_start',
-                    dest=(128.0, 128.0, 88.0),
-                )],
-                extra_ents=[
-                    dict(classname='race_route_start', origin='128 128 88', race_route_name='Gap320', target='fin'),
-                    dict(classname='race_route_marker', origin='896 128 88', targetname='fin'),
-                ],
-            )
-            res_far = vprofile.profile(str(p_far), mode='race', race_max_gap=256.0)
-            self.assertEqual(res_far['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
+            # 272u and 288u pits exceed --race-max-gap 256 in vprofile too (matching check.py)
+            for pit_w in (272, 288):
+                p_far = pathlib.Path(td) / f'gap{pit_w}_d64.bsp'
+                _write_synthetic_bsp(
+                    p_far, bsp_format='bsp29',
+                    room=(0.0, 0.0, 0.0, float(pit_w + 768), 256.0, 320.0),
+                    world_boxes=[
+                        (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                        (float(384 + pit_w), 0.0, 0.0, float(pit_w + 768), 256.0, 64.0),
+                    ],
+                    spawns=[(96.0, 128.0, 88.0)],
+                    teleports=[dict(
+                        box=(384.0, 0.0, 0.0, float(384 + pit_w), 256.0, 48.0),
+                        target='reset_start',
+                        dest=(128.0, 128.0, 88.0),
+                    )],
+                    extra_ents=[
+                        dict(classname='race_route_start', origin='128 128 88', race_route_name=f'Gap{pit_w}', target='fin'),
+                        dict(classname='race_route_marker', origin=f'{384 + pit_w + 192} 128 88', targetname='fin'),
+                    ],
+                )
+                res_far = vprofile.profile(str(p_far), mode='race', race_max_gap=256.0)
+                self.assertEqual(
+                    res_far['_check']['race_routes'][0]['segments'][0]['via'],
+                    'unreached',
+                    f'pit_w={pit_w}',
+                )
 
     def test_midair_reset_triggers_block_gap_jumps_in_vprofile(self):
         with tempfile.TemporaryDirectory() as td:
