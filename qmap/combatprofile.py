@@ -31,12 +31,15 @@ import time
 import numpy as np
 from numba import njit, prange
 
+import games
 import vprofile
 
+_GAME = games.QW
+
 C = vprofile.C
-EYE = float(vprofile.EYE)       # 46u above feet
-BODY = float(vprofile.BODY)     # 32u above feet (center of 56u player)
-WALK_SPEED = 320.0              # QuakeWorld sv_maxspeed (u/s)
+EYE = float(_GAME.eye_height)       # 46u above feet
+BODY = float(_GAME.body_height)     # 32u above feet (center of 56u player)
+WALK_SPEED = _GAME.max_speed        # QuakeWorld sv_maxspeed (u/s)
 TELE_COST = 48.0                # 0.15s teleporter transit equivalent in walk units
 
 DEFAULT_OVERLOOK_RANGE = 1200.0

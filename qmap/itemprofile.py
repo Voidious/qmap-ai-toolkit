@@ -10,6 +10,7 @@ import struct
 
 import numpy as np
 
+import games
 from vprofile import (
     BSP,
     DEFAULT_RJ_HEALTH_COST,
@@ -24,45 +25,40 @@ from vprofile import (
     profile,
 )
 
+_GAME = games.QW
 
-KINDS = {
-    'item_armorInv': 'RA', 'item_armor2': 'YA', 'item_armor1': 'GA',
-    'weapon_rocketlauncher': 'RL', 'weapon_lightning': 'LG',
-    'weapon_grenadelauncher': 'GL', 'weapon_supershotgun': 'SSG',
-    'weapon_supernailgun': 'SNG', 'weapon_nailgun': 'NG',
-    'item_artifact_super_damage': 'QUAD', 'item_artifact_invulnerability': 'PENT',
-    'item_artifact_invisibility': 'RING', 'item_rockets': 'rockets',
-    'item_cells': 'cells', 'item_spikes': 'nails', 'item_shells': 'shells',
-}
-CORNER = {'item_health', 'item_rockets', 'item_cells', 'item_spikes', 'item_shells'}
-AMMO = {'rockets': (5, 10), 'cells': (6, 12), 'nails': (25, 50), 'shells': (20, 40)}
-MATCHING = {'rockets': {'RL', 'GL'}, 'cells': {'LG'}, 'nails': {'SNG', 'NG'}, 'shells': {'SSG'}}
-KEYS = {'RL', 'LG', 'RA', 'YA', 'GA', 'MH', 'QUAD', 'PENT', 'RING'}
-ARMOR_HEALTH = {'RA', 'YA', 'GA', 'MH'}
-MAJOR_RESOURCES = {'RA', 'YA', 'MH'}
-SOUND_HEAR_DIST = 1000.0  # stock QW ATTN_NORM linear clip distance in 3D units (within server PHS)
+EYE = float(_GAME.eye_height)
+KINDS = dict(_GAME.item_kinds)
+CORNER = set(_GAME.corner_origin_classes)
+AMMO = dict(_GAME.ammo_quantities)
+MATCHING = {ammo: set(weapons) for ammo, weapons in _GAME.ammo_matching_weapons.items()}
+KEYS = set(_GAME.key_labels)
+ARMOR_HEALTH = set(_GAME.armor_health_labels)
+MAJOR_RESOURCES = set(_GAME.major_resource_labels)
+SOUND_HEAR_DIST = _GAME.sound_hear_dist  # stock QW ATTN_NORM linear clip distance in 3D units (within server PHS)
 SOUND_EDGE_BAND = 100.0   # +/- uncertainty band around SOUND_HEAR_DIST for item-center proxy
 
 
-def inventory(entities):
+def inventory(entities, game=_GAME):
     counts = Counter()
     items, excluded = [], []
+    prefixes = ('item_', 'weapon_') if game.name == 'qw' else ('item_', 'weapon_', 'ammo_')
     for entity_index, entity in enumerate(entities):
         classname = entity.get('classname', '')
-        if not classname.startswith(('item_', 'weapon_')):
+        if not classname.startswith(prefixes):
             continue
         flags = int(entity.get('spawnflags', 0))
-        kind = KINDS.get(classname, classname)
-        if classname == 'item_health':
-            kind = 'H15' if flags & 1 else 'MH' if flags & 2 else 'H25'
+        spec = game.resolve_item(classname, flags, include_ctf=False)
+        kind = spec.label if spec is not None else classname
         coordinates = origin(entity)
         if coordinates.shape != (3,) or not np.isfinite(coordinates).all():
             raise ValueError(f'Invalid item origin at entity {entity_index}')
-        center = coordinates[:2] + (16 if classname in CORNER else 0)
+        cx, cy = game.item_center_xy(classname, coordinates)
+        center = np.array([cx, cy], dtype=float)
         record = dict(entity_index=entity_index, classname=classname, kind=kind, spawnflags=flags,
                       origin=coordinates.tolist(), center_xy=center.tolist(),
                       override_fields={key: entity[key] for key in ('count', 'aflag', 'healamount', 'armorvalue') if key in entity})
-        if flags & 2048:
+        if game.spawnflags_on_items and (flags & 2048):
             excluded.append(record)
             continue
         counts[kind] += 1
@@ -109,11 +105,11 @@ def world_visible(bsp, first, second):
                      bsp.pn, bsp.pd, *map(float, first), *map(float, second)))
 
 
-def project(item, prepared, reachable_mask=None):
+def project(item, prepared, reachable_mask=None, game=_GAME):
     points = prepared['points']
     reachable = prepared['reachable'] if reachable_mask is None else reachable_mask
     center = np.array(item['center_xy'])
-    bottom = item['origin'][2] - (24 if item['classname'].startswith('item_artifact') else 0)
+    bottom = game.item_hull1_z(item['classname'], item['origin'][2]) + game.standing_box.mins[2]
     horizontal = np.abs(points[:, :2] - center)
     candidates = np.nonzero((horizontal.max(axis=1) <= 24) & (points[:, 2] <= bottom + 6)
                             & (points[:, 2] >= bottom - 256))[0]
@@ -125,7 +121,7 @@ def project(item, prepared, reachable_mask=None):
     if reachable[support]:
         result.update(status='center_stance', stance=points[support].tolist())
         return result, int(support)
-    candidates = np.nonzero(reachable & (horizontal.max(axis=1) < 47) & (np.abs(points[:, 2] - floor) < 56))[0]
+    candidates = np.nonzero(reachable & (horizontal.max(axis=1) < 47) & (np.abs(points[:, 2] - floor) < game.standing_height))[0]
     candidates = sorted(candidates, key=lambda index: (abs(points[index, 2] - floor), np.linalg.norm(points[index, :2] - center)))
     for candidate in candidates:
         if world_visible(prepared['bsp'], points[candidate] + [0, 0, 28], np.r_[center, floor + 28]):
@@ -135,7 +131,7 @@ def project(item, prepared, reachable_mask=None):
     return result, None
 
 
-def apply_moves(items, moves):
+def apply_moves(items, moves, game=_GAME):
     identifiers = {item['id']: item for item in items}
     applied = []
     for identifier, coordinates in moves.items():
@@ -145,18 +141,21 @@ def apply_moves(items, moves):
             raise ValueError(f'Invalid candidate coordinates for {identifier}')
         item = identifiers[identifier]
         horizontal, vertical, floor = coordinates
-        offset = 16 if item['classname'] in CORNER else 0
-        height = 32 if item['classname'].startswith('item_artifact') else 8
+        ox, oy, oz = game.item_write_origin(item['classname'], horizontal, vertical, floor)
         applied.append(dict(id=identifier, old_origin=item['origin'], proposed_center_floor=list(coordinates)))
-        item['origin'] = [horizontal - offset, vertical - offset, floor + height]
+        item['origin'] = [ox, oy, oz]
         item['center_xy'] = [horizontal, vertical]
         item['requested_floor'] = floor
     return applied
 
 
+_HEALTH_ROTTEN_AMT = _GAME.resolve_item('item_health', 1).amount
+_HEALTH_REG_AMT = _GAME.resolve_item('item_health', 0).amount
+
+
 def supply(items):
     return dict(counts=dict(Counter(item['kind'] for item in items)),
-                regular_health=sum(15 if item['kind'] == 'H15' else 25 if item['kind'] == 'H25' else 0 for item in items),
+                regular_health=sum(_HEALTH_ROTTEN_AMT if item['kind'] == 'H15' else _HEALTH_REG_AMT if item['kind'] == 'H25' else 0 for item in items),
                 loose_ammo={kind: sum(quantities[bool(item['spawnflags'] & 1)] for item in items if item['kind'] == kind)
                             for kind, quantities in AMMO.items()},
                 unknown_kinds=sorted({item['kind'] for item in items if item['kind'] not in set(KINDS.values()) | {'MH', 'H15', 'H25'}}),
@@ -194,7 +193,7 @@ def pair_route(first, second, nodes, routes, prepared, include_paths):
         return result
     endpoints = prepared['points'][[source, target]]
     result.update(direct_3d=round(float(np.linalg.norm(endpoints[1] - endpoints[0])), 2),
-                  world_eye_los=world_visible(prepared['bsp'], endpoints[0] + [0, 0, 46], endpoints[1] + [0, 0, 46]))
+                  world_eye_los=world_visible(prepared['bsp'], endpoints[0] + [0, 0, EYE], endpoints[1] + [0, 0, EYE]))
     traced = _trace_route(source, target, routes[first['id']],
                           prepared['navigation']['adjacency'], prepared['points'],
                           prepared['profile']['travel_median'], include_paths)
@@ -312,7 +311,7 @@ def analyze(prepared, moves=None, include_paths=False, vantage_samples=256):
                 if pair.get('direct_3d') is None:
                     endpoints = prepared['points'][[src_r, dst_r]]
                     pair['direct_3d'] = round(float(np.linalg.norm(endpoints[1] - endpoints[0])), 2)
-                    pair['world_eye_los'] = world_visible(prepared['bsp'], endpoints[0] + [0, 0, 46], endpoints[1] + [0, 0, 46])
+                    pair['world_eye_los'] = world_visible(prepared['bsp'], endpoints[0] + [0, 0, EYE], endpoints[1] + [0, 0, EYE])
                 traced_r = _trace_route(src_r, dst_r, routes_rj[first['id']],
                                         prepared['navigation']['adjacency_rj'], prepared['points'],
                                         rj_median, include_paths)
@@ -355,10 +354,10 @@ def analyze(prepared, moves=None, include_paths=False, vantage_samples=256):
         flags = None
         if item['id'] in nodes:
             flags = np.zeros(len(sample), dtype=bool)
-            target = prepared['points'][nodes[item['id']]] + [0, 0, 46]
+            target = prepared['points'][nodes[item['id']]] + [0, 0, EYE]
             for index, point in enumerate(vantage_points):
                 if np.linalg.norm(point - prepared['points'][nodes[item['id']]]) <= 1200:
-                    flags[index] = world_visible(prepared['bsp'], point + [0, 0, 46], target)
+                    flags[index] = world_visible(prepared['bsp'], point + [0, 0, EYE], target)
         visible[item['id']] = flags
     report['vantage_sampling'] = dict(seed=7, count=len(sample), radius=1200, world_only=True)
     report['rl_lg_resource_groups'] = clusters(key_items, report['pairs'], visible, vantage_points,
@@ -608,7 +607,7 @@ def parse_move(value):
 
 def main():
     source_hashes = {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                     for name in ('itemprofile.py', 'vprofile.py')}
+                     for name in ('itemprofile.py', 'vprofile.py', 'games.py')}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('maps', type=Path, nargs='+')
     parser.add_argument('--inventory-only', action='store_true', help='skip movement and visibility modeling')

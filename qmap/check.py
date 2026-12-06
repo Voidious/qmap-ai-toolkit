@@ -18,7 +18,19 @@ import math
 import sys
 from collections import Counter, deque
 
-STEP, HEAD = 18, 56
+# Scripts such as examples/ctf_circuit/routes.py exec() check.py from outside qmap/ without
+# qmap/ on sys.path. Keep a QW-only fallback for those standalone callers; Q2 mode (Q2-04)
+# will require games.py to be importable.
+try:
+    import games as _games
+except ImportError:
+    _games = None
+
+_GAME = _games.QW if _games is not None else None
+STEP = _GAME.step_height if _GAME is not None else 18
+HEAD = int(_GAME.standing_height) if _GAME is not None else 56
+ITEM_HALF = int(_GAME.pickup_box.width // 2) if _GAME is not None else 16
+KEY_ITEM_LABELS = _GAME.check_key_labels if _GAME is not None else frozenset({'RA', 'YA', 'MH', 'QUAD'})
 DEFAULT_MIN_PRISM_SEP = 64
 TELE_RUNWAY_DIST = 96      # forward exit center travel (112u front edge) clear of walls/drops under 300 u/s kick
 TELE_RUNWAY_DROP = 48      # floor drop depth flagged along the forward exit runway
@@ -1314,7 +1326,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
             margin = [(i + di, j + dj, z) for di in (-2, -1, 0, 1) for dj in (-2, -1, 0, 1)]
             # Test item's 32x32 footprint directly against prism polygons (a later carve()
             # overlapping a prism erases its 'diag' grid stand-in while the brush remains).
-            item_box = [(x - 16, y - 16), (x + 16, y - 16), (x + 16, y + 16), (x - 16, y + 16)]
+            item_box = [(x - ITEM_HALF, y - ITEM_HALF), (x + ITEM_HALF, y - ITEM_HALF),
+                        (x + ITEM_HALF, y + ITEM_HALF), (x - ITEM_HALF, y + ITEM_HALF)]
             prism_hit = None
             for pidx, (P, pz0, pz1, pkind) in enumerate(prisms_):
                 if pz1 <= z or pz0 >= z + HEAD:
@@ -1357,7 +1370,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
         out('items:', dict(Counter(it[5] for it in items)))
         groups = {}
         for cls, x, y, z, flags, lab in items:
-            if cls.startswith('weapon_') or lab in ('RA', 'YA', 'MH', 'QUAD'):
+            if cls.startswith('weapon_') or lab in KEY_ITEM_LABELS:
                 i, j = int((x - XMIN) // C), int((y - YMIN) // C)
                 groups.setdefault(lab, []).append((i, j, z))
         out('walk distance from each spawn to nearest (units, jumps allowed):')

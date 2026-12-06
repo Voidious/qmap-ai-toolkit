@@ -16,12 +16,41 @@ SHORT = {
 }
 
 
+Q2_SHORT = {
+    'weapon_blaster': 'BL', 'weapon_shotgun': 'SG', 'weapon_supershotgun': 'SSG',
+    'weapon_machinegun': 'MG', 'weapon_chaingun': 'CG', 'weapon_grenadelauncher': 'GL',
+    'weapon_rocketlauncher': 'RL', 'weapon_hyperblaster': 'HB', 'weapon_railgun': 'RG',
+    'weapon_bfg': 'BFG',
+    'ammo_shells': 'shells', 'ammo_bullets': 'bullets', 'ammo_cells': 'cells',
+    'ammo_grenades': 'grenades', 'ammo_rockets': 'rockets', 'ammo_slugs': 'slugs',
+    'item_armor_jacket': 'JA', 'item_armor_combat': 'CA', 'item_armor_body': 'BA',
+    'item_armor_shard': 'SHARD',
+    'item_health_small': 'H2', 'item_health': 'H10', 'item_health_large': 'H25',
+    'item_health_mega': 'MH',
+    'item_quad': 'QUAD', 'item_invulnerability': 'INVULN', 'item_enviro': 'ENVIRO',
+    'item_breather': 'BREATHER', 'item_silencer': 'SILENCER',
+    'item_power_screen': 'PSCREEN', 'item_power_shield': 'PSHIELD',
+    'item_adrenaline': 'ADREN', 'item_bandolier': 'BANDO', 'item_pack': 'PACK',
+    'item_flag_team1': 'RED', 'item_flag_team2': 'BLUE',
+}
+
+
 def item(cls, x, y, z, flags=0, sym=True):
-    lab = SHORT[cls]
-    if cls == 'item_health' and flags & 2:
-        lab = 'MH'
-    elif cls == 'item_health' and flags & 1:
-        lab = 'h15'
+    import os
+    game_mode = (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower()
+    if game_mode == 'q2':
+        if flags:
+            hint = ' (use item_health_small / item_health_large / item_health_mega)' if cls == 'item_health' else ''
+            raise ValueError(
+                f'Q2 SpawnItem() zeroes spawnflags on ordinary items: {cls!r} got flags={flags}{hint}'
+            )
+        lab = Q2_SHORT[cls]
+    else:
+        lab = SHORT[cls]
+        if cls == 'item_health' and flags & 2:
+            lab = 'MH'
+        elif cls == 'item_health' and flags & 1:
+            lab = 'h15'
     items.append((cls, x, y, z, flags, lab))
     if symmetric(sym):
         items.append((cls, *sym_pt(x, y), z, flags, lab))

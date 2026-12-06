@@ -155,3 +155,71 @@ custom classes/touch functions, a truncated dump or different output format
 can fail intentionally; diagnose the mode/format before blaming the map.
 The check does not simulate a player acquiring an item, prove approach fairness,
 or validate timers/combat balance.
+
+## Quake 2 items and respawn timers
+
+Per-game constants and item tables live in `qmap/games.py` (`games.QW`, `games.Q2`).
+All Quake 2 numbers below come from [q2pro](https://github.com/q2pro/q2pro) at `601a8df`
+(`src/game/g_items.c`, `src/game/p_weapon.c`), matching id Software's Quake 2 3.21
+(`id-Software/Quake-2` at `372afde`).
+
+Key structural differences from QuakeWorld:
+
+- **Centred pickup box (`droptofloor`, `g_items.c:861-885`)**: every Q2 pickup uses a
+  centred `-15 -15 -15` to `15 15 15` bounding box that rests with its origin 15 units
+  above the floor after `droptofloor()`. Map entities must be written at `floor + 16`
+  (matching Q2 editor `.def` `-16..16` boxes), because placing a `-15..15` box flush at
+  `floor + 15` triggers `startsolid` in `droptofloor()` and deletes the item via
+  `G_FreeEdict`. There is no Q1-style corner-origin shift for health or ammo boxes
+  (`GAME=q2` writes and analyses all items centred).
+- **No spawnflags on ordinary items (`SpawnItem`, `g_items.c:985-993`)**: `SpawnItem()`
+  zeroes `spawnflags` on ordinary pickups, so health variants are four distinct classnames
+  (`item_health_small`, `item_health`, `item_health_large`, `item_health_mega`) rather than
+  spawnflag bits on `item_health`.
+- **Respawn vs. `quantity`**: respawn delays are per pickup handler, not blindly copied
+  from `gitem_t.quantity` (on weapons `quantity` is ammo consumed per shot; on ammo boxes it
+  is ammo count; only powerups, power armor, and DM utilities pass `ent->item->quantity` to
+  `SetRespawn`). Dropped items never respawn.
+
+| Classname | Kind | Label | Grants | DM respawn | Source (`q2pro` `601a8df`) |
+| --- | --- | --- | --- | --- | --- |
+| `weapon_blaster` | weapon | `BL` | 0 (infinite) | 30 s | `g_items.c:1162`, `p_weapon.c:119-147` |
+| `weapon_shotgun` | weapon | `SG` | 10 shells | 30 s | `g_items.c:1182`, `p_weapon.c:119-147` |
+| `weapon_supershotgun` | weapon | `SSG` | 10 shells | 30 s | `g_items.c:1207`, `p_weapon.c:119-147` |
+| `weapon_machinegun` | weapon | `MG` | 50 bullets | 30 s | `g_items.c:1231`, `p_weapon.c:119-147` |
+| `weapon_chaingun` | weapon | `CG` | 50 bullets | 30 s | `g_items.c:1259`, `p_weapon.c:119-147` |
+| `weapon_grenadelauncher` | weapon | `GL` | 5 grenades | 30 s | `g_items.c:1320`, `p_weapon.c:119-147` |
+| `weapon_rocketlauncher` | weapon | `RL` | 5 rockets | 30 s | `g_items.c:1347`, `p_weapon.c:119-147` |
+| `weapon_hyperblaster` | weapon | `HB` | 50 cells | 30 s | `g_items.c:1375`, `p_weapon.c:119-147` |
+| `weapon_railgun` | weapon | `RG` | 10 slugs | 30 s | `g_items.c:1404`, `p_weapon.c:119-147` |
+| `weapon_bfg` | weapon | `BFG` | 50 cells | 30 s | `g_items.c:1429`, `p_weapon.c:119-147` |
+| `ammo_shells` | ammo | `shells` | 10 | 30 s | `g_items.c:1463`, `:482` |
+| `ammo_bullets` | ammo | `bullets` | 50 | 30 s | `g_items.c:1479`, `:482` |
+| `ammo_cells` | ammo | `cells` | 50 | 30 s | `g_items.c:1495`, `:482` |
+| `ammo_grenades` | ammo | `grenades` | 5 | 30 s | `g_items.c:1290`, `:482` |
+| `ammo_rockets` | ammo | `rockets` | 5 | 30 s | `g_items.c:1511`, `:482` |
+| `ammo_slugs` | ammo | `slugs` | 10 | 30 s | `g_items.c:1527`, `:482` |
+| `item_armor_jacket` | armor | `JA` | 25 (max 50, 30% save) | 20 s | `g_items.c:36`, `:642`, `:1084` |
+| `item_armor_combat` | armor | `CA` | 50 (max 100, 60% save) | 20 s | `g_items.c:37`, `:642`, `:1068` |
+| `item_armor_body` | armor | `BA` | 100 (max 200, 80% save) | 20 s | `g_items.c:38`, `:642`, `:1052` |
+| `item_armor_shard` | armor | `SHARD` | +2 | 20 s | `g_items.c:589-594`, `:642`, `:1100` |
+| `item_health_small` | health | `H2` | +2 (ignores max) | 30 s | `g_items.c:1889-1901`, `:549` |
+| `item_health` | health | `H10` | +10 | 30 s | `g_items.c:1874-1885`, `:549` |
+| `item_health_large` | health | `H25` | +25 | 30 s | `g_items.c:1905-1916`, `:549` |
+| `item_health_mega` | health | `MH` | +100 (decays 1/s after 5 s) | 20 s after holder ≤ 100 | `g_items.c:1920-1932`, `:513-522` |
+| `item_quad` | powerup | `QUAD` | Quad Damage | 60 s | `g_items.c:1546-1556`, `:166` |
+| `item_invulnerability` | powerup | `INVULN` | Invulnerability | 300 s | `g_items.c:1569-1579`, `:166` |
+| `item_enviro` | powerup | `ENVIRO` | Environment Suit | 60 s | `g_items.c:1630-1640`, `:166` |
+| `item_breather` | powerup | `BREATHER` | Rebreather | 60 s | `g_items.c:1609-1619`, `:166` |
+| `item_silencer` | powerup | `SILENCER` | Silencer | 60 s | `g_items.c:1592-1602`, `:166` |
+| `item_power_screen` | powerup | `PSCREEN` | Power Screen | 60 s | `g_items.c:1115-1124`, `:694` |
+| `item_power_shield` | powerup | `PSHIELD` | Power Shield | 60 s | `g_items.c:1136-1145`, `:694` |
+| `item_adrenaline` | utility | `ADREN` | +1 max HP, full heal | 60 s | `g_items.c:1667-1675`, `:186-198` |
+| `item_bandolier` | utility | `BANDO` | raised ammo caps + 50 bullets, 10 shells | 60 s | `g_items.c:1681-1689`, `:210-244` |
+| `item_pack` | utility | `PACK` | raised ammo caps + 1 box of all 6 ammos | 180 s | `g_items.c:1695-1703`, `:246-315` |
+
+Weapons respawn in 30 s unless `DF_WEAPONS_STAY` is enabled (`p_weapon.c:127`). `item_ancient_head`
+and `key_*` entities are single-player only and are excluded from the multiplayer DM table.
+ThreeWave CTF adds `item_flag_team1`/`item_flag_team2` (30 s dropped return) and
+`item_tech1`..`item_tech4` (60 s dropped respawn; `id-Software/Quake-2` `372afde`
+`ctf/g_items.c:2211-2322`, `ctf/g_ctf.h:84-101`).
