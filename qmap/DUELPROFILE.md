@@ -15,7 +15,7 @@ python3 qmap/duelprofile.py map_b1.bsp --json map_b1.duel.json --png map_b1.duel
 # Batch multiple maps (walk-only mode disables RJ perch resolution with --no-rj)
 python3 qmap/duelprofile.py map_a.bsp map_b.bsp --png-dir figs/ --json batch.duel.json
 
-# Generator-JSON duel spawn solver (default 7 spawns, 320u min spacing, avoiding RA/MH LOS/traps)
+# Generator-JSON duel spawn solver (default 7 spawns, 320u min spacing, recovery-balanced)
 python3 qmap/pick_spawns.py map_b1.json --mode duel --count 7
 ```
 

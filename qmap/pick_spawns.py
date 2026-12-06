@@ -638,7 +638,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('json_path', help='generator JSON path')
     parser.add_argument('--mode', choices=('max', 'duel'), default='max',
-                        help='max (default, maximize spawns) or duel (6-7 duel-scored spawns)')
+                        help='max (default, maximize spawns) or duel (5-7 duel-scored spawns)')
     parser.add_argument('--count', type=int, default=7,
                         help='target spawn count in --mode duel (default 7; classics use 5-7 DM spawns)')
     parser.add_argument('--min-dist', type=int, default=None,

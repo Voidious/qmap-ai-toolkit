@@ -41,7 +41,7 @@ qmap/                   shared tools - reuse or extend as needed
                         item placement, perches, stair walkability & diagonal-ramp continuity, 16-unit
                         slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
                         runway/ledge clearances, ZONE_FLOOR notes
-  pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 6-7 spot set (--mode duel)
+  pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
                         with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
   routes.py             walking routes and times between flags (or any two points), per run
@@ -1066,8 +1066,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 
 * **qbsp leak** = failure. **Spawns**: no two can see each other (`pick_spawns*.py` solves for
   the largest set in default `--mode max` — ~16 is good headroom for 8–12 players — while
-  `pick_spawns.py --mode duel --count 7` selects a classic 5–7 spawn duel set avoiding RA/MH
-  LOS and slow recovery traps); typical defaults are spacing ≥ ~256–288 (`320` in duel mode),
+  `pick_spawns.py --mode duel --count 7` selects a classic 5–7 spawn duel set balancing fast
+  weapon/armor recovery, zone/height spread, and soft RA/MH pressure); typical defaults are spacing ≥ ~256–288 (`320` in duel mode),
   ≥ 192 from weapons, armour and powerups, and out of flag rooms. Re-solve after any geometry change.
 * **Duel spawn & comeback check** (`duelprofile.py map.bsp --png duel.png`): on compiled duel BSPs,
   measures `info_player_deathmatch` spacing/LOS, `1,000u` sound exposure, `RA`/`MH` interception and

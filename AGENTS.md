@@ -166,7 +166,7 @@ surrounding file and keep diffs clean and scoped.
 | `trafficprofile.py`, `TRAFFICPROFILE.md` | Directed demand-weighted shortest-path betweenness, predicted dead wings and overloaded-choke candidates, floor-sliced PNGs and build diffs; human-demo correlation evidence in `gallery/traffic/`. |
 | `collide_cmp.py` | Dual-hull (`solid` player hull + hull-0 `proj`/`sky`/`water`/`slime`/`lava`) static-world voxel comparator auditing visual-pass collision diffs (proving zero change on texture-only builds or verifying only declared decorative edits); separately inventories excluded runtime movers/teleport wiring. |
 | `texcheck.py`, `TEXCHECK.md` | Source/BSP texture alignment and visual hazards: courses, seams, portals, WADs, illusionary contents, sky overlaps, and dark standable floors; opt-in `TEXCHECK=1` build integration. |
-| `pick_spawns.py`, `pick_spawns_sym.py` | Spawn solvers finding mutually invisible dry-floor spots: maximum set (`--mode max`, asymmetric or `rotate`/`mirror`) or duel-scored 6–7 spawn sets (`--mode duel`) avoiding RA/MH LOS and slow recovery traps. |
+| `pick_spawns.py`, `pick_spawns_sym.py` | Spawn solvers finding mutually invisible dry-floor spots: maximum set (`--mode max`, asymmetric or `rotate`/`mirror`) or duel-scored 5–7 spawn sets (`--mode duel`) balancing fast weapon/armor recovery, zone/height spread, and soft RA/MH pressure. |
 | `routes.py`, `flagtime.py` | 8-way Dijkstra walking routes and timings on `check.py`'s floor graph. |
 | `sightlines.py` | Longest straight eye-level sightlines per floor level along X and Y. |
 | `contact.py` | Clan Arena pacing proxy comparing spawn spread against a reference map. |
