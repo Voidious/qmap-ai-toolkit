@@ -1,0 +1,667 @@
+"""Self-contained tests for race map support (CDEFG-52):
+- template/ race primitives (race_route, reset_zone, KTX .route & BSP entity emission)
+- qmap/check.py --mode race (directed routes, momentum gaps, relaxed traps, reset teles, POIs, BSP29 bounds)
+- BSP2 & BSP2rmq parsing in qmap/vprofile.py, qmap/render.py, and qmap/texcheck.py
+- qmap/vprofile.py --check --mode race (numba-gated synthetic BSP29 & BSP2 courses)
+
+Run from the repository root:
+    python3 -m unittest discover -s tests -v
+"""
+import contextlib
+import importlib.util
+import io
+import json
+import pathlib
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+QMAP_DIR = REPO_ROOT / 'qmap'
+TEMPLATE_DIR = REPO_ROOT / 'template'
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
+for _d in (str(QMAP_DIR), str(TESTS_DIR)):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+import check  # noqa: E402
+import render  # noqa: E402
+import texcheck  # noqa: E402
+
+HAS_NUMBA = importlib.util.find_spec('numba') is not None
+if HAS_NUMBA:
+    import vprofile  # noqa: E402
+
+
+# ------------------------------------------------------------------ synthetic BSP29 / BSP2 / BSP2rmq builder
+def _write_synthetic_bsp(path, *, bsp_format='bsp29',
+                         room=(0.0, 0.0, 0.0, 1280.0, 384.0, 384.0),
+                         world_boxes=(), spawns=(), teleports=(), extra_ents=()):
+    """Write a self-contained BSP29, BSP2 ('BSP2'), or BSP2rmq ('2PSB') with exact hull-0/hull-1 trees."""
+    assert bsp_format in ('bsp29', 'bsp2', 'bsp2rmq')
+    rx0, ry0, rz0, rx1, ry1, rz1 = room
+    planes = []
+
+    def add_plane(nx, ny, nz, d):
+        idx = len(planes)
+        ptype = 0 if abs(nx) == 1 else (1 if abs(ny) == 1 else (2 if abs(nz) == 1 else 3))
+        planes.append((float(nx), float(ny), float(nz), float(d), ptype))
+        return idx
+
+    nodes = []
+    clipnodes = []
+
+    def _box_bsp(boxes, is_hull0, expand_xy=0.0, expand_z_lo=0.0, expand_z_hi=0.0, outer_empty=True):
+        adj_boxes = [
+            (b[0] - expand_xy, b[1] - expand_xy, b[2] - expand_z_lo,
+             b[3] + expand_xy, b[4] + expand_xy, b[5] + expand_z_hi)
+            for b in boxes
+        ]
+        empty_leaf = -1
+        solid_leaf = -2
+
+        def add_node(p_idx, front, back):
+            arr = nodes if is_hull0 else clipnodes
+            idx = len(arr)
+            arr.append((p_idx, front, back))
+            return idx
+
+        def solid_chain(box, fallback_leaf):
+            x0, y0, z0, x1, y1, z1 = box
+            cur = solid_leaf
+            for (nx, ny, nz, d), inside_is_back in (
+                ((1, 0, 0, x1), True),
+                ((1, 0, 0, x0), False),
+                ((0, 1, 0, y1), True),
+                ((0, 1, 0, y0), False),
+                ((0, 0, 1, z1), True),
+                ((0, 0, 1, z0), False),
+            ):
+                p = add_plane(nx, ny, nz, d)
+                cur = add_node(p, fallback_leaf, cur) if inside_is_back else add_node(p, cur, fallback_leaf)
+            return cur
+
+        cur = empty_leaf
+        for box in reversed(adj_boxes):
+            cur = solid_chain(box, cur)
+        if outer_empty:
+            return cur
+
+        ox0, oy0, oz0 = rx0 + expand_xy, ry0 + expand_xy, rz0 + expand_z_hi
+        ox1, oy1, oz1 = rx1 - expand_xy, ry1 - expand_xy, rz1 - expand_z_lo
+        for (nx, ny, nz, d), inside_is_back in (
+            ((1, 0, 0, ox1), True),
+            ((1, 0, 0, ox0), False),
+            ((0, 1, 0, oy1), True),
+            ((0, 1, 0, oy0), False),
+            ((0, 0, 1, oz1), True),
+            ((0, 0, 1, oz0), False),
+        ):
+            p = add_plane(nx, ny, nz, d)
+            cur = add_node(p, solid_leaf, cur) if inside_is_back else add_node(p, cur, solid_leaf)
+        return cur
+
+    w_h0 = _box_bsp(world_boxes, is_hull0=True, outer_empty=False)
+    w_h1 = _box_bsp(world_boxes, is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=False)
+
+    verts = []
+    edges = [(0, 0)]
+    surfedges = []
+    faces = []
+    texinfos = [((1, 0, 0, 0), (0, 1, 0, 0), 0, 0)]
+
+    def add_quad(normal_d, pts):
+        p_idx = add_plane(*normal_d)
+        base_v = len(verts)
+        verts.extend(pts)
+        fe = len(surfedges)
+        for a, b in ((0, 1), (1, 2), (2, 3), (3, 0)):
+            ei = len(edges)
+            edges.append((base_v + a, base_v + b))
+            surfedges.append(ei)
+        faces.append((p_idx, 0, fe, 4, 0, (0, 255, 255, 255), -1))
+
+    # Minimal room floor face so render.BSP / texcheck.bsp_data have valid faces
+    add_quad((0, 0, 1, rz0), [(rx0, ry0, rz0), (rx1, ry0, rz0), (rx1, ry1, rz0), (rx0, ry1, rz0)])
+
+    models = [
+        ((rx0, ry0, rz0), (rx1, ry1, rz1), (0.0, 0.0, 0.0), (w_h0, w_h1, w_h1, 0), 2, 0, len(faces)),
+    ]
+    ents = ['{\n"classname" "worldspawn"\n}\n']
+    for sx, sy, sz in spawns:
+        ents.append(f'{{\n"classname" "info_player_deathmatch"\n"origin" "{sx:g} {sy:g} {sz:g}"\n}}\n')
+    for tidx, tele in enumerate(teleports):
+        box = tele['box']
+        mi = len(models)
+        th0 = _box_bsp([box], is_hull0=True, outer_empty=True)
+        th1 = _box_bsp([box], is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=True)
+        models.append(((box[0], box[1], box[2]), (box[3], box[4], box[5]),
+                       (0.0, 0.0, 0.0), (th0, th1, th1, 0), 2, 0, 0))
+        tname = tele.get('target', f'tele{tidx}')
+        rflags_s = f'"race_flags" "{tele["race_flags"]}"\n' if tele.get('race_flags') else ''
+        ents.append(f'{{\n"classname" "trigger_teleport"\n"model" "*{mi}"\n"target" "{tname}"\n{rflags_s}}}\n')
+        if tele.get('dest') is not None:
+            dx, dy, dz = tele['dest']
+            ang = tele.get('angle', 0)
+            ents.append(
+                f'{{\n"classname" "info_teleport_destination"\n"targetname" "{tname}"\n'
+                f'"origin" "{dx:g} {dy:g} {dz:g}"\n"angle" "{ang:g}"\n}}\n'
+            )
+    for ent_dict in extra_ents:
+        body = ''.join(f'"{k}" "{v}"\n' for k, v in ent_dict.items())
+        ents.append('{\n' + body + '}\n')
+
+    lumps = [b''] * 15
+    lumps[0] = (''.join(ents) + '\0').encode('latin1')
+    lumps[1] = b''.join(struct.pack('<4fi', *p) for p in planes)
+
+    # 16x16 dummy texture in miptex lump
+    tex_w, tex_h = 16, 16
+    o0 = 40
+    o1 = o0 + tex_w * tex_h
+    o2 = o1 + (tex_w // 2) * (tex_h // 2)
+    o3 = o2 + (tex_w // 4) * (tex_h // 4)
+    mip_blob = (
+        struct.pack('<16sII4I', b'stone\0', tex_w, tex_h, o0, o1, o2, o3)
+        + bytes([128]) * (tex_w * tex_h + (tex_w // 2) * (tex_h // 2) + (tex_w // 4) * (tex_h // 4) + (tex_w // 8) * (tex_h // 8))
+    )
+    lumps[2] = struct.pack('<ii', 1, 8) + mip_blob
+    lumps[3] = b''.join(struct.pack('<3f', *v) for v in verts)
+    lumps[6] = b''.join(struct.pack('<8fii', *u, *v, mi, fl) for u, v, mi, fl in texinfos)
+    lumps[13] = b''.join(struct.pack('<i', se) for se in surfedges)
+    lumps[14] = b''.join(struct.pack('<9f7i', *mn, *mx, *orig, *h, vl, ff, nf) for mn, mx, orig, h, vl, ff, nf in models)
+
+    if bsp_format == 'bsp29':
+        magic_bytes = struct.pack('<i', 29)
+        lumps[5] = b''.join(
+            struct.pack('<i2h6h2H', p, f, b, int(rx0), int(ry0), int(rz0), int(rx1), int(ry1), int(rz1), 0, 0)
+            for p, f, b in nodes
+        )
+        lumps[7] = b''.join(struct.pack('<HHihh4Bi', p, s, fe, ne, ti, *st, lo) for p, s, fe, ne, ti, st, lo in faces)
+        lumps[9] = b''.join(struct.pack('<i2h', p, f, b) for p, f, b in clipnodes)
+        lumps[10] = (
+            struct.pack('<ii6h2H4B', -1, -1, int(rx0), int(ry0), int(rz0), int(rx1), int(ry1), int(rz1), 0, 0, 0, 0, 0, 0)
+            + struct.pack('<ii6h2H4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        )
+        lumps[12] = b''.join(struct.pack('<2H', a, b) for a, b in edges)
+    else:
+        magic_bytes = b'BSP2' if bsp_format == 'bsp2' else b'2PSB'
+        if bsp_format == 'bsp2':
+            lumps[5] = b''.join(
+                struct.pack('<i2i6f2I', p, f, b, float(rx0), float(ry0), float(rz0), float(rx1), float(ry1), float(rz1), 0, 0)
+                for p, f, b in nodes
+            )
+            lumps[10] = (
+                struct.pack('<ii6f2I4B', -1, -1, float(rx0), float(ry0), float(rz0), float(rx1), float(ry1), float(rz1), 0, 0, 0, 0, 0, 0)
+                + struct.pack('<ii6f2I4B', -2, -1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0)
+            )
+        else:
+            lumps[5] = b''.join(
+                struct.pack('<i2i6h2I', p, f, b, int(rx0), int(ry0), int(rz0), int(rx1), int(ry1), int(rz1), 0, 0)
+                for p, f, b in nodes
+            )
+            lumps[10] = (
+                struct.pack('<ii6h2I4B', -1, -1, int(rx0), int(ry0), int(rz0), int(rx1), int(ry1), int(rz1), 0, 0, 0, 0, 0, 0)
+                + struct.pack('<ii6h2I4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            )
+        lumps[7] = b''.join(struct.pack('<5i4Bi', p, s, fe, ne, ti, *st, lo) for p, s, fe, ne, ti, st, lo in faces)
+        lumps[9] = b''.join(struct.pack('<i2i', p, f, b) for p, f, b in clipnodes)
+        lumps[12] = b''.join(struct.pack('<2I', a, b) for a, b in edges)
+
+    hdr_size = 4 + 15 * 8
+    cur_ofs = hdr_size
+    dir_entries = []
+    padded = []
+    for lp in lumps:
+        pad = (4 - (len(lp) % 4)) % 4
+        dir_entries.append((cur_ofs, len(lp)))
+        padded.append(lp + b'\0' * pad)
+        cur_ofs += len(lp) + pad
+
+    blob = magic_bytes + b''.join(struct.pack('<ii', o, l) for o, l in dir_entries) + b''.join(padded)
+    pathlib.Path(path).write_bytes(blob)
+    return path
+
+
+def _run_template_generator(layout_src, core_overrides='', items_src=''):
+    """Execute concatenated template generator in an isolated temp dir and return (map_text, json_data, route_text)."""
+    core = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+    itemh = (TEMPLATE_DIR / '_itemh.py').read_text(encoding='utf-8')
+    out = (TEMPLATE_DIR / '_out.py').read_text(encoding='utf-8')
+    with tempfile.TemporaryDirectory() as td:
+        gen_path = pathlib.Path(td) / 'gen_map.py'
+        script = '\n'.join([core, core_overrides, layout_src, itemh, items_src, out])
+        gen_path.write_text(script, encoding='utf-8')
+        proc = subprocess.run(
+            [sys.executable, str(gen_path), td],
+            capture_output=True, text=True, check=True,
+        )
+        # Discover NAME from generated json
+        jfiles = list(pathlib.Path(td).glob('*.json'))
+        assert len(jfiles) == 1, f'expected 1 json, got {jfiles}; stdout={proc.stdout}'
+        stem = jfiles[0].stem
+        map_text = (pathlib.Path(td) / f'{stem}.map').read_text(encoding='utf-8')
+        json_data = json.loads(jfiles[0].read_text(encoding='utf-8'))
+        route_path = pathlib.Path(td) / f'{stem}.route'
+        route_text = route_path.read_text(encoding='utf-8') if route_path.is_file() else None
+        return map_text, json_data, route_text
+
+
+def _build_race_grid(*, with_reset=True, with_wall_block=False, with_side_pocket=False,
+                     with_bad_reset_dest=False, xmin=-1536, xmax=1536):
+    """Build a synthetic 3-stage race course grid dict for check.py --mode race tests."""
+    from test_checks import MiniGrid
+    g = MiniGrid(xmin=xmin, xmax=xmax, ymin=-512, ymax=512, bot=-256, top=512)
+    # Start room + Stage 1 runway (z=128)
+    g.carve((-1344, -192, -512, 192), 128, 384)
+    # 192u bhop gap (-512..-320) over pit (z=-64)
+    g.carve((-512, -192, -320, 192), -64, 384)
+    if with_reset:
+        g.teleports.append(((-512, -192, -320, 192), -64, -1024, 0, 128, 0))
+    # Stage 1 landing deck (z=128)
+    g.carve((-320, -192, -128, 192), 128, 384)
+    # Stage 2: intentional 128u one-way drop (z=0)
+    g.carve((-128, -192, 384, 192), 0, 384)
+    if with_side_pocket:
+        # Unintended deep empty dead-end side corridor off Stage 2 (width 96u, depth 256u)
+        g.carve((0, 192, 96, 448), 0, 256)
+    if with_bad_reset_dest:
+        # Isolated dead box with a reset teleporter pointing into it
+        g.carve((512, 256, 768, 448), 0, 256)
+        g.teleports.append(((0, -192, 64, -128), 0, 640, 352, 0, 0))
+    # Stage 3: finish room (z=0, or walled off for negative test)
+    if with_wall_block:
+        g.carve((448, -192, 1152, 192), 0, 384)
+    else:
+        g.carve((384, -192, 1152, 192), 0, 384)
+    g.spawns = [
+        (-1216, -64, 128, 0, 'start_1'),
+        (-1216,   0, 128, 0, 'start_2'),
+        (-1216,  64, 128, 0, 'start_3'),
+    ]
+    d = g.to_dict()
+    d['mode'] = 'race'
+    d['race_routes'] = [
+        dict(
+            name='Test Course',
+            desc='start -> cp1 -> finish',
+            timeout=45,
+            weapon_mode='no',
+            falsestart='no',
+            nodes=[
+                [-1152, 0, 128, 0, 0],
+                [64,    0, 0,   0, 0],
+                [1024,  0, 0,   0, 0],
+            ],
+        )
+    ]
+    return d
+
+
+# ------------------------------------------------------------------ 1. template/ race primitives
+class TestRaceTemplatePrimitives(unittest.TestCase):
+    def test_race_route_and_reset_zone_emit_map_json_and_ktx_route(self):
+        layout = """
+carve((-640, -192, -128, 192), 128, 384, 'start', sym=False, primary=True)
+carve((-128, -192, 64, 192), -64, 384, 'pit', sym=False)
+reset_zone((-128, -192, 64, 192), -64, -448, 0, 128, 0, height=48, fail_run=True)
+carve((64, -192, 640, 192), 128, 384, 'finish', sym=False)
+spawn(-512, 0, 128, 0, 's1', sym=False)
+race_route(
+    'Sprint 1',
+    [(-448, 0, 128, 0, 10), (192, 0, 128), (512, 0, 128)],
+    desc='start -> mid -> finish',
+    timeout=30,
+    weapon_mode='2s',
+    falsestart='yes',
+)
+"""
+        overrides = "NAME = 'race_unit'\nMODE = 'race'\nSYM = 'none'\nXMIN, XMAX = -768, 768\nYMIN, YMAX = -384, 384\n"
+        map_text, data, route_text = _run_template_generator(layout, core_overrides=overrides)
+
+        # JSON schema & backward compatibility
+        self.assertEqual(data['mode'], 'race')
+        self.assertEqual(len(data['race_routes']), 1)
+        self.assertEqual(len(data['teleports']), 1)
+        self.assertEqual(len(data['teleports'][0]), 6)
+        self.assertEqual(data['tele_meta']['0']['race_flags'], 1)
+        self.assertEqual(data['tele_meta']['0']['height'], 48)
+
+        # In-BSP KTX entities: race_route_start -> race_route_marker -> race_route_marker
+        ents = []
+        depth = 0
+        cur_kv = {}
+        for raw in map_text.splitlines():
+            s = raw.strip()
+            if s == '{':
+                depth += 1
+                if depth == 1:
+                    cur_kv = {}
+            elif s == '}':
+                if depth == 1:
+                    ents.append(cur_kv)
+                depth -= 1
+            elif depth == 1:
+                m = re.match(r'^"([^"]*)"\s+"([^"]*)"$', s)
+                if m:
+                    cur_kv[m.group(1)] = m.group(2)
+        rstarts = [e for e in ents if e.get('classname') == 'race_route_start']
+        rmarkers = [e for e in ents if e.get('classname') == 'race_route_marker']
+        teles = [e for e in ents if e.get('classname') == 'trigger_teleport']
+        self.assertEqual(len(rstarts), 1)
+        self.assertEqual(len(rmarkers), 2)
+        rs = rstarts[0]
+        self.assertEqual(rs['origin'], '-448 0 152')
+        self.assertEqual(rs['race_route_name'], 'Sprint 1')
+        self.assertEqual(rs['race_route_description'], 'start -> mid -> finish')
+        self.assertEqual(rs['race_route_timeout'], '30')
+        self.assertEqual(rs['race_route_weapon_mode'], '3')      # raceWeapon2s
+        self.assertEqual(rs['race_route_falsestart_mode'], '2')  # raceFalseStartYes
+        self.assertEqual(rs['race_route_start_yaw'], '0')
+        # Guard against KTX src/g_spawn.c field-offset bug aliasing start_pitch to start_yaw
+        self.assertNotIn('race_route_start_pitch', rs)
+        self.assertEqual(rs['target'], 'race_r0_n1')
+        self.assertEqual(rmarkers[0]['targetname'], 'race_r0_n1')
+        self.assertEqual(rmarkers[0]['target'], 'race_r0_n2')
+        self.assertEqual(rmarkers[1]['targetname'], 'race_r0_n2')
+        self.assertNotIn('target', rmarkers[1])
+        self.assertEqual(len(teles), 1)
+        self.assertEqual(teles[0].get('race_flags'), '1')
+
+        # Companion KTX .route file
+        self.assertIsNotNone(route_text)
+        self.assertIn('race_route_add_start', route_text)
+        self.assertIn('race_add_route_node -448 0 152 10 0', route_text)
+        self.assertIn('race_add_route_node 192 0 152 0 0', route_text)
+        self.assertIn('race_add_route_node 512 0 152 0 0', route_text)
+        self.assertIn('race_set_route_name "Sprint 1" "start -> mid -> finish"', route_text)
+        self.assertIn('race_set_route_timeout 30', route_text)
+        self.assertIn('race_set_route_weapon_mode raceWeapon2s', route_text)
+        self.assertIn('race_set_route_falsestart_mode raceFalseStartYes', route_text)
+        self.assertIn('race_route_add_end', route_text)
+
+    def test_race_route_validation_rejects_ktx_limit_violations(self):
+        ns = {}
+        exec((TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8'), ns)
+        fn = ns['race_route']
+        with self.assertRaises(ValueError):
+            fn('', [(0, 0, 0), (128, 0, 0)])
+        with self.assertRaises(ValueError):
+            fn('short', [(0, 0, 0)])
+        with self.assertRaises(ValueError):
+            fn('too_many_nodes', [(k * 64, 0, 0) for k in range(21)])
+        with self.assertRaises(ValueError):
+            fn('bad_weap', [(0, 0, 0), (128, 0, 0)], weapon_mode='plasma')
+        with self.assertRaises(ValueError):
+            fn('bad_fs', [(0, 0, 0), (128, 0, 0)], falsestart='maybe')
+        with self.assertRaises(ValueError):
+            fn('bad_timeout', [(0, 0, 0), (128, 0, 0)], timeout=1000)
+
+
+# ------------------------------------------------------------------ 2. check.py --mode race
+class TestCheckRaceMode(unittest.TestCase):
+    def test_valid_race_course_passes_with_momentum_gap_one_way_drop_and_reset_pit(self):
+        d = _build_race_grid(with_reset=True)
+        res = check.check_map(d, quiet=True, mode='race')
+        self.assertEqual(res['mode'], 'race')
+        self.assertFalse(res['bsp29_bounds_exceeded'])
+        self.assertEqual(res['problems'], [])
+        self.assertEqual(res['race_problems'], [])
+        self.assertEqual(res['traps'], [])
+        self.assertEqual(res['pockets'], [])
+        segs = res['race_routes'][0]['segments']
+        self.assertEqual(len(segs), 2)
+        self.assertEqual(segs[0]['via'], 'momentum-gap')
+        self.assertGreaterEqual(segs[0]['dist'], segs[0]['straight'])
+        self.assertEqual(segs[1]['via'], 'walk')
+        self.assertGreaterEqual(segs[1]['dist'], segs[1]['straight'])
+
+    def test_unprotected_pit_without_reset_teleporter_flagged_as_trap(self):
+        d = _build_race_grid(with_reset=False)
+        res = check.check_map(d, quiet=True, mode='race')
+        self.assertEqual(res['race_problems'], [])
+        self.assertEqual(len(res['traps']), 1)
+        trap_zs = {cell[2] for cell in res['traps'][0]}
+        self.assertEqual(trap_zs, {-64})
+
+    def test_empty_side_alcove_still_flagged_as_blind_pocket_while_finish_room_passes(self):
+        d = _build_race_grid(with_reset=True, with_side_pocket=True)
+        res = check.check_map(d, quiet=True, mode='race')
+        self.assertEqual(res['traps'], [])
+        self.assertEqual(len(res['pockets']), 1)
+        pk = res['pockets'][0]
+        self.assertGreaterEqual(pk['y0'], 192)
+
+    def test_walled_off_finish_reported_as_unreached_route_segment(self):
+        d = _build_race_grid(with_reset=True, with_wall_block=True)
+        res = check.check_map(d, quiet=True, mode='race')
+        segs = res['race_routes'][0]['segments']
+        self.assertEqual(segs[0]['via'], 'momentum-gap')
+        self.assertEqual(segs[1]['via'], 'unreached')
+        self.assertTrue(any('cp1->finish' in msg for msg in res['race_problems']))
+
+    def test_reset_teleporter_to_dead_room_flagged(self):
+        d = _build_race_grid(with_reset=True, with_bad_reset_dest=True)
+        res = check.check_map(d, quiet=True, mode='race')
+        self.assertTrue(any('cannot reach course finish' in msg for msg in res['race_problems']))
+
+    def test_bsp29_bounds_warning_triggered_over_4096(self):
+        d = _build_race_grid(with_reset=True, xmin=-4608, xmax=1536)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = check.check_map(d, quiet=False, mode='race')
+        self.assertTrue(res['bsp29_bounds_exceeded'])
+        self.assertIn('BSP29', buf.getvalue())
+        self.assertIn('BSP2=1', buf.getvalue())
+
+    def test_invalid_mode_raises(self):
+        d = _build_race_grid()
+        with self.assertRaises(ValueError):
+            check.check_map(d, quiet=True, mode='invalid')
+
+
+# ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
+class TestBsp2Parsing(unittest.TestCase):
+    def test_render_and_texcheck_parse_bsp29_bsp2_and_bsp2rmq(self):
+        with tempfile.TemporaryDirectory() as td:
+            loaded = {}
+            for fmt in ('bsp29', 'bsp2', 'bsp2rmq'):
+                p = pathlib.Path(td) / f'test_{fmt}.bsp'
+                _write_synthetic_bsp(
+                    p, bsp_format=fmt,
+                    room=(0.0, 0.0, 0.0, 512.0, 256.0, 256.0),
+                    spawns=[(64.0, 128.0, 24.0)],
+                )
+                rb = render.BSP(p, use_lit=False)
+                self.assertEqual(rb.bsp_format, fmt)
+                loaded[fmt] = (len(rb.faces), len(rb.edges), len(rb.nodes), len(rb.leaves))
+                # texcheck.bsp_data should also accept BSP2 & BSP2rmq without raising
+                tb, tclip, tfaces = texcheck.bsp_data(p)
+                self.assertEqual(tb.bsp_format, fmt)
+                self.assertGreater(len(tclip), 0)
+                self.assertGreater(len(tfaces), 0)
+            self.assertEqual(loaded['bsp29'], loaded['bsp2'])
+            self.assertEqual(loaded['bsp29'], loaded['bsp2rmq'])
+
+    @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile BSP tests')
+    def test_vprofile_parses_bsp29_bsp2_and_bsp2rmq_identically(self):
+        with tempfile.TemporaryDirectory() as td:
+            counts = {}
+            for fmt in ('bsp29', 'bsp2', 'bsp2rmq'):
+                p = pathlib.Path(td) / f'vp_{fmt}.bsp'
+                _write_synthetic_bsp(
+                    p, bsp_format=fmt,
+                    room=(0.0, 0.0, 0.0, 512.0, 256.0, 256.0),
+                    spawns=[(64.0, 128.0, 24.0)],
+                )
+                vb = vprofile.BSP(str(p))
+                self.assertEqual(vb.bsp_format, fmt)
+                counts[fmt] = (len(vb.faces), len(vb.nplane), len(vb.cplane), len(vb.lcont))
+            self.assertEqual(counts['bsp29'], counts['bsp2'])
+            self.assertEqual(counts['bsp29'], counts['bsp2rmq'])
+
+
+# ------------------------------------------------------------------ 4. vprofile.py --check --mode race
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile race-mode tests')
+class TestVprofileRaceMode(unittest.TestCase):
+    def _race_course_spec(self, *, with_reset=True, wall_finish=False, high_finish_rj=False,
+                          embed_route=True, bad_tele=False):
+        """Construct a 3-stage synthetic race course:
+        - Start deck: x in [0, 384], z = 128
+        - 192u bhop gap: x in [384, 576] over pit z = 0 (with optional trigger_teleport reset)
+        - Stage 1 landing deck: x in [576, 768], z = 128
+        - Stage 2 one-way drop: x in [768, 1088], z = 0 (128u drop)
+        - Stage 3 finish room: x in [1088, 1344], z = 0 (or walled off, or raised z = 160 for --rj test)
+        """
+        room = (0.0, 0.0, 0.0, 1344.0, 256.0, 384.0)
+        world_boxes = [
+            (0.0, 0.0, 0.0, 384.0, 256.0, 128.0),      # start deck floor at z=128
+            (576.0, 0.0, 0.0, 768.0, 256.0, 128.0),    # landing deck floor at z=128 (192u gap from 384..576)
+        ]
+        finish_z = 0.0
+        if wall_finish:
+            world_boxes.append((1088.0, 0.0, 0.0, 1120.0, 256.0, 384.0))
+        elif high_finish_rj:
+            world_boxes.append((1088.0, 0.0, 0.0, 1344.0, 256.0, 160.0))
+            finish_z = 160.0
+
+        spawns = [(96.0, 96.0, 152.0), (96.0, 160.0, 152.0)]
+        teleports = []
+        if with_reset:
+            teleports.append(dict(
+                box=(384.0, 0.0, 0.0, 576.0, 256.0, 48.0),
+                target='reset_start',
+                dest=(160.0, 128.0, 152.0),
+                angle=0,
+                race_flags=1,
+            ))
+        if bad_tele:
+            teleports.append(dict(
+                box=(800.0, 16.0, 0.0, 848.0, 64.0, 48.0),
+                target='missing_dest',
+                dest=None,
+            ))
+        extra_ents = []
+        if embed_route:
+            extra_ents = [
+                {
+                    'classname': 'race_route_start',
+                    'origin': '128 128 152',
+                    'race_route_name': 'Synth Course',
+                    'race_route_description': 'start -> cp1 -> finish',
+                    'race_route_timeout': '45',
+                    'race_route_weapon_mode': '1',
+                    'race_route_falsestart_mode': '1',
+                    'race_route_start_yaw': '0',
+                    'target': 'r_cp1',
+                },
+                {
+                    'classname': 'race_route_marker',
+                    'origin': '928 128 24',
+                    'targetname': 'r_cp1',
+                    'target': 'r_fin',
+                },
+                {
+                    'classname': 'race_route_marker',
+                    'origin': f'1248 128 {finish_z + 24:g}',
+                    'targetname': 'r_fin',
+                },
+            ]
+        return dict(room=room, world_boxes=world_boxes, spawns=spawns, teleports=teleports, extra_ents=extra_ents)
+
+    def test_race_mode_passes_on_bsp29_and_bsp2(self):
+        spec = self._race_course_spec(with_reset=True)
+        with tempfile.TemporaryDirectory() as td:
+            for fmt in ('bsp29', 'bsp2'):
+                p = pathlib.Path(td) / f'race_{fmt}.bsp'
+                _write_synthetic_bsp(p, bsp_format=fmt, **spec)
+                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+                self.assertEqual(res['bsp_format'], fmt)
+                chk = res['_check']
+                self.assertEqual(chk['mode'], 'race')
+                self.assertEqual(chk['spawns_off_floor'], [])
+                self.assertEqual(chk['race_problems'], [])
+                self.assertEqual(chk['race_teleporter_issues'], [])
+                self.assertEqual(chk['trapped'], [])
+                self.assertEqual(chk['pockets'], [])
+                self.assertEqual(len(chk['race_routes']), 1)
+                segs = chk['race_routes'][0]['segments']
+                self.assertEqual(segs[0]['via'], 'momentum-gap')
+                self.assertEqual(segs[1]['via'], 'walk')
+
+    def test_unprotected_pit_flagged_as_trap_in_vprofile_race_mode(self):
+        spec = self._race_course_spec(with_reset=False)
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'race_notrap.bsp'
+            _write_synthetic_bsp(p, bsp_format='bsp29', **spec)
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            chk = res['_check']
+            self.assertEqual(chk['race_problems'], [])
+            self.assertEqual(len(chk['trapped']), 1)
+            # Trap sits in the pit x in [384..576], z=0
+            _area, tx, _ty, zlo, zhi = chk['trapped'][0]
+            self.assertGreaterEqual(tx, 384)
+            self.assertLessEqual(tx, 576)
+            self.assertEqual((zlo, zhi), (0, 0))
+
+    def test_walled_finish_and_bad_teleporter_flagged(self):
+        spec = self._race_course_spec(with_reset=True, wall_finish=True, bad_tele=True)
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'race_broken.bsp'
+            _write_synthetic_bsp(p, bsp_format='bsp29', **spec)
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            chk = res['_check']
+            self.assertTrue(any('cp1->finish' in m for m in chk['race_problems']))
+            self.assertTrue(any('missing destination' in m for m in chk['race_teleporter_issues']))
+
+    def test_rj_bridges_vertical_stage_in_race_mode(self):
+        spec = self._race_course_spec(with_reset=True, high_finish_rj=True)
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'race_rj.bsp'
+            _write_synthetic_bsp(p, bsp_format='bsp29', **spec)
+            res_no_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=False)
+            self.assertEqual(res_no_rj['_check']['race_routes'][0]['segments'][1]['via'], 'unreached')
+            res_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=True)
+            self.assertEqual(res_rj['_check']['race_routes'][0]['segments'][1]['via'], 'rj')
+            self.assertEqual(res_rj['_check']['race_problems'], [])
+
+    def test_external_ktx_route_file_auto_discovered(self):
+        spec = self._race_course_spec(with_reset=True, embed_route=False)
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'race_ext.bsp'
+            rpath = pathlib.Path(td) / 'race_ext.route'
+            _write_synthetic_bsp(p, bsp_format='bsp29', **spec)
+            rpath.write_text(
+                'race_route_add_start\n'
+                '    race_add_route_node 128 128 152 0 0\n'
+                '    race_add_route_node 928 128 24 0 0\n'
+                '    race_add_route_node 1248 128 24 0 0\n'
+                '    race_set_route_name "External KTX" "start->cp1->fin"\n'
+                '    race_set_route_timeout 40\n'
+                '    race_set_route_weapon_mode raceWeaponNo\n'
+                '    race_set_route_falsestart_mode raceFalseStartNo\n'
+                'race_route_add_end\n',
+                encoding='utf-8',
+            )
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            chk = res['_check']
+            self.assertEqual(len(chk['race_routes']), 1)
+            self.assertEqual(chk['race_routes'][0]['name'], 'External KTX')
+            self.assertEqual(chk['race_routes'][0]['source'], 'route_file')
+            self.assertEqual(chk['race_problems'], [])
+            self.assertEqual(chk['trapped'], [])
+
+            # CLI check_report output smoke test
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                vprofile.check_report(res)
+            txt = buf.getvalue()
+            self.assertIn("ROUTE 'External KTX'", txt)
+            self.assertIn('race course checks clear', txt)
+
+
+if __name__ == '__main__':
+    unittest.main()

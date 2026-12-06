@@ -18,6 +18,7 @@ import sys
 # =========================================================================
 NAME = 'mymap_b1'                 # every build gets a new name: QW clients cache maps by name
 TITLE = 'My Map (beta 1)'         # worldspawn message
+MODE = 'arena'                    # 'arena' (DM/CA/CTF/duel) | 'race' (directed start->finish course)
 SYM = 'none'                      # 'none'   - asymmetric (write everything; ca_lyceum)
                                   # 'rotate' - 180-degree rotation about the origin (ctf_bastion)
                                   # 'mirror' - mirror about x = 0, north stays north (ctf_circuit)
@@ -472,6 +473,8 @@ def spawn(x, y, z, angle, label='', sym=True):
 
 liquids = []       # (rect, z0, z1, texture): lava etc., written as world brushes, not in the grid
 teleports = []     # (pad rect, pad top z, dest x, dest y, dest floor z, dest angle)
+TELE_META = {}     # teleports index -> optional dict(height=..., race_flags=..., kind=...)
+RACE_ROUTES = []   # list of KTX/standalone race route dicts added by race_route()
 
 
 def liquid(r, z0, z1, tex='*water_bk', sym=True):
@@ -480,11 +483,86 @@ def liquid(r, z0, z1, tex='*water_bk', sym=True):
         liquids.append((rr, z0, z1, tex))
 
 
-def teleporter(r, z, dx, dy, dz, ang, sym=True):
-    """trigger_teleport over pad rect r (top at z) to (dx, dy) on floor dz, facing ang."""
+def teleporter(r, z, dx, dy, dz, ang, sym=True, height=None, race_flags=0):
+    """trigger_teleport over pad rect r (top at z) to (dx, dy) on floor dz, facing ang.
+    Optional height overrides the default 72u trigger brush height; race_flags sets KTX
+    race_flags (1=RACEFLAG_TOUCH_RACEFAIL, 2=RACEFLAG_TOUCH_RACEEND)."""
+    if height is not None:
+        assert math.isfinite(height) and height >= 16, height
+    idx = len(teleports)
     teleports.append((r, z, dx, dy, dz, ang))
+    if height is not None or race_flags:
+        TELE_META[idx] = {k: v for k, v in (('height', height), ('race_flags', int(race_flags))) if v}
     if symmetric(sym):
+        sidx = len(teleports)
         teleports.append((rot(r), z, *sym_pt(dx, dy), dz, sym_ang(ang)))
+        if height is not None or race_flags:
+            TELE_META[sidx] = {k: v for k, v in (('height', height), ('race_flags', int(race_flags))) if v}
+
+
+def reset_zone(r, z, dx, dy, dz, ang, height=48, fail_run=False, sym=False):
+    """Floor-covering trigger_teleport for race hazard/fall pits returning to (dx, dy, dz, ang).
+    Pass fail_run=True to set KTX race_flags=1 (RACEFLAG_TOUCH_RACEFAIL) so touching the pit
+    resets the KTX /race timer; leave False to return players to a checkpoint without aborting."""
+    bounds = _mechanic_rect(r)
+    assert math.isfinite(height) and height >= 16, f'reset_zone height must be >= 16, got {height}'
+    rflags = 1 if fail_run else 0
+    idx = len(teleports)
+    teleports.append((bounds, z, dx, dy, dz, ang))
+    TELE_META[idx] = dict(height=height, race_flags=rflags, kind='reset')
+    if symmetric(sym):
+        sidx = len(teleports)
+        teleports.append((rot(bounds), z, *sym_pt(dx, dy), dz, sym_ang(ang)))
+        TELE_META[sidx] = dict(height=height, race_flags=rflags, kind='reset')
+
+
+def race_route(name, nodes, desc='', timeout=60, weapon_mode='no', falsestart='no'):
+    """Declare a directed start -> [checkpoints...] -> finish race route (KTX /race + standalone).
+    Emits in-BSP race_route_start/race_route_marker entities and a companion <NAME>.route file.
+    Each node is (x, y, floor_z) or (x, y, floor_z, yaw) or (x, y, floor_z, yaw, pitch).
+    KTX limits: <= 20 routes/map, 2..20 nodes/route, timeout 1..999s,
+    weapon_mode in ('no', 'allowed', '2s'), falsestart in ('no', 'yes')."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError('race_route name must be a non-empty string')
+    if len(RACE_ROUTES) >= 20:
+        raise ValueError('KTX supports at most 20 race routes per map')
+    if not isinstance(nodes, (list, tuple)) or len(nodes) < 2:
+        raise ValueError('race_route needs at least 2 nodes (start and finish)')
+    if len(nodes) > 20:
+        raise ValueError(f'race_route has {len(nodes)} nodes; KTX limit is 20 (MAX_ROUTE_NODES)')
+    if weapon_mode not in ('no', 'allowed', '2s'):
+        raise ValueError(f"weapon_mode must be 'no', 'allowed', or '2s', got {weapon_mode!r}")
+    if falsestart not in ('no', 'yes'):
+        raise ValueError(f"falsestart must be 'no' or 'yes', got {falsestart!r}")
+    timeout = float(timeout)
+    if not math.isfinite(timeout) or not (1 <= timeout <= 999):
+        raise ValueError(f'timeout must be in 1..999 seconds, got {timeout}')
+    norm_nodes = []
+    for pt in nodes:
+        if len(pt) < 3 or len(pt) > 5:
+            raise ValueError(f'race_route node must have 3..5 elements (x, y, z[, yaw[, pitch]]), got {pt!r}')
+        x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
+        yaw = float(pt[3]) if len(pt) >= 4 else 0.0
+        pitch = float(pt[4]) if len(pt) >= 5 else 0.0
+        if not all(math.isfinite(v) for v in (x, y, z, yaw, pitch)):
+            raise ValueError(f'race_route node coordinates/angles must be finite: {pt!r}')
+        norm_nodes.append([
+            int(x) if x.is_integer() else x,
+            int(y) if y.is_integer() else y,
+            int(z) if z.is_integer() else z,
+            int(yaw) if yaw.is_integer() else yaw,
+            int(pitch) if pitch.is_integer() else pitch,
+        ])
+    route = dict(
+        name=name.strip(),
+        desc=(desc.strip() if isinstance(desc, str) and desc.strip() else name.strip()),
+        timeout=int(timeout) if timeout.is_integer() else timeout,
+        weapon_mode=weapon_mode,
+        falsestart=falsestart,
+        nodes=norm_nodes,
+    )
+    RACE_ROUTES.append(route)
+    return route
 
 
 TELE_FIXTURES = []
