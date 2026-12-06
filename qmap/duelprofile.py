@@ -751,6 +751,33 @@ def analyze(prepared):
                 _sheltered_paths=(p_sh_ym_ov, p_sh_my_ov) if sh_cyc_ov is not None else (p_ym, p_my),
             ))
 
+    # 7b. Dual-purpose Quad placement check (off-loop RJ perch vs. major duel items)
+    quad_items = [it for it in items if it['kind'] == 'QUAD']
+    major_duel_items = [it for it in items if it['kind'] in {'RA', 'YA', 'MH', 'RL'}]
+    quad_placement = []
+    for q in quad_items:
+        qid = q['id']
+        q_pos = pts[inodes_eff[qid]] if qid in inodes_eff else np.asarray(q['origin'], dtype=float)
+        eye_los = {}
+        dists_3d = {}
+        for maj in major_duel_items:
+            mid = maj['id']
+            m_pos = pts[inodes_eff[mid]] if mid in inodes_eff else np.asarray(maj['origin'], dtype=float)
+            dists_3d[mid] = round(float(np.linalg.norm(q_pos - m_pos)), 1)
+            eye_los[mid] = _los_pair(bsp, roots0, q_pos, m_pos, EYE, EYE)
+        quad_placement.append(dict(
+            id=qid,
+            pos=[round(float(x), 1) for x in q_pos],
+            resolved_walk=(qid in inodes_walk),
+            resolved_rj=(qid in inodes_eff),
+            rj_only=bool(qid not in inodes_walk and qid in inodes_eff),
+            any_eye_los_to_major=any(eye_los.values()),
+            eye_los_to_major=eye_los,
+            dist_to_major_3d=dists_3d,
+            min_dist_to_major_u=min(dists_3d.values()) if dists_3d else None,
+            max_dist_to_major_u=max(dists_3d.values()) if dists_3d else None,
+        ))
+
     # 8. Aggregate summary metrics
     n_sp = len(spawn_reports)
     int_mins = [s['intercept_min_s'] for s in spawn_reports if s['intercept_min_s'] is not None]
@@ -873,6 +900,7 @@ def analyze(prepared):
         spawns=spawn_reports,
         unresolved_spawns=unresolved_spawns,
         ya_mh_loops=clean_loops,
+        quad_placement=quad_placement,
         _draw_meta=dict(
             ra_pos=[pts[inodes_eff[i]].tolist() for i in ra_ids],
             mh_pos=[pts[inodes_eff[i]].tolist() for i in mh_ids],

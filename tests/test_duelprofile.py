@@ -34,8 +34,24 @@ class TestDuelRefsSchema(unittest.TestCase):
     def test_duel_refs_contains_five_classics_and_dm4_negative_control(self):
         refs_path = REPO_ROOT / 'gallery' / 'profiles' / 'duel_refs.json'
         self.assertTrue(refs_path.is_file(), f'Missing {refs_path}')
-        refs = json.loads(refs_path.read_text(encoding='utf-8'))
+        payload = json.loads(refs_path.read_text(encoding='utf-8'))
+        self.assertIsInstance(payload, dict)
+        self.assertEqual(payload.get('schema_version'), 1)
+
+        tool_hashes = payload.get('tool_sha256')
+        self.assertIsInstance(tool_hashes, dict)
+        for tool_name in ('duelprofile.py', 'itemprofile.py', 'vprofile.py'):
+            h = tool_hashes.get(tool_name, '')
+            self.assertEqual(len(h), 64, f'Invalid tool_sha256 for {tool_name}')
+            int(h, 16)
+
+        refs = payload.get('maps')
         self.assertIsInstance(refs, list)
+        for rec in refs:
+            bh = rec.get('bsp_sha256', '')
+            self.assertEqual(len(bh), 64, f'Missing/invalid bsp_sha256 for {rec.get("map")}')
+            int(bh, 16)
+            self.assertTrue(rec.get('source'), f'Missing provenance source for {rec.get("map")}')
 
         classics = {r['map']: r for r in refs if r.get('role') == 'classic'}
         negatives = {r['map']: r for r in refs if r.get('role') == 'negative_control'}
@@ -49,6 +65,14 @@ class TestDuelRefsSchema(unittest.TestCase):
             {'dm4'},
             'duel_refs.json negative_control must contain dm4',
         )
+
+        # Classic maps shipping Quad (ztndm3, dapak12) place it on an off-loop RJ-only perch
+        # with no eye-level LOS to RA, YA, MH, or either RL.
+        for qmap_name in ('ztndm3', 'dapak12'):
+            qlist = classics[qmap_name].get('quad_placement', [])
+            self.assertEqual(len(qlist), 1, f'Expected 1 QUAD entry on {qmap_name}')
+            self.assertTrue(qlist[0]['rj_only'], f'Expected rj_only QUAD on {qmap_name}')
+            self.assertFalse(qlist[0]['any_eye_los_to_major'], f'Expected no major-item eye LOS on {qmap_name}')
 
         # dm4 negative control must sit clearly above classic ceilings on recovery & YA+MH loop
         dm4 = negatives['dm4']['metrics']

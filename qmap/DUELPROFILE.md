@@ -43,9 +43,12 @@ python3 qmap/pick_spawns.py map_b1.json --mode duel --count 7
    - Locates `RA`'s **dominant local overlook**: the reachable vantage on `RA`'s connected room/ledge (within `160u` XY, `±32u` Z, and mutual eye LOS to `RA`) that overlooks the largest floor area `>= 64u` below within `1,200u`.
    - Measures the shortest `YA <-> MH` round-trip cycle, the fraction of each leg exposed to `RA`'s stance and `RA`'s dominant overlook, whether a **sheltered** `YA <-> MH` cycle exists avoiding `RA`'s overlook, whether `YA` or `MH` itself is directly overlooked, and the **`YA <-> MH` to `RA <-> YA` cycle ratio**.
 
+5. **Dual-Purpose Quad Placement (`quad_placement`)**
+   - When `item_artifact_super_damage` (`QUAD`) is present, records whether it sits on an RJ-only perch (`rj_only`), its 3D distance to every `RA`/`YA`/`MH`/`RL` stance, and whether it shares eye-level LOS with any of those major duel items (both classic Quad maps in `duel_refs.json`, `ztndm3` and `dapak12`, place `QUAD` on an `rj_only` perch with `any_eye_los_to_major = False`, `604–1,724u` from major duel items).
+
 ## Classic Reference Bands & `dm4` Negative Control
 
-Measured across the five classic QuakeWorld duel maps (`aerowalk`, `ztndm3`, `dapak12`, `naked3`, `naked4`) plus `dm4` (*The Bad Place*) as a negative control in [`gallery/profiles/duel_refs.json`](../gallery/profiles/duel_refs.json) (`dm4` is excluded from `REFERENCE` bands):
+Measured across the five classic QuakeWorld duel maps (`aerowalk`, `ztndm3`, `dapak12`, `naked3`, `naked4`) plus `dm4` (*The Bad Place*, from nQuake's `gpl_maps.pk3`) as a negative control in [`gallery/profiles/duel_refs.json`](../gallery/profiles/duel_refs.json) (`schema_version`, `tool_sha256`, per-map `bsp_sha256`, and `source` provenance retained; `dm4` is excluded from `REFERENCE` bands):
 
 | Map | Role | DM spawns | Mutual LOS | `intercept_min` med | `time_to_los` med | Max rec weap | Max rec YA/GA | Max weap+arm | Safe weap race | `YA <-> MH` cycle (sheltered) | `YA<->MH / RA<->YA` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |

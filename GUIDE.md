@@ -676,13 +676,15 @@ Place*) as a negative control makes the failure modes concrete.
     recovery (like `dm4`'s MH spawn at `5.34 s` to nearest armor and `5.76 s` to weapon + armor).
 * **Dual-purpose Quad placement (great for FFA/TDM, invisible in duel):** because KTX `/1on1`
   suppresses powerups, including a **Quad** makes a duel map double cleanly for FFA and 2v2/4v4 TDM
-  — **provided Quad is never central to the duel layout.** All three surveyed duel classics that ship
-  Quad (`ztndm3`, `dapak12`/`ztndm6`, `ztndm4`) place it on an **off-loop RJ/jump perch**
-  (`world_eye_los = False` to `RA`, `YA`, `MH`, and both `RL`s; `660–1,717u` away), overlooking or
-  flanking a secondary fight space (such as `ztndm3`'s high ledge above LG/SNG). Alternatively, tuck
-  Quad on a risky pedestal or in a side alcove that still holds a minor health/ammo/weapon role in
-  duel. Never build a dedicated dead-end wing whose only occupant is Quad — when `/1on1` strips
-  powerups, that room becomes wasted floor (and a `BLIND POCKET` in play).
+  — **provided Quad is never central to the duel layout.** Both profiled duel classics that ship
+  Quad (`ztndm3` and `dapak12`/`ztndm6`, recorded in `quad_placement` in
+  [`gallery/profiles/duel_refs.json`](gallery/profiles/duel_refs.json)) place it on an **off-loop
+  RJ-only perch** (`rj_only = True`, zero eye-level LOS to `RA`, `YA`, `MH`, or either `RL`;
+  `812–1,724u` away on `ztndm3` and `604–1,059u` on `dapak12`), overlooking or flanking a secondary
+  fight space (such as `ztndm3`'s high ledge above LG/SNG). Alternatively, tuck Quad on a risky
+  pedestal or in a side alcove that still holds a minor health/ammo/weapon role in duel. Never build
+  a dedicated dead-end wing whose only occupant is Quad — when `/1on1` strips powerups, that room
+  becomes wasted floor (and a `BLIND POCKET` in play).
 * **Full duel diagnostic pass (run on every duel blockout):**
   ```bash
   python3 qmap/pick_spawns.py map_b1.json --mode duel --count 7
