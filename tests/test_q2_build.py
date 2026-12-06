@@ -243,7 +243,7 @@ class TestBuildShPlumbing(unittest.TestCase):
 
     def _run_build(self, work_dir, args, env_overrides):
         env = os.environ.copy()
-        for k in ('GAME', 'ERICW', 'ERICW_Q2', 'QMAP_CORE', 'MAP', 'Q2_PATH', 'Q2_MINLIGHT', 'VPROFILE', 'TEXCHECK'):
+        for k in ('GAME', 'ERICW', 'ERICW_Q2', 'QMAP_CORE', 'MAP', 'BUILD_MAP', 'Q2_PATH', 'Q2_MINLIGHT', 'VPROFILE', 'TEXCHECK'):
             env.pop(k, None)
         # Ensure `python3` resolves to the current interpreter even under Windows Git Bash
         shim_dir = work_dir / '_bin'
@@ -445,6 +445,38 @@ class TestBuildShPlumbing(unittest.TestCase):
                 light_call[light_call.index('-path') + 1],
             )
             self.assertEqual(light_call[light_call.index('-minlight') + 1], '0.12')
+
+    def test_build_map_env_works_and_unrelated_map_env_is_ignored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
+            # Unrelated MAP env var must not be picked up as a .map path
+            ignored = self._run_build(
+                root,
+                [],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'MAP': 'template/q2smoke/maps/smoke.map',
+                },
+            )
+            self.assertNotEqual(ignored.returncode, 0)
+            self.assertIn('GAME=q2 requires an explicit .map path', ignored.stderr)
+            self.assertEqual(self._read_calls(log_file), [])
+
+            # BUILD_MAP env var is honored explicitly
+            ok = self._run_build(
+                root,
+                [],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'BUILD_MAP': 'template/q2smoke/maps/smoke.map',
+                },
+            )
+            self.assertEqual(ok.returncode, 0, msg=f'stdout={ok.stdout!r}\nstderr={ok.stderr!r}')
+            self.assertEqual(len(self._read_calls(log_file)), 3)
 
     def test_q1_default_unchanged_and_ignores_ericw_q2(self):
         with tempfile.TemporaryDirectory() as tmp:

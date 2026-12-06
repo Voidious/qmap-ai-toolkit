@@ -2,7 +2,7 @@
 # generator -> qbsp -> vis -> light -> checks.
 # Q1 (default): ERICW must point at your ericw-tools build.
 # Q2 (GAME=q2): uses ERICW_Q2 when set, falling back to ERICW.
-# Optional positional arg (or MAP=<path>) compiles an existing .map directly instead of running gen_map.py.
+# Optional positional arg (or BUILD_MAP=<path>) compiles an existing .map directly instead of running gen_map.py.
 set -e
 
 ORIG_DIR=$(pwd)
@@ -20,7 +20,7 @@ else
 fi
 
 QMAP=${QMAP_CORE:-$(cd "$SCRIPT_DIR/../qmap" && pwd)}
-MAP_ARG=${1:-${MAP:-}}
+MAP_ARG=${1:-${BUILD_MAP:-}}
 
 if [ -n "$MAP_ARG" ]; then
     if [ -f "$MAP_ARG" ]; then
