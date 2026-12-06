@@ -133,8 +133,7 @@ class TestGameSpecs(unittest.TestCase):
 class TestQ2ItemAndEntityTables(unittest.TestCase):
     def test_q2_complete_multiplayer_item_table_and_respawns(self):
         expected = {
-            # 10 weapons (30 s respawn; amount = linked ammo box granted)
-            'weapon_blaster': ('weapon', 'BL', 0, 30.0),
+            # 9 placeable weapons (30 s respawn; amount = linked ammo box granted; weapon_blaster is never in world)
             'weapon_shotgun': ('weapon', 'SG', 10, 30.0),
             'weapon_supershotgun': ('weapon', 'SSG', 10, 30.0),
             'weapon_machinegun': ('weapon', 'MG', 50, 30.0),
@@ -175,7 +174,9 @@ class TestQ2ItemAndEntityTables(unittest.TestCase):
             'item_pack': ('utility', 'PACK', 1, 180.0),
         }
         self.assertEqual(set(games.Q2.items.keys()), set(expected.keys()))
-        self.assertEqual(len(games.Q2.items), 34)
+        self.assertEqual(len(games.Q2.items), 33)
+        self.assertNotIn('weapon_blaster', games.Q2.items)
+        self.assertIn('blaster', games.Q2.weapons)
         self.assertNotIn('item_ancient_head', games.Q2.items)
 
         for cls, (kind, label, amount, respawn) in expected.items():
@@ -289,6 +290,11 @@ class TestCenteredQ2ItemsAndWriter(unittest.TestCase):
             run_template("GAME = 'q2'\nitem('item_health', 64, 32, 0, flags=2, sym=False)\n")
         self.assertIn('item_health_mega', str(ctx.exception))
 
+        # Placing weapon_blaster under GAME=q2 raises a clear error (no world_model -> q2proded crash)
+        with self.assertRaises(ValueError) as ctx_bl:
+            run_template("GAME = 'q2'\nitem('weapon_blaster', 64, 32, 0, sym=False)\n")
+        self.assertIn('world_model', str(ctx_bl.exception))
+
         # Default Q1 keeps CORNER shift and spawnflags unchanged
         q1_items = "item('item_health', 64, 32, 0, flags=2, sym=False)\n"
         map_q1 = run_template(q1_items)
@@ -360,6 +366,7 @@ class TestAnalyzerParityAndDocs(unittest.TestCase):
         text = (QMAP_DIR / 'ITEMS.md').read_text(encoding='utf-8')
         self.assertIn('Quake 2 items and respawn timers', text)
         self.assertIn('601a8df', text)
+        self.assertNotIn('| `weapon_blaster` |', text)
         for cls in games.Q2.items:
             self.assertIn(f'`{cls}`', text, f'{cls} missing from qmap/ITEMS.md')
 

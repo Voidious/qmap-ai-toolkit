@@ -261,7 +261,7 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   player-hull CLI scenarios, ROI merging/overlap masking against brute force, `.map` parser
   comment/brushDef/quoting hardening).
 - `tests/test_games.py` -- `qmap/games.py` QW and Q2 physics, bounding boxes, weapon numbers,
-  all 34 Q2 multiplayer items and respawn timers, spawn/teleporter/push entity tables, centered
+  all 33 placeable Q2 multiplayer items and respawn timers, spawn/teleporter/push entity tables, centered
   Q2 item writing/analysis with no `CORNER` shift, analyzer constant parity (`vprofile`, `check`,
   `combatprofile`, `itemprofile`), stdlib-only isolation, and `qmap/ITEMS.md` Q2 respawn table.
 - `tests/test_q2_build.py` -- `template/q2smoke/` fixture integrity (valid Q2 worldspawn/spawn/item

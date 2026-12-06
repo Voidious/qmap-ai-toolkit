@@ -183,7 +183,6 @@ Key structural differences from QuakeWorld:
 
 | Classname | Kind | Label | Grants | DM respawn | Source (`q2pro` `601a8df`) |
 | --- | --- | --- | --- | --- | --- |
-| `weapon_blaster` | weapon | `BL` | 0 (infinite) | 30 s | `g_items.c:1162`, `p_weapon.c:119-147` |
 | `weapon_shotgun` | weapon | `SG` | 10 shells | 30 s | `g_items.c:1182`, `p_weapon.c:119-147` |
 | `weapon_supershotgun` | weapon | `SSG` | 10 shells | 30 s | `g_items.c:1207`, `p_weapon.c:119-147` |
 | `weapon_machinegun` | weapon | `MG` | 50 bullets | 30 s | `g_items.c:1231`, `p_weapon.c:119-147` |
@@ -218,8 +217,12 @@ Key structural differences from QuakeWorld:
 | `item_bandolier` | utility | `BANDO` | raised ammo caps + 50 bullets, 10 shells | 60 s | `g_items.c:1681-1689`, `:210-244` |
 | `item_pack` | utility | `PACK` | raised ammo caps + 1 box of all 6 ammos | 180 s | `g_items.c:1695-1703`, `:246-315` |
 
-Weapons respawn in 30 s unless `DF_WEAPONS_STAY` is enabled (`p_weapon.c:127`). `item_ancient_head`
-and `key_*` entities are single-player only and are excluded from the multiplayer DM table.
+Weapons respawn in 30 s unless `DF_WEAPONS_STAY` is enabled (`p_weapon.c:127`).
+`weapon_blaster` is always owned and has no `world_model` (`g_items.c:1158-1160`), so it
+cannot be placed in a map (doing so crashes `q2proded` with `PF_setmodel: NULL`) and is
+excluded from the 33-item placeable pickup table above (its weapon stats remain in
+`games.Q2.weapons['blaster']`). `item_ancient_head` and `key_*` entities are single-player
+only and are likewise excluded from the multiplayer DM table.
 ThreeWave CTF adds `item_flag_team1`/`item_flag_team2` (30 s dropped return) and
 `item_tech1`..`item_tech4` (60 s dropped respawn; `id-Software/Quake-2` `372afde`
 `ctf/g_items.c:2211-2322`, `ctf/g_ctf.h:84-101`).

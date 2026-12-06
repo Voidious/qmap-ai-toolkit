@@ -538,8 +538,8 @@ _Q2_WEAPONS: Dict[str, WeaponSpec] = {
         classname='weapon_blaster',
         damage=15.0,          # q2pro src/game/p_weapon.c:767-770 (15 in deathmatch, 10 in SP)
         speed=1000.0,         # q2pro src/game/p_weapon.c:749 (Blaster_Fire -> fire_blaster speed 1000)
-        ammo_per_shot=0,      # q2pro src/game/g_items.c:1162
-        source='q2pro 601a8df src/game/p_weapon.c:749,767-770',
+        ammo_per_shot=0,      # q2pro src/game/g_items.c:1158-1162 (always owned, never in world)
+        source='q2pro 601a8df src/game/p_weapon.c:749,767-770, g_items.c:1158-1162',
     ),
     'shotgun': WeaponSpec(
         name='shotgun',
@@ -644,16 +644,14 @@ _Q2_WEAPONS: Dict[str, WeaponSpec] = {
     ),
 }
 
-# Every Q2 multiplayer classname (10 weapons, 6 ammo, 4 armor, 4 health, 7 powerups/power armors, 3 DM utilities = 34).
+# Every placeable Q2 multiplayer classname (9 weapons, 6 ammo, 4 armor, 4 health,
+# 7 powerups/power armors, 3 DM utilities = 33). `weapon_blaster` is intentionally excluded:
+# it is always owned and has no world_model (g_items.c:1158-1160), so placing one crashes
+# q2proded on map load with `PF_setmodel: NULL`.
 # Respawn times are explicit per pickup function (NOT copied from gitem_t.quantity, which means
 # ammo-per-shot on weapons and ammo box count on ammo); amount is what the pickup grants.
 _Q2_ITEMS: Dict[str, ItemSpec] = {
-    # --- 10 weapons (Pickup_Weapon p_weapon.c:119-147 -> SetRespawn(ent, 30); grants 1 linked ammo box) ---
-    'weapon_blaster': ItemSpec(
-        classname='weapon_blaster', kind='weapon', label='BL',
-        amount=0, respawn=30.0, ammo_type=None,
-        source='q2pro 601a8df src/game/g_items.c:1162, p_weapon.c:119-147',
-    ),
+    # --- 9 placeable weapons (Pickup_Weapon p_weapon.c:119-147 -> SetRespawn(ent, 30); grants 1 linked ammo box) ---
     'weapon_shotgun': ItemSpec(
         classname='weapon_shotgun', kind='weapon', label='SG',
         amount=10, respawn=30.0, ammo_type='shells',

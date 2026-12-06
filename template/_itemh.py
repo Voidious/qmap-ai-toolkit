@@ -17,7 +17,7 @@ SHORT = {
 
 
 Q2_SHORT = {
-    'weapon_blaster': 'BL', 'weapon_shotgun': 'SG', 'weapon_supershotgun': 'SSG',
+    'weapon_shotgun': 'SG', 'weapon_supershotgun': 'SSG',
     'weapon_machinegun': 'MG', 'weapon_chaingun': 'CG', 'weapon_grenadelauncher': 'GL',
     'weapon_rocketlauncher': 'RL', 'weapon_hyperblaster': 'HB', 'weapon_railgun': 'RG',
     'weapon_bfg': 'BFG',
@@ -39,6 +39,11 @@ def item(cls, x, y, z, flags=0, sym=True):
     import os
     game_mode = (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower()
     if game_mode == 'q2':
+        if cls == 'weapon_blaster':
+            raise ValueError(
+                'weapon_blaster cannot be placed in a Q2 map: it is always owned and has no '
+                'world_model (g_items.c:1158-1160), so placing it crashes q2proded with PF_setmodel: NULL'
+            )
         if flags:
             hint = ' (use item_health_small / item_health_large / item_health_mega)' if cls == 'item_health' else ''
             raise ValueError(
