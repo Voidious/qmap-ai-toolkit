@@ -39,7 +39,7 @@ if HAS_NUMBA:
 # ------------------------------------------------------------------ synthetic BSP29 / BSP2 / BSP2rmq builder
 def _write_synthetic_bsp(path, *, bsp_format='bsp29',
                          room=(0.0, 0.0, 0.0, 1280.0, 384.0, 384.0),
-                         world_boxes=(), spawns=(), teleports=(), extra_ents=()):
+                         world_boxes=(), lava_boxes=(), spawns=(), teleports=(), extra_ents=()):
     """Write a self-contained BSP29, BSP2 ('BSP2'), or BSP2rmq ('2PSB') with exact hull-0/hull-1 trees."""
     assert bsp_format in ('bsp29', 'bsp2', 'bsp2rmq')
     rx0, ry0, rz0, rx1, ry1, rz1 = room
@@ -54,7 +54,8 @@ def _write_synthetic_bsp(path, *, bsp_format='bsp29',
     nodes = []
     clipnodes = []
 
-    def _box_bsp(boxes, is_hull0, expand_xy=0.0, expand_z_lo=0.0, expand_z_hi=0.0, outer_empty=True):
+    def _box_bsp(boxes, is_hull0, expand_xy=0.0, expand_z_lo=0.0, expand_z_hi=0.0, outer_empty=True,
+                 extra_leaf_boxes=()):
         adj_boxes = [
             (b[0] - expand_xy, b[1] - expand_xy, b[2] - expand_z_lo,
              b[3] + expand_xy, b[4] + expand_xy, b[5] + expand_z_hi)
@@ -69,9 +70,9 @@ def _write_synthetic_bsp(path, *, bsp_format='bsp29',
             arr.append((p_idx, front, back))
             return idx
 
-        def solid_chain(box, fallback_leaf):
+        def box_chain(box, inside_leaf, fallback_leaf):
             x0, y0, z0, x1, y1, z1 = box
-            cur = solid_leaf
+            cur = inside_leaf
             for (nx, ny, nz, d), inside_is_back in (
                 ((1, 0, 0, x1), True),
                 ((1, 0, 0, x0), False),
@@ -85,8 +86,10 @@ def _write_synthetic_bsp(path, *, bsp_format='bsp29',
             return cur
 
         cur = empty_leaf
+        for lbox, leaf_id in reversed(extra_leaf_boxes):
+            cur = box_chain(lbox, leaf_id, cur)
         for box in reversed(adj_boxes):
-            cur = solid_chain(box, cur)
+            cur = box_chain(box, solid_leaf, cur)
         if outer_empty:
             return cur
 
@@ -104,7 +107,8 @@ def _write_synthetic_bsp(path, *, bsp_format='bsp29',
             cur = add_node(p, solid_leaf, cur) if inside_is_back else add_node(p, cur, solid_leaf)
         return cur
 
-    w_h0 = _box_bsp(world_boxes, is_hull0=True, outer_empty=False)
+    hull0_lava = [(lb, -3) for lb in lava_boxes]
+    w_h0 = _box_bsp(world_boxes, is_hull0=True, outer_empty=False, extra_leaf_boxes=hull0_lava)
     w_h1 = _box_bsp(world_boxes, is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=False)
 
     verts = []
@@ -185,6 +189,7 @@ def _write_synthetic_bsp(path, *, bsp_format='bsp29',
         lumps[10] = (
             struct.pack('<ii6h2H4B', -1, -1, int(rx0), int(ry0), int(rz0), int(rx1), int(ry1), int(rz1), 0, 0, 0, 0, 0, 0)
             + struct.pack('<ii6h2H4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+            + struct.pack('<ii6h2H4B', -5, -1, int(rx0), int(ry0), int(rz0), int(rx1), int(ry1), int(rz1), 0, 0, 0, 0, 0, 0)
         )
         lumps[12] = b''.join(struct.pack('<2H', a, b) for a, b in edges)
     else:
@@ -197,6 +202,7 @@ def _write_synthetic_bsp(path, *, bsp_format='bsp29',
             lumps[10] = (
                 struct.pack('<ii6f2I4B', -1, -1, float(rx0), float(ry0), float(rz0), float(rx1), float(ry1), float(rz1), 0, 0, 0, 0, 0, 0)
                 + struct.pack('<ii6f2I4B', -2, -1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0)
+                + struct.pack('<ii6f2I4B', -5, -1, float(rx0), float(ry0), float(rz0), float(rx1), float(ry1), float(rz1), 0, 0, 0, 0, 0, 0)
             )
         else:
             lumps[5] = b''.join(
@@ -206,6 +212,7 @@ def _write_synthetic_bsp(path, *, bsp_format='bsp29',
             lumps[10] = (
                 struct.pack('<ii6h2I4B', -1, -1, int(rx0), int(ry0), int(rz0), int(rx1), int(ry1), int(rz1), 0, 0, 0, 0, 0, 0)
                 + struct.pack('<ii6h2I4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                + struct.pack('<ii6h2I4B', -5, -1, int(rx0), int(ry0), int(rz0), int(rx1), int(ry1), int(rz1), 0, 0, 0, 0, 0, 0)
             )
         lumps[7] = b''.join(struct.pack('<5i4Bi', p, s, fe, ne, ti, *st, lo) for p, s, fe, ne, ti, st, lo in faces)
         lumps[9] = b''.join(struct.pack('<i2i', p, f, b) for p, f, b in clipnodes)
@@ -479,6 +486,29 @@ class TestCheckRaceMode(unittest.TestCase):
         self.assertEqual(res['race_routes'][0]['segments'][0]['via'], 'unreached')
         self.assertTrue(any('start->finish' in m for m in res['race_problems']))
 
+    def test_reset_zone_over_lava_and_elevated_over_dry_pit_pass(self):
+        # 1) Reset zone over lava pit (lava excluded from walkable nodes)
+        d_lava = _build_race_grid(with_reset=True)
+        d_lava['liquids'] = [[[-512, -192, -320, 192], -64, -32, '*lava1']]
+        d_lava['tele_meta'] = {'0': {'height': 48, 'race_flags': 1, 'kind': 'reset'}}
+        res_lava = check.check_map(d_lava, quiet=True, mode='race')
+        self.assertEqual(res_lava['race_problems'], [])
+        self.assertEqual(res_lava['traps'], [])
+
+        # 2) Reset zone starting 32u above a dry pit floor (-32..-32+48 over floor -64)
+        d_elev = _build_race_grid(with_reset=False)
+        d_elev['teleports'] = [[[-512, -192, -320, 192], -32, -1024, 0, 128, 0]]
+        d_elev['tele_meta'] = {'0': {'height': 48, 'race_flags': 1, 'kind': 'reset'}}
+        res_elev = check.check_map(d_elev, quiet=True, mode='race')
+        self.assertEqual(res_elev['race_problems'], [])
+        self.assertEqual(res_elev['traps'], [])
+
+        # 3) Negative control: trigger inside a sealed room behind solid wall is still flagged
+        d_sealed = _build_race_grid(with_reset=True)
+        d_sealed['teleports'].append([[896, 320, 960, 384], 0, -1024, 0, 128, 0])
+        res_sealed = check.check_map(d_sealed, quiet=True, mode='race')
+        self.assertTrue(any('unreachable from the course' in m for m in res_sealed['race_problems']))
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):
@@ -709,6 +739,54 @@ class TestVprofileRaceMode(unittest.TestCase):
             # Even with --rj, touching the reset zone teleports you before you can RJ out
             res_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=True)
             self.assertEqual(res_rj['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
+
+    def test_reset_zone_over_lava_and_elevated_over_dry_pit_in_vprofile(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Lava pit (x=384..576, z=0..32) covered by reset_zone (z=0..48)
+            p_lava = pathlib.Path(td) / 'lava_reset.bsp'
+            spec = self._race_course_spec(with_reset=True)
+            _write_synthetic_bsp(
+                p_lava, bsp_format='bsp29',
+                lava_boxes=[(384.0, 0.0, 0.0, 576.0, 256.0, 32.0)],
+                **spec,
+            )
+            res_lava = vprofile.profile(str(p_lava), mode='race', race_max_gap=256.0)
+            chk_lava = res_lava['_check']
+            self.assertEqual(chk_lava['race_problems'], [])
+            self.assertEqual(chk_lava['race_teleporter_issues'], [])
+            self.assertEqual(chk_lava['trapped'], [])
+
+            # 2) Elevated reset_zone starting 32u above a dry pit floor (z=32..80 over floor z=0)
+            p_elev = pathlib.Path(td) / 'elev_reset.bsp'
+            spec_elev = self._race_course_spec(with_reset=False)
+            spec_elev['teleports'] = [dict(
+                box=(384.0, 0.0, 32.0, 576.0, 256.0, 80.0),
+                target='reset_start',
+                dest=(160.0, 128.0, 152.0),
+                race_flags=1,
+            )]
+            _write_synthetic_bsp(p_elev, bsp_format='bsp29', **spec_elev)
+            res_elev = vprofile.profile(str(p_elev), mode='race', race_max_gap=256.0)
+            chk_elev = res_elev['_check']
+            self.assertEqual(chk_elev['race_problems'], [])
+            self.assertEqual(chk_elev['race_teleporter_issues'], [])
+            self.assertEqual(chk_elev['trapped'], [])
+
+            # 3) Negative control: trigger walled off from the course is still flagged unreachable
+            p_sealed = pathlib.Path(td) / 'sealed_tele.bsp'
+            spec_sealed = self._race_course_spec(with_reset=True, wall_finish=True)
+            spec_sealed['teleports'].append(dict(
+                box=(1184.0, 64.0, 0.0, 1248.0, 128.0, 48.0),
+                target='sealed_back',
+                dest=(160.0, 128.0, 152.0),
+            ))
+            # Remove embedded route so finish room behind wall is not seeded by route nodes
+            spec_sealed['extra_ents'] = []
+            _write_synthetic_bsp(p_sealed, bsp_format='bsp29', **spec_sealed)
+            res_sealed = vprofile.profile(str(p_sealed), mode='race', race_max_gap=256.0)
+            self.assertTrue(
+                any('source trigger is unreachable' in m for m in res_sealed['_check']['race_teleporter_issues'])
+            )
 
 
 if __name__ == '__main__':

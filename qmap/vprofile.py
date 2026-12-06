@@ -1512,6 +1512,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
     # teleporters
     tele = 0
     tele_nodes = set()
+    tele_vols = []
     dest = {e.get('targetname'): origin(e) for e in B.ents if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')}
     for e in B.ents:
         if e.get('classname') != 'trigger_teleport' or model_index(e) is None:
@@ -1524,6 +1525,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
         d = node_near(o[0], o[1], o[2])
         if d is None:
             continue
+        tele_vols.append((M, d))
         for n, (i, j, f) in enumerate(nodes):
             x, y = cxy(i, j)
             if exclusive_tele:
@@ -1538,6 +1540,32 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                 adj[n].append((d, 0, 'tele'))
                 if exclusive_tele:
                     tele_nodes.add(n)
+    if exclusive_tele and tele_vols:
+        # Redirect drops that fall through an elevated mid-air trigger_teleport before landing.
+        for n, (i, j, f) in enumerate(nodes):
+            if n in tele_nodes or not adj[n]:
+                continue
+            new_edges = None
+            for idx_e, (m, cost, kind) in enumerate(adj[n]):
+                if kind != 'drop' or m in tele_nodes:
+                    continue
+                mi, mj, mf = nodes[m]
+                mx_, my_ = cxy(mi, mj)
+                caught = [
+                    d_ for M_, d_ in tele_vols
+                    if M_['mn'][0] - 16 < mx_ < M_['mx'][0] + 16
+                    and M_['mn'][1] - 16 < my_ < M_['mx'][1] + 16
+                    and M_['mn'][2] < f + 56 and M_['mx'][2] > mf
+                ]
+                if caught:
+                    if new_edges is None:
+                        new_edges = list(adj[n][:idx_e])
+                    for d_ in caught:
+                        new_edges.append((d_, 0, 'tele'))
+                elif new_edges is not None:
+                    new_edges.append((m, cost, kind))
+            if new_edges is not None:
+                adj[n] = new_edges
     # push pads: simulate the launch. v3.1: trigger_push sets the velocity on EVERY frame the player
     # touches it, so a tall push volume keeps pushing to its top, and a second push volume on the way
     # (aerowalk's redirect at the top of its lift) takes over; start from standing on the pad.
@@ -3038,6 +3066,63 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             for e in B.ents
             if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
         }
+        reach_indices = [int(n_) for n_ in np.nonzero(R)[0]]
+        reach_pts = [(cxy(nodes[n_][0], nodes[n_][1]), float(nodes[n_][2])) for n_ in reach_indices]
+        max_fall_horiz = max(race_max_gap, 128.0)
+
+        def _tele_model_reachable(M_):
+            mnx, mny, mnz = float(M_['mn'][0]), float(M_['mn'][1]), float(M_['mn'][2])
+            mxx, mxy, mxz = float(M_['mx'][0]), float(M_['mx'][1]), float(M_['mx'][2])
+            # 1) Fast path: reachable walkable floor node standing directly inside trigger volume.
+            for (nx_, ny_), nf in reach_pts:
+                if mnx - 16 < nx_ < mxx + 16 and mny - 16 < ny_ < mxy + 16 and mnz - 56 < nf < mxz:
+                    return True
+            # 2) Fall / jump-in path: player steps, falls, or jumps from reachable floor into
+            #    the trigger volume (covers lava/slime pits and mid-air catch triggers).
+            cx_, cy_ = 0.5 * (mnx + mxx), 0.5 * (mny + mxy)
+            ix0, ix1 = (mnx + 17.0, mxx - 17.0) if (mxx - mnx) > 34.0 else (cx_, cx_)
+            iy0, iy1 = (mny + 17.0, mxy - 17.0) if (mxy - mny) > 34.0 else (cy_, cy_)
+            cands = []
+            lim2 = (max_fall_horiz + 32.0) ** 2
+            for (nx_, ny_), nf in reach_pts:
+                if nf + JUMP + 56.0 <= mnz:
+                    continue
+                dx_ = 0.0 if mnx <= nx_ <= mxx else (mnx - nx_ if nx_ < mnx else nx_ - mxx)
+                dy_ = 0.0 if mny <= ny_ <= mxy else (mny - ny_ if ny_ < mny else ny_ - mxy)
+                d2 = dx_ * dx_ + dy_ * dy_
+                if d2 <= lim2:
+                    cands.append((d2, nx_, ny_, nf))
+            cands.sort()
+            for _d2, nx_, ny_, nf in cands[:256]:
+                z_start = nf + 24.5
+                tx_in = min(max(nx_, ix0), ix1)
+                ty_in = min(max(ny_, iy0), iy1)
+                tx_cl = min(max(nx_, mnx), mxx)
+                ty_cl = min(max(ny_, mny), mxy)
+                targets = [(tx_in, ty_in)]
+                if (tx_cl, ty_cl) != (tx_in, ty_in):
+                    targets.append((tx_cl, ty_cl))
+                if (cx_, cy_) not in targets:
+                    targets.append((cx_, cy_))
+                for tx, ty in targets:
+                    if math.hypot(tx - nx_, ty - ny_) > max_fall_horiz + 16.0:
+                        continue
+                    if mnz - 32.0 < z_start < mxz + 24.0:
+                        if _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, z_start, tx, ty, z_start):
+                            return True
+                    elif z_start >= mxz + 24.0:
+                        z_enter = mxz + 23.5
+                        if (_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, z_start, tx, ty, z_start)
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, tx, ty, z_start, tx, ty, z_enter)):
+                            return True
+                    else:
+                        z_enter = mnz - 31.5
+                        if (z_enter <= nf + 24.0 + JUMP
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, z_start, nx_, ny_, z_enter)
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, z_enter, tx, ty, z_enter)):
+                            return True
+            return False
+
         tele_idx = 0
         for e in B.ents:
             if e.get('classname') != 'trigger_teleport' or model_index(e) is None:
@@ -3045,14 +3130,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             tgt_name = e.get('target', '')
             o = dest_map.get(tgt_name)
             M = B.models[model_index(e)]
-            src_reach = False
-            for n_ in np.nonzero(R)[0]:
-                ni, nj, nf = nodes[int(n_)]
-                nx_, ny_ = cxy(ni, nj)
-                if (M['mn'][0] - 16 <= nx_ <= M['mx'][0] + 16 and M['mn'][1] - 16 <= ny_ <= M['mx'][1] + 16
-                        and M['mn'][2] - 56 <= nf <= M['mx'][2]):
-                    src_reach = True
-                    break
+            src_reach = _tele_model_reachable(M)
             if o is None:
                 chk['race_teleporter_issues'].append(
                     f'trigger_teleport #{tele_idx} (target={tgt_name!r}): missing destination entity'

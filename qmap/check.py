@@ -1159,13 +1159,46 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
     TELEPORTS = {}
     TELE_ONLY = {}
+    TELE_VOLS = []
+    TELE_BY_COL = {}
     PUSH_MAP = {}
-    for (r, z, dx, dy, dz, ang) in d.get('teleports', []):
+    tele_meta_in = d.get('tele_meta') or {}
+    tele_fixtures_in = d.get('tele_fixtures') or []
+
+    def _tele_height(tidx):
+        meta = tele_meta_in.get(str(tidx)) or tele_meta_in.get(tidx) or {}
+        h = meta.get('height')
+        if h is not None:
+            return float(h)
+        for fx in tele_fixtures_in:
+            if fx.get('index') == tidx and fx.get('height') is not None:
+                return float(fx['height'])
+        return 72.0
+
+    for tidx, (r, z, dx, dy, dz, ang) in enumerate(d.get('teleports', [])):
         dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
+        th = _tele_height(tidx)
+        tz0, tz1 = float(z), float(z) + th
+        TELE_VOLS.append((tidx, r, tz0, tz1, dest, (dx, dy, dz)))
         for i in range((r[0] - XMIN) // C, (r[2] - XMIN) // C):
             for j in range((r[1] - YMIN) // C, (r[3] - YMIN) // C):
                 TELEPORTS[(i, j, z)] = dest
-                TELE_ONLY.setdefault((i, j, z), []).append(dest)
+        i0 = max(0, int(math.floor((r[0] - XMIN) / C)))
+        i1 = min(NX, int(math.ceil((r[2] - XMIN) / C)))
+        j0 = max(0, int(math.floor((r[1] - YMIN) / C)))
+        j1 = min(NY, int(math.ceil((r[3] - YMIN) / C)))
+        for i in range(i0, i1):
+            cx_ = XMIN + i * C + C / 2.0
+            if not (r[0] <= cx_ < r[2]):
+                continue
+            for j in range(j0, j1):
+                cy_ = YMIN + j * C + C / 2.0
+                if not (r[1] <= cy_ < r[3]):
+                    continue
+                TELE_BY_COL.setdefault((i, j), []).append((tz0, tz1, dest))
+                for a, _b in AIR[i][j]:
+                    if (i, j, a) in nodes and tz0 < a + HEAD and tz1 > a:
+                        TELE_ONLY.setdefault((i, j, a), []).append(dest)
     for (r, z, dx, dy, dz, ang) in d.get('pushes', []):
         dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
         for i in range((r[0] - XMIN) // C, (r[2] - XMIN) // C):
@@ -1263,7 +1296,19 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 if dst in nodes:
                     yield dst
             return
-        yield from _neighbours_walk(n, step, max_gap=max_gap)
+        _ni, _nj, nz = n
+        for m in _neighbours_walk(n, step, max_gap=max_gap):
+            # Mid-air reset trigger catching a drop before reaching a lower dry pit floor.
+            if m[2] < nz and m not in TELE_ONLY:
+                tvols = TELE_BY_COL.get((m[0], m[1]))
+                if tvols:
+                    caught = [dst for tz0, tz1, dst in tvols if tz0 < nz + HEAD and tz1 > m[2]]
+                    if caught:
+                        for dst in caught:
+                            if dst in nodes:
+                                yield dst
+                        continue
+            yield m
         yield from _neighbours_swim(n)
         if n in PUSH_MAP and PUSH_MAP[n] in nodes:
             yield PUSH_MAP[n]
@@ -1651,16 +1696,55 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 ys = [YMIN + j * C for i, j, z in g]
                 out(f'  - floor {g[0][2]}: x {min(xs)}..{max(xs) + C}, y {min(ys)}..{max(ys) + C} ({len(g)} cells)')
         if mode == 'race':
-            for tidx, (tr, tz, tdx, tdy, tdz, _tang) in enumerate(d.get('teleports', [])):
-                src_cells = [
-                    (ci, cj, tz)
-                    for ci in range(int((tr[0] - XMIN) // C), int((tr[2] - XMIN) // C))
-                    for cj in range(int((tr[1] - YMIN) // C), int((tr[3] - YMIN) // C))
-                    if (ci, cj, tz) in reach
-                ]
-                if not src_cells:
+            reach_by_col = {}
+            for ri, rj, rz in reach:
+                reach_by_col.setdefault((ri, rj), []).append(rz)
+            max_fall_k = max(8, int(math.ceil(race_max_gap / C)) + 1)
+
+            def _tele_trigger_reachable(tr, tz0, tz1):
+                i0 = max(0, int(math.floor((tr[0] - XMIN) / C)))
+                i1 = min(NX, int(math.ceil((tr[2] - XMIN) / C)))
+                j0 = max(0, int(math.floor((tr[1] - YMIN) / C)))
+                j1 = min(NY, int(math.ceil((tr[3] - YMIN) / C)))
+                trig_cols = []
+                for ci in range(i0, i1):
+                    cx_ = XMIN + ci * C + C / 2.0
+                    if not (tr[0] <= cx_ < tr[2]):
+                        continue
+                    for cj in range(j0, j1):
+                        cy_ = YMIN + cj * C + C / 2.0
+                        if not (tr[1] <= cy_ < tr[3]):
+                            continue
+                        for rz in reach_by_col.get((ci, cj), ()):
+                            if tz0 < rz + HEAD and tz1 > rz:
+                                return True
+                        air_spans = [(a, b) for a, b in AIR[ci][cj] if b - a >= HEAD and a < tz1 and b > tz0]
+                        if air_spans:
+                            trig_cols.append((ci, cj, air_spans))
+                # Check fall/jump-in entry from reachable floor (covers lava/slime pits & elevated triggers).
+                for ci, cj, air_spans in trig_cols:
+                    for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        for k in range(1, max_fall_k + 1):
+                            pi, pj = ci + k * di, cj + k * dj
+                            if not (0 <= pi < NX and 0 <= pj < NY) or not AIR[pi][pj]:
+                                break
+                            rzs = reach_by_col.get((pi, pj))
+                            if not rzs:
+                                continue
+                            for uz in rzs:
+                                if not all(_clear_band(ci + m * di, cj + m * dj, uz, uz + HEAD) for m in range(1, k)):
+                                    continue
+                                top_u = next((ub for ua, ub in AIR[pi][pj] if ua == uz), None)
+                                for a, b in air_spans:
+                                    if a <= uz + 40 and b >= max(a, uz) + HEAD and tz0 < uz + 40 + HEAD and tz1 > a:
+                                        if tz0 < uz + HEAD or (top_u is not None and top_u > tz0 and b > tz0):
+                                            return True
+                return False
+
+            for tidx, tr, tz0, tz1, _dest, (tdx, tdy, tdz) in TELE_VOLS:
+                if not _tele_trigger_reachable(tr, tz0, tz1):
                     reset_tele_problems.append(
-                        f'teleporter #{tidx}: source trigger {tr} @ z={tz} is unreachable from the course'
+                        f'teleporter #{tidx}: source trigger {tr} @ z={tz0:g}..{tz1:g} is unreachable from the course'
                     )
                 dest_cell = _resolve_point_node(tdx, tdy, tdz)
                 if dest_cell is not None:
