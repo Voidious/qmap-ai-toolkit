@@ -172,7 +172,17 @@ class TestPickSpawnsDuelMode(unittest.TestCase):
         g.item('weapon_rocketlauncher', 192, 192, 0, 'RL')
 
         def run_legacy_main(json_path):
-            env = pick_spawns._load_check_env(json_path)
+            import contextlib
+            import io
+
+            old_argv = sys.argv
+            env = {}
+            try:
+                sys.argv = ['check.py', str(json_path)]
+                with contextlib.redirect_stdout(io.StringIO()):
+                    exec((QMAP_DIR / 'check.py').read_text(encoding='utf-8'), env)
+            finally:
+                sys.argv = old_argv
             d, C = env['d'], env['C']
             XMIN, YMIN = env['XMIN'], env['YMIN']
             cols, water_nodes, solid_at = env['cols'], env['water_nodes'], env['solid_at']
