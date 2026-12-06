@@ -560,6 +560,24 @@ class TestCheckRaceMode(unittest.TestCase):
             res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
             self.assertEqual(res['race_routes'][0]['segments'][0]['via'], expect_via, f'pit_w={pit_w}')
 
+    def test_teleporter_counts_as_zero_walking_distance(self):
+        from test_checks import MiniGrid
+        # Two rooms separated by 2048u, joined by a teleporter, with ~320u of actual walking
+        g = MiniGrid(xmin=-256, xmax=2560, ymin=-256, ymax=256, bot=-128, top=320)
+        g.carve((-128, -128, 256, 128), 0, 256)
+        g.carve((2048, -128, 2432, 128), 0, 256)
+        g.teleports.append(((192, -64, 256, 64), 0, 2112, 0, 0, 0))
+        g.spawns = [(0, 0, 0, 0, 's1')]
+        d = g.to_dict()
+        d['mode'] = 'race'
+        d['race_routes'] = [dict(name='TeleLink', nodes=[[0, 0, 0, 0, 0], [2304, 0, 0, 0, 0]])]
+        res = check.check_map(d, quiet=True, mode='race')
+        seg = res['race_routes'][0]['segments'][0]
+        self.assertEqual(seg['via'], 'walk')
+        # Walking is ~192u to trigger + ~192u from exit to finish (~384u), NOT ~2304u
+        self.assertLess(seg['dist'], 450)
+        self.assertLess(seg['walk_s'], 1.5)
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):

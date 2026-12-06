@@ -1296,11 +1296,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         if n in TELEPORTS and TELEPORTS[n] in nodes:
             yield TELEPORTS[n]
 
-    def _race_neigh(n, step=40, max_gap=None):
+    def _race_neigh_weighted(n, step=40, max_gap=None):
         if n in TELE_ONLY:
             for dst in TELE_ONLY[n]:
                 if dst in nodes:
-                    yield dst
+                    yield dst, True
             return
         _ni, _nj, nz = n
         for m in _neighbours_walk(n, step, max_gap=max_gap):
@@ -1312,16 +1312,24 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if caught:
                         for dst in caught:
                             if dst in nodes:
-                                yield dst
+                                yield dst, True
                         continue
-            yield m
-        yield from _neighbours_swim(n)
+            yield m, False
+        for m in _neighbours_swim(n):
+            yield m, False
         if n in PUSH_MAP and PUSH_MAP[n] in nodes:
-            yield PUSH_MAP[n]
+            yield PUSH_MAP[n], False
 
-    def race_walk_neighbours(n, step=40):
+    def _race_neigh(n, step=40, max_gap=None):
+        for m, _is_tele in _race_neigh_weighted(n, step, max_gap=max_gap):
+            yield m
+
+    def race_walk_neighbours_weighted(n, step=40):
         walk_gap = None if race_max_gap >= 96 else race_max_gap
-        yield from _race_neigh(n, step, max_gap=walk_gap)
+        yield from _race_neigh_weighted(n, step, max_gap=walk_gap)
+
+    def race_neighbours_weighted(n, step=40):
+        yield from _race_neigh_weighted(n, step, max_gap=race_max_gap)
 
     def race_neighbours(n, step=40):
         yield from _race_neigh(n, step, max_gap=race_max_gap)
@@ -1347,8 +1355,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             if du > dist.get(u, 1e18):
                 continue
             ui, uj, _uz = u
-            for v in neigh_fn(u, step):
-                w = math.hypot((v[0] - ui) * C, (v[1] - uj) * C)
+            for v, is_tele in neigh_fn(u, step):
+                w = 0.0 if is_tele else math.hypot((v[0] - ui) * C, (v[1] - uj) * C)
                 nd = du + w
                 if nd < dist.get(v, 1e18):
                     dist[v] = nd
@@ -1467,12 +1475,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 via = 'unreached'
                 dist_u = None
                 if src_c is not None and dst_c is not None:
-                    w_dist = _dijk_grid(src_c, race_walk_neighbours, step=40)
+                    w_dist = _dijk_grid(src_c, race_walk_neighbours_weighted, step=40)
                     if dst_c in w_dist:
                         via = 'walk'
                         dist_u = round(w_dist[dst_c])
                     else:
-                        r_dist = _dijk_grid(src_c, race_neighbours, step=40)
+                        r_dist = _dijk_grid(src_c, race_neighbours_weighted, step=40)
                         if dst_c in r_dist:
                             via = 'momentum-gap'
                             dist_u = round(r_dist[dst_c])
