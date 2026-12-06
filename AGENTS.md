@@ -143,6 +143,7 @@ surrounding file and keep diffs clean and scoped.
     file, no `.wal`, no `.pak`, and no `baseq2` install (`fsq.py` and `makewad.py` are not
     involved; `ericw-tools` compiles PNG + `.wal_json` with `-path <dir> -nodefaultpaths` and
     Q2PRO / Yamagi load the `.png` directly when no `.wal` exists).
+
   Reference benchmarks in `gallery/profiles/`, `gallery/items/`, and `gallery/traffic/` store
   aggregate measurement JSON/tables only -- never redistribute reference BSPs.
 - **Keep `examples/` reproducible**: `examples/ca_lyceum`, `examples/ctf_circuit`,
