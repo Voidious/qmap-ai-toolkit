@@ -376,6 +376,28 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertNotEqual(bad_game.returncode, 0)
             self.assertIn("Unsupported GAME='q3'", bad_game.stderr)
 
+    def test_q2_without_map_arg_fails_clearly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
+            tpl = root / 'template'
+            (tpl / '_core.py').write_text("NAME = 'demo_b1'\n", encoding='utf-8')
+            for part in ('_layout.py', '_itemh.py', '_items.py', '_out.py'):
+                (tpl / part).write_text('', encoding='utf-8')
+            res = self._run_build(
+                root,
+                [],
+                {
+                    'GAME': 'q2',
+                    'ERICW': tools_q1.as_posix(),
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                },
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('GAME=q2 requires an explicit .map path', res.stderr)
+            self.assertFalse((tpl / 'gen_map.py').exists(), 'Should not run Q1 generator in GAME=q2 mode')
+            self.assertEqual(self._read_calls(log_file), [], 'Should not invoke qbsp/vis/light')
+
     def test_q2_path_defaults_to_dot_when_textures_beside_map(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, _tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)

@@ -35,6 +35,10 @@ if [ -n "$MAP_ARG" ]; then
     N=$(basename "$MAP_FILE" .map)
     cd "$MAP_DIR"
 else
+    if [ "$GAME" = "q2" ]; then
+        echo "GAME=q2 requires an explicit .map path (template generator Q2 output is not implemented yet); e.g. GAME=q2 bash template/build.sh template/q2smoke/maps/smoke.map" >&2
+        exit 1
+    fi
     cd "$SCRIPT_DIR"
     MAP_DIR="$SCRIPT_DIR"
     N=$(sed -n "s/^NAME = '\([^']*\)'.*/\1/p" _core.py)
