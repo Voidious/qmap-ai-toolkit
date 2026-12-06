@@ -51,11 +51,20 @@ from collections import defaultdict, deque
 import numpy as np
 from numba import njit
 
+import games
+
+_GAME = games.QW
+
 C = 16                     # grid
-STEP, JUMP, RJ = 18, 44, 240
-EYE, BODY = 46, 32
-WALK_SPEED = 320.0
-GRAVITY = 800.0
+STEP = _GAME.step_height
+JUMP = _GAME.jump_height
+RJ = 240
+EYE = int(_GAME.eye_height)
+BODY = int(_GAME.body_height)
+WALK_SPEED = _GAME.max_speed
+GRAVITY = _GAME.gravity
+MAX_VELOCITY = _GAME.max_velocity
+PUSH_DEFAULT_SPEED = _GAME.push_default_speed
 DEFAULT_MIN_PASSAGE = 64.0
 PAD_MISS_XY = 64.0
 PAD_MISS_Z = float(STEP)          # beyond a walkable step (18u) = another floor
@@ -65,25 +74,19 @@ DEFAULT_RJ_TIME_COST = 0.25       # seconds of setup/recovery cadence
 DEFAULT_RJ_HEALTH_COST = 40.0     # typical unarmored self-damage HP (0 for CA)
 DEFAULT_RJ_HEALTH_WEIGHT = 4.0    # walk-equivalent distance units per HP spent
 
-# QuakeWorld items.qc bounding-box conventions (matches template/_itemh.py & _out.py CORNER):
-#   corner-origin [0..32] x [0..32] x [0..56]: health and the four ammo box classes
-#   center-origin [-16..16] x [-16..16] x [-24..32]: artifacts, keys, sigils
-#   center-origin [-16..16] x [-16..16] x [0..56]: armors, weapons, flags
-ITEM_CORNER_CLASSES = frozenset({
-    'item_health', 'item_shells', 'item_spikes', 'item_rockets', 'item_cells',
-})
-ITEM_CENTER_Z24_PREFIXES = ('item_artifact_', 'item_key', 'item_sigil')
+# Item bounding-box conventions from games.py (QW keeps CORNER; Q2 is always centered):
+ITEM_CORNER_CLASSES = _GAME.corner_origin_classes
+ITEM_CENTER_Z24_PREFIXES = _GAME.center_z24_prefixes
 
 
-def _item_center_xy(cl, o):
-    """Horizontal center (cx, cy) of a QuakeWorld item/weapon entity from its origin."""
-    off = 16.0 if cl in ITEM_CORNER_CLASSES else 0.0
-    return float(o[0]) + off, float(o[1]) + off
+def _item_center_xy(cl, o, game=_GAME):
+    """Horizontal center (cx, cy) of an item/weapon entity from its map origin."""
+    return game.item_center_xy(cl, o)
 
 
-def _item_hull1_z(cl, o):
-    """Player hull-1 test Z for an item's spawn origin (hull-1 clip_mins_z = -24)."""
-    return float(o[2]) if cl.startswith(ITEM_CENTER_Z24_PREFIXES) else float(o[2]) + 24.0
+def _item_hull1_z(cl, o, game=_GAME):
+    """Standing player-origin Z corresponding to an item's bottom plane."""
+    return game.item_hull1_z(cl, o[2])
 
 
 # ------------------------------------------------------------------ BSP
@@ -946,7 +949,7 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512):
 
     for e in B.ents:
         cl = e.get('classname', '')
-        if cl in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
+        if cl in _GAME.spawn_classes:
             o = origin(e)
             mark_near(o[0], o[1], o[2] - 24)
         elif cl.startswith(('item_', 'weapon_')):
@@ -1296,9 +1299,9 @@ def build_floor_graph(bsp_or_path):
                 break
     # teleporters
     tele = 0
-    dest = {e.get('targetname'): origin(e) for e in B.ents if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')}
+    dest = {e.get('targetname'): origin(e) for e in B.ents if e.get('classname') in _GAME.teleporter_dests and e.get('targetname')}
     for e in B.ents:
-        if e.get('classname') != 'trigger_teleport' or model_index(e) is None:
+        if e.get('classname') not in _GAME.teleporter_triggers or model_index(e) is None:
             continue
         o = dest.get(e.get('target'))
         if o is None:
@@ -1318,11 +1321,11 @@ def build_floor_graph(bsp_or_path):
     pads = 0
     PUSH = []
     for e in B.ents:
-        if e.get('classname') != 'trigger_push' or model_index(e) is None:
+        if e.get('classname') != _GAME.push_trigger or model_index(e) is None:
             continue
         pads += 1
         M = B.models[model_index(e)]
-        sp_key = float(e.get('speed', 1000))
+        sp_key = float(e.get('speed', PUSH_DEFAULT_SPEED))
         sp = sp_key * 10
         if 'angles' in e:
             p, yw, _ = [float(v) for v in e['angles'].split()]
@@ -1330,7 +1333,7 @@ def build_floor_graph(bsp_or_path):
             a = float(e.get('angle', 0))
             p, yw = (-90, 0) if a == -1 else (90, 0) if a == -2 else (0, a)
         pr, yr = math.radians(-p), math.radians(yw)
-        PUSH.append((M, np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -2000, 2000), sp_key, (p, yw)))
+        PUSH.append((M, np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -MAX_VELOCITY, MAX_VELOCITY), sp_key, (p, yw)))
 
     def in_push(pos):
         hit = None
@@ -1366,7 +1369,7 @@ def build_floor_graph(bsp_or_path):
             pv = in_push(pos)
             if pv is not None:
                 v = pv.copy()
-            v[2] -= 800 * 0.01
+            v[2] -= GRAVITY * 0.01
             nxt = pos + v * 0.01
             if S1(*nxt):
                 if v[2] < 0 and in_push(nxt) is None:
@@ -1524,7 +1527,7 @@ def build_floor_graph(bsp_or_path):
     # spawns
     spn = []
     for e in B.ents:
-        if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
+        if e.get('classname') in _GAME.spawn_classes:
             o = origin(e)
             n = node_near(o[0], o[1], o[2])
             if n is not None:
@@ -2620,7 +2623,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     for n in range(N):
         for m in fwd[n]:
             rev[m].append(n)
-    spawn_ents = [e for e in B.ents if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop')]
+    spawn_ents = [e for e in B.ents if e.get('classname') in _GAME.spawn_classes]
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
     items_clipped, items_notes = _check_items_solid(B, roots, roots0)
@@ -2834,9 +2837,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         if max(comp) - min(comp) >= 48:
             runs += 1
     # routes between the main items
-    ITEMS = {'item_armorInv': 'RA', 'item_armor2': 'YA', 'item_armor1': 'GA', 'item_artifact_super_damage': 'Quad',
-             'item_artifact_invulnerability': 'Pent', 'item_artifact_invisibility': 'Ring', 'weapon_rocketlauncher': 'RL',
-             'weapon_lightning': 'LG', 'weapon_grenadelauncher': 'GL', 'item_flag_team1': 'flag', 'item_flag_team2': 'flag'}
+    ITEMS = _GAME.vprofile_item_labels
     keys = []
     for e in B.ents:
         cl = e.get('classname')
