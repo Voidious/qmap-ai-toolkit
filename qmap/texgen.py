@@ -430,11 +430,11 @@ def save(outdir, name, idx):
 
 def main(outdir, game=None, texset=None):
     mode = q2tex.resolve_game_mode(game)
+    tset = q2tex.resolve_q2_texset(outdir, texset) if mode == 'q2' else None
     os.makedirs(outdir, exist_ok=True)
     names = []
 
     if mode == 'q2':
-        tset = q2tex.resolve_q2_texset(outdir, texset)
 
         def put_q2(name, rgb, preset='solid_wall', **kwargs):
             names.append(q2tex.save_q2(outdir, name, rgb, texset=tset, preset=preset, **kwargs))

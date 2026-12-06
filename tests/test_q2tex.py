@@ -114,12 +114,20 @@ class TestQ2TexCore(unittest.TestCase):
     def test_tex_name_and_resolve_texset(self):
         self.assertEqual(q2tex.tex_name('bktex', 'wall_a'), 'bktex/wall_a')
         self.assertEqual(q2tex.resolve_q2_texset('textures/bktex'), 'bktex')
+        self.assertEqual(q2tex.resolve_q2_texset('textures/bktex', texset='bktex'), 'bktex')
         self.assertEqual(q2tex.resolve_q2_texset('/tmp/map/textures/sub/bktex'), 'sub/bktex')
+        self.assertEqual(q2tex.resolve_q2_texset('/tmp/map/textures/sub/bktex', texset='sub/bktex'), 'sub/bktex')
         self.assertEqual(q2tex.resolve_q2_texset('bktex'), 'bktex')
         self.assertEqual(q2tex.resolve_q2_texset('/tmp/out', texset='bktex'), 'bktex')
 
         with self.assertRaises(ValueError):
             q2tex.resolve_q2_texset('textures')
+        with self.assertRaises(ValueError):
+            q2tex.resolve_q2_texset('textures', texset='bktex')
+        with self.assertRaises(ValueError):
+            q2tex.resolve_q2_texset('textures/bktex', texset='other')
+        with self.assertRaises(ValueError):
+            q2tex.resolve_q2_texset('/tmp/map/textures/sub/bktex', texset='bktex')
         with self.assertRaises(ValueError):
             q2tex.tex_name('textures/bktex', 'wall_a')
         with self.assertRaises(ValueError):
@@ -291,6 +299,19 @@ class TestTexgenQ2Modes(unittest.TestCase):
             )
             self.assertFalse((root / 'wad_args.txt').exists())
             self._assert_valid_q2_output_dir(out_dir, 'bktex', min_count=55)
+
+        # Contradictory --texset against textures/<set> must fail without creating output
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = pathlib.Path(td) / 'textures' / 'bktex'
+            res = subprocess.run(
+                [sys.executable, str(TEMPLATE_DIR / 'texgen_blockout.py'), str(out_dir), '--game', 'q2', '--texset', 'other'],
+                cwd=td,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn('contradicts', res.stderr)
+            self.assertFalse(out_dir.exists())
 
     def test_qmap_texgen_generators_q2_mode(self):
         cases = [

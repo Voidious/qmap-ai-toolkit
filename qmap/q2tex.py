@@ -266,14 +266,18 @@ def tex_name(texset: str, name: str) -> str:
 def resolve_q2_texset(outdir: Union[str, os.PathLike], texset: Optional[str] = None) -> str:
     """Infer the `textures/`-relative set path from `outdir`, or validate an explicit `texset`.
 
+    Raises `ValueError` if `outdir` lies under `textures/<set>` and an explicit `texset`
+    names a different set, or if `outdir` points directly at `textures/` itself.
+
     Examples:
       - `textures/bktex` -> `'bktex'`
       - `/tmp/map/textures/sub/bktex` -> `'sub/bktex'`
       - `bktex` -> `'bktex'`
-      - `textures` (with no explicit `texset`) -> raises ValueError
+      - `/tmp/out` with `texset='bktex'` -> `'bktex'`
+      - `textures/bktex` with `texset='other'` -> raises ValueError
+      - `textures` -> raises ValueError
     """
-    if texset is not None:
-        return validate_texset(texset)
+    explicit = validate_texset(texset) if texset is not None else None
     path = pathlib.Path(os.path.normpath(os.fspath(outdir)))
     parts = [p for p in path.parts if p not in ('', os.sep, os.altsep)]
     tex_idx = None
@@ -285,9 +289,17 @@ def resolve_q2_texset(outdir: Union[str, os.PathLike], texset: Optional[str] = N
         if not rel:
             raise ValueError(
                 f'Output directory {str(outdir)!r} points at textures/ itself; '
-                'pass a set subdirectory (e.g. textures/bktex) or --texset'
+                'pass a set subdirectory (e.g. textures/bktex)'
             )
-        return validate_texset('/'.join(rel))
+        inferred = validate_texset('/'.join(rel))
+        if explicit is not None and explicit != inferred:
+            raise ValueError(
+                f'Explicit texset {explicit!r} contradicts output directory {str(outdir)!r} '
+                f'(under textures/{inferred})'
+            )
+        return inferred
+    if explicit is not None:
+        return explicit
     if not parts or parts[-1] in ('.', '..'):
         raise ValueError(f'Cannot infer Q2 texture set name from {str(outdir)!r}; pass --texset')
     return validate_texset(parts[-1])
@@ -496,4 +508,9 @@ def parse_texgen_args(argv: Optional[Sequence[str]] = None, description: Optiona
     ns.game = resolve_game_mode(ns.game)
     if ns.game == 'q1' and ns.texset is not None:
         parser.error('--texset is only valid with --game q2 / GAME=q2')
+    if ns.game == 'q2':
+        try:
+            resolve_q2_texset(ns.outdir, ns.texset)
+        except ValueError as exc:
+            parser.error(str(exc))
     return ns
