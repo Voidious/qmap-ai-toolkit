@@ -652,6 +652,29 @@ class TestCheckRaceMode(unittest.TestCase):
                 self.assertEqual(res['race_problems'], [])
                 self.assertEqual(res['traps'], [])
 
+    def test_upper_deck_teleporter_does_not_block_jump_below(self):
+        from test_checks import MiniGrid
+        # Lower story: 192u pit (0..192, floor=0 vs deck=64) under a 160u ceiling (z=224).
+        # Upper story: deck at z=256..448 with a teleporter spanning above the pit.
+        g = MiniGrid(xmin=-512, xmax=768, ymin=-256, ymax=256, bot=-128, top=512)
+        g.carve((-384, -128, 0, 128), 64, 224)
+        g.carve((0, -128, 192, 128), 0, 224)
+        g.carve((192, -128, 576, 128), 64, 224)
+        g.carve((-384, -128, 576, 128), 256, 448)
+        g.teleports.append(((0, -128, 192, 128), 0, -256, 0, 64, 0))      # lower reset pit
+        g.teleports.append(((0, -128, 192, 128), 256, -256, 0, 256, 0))   # upper deck teleporter
+        g.spawns = [(-256, 0, 64, 0, 's1')]
+        d = g.to_dict()
+        d['mode'] = 'race'
+        d['tele_meta'] = {
+            '0': {'height': 48, 'race_flags': 1, 'kind': 'reset'},
+            '1': {'height': 72},
+        }
+        d['race_routes'] = [dict(name='Stacked', nodes=[[-256, 0, 64, 0, 0], [448, 0, 64, 0, 0]])]
+        res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
+        self.assertEqual(res['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
+        self.assertEqual(res['traps'], [])
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):
@@ -1176,6 +1199,50 @@ class TestVprofileRaceMode(unittest.TestCase):
             self.assertEqual(chk['race_problems'], [])
             self.assertEqual(chk['race_teleporter_issues'], [])
             self.assertEqual(chk['trapped'], [])
+
+    def test_upper_deck_teleporter_does_not_block_jump_below_in_vprofile(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 192u pit (384..576) on lower deck (z=64) under both 160u and 96u ceilings,
+            # with a solid ceiling slab and a teleporter across the upper deck above the pit.
+            for ceil_h in (160.0, 96.0):
+                ceil_z = 64.0 + ceil_h
+                upper_z = ceil_z + 32.0
+                p = pathlib.Path(td) / f'upper_tele_c{int(ceil_h)}.bsp'
+                _write_synthetic_bsp(
+                    p, bsp_format='bsp29',
+                    room=(0.0, 0.0, 0.0, 960.0, 256.0, upper_z + 192.0),
+                    world_boxes=[
+                        (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                        (576.0, 0.0, 0.0, 960.0, 256.0, 64.0),
+                        (0.0, 0.0, ceil_z, 960.0, 256.0, upper_z),  # ceiling slab / upper deck floor
+                    ],
+                    spawns=[(96.0, 128.0, 88.0)],
+                    teleports=[
+                        dict(
+                            box=(384.0, 0.0, 0.0, 576.0, 256.0, 48.0),
+                            target='reset_start',
+                            dest=(128.0, 128.0, 88.0),
+                            race_flags=1,
+                        ),
+                        dict(
+                            box=(384.0, 0.0, upper_z, 576.0, 256.0, upper_z + 72.0),
+                            target='upper_tele',
+                            dest=(128.0, 128.0, upper_z + 24.0),
+                        ),
+                    ],
+                    extra_ents=[
+                        dict(classname='race_route_start', origin='128 128 88', race_route_name=f'Ceil{int(ceil_h)}', target='fin'),
+                        dict(classname='race_route_marker', origin='768 128 88', targetname='fin'),
+                    ],
+                )
+                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+                chk = res['_check']
+                self.assertEqual(
+                    chk['race_routes'][0]['segments'][0]['via'],
+                    'momentum-gap',
+                    f'ceil_h={ceil_h}',
+                )
+                self.assertEqual(chk['trapped'], [], f'ceil_h={ceil_h}')
 
 
 if __name__ == '__main__':

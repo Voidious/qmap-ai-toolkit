@@ -1266,9 +1266,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if not (0 <= p < NX and 0 <= q < NY):
                         break
                     land = [a for a, b in AIR[p][q] if z - drop_lo <= a <= z + rise_hi and b - a >= HEAD and (p, q, a) in nodes]
-                    mid_ok = all(any(a <= z - 24 and b >= z + HEAD for a, b in AIR[i + k * di][j + k * dj])
-                                 for k in range(1, dist))
-                    if not mid_ok:
+                    mid_air = []
+                    for k in range(1, dist):
+                        mi, mj = i + k * di, j + k * dj
+                        span = next(((lo, hi) for lo, hi in AIR[mi][mj] if lo <= z - 24 and hi >= z + HEAD), None)
+                        if span is None:
+                            mid_air = None
+                            break
+                        mid_air.append(span)
+                    if mid_air is None:
                         break
                     for a in land:
                         if check_tele and TELE_BY_COL:
@@ -1278,12 +1284,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 tvols = TELE_BY_COL.get((mi, mj))
                                 if not tvols:
                                     continue
+                                air_lo, air_hi = mid_air[k - 1]
                                 zf = _jump_arc_z(z, a, k / dist)
                                 for tz0, tz1, _dst in tvols:
+                                    if tz0 >= air_hi or tz1 <= air_lo:
+                                        continue
                                     if tz0 < zf + HEAD and tz1 > zf:
                                         hit_tele = True
                                         break
-                                    if tz1 > z and not any(lo <= z - 24 and hi >= tz1 + HEAD for lo, hi in AIR[mi][mj]):
+                                    if tz1 > z and air_hi < tz1 + HEAD:
                                         hit_tele = True
                                         break
                                 if hit_tele:

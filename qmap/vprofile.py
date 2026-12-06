@@ -1587,7 +1587,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                                     if M_['mn'][2] < f + 56.0 and M_['mx'][2] >= f + 45.5625:
                                         hit_block = True
                                     break
-                                if M_['mx'][2] > f and S1(px, py, zf + 24.0):
+                                if M_['mn'][2] < f + 56.0 and M_['mx'][2] > f and S1(px, py, zf + 24.0):
                                     ok = False
                                     break
                         if not ok:
