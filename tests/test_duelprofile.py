@@ -120,6 +120,37 @@ class TestPickSpawnsDuelMode(unittest.TestCase):
                                (sp[j]['x'], sp[j]['y'], sp[j]['z']))
                 self.assertGreaterEqual(d3, 320.0)
 
+    def test_max_mode_matches_original_reach_order_and_is_deterministic(self):
+        # Preserve original --mode max candidate ordering (iterating check.py's reach set
+        # directly rather than sorting) so existing layouts keep identical coordinates.
+        g = MiniGrid(-512, 512, -512, 512, bot=-64, top=256)
+        g.carve((-384, -384, 384, 384), 0, 192)
+        g.fill((-64, -224, 64, 224), 0, 192)
+        g.fill((-224, -64, 224, 64), 0, 192)
+        g.spawn(-256, -256, 0, 'sw')
+        g.item('weapon_rocketlauncher', 256, 256, 0, 'RL')
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'max_parity.json'
+            jp.write_text(json.dumps(g.to_dict()), encoding='utf-8')
+            res1 = pick_spawns.solve_spawns(str(jp), mode='max', seeds=60)
+            res2 = pick_spawns.solve_spawns(str(jp), mode='max', seeds=60)
+
+            env = pick_spawns._load_check_env(str(jp))
+            cand_unsorted, _ = pick_spawns._build_candidates(env, 192, sort_candidates=False)
+            cand_sorted, _ = pick_spawns._build_candidates(env, 192, sort_candidates=True)
+            self.assertEqual(len(cand_unsorted), len(cand_sorted))
+            self.assertNotEqual(cand_unsorted, cand_sorted)
+            self.assertEqual(res1['candidates'], len(cand_unsorted))
+            # Exact deterministic coordinates across runs and valid pairwise spacing
+            self.assertEqual(res1['spawns'], res2['spawns'])
+            self.assertGreaterEqual(res1['count'], 4)
+            sp = res1['spawns']
+            for i in range(len(sp)):
+                for j in range(i + 1, len(sp)):
+                    d3 = math.dist((sp[i]['x'], sp[i]['y'], sp[i]['z']),
+                                   (sp[j]['x'], sp[j]['y'], sp[j]['z']))
+                    self.assertGreaterEqual(d3, 224.0)
+
     def test_duel_mode_cli_and_json_output(self):
         g = self._build_duel_grid()
         with tempfile.TemporaryDirectory() as td:

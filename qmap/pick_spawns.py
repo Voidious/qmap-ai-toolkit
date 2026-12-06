@@ -52,7 +52,7 @@ def _load_check_env(json_path):
     return g
 
 
-def _build_candidates(g, item_radius):
+def _build_candidates(g, item_radius, *, sort_candidates=False):
     """Collect dry, level, obstacle-free candidate spawn spots from check.py globals."""
     d = g['d']
     C = g['C']
@@ -67,7 +67,8 @@ def _build_candidates(g, item_radius):
         return next((m for a, b, m in cols[i][j] if b == z), None)
 
     cand = []
-    for (i, j, z) in sorted(reach):
+    nodes_iter = sorted(reach) if sort_candidates else reach
+    for (i, j, z) in nodes_iter:
         if i % 2 or j % 2:
             continue
         ok = all(
@@ -370,7 +371,7 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         default_mind = 320 if mode == 'duel' else 224
         min_dist = int(os.environ.get('MIND', default_mind))
 
-    cand, reach = _build_candidates(g, item_radius)
+    cand, reach = _build_candidates(g, item_radius, sort_candidates=(mode == 'duel'))
     los = _los_fn(g)
     n = len(cand)
     if n == 0:
