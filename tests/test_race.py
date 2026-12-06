@@ -675,6 +675,42 @@ class TestCheckRaceMode(unittest.TestCase):
         self.assertEqual(res['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
         self.assertEqual(res['traps'], [])
 
+    def test_high_ceiling_trigger_does_not_block_jump_below(self):
+        from test_checks import MiniGrid
+        # 192u pit (0..192, floor=0 vs deck=64) in a 384u-high room (z=64..448), with a reset
+        # trigger filling the top 64u near the ceiling (z=384..448).
+        g = MiniGrid(xmin=-512, xmax=768, ymin=-256, ymax=256, bot=-128, top=512)
+        g.carve((-384, -128, 0, 128), 64, 448)
+        g.carve((0, -128, 192, 128), 0, 448)
+        g.carve((192, -128, 576, 128), 64, 448)
+        g.teleports.append(((0, -128, 192, 128), 0, -256, 0, 64, 0))      # floor reset pit
+        g.teleports.append(((0, -128, 192, 128), 384, -256, 0, 64, 0))    # top-64u ceiling trigger
+        g.spawns = [(-256, 0, 64, 0, 's1')]
+        d = g.to_dict()
+        d['mode'] = 'race'
+        d['tele_meta'] = {
+            '0': {'height': 48, 'race_flags': 1, 'kind': 'reset'},
+            '1': {'height': 64, 'race_flags': 1, 'kind': 'reset'},
+        }
+        d['race_routes'] = [dict(name='CeilTrig', nodes=[[-256, 0, 64, 0, 0], [448, 0, 64, 0, 0]])]
+        res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
+        self.assertEqual(res['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
+        self.assertEqual(res['traps'], [])
+
+        # Negative control: 16u raised lip under a 64u ceiling (z=128 -> only 48u < 56u above lip) still blocks
+        g_low = MiniGrid(xmin=-512, xmax=768, ymin=-256, ymax=256, bot=-128, top=256)
+        g_low.carve((-384, -128, 0, 128), 64, 128)
+        g_low.carve((0, -128, 128, 128), 32, 128)
+        g_low.carve((128, -128, 512, 128), 64, 128)
+        g_low.teleports.append(((0, -128, 128, 128), 32, -256, 0, 64, 0))
+        g_low.spawns = [(-256, 0, 64, 0, 's1')]
+        d_low = g_low.to_dict()
+        d_low['mode'] = 'race'
+        d_low['tele_meta'] = {'0': {'height': 48, 'race_flags': 1, 'kind': 'reset'}}
+        d_low['race_routes'] = [dict(name='LowCeilLip', nodes=[[-256, 0, 64, 0, 0], [384, 0, 64, 0, 0]])]
+        res_low = check.check_map(d_low, quiet=True, mode='race', race_max_gap=256)
+        self.assertEqual(res_low['race_routes'][0]['segments'][0]['via'], 'unreached')
+
     def test_16u_deep_deck_level_reset_pit_is_jumpable(self):
         from test_checks import MiniGrid
         # 16u-deep, 128u-wide pit (floor=48 vs deck=64) with reset trigger level with deck (height=16)

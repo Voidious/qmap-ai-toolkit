@@ -1313,7 +1313,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     if tz0 < zf + HEAD and tz1 > zf:
                                         hit_tele = True
                                         break
-                                    if tz1 > z and air_hi < tz1 + HEAD:
+                                    if tz0 < z + HEAD and tz1 > z and air_hi < tz1 + HEAD:
                                         hit_tele = True
                                         break
                                 if hit_tele:
