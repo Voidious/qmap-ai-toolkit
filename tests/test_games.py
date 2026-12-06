@@ -124,6 +124,11 @@ class TestGameSpecs(unittest.TestCase):
         for spec in w.values():
             self.assertTrue(spec.source, f'Missing source citation on weapon {spec.name}')
 
+        qw_w = games.QW.weapons
+        self.assertEqual(qw_w['rocket'].speed, 1000.0)
+        self.assertEqual(qw_w['rocket'].splash_radius, 160.0)
+        self.assertEqual(qw_w['grenade_launcher'].splash_radius, 160.0)
+
 
 class TestQ2ItemAndEntityTables(unittest.TestCase):
     def test_q2_complete_multiplayer_item_table_and_respawns(self):

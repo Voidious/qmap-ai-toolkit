@@ -265,8 +265,8 @@ _QW_WEAPONS: Dict[str, WeaponSpec] = {
         classname='weapon_rocketlauncher',
         damage=100.0,        # QW/progs/weapons.qc:T_MissileTouch (100 + random()*20 direct)
         damage_rand=20.0,    # QW/progs/weapons.qc:T_MissileTouch
-        splash_damage=120.0, # QW/progs/weapons.qc:T_MissileTouch (T_RadiusDamage 120)
-        splash_radius=120.0, # QW/progs/combat.qc:T_RadiusDamage (radius = damage + 40? QW uses 0.5*dist, zero at 2*damage; 120u core)
+        splash_damage=120.0, # QW/progs/weapons.qc:397 (T_RadiusDamage 120)
+        splash_radius=160.0, # QW/progs/combat.qc:258 (findradius(inflictor.origin, damage + 40) = 160)
         speed=1000.0,        # QW/progs/weapons.qc:W_FireRocket (missile.velocity = v_forward * 1000)
         ammo_per_shot=1,
         ammo_type='rockets',
@@ -287,7 +287,7 @@ _QW_WEAPONS: Dict[str, WeaponSpec] = {
         classname='weapon_grenadelauncher',
         damage=120.0,        # QW/progs/weapons.qc:GrenadeExplode (T_RadiusDamage 120)
         splash_damage=120.0,
-        splash_radius=120.0,
+        splash_radius=160.0, # QW/progs/combat.qc:258 (findradius(inflictor.origin, damage + 40) = 160)
         speed=600.0,         # QW/progs/weapons.qc:W_FireGrenade (v_forward*600 + up*200)
         ammo_per_shot=1,
         ammo_type='rockets',
