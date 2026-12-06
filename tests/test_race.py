@@ -675,6 +675,24 @@ class TestCheckRaceMode(unittest.TestCase):
         self.assertEqual(res['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
         self.assertEqual(res['traps'], [])
 
+    def test_16u_deep_deck_level_reset_pit_is_jumpable(self):
+        from test_checks import MiniGrid
+        # 16u-deep, 128u-wide pit (floor=48 vs deck=64) with reset trigger level with deck (height=16)
+        g = MiniGrid(xmin=-512, xmax=768, ymin=-256, ymax=256, bot=-128, top=320)
+        g.carve((-384, -128, 0, 128), 64, 256)
+        g.carve((0, -128, 128, 128), 48, 256)
+        g.teleports.append(((0, -128, 128, 128), 48, -256, 0, 64, 0))
+        g.carve((128, -128, 512, 128), 64, 256)
+        g.spawns = [(-256, 0, 64, 0, 's1')]
+        d = g.to_dict()
+        d['mode'] = 'race'
+        d['tele_meta'] = {'0': {'height': 16, 'race_flags': 1, 'kind': 'reset'}}
+        d['race_routes'] = [dict(name='Shallow16', nodes=[[-256, 0, 64, 0, 0], [384, 0, 64, 0, 0]])]
+        res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
+        self.assertEqual(res['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
+        self.assertEqual(res['race_problems'], [])
+        self.assertEqual(res['traps'], [])
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):
@@ -1247,6 +1265,34 @@ class TestVprofileRaceMode(unittest.TestCase):
                     f'ceil_h={ceil_h}',
                 )
                 self.assertEqual(chk['trapped'], [], f'ceil_h={ceil_h}')
+
+    def test_16u_deep_deck_level_reset_pit_is_jumpable_in_vprofile(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / 'shallow16_gap128.bsp'
+            _write_synthetic_bsp(
+                p, bsp_format='bsp29',
+                room=(0.0, 0.0, 48.0, 896.0, 256.0, 256.0),
+                world_boxes=[
+                    (0.0, 0.0, 48.0, 384.0, 256.0, 64.0),
+                    (512.0, 0.0, 48.0, 896.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[dict(
+                    box=(384.0, 0.0, 48.0, 512.0, 256.0, 64.0),
+                    target='reset_start',
+                    dest=(128.0, 128.0, 88.0),
+                    race_flags=1,
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='Shallow16', target='fin'),
+                    dict(classname='race_route_marker', origin='704 128 88', targetname='fin'),
+                ],
+            )
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            chk = res['_check']
+            self.assertEqual(chk['race_routes'][0]['segments'][0]['via'], 'walk')
+            self.assertEqual(chk['race_problems'], [])
+            self.assertEqual(chk['trapped'], [])
 
 
 if __name__ == '__main__':

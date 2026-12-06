@@ -1269,7 +1269,22 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     mid_air = []
                     for k in range(1, dist):
                         mi, mj = i + k * di, j + k * dj
-                        span = next(((lo, hi) for lo, hi in AIR[mi][mj] if lo <= z - 24 and hi >= z + HEAD), None)
+                        span = next(
+                            (
+                                (lo, hi) for lo, hi in AIR[mi][mj]
+                                if hi >= z + HEAD and (
+                                    lo <= z - 24
+                                    or (
+                                        check_tele and lo <= z and (
+                                            (mi, mj, lo) in TELE_ONLY
+                                            or any(tz0 < lo + HEAD and tz1 > lo
+                                                   for tz0, tz1, _ in TELE_BY_COL.get((mi, mj), ()))
+                                        )
+                                    )
+                                )
+                            ),
+                            None,
+                        )
                         if span is None:
                             mid_air = None
                             break

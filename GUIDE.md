@@ -813,7 +813,9 @@ arena traps or spawn sightlines.
     (`RACEFLAG_TOUCH_RACEFAIL`) so falling aborts the KTX run, or leave `fail_run=False` to
     return players to a stage checkpoint without resetting the timer. Keep `z + height <= deck_z`
     when you want full pit-width jump clearance (a trigger rising above the deck acts as a hurdle
-    and forces an earlier takeoff). Always leave `≥ 128u` of
+    and forces an earlier takeoff; `check.py` only models takeoff from the pit rim, so a raised
+    trigger lip can fail `check.py` one step narrower than `vprofile.py`, e.g. at `160u` on a
+    `32u`-deep pit with default `height=48`). Always leave `≥ 128u` of
     clean runway ahead of reset destinations to absorb QuakeWorld's `300 u/s` teleport exit kick.
 * **QuakeWorld race geometry & pacing numbers:**
   - **Speeds & gaps:** walk is `320 u/s`, pre-strafe/bunnyhop runs at `450–800+ u/s`, standing
