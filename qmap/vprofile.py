@@ -774,7 +774,7 @@ def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
 def _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, maxd, hull_z, step):
     """Trace horizontally along (dx, dy) in player hull 1 from floor f, stepping over
     walkable steps <= step so stair treads do not read as walls."""
-    z_base = f + 25.0
+    z_base = f + hull_z + 1.0
     z_step = f + hull_z + step + 0.5
     cur_d = 0.0
     z_cur = z_base
