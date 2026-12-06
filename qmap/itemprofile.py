@@ -27,6 +27,7 @@ from vprofile import (
 
 _GAME = games.QW
 
+EYE = float(_GAME.eye_height)
 KINDS = dict(_GAME.item_kinds)
 CORNER = set(_GAME.corner_origin_classes)
 AMMO = dict(_GAME.ammo_quantities)
@@ -192,7 +193,7 @@ def pair_route(first, second, nodes, routes, prepared, include_paths):
         return result
     endpoints = prepared['points'][[source, target]]
     result.update(direct_3d=round(float(np.linalg.norm(endpoints[1] - endpoints[0])), 2),
-                  world_eye_los=world_visible(prepared['bsp'], endpoints[0] + [0, 0, 46], endpoints[1] + [0, 0, 46]))
+                  world_eye_los=world_visible(prepared['bsp'], endpoints[0] + [0, 0, EYE], endpoints[1] + [0, 0, EYE]))
     traced = _trace_route(source, target, routes[first['id']],
                           prepared['navigation']['adjacency'], prepared['points'],
                           prepared['profile']['travel_median'], include_paths)
@@ -310,7 +311,7 @@ def analyze(prepared, moves=None, include_paths=False, vantage_samples=256):
                 if pair.get('direct_3d') is None:
                     endpoints = prepared['points'][[src_r, dst_r]]
                     pair['direct_3d'] = round(float(np.linalg.norm(endpoints[1] - endpoints[0])), 2)
-                    pair['world_eye_los'] = world_visible(prepared['bsp'], endpoints[0] + [0, 0, 46], endpoints[1] + [0, 0, 46])
+                    pair['world_eye_los'] = world_visible(prepared['bsp'], endpoints[0] + [0, 0, EYE], endpoints[1] + [0, 0, EYE])
                 traced_r = _trace_route(src_r, dst_r, routes_rj[first['id']],
                                         prepared['navigation']['adjacency_rj'], prepared['points'],
                                         rj_median, include_paths)
@@ -353,10 +354,10 @@ def analyze(prepared, moves=None, include_paths=False, vantage_samples=256):
         flags = None
         if item['id'] in nodes:
             flags = np.zeros(len(sample), dtype=bool)
-            target = prepared['points'][nodes[item['id']]] + [0, 0, 46]
+            target = prepared['points'][nodes[item['id']]] + [0, 0, EYE]
             for index, point in enumerate(vantage_points):
                 if np.linalg.norm(point - prepared['points'][nodes[item['id']]]) <= 1200:
-                    flags[index] = world_visible(prepared['bsp'], point + [0, 0, 46], target)
+                    flags[index] = world_visible(prepared['bsp'], point + [0, 0, EYE], target)
         visible[item['id']] = flags
     report['vantage_sampling'] = dict(seed=7, count=len(sample), radius=1200, world_only=True)
     report['rl_lg_resource_groups'] = clusters(key_items, report['pairs'], visible, vantage_points,
