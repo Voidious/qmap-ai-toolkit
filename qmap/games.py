@@ -956,7 +956,7 @@ Q2 = GameSpec(
     air_wishspeed_cap=30.0,           # q2pro src/common/pmove/template.c:326-340 (when sv_airaccelerate > 0)
     server_fps=10,                    # q2pro src/server/main.c:2215 (sv_fps 10 default)
     server_fps_variants=(10, 40, 60), # 10 Hz stock default; 40 or 60 Hz on Q2PRO servers (main.c:2215)
-    sound_hear_dist=1000.0,           # ATTN_NORM reference distance (q2pro src/client/sound)
+    sound_hear_dist=2080.0,           # q2pro src/client/sound/main.c:638,854 (SOUND_FULLVOLUME 80 + 1/0.0005 = 2080u for ATTN_NORM; id client/snd_dma.c:569)
     push_default_speed=1000.0,        # q2pro src/game/g_trigger.c:384
     weapons=_Q2_WEAPONS,
     items=_Q2_ITEMS,

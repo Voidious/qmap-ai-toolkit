@@ -100,6 +100,8 @@ class TestGameSpecs(unittest.TestCase):
         self.assertEqual(q2.air_wishspeed_cap, 30.0)
         self.assertEqual(q2.server_fps, 10)
         self.assertEqual(q2.server_fps_variants, (10, 40, 60))
+        self.assertEqual(qw.sound_hear_dist, 1000.0)
+        self.assertEqual(q2.sound_hear_dist, 2080.0)
 
     def test_q2_weapon_numbers(self):
         w = games.Q2.weapons
