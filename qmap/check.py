@@ -30,6 +30,7 @@ except ImportError:
 _GAME = _games.QW if _games is not None else None
 STEP = _GAME.step_height if _GAME is not None else 18
 HEAD = int(_GAME.standing_height) if _GAME is not None else 56
+Q2_SPAWN_Z_OFFSET = 10     # Q2 PutClientInServer (+9+1) & misc_teleporter_dest (+10) place player 10u above floor
 ITEM_HALF = int(_GAME.pickup_box.width // 2) if _GAME is not None else 16
 KEY_ITEM_LABELS = _GAME.check_key_labels if _GAME is not None else frozenset({'RA', 'YA', 'MH', 'QUAD'})
 DEFAULT_MIN_PRISM_SEP = 64
@@ -924,9 +925,9 @@ def check_mechanics(d, game=None):
                     return False
         return True
 
-    def stance(horizontal, vertical, floor):
+    def stance(horizontal, vertical, floor, clearance=HEAD):
         rect = (horizontal - 16, vertical - 16, horizontal + 16, vertical + 16)
-        return all(any(abs(bottom - floor) < 0.01 and top >= floor + HEAD for bottom, top in gaps)
+        return all(any(abs(bottom - floor) < 0.01 and top >= floor + clearance for bottom, top in gaps)
                    for gaps in columns(rect))
 
     def walkable_floor(gaps, z_ref):
@@ -1061,11 +1062,12 @@ def check_mechanics(d, game=None):
                     f"(need {'; '.join(hints)})"
                 )
 
+    exit_head = HEAD + Q2_SPAWN_Z_OFFSET if is_q2 else HEAD
     for index, entry in enumerate(d.get('teleports', [])):
         _rect, _floor, dx, dy, dz, angle = entry[:6]
-        exit_clear = stance(dx, dy, dz)
+        exit_clear = stance(dx, dy, dz, clearance=exit_head)
         if not exit_clear:
-            findings.append(f'teleporter #{index}: destination lacks supported 32x32 / 56-unit player clearance')
+            findings.append(f'teleporter #{index}: destination lacks supported 32x32 / {exit_head}-unit player clearance')
         for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
             for spawn_index, (spawn_x, spawn_y, spawn_z, *_rest) in enumerate(d.get(key, [])):
                 if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
@@ -1154,8 +1156,8 @@ def check_mechanics(d, game=None):
         tx, ty, tz, dx, dy, dz, _angle = _parse_misc_teleporter(entry)
         if not stance(tx, ty, tz):
             findings.append(f'misc_teleporter #{index}: source pad at {tx:g},{ty:g},{tz:g} lacks 32x32 / 56-unit player clearance')
-        if not stance(dx, dy, dz):
-            findings.append(f'misc_teleporter #{index}: destination lacks supported 32x32 / 56-unit player clearance')
+        if not stance(dx, dy, dz, clearance=exit_head):
+            findings.append(f'misc_teleporter #{index}: destination lacks supported 32x32 / {exit_head}-unit player clearance')
         for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
             for spawn_index, (spawn_x, spawn_y, spawn_z, *_rest) in enumerate(d.get(key, [])):
                 if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
@@ -1398,6 +1400,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
 
     spawns = d['spawns']
     problems = list(liq_name_warnings)
+    spawn_head = head_h + Q2_SPAWN_Z_OFFSET if is_q2 else head_h
+
+    def _spawn_headroom_ok(ci, cj, cz):
+        if (ci, cj, cz) not in nodes:
+            return False
+        if spawn_head <= head_h:
+            return True
+        return any(a == cz and b - a >= spawn_head for a, b in AIR[ci][cj])
+
     if is_q2:
         if not spawns:
             problems.append('no info_player_deathmatch spawns')
@@ -1412,6 +1423,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
                     ps_ok = True
                     ps_haz = False
                     ps_sub = False
+                    ps_low_ceil = False
                     for di in (-1, 0):
                         for dj in (-1, 0):
                             if hazard_at(si + di, sj + dj, sz):
@@ -1419,10 +1431,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
                             wt = water_nodes.get((si + di, sj + dj, sz))
                             if wt is not None and wt > sz + 24:
                                 ps_sub = True
-                            if (si + di, sj + dj, sz) not in nodes:
+                            if not _spawn_headroom_ok(si + di, sj + dj, sz):
                                 ps_ok = False
+                                if (si + di, sj + dj, sz) in nodes:
+                                    ps_low_ceil = True
                     if not ps_ok:
-                        reason = ' (in lava/slime)' if ps_haz else ''
+                        if ps_haz:
+                            reason = ' (in lava/slime)'
+                        elif ps_low_ceil:
+                            reason = f' (need >= {spawn_head}u headroom for Q2 +10u spawn offset)'
+                        else:
+                            reason = ''
                         problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} lacks floor/clearance{reason}')
                     elif ps_sub:
                         problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} is submerged in water')
@@ -1432,6 +1451,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
         ok = True
         in_hazard = False
         submerged = False
+        low_ceil = False
         for di in (-1, 0):
             for dj in (-1, 0):
                 if hazard_at(i + di, j + dj, z):
@@ -1439,10 +1459,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
                 wt = water_nodes.get((i + di, j + dj, z))
                 if wt is not None and wt > z + 24:
                     submerged = True
-                if (i + di, j + dj, z) not in nodes:
+                if not _spawn_headroom_ok(i + di, j + dj, z):
                     ok = False
+                    if (i + di, j + dj, z) in nodes:
+                        low_ceil = True
         if not ok:
-            reason = ' (in lava/slime)' if in_hazard else ''
+            if in_hazard:
+                reason = ' (in lava/slime)'
+            elif low_ceil:
+                reason = f' (need >= {spawn_head}u headroom for Q2 +10u spawn offset)'
+            else:
+                reason = ''
             problems.append(f'spawn {lab} at {x},{y},{z} lacks floor/clearance{reason}')
         elif submerged:
             problems.append(f'spawn {lab} at {x},{y},{z} is submerged in water')
@@ -1468,6 +1495,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
             ts_ok = True
             ts_haz = False
             ts_sub = False
+            ts_low_ceil = False
             for di in (-1, 0):
                 for dj in (-1, 0):
                     if hazard_at(ti + di, tj + dj, tz):
@@ -1475,10 +1503,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
                     wt = water_nodes.get((ti + di, tj + dj, tz))
                     if wt is not None and wt > tz + 24:
                         ts_sub = True
-                    if (ti + di, tj + dj, tz) not in nodes:
+                    if not _spawn_headroom_ok(ti + di, tj + dj, tz):
                         ts_ok = False
+                        if (ti + di, tj + dj, tz) in nodes:
+                            ts_low_ceil = True
             if not ts_ok:
-                reason = ' (in lava/slime)' if ts_haz else ''
+                if ts_haz:
+                    reason = ' (in lava/slime)'
+                elif ts_low_ceil:
+                    reason = f' (need >= {spawn_head}u headroom for Q2 +10u spawn offset)'
+                else:
+                    reason = ''
                 problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} lacks floor/clearance{reason}')
             elif ts_sub:
                 problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} is submerged in water')

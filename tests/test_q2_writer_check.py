@@ -558,6 +558,46 @@ class TestCheckPyQ2(unittest.TestCase):
             self.assertEqual(res_cli['game'], 'q2')
             self.assertEqual(res_cli['problems'], [])
 
+    def test_q2_spawns_and_teleporter_exits_require_66u_headroom(self):
+        # 64u room: walkable (56u) in Q2, but Q2 places players +10u above floor at spawns
+        # and misc_teleporter_dest (56 + 10 = 66u), so player starts stuck in ceiling.
+        d64 = _mini_q2_grid(
+            z0=0, z1=64,
+            team_spawns=[(0, 128, 0, 270, 1)],
+            teleports=[((-192, -192, -128, -128), 0, 128, -128, 0, 180)],
+            misc_teleporters=[(-160, 128, 0, 160, 128, 0, 180)],
+        )
+        res64 = check.check_map(d64, quiet=True)
+        self.assertTrue(any('info_player_start #0' in p and '66u' in p for p in res64['problems']), res64['problems'])
+        self.assertTrue(any('spawn s1' in p and '66u' in p for p in res64['problems']), res64['problems'])
+        self.assertTrue(any('spawn s2' in p and '66u' in p for p in res64['problems']), res64['problems'])
+        self.assertTrue(any('info_player_team1' in p and '66u' in p for p in res64['problems']), res64['problems'])
+        self.assertTrue(any('teleporter #0' in m and '66-unit' in m for m in res64['mechanics']), res64['mechanics'])
+        self.assertTrue(any('misc_teleporter #0' in m and '66-unit' in m for m in res64['mechanics']), res64['mechanics'])
+
+        # 66u (and 80u) room passes all five cleanly in Q2
+        for ceil_z in (66, 80):
+            d_ok = _mini_q2_grid(
+                z0=0, z1=ceil_z,
+                team_spawns=[(0, 128, 0, 270, 1)],
+                teleports=[((-192, -192, -128, -128), 0, 128, -128, 0, 180)],
+                misc_teleporters=[(-160, 128, 0, 160, 128, 0, 180)],
+            )
+            res_ok = check.check_map(d_ok, quiet=True)
+            self.assertEqual(res_ok['problems'], [], f'ceil_z={ceil_z}: {res_ok["problems"]}')
+            self.assertEqual(res_ok['mechanics'], [], f'ceil_z={ceil_z}: {res_ok["mechanics"]}')
+
+        # Q1 still only requires 56u clearance at spawns and teleporter exits
+        d_q1 = _mini_q2_grid(
+            z0=0, z1=64,
+            teleports=[((-192, -192, -128, -128), 0, 0, -128, 0, 180)],
+        )
+        del d_q1['game']
+        del d_q1['player_starts']
+        res_q1 = check.check_map(d_q1, quiet=True, game='q1')
+        self.assertEqual(res_q1['problems'], [])
+        self.assertEqual(res_q1['mechanics'], [])
+
 
 if __name__ == '__main__':
     unittest.main()
