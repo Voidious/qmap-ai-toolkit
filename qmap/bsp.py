@@ -823,6 +823,7 @@ class BSPFile:
     # -------------------------------------------------------------- Q1 lumps
     @cached_property
     def clipnodes(self) -> np.ndarray:
+        """Raw clipnodes view; BSP29 children are raw int16 (use collision_arrays() or decode_bsp29_clipnode_children() for >32,767 clipnodes)."""
         return self._structured_view('clipnodes')
 
     @cached_property
