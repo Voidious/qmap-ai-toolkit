@@ -1293,11 +1293,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         break
                     for a in land:
                         if check_tele and TELE_BY_COL:
-                            land_tids = {
-                                tidx_: dst_ for tidx_, tz0_, tz1_, dst_ in TELE_BY_COL.get((p, q), ())
+                            land_dests = {
+                                dst_ for _tidx, tz0_, tz1_, dst_ in TELE_BY_COL.get((p, q), ())
                                 if tz0_ < a + HEAD and tz1_ > a
                             }
-                            land_dests = set(land_tids.values())
                             hit_tele = False
                             for k in range(1, dist):
                                 mi, mj = i + k * di, j + k * dj
@@ -1307,7 +1306,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 air_lo, air_hi = mid_air[k - 1]
                                 zf = _jump_arc_z(z, a, k / dist)
                                 hit_land = False
-                                for tidx_, tz0, tz1, _dst in tvols:
+                                for _tidx, tz0, tz1, _dst in tvols:
                                     if tz0 >= air_hi or tz1 <= air_lo:
                                         continue
                                     touched = (
@@ -1316,7 +1315,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     )
                                     if not touched:
                                         continue
-                                    if tidx_ in land_tids:
+                                    if _dst in land_dests:
                                         hit_land = True
                                     else:
                                         hit_tele = True

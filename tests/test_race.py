@@ -860,6 +860,54 @@ class TestCheckRaceMode(unittest.TestCase):
         self.assertEqual(res_ov['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
         self.assertEqual(res_ov['traps'], [])
 
+    def test_two_trigger_overhanging_portal_is_reachable(self):
+        from test_checks import MiniGrid
+        # 192u pit (0..192) with two separate portal triggers sharing the same destination:
+        # one overhanging the last 64u of the pit (128..192) and one on the platform (192..256).
+        g = MiniGrid(xmin=-512, xmax=1024, ymin=-256, ymax=256, bot=-128, top=320)
+        g.carve((-384, -128, 0, 128), 64, 256)
+        g.carve((0, -128, 192, 128), 0, 256)
+        g.carve((192, -128, 256, 128), 64, 256)
+        g.carve((512, -128, 896, 128), 64, 256)
+        g.teleports.append(((0, -128, 192, 128), 0, -256, 0, 64, 0))
+        g.teleports.append(((128, -128, 192, 128), 64, 576, 0, 64, 0))
+        g.teleports.append(((192, -128, 256, 128), 64, 576, 0, 64, 0))
+        g.spawns = [(-256, 0, 64, 0, 's1')]
+        d = g.to_dict()
+        d['mode'] = 'race'
+        d['tele_meta'] = {
+            '0': {'height': 48, 'race_flags': 1, 'kind': 'reset'},
+            '1': {'height': 72},
+            '2': {'height': 72},
+        }
+        d['race_routes'] = [dict(name='TwoTrigOv', nodes=[[-256, 0, 64, 0, 0], [768, 0, 64, 0, 0]])]
+        res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
+        self.assertEqual(res['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
+        self.assertEqual(res['race_problems'], [])
+        self.assertEqual(res['problems'], [])
+        self.assertEqual(res['traps'], [])
+
+        # Negative control: a floor-to-ceiling reset overlapping the overhanging trigger still blocks
+        g_blk = MiniGrid(xmin=-512, xmax=1024, ymin=-256, ymax=256, bot=-128, top=320)
+        g_blk.carve((-384, -128, 0, 128), 64, 256)
+        g_blk.carve((0, -128, 192, 128), 0, 256)
+        g_blk.carve((192, -128, 256, 128), 64, 256)
+        g_blk.carve((512, -128, 896, 128), 64, 256)
+        g_blk.teleports.append(((128, -128, 192, 128), 0, -256, 0, 64, 0))
+        g_blk.teleports.append(((128, -128, 192, 128), 64, 576, 0, 64, 0))
+        g_blk.teleports.append(((192, -128, 256, 128), 64, 576, 0, 64, 0))
+        g_blk.spawns = [(-256, 0, 64, 0, 's1')]
+        d_blk = g_blk.to_dict()
+        d_blk['mode'] = 'race'
+        d_blk['tele_meta'] = {
+            '0': {'height': 256, 'race_flags': 1, 'kind': 'reset'},
+            '1': {'height': 72},
+            '2': {'height': 72},
+        }
+        d_blk['race_routes'] = [dict(name='TwoTrigOvBlk', nodes=[[-256, 0, 64, 0, 0], [768, 0, 64, 0, 0]])]
+        res_blk = check.check_map(d_blk, quiet=True, mode='race', race_max_gap=256)
+        self.assertEqual(res_blk['race_routes'][0]['segments'][0]['via'], 'unreached')
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):
@@ -1778,6 +1826,94 @@ class TestVprofileRaceMode(unittest.TestCase):
             chk_ov = res_ov['_check']
             self.assertEqual(chk_ov['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
             self.assertEqual(chk_ov['trapped'], [])
+
+    def test_two_trigger_overhanging_portal_in_vprofile_and_rj(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 192u pit (384..576) with two separate portal triggers targeting the finish room:
+            # one over the pit (512..560, stopping 16u before the platform so hull-1 does not
+            # overlap platform nodes) and one on the platform (576..640).
+            p = pathlib.Path(td) / 'two_trig_ov.bsp'
+            _write_synthetic_bsp(
+                p, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 1280.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                    (576.0, 0.0, 0.0, 640.0, 256.0, 64.0),
+                    (640.0, 0.0, 0.0, 896.0, 256.0, 320.0),
+                    (896.0, 0.0, 0.0, 1280.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[
+                    dict(
+                        box=(384.0, 0.0, 0.0, 576.0, 256.0, 48.0),
+                        target='reset_start',
+                        dest=(128.0, 128.0, 88.0),
+                        race_flags=1,
+                    ),
+                    dict(
+                        box=(512.0, 0.0, 64.0, 560.0, 256.0, 136.0),
+                        target='to_finish',
+                        dest=(960.0, 128.0, 88.0),
+                    ),
+                    dict(
+                        box=(576.0, 0.0, 64.0, 640.0, 256.0, 136.0),
+                        target='to_finish',
+                        dest=(960.0, 128.0, 88.0),
+                    ),
+                ],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='TwoTrigOv', target='fin'),
+                    dict(classname='race_route_marker', origin='1152 128 88', targetname='fin'),
+                ],
+            )
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            chk = res['_check']
+            self.assertIn(chk['race_routes'][0]['segments'][0]['via'], ('walk', 'momentum-gap'))
+            self.assertEqual(chk['race_problems'], [])
+            self.assertEqual(chk['race_teleporter_issues'], [])
+            self.assertEqual(chk['trapped'], [])
+
+            # Two-trigger overhanging portal on an RJ-only +64u ledge (128u pit 384..512):
+            # overhang trigger (448..496) stops 16u before the ledge portal (512..576).
+            p_rj = pathlib.Path(td) / 'two_trig_ov_rj.bsp'
+            _write_synthetic_bsp(
+                p_rj, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 1216.0, 256.0, 384.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                    (512.0, 0.0, 0.0, 576.0, 256.0, 128.0),
+                    (576.0, 0.0, 0.0, 832.0, 256.0, 384.0),
+                    (832.0, 0.0, 0.0, 1216.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[
+                    dict(
+                        box=(384.0, 0.0, 0.0, 512.0, 256.0, 48.0),
+                        target='reset_start',
+                        dest=(128.0, 128.0, 88.0),
+                        race_flags=1,
+                    ),
+                    dict(
+                        box=(448.0, 0.0, 128.0, 496.0, 256.0, 200.0),
+                        target='to_finish',
+                        dest=(896.0, 128.0, 88.0),
+                    ),
+                    dict(
+                        box=(512.0, 0.0, 128.0, 576.0, 256.0, 200.0),
+                        target='to_finish',
+                        dest=(896.0, 128.0, 88.0),
+                    ),
+                ],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='TwoTrigRj', target='fin'),
+                    dict(classname='race_route_marker', origin='1088 128 88', targetname='fin'),
+                ],
+            )
+            res_rj = vprofile.profile(str(p_rj), mode='race', race_max_gap=256.0, rj=True)
+            chk_rj = res_rj['_check']
+            self.assertEqual(chk_rj['race_routes'][0]['segments'][0]['via'], 'rj')
+            self.assertEqual(chk_rj['race_problems'], [])
+            self.assertEqual(chk_rj['trapped'], [])
 
 
 if __name__ == '__main__':

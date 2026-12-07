@@ -856,7 +856,7 @@ def _seg_tele_status(x0, y0, z0, x1, y1, z1, tx, ty, tz, tele_mn, tele_mx, tele_
         bx1 = tele_mx[k, 0]
         by1 = tele_mx[k, 1]
         bz1 = tele_mx[k, 2]
-        is_land = (bx0 < tx < bx1 and by0 < ty < by1 and bz0 < tz < bz1)
+        is_land = (not land_conflict and land_dst != -1 and tele_dst[k] == land_dst)
         tmin = 0.0
         tmax = 1.0
         if abs(dx) < 1e-12:
@@ -1656,16 +1656,15 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                     continue
                 lx, ly = cxy(ti, tj)
                 lf = F[m]
-                land_tids = (
+                land_dests = (
                     {
-                        idx_: dst_ for idx_, (M_, dst_) in enumerate(race_tele_vols)
+                        dst_ for M_, dst_ in race_tele_vols
                         if (M_['mn'][0] - 16 < lx < M_['mx'][0] + 16
                             and M_['mn'][1] - 16 < ly < M_['mx'][1] + 16
                             and M_['mn'][2] - 56 < lf < M_['mx'][2])
                     }
-                    if exclusive_tele and race_tele_vols else {}
+                    if exclusive_tele and race_tele_vols else ()
                 )
-                land_dests = set(land_tids.values()) if land_tids else ()
                 entered = False
                 ok = True
                 hit_block = False
@@ -1700,14 +1699,14 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                     if exclusive_tele and race_tele_vols and not entered:
                         zf = _jump_arc_z(f, F[m], t / s)
                         hit_land = False
-                        for idx_, (M_, _dst) in enumerate(race_tele_vols):
+                        for M_, _dst in race_tele_vols:
                             if not (M_['mn'][0] - 16 < px < M_['mx'][0] + 16
                                     and M_['mn'][1] - 16 < py < M_['mx'][1] + 16):
                                 continue
                             if not ((M_['mn'][2] < zf + 56.0 and M_['mx'][2] > zf)
                                     or (M_['mn'][2] < f + 56.0 and M_['mx'][2] > f and S1(px, py, zf + 24.0))):
                                 continue
-                            if idx_ in land_tids:
+                            if _dst in land_dests:
                                 hit_land = True
                             else:
                                 ok = False
