@@ -284,6 +284,20 @@ class TestVprofileQ2(unittest.TestCase):
                     p = _write_q2_bsp(td, f'corner_{name}.bsp', brushes, ents)
                     self.assertEqual(vprofile.profile(str(p), map_json=False)['_check']['narrow_passages'], [])
 
+    def test_q2_wall_flush_pad_lands(self):
+        world = _room_shell(0, 0, 0, 512, 512, 512) + [_solid(0, 256, 0, 512, 512, 128)]
+        with tempfile.TemporaryDirectory() as td:
+            for x0 in (0, 480):
+                with self.subTest(pad_x=x0):
+                    ents = [
+                        {'classname': 'worldspawn'},
+                        {'classname': 'info_player_start', 'origin': '256 64 24'},
+                        {'classname': 'trigger_push', 'model': '*1', 'angles': '-70 90 0', 'speed': '62'},
+                    ]
+                    p = _write_q2_bsp(td, f'pad{x0}.bsp', world, ents,
+                                      submodels=[[_solid(x0, 64, 0, x0 + 32, 96, 16)]])
+                    self.assertEqual(vprofile.build_floor_graph(str(p))['pad_specs'][0]['status'], 'landed')
+
     def test_q2_centered_pickup_box_and_unreachable_items(self):
         # Main room x in [0, 256], y in [0, 256], z in [0, 128];
         # sealed unreachable closet x in [272, 384], y in [0, 128], z in [0, 128];

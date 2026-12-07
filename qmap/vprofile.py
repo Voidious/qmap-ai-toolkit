@@ -1801,6 +1801,13 @@ def build_floor_graph(bsp_or_path):
             ))
             continue
         pos = np.array([cx, cy, min(F[s] for s in src) + hull_z + 1], float)
+        if B.is_q2 and S1(*pos):
+            # Q2 counts a box flush with a wall as solid; the player rests 1/32 off it
+            for ox_, oy_ in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                if not S1(pos[0] + ox_ * xy_ofs, pos[1] + oy_ * xy_ofs, pos[2]):
+                    pos[0] += ox_ * xy_ofs
+                    pos[1] += oy_ * xy_ofs
+                    break
         v = v0.copy()
         land = None
         hit_solid = False
