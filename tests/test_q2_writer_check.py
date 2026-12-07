@@ -1,0 +1,563 @@
+"""Tests for Quake 2 .map writer mode (template/_core, _items, _out), sidecar override
+preservation (qmap/q2tex.py), and Quake 2 checks in qmap/check.py.
+
+Self-contained: requires no ericw-tools binaries, no external BSPs, and no network access.
+
+Run from the repository root:
+    python3 -m unittest tests/test_q2_writer_check.py -v
+"""
+import io
+import json
+import os
+import pathlib
+import re
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+QMAP_DIR = REPO_ROOT / 'qmap'
+TEMPLATE_DIR = REPO_ROOT / 'template'
+for _p in (str(QMAP_DIR), str(REPO_ROOT / 'tests')):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import check  # noqa: E402
+import games  # noqa: E402
+import q2tex  # noqa: E402
+
+# Valve 220 brush face line: 3 plane pts + tex + [ u ] [ v ] rot sx sy [contents flags value]
+VALVE220_FACE_RE = re.compile(
+    r'^\(\s*[-\d.]+\s+[-\d.]+\s+[-\d.]+\s*\)\s*'
+    r'\(\s*[-\d.]+\s+[-\d.]+\s+[-\d.]+\s*\)\s*'
+    r'\(\s*[-\d.]+\s+[-\d.]+\s+[-\d.]+\s*\)\s*'
+    r'(\S+)\s+'
+    r'\[\s*([^\]]+)\]\s+\[\s*([^\]]+)\]\s+'
+    r'([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)(.*)$'
+)
+
+
+def _parse_v220_entities(text):
+    """Parse a Q2 Valve 220 .map into [(props_dict, [brush_faces])]; fail on any non-Valve-220 face."""
+    entities = []
+    depth = 0
+    props = None
+    brushes = None
+    brush = None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith('//'):
+            continue
+        if line == '{':
+            depth += 1
+            if depth == 1:
+                props = {}
+                brushes = []
+            elif depth == 2:
+                brush = []
+        elif line == '}':
+            if depth == 2:
+                brushes.append(brush)
+                brush = None
+            elif depth == 1:
+                entities.append((props, brushes))
+                props = None
+                brushes = None
+            depth -= 1
+        elif depth == 1:
+            m = re.match(r'^"([^"]+)"\s+"([^"]*)"$', line)
+            if m:
+                props[m.group(1)] = m.group(2)
+        elif depth == 2:
+            m = VALVE220_FACE_RE.match(line)
+            if not m:
+                raise AssertionError(f'Non-Valve-220 brush face line: {line!r}')
+            extra_raw = m.group(7).strip()
+            extra_ints = tuple(int(x) for x in extra_raw.split()) if extra_raw else ()
+            brush.append({
+                'texture': m.group(1),
+                'u_axis': [float(x) for x in m.group(2).split()],
+                'v_axis': [float(x) for x in m.group(3).split()],
+                'rot': float(m.group(4)),
+                'sx': float(m.group(5)),
+                'sy': float(m.group(6)),
+                'extra': extra_ints,
+            })
+    if depth != 0:
+        raise AssertionError(f'Unbalanced braces (depth={depth})')
+    return entities
+
+
+def _run_template(layout_src=None, items_src=None, *, game='q2', sym='none', work_dir=None):
+    """Execute concatenated template files in an isolated namespace and return (map_text, json_dict)."""
+    core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+    if sym != 'none':
+        core_src = core_src.replace("SYM = 'none'", f"SYM = '{sym}'", 1)
+    if layout_src is None:
+        layout_src = (TEMPLATE_DIR / '_layout.py').read_text(encoding='utf-8')
+    itemh_src = (TEMPLATE_DIR / '_itemh.py').read_text(encoding='utf-8')
+    if items_src is None:
+        items_src = (TEMPLATE_DIR / '_items.py').read_text(encoding='utf-8')
+    out_src = (TEMPLATE_DIR / '_out.py').read_text(encoding='utf-8')
+
+    ns = {'__name__': 'template_q2_test'}
+    if game is not None:
+        ns['GAME'] = game
+    src = '\n'.join([core_src, layout_src, itemh_src, items_src, out_src])
+    exec(compile(src, '<template_q2_test>', 'exec'), ns)
+
+    def _emit(out_dir):
+        mp = pathlib.Path(out_dir) / f"{ns['NAME']}.map"
+        jp = pathlib.Path(out_dir) / f"{ns['NAME']}.json"
+        ns['write_map'](str(mp))
+        ns['dump'](str(jp))
+        return mp.read_text(encoding='utf-8'), json.loads(jp.read_text(encoding='utf-8'))
+
+    if work_dir is not None:
+        return _emit(work_dir)
+    with tempfile.TemporaryDirectory() as td:
+        return _emit(td)
+
+
+def _mini_q2_grid(x0=-256, y0=-256, x1=256, y1=256, z0=0, z1=256, **extra):
+    """Build a minimal valid Q2 generator JSON dict with a single carved room."""
+    c = 16
+    xmin, xmax = x0 - 64, x1 + 64
+    ymin, ymax = y0 - 64, y1 + 64
+    bot, top = -128, 384
+    nx, ny = (xmax - xmin) // c, (ymax - ymin) // c
+    cols = [[[[bot, top, None]] for _ in range(ny)] for _ in range(nx)]
+    theme = [[None] * ny for _ in range(nx)]
+    for i in range((x0 - xmin) // c, (x1 - xmin) // c):
+        for j in range((y0 - ymin) // c, (y1 - ymin) // c):
+            cols[i][j] = [[bot, z0, None], [z1, top, None]]
+            theme[i][j] = 'room'
+    d = {
+        'game': 'q2',
+        'C': c,
+        'XMIN': xmin,
+        'YMIN': ymin,
+        'NX': nx,
+        'NY': ny,
+        'BOT': bot,
+        'TOP': top,
+        'cols': cols,
+        'theme': theme,
+        'feet': [],
+        'stairs': [],
+        'spawns': [(-128, 0, z0, 0, 's1'), (128, 0, z0, 180, 's2')],
+        'player_starts': [(-128, 0, z0, 0)],
+        'team_spawns': [],
+        'perches': [],
+        'items': [],
+        'lights': [],
+        'labels': [],
+        'teleports': [],
+        'liquids': [],
+        'decals': [],
+        'ramps': [],
+        'prisms': [],
+        'movers': [],
+        'tele_fixtures': [],
+        'pushes': [],
+    }
+    d.update(extra)
+    return d
+
+
+class TestQ2SidecarOverrideHelper(unittest.TestCase):
+    def test_face_override_ints_preserves_disk_sidecar_and_omits_native_mist(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            texdir = root / 'textures' / 'bktex'
+            texdir.mkdir(parents=True)
+            # Custom dual-use emissive sidecar (SOLID + LIGHT 375)
+            (texdir / 'bk_wlamp.wal_json').write_text(
+                json.dumps({'contents': 'SOLID', 'flags': ['LIGHT'], 'value': 375}),
+                encoding='utf-8',
+            )
+            # Native MIST + WARP sidecar -> no trailing ints needed
+            (texdir / 'bk_tele.wal_json').write_text(
+                json.dumps({'contents': 'MIST', 'flags': ['WARP'], 'value': 0}),
+                encoding='utf-8',
+            )
+            # Ordinary solid trim sidecar
+            (texdir / 'bk_trim.wal_json').write_text(
+                json.dumps({'contents': 'SOLID', 'flags': [], 'value': 0}),
+                encoding='utf-8',
+            )
+            self.assertEqual(
+                q2tex.face_override_ints('bktex/bk_wlamp', search_paths=(root,)),
+                (q2tex.CONTENTS_MIST_DETAIL, q2tex.SURF_BITS['LIGHT'], 375),
+            )
+            self.assertIsNone(q2tex.face_override_ints('bktex/bk_tele', search_paths=(root,)))
+            self.assertEqual(
+                q2tex.face_override_ints('bktex/bk_trim', search_paths=(root,)),
+                (q2tex.CONTENTS_MIST_DETAIL, 0, 0),
+            )
+
+    def test_face_override_ints_blockout_fallback_without_disk_sidecars(self):
+        self.assertEqual(
+            q2tex.face_override_ints('bktex/bk_wlamp'),
+            (q2tex.CONTENTS_MIST_DETAIL, q2tex.SURF_BITS['LIGHT'], 200),
+        )
+        self.assertEqual(
+            q2tex.face_override_ints('bktex/bk_light'),
+            (q2tex.CONTENTS_MIST_DETAIL, q2tex.SURF_BITS['LIGHT'], 300),
+        )
+        self.assertEqual(
+            q2tex.face_override_ints('bktex/bk_z0_strp'),
+            (q2tex.CONTENTS_MIST_DETAIL, q2tex.SURF_BITS['LIGHT'], 100),
+        )
+        self.assertIsNone(q2tex.face_override_ints('bktex/bk_tele'))
+        self.assertIsNone(q2tex.face_override_ints('bktex/bk_mist'))
+        self.assertEqual(
+            q2tex.face_override_ints('bktex/bk_trim'),
+            (q2tex.CONTENTS_MIST_DETAIL, 0, 0),
+        )
+
+
+class TestQ2MapWriter(unittest.TestCase):
+    def test_template_demo_q2_format_entities_and_sidecar_preservation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            # Put a custom bk_wlamp sidecar on disk to prove write_map reads on-disk .wal_json
+            texdir = root / 'textures' / 'bktex'
+            texdir.mkdir(parents=True)
+            (texdir / 'bk_wlamp.wal_json').write_text(
+                json.dumps({'contents': 'SOLID', 'flags': ['LIGHT'], 'value': 240}),
+                encoding='utf-8',
+            )
+            (texdir / 'bk_light.wal_json').write_text(
+                json.dumps({'contents': 'SOLID', 'flags': ['LIGHT'], 'value': 300}),
+                encoding='utf-8',
+            )
+            (texdir / 'bk_tele.wal_json').write_text(
+                json.dumps({'contents': 'MIST', 'flags': ['WARP'], 'value': 0}),
+                encoding='utf-8',
+            )
+            map_text, data = _run_template(game='q2', work_dir=root)
+
+        entities = _parse_v220_entities(map_text)
+        world_props, world_brushes = entities[0]
+
+        # worldspawn: Q2 keys only (no wad, worldtype, sounds, syntax)
+        self.assertEqual(world_props.get('classname'), 'worldspawn')
+        self.assertEqual(world_props.get('sky'), 'unit1_')
+        self.assertIn('message', world_props)
+        for forbidden in ('wad', 'worldtype', 'sounds', 'syntax'):
+            self.assertNotIn(forbidden, world_props)
+
+        # No Q1-only entities emitted in Q2 mode
+        classnames = [p.get('classname') for p, _ in entities]
+        for forbidden_cls in (
+            'func_illusionary',
+            'func_detail_illusionary',
+            'trigger_teleport',
+            'info_teleport_destination',
+            'info_intermission',
+        ):
+            self.assertNotIn(forbidden_cls, classnames)
+
+        # Required Q2 entities present
+        self.assertIn('info_player_start', classnames)
+        self.assertIn('info_player_deathmatch', classnames)
+        self.assertIn('info_player_intermission', classnames)
+        self.assertIn('misc_teleporter', classnames)
+        self.assertIn('misc_teleporter_dest', classnames)
+        self.assertIn('func_plat', classnames)
+        self.assertIn('func_door', classnames)
+
+        # info_player_intermission uses angles, not mangle
+        inter = [p for p, _ in entities if p.get('classname') == 'info_player_intermission'][0]
+        self.assertIn('angles', inter)
+        self.assertNotIn('mangle', inter)
+
+        # func_group _minlight is scaled into Q2's 0..1 range
+        fgroups = [p for p, _ in entities if p.get('classname') == 'func_group']
+        self.assertTrue(fgroups)
+        ml = float(fgroups[0]['_minlight'])
+        self.assertGreater(ml, 0.0)
+        self.assertLessEqual(ml, 1.0)
+
+        # Every texture in the entire .map is valid textures/-relative Q2 name (no '*', no bare names)
+        ordinary_face_count = 0
+        mist_brush_count = 0
+        wlamp_override_seen = False
+        pendant_light_override_seen = False
+        tele_curtain_seen = False
+        for props, brushes in entities:
+            for brush in brushes:
+                override_contents = set()
+                for face in brush:
+                    tex = face['texture']
+                    self.assertIn('/', tex, f'Bare Q1 texture name in Q2 .map: {tex!r}')
+                    self.assertFalse(tex.startswith('*'), f'Q1 "*" texture in Q2 .map: {tex!r}')
+                    q2tex.validate_map_tex_name(tex)
+                    if face['extra']:
+                        self.assertEqual(len(face['extra']), 3, f'Expected 3 Q2 trailing ints: {face}')
+                        c_val, f_val, v_val = face['extra']
+                        override_contents.add(c_val)
+                        if tex == 'bktex/bk_wlamp':
+                            self.assertEqual((c_val, f_val, v_val), (q2tex.CONTENTS_MIST_DETAIL, 1, 240))
+                            wlamp_override_seen = True
+                        if tex == 'bktex/bk_light':
+                            self.assertEqual((c_val, f_val, v_val), (q2tex.CONTENTS_MIST_DETAIL, 1, 300))
+                            pendant_light_override_seen = True
+                    else:
+                        ordinary_face_count += 1
+                        if tex == 'bktex/bk_tele':
+                            tele_curtain_seen = True
+                # Never mix ordinary (no override) and MIST override faces on one brush
+                if override_contents:
+                    self.assertEqual(override_contents, {q2tex.CONTENTS_MIST_DETAIL})
+                    self.assertTrue(all(f['extra'] for f in brush), 'Mixed solid and MIST faces on one brush')
+                    mist_brush_count += 1
+
+        self.assertGreater(ordinary_face_count, 1000)
+        self.assertGreater(mist_brush_count, 20)
+        self.assertTrue(wlamp_override_seen, 'Expected MIST|DETAIL wall lamp preserving on-disk bk_wlamp LIGHT/240')
+        self.assertTrue(pendant_light_override_seen, 'Expected MIST|DETAIL pendant lamp preserving bk_light LIGHT/300')
+        self.assertTrue(tele_curtain_seen, 'Expected bktex/bk_tele curtain omitting trailing ints (native MIST)')
+
+        # Teleporter wiring: every misc_teleporter targets a matching misc_teleporter_dest
+        teles = [p for p, _ in entities if p.get('classname') == 'misc_teleporter']
+        dests = {p['targetname']: p for p, _ in entities if p.get('classname') == 'misc_teleporter_dest'}
+        self.assertEqual(len(teles), 2)
+        for tp in teles:
+            self.assertIn(tp['target'], dests)
+
+        # JSON carries game='q2', player_starts, and Q2 items, and passes check.py cleanly
+        self.assertEqual(data.get('game'), 'q2')
+        self.assertTrue(data.get('player_starts'))
+        res = check.check_map(data, quiet=True)
+        self.assertEqual(res['game'], 'q2')
+        self.assertEqual(res['problems'], [])
+        self.assertEqual(res['item_problems'], [])
+        self.assertEqual(res['traps'], [])
+        self.assertEqual(res['mechanics'], [])
+
+    def test_q2_jumppad_button_door_ribs_liquids_and_team_spawns(self):
+        layout = """
+NAME = 'q2feat'
+WALL_GRAMMAR = 'ribbed'
+carve((-384, -384, 384, 384), 0, 288, 'main', sym=False)
+oculus((-64, -64, 64, 64), 288, sym=False)
+carve((-384, -384, -256, -256), -64, 0, 'main', sym=False)
+liquid((-384, -384, -256, -256), -64, -16, 'water_bk', sym=False)
+fill((192, 192, 384, 384), BOT, 128, None, sym=False)
+jumppad((64, 256, 128, 320), 0, 288, 288, 128, sym=False)
+carve((384, -64, 512, 64), 0, 128, 'main', door=True, sym=False)
+carve((512, -128, 768, 128), 0, 192, 'side', sym=False)
+door((432, -64, 448, 64), 0, 128, button=dict(rect=(376, 80, 384, 112), z0=40, z1=72, angle=0), sym=False)
+spawn(-128, 128, 0, 0, 's1', sym=False)
+team_spawn(-128, -128, 0, 90, team=2, sym=False)
+"""
+        items_src = (
+            "item('weapon_rocketlauncher', 0, 0, 0, sym=False)\n"
+            "item('weapon_railgun', 288, 288, 128, sym=False)\n"
+            "item('item_health_mega', 640, 0, 0, sym=False)\n"
+        )
+        map_text, data = _run_template(layout, items_src, game='q2')
+        entities = _parse_v220_entities(map_text)
+        by_cls = {}
+        for p, b in entities:
+            by_cls.setdefault(p.get('classname'), []).append((p, b))
+
+        # trigger_push has full "pitch yaw 0" angles and speed (launch / 10)
+        self.assertEqual(len(by_cls.get('trigger_push', [])), 1)
+        push_props, push_brushes = by_cls['trigger_push'][0]
+        ang_parts = [float(x) for x in push_props['angles'].split()]
+        self.assertEqual(len(ang_parts), 3)
+        self.assertLess(ang_parts[0], 0.0)
+        self.assertEqual(ang_parts[2], 0.0)
+        self.assertGreater(float(push_props['speed']), 0.0)
+        self.assertEqual(len(push_brushes), 1)
+        self.assertTrue(all(f['extra'] == () for f in push_brushes[0]))
+
+        # func_door + func_button: no Q1 DOOR_DONT_LINK=4 (which is DOOR_CRUSHER in Q2)
+        door_props, _ = by_cls['func_door'][0]
+        self.assertNotEqual(door_props.get('spawnflags'), '4')
+        btn_props, btn_brushes = by_cls['func_button'][0]
+        self.assertEqual(btn_props['target'], door_props['targetname'])
+        # Button uses solid bk_wlamp (no trailing MIST override!)
+        self.assertTrue(all(f['texture'] == 'bktex/bk_wlamp' and f['extra'] == () for f in btn_brushes[0]))
+
+        # Q2 team_spawn emits info_player_team2 only (never KTX info_player_team2_deathmatch)
+        self.assertIn('info_player_team2', by_cls)
+        self.assertNotIn('info_player_team2_deathmatch', by_cls)
+
+        # Centered Q2 items: no CORNER shift, origin z = floor + 16
+        rl_props, _ = by_cls['weapon_rocketlauncher'][0]
+        rg_props, _ = by_cls['weapon_railgun'][0]
+        mh_props, _ = by_cls['item_health_mega'][0]
+        self.assertEqual(rl_props['origin'], '0 0 16')
+        self.assertEqual(rg_props['origin'], '288 288 144')
+        self.assertEqual(mh_props['origin'], '640 0 16')
+
+        # check.py runs cleanly on JSON (including water, jumppad, team_spawn, Q2 items)
+        res = check.check_map(data, quiet=True)
+        self.assertEqual(res['problems'], [])
+        self.assertEqual(res['item_problems'], [])
+        self.assertEqual(res['traps'], [])
+
+    def test_q2_template_demo_across_all_sym_modes(self):
+        for sym in ('none', 'rotate', 'mirror'):
+            map_text, data = _run_template(game='q2', sym=sym)
+            entities = _parse_v220_entities(map_text)
+            classnames = {p.get('classname') for p, _ in entities}
+            self.assertNotIn('func_illusionary', classnames)
+            self.assertNotIn('func_detail_illusionary', classnames)
+            self.assertIn('info_player_start', classnames)
+            self.assertIn('misc_teleporter', classnames)
+            res = check.check_map(data, quiet=True)
+            self.assertEqual(res['problems'], [], f'SYM={sym} problems: {res["problems"]}')
+            self.assertEqual(res['item_problems'], [], f'SYM={sym} item_problems: {res["item_problems"]}')
+            self.assertEqual(res['traps'], [], f'SYM={sym} traps: {res["traps"]}')
+
+    def test_q1_template_output_unchanged(self):
+        map_text, data = _run_template(game='q1')
+        self.assertIn('"wad" "mymap_b1.wad"', map_text)
+        self.assertIn('"classname" "func_detail_illusionary"', map_text)
+        self.assertIn('"classname" "trigger_teleport"', map_text)
+        self.assertIn('"classname" "info_intermission"', map_text)
+        self.assertNotIn('game', data)
+        self.assertNotIn('player_starts', data)
+
+
+class TestCheckPyQ2(unittest.TestCase):
+    def test_q2_items_labels_and_rejections(self):
+        d = _mini_q2_grid(
+            items=[
+                ('weapon_rocketlauncher', 0, 128, 0, 0, 'RL'),
+                ('weapon_railgun', 0, -128, 0, 0, 'RG'),
+                ('item_armor_body', -128, 128, 0, 0, 'BA'),
+                ('item_armor_combat', 128, 128, 0, 0, 'CA'),
+                ('item_health_mega', 128, -128, 0, 0, 'MH'),
+            ],
+        )
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            res = check.check_map(d)
+        out = buf.getvalue()
+        self.assertEqual(res['game'], 'q2')
+        self.assertEqual(res['problems'], [])
+        self.assertEqual(res['item_problems'], [])
+        # Walk-distance header includes BA, CA, MH, RG, RL and no LG
+        header_line = next(line for line in out.splitlines() if 'spawn' in line and 'RL' in line)
+        for label in ('BA', 'CA', 'MH', 'RG', 'RL'):
+            self.assertIn(label, header_line)
+        self.assertNotIn('LG', header_line)
+
+        # Reject Q1-only items, weapon_blaster, and non-zero spawnflags in Q2 mode
+        d_bad = _mini_q2_grid(
+            items=[
+                ('weapon_lightning', 0, 128, 0, 0, 'LG'),
+                ('weapon_blaster', 0, -128, 0, 0, 'BL'),
+                ('item_health', -128, 128, 0, 2, 'MH'),
+            ],
+        )
+        res_bad = check.check_map(d_bad, quiet=True)
+        joined = '\n'.join(res_bad['item_problems'])
+        self.assertIn('unknown Q2 item classname', joined)
+        self.assertIn('weapon_blaster', joined)
+        self.assertIn('zeroes spawnflags', joined)
+
+    def test_q2_spawns_player_start_and_team_spawns(self):
+        # Missing info_player_start (empty player_starts) is flagged
+        d_no_start = _mini_q2_grid(player_starts=[])
+        res = check.check_map(d_no_start, quiet=True)
+        self.assertTrue(any('info_player_start' in p for p in res['problems']))
+
+        # Blocked info_player_start is flagged
+        d_bad_start = _mini_q2_grid(player_starts=[(0, 0, 320, 0)])
+        res2 = check.check_map(d_bad_start, quiet=True)
+        self.assertTrue(any('info_player_start' in p and 'clearance' in p for p in res2['problems']))
+
+        # Valid team spawn passes; blocked team spawn is flagged
+        d_team_ok = _mini_q2_grid(team_spawns=[(0, 128, 0, 270, 1)])
+        self.assertEqual(check.check_map(d_team_ok, quiet=True)['problems'], [])
+        d_team_bad = _mini_q2_grid(team_spawns=[(0, 128, 320, 270, 1)])
+        res3 = check.check_map(d_team_bad, quiet=True)
+        self.assertTrue(any('info_player_team1' in p for p in res3['problems']))
+
+    def test_q2_misc_teleporter_reachability_traps_and_exit_rules(self):
+        # Two disconnected rooms connected one-way by a Q2 misc_teleporter -> trap in room B
+        c = 16
+        xmin, xmax, ymin, ymax, bot, top = -512, 512, -256, 256, -128, 384
+        nx, ny = (xmax - xmin) // c, (ymax - ymin) // c
+        cols = [[[[bot, top, None]] for _ in range(ny)] for _ in range(nx)]
+        theme = [[None] * ny for _ in range(nx)]
+
+        def carve_box(x0, y0, x1, y1):
+            for i in range((x0 - xmin) // c, (x1 - xmin) // c):
+                for j in range((y0 - ymin) // c, (y1 - ymin) // c):
+                    cols[i][j] = [[bot, 0, None], [256, top, None]]
+                    theme[i][j] = 'room'
+
+        carve_box(-384, -128, -128, 128)  # Room A
+        carve_box(128, -128, 384, 128)    # Room B
+
+        base = {
+            'game': 'q2',
+            'C': c, 'XMIN': xmin, 'YMIN': ymin, 'NX': nx, 'NY': ny, 'BOT': bot, 'TOP': top,
+            'cols': cols, 'theme': theme, 'feet': [], 'stairs': [],
+            'spawns': [(-256, 0, 0, 0, 'sA'), (256, 0, 0, 180, 'sB')],
+            'player_starts': [(-256, 0, 0, 0)],
+            'team_spawns': [], 'perches': [], 'items': [], 'lights': [], 'labels': [],
+            'teleports': [], 'liquids': [], 'decals': [], 'ramps': [], 'prisms': [],
+            'movers': [], 'tele_fixtures': [], 'pushes': [],
+        }
+        # One-way misc_teleporter A -> B: sB cannot return to sA, Room B is a trap
+        d_oneway = dict(base, misc_teleporters=[(-192, 0, 0, 192, 0, 0, 0)])
+        res1 = check.check_map(d_oneway, quiet=True)
+        self.assertTrue(any('sB' in p and 'sA' in p for p in res1['problems']))
+        self.assertTrue(res1['traps'], 'Expected one-way Q2 misc_teleporter destination room to be flagged as a trap')
+
+        # Two-way misc_teleporters A <-> B: fully connected, zero traps
+        # Notice exit at (320, 0, 0) faces +x (only 64u from east wall x=384) -- valid in Q2 (no 300 u/s kick!)
+        d_twoway = dict(base, misc_teleporters=[
+            (-192, 0, 0, 320, 0, 0, 0),
+            (192, 0, 0, -320, 0, 0, 180),
+        ])
+        res2 = check.check_map(d_twoway, quiet=True)
+        self.assertEqual(res2['problems'], [])
+        self.assertEqual(res2['traps'], [])
+        self.assertEqual(res2['mechanics'], [])
+
+    def test_q2_liquids_classified_without_star_prefix(self):
+        self.assertEqual(check.liquid_kind('bktex/water_bk', game='q2'), 'water')
+        self.assertEqual(check.liquid_kind('bktex/lava_bk', game='q2'), 'lava')
+        self.assertEqual(check.liquid_kind('bktex/slime_bk', game='q2'), 'slime')
+        # Q1 default unchanged
+        self.assertIsNone(check.liquid_kind('bktex/water_bk'))
+        self.assertEqual(check.liquid_kind('*lava_bk'), 'lava')
+
+        d = _mini_q2_grid(liquids=[((160, 160, 224, 224), 0, 32, 'bktex/lava_bk')])
+        res = check.check_map(d, quiet=True)
+        self.assertEqual(res['problems'], [])
+        # Lava cells are excluded from walkable nodes
+        ci, cj = (160 - d['XMIN']) // d['C'], (160 - d['YMIN']) // d['C']
+        self.assertNotIn((ci, cj, 0), res['env']['nodes'])
+
+    def test_check_py_auto_detects_q2_from_items_and_cli_game_flag(self):
+        d = _mini_q2_grid(items=[('weapon_railgun', 0, 128, 0, 0, 'RG')])
+        del d['game']
+        del d['player_starts']
+        res = check.check_map(d, quiet=True)
+        self.assertEqual(res['game'], 'q2')
+        self.assertEqual(res['item_problems'], [])
+
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'q2.json'
+            jp.write_text(json.dumps(d), encoding='utf-8')
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                res_cli = check.main([str(jp), '--game', 'q2'])
+            self.assertEqual(res_cli['game'], 'q2')
+            self.assertEqual(res_cli['problems'], [])
+
+
+if __name__ == '__main__':
+    unittest.main()

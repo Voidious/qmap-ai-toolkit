@@ -267,21 +267,148 @@ def _plane_pts(n, p):
     return [p, tuple(p[k] + a[k] for k in range(3)), tuple(p[k] + b[k] for k in range(3))]
 
 
-def sface(n, p, tex, xo, yo):
-    """A face in the standard format (texture projected on the nearest axis plane)."""
+_Q2_BASEAXIS = (
+    ((0, 0, 1), (1, 0, 0), (0, -1, 0)),    # floor
+    ((0, 0, -1), (1, 0, 0), (0, -1, 0)),   # ceiling
+    ((1, 0, 0), (0, 1, 0), (0, 0, -1)),    # west wall
+    ((-1, 0, 0), (0, 1, 0), (0, 0, -1)),   # east wall
+    ((0, 1, 0), (1, 0, 0), (0, 0, -1)),    # south wall
+    ((0, -1, 0), (1, 0, 0), (0, 0, -1)),   # north wall
+)
+_Q2_TEX_SEARCH_PATHS = ()
+_Q2_OVERRIDE_CACHE = {}
+_Q2_FALLBACK_MIST_DETAIL = (1 << 6) | (1 << 27)
+_Q2_FALLBACK_BLOCKOUT = {
+    'bk_light': ('SOLID', 1, 300),
+    'bk_wlamp': ('SOLID', 1, 200),
+    'bk_mist': ('MIST', 0, 0),
+    'bk_tele': ('MIST', 8, 0),
+    **{f'bk_z{k}_strp': ('SOLID', 1, 100) for k in range(8)},
+}
+
+
+def _q2_axes(n):
+    """Nearest axial Valve 220 (U, V) pair matching ericw-tools `texture_axis_t`."""
+    L = math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2])
+    nx, ny, nz = (n[0] / L, n[1] / L, n[2] / L) if L > 0 else (0.0, 0.0, 1.0)
+    best, best_uv = -1e18, ((1, 0, 0), (0, -1, 0))
+    for an, u, v in _Q2_BASEAXIS:
+        dot = nx * an[0] + ny * an[1] + nz * an[2]
+        if dot > best:
+            best, best_uv = dot, (u, v)
+    return best_uv
+
+
+def _load_q2tex():
+    """Import `qmap/q2tex.py` if reachable (without requiring numpy/PIL)."""
+    try:
+        import q2tex
+        return q2tex
+    except ImportError:
+        pass
+    candidates = []
+    if os.environ.get('QMAP_CORE'):
+        candidates.append(os.environ['QMAP_CORE'])
+    if '__file__' in globals() and globals()['__file__']:
+        here = os.path.dirname(os.path.abspath(globals()['__file__']))
+        candidates.append(os.path.join(here, '..', 'qmap'))
+        candidates.append(os.path.join(here, 'qmap'))
+    for cand in candidates:
+        if os.path.isfile(os.path.join(cand, 'q2tex.py')):
+            if cand not in sys.path:
+                sys.path.insert(0, cand)
+            try:
+                import q2tex
+                return q2tex
+            except ImportError:
+                pass
+    return None
+
+
+def _q2_mist_override_suffix(tex_map_name, mist=False):
+    """Return ` ' <contents> <flags> <value>'` for per-instance Q2 MIST|DETAIL overrides, or `''`.
+
+    Ordinary faces (`mist=False`) always return `''` so `qbsp` inherits contents/flags/value from
+    `.wal_json` (`qbsp/map.cc:856-860`). Non-solid decorative faces (`mist=True`) omit trailing ints
+    when the texture's sidecar already carries `MIST`, and otherwise emit `CONTENTS_MIST | DETAIL`
+    while preserving sidecar `flags` and `value` (e.g. `SURF_LIGHT` on dual-use `bk_wlamp`).
+    """
+    if not mist:
+        return ''
+    if tex_map_name in _Q2_OVERRIDE_CACHE:
+        return _Q2_OVERRIDE_CACHE[tex_map_name]
+    q2tex = _load_q2tex()
+    if q2tex is not None:
+        ints = q2tex.face_override_ints(
+            tex_map_name,
+            contents=('MIST', 'DETAIL'),
+            search_paths=_Q2_TEX_SEARCH_PATHS,
+        )
+    else:
+        # Standalone fallback when `qmap/q2tex.py` is not on sys.path
+        ints = None
+        rel = tex_map_name.replace('\\', '/').lstrip('/')
+        meta = None
+        for root in _Q2_TEX_SEARCH_PATHS:
+            if not root:
+                continue
+            cand = os.path.join(root, 'textures', f'{rel}.wal_json')
+            if os.path.isfile(cand):
+                try:
+                    with open(cand, encoding='utf-8') as fh:
+                        meta = json.load(fh)
+                    break
+                except (OSError, ValueError):
+                    pass
+        if isinstance(meta, dict):
+            c_raw = meta.get('contents', 'SOLID')
+            c_names = [c_raw.upper()] if isinstance(c_raw, str) else [str(x).upper() for x in c_raw]
+            if 'MIST' not in c_names:
+                f_bits = {'LIGHT': 1, 'SLICK': 2, 'SKY': 4, 'WARP': 8, 'TRANS33': 16,
+                          'TRANS66': 32, 'FLOWING': 64, 'NODRAW': 128, 'HINT': 256,
+                          'SKIP': 512, 'ALPHATEST': 1 << 25}
+                f_raw = meta.get('flags', ())
+                f_list = [f_raw] if isinstance(f_raw, str) else list(f_raw or ())
+                f_mask = 0
+                for fn in f_list:
+                    f_mask |= f_bits.get(str(fn).upper(), 0)
+                ints = (_Q2_FALLBACK_MIST_DETAIL, f_mask, int(meta.get('value', 0) or 0))
+        else:
+            leaf = rel.rsplit('/', 1)[-1]
+            bc, bf, bv = _Q2_FALLBACK_BLOCKOUT.get(leaf, ('SOLID', 0, 0))
+            if bc != 'MIST':
+                ints = (_Q2_FALLBACK_MIST_DETAIL, bf, bv)
+    suf = '' if ints is None else f' {ints[0]} {ints[1]} {ints[2]}'
+    _Q2_OVERRIDE_CACHE[tex_map_name] = suf
+    return suf
+
+
+def sface(n, p, tex, xo, yo, mist=False):
+    """A face in the standard format (Q1) or axial Valve 220 format (Q2)."""
     P = _plane_pts(n, p)
+    if _is_q2_mode():
+        t = map_tex(tex)
+        U, V = _q2_axes(n)
+        suf = _q2_mist_override_suffix(t, mist=mist)
+        return (' '.join('( %.3f %.3f %.3f )' % q for q in P) +
+                f' {t} [ {U[0]} {U[1]} {U[2]} {xo:g} ] [ {V[0]} {V[1]} {V[2]} {yo:g} ] 0 1 1{suf}')
     return ' '.join('( %.3f %.3f %.3f )' % q for q in P) + f' {tex} {xo:g} {yo:g} 0 1 1'
 
 
-def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1):
+def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1, mist=False):
     """A face in Valve 220 format: texture axes U (across) and V (down) set explicitly, so a texture
     runs along an angled wall or a slope without stretching. qbsp reads the format per face."""
     P = _plane_pts(n, p)
+    if _is_q2_mode():
+        t = map_tex(tex)
+        suf = _q2_mist_override_suffix(t, mist=mist)
+        return (' '.join('( %.3f %.3f %.3f )' % q for q in P) +
+                f' {t} [ {U[0]:.6f} {U[1]:.6f} {U[2]:.6f} {uoff:.3f} ] [ {V[0]:.6f} {V[1]:.6f} {V[2]:.6f} {voff:.3f} ] 0 {su:.6f} {sv:.6f}{suf}')
     return (' '.join('( %.3f %.3f %.3f )' % q for q in P) +
             f' {tex} [ {U[0]:.6f} {U[1]:.6f} {U[2]:.6f} {uoff:.3f} ] [ {V[0]:.6f} {V[1]:.6f} {V[2]:.6f} {voff:.3f} ] 0 {su:.6f} {sv:.6f}')
 
 
-def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bounds=None):
+def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bounds=None, mist=False):
     """Convex CCW (across, Z) extrusion, with per-face local texture anchors by default."""
     def point(across, normal, height):
         return (across, normal, height) if axis == 'x' else (normal, across, height)
@@ -294,14 +421,14 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
 
     def face(normal, position):
         if not local:
-            return sface(normal, position, tex, 0, 0)
+            return sface(normal, position, tex, 0, 0, mist=mist)
         if abs(normal[2]) >= max(abs(normal[0]), abs(normal[1])):
             offsets = (-lower[0], upper[1])
         elif abs(normal[0]) >= abs(normal[1]):
             offsets = (-lower[1], upper[2])
         else:
             offsets = (-lower[0], upper[2])
-        return sface(normal, position, tex, *offsets)
+        return sface(normal, position, tex, *offsets, mist=mist)
 
     faces = []
     for start, end in zip(points, points[1:] + points[:1]):
@@ -686,11 +813,11 @@ def detail_pieces():
                 tex = textures('wall', n0['th'], role)[2]
                 pt = (lo[0], lo[1], alo + hgt)                # top edge at the foot: texture row 0
                 voff = -(pt[0] * V[0] + pt[1] * V[1] + pt[2] * V[2]) / ct
-                fs = [sface(wn, wp, EDGE_TEX, 0, 0),
-                      vface(inward, fr, tex, U, 0, V, voff % PERIOD[role], 1, ct),
-                      sface((-tn[0], -tn[1], -tn[2]), (lo[0], lo[1], alo), EDGE_TEX, 0, 0),
-                      sface(tn, (lo[0], lo[1], alo + hgt), EDGE_TEX, 0, 0)] + \
-                     [sface(n_, (p_[0], p_[1], 0), EDGE_TEX, 0, 0) for n_, p_ in ends]
+                fs = [sface(wn, wp, EDGE_TEX, 0, 0, mist=True),
+                      vface(inward, fr, tex, U, 0, V, voff % PERIOD[role], 1, ct, mist=True),
+                      sface((-tn[0], -tn[1], -tn[2]), (lo[0], lo[1], alo), EDGE_TEX, 0, 0, mist=True),
+                      sface(tn, (lo[0], lo[1], alo + hgt), EDGE_TEX, 0, 0, mist=True)] + \
+                     [sface(n_, (p_[0], p_[1], 0), EDGE_TEX, 0, 0, mist=True) for n_, p_ in ends]
                 EXTRA['detail'].append('{\n' + '\n'.join(fs) + '\n}')
 
     for p_idx, (P, z0, z1, kind) in enumerate(PRISMS):
@@ -786,7 +913,7 @@ def detail_pieces():
         mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0
         th = _probe_theme(mx, my, z_lo - 64, z_lo, 'room')
         ceil_tex = tex or textures('wall', th, 'wall')[1]
-        is_sky = ceil_tex.lower().startswith('sky')
+        is_sky = ceil_tex.rsplit('/', 1)[-1].lower().startswith('sky')
         side_force = ceil_tex if is_sky else None
         h = (1, 0, 0) if axis == 'x' else (0, 1, 0)
         run = (x1 - x0) if axis == 'x' else (y1 - y0)
@@ -829,23 +956,23 @@ def detail_pieces():
         x1_, y1_, z1_ = px - 16, py - 16, z_mount - 8
         x2_, y2_, z2_ = px + 16, py + 16, z_mount
         fs = [
-            sface((-1, 0, 0), (x1_, y1_, z1_), lside, 0, 0),
-            sface((1, 0, 0), (x2_, y1_, z1_), lside, 0, 0),
-            sface((0, -1, 0), (x1_, y1_, z1_), lside, 0, 0),
-            sface((0, 1, 0), (x1_, y2_, z1_), lside, 0, 0),
-            sface((0, 0, -1), (x1_, y1_, z1_), lbot, -x1_, y2_),
-            sface((0, 0, 1), (x1_, y1_, z2_), ltop, -x1_, y2_),
+            sface((-1, 0, 0), (x1_, y1_, z1_), lside, 0, 0, mist=True),
+            sface((1, 0, 0), (x2_, y1_, z1_), lside, 0, 0, mist=True),
+            sface((0, -1, 0), (x1_, y1_, z1_), lside, 0, 0, mist=True),
+            sface((0, 1, 0), (x1_, y2_, z1_), lside, 0, 0, mist=True),
+            sface((0, 0, -1), (x1_, y1_, z1_), lbot, -x1_, y2_, mist=True),
+            sface((0, 0, 1), (x1_, y1_, z2_), ltop, -x1_, y2_, mist=True),
         ]
         EXTRA['detail'].append('{\n' + '\n'.join(fs) + '\n}')
         if z_stem_top > z_mount:
             st_z2 = z_stem_top + 4
             sfs = [
-                sface((-1, 0, 0), (px - 4, py - 4, z_mount), lside, 0, 0),
-                sface((1, 0, 0), (px + 4, py - 4, z_mount), lside, 0, 0),
-                sface((0, -1, 0), (px - 4, py - 4, z_mount), lside, 0, 0),
-                sface((0, 1, 0), (px - 4, py + 4, z_mount), lside, 0, 0),
-                sface((0, 0, -1), (px - 4, py - 4, z_mount), lside, 0, 0),
-                sface((0, 0, 1), (px - 4, py - 4, st_z2), lside, 0, 0),
+                sface((-1, 0, 0), (px - 4, py - 4, z_mount), lside, 0, 0, mist=True),
+                sface((1, 0, 0), (px + 4, py - 4, z_mount), lside, 0, 0, mist=True),
+                sface((0, -1, 0), (px - 4, py - 4, z_mount), lside, 0, 0, mist=True),
+                sface((0, 1, 0), (px - 4, py + 4, z_mount), lside, 0, 0, mist=True),
+                sface((0, 0, -1), (px - 4, py - 4, z_mount), lside, 0, 0, mist=True),
+                sface((0, 0, 1), (px - 4, py - 4, st_z2), lside, 0, 0, mist=True),
             ]
             EXTRA['detail'].append('{\n' + '\n'.join(sfs) + '\n}')
 
@@ -881,12 +1008,12 @@ def detail_pieces():
                 pt_vb = (ua, vb, za) if axis == 'x' else (vb, ua, za)
                 U_seg = (h_ax[0] * du / L, h_ax[1] * du / L, dz / L)
                 fs = [
-                    vface((h_ax[0] * in_u, h_ax[1] * in_u, in_z), pt_in, ttex, U_seg, 0, p_ax, 0, 1, 1),
-                    vface((h_ax[0] * out_u, h_ax[1] * out_u, out_z), pt_out, ttex, U_seg, 0, p_ax, 0, 1, 1),
-                    sface((-h_ax[0] * du / L, -h_ax[1] * du / L, -dz / L), pt_a, ttex, 0, 0),
-                    sface((h_ax[0] * du / L, h_ax[1] * du / L, dz / L), pt_b, ttex, 0, 0),
-                    sface((-p_ax[0], -p_ax[1], 0), pt_va, ttex, 0, 0),
-                    sface((p_ax[0], p_ax[1], 0), pt_vb, ttex, 0, 0),
+                    vface((h_ax[0] * in_u, h_ax[1] * in_u, in_z), pt_in, ttex, U_seg, 0, p_ax, 0, 1, 1, mist=True),
+                    vface((h_ax[0] * out_u, h_ax[1] * out_u, out_z), pt_out, ttex, U_seg, 0, p_ax, 0, 1, 1, mist=True),
+                    sface((-h_ax[0] * du / L, -h_ax[1] * du / L, -dz / L), pt_a, ttex, 0, 0, mist=True),
+                    sface((h_ax[0] * du / L, h_ax[1] * du / L, dz / L), pt_b, ttex, 0, 0, mist=True),
+                    sface((-p_ax[0], -p_ax[1], 0), pt_va, ttex, 0, 0, mist=True),
+                    sface((p_ax[0], p_ax[1], 0), pt_vb, ttex, 0, 0, mist=True),
                 ]
                 EXTRA['detail'].append('{\n' + '\n'.join(fs) + '\n}')
 
@@ -896,6 +1023,7 @@ def detail_pieces():
         du, dz = ub - ua, zb - za
         if du <= 0.01 or bh <= 0.01 or v1 <= v0 + 0.01:
             return
+        is_mist = (bucket == 'detail')
         L = math.hypot(du, dz)
         h = (1, 0, 0) if axis == 'x' else (0, 1, 0)
         p_ax = (0, 1, 0) if axis == 'x' else (1, 0, 0)
@@ -909,19 +1037,19 @@ def detail_pieces():
         bot_n = (dz * h[0], dz * h[1], -du)
         top_n = (-dz * h[0], -dz * h[1], du)
         fs = [
-            vface(bot_n, pt_bot, ttex, U_b, 0, p_ax, 0, 1, 1),
-            vface(top_n, pt_top, ttex, U_b, 0, p_ax, 0, 1, 1),
-            sface((-p_ax[0], -p_ax[1], 0), pt_v0, ttex, 0, 0),
-            sface((p_ax[0], p_ax[1], 0), pt_v1, ttex, 0, 0),
+            vface(bot_n, pt_bot, ttex, U_b, 0, p_ax, 0, 1, 1, mist=is_mist),
+            vface(top_n, pt_top, ttex, U_b, 0, p_ax, 0, 1, 1, mist=is_mist),
+            sface((-p_ax[0], -p_ax[1], 0), pt_v0, ttex, 0, 0, mist=is_mist),
+            sface((p_ax[0], p_ax[1], 0), pt_v1, ttex, 0, 0, mist=is_mist),
         ]
         if not omit_lo:
-            fs.append(sface((-h[0], -h[1], 0), pt_ua, ttex, 0, 0))
+            fs.append(sface((-h[0], -h[1], 0), pt_ua, ttex, 0, 0, mist=is_mist))
         if not omit_hi:
-            fs.append(sface((h[0], h[1], 0), pt_ub, ttex, 0, 0))
+            fs.append(sface((h[0], h[1], 0), pt_ub, ttex, 0, 0, mist=is_mist))
         if cap_lo is not None:
-            fs.append(sface((0, 0, -1), (ua, v0, cap_lo) if axis == 'x' else (v0, ua, cap_lo), ttex, 0, 0))
+            fs.append(sface((0, 0, -1), (ua, v0, cap_lo) if axis == 'x' else (v0, ua, cap_lo), ttex, 0, 0, mist=is_mist))
         if cap_hi is not None:
-            fs.append(sface((0, 0, 1), (ua, v0, cap_hi) if axis == 'x' else (v0, ua, cap_hi), ttex, 0, 0))
+            fs.append(sface((0, 0, 1), (ua, v0, cap_hi) if axis == 'x' else (v0, ua, cap_hi), ttex, 0, 0, mist=is_mist))
         EXTRA[bucket].append('{\n' + '\n'.join(fs) + '\n}')
 
     for rr, axis, z_bot, z_top, beam_h, knee, tie, tex, solid in (TRUSSES if 'TRUSSES' in globals() else []):
@@ -968,20 +1096,21 @@ def detail_pieces():
         front_p = (wall_u + sg * d_bot, y0, z0) if axis == 'x' else (x0, wall_u + sg * d_bot, z0)
         back_p = (wall_u, y0, z0) if axis == 'x' else (x0, wall_u, z0)
         voff_f = (anc - (front_p[0] * V_f[0] + front_p[1] * V_f[1] + front_p[2] * V_f[2])) % 128
+        is_mist = not solid
         fs = [
-            vface(front_n, front_p, btex, U_f, 0, V_f, voff_f, 1, 1),
-            sface((-sg * h[0], -sg * h[1], 0), back_p, btex, 0, anc),
+            vface(front_n, front_p, btex, U_f, 0, V_f, voff_f, 1, 1, mist=is_mist),
+            sface((-sg * h[0], -sg * h[1], 0), back_p, btex, 0, anc, mist=is_mist),
         ]
         if d_bot > 0.01:
-            fs.append(sface((0, 0, -1), back_p, btex, 0, 0))
+            fs.append(sface((0, 0, -1), back_p, btex, 0, 0, mist=is_mist))
         if d_top > 0.01:
-            fs.append(sface((0, 0, 1), (back_p[0], back_p[1], z1), btex, 0, 0))
+            fs.append(sface((0, 0, 1), (back_p[0], back_p[1], z1), btex, 0, 0, mist=is_mist))
         if axis == 'x':
-            fs.append(sface((0, -1, 0), (x0, y0, z0), btex, 0, anc))
-            fs.append(sface((0, 1, 0), (x0, y1, z0), btex, 0, anc))
+            fs.append(sface((0, -1, 0), (x0, y0, z0), btex, 0, anc, mist=is_mist))
+            fs.append(sface((0, 1, 0), (x0, y1, z0), btex, 0, anc, mist=is_mist))
         else:
-            fs.append(sface((-1, 0, 0), (x0, y0, z0), btex, 0, anc))
-            fs.append(sface((1, 0, 0), (x1, y0, z0), btex, 0, anc))
+            fs.append(sface((-1, 0, 0), (x0, y0, z0), btex, 0, anc, mist=is_mist))
+            fs.append(sface((1, 0, 0), (x1, y0, z0), btex, 0, anc, mist=is_mist))
         EXTRA['world' if solid else 'detail'].append('{\n' + '\n'.join(fs) + '\n}')
 
     diag_ramp_tex = DIAG_RAMP_TEX if 'DIAG_RAMP_TEX' in globals() else {}
@@ -1077,9 +1206,9 @@ def brushes():
                     continue
                 if x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1:
                     if ceiling:
-                        bot = t
+                        bot = map_tex(t)
                     else:
-                        top = t
+                        top = map_tex(t)
                 elif own and x0 < box[2] and box[0] < x1 and y0 < box[3] and box[1] < y1 and (kind, box, z, t) not in _inlay_notes:
                     _inlay_notes.add((kind, box, z, t))
                     print(f'note: inlay({(x0, y0, x1, y1)}, z={z}{", ceiling" if ceiling else ""}) overlaps a '
@@ -1155,8 +1284,9 @@ def _split_offgrid_decals(bs):
                 for xa, xb in zip(xs, xs[1:]):
                     for ya, yc in zip(ys, ys[1:]):
                         inside = x0 <= xa and xb <= x1 and y0 <= ya and yc <= y1
-                        nm = (m[0], m[1], t if inside else m[2], m[3]) if ceiling else \
-                             (m[0], t if inside else m[1], m[2], m[3])
+                        tm = map_tex(t)
+                        nm = (m[0], m[1], tm if inside else m[2], m[3]) if ceiling else \
+                             (m[0], tm if inside else m[1], m[2], m[3])
                         nb.append((xa, ya, za, xb, yc, zb, nm, skin))
             bs = nb
     return bs
@@ -1178,6 +1308,8 @@ def brush_text(x1, y1, z1, x2, y2, z2, m):
         fx, fy = -x1, y2
     if top in FLOOR_OFFSET:           # a floor pattern centred on its room
         fx, fy = FLOOR_OFFSET[top]
+    elif _is_q2_mode() and top.rsplit('/', 1)[-1] in FLOOR_OFFSET:
+        fx, fy = FLOOR_OFFSET[top.rsplit('/', 1)[-1]]
     if kind in ('pillar', 'pbase', 'pcap'):   # columns: every face starts on the whole column's corner
         pr = next((p for p in pillar_rects if p[0] <= x1 < p[2] and p[1] <= y1 < p[3]), (x1, y1, 0, 0, z2))
         sx_y, sx_x = -pr[1], -pr[0]   # (a column is several brushes) - stones wrap cleanly round it;
@@ -1191,9 +1323,24 @@ def brush_text(x1, y1, z1, x2, y2, z2, m):
     elif kind not in ('pillar', 'pbase', 'pcap'):
         sx_y = sx_x = 0
     for d in FLOOR_DECALS + CEIL_DECALS:       # inlays textured from their own rect's corner
-        if d[5] in (top, bot) and d[0] <= x1 < d[2] and d[1] <= y1 < d[3] and d[4] in (z1, z2):
+        if map_tex(d[5]) in (top, bot) and d[0] <= x1 < d[2] and d[1] <= y1 < d[3] and d[4] in (z1, z2):
             fx, fy = -d[0], d[3]
 
+    if _is_q2_mode():
+        def f2(p, q, r, t, u, v, xo, yo):
+            return ('( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s '
+                    '[ %d %d %d %d ] [ %d %d %d %d ] 0 1 1') % (
+                *p, *q, *r, map_tex(t), *u, xo, *v, yo
+            )
+        return '\n'.join([
+            '{',
+            f2((x1, y1, z1), (x1, y1 + 1, z1), (x1, y1, z1 + 1), nx_[0], (0, 1, 0), (0, 0, -1), sx_y + _cs(nx_), nx_[1]),
+            f2((x1, y1, z1), (x1, y1, z1 + 1), (x1 + 1, y1, z1), ny_[0], (1, 0, 0), (0, 0, -1), sx_x + _cs(ny_), ny_[1]),
+            f2((x1, y1, z1), (x1 + 1, y1, z1), (x1, y1 + 1, z1), bot, (1, 0, 0), (0, -1, 0), fx, fy),
+            f2((x2, y2, z2), (x2, y2 + 1, z2), (x2 + 1, y2, z2), top, (1, 0, 0), (0, -1, 0), fx, fy),
+            f2((x2, y2, z2), (x2 + 1, y2, z2), (x2, y2, z2 + 1), py[0], (1, 0, 0), (0, 0, -1), sx_x + _cs(py), py[1]),
+            f2((x2, y2, z2), (x2, y2, z2 + 1), (x2, y2 + 1, z2), px[0], (0, 1, 0), (0, 0, -1), sx_y + _cs(px), px[1]),
+            '}'])
 
     def f(p, q, r, t, xo, yo):
         return '( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s %d %d 0 1 1' % (*p, *q, *r, t, xo, yo)
@@ -1390,7 +1537,7 @@ def wall_ribs():
                         break
                 if diag_hit:
                     continue
-                rib_brushes.append(profile_brush([(x0, z0), (x1, z0), (x1, z1), (x0, z1)], 'x', y0, y1, tex))
+                rib_brushes.append(profile_brush([(x0, z0), (x1, z0), (x1, z1), (x0, z1)], 'x', y0, y1, tex, mist=True))
                 rib_boxes.append((bx, z0, z1))
     return rib_brushes, rib_boxes
 
@@ -1497,26 +1644,68 @@ def torches(rib_boxes=()):
 
 
 def write_map(path):
+    global _Q2_TEX_SEARCH_PATHS
+    q2 = _is_q2_mode()
+    _Q2_OVERRIDE_CACHE.clear()
+    if q2:
+        map_dir = os.path.dirname(os.path.abspath(path))
+        search = [map_dir, os.path.dirname(map_dir)]
+        if os.environ.get('Q2_PATH'):
+            search.insert(0, os.path.abspath(os.environ['Q2_PATH']))
+        cwd = os.getcwd()
+        if cwd not in search:
+            search.append(cwd)
+        _Q2_TEX_SEARCH_PATHS = tuple(search)
+    else:
+        _Q2_TEX_SEARCH_PATHS = ()
     bs = brushes()
-    world = {
-        'classname': 'worldspawn',
-        'message': TITLE,
-        'wad': f'{NAME}.wad',
-        'worldtype': '2',
-        'sounds': '0',
-        '_bounce': '0',
-        '_dirt': '1',
-        '_dirtscale': '2.0',
-        **SUN,
-    }
-    parts = [ent(world, '\n'.join([brush_text(*b[:7]) for b in bs if not b[7]] + EXTRA['world']))]
-    # walkable floor skins: merged into the world by qbsp, lit with a floor-only minimum (ramps too)
-    parts.append(ent({'classname': 'func_group', '_minlight': FLOOR_MINLIGHT},
-                     '\n'.join([brush_text(*b[:7]) for b in bs if b[7]] + EXTRA['skin'])))
-    if EXTRA['detail']:
-        parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(EXTRA['detail'])))
-    # liquids (lava): plain world brushes; qbsp gives '*lava' textures lava contents
+    if q2:
+        world = {
+            'classname': 'worldspawn',
+            'message': TITLE,
+            'sky': globals().get('SKY', 'unit1_'),
+            '_bounce': '0',
+            '_dirt': '1',
+            '_dirtscale': '2.0',
+            **SUN,
+        }
+        world_brushes = [brush_text(*b[:7]) for b in bs if not b[7]] + list(EXTRA['world'])
+        q2_mist_brushes = list(EXTRA['detail'])
+        parts = [None]  # populated after liquids and Q2 decorative MIST brushes are gathered
+        q2_floor_ml = round(FLOOR_MINLIGHT / 128.0, 4) if FLOOR_MINLIGHT > 1 else FLOOR_MINLIGHT
+        parts.append(ent({'classname': 'func_group', '_minlight': q2_floor_ml},
+                         '\n'.join([brush_text(*b[:7]) for b in bs if b[7]] + EXTRA['skin'])))
+    else:
+        world = {
+            'classname': 'worldspawn',
+            'message': TITLE,
+            'wad': f'{NAME}.wad',
+            'worldtype': '2',
+            'sounds': '0',
+            '_bounce': '0',
+            '_dirt': '1',
+            '_dirtscale': '2.0',
+            **SUN,
+        }
+        parts = [ent(world, '\n'.join([brush_text(*b[:7]) for b in bs if not b[7]] + EXTRA['world']))]
+        # walkable floor skins: merged into the world by qbsp, lit with a floor-only minimum (ramps too)
+        parts.append(ent({'classname': 'func_group', '_minlight': FLOOR_MINLIGHT},
+                         '\n'.join([brush_text(*b[:7]) for b in bs if b[7]] + EXTRA['skin'])))
+        if EXTRA['detail']:
+            parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(EXTRA['detail'])))
+    # liquids (lava): plain world brushes; qbsp gives '*lava' (Q1) or .wal_json (Q2) liquid contents
     def box(x1, y1, z1, x2, y2, z2, t):
+        if q2:
+            tm = map_tex(t)
+            f2 = lambda p, q, r, u, v: ('( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s '
+                                        '[ %d %d %d 0 ] [ %d %d %d 0 ] 0 1 1') % (*p, *q, *r, tm, *u, *v)
+            return '\n'.join(['{',
+                               f2((x1, y1, z1), (x1, y1 + 1, z1), (x1, y1, z1 + 1), (0, 1, 0), (0, 0, -1)),
+                               f2((x1, y1, z1), (x1, y1, z1 + 1), (x1 + 1, y1, z1), (1, 0, 0), (0, 0, -1)),
+                               f2((x1, y1, z1), (x1 + 1, y1, z1), (x1, y1 + 1, z1), (1, 0, 0), (0, -1, 0)),
+                               f2((x2, y2, z2), (x2, y2 + 1, z2), (x2 + 1, y2, z2), (1, 0, 0), (0, -1, 0)),
+                               f2((x2, y2, z2), (x2 + 1, y2, z2), (x2, y2, z2 + 1), (1, 0, 0), (0, 0, -1)),
+                               f2((x2, y2, z2), (x2, y2, z2 + 1), (x2, y2 + 1, z2), (0, 1, 0), (0, 0, -1)), '}'])
         f = lambda p, q, r: '( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s 0 0 0 1 1' % (*p, *q, *r, t)
         return '\n'.join(['{', f((x1, y1, z1), (x1, y1 + 1, z1), (x1, y1, z1 + 1)),
                            f((x1, y1, z1), (x1, y1, z1 + 1), (x1 + 1, y1, z1)),
@@ -1525,31 +1714,46 @@ def write_map(path):
                            f((x2, y2, z2), (x2 + 1, y2, z2), (x2, y2, z2 + 1)),
                            f((x2, y2, z2), (x2, y2, z2 + 1), (x2, y2 + 1, z2)), '}'])
     lq = [box(r[0], r[1], z0, r[2], r[3], z1, t) for r, z0, z1, t in liquids]
-    parts[0] = parts[0][:-2] + ('\n' + '\n'.join(lq) if lq else '') + '\n}\n'
+    if q2:
+        world_brushes.extend(lq)
+    else:
+        parts[0] = parts[0][:-2] + ('\n' + '\n'.join(lq) if lq else '') + '\n}\n'
     # picture panels (emblems, banners): non-solid detail brushes, the picture on both broad faces,
     # the right way round from whichever side you look at it, scaled to the panel's width
     def panel(x1, y1, z1, x2, y2, z2, t, px):
-        def f(p, q, r, tx, xo, yo, sx=1.0, sy=1.0):
-            return '( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s %g %g 0 %g %g' % (*p, *q, *r, tx, xo, yo, sx, sy)
+        if q2:
+            def f(p, q, r, tx, xo, yo, sx=1.0, sy=1.0, u=(1, 0, 0), v=(0, 0, -1)):
+                tm = map_tex(tx)
+                suf = _q2_mist_override_suffix(tm, mist=True)
+                return ('( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s '
+                        '[ %d %d %d %g ] [ %d %d %d %g ] 0 %g %g%s') % (
+                    *p, *q, *r, tm, *u, xo, *v, yo, sx, sy, suf
+                )
+        else:
+            def f(p, q, r, tx, xo, yo, sx=1.0, sy=1.0, u=None, v=None):
+                return '( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s %g %g 0 %g %g' % (*p, *q, *r, tx, xo, yo, sx, sy)
         E = EDGE_TEX
         if x2 - x1 <= y2 - y1:                     # thin in x: picture on the -x and +x faces
             sc = (y2 - y1) / px
-            fx_ = [f((x1, y1, z1), (x1, y1 + 1, z1), (x1, y1, z1 + 1), t, y2 / sc, z2 / sc, -sc, sc),
-                   f((x2, y2, z2), (x2, y2, z2 + 1), (x2, y2 + 1, z2), t, -y1 / sc, z2 / sc, sc, sc)]
-            fy_ = [f((x1, y1, z1), (x1, y1, z1 + 1), (x1 + 1, y1, z1), E, 0, z2),
-                   f((x2, y2, z2), (x2 + 1, y2, z2), (x2, y2, z2 + 1), E, 0, z2)]
+            fx_ = [f((x1, y1, z1), (x1, y1 + 1, z1), (x1, y1, z1 + 1), t, y2 / sc, z2 / sc, -sc, sc, u=(0, 1, 0), v=(0, 0, -1)),
+                   f((x2, y2, z2), (x2, y2, z2 + 1), (x2, y2 + 1, z2), t, -y1 / sc, z2 / sc, sc, sc, u=(0, 1, 0), v=(0, 0, -1))]
+            fy_ = [f((x1, y1, z1), (x1, y1, z1 + 1), (x1 + 1, y1, z1), E, 0, z2, u=(1, 0, 0), v=(0, 0, -1)),
+                   f((x2, y2, z2), (x2 + 1, y2, z2), (x2, y2, z2 + 1), E, 0, z2, u=(1, 0, 0), v=(0, 0, -1))]
         else:                                      # thin in y: picture on the -y and +y faces
             sc = (x2 - x1) / px
-            fy_ = [f((x1, y1, z1), (x1, y1, z1 + 1), (x1 + 1, y1, z1), t, -x1 / sc, z2 / sc, sc, sc),
-                   f((x2, y2, z2), (x2 + 1, y2, z2), (x2, y2, z2 + 1), t, x2 / sc, z2 / sc, -sc, sc)]
-            fx_ = [f((x1, y1, z1), (x1, y1 + 1, z1), (x1, y1, z1 + 1), E, 0, z2),
-                   f((x2, y2, z2), (x2, y2, z2 + 1), (x2, y2 + 1, z2), E, 0, z2)]
+            fy_ = [f((x1, y1, z1), (x1, y1, z1 + 1), (x1 + 1, y1, z1), t, -x1 / sc, z2 / sc, sc, sc, u=(1, 0, 0), v=(0, 0, -1)),
+                   f((x2, y2, z2), (x2 + 1, y2, z2), (x2, y2, z2 + 1), t, x2 / sc, z2 / sc, -sc, sc, u=(1, 0, 0), v=(0, 0, -1))]
+            fx_ = [f((x1, y1, z1), (x1, y1 + 1, z1), (x1, y1, z1 + 1), E, 0, z2, u=(0, 1, 0), v=(0, 0, -1)),
+                   f((x2, y2, z2), (x2, y2, z2 + 1), (x2, y2 + 1, z2), E, 0, z2, u=(0, 1, 0), v=(0, 0, -1))]
         return '\n'.join(['{', fx_[0], fy_[0],
-                          f((x1, y1, z1), (x1 + 1, y1, z1), (x1, y1 + 1, z1), E, 0, 0),
-                          f((x2, y2, z2), (x2, y2 + 1, z2), (x2 + 1, y2, z2), E, 0, 0),
+                          f((x1, y1, z1), (x1 + 1, y1, z1), (x1, y1 + 1, z1), E, 0, 0, u=(1, 0, 0), v=(0, -1, 0)),
+                          f((x2, y2, z2), (x2, y2 + 1, z2), (x2 + 1, y2, z2), E, 0, 0, u=(1, 0, 0), v=(0, -1, 0)),
                           fy_[1], fx_[1], '}'])
     if decals:
-        parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d) for d in decals)))
+        if q2:
+            q2_mist_brushes.extend(panel(*d) for d in decals)
+        else:
+            parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d) for d in decals)))
     fixture_frames = []
     for fixture in TELE_FIXTURES:
         normal_axis = 0 if fixture['side'].endswith('x') else 1
@@ -1561,8 +1765,12 @@ def write_map(path):
         surface = fixture['surface']
         profile = [(-32, 0), (32, 0), (32, height - 16), (16, height), (-16, height), (-32, height - 16)]
         curtain = profile_brush([(along + across, floor + vertical) for across, vertical in profile],
-                                 axis, min(surface, surface + sign * 4), max(surface, surface + sign * 4), fixture['warp'], local=False)
-        parts.append(ent({'classname': 'func_illusionary'}, curtain))
+                                 axis, min(surface, surface + sign * 4), max(surface, surface + sign * 4),
+                                 fixture['warp'], local=False, mist=True)
+        if q2:
+            q2_mist_brushes.append(curtain)
+        else:
+            parts.append(ent({'classname': 'func_illusionary'}, curtain))
         frame_profiles = [
             [(-48, 0), (-32, 0), (-32, height - 16), (-48, height - 16)],
             [(32, 0), (48, 0), (48, height - 16), (32, height - 16)],
@@ -1576,7 +1784,7 @@ def write_map(path):
                           ((normal0, along - 48, floor), (normal1, along + 48, floor + height + 16)))
         for profile in frame_profiles:
             fixture_frames.append(profile_brush([(along + across, floor + vertical) for across, vertical in profile],
-                                                axis, normal0, normal1, fixture['frame'], texture_bounds=texture_bounds))
+                                                axis, normal0, normal1, fixture['frame'], texture_bounds=texture_bounds, mist=True))
         if fixture['recess']:
             recess0, recess1 = sorted((wall, wall + sign * 64))
             spandrel_profiles = [
@@ -1585,24 +1793,51 @@ def write_map(path):
             ]
             for profile in spandrel_profiles:
                 fixture_frames.append(profile_brush([(along + across, floor + vertical) for across, vertical in profile],
-                                                    axis, recess0, recess1, fixture['frame'], texture_bounds=texture_bounds))
+                                                    axis, recess0, recess1, fixture['frame'], texture_bounds=texture_bounds, mist=True))
     if fixture_frames:
-        parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(fixture_frames)))
+        if q2:
+            q2_mist_brushes.extend(fixture_frames)
+        else:
+            parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(fixture_frames)))
     for mover in MOVERS:
         bounds = mover['rect']
         profile = [(bounds[0], mover['z0']), (bounds[2], mover['z0']),
                    (bounds[2], mover['z1']), (bounds[0], mover['z1'])]
-        parts.append(ent(dict(classname=mover['classname'], **mover['keys']),
+        mkeys = dict(mover['keys'])
+        if q2 and mover['classname'] == 'func_door':
+            # Guard against Q1 DOOR_DONT_LINK=4 leaking as Q2 DOOR_CRUSHER=4 if GAME='q2' was set late
+            if mkeys.get('spawnflags') == 4 and mkeys.get('targetname'):
+                mkeys.pop('spawnflags', None)
+            elif mkeys.get('spawnflags') == 0:
+                mkeys.pop('spawnflags', None)
+        parts.append(ent(dict(classname=mover['classname'], **mkeys),
                          profile_brush(profile, 'x', bounds[1], bounds[3], mover['tex'])))
     for (r, z, dx, dy, dz, speed, angles) in pushes:
         parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
                          box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
     for n, (r, z, dx, dy, dz, ang) in enumerate(teleports):
-        height = next((fixture['height'] for fixture in TELE_FIXTURES if fixture['index'] == n), 72)
-        parts.append(ent({'classname': 'trigger_teleport', 'target': f'tele{n}'},
-                         box(r[0], r[1], z, r[2], r[3], z + height, EDGE_TEX)))
-        parts.append(ent({'classname': 'info_teleport_destination', 'targetname': f'tele{n}',
-                          'origin': f'{dx} {dy} {dz + 32}', 'angle': ang}))
+        if q2:
+            fixture = next((fix for fix in TELE_FIXTURES if fix['index'] == n), None)
+            if fixture is not None and not fixture['recess']:
+                # Flush gate against wall: place 64x64 misc_teleporter pad in front of wall so it never pokes through
+                normal_axis = 0 if fixture['side'].endswith('x') else 1
+                sign = -1 if fixture['side'].startswith('-') else 1
+                along = fixture['center'][1 - normal_axis]
+                wall = fixture['center'][normal_axis]
+                pad_n = wall - sign * 32
+                tx, ty = (pad_n, along) if normal_axis == 0 else (along, pad_n)
+            else:
+                tx, ty = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
+            parts.append(ent({'classname': 'misc_teleporter', 'target': f'tele{n}',
+                              'origin': f'{tx:g} {ty:g} {z + 24:g}'}))
+            parts.append(ent({'classname': 'misc_teleporter_dest', 'targetname': f'tele{n}',
+                              'origin': f'{dx:g} {dy:g} {dz + 24:g}', 'angle': ang}))
+        else:
+            height = next((fixture['height'] for fixture in TELE_FIXTURES if fixture['index'] == n), 72)
+            parts.append(ent({'classname': 'trigger_teleport', 'target': f'tele{n}'},
+                             box(r[0], r[1], z, r[2], r[3], z + height, EDGE_TEX)))
+            parts.append(ent({'classname': 'info_teleport_destination', 'targetname': f'tele{n}',
+                              'origin': f'{dx} {dy} {dz + 32}', 'angle': ang}))
     zmap = resolve_themes()
     for L in lights:
         x, y, z, v = L[:4]
@@ -1613,33 +1848,54 @@ def write_map(path):
     # wall ribs (non-solid vertical pilasters for 'ribbed'/'fortress' grammars) & wall lamps
     rib_brushes, rib_boxes = wall_ribs()
     if rib_brushes:
-        parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(rib_brushes)))
+        if q2:
+            q2_mist_brushes.extend(rib_brushes)
+        else:
+            parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(rib_brushes)))
     wl = []
     for ((x0, y0, x1, y1), z, di, dj, th) in (torches(rib_boxes=rib_boxes) if USE_TORCHES else []):
         x0, y0, x1, y1 = int(x0), int(y0), int(x1), int(y1)
         z0, z1 = z - 16, z + 16
         wt = fixture_tex(th)
-        f = lambda p, q, r, xo, yo: '( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s %d %d 0 1 1' % (*p, *q, *r, wt, xo, yo)
-        wl.append('\n'.join(['{', f((x0, y0, z0), (x0, y0 + 1, z0), (x0, y0, z0 + 1), -y0, z1),
-                              f((x0, y0, z0), (x0, y0, z0 + 1), (x0 + 1, y0, z0), -x0, z1),
-                              f((x0, y0, z0), (x0 + 1, y0, z0), (x0, y0 + 1, z0), 0, 0),
-                              f((x1, y1, z1), (x1, y1 + 1, z1), (x1 + 1, y1, z1), 0, 0),
-                              f((x1, y1, z1), (x1 + 1, y1, z1), (x1, y1, z1 + 1), -x0, z1),
-                              f((x1, y1, z1), (x1, y1, z1 + 1), (x1, y1 + 1, z1), -y0, z1), '}']))
+        if q2:
+            suf = _q2_mist_override_suffix(wt, mist=True)
+            f2 = lambda p, q, r, u, v, xo, yo: (
+                '( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s '
+                '[ %d %d %d %d ] [ %d %d %d %d ] 0 1 1%s'
+            ) % (*p, *q, *r, wt, *u, xo, *v, yo, suf)
+            wl.append('\n'.join(['{',
+                                  f2((x0, y0, z0), (x0, y0 + 1, z0), (x0, y0, z0 + 1), (0, 1, 0), (0, 0, -1), -y0, z1),
+                                  f2((x0, y0, z0), (x0, y0, z0 + 1), (x0 + 1, y0, z0), (1, 0, 0), (0, 0, -1), -x0, z1),
+                                  f2((x0, y0, z0), (x0 + 1, y0, z0), (x0, y0 + 1, z0), (1, 0, 0), (0, -1, 0), 0, 0),
+                                  f2((x1, y1, z1), (x1, y1 + 1, z1), (x1 + 1, y1, z1), (1, 0, 0), (0, -1, 0), 0, 0),
+                                  f2((x1, y1, z1), (x1 + 1, y1, z1), (x1, y1, z1 + 1), (1, 0, 0), (0, 0, -1), -x0, z1),
+                                  f2((x1, y1, z1), (x1, y1, z1 + 1), (x1, y1 + 1, z1), (0, 1, 0), (0, 0, -1), -y0, z1), '}']))
+        else:
+            f = lambda p, q, r, xo, yo: '( %d %d %d ) ( %d %d %d ) ( %d %d %d ) %s %d %d 0 1 1' % (*p, *q, *r, wt, xo, yo)
+            wl.append('\n'.join(['{', f((x0, y0, z0), (x0, y0 + 1, z0), (x0, y0, z0 + 1), -y0, z1),
+                                  f((x0, y0, z0), (x0, y0, z0 + 1), (x0 + 1, y0, z0), -x0, z1),
+                                  f((x0, y0, z0), (x0 + 1, y0, z0), (x0, y0 + 1, z0), 0, 0),
+                                  f((x1, y1, z1), (x1, y1 + 1, z1), (x1 + 1, y1, z1), 0, 0),
+                                  f((x1, y1, z1), (x1 + 1, y1, z1), (x1, y1, z1 + 1), -x0, z1),
+                                  f((x1, y1, z1), (x1, y1, z1 + 1), (x1, y1 + 1, z1), -y0, z1), '}']))
         lx, ly = (x0 + x1) / 2 - di * 20, (y0 + y1) / 2 - dj * 20
         parts.append(ent({'classname': 'light', 'origin': f'{lx:g} {ly:g} {z}', 'light': TORCH_LIGHT,
                           'wait': '1.2', '_color': light_color(th)}))
     if wl:
-        parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(wl)))
+        if q2:
+            q2_mist_brushes.extend(wl)
+        else:
+            parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(wl)))
+    if q2:
+        parts[0] = ent(world, '\n'.join(world_brushes + q2_mist_brushes))
     for x, y, z, ang, team in team_spawns:      # CTF: match-start spawns in each base (+ KTX based-spawn mode 2)
-        for cls in (f'info_player_team{team}', f'info_player_team{team}_deathmatch'):
+        team_classes = (f'info_player_team{team}',) if q2 else (f'info_player_team{team}', f'info_player_team{team}_deathmatch')
+        for cls in team_classes:
             parts.append(ent({'classname': cls, 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
     for n, (x, y, z, ang, lab) in enumerate(spawns):
         parts.append(ent({'classname': 'info_player_deathmatch', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
-    import os
-    game_mode = (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower()
     for cls, x, y, z, flags, lab in items:
-        if game_mode == 'q2':
+        if q2:
             # Q2 pickups use a centred -15..15 box that rests at floor + 15 after droptofloor(),
             # but must be written at floor + 16 (matching Q2 .def -16..16 boxes) because an entity
             # placed flush at +15 hits startsolid and is deleted by G_FreeEdict (g_items.c:866-885).
@@ -1657,9 +1913,14 @@ def write_map(path):
             if flags:
                 kv['spawnflags'] = flags
         parts.append(ent(kv))
-    x, y, z, ang, _ = (spawns or [(0, 0, 0, 0, '')])[0]
-    parts.append(ent({'classname': 'info_player_start', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
-    parts.append(ent({'classname': 'info_intermission', 'origin': INTERMISSION[0], 'mangle': INTERMISSION[1]}))
+    if q2:
+        x, y, z, ang, _ = (spawns or team_spawns or [(0, 0, 0, 0, '')])[0]
+        parts.append(ent({'classname': 'info_player_start', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
+        parts.append(ent({'classname': 'info_player_intermission', 'origin': INTERMISSION[0], 'angles': INTERMISSION[1]}))
+    else:
+        x, y, z, ang, _ = (spawns or [(0, 0, 0, 0, '')])[0]
+        parts.append(ent({'classname': 'info_player_start', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
+        parts.append(ent({'classname': 'info_intermission', 'origin': INTERMISSION[0], 'mangle': INTERMISSION[1]}))
     open(path, 'w').write(''.join(parts))
     for msg in zone_floor_warnings():
         print(msg, file=sys.stderr)
@@ -1669,10 +1930,13 @@ def write_map(path):
 def dump(path):
     pgroups = [PRISM_META[k].get('group') if 'PRISM_META' in globals() and k < len(PRISM_META) else None
                for k in range(len(PRISMS))]
-    json.dump({'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
+    q2 = _is_q2_mode()
+    payload = {'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
                'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [], 'spawns': spawns, 'team_spawns': team_spawns, 'perches': perches, 'items': items, 'lights': lights, 'labels': labels,
-               'teleports': teleports, 'liquids': liquids, 'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
+               'teleports': teleports,
+               'liquids': [(r, z0, z1, map_tex(t)) for r, z0, z1, t in liquids] if q2 else liquids,
+               'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
                'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
                'prism_groups': pgroups,
                'sloped_ceils': SLOPED_CEILS if 'SLOPED_CEILS' in globals() else [],
@@ -1682,7 +1946,12 @@ def dump(path):
                'wall_grammar': WALL_GRAMMAR,
                'zone_grammar': ZONE_GRAMMAR,
                'zone_floor_warnings': zone_floor_warnings(),
-               'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}, open(path, 'w'))
+               'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}
+    if q2:
+        sx, sy, sz, sang, _ = (spawns or team_spawns or [(0, 0, 0, 0, '')])[0]
+        payload['game'] = 'q2'
+        payload['player_starts'] = [(sx, sy, sz, sang)]
+    json.dump(payload, open(path, 'w'))
 
 
 if __name__ == '__main__':

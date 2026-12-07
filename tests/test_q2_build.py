@@ -382,13 +382,20 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertNotEqual(bad_game.returncode, 0)
             self.assertIn("Unsupported GAME='q3'", bad_game.stderr)
 
-    def test_q2_without_map_arg_fails_clearly(self):
+    def test_q2_without_map_arg_runs_template_generator_and_check_py(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
             tpl = root / 'template'
             (tpl / '_core.py').write_text("NAME = 'demo_b1'\n", encoding='utf-8')
-            for part in ('_layout.py', '_itemh.py', '_items.py', '_out.py'):
+            for part in ('_layout.py', '_itemh.py', '_items.py'):
                 (tpl / part).write_text('', encoding='utf-8')
+            (tpl / '_out.py').write_text(
+                'import json, os, pathlib\n'
+                'assert os.environ.get("GAME") == "q2", os.environ.get("GAME")\n'
+                'pathlib.Path(NAME + ".map").write_text("{\\n}\\n", encoding="utf-8")\n'
+                'pathlib.Path(NAME + ".json").write_text(json.dumps({"game": "q2"}), encoding="utf-8")\n',
+                encoding='utf-8',
+            )
             res = self._run_build(
                 root,
                 [],
@@ -399,10 +406,17 @@ class TestBuildShPlumbing(unittest.TestCase):
                     'QMAP_CORE': qmap_dir.as_posix(),
                 },
             )
-            self.assertNotEqual(res.returncode, 0)
-            self.assertIn('GAME=q2 requires an explicit .map path', res.stderr)
-            self.assertFalse((tpl / 'gen_map.py').exists(), 'Should not run Q1 generator in GAME=q2 mode')
-            self.assertEqual(self._read_calls(log_file), [], 'Should not invoke qbsp/vis/light')
+            self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
+            self.assertTrue((tpl / 'gen_map.py').is_file())
+            calls = self._read_calls(log_file)
+            self.assertEqual(len(calls), 4, f'Expected qbsp/vis/light/check.py in Q2 generator mode, got {calls}')
+            qbsp_call, vis_call, light_call, check_call = calls
+            self.assertEqual(qbsp_call[:2], ['q2tools', 'qbsp'])
+            self.assertIn('-q2bsp', qbsp_call)
+            self.assertEqual(vis_call[:2], ['q2tools', 'vis'])
+            self.assertEqual(light_call[:2], ['q2tools', 'light'])
+            self.assertEqual(check_call, ['qmap', 'check.py', 'demo_b1.json', '--game', 'q2'])
+            self.assertIn('SKIP: vprofile.py', res.stdout)
 
     def test_q2_path_defaults_to_dot_when_textures_beside_map(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -455,7 +469,17 @@ class TestBuildShPlumbing(unittest.TestCase):
     def test_build_map_env_works_and_unrelated_map_env_is_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
             root, _tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
-            # Unrelated MAP env var must not be picked up as a .map path
+            tpl = root / 'template'
+            (tpl / '_core.py').write_text("NAME = 'demo_b1'\n", encoding='utf-8')
+            for part in ('_layout.py', '_itemh.py', '_items.py'):
+                (tpl / part).write_text('', encoding='utf-8')
+            (tpl / '_out.py').write_text(
+                'import pathlib\n'
+                'pathlib.Path(NAME + ".map").write_text("{\\n}\\n", encoding="utf-8")\n'
+                'pathlib.Path(NAME + ".json").write_text("{}", encoding="utf-8")\n',
+                encoding='utf-8',
+            )
+            # Unrelated MAP env var must not redirect build.sh away from template generator
             ignored = self._run_build(
                 root,
                 [],
@@ -466,9 +490,10 @@ class TestBuildShPlumbing(unittest.TestCase):
                     'MAP': 'template/q2smoke/maps/smoke.map',
                 },
             )
-            self.assertNotEqual(ignored.returncode, 0)
-            self.assertIn('GAME=q2 requires an explicit .map path', ignored.stderr)
-            self.assertEqual(self._read_calls(log_file), [])
+            self.assertEqual(ignored.returncode, 0, msg=f'stdout={ignored.stdout!r}\nstderr={ignored.stderr!r}')
+            calls_ign = self._read_calls(log_file)
+            self.assertEqual(calls_ign[0][-1], 'demo_b1.map', 'Unrelated MAP env var must be ignored')
+            log_file.unlink()
 
             # BUILD_MAP env var is honored explicitly
             ok = self._run_build(
@@ -482,7 +507,9 @@ class TestBuildShPlumbing(unittest.TestCase):
                 },
             )
             self.assertEqual(ok.returncode, 0, msg=f'stdout={ok.stdout!r}\nstderr={ok.stderr!r}')
-            self.assertEqual(len(self._read_calls(log_file)), 3)
+            calls_ok = self._read_calls(log_file)
+            self.assertEqual(len(calls_ok), 3)
+            self.assertEqual(calls_ok[0][-1], 'smoke.map')
 
     def test_q1_default_unchanged_and_ignores_ericw_q2(self):
         with tempfile.TemporaryDirectory() as tmp:

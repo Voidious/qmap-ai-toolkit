@@ -35,15 +35,11 @@ if [ -n "$MAP_ARG" ]; then
     N=$(basename "$MAP_FILE" .map)
     cd "$MAP_DIR"
 else
-    if [ "$GAME" = "q2" ]; then
-        echo "GAME=q2 requires an explicit .map path (template generator Q2 output is not implemented yet); e.g. GAME=q2 bash template/build.sh template/q2smoke/maps/smoke.map" >&2
-        exit 1
-    fi
     cd "$SCRIPT_DIR"
     MAP_DIR="$SCRIPT_DIR"
     N=$(sed -n "s/^NAME = '\([^']*\)'.*/\1/p" _core.py)
     cat _core.py _layout.py _itemh.py _items.py _out.py > gen_map.py
-    python3 gen_map.py .
+    GAME="$GAME" python3 gen_map.py .
 fi
 
 rm -f "$N.pts"
@@ -68,7 +64,11 @@ if [ "$GAME" = "q2" ]; then
     "$T/vis/vis" -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent "$N.bsp" > vis.log 2>&1
     "$T/light/light" -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent -extra4 -minlight "$Q2_MINLIGHT" -minlight_dirt 0 "$N.bsp" > light.log 2>&1
     grep -hiE "warn|error" qbsp.log vis.log light.log | grep -v "texture skip" | grep -v "texture for skip" | grep -v "invalid size data for $" || true
-    echo "SKIP: check.py does not support GAME=q2 yet"
+    if [ -z "$MAP_ARG" ] || [ -f "$N.json" ]; then
+        python3 "$QMAP/check.py" "$N.json" --game q2
+    else
+        echo "SKIP: check.py (no $N.json alongside explicit .map)"
+    fi
     [ "${VPROFILE:-1}" = "0" ] || echo "SKIP: vprofile.py does not support GAME=q2 yet"
     if [ "${TEXCHECK:-0}" = "1" ]; then
         echo "SKIP: texcheck.py does not support GAME=q2 yet"
