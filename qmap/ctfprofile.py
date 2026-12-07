@@ -21,13 +21,13 @@ import heapq
 import json
 import math
 import os
-import struct
 import sys
 from collections import Counter, defaultdict, deque
 
 import numpy as np
 from numba import njit
 
+import bsp as bspfile
 import vprofile
 
 EYE = vprofile.EYE
@@ -617,16 +617,11 @@ def _build_hook_time_graph(adj_walk_t, nodes, P, R_walk, f1, f2,
 
 def _bsp_has_ctf_flags(path):
     """Fast BSP29 entity-lump pre-check so non-CTF maps fail before running vprofile."""
-    with open(path, 'rb') as f:
-        hdr = f.read(12)
-        if len(hdr) < 12:
-            return True  # let vprofile.BSP report malformed BSPs
-        ver, ent_ofs, ent_len = struct.unpack_from('<iii', hdr, 0)
-        if ver != 29 or ent_ofs < 0 or ent_len < 0:
-            return True  # let vprofile.BSP report version/format errors
-        f.seek(ent_ofs)
-        raw = f.read(ent_len)
-    classes = {e.get('classname') for e in vprofile.parse_ents(raw.decode('latin1'))}
+    try:
+        entities = bspfile.read_entities(path, allowed=(bspfile.FORMAT_BSP29,))
+    except bspfile.BSPError:
+        return True  # let vprofile.BSP report version/format errors
+    classes = {e.get('classname') for e in entities}
     return 'item_flag_team1' in classes and 'item_flag_team2' in classes
 
 

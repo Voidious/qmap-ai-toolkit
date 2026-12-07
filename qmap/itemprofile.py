@@ -6,10 +6,10 @@ import itertools
 import json
 import math
 from pathlib import Path
-import struct
 
 import numpy as np
 
+import bsp as bspfile
 import games
 from vprofile import (
     BSP,
@@ -73,8 +73,7 @@ def prepare(path, inventory_only=False, *, rj=False, rj_max_z=DEFAULT_RJ_MAX_Z,
             rj_health_weight=DEFAULT_RJ_HEALTH_WEIGHT):
     path = Path(path)
     encoded = path.read_bytes()
-    if len(encoded) < 124 or struct.unpack_from('<i', encoded)[0] != 29:
-        raise ValueError(f'{path}: only Quake BSP29 is supported')
+    bspfile.require_version(encoded, allowed=(bspfile.FORMAT_BSP29,), path=path)
     if inventory_only:
         result = dict(path=path, sha256=hashlib.sha256(encoded).hexdigest(), bsp=BSP(str(path)))
         if path.read_bytes() != encoded:
