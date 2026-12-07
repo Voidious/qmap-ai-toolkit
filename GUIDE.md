@@ -855,7 +855,8 @@ arena traps or spawn sightlines.
   - **BSP2 (`BSP2=1 bash build.sh`, `qbsp -bsp2`)** lifts BSP29's structural table limits (32k
     clipnodes, 64k faces/edges/vertices/nodes) for large or geometry-heavy maps — it does *not*
     lift QuakeWorld's `±4096` network coordinate limit. `vprofile.py`, `render.py`, and
-    `texcheck.py` all read BSP29, BSP2, and BSP2rmq natively.
+    `texcheck.py` all read BSP29, BSP2, and BSP2rmq natively (`itemprofile.py`, `duelprofile.py`,
+    and `trafficprofile.py` still require BSP29).
 
 **Reachable does not mean busy.** `python3 qmap/trafficprofile.py map.bsp --mode ca --png traffic.png`
 flags predicted dead wings and overloaded route hotspots on the player-hull graph. Use `tdm`
@@ -1202,7 +1203,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   rooms from blind-pocket false positives. Stay within `±4096` world coordinates for default
   QuakeWorld servers (larger extents require `sv_bigcoords 1`), and use `BSP2=1 bash build.sh`
   when a large map hits BSP29 clipnode or geometry limits (see section 3, *Race map design &
-  KTX `/race` workflow*).
+  KTX `/race` workflow*; note that `itemprofile.py`, `duelprofile.py`, and `trafficprofile.py`
+  currently require BSP29, while `vprofile.py`, `render.py`, and `texcheck.py` read BSP2/BSP2rmq
+  natively).
 * **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
   units and seconds at 320 u/s (real carriers in our demos) and 460 u/s (a solo hook run).
 * **CTF route independence & hook/walk travel** (`ctfprofile.py map.bsp --png-dir figs/`): on
