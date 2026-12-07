@@ -77,6 +77,65 @@ VALID_FLAGS = frozenset({
     'ALPHATEST',
 })
 
+# Native Q2 bit values (`ericw-tools` `include/common/bspfile_q2.hh:103-198`).
+CONTENTS_BITS: Dict[str, int] = {
+    'SOLID': 1 << 0,
+    'WINDOW': 1 << 1,
+    'AUX': 1 << 2,
+    'LAVA': 1 << 3,
+    'SLIME': 1 << 4,
+    'WATER': 1 << 5,
+    'MIST': 1 << 6,
+    'AREAPORTAL': 1 << 15,
+    'PLAYERCLIP': 1 << 16,
+    'MONSTERCLIP': 1 << 17,
+    'CURRENT_0': 1 << 18,
+    'CURRENT_90': 1 << 19,
+    'CURRENT_180': 1 << 20,
+    'CURRENT_270': 1 << 21,
+    'CURRENT_UP': 1 << 22,
+    'CURRENT_DOWN': 1 << 23,
+    'ORIGIN': 1 << 24,
+    'DETAIL': 1 << 27,
+    'LADDER': 1 << 29,
+}
+
+SURF_BITS: Dict[str, int] = {
+    'LIGHT': 1 << 0,
+    'SLICK': 1 << 1,
+    'SKY': 1 << 2,
+    'WARP': 1 << 3,
+    'TRANS33': 1 << 4,
+    'TRANS66': 1 << 5,
+    'FLOWING': 1 << 6,
+    'NODRAW': 1 << 7,
+    'HINT': 1 << 8,
+    'SKIP': 1 << 9,
+    'ALPHATEST': 1 << 25,
+}
+
+# Standard non-solid decorative brush override (`CONTENTS_MIST | CONTENTS_DETAIL` = 0x8000040).
+CONTENTS_MIST_DETAIL = CONTENTS_BITS['MIST'] | CONTENTS_BITS['DETAIL']
+
+# Built-in fallback sidecar properties for `texgen_blockout.py --game q2` textures when a
+# `.map` is generated without `textures/<set>/*.wal_json` on disk yet. When a `.wal_json`
+# exists on disk, the on-disk sidecar always takes precedence.
+BLOCKOUT_DEFAULT_META: Dict[str, Tuple[str, Tuple[str, ...], int]] = {
+    'bk_light': ('SOLID', ('LIGHT',), 300),
+    'bk_wlamp': ('SOLID', ('LIGHT',), 200),
+    'bk_mist': ('MIST', (), 0),
+    'bk_tele': ('MIST', ('WARP',), 0),
+    'bk_clip': ('PLAYERCLIP', ('NODRAW',), 0),
+    'sky_bk': ('SOLID', ('SKY',), 0),
+    'water_bk': ('WATER', ('WARP',), 0),
+    'lava_bk': ('LAVA', ('WARP', 'LIGHT'), 150),
+    'slime_bk': ('SLIME', ('WARP', 'LIGHT'), 80),
+}
+for _z in ('z0', 'z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z7'):
+    BLOCKOUT_DEFAULT_META[f'bk_{_z}_strp'] = ('SOLID', ('LIGHT',), 100)
+for _i in (0, 1):
+    BLOCKOUT_DEFAULT_META[f'bk_pulse_{_i}'] = ('SOLID', ('LIGHT',), 150)
+
 # Quake 1 animated texture prefixes (`+0`..`+9`, `+a`..`+j`); forbidden in Q2 because Q2
 # animates via the `.wal_json` `"animation"` key (`qbsp/map.cc:430` vs `:459`).
 _Q1_ANIM_PREFIX_RE = re.compile(r'^\+[0-9a-jA-J]')
@@ -491,6 +550,200 @@ def save_q2_anim(
             )
         )
     return written
+
+
+def _decode_wal_json_bits(raw: object, bit_table: Dict[str, int]) -> object:
+    """Expand integer bitmasks (scalar or inside a list) in a loaded `.wal_json` field to names."""
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        items: List[object] = [raw]
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return raw
+    out: List[object] = []
+    seen = set()
+    for item in items:
+        if isinstance(item, int) and not isinstance(item, bool):
+            rem = item
+            for name, bit in bit_table.items():
+                if item & bit:
+                    rem &= ~bit
+                    if name not in seen:
+                        seen.add(name)
+                        out.append(name)
+            if rem:
+                out.append(rem)
+        elif isinstance(item, str):
+            s = item.strip().upper()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+        else:
+            out.append(item)
+    return out
+
+
+def contents_mask(contents: Union[int, str, Iterable[Union[int, str]]]) -> int:
+    """Convert a Q2 content flag name, int bitmask, or iterable of names/ints to its native int."""
+    if isinstance(contents, int) and not isinstance(contents, bool):
+        return contents
+    raw_list = [contents] if isinstance(contents, str) else list(contents)
+    if not raw_list:
+        raise ValueError('Q2 .wal_json "contents" must not be empty')
+    mask = 0
+    str_names: List[str] = []
+    for item in raw_list:
+        if isinstance(item, int) and not isinstance(item, bool):
+            mask |= item
+        else:
+            str_names.append(item)
+    if str_names:
+        norm = _normalize_contents(str_names)
+        names = [norm] if isinstance(norm, str) else norm
+        for name in names:
+            mask |= CONTENTS_BITS[name]
+    return mask
+
+
+def flags_mask(flags: Union[int, str, Iterable[Union[int, str]]]) -> int:
+    """Convert a Q2 surface flag name, int bitmask, or iterable of names/ints to its native int."""
+    if isinstance(flags, int) and not isinstance(flags, bool):
+        return flags
+    raw_list = [flags] if isinstance(flags, str) else list(flags)
+    mask = 0
+    str_names: List[str] = []
+    for item in raw_list:
+        if isinstance(item, int) and not isinstance(item, bool):
+            mask |= item
+        elif isinstance(item, str) and item.strip().upper() == 'SKIP':
+            mask |= SURF_BITS['SKIP']
+        else:
+            str_names.append(item)
+    if str_names:
+        for name in _normalize_flags(str_names):
+            mask |= SURF_BITS[name]
+    return mask
+
+
+def load_wal_json(
+    tex_map_name: str,
+    search_paths: Sequence[Union[str, os.PathLike]] = (),
+) -> Optional[Dict[str, object]]:
+    """Load `<search_path>/textures/<tex_map_name>.wal_json` from the first matching search root."""
+    rel = tex_map_name.replace('\\', '/').lstrip('/')
+    if not rel:
+        return None
+    for root in search_paths:
+        if not root:
+            continue
+        cand = pathlib.Path(root) / 'textures' / f'{rel}.wal_json'
+        if cand.is_file():
+            try:
+                data = json.loads(cand.read_text(encoding='utf-8'))
+                if isinstance(data, dict):
+                    if 'contents' in data:
+                        data['contents'] = _decode_wal_json_bits(data['contents'], CONTENTS_BITS)
+                    if 'flags' in data:
+                        data['flags'] = _decode_wal_json_bits(data['flags'], SURF_BITS)
+                    return data
+            except (OSError, ValueError):
+                continue
+    return None
+
+
+def face_override_ints(
+    tex_map_name: str,
+    *,
+    contents: Union[int, str, Iterable[str]] = ('MIST', 'DETAIL'),
+    search_paths: Sequence[Union[str, os.PathLike]] = (),
+    use_blockout_fallback: bool = True,
+) -> Optional[Tuple[int, int, int]]:
+    """Return `(contents, flags, value)` trailing Q2 face ints when overriding a texture's contents.
+
+    In `ericw-tools` (`qbsp/map.cc:829-837,856-860`), specifying the 3 trailing face ints
+    completely replaces the texture's `.wal_json` `contents`, `flags`, and `value` (only
+    `animation` is inherited). This helper therefore:
+
+    1. Looks up `<tex_map_name>.wal_json` under `search_paths` (falling back to
+       `BLOCKOUT_DEFAULT_META` when `use_blockout_fallback=True` and no sidecar is on disk).
+    2. Returns `None` when the texture's sidecar already carries the requested contents
+       (accounting for `qbsp` forcing `DETAIL` on `MIST`/`AUX`/`PLAYERCLIP`/`MONSTERCLIP`,
+       `common/bspfile.cc:866-872`), so the `.map` omits trailing ints and inherits the sidecar.
+    3. Otherwise returns `(override_contents, sidecar_flags, sidecar_value)`, preserving
+       sidecar `flags` (e.g. `SURF_LIGHT`, `SURF_WARP`) and `value` (e.g. `200`/`300`) on
+       dual-use textures such as `bk_wlamp` or `bk_light`.
+    """
+    target_contents = contents_mask(contents)
+    meta = load_wal_json(tex_map_name, search_paths=search_paths)
+    if meta is not None:
+        raw_c = meta.get('contents', 'SOLID')
+        sidecar_c = contents_mask(raw_c) if raw_c else CONTENTS_BITS['SOLID']
+        raw_f = meta.get('flags', ())
+        sidecar_f = flags_mask(raw_f) if raw_f else 0
+        sidecar_v = int(meta.get('value', 0) or 0)
+    elif use_blockout_fallback:
+        leaf = tex_map_name.replace('\\', '/').rsplit('/', 1)[-1]
+        if leaf in BLOCKOUT_DEFAULT_META:
+            bc, bf, bv = BLOCKOUT_DEFAULT_META[leaf]
+            sidecar_c = contents_mask(bc)
+            sidecar_f = flags_mask(bf)
+            sidecar_v = bv
+        else:
+            sidecar_c, sidecar_f, sidecar_v = CONTENTS_BITS['SOLID'], 0, 0
+    else:
+        sidecar_c, sidecar_f, sidecar_v = CONTENTS_BITS['SOLID'], 0, 0
+
+    # `qbsp` forces `DETAIL` onto `MIST`, `AUX`, `PLAYERCLIP`, `MONSTERCLIP` (`common/bspfile.cc:866-872`).
+    effective_sidecar_c = sidecar_c
+    auto_detail = (
+        CONTENTS_BITS['MIST']
+        | CONTENTS_BITS['AUX']
+        | CONTENTS_BITS['PLAYERCLIP']
+        | CONTENTS_BITS['MONSTERCLIP']
+    )
+    if effective_sidecar_c & auto_detail:
+        effective_sidecar_c |= CONTENTS_BITS['DETAIL']
+    if effective_sidecar_c == target_contents:
+        return None
+    return (target_contents, sidecar_f, sidecar_v)
+
+
+def texture_contents(
+    tex_map_name: str,
+    *,
+    search_paths: Sequence[Union[str, os.PathLike]] = (),
+    use_blockout_fallback: bool = True,
+) -> Union[str, List[str]]:
+    """Return normalized Q2 `contents` for `tex_map_name` from `.wal_json` (or fallback).
+
+    Matches `qbsp` (`common/imglib.cc:374-461`): if `<tex_map_name>.wal_json` exists under
+    `search_paths`, returns its normalized `contents` (defaulting to `'SOLID'` when omitted).
+    Otherwise falls back to `BLOCKOUT_DEFAULT_META` when `use_blockout_fallback=True`, or
+    `'SOLID'` when neither sidecar nor built-in default exists.
+    """
+    meta = load_wal_json(tex_map_name, search_paths=search_paths)
+    if meta is not None:
+        raw_c = meta.get('contents')
+        if raw_c is None or raw_c == '' or raw_c == []:
+            return 'SOLID'
+        if isinstance(raw_c, int) and not isinstance(raw_c, bool):
+            names = [name for name, bit in CONTENTS_BITS.items() if raw_c & bit]
+            if not names:
+                return 'SOLID'
+            return names[0] if len(names) == 1 else names
+        try:
+            return _normalize_contents(raw_c)
+        except ValueError:
+            raw_list = [raw_c] if isinstance(raw_c, str) else list(raw_c)
+            names = [str(item).strip().upper() for item in raw_list if str(item).strip()]
+            if not names:
+                return 'SOLID'
+            return names[0] if len(names) == 1 else names
+    if use_blockout_fallback:
+        leaf = tex_map_name.replace('\\', '/').rsplit('/', 1)[-1]
+        if leaf in BLOCKOUT_DEFAULT_META:
+            return BLOCKOUT_DEFAULT_META[leaf][0]
+    return 'SOLID'
 
 
 def parse_texgen_args(argv: Optional[Sequence[str]] = None, description: Optional[str] = None) -> argparse.Namespace:

@@ -44,6 +44,7 @@ ZONE_OF = {}                      # theme -> blockout zone 'z0'..'z7' (blue z0, 
 BK_ZONES = ('z0', 'z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z7')
 GLASS_Z = {}                      # theme -> z of a 96-tall window band (optional)
 TEXSET = 'bktex'                  # Q2 only: texture directory relative to textures/ (e.g. bktex/bk_z0_wall)
+SKY = 'unit1_'                    # Q2 only: skybox prefix written to worldspawn "sky"
 
 
 def _is_q2_mode():
@@ -491,7 +492,9 @@ teleports = []     # (pad rect, pad top z, dest x, dest y, dest floor z, dest an
 
 
 def liquid(r, z0, z1, tex='*water_bk', sym=True):
-    """Water / slime / lava volume (texture name decides: '*water..', '*slime..', '*lava..')."""
+    """Water / slime / lava volume.
+    In Q1, the texture name decides ('*water..', '*slime..', '*lava..').
+    In Q2, the texture's .wal_json contents (WATER/SLIME/LAVA) decides; map_tex() strips any leading '*'."""
     for rr in _both(r, sym):
         liquids.append((rr, z0, z1, tex))
 
@@ -523,14 +526,17 @@ def _mechanic_rect(rect, grid=16):
 
 
 def _solid_fixture_texture(tex):
-    assert isinstance(tex, str) and tex and not tex.startswith('*') and not tex.lower().startswith('sky'), tex
+    assert isinstance(tex, str) and tex and not tex.startswith('*') and not tex.rsplit('/', 1)[-1].lower().startswith('sky'), tex
 
 
 def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, frame, mat, sym):
     assert side in SIDE_ROT and height >= 96 and height % 16 == 0, (side, height)
     assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z, dx, dy, dz)), 'use 16-grid fixture coordinates'
     assert math.isfinite(ang), 'finite destination angle required'
-    assert isinstance(warp, str) and warp.startswith('*'), warp
+    if _is_q2_mode():
+        assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
+    else:
+        assert isinstance(warp, str) and warp.startswith('*'), warp
     for tex in (frame, mat):
         _solid_fixture_texture(tex)
     axis = 0 if side.endswith('x') else 1
@@ -609,7 +615,8 @@ def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread',
 def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True):
     """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
     Carve its closed opening; it may retract into solid world. Copies get separate targets.
-    Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly."""
+    Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
+    In Q2, sounds=1 is silent (0/2 play the standard door sound) and deathmatch doubles speed (default 100 -> 200)."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     direction = _mover_direction(angle)
@@ -638,7 +645,12 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
         copies.append((rot(rect), sym_ang(angle) if angle >= 0 else angle, twin))
     for bounds, facing, switch in copies:
         direction = _mover_direction(facing)
-        keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds, spawnflags=4 if switch else 0)
+        if _is_q2_mode():
+            # In Q2, spawnflags 4 is DOOR_CRUSHER (not Q1's DOOR_DONT_LINK); targeted doors
+            # already omit the auto-spawned touch trigger (q2pro g_func.c:1138-1229).
+            keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds)
+        else:
+            keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds, spawnflags=4 if switch else 0)
         target = f'qmap_door_{len(MOVERS)}'
         if switch:
             keys['targetname'] = target

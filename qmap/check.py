@@ -15,12 +15,13 @@
 import itertools
 import json
 import math
+import os
 import sys
 from collections import Counter, deque
 
 # Scripts such as examples/ctf_circuit/routes.py exec() check.py from outside qmap/ without
-# qmap/ on sys.path. Keep a QW-only fallback for those standalone callers; Q2 mode (Q2-04)
-# will require games.py to be importable.
+# qmap/ on sys.path. Keep a QW-only fallback for those standalone callers; Q2 mode requires
+# games.py to be importable.
 try:
     import games as _games
 except ImportError:
@@ -29,6 +30,7 @@ except ImportError:
 _GAME = _games.QW if _games is not None else None
 STEP = _GAME.step_height if _GAME is not None else 18
 HEAD = int(_GAME.standing_height) if _GAME is not None else 56
+Q2_SPAWN_Z_OFFSET = 10     # Q2 PutClientInServer (+9+1) & misc_teleporter_dest (+10) place player 10u above floor
 ITEM_HALF = int(_GAME.pickup_box.width // 2) if _GAME is not None else 16
 KEY_ITEM_LABELS = _GAME.check_key_labels if _GAME is not None else frozenset({'RA', 'YA', 'MH', 'QUAD'})
 DEFAULT_MIN_PRISM_SEP = 64
@@ -40,14 +42,114 @@ STRUCTURAL_MATS = frozenset({None, 'pillar', 'pbase', 'pcap'})
 NON_SUPPORT_MATS = frozenset({'sky', 'lamp'})   # non-load-bearing grid markers (open sky / ceiling lamp boxes)
 MIN_CEIL_HANG_DEPTH = 64                        # shallow (<64u) mat=None drops flush to a solid ceiling are decorative coffers
 
+_Q2_EXCLUSIVE_ITEMS = frozenset({
+    'weapon_shotgun', 'weapon_machinegun', 'weapon_chaingun', 'weapon_hyperblaster',
+    'weapon_railgun', 'weapon_bfg', 'weapon_blaster',
+    'ammo_shells', 'ammo_bullets', 'ammo_cells', 'ammo_grenades', 'ammo_rockets', 'ammo_slugs',
+    'item_armor_jacket', 'item_armor_combat', 'item_armor_body', 'item_armor_shard',
+    'item_health_small', 'item_health_large', 'item_health_mega',
+    'item_quad', 'item_invulnerability', 'item_enviro', 'item_breather', 'item_silencer',
+    'item_power_screen', 'item_power_shield', 'item_adrenaline', 'item_bandolier', 'item_pack',
+    'item_tech1', 'item_tech2', 'item_tech3', 'item_tech4',
+})
 
-def liquid_kind(tex):
-    """Classify a '*' liquid texture name matching ericw-tools qbsp ('lava', 'slime', 'water', or None).
 
-    Kept inline and stdlib-only (tested against collide_cmp.face_class) so scripts that exec()
-    check.py from outside qmap/ do not need qmap/ on sys.path or numpy installed.
+def _ensure_games():
+    global _games
+    if _games is not None:
+        return _games
+    here = os.path.dirname(os.path.abspath(__file__)) if '__file__' in globals() else ''
+    if here and os.path.isfile(os.path.join(here, 'games.py')):
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import games as _g
+        _games = _g
+        return _games
+    return None
+
+
+def resolve_game(d=None, game=None):
+    """Return `(game_name, GameSpec_or_None)` for `d` and optional explicit `game` override.
+
+    Detects Q2 from explicit `game`, `d['game']`, `misc_teleporters`, `player_starts`, or
+    Q2-exclusive item classnames; defaults to QW (`'qw'`).
+    """
+    if game is not None:
+        if hasattr(game, 'name') and hasattr(game, 'items'):
+            return game.name, game
+        gmod = _ensure_games()
+        if gmod is not None:
+            spec = gmod.get_game(str(game))
+            return spec.name, spec
+        norm = str(game).strip().lower()
+        if norm in ('q2', 'quake2'):
+            raise ImportError('qmap/games.py is required for Quake 2 checks')
+        if norm in ('q1', 'qw', 'quake', 'quake1', 'quakeworld'):
+            return 'qw', None
+        raise ValueError(f'Unknown game {game!r}')
+
+    raw = d.get('game') if isinstance(d, dict) else None
+    if raw:
+        return resolve_game(d=None, game=raw)
+
+    is_q2 = False
+    if isinstance(d, dict):
+        if d.get('misc_teleporters') or 'player_starts' in d:
+            is_q2 = True
+        else:
+            for it in d.get('items', ()):
+                if it and it[0] in _Q2_EXCLUSIVE_ITEMS:
+                    is_q2 = True
+                    break
+    if is_q2:
+        gmod = _ensure_games()
+        if gmod is None:
+            raise ImportError('qmap/games.py is required for Quake 2 checks')
+        return 'q2', gmod.Q2
+    gmod = _games
+    return 'qw', (gmod.QW if gmod is not None else None)
+
+
+def liquid_kind(tex, game='qw', contents=None):
+    """Classify a liquid texture ('lava', 'slime', 'water', or None).
+
+    Under QW/Q1 (default), matches ericw-tools qbsp '*' prefix rules (kept inline and stdlib-only
+    for standalone exec() callers). Under Q2, uses `.wal_json` `contents` when provided (matching
+    qbsp); falls back to explicit water/lava/slime leaf names only when no contents metadata was
+    recorded, returning None for non-liquid contents or unrecognized names.
     """
     t = (tex or '').lower()
+    if str(game).strip().lower() in ('q2', 'quake2'):
+        if contents is not None:
+            raw = [contents] if isinstance(contents, (str, int)) else list(contents)
+            mask = 0
+            tokens = set()
+            for c in raw:
+                if isinstance(c, int) and not isinstance(c, bool):
+                    mask |= c
+                else:
+                    s = str(c).strip().upper()
+                    if s:
+                        tokens.add(s)
+            if 'LAVA' in tokens or (mask & (1 << 3)):
+                return 'lava'
+            if 'SLIME' in tokens or (mask & (1 << 4)):
+                return 'slime'
+            if 'WATER' in tokens or (mask & (1 << 5)):
+                return 'water'
+            return None
+        if not t:
+            return None
+        leaf = t.lstrip('*').rsplit('/', 1)[-1]
+        if not leaf:
+            return None
+        if 'lava' in leaf:
+            return 'lava'
+        if 'slime' in leaf:
+            return 'slime'
+        if 'water' in leaf:
+            return 'water'
+        return None
     if not t.startswith('*'):
         return None
     if t[1:].startswith('lava'):
@@ -781,20 +883,34 @@ def check_floating_solids(d):
     return findings
 
 
+def _parse_misc_teleporter(entry):
+    """Normalize a Q2 `misc_teleporters` entry into `(tx, ty, z, dx, dy, dz, angle)`."""
+    if isinstance(entry, dict):
+        ox, oy, oz = entry['origin'][:3]
+        dest = entry['dest']
+        dx, dy, dz = dest[:3]
+        ang = dest[3] if len(dest) > 3 else entry.get('angle', 0)
+        return float(ox), float(oy), float(oz), float(dx), float(dy), float(dz), float(ang)
+    tx, ty, z, dx, dy, dz = entry[:6]
+    ang = entry[6] if len(entry) > 6 else 0
+    return float(tx), float(ty), float(z), float(dx), float(dy), float(dz), float(ang)
+
+
 # ------------------------------------------------------------------ main check runner
-def check_mechanics(d):
+def check_mechanics(d, game=None):
     """Conservative swept-box, rider headroom, activation and teleporter enclosure/landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Doors/buttons may retract into solid world; platforms require a clear shaft and pit.
     Teleporter fixtures verify 32 mod 64 UV phase, front standing clearance, sealed 1-cell solid
     enclosure around tele_recess() pockets (back, left/right jambs, floor, ceiling), and solid
     backing wall behind tele_gate() frames.
-    Teleporter exits verify 32x32/56 stance, spawn telefrag clearance, a 96u forward runway along
-    `angle` (32x32 hull front edge out to 112u from exit center) free of walls/low ceilings and
-    overhanging >=48u drops (modeling the 300 u/s Quake exit kick), and >=48u margin from the
-    exit bbox to any unblocked >=64u drop-off.
+    Teleporter exits verify 32x32/56 stance and spawn telefrag clearance; under QW they also check
+    a 96u forward runway along `angle` (300 u/s QW exit kick) and >=48u margin to unblocked >=64u
+    drops (Q2 `misc_teleporter_dest` clears velocity with a 160 ms hold).
     """
-    if not d.get('movers') and not d.get('tele_fixtures') and not d.get('teleports'):
+    gname, _gspec = resolve_game(d, game=game)
+    is_q2 = (gname == 'q2')
+    if not d.get('movers') and not d.get('tele_fixtures') and not d.get('teleports') and not d.get('misc_teleporters'):
         return []
     cell = d['C']
     xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
@@ -831,9 +947,9 @@ def check_mechanics(d):
                     return False
         return True
 
-    def stance(horizontal, vertical, floor):
+    def stance(horizontal, vertical, floor, clearance=HEAD):
         rect = (horizontal - 16, vertical - 16, horizontal + 16, vertical + 16)
-        return all(any(abs(bottom - floor) < 0.01 and top >= floor + HEAD for bottom, top in gaps)
+        return all(any(abs(bottom - floor) < 0.01 and top >= floor + clearance for bottom, top in gaps)
                    for gaps in columns(rect))
 
     def walkable_floor(gaps, z_ref):
@@ -968,17 +1084,22 @@ def check_mechanics(d):
                     f"(need {'; '.join(hints)})"
                 )
 
+    exit_head = HEAD + Q2_SPAWN_Z_OFFSET if is_q2 else HEAD
     for index, entry in enumerate(d.get('teleports', [])):
         _rect, _floor, dx, dy, dz, angle = entry[:6]
-        exit_clear = stance(dx, dy, dz)
+        exit_clear = stance(dx, dy, dz, clearance=exit_head)
         if not exit_clear:
-            findings.append(f'teleporter #{index}: destination lacks supported 32x32 / 56-unit player clearance')
+            findings.append(f'teleporter #{index}: destination lacks supported 32x32 / {exit_head}-unit player clearance')
         for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
             for spawn_index, (spawn_x, spawn_y, spawn_z, *_rest) in enumerate(d.get(key, [])):
                 if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
                         dz < spawn_z + HEAD and dz + HEAD > spawn_z):
                     findings.append(f'teleporter #{index}: destination overlaps {kind} #{spawn_index} standing player body (telefrag risk)')
         if not exit_clear:
+            continue
+        if is_q2:
+            # Q2 misc_teleporter_dest clears player velocity and holds for 160 ms (g_misc.c:1636-1638);
+            # there is no QW 300 u/s forward exit kick throwing players off nearby ledges.
             continue
 
         # Forward exit runway along `angle` (QuakeWorld 300 u/s exit kick)
@@ -1052,10 +1173,29 @@ def check_mechanics(d):
                 f'teleporter #{index}: drop of {near_drop[1]:g}u sits {near_drop[0]:.0f}u from '
                 f'exit bbox (need >= {TELE_NEAR_MARGIN}u margin)'
             )
+
+    for index, entry in enumerate(d.get('misc_teleporters', [])):
+        tx, ty, tz, dx, dy, dz, _angle = _parse_misc_teleporter(entry)
+        if not stance(tx, ty, tz):
+            findings.append(f'misc_teleporter #{index}: source pad at {tx:g},{ty:g},{tz:g} lacks 32x32 / 56-unit player clearance')
+        if not stance(dx, dy, dz, clearance=exit_head):
+            findings.append(f'misc_teleporter #{index}: destination lacks supported 32x32 / {exit_head}-unit player clearance')
+        for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
+            for spawn_index, (spawn_x, spawn_y, spawn_z, *_rest) in enumerate(d.get(key, [])):
+                if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
+                        dz < spawn_z + HEAD and dz + HEAD > spawn_z):
+                    findings.append(f'misc_teleporter #{index}: destination overlaps {kind} #{spawn_index} standing player body (telefrag risk)')
     return findings
 
 
-def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
+def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
+    gname, gspec = resolve_game(d, game=game)
+    is_q2 = (gname == 'q2')
+    step_h = gspec.step_height if gspec is not None else STEP
+    head_h = int(gspec.standing_height) if gspec is not None else HEAD
+    item_half = int(gspec.pickup_box.width // 2) if gspec is not None else ITEM_HALF
+    key_item_labels = gspec.check_key_labels if gspec is not None else KEY_ITEM_LABELS
+
     C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
     cols = d['cols']
     AIR = build_air(cols, NX, NY, BOT, TOP)
@@ -1074,26 +1214,52 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
     liq_cols = {}
     liq_name_warnings = []
     seen_bad_liq = set()
+    liq_contents_map = d.get('liquid_contents') if isinstance(d.get('liquid_contents'), dict) else {}
     for entry in d.get('liquids', []):
         r, lz0, lz1, tex = entry[:4]
         if lz1 <= lz0:
             continue
         t_low = (tex or '').lower()
-        kind = liquid_kind(tex)
-        if kind is None:
-            if tex not in seen_bad_liq:
-                seen_bad_liq.add(tex)
-                liq_name_warnings.append(
-                    f"liquid texture {tex!r} does not start with '*' (compiles solid in qbsp)"
-                )
-            continue
-        if kind == 'water' and ('lava' in t_low[1:] or 'slime' in t_low[1:]):
-            want = '*lava...' if 'lava' in t_low[1:] else '*slime...'
-            if tex not in seen_bad_liq:
-                seen_bad_liq.add(tex)
-                liq_name_warnings.append(
-                    f"liquid texture {tex!r} compiles as WATER in qbsp (rename to {want} for lava/slime)"
-                )
+        raw_contents = entry[4] if len(entry) > 4 else liq_contents_map.get(tex)
+        kind = liquid_kind(tex, game=gname, contents=raw_contents)
+        if is_q2:
+            if t_low.startswith('*'):
+                if tex not in seen_bad_liq:
+                    seen_bad_liq.add(tex)
+                    liq_name_warnings.append(
+                        f"Q2 liquid texture {tex!r} must not start with '*' (use .wal_json contents instead)"
+                    )
+            if kind is None:
+                if tex not in seen_bad_liq:
+                    seen_bad_liq.add(tex)
+                    if raw_contents is not None:
+                        liq_name_warnings.append(
+                            f"Q2 liquid texture {tex!r} has .wal_json contents {raw_contents!r} "
+                            f"(not WATER/LAVA/SLIME; compiles non-liquid in qbsp)"
+                        )
+                    elif not t_low:
+                        liq_name_warnings.append(f'liquid texture {tex!r} is empty/invalid in Q2 mode')
+                    else:
+                        liq_name_warnings.append(
+                            f"Q2 liquid texture {tex!r} has no .wal_json liquid contents metadata "
+                            f"and is not a recognized water/lava/slime name (may compile solid in qbsp)"
+                        )
+                continue
+        else:
+            if kind is None:
+                if tex not in seen_bad_liq:
+                    seen_bad_liq.add(tex)
+                    liq_name_warnings.append(
+                        f"liquid texture {tex!r} does not start with '*' (compiles solid in qbsp)"
+                    )
+                continue
+            if kind == 'water' and ('lava' in t_low[1:] or 'slime' in t_low[1:]):
+                want = '*lava...' if 'lava' in t_low[1:] else '*slime...'
+                if tex not in seen_bad_liq:
+                    seen_bad_liq.add(tex)
+                    liq_name_warnings.append(
+                        f"liquid texture {tex!r} compiles as WATER in qbsp (rename to {want} for lava/slime)"
+                    )
         i0 = max(0, int(math.floor((r[0] - XMIN) / C)))
         i1 = min(NX, int(math.ceil((r[2] - XMIN) / C)))
         j0 = max(0, int(math.floor((r[1] - YMIN) / C)))
@@ -1109,7 +1275,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
 
     def hazard_at(i, j, z):
         vols = liq_cols.get((i, j))
-        return bool(vols and any(k in ('lava', 'slime') and lz0 < z + HEAD and lz1 > z for lz0, lz1, k in vols))
+        return bool(vols and any(k in ('lava', 'slime') and lz0 < z + head_h and lz1 > z for lz0, lz1, k in vols))
 
     def water_top_at(i, j, z, top_here=None):
         vols = liq_cols.get((i, j))
@@ -1136,7 +1302,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
     for i in range(NX):
         for j in range(NY):
             for a, b in AIR[i][j]:
-                if a > BOT and b - a >= HEAD:
+                if a > BOT and b - a >= head_h:
                     if hazard_at(i, j, a):
                         continue
                     nodes.add((i, j, a))
@@ -1147,9 +1313,35 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
     TELEPORTS = {}
     for (r, z, dx, dy, dz, ang) in d.get('teleports', []) + d.get('pushes', []):
         dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
-        for i in range((r[0] - XMIN) // C, (r[2] - XMIN) // C):
-            for j in range((r[1] - YMIN) // C, (r[3] - YMIN) // C):
+        for i in range(int((r[0] - XMIN) // C), int((r[2] - XMIN) // C)):
+            for j in range(int((r[1] - YMIN) // C), int((r[3] - YMIN) // C)):
                 TELEPORTS[(i, j, z)] = dest
+    if is_q2:
+        # Q2 tele_gate emits misc_teleporter flush in front of the wall (pad center at wall - sign * 32)
+        tlist = d.get('teleports', [])
+        for fixture in d.get('tele_fixtures', []):
+            if fixture.get('recess'):
+                continue
+            fidx = fixture.get('index')
+            if fidx is None or not (0 <= fidx < len(tlist)):
+                continue
+            _r, fz, fdx, fdy, fdz, _fang = tlist[fidx][:6]
+            dest = (int((fdx - XMIN) // C), int((fdy - YMIN) // C), fdz)
+            normal_axis = 0 if fixture['side'].endswith('x') else 1
+            sign = -1 if fixture['side'].startswith('-') else 1
+            along = fixture['center'][1 - normal_axis]
+            wall = fixture['center'][normal_axis]
+            pad_n = wall - sign * 32
+            tx, ty = (pad_n, along) if normal_axis == 0 else (along, pad_n)
+            for i in range(int(math.floor((tx - 8 - XMIN) / C)), int(math.ceil((tx + 8 - XMIN) / C))):
+                for j in range(int(math.floor((ty - 8 - YMIN) / C)), int(math.ceil((ty + 8 - YMIN) / C))):
+                    TELEPORTS[(i, j, fz)] = dest
+    for entry in d.get('misc_teleporters', []):
+        tx, ty, tz, dx, dy, dz, _ang = _parse_misc_teleporter(entry)
+        dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
+        for i in range(int(math.floor((tx - 8 - XMIN) / C)), int(math.ceil((tx + 8 - XMIN) / C))):
+            for j in range(int(math.floor((ty - 8 - YMIN) / C)), int(math.ceil((ty + 8 - YMIN) / C))):
+                TELEPORTS[(i, j, int(tz))] = dest
 
     def _clear_band(p, q, zlo, zhi):
         return (0 <= p < NX and 0 <= q < NY
@@ -1243,12 +1435,58 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
 
     spawns = d['spawns']
     problems = list(liq_name_warnings)
+    spawn_head = head_h + Q2_SPAWN_Z_OFFSET if is_q2 else head_h
+
+    def _spawn_headroom_ok(ci, cj, cz):
+        if (ci, cj, cz) not in nodes:
+            return False
+        if spawn_head <= head_h:
+            return True
+        return any(a == cz and b - a >= spawn_head for a, b in AIR[ci][cj])
+
+    if is_q2:
+        if not spawns:
+            problems.append('no info_player_deathmatch spawns')
+        if 'player_starts' in d:
+            pstarts = d.get('player_starts') or []
+            if not pstarts:
+                problems.append('missing info_player_start (required by Yamagi Quake II)')
+            else:
+                for idx_ps, ps in enumerate(pstarts):
+                    sx, sy, sz = ps[:3]
+                    si, sj = int((sx - XMIN) // C), int((sy - YMIN) // C)
+                    ps_ok = True
+                    ps_haz = False
+                    ps_sub = False
+                    ps_low_ceil = False
+                    for di in (-1, 0):
+                        for dj in (-1, 0):
+                            if hazard_at(si + di, sj + dj, sz):
+                                ps_haz = True
+                            wt = water_nodes.get((si + di, sj + dj, sz))
+                            if wt is not None and wt > sz + 24:
+                                ps_sub = True
+                            if not _spawn_headroom_ok(si + di, sj + dj, sz):
+                                ps_ok = False
+                                if (si + di, sj + dj, sz) in nodes:
+                                    ps_low_ceil = True
+                    if not ps_ok:
+                        if ps_haz:
+                            reason = ' (in lava/slime)'
+                        elif ps_low_ceil:
+                            reason = f' (need >= {spawn_head}u headroom for Q2 +10u spawn offset)'
+                        else:
+                            reason = ''
+                        problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} lacks floor/clearance{reason}')
+                    elif ps_sub:
+                        problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} is submerged in water')
     snodes = []
     for x, y, z, ang, lab in spawns:
         i, j = int((x - XMIN) // C), int((y - YMIN) // C)
         ok = True
         in_hazard = False
         submerged = False
+        low_ceil = False
         for di in (-1, 0):
             for dj in (-1, 0):
                 if hazard_at(i + di, j + dj, z):
@@ -1256,10 +1494,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
                 wt = water_nodes.get((i + di, j + dj, z))
                 if wt is not None and wt > z + 24:
                     submerged = True
-                if (i + di, j + dj, z) not in nodes:
+                if not _spawn_headroom_ok(i + di, j + dj, z):
                     ok = False
+                    if (i + di, j + dj, z) in nodes:
+                        low_ceil = True
         if not ok:
-            reason = ' (in lava/slime)' if in_hazard else ''
+            if in_hazard:
+                reason = ' (in lava/slime)'
+            elif low_ceil:
+                reason = f' (need >= {spawn_head}u headroom for Q2 +10u spawn offset)'
+            else:
+                reason = ''
             problems.append(f'spawn {lab} at {x},{y},{z} lacks floor/clearance{reason}')
         elif submerged:
             problems.append(f'spawn {lab} at {x},{y},{z} is submerged in water')
@@ -1277,6 +1522,38 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
             problems.append(f'from {lab} cannot walk to: {missing}')
 
     r0 = reach_list[0] if reach_list else {}
+    if is_q2 and d.get('team_spawns'):
+        for idx_ts, ts in enumerate(d['team_spawns']):
+            tx, ty, tz = ts[:3]
+            team_id = ts[4] if len(ts) > 4 else idx_ts
+            ti, tj = int((tx - XMIN) // C), int((ty - YMIN) // C)
+            ts_ok = True
+            ts_haz = False
+            ts_sub = False
+            ts_low_ceil = False
+            for di in (-1, 0):
+                for dj in (-1, 0):
+                    if hazard_at(ti + di, tj + dj, tz):
+                        ts_haz = True
+                    wt = water_nodes.get((ti + di, tj + dj, tz))
+                    if wt is not None and wt > tz + 24:
+                        ts_sub = True
+                    if not _spawn_headroom_ok(ti + di, tj + dj, tz):
+                        ts_ok = False
+                        if (ti + di, tj + dj, tz) in nodes:
+                            ts_low_ceil = True
+            if not ts_ok:
+                if ts_haz:
+                    reason = ' (in lava/slime)'
+                elif ts_low_ceil:
+                    reason = f' (need >= {spawn_head}u headroom for Q2 +10u spawn offset)'
+                else:
+                    reason = ''
+                problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} lacks floor/clearance{reason}')
+            elif ts_sub:
+                problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} is submerged in water')
+            elif r0 and (ti, tj, tz) not in r0:
+                problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} is unreachable from deathmatch spawns')
     area = len(r0) * C * C
     _perch = lambda n: any(r[0] <= XMIN + n[0] * C < r[2] and r[1] <= YMIN + n[1] * C < r[3] and n[2] == pz
                            for r, pz in d.get('perches', []))
@@ -1320,17 +1597,28 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
     if items and snodes:
         jump = bfs(snodes[0], step=40)
         prisms_ = d.get('prisms', [])
+        resolved_items = []
         for cls, x, y, z, flags, lab in items:
+            item_spec = gspec.resolve_item(cls, flags, include_ctf=True) if gspec is not None else None
+            eff_lab = lab or (item_spec.label if item_spec is not None else cls)
+            if is_q2:
+                if cls == 'weapon_blaster':
+                    iprob.append(f'{eff_lab} at {x},{y},{z}: weapon_blaster cannot be placed in Q2 (no world_model)')
+                elif item_spec is None:
+                    iprob.append(f'{eff_lab} at {x},{y},{z}: unknown Q2 item classname {cls!r}')
+                if flags:
+                    iprob.append(f'{eff_lab} at {x},{y},{z}: Q2 SpawnItem() zeroes spawnflags (flags={flags} on {cls})')
+            resolved_items.append((cls, x, y, z, flags, eff_lab, item_spec))
             i, j = int((x - XMIN) // C), int((y - YMIN) // C)
             cells_ = [(i + di, j + dj, z) for di in (-1, 0) for dj in (-1, 0)]
             margin = [(i + di, j + dj, z) for di in (-2, -1, 0, 1) for dj in (-2, -1, 0, 1)]
-            # Test item's 32x32 footprint directly against prism polygons (a later carve()
+            # Test item's pickup footprint directly against prism polygons (a later carve()
             # overlapping a prism erases its 'diag' grid stand-in while the brush remains).
-            item_box = [(x - ITEM_HALF, y - ITEM_HALF), (x + ITEM_HALF, y - ITEM_HALF),
-                        (x + ITEM_HALF, y + ITEM_HALF), (x - ITEM_HALF, y + ITEM_HALF)]
+            item_box = [(x - item_half, y - item_half), (x + item_half, y - item_half),
+                        (x + item_half, y + item_half), (x - item_half, y + item_half)]
             prism_hit = None
             for pidx, (P, pz0, pz1, pkind) in enumerate(prisms_):
-                if pz1 <= z or pz0 >= z + HEAD:
+                if pz1 <= z or pz0 >= z + head_h:
                     continue
                 dist = poly_poly_dist(item_box, P)
                 if dist < 16.0 - 1e-6:
@@ -1340,19 +1628,19 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
                         prism_hit = cand
             if prism_hit is not None and prism_hit[0] <= 1e-6:
                 verb = 'clips' if -prism_hit[1] > 1e-6 else 'touches'
-                iprob.append(f'{lab} at {x},{y},{z}: {verb} prism #{prism_hit[2]} ({prism_hit[3]}, z={prism_hit[4]}..{prism_hit[5]})')
+                iprob.append(f'{eff_lab} at {x},{y},{z}: {verb} prism #{prism_hit[2]} ({prism_hit[3]}, z={prism_hit[4]}..{prism_hit[5]})')
             elif not all(c in nodes for c in cells_):
-                iprob.append(f'{lab} at {x},{y},{z}: no floor/clearance under item')
+                iprob.append(f'{eff_lab} at {x},{y},{z}: no floor/clearance under item')
             elif not all(c in nodes for c in margin):
-                iprob.append(f'{lab} at {x},{y},{z}: touches a wall/step edge (servers drop such items)')
+                iprob.append(f'{eff_lab} at {x},{y},{z}: touches a wall/step edge (servers drop such items)')
             elif prism_hit is not None:
-                iprob.append(f'{lab} at {x},{y},{z}: within {prism_hit[0]:.1f}u of prism #{prism_hit[2]} ({prism_hit[3]}, z={prism_hit[4]}..{prism_hit[5]})')
+                iprob.append(f'{eff_lab} at {x},{y},{z}: within {prism_hit[0]:.1f}u of prism #{prism_hit[2]} ({prism_hit[3]}, z={prism_hit[4]}..{prism_hit[5]})')
             elif any(r[0] <= x < r[2] and r[1] <= y < r[3] and z == pz for r, pz in d.get('perches', [])):
-                out(f'  note: {lab} at {x},{y},{z} is on a hook-only perch (by design)')
+                out(f'  note: {eff_lab} at {x},{y},{z} is on a hook-only perch (by design)')
             elif not any(c in jump for c in cells_):
-                iprob.append(f'{lab} at {x},{y},{z}: unreachable even with jumps')
+                iprob.append(f'{eff_lab} at {x},{y},{z}: unreachable even with jumps')
             elif not any(c in r0 for c in cells_):
-                out(f'  note: {lab} at {x},{y},{z} needs a jump')
+                out(f'  note: {eff_lab} at {x},{y},{z} needs a jump')
         for r, pz in d.get('perches', []):
             pc = [(i, j, pz) for i in range(int((r[0] - XMIN) // C), int((r[2] - XMIN) // C))
                   for j in range(int((r[1] - YMIN) // C), int((r[3] - YMIN) // C))]
@@ -1360,19 +1648,20 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
                 iprob.append(f'perch {r} @{pz}: no standing room')
             elif any(c in jump for c in pc):
                 iprob.append(f'perch {r} @{pz}: reachable with a plain jump (not hook-only)')
-        for a, b in itertools.combinations(items, 2):
+        for a, b in itertools.combinations(resolved_items, 2):
             if a[3] == b[3] and math.dist(a[1:3], b[1:3]) < 48:
                 iprob.append(f'items overlap: {a[5]} {a[1:4]} / {b[5]} {b[1:4]}')
-        for it in items:
+        for it in resolved_items:
             for sp in spawns:
                 if abs(it[3] - sp[2]) < 48 and math.dist(it[1:3], sp[:2]) < 72:
                     iprob.append(f'{it[5]} at {it[1:4]} sits on spawn {sp[4]}')
-        out('items:', dict(Counter(it[5] for it in items)))
+        out('items:', dict(Counter(it[5] for it in resolved_items)))
         groups = {}
-        for cls, x, y, z, flags, lab in items:
-            if cls.startswith('weapon_') or lab in KEY_ITEM_LABELS:
+        for cls, x, y, z, flags, eff_lab, item_spec in resolved_items:
+            is_key_weapon = (cls.startswith('weapon_') and (not is_q2 or item_spec is not None))
+            if is_key_weapon or eff_lab in key_item_labels:
                 i, j = int((x - XMIN) // C), int((y - YMIN) // C)
-                groups.setdefault(lab, []).append((i, j, z))
+                groups.setdefault(eff_lab, []).append((i, j, z))
         out('walk distance from each spawn to nearest (units, jumps allowed):')
         hdr = sorted(groups)
         out('   %-12s' % 'spawn' + ''.join('%6s' % h for h in hdr))
@@ -1721,7 +2010,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
             out(f"  - x {fs['x0']}..{fs['x1']}, y {fs['y0']}..{fs['y1']}, "
                 f"z {fs['z0']}..{fs['z1']} ({fs['cells']} cells, mat={mlabel})")
 
-    mechanics_bad = check_mechanics(d)
+    mechanics_bad = check_mechanics(d, game=gname)
     out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
     for finding in mechanics_bad:
         out('  - ' + finding)
@@ -1735,6 +2024,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
             out('  - ' + msg)
 
     return dict(
+        game=gname,
         mechanics=mechanics_bad,
         problems=problems,
         item_problems=iprob,
@@ -1759,16 +2049,21 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False):
 def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     min_prism_sep = DEFAULT_MIN_PRISM_SEP
+    game = None
     if '--min-prism-sep' in args:
         idx = args.index('--min-prism-sep')
         min_prism_sep = float(args[idx + 1])
         del args[idx:idx + 2]
+    if '--game' in args:
+        idx = args.index('--game')
+        game = args[idx + 1]
+        del args[idx:idx + 2]
     if not args:
-        print('usage: check.py <map.json> [--min-prism-sep 64]', file=sys.stderr)
+        print('usage: check.py <map.json> [--min-prism-sep 64] [--game q1|q2]', file=sys.stderr)
         sys.exit(1)
     with open(args[0]) as fh:
         d = json.load(fh)
-    return check_map(d, min_prism_sep=min_prism_sep)
+    return check_map(d, min_prism_sep=min_prism_sep, game=game)
 
 
 if globals().get('__name__') in ('__main__', None):
