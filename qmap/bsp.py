@@ -354,6 +354,19 @@ BSP29_CLIPNODE_DTYPE = np.dtype([
     ('children', '<i2', (2,)),
 ])  # 8 bytes
 
+# Extended BSP29 clipnode limit (ericw-tools common/bspfile_q1.cc, FitzQuake, QuakeSpasm, ezQuake):
+# 16-bit child values 0..0xFFEF (0..65519) are unsigned clipnode indices, while
+# 0xFFF0..0xFFFF (-16..-1 signed) are negative CONTENTS_* leaves.
+BSP29_MAX_CLIPNODES = 0xFFF0
+
+
+def decode_bsp29_clipnode_children(children: np.ndarray) -> np.ndarray:
+    """Decode 16-bit BSP29 clipnode children to writable int64 (0..0xFFEF index, 0xFFF0..0xFFFF -> -16..-1)."""
+    out = np.array(children, dtype=np.int64, order='C', copy=True)
+    out[out < (BSP29_MAX_CLIPNODES - 0x10000)] += 0x10000
+    out[out >= BSP29_MAX_CLIPNODES] -= 0x10000
+    return out
+
 BSP2_CLIPNODE_DTYPE = np.dtype([
     ('planenum', '<i4'),
     ('children', '<i4', (2,)),
@@ -951,6 +964,11 @@ class BSPFile:
         cn = self.clipnodes
         ti = self.texinfo
         md = self.models
+        cchild = (
+            decode_bsp29_clipnode_children(cn['children'])
+            if self.spec.format == FORMAT_BSP29
+            else np.array(cn['children'], dtype=np.int64, order='C', copy=True)
+        )
         return Q1CollisionArrays(
             plane_normals=np.array(pl['normal'], dtype=np.float64, order='C', copy=True),
             plane_dists=np.array(pl['dist'], dtype=np.float64, order='C', copy=True),
@@ -959,7 +977,7 @@ class BSPFile:
             node_children=np.array(nd['children'], dtype=np.int64, order='C', copy=True),
             leaf_contents=np.array(lf['contents'], dtype=np.int64, order='C', copy=True),
             clipnode_planes=np.array(cn['planenum'], dtype=np.int64, order='C', copy=True),
-            clipnode_children=np.array(cn['children'], dtype=np.int64, order='C', copy=True),
+            clipnode_children=cchild,
             texinfo_flags=np.array(ti['flags'], dtype=np.int32, order='C', copy=True),
             model_headnodes=np.array(md['headnode'], dtype=np.int64, order='C', copy=True),
         )

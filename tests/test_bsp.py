@@ -558,6 +558,57 @@ class TestBSPReader(unittest.TestCase):
                 np.testing.assert_array_equal(col.clipnode_children[0], [-1, -2])
                 np.testing.assert_array_equal(col.model_headnodes[0], [0, 0, -1, -1])
 
+    def test_bsp29_extended_clipnode_children_up_to_0xfff0(self):
+        # Extended BSP29 (ericw-tools) uses unsigned 16-bit clipnode children for 0..0xFFEF (65,520 nodes)
+        # and keeps 0xFFF0..0xFFFF (-16..-1) as negative CONTENTS_* leaves.
+        raw_bsp29 = bytearray(build_synthetic_q1())
+        parsed0 = bsp.BSPFile.from_bytes(raw_bsp29)
+        lumps = [parsed0.lump(name) for name in parsed0.lump_names]
+        # Pack raw 16-bit children: (0, 32767), (32768, 33000), (65519, 0xFFF0=-16), (-2, -1)
+        lumps[9] = b''.join([
+            struct.pack('<iHH', 0, 0, 32767),
+            struct.pack('<iHH', 0, 32768, 33000),
+            struct.pack('<iHH', 0, 0xFFEF, 0xFFF0),
+            struct.pack('<ihh', 0, -2, -1),
+        ])
+        ext_bsp29 = _pack_lumps(struct.pack('<i', 29), lumps)
+        parsed = bsp.BSPFile.from_bytes(ext_bsp29, path='extended_clipnodes.bsp')
+        col = parsed.collision_arrays()
+        self.assertTrue(col.clipnode_children.flags.c_contiguous)
+        self.assertTrue(col.clipnode_children.flags.writeable)
+        np.testing.assert_array_equal(
+            col.clipnode_children,
+            [
+                [0, 32767],
+                [32768, 33000],
+                [65519, -16],
+                [-2, -1],
+            ],
+        )
+
+        # texcheck.bsp_data also decodes extended BSP29 clipnode children
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'extended_clipnodes.bsp'
+            p.write_bytes(ext_bsp29)
+            _, tc_clipnodes, _ = texcheck.bsp_data(p)
+            self.assertEqual(
+                tc_clipnodes,
+                [
+                    (0, 0, 32767),
+                    (0, 32768, 33000),
+                    (0, 65519, -16),
+                    (0, -2, -1),
+                ],
+            )
+
+        # BSP2 32-bit clipnode children remain signed int32 without 16-bit remapping
+        parsed_bsp2_0 = bsp.BSPFile.from_bytes(build_synthetic_q1(bsp2=True))
+        lumps2 = [parsed_bsp2_0.lump(name) for name in parsed_bsp2_0.lump_names]
+        lumps2[9] = struct.pack('<iii', 0, 100000, -17)
+        ext_bsp2 = _pack_lumps(b'BSP2', lumps2)
+        col2 = bsp.BSPFile.from_bytes(ext_bsp2, path='bsp2_clipnodes.bsp').collision_arrays()
+        np.testing.assert_array_equal(col2.clipnode_children, [[100000, -17]])
+
     def test_version_detection_from_file_and_fast_read_entities(self):
         with tempfile.TemporaryDirectory() as td:
             q2_path = Path(td) / 'room_q2.bsp'

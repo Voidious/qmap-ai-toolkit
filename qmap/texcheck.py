@@ -267,8 +267,11 @@ def bsp_data(path):
             if model_index >= len(bsp.models):
                 raise ValueError(f'{path}: invalid func_wall model {model}')
             bsp.solid_models.add(model_index)
-    cn = raw.clipnodes
-    clipnodes = [(int(p), int(c[0]), int(c[1])) for p, c in zip(cn['planenum'], cn['children'])]
+    col = raw.q1_collision_arrays()
+    clipnodes = [
+        (int(p), int(c[0]), int(c[1]))
+        for p, c in zip(col.clipnode_planes, col.clipnode_children)
+    ]
     faces = []
     for model_index, model in enumerate(bsp.models):
         if model_index in bsp.hidden_models:
