@@ -43,7 +43,6 @@ import heapq
 import json
 import math
 import os
-import re
 import sys
 from collections import defaultdict, deque
 
