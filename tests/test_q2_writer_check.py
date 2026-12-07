@@ -598,6 +598,101 @@ class TestCheckPyQ2(unittest.TestCase):
         self.assertEqual(res_q1['problems'], [])
         self.assertEqual(res_q1['mechanics'], [])
 
+    def test_q2_liquids_use_wal_json_contents_and_warn_on_non_liquid(self):
+        # Unit checks: contents overrides name; unknown name without contents is None
+        self.assertEqual(check.liquid_kind('bktex/magma', game='q2', contents='LAVA'), 'lava')
+        self.assertEqual(check.liquid_kind('bktex/acid', game='q2', contents=['SLIME', 'CURRENT_90']), 'slime')
+        self.assertEqual(check.liquid_kind('bktex/pool', game='q2', contents='WATER'), 'water')
+        self.assertIsNone(check.liquid_kind('bktex/bk_base', game='q2', contents='SOLID'))
+        self.assertIsNone(check.liquid_kind('bktex/bk_base', game='q2'))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            texdir = root / 'textures' / 'bktex'
+            texdir.mkdir(parents=True)
+            (texdir / 'magma.wal_json').write_text(
+                json.dumps({'contents': 'LAVA', 'flags': ['WARP', 'LIGHT'], 'value': 150}),
+                encoding='utf-8',
+            )
+            (texdir / 'acid.wal_json').write_text(
+                json.dumps({'contents': ['SLIME', 'CURRENT_90'], 'flags': ['WARP'], 'value': 80}),
+                encoding='utf-8',
+            )
+            (texdir / 'bk_base.wal_json').write_text(
+                json.dumps({'contents': 'SOLID', 'flags': [], 'value': 0}),
+                encoding='utf-8',
+            )
+            self.assertEqual(q2tex.texture_contents('bktex/magma', search_paths=(root,)), 'LAVA')
+            self.assertEqual(
+                q2tex.texture_contents('bktex/acid', search_paths=(root,)),
+                ['SLIME', 'CURRENT_90'],
+            )
+            self.assertEqual(q2tex.texture_contents('bktex/bk_base', search_paths=(root,)), 'SOLID')
+            self.assertEqual(q2tex.texture_contents('bktex/lava_bk', search_paths=(root,)), 'LAVA')
+            self.assertEqual(q2tex.texture_contents('bktex/unknown_wall', search_paths=(root,)), 'SOLID')
+
+            # End-to-end dump() -> check.py:
+            # 1) Custom lava texture named 'magma' excludes floor and flags railgun sitting in it
+            layout_magma = """
+NAME = 'q2magma'
+XMIN, XMAX = -384, 384
+YMIN, YMAX = -384, 384
+NX, NY = (XMAX - XMIN) // C, (YMAX - YMIN) // C
+cols = [[[[BOT, TOP, None]] for _ in range(NY)] for _ in range(NX)]
+theme = [[None] * NY for _ in range(NX)]
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+liquid((96, 96, 224, 224), 0, 32, 'magma', sym=False)
+liquid((-224, 96, -96, 224), 0, 32, 'acid', sym=False)
+spawn(-128, -128, 0, 0, 's1', sym=False)
+spawn(128, -128, 0, 180, 's2', sym=False)
+"""
+            items_magma = "item('weapon_railgun', 160, 160, 0, sym=False)\n"
+            _, json_magma = _run_template(
+                layout_src=layout_magma,
+                items_src=items_magma,
+                game='q2',
+                work_dir=root,
+            )
+            self.assertEqual(json_magma['liquid_contents'].get('bktex/magma'), 'LAVA')
+            self.assertEqual(json_magma['liquid_contents'].get('bktex/acid'), ['SLIME', 'CURRENT_90'])
+            res_magma = check.check_map(json_magma, quiet=True)
+            self.assertEqual(res_magma['problems'], [])
+            self.assertTrue(
+                any('RG' in p and 'no floor/clearance' in p for p in res_magma['item_problems']),
+                f'Expected RG inside magma lava to be flagged: {res_magma["item_problems"]}',
+            )
+            # Both magma (LAVA) and acid (SLIME) cells excluded from walkable nodes
+            ci_a = (-160 - json_magma['XMIN']) // json_magma['C']
+            cj_a = (160 - json_magma['YMIN']) // json_magma['C']
+            self.assertNotIn((ci_a, cj_a, 0), res_magma['env']['nodes'])
+
+            # 2) Solid texture 'bk_base' passed to liquid() warns instead of being treated as water
+            layout_solid = """
+NAME = 'q2solidliq'
+XMIN, XMAX = -384, 384
+YMIN, YMAX = -384, 384
+NX, NY = (XMAX - XMIN) // C, (YMAX - YMIN) // C
+cols = [[[[BOT, TOP, None]] for _ in range(NY)] for _ in range(NX)]
+theme = [[None] * NY for _ in range(NX)]
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+liquid((96, 96, 224, 224), 0, 32, 'bk_base', sym=False)
+spawn(-128, -128, 0, 0, 's1', sym=False)
+spawn(128, -128, 0, 180, 's2', sym=False)
+"""
+            _, json_solid = _run_template(
+                layout_src=layout_solid,
+                items_src='',
+                game='q2',
+                work_dir=root,
+            )
+            self.assertEqual(json_solid['liquid_contents'].get('bktex/bk_base'), 'SOLID')
+            res_solid = check.check_map(json_solid, quiet=True)
+            self.assertTrue(
+                any('bktex/bk_base' in p and 'SOLID' in p for p in res_solid['problems']),
+                f'Expected warning for non-liquid bk_base: {res_solid["problems"]}',
+            )
+            self.assertEqual(res_solid['env']['water_nodes'], {})
+
 
 if __name__ == '__main__':
     unittest.main()

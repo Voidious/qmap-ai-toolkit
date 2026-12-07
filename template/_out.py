@@ -283,6 +283,11 @@ _Q2_FALLBACK_BLOCKOUT = {
     'bk_wlamp': ('SOLID', 1, 200),
     'bk_mist': ('MIST', 0, 0),
     'bk_tele': ('MIST', 8, 0),
+    'bk_clip': ('PLAYERCLIP', 128, 0),
+    'sky_bk': ('SOLID', 4, 0),
+    'water_bk': ('WATER', 8, 0),
+    'lava_bk': ('LAVA', 9, 150),
+    'slime_bk': ('SLIME', 9, 80),
     **{f'bk_z{k}_strp': ('SOLID', 1, 100) for k in range(8)},
 }
 
@@ -381,6 +386,49 @@ def _q2_mist_override_suffix(tex_map_name, mist=False):
     suf = '' if ints is None else f' {ints[0]} {ints[1]} {ints[2]}'
     _Q2_OVERRIDE_CACHE[tex_map_name] = suf
     return suf
+
+
+def _q2_init_search_paths(path):
+    """Populate `_Q2_TEX_SEARCH_PATHS` from `Q2_PATH`, `path`'s directory/parent, and cwd."""
+    global _Q2_TEX_SEARCH_PATHS
+    map_dir = os.path.dirname(os.path.abspath(path))
+    search = [map_dir, os.path.dirname(map_dir)]
+    if os.environ.get('Q2_PATH'):
+        search.insert(0, os.path.abspath(os.environ['Q2_PATH']))
+    cwd = os.getcwd()
+    if cwd not in search:
+        search.append(cwd)
+    _Q2_TEX_SEARCH_PATHS = tuple(search)
+
+
+def _q2_tex_contents(tex_map_name):
+    """Resolve Q2 `.wal_json` `contents` for `tex_map_name` (matching qbsp's sidecar lookup)."""
+    q2tex = _load_q2tex()
+    if q2tex is not None:
+        return q2tex.texture_contents(tex_map_name, search_paths=_Q2_TEX_SEARCH_PATHS)
+    rel = tex_map_name.replace('\\', '/').lstrip('/')
+    for root in _Q2_TEX_SEARCH_PATHS:
+        if not root:
+            continue
+        cand = os.path.join(root, 'textures', f'{rel}.wal_json')
+        if os.path.isfile(cand):
+            try:
+                with open(cand, encoding='utf-8') as fh:
+                    meta = json.load(fh)
+                if isinstance(meta, dict):
+                    raw_c = meta.get('contents')
+                    if not raw_c:
+                        return 'SOLID'
+                    if isinstance(raw_c, str):
+                        return raw_c.strip().upper() or 'SOLID'
+                    if isinstance(raw_c, list):
+                        names = [str(x).strip().upper() for x in raw_c if str(x).strip()]
+                        return (names[0] if len(names) == 1 else names) if names else 'SOLID'
+                    return raw_c
+            except (OSError, ValueError):
+                pass
+    leaf = rel.rsplit('/', 1)[-1]
+    return _Q2_FALLBACK_BLOCKOUT.get(leaf, ('SOLID', 0, 0))[0]
 
 
 def sface(n, p, tex, xo, yo, mist=False):
@@ -1648,14 +1696,7 @@ def write_map(path):
     q2 = _is_q2_mode()
     _Q2_OVERRIDE_CACHE.clear()
     if q2:
-        map_dir = os.path.dirname(os.path.abspath(path))
-        search = [map_dir, os.path.dirname(map_dir)]
-        if os.environ.get('Q2_PATH'):
-            search.insert(0, os.path.abspath(os.environ['Q2_PATH']))
-        cwd = os.getcwd()
-        if cwd not in search:
-            search.append(cwd)
-        _Q2_TEX_SEARCH_PATHS = tuple(search)
+        _q2_init_search_paths(path)
     else:
         _Q2_TEX_SEARCH_PATHS = ()
     bs = brushes()
@@ -1931,11 +1972,14 @@ def dump(path):
     pgroups = [PRISM_META[k].get('group') if 'PRISM_META' in globals() and k < len(PRISM_META) else None
                for k in range(len(PRISMS))]
     q2 = _is_q2_mode()
+    if q2:
+        _q2_init_search_paths(path)
+        q2_liquids = [(r, z0, z1, map_tex(t)) for r, z0, z1, t in liquids]
     payload = {'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
                'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [], 'spawns': spawns, 'team_spawns': team_spawns, 'perches': perches, 'items': items, 'lights': lights, 'labels': labels,
                'teleports': teleports,
-               'liquids': [(r, z0, z1, map_tex(t)) for r, z0, z1, t in liquids] if q2 else liquids,
+               'liquids': q2_liquids if q2 else liquids,
                'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
                'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
                'prism_groups': pgroups,
@@ -1951,6 +1995,10 @@ def dump(path):
         sx, sy, sz, sang, _ = (spawns or team_spawns or [(0, 0, 0, 0, '')])[0]
         payload['game'] = 'q2'
         payload['player_starts'] = [(sx, sy, sz, sang)]
+        payload['liquid_contents'] = {
+            tm: _q2_tex_contents(tm)
+            for tm in sorted({entry[3] for entry in q2_liquids})
+        }
     json.dump(payload, open(path, 'w'))
 
 

@@ -653,6 +653,44 @@ def face_override_ints(
     return (target_contents, sidecar_f, sidecar_v)
 
 
+def texture_contents(
+    tex_map_name: str,
+    *,
+    search_paths: Sequence[Union[str, os.PathLike]] = (),
+    use_blockout_fallback: bool = True,
+) -> Union[str, List[str]]:
+    """Return normalized Q2 `contents` for `tex_map_name` from `.wal_json` (or fallback).
+
+    Matches `qbsp` (`common/imglib.cc:374-461`): if `<tex_map_name>.wal_json` exists under
+    `search_paths`, returns its normalized `contents` (defaulting to `'SOLID'` when omitted).
+    Otherwise falls back to `BLOCKOUT_DEFAULT_META` when `use_blockout_fallback=True`, or
+    `'SOLID'` when neither sidecar nor built-in default exists.
+    """
+    meta = load_wal_json(tex_map_name, search_paths=search_paths)
+    if meta is not None:
+        raw_c = meta.get('contents')
+        if raw_c is None or raw_c == '' or raw_c == []:
+            return 'SOLID'
+        if isinstance(raw_c, int) and not isinstance(raw_c, bool):
+            names = [name for name, bit in CONTENTS_BITS.items() if raw_c & bit]
+            if not names:
+                return 'SOLID'
+            return names[0] if len(names) == 1 else names
+        try:
+            return _normalize_contents(raw_c)
+        except ValueError:
+            raw_list = [raw_c] if isinstance(raw_c, str) else list(raw_c)
+            names = [str(item).strip().upper() for item in raw_list if str(item).strip()]
+            if not names:
+                return 'SOLID'
+            return names[0] if len(names) == 1 else names
+    if use_blockout_fallback:
+        leaf = tex_map_name.replace('\\', '/').rsplit('/', 1)[-1]
+        if leaf in BLOCKOUT_DEFAULT_META:
+            return BLOCKOUT_DEFAULT_META[leaf][0]
+    return 'SOLID'
+
+
 def parse_texgen_args(argv: Optional[Sequence[str]] = None, description: Optional[str] = None) -> argparse.Namespace:
     """Shared CLI parser for `texgen_blockout.py` and `qmap/texgen*.py`."""
     parser = argparse.ArgumentParser(description=description)

@@ -110,14 +110,34 @@ def resolve_game(d=None, game=None):
     return 'qw', (gmod.QW if gmod is not None else None)
 
 
-def liquid_kind(tex, game='qw'):
-    """Classify a liquid texture name ('lava', 'slime', 'water', or None).
+def liquid_kind(tex, game='qw', contents=None):
+    """Classify a liquid texture ('lava', 'slime', 'water', or None).
 
     Under QW/Q1 (default), matches ericw-tools qbsp '*' prefix rules (kept inline and stdlib-only
-    for standalone exec() callers). Under Q2, classifies textures/-relative liquid names (no '*').
+    for standalone exec() callers). Under Q2, uses `.wal_json` `contents` when provided (matching
+    qbsp); falls back to explicit water/lava/slime leaf names only when no contents metadata was
+    recorded, returning None for non-liquid contents or unrecognized names.
     """
     t = (tex or '').lower()
     if str(game).strip().lower() in ('q2', 'quake2'):
+        if contents is not None:
+            if isinstance(contents, int) and not isinstance(contents, bool):
+                if contents & (1 << 3):
+                    return 'lava'
+                if contents & (1 << 4):
+                    return 'slime'
+                if contents & (1 << 5):
+                    return 'water'
+                return None
+            raw = [contents] if isinstance(contents, str) else list(contents)
+            tokens = {str(c).strip().upper() for c in raw if str(c).strip()}
+            if 'LAVA' in tokens:
+                return 'lava'
+            if 'SLIME' in tokens:
+                return 'slime'
+            if 'WATER' in tokens:
+                return 'water'
+            return None
         if not t:
             return None
         leaf = t.lstrip('*').rsplit('/', 1)[-1]
@@ -127,7 +147,9 @@ def liquid_kind(tex, game='qw'):
             return 'lava'
         if 'slime' in leaf:
             return 'slime'
-        return 'water'
+        if 'water' in leaf:
+            return 'water'
+        return None
     if not t.startswith('*'):
         return None
     if t[1:].startswith('lava'):
@@ -1192,12 +1214,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
     liq_cols = {}
     liq_name_warnings = []
     seen_bad_liq = set()
+    liq_contents_map = d.get('liquid_contents') if isinstance(d.get('liquid_contents'), dict) else {}
     for entry in d.get('liquids', []):
         r, lz0, lz1, tex = entry[:4]
         if lz1 <= lz0:
             continue
         t_low = (tex or '').lower()
-        kind = liquid_kind(tex, game=gname)
+        raw_contents = entry[4] if len(entry) > 4 else liq_contents_map.get(tex)
+        kind = liquid_kind(tex, game=gname, contents=raw_contents)
         if is_q2:
             if t_low.startswith('*'):
                 if tex not in seen_bad_liq:
@@ -1208,7 +1232,18 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
             if kind is None:
                 if tex not in seen_bad_liq:
                     seen_bad_liq.add(tex)
-                    liq_name_warnings.append(f'liquid texture {tex!r} is empty/invalid in Q2 mode')
+                    if raw_contents is not None:
+                        liq_name_warnings.append(
+                            f"Q2 liquid texture {tex!r} has .wal_json contents {raw_contents!r} "
+                            f"(not WATER/LAVA/SLIME; compiles non-liquid in qbsp)"
+                        )
+                    elif not t_low:
+                        liq_name_warnings.append(f'liquid texture {tex!r} is empty/invalid in Q2 mode')
+                    else:
+                        liq_name_warnings.append(
+                            f"Q2 liquid texture {tex!r} has no .wal_json liquid contents metadata "
+                            f"and is not a recognized water/lava/slime name (may compile solid in qbsp)"
+                        )
                 continue
         else:
             if kind is None:
