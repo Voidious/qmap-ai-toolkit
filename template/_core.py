@@ -492,7 +492,9 @@ teleports = []     # (pad rect, pad top z, dest x, dest y, dest floor z, dest an
 
 
 def liquid(r, z0, z1, tex='*water_bk', sym=True):
-    """Water / slime / lava volume (texture name decides: '*water..', '*slime..', '*lava..')."""
+    """Water / slime / lava volume.
+    In Q1, the texture name decides ('*water..', '*slime..', '*lava..').
+    In Q2, the texture's .wal_json contents (WATER/SLIME/LAVA) decides; map_tex() strips any leading '*'."""
     for rr in _both(r, sym):
         liquids.append((rr, z0, z1, tex))
 
