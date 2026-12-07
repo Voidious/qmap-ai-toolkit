@@ -450,6 +450,7 @@ class TestBSPReader(unittest.TestCase):
                     arr = getattr(col, field_name)
                     self.assertIsInstance(arr, np.ndarray, field_name)
                     self.assertTrue(arr.flags.c_contiguous, f'{field_name} must be C-contiguous')
+                    self.assertTrue(arr.flags.writeable, f'{field_name} must be writable')
                     self.assertIsNone(arr.dtype.fields, f'{field_name} must be a flat primitive array')
 
                 self.assertEqual(col.plane_normals.shape, (3, 3))
@@ -472,17 +473,23 @@ class TestBSPReader(unittest.TestCase):
                 np.testing.assert_array_equal(col.model_headnodes, [0])
 
                 if HAS_NUMBA:
-                    from numba import njit
+                    from numba import float64, int32, njit
 
-                    @njit
+                    @njit((
+                        int32[::1], int32[::1], int32[:, ::1], float64[:, ::1], float64[::1],
+                        int32[::1], int32[::1], int32[::1], int32[::1],
+                        int32[::1], int32[::1], int32[::1],
+                        int32[::1], int32[::1], int32[::1],
+                        float64, float64, float64,
+                    ))
                     def _point_leaf_contents(
-                        headnode, node_planes, node_children, plane_normals, plane_dists,
+                        model_headnodes, node_planes, node_children, plane_normals, plane_dists,
                         leaf_contents, leaf_firstbrush, leaf_numbrushes, leafbrushes,
                         brush_firstside, brush_numsides, brush_contents,
                         brushside_planes, brushside_texinfo, texinfo_flags,
                         x, y, z,
                     ):
-                        n = headnode
+                        n = model_headnodes[0]
                         while n >= 0:
                             p = node_planes[n]
                             d = (
@@ -507,7 +514,7 @@ class TestBSPReader(unittest.TestCase):
                         return leaf_contents[leaf], total_flags
 
                     cont, flags = _point_leaf_contents(
-                        int(col.model_headnodes[0]),
+                        col.model_headnodes,
                         col.node_planes, col.node_children,
                         col.plane_normals, col.plane_dists,
                         col.leaf_contents, col.leaf_firstbrush, col.leaf_numbrushes,
@@ -542,6 +549,12 @@ class TestBSPReader(unittest.TestCase):
                 self.assertEqual(tex[0][1].shape, (2, 2))
                 col = parsed.collision_arrays()
                 self.assertIsInstance(col, bsp.Q1CollisionArrays)
+                for field_name in col.__dataclass_fields__:
+                    arr = getattr(col, field_name)
+                    self.assertIsInstance(arr, np.ndarray, field_name)
+                    self.assertTrue(arr.flags.c_contiguous, f'{field_name} must be C-contiguous')
+                    self.assertTrue(arr.flags.writeable, f'{field_name} must be writable')
+                    self.assertIsNone(arr.dtype.fields, f'{field_name} must be a flat primitive array')
                 np.testing.assert_array_equal(col.clipnode_children[0], [-1, -2])
                 np.testing.assert_array_equal(col.model_headnodes[0], [0, 0, -1, -1])
 

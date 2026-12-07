@@ -952,16 +952,16 @@ class BSPFile:
         ti = self.texinfo
         md = self.models
         return Q1CollisionArrays(
-            plane_normals=np.ascontiguousarray(pl['normal'], dtype=np.float64),
-            plane_dists=np.ascontiguousarray(pl['dist'], dtype=np.float64),
-            plane_types=np.ascontiguousarray(pl['type'], dtype=np.int32),
-            node_planes=np.ascontiguousarray(nd['planenum'], dtype=np.int64),
-            node_children=np.ascontiguousarray(nd['children'], dtype=np.int64),
-            leaf_contents=np.ascontiguousarray(lf['contents'], dtype=np.int64),
-            clipnode_planes=np.ascontiguousarray(cn['planenum'], dtype=np.int64),
-            clipnode_children=np.ascontiguousarray(cn['children'], dtype=np.int64),
-            texinfo_flags=np.ascontiguousarray(ti['flags'], dtype=np.int32),
-            model_headnodes=np.ascontiguousarray(md['headnode'], dtype=np.int64),
+            plane_normals=np.array(pl['normal'], dtype=np.float64, order='C', copy=True),
+            plane_dists=np.array(pl['dist'], dtype=np.float64, order='C', copy=True),
+            plane_types=np.array(pl['type'], dtype=np.int32, order='C', copy=True),
+            node_planes=np.array(nd['planenum'], dtype=np.int64, order='C', copy=True),
+            node_children=np.array(nd['children'], dtype=np.int64, order='C', copy=True),
+            leaf_contents=np.array(lf['contents'], dtype=np.int64, order='C', copy=True),
+            clipnode_planes=np.array(cn['planenum'], dtype=np.int64, order='C', copy=True),
+            clipnode_children=np.array(cn['children'], dtype=np.int64, order='C', copy=True),
+            texinfo_flags=np.array(ti['flags'], dtype=np.int32, order='C', copy=True),
+            model_headnodes=np.array(md['headnode'], dtype=np.int64, order='C', copy=True),
         )
 
     def q2_collision_arrays(self) -> Q2CollisionArrays:
@@ -978,24 +978,24 @@ class BSPFile:
         ti = self.texinfo
         md = self.models
         return Q2CollisionArrays(
-            plane_normals=np.ascontiguousarray(pl['normal'], dtype=np.float64),
-            plane_dists=np.ascontiguousarray(pl['dist'], dtype=np.float64),
-            plane_types=np.ascontiguousarray(pl['type'], dtype=np.int32),
-            node_planes=np.ascontiguousarray(nd['planenum'], dtype=np.int32),
-            node_children=np.ascontiguousarray(nd['children'], dtype=np.int32),
-            leaf_contents=np.ascontiguousarray(lf['contents'], dtype=np.int32),
-            leaf_clusters=np.ascontiguousarray(lf['cluster'], dtype=np.int32),
-            leaf_areas=np.ascontiguousarray(lf['area'], dtype=np.int32),
-            leaf_firstbrush=np.ascontiguousarray(lf['firstleafbrush'], dtype=np.int32),
-            leaf_numbrushes=np.ascontiguousarray(lf['numleafbrushes'], dtype=np.int32),
-            leafbrushes=np.ascontiguousarray(lb, dtype=np.int32),
-            brush_firstside=np.ascontiguousarray(br['firstside'], dtype=np.int32),
-            brush_numsides=np.ascontiguousarray(br['numsides'], dtype=np.int32),
-            brush_contents=np.ascontiguousarray(br['contents'], dtype=np.int32),
-            brushside_planes=np.ascontiguousarray(bs['planenum'], dtype=np.int32),
-            brushside_texinfo=np.ascontiguousarray(bs['texinfo'], dtype=np.int32),
-            texinfo_flags=np.ascontiguousarray(ti['flags'], dtype=np.int32),
-            model_headnodes=np.ascontiguousarray(md['headnode'], dtype=np.int32),
+            plane_normals=np.array(pl['normal'], dtype=np.float64, order='C', copy=True),
+            plane_dists=np.array(pl['dist'], dtype=np.float64, order='C', copy=True),
+            plane_types=np.array(pl['type'], dtype=np.int32, order='C', copy=True),
+            node_planes=np.array(nd['planenum'], dtype=np.int32, order='C', copy=True),
+            node_children=np.array(nd['children'], dtype=np.int32, order='C', copy=True),
+            leaf_contents=np.array(lf['contents'], dtype=np.int32, order='C', copy=True),
+            leaf_clusters=np.array(lf['cluster'], dtype=np.int32, order='C', copy=True),
+            leaf_areas=np.array(lf['area'], dtype=np.int32, order='C', copy=True),
+            leaf_firstbrush=np.array(lf['firstleafbrush'], dtype=np.int32, order='C', copy=True),
+            leaf_numbrushes=np.array(lf['numleafbrushes'], dtype=np.int32, order='C', copy=True),
+            leafbrushes=np.array(lb, dtype=np.int32, order='C', copy=True),
+            brush_firstside=np.array(br['firstside'], dtype=np.int32, order='C', copy=True),
+            brush_numsides=np.array(br['numsides'], dtype=np.int32, order='C', copy=True),
+            brush_contents=np.array(br['contents'], dtype=np.int32, order='C', copy=True),
+            brushside_planes=np.array(bs['planenum'], dtype=np.int32, order='C', copy=True),
+            brushside_texinfo=np.array(bs['texinfo'], dtype=np.int32, order='C', copy=True),
+            texinfo_flags=np.array(ti['flags'], dtype=np.int32, order='C', copy=True),
+            model_headnodes=np.array(md['headnode'], dtype=np.int32, order='C', copy=True),
         )
 
 
