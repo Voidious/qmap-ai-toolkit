@@ -354,11 +354,12 @@ BSP29_CLIPNODE_DTYPE = np.dtype([
     ('children', '<i2', (2,)),
 ])  # 8 bytes
 
-# Extended BSP29 clipnode limit (FitzQuake, QuakeSpasm, ezQuake):
-# 16-bit child values 0..0xFFEF (0..65519) are unsigned clipnode indices, while
-# 0xFFF0..0xFFFF (-16..-1 signed) are negative CONTENTS_* leaves.
-# (ericw-tools common/bspfile_q1.cc treats 0xFFF0 itself as clipnode 65520 and
-# 0xFFF1..0xFFFF as -15..-1, which only differs above 65,520 clipnodes.)
+# Extended BSP29 clipnode limit. 16-bit child values 0..0xFFEF (0..65519) are
+# unsigned clipnode indices, while 0xFFF0..0xFFFF (-16..-1 signed) are negative
+# CONTENTS_* leaves. QuakeSpasm and ezQuake instead treat any child >= the map's
+# clipnode count as contents, and ericw-tools (common/bspfile_q1.cc) treats
+# 0xFFF0 as clipnode 65520. Valid maps with up to 65,520 clipnodes decode the
+# same under all three rules.
 BSP29_MAX_CLIPNODES = 0xFFF0
 
 
