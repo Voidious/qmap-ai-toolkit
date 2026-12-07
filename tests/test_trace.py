@@ -978,10 +978,11 @@ class TestTrace(unittest.TestCase):
         self.assertAlmostEqual(r.plane_normal[0], -inv_s2, places=6)
         self.assertAlmostEqual(r.plane_normal[2], inv_s2, places=6)
 
-        # Analytical column scanner finds the exact ramp surface at column x=64 (i=0 at x0=56, cell center 64)
+        # Analytical column scanner samples Q2 at x = 64 + Q2_SCAN_XY_OFFSET (1/32),
+        # shifting the 45-degree ramp surface z=x by +1/32 -> oz = 104 + Q2_SCAN_XY_OFFSET + eps
         floors = tr.scan_floors(56.0, -8.0, 1, 1, -16.0, 160.0, box='standing')
         self.assertEqual(len(floors), 1)
-        self.assertAlmostEqual(floors[0][2], 104.0 + eps, places=5)
+        self.assertAlmostEqual(floors[0][2], 104.0 + trace.Q2_SCAN_XY_OFFSET + eps, places=5)
 
     def test_submodel_func_wall_and_scan_floors_parity(self):
         # Floor z in [-16, 0], step z in [0, 18] at x in [64, 128], plus func_wall block at x in [-16, 16],
@@ -1029,6 +1030,48 @@ class TestTrace(unittest.TestCase):
         self.assertEqual(set(f2.keys()), set(f1.keys()))
         for key in f2:
             self.assertAlmostEqual(f2[key], f1[key], delta=0.25, msg=f'column {key}')
+
+    def test_scan_floors_half_grid_corridors_q2_and_q1_agree(self):
+        # Corridors whose walls sit 8 units off the 16-unit grid must yield the same standable
+        # column counts on Q2 and Q1 while still blocking 32-unit doorways.
+        cases = [
+            # (axis, wall0, width, expected_columns_across)
+            ('x', 0.0, 48.0, 1),
+            ('x', 8.0, 40.0, 1),
+            ('x', 8.0, 48.0, 1),
+            ('x', 8.0, 64.0, 2),
+            ('x', 0.0, 32.0, 0),
+            ('x', 8.0, 32.0, 0),
+            ('y', 8.0, 48.0, 1),
+            ('y', 8.0, 32.0, 0),
+        ]
+        for axis, wall0, width, expected in cases:
+            wall1 = wall0 + width
+            if axis == 'x':
+                world = [
+                    {'mins': (-128.0, -128.0, -16.0), 'maxs': (256.0, 128.0, 0.0), 'kind': 'solid'},
+                    {'mins': (-128.0, -128.0, 0.0), 'maxs': (wall0, 128.0, 128.0), 'kind': 'solid'},
+                    {'mins': (wall1, -128.0, 0.0), 'maxs': (256.0, 128.0, 128.0), 'kind': 'solid'},
+                ]
+                scan_args = (0.0, -16.0, 6, 1, -8.0, 96.0)
+            else:
+                world = [
+                    {'mins': (-128.0, -128.0, -16.0), 'maxs': (128.0, 256.0, 0.0), 'kind': 'solid'},
+                    {'mins': (-128.0, -128.0, 0.0), 'maxs': (128.0, wall0, 128.0), 'kind': 'solid'},
+                    {'mins': (-128.0, wall1, 0.0), 'maxs': (128.0, 256.0, 128.0), 'kind': 'solid'},
+                ]
+                scan_args = (-16.0, 0.0, 1, 6, -8.0, 96.0)
+
+            cols_by_fmt = {}
+            for label, tr in _make_paired_tracers(world):
+                floors = tr.scan_floors(*scan_args)
+                cols = sorted((i, j) for i, j, _z in floors)
+                cols_by_fmt[label] = cols
+                with self.subTest(axis=axis, wall0=wall0, width=width, format=label):
+                    self.assertEqual(len(cols), expected)
+            with self.subTest(axis=axis, wall0=wall0, width=width, parity='IBSP38==BSP29'):
+                self.assertEqual(cols_by_fmt['IBSP:38'], cols_by_fmt['BSP29'])
+                self.assertEqual(cols_by_fmt['QBSP:38'], cols_by_fmt['BSP2'])
 
 
 if __name__ == '__main__':

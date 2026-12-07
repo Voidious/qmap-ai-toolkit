@@ -32,6 +32,7 @@ import games
 
 # ------------------------------------------------------------------ constants
 DIST_EPSILON = 0.03125  # 1/32 unit (q2pro src/common/cmodel.c & QW world.c)
+Q2_SCAN_XY_OFFSET = DIST_EPSILON  # +1/32 XY sample offset for Q2 scan_floors (matches Q1 clipnode tie-breaking)
 
 # Native Q2 content bitmask flags (ericw-tools bspfile_q2.hh / q2pro inc/shared/shared.h).
 # Q1 leaf/clipnode contents (-1..-6) are mapped onto these same bit flags by the
@@ -1118,12 +1119,19 @@ def q2_scan_floors(
     maxz,
     contentmask,
     grid_step=16.0,
+    xy_offset=Q2_SCAN_XY_OFFSET,
 ):
     """Find all standable player origins `(i, j, oz)` per grid column on a Q2 BSP.
 
     Uses a single BSP column traversal per `(i, j)` cell and exact analytical 1D
     Z-interval clipping against each solid brush overlapping the column, avoiding
     4-unit Z stepping and 5-step bisection while matching `vprofile._scan` semantics.
+
+    Samples `(x, y)` at cell center `+ xy_offset` (default `Q2_SCAN_XY_OFFSET = 1/32`)
+    so Q2's closed brush boundary breaks ties in the `(+X, +Y)` direction like Q1
+    clipnodes, keeping 40u/48u corridors whose walls sit 8u off the 16u grid walkable
+    while still blocking 32u doorways. Callers performing per-cell edge/solidity checks
+    on Q2 (e.g. `vprofile.py`) should use the same `Q2_SCAN_XY_OFFSET`.
     """
     ox = 0.5 * (minx + maxx)
     oy = 0.5 * (miny + maxy)
@@ -1154,9 +1162,9 @@ def q2_scan_floors(
     half_cell = 0.5 * grid_step
 
     for i in range(nx):
-        x = x0 + i * grid_step + half_cell
+        x = x0 + i * grid_step + half_cell + xy_offset
         for j in range(ny):
-            y = y0 + j * grid_step + half_cell
+            y = y0 + j * grid_step + half_cell + xy_offset
             check_id += np.int32(1)
             if check_id >= np.int32(2147483600):
                 brush_checked[:] = np.int32(0)
@@ -2165,7 +2173,12 @@ class BSPTracer:
         include_submodels: bool = True,
         grid_step: float = 16.0,
     ):
-        """Scan `(nx, ny)` grid columns for standable player origins `(i, j, oz)`."""
+        """Scan `(nx, ny)` grid columns for standable player origins `(i, j, oz)`.
+
+        On Q2, each column is sampled at `(cell_center_x + Q2_SCAN_XY_OFFSET,
+        cell_center_y + Q2_SCAN_XY_OFFSET)` (`+1/32`) so half-grid walls match Q1
+        clipnode tie-breaking while still blocking 32-unit doorways.
+        """
         bbox = resolve_box(box, game=self.game)
         eff_mask = np.int32(mask | CONTENTS_AREAPORTAL if close_areaportals else mask)
         c = self.col
@@ -2193,6 +2206,7 @@ class BSPTracer:
                 bbox.maxs[0], bbox.maxs[1], bbox.maxs[2],
                 eff_mask,
                 float(grid_step),
+                Q2_SCAN_XY_OFFSET,
             )
         hull = _q1_hull_for_box(bbox)
         if hull == 0:
