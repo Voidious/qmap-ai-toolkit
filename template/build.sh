@@ -73,7 +73,7 @@ if [ "$GAME" = "q2" ]; then
     else
         echo "SKIP: check.py (no $N.json alongside explicit .map)"
     fi
-    [ "${VPROFILE:-1}" = "0" ] || echo "SKIP: vprofile.py does not support GAME=q2 yet"
+    [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets
     if [ "${TEXCHECK:-0}" = "1" ]; then
         echo "SKIP: texcheck.py does not support GAME=q2 yet"
     fi

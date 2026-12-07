@@ -31,6 +31,7 @@ import time
 import numpy as np
 from numba import njit, prange
 
+import bsp as bspfile
 import games
 import vprofile
 
@@ -404,6 +405,8 @@ def _build_overlook_regions(rep_pts, radius=DEFAULT_OVERLOOK_REGION_RADIUS,
 def load_walkable_floor(path, name=None):
     """Build vprofile's exact reachable 16u walkable floor nodes & movement graph via
     vprofile.build_floor_graph(), skipping passage-width, blind-pocket, and overlook scans."""
+    if os.path.isfile(str(path)):
+        bspfile.require_version(str(path), allowed=(bspfile.FORMAT_BSP29,))
     G = vprofile.build_floor_graph(str(path))
     name = name or os.path.splitext(os.path.basename(str(path)))[0]
     B = G['bsp']
