@@ -256,8 +256,9 @@ def source_visibility(faces, brushes):
 
 def bsp_data(path):
     data = Path(path).read_bytes()
-    if len(data) < 124 or struct.unpack_from('<i', data)[0] != 29:
-        raise ValueError(f'{path}: expected BSP29')
+    is_bsp2 = len(data) >= 4 and data[:4] in (b'BSP2', b'2PSB')
+    if len(data) < 124 or (struct.unpack_from('<i', data)[0] != 29 and not is_bsp2):
+        raise ValueError(f'{path}: expected BSP29/BSP2')
     for lump_index in range(15):
         offset, length = struct.unpack_from('<ii', data, 4 + lump_index * 8)
         if offset < 0 or length < 0 or offset + length > len(data):
@@ -277,9 +278,10 @@ def bsp_data(path):
                 raise ValueError(f'{path}: invalid func_wall model {model}')
             bsp.solid_models.add(model_index)
     offset, length = struct.unpack_from('<ii', data, 4 + 9 * 8)
-    if length % 8:
+    cn_sz, cn_fmt = (12, '<i2i') if is_bsp2 else (8, '<i2h')
+    if length % cn_sz:
         raise ValueError(f'{path}: invalid clipnode lump')
-    clipnodes = [struct.unpack_from('<i2h', data, cursor) for cursor in range(offset, offset + length, 8)]
+    clipnodes = [struct.unpack_from(cn_fmt, data, cursor) for cursor in range(offset, offset + length, cn_sz)]
     faces = []
     for model_index, model in enumerate(bsp.models):
         if model_index in bsp.hidden_models:

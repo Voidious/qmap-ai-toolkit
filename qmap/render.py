@@ -1,4 +1,4 @@
-"""Tiny BSP29 preview renderer: textures + compiled lightmaps, z-buffered.
+"""Tiny BSP29/BSP2 preview renderer: textures + compiled lightmaps, z-buffered.
 Usage: python3 render.py map.bsp out.png x y z yaw pitch [fov]
 Companion QLIT RGB lighting is loaded automatically. See RENDERING.md for client settings."""
 import argparse
@@ -16,12 +16,30 @@ from PIL import Image
 PAL = np.frombuffer(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'quake_palette.lmp'), 'rb').read(), np.uint8).reshape(256, 3).astype(np.float32)
 
 
+BSP2_MAGIC = b'BSP2'
+BSP2RMQ_MAGIC = b'2PSB'
+
+
 class BSP:
     def __init__(self, path, *, use_lit=True):
         self.path = Path(path)
         b = self.path.read_bytes()
+        magic = b[:4]
         ver, = struct.unpack_from('<i', b, 0)
-        assert ver == 29
+        if ver == 29:
+            self.bsp_format = 'bsp29'
+            edge_fmt, edge_sz = '<HH', 4
+            face_fmt, face_sz = '<hhihh4Bi', 20
+            node_fmt, node_sz = '<i2h', 24
+            leaf_sz = 28
+        elif magic in (BSP2_MAGIC, BSP2RMQ_MAGIC):
+            self.bsp_format = 'bsp2' if magic == BSP2_MAGIC else 'bsp2rmq'
+            edge_fmt, edge_sz = '<II', 8
+            face_fmt, face_sz = '<5i4Bi', 28
+            node_fmt, node_sz = '<i2i', 44 if magic == BSP2_MAGIC else 32
+            leaf_sz = 44 if magic == BSP2_MAGIC else 32
+        else:
+            raise AssertionError(f'{path}: BSP version {ver} ({magic!r}), only BSP29/BSP2/BSP2rmq supported')
         L = [struct.unpack_from('<ii', b, 4 + 8 * i) for i in range(15)]
         lump = lambda i: b[L[i][0]:L[i][0] + L[i][1]]
         pl = lump(1)
@@ -31,19 +49,19 @@ class BSP:
         ti = lump(6)
         self.texinfo = [struct.unpack_from('<8fii', ti, i) for i in range(0, len(ti), 40)]
         ed = lump(12)
-        self.edges = [struct.unpack_from('<HH', ed, i) for i in range(0, len(ed), 4)]
+        self.edges = [struct.unpack_from(edge_fmt, ed, i) for i in range(0, len(ed), edge_sz)]
         se = lump(13)
         self.surfedges = struct.unpack('<%di' % (len(se) // 4), se)
         fc = lump(7)
-        self.faces = [struct.unpack_from('<hhihh4Bi', fc, i) for i in range(0, len(fc), 20)]
+        self.faces = [struct.unpack_from(face_fmt, fc, i) for i in range(0, len(fc), face_sz)]
         self.light = np.frombuffer(lump(8), np.uint8)
         self.light_rgb = load_lit(self.path.with_suffix('.lit'), len(self.light)) if use_lit and len(self.light) else None
         self.lighting = 'RGB .lit' if self.light_rgb is not None else 'BSP monochrome'
         nd, lf, md = lump(5), lump(10), lump(14)
-        self.nodes = [struct.unpack_from('<i2h', nd, offset)
-                      for offset in range(0, len(nd), 24)]
+        self.nodes = [struct.unpack_from(node_fmt, nd, offset)
+                      for offset in range(0, len(nd), node_sz)]
         self.leaves = [struct.unpack_from('<i', lf, offset)[0]
-                       for offset in range(0, len(lf), 28)]
+                       for offset in range(0, len(lf), leaf_sz)]
         self.models = [struct.unpack_from('<9f7i', md, offset)
                        for offset in range(0, len(md), 64)]
         mt = lump(2)

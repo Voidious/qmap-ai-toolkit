@@ -1,7 +1,8 @@
-"""Verticality profile of a compiled Quake map (BSP29), from its collision hulls alone, so any map can
+"""Verticality profile of a compiled Quake map (BSP29 / BSP2 / BSP2rmq), from its collision hulls alone, so any map can
 be measured the same way - ours and the classics.
 
     python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large] [--check] [--min-passage 64]
+                        [--mode arena|race] [--race-max-gap 256] [--route-file map.route]
                         [--map-json map.json]
                         [--rj] [--rj-max-z 240] [--rj-max-horiz 192] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0]
                         [--json out.json] [--png-dir figs/]
@@ -56,7 +57,27 @@ STEP, JUMP, RJ = 18, 44, 240
 EYE, BODY = 46, 32
 WALK_SPEED = 320.0
 GRAVITY = 800.0
+
+
+def _jump_arc_z(f0, f1, u):
+    """Player feet Z along a QuakeWorld jump arc (v0=270, g=800) from f0 to f1 at fraction u in [0, 1]."""
+    dz = f1 - f0
+    disc = 270.0 * 270.0 - 1600.0 * dz
+    t_tot = (270.0 + math.sqrt(disc if disc > 0.0 else 0.0)) / 800.0
+    t = u * t_tot
+    return f0 + 270.0 * t - 400.0 * t * t
 DEFAULT_MIN_PASSAGE = 64.0
+VALID_MODES = ('arena', 'race')
+DEFAULT_RACE_MAX_GAP = 256.0       # horizontal bhop/pre-strafe gap allowance in --mode race
+RACE_BHOP_SPEED = 550.0            # reference bhop pace for race segment time estimates
+KTX_MAX_ROUTES = 20
+KTX_MAX_ROUTE_NODES = 20
+KTX_WEAPON_MODE_NAMES = {1: 'no', 2: 'allowed', 3: '2s'}
+KTX_FALSESTART_NAMES = {1: 'no', 2: 'yes'}
+KTX_ROUTE_WEAPON_TOKENS = {'raceWeaponNo': 'no', 'raceWeaponAllowed': 'allowed', 'raceWeapon2s': '2s'}
+KTX_ROUTE_FALSESTART_TOKENS = {'raceFalseStartNo': 'no', 'raceFalseStartYes': 'yes'}
+RACEFLAG_TOUCH_RACEFAIL = 1
+RACEFLAG_TOUCH_RACEEND = 2
 PAD_MISS_XY = 64.0
 PAD_MISS_Z = float(STEP)          # beyond a walkable step (18u) = another floor
 DEFAULT_RJ_MAX_Z = float(RJ)
@@ -87,27 +108,49 @@ def _item_hull1_z(cl, o):
 
 
 # ------------------------------------------------------------------ BSP
+BSP2_MAGIC = b'BSP2'       # standard BSP2 (ericw-tools qbsp -bsp2)
+BSP2RMQ_MAGIC = b'2PSB'    # RMQ BSP2 (ericw-tools qbsp -2psb)
+
+
 class BSP:
     def __init__(self, path):
-        d = open(path, 'rb').read()
+        with open(path, 'rb') as fh:
+            d = fh.read()
+        magic = d[:4]
         ver = struct.unpack_from('<i', d, 0)[0]
-        assert ver == 29, f'{path}: BSP version {ver}, only 29 supported'
+        if ver == 29:
+            self.bsp_format = 'bsp29'
+            nd_dt = np.dtype([('p', '<i4'), ('c', '<i2', 2), ('mn', '<i2', 3), ('mx', '<i2', 3), ('f', '<u2'), ('nf', '<u2')])
+            cn_dt = np.dtype([('p', '<i4'), ('c', '<i2', 2)])
+            lf_dt = np.dtype([('c', '<i4'), ('v', '<i4'), ('mn', '<i2', 3), ('mx', '<i2', 3), ('ms', '<u2'), ('nm', '<u2'), ('a', 'u1', 4)])
+            fc_dt = np.dtype([('p', '<u2'), ('s', '<u2'), ('fe', '<i4'), ('ne', '<u2'), ('ti', '<u2'), ('st', 'u1', 4), ('lo', '<i4')])
+            ed_dt = np.dtype([('v', '<u2', 2)])
+        elif magic in (BSP2_MAGIC, BSP2RMQ_MAGIC):
+            self.bsp_format = 'bsp2' if magic == BSP2_MAGIC else 'bsp2rmq'
+            bb_t = '<f4' if magic == BSP2_MAGIC else '<i2'
+            nd_dt = np.dtype([('p', '<i4'), ('c', '<i4', 2), ('mn', bb_t, 3), ('mx', bb_t, 3), ('f', '<u4'), ('nf', '<u4')])
+            cn_dt = np.dtype([('p', '<i4'), ('c', '<i4', 2)])
+            lf_dt = np.dtype([('c', '<i4'), ('v', '<i4'), ('mn', bb_t, 3), ('mx', bb_t, 3), ('ms', '<u4'), ('nm', '<u4'), ('a', 'u1', 4)])
+            fc_dt = np.dtype([('p', '<i4'), ('s', '<i4'), ('fe', '<i4'), ('ne', '<i4'), ('ti', '<i4'), ('st', 'u1', 4), ('lo', '<i4')])
+            ed_dt = np.dtype([('v', '<u4', 2)])
+        else:
+            raise AssertionError(f'{path}: BSP version {ver} ({magic!r}), only BSP29/BSP2/BSP2rmq supported')
         L = [struct.unpack_from('<ii', d, 4 + 8 * k) for k in range(15)]
         lump = lambda k: d[L[k][0]:L[k][0] + L[k][1]]
         self.ents = parse_ents(lump(0).decode('latin1'))
         pl = np.frombuffer(lump(1), dtype=np.dtype([('n', '<f4', 3), ('d', '<f4'), ('t', '<i4')]))
         self.pn, self.pd = pl['n'].astype(np.float64), pl['d'].astype(np.float64)
-        nd = np.frombuffer(lump(5), dtype=np.dtype([('p', '<i4'), ('c', '<i2', 2), ('mn', '<i2', 3), ('mx', '<i2', 3), ('f', '<u2'), ('nf', '<u2')]))
+        nd = np.frombuffer(lump(5), dtype=nd_dt)
         self.nplane, self.nchild = nd['p'].astype(np.int64), nd['c'].astype(np.int64)
-        cn = np.frombuffer(lump(9), dtype=np.dtype([('p', '<i4'), ('c', '<i2', 2)]))
+        cn = np.frombuffer(lump(9), dtype=cn_dt)
         self.cplane, self.cchild = cn['p'].astype(np.int64), cn['c'].astype(np.int64)
-        lf = np.frombuffer(lump(10), dtype=np.dtype([('c', '<i4'), ('v', '<i4'), ('mn', '<i2', 3), ('mx', '<i2', 3), ('ms', '<u2'), ('nm', '<u2'), ('a', 'u1', 4)]))
+        lf = np.frombuffer(lump(10), dtype=lf_dt)
         self.lcont = lf['c'].astype(np.int64)
         md = np.frombuffer(lump(14), dtype=np.dtype([('mn', '<f4', 3), ('mx', '<f4', 3), ('o', '<f4', 3), ('h', '<i4', 4), ('vl', '<i4'), ('ff', '<i4'), ('nf', '<i4')]))
         self.models = md
         # faces, for slope / angled-wall shares (world model only)
-        fc = np.frombuffer(lump(7), dtype=np.dtype([('p', '<u2'), ('s', '<u2'), ('fe', '<i4'), ('ne', '<u2'), ('ti', '<u2'), ('st', 'u1', 4), ('lo', '<i4')]))
-        ed = np.frombuffer(lump(12), dtype=np.dtype([('v', '<u2', 2)]))['v']
+        fc = np.frombuffer(lump(7), dtype=fc_dt)
+        ed = np.frombuffer(lump(12), dtype=ed_dt)['v']
         se = np.frombuffer(lump(13), dtype='<i4')
         vx = np.frombuffer(lump(3), dtype='<f4').reshape(-1, 3).astype(np.float64)
         ti = np.frombuffer(lump(6), dtype=np.dtype([('v', '<f4', 8), ('m', '<i4'), ('f', '<i4')]))
@@ -163,6 +206,173 @@ def parse_ents(s):
     for b in re.findall(r'\{([^}]*)\}', s):
         out.append(dict(re.findall(r'"([^"]*)"\s*"([^"]*)"', b)))
     return out
+
+
+def _tokenize_ktx_line(line):
+    """Tokenize a KTX .route config line respecting quoted strings and // comments."""
+    out = []
+    i, n = 0, len(line)
+    while i < n:
+        while i < n and line[i] in ' \t\r\n':
+            i += 1
+        if i >= n:
+            break
+        if line[i:i + 2] == '//':
+            break
+        if line[i] == '"':
+            j = i + 1
+            while j < n and line[j] != '"':
+                j += 1
+            out.append(line[i + 1:j])
+            i = j + 1
+        else:
+            j = i
+            while j < n and line[j] not in ' \t\r\n"':
+                j += 1
+            out.append(line[i:j])
+            i = j
+    return out
+
+
+def parse_ktx_route(path):
+    """Parse a KTX race/routes/<map>.route file into normalized route dicts.
+
+    Node Z coordinates in KTX .route files are player-origin Z (~floor + 24), matching
+    race_add_route_node x y z pitch yaw in QW-Group/ktx src/race.c.
+    """
+    routes = []
+    cur = None
+    with open(path, 'r', encoding='latin1') as fh:
+        for raw_line in fh:
+            toks = _tokenize_ktx_line(raw_line)
+            if not toks:
+                continue
+            cmd = toks[0]
+            if cmd == 'race_route_add_start':
+                cur = dict(name='', desc='', timeout=20.0, weapon_mode='allowed',
+                           falsestart='no', nodes=[], origin_coords=True, source='route_file')
+            elif cmd == 'race_route_add_end':
+                if cur is not None:
+                    routes.append(cur)
+                    cur = None
+            elif cur is not None:
+                if cmd == 'race_add_route_node' and len(toks) >= 6:
+                    x, y, z, pitch, yaw = (float(v) for v in toks[1:6])
+                    cur['nodes'].append((x, y, z, yaw, pitch))
+                elif cmd == 'race_set_route_name' and len(toks) >= 3:
+                    cur['name'] = toks[1]
+                    cur['desc'] = toks[2]
+                elif cmd == 'race_set_route_timeout' and len(toks) >= 2:
+                    cur['timeout'] = float(toks[1])
+                elif cmd == 'race_set_route_weapon_mode' and len(toks) >= 2:
+                    cur['weapon_mode'] = KTX_ROUTE_WEAPON_TOKENS.get(toks[1], toks[1])
+                elif cmd == 'race_set_route_falsestart_mode' and len(toks) >= 2:
+                    cur['falsestart'] = KTX_ROUTE_FALSESTART_TOKENS.get(toks[1], toks[1])
+    return routes
+
+
+def extract_bsp_race_routes(ents):
+    """Extract in-BSP KTX race_route_start -> race_route_marker chains (matching KTX race_route_create)."""
+    by_targetname = {}
+    for e in ents:
+        tn = (e.get('targetname') or '').strip()
+        if tn and tn not in by_targetname:
+            by_targetname[tn] = e
+    routes = []
+    for e in ents:
+        if e.get('classname') != 'race_route_start':
+            continue
+        name = (e.get('race_route_name') or '').strip()
+        desc = (e.get('race_route_description') or '').strip()
+        try:
+            timeout = float(e.get('race_route_timeout', 20) or 20)
+        except ValueError:
+            timeout = 20.0
+        try:
+            wcode = int(float(e.get('race_route_weapon_mode', 2) or 2))
+        except ValueError:
+            wcode = 0
+        try:
+            fcode = int(float(e.get('race_route_falsestart_mode', 1) or 1))
+        except ValueError:
+            fcode = 0
+        try:
+            yaw = float(e.get('race_route_start_yaw', e.get('angle', 0)) or 0)
+        except ValueError:
+            yaw = 0.0
+        chain = []
+        seen_ids = set()
+        errors = []
+        cur = e
+        while cur is not None:
+            if id(cur) in seen_ids:
+                errors.append('circular race_route_marker chain')
+                break
+            if len(chain) >= KTX_MAX_ROUTE_NODES:
+                errors.append(f'route exceeds KTX limit ({KTX_MAX_ROUTE_NODES} nodes)')
+                break
+            seen_ids.add(id(cur))
+            o = origin(cur)
+            chain.append((float(o[0]), float(o[1]), float(o[2]), yaw if len(chain) == 0 else 0.0, 0.0))
+            try:
+                rflags = int(float(cur.get('race_flags', 0) or 0))
+            except ValueError:
+                rflags = 0
+            tgt = (cur.get('target') or '').strip()
+            if (rflags & RACEFLAG_TOUCH_RACEEND) or not tgt:
+                break
+            nxt = by_targetname.get(tgt)
+            if nxt is None:
+                errors.append(f'missing target {tgt!r}')
+                break
+            try:
+                nxt_flags = int(float(nxt.get('race_flags', 0) or 0))
+            except ValueError:
+                nxt_flags = 0
+            if nxt.get('classname') != 'race_route_marker' and not (nxt_flags & RACEFLAG_TOUCH_RACEEND):
+                errors.append(f"expected race_route_marker for target {tgt!r}, found {nxt.get('classname')!r}")
+                break
+            cur = nxt
+        routes.append(dict(
+            name=name or f'bsp_route_{len(routes) + 1}',
+            desc=desc,
+            timeout=timeout,
+            weapon_mode=KTX_WEAPON_MODE_NAMES.get(wcode, str(wcode)),
+            falsestart=KTX_FALSESTART_NAMES.get(fcode, str(fcode)),
+            nodes=chain,
+            origin_coords=True,
+            source='bsp_entities',
+            parse_errors=errors,
+        ))
+    return routes
+
+
+def _load_race_routes(bsp_path, B, map_data=None, route_file=None):
+    """Discover race routes from --route-file, BSP entities, sibling <stem>.route, or companion JSON."""
+    if route_file is not None:
+        return parse_ktx_route(route_file)
+    bsp_routes = extract_bsp_race_routes(B.ents)
+    if bsp_routes:
+        return bsp_routes
+    sib = os.path.splitext(str(bsp_path))[0] + '.route'
+    if os.path.isfile(sib):
+        return parse_ktx_route(sib)
+    if map_data and isinstance(map_data.get('race_routes'), list) and map_data['race_routes']:
+        out = []
+        for idx, rt in enumerate(map_data['race_routes']):
+            out.append(dict(
+                name=rt.get('name') or f'json_route_{idx + 1}',
+                desc=rt.get('desc', ''),
+                timeout=float(rt.get('timeout', 60)),
+                weapon_mode=rt.get('weapon_mode', 'no'),
+                falsestart=rt.get('falsestart', 'no'),
+                nodes=[tuple(float(v) for v in pt) for pt in (rt.get('nodes') or [])],
+                origin_coords=False,
+                source='map_json',
+                parse_errors=[],
+            ))
+        return out
+    return []
 
 
 @njit(cache=True)
@@ -616,7 +826,96 @@ def _climb_headroom1(roots, cplane, cchild, pn, pd, x, y, z0, max_climb):
 
 
 @njit(cache=True)
-def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroom):
+def _seg_tele_status(x0, y0, z0, x1, y1, z1, tx, ty, tz, tele_mn, tele_mx, tele_dst):
+    """Classify hull-1 segment (x0,y0,z0)->(x1,y1,z1) against expanded trigger_teleport AABBs.
+    Returns 0 (clear), 1 (cleanly entered landing trigger(s) sharing one destination before any
+    other trigger), or -1 (blocked by an intervening or competing reset trigger)."""
+    n_tele = tele_mn.shape[0]
+    if n_tele == 0:
+        return 0
+    land_dst = -1
+    land_conflict = False
+    for k in range(n_tele):
+        if (tele_mn[k, 0] < tx < tele_mx[k, 0]
+                and tele_mn[k, 1] < ty < tele_mx[k, 1]
+                and tele_mn[k, 2] < tz < tele_mx[k, 2]):
+            d = tele_dst[k]
+            if land_dst == -1:
+                land_dst = d
+            elif d != land_dst:
+                land_conflict = True
+    dx = x1 - x0
+    dy = y1 - y0
+    dz = z1 - z0
+    non_land_t = 2.0
+    land_t = 2.0
+    for k in range(n_tele):
+        bx0 = tele_mn[k, 0]
+        by0 = tele_mn[k, 1]
+        bz0 = tele_mn[k, 2]
+        bx1 = tele_mx[k, 0]
+        by1 = tele_mx[k, 1]
+        bz1 = tele_mx[k, 2]
+        is_land = (not land_conflict and land_dst != -1 and tele_dst[k] == land_dst)
+        tmin = 0.0
+        tmax = 1.0
+        if abs(dx) < 1e-12:
+            if x0 <= bx0 or x0 >= bx1:
+                continue
+        else:
+            t1 = (bx0 - x0) / dx
+            t2 = (bx1 - x0) / dx
+            if t1 > t2:
+                t1, t2 = t2, t1
+            if t1 > tmin:
+                tmin = t1
+            if t2 < tmax:
+                tmax = t2
+            if tmin >= tmax:
+                continue
+        if abs(dy) < 1e-12:
+            if y0 <= by0 or y0 >= by1:
+                continue
+        else:
+            t1 = (by0 - y0) / dy
+            t2 = (by1 - y0) / dy
+            if t1 > t2:
+                t1, t2 = t2, t1
+            if t1 > tmin:
+                tmin = t1
+            if t2 < tmax:
+                tmax = t2
+            if tmin >= tmax:
+                continue
+        if abs(dz) < 1e-12:
+            if z0 <= bz0 or z0 >= bz1:
+                continue
+        else:
+            t1 = (bz0 - z0) / dz
+            t2 = (bz1 - z0) / dz
+            if t1 > t2:
+                t1, t2 = t2, t1
+            if t1 > tmin:
+                tmin = t1
+            if t2 < tmax:
+                tmax = t2
+            if tmin >= tmax:
+                continue
+        if is_land:
+            if tmin < land_t:
+                land_t = tmin
+        else:
+            if tmin < non_land_t:
+                non_land_t = tmin
+    if land_t > 1.0:
+        return -1 if non_land_t <= 1.0 else 0
+    if land_conflict or non_land_t <= land_t + 1e-6:
+        return -1
+    return 1
+
+
+@njit(cache=True)
+def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroom, tele_mn, tele_mx, tele_dst):
     """Check hull-1 ceiling & obstacle clearance for a rocket jump from (x1,y1,f1) to (x2,y2,f2).
     Tries Path A (steep vertical rise in takeoff column then clear ledge step-over) and falls back
     to Path B (6-segment ballistic parabola under GRAVITY) for outward-arcing launches under lips."""
@@ -626,7 +925,16 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
     if headroom >= (z_apex - z_start):
         if (_trace_clear1(roots, cplane, cchild, pn, pd, x1, y1, z_apex, x2, y2, z_apex)
                 and _trace_clear1(roots, cplane, cchild, pn, pd, x2, y2, z_apex, x2, y2, z_end)):
-            return True
+            st1 = _seg_tele_status(x1, y1, z_start, x1, y1, z_apex, x2, y2, z_end, tele_mn, tele_mx, tele_dst)
+            if st1 == 1:
+                return True
+            if st1 == 0:
+                st2 = _seg_tele_status(x1, y1, z_apex, x2, y2, z_apex, x2, y2, z_end, tele_mn, tele_mx, tele_dst)
+                if st2 == 1:
+                    return True
+                if st2 == 0:
+                    if _seg_tele_status(x2, y2, z_apex, x2, y2, z_end, x2, y2, z_end, tele_mn, tele_mx, tele_dst) >= 0:
+                        return True
     dz_up = z_apex - z_start
     dz_dn = z_apex - z_end
     if dz_up <= 0.0:
@@ -637,6 +945,7 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
     vz0 = GRAVITY * t_up
     px, py, pz = x1, y1, z_start
     nseg = 6
+    entered_tele = False
     for seg in range(1, nseg + 1):
         s = seg / nseg
         t = s * total_t
@@ -645,6 +954,12 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
         qz = z_start + vz0 * t - 0.5 * GRAVITY * t * t
         if not _trace_clear1(roots, cplane, cchild, pn, pd, px, py, pz, qx, qy, qz):
             return False
+        if not entered_tele:
+            st = _seg_tele_status(px, py, pz, qx, qy, qz, x2, y2, z_end, tele_mn, tele_mx, tele_dst)
+            if st < 0:
+                return False
+            if st == 1:
+                entered_tele = True
         px, py, pz = qx, qy, qz
     return True
 
@@ -653,7 +968,8 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
 def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
                           node_i, node_j, node_f, x0, y0, nx, ny,
                           col_start, col_count, col_nodes,
-                          rj_max_z, rj_max_horiz, rj_time_cost, rj_health_cost, rj_health_weight):
+                          rj_max_z, rj_max_horiz, rj_time_cost, rj_health_cost, rj_health_weight,
+                          tele_mn, tele_mx, tele_dst):
     """Build hull-1 ceiling-checked rocket-jump climb edges, keeping the minimum-cost feasible
     landing per (16 angular sectors x 8 relative 32u height bands) around each launch node."""
     N = len(node_i)
@@ -748,7 +1064,7 @@ def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
                 cost = (horiz if horiz > flight else flight) + fixed_penalty
                 if cost >= best_cost[sec, band]:
                     continue
-                if _rj_arc_clear(roots, cplane, cchild, pn, pd, ux, uy, uf, vx, vy, node_f[v], hr):
+                if _rj_arc_clear(roots, cplane, cchild, pn, pd, ux, uy, uf, vx, vy, node_f[v], hr, tele_mn, tele_mx, tele_dst):
                     best_cost[sec, band] = cost
                     best_node[sec, band] = v
                     any_found = True
@@ -913,7 +1229,7 @@ def _identify_solid(B, hx, hy, hz, nx, ny):
     return f'({round(hx)}, {round(hy)}) [{nlab} {label}]'
 
 
-def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512):
+def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512, extra_poi_nodes=()):
     """Find blind pockets on the real player-hull graph: reachable floor with one way in/out,
     no item or spawn, whose geodesic depth from the opening exceeds its physical opening width."""
     reach_set = set(int(n) for n in np.nonzero(R)[0])
@@ -933,6 +1249,9 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512):
         col_nodes[(i, j)].append(n)
 
     pois = set()
+    for n in extra_poi_nodes:
+        if n in reach_set:
+            pois.add(int(n))
 
     def mark_near(x, y, z):
         gi, gj = int((x - x0) // C), int((y - y0) // C)
@@ -1167,11 +1486,14 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC):
     return added
 
 
-def build_floor_graph(bsp_or_path):
-    """Build the 16-unit player-hull walkable floor graph and spawn reachability from a BSP29.
+def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
+    """Build the 16-unit player-hull walkable floor graph and spawn reachability from a BSP29/BSP2.
 
     Shared by profile() and downstream BSP analyzers (combatprofile.py, etc.) so movement rules
     (walk/step/jump/drop/gap/tele/pad/plat/swim) and reachable floor nodes stay identical across tools.
+    When max_gap > 128 (e.g. --mode race), adds 'momentum_gap' edges up to max_gap units.
+    When exclusive_tele is True (race mode), floor inside a trigger_teleport has only its teleport
+    edge(s) as outgoing transitions so players cannot walk or jump across a reset zone.
     """
     B = bsp_or_path if isinstance(bsp_or_path, BSP) else BSP(str(bsp_or_path))
     m0 = B.models[0]
@@ -1237,6 +1559,41 @@ def build_floor_graph(bsp_or_path):
     adj = defaultdict(list)                # n -> [(m, cost, kind)]
     drops, jumps, graded = set(), set(), set()
     D8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+    max_gap_f = float(max_gap)
+    race_gap_mode = exclusive_tele or max_gap_f > 128.0
+    if race_gap_mode:
+        # Hull-1 floor overhangs each 16u-aligned pit edge by 8u (16u total), so a pit of clear
+        # width W has center-to-center distance h_dist = W - C, i.e. (s + 1) * C == W.
+        max_s = max(0, int(math.floor(max_gap_f / C)) - 1)
+    else:
+        max_s = 8
+    # Pre-index trigger_teleport volumes and nodes for race mode so gap jumps check mid-air trigger
+    # clearance and can take off slightly before a rim trigger without altering arena-mode behavior.
+    race_tele_vols = []
+    race_tele_nodes = set()
+    if exclusive_tele:
+        _dest_pre = {
+            e.get('targetname'): origin(e)
+            for e in B.ents
+            if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
+        }
+        for _e in B.ents:
+            if _e.get('classname') != 'trigger_teleport' or model_index(_e) is None:
+                continue
+            _o = _dest_pre.get(_e.get('target'))
+            if _o is None:
+                continue
+            _d = node_near(_o[0], _o[1], _o[2])
+            if _d is None:
+                continue
+            _M = B.models[model_index(_e)]
+            race_tele_vols.append((_M, _d))
+            for _n, (_i, _j, _f) in enumerate(nodes):
+                _x, _y = cxy(_i, _j)
+                if (_M['mn'][0] - 16 < _x < _M['mx'][0] + 16
+                        and _M['mn'][1] - 16 < _y < _M['mx'][1] + 16
+                        and _M['mn'][2] - 56 < _f < _M['mx'][2]):
+                    race_tele_nodes.add(_n)
     for n, (i, j, f) in enumerate(nodes):
         x, y = cxy(i, j)
         for di, dj in D8:
@@ -1271,31 +1628,138 @@ def build_floor_graph(bsp_or_path):
                     adj[n].append((m, h, 'drop'))
                     if F[m] < f - 40:
                         drops.add(n)
-        # running gap jumps (2..8 cells) over a lower gap
+        # running gap jumps (2..8 cells <= 128u in arena mode; up to max_gap clear pit width in race mode)
+        if exclusive_tele and n in race_tele_nodes:
+            continue
         for di, dj in D8:
-            for s in range(2, 9):
-                ti, tj = i + di * s, j + dj * s
-                if C * s * math.hypot(di, dj) > 128:
+            step_h = C * math.hypot(di, dj)
+            pre_tele_runway = 0
+            if exclusive_tele and race_tele_nodes:
+                for k_pre in range(1, 4):
+                    mm_pre = floor_at(i + di * k_pre, j + dj * k_pre, f + 32)
+                    if mm_pre is not None and mm_pre in race_tele_nodes and F[mm_pre] > f - 24:
+                        pre_tele_runway = k_pre
+                        break
+            for s in range(2, max_s + 1):
+                h_dist = step_h * s
+                if race_gap_mode:
+                    if (s + 1) * step_h > max_gap_f + 1e-6:
+                        break
+                elif h_dist > max_gap_f:
                     break
-                m = floor_at(ti, tj, f + 8)
-                if m is None or F[m] < f - 64:
+                ti, tj = i + di * s, j + dj * s
+                is_momentum = h_dist > 128.0
+                rise_hi = 32 if is_momentum else 8
+                drop_lo = 256 if is_momentum else 64
+                m = floor_at(ti, tj, f + rise_hi)
+                if m is None or F[m] < f - drop_lo:
                     continue
+                lx, ly = cxy(ti, tj)
+                lf = F[m]
+                land_dests = (
+                    {
+                        dst_ for M_, dst_ in race_tele_vols
+                        if (M_['mn'][0] - 16 < lx < M_['mx'][0] + 16
+                            and M_['mn'][1] - 16 < ly < M_['mx'][1] + 16
+                            and M_['mn'][2] - 56 < lf < M_['mx'][2])
+                    }
+                    if exclusive_tele and race_tele_vols else ()
+                )
+                arc_end = lf
+                land_tie = False
+                if lf < f and exclusive_tele and race_tele_vols:
+                    # On a descending jump, the redirect pass below sends the player to the
+                    # highest trigger over the landing column; match its effective destination
+                    # and target height so earlier triggers cannot be skipped by matching a
+                    # lower floor trigger beneath an overhanging portal.
+                    upper_g = next((g for g in colof.get((ti, tj), ()) if g > lf + 0.5), None)
+                    z_lim = min(f + 56.0, upper_g) if upper_g is not None else f + 56.0
+                    over = [
+                        ((M_['mx'][2] > f, min(M_['mx'][2], f)), dst_)
+                        for M_, dst_ in race_tele_vols
+                        if (M_['mn'][0] - 16 < lx < M_['mx'][0] + 16
+                            and M_['mn'][1] - 16 < ly < M_['mx'][1] + 16
+                            and M_['mn'][2] < z_lim and M_['mx'][2] > lf)
+                    ]
+                    if over:
+                        top = max(k_ for k_, _ in over)
+                        land_dests = {dst_ for k_, dst_ in over if k_ == top}
+                        if len(land_dests) != 1:
+                            land_tie = True
+                        arc_end = top[1]
+                entered = False
                 ok = True
+                hit_block = False
+                seen_hazard = False
+                post_plain = 0
                 for t in range(1, s):
                     mi, mj = i + di * t, j + dj * t
                     px, py = cxy(mi, mj)
                     if S1(px, py, f + 24 + 24):
                         ok = False
+                        hit_block = True
                         break
-                    mm = floor_at(mi, mj, f + 8)
-                    if mm is not None and F[mm] > f - 24:
-                        ok = False         # not a gap: plain floor, walk covers it
-                        break
+                    mm = floor_at(mi, mj, f + rise_hi)
+                    is_plain = (mm is not None and F[mm] > f - 24
+                                and not (exclusive_tele and mm in race_tele_nodes))
+                    if not is_plain:
+                        if post_plain > 0:
+                            ok = False
+                            hit_block = True
+                            break
+                        seen_hazard = True
+                    elif not seen_hazard:
+                        if t >= pre_tele_runway:
+                            ok = False         # not a gap: plain floor, walk covers it
+                            hit_block = True
+                            break
+                    else:
+                        post_plain += 1
+                        if post_plain > 2:
+                            ok = False
+                            break
+                    if exclusive_tele and race_tele_vols and not entered:
+                        zf = _jump_arc_z(f, arc_end, t / s)
+                        hit_land = False
+                        for M_, _dst in race_tele_vols:
+                            if not (M_['mn'][0] - 16 < px < M_['mx'][0] + 16
+                                    and M_['mn'][1] - 16 < py < M_['mx'][1] + 16):
+                                continue
+                            if not ((M_['mn'][2] < zf + 56.0 and M_['mx'][2] > zf)
+                                    or (M_['mn'][2] < f + 56.0 and M_['mx'][2] > f and S1(px, py, zf + 24.0))):
+                                continue
+                            if _dst in land_dests:
+                                hit_land = True
+                            else:
+                                ok = False
+                                break
+                        if not ok:
+                            break
+                        if hit_land:
+                            # First trigger touched wins: accept only when every trigger at
+                            # the landing spot shares one destination (no competing reset).
+                            if len(land_dests) != 1:
+                                ok = False
+                                break
+                            entered = True
+                if land_tie or (race_gap_mode and not seen_hazard):
+                    ok = False
                 if ok:
-                    adj[n].append((m, C * s * math.hypot(di, dj) + 16, 'gap'))
-                break
+                    adj[n].append((m, h_dist + 16, 'momentum_gap' if is_momentum else 'gap'))
+                if race_gap_mode:
+                    # Keep scanning across pit floors (<= f - 24) to reach the far ledge;
+                    # when a raised reset trigger rims the far ledge, allow up to 2 extra cells
+                    # of landing runway so the jump arc can clear the trigger lip.
+                    if hit_block:
+                        break
+                    if F[m] > f - 24 and m not in race_tele_nodes and (ok or not race_tele_vols or post_plain >= 2):
+                        break
+                else:
+                    break
     # teleporters
     tele = 0
+    tele_nodes = set()
+    tele_vols = []
     dest = {e.get('targetname'): origin(e) for e in B.ents if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')}
     for e in B.ents:
         if e.get('classname') != 'trigger_teleport' or model_index(e) is None:
@@ -1308,10 +1772,67 @@ def build_floor_graph(bsp_or_path):
         d = node_near(o[0], o[1], o[2])
         if d is None:
             continue
+        tele_vols.append((M, d))
         for n, (i, j, f) in enumerate(nodes):
             x, y = cxy(i, j)
-            if M['mn'][0] - 16 <= x <= M['mx'][0] + 16 and M['mn'][1] - 16 <= y <= M['mx'][1] + 16 and M['mn'][2] - 56 <= f <= M['mx'][2]:
+            if exclusive_tele:
+                in_trig = (M['mn'][0] - 16 < x < M['mx'][0] + 16
+                           and M['mn'][1] - 16 < y < M['mx'][1] + 16
+                           and M['mn'][2] - 56 < f < M['mx'][2])
+            else:
+                in_trig = (M['mn'][0] - 16 <= x <= M['mx'][0] + 16
+                           and M['mn'][1] - 16 <= y <= M['mx'][1] + 16
+                           and M['mn'][2] - 56 <= f <= M['mx'][2])
+            if in_trig:
                 adj[n].append((d, 0, 'tele'))
+                if exclusive_tele:
+                    tele_nodes.add(n)
+    if exclusive_tele and tele_vols:
+        # First-trigger precedence on drops and descending gap jumps: an elevated
+        # trigger_teleport above a lower floor (dry or trigger-covered) intercepts the fall first.
+        for n, (i, j, f) in enumerate(nodes):
+            if n in tele_nodes or not adj[n]:
+                continue
+            new_edges = None
+            for idx_e, (m, cost, kind) in enumerate(adj[n]):
+                if kind not in ('drop', 'gap', 'momentum_gap') or F[m] >= f:
+                    if new_edges is not None:
+                        new_edges.append((m, cost, kind))
+                    continue
+                mi, mj, mf = nodes[m]
+                mx_, my_ = cxy(mi, mj)
+                upper_g = next((g for g in colof.get((mi, mj), ()) if g > mf + 0.5), None)
+                z_lim = min(f + 56.0, upper_g) if upper_g is not None else f + 56.0
+                hits = [
+                    ((M_['mx'][2] > f, min(M_['mx'][2], f)), d_)
+                    for M_, d_ in tele_vols
+                    if M_['mn'][0] - 16 < mx_ < M_['mx'][0] + 16
+                    and M_['mn'][1] - 16 < my_ < M_['mx'][1] + 16
+                    and M_['mn'][2] < z_lim and M_['mx'][2] > mf
+                ]
+                if hits:
+                    first = max(k_ for k_, _ in hits)
+                    caught_dests = {d_ for k_, d_ in hits if k_ == first}
+                    if len(caught_dests) == 1:
+                        if m in tele_nodes and {d_ for d_, _c, k_ in adj[m] if k_ == 'tele'} == caught_dests:
+                            if new_edges is not None:
+                                new_edges.append((m, cost, kind))
+                            continue
+                        if new_edges is None:
+                            new_edges = list(adj[n][:idx_e])
+                        new_edges.append((
+                            next(iter(caught_dests)),
+                            cost if kind == 'momentum_gap' else 0,
+                            'momentum_gap' if kind == 'momentum_gap' else 'tele',
+                        ))
+                    else:
+                        # Competing triggers with different destinations tied at first touch.
+                        if new_edges is None:
+                            new_edges = list(adj[n][:idx_e])
+                elif new_edges is not None:
+                    new_edges.append((m, cost, kind))
+            if new_edges is not None:
+                adj[n] = new_edges
     # push pads: simulate the launch. v3.1: trigger_push sets the velocity on EVERY frame the player
     # touches it, so a tall push volume keeps pushing to its top, and a second push volume on the way
     # (aerowalk's redirect at the top of its lift) takes over; start from standing on the pad.
@@ -1521,6 +2042,9 @@ def build_floor_graph(bsp_or_path):
                                src=len(src), dst=len(dst), blocked=False, triggered=False))
     # water swim-up edges (CONTENTS_WATER == -3)
     swim_edges = _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC)
+    if exclusive_tele and tele_nodes:
+        for n in tele_nodes:
+            adj[n] = [edge for edge in adj[n] if edge[2] == 'tele']
     # spawns
     spn = []
     for e in B.ents:
@@ -1554,7 +2078,8 @@ def build_floor_graph(bsp_or_path):
         nodes=nodes, nid=nid, colof=colof, N=N, F=F,
         cxy=cxy, floor_at=floor_at, node_near=node_near,
         adj=adj, drops=drops, jumps=jumps, graded=graded,
-        tele=tele, pads=pads, pad_specs=pad_specs, plats=plats, plat_specs=plat_specs,
+        tele=tele, tele_nodes=tele_nodes, tele_vols=tele_vols, exclusive_tele=exclusive_tele,
+        pads=pads, pad_specs=pad_specs, plats=plats, plat_specs=plat_specs,
         swim_edges=swim_edges,
         spn=spn, bfs=bfs, R=R, D8=D8,
     )
@@ -1649,18 +2174,38 @@ def build_rj_graph(G, *, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_
             col_nodes[col_cursor[ci]] = u
             col_cursor[ci] += 1
 
+    if G.get('exclusive_tele') and G.get('tele_vols'):
+        tvols = G['tele_vols']
+        tele_mn = np.array(
+            [[M_['mn'][0] - 16.0, M_['mn'][1] - 16.0, M_['mn'][2] - 32.0] for M_, _ in tvols],
+            np.float64,
+        )
+        tele_mx = np.array(
+            [[M_['mx'][0] + 16.0, M_['mx'][1] + 16.0, M_['mx'][2] + 24.0] for M_, _ in tvols],
+            np.float64,
+        )
+        tele_dst = np.array([int(d_) for _, d_ in tvols], np.int64)
+    else:
+        tele_mn = np.empty((0, 3), np.float64)
+        tele_mx = np.empty((0, 3), np.float64)
+        tele_dst = np.empty(0, np.int64)
+
     out_u, out_v, out_c = _build_rj_edges_numba(
         G['roots'], B.cplane, B.cchild, B.pn, B.pd,
         node_i, node_j, node_f, float(x0), float(y0), nx, ny,
         col_start, col_count, col_nodes,
         float(rj_max_z), float(rj_max_horiz),
         float(rj_time_cost), float(rj_health_cost), float(rj_health_weight),
+        tele_mn, tele_mx, tele_dst,
     )
 
     rj_edges = []
     rj_launch = set()
+    tele_block = G.get('tele_nodes', ()) if G.get('exclusive_tele') else ()
     for k in range(len(out_u)):
         u = int(out_u[k])
+        if u in tele_block:
+            continue
         v = int(out_v[k])
         c = float(out_c[k])
         adj_rj[u].append((v, c, 'rj'))
@@ -2567,8 +3112,18 @@ def _check_push_pads(pad_specs, json_pushes, max_xy=PAD_MISS_XY, max_z=PAD_MISS_
 def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASSAGE,
             rj=False, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_HORIZ,
             rj_time_cost=DEFAULT_RJ_TIME_COST, rj_health_cost=DEFAULT_RJ_HEALTH_COST,
-            rj_health_weight=DEFAULT_RJ_HEALTH_WEIGHT, map_json=None):
-    G = build_floor_graph(path)
+            rj_health_weight=DEFAULT_RJ_HEALTH_WEIGHT, map_json=None,
+            mode='arena', race_max_gap=DEFAULT_RACE_MAX_GAP, route_file=None):
+    if mode not in VALID_MODES:
+        raise ValueError(f'unknown --mode {mode!r} (expected one of {VALID_MODES})')
+    race_max_gap = float(race_max_gap)
+    if not math.isfinite(race_max_gap) or race_max_gap < 0.0:
+        raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
+    G = build_floor_graph(
+        path,
+        max_gap=(race_max_gap if mode == 'race' else 128.0),
+        exclusive_tele=(mode == 'race'),
+    )
     B = G['bsp']
     name = name or os.path.splitext(os.path.basename(path))[0]
     roots, roots0, root0 = G['roots'], G['roots0'], G['root0']
@@ -2578,6 +3133,41 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     adj, drops, jumps, graded = G['adj'], G['drops'], G['jumps'], G['graded']
     tele, pads, plats = G['tele'], G['pads'], G['plats']
     spn, bfs, R, D8 = G['spn'], G['bfs'], G['R'], G['D8']
+
+    map_data = _load_map_json(path, map_json=map_json)
+    race_routes_raw = _load_race_routes(path, B, map_data=map_data, route_file=route_file) if mode == 'race' else []
+    race_route_resolved = []
+    race_extra_seeds = []
+    if mode == 'race' and race_routes_raw:
+        for rt in race_routes_raw:
+            origin_coords = bool(rt.get('origin_coords', True))
+            rnodes = []
+            for nidx, pt in enumerate(rt.get('nodes') or []):
+                nlab = 'start' if nidx == 0 else ('finish' if nidx == len(rt['nodes']) - 1 else f'cp{nidx}')
+                z_test = float(pt[2]) if origin_coords else float(pt[2]) + 24.0
+                rn = node_near(float(pt[0]), float(pt[1]), z_test)
+                rnodes.append((nlab, (float(pt[0]), float(pt[1]), z_test - 24.0), rn))
+                if rn is not None:
+                    race_extra_seeds.append(rn)
+            race_route_resolved.append((rt, rnodes))
+        # Expand R from spawns + all valid race route nodes so downstream stages stay covered
+        # by narrow-passage, item, trap, and pocket checks even across unbridged chained-RJ gaps.
+        if race_extra_seeds:
+            seen_r = R.copy()
+            dq_r = deque()
+            for s_ in race_extra_seeds:
+                if not seen_r[s_]:
+                    seen_r[s_] = True
+                    dq_r.append(s_)
+            while dq_r:
+                u_ = dq_r.popleft()
+                for v_, _, _ in adj[u_]:
+                    if not seen_r[v_]:
+                        seen_r[v_] = True
+                        dq_r.append(v_)
+            R = seen_r
+            G['R'] = R
+
     rj_bundle = None
     if rj:
         rj_bundle = build_rj_graph(
@@ -2602,6 +3192,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             out.append(nid[(i + di, j + dj, k)])
             return out
         RR = bfs(_rj_tag)
+        if mode == 'race' and race_extra_seeds:
+            RR = RR | R
 
     # --- v3.1 player-hull check: the compiled map's own collision, a 32x32x56 player, not the grid
     def bfs1(start, graph):
@@ -2624,7 +3216,6 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
     items_clipped, items_notes = _check_items_solid(B, roots, roots0)
-    map_data = _load_map_json(path, map_json=map_json)
     json_pushes = map_data.get('pushes') if (map_data and isinstance(map_data.get('pushes'), list)) else None
     json_stairs = map_data.get('stairs') if (map_data and isinstance(map_data.get('stairs'), list)) else None
     json_diag_ramps = map_data.get('diag_ramps') if (map_data and isinstance(map_data.get('diag_ramps'), list)) else None
@@ -2632,9 +3223,15 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     blocked_stairs, stairs_checked = _check_stairs(G, json_stairs)
     diag_ramp_issues, diag_ramps_checked = _check_diag_ramps(G, json_diag_ramps)
     chk = dict(
+        mode=mode,
+        bsp_format=B.bsp_format,
+        race_max_gap=float(race_max_gap) if mode == 'race' else 128.0,
         spawns_off_floor=[tuple(int(v) for v in o) for o, n in sp_nodes if n is None],
         spawn_pairs_cut=[],
         trapped=[],
+        race_routes=[],
+        race_problems=[],
+        race_teleporter_issues=[],
         items_unreached=[],
         items_clipped=items_clipped,
         items_notes=items_notes,
@@ -2648,13 +3245,208 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         pockets=[],
         min_passage=float(min_passage),
     )
-    if reach_of:
-        back_of = {n: bfs1(n, rev) for n in reach_of}  # every spot from which that spawn can be reached
-        main = max(reach_of, key=lambda n: (reach_of[n] & back_of[n]).sum())   # spawn in the biggest two-way area
-        back = back_of[main]
-        for o, n in sp_nodes:
-            if n is not None and not (reach_of[main][n] and back[n]):
-                chk['spawn_pairs_cut'].append(tuple(int(v) for v in o))
+    extra_poi_nodes = set()
+    if mode == 'race':
+        adj_walk = {n: [(m, c, k) for m, c, k in adj[n] if k != 'momentum_gap'] for n in range(N)}
+        adj_rj_check = rj_bundle['adjacency_rj'] if rj_bundle is not None else None
+        live_goals = set()
+        if len(race_route_resolved) > KTX_MAX_ROUTES:
+            chk['race_problems'].append(
+                f'too many race routes: {len(race_route_resolved)} (KTX limit is {KTX_MAX_ROUTES})'
+            )
+        for rt, rnodes in race_route_resolved:
+            rname = rt.get('name') or 'unnamed'
+            for perr in rt.get('parse_errors') or []:
+                chk['race_problems'].append(f'route {rname!r}: {perr}')
+            if len(rnodes) < 2:
+                chk['race_problems'].append(f'route {rname!r}: needs at least 2 nodes (start and finish), got {len(rnodes)}')
+            elif len(rnodes) > KTX_MAX_ROUTE_NODES:
+                chk['race_problems'].append(f'route {rname!r}: {len(rnodes)} nodes exceeds KTX limit ({KTX_MAX_ROUTE_NODES})')
+            for nlab, pt, rn in rnodes:
+                if rn is None:
+                    chk['race_problems'].append(
+                        f'route {rname!r} {nlab} at ({pt[0]:g}, {pt[1]:g}, {pt[2]:g}): not standing on walkable floor'
+                    )
+                else:
+                    extra_poi_nodes.add(rn)
+            segs = []
+            for k in range(len(rnodes) - 1):
+                src_lab, src_pt, src_n = rnodes[k]
+                dst_lab, dst_pt, dst_n = rnodes[k + 1]
+                straight = math.hypot(dst_pt[0] - src_pt[0], dst_pt[1] - src_pt[1])
+                dz_seg = dst_pt[2] - src_pt[2]
+                via = 'unreached'
+                dist_u = None
+                if src_n is not None and dst_n is not None:
+                    dw, _ = _dijkstra(adj_walk, src_n)
+                    if dst_n in dw:
+                        via = 'walk'
+                        dist_u = float(dw[dst_n])
+                    else:
+                        dr, _ = _dijkstra(adj, src_n)
+                        if dst_n in dr:
+                            via = 'momentum-gap'
+                            dist_u = float(dr[dst_n])
+                        elif adj_rj_check is not None:
+                            drj, _ = _dijkstra(adj_rj_check, src_n)
+                            if dst_n in drj:
+                                via = 'rj'
+                                dist_u = float(drj[dst_n])
+                if via == 'unreached':
+                    chk['race_problems'].append(
+                        f'route {rname!r} segment {src_lab}->{dst_lab} unreachable '
+                        f'(max_gap={race_max_gap:g}u, rj={"on" if rj else "off"}, '
+                        f'straight {straight:.0f}u, dz={dz_seg:+.0f}u)'
+                    )
+                    if src_n is not None:
+                        live_goals.add(src_n)
+                segs.append(dict(
+                    src=src_lab, dst=dst_lab, via=via,
+                    straight=round(straight), dz=round(dz_seg),
+                    dist=round(dist_u) if dist_u is not None else None,
+                    walk_s=round(dist_u / WALK_SPEED, 1) if dist_u is not None else None,
+                    bhop_s=round(dist_u / RACE_BHOP_SPEED, 1) if dist_u is not None else None,
+                ))
+            if rnodes and rnodes[-1][2] is not None:
+                live_goals.add(rnodes[-1][2])
+            chk['race_routes'].append(dict(
+                name=rname, desc=rt.get('desc', ''), source=rt.get('source', ''),
+                nodes=len(rnodes), weapon_mode=rt.get('weapon_mode', 'no'),
+                falsestart=rt.get('falsestart', 'no'), timeout=rt.get('timeout', 60),
+                segments=segs,
+            ))
+
+        # Directed-liveness trap check: any reachable floor that can reach neither a finish
+        # node (or stage-exit before an unbridged segment) nor a reset teleporter leading there.
+        rev_live = rev
+        if adj_rj_check is not None:
+            rev_live = defaultdict(list)
+            for u_ in range(N):
+                for v_, _, _ in adj_rj_check[u_]:
+                    rev_live[v_].append(u_)
+        if live_goals:
+            live = np.zeros(N, bool)
+            dq_l = deque()
+            for g_ in live_goals:
+                if not live[g_]:
+                    live[g_] = True
+                    dq_l.append(g_)
+            while dq_l:
+                u_ = dq_l.popleft()
+                for prev_ in rev_live.get(u_, ()):
+                    if not live[prev_]:
+                        live[prev_] = True
+                        dq_l.append(prev_)
+        elif reach_of:
+            back_of = {n: bfs1(n, rev_live) for n in reach_of}
+            main = max(reach_of, key=lambda n: (reach_of[n] & back_of[n]).sum())
+            live = back_of[main]
+        else:
+            live = np.ones(N, bool)
+
+        # Validate all trigger_teleport entities (reset zones / finish teleporters)
+        dest_map = {
+            e.get('targetname'): origin(e)
+            for e in B.ents
+            if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
+        }
+        reach_mask = (R | RR) if rj else R
+        reach_indices = [int(n_) for n_ in np.nonzero(reach_mask)[0]]
+        reach_pts = [(cxy(nodes[n_][0], nodes[n_][1]), float(nodes[n_][2])) for n_ in reach_indices]
+        max_fall_horiz = max(race_max_gap, 128.0)
+
+        def _tele_model_reachable(M_):
+            mnx, mny, mnz = float(M_['mn'][0]), float(M_['mn'][1]), float(M_['mn'][2])
+            mxx, mxy, mxz = float(M_['mx'][0]), float(M_['mx'][1]), float(M_['mx'][2])
+            # 1) Fast path: reachable walkable floor node standing directly inside trigger volume.
+            for (nx_, ny_), nf in reach_pts:
+                if mnx - 16 < nx_ < mxx + 16 and mny - 16 < ny_ < mxy + 16 and mnz - 56 < nf < mxz:
+                    return True
+            # 2) Fall / jump-in path: player steps, falls, or jumps from reachable floor into
+            #    the trigger volume (covers lava/slime pits and mid-air catch triggers).
+            cx_, cy_ = 0.5 * (mnx + mxx), 0.5 * (mny + mxy)
+            ix0, ix1 = (mnx + 17.0, mxx - 17.0) if (mxx - mnx) > 34.0 else (cx_, cx_)
+            iy0, iy1 = (mny + 17.0, mxy - 17.0) if (mxy - mny) > 34.0 else (cy_, cy_)
+            cands = []
+            lim2 = (max_fall_horiz + 32.0) ** 2
+            for (nx_, ny_), nf in reach_pts:
+                if nf + JUMP + 56.0 <= mnz:
+                    continue
+                dx_ = 0.0 if mnx <= nx_ <= mxx else (mnx - nx_ if nx_ < mnx else nx_ - mxx)
+                dy_ = 0.0 if mny <= ny_ <= mxy else (mny - ny_ if ny_ < mny else ny_ - mxy)
+                d2 = dx_ * dx_ + dy_ * dy_
+                if d2 <= lim2:
+                    cands.append((d2, nx_, ny_, nf))
+            cands.sort()
+            for _d2, nx_, ny_, nf in cands[:256]:
+                z_start = nf + 24.5
+                tx_in = min(max(nx_, ix0), ix1)
+                ty_in = min(max(ny_, iy0), iy1)
+                tx_cl = min(max(nx_, mnx), mxx)
+                ty_cl = min(max(ny_, mny), mxy)
+                targets = [(tx_in, ty_in)]
+                if (tx_cl, ty_cl) != (tx_in, ty_in):
+                    targets.append((tx_cl, ty_cl))
+                if (cx_, cy_) not in targets:
+                    targets.append((cx_, cy_))
+                for tx, ty in targets:
+                    if math.hypot(tx - nx_, ty - ny_) > max_fall_horiz + 16.0:
+                        continue
+                    if mnz - 32.0 < z_start < mxz + 24.0:
+                        if _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, z_start, tx, ty, z_start):
+                            return True
+                    elif z_start >= mxz + 24.0:
+                        z_enter = mxz + 23.5
+                        if (_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, z_start, tx, ty, z_start)
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, tx, ty, z_start, tx, ty, z_enter)):
+                            return True
+                    else:
+                        z_enter = mnz - 31.5
+                        if (z_enter <= nf + 24.0 + JUMP
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, z_start, nx_, ny_, z_enter)
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, z_enter, tx, ty, z_enter)):
+                            return True
+            return False
+
+        tele_idx = 0
+        for e in B.ents:
+            if e.get('classname') != 'trigger_teleport' or model_index(e) is None:
+                continue
+            tgt_name = e.get('target', '')
+            o = dest_map.get(tgt_name)
+            M = B.models[model_index(e)]
+            src_reach = _tele_model_reachable(M)
+            if o is None:
+                chk['race_teleporter_issues'].append(
+                    f'trigger_teleport #{tele_idx} (target={tgt_name!r}): missing destination entity'
+                )
+            else:
+                dn = node_near(o[0], o[1], o[2])
+                if dn is None:
+                    chk['race_teleporter_issues'].append(
+                        f'trigger_teleport #{tele_idx} (target={tgt_name!r}): destination ({o[0]:g}, {o[1]:g}, {o[2]:g}) not on walkable floor'
+                    )
+                else:
+                    extra_poi_nodes.add(dn)
+                    if live_goals and not live[dn]:
+                        chk['race_teleporter_issues'].append(
+                            f'trigger_teleport #{tele_idx} (target={tgt_name!r}): destination ({o[0]:g}, {o[1]:g}, {o[2]:g}) cannot reach course finish'
+                        )
+            if not src_reach:
+                chk['race_teleporter_issues'].append(
+                    f'trigger_teleport #{tele_idx} (target={tgt_name!r}): source trigger is unreachable from the course'
+                )
+            tele_idx += 1
+
+        back = live
+    if reach_of or (mode == 'race' and np.any(R)):
+        if mode != 'race':
+            back_of = {n: bfs1(n, rev) for n in reach_of}  # every spot from which that spawn can be reached
+            main = max(reach_of, key=lambda n: (reach_of[n] & back_of[n]).sum())   # spawn in the biggest two-way area
+            back = back_of[main]
+            for o, n in sp_nodes:
+                if n is not None and not (reach_of[main][n] and back[n]):
+                    chk['spawn_pairs_cut'].append(tuple(int(v) for v in o))
         trapped = [n for n in np.nonzero(R & ~back)[0]]
         seen_t = set()
         tset = {(nodes[n][0], nodes[n][1], round(F[n])): n for n in trapped}
@@ -2749,7 +3541,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             chk['narrow_passages'].sort(key=lambda c_: (c_['spare'], c_['x'], c_['y'], c_['z']))
 
         # Blind pockets on real player hull (catches angled/prism-sealed dead-end halls too)
-        chk['pockets'] = _bsp_pockets(B, nodes, R, adj, x0, y0)
+        chk['pockets'] = _bsp_pockets(B, nodes, R, adj, x0, y0, extra_poi_nodes=extra_poi_nodes)
 
     # --- metrics on reachable floor
     reach = np.nonzero(R)[0]
@@ -2885,7 +3677,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     srt = np.sort(FR)                          # dominant level: most floor within any 48-unit height window
     dom = max(np.searchsorted(srt, h + 48, 'right') - k for k, h in enumerate(srt[::max(1, len(srt) // 400)]) for k in [np.searchsorted(srt, h, 'left')])
     res = dict(
-        map=name, spawns=len(spn),
+        map=name, bsp_format=B.bsp_format, spawns=len(spn),
         floor_area_k=round(A / 1000), footprint_k=round(foot / 1000),
         stacking=round(A / foot, 2), stacked_share=round(stacked / foot, 2),
         height_span=round(span), height_full=round(float(FR.max() - FR.min())),
@@ -3052,20 +3844,52 @@ def check_report(res):
     """Connectivity, traps, narrow passages, and blind pockets on the compiled map's player hull
     (32 wide, 56 tall). The grid checker (check.py) treats the player as one 16-unit cell and cannot
     see angled brushes or a ceiling that catches a player half on a step; this can. Walk 18, jump 44,
-    gaps, drops, teleporters and pads; no rocket jumps."""
+    gaps, drops, teleporters and pads; no rocket jumps (or --mode race directed course checks)."""
     c = res['_check']
     bad = False
     mp = c.get('min_passage', DEFAULT_MIN_PASSAGE)
-    print(f"player-hull check of {res['map']} (real collision, 32x32x56 player, no rocket jumps):")
+    mode = c.get('mode', 'arena')
+    bsp_fmt = (c.get('bsp_format') or res.get('bsp_format') or 'bsp29').upper()
+    if mode == 'race':
+        mg = c.get('race_max_gap', DEFAULT_RACE_MAX_GAP)
+        print(f"player-hull race check of {res['map']} ({bsp_fmt}, 32x32x56 player, max gap {mg:g}u):")
+    else:
+        print(f"player-hull check of {res['map']} (real collision, 32x32x56 player, no rocket jumps):")
     for o in c['spawns_off_floor']:
         bad = True
         print(f'   SPAWN {o} is not standing on reachable floor')
-    for o in c['spawn_pairs_cut']:
-        bad = True
-        print(f'   SPAWN {o} is cut off: it cannot reach the main area, or the main area cannot reach it')
+    if mode == 'race':
+        rroutes = c.get('race_routes', [])
+        if rroutes:
+            for rr in rroutes:
+                src_tag = f", source={rr['source']}" if rr.get('source') else ''
+                print(f"   ROUTE {rr['name']!r}: {rr['nodes']} nodes "
+                      f"(weapon={rr['weapon_mode']}, falsestart={rr['falsestart']}, timeout={rr['timeout']:g}s{src_tag})")
+                for seg in rr['segments']:
+                    if seg['dist'] is not None:
+                        print(f"     {seg['src']} -> {seg['dst']}: {seg['via']} "
+                              f"({seg['dist']}u; ~{seg['walk_s']}s @320 / ~{seg['bhop_s']}s @550, dz={seg['dz']:+g})")
+                    else:
+                        print(f"     {seg['src']} -> {seg['dst']}: UNREACHED "
+                              f"(straight {seg['straight']}u, dz={seg['dz']:+g})")
+        else:
+            print('   note: no race routes found (add race_route_start/marker entities, sibling <map>.route, or JSON race_routes)')
+        for rp in c.get('race_problems', []):
+            bad = True
+            print(f'   RACE ROUTE: {rp}')
+        for rt_err in c.get('race_teleporter_issues', []):
+            bad = True
+            print(f'   RACE TELEPORTER: {rt_err}')
+    else:
+        for o in c['spawn_pairs_cut']:
+            bad = True
+            print(f'   SPAWN {o} is cut off: it cannot reach the main area, or the main area cannot reach it')
     for area, x, y, zlo, zhi in c['trapped']:
         bad = True
-        print(f'   TRAP: {area} sq units of floor near ({x}, {y}) at z {zlo}..{zhi}: you can get in but not back out')
+        if mode == 'race' and c.get('race_routes'):
+            print(f'   TRAP: {area} sq units of floor near ({x}, {y}) at z {zlo}..{zhi}: no path to course finish or reset teleporter')
+        else:
+            print(f'   TRAP: {area} sq units of floor near ({x}, {y}) at z {zlo}..{zhi}: you can get in but not back out')
     for np_ in c.get('narrow_passages', []):
         bad = True
         print(f"   NARROW PASSAGE (< {mp:g}): {np_['effective_width']:g}u eff / {np_['physical_width']:g}u gap "
@@ -3131,7 +3955,10 @@ def check_report(res):
         if c.get('diag_ramps_checked'):
             extras.append('diag ramps continuous')
         suffix = ('; ' + '; '.join(extras)) if extras else ''
-        print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
+        if mode == 'race':
+            print(f'   race course checks clear; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
+        else:
+            print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
 
 
 def rj_report(res):
@@ -3223,6 +4050,9 @@ if __name__ == '__main__':
     pd_ = args[args.index('--png-dir') + 1] if '--png-dir' in args else None
     mp = float(args[args.index('--min-passage') + 1]) if '--min-passage' in args else DEFAULT_MIN_PASSAGE
     ref = args[args.index('--ref') + 1] if '--ref' in args else 'duel'
+    mode = args[args.index('--mode') + 1] if '--mode' in args else 'arena'
+    race_max_gap = float(args[args.index('--race-max-gap') + 1]) if '--race-max-gap' in args else DEFAULT_RACE_MAX_GAP
+    route_file = args[args.index('--route-file') + 1] if '--route-file' in args else None
     use_rj = '--rj' in args
     rj_max_z = float(args[args.index('--rj-max-z') + 1]) if '--rj-max-z' in args else DEFAULT_RJ_MAX_Z
     rj_max_horiz = float(args[args.index('--rj-max-horiz') + 1]) if '--rj-max-horiz' in args else DEFAULT_RJ_MAX_HORIZ
@@ -3234,6 +4064,10 @@ if __name__ == '__main__':
         print('error: --map-json cannot be used with multiple .bsp files '
               '(omit --map-json to auto-load each sibling <stem>.json)', file=sys.stderr)
         sys.exit(2)
+    if route_file is not None and len(paths) > 1:
+        print('error: --route-file cannot be used with multiple .bsp files '
+              '(omit --route-file to auto-load each sibling <stem>.route)', file=sys.stderr)
+        sys.exit(2)
     allres = []
     for p in paths:
         nm = os.path.splitext(os.path.basename(p))[0]
@@ -3242,7 +4076,7 @@ if __name__ == '__main__':
             rj_max_z=rj_max_z, rj_max_horiz=rj_max_horiz,
             rj_time_cost=rj_time_cost,
             rj_health_cost=rj_health_cost, rj_health_weight=rj_health_weight,
-            map_json=mj,
+            map_json=mj, mode=mode, race_max_gap=race_max_gap, route_file=route_file,
         )
         if pd_:
             os.makedirs(pd_, exist_ok=True)
