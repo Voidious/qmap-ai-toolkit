@@ -546,6 +546,38 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertEqual(check_call[:2], ['qmap', 'check.py'])
             self.assertEqual(vp_call[:2], ['qmap', 'vprofile.py'])
 
+    def test_q2_relative_q2_path_preserves_custom_wal_json_light_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp)
+            tpl = root / 'template'
+            for fname in ('_core.py', '_layout.py', '_itemh.py', '_items.py', '_out.py'):
+                (tpl / fname).write_bytes((REPO_ROOT / 'template' / fname).read_bytes())
+            tex_dir = root / 'assets' / 'textures' / 'bktex'
+            tex_dir.mkdir(parents=True)
+            (tex_dir / 'bk_wlamp.wal_json').write_text(
+                json.dumps({'contents': 'SOLID', 'flags': ['LIGHT'], 'value': 555}) + '\n',
+                encoding='utf-8',
+            )
+            res = self._run_build(
+                root,
+                [],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'Q2_PATH': 'assets',
+                },
+            )
+            self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
+            map_text = (tpl / 'mymap_b1.map').read_text(encoding='utf-8')
+            wlamp_lines = [ln for ln in map_text.splitlines() if 'bktex/bk_wlamp ' in ln]
+            self.assertTrue(wlamp_lines, 'Expected bktex/bk_wlamp decorative faces in generated Q2 .map')
+            for ln in wlamp_lines:
+                self.assertTrue(
+                    ln.endswith(' 134217792 1 555'),
+                    f'Relative Q2_PATH lost custom bk_wlamp value=555: {ln!r}',
+                )
+
 
 if __name__ == '__main__':
     unittest.main()

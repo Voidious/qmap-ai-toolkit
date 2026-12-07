@@ -15,6 +15,13 @@ esac
 
 if [ "$GAME" = "q2" ]; then
     T=${ERICW_Q2:-${ERICW:?set ERICW_Q2 or ERICW to your ericw-tools build dir (with qbsp/ vis/ light/)}}
+    if [ -n "${Q2_PATH:-}" ]; then
+        case "$Q2_PATH" in
+            /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+            *) Q2_PATH=$(cd "$ORIG_DIR" && cd "$Q2_PATH" && pwd) ;;
+        esac
+        export Q2_PATH
+    fi
 else
     T=${ERICW:?set ERICW to your ericw-tools build dir (with qbsp/ vis/ light/)}
 fi
@@ -50,10 +57,7 @@ if [ "$GAME" = "q2" ]; then
         exit 1
     }
     if [ -n "${Q2_PATH:-}" ]; then
-        case "$Q2_PATH" in
-            /*|[A-Za-z]:/*|[A-Za-z]:\\*) Q2_SEARCH_PATH="$Q2_PATH" ;;
-            *) Q2_SEARCH_PATH=$(cd "$ORIG_DIR" && cd "$Q2_PATH" && pwd) ;;
-        esac
+        Q2_SEARCH_PATH="$Q2_PATH"
     elif [ ! -d "$MAP_DIR/textures" ] && [ -d "$MAP_DIR/../textures" ]; then
         Q2_SEARCH_PATH=".."
     else
