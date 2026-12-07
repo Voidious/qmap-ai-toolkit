@@ -860,6 +860,39 @@ class TestCheckRaceMode(unittest.TestCase):
         self.assertEqual(res_ov['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
         self.assertEqual(res_ov['traps'], [])
 
+    def test_reset_curtain_in_front_of_overhanging_portal_blocks_jump(self):
+        from test_checks import MiniGrid
+        # 192u pit (0..192): pit-floor reset, floor-to-ceiling reset curtain sharing the same
+        # destination, and an overhanging portal over the last 64u. Covers thin curtain, wide
+        # curtain, portal hanging below deck height, and a raised pit-floor reset before a curtain.
+        cases = [
+            ('thin_curtain', 48, (80, 96), (128, 72), 'unreached'),
+            ('wide_curtain', 48, (64, 112), (128, 72), 'unreached'),
+            ('below_deck_curtain', 48, (80, 96), (64, 48), 'unreached'),
+            ('raised_floor_pre_curtain', 96, (112, 128), (128, 72), 'unreached'),
+            ('no_curtain', 48, None, (128, 72), 'momentum-gap'),
+            ('below_deck_no_curtain', 48, None, (64, 48), 'momentum-gap'),
+        ]
+        for label, pit_h, curtain_x, (portal_z, portal_h), expected_via in cases:
+            g = MiniGrid(xmin=-512, xmax=1024, ymin=-256, ymax=256, bot=-128, top=448)
+            g.carve((-384, -128, 0, 128), 128, 384)
+            g.carve((0, -128, 192, 128), 0, 384)
+            g.carve((192, -128, 256, 128), 128, 384)
+            g.carve((512, -128, 896, 128), 128, 384)
+            g.teleports.append(((0, -128, 192, 128), 0, -256, 0, 128, 0))
+            g.teleports.append(((128, -128, 256, 128), portal_z, 576, 0, 128, 0))
+            meta = {'0': {'height': pit_h, 'race_flags': 1, 'kind': 'reset'}, '1': {'height': portal_h}}
+            if curtain_x is not None:
+                g.teleports.append(((curtain_x[0], -128, curtain_x[1], 128), 0, -256, 0, 128, 0))
+                meta['2'] = {'height': 384, 'race_flags': 1, 'kind': 'reset'}
+            g.spawns = [(-256, 0, 128, 0, 's1')]
+            d = g.to_dict()
+            d['mode'] = 'race'
+            d['tele_meta'] = meta
+            d['race_routes'] = [dict(name=label, nodes=[[-256, 0, 128, 0, 0], [768, 0, 128, 0, 0]])]
+            res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
+            self.assertEqual(res['race_routes'][0]['segments'][0]['via'], expected_via, label)
+
     def test_two_trigger_overhanging_portal_is_reachable(self):
         from test_checks import MiniGrid
         # 192u pit (0..192) with two separate portal triggers sharing the same destination:
@@ -1826,6 +1859,50 @@ class TestVprofileRaceMode(unittest.TestCase):
             chk_ov = res_ov['_check']
             self.assertEqual(chk_ov['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
             self.assertEqual(chk_ov['trapped'], [])
+
+    def test_reset_curtain_in_front_of_overhanging_portal_blocks_jump_in_vprofile(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 192u pit (384..576): pit-floor reset, floor-to-ceiling reset curtain sharing the
+            # same destination, and an overhanging portal over the last 64u (512..640).
+            cases = [
+                ('thin_curtain', 48.0, (464.0, 480.0), (128.0, 200.0), True),
+                ('wide_curtain', 48.0, (448.0, 496.0), (128.0, 200.0), True),
+                ('below_deck_curtain', 48.0, (464.0, 480.0), (64.0, 112.0), True),
+                ('raised_floor_pre_curtain', 96.0, (496.0, 512.0), (128.0, 200.0), True),
+                ('no_curtain', 48.0, None, (128.0, 200.0), False),
+                ('below_deck_no_curtain', 48.0, None, (64.0, 112.0), False),
+            ]
+            for label, pit_h, curtain_x, (pz0, pz1), blocked in cases:
+                p = pathlib.Path(td) / f'{label}.bsp'
+                reset = dict(target='reset_start', dest=(128.0, 128.0, 152.0), race_flags=1)
+                teleports = [
+                    dict(reset, box=(384.0, 0.0, 0.0, 576.0, 256.0, pit_h)),
+                    dict(box=(512.0, 0.0, pz0, 640.0, 256.0, pz1), target='to_finish', dest=(960.0, 128.0, 152.0)),
+                ]
+                if curtain_x is not None:
+                    teleports.append(dict(reset, box=(curtain_x[0], 0.0, 0.0, curtain_x[1], 256.0, 384.0)))
+                _write_synthetic_bsp(
+                    p, bsp_format='bsp29',
+                    room=(0.0, 0.0, 0.0, 1280.0, 256.0, 384.0),
+                    world_boxes=[
+                        (0.0, 0.0, 0.0, 384.0, 256.0, 128.0),
+                        (576.0, 0.0, 0.0, 640.0, 256.0, 128.0),
+                        (640.0, 0.0, 0.0, 896.0, 256.0, 384.0),
+                        (896.0, 0.0, 0.0, 1280.0, 256.0, 128.0),
+                    ],
+                    spawns=[(96.0, 128.0, 152.0)],
+                    teleports=teleports,
+                    extra_ents=[
+                        dict(classname='race_route_start', origin='128 128 152', race_route_name=label, target='fin'),
+                        dict(classname='race_route_marker', origin='1152 128 152', targetname='fin'),
+                    ],
+                )
+                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+                via = res['_check']['race_routes'][0]['segments'][0]['via']
+                if blocked:
+                    self.assertEqual(via, 'unreached', label)
+                else:
+                    self.assertIn(via, ('walk', 'momentum-gap'), label)
 
     def test_two_trigger_overhanging_portal_in_vprofile_and_rj(self):
         with tempfile.TemporaryDirectory() as td:

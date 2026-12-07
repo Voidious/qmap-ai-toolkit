@@ -1297,6 +1297,25 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 dst_ for _tidx, tz0_, tz1_, dst_ in TELE_BY_COL.get((p, q), ())
                                 if tz0_ < a + HEAD and tz1_ > a
                             }
+                            arc_end = a
+                            if a < z:
+                                # On a descending jump, _race_neigh_weighted() redirects to the
+                                # highest trigger over the landing column; match its effective
+                                # destination and target height so earlier triggers cannot be
+                                # skipped by matching a lower floor trigger beneath a portal.
+                                m_hi = next((b_ for a_, b_ in AIR[p][q] if a_ == a), z + HEAD)
+                                z_lim = min(z + HEAD, m_hi)
+                                over = [
+                                    ((tz1_ > z, min(tz1_, z)), dst_)
+                                    for _tidx, tz0_, tz1_, dst_ in TELE_BY_COL.get((p, q), ())
+                                    if tz0_ < z_lim and tz1_ > a
+                                ]
+                                if over:
+                                    top = max(k_ for k_, _ in over)
+                                    land_dests = {dst_ for k_, dst_ in over if k_ == top}
+                                    if len(land_dests) != 1:
+                                        continue
+                                    arc_end = top[1]
                             hit_tele = False
                             for k in range(1, dist):
                                 mi, mj = i + k * di, j + k * dj
@@ -1304,7 +1323,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 if not tvols:
                                     continue
                                 air_lo, air_hi = mid_air[k - 1]
-                                zf = _jump_arc_z(z, a, k / dist)
+                                zf = _jump_arc_z(z, arc_end, k / dist)
                                 hit_land = False
                                 for _tidx, tz0, tz1, _dst in tvols:
                                     if tz0 >= air_hi or tz1 <= air_lo:

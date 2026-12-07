@@ -1665,6 +1665,28 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                     }
                     if exclusive_tele and race_tele_vols else ()
                 )
+                arc_end = lf
+                land_tie = False
+                if lf < f and exclusive_tele and race_tele_vols:
+                    # On a descending jump, the redirect pass below sends the player to the
+                    # highest trigger over the landing column; match its effective destination
+                    # and target height so earlier triggers cannot be skipped by matching a
+                    # lower floor trigger beneath an overhanging portal.
+                    upper_g = next((g for g in colof.get((ti, tj), ()) if g > lf + 0.5), None)
+                    z_lim = min(f + 56.0, upper_g) if upper_g is not None else f + 56.0
+                    over = [
+                        ((M_['mx'][2] > f, min(M_['mx'][2], f)), dst_)
+                        for M_, dst_ in race_tele_vols
+                        if (M_['mn'][0] - 16 < lx < M_['mx'][0] + 16
+                            and M_['mn'][1] - 16 < ly < M_['mx'][1] + 16
+                            and M_['mn'][2] < z_lim and M_['mx'][2] > lf)
+                    ]
+                    if over:
+                        top = max(k_ for k_, _ in over)
+                        land_dests = {dst_ for k_, dst_ in over if k_ == top}
+                        if len(land_dests) != 1:
+                            land_tie = True
+                        arc_end = top[1]
                 entered = False
                 ok = True
                 hit_block = False
@@ -1697,7 +1719,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                             ok = False
                             break
                     if exclusive_tele and race_tele_vols and not entered:
-                        zf = _jump_arc_z(f, F[m], t / s)
+                        zf = _jump_arc_z(f, arc_end, t / s)
                         hit_land = False
                         for M_, _dst in race_tele_vols:
                             if not (M_['mn'][0] - 16 < px < M_['mx'][0] + 16
@@ -1720,7 +1742,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                                 ok = False
                                 break
                             entered = True
-                if race_gap_mode and not seen_hazard:
+                if land_tie or (race_gap_mode and not seen_hazard):
                     ok = False
                 if ok:
                     adj[n].append((m, h_dist + 16, 'momentum_gap' if is_momentum else 'gap'))
