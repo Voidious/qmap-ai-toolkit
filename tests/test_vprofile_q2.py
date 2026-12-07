@@ -298,6 +298,25 @@ class TestVprofileQ2(unittest.TestCase):
                                       submodels=[[_solid(x0, 64, 0, x0 + 32, 96, 16)]])
                     self.assertEqual(vprofile.build_floor_graph(str(p))['pad_specs'][0]['status'], 'landed')
 
+    def test_q2_high_placed_item_drops_to_floor(self):
+        # Q2 items >128u above a floor keep falling under MOVETYPE_TOSS and land normally.
+        brushes = _room_shell(0, 0, 0, 384, 256, 320) + [
+            _solid(192, 0, 0, 384, 96, 320),     # south wall of dead-end pocket
+            _solid(192, 160, 0, 384, 256, 320),  # north wall of dead-end pocket (opening y=96..160)
+        ]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '96 128 24'},
+            {'classname': 'item_armor_body', 'origin': '96 64 216'},
+            {'classname': 'ammo_rockets', 'origin': '304 128 216'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_q2_bsp(td, 'high_items.bsp', brushes, ents)
+            chk = vprofile.profile(str(p), map_json=False)['_check']
+            self.assertEqual(chk['items_clipped'], [])
+            self.assertEqual(chk['items_unreached'], [])
+            self.assertEqual(chk['pockets'], [])
+
     def test_q2_centered_pickup_box_and_unreachable_items(self):
         # Main room x in [0, 256], y in [0, 256], z in [0, 128];
         # sealed unreachable closet x in [272, 384], y in [0, 128], z in [0, 128];

@@ -1294,7 +1294,12 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512):
         elif _is_item_classname(cl, game):
             o = origin(e)
             ox, oy = _item_center_xy(cl, o, game)
-            mark_near(ox, oy, _item_hull1_z(cl, o, game) - hull_z)
+            iz = _item_hull1_z(cl, o, game)
+            if getattr(B, 'is_q2', False):
+                drop = _q2_item_drop_trace(B, ox, oy, float(o[2]))
+                if not drop.startsolid and drop.fraction < 1.0:
+                    iz += drop.endpos[2] - float(o[2])
+            mark_near(ox, oy, iz - hull_z)
 
     def build_strips(axis):
         by_pos = defaultdict(list)
@@ -2437,12 +2442,25 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
     )
 
 
+def _q2_item_drop_trace(B, cx, cy, oz):
+    """Trace a Q2 pickup box downward to its resting height under droptofloor + MOVETYPE_TOSS."""
+    end_z = min(oz - 128.0, float(B.models[0]['mn'][2]) - 64.0)
+    return B.tracer.box_trace(
+        (cx, cy, oz),
+        (cx, cy, end_z),
+        box=B.game.pickup_box,
+        mask=trace.MASK_SOLID,
+    )
+
+
 def _check_items_solid_q2(B):
     """Test every Q2 pickup entity against compiled BSP38 using the centered Q2 pickup box.
 
-    Matches q2pro `droptofloor()` (`src/game/g_items.c:866-885`): sweeps `game.pickup_box`
-    (`-15..-15..-15` to `15..15..15`, centered with zero corner shift) down 128u against
-    `MASK_SOLID`. Starting in solid (`startsolid`) causes Q2 to `G_FreeEdict` the item.
+    Matches q2pro `droptofloor()` (`src/game/g_items.c:866-885`) plus `MOVETYPE_TOSS`
+    settling: sweeps `game.pickup_box` (`-15..-15..-15` to `15..15..15`, centered with
+    zero corner shift) downward against `MASK_SOLID` to below world bounds. Starting in
+    solid (`startsolid`) causes Q2 to `G_FreeEdict` the item; items >128u above a floor
+    continue falling under `MOVETYPE_TOSS` and land normally.
     """
     game = B.game
     pbox = game.pickup_box
@@ -2458,12 +2476,7 @@ def _check_items_solid_q2(B):
         o = origin(e)
         cx, cy = _item_center_xy(cl, o, game)
         oz = float(o[2])
-        res = tr_inst.box_trace(
-            (cx, cy, oz),
-            (cx, cy, oz - 128.0),
-            box=pbox,
-            mask=trace.MASK_SOLID,
-        )
+        res = _q2_item_drop_trace(B, cx, cy, oz)
         start_solid = bool(res.startsolid)
         no_floor = (not start_solid) and (res.fraction >= 1.0)
         floor_z = (res.endpos[2] + pbox.mins[2]) if (not start_solid and res.fraction < 1.0) else None
@@ -3259,7 +3272,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if (cl, tuple(int(round(v)) for v in o)) in dropped_items:
                     continue
                 cx, cy = _item_center_xy(cl, o, game)
-                n = node_near(cx, cy, _item_hull1_z(cl, o, game))
+                iz = _item_hull1_z(cl, o, game)
+                if B.is_q2:
+                    drop = _q2_item_drop_trace(B, cx, cy, float(o[2]))
+                    if not drop.startsolid and drop.fraction < 1.0:
+                        iz += drop.endpos[2] - float(o[2])
+                n = node_near(cx, cy, iz)
                 if n is None or not R[n]:
                     chk['items_unreached'].append((cl, tuple(int(v) for v in o), n is not None and bool(RR[n])))
 
