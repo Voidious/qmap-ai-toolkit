@@ -1772,6 +1772,19 @@ def _parse_origin(ent: dict[str, str]) -> tuple[float, float, float]:
     return (float(parts[0]), float(parts[1]), float(parts[2]))
 
 
+def _parse_spawnflags(ent: dict[str, str]) -> int:
+    raw = ent.get('spawnflags', '')
+    if not raw:
+        return 0
+    try:
+        return int(raw)
+    except ValueError:
+        try:
+            return int(float(raw))
+        except ValueError:
+            return 0
+
+
 class BSPTracer:
     """Unified collision tracer for Quake 1 (`BSP29`/`BSP2`) and Quake 2 (`IBSP:38`/`QBSP:38`).
 
@@ -1806,6 +1819,11 @@ class BSPTracer:
         if include_func_wall and num_models > 1:
             for e in self.entities:
                 if e.get('classname') == 'func_wall':
+                    if self.is_q2:
+                        flags = _parse_spawnflags(e)
+                        # Q2 SP_func_wall (g_misc.c): TRIGGER_SPAWN(1)/TOGGLE(2) starts non-solid unless START_ON(4)
+                        if (flags & 7) and not (flags & 4):
+                            continue
                     mi = _parse_model_index(e)
                     if mi is not None and 0 < mi < num_models:
                         model_indices.append(mi)

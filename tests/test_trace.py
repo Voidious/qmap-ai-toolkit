@@ -1073,6 +1073,53 @@ class TestTrace(unittest.TestCase):
                 self.assertEqual(cols_by_fmt['IBSP:38'], cols_by_fmt['BSP29'])
                 self.assertEqual(cols_by_fmt['QBSP:38'], cols_by_fmt['BSP2'])
 
+    def test_q2_func_wall_spawnflags_starts_off_skipped(self):
+        # Q2 SP_func_wall (g_misc.c): if (spawnflags & 7) != 0 and not (spawnflags & 4),
+        # the func_wall starts SOLID_NOT (non-solid). Otherwise it starts SOLID_BSP.
+        world_q2 = [{'mins': (-256.0, -256.0, -16.0), 'maxs': (256.0, 256.0, 0.0), 'contents': trace.CONTENTS_SOLID}]
+        sub_q2 = [[{'mins': (16.0, -32.0, 0.0), 'maxs': (48.0, 32.0, 64.0), 'contents': trace.CONTENTS_SOLID}]]
+        world_q1 = [{'mins': (-256.0, -256.0, -16.0), 'maxs': (256.0, 256.0, 0.0), 'q1_contents': trace.Q1_CONTENTS_SOLID}]
+        sub_q1 = [[{'mins': (16.0, -32.0, 0.0), 'maxs': (48.0, 32.0, 64.0), 'q1_contents': trace.Q1_CONTENTS_SOLID}]]
+
+        # (spawnflags, expected_q2_solid)
+        cases = [
+            (0, True),   # plain func_wall -> solid
+            (1, False),  # TRIGGER_SPAWN -> starts off
+            (2, False),  # TOGGLE -> starts off
+            (3, False),  # TRIGGER_SPAWN | TOGGLE -> starts off
+            (4, True),   # START_ON -> starts solid
+            (5, True),   # TRIGGER_SPAWN | START_ON -> starts solid
+            (7, True),   # TRIGGER_SPAWN | TOGGLE | START_ON -> starts solid
+            (8, True),   # ANIMATED only (flags & 7 == 0) -> solid
+            (9, False),  # TRIGGER_SPAWN | ANIMATED -> starts off
+        ]
+        for flags, expect_solid in cases:
+            ents = (
+                '{\n"classname" "worldspawn"\n}\n'
+                f'{{\n"classname" "func_wall"\n"model" "*1"\n"spawnflags" "{flags}"\n}}\n\x00'
+            )
+            tr_q2 = trace.BSPTracer.from_bsp(build_synthetic_q2_world(world_q2, submodels=sub_q2, entities_text=ents))
+            r = tr_q2.box_trace((-48, 0, 25), (80, 0, 25), box='standing')
+            with self.subTest(game='q2', spawnflags=flags):
+                if expect_solid:
+                    self.assertTrue(r.hit)
+                    self.assertAlmostEqual(r.endpos[0], -trace.DIST_EPSILON, places=6)
+                    self.assertTrue(tr_q2.box_solid((32, 0, 25), box='standing'))
+                else:
+                    self.assertFalse(r.hit)
+                    self.assertEqual(r.fraction, 1.0)
+                    self.assertFalse(tr_q2.box_solid((32, 0, 25), box='standing'))
+
+        # On Q1, func_wall has no TRIGGER_SPAWN flag and remains solid even with spawnflags=1
+        ents_q1 = (
+            '{\n"classname" "worldspawn"\n}\n'
+            '{\n"classname" "func_wall"\n"model" "*1"\n"spawnflags" "1"\n}\n\x00'
+        )
+        tr_q1 = trace.BSPTracer.from_bsp(build_synthetic_q1_world(world_q1, submodels=sub_q1, entities_text=ents_q1))
+        r_q1 = tr_q1.box_trace((-48, 0, 25), (80, 0, 25), box='standing')
+        self.assertTrue(r_q1.hit)
+        self.assertAlmostEqual(r_q1.endpos[0], -trace.DIST_EPSILON, places=6)
+
 
 if __name__ == '__main__':
     unittest.main()
