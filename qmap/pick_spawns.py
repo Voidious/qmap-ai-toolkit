@@ -286,6 +286,10 @@ def _evaluate_duel_candidates(g, cand, reach, los):
                for c in ctrl_items if w['node'] in ctrl_fwd[c['idx']]]
         ctrl_to_weap[w['idx']] = min(arr) if arr else None
 
+    has_weap = bool(weap_items)
+    has_armor = bool(armor_items)
+    has_combo = has_weap and has_armor
+
     metrics = []
     for c in cand:
         cpos = c[:3]
@@ -348,14 +352,20 @@ def _evaluate_duel_candidates(g, cand, reach, los):
                     best_h = (t_h, h['label'])
         rec_h_s, rec_h_lbl = best_h if best_h is not None else (None, None)
 
+        missing_weap = has_weap and rec_w_s is None
+        missing_armor = has_armor and rec_a_s is None
+        missing_combo = has_combo and combo_s is None
+
         hot = bool(los_ra or los_mh or (int_min is not None and int_min < HOT_INTERCEPT_S))
         stranded = bool(
-            (rec_a_s is not None and rec_a_s > TRAPPED_ARMOR_S)
+            missing_armor or missing_weap or missing_combo
+            or (rec_a_s is not None and rec_a_s > TRAPPED_ARMOR_S)
             or (rec_w_s is not None and rec_w_s > TRAPPED_WEAPON_S)
             or (combo_s is not None and combo_s > TRAPPED_COMBO_S)
         )
         trapped = bool(
-            (rec_a_s is not None and rec_a_s > TRAPPED_ARMOR_S)
+            missing_armor or missing_weap
+            or (rec_a_s is not None and rec_a_s > TRAPPED_ARMOR_S)
             or (rec_w_s is not None and rec_w_s > TRAPPED_WEAPON_S)
             or (w_margin is not None and w_margin < 0.0
                 and int_min is not None and int_min < TRAPPED_RACE_INTERCEPT_S)
@@ -379,12 +389,18 @@ def _evaluate_duel_candidates(g, cand, reach, los):
                 score += 0.75
         if rec_w_s is not None:
             score += max(-5.0, 2.0 - rec_w_s) * 1.5
+        elif missing_weap:
+            score -= 7.5
         if w_margin is not None:
             score += 1.5 if w_margin > 0.3 else (-1.5 if w_margin < 0.0 else 0.5)
         if rec_a_s is not None:
             score += max(-6.0, 3.0 - rec_a_s) * 1.5
+        elif missing_armor:
+            score -= 9.0
         if combo_s is not None:
             score += max(-6.0, 3.8 - combo_s) * 1.2
+        elif missing_combo:
+            score -= 7.2
         if d_ra is not None and d_ra > SOUND_HEAR_DIST:
             score += 0.35
 
@@ -409,7 +425,28 @@ def _evaluate_duel_candidates(g, cand, reach, los):
             trapped=trapped,
             score=round(score, 3),
         ))
-    return metrics
+    return metrics, dict(has_weapon=has_weap, has_armor=has_armor)
+
+
+def _empty_duel_summary(count, *, dropped_unreachable_recovery=0, recovery_warnings=None):
+    return dict(
+        target_count=count,
+        selected_count=0,
+        zones_hit=0,
+        min_spacing_3d=0.0,
+        direct_los_ctrl=0,
+        hot_spawns=0,
+        stranded_recovery=0,
+        trapped_recovery=0,
+        dropped_unreachable_recovery=dropped_unreachable_recovery,
+        audible_from_ra=0,
+        safe_weapon_race=0,
+        intercept_min_s=None,
+        rec_weapon_max_s=None,
+        rec_armor_max_s=None,
+        weapon_plus_armor_max_s=None,
+        recovery_warnings=list(recovery_warnings or ()),
+    )
 
 
 def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=None, seeds=600):
@@ -430,6 +467,14 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
     los = _los_fn(g)
     n = len(cand)
     if n == 0:
+        if mode == 'duel':
+            return dict(
+                mode='duel',
+                count=0,
+                candidates=0,
+                spawns=[],
+                summary=_empty_duel_summary(count),
+            )
         return dict(mode=mode, count=0, candidates=0, spawns=[], metrics_summary={})
 
     if mode == 'max':
@@ -476,7 +521,34 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         cand = cand_64
         n = len(cand)
 
-    cmetrics = _evaluate_duel_candidates(g, cand, reach, los)
+    cmetrics, avail = _evaluate_duel_candidates(g, cand, reach, los)
+
+    # Drop candidates that cannot walk to any viable weapon or recovery armor present on the
+    # map (e.g. one-way pits) so the solver never picks trapped spots just to reach --count.
+    keep = [
+        i for i, cm in enumerate(cmetrics)
+        if not ((avail['has_weapon'] and cm['rec_weapon_s'] is None)
+                or (avail['has_armor'] and cm['rec_armor_s'] is None))
+    ]
+    dropped_unreachable = n - len(keep)
+    if dropped_unreachable:
+        cand = [cand[i] for i in keep]
+        cmetrics = [cmetrics[i] for i in keep]
+        n = len(cand)
+        if n == 0:
+            return dict(
+                mode='duel',
+                count=0,
+                candidates=0,
+                spawns=[],
+                summary=_empty_duel_summary(
+                    count,
+                    dropped_unreachable_recovery=dropped_unreachable,
+                    recovery_warnings=[
+                        f'all {dropped_unreachable} candidate(s) unreachable from weapon/armor'
+                    ],
+                ),
+            )
 
     conflict_cache = {}
 
@@ -617,15 +689,28 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
     rec_weapon_max_s = max(rw_vals) if rw_vals else None
     rec_armor_max_s = max(ra_vals) if ra_vals else None
     weapon_plus_armor_max_s = max(combo_vals) if combo_vals else None
+    unreach_w = sum(1 for s in spawns_out if avail['has_weapon'] and s['duel']['rec_weapon_s'] is None)
+    unreach_a = sum(1 for s in spawns_out if avail['has_armor'] and s['duel']['rec_armor_s'] is None)
+    unreach_c = sum(
+        1 for s in spawns_out
+        if avail['has_weapon'] and avail['has_armor']
+        and s['duel']['weapon_plus_armor_s'] is None
+    )
     recovery_warnings = []
+    if unreach_w:
+        recovery_warnings.append(f'weapon unreachable ({unreach_w} spawn{"s" if unreach_w != 1 else ""})')
     if rec_weapon_max_s is not None and rec_weapon_max_s > CLASSIC_WEAPON_MAX_S:
         recovery_warnings.append(
             f'weapon {rec_weapon_max_s:.2f}s > {CLASSIC_WEAPON_MAX_S:.2f}s'
         )
+    if unreach_a:
+        recovery_warnings.append(f'armor unreachable ({unreach_a} spawn{"s" if unreach_a != 1 else ""})')
     if rec_armor_max_s is not None and rec_armor_max_s > CLASSIC_ARMOR_MAX_S:
         recovery_warnings.append(
             f'armor {rec_armor_max_s:.2f}s > {CLASSIC_ARMOR_MAX_S:.2f}s'
         )
+    if unreach_c:
+        recovery_warnings.append(f'weapon+armor unreachable ({unreach_c} spawn{"s" if unreach_c != 1 else ""})')
     if weapon_plus_armor_max_s is not None and weapon_plus_armor_max_s > CLASSIC_COMBO_MAX_S:
         recovery_warnings.append(
             f'weapon+armor {weapon_plus_armor_max_s:.2f}s > {CLASSIC_COMBO_MAX_S:.2f}s'
@@ -639,6 +724,7 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         hot_spawns=sum(1 for s in spawns_out if s['duel']['hot']),
         stranded_recovery=sum(1 for s in spawns_out if s['duel']['stranded']),
         trapped_recovery=sum(1 for s in spawns_out if s['duel']['trapped']),
+        dropped_unreachable_recovery=dropped_unreachable,
         audible_from_ra=sum(1 for s in spawns_out if s['duel']['dist_ra_3d'] is not None and s['duel']['dist_ra_3d'] <= SOUND_HEAR_DIST),
         safe_weapon_race=sum(1 for s in spawns_out if s['duel']['weapon_race_margin_s'] is not None and s['duel']['weapon_race_margin_s'] > 0.0),
         intercept_min_s=min(int_vals) if int_vals else None,

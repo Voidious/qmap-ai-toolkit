@@ -636,6 +636,8 @@ def analyze(prepared):
         trapped_recovery = bool(
             (rec_armor['walk_s'] is not None and rec_armor['walk_s'] > TRAPPED_ARMOR_S)
             or (rec_viable['walk_s'] is not None and rec_viable['walk_s'] > TRAPPED_WEAPON_S)
+            or (bool(rec_armor_items) and rec_armor['walk_s'] is None)
+            or (bool(viable_items) and rec_viable['walk_s'] is None)
             or (rec_viable['race_margin_s'] is not None and rec_viable['race_margin_s'] < 0.0
                 and int_min_s is not None and int_min_s < TRAPPED_RACE_INTERCEPT_S)
         )

@@ -332,6 +332,90 @@ class TestPickSpawnsDuelMode(unittest.TestCase):
             self.assertTrue(any(w.startswith('armor ') for w in sm['recovery_warnings']))
             self.assertIn('WARNING: worst-spawn recovery exceeds classic duel ceiling', proc.stdout)
 
+    def test_duel_mode_flags_and_drops_one_way_pit_candidates(self):
+        # Main floor at z=0 with RL + YA + RA, plus a one-way drop pit at z=-128 (no exit).
+        g = MiniGrid(-512, 512, -512, 512, bot=-192, top=256)
+        g.carve((-384, -384, 384, 384), 0, 192)
+        # Carve a deep one-way pit in the west wing (drop 128u > jump height, no stairs out)
+        g.carve((-384, -384, -128, 384), -128, 192)
+        g.spawn(256, 256, 0, 'main')
+        g.item('item_armorInv', 320, 320, 0, 'RA')
+        g.item('item_armor2', 320, -320, 0, 'YA')
+        g.item('weapon_rocketlauncher', 64, 0, 0, 'RL')
+
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'one_way_pit.json'
+            jp.write_text(json.dumps(g.to_dict()), encoding='utf-8')
+
+            env = pick_spawns._load_check_env(str(jp))
+            cand, reach = pick_spawns._build_candidates(env, 192, sort_candidates=True)
+            los = pick_spawns._los_fn(env)
+            cmetrics, avail = pick_spawns._evaluate_duel_candidates(env, cand, reach, los)
+            self.assertEqual(avail, {'has_weapon': True, 'has_armor': True})
+
+            pit_metrics = [m for c, m in zip(cand, cmetrics) if c[2] == -128]
+            self.assertTrue(pit_metrics, 'Expected candidate spots inside the one-way pit')
+            for pm in pit_metrics:
+                self.assertIsNone(pm['rec_weapon_s'])
+                self.assertIsNone(pm['rec_armor_s'])
+                self.assertTrue(pm['stranded'])
+                self.assertTrue(pm['trapped'])
+
+            # Ask for more spawns than can fit on the main floor alone: pit spots must still be excluded
+            res = pick_spawns.solve_spawns(str(jp), mode='duel', count=8, min_dist=256, seeds=80)
+            self.assertGreater(res['summary']['dropped_unreachable_recovery'], 0)
+            self.assertGreater(res['count'], 0)
+            for sp in res['spawns']:
+                self.assertEqual(sp['z'], 0, f'Solver picked one-way pit spawn: {sp}')
+                self.assertIsNotNone(sp['duel']['rec_weapon_s'])
+                self.assertIsNotNone(sp['duel']['rec_armor_s'])
+
+    def test_duel_mode_no_items_does_not_false_flag_unreachable(self):
+        g = MiniGrid(-512, 512, -512, 512, bot=-64, top=256)
+        g.carve((-384, -384, 384, 384), 0, 192)
+        g.fill((-64, -192, 64, 192), 0, 192)
+        g.spawn(-256, -256, 0, 'main')
+
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'no_items.json'
+            jp.write_text(json.dumps(g.to_dict()), encoding='utf-8')
+            res = pick_spawns.solve_spawns(str(jp), mode='duel', count=4, min_dist=256, seeds=60)
+
+        self.assertGreater(res['count'], 0)
+        sm = res['summary']
+        self.assertEqual(sm['dropped_unreachable_recovery'], 0)
+        self.assertEqual(sm['stranded_recovery'], 0)
+        self.assertEqual(sm['trapped_recovery'], 0)
+        self.assertEqual(sm['recovery_warnings'], [])
+
+    def test_duel_mode_warns_when_combo_unreachable_across_split_pits(self):
+        # Main deck at z=0 can drop into west pit (RL only) OR east pit (YA only),
+        # so individual weapon and armor are reachable from z=0, but weapon+armor combo is None.
+        g = MiniGrid(-512, 512, -384, 384, bot=-192, top=256)
+        g.carve((-384, -256, 384, 256), 0, 192)
+        g.carve((-384, -256, -192, 256), -128, 192)  # west one-way pit (RL)
+        g.carve((192, -256, 384, 256), -128, 192)    # east one-way pit (YA)
+        g.spawn(0, 0, 0, 'mid')
+        g.item('weapon_rocketlauncher', -288, 0, -128, 'RL')
+        g.item('item_armor2', 288, 0, -128, 'YA')
+
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'split_pits.json'
+            jp.write_text(json.dumps(g.to_dict()), encoding='utf-8')
+            res = pick_spawns.solve_spawns(str(jp), mode='duel', count=4, min_dist=192, seeds=60)
+
+        self.assertGreater(res['count'], 0)
+        sm = res['summary']
+        self.assertEqual(sm['stranded_recovery'], res['count'])
+        self.assertTrue(
+            any(w.startswith('weapon+armor unreachable') for w in sm['recovery_warnings']),
+            f'Expected unreachable combo warning, got: {sm["recovery_warnings"]}',
+        )
+        for sp in res['spawns']:
+            self.assertEqual(sp['z'], 0)
+            self.assertIsNone(sp['duel']['weapon_plus_armor_s'])
+            self.assertTrue(sp['duel']['stranded'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for duelprofile tests')
 class TestDuelProfile(unittest.TestCase):
@@ -550,10 +634,43 @@ class TestDuelProfile(unittest.TestCase):
             self.assertEqual(len(payload['maps']), 1)
             m = payload['maps'][0]['metrics']
             self.assertEqual(m['dm_spawns'], 2)
+            self.assertEqual(m['trapped_recovery_count'], 0)
             self.assertIsNone(m['ya_mh_best_cycle_s'])
             self.assertIsNone(m['intercept_min_median_s'])
             if HAS_MATPLOTLIB:
                 self.assertTrue(out_png.is_file() and out_png.stat().st_size > 1000)
+
+    def test_trapped_recovery_flags_spawn_in_one_way_pit(self):
+        # Upper deck at z=128 (x in [256, 896]) holding RA, YA, RL and spawn S0,
+        # overlooking a one-way pit at z=0 (x in [0, 256]) containing spawn S1.
+        # S1 is walk-reachable via the 128u drop from S0, but cannot walk back up to RL or YA.
+        with tempfile.TemporaryDirectory() as td:
+            bsp_path = pathlib.Path(td) / 'one_way_pit.bsp'
+            _write_synthetic_bsp(
+                bsp_path,
+                room=(0.0, 0.0, 0.0, 896.0, 512.0, 320.0),
+                world_boxes=[(256.0, 0.0, 0.0, 896.0, 512.0, 128.0)],
+                spawns=[
+                    (448.0, 256.0, 152.0),  # S0: upper deck (can walk to RL & YA)
+                    (128.0, 256.0, 24.0),   # S1: one-way pit (cannot reach RL or YA)
+                ],
+                items=[
+                    ('item_armorInv', 768.0, 128.0, 128.0),
+                    ('item_armor2', 576.0, 384.0, 128.0),
+                    ('weapon_rocketlauncher', 576.0, 128.0, 128.0),
+                ],
+            )
+            rep, _ = duelprofile.duel_profile(bsp_path, rj=False)
+
+        by_id = {s['id']: s for s in rep['spawns']}
+        self.assertIsNotNone(by_id['S0']['recovery_viable_weapon']['walk_s'])
+        self.assertIsNotNone(by_id['S0']['recovery_armor']['walk_s'])
+        self.assertFalse(by_id['S0']['trapped_recovery'])
+
+        self.assertIsNone(by_id['S1']['recovery_viable_weapon']['walk_s'])
+        self.assertIsNone(by_id['S1']['recovery_armor']['walk_s'])
+        self.assertTrue(by_id['S1']['trapped_recovery'])
+        self.assertEqual(rep['metrics']['trapped_recovery_count'], 1)
 
 
 if __name__ == '__main__':

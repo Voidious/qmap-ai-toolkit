@@ -1,9 +1,9 @@
 {
  "schema_version": 1,
  "tool_sha256": {
-  "duelprofile.py": "420dec1a953d9a6ca31cd0e0f26b537a31183ac130878894fe699db3c8647a43",
+  "duelprofile.py": "837e48e077f761236476885c4be9ae3a34295c789b185dba174c56368fe7515a",
   "itemprofile.py": "a93ba76db0cbd5c86afecf3a745665211adf2899a5c561eceb6875cce09c4f65",
-  "vprofile.py": "fe612cd0a6643b0d32db71bed7f0e6318504271fd3f43eab0a8882385d8a52d0"
+  "vprofile.py": "b1f7e46ba3e280b910b9c36f1a5ca85ecab4c570a6451bd1366ea01178571d22"
  },
  "maps": [
   {
