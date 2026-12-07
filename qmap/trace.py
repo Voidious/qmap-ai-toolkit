@@ -155,6 +155,15 @@ def _q1_hull_for_box(bbox: games.BBox) -> int:
     )
 
 
+def _validate_q1_hull_mask(hull: int, mask: int) -> None:
+    """Reject liquid-only masks on Q1 clipnode hulls (hulls 1 and 2 contain no liquids)."""
+    if hull != 0 and (mask & MASK_WATER) != 0 and (mask & CONTENTS_SOLID) == 0:
+        raise ValueError(
+            f'Quake 1 clipnode hull {hull} contains no liquid volumes; '
+            'use box="point" or point_contents() for liquid-only masks'
+        )
+
+
 @dataclass(frozen=True)
 class TraceResult:
     """Result of a box or point trace (matching Q2 `trace_t`, shared across Q1 and Q2)."""
@@ -2069,6 +2078,7 @@ class BSPTracer:
         hull = _q1_hull_for_box(bbox)
         if hull == 0:
             return (self.point_contents(point, include_submodels=include_submodels) & int(eff_mask)) != 0
+        _validate_q1_hull_mask(hull, int(eff_mask))
         heads = self.headnodes_by_hull[hull] if include_submodels else self._world_headnodes_by_hull[hull]
         orgs = self.model_origins if include_submodels else self._world_origin
         return bool(q1_box_solid_clipnodes_multi(
@@ -2146,6 +2156,7 @@ class BSPTracer:
             return _result_from_tuple(raw)
 
         hull = _q1_hull_for_box(bbox)
+        _validate_q1_hull_mask(hull, int(eff_mask))
         heads = self.headnodes_by_hull[hull] if include_submodels else self._world_headnodes_by_hull[hull]
         orgs = self.model_origins if include_submodels else self._world_origin
         if hull == 0:
@@ -2229,6 +2240,7 @@ class BSPTracer:
         hull = _q1_hull_for_box(bbox)
         if hull == 0:
             raise ValueError('scan_floors on Quake 1 requires a player clipnode hull (standing or large)')
+        _validate_q1_hull_mask(hull, int(eff_mask))
         heads = self.headnodes_by_hull[hull] if include_submodels else self._world_headnodes_by_hull[hull]
         orgs = self.model_origins if include_submodels else self._world_origin
         return q1_scan_floors(

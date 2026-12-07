@@ -866,12 +866,26 @@ class TestTrace(unittest.TestCase):
                 self.assertEqual(r_pt_w.contents, trace.CONTENTS_WATER)
                 pair_water_pt.append(r_pt_w)
 
-                # Q2 swept standing box trace with MASK_WATER hits when feet reach z=48 (oz=72 + eps)
+                # Q2 swept standing box trace with MASK_WATER hits when feet reach z=48 (oz=72 + eps);
+                # Q1 clipnode hulls 1 and 2 have no liquid volumes and raise ValueError on liquid-only masks.
                 if tr.is_q2:
                     r_box_w = tr.box_trace((128, 0, 80), (128, 0, 0), box='standing', mask=trace.MASK_WATER)
                     self.assertAlmostEqual(r_box_w.fraction, (8.0 - eps) / 80.0, places=7)
                     self.assertAlmostEqual(r_box_w.endpos[2], 72.0 + eps, places=6)
                     self.assertEqual(r_box_w.contents, trace.CONTENTS_WATER)
+                    self.assertTrue(tr.box_solid((128, 0, 60), box='standing', mask=trace.MASK_WATER))
+                else:
+                    for bad_box in ('standing', 'large'):
+                        for bad_mask in (trace.MASK_WATER, trace.CONTENTS_WATER, trace.CONTENTS_SLIME | trace.CONTENTS_LAVA):
+                            with self.assertRaises(ValueError):
+                                tr.box_trace((128, 0, 80), (128, 0, 0), box=bad_box, mask=bad_mask)
+                            with self.assertRaises(ValueError):
+                                tr.box_solid((128, 0, 60), box=bad_box, mask=bad_mask)
+                            with self.assertRaises(ValueError):
+                                tr.scan_floors(64.0, -32.0, 2, 2, -16.0, 80.0, box=bad_box, mask=bad_mask)
+                    # Point box_solid and solid-including masks (MASK_OPAQUE, MASK_ALL) remain valid on Q1
+                    self.assertTrue(tr.box_solid((128, 0, 24), box='point', mask=trace.MASK_WATER))
+                    self.assertEqual(tr.box_trace((0, 0, 25), (128, 0, 25), box='standing', mask=trace.MASK_OPAQUE).fraction, 1.0)
 
         self.assertTraceClose(pair_water_pt[0], pair_water_pt[2], 'IBSP:38 vs BSP29 water surface')
 
