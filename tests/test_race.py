@@ -759,6 +759,37 @@ class TestCheckRaceMode(unittest.TestCase):
             self.assertEqual(res['problems'], [], f'overhang={overhang}')
             self.assertEqual(res['traps'], [], f'overhang={overhang}')
 
+    def test_reset_trigger_blocks_jump_into_adjacent_or_overlapping_portal(self):
+        from test_checks import MiniGrid
+        cases = [
+            # Floor-to-ceiling reset extending 16u onto portal platform (both contain landing cell)
+            ('ext16', (0, -128, 208, 128), (192, -128, 256, 128)),
+            # Floor-to-ceiling reset in far half of pit sharing front face with 64u overhanging portal
+            ('simul_curtain', (128, -128, 192, 128), (128, -128, 256, 128)),
+        ]
+        for label, reset_rect, portal_rect in cases:
+            g = MiniGrid(xmin=-512, xmax=1024, ymin=-256, ymax=256, bot=-128, top=320)
+            g.carve((-384, -128, 0, 128), 64, 256)
+            g.carve((0, -128, 192, 128), 0, 256)
+            g.carve((192, -128, 256, 128), 64, 256)
+            g.carve((512, -128, 896, 128), 64, 256)
+            g.teleports.append((reset_rect, 0, -256, 0, 64, 0))
+            g.teleports.append((portal_rect, 64, 576, 0, 64, 0))
+            g.spawns = [(-256, 0, 64, 0, 's1')]
+            d = g.to_dict()
+            d['mode'] = 'race'
+            d['tele_meta'] = {
+                '0': {'height': 256, 'race_flags': 1, 'kind': 'reset'},
+                '1': {'height': 72},
+            }
+            d['race_routes'] = [dict(name=f'Block_{label}', nodes=[[-256, 0, 64, 0, 0], [768, 0, 64, 0, 0]])]
+            res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
+            self.assertEqual(
+                res['race_routes'][0]['segments'][0]['via'],
+                'unreached',
+                f'case={label}',
+            )
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):
@@ -1365,6 +1396,55 @@ class TestVprofileRaceMode(unittest.TestCase):
                 self.assertEqual(chk_ov['race_problems'], [], f'overhang={overhang}')
                 self.assertEqual(chk_ov['race_teleporter_issues'], [], f'overhang={overhang}')
                 self.assertEqual(chk_ov['trapped'], [], f'overhang={overhang}')
+
+    def test_reset_trigger_blocks_jump_into_portal_in_vprofile(self):
+        with tempfile.TemporaryDirectory() as td:
+            cases = [
+                # 192u pit filled floor-to-ceiling by reset trigger, portal at far edge
+                ('floor_to_ceil', (384.0, 0.0, 0.0, 576.0, 256.0, 320.0), (576.0, 0.0, 64.0, 640.0, 256.0, 136.0)),
+                # 192u pit with reset trigger rising 80u above deck (z=144), portal at far edge
+                ('tall80', (384.0, 0.0, 0.0, 576.0, 256.0, 144.0), (576.0, 0.0, 64.0, 640.0, 256.0, 136.0)),
+                # Floor-to-ceiling reset trigger extending 16u onto portal platform
+                ('ext16', (384.0, 0.0, 0.0, 592.0, 256.0, 320.0), (576.0, 0.0, 64.0, 640.0, 256.0, 136.0)),
+                # Simultaneous floor-to-ceiling reset curtain + 64u overhanging portal
+                ('simul_curtain', (512.0, 0.0, 0.0, 576.0, 256.0, 320.0), (512.0, 0.0, 64.0, 640.0, 256.0, 136.0)),
+            ]
+            for label, reset_box, portal_box in cases:
+                p = pathlib.Path(td) / f'reset_blocks_portal_{label}.bsp'
+                _write_synthetic_bsp(
+                    p, bsp_format='bsp29',
+                    room=(0.0, 0.0, 0.0, 1280.0, 256.0, 320.0),
+                    world_boxes=[
+                        (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                        (576.0, 0.0, 0.0, 640.0, 256.0, 64.0),
+                        (640.0, 0.0, 0.0, 896.0, 256.0, 320.0),
+                        (896.0, 0.0, 0.0, 1280.0, 256.0, 64.0),
+                    ],
+                    spawns=[(96.0, 128.0, 88.0)],
+                    teleports=[
+                        dict(
+                            box=reset_box,
+                            target='reset_start',
+                            dest=(128.0, 128.0, 88.0),
+                            race_flags=1,
+                        ),
+                        dict(
+                            box=portal_box,
+                            target='to_finish',
+                            dest=(960.0, 128.0, 88.0),
+                        ),
+                    ],
+                    extra_ents=[
+                        dict(classname='race_route_start', origin='128 128 88', race_route_name=f'Blk_{label}', target='fin'),
+                        dict(classname='race_route_marker', origin='1152 128 88', targetname='fin'),
+                    ],
+                )
+                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+                self.assertEqual(
+                    res['_check']['race_routes'][0]['segments'][0]['via'],
+                    'unreached',
+                    f'case={label}',
+                )
 
     def test_upper_deck_teleporter_does_not_block_jump_below_in_vprofile(self):
         with tempfile.TemporaryDirectory() as td:

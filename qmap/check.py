@@ -1294,9 +1294,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     for a in land:
                         if check_tele and TELE_BY_COL:
                             land_tids = {
-                                tidx_ for tidx_, tz0_, tz1_, _ in TELE_BY_COL.get((p, q), ())
+                                tidx_: dst_ for tidx_, tz0_, tz1_, dst_ in TELE_BY_COL.get((p, q), ())
                                 if tz0_ < a + HEAD and tz1_ > a
                             }
+                            land_dests = set(land_tids.values())
                             hit_tele = False
                             for k in range(1, dist):
                                 mi, mj = i + k * di, j + k * dj
@@ -1305,18 +1306,27 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     continue
                                 air_lo, air_hi = mid_air[k - 1]
                                 zf = _jump_arc_z(z, a, k / dist)
+                                hit_land = False
                                 for tidx_, tz0, tz1, _dst in tvols:
-                                    if tidx_ in land_tids:
-                                        continue
                                     if tz0 >= air_hi or tz1 <= air_lo:
                                         continue
-                                    if tz0 < zf + HEAD and tz1 > zf:
-                                        hit_tele = True
-                                        break
-                                    if tz0 < z + HEAD and tz1 > z and air_hi < tz1 + HEAD:
+                                    touched = (
+                                        (tz0 < zf + HEAD and tz1 > zf)
+                                        or (tz0 < z + HEAD and tz1 > z and air_hi < tz1 + HEAD)
+                                    )
+                                    if not touched:
+                                        continue
+                                    if tidx_ in land_tids:
+                                        hit_land = True
+                                    else:
                                         hit_tele = True
                                         break
                                 if hit_tele:
+                                    break
+                                if hit_land:
+                                    # First trigger touched wins: accept only when every trigger at
+                                    # the landing spot shares one destination (no competing reset).
+                                    hit_tele = len(land_dests) != 1
                                     break
                             if hit_tele:
                                 continue

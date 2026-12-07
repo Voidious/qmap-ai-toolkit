@@ -1554,7 +1554,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
             if _d is None:
                 continue
             _M = B.models[model_index(_e)]
-            race_tele_vols.append(_M)
+            race_tele_vols.append((_M, _d))
             for _n, (_i, _j, _f) in enumerate(nodes):
                 _x, _y = cxy(_i, _j)
                 if (_M['mn'][0] - 16 < _x < _M['mx'][0] + 16
@@ -1623,6 +1623,17 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                     continue
                 lx, ly = cxy(ti, tj)
                 lf = F[m]
+                land_tids = (
+                    {
+                        idx_: dst_ for idx_, (M_, dst_) in enumerate(race_tele_vols)
+                        if (M_['mn'][0] - 16 < lx < M_['mx'][0] + 16
+                            and M_['mn'][1] - 16 < ly < M_['mx'][1] + 16
+                            and M_['mn'][2] - 56 < lf < M_['mx'][2])
+                    }
+                    if exclusive_tele and race_tele_vols else {}
+                )
+                land_dests = set(land_tids.values()) if land_tids else ()
+                entered = False
                 ok = True
                 hit_block = False
                 seen_hazard = False
@@ -1653,22 +1664,30 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                         if post_plain > 2:
                             ok = False
                             break
-                    if exclusive_tele and race_tele_vols:
+                    if exclusive_tele and race_tele_vols and not entered:
                         zf = _jump_arc_z(f, F[m], t / s)
-                        for M_ in race_tele_vols:
-                            if (M_['mn'][0] - 16 < lx < M_['mx'][0] + 16
-                                    and M_['mn'][1] - 16 < ly < M_['mx'][1] + 16
-                                    and M_['mn'][2] - 56 < lf < M_['mx'][2]):
+                        hit_land = False
+                        for idx_, (M_, _dst) in enumerate(race_tele_vols):
+                            if not (M_['mn'][0] - 16 < px < M_['mx'][0] + 16
+                                    and M_['mn'][1] - 16 < py < M_['mx'][1] + 16):
                                 continue
-                            if M_['mn'][0] - 16 < px < M_['mx'][0] + 16 and M_['mn'][1] - 16 < py < M_['mx'][1] + 16:
-                                if M_['mn'][2] < zf + 56.0 and M_['mx'][2] > zf:
-                                    ok = False
-                                    break
-                                if M_['mn'][2] < f + 56.0 and M_['mx'][2] > f and S1(px, py, zf + 24.0):
-                                    ok = False
-                                    break
+                            if not ((M_['mn'][2] < zf + 56.0 and M_['mx'][2] > zf)
+                                    or (M_['mn'][2] < f + 56.0 and M_['mx'][2] > f and S1(px, py, zf + 24.0))):
+                                continue
+                            if idx_ in land_tids:
+                                hit_land = True
+                            else:
+                                ok = False
+                                break
                         if not ok:
                             break
+                        if hit_land:
+                            # First trigger touched wins: accept only when every trigger at
+                            # the landing spot shares one destination (no competing reset).
+                            if len(land_dests) != 1:
+                                ok = False
+                                break
+                            entered = True
                 if race_gap_mode and not seen_hazard:
                     ok = False
                 if ok:
