@@ -22,7 +22,7 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 
 ```
 template/               START HERE for a new map
-  _core.py              settings (name, mode, symmetry, wall grammar, bounds, light scale), the grid,
+  _core.py              settings (name, mode, route format, symmetry, wall grammar, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
                         aligned slipgates/lifts/doors, reset_zone/race_route, off-grid inlays, team halves), texture mapping
@@ -41,7 +41,8 @@ qmap/                   shared tools - reuse or extend as needed
                         item placement, perches, stair walkability & diagonal-ramp continuity, 16-unit
                         slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
                         runway/ledge clearances, ZONE_FLOOR notes, plus --mode race (directed start->finish
-                        route checks, momentum gaps, relaxed one-way traps, reset-teleporter validation)
+                        route checks, momentum gaps, relaxed one-way traps, reset-teleporter validation &
+                        QuakeWorld +/-4096 network-coord notes)
   pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
                         with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
@@ -85,13 +86,13 @@ examples/               four finished maps whose Python sources rebuild cleanly 
                         diffusion, a sky oculus, columns with bases and capitals
   ctf_strata/           CTF, rotation; two stacked levels, covered side lanes, light wells;
                         stratified walls, team lights by half, direction signs, a sun
-gallery/                plan + preview sheet of the nine maps, GALLERY.md; profiles/: height, CTF,
+gallery/                plan + preview sheet of the nine maps, GALLERY.md; profiles/: height, duel, CTF,
                         combat & lighting surveys (JSON + comparison figures); items/: reference
                         item-placement survey; traffic/: MVD occupancy correlation evidence
 demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), occupancy vs.
                         topology traffic (traffic.py), and reference CA / CTF scripts
 tests/                  checked-in unit & regression tests (primitives, mechanics, rj/plat, render,
-                        texcheck, combat/traffic/ctf/vprofile, collide_cmp, check, versioning)
+                        texcheck, duel/combat/traffic/ctf/vprofile, race, collide_cmp, check, versioning)
 VERSION                 canonical SemVer version file
 LICENSE                 MIT License (covers the repository, except qmap/quake_palette.lmp)
 ```
@@ -123,7 +124,7 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
 
 ## 2. Working with the human (the process that worked)
 
-1. **Spec.** Mode (CA / FFA / TDM / CTF), player count (target and soft max), favourite and
+1. **Spec.** Mode (CA / FFA / TDM / CTF / duel / race), player count (target and soft max), favourite and
    disliked maps, symmetric or not — plus any layout ideas, sketches, theme, or gimmick the human
    already has in mind. Keep the kickoff brief instead of interrogating the human with a long
    questionnaire before sketching, and mention briefly that if they'd rather co-design hands-on
@@ -854,7 +855,8 @@ arena traps or spawn sightlines.
   - **BSP2 (`BSP2=1 bash build.sh`, `qbsp -bsp2`)** lifts BSP29's structural table limits (32k
     clipnodes, 64k faces/edges/vertices/nodes) for large or geometry-heavy maps — it does *not*
     lift QuakeWorld's `±4096` network coordinate limit. `vprofile.py`, `render.py`, and
-    `texcheck.py` all read BSP29, BSP2, and BSP2rmq natively.
+    `texcheck.py` all read BSP29, BSP2, and BSP2rmq natively (`itemprofile.py`, `duelprofile.py`,
+    and `trafficprofile.py` still require BSP29).
 
 **Reachable does not mean busy.** `python3 qmap/trafficprofile.py map.bsp --mode ca --png traffic.png`
 flags predicted dead wings and overloaded route hotspots on the player-hull graph. Use `tdm`
@@ -1201,7 +1203,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   rooms from blind-pocket false positives. Stay within `±4096` world coordinates for default
   QuakeWorld servers (larger extents require `sv_bigcoords 1`), and use `BSP2=1 bash build.sh`
   when a large map hits BSP29 clipnode or geometry limits (see section 3, *Race map design &
-  KTX `/race` workflow*).
+  KTX `/race` workflow*; note that `itemprofile.py`, `duelprofile.py`, and `trafficprofile.py`
+  currently require BSP29, while `vprofile.py`, `render.py`, and `texcheck.py` read BSP2/BSP2rmq
+  natively).
 * **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
   units and seconds at 320 u/s (real carriers in our demos) and 460 u/s (a solo hook run).
 * **CTF route independence & hook/walk travel** (`ctfprofile.py map.bsp --png-dir figs/`): on

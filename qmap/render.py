@@ -1,4 +1,4 @@
-"""Tiny BSP29/BSP2 preview renderer: textures + compiled lightmaps, z-buffered.
+"""Tiny BSP29/BSP2/BSP2rmq preview renderer: textures + compiled lightmaps, z-buffered.
 Usage: python3 render.py map.bsp out.png x y z yaw pitch [fov]
 Companion QLIT RGB lighting is loaded automatically. See RENDERING.md for client settings."""
 import argparse

@@ -1,4 +1,4 @@
-"""Audit QuakeEd/Valve 220 .map and BSP29 texture alignment and visual hazards.
+"""Audit QuakeEd/Valve 220 .map and BSP29/BSP2/BSP2rmq texture alignment and visual hazards.
 
 Usage: python3 qmap/texcheck.py map.map [--bsp map.bsp] [--report lint.json]
 Diagnostics exit 0 by default; --strict exits 1 on findings. Input errors exit 2.
@@ -156,7 +156,7 @@ def map_data(path):
                     if token.lastindex] == ['{', '}']:
                 continue
             if 'brushDef' in cleaned or collide_cmp.BP_MAT_RE.search(cleaned):
-                raise ValueError(f'{path}: brush primitives are unsupported; compile to BSP29 or use Valve 220')
+                raise ValueError(f'{path}: brush primitives are unsupported; compile to BSP29/BSP2/BSP2rmq or use Valve 220')
             parsed = collide_cmp.parse_brush(POINT.sub(plain_point, cleaned))
             if parsed is None:
                 raise ValueError(f'{path}: degenerate brush {entity_index}/{brush_index}')
@@ -545,7 +545,7 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(
         raise ValueError('require finite nonnegative gaps, 0 <= dark threshold <= 255, and positive floor step/budget')
     path = Path(path)
     if path.suffix.lower() not in ('.map', '.bsp'):
-        raise ValueError('input must be a .map or BSP29 .bsp')
+        raise ValueError('input must be a .map or BSP29/BSP2/BSP2rmq .bsp')
     for supplied in (map_path, bsp_path):
         if supplied is not None and not Path(supplied).is_file():
             raise ValueError(f'explicit input not found: {supplied}')
@@ -622,7 +622,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('input')
     parser.add_argument('--map', dest='map_path', help='corresponding source map (otherwise auto-discovered)')
-    parser.add_argument('--bsp', dest='bsp_path', help='corresponding BSP29 (otherwise auto-discovered)')
+    parser.add_argument('--bsp', dest='bsp_path', help='corresponding BSP29/BSP2/BSP2rmq (otherwise auto-discovered)')
     parser.add_argument('--wad', action='append', dest='wad_paths', help='WAD path; repeat to override worldspawn WAD list')
     parser.add_argument('--wall-texture', action='append', default=[], help='audit only matching wall texture globs')
     parser.add_argument('--corner-u', action='store_true', help='also check U phase across independent corner projections')
