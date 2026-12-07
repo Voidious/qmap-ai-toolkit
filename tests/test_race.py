@@ -790,6 +790,76 @@ class TestCheckRaceMode(unittest.TestCase):
                 f'case={label}',
             )
 
+    def test_reset_trigger_above_floor_portal_blocks_drop_and_descending_jump(self):
+        from test_checks import MiniGrid
+        # 192u-deep pit (0..192, floor=0 vs deck=192) with a floor portal to isolated finish room
+        # (512..896) and a reset trigger above it across the whole pit.
+        cases = [
+            ('mid_shaft_reset', 0, 48, 96, 48),       # portal [0,48], reset [96,144]
+            ('flush_deck_reset', 0, 192, 192, 48),    # portal [0,192] flush with deck, reset [192,240]
+            ('shallow_gap_reset', 128, 24, 152, 24),  # 64u-deep pit: portal [128,152], reset [152,176]
+        ]
+        for label, portal_z, portal_h, reset_z, reset_h in cases:
+            pit_floor = portal_z
+            g = MiniGrid(xmin=-512, xmax=1024, ymin=-256, ymax=256, bot=-128, top=448)
+            g.carve((-384, -128, 0, 128), 192, 384)
+            g.carve((0, -128, 192, 128), pit_floor, 384)
+            g.carve((512, -128, 896, 128), 192, 384)
+            g.teleports.append(((0, -128, 192, 128), reset_z, -256, 0, 192, 0))
+            g.teleports.append(((0, -128, 192, 128), portal_z, 576, 0, 192, 0))
+            g.spawns = [(-256, 0, 192, 0, 's1')]
+            d = g.to_dict()
+            d['mode'] = 'race'
+            d['tele_meta'] = {
+                '0': {'height': reset_h, 'race_flags': 1, 'kind': 'reset'},
+                '1': {'height': portal_h},
+            }
+            d['race_routes'] = [dict(name=f'DropBlk_{label}', nodes=[[-256, 0, 192, 0, 0], [768, 0, 192, 0, 0]])]
+            res = check.check_map(d, quiet=True, mode='race', race_max_gap=256)
+            self.assertEqual(
+                res['race_routes'][0]['segments'][0]['via'],
+                'unreached',
+                f'case={label}',
+            )
+
+        # Positive control: floor portal with no reset above it is reachable via drop ('walk')
+        g_ok = MiniGrid(xmin=-512, xmax=1024, ymin=-256, ymax=256, bot=-128, top=448)
+        g_ok.carve((-384, -128, 0, 128), 192, 384)
+        g_ok.carve((0, -128, 192, 128), 0, 384)
+        g_ok.carve((512, -128, 896, 128), 192, 384)
+        g_ok.teleports.append(((0, -128, 192, 128), 0, 576, 0, 192, 0))
+        g_ok.spawns = [(-256, 0, 192, 0, 's1')]
+        d_ok = g_ok.to_dict()
+        d_ok['mode'] = 'race'
+        d_ok['tele_meta'] = {'0': {'height': 48}}
+        d_ok['race_routes'] = [dict(name='DropOk', nodes=[[-256, 0, 192, 0, 0], [768, 0, 192, 0, 0]])]
+        res_ok = check.check_map(d_ok, quiet=True, mode='race', race_max_gap=256)
+        self.assertEqual(res_ok['race_routes'][0]['segments'][0]['via'], 'walk')
+        self.assertEqual(res_ok['race_problems'], [])
+        self.assertEqual(res_ok['traps'], [])
+
+        # Overhanging portal above pit floor reset with a reset on the platform behind it passes
+        g_ov = MiniGrid(xmin=-512, xmax=1024, ymin=-256, ymax=256, bot=-128, top=384)
+        g_ov.carve((-384, -128, 0, 128), 128, 320)
+        g_ov.carve((0, -128, 192, 128), 0, 320)
+        g_ov.carve((192, -128, 256, 128), 128, 320)
+        g_ov.carve((512, -128, 896, 128), 128, 320)
+        g_ov.teleports.append(((0, -128, 192, 128), 0, -256, 0, 128, 0))        # pit floor reset
+        g_ov.teleports.append(((192, -128, 256, 128), 128, -256, 0, 128, 0))    # reset behind portal
+        g_ov.teleports.append(((128, -128, 192, 128), 128, 576, 0, 128, 0))     # overhanging portal
+        g_ov.spawns = [(-256, 0, 128, 0, 's1')]
+        d_ov = g_ov.to_dict()
+        d_ov['mode'] = 'race'
+        d_ov['tele_meta'] = {
+            '0': {'height': 48, 'race_flags': 1, 'kind': 'reset'},
+            '1': {'height': 48, 'race_flags': 1, 'kind': 'reset'},
+            '2': {'height': 64},
+        }
+        d_ov['race_routes'] = [dict(name='OvResetBehind', nodes=[[-256, 0, 128, 0, 0], [768, 0, 128, 0, 0]])]
+        res_ov = check.check_map(d_ov, quiet=True, mode='race', race_max_gap=256)
+        self.assertEqual(res_ov['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
+        self.assertEqual(res_ov['traps'], [])
+
 
 # ------------------------------------------------------------------ 3. BSP2 & BSP2rmq loaders
 class TestBsp2Parsing(unittest.TestCase):
@@ -1388,9 +1458,12 @@ class TestVprofileRaceMode(unittest.TestCase):
                 )
                 res_ov = vprofile.profile(str(p_ov), mode='race', race_max_gap=256.0)
                 chk_ov = res_ov['_check']
+                # A 64u overhang reduces the 192u pit's open gap to 128u, within vprofile's
+                # normal walk-jump ('gap') reach; 16u/32u overhangs still require a momentum gap.
+                expected_via = 'walk' if overhang == 64.0 else 'momentum-gap'
                 self.assertEqual(
                     chk_ov['race_routes'][0]['segments'][0]['via'],
-                    'momentum-gap',
+                    expected_via,
                     f'overhang={overhang}',
                 )
                 self.assertEqual(chk_ov['race_problems'], [], f'overhang={overhang}')
@@ -1591,6 +1664,120 @@ class TestVprofileRaceMode(unittest.TestCase):
             self.assertEqual(chk['race_routes'][0]['segments'][0]['via'], 'walk')
             self.assertEqual(chk['race_problems'], [])
             self.assertEqual(chk['trapped'], [])
+
+    def test_reset_trigger_above_floor_portal_blocks_drop_and_descending_jump_in_vprofile(self):
+        with tempfile.TemporaryDirectory() as td:
+            cases = [
+                ('mid_shaft_reset', 0.0, (384.0, 0.0, 0.0, 576.0, 256.0, 48.0), (384.0, 0.0, 96.0, 576.0, 256.0, 144.0)),
+                ('flush_deck_reset', 0.0, (384.0, 0.0, 0.0, 576.0, 256.0, 192.0), (384.0, 0.0, 192.0, 576.0, 256.0, 240.0)),
+                ('shallow_gap_reset', 128.0, (384.0, 0.0, 128.0, 576.0, 256.0, 152.0), (384.0, 0.0, 152.0, 576.0, 256.0, 176.0)),
+            ]
+            for label, pit_floor, portal_box, reset_box in cases:
+                p = pathlib.Path(td) / f'drop_blk_{label}.bsp'
+                wboxes = [
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 192.0),
+                    (576.0, 0.0, 0.0, 832.0, 256.0, 384.0),
+                    (832.0, 0.0, 0.0, 1216.0, 256.0, 192.0),
+                ]
+                if pit_floor > 0.0:
+                    wboxes.append((384.0, 0.0, 0.0, 576.0, 256.0, pit_floor))
+                _write_synthetic_bsp(
+                    p, bsp_format='bsp29',
+                    room=(0.0, 0.0, 0.0, 1216.0, 256.0, 384.0),
+                    world_boxes=wboxes,
+                    spawns=[(96.0, 128.0, 216.0)],
+                    teleports=[
+                        dict(
+                            box=reset_box,
+                            target='reset_start',
+                            dest=(128.0, 128.0, 216.0),
+                            race_flags=1,
+                        ),
+                        dict(
+                            box=portal_box,
+                            target='to_finish',
+                            dest=(896.0, 128.0, 216.0),
+                        ),
+                    ],
+                    extra_ents=[
+                        dict(classname='race_route_start', origin='128 128 216', race_route_name=f'DropBlk_{label}', target='fin'),
+                        dict(classname='race_route_marker', origin='1088 128 216', targetname='fin'),
+                    ],
+                )
+                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+                self.assertEqual(
+                    res['_check']['race_routes'][0]['segments'][0]['via'],
+                    'unreached',
+                    f'case={label}',
+                )
+
+            # Positive control: floor portal without a reset above it passes via 'walk'
+            p_ok = pathlib.Path(td) / 'drop_portal_ok.bsp'
+            _write_synthetic_bsp(
+                p_ok, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 1216.0, 256.0, 384.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 192.0),
+                    (576.0, 0.0, 0.0, 832.0, 256.0, 384.0),
+                    (832.0, 0.0, 0.0, 1216.0, 256.0, 192.0),
+                ],
+                spawns=[(96.0, 128.0, 216.0)],
+                teleports=[dict(
+                    box=(384.0, 0.0, 0.0, 576.0, 256.0, 48.0),
+                    target='to_finish',
+                    dest=(896.0, 128.0, 216.0),
+                )],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 216', race_route_name='DropOk', target='fin'),
+                    dict(classname='race_route_marker', origin='1088 128 216', targetname='fin'),
+                ],
+            )
+            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0)
+            chk_ok = res_ok['_check']
+            self.assertEqual(chk_ok['race_routes'][0]['segments'][0]['via'], 'walk')
+            self.assertEqual(chk_ok['race_problems'], [])
+            self.assertEqual(chk_ok['trapped'], [])
+
+            # Overhanging portal above pit floor reset with a reset on the platform behind it passes
+            p_ov = pathlib.Path(td) / 'ov_portal_reset_behind.bsp'
+            _write_synthetic_bsp(
+                p_ov, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 1280.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 128.0),
+                    (576.0, 0.0, 0.0, 640.0, 256.0, 128.0),
+                    (640.0, 0.0, 0.0, 896.0, 256.0, 320.0),
+                    (896.0, 0.0, 0.0, 1280.0, 256.0, 128.0),
+                ],
+                spawns=[(96.0, 128.0, 152.0)],
+                teleports=[
+                    dict(
+                        box=(384.0, 0.0, 0.0, 576.0, 256.0, 48.0),
+                        target='reset_start',
+                        dest=(128.0, 128.0, 152.0),
+                        race_flags=1,
+                    ),
+                    dict(
+                        box=(576.0, 0.0, 128.0, 640.0, 256.0, 176.0),
+                        target='reset_start',
+                        dest=(128.0, 128.0, 152.0),
+                        race_flags=1,
+                    ),
+                    dict(
+                        box=(512.0, 0.0, 128.0, 576.0, 256.0, 192.0),
+                        target='to_finish',
+                        dest=(960.0, 128.0, 152.0),
+                    ),
+                ],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 152', race_route_name='OvResetBehind', target='fin'),
+                    dict(classname='race_route_marker', origin='1152 128 152', targetname='fin'),
+                ],
+            )
+            res_ov = vprofile.profile(str(p_ov), mode='race', race_max_gap=256.0)
+            chk_ov = res_ov['_check']
+            self.assertEqual(chk_ov['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
+            self.assertEqual(chk_ov['trapped'], [])
 
 
 if __name__ == '__main__':

@@ -1372,16 +1372,30 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             return
         _ni, _nj, nz = n
         for m in _neighbours_walk(n, step, max_gap=max_gap, check_tele=True):
-            # Mid-air reset trigger catching a drop before reaching a lower dry pit floor.
-            if m[2] < nz and m not in TELE_ONLY:
+            # First-trigger precedence on drops / descending jumps: an elevated trigger
+            # above a lower floor (dry or trigger-covered) intercepts the fall first.
+            if m[2] < nz:
                 tvols = TELE_BY_COL.get((m[0], m[1]))
                 if tvols:
-                    caught = [dst for _tidx, tz0, tz1, dst in tvols if tz0 < nz + HEAD and tz1 > m[2]]
-                    if caught:
-                        for dst in caught:
-                            if dst in nodes:
-                                yield dst, True
-                        continue
+                    m_hi = next((b for a, b in AIR[m[0]][m[1]] if a == m[2]), nz + HEAD)
+                    z_lim = min(nz + HEAD, m_hi)
+                    hits = [
+                        ((tz1 > nz, min(tz1, nz)), dst)
+                        for _tidx, tz0, tz1, dst in tvols
+                        if tz0 < z_lim and tz1 > m[2]
+                    ]
+                    if hits:
+                        first = max(k_ for k_, _ in hits)
+                        caught_dests = {dst for k_, dst in hits if k_ == first}
+                        if len(caught_dests) == 1:
+                            if not (m in TELE_ONLY and set(TELE_ONLY[m]) == caught_dests):
+                                dst = next(iter(caught_dests))
+                                if dst in nodes:
+                                    yield dst, True
+                                continue
+                        else:
+                            # Competing triggers with different destinations tied at first touch.
+                            continue
             yield m, False
         for m in _neighbours_swim(n):
             yield m, False

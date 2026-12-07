@@ -1767,30 +1767,47 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                 if exclusive_tele:
                     tele_nodes.add(n)
     if exclusive_tele and tele_vols:
-        # Redirect drops and descending gap jumps that fall through an elevated mid-air
-        # trigger_teleport before landing on a lower dry pit floor.
+        # First-trigger precedence on drops and descending gap jumps: an elevated
+        # trigger_teleport above a lower floor (dry or trigger-covered) intercepts the fall first.
         for n, (i, j, f) in enumerate(nodes):
             if n in tele_nodes or not adj[n]:
                 continue
             new_edges = None
             for idx_e, (m, cost, kind) in enumerate(adj[n]):
-                if kind not in ('drop', 'gap', 'momentum_gap') or m in tele_nodes or F[m] >= f:
+                if kind not in ('drop', 'gap', 'momentum_gap') or F[m] >= f:
                     if new_edges is not None:
                         new_edges.append((m, cost, kind))
                     continue
                 mi, mj, mf = nodes[m]
                 mx_, my_ = cxy(mi, mj)
-                caught = [
-                    d_ for M_, d_ in tele_vols
+                upper_g = next((g for g in colof.get((mi, mj), ()) if g > mf + 0.5), None)
+                z_lim = min(f + 56.0, upper_g) if upper_g is not None else f + 56.0
+                hits = [
+                    ((M_['mx'][2] > f, min(M_['mx'][2], f)), d_)
+                    for M_, d_ in tele_vols
                     if M_['mn'][0] - 16 < mx_ < M_['mx'][0] + 16
                     and M_['mn'][1] - 16 < my_ < M_['mx'][1] + 16
-                    and M_['mn'][2] < f + 56 and M_['mx'][2] > mf
+                    and M_['mn'][2] < z_lim and M_['mx'][2] > mf
                 ]
-                if caught:
-                    if new_edges is None:
-                        new_edges = list(adj[n][:idx_e])
-                    for d_ in caught:
-                        new_edges.append((d_, 0, 'tele'))
+                if hits:
+                    first = max(k_ for k_, _ in hits)
+                    caught_dests = {d_ for k_, d_ in hits if k_ == first}
+                    if len(caught_dests) == 1:
+                        if m in tele_nodes and {d_ for d_, _c, k_ in adj[m] if k_ == 'tele'} == caught_dests:
+                            if new_edges is not None:
+                                new_edges.append((m, cost, kind))
+                            continue
+                        if new_edges is None:
+                            new_edges = list(adj[n][:idx_e])
+                        new_edges.append((
+                            next(iter(caught_dests)),
+                            cost if kind == 'momentum_gap' else 0,
+                            'momentum_gap' if kind == 'momentum_gap' else 'tele',
+                        ))
+                    else:
+                        # Competing triggers with different destinations tied at first touch.
+                        if new_edges is None:
+                            new_edges = list(adj[n][:idx_e])
                 elif new_edges is not None:
                     new_edges.append((m, cost, kind))
             if new_edges is not None:
