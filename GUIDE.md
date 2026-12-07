@@ -782,6 +782,49 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
   (optimistic for button-locked doors) and triggered `func_plat` (`targetname`) or other moving
   brush entities are omitted.
 
+### Traffic and map sizing
+
+**Reachable does not mean busy.** `python3 qmap/trafficprofile.py map.bsp --mode ca --png traffic.png`
+flags predicted dead wings and overloaded route hotspots on the player-hull graph. Use `tdm`
+for major-item demand, `ffa` for both spawn and item demand, or `ctf` for flag/base-exit demand;
+`--diff map_b1.bsp map_b2.bsp` shows traffic shifts on matched floor. These are shortest-route
+hypotheses, not judgments about camping space, tactical flanks or map balance. Human MVD
+occupancy agreement is weak/mixed, including near-zero correlation on the tested ztndm3 CA
+recording; inspect and playtest findings rather than treating them as a gate. See
+[traffic definitions and demo comparison](qmap/TRAFFICPROFILE.md).
+
+**Sizing a map: by travel and mode, not by floor area.** Helix (`2,070k` floor) and `skull`
+(`2,031k` floor) both carry more floor than any of the five compact classics (`1,083k–1,600k`) yet
+play at duel/compact travel speed (`797` and `905`): stacked floor adds area, not distance, and
+pads, drops, and teleporters shorten trips. `vprofile.py` measures **travel** — the median and
+90th-percentile walking distance between random spots on reachable floor (teleporters, pads, and
+drops included) — and `build.sh` prints a size line.
+
+| travel median (90%) | reference & toolkit maps | typical mode / player count |
+|---|---|---|
+| 797–950 (1234–1745) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
+| 962–1160 (1466–2283) | bravado, naked4, spinev2, dapak12, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
+| 1200–1400 (2095–3170) | agora, vigil, ultrav | Clan Arena / FFA / TDM 8–12+ |
+| 1600–2350 (2896–4752) | schloss, cmt4, cmt3, e1m2, dm3, e2m2tdm | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
+| 1861–3042 (3436–5785) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
+
+**Mode changes the right travel band.** `travel_median` 1,600–2,350 is canonical 4v4 TDM territory
+(`schloss` 1,616, `cmt4` 1,802, `cmt3` 2,189, `e1m2` 2,208, `dm3` 2,209, `e2m2tdm` 2,301) because
+teams hold wings, time items, and regroup. In Clan Arena, where there are no item timers and rounds
+end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,802) ran
+a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (1,014), `dm6` (1,097),
+`ztndm3` (1,148), and `ca_agora` (1,273) sat cleanly in the **35–45 s** sweet spot. For an 8–12p
+CA map with strong verticality, aim travel at ~1,050–1,350 even if total floor area reaches
+2,200k–2,800k, using teleporters, drops, and compact loops to keep transit brisk. For CTF, size
+routes to play well with both hook off (clean on-foot travel) and hook on (big enough that grapple
+runs don't turn into instant caps; see section 8). Adjust these bands as your own group plays more.
+
+**In real play** (`demos/vert.py` on the group's demos): floor height changed per 1000 units
+travelled was ~100–125 on dm6, 148 dm2, 91 dm4, ~150–165 ctf1, 159 ctf3, 138 ctf6, and ~100–118 on
+ca_agora; players were airborne 17–26% of the time. These are lower than the route measure
+(players linger and fight on a level), so compare in-play numbers only with in-play numbers.
+Measure our new maps the same way once the group has played them.
+
 ### Race map design & KTX `/race` workflow
 
 Race and jump maps are **directed `start → checkpoint → finish` movement courses**, not
@@ -857,47 +900,6 @@ arena traps or spawn sightlines.
     lift QuakeWorld's `±4096` network coordinate limit. `vprofile.py`, `render.py`, and
     `texcheck.py` all read BSP29, BSP2, and BSP2rmq natively (`itemprofile.py`, `duelprofile.py`,
     and `trafficprofile.py` still require BSP29).
-
-**Reachable does not mean busy.** `python3 qmap/trafficprofile.py map.bsp --mode ca --png traffic.png`
-flags predicted dead wings and overloaded route hotspots on the player-hull graph. Use `tdm`
-for major-item demand, `ffa` for both spawn and item demand, or `ctf` for flag/base-exit demand;
-`--diff map_b1.bsp map_b2.bsp` shows traffic shifts on matched floor. These are shortest-route
-hypotheses, not judgments about camping space, tactical flanks or map balance. Human MVD
-occupancy agreement is weak/mixed, including near-zero correlation on the tested ztndm3 CA
-recording; inspect and playtest findings rather than treating them as a gate. See
-[traffic definitions and demo comparison](qmap/TRAFFICPROFILE.md).
-
-**Sizing a map: by travel and mode, not by floor area.** Helix (`2,070k` floor) and `skull`
-(`2,031k` floor) both carry more floor than any of the five compact classics (`1,083k–1,600k`) yet
-play at duel/compact travel speed (`797` and `905`): stacked floor adds area, not distance, and
-pads, drops, and teleporters shorten trips. `vprofile.py` measures **travel** — the median and
-90th-percentile walking distance between random spots on reachable floor (teleporters, pads, and
-drops included) — and `build.sh` prints a size line.
-
-| travel median (90%) | reference & toolkit maps | typical mode / player count |
-|---|---|---|
-| 797–950 (1234–1745) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
-| 962–1160 (1466–2283) | bravado, naked4, spinev2, dapak12, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
-| 1200–1400 (2095–3170) | agora, vigil, ultrav | Clan Arena / FFA / TDM 8–12+ |
-| 1600–2350 (2896–4752) | schloss, cmt4, cmt3, e1m2, dm3, e2m2tdm | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
-| 1861–3042 (3436–5785) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
-
-**Mode changes the right travel band.** `travel_median` 1,600–2,350 is canonical 4v4 TDM territory
-(`schloss` 1,616, `cmt4` 1,802, `cmt3` 2,189, `e1m2` 2,208, `dm3` 2,209, `e2m2tdm` 2,301) because
-teams hold wings, time items, and regroup. In Clan Arena, where there are no item timers and rounds
-end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,802) ran
-a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (1,014), `dm6` (1,097),
-`ztndm3` (1,148), and `ca_agora` (1,273) sat cleanly in the **35–45 s** sweet spot. For an 8–12p
-CA map with strong verticality, aim travel at ~1,050–1,350 even if total floor area reaches
-2,200k–2,800k, using teleporters, drops, and compact loops to keep transit brisk. For CTF, size
-routes to play well with both hook off (clean on-foot travel) and hook on (big enough that grapple
-runs don't turn into instant caps; see section 8). Adjust these bands as your own group plays more.
-
-**In real play** (`demos/vert.py` on the group's demos): floor height changed per 1000 units
-travelled was ~100–125 on dm6, 148 dm2, 91 dm4, ~150–165 ctf1, 159 ctf3, 138 ctf6, and ~100–118 on
-ca_agora; players were airborne 17–26% of the time. These are lower than the route measure
-(players linger and fight on a level), so compare in-play numbers only with in-play numbers.
-Measure our new maps the same way once the group has played them.
 
 ---
 
