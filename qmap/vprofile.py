@@ -44,13 +44,13 @@ import json
 import math
 import os
 import re
-import struct
 import sys
 from collections import defaultdict, deque
 
 import numpy as np
 from numba import njit
 
+import bsp as bspfile
 import games
 
 _GAME = games.QW
@@ -94,34 +94,36 @@ def _item_hull1_z(cl, o, game=_GAME):
 
 
 # ------------------------------------------------------------------ BSP
+_VPROFILE_MODEL_DTYPE = np.dtype([
+    ('mn', '<f4', 3),
+    ('mx', '<f4', 3),
+    ('o', '<f4', 3),
+    ('h', '<i4', 4),
+    ('vl', '<i4'),
+    ('ff', '<i4'),
+    ('nf', '<i4'),
+])
+
+
 class BSP:
     def __init__(self, path):
-        d = open(path, 'rb').read()
-        ver = struct.unpack_from('<i', d, 0)[0]
-        assert ver == 29, f'{path}: BSP version {ver}, only 29 supported'
-        L = [struct.unpack_from('<ii', d, 4 + 8 * k) for k in range(15)]
-        lump = lambda k: d[L[k][0]:L[k][0] + L[k][1]]
-        self.ents = parse_ents(lump(0).decode('latin1'))
-        pl = np.frombuffer(lump(1), dtype=np.dtype([('n', '<f4', 3), ('d', '<f4'), ('t', '<i4')]))
-        self.pn, self.pd = pl['n'].astype(np.float64), pl['d'].astype(np.float64)
-        nd = np.frombuffer(lump(5), dtype=np.dtype([('p', '<i4'), ('c', '<i2', 2), ('mn', '<i2', 3), ('mx', '<i2', 3), ('f', '<u2'), ('nf', '<u2')]))
-        self.nplane, self.nchild = nd['p'].astype(np.int64), nd['c'].astype(np.int64)
-        cn = np.frombuffer(lump(9), dtype=np.dtype([('p', '<i4'), ('c', '<i2', 2)]))
-        self.cplane, self.cchild = cn['p'].astype(np.int64), cn['c'].astype(np.int64)
-        lf = np.frombuffer(lump(10), dtype=np.dtype([('c', '<i4'), ('v', '<i4'), ('mn', '<i2', 3), ('mx', '<i2', 3), ('ms', '<u2'), ('nm', '<u2'), ('a', 'u1', 4)]))
-        self.lcont = lf['c'].astype(np.int64)
-        md = np.frombuffer(lump(14), dtype=np.dtype([('mn', '<f4', 3), ('mx', '<f4', 3), ('o', '<f4', 3), ('h', '<i4', 4), ('vl', '<i4'), ('ff', '<i4'), ('nf', '<i4')]))
+        raw = bspfile.read_bsp(path, allowed=(bspfile.FORMAT_BSP29,))
+        self.bsp = raw
+        self.ents = raw.entities
+        col = raw.collision_arrays()
+        self.pn, self.pd = col.plane_normals, col.plane_dists
+        self.nplane, self.nchild = col.node_planes, col.node_children
+        self.cplane, self.cchild = col.clipnode_planes, col.clipnode_children
+        self.lcont = col.leaf_contents
+        md = raw.models.view(_VPROFILE_MODEL_DTYPE)
         self.models = md
         # faces, for slope / angled-wall shares (world model only)
-        fc = np.frombuffer(lump(7), dtype=np.dtype([('p', '<u2'), ('s', '<u2'), ('fe', '<i4'), ('ne', '<u2'), ('ti', '<u2'), ('st', 'u1', 4), ('lo', '<i4')]))
-        ed = np.frombuffer(lump(12), dtype=np.dtype([('v', '<u2', 2)]))['v']
-        se = np.frombuffer(lump(13), dtype='<i4')
-        vx = np.frombuffer(lump(3), dtype='<f4').reshape(-1, 3).astype(np.float64)
-        ti = np.frombuffer(lump(6), dtype=np.dtype([('v', '<f4', 8), ('m', '<i4'), ('f', '<i4')]))
-        mt = lump(2)
-        nmt = struct.unpack_from('<i', mt, 0)[0]
-        offs = struct.unpack_from(f'<{nmt}i', mt, 4)
-        names = [mt[o:o + 16].split(b'\0')[0].decode('latin1').lower() if o >= 0 else '' for o in offs]
+        fc = raw.faces
+        ed = raw.edges
+        se = raw.surfedges
+        vx = raw.vertices.astype(np.float64)
+        ti = raw.texinfo
+        names = [name.lower() for name in raw.miptex_names()]
         self.faces = []
         self.solid_faces = []
         self.model_bounds = []
@@ -131,7 +133,8 @@ class BSP:
                 pts = []
                 for k in range(m['ff'], m['ff'] + m['nf']):
                     f = fc[k]
-                    idx = [ed[e][0] if e >= 0 else ed[-e][1] for e in se[f['fe']:f['fe'] + f['ne']]]
+                    fe, ne = int(f['firstedge']), int(f['numedges'])
+                    idx = [ed[e][0] if e >= 0 else ed[-e][1] for e in se[fe:fe + ne]]
                     if idx:
                         pts.append(vx[idx])
                 if pts:
@@ -152,11 +155,13 @@ class BSP:
             m = md[mi]
             for k in range(m['ff'], m['ff'] + m['nf']):
                 f = fc[k]
-                sgn = -1.0 if f['s'] else 1.0
-                n = self.pn[f['p']] * sgn
-                d_pl = float(self.pd[f['p']]) * sgn
-                tex = names[ti[f['ti']]['m']] if ti[f['ti']]['m'] < len(names) else ''
-                idx = [ed[e][0] if e >= 0 else ed[-e][1] for e in se[f['fe']:f['fe'] + f['ne']]]
+                sgn = -1.0 if f['side'] else 1.0
+                n = self.pn[f['planenum']] * sgn
+                d_pl = float(self.pd[f['planenum']]) * sgn
+                mt_idx = int(ti[f['texinfo']]['miptex'])
+                tex = names[mt_idx] if 0 <= mt_idx < len(names) else ''
+                fe, ne = int(f['firstedge']), int(f['numedges'])
+                idx = [ed[e][0] if e >= 0 else ed[-e][1] for e in se[fe:fe + ne]]
                 P = vx[idx]
                 if mi == 0:
                     a = 0.5 * np.linalg.norm(np.sum(np.cross(P - P[0], np.roll(P, -1, 0) - P[0]), 0))
@@ -165,11 +170,7 @@ class BSP:
                     self.solid_faces.append((n, d_pl, P.min(0), P.max(0), tex, owner))
 
 
-def parse_ents(s):
-    out = []
-    for b in re.findall(r'\{([^}]*)\}', s):
-        out.append(dict(re.findall(r'"([^"]*)"\s*"([^"]*)"', b)))
-    return out
+parse_ents = bspfile.parse_entities
 
 
 @njit(cache=True)

@@ -255,31 +255,20 @@ def source_visibility(faces, brushes):
 
 
 def bsp_data(path):
-    data = Path(path).read_bytes()
-    if len(data) < 124 or struct.unpack_from('<i', data)[0] != 29:
-        raise ValueError(f'{path}: expected BSP29')
-    for lump_index in range(15):
-        offset, length = struct.unpack_from('<ii', data, 4 + lump_index * 8)
-        if offset < 0 or length < 0 or offset + length > len(data):
-            raise ValueError(f'{path}: invalid BSP lump {lump_index}')
     bsp = render.BSP(path)
     if not bsp.models:
         raise ValueError(f'{path}: missing BSP world model')
-    offset, length = struct.unpack_from('<ii', data, 4)
-    entity_text = data[offset:offset + length].decode('latin1').rstrip('\0')
+    raw = bsp.bsp
     bsp.solid_models = {0} if bsp.models else set()
-    for block in re.findall(r'\{([^}]*)\}', entity_text):
-        properties = dict(re.findall(r'"([^"]*)"\s*"([^"]*)"', block))
+    for properties in raw.entities:
         model = properties.get('model', '')
         if properties.get('classname', '').lower() == 'func_wall' and re.fullmatch(r'\*\d+', model):
             model_index = int(model[1:])
             if model_index >= len(bsp.models):
                 raise ValueError(f'{path}: invalid func_wall model {model}')
             bsp.solid_models.add(model_index)
-    offset, length = struct.unpack_from('<ii', data, 4 + 9 * 8)
-    if length % 8:
-        raise ValueError(f'{path}: invalid clipnode lump')
-    clipnodes = [struct.unpack_from('<i2h', data, cursor) for cursor in range(offset, offset + length, 8)]
+    cn = raw.clipnodes
+    clipnodes = [(int(p), int(c[0]), int(c[1])) for p, c in zip(cn['planenum'], cn['children'])]
     faces = []
     for model_index, model in enumerate(bsp.models):
         if model_index in bsp.hidden_models:

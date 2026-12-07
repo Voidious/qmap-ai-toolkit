@@ -5,7 +5,6 @@ import argparse
 import os
 import math
 from pathlib import Path
-import re
 import struct
 import sys
 import warnings
@@ -13,65 +12,68 @@ import warnings
 import numpy as np
 from PIL import Image
 
+import bsp as bspfile
+
 PAL = np.frombuffer(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'quake_palette.lmp'), 'rb').read(), np.uint8).reshape(256, 3).astype(np.float32)
 
 
 class BSP:
     def __init__(self, path, *, use_lit=True):
         self.path = Path(path)
-        b = self.path.read_bytes()
-        ver, = struct.unpack_from('<i', b, 0)
-        assert ver == 29
-        L = [struct.unpack_from('<ii', b, 4 + 8 * i) for i in range(15)]
-        lump = lambda i: b[L[i][0]:L[i][0] + L[i][1]]
-        pl = lump(1)
-        self.planes = [struct.unpack_from('<4fi', pl, i) for i in range(0, len(pl), 20)]
-        vx = lump(3)
-        self.verts = np.array([struct.unpack_from('<3f', vx, i) for i in range(0, len(vx), 12)], np.float64)
-        ti = lump(6)
-        self.texinfo = [struct.unpack_from('<8fii', ti, i) for i in range(0, len(ti), 40)]
-        ed = lump(12)
-        self.edges = [struct.unpack_from('<HH', ed, i) for i in range(0, len(ed), 4)]
-        se = lump(13)
-        self.surfedges = struct.unpack('<%di' % (len(se) // 4), se)
-        fc = lump(7)
-        self.faces = [struct.unpack_from('<hhihh4Bi', fc, i) for i in range(0, len(fc), 20)]
-        self.light = np.frombuffer(lump(8), np.uint8)
+        raw = bspfile.read_bsp(self.path, allowed=(bspfile.FORMAT_BSP29,))
+        self.bsp = raw
+        pl = raw.planes
+        self.planes = [
+            (n[0], n[1], n[2], d, t)
+            for n, d, t in zip(pl['normal'].tolist(), pl['dist'].tolist(), pl['type'].tolist())
+        ]
+        self.verts = raw.vertices.astype(np.float64)
+        ti = raw.texinfo
+        self.texinfo = [
+            (*v[0], *v[1], m, fl)
+            for v, m, fl in zip(ti['vecs'].tolist(), ti['miptex'].tolist(), ti['flags'].tolist())
+        ]
+        self.edges = [tuple(e) for e in raw.edges.tolist()]
+        self.surfedges = tuple(raw.surfedges.tolist())
+        fc = raw.faces
+        self.faces = [
+            (p, s, fe, ne, tinf, st[0], st[1], st[2], st[3], lo)
+            for p, s, fe, ne, tinf, st, lo in zip(
+                fc['planenum'].tolist(), fc['side'].tolist(), fc['firstedge'].tolist(),
+                fc['numedges'].tolist(), fc['texinfo'].tolist(), fc['styles'].tolist(),
+                fc['lightofs'].tolist(),
+            )
+        ]
+        self.light = raw.lighting
         self.light_rgb = load_lit(self.path.with_suffix('.lit'), len(self.light)) if use_lit and len(self.light) else None
         self.lighting = 'RGB .lit' if self.light_rgb is not None else 'BSP monochrome'
-        nd, lf, md = lump(5), lump(10), lump(14)
-        self.nodes = [struct.unpack_from('<i2h', nd, offset)
-                      for offset in range(0, len(nd), 24)]
-        self.leaves = [struct.unpack_from('<i', lf, offset)[0]
-                       for offset in range(0, len(lf), 28)]
-        self.models = [struct.unpack_from('<9f7i', md, offset)
-                       for offset in range(0, len(md), 64)]
-        mt = lump(2)
-        n, = struct.unpack_from('<i', mt, 0)
-        offs = struct.unpack_from('<%di' % n, mt, 4)
-        self.tex = []
-        for o in offs:
-            if o < 0:
-                self.tex.append(None)
-                continue
-            name, w, h, o0, *_ = struct.unpack_from('<16sII4I', mt, o)
-            name = name.split(b'\0')[0].decode()
-            if w == 0 or o0 == 0:
-                self.tex.append((name, None))
-                continue
-            data = np.frombuffer(mt[o + o0:o + o0 + w * h], np.uint8).reshape(h, w)
-            self.tex.append((name, data))
+        nd = raw.nodes
+        self.nodes = [
+            (p, c[0], c[1])
+            for p, c in zip(nd['planenum'].tolist(), nd['children'].tolist())
+        ]
+        self.leaves = raw.leaves['contents'].tolist()
+        md = raw.models
+        self.models = [
+            (*mn, *mx, *o, h[0], h[1], h[2], h[3], vl, ff, nf)
+            for mn, mx, o, h, vl, ff, nf in zip(
+                md['mins'].tolist(), md['maxs'].tolist(), md['origin'].tolist(),
+                md['headnode'].tolist(), md['visleafs'].tolist(),
+                md['firstface'].tolist(), md['numfaces'].tolist(),
+            )
+        ]
+        self.tex = raw.parse_miptex(include_pixels=True)
         # v3.3: trigger brushes (teleports, pushes) are invisible in game - don't draw them
-        ents = lump(0).decode('latin1')
         self.hidden = set()
         self.hidden_models = set()
-        for blk in re.findall(r'\{([^}]*)\}', ents):
-            kv = dict(re.findall(r'"([^"]*)"\s*"([^"]*)"', blk))
+        for kv in raw.entities:
             m = kv.get('model', '')
             if kv.get('classname', '').startswith('trigger') and m.startswith('*'):
-                ff, nf = struct.unpack_from('<ii', md, int(m[1:]) * 64 + 56)
+                mi = int(m[1:])
+                ff = int(md[mi]['firstface'])
+                nf = int(md[mi]['numfaces'])
                 self.hidden.update(range(ff, ff + nf))
-                self.hidden_models.add(int(m[1:]))
+                self.hidden_models.add(mi)
 
     def face_vertices(self, face):
         first, count = face[2:4]

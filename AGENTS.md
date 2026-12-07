@@ -190,6 +190,7 @@ surrounding file and keep diffs clean and scoped.
 | Module | Responsibility |
 | --- | --- |
 | `games.py` | Stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats, full QW & Q2 multiplayer item/respawn tables, and spawn/teleporter/push entity metadata (`games.QW`, `games.Q2`, `get_game()`), with primary-source citations. |
+| `bsp.py` | Shared binary BSP reader for Quake 1 (`BSP29`, `BSP2`, `BSP2-RMQ`) and Quake 2 (`IBSP:38` with 4-byte `uint16` edges, `QBSP:38` Qbism with 8-byte `uint32` edges): version detection with file+version error messages, lump access by name, entity-text parser (`parse_entities`/`read_entities`), zero-copy NumPy structured views for geometry/models/clipnodes/brushes/brushsides/areas/areaportals, and flat C-contiguous Numba-ready collision arrays (`collision_arrays()`). Routed through by `vprofile.py`, `render.py`, `texcheck.py`, `itemprofile.py`, `ctfprofile.py`, and `trafficprofile.py`. |
 | `check.py` | Grid-level checks on generator JSON (`--game q1\|q2` or auto-detected from JSON): reachability (32-wide hull-footprint steps, water swim-out edges, lava/slime exclusion), Q1 & Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), Q1 & Q2 items/labels (RL/RG/BA/CA/MH; no LG in Q2), Q2 `misc_teleporter` reachability & traps, submerged spawns & liquid texture warnings, one-way traps, blind pockets, floating structural solids, spawn sightlines, item margins and prism footprint clearance, perches, stair feet & blocked stairs, `diag_ramp` head/foot continuity, 16-unit slots, prism separation (`--min-prism-sep`), conservative runtime-mechanics, `tele_recess` enclosure / `tele_gate` backing-wall & teleporter exit diagnostics, and `ZONE_FLOOR` warning echoes. |
 | `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, item hull-1/hull-0 solid clearance, slab drop-through & floor support, unreachable items, plus companion-JSON push-pad landing, blocked-stair & `diag_ramp` continuity checks), `func_plat` lift-climb & water swim-out modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
 | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag routes, LOS-separated midfield lanes, single-vantage choke detection, flag exits/sightlines, and two-panel PNG plots (`numba` required). |
@@ -295,6 +296,11 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   lights/`func_group` `_minlight`/movers/`misc_teleporter`/`trigger_push`/`info_player_start`/
   `info_player_intermission`/centered items across all `SYM` modes, unchanged Q1 output), and
   `qmap/check.py` Q2 items/labels, spawns, teleporters, liquids, reachability, and trap checks.
+- `tests/test_bsp.py` -- synthetic in-memory `IBSP:38`, `QBSP:38`, `BSP29`, `BSP2`, and `BSP2-RMQ`
+  parsing (record sizes, lump counts, known values, 4-byte vs 8-byte edges, signed `brushsides`
+  `texinfo`), flat C-contiguous Numba-ready `Q2CollisionArrays`/`Q1CollisionArrays`, descriptive
+  file+version errors without bare `AssertionError`, and all six BSP29 loaders rejecting non-BSP29
+  files cleanly.
 - `tests/test_version.py` -- `VERSION` SemVer format, `CHANGES.md` heading alignment, absence of
   hardcoded version numbers or `qmap-toolkit` in doc titles and `template/` banners, and
   `README.md` local link/anchor validation.
