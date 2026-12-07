@@ -1,6 +1,6 @@
 # BSP previews and camera comparisons
 
-`render.py` loads BSP29 textures and the companion `<map>.lit` automatically.
+`render.py` loads BSP29, BSP2, and BSP2rmq textures and the companion `<map>.lit` automatically.
 QLIT version 1 files must contain exactly three RGB bytes for every sample in
 the BSP lighting lump. A missing companion uses monochrome lighting; an invalid
 or unreadable companion emits a warning and falls back to monochrome. An empty

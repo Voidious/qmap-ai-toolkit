@@ -1,4 +1,4 @@
-"""Audit QuakeEd/Valve 220 .map and BSP29 texture alignment and visual hazards.
+"""Audit QuakeEd/Valve 220 .map and BSP29/BSP2/BSP2rmq texture alignment and visual hazards.
 
 Usage: python3 qmap/texcheck.py map.map [--bsp map.bsp] [--report lint.json]
 Diagnostics exit 0 by default; --strict exits 1 on findings. Input errors exit 2.
