@@ -269,6 +269,21 @@ class TestVprofileQ2(unittest.TestCase):
                     res = vprofile.profile(str(p), map_json=False)
                     self.assertEqual(bool(res['_check']['trapped']), trapped)
 
+    def test_q2_staggered_corners_are_not_opposing_walls(self):
+        # Corners staggered (48, 48): a 45-degree ray ties on both faces of each corner.
+        with tempfile.TemporaryDirectory() as td:
+            for name, blocks, spawn in (
+                ('main', [(280, 280, 512, 512), (0, 0, 232, 232)], '64 400 24'),
+                ('anti', [(280, 0, 512, 232), (0, 280, 232, 512)], '64 64 24'),
+            ):
+                with self.subTest(diagonal=name):
+                    brushes = _room_shell(0, 0, 0, 512, 512, 128) + [
+                        _solid(x0, y0, 0, x1, y1, 128) for x0, y0, x1, y1 in blocks
+                    ]
+                    ents = [{'classname': 'worldspawn'}, {'classname': 'info_player_start', 'origin': spawn}]
+                    p = _write_q2_bsp(td, f'corner_{name}.bsp', brushes, ents)
+                    self.assertEqual(vprofile.profile(str(p), map_json=False)['_check']['narrow_passages'], [])
+
     def test_q2_centered_pickup_box_and_unreachable_items(self):
         # Main room x in [0, 256], y in [0, 256], z in [0, 128];
         # sealed unreachable closet x in [272, 384], y in [0, 128], z in [0, 128];

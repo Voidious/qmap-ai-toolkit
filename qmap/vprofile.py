@@ -1124,7 +1124,7 @@ def _scan_passages_q2_numba(
 
     for k in range(M):
         x = xs[k] + xy_ofs
-        y = ys[k] + xy_ofs
+        y = ys[k] + 0.5 * xy_ofs      # unequal offsets: a 45-degree ray never ties on both faces of a corner
         f = fs[k]
         best_s = 1e9
         best_phys = 1e9
