@@ -655,7 +655,11 @@ def q2_box_trace(
     maxz,
     contentmask,
 ):
-    """Exact iterative q2pro `CM_BoxTrace` on a single Q2 BSP headnode.
+    """Iterative q2pro-style `CM_BoxTrace` on a single Q2 BSP headnode.
+
+    Slightly stricter than q2pro on grazing starts: node culling pads the box
+    half-extent by `DIST_EPSILON`, so a sweep that starts flush against a wall
+    plane visits that brush and reports solid where q2pro can let it slide.
 
     Returns 13-tuple:
       `(allsolid, startsolid, fraction, endx, endy, endz,
@@ -1941,7 +1945,12 @@ class BSPTracer:
         self._area_floodnum = floodnum
 
     def set_areaportal_state(self, portalnum: int, is_open: bool) -> None:
-        """Open or close a Q2 area portal (`CM_SetAreaPortalState`)."""
+        """Open or close a Q2 area portal for `areas_connected()` (`CM_SetAreaPortalState`).
+
+        All portals start closed for `areas_connected()`. This state only controls
+        area connectivity queries; it does not affect `box_trace()`, `box_solid()`,
+        or `scan_floors()`, which default to open portals (`close_areaportals=False`).
+        """
         if not self.is_q2:
             raise ValueError('area portals are only supported on Quake 2 BSP38')
         if portalnum < 0:
@@ -1952,7 +1961,11 @@ class BSPTracer:
         self._flood_area_connections()
 
     def areas_connected(self, area1: int, area2: int) -> bool:
-        """Return True iff Q2 `area1` and `area2` are connected through open area portals."""
+        """Return True iff Q2 `area1` and `area2` are connected through open area portals.
+
+        All portals start closed until opened via `set_areaportal_state()`.
+        Independent of `box_trace(..., close_areaportals=...)`, which defaults to open.
+        """
         if not self.is_q2:
             return True
         if area1 <= 0 or area2 <= 0:
@@ -2098,8 +2111,9 @@ class BSPTracer:
         """Sweep `box` from `start` to `end` against geometry matching `mask`.
 
         `box` may be `'standing'`, `'ducked'` (Q2), `'point'`, `'pickup'`,
-        a `games.BBox`, or a `(mins, maxs)` pair. On Q2, setting
-        `close_areaportals=True` treats `CONTENTS_AREAPORTAL` brushes as solid.
+        a `games.BBox`, or a `(mins, maxs)` pair. On Q2, area portals default to
+        open (`close_areaportals=False`, independent of `set_areaportal_state()`);
+        setting `close_areaportals=True` treats `CONTENTS_AREAPORTAL` brushes as solid.
         """
         bbox = resolve_box(box, game=self.game)
         eff_mask = np.int32(mask | CONTENTS_AREAPORTAL if close_areaportals else mask)
