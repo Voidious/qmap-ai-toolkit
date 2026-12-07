@@ -20,11 +20,11 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
   `iso.py`, `makewad.py`, `texgen*.py`, `plan.py`, `views.py`, `demos/`): `numpy`, `pillow`,
   `scipy`, `matplotlib`, `numba`.
   - `qmap/vprofile.py` (and `qmap/ctfprofile.py` / `qmap/duelprofile.py` / `qmap/combatprofile.py` / `qmap/itemprofile.py` / `qmap/trafficprofile.py`, which import it) requires
-    `numba`. Without `numba`, the `TestVprofilePassageWidth` tests in `tests/test_checks.py`,
+    `numba`. Without `numba`, the `TestVprofile*` tests in `tests/test_checks.py`,
     `TestCtfRouteIndependence` tests in `tests/test_ctfprofile.py`,
     `TestDuelProfile` tests in `tests/test_duelprofile.py`,
     `TestCombatProfile` tests in `tests/test_combatprofile.py`,
-    `TestVprofileRace` tests in `tests/test_race.py`,
+    `TestVprofile*` (and the `vprofile` BSP2 test) in `tests/test_race.py`,
     `tests/test_rj_plat.py`, and traffic tests in
     `tests/test_trafficprofile.py` are skipped rather than failing. Traffic analysis also
     needs SciPy, and PNG tests require Matplotlib (the full toolkit environment).
