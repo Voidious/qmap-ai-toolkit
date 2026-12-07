@@ -22,26 +22,29 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 
 ```
 template/               START HERE for a new map
-  _core.py              settings (name, symmetry, wall grammar, bounds, light scale), the grid,
+  _core.py              settings (name, mode, route format, symmetry, wall grammar, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
-                        aligned slipgates/lifts/doors, off-grid inlays, team halves), texture mapping
+                        aligned slipgates/lifts/doors, reset_zone/race_route, off-grid inlays, team halves), texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items
-  _out.py               .map + .json writer: per-face texturing, wall-grammar presets (banded,
+  _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
                         ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes, runtime movers,
-                        off-grid inlays, and 16-unit floor minlight skins
+                        KTX race_route_start/marker chains, off-grid inlays, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat)
-  build.sh              generator -> qbsp -> vis -> light -> check.py -> vprofile.py --check --targets
-  plan.py, views.py     top-down plan image; preview renders with brightness/contrast/shadow readouts
+  build.sh              generator -> qbsp (BSP2=1 for -bsp2) -> vis -> light -> check.py -> vprofile.py (--mode race when MODE=race)
+  plan.py, views.py     top-down plan image (with race route overlay); preview renders with brightness/contrast/shadow readouts
 qmap/                   shared tools - reuse or extend as needed
   check.py              reachability (walk / jump / swim / teleport / push, 32u hull steps),
                         liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures),
                         one-way traps, blind pockets, floating structural solids, spawn sightlines,
                         item placement, perches, stair walkability & diagonal-ramp continuity, 16-unit
                         slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
-                        runway/ledge clearances, ZONE_FLOOR notes
-  pick_spawns.py        spawn solver: the largest set of spots with no mutual line of sight (dry floor)
+                        runway/ledge clearances, ZONE_FLOOR notes, plus --mode race (directed start->finish
+                        route checks, momentum gaps, relaxed one-way traps, reset-teleporter validation &
+                        QuakeWorld +/-4096 network-coord notes)
+  pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
+                        with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
   routes.py             walking routes and times between flags (or any two points), per run
   sightlines.py         longest straight sightline per floor level
@@ -55,13 +58,16 @@ qmap/                   shared tools - reuse or extend as needed
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers, palette quantising
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
-  vprofile.py           compiled BSP29 player-hull check (--check: connectivity, traps, narrow
+  vprofile.py           compiled BSP29/BSP2/BSP2rmq player-hull check (--check: connectivity, traps, narrow
                         passages, blind pockets, item solid/slab-drop clearance, plus JSON-backed
-                        push-pad landing, blocked-stair & diag_ramp continuity checks), func_plat lifts
-                        & water swim edges, opt-in --rj routing & high-ground counterability,
-                        verticality & travel-distance profile (--targets)
+                        push-pad landing, blocked-stair & diag_ramp continuity checks), --mode race
+                        directed course & reset-teleporter checks, func_plat lifts & water swim edges,
+                        opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
+  duelprofile.py, DUELPROFILE.md   compiled BSP29 duel spawn vulnerability (1,000u sound/LOS & RA/MH
+                        interception), out-of-control recovery & race margin, and YA+MH comeback loop vs.
+                        RA dominant overlook (classic bands + dm4 negative control in gallery/profiles/duel_refs.json)
   combatprofile.py, COMBATPROFILE.md   compiled BSP29 3D sightlines, overlook asymmetry (kill boxes &
                         perches), disengage / time-to-cover heatmaps, classic bands, and --diff mode
   trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness, predicted dead
@@ -80,13 +86,13 @@ examples/               four finished maps whose Python sources rebuild cleanly 
                         diffusion, a sky oculus, columns with bases and capitals
   ctf_strata/           CTF, rotation; two stacked levels, covered side lanes, light wells;
                         stratified walls, team lights by half, direction signs, a sun
-gallery/                plan + preview sheet of the nine maps, GALLERY.md; profiles/: height, CTF,
+gallery/                plan + preview sheet of the nine maps, GALLERY.md; profiles/: height, duel, CTF,
                         combat & lighting surveys (JSON + comparison figures); items/: reference
                         item-placement survey; traffic/: MVD occupancy correlation evidence
 demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), occupancy vs.
                         topology traffic (traffic.py), and reference CA / CTF scripts
 tests/                  checked-in unit & regression tests (primitives, mechanics, rj/plat, render,
-                        texcheck, combat/traffic/ctf/vprofile, collide_cmp, check, versioning)
+                        texcheck, duel/combat/traffic/ctf/vprofile, race, collide_cmp, check, versioning)
 VERSION                 canonical SemVer version file
 LICENSE                 MIT License (covers the repository, except qmap/quake_palette.lmp)
 ```
@@ -118,7 +124,7 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
 
 ## 2. Working with the human (the process that worked)
 
-1. **Spec.** Mode (CA / FFA / TDM / CTF), player count (target and soft max), favourite and
+1. **Spec.** Mode (CA / FFA / TDM / CTF / duel / race), player count (target and soft max), favourite and
    disliked maps, symmetric or not — plus any layout ideas, sketches, theme, or gimmick the human
    already has in mind. Keep the kickoff brief instead of interrogating the human with a long
    questionnaire before sketching, and mention briefly that if they'd rather co-design hands-on
@@ -613,6 +619,89 @@ verticality changes when the key-item set changes: adding GA can lower that
 metric without flattening any geometry. Keep the item-set change explicit and
 do not move good resources simply to maximize a height statistic.
 
+### Duel layout, control & spawn design
+
+Quake 1 / QuakeWorld 1v1 (KTX `/1on1`, `dmm3` weapon-stay on, powerups off) is a map-control game
+governed by **20 s armor clocks (`RA`, `YA`, `GA`)**, a **floating Megahealth clock** (`20 s` after
+overstack decays back to `100 HP`), positional control of strong weapons (`2×RL`, `1×LG`) and
+`15 s` ammo, acoustic reads inside QuakeWorld's `1,000u` `ATTN_NORM` hearing radius, and crisp
+respawn loops. The five duel classics profiled in this repo (`aerowalk`, `ztndm3`, `dapak12`/`ztndm6`,
+`naked3`, `naked4`) share tight quantitative signatures — and comparing them against `dm4` (*The Bad
+Place*) as a negative control makes the failure modes concrete.
+
+* **Inventory & major-item timing baseline (`itemprofile.py --rj`):** stick close to the five-classic
+  duel spec — **1 RA, 1–2 YA, 1–2 GA** (3–4 armors total), **1 MH**, **2 RLs, 1 LG**, mid-tier
+  combat guns (`GL`, `SSG`, `SNG`), and `~155–235` ordinary HP grouped into `7–10` compact minor
+  pockets (`gallery/items/README.md`). Target `0 / 256` common-eye samples on every `RL + LG + RA/MH`
+  trio, `~6.3–9.5 s` `RA ↔ YA` and `~8.6–12.0 s` 3-item `RA ↔ YA ↔ MH` cycles with `--rj`, and use
+  **drop-versus-climb asymmetry** (fast drops from RA, slower or RJ-taxed climbs back up) so control
+  is rewarding when uncontested yet always contestable on the return climb.
+* **Compact scale, verticality & clean disengage (`vprofile.py --targets --ref duel` + `combatprofile.py --ref duel`):**
+  aim for `travel_median ~820–1,150` (`floor_area_k ~1,083k–1,600k`), `stacked_share ~0.19–0.21`,
+  `eff_levels 3.88–5.15`, `overlook_share 0.46–0.62`, `route_vert_per_1000 251–551`, and `2–5`
+  teleporters. On `combatprofile.py --ref duel`, keep 90th-percentile 3D sightlines around
+  `936–1,236u` (max `1,176–1,585u`), `overlook_net_p95 <= 0.134`, and `disengage_p90_s <= 1.25 s`.
+  Notice why `dm4` feels oppressive even at `1,019k` sq u: `combatprofile.py` flags it at
+  `disengage_p90_s = 3.29 s` (**EXTREME** vs. `0.89–1.25 s`) and `overlook_net_p95 = 0.152` (**HIGH**).
+* **Protect the trailing player's `YA + MH` comeback loop (`duelprofile.py`):** obtainable `YA + MH`
+  is what lets an out-of-control player build stack and swing a duel. Across all five classics
+  ([`gallery/profiles/duel_refs.json`](gallery/profiles/duel_refs.json)), `YA ↔ MH` cycles in
+  **`2.6–7.9 s`** — **`0.30×–1.04×`** the time of `RA ↔ YA` — and on four of five (`aerowalk`,
+  `dapak12`, `naked3`, `naked4`), both legs have **0% exposure** to `RA` and `RA`'s dominant local
+  overlook (`ztndm3` places MH beneath RA's balcony, so `YA ↔ MH` still runs in `7.9 s` / `8.6 s`
+  avoiding RA's stance while making the MH pit dive a deliberate risk). By contrast, `dm4` stacks
+  `RA + RL2 + YA` together (`RA ↔ YA` `4.6 s` w/ 1 RJ, `473u` 3D; `RA → RL2` `0.2 s`) while burying
+  `MH` in a deep dead-end corridor, ballooning `YA ↔ MH` to **`14.9 s` (`15.5 s` sheltered) —
+  `3.23×` slower than `RA ↔ YA`**. Never bury `MH` in a slow one-way wing opposite a tight `RA + YA`
+  cluster, and check that neither `YA` nor `MH` sits in `RA`'s direct dominant overlook.
+* **Duel spawn rules — 5–7 spawns, tension without helplessness (`pick_spawns.py --mode duel` + `duelprofile.py`):**
+  - **Keep the spawn set compact (`5–7` `info_player_deathmatch` spawns):** `naked3` uses `5`,
+    `aerowalk`/`dapak12`/`naked4` use `6`, and `ztndm3` uses `7` (`info_player_start` is separate
+    and unused for QW deathmatch respawns). Do **not** use `pick_spawns.py`'s default 16-spawn `max`
+    mode for duel; run `python3 qmap/pick_spawns.py map.json --mode duel --count 7` (or `--count 6`)
+    instead.
+  - **Zero (or at most 1) mutual spawn LOS pairs**, spread across zones and elevation tiers. The
+    `1,000u` `ATTN_NORM` sound radius is a pacing knob rather than a hard floor: compact classics
+    like `ztndm3` (`7/7`) and `naked3` (`5/5`) put every spawn inside `RA`'s `1,000u` ring, whereas
+    `aerowalk` (`4/6`), `dapak12` (`3/6`), and `naked4` (`3/6`) leave `2–3` spawns outside `RA`'s
+    ring (while `83–100%` remain within `1,000u` of *either* `RA` or `MH`).
+  - **Fast, raceable recovery on every spawn (this is what separates the classics from `dm4`):**
+    on the five classics, median `RA`/`MH` interception is `1.89–2.33 s` (`time_to_los` median
+    `0.0–1.20 s`), and all five include **`1–3` hot spawns** (`dapak12` 1, `ztndm3`/`naked4` 2,
+    `aerowalk`/`naked3` 3 — including `0–3` in direct LOS of `RA` or `MH`: `aerowalk` 3, `naked3` 3,
+    `naked4` 2) plus `0–2` spawns that lose a contested weapon race under `< 1.5 s` pressure. Yet
+    **every single classic spawn reaches a viable combat weapon (`RL`/`LG`/`GL`/`SNG`/`SSG`) in
+    `<= 2.0 s` (`0.87–2.01 s` max), a recovery armor (`YA`/`GA`) in `<= 3.4 s` (`1.97–3.43 s` max),
+    and weapon + armor in `<= 3.9 s` (`2.06–3.89 s` max)**, with `43–83%` of spawns beating
+    `RA`/`MH` in the footrace to their nearest viable weapon. Don't sterilize a map trying to ban
+    every hot or RA/MH-visible spawn; instead avoid stranding any spawn far from armor/weapon
+    recovery (like `dm4`'s MH spawn at `5.34 s` to nearest armor and `5.76 s` to weapon + armor).
+    `pick_spawns.py --mode duel` checks these three classic ceilings (`2.01 s` weapon, `3.43 s`
+    armor, `3.89 s` weapon + armor) automatically and prints a `WARNING:` line (also recorded in
+    `summary.recovery_warnings` with `--json`) whenever the selected set's worst spawn exceeds any
+    of them.
+* **Dual-purpose Quad placement (great for FFA/TDM, invisible in duel):** because KTX `/1on1`
+  suppresses powerups, including a **Quad** makes a duel map double cleanly for FFA and 2v2/4v4 TDM
+  — **provided Quad is never central to the duel layout.** Both profiled duel classics that ship
+  Quad (`ztndm3` and `dapak12`/`ztndm6`, recorded in `quad_placement` in
+  [`gallery/profiles/duel_refs.json`](gallery/profiles/duel_refs.json)) place it on an **off-loop
+  RJ-only perch** (`rj_only = True`, zero eye-level LOS to `RA`, `YA`, `MH`, or either `RL`;
+  `812–1,724u` away on `ztndm3` and `604–1,059u` on `dapak12`), overlooking or flanking a secondary
+  fight space (such as `ztndm3`'s high ledge above LG/SNG). Alternatively, tuck Quad on a risky
+  pedestal or in a side alcove that still holds a minor health/ammo/weapon role in duel. Never build
+  a dedicated dead-end wing whose only occupant is Quad — when `/1on1` strips powerups, that room
+  becomes wasted floor (and a `BLIND POCKET` in play).
+* **Full duel diagnostic pass (run on every duel blockout):**
+  ```bash
+  python3 qmap/pick_spawns.py map_b1.json --mode duel --count 7
+  python3 qmap/vprofile.py map_b1.bsp --check --targets --ref duel --rj
+  python3 qmap/itemprofile.py map_b1.bsp --rj --json map_b1.items.json --png-dir figs/
+  python3 qmap/combatprofile.py map_b1.bsp --ref duel --png figs/map_b1.combat.png
+  python3 qmap/duelprofile.py map_b1.bsp --json map_b1.duel.json --png figs/map_b1.duel.png
+  ```
+  See [`qmap/DUELPROFILE.md`](qmap/DUELPROFILE.md) for metric definitions, classic reference bands,
+  and `dm4` negative-control numbers.
+
 ### CTF layout & route structure
 
 **Core CTF goals — not one fixed floor plan.** Good CTF maps give attackers and flag carriers
@@ -693,6 +782,8 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
   (optimistic for button-locked doors) and triggered `func_plat` (`targetname`) or other moving
   brush entities are omitted.
 
+### Traffic and map sizing
+
 **Reachable does not mean busy.** `python3 qmap/trafficprofile.py map.bsp --mode ca --png traffic.png`
 flags predicted dead wings and overloaded route hotspots on the player-hull graph. Use `tdm`
 for major-item demand, `ffa` for both spawn and item demand, or `ctf` for flag/base-exit demand;
@@ -733,6 +824,82 @@ travelled was ~100–125 on dm6, 148 dm2, 91 dm4, ~150–165 ctf1, 159 ctf3, 138
 ca_agora; players were airborne 17–26% of the time. These are lower than the route measure
 (players linger and fight on a level), so compare in-play numbers only with in-play numbers.
 Measure our new maps the same way once the group has played them.
+
+### Race map design & KTX `/race` workflow
+
+Race and jump maps are **directed `start → checkpoint → finish` movement courses**, not
+strongly-connected arenas. Set `MODE = 'race'` in `template/_core.py` (and `SYM = 'none'` unless
+building a parallel mirror course) so the build and check pipeline validates directed progression,
+intentional one-way drops, hazard resets, and clustered start spawns instead of rejecting them as
+arena traps or spawn sightlines.
+
+* **Dual-compatible target contract (KTX `/race` + standalone):**
+  - Call `race_route(name, nodes, desc=..., timeout=60, weapon_mode='no', falsestart='no')` in
+    `_layout.py`, where each node is `(x, y, floor_z[, yaw[, pitch]])`. By default
+    (`RACE_ROUTE_FORMAT = 'bsp'`), `_out.py` embeds KTX in-BSP entities (`race_route_start`
+    chained via `target` → `targetname` through `race_route_marker` nodes, which KTX loads in
+    `/race` mode and quietly ignores in standard DM/CA) and does **not** write a `.route` file.
+  - **Do not install both on KTX:** KTX loads routes embedded in the BSP *and*
+    `race/routes/<mapname>.route` without deduplicating, listing every route twice (and hitting
+    KTX's 20-route cap at 11 routes). Set `RACE_ROUTE_FORMAT = 'route'` when you want an external
+    `race/routes/<mapname>.route` file instead of embedded BSP entities (omits BSP route entities
+    and preserves non-zero start `pitch`), or `RACE_ROUTE_FORMAT = 'both'` only for inspection —
+    never ship both to the same KTX server.
+  - **KTX limits & quirk:** KTX caps a map at **20 routes** (`MAX_ROUTES`) and **20 nodes per
+    route** (`MAX_ROUTE_NODES`, counting start + checkpoints + finish), `timeout` in `1..999` s,
+    `weapon_mode` in `('no', 'allowed', '2s')`, and `falsestart` in `('no', 'yes')`. Node origin
+    Z is `floor_z + 24` (`VEC_HULL_MIN.z = -24`). Because KTX `src/g_spawn.c` maps
+    `race_route_start_pitch` onto the same field offset as `race_route_start_yaw`, `_out.py`
+    deliberately omits `race_route_start_pitch` on BSP entities; use `RACE_ROUTE_FORMAT = 'route'`
+    when a route needs non-zero start pitch.
+  - Use `reset_zone(r, z, dx, dy, dz, ang, height=48, fail_run=False)` for floor-covering fall-pit
+    reset teleporters. Pass `fail_run=True` to set KTX `race_flags = 1`
+    (`RACEFLAG_TOUCH_RACEFAIL`) so falling aborts the KTX run, or leave `fail_run=False` to
+    return players to a stage checkpoint without resetting the timer. Keep `z + height <= deck_z`
+    when you want full pit-width jump clearance (a trigger rising above the deck acts as a hurdle
+    and forces an earlier takeoff; `check.py` only models takeoff from the pit rim, so a raised
+    trigger lip can fail `check.py` one step narrower than `vprofile.py`, e.g. at `160u` on a
+    `32u`-deep pit with default `height=48`). Always leave `≥ 128u` of
+    clean runway ahead of reset destinations to absorb QuakeWorld's `300 u/s` teleport exit kick.
+* **QuakeWorld race geometry & pacing numbers:**
+  - **Speeds & gaps:** walk is `320 u/s`, pre-strafe/bunnyhop runs at `450–800+ u/s`, standing
+    jump is `44u`, plain running gaps clear `~128u`, and bhop gaps comfortably span `~160–256u+`
+    depending on approach runway and turn room. Give bhop runways `≥ 160–192u` overhead clearance
+    (and `≥ 256–320u` on jumppad/RJ arcs) so players never clip ceilings mid-arc.
+  - **Course readability & landmarks:** give each stage a distinct theme/colour zone, clear
+    directional sightline into the next jump or turn, forgiving reset pits (cover the *entire* pit
+    floor with `reset_zone` so no dry rim leaves a stuck player), and clustered start spawns
+    facing the opening runway.
+  - **Shallow water-skips:** a `16–32u` deep `*water*` basin lets racers bounce across the surface
+    while still allowing easy swim-out if they drop in.
+* **Verification (`--mode race`):**
+  - `check.py map.json --mode race [--race-max-gap 256]` and
+    `vprofile.py map.bsp --check --mode race [--race-max-gap 256] [--rj] [--route-file map.route]`
+    validate directed `start → checkpoint → finish` segment reachability (measuring `--race-max-gap`
+    as clear pit width in both tools, rejecting gap jumps whose arc clips a mid-air reset trigger,
+    and classifying each leg as `walk`, `momentum-gap`, `rj`, or `UNREACHED`, with estimated times
+    at `320 u/s` walk and `550 u/s` bhop), reset-teleporter source/destination liveness, real-hull
+    narrow passages, push-pad landings, and stair/ramp continuity.
+  - **Directed-liveness trap check:** intentional one-way drops toward later stages pass; any
+    reachable floor (such as an unprotected pit or stuck ledge) that can reach **neither** the
+    finish **nor** a reset teleporter leading back onto the course still fails as `TRAP`. Race
+    route nodes and teleporter exits are registered as POIs so 1-exit start/finish rooms pass the
+    blind-pocket check while unintended empty side alcoves are still caught.
+  - Because static checks do not simulate full bhop air-accel or chained RJs, treat an `UNREACHED`
+    segment on an intentional chained-RJ or `> 256u` high-speed gap as a cue to verify in-client
+    (or raise `--race-max-gap` / add `--rj`); downstream stages are still seeded from route nodes
+    so narrow-passage and trap checks never skip the rest of the course.
+* **Long courses, `±4096` coordinates & BSP2:**
+  - Standard QuakeWorld network coordinates are 16-bit (`1/8` unit), capping playable world
+    coordinates at **`±4096`** regardless of BSP format. Prefer keeping courses inside `±4096`
+    (using foldbacks, vertical stacking, or teleporter-linked stages); extending past `±4096`
+    requires `sv_bigcoords 1` on `mvdsv` and clients with float-coordinate support. `check.py`
+    prints a note whenever map bounds exceed `±4096`.
+  - **BSP2 (`BSP2=1 bash build.sh`, `qbsp -bsp2`)** lifts BSP29's structural table limits (32k
+    clipnodes, 64k faces/edges/vertices/nodes) for large or geometry-heavy maps — it does *not*
+    lift QuakeWorld's `±4096` network coordinate limit. `vprofile.py`, `render.py`, and
+    `texcheck.py` all read BSP29, BSP2, and BSP2rmq natively (`itemprofile.py`, `duelprofile.py`,
+    and `trafficprofile.py` still require BSP29).
 
 ---
 
@@ -982,9 +1149,15 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 ## 5. Checks — run them every build
 
 * **qbsp leak** = failure. **Spawns**: no two can see each other (`pick_spawns*.py` solves for
-  the largest set; ~16 is good headroom for 8–12 players, while classic duel and 4v4 maps often
-  use 6–14); typical defaults are spacing ≥ ~256–288, ≥ 192 from weapons, armour and powerups, and
-  out of flag rooms. Re-solve after any geometry change.
+  the largest set in default `--mode max` — ~16 is good headroom for 8–12 players — while
+  `pick_spawns.py --mode duel --count 7` selects a classic 5–7 spawn duel set balancing fast
+  weapon/armor recovery, zone/height spread, and soft RA/MH pressure); typical defaults are spacing ≥ ~256–288 (`320` in duel mode),
+  ≥ 192 from weapons, armour and powerups, and out of flag rooms. Re-solve after any geometry change.
+* **Duel spawn & comeback check** (`duelprofile.py map.bsp --png duel.png`): on compiled duel BSPs,
+  measures `info_player_deathmatch` spacing/LOS, `1,000u` sound exposure, `RA`/`MH` interception and
+  time-to-LOS, per-spawn walk recovery to a viable weapon + `YA`/`GA` (with weapon-race margin vs.
+  the controller), and whether the trailing player can cycle `YA ↔ MH` without crossing `RA`'s
+  dominant overlook (see section 3, *Duel layout, control & spawn design*, and [`qmap/DUELPROFILE.md`](qmap/DUELPROFILE.md)).
 * **Exit codes vs diagnostic output**: `check.py` and `vprofile.py --check` exit 0 by default so
   `build.sh` (which runs under `set -e`) completes and prints every diagnostic section in one run
   — read their stdout headings (`PROBLEMS:`, `TRAPS:`, `BLIND POCKETS:`, `NARROW PASSAGE`, etc.)
@@ -1023,6 +1196,18 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **16-unit slots**: gaps a player can see but not fit into (a notch between a stub and a step).
 * **Items**: clear floor margin (QW servers drop items whose box starts in solid), not on a step
   edge, not on a spawn. **Perches** must need the hook (not reachable with a plain jump).
+* **Race mode (`--mode race`)**: for directed movement courses (`MODE = 'race'` in `_core.py`),
+  `check.py map.json --mode race` and `vprofile.py map.bsp --check --mode race [--race-max-gap 256] [--rj]`
+  replace mutual-spawn connectivity with directed `start → checkpoint → finish` segment checks
+  (from in-BSP `race_route_start`/`race_route_marker` entities, sibling `<map>.route`, or JSON
+  `race_routes`), allow clustered start spawns and intentional one-way drops while still catching
+  unprotected dead pits (`TRAP`) and broken reset teleporters, and exclude 1-exit start/finish
+  rooms from blind-pocket false positives. Stay within `±4096` world coordinates for default
+  QuakeWorld servers (larger extents require `sv_bigcoords 1`), and use `BSP2=1 bash build.sh`
+  when a large map hits BSP29 clipnode or geometry limits (see section 3, *Race map design &
+  KTX `/race` workflow*; note that `itemprofile.py`, `duelprofile.py`, and `trafficprofile.py`
+  currently require BSP29, while `vprofile.py`, `render.py`, and `texcheck.py` read BSP2/BSP2rmq
+  natively).
 * **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
   units and seconds at 320 u/s (real carriers in our demos) and 460 u/s (a solo hook run).
 * **CTF route independence & hook/walk travel** (`ctfprofile.py map.bsp --png-dir figs/`): on

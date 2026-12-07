@@ -102,6 +102,20 @@ for k, (ax, grid, name) in enumerate(panels):
         ax.plot(x, y, mk, ms=9 if kind != 'm' else 7, mfc=c, mec='black', mew=0.8, zorder=8)
         if kind != 'm' or lab != 'h':
             ax.text(x + 22, y + 14, lab, color=c, fontsize=8, weight='bold', zorder=9)
+    for rt in d.get('race_routes', []):
+        rnodes = rt.get('nodes') or []
+        for idx_n, pt in enumerate(rnodes):
+            rx, ry, rz = pt[0], pt[1], pt[2]
+            if (rz >= SPLIT) == upper or not two:
+                nlab = 'S' if idx_n == 0 else ('F' if idx_n == len(rnodes) - 1 else f'C{idx_n}')
+                fc = '#2ecc71' if idx_n == 0 else ('#ff9f1c' if idx_n == len(rnodes) - 1 else '#00d2ff')
+                ax.plot(rx, ry, 'o', ms=10, mfc=fc, mec='black', mew=1.2, zorder=10)
+                ax.text(rx, ry, nlab, color='black', fontsize=6.5, ha='center', va='center', weight='bold', zorder=11)
+        for idx_n in range(len(rnodes) - 1):
+            p0, p1 = rnodes[idx_n], rnodes[idx_n + 1]
+            if not two or (p0[2] >= SPLIT) == upper or (p1[2] >= SPLIT) == upper:
+                ax.annotate('', xy=(p1[0], p1[1]), xytext=(p0[0], p0[1]), zorder=8,
+                            arrowprops=dict(arrowstyle='-|>', color='#ffbe0b', lw=1.6, ls=':', alpha=0.85))
     for lb in d.get('labels', []):
         x, y, t = lb[:3]
         z = lb[3] if len(lb) > 3 else 0
