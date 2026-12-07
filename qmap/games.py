@@ -938,7 +938,7 @@ Q2 = GameSpec(
     # Movement: q2pro 601a8df src/common/pmove/common.c:22-43, template.c:19-49,536-539,690-692
     step_height=18,                   # q2pro src/common/pmove/template.c:19
     jump_velocity=270.0,              # q2pro src/common/pmove/template.c:690-692 (velocity[2] += 270, floor 270)
-    jump_height=44,                   # conservative standing jump-up height (270^2 / 1600 = 45.56)
+    jump_height=56,                   # 45.56 apex + airborne 18u step (PM_AirMove -> PM_StepSlideMove); 58u measured at 8 ms
     gravity=800.0,                    # q2pro src/game/g_main.c:115 (sv_gravity 800)
     max_speed=300.0,                  # q2pro src/common/pmove/common.c:29 (pmp->maxspeed 300)
     max_velocity=2000.0,              # q2pro src/game/g_main.c:114 (sv_maxvelocity 2000)

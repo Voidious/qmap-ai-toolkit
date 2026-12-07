@@ -190,7 +190,7 @@ class TestVprofileQ2(unittest.TestCase):
                 vprofile.games.Q2 = orig_game
 
     def test_q2_trap_narrow_passage_and_blind_pocket(self):
-        # 1. One-way trap: 64u deep pit (> jump_height 44) with no exit
+        # 1. One-way trap: 64u deep pit (> jump_height 56) with no exit
         pit_brushes = _room_shell(0, 0, -64, 256, 256, 128) + [
             _solid(0, 0, -64, 128, 256, 0),  # raised west deck at z=0; east half is z=-64 pit
         ]
@@ -257,6 +257,17 @@ class TestVprofileQ2(unittest.TestCase):
             p_pkt_ok = _write_q2_bsp(td, 'pocket_ammo.bsp', pkt_brushes, pkt_ents_ammo)
             res_pkt_ok = vprofile.profile(str(p_pkt_ok), map_json=False)
             self.assertEqual(res_pkt_ok['_check']['pockets'], [], 'Q2 ammo_rockets POI must clear blind pocket')
+
+    def test_q2_single_jump_climbs_56_but_not_64(self):
+        # Q2 steps 18u while airborne (PM_AirMove -> PM_StepSlideMove), so one jump clears ~58u.
+        with tempfile.TemporaryDirectory() as td:
+            for depth, trapped in ((48, False), (56, False), (64, True)):
+                with self.subTest(depth=depth):
+                    brushes = _room_shell(0, 0, -depth, 256, 256, 128) + [_solid(0, 0, -depth, 128, 256, 0)]
+                    ents = [{'classname': 'worldspawn'}, {'classname': 'info_player_start', 'origin': '64 128 24'}]
+                    p = _write_q2_bsp(td, f'pit{depth}.bsp', brushes, ents)
+                    res = vprofile.profile(str(p), map_json=False)
+                    self.assertEqual(bool(res['_check']['trapped']), trapped)
 
     def test_q2_centered_pickup_box_and_unreachable_items(self):
         # Main room x in [0, 256], y in [0, 256], z in [0, 128];
@@ -329,8 +340,8 @@ class TestVprofileQ2(unittest.TestCase):
             res_water = vprofile.profile(str(p_water), map_json=False)
             self.assertEqual(res_water['_check']['trapped'], [], 'Swimmable Q2 water pool must not be a trap')
 
-            # 3. No double-jump edges: 16u step next to an 80u ledge (single jump max is 44u,
-            # so 80 - 16 = 64u > 44u; Q2 double jump would reach it, but CDEFG-82 defers double-jump to Q2-12).
+            # 3. No double-jump edges: 16u step next to an 80u ledge (single jump max is 56u,
+            # so 80 - 16 = 64u > 56u; Q2 double jump would reach it, but CDEFG-82 defers double-jump to Q2-12).
             dj_brushes = _room_shell(0, 0, 0, 256, 192, 192) + [
                 _solid(96, 0, 0, 128, 192, 16),   # 16u step
                 _solid(128, 0, 0, 256, 192, 80),  # 80u ledge (64u above step, 80u above floor)

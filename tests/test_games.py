@@ -82,6 +82,8 @@ class TestGameSpecs(unittest.TestCase):
         self.assertEqual(q2.step_height, 18)
         self.assertEqual(qw.jump_velocity, 270.0)
         self.assertEqual(q2.jump_velocity, 270.0)
+        self.assertEqual(qw.jump_height, 44)
+        self.assertEqual(q2.jump_height, 56)
         self.assertEqual(qw.gravity, 800.0)
         self.assertEqual(q2.gravity, 800.0)
         self.assertEqual(qw.max_speed, 320.0)
