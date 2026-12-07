@@ -22,6 +22,26 @@ C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY
 cols = d['cols']
 
 
+def _liquid_color(entry, data):
+    """Return fill colour for a liquid entry across Q1 (`*lava`/`*slime`) and Q2 (`.wal_json`/leaf)."""
+    tex = entry[3] or ''
+    lc_map = data.get('liquid_contents') if isinstance(data.get('liquid_contents'), dict) else {}
+    raw_c = entry[4] if len(entry) > 4 else lc_map.get(tex)
+    if raw_c is not None:
+        raw_list = [raw_c] if isinstance(raw_c, str) else list(raw_c)
+        tokens = {str(c).strip().upper() for c in raw_list if str(c).strip()}
+        if 'LAVA' in tokens:
+            return '#d94f1e'
+        if 'SLIME' in tokens:
+            return '#58a832'
+        return '#2f8fc0'
+    tl = tex.lower()
+    if data.get('game') == 'q2' or '/' in tl:
+        leaf = tl.lstrip('*').rsplit('/', 1)[-1]
+        return '#d94f1e' if 'lava' in leaf else '#58a832' if 'slime' in leaf else '#2f8fc0'
+    return '#d94f1e' if tl.startswith('*lava') else '#58a832' if tl.startswith('*slime') else '#2f8fc0'
+
+
 def air(i, j):
     res, z = [], BOT
     for a, b, m in sorted(cols[i][j]):
@@ -67,11 +87,11 @@ for k, (ax, grid, name) in enumerate(panels):
                   interpolation='nearest')
     ax.imshow(to_idx(grid), origin='lower', extent=ext, cmap=cmap, vmin=-0.5, vmax=len(heights) - 0.5,
               interpolation='nearest')
-    for (r, z0, z1, t) in d.get('liquids', []):
+    for entry in d.get('liquids', []):
+        r, z0, z1 = entry[:3]
         if (not two) or ((z0 < SPLIT) if not upper else (z1 >= SPLIT)):
-            tl = (t or '').lower()
-            fc = '#d94f1e' if tl.startswith('*lava') else '#58a832' if tl.startswith('*slime') else '#2f8fc0'
-            ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1], fc=fc, ec='none', alpha=0.8))
+            ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1],
+                                       fc=_liquid_color(entry, d), ec='none', alpha=0.8))
     for kind_, t in [('t', t) for t in d.get('teleports', [])] + [('p', t) for t in d.get('pushes', [])]:
         r, z, dx, dy = t[0], t[1], t[2], t[3]
         if (z >= SPLIT) != upper:

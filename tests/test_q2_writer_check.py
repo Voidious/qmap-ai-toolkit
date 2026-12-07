@@ -693,6 +693,53 @@ spawn(128, -128, 0, 180, 's2', sym=False)
             )
             self.assertEqual(res_solid['env']['water_nodes'], {})
 
+    def test_plan_py_draws_q2_lava_and_slime_distinct_from_water(self):
+        try:
+            import matplotlib  # noqa: F401
+            from PIL import Image
+            import numpy as np
+        except ImportError:
+            self.skipTest('matplotlib/PIL/numpy required for plan.py PNG test')
+        import subprocess
+        # Three distinct basins: lava (via Q2 name), custom magma (via liquid_contents), slime, and water
+        d = _mini_q2_grid(
+            liquids=[
+                ((-224, -224, -96, -96), 0, 32, 'bktex/lava_bk'),
+                ((96, -224, 224, -96), 0, 32, 'bktex/magma'),
+                ((-224, 96, -96, 224), 0, 32, 'bktex/slime_bk'),
+                ((96, 96, 224, 224), 0, 32, 'bktex/water_bk'),
+            ],
+            liquid_contents={
+                'bktex/magma': 'LAVA',
+                'bktex/water_bk': 'WATER',
+            },
+        )
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'q2plan.json'
+            out_png = pathlib.Path(td) / 'q2plan.png'
+            jp.write_text(json.dumps(d), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(TEMPLATE_DIR / 'plan.py'), str(jp), str(out_png), 'Q2 liquids'],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f'stdout={proc.stdout!r}\nstderr={proc.stderr!r}')
+            arr = np.asarray(Image.open(out_png).convert('RGB'))
+            # Lava (#d94f1e -> red-dominant) must appear in both left half (bktex/lava_bk leaf fallback)
+            # and right half (bktex/magma via liquid_contents); slime (#58a832) and water (#2f8fc0) too.
+            r, g, b = arr[:, :, 0].astype(int), arr[:, :, 1].astype(int), arr[:, :, 2].astype(int)
+            lava_mask = (r > 160) & (r - b > 80) & (r - g > 50)
+            mid_x = arr.shape[1] // 2
+            lava_left = int(np.sum(lava_mask[:, :mid_x]))
+            lava_right = int(np.sum(lava_mask[:, mid_x:]))
+            slime_px = int(np.sum((g > 130) & (g - r > 30) & (g - b > 30)))
+            water_px = int(np.sum((b > 150) & (b - r > 60)))
+            self.assertGreater(lava_left, 500, f'Expected bktex/lava_bk pixels on left half, got {lava_left}')
+            self.assertGreater(lava_right, 500, f'Expected bktex/magma pixels on right half, got {lava_right}')
+            self.assertGreater(slime_px, 500, f'Expected Q2 slime pixels on plan, got {slime_px}')
+            self.assertGreater(water_px, 500, f'Expected Q2 water pixels on plan, got {water_px}')
+
 
 if __name__ == '__main__':
     unittest.main()
