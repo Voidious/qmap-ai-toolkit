@@ -278,6 +278,19 @@ _Q2_BASEAXIS = (
 _Q2_TEX_SEARCH_PATHS = ()
 _Q2_OVERRIDE_CACHE = {}
 _Q2_FALLBACK_MIST_DETAIL = (1 << 6) | (1 << 27)
+_Q2_FALLBACK_CONTENTS_BITS = {
+    'SOLID': 1 << 0, 'WINDOW': 1 << 1, 'AUX': 1 << 2, 'LAVA': 1 << 3,
+    'SLIME': 1 << 4, 'WATER': 1 << 5, 'MIST': 1 << 6, 'AREAPORTAL': 1 << 15,
+    'PLAYERCLIP': 1 << 16, 'MONSTERCLIP': 1 << 17, 'CURRENT_0': 1 << 18,
+    'CURRENT_90': 1 << 19, 'CURRENT_180': 1 << 20, 'CURRENT_270': 1 << 21,
+    'CURRENT_UP': 1 << 22, 'CURRENT_DOWN': 1 << 23, 'ORIGIN': 1 << 24,
+    'DETAIL': 1 << 27, 'LADDER': 1 << 29,
+}
+_Q2_FALLBACK_SURF_BITS = {
+    'LIGHT': 1 << 0, 'SLICK': 1 << 1, 'SKY': 1 << 2, 'WARP': 1 << 3,
+    'TRANS33': 1 << 4, 'TRANS66': 1 << 5, 'FLOWING': 1 << 6, 'NODRAW': 1 << 7,
+    'HINT': 1 << 8, 'SKIP': 1 << 9, 'ALPHATEST': 1 << 25,
+}
 _Q2_FALLBACK_BLOCKOUT = {
     'bk_light': ('SOLID', 1, 300),
     'bk_wlamp': ('SOLID', 1, 200),
@@ -330,6 +343,28 @@ def _load_q2tex():
     return None
 
 
+def _q2_normalize_fallback_contents(raw_c):
+    """Normalize `.wal_json` `contents` (str, list, or int bitmask) without `qmap/q2tex.py`."""
+    if raw_c is None or raw_c == '' or raw_c == []:
+        return 'SOLID'
+    if isinstance(raw_c, int) and not isinstance(raw_c, bool):
+        names = [name for name, bit in _Q2_FALLBACK_CONTENTS_BITS.items() if raw_c & bit]
+        return (names[0] if len(names) == 1 else names) if names else 'SOLID'
+    if isinstance(raw_c, str):
+        return raw_c.strip().upper() or 'SOLID'
+    if isinstance(raw_c, (list, tuple)):
+        names = []
+        for x in raw_c:
+            if isinstance(x, int) and not isinstance(x, bool):
+                names.extend(name for name, bit in _Q2_FALLBACK_CONTENTS_BITS.items() if x & bit)
+            else:
+                s = str(x).strip().upper()
+                if s:
+                    names.append(s)
+        return (names[0] if len(names) == 1 else names) if names else 'SOLID'
+    return 'SOLID'
+
+
 def _q2_mist_override_suffix(tex_map_name, mist=False):
     """Return ` ' <contents> <flags> <value>'` for per-instance Q2 MIST|DETAIL overrides, or `''`.
 
@@ -366,17 +401,17 @@ def _q2_mist_override_suffix(tex_map_name, mist=False):
                 except (OSError, ValueError):
                     pass
         if isinstance(meta, dict):
-            c_raw = meta.get('contents', 'SOLID')
-            c_names = [c_raw.upper()] if isinstance(c_raw, str) else [str(x).upper() for x in c_raw]
+            c_norm = _q2_normalize_fallback_contents(meta.get('contents'))
+            c_names = [c_norm] if isinstance(c_norm, str) else list(c_norm)
             if 'MIST' not in c_names:
-                f_bits = {'LIGHT': 1, 'SLICK': 2, 'SKY': 4, 'WARP': 8, 'TRANS33': 16,
-                          'TRANS66': 32, 'FLOWING': 64, 'NODRAW': 128, 'HINT': 256,
-                          'SKIP': 512, 'ALPHATEST': 1 << 25}
                 f_raw = meta.get('flags', ())
-                f_list = [f_raw] if isinstance(f_raw, str) else list(f_raw or ())
-                f_mask = 0
-                for fn in f_list:
-                    f_mask |= f_bits.get(str(fn).upper(), 0)
+                if isinstance(f_raw, int) and not isinstance(f_raw, bool):
+                    f_mask = f_raw
+                else:
+                    f_list = [f_raw] if isinstance(f_raw, str) else list(f_raw or ())
+                    f_mask = 0
+                    for fn in f_list:
+                        f_mask |= _Q2_FALLBACK_SURF_BITS.get(str(fn).upper(), 0)
                 ints = (_Q2_FALLBACK_MIST_DETAIL, f_mask, int(meta.get('value', 0) or 0))
         else:
             leaf = rel.rsplit('/', 1)[-1]
@@ -416,15 +451,7 @@ def _q2_tex_contents(tex_map_name):
                 with open(cand, encoding='utf-8') as fh:
                     meta = json.load(fh)
                 if isinstance(meta, dict):
-                    raw_c = meta.get('contents')
-                    if not raw_c:
-                        return 'SOLID'
-                    if isinstance(raw_c, str):
-                        return raw_c.strip().upper() or 'SOLID'
-                    if isinstance(raw_c, list):
-                        names = [str(x).strip().upper() for x in raw_c if str(x).strip()]
-                        return (names[0] if len(names) == 1 else names) if names else 'SOLID'
-                    return raw_c
+                    return _q2_normalize_fallback_contents(meta.get('contents'))
             except (OSError, ValueError):
                 pass
     leaf = rel.rsplit('/', 1)[-1]

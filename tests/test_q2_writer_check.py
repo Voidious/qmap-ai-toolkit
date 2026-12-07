@@ -740,6 +740,98 @@ spawn(128, -128, 0, 180, 's2', sym=False)
             self.assertGreater(slime_px, 500, f'Expected Q2 slime pixels on plan, got {slime_px}')
             self.assertGreater(water_px, 500, f'Expected Q2 water pixels on plan, got {water_px}')
 
+    def test_q2_numeric_wal_json_contents_in_fallback_and_plan_py(self):
+        """Standalone _out.py fallback (without qmap/q2tex.py) and plan.py handle numeric .wal_json contents."""
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            tex_dir = root / 'textures' / 'bktex'
+            tex_dir.mkdir(parents=True)
+            (tex_dir / 'magma_int.wal_json').write_text(
+                json.dumps({'contents': 8, 'flags': ['WARP', 'LIGHT'], 'value': 150}),
+                encoding='utf-8',
+            )
+            (tex_dir / 'lava_detail_int.wal_json').write_text(
+                json.dumps({'contents': 8 | (1 << 27)}),
+                encoding='utf-8',
+            )
+            (tex_dir / 'zero_int.wal_json').write_text(
+                json.dumps({'contents': 0}),
+                encoding='utf-8',
+            )
+            (tex_dir / 'mist_int.wal_json').write_text(
+                json.dumps({'contents': 64}),
+                encoding='utf-8',
+            )
+            (tex_dir / 'lamp_int.wal_json').write_text(
+                json.dumps({'contents': 1, 'flags': 1, 'value': 250}),
+                encoding='utf-8',
+            )
+
+            core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+            layout_src = """
+carve((-256, -256, 256, 256), 0, 256, 'mid', sym=False)
+liquid((-224, -224, -96, -96), 0, 32, 'magma_int', sym=False)
+liquid((96, -224, 224, -96), 0, 32, 'lava_detail_int', sym=False)
+spawn(-128, 128, 0, 0, 's1', sym=False)
+spawn(128, 128, 0, 180, 's2', sym=False)
+"""
+            itemh_src = (TEMPLATE_DIR / '_itemh.py').read_text(encoding='utf-8')
+            out_src = (TEMPLATE_DIR / '_out.py').read_text(encoding='utf-8')
+            ns = {'__name__': 'template_q2_fallback_test', 'GAME': 'q2'}
+            exec(compile('\n'.join([core_src, layout_src, itemh_src, '', out_src]), '<fallback_test>', 'exec'), ns)
+            # Simulate running template standalone without qmap/ beside it
+            ns['_load_q2tex'] = lambda: None
+            mp = root / f"{ns['NAME']}.map"
+            jp = root / f"{ns['NAME']}.json"
+            ns['write_map'](str(mp))
+            ns['dump'](str(jp))
+            jd = json.loads(jp.read_text(encoding='utf-8'))
+
+            self.assertEqual(jd['liquid_contents'].get('bktex/magma_int'), 'LAVA')
+            self.assertEqual(jd['liquid_contents'].get('bktex/lava_detail_int'), ['LAVA', 'DETAIL'])
+            self.assertEqual(ns['_q2_tex_contents']('bktex/zero_int'), 'SOLID')
+            self.assertEqual(ns['_q2_mist_override_suffix']('bktex/mist_int', mist=True), '')
+            self.assertEqual(
+                ns['_q2_mist_override_suffix']('bktex/lamp_int', mist=True),
+                f' {(1 << 6) | (1 << 27)} 1 250',
+            )
+
+            try:
+                import matplotlib  # noqa: F401
+                from PIL import Image
+                import numpy as np
+            except ImportError:
+                return
+            import subprocess
+            # Also verify plan.py directly accepts numeric bitmask contents without crashing
+            d_num = _mini_q2_grid(
+                liquids=[
+                    ((-224, -224, -96, -96), 0, 32, 'bktex/magma_int'),
+                    ((-224, 96, -96, 224), 0, 32, 'bktex/ooze_int'),
+                    ((96, 96, 224, 224), 0, 32, 'bktex/pool_int'),
+                ],
+                liquid_contents={
+                    'bktex/magma_int': 8,
+                    'bktex/ooze_int': 16,
+                    'bktex/pool_int': 32,
+                },
+            )
+            jp_num = root / 'q2plan_num.json'
+            out_png = root / 'q2plan_num.png'
+            jp_num.write_text(json.dumps(d_num), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(TEMPLATE_DIR / 'plan.py'), str(jp_num), str(out_png), 'Numeric Q2 liquids'],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f'stdout={proc.stdout!r}\nstderr={proc.stderr!r}')
+            arr = np.asarray(Image.open(out_png).convert('RGB'))
+            r, g, b = arr[:, :, 0].astype(int), arr[:, :, 1].astype(int), arr[:, :, 2].astype(int)
+            self.assertGreater(int(np.sum((r > 160) & (r - b > 80) & (r - g > 50))), 500)
+            self.assertGreater(int(np.sum((g > 130) & (g - r > 30) & (g - b > 30))), 500)
+            self.assertGreater(int(np.sum((b > 150) & (b - r > 60))), 500)
+
 
 if __name__ == '__main__':
     unittest.main()
