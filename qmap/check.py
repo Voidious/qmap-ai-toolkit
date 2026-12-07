@@ -121,21 +121,21 @@ def liquid_kind(tex, game='qw', contents=None):
     t = (tex or '').lower()
     if str(game).strip().lower() in ('q2', 'quake2'):
         if contents is not None:
-            if isinstance(contents, int) and not isinstance(contents, bool):
-                if contents & (1 << 3):
-                    return 'lava'
-                if contents & (1 << 4):
-                    return 'slime'
-                if contents & (1 << 5):
-                    return 'water'
-                return None
-            raw = [contents] if isinstance(contents, str) else list(contents)
-            tokens = {str(c).strip().upper() for c in raw if str(c).strip()}
-            if 'LAVA' in tokens:
+            raw = [contents] if isinstance(contents, (str, int)) else list(contents)
+            mask = 0
+            tokens = set()
+            for c in raw:
+                if isinstance(c, int) and not isinstance(c, bool):
+                    mask |= c
+                else:
+                    s = str(c).strip().upper()
+                    if s:
+                        tokens.add(s)
+            if 'LAVA' in tokens or (mask & (1 << 3)):
                 return 'lava'
-            if 'SLIME' in tokens:
+            if 'SLIME' in tokens or (mask & (1 << 4)):
                 return 'slime'
-            if 'WATER' in tokens:
+            if 'WATER' in tokens or (mask & (1 << 5)):
                 return 'water'
             return None
         if not t:

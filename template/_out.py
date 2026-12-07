@@ -354,12 +354,17 @@ def _q2_normalize_fallback_contents(raw_c):
         return raw_c.strip().upper() or 'SOLID'
     if isinstance(raw_c, (list, tuple)):
         names = []
+        seen = set()
         for x in raw_c:
             if isinstance(x, int) and not isinstance(x, bool):
-                names.extend(name for name, bit in _Q2_FALLBACK_CONTENTS_BITS.items() if x & bit)
+                for name, bit in _Q2_FALLBACK_CONTENTS_BITS.items():
+                    if (x & bit) and name not in seen:
+                        seen.add(name)
+                        names.append(name)
             else:
                 s = str(x).strip().upper()
-                if s:
+                if s and s not in seen:
+                    seen.add(s)
                     names.append(s)
         return (names[0] if len(names) == 1 else names) if names else 'SOLID'
     return 'SOLID'
@@ -411,7 +416,10 @@ def _q2_mist_override_suffix(tex_map_name, mist=False):
                     f_list = [f_raw] if isinstance(f_raw, str) else list(f_raw or ())
                     f_mask = 0
                     for fn in f_list:
-                        f_mask |= _Q2_FALLBACK_SURF_BITS.get(str(fn).upper(), 0)
+                        if isinstance(fn, int) and not isinstance(fn, bool):
+                            f_mask |= fn
+                        else:
+                            f_mask |= _Q2_FALLBACK_SURF_BITS.get(str(fn).strip().upper(), 0)
                 ints = (_Q2_FALLBACK_MIST_DETAIL, f_mask, int(meta.get('value', 0) or 0))
         else:
             leaf = rel.rsplit('/', 1)[-1]

@@ -832,6 +832,172 @@ spawn(128, 128, 0, 180, 's2', sym=False)
             self.assertGreater(int(np.sum((g > 130) & (g - r > 30) & (g - b > 30))), 500)
             self.assertGreater(int(np.sum((b > 150) & (b - r > 60))), 500)
 
+    def test_q2_numeric_elements_in_wal_json_lists(self):
+        """Numbers inside .wal_json contents/flags lists work in q2tex, _out.py fallback, check.py, and plan.py."""
+        self.assertEqual(q2tex.contents_mask([8]), 8)
+        self.assertEqual(q2tex.contents_mask([8, 'DETAIL']), 8 | (1 << 27))
+        self.assertEqual(q2tex.flags_mask([1]), 1)
+        self.assertEqual(q2tex.flags_mask([1, 'WARP']), 9)
+        self.assertEqual(q2tex.flags_mask([512]), 512)
+        self.assertEqual(check.liquid_kind('bktex/magma', game='q2', contents=[8]), 'lava')
+        self.assertEqual(check.liquid_kind('bktex/acid', game='q2', contents=[16, 'DETAIL']), 'slime')
+        self.assertEqual(check.liquid_kind('bktex/pool', game='q2', contents=[32]), 'water')
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            tex_dir = root / 'textures' / 'bktex'
+            tex_dir.mkdir(parents=True)
+            (tex_dir / 'magma_list.wal_json').write_text(
+                json.dumps({'contents': [8], 'flags': [1, 'WARP'], 'value': 150}),
+                encoding='utf-8',
+            )
+            (tex_dir / 'lava_det_list.wal_json').write_text(
+                json.dumps({'contents': [8, 'DETAIL']}),
+                encoding='utf-8',
+            )
+            (tex_dir / 'lava_dup_list.wal_json').write_text(
+                json.dumps({'contents': ['LAVA', 8]}),
+                encoding='utf-8',
+            )
+            (tex_dir / 'zero_list.wal_json').write_text(
+                json.dumps({'contents': [0]}),
+                encoding='utf-8',
+            )
+            (tex_dir / 'mist_list.wal_json').write_text(
+                json.dumps({'contents': [64]}),
+                encoding='utf-8',
+            )
+            (tex_dir / 'bk_wlamp.wal_json').write_text(
+                json.dumps({'contents': [1], 'flags': [1], 'value': 275}),
+                encoding='utf-8',
+            )
+            (tex_dir / 'lamp_mixed.wal_json').write_text(
+                json.dumps({'contents': [1], 'flags': [1, 'WARP'], 'value': 210}),
+                encoding='utf-8',
+            )
+            (tex_dir / 'skip_list.wal_json').write_text(
+                json.dumps({'contents': [1], 'flags': [512], 'value': 0}),
+                encoding='utf-8',
+            )
+
+            # Normal qmap/q2tex.py path
+            self.assertEqual(q2tex.texture_contents('bktex/magma_list', search_paths=(root,)), 'LAVA')
+            self.assertEqual(q2tex.texture_contents('bktex/lava_det_list', search_paths=(root,)), ['LAVA', 'DETAIL'])
+            self.assertEqual(q2tex.texture_contents('bktex/lava_dup_list', search_paths=(root,)), 'LAVA')
+            self.assertEqual(q2tex.texture_contents('bktex/zero_list', search_paths=(root,)), 'SOLID')
+            self.assertIsNone(q2tex.face_override_ints('bktex/mist_list', search_paths=(root,)))
+            self.assertEqual(
+                q2tex.face_override_ints('bktex/bk_wlamp', search_paths=(root,)),
+                (q2tex.CONTENTS_MIST_DETAIL, 1, 275),
+            )
+            self.assertEqual(
+                q2tex.face_override_ints('bktex/lamp_mixed', search_paths=(root,)),
+                (q2tex.CONTENTS_MIST_DETAIL, 9, 210),
+            )
+            self.assertEqual(
+                q2tex.face_override_ints('bktex/skip_list', search_paths=(root,)),
+                (q2tex.CONTENTS_MIST_DETAIL, 512, 0),
+            )
+
+            # End-to-end template build + check.py: [8] magma flags RG, [1] bk_wlamp preserves LIGHT + 275
+            layout_src = """
+NAME = 'q2listint'
+XMIN, XMAX = -384, 384
+YMIN, YMAX = -384, 384
+NX, NY = (XMAX - XMIN) // C, (YMAX - YMIN) // C
+cols = [[[[BOT, TOP, None]] for _ in range(NY)] for _ in range(NX)]
+theme = [[None] * NY for _ in range(NX)]
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+liquid((96, 96, 224, 224), 0, 32, 'magma_list', sym=False)
+spawn(-128, -128, 0, 0, 's1', sym=False)
+spawn(128, -128, 0, 180, 's2', sym=False)
+"""
+            items_src = "item('weapon_railgun', 160, 160, 0, sym=False)\n"
+            map_text, jd = _run_template(
+                layout_src=layout_src,
+                items_src=items_src,
+                game='q2',
+                work_dir=root,
+            )
+            self.assertEqual(jd['liquid_contents'].get('bktex/magma_list'), 'LAVA')
+            res = check.check_map(jd, quiet=True)
+            self.assertEqual(res['problems'], [])
+            self.assertTrue(
+                any('RG' in p and 'no floor/clearance' in p for p in res['item_problems']),
+                f'Expected RG inside [8] lava to be flagged: {res["item_problems"]}',
+            )
+            entities = _parse_v220_entities(map_text)
+            wlamp_faces = [
+                f for _, brushes in entities for br in brushes for f in br
+                if f['texture'] == 'bktex/bk_wlamp'
+            ]
+            self.assertTrue(wlamp_faces, 'Expected wall lamp brushes with bktex/bk_wlamp')
+            self.assertTrue(
+                all(f['extra'] == (q2tex.CONTENTS_MIST_DETAIL, 1, 275) for f in wlamp_faces),
+                f'Expected (MIST|DETAIL, 1, 275) on bk_wlamp faces, got {[f["extra"] for f in wlamp_faces[:3]]}',
+            )
+
+            # Standalone _out.py fallback matches qmap/q2tex.py for int-in-list contents and flags
+            core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+            itemh_src = (TEMPLATE_DIR / '_itemh.py').read_text(encoding='utf-8')
+            out_src = (TEMPLATE_DIR / '_out.py').read_text(encoding='utf-8')
+            ns = {'__name__': 'template_q2_list_fallback_test', 'GAME': 'q2'}
+            exec(compile('\n'.join([core_src, layout_src, itemh_src, '', out_src]), '<list_fallback_test>', 'exec'), ns)
+            ns['_load_q2tex'] = lambda: None
+            ns['_q2_init_search_paths'](str(root / 'q2listint.map'))
+            self.assertEqual(ns['_q2_tex_contents']('bktex/magma_list'), 'LAVA')
+            self.assertEqual(ns['_q2_tex_contents']('bktex/lava_det_list'), ['LAVA', 'DETAIL'])
+            self.assertEqual(ns['_q2_tex_contents']('bktex/lava_dup_list'), 'LAVA')
+            self.assertEqual(ns['_q2_tex_contents']('bktex/zero_list'), 'SOLID')
+            self.assertEqual(ns['_q2_mist_override_suffix']('bktex/mist_list', mist=True), '')
+            self.assertEqual(
+                ns['_q2_mist_override_suffix']('bktex/bk_wlamp', mist=True),
+                f' {q2tex.CONTENTS_MIST_DETAIL} 1 275',
+            )
+            self.assertEqual(
+                ns['_q2_mist_override_suffix']('bktex/lamp_mixed', mist=True),
+                f' {q2tex.CONTENTS_MIST_DETAIL} 9 210',
+            )
+            self.assertEqual(
+                ns['_q2_mist_override_suffix']('bktex/skip_list', mist=True),
+                f' {q2tex.CONTENTS_MIST_DETAIL} 512 0',
+            )
+
+            try:
+                import matplotlib  # noqa: F401
+                from PIL import Image
+                import numpy as np
+            except ImportError:
+                return
+            import subprocess
+            d_list = _mini_q2_grid(
+                liquids=[
+                    ((-224, -224, -96, -96), 0, 32, 'bktex/magma_list'),
+                    ((-224, 96, -96, 224), 0, 32, 'bktex/ooze_list'),
+                    ((96, 96, 224, 224), 0, 32, 'bktex/pool_list'),
+                ],
+                liquid_contents={
+                    'bktex/magma_list': [8],
+                    'bktex/ooze_list': [16, 'DETAIL'],
+                    'bktex/pool_list': [32],
+                },
+            )
+            jp_list = root / 'q2plan_list.json'
+            out_png = root / 'q2plan_list.png'
+            jp_list.write_text(json.dumps(d_list), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(TEMPLATE_DIR / 'plan.py'), str(jp_list), str(out_png), 'List-int Q2 liquids'],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, msg=f'stdout={proc.stdout!r}\nstderr={proc.stderr!r}')
+            arr = np.asarray(Image.open(out_png).convert('RGB'))
+            r, g, b = arr[:, :, 0].astype(int), arr[:, :, 1].astype(int), arr[:, :, 2].astype(int)
+            self.assertGreater(int(np.sum((r > 160) & (r - b > 80) & (r - g > 50))), 500)
+            self.assertGreater(int(np.sum((g > 130) & (g - r > 30) & (g - b > 30))), 500)
+            self.assertGreater(int(np.sum((b > 150) & (b - r > 60))), 500)
+
 
 if __name__ == '__main__':
     unittest.main()

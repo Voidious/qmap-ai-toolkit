@@ -28,17 +28,19 @@ def _liquid_color(entry, data):
     lc_map = data.get('liquid_contents') if isinstance(data.get('liquid_contents'), dict) else {}
     raw_c = entry[4] if len(entry) > 4 else lc_map.get(tex)
     if raw_c is not None:
-        if isinstance(raw_c, int) and not isinstance(raw_c, bool):
-            if raw_c & (1 << 3):
-                return '#d94f1e'
-            if raw_c & (1 << 4):
-                return '#58a832'
-            return '#2f8fc0'
-        raw_list = [raw_c] if isinstance(raw_c, str) else list(raw_c)
-        tokens = {str(c).strip().upper() for c in raw_list if str(c).strip()}
-        if 'LAVA' in tokens:
+        raw_list = [raw_c] if isinstance(raw_c, (str, int)) else list(raw_c)
+        mask = 0
+        tokens = set()
+        for c in raw_list:
+            if isinstance(c, int) and not isinstance(c, bool):
+                mask |= c
+            else:
+                s = str(c).strip().upper()
+                if s:
+                    tokens.add(s)
+        if 'LAVA' in tokens or (mask & (1 << 3)):
             return '#d94f1e'
-        if 'SLIME' in tokens:
+        if 'SLIME' in tokens or (mask & (1 << 4)):
             return '#58a832'
         return '#2f8fc0'
     tl = tex.lower()

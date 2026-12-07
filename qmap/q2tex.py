@@ -552,25 +552,76 @@ def save_q2_anim(
     return written
 
 
-def contents_mask(contents: Union[int, str, Iterable[str]]) -> int:
-    """Convert a Q2 content flag name, iterable of names, or int bitmask to its native int."""
+def _decode_wal_json_bits(raw: object, bit_table: Dict[str, int]) -> object:
+    """Expand integer bitmasks (scalar or inside a list) in a loaded `.wal_json` field to names."""
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        items: List[object] = [raw]
+    elif isinstance(raw, list):
+        items = raw
+    else:
+        return raw
+    out: List[object] = []
+    seen = set()
+    for item in items:
+        if isinstance(item, int) and not isinstance(item, bool):
+            rem = item
+            for name, bit in bit_table.items():
+                if item & bit:
+                    rem &= ~bit
+                    if name not in seen:
+                        seen.add(name)
+                        out.append(name)
+            if rem:
+                out.append(rem)
+        elif isinstance(item, str):
+            s = item.strip().upper()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+        else:
+            out.append(item)
+    return out
+
+
+def contents_mask(contents: Union[int, str, Iterable[Union[int, str]]]) -> int:
+    """Convert a Q2 content flag name, int bitmask, or iterable of names/ints to its native int."""
     if isinstance(contents, int) and not isinstance(contents, bool):
         return contents
-    norm = _normalize_contents(contents)
-    names = [norm] if isinstance(norm, str) else norm
+    raw_list = [contents] if isinstance(contents, str) else list(contents)
+    if not raw_list:
+        raise ValueError('Q2 .wal_json "contents" must not be empty')
     mask = 0
-    for name in names:
-        mask |= CONTENTS_BITS[name]
+    str_names: List[str] = []
+    for item in raw_list:
+        if isinstance(item, int) and not isinstance(item, bool):
+            mask |= item
+        else:
+            str_names.append(item)
+    if str_names:
+        norm = _normalize_contents(str_names)
+        names = [norm] if isinstance(norm, str) else norm
+        for name in names:
+            mask |= CONTENTS_BITS[name]
     return mask
 
 
-def flags_mask(flags: Union[int, str, Iterable[str]]) -> int:
-    """Convert a Q2 surface flag name, iterable of names, or int bitmask to its native int."""
+def flags_mask(flags: Union[int, str, Iterable[Union[int, str]]]) -> int:
+    """Convert a Q2 surface flag name, int bitmask, or iterable of names/ints to its native int."""
     if isinstance(flags, int) and not isinstance(flags, bool):
         return flags
+    raw_list = [flags] if isinstance(flags, str) else list(flags)
     mask = 0
-    for name in _normalize_flags(flags):
-        mask |= SURF_BITS[name]
+    str_names: List[str] = []
+    for item in raw_list:
+        if isinstance(item, int) and not isinstance(item, bool):
+            mask |= item
+        elif isinstance(item, str) and item.strip().upper() == 'SKIP':
+            mask |= SURF_BITS['SKIP']
+        else:
+            str_names.append(item)
+    if str_names:
+        for name in _normalize_flags(str_names):
+            mask |= SURF_BITS[name]
     return mask
 
 
@@ -590,6 +641,10 @@ def load_wal_json(
             try:
                 data = json.loads(cand.read_text(encoding='utf-8'))
                 if isinstance(data, dict):
+                    if 'contents' in data:
+                        data['contents'] = _decode_wal_json_bits(data['contents'], CONTENTS_BITS)
+                    if 'flags' in data:
+                        data['flags'] = _decode_wal_json_bits(data['flags'], SURF_BITS)
                     return data
             except (OSError, ValueError):
                 continue
