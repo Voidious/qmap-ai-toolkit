@@ -1,6 +1,6 @@
 # Duel Spawn Vulnerability, Recovery & Comeback-Loop Diagnostics
 
-`duelprofile.py` evaluates QuakeWorld 1v1 spawn placement, respawn vulnerability, out-of-control recovery, and the trailing player's `YA + MH` comeback loop on any compiled Quake BSP29 map. It reuses `vprofile.py`'s player-hull movement graph (with `--rj` enabled by default so RJ-gated perches like `naked3` RA/MH, `naked4` RA, and `dapak12` MH resolve cleanly), `itemprofile.py`'s item projection, and exact hull-0 + `func_wall` raycasting.
+`duelprofile.py` evaluates QuakeWorld 1v1 spawn placement, respawn vulnerability, out-of-control recovery, and the trailing player's `YA + MH` comeback loop on any compiled Quake BSP29 map. It reuses `vprofile.py`'s player-hull movement graph (with rocket-jump routing enabled by default — disable with `--no-rj` — so RJ-gated perches like `naked3` RA/MH, `naked4` RA, and `dapak12` MH resolve cleanly), `itemprofile.py`'s item projection, and exact hull-0 + `func_wall` raycasting.
 
 For generator-side spawn picking before or between compiles, `pick_spawns.py --mode duel` selects a classic-sized duel spawn set (default `7`, matching the `5–7` `info_player_deathmatch` spawns of classic duel maps) rather than maximizing up to 16+ spots.
 
