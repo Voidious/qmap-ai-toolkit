@@ -25,7 +25,7 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
     `TestCombatProfile` tests in `tests/test_combatprofile.py` and traffic tests in
     `tests/test_trafficprofile.py` are skipped rather than failing. Traffic analysis also
     needs SciPy, and PNG tests require Matplotlib (the full toolkit environment).
-    Run in a Python environment with `numba` installed whenever you touch `vprofile.py`,
+    Run in a Python environment with `numba` installed whenever you touch `trace.py`, `vprofile.py`,
     `ctfprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, or `gallery/profiles/`.
 - **Map compilation** (only needed to smoke-test `template/build.sh` or rebuild `examples/`):
   [`ericw-tools`](https://github.com/ericwa/ericw-tools) built from source with `ERICW` pointing
@@ -191,6 +191,7 @@ surrounding file and keep diffs clean and scoped.
 | --- | --- |
 | `games.py` | Stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats, full QW & Q2 multiplayer item/respawn tables, and spawn/teleporter/push entity metadata (`games.QW`, `games.Q2`, `get_game()`), with primary-source citations. |
 | `bsp.py` | Shared binary BSP reader for Quake 1 (`BSP29`, `BSP2`, `BSP2-RMQ`) and Quake 2 (`IBSP:38` with 4-byte `uint16` edges, `QBSP:38` Qbism with 8-byte `uint32` edges): version detection with file+version error messages, lump access by name, entity-text parser (`parse_entities`/`read_entities`), zero-copy NumPy structured views for geometry/models/clipnodes/brushes/brushsides/areas/areaportals, and flat C-contiguous Numba-ready collision arrays (`collision_arrays()`). Routed through by `vprofile.py`, `render.py`, `texcheck.py`, `itemprofile.py`, `ctfprofile.py`, and `trafficprofile.py`. |
+| `trace.py` | Shared Numba `@njit` collision tracer (`BSPTracer`, `box_trace`, `point_contents`, `box_solid`, `scan_floors`) over `qmap/bsp.py` flat collision arrays: Q2 (`IBSP:38`/`QBSP:38`) brush-plane box tracing (`CM_BoxTrace` / `CM_PointContents` / optional closed area portals / analytical column floor scan) with standing, ducked, and point presets from `qmap/games.py`, plus unified Q1 (`BSP29`/`BSP2`) clipnode and hull-0 tracing (`numba` required). |
 | `check.py` | Grid-level checks on generator JSON (`--game q1\|q2` or auto-detected from JSON): reachability (32-wide hull-footprint steps, water swim-out edges, lava/slime exclusion), Q1 & Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), Q1 & Q2 items/labels (RL/RG/BA/CA/MH; no LG in Q2), Q2 `misc_teleporter` reachability & traps, submerged spawns & liquid texture warnings, one-way traps, blind pockets, floating structural solids, spawn sightlines, item margins and prism footprint clearance, perches, stair feet & blocked stairs, `diag_ramp` head/foot continuity, 16-unit slots, prism separation (`--min-prism-sep`), conservative runtime-mechanics, `tele_recess` enclosure / `tele_gate` backing-wall & teleporter exit diagnostics, and `ZONE_FLOOR` warning echoes. |
 | `vprofile.py` | Compiled BSP29 player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, item hull-1/hull-0 solid clearance, slab drop-through & floor support, unreachable items, plus companion-JSON push-pad landing, blocked-stair & `diag_ramp` continuity checks), `func_plat` lift-climb & water swim-out modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
 | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag routes, LOS-separated midfield lanes, single-vantage choke detection, flag exits/sightlines, and two-panel PNG plots (`numba` required). |
@@ -301,6 +302,12 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   `texinfo`), flat C-contiguous Numba-ready `Q2CollisionArrays`/`Q1CollisionArrays`, descriptive
   file+version errors without bare `AssertionError`, and all six BSP29 loaders rejecting non-BSP29
   files cleanly.
+- `tests/test_trace.py` -- `numba`-gated synthetic `IBSP:38`/`QBSP:38` and `BSP29`/`BSP2` collision
+  worlds (flat floor, 18-unit step, 24-unit ledge, 48-unit low ceiling blocking standing vs allowing
+  ducked, 32-unit vs 34-unit doorway, water point contents and masks, Q2 area portals open/closed,
+  `MIST|DETAIL`/`PLAYERCLIP`/`SURF_SKY`/bevel `texinfo=-1`, 45-degree sloped ramp, `func_wall`
+  submodel origins, and `scan_floors` parity) verified against hand-computed trace values and Q1/Q2
+  agreement.
 - `tests/test_version.py` -- `VERSION` SemVer format, `CHANGES.md` heading alignment, absence of
   hardcoded version numbers or `qmap-toolkit` in doc titles and `template/` banners, and
   `README.md` local link/anchor validation.
