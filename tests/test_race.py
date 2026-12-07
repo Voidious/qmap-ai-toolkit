@@ -1446,6 +1446,80 @@ class TestVprofileRaceMode(unittest.TestCase):
                     f'case={label}',
                 )
 
+    def test_rj_cannot_pass_through_reset_trigger_into_high_portal_in_vprofile(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 128u pit (384..512) onto a +64u RJ-only portal ledge (512..576, z=128) leading
+            # to an isolated finish room (832..1216). Floor-to-ceiling reset in the pit must
+            # block --rj even though the reset's 16u hull-1 expansion touches the portal ledge.
+            p_blk = pathlib.Path(td) / 'rj_reset_blocks_high_portal.bsp'
+            _write_synthetic_bsp(
+                p_blk, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 1216.0, 256.0, 384.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                    (512.0, 0.0, 0.0, 576.0, 256.0, 128.0),
+                    (576.0, 0.0, 0.0, 832.0, 256.0, 384.0),
+                    (832.0, 0.0, 0.0, 1216.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[
+                    dict(
+                        box=(384.0, 0.0, 0.0, 512.0, 256.0, 384.0),
+                        target='reset_start',
+                        dest=(128.0, 128.0, 88.0),
+                        race_flags=1,
+                    ),
+                    dict(
+                        box=(512.0, 0.0, 128.0, 576.0, 256.0, 200.0),
+                        target='to_finish',
+                        dest=(896.0, 128.0, 88.0),
+                    ),
+                ],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='RjBlk', target='fin'),
+                    dict(classname='race_route_marker', origin='1088 128 88', targetname='fin'),
+                ],
+            )
+            res_blk = vprofile.profile(str(p_blk), mode='race', race_max_gap=256.0, rj=True)
+            self.assertEqual(res_blk['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
+
+            # Positive control: low pit reset (z=0..48) leaves the RJ arc into the high portal clear
+            p_ok = pathlib.Path(td) / 'rj_low_reset_high_portal.bsp'
+            _write_synthetic_bsp(
+                p_ok, bsp_format='bsp29',
+                room=(0.0, 0.0, 0.0, 1216.0, 256.0, 384.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 384.0, 256.0, 64.0),
+                    (512.0, 0.0, 0.0, 576.0, 256.0, 128.0),
+                    (576.0, 0.0, 0.0, 832.0, 256.0, 384.0),
+                    (832.0, 0.0, 0.0, 1216.0, 256.0, 64.0),
+                ],
+                spawns=[(96.0, 128.0, 88.0)],
+                teleports=[
+                    dict(
+                        box=(384.0, 0.0, 0.0, 512.0, 256.0, 48.0),
+                        target='reset_start',
+                        dest=(128.0, 128.0, 88.0),
+                        race_flags=1,
+                    ),
+                    dict(
+                        box=(512.0, 0.0, 128.0, 576.0, 256.0, 200.0),
+                        target='to_finish',
+                        dest=(896.0, 128.0, 88.0),
+                    ),
+                ],
+                extra_ents=[
+                    dict(classname='race_route_start', origin='128 128 88', race_route_name='RjOk', target='fin'),
+                    dict(classname='race_route_marker', origin='1088 128 88', targetname='fin'),
+                ],
+            )
+            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0, rj=True)
+            chk_ok = res_ok['_check']
+            self.assertEqual(chk_ok['race_routes'][0]['segments'][0]['via'], 'rj')
+            self.assertEqual(chk_ok['race_problems'], [])
+            self.assertEqual(chk_ok['race_teleporter_issues'], [])
+            self.assertEqual(chk_ok['trapped'], [])
+
     def test_upper_deck_teleporter_does_not_block_jump_below_in_vprofile(self):
         with tempfile.TemporaryDirectory() as td:
             # 192u pit (384..576) on lower deck (z=64) under both 160u and 96u ceilings,

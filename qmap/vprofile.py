@@ -826,15 +826,29 @@ def _climb_headroom1(roots, cplane, cchild, pn, pd, x, y, z0, max_climb):
 
 
 @njit(cache=True)
-def _seg_hits_tele(x0, y0, z0, x1, y1, z1, tx, ty, tz, tele_mn, tele_mx):
-    """Return True if the hull-1 segment (x0,y0,z0)->(x1,y1,z1) enters any expanded
-    trigger_teleport AABB that does not contain the intended landing origin (tx,ty,tz)."""
+def _seg_tele_status(x0, y0, z0, x1, y1, z1, tx, ty, tz, tele_mn, tele_mx, tele_dst):
+    """Classify hull-1 segment (x0,y0,z0)->(x1,y1,z1) against expanded trigger_teleport AABBs.
+    Returns 0 (clear), 1 (cleanly entered landing trigger(s) sharing one destination before any
+    other trigger), or -1 (blocked by an intervening or competing reset trigger)."""
     n_tele = tele_mn.shape[0]
     if n_tele == 0:
-        return False
+        return 0
+    land_dst = -1
+    land_conflict = False
+    for k in range(n_tele):
+        if (tele_mn[k, 0] < tx < tele_mx[k, 0]
+                and tele_mn[k, 1] < ty < tele_mx[k, 1]
+                and tele_mn[k, 2] < tz < tele_mx[k, 2]):
+            d = tele_dst[k]
+            if land_dst == -1:
+                land_dst = d
+            elif d != land_dst:
+                land_conflict = True
     dx = x1 - x0
     dy = y1 - y0
     dz = z1 - z0
+    non_land_t = 2.0
+    land_t = 2.0
     for k in range(n_tele):
         bx0 = tele_mn[k, 0]
         by0 = tele_mn[k, 1]
@@ -842,8 +856,7 @@ def _seg_hits_tele(x0, y0, z0, x1, y1, z1, tx, ty, tz, tele_mn, tele_mx):
         bx1 = tele_mx[k, 0]
         by1 = tele_mx[k, 1]
         bz1 = tele_mx[k, 2]
-        if bx0 < tx < bx1 and by0 < ty < by1 and bz0 < tz < bz1:
-            continue
+        is_land = (bx0 < tx < bx1 and by0 < ty < by1 and bz0 < tz < bz1)
         tmin = 0.0
         tmax = 1.0
         if abs(dx) < 1e-12:
@@ -888,12 +901,21 @@ def _seg_hits_tele(x0, y0, z0, x1, y1, z1, tx, ty, tz, tele_mn, tele_mx):
                 tmax = t2
             if tmin >= tmax:
                 continue
-        return True
-    return False
+        if is_land:
+            if tmin < land_t:
+                land_t = tmin
+        else:
+            if tmin < non_land_t:
+                non_land_t = tmin
+    if land_t > 1.0:
+        return -1 if non_land_t <= 1.0 else 0
+    if land_conflict or non_land_t <= land_t + 1e-6:
+        return -1
+    return 1
 
 
 @njit(cache=True)
-def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroom, tele_mn, tele_mx):
+def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroom, tele_mn, tele_mx, tele_dst):
     """Check hull-1 ceiling & obstacle clearance for a rocket jump from (x1,y1,f1) to (x2,y2,f2).
     Tries Path A (steep vertical rise in takeoff column then clear ledge step-over) and falls back
     to Path B (6-segment ballistic parabola under GRAVITY) for outward-arcing launches under lips."""
@@ -903,10 +925,16 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
     if headroom >= (z_apex - z_start):
         if (_trace_clear1(roots, cplane, cchild, pn, pd, x1, y1, z_apex, x2, y2, z_apex)
                 and _trace_clear1(roots, cplane, cchild, pn, pd, x2, y2, z_apex, x2, y2, z_end)):
-            if (not _seg_hits_tele(x1, y1, z_start, x1, y1, z_apex, x2, y2, z_end, tele_mn, tele_mx)
-                    and not _seg_hits_tele(x1, y1, z_apex, x2, y2, z_apex, x2, y2, z_end, tele_mn, tele_mx)
-                    and not _seg_hits_tele(x2, y2, z_apex, x2, y2, z_end, x2, y2, z_end, tele_mn, tele_mx)):
+            st1 = _seg_tele_status(x1, y1, z_start, x1, y1, z_apex, x2, y2, z_end, tele_mn, tele_mx, tele_dst)
+            if st1 == 1:
                 return True
+            if st1 == 0:
+                st2 = _seg_tele_status(x1, y1, z_apex, x2, y2, z_apex, x2, y2, z_end, tele_mn, tele_mx, tele_dst)
+                if st2 == 1:
+                    return True
+                if st2 == 0:
+                    if _seg_tele_status(x2, y2, z_apex, x2, y2, z_end, x2, y2, z_end, tele_mn, tele_mx, tele_dst) >= 0:
+                        return True
     dz_up = z_apex - z_start
     dz_dn = z_apex - z_end
     if dz_up <= 0.0:
@@ -917,6 +945,7 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
     vz0 = GRAVITY * t_up
     px, py, pz = x1, y1, z_start
     nseg = 6
+    entered_tele = False
     for seg in range(1, nseg + 1):
         s = seg / nseg
         t = s * total_t
@@ -925,8 +954,12 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
         qz = z_start + vz0 * t - 0.5 * GRAVITY * t * t
         if not _trace_clear1(roots, cplane, cchild, pn, pd, px, py, pz, qx, qy, qz):
             return False
-        if _seg_hits_tele(px, py, pz, qx, qy, qz, x2, y2, z_end, tele_mn, tele_mx):
-            return False
+        if not entered_tele:
+            st = _seg_tele_status(px, py, pz, qx, qy, qz, x2, y2, z_end, tele_mn, tele_mx, tele_dst)
+            if st < 0:
+                return False
+            if st == 1:
+                entered_tele = True
         px, py, pz = qx, qy, qz
     return True
 
@@ -936,7 +969,7 @@ def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
                           node_i, node_j, node_f, x0, y0, nx, ny,
                           col_start, col_count, col_nodes,
                           rj_max_z, rj_max_horiz, rj_time_cost, rj_health_cost, rj_health_weight,
-                          tele_mn, tele_mx):
+                          tele_mn, tele_mx, tele_dst):
     """Build hull-1 ceiling-checked rocket-jump climb edges, keeping the minimum-cost feasible
     landing per (16 angular sectors x 8 relative 32u height bands) around each launch node."""
     N = len(node_i)
@@ -1031,7 +1064,7 @@ def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
                 cost = (horiz if horiz > flight else flight) + fixed_penalty
                 if cost >= best_cost[sec, band]:
                     continue
-                if _rj_arc_clear(roots, cplane, cchild, pn, pd, ux, uy, uf, vx, vy, node_f[v], hr, tele_mn, tele_mx):
+                if _rj_arc_clear(roots, cplane, cchild, pn, pd, ux, uy, uf, vx, vy, node_f[v], hr, tele_mn, tele_mx, tele_dst):
                     best_cost[sec, band] = cost
                     best_node[sec, band] = v
                     any_found = True
@@ -2113,9 +2146,11 @@ def build_rj_graph(G, *, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_
             [[M_['mx'][0] + 16.0, M_['mx'][1] + 16.0, M_['mx'][2] + 24.0] for M_, _ in tvols],
             np.float64,
         )
+        tele_dst = np.array([int(d_) for _, d_ in tvols], np.int64)
     else:
         tele_mn = np.empty((0, 3), np.float64)
         tele_mx = np.empty((0, 3), np.float64)
+        tele_dst = np.empty(0, np.int64)
 
     out_u, out_v, out_c = _build_rj_edges_numba(
         G['roots'], B.cplane, B.cchild, B.pn, B.pd,
@@ -2123,7 +2158,7 @@ def build_rj_graph(G, *, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_
         col_start, col_count, col_nodes,
         float(rj_max_z), float(rj_max_horiz),
         float(rj_time_cost), float(rj_health_cost), float(rj_health_weight),
-        tele_mn, tele_mx,
+        tele_mn, tele_mx, tele_dst,
     )
 
     rj_edges = []
