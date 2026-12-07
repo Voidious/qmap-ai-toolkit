@@ -1257,7 +1257,7 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512):
     no item or spawn, whose geodesic depth from the opening exceeds its physical opening width."""
     game = getattr(B, 'game', _GAME)
     hull_z = -game.standing_box.mins[2]
-    player_w = game.standing_box.width
+    player_w = int(game.standing_box.width)
     reach_set = set(int(n) for n in np.nonzero(R)[0])
     if len(reach_set) < 4:
         return []

@@ -245,10 +245,12 @@ class TestVprofileQ2(unittest.TestCase):
             p_pkt = _write_q2_bsp(td, 'pocket.bsp', pkt_brushes, pkt_ents_empty)
             res_pkt = vprofile.profile(str(p_pkt), map_json=False)
             self.assertTrue(res_pkt['_check']['pockets'], '160u-deep 64u-wide dead end must be flagged as blind pocket')
+            self.assertIsInstance(res_pkt['_check']['pockets'][0]['width'], int)
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 vprofile.check_report(res_pkt)
             self.assertIn('BLIND POCKET:', buf.getvalue())
+            self.assertIn('opening 64,', buf.getvalue())
 
             # Adding a Q2 ammo_* pickup inside the dead end clears the blind pocket
             pkt_ents_ammo = pkt_ents_empty + [
