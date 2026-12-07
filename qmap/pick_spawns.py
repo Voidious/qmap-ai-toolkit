@@ -536,6 +536,12 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         cmetrics = [cmetrics[i] for i in keep]
         n = len(cand)
         if n == 0:
+            if avail['has_weapon'] and avail['has_armor']:
+                req = 'both a viable weapon and YA/GA'
+            elif avail['has_weapon']:
+                req = 'a viable weapon'
+            else:
+                req = 'YA/GA'
             return dict(
                 mode='duel',
                 count=0,
@@ -545,7 +551,7 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
                     count,
                     dropped_unreachable_recovery=dropped_unreachable,
                     recovery_warnings=[
-                        f'all {dropped_unreachable} candidate(s) unreachable from weapon/armor'
+                        f'none of {dropped_unreachable} candidate(s) can walk to {req}'
                     ],
                 ),
             )

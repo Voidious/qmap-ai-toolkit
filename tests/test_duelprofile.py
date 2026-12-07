@@ -416,6 +416,32 @@ class TestPickSpawnsDuelMode(unittest.TestCase):
             self.assertIsNone(sp['duel']['weapon_plus_armor_s'])
             self.assertTrue(sp['duel']['stranded'])
 
+    def test_duel_mode_all_candidates_dropped_warning_direction(self):
+        # Central pedestal at z=128 holds spawn + RL + YA (all within item_radius so no
+        # candidates spawn there), dropping one-way into a z=0 pit where every candidate
+        # sits and cannot walk back up to either weapon or armor.
+        g = MiniGrid(-384, 384, -384, 384, bot=-64, top=320)
+        g.carve((-320, -320, 320, 320), 0, 256)
+        g.fill((-64, -64, 64, 64), 0, 128)
+        g.spawn(0, 0, 128, 'pedestal')
+        g.item('weapon_rocketlauncher', -32, 0, 128, 'RL')
+        g.item('item_armor2', 32, 0, 128, 'YA')
+
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'all_pit.json'
+            jp.write_text(json.dumps(g.to_dict()), encoding='utf-8')
+            res = pick_spawns.solve_spawns(str(jp), mode='duel', count=4, min_dist=192, seeds=40)
+
+        self.assertEqual(res['count'], 0)
+        self.assertEqual(res['spawns'], [])
+        sm = res['summary']
+        dropped = sm['dropped_unreachable_recovery']
+        self.assertGreater(dropped, 0)
+        self.assertEqual(
+            sm['recovery_warnings'],
+            [f'none of {dropped} candidate(s) can walk to both a viable weapon and YA/GA'],
+        )
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for duelprofile tests')
 class TestDuelProfile(unittest.TestCase):
