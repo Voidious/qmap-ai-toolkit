@@ -987,6 +987,39 @@ trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
         self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_ret['sp_problems']),
                         res_ret['sp_problems'])
 
+    def test_sp_bridge_killtargeted_after_crossing_stays_reachable(self):
+        # 1) Crossing a func_door bridge and then destroying it via killtarget -> exit still reachable
+        layout_after = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-400, 0, 0)
+door((-192, -64, 192, 64), -16, 0, angle=90, targetname='br', wait=-1, sym=False)
+trigger_once((300, -128, 340, 128), 0, 128, killtarget='br')
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        res_ok = check.check_map(_build_sp_json(layout_after), quiet=True, mode='sp')
+        self.assertEqual(res_ok['sp_problems'], [])
+        # Only the dry pit floor at z=-192 may be trapped; the start ledge at z=0 reaches the exit
+        self.assertTrue(all(n[2] < 0 for grp in res_ok['traps'] for n in grp), res_ok['traps'])
+
+        # 2) Bridge behind a locked gate that is killed before the gate opens -> softlock
+        layout_killed_early = """
+carve((-512, -128, -224, 128), 0, 256, 'blue', sym=False)
+carve((-224, -64, -192, 64), 0, 128, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_once((-384, -64, -320, 64), 0, 128, target='gate')
+trigger_once((-320, -64, -256, 64), 0, 128, killtarget='br')
+door((-224, -64, -192, 64), 0, 128, angle=-1, targetname='gate', wait=-1, sym=False)
+door((-192, -64, 192, 64), -16, 0, angle=90, targetname='br', wait=-1, sym=False)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        res_bad = check.check_map(_build_sp_json(layout_killed_early), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
+                        res_bad['sp_problems'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -2010,6 +2043,57 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             probs_r = vprofile.profile(str(p_ret), mode='sp', map_json=False)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_r), probs_r)
+
+    def test_bsp_sp_bridge_killtargeted_after_crossing_stays_reachable(self):
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Crossing a func_door bridge then hitting killtarget='br' -> exit stays reachable
+            p_ok = pathlib.Path(tmp) / 'bridge_kill_after.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes,
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='trigger_once', box=(800.0, 0.0, 256.0, 840.0, 512.0, 360.0),
+                         keys={'killtarget': 'br'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '96 256 280'}],
+            )
+            chk_ok = vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_ok['sp_problems'], [])
+            # Only the dry pit floor at z=0 may be trapped; the start ledge at z=256 reaches the exit
+            self.assertTrue(all(t[4] < 256 for t in chk_ok['trapped']), chk_ok['trapped'])
+
+            # 2) Bridge behind a locked gate killed before the gate opens -> softlock
+            p_bad = pathlib.Path(tmp) / 'bridge_kill_before_gate.bsp'
+            _write_synthetic_sp_bsp(
+                p_bad,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes + [
+                    (268.0, 0.0, 256.0, 300.0, 192.0, 512.0),
+                    (268.0, 320.0, 256.0, 300.0, 512.0, 512.0),
+                    (268.0, 192.0, 384.0, 300.0, 320.0, 512.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(268.0, 192.0, 256.0, 300.0, 320.0, 384.0),
+                         keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+                    dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='trigger_once', box=(128.0, 192.0, 256.0, 176.0, 320.0, 360.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='trigger_once', box=(192.0, 192.0, 256.0, 240.0, 320.0, 360.0),
+                         keys={'killtarget': 'br'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '64 256 280'}],
+            )
+            probs_b = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_b), probs_b)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

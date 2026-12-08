@@ -4570,6 +4570,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             reach_cur = np.zeros(N_sp, bool)
             active_door_nodes = set()
             active_lift_adj = {}
+            reached_door_phases = set()
             cur_graph = (set(), set(), {})
             for _iter in range(64):
                 closed_boxes = []
@@ -4671,6 +4672,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     eidx = dr[0]
                     tn = dr[4]
                     if tn and tn in killed_targets:
+                        if (eidx, 'init') in reached_door_phases:
+                            active_door_phases.add((eidx, 'init'))
+                        if (eidx, 'act') in reached_door_phases:
+                            active_door_phases.add((eidx, 'act'))
                         continue
                     active_door_phases.add((eidx, 'init'))
                     if eidx in activated_doors:
@@ -4688,6 +4693,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                               or len(open_doors) != prev_open_cnt
                               or len(activated_doors) != prev_act_cnt)
                 reach_cur = new_reach
+                for dn_ in active_door_nodes:
+                    if reach_cur[dn_]:
+                        for op_ in door_node_owners[dn_]:
+                            if op_ in active_door_phases:
+                                reached_door_phases.add(op_)
 
                 for eidx, kkind, _sf, icells, tg, kt in a_keys:
                     if any(reach_cur[n] for n in icells):

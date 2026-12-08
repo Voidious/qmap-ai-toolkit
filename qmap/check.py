@@ -2600,6 +2600,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             reach_cur = {}
             active_door_nodes = set()
             active_lift_adj = {}
+            reached_door_phases = set()
             neigh_cur = _sp_neigh_fn([], fired_targets, a_plats, active_door_nodes, active_lift_adj)
             for _iter in range(64):
                 closed_boxes = []
@@ -2702,6 +2703,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     midx = dr[0]
                     mtname = dr[6]
                     if mtname and mtname in killed_targets:
+                        if (midx, 'init') in reached_door_phases:
+                            active_door_phases.add((midx, 'init'))
+                        if (midx, 'act') in reached_door_phases:
+                            active_door_phases.add((midx, 'act'))
                         continue
                     active_door_phases.add((midx, 'init'))
                     if midx in activated_doors:
@@ -2719,6 +2724,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                               or len(open_doors) != prev_open_cnt
                               or len(activated_doors) != prev_act_cnt)
                 reach_cur = new_reach
+                for dn_ in active_door_nodes:
+                    if dn_ in reach_cur:
+                        for op_ in door_node_owners[dn_]:
+                            if op_ in active_door_phases:
+                                reached_door_phases.add(op_)
 
                 # Keys & wired items
                 for iidx, kkind, _sf, icells, itgt, iktgt, _ilab in a_keys:
