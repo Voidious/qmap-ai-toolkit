@@ -132,8 +132,9 @@ horseshoe `ctf2m3` walks `7,408u` (`23.2 s`; `16.7 s` hook) and still plays well
 `3.7` (`route_vert 139`). See [`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)
 (*CTF layout & route structure*).
 
-### Classic combat, lighting & traffic references (`profiles/combat_refs.json`, `profiles/render_refs.json`, `traffic/`)
+### Classic duel, combat, lighting & traffic references (`profiles/duel_refs.json`, `profiles/combat_refs.json`, `profiles/render_refs.json`, `traffic/`)
 
+- **Duel spawn vulnerability, recovery & `YA + MH` comeback loops (`profiles/duel_refs.json`)**: calibrated on the five compact duel classics (`aerowalk`, `ztndm3`, `dapak12`, `naked3`, `naked4`) with `dm4` stored separately as a `negative_control` via `qmap/duelprofile.py`; see [`qmap/DUELPROFILE.md`](../qmap/DUELPROFILE.md) for metric definitions and reference bands.
 - **3D combat exposure, overlook asymmetry & disengage (`profiles/combat_refs.json`)**: calibrated across all 15 classic QuakeWorld reference maps (the 5 compact duel classics and 10 larger classics above) via `qmap/combatprofile.py`; see [`qmap/COMBATPROFILE.md`](../qmap/COMBATPROFILE.md) for healthy/extreme reference bands and hotspot ceilings.
 - **Lighting contrast & floor-shadow envelope (`profiles/render_refs.json`)**: calibrated across all 15 classic QuakeWorld reference maps (105 safe DM spawn-eye views, 0/105 false flags) for `qmap/render.py` and `qmap/view_sheet.py` (`flat`, `washed-out`, `shadow-floor`, `crushed-shadows`); see [`qmap/RENDERING.md`](../qmap/RENDERING.md) for thresholds and recalibration steps.
 - **Topology traffic vs. human MVD occupancy (`traffic/`)**: aggregate rank-correlation study across 38 checked recordings (40 candidates) on `dm6`, `ztndm3`, `ca_agora`, and `ctf1` in [`traffic/VALIDATION.md`](traffic/VALIDATION.md) and [`traffic/reference.json`](traffic/reference.json).

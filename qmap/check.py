@@ -11,7 +11,9 @@
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure and gate backing walls, and teleporter landings, exit runways and ledge-drop margins
+- race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
 """
+import heapq
 import itertools
 import json
 import math
@@ -34,6 +36,24 @@ Q2_SPAWN_Z_OFFSET = 10     # Q2 PutClientInServer (+9+1) & misc_teleporter_dest 
 ITEM_HALF = int(_GAME.pickup_box.width // 2) if _GAME is not None else 16
 KEY_ITEM_LABELS = _GAME.check_key_labels if _GAME is not None else frozenset({'RA', 'YA', 'MH', 'QUAD'})
 DEFAULT_MIN_PRISM_SEP = 64
+VALID_MODES = ('arena', 'race')
+DEFAULT_RACE_MAX_GAP = 256         # horizontal bhop/pre-strafe gap allowance in --mode race
+QW_COORD_LIMIT = 4096              # standard QuakeWorld 16-bit (1/8u) network coordinate limit (+/-4096)
+KTX_MAX_ROUTES = 20                # KTX MAX_ROUTES (include/g_consts.h)
+KTX_MAX_ROUTE_NODES = 20           # KTX MAX_ROUTE_NODES (start + checkpoints + finish)
+KTX_WEAPON_MODES = ('no', 'allowed', '2s')
+KTX_FALSESTART_MODES = ('no', 'yes')
+RACE_WALK_SPEED = 320.0
+RACE_BHOP_SPEED = 550.0
+
+
+def _jump_arc_z(f0, f1, u):
+    """Player feet Z along a QuakeWorld jump arc (v0=270, g=800) from f0 to f1 at fraction u in [0, 1]."""
+    dz = f1 - f0
+    disc = 270.0 * 270.0 - 1600.0 * dz
+    t_tot = (270.0 + math.sqrt(disc if disc > 0.0 else 0.0)) / 800.0
+    t = u * t_tot
+    return f0 + 270.0 * t - 400.0 * t * t
 TELE_RUNWAY_DIST = 96      # forward exit center travel (112u front edge) clear of walls/drops under 300 u/s kick
 TELE_RUNWAY_DROP = 48      # floor drop depth flagged along the forward exit runway
 TELE_NEAR_DROP = 64        # drop depth flagged when unblocked within TELE_NEAR_MARGIN of exit bbox
@@ -474,7 +494,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
 
 
 # ------------------------------------------------------------------ blind pocket check
-def check_pockets(d, reach, neighbours_fn, max_opening=512, jump_step=40):
+def check_pockets(d, reach, neighbours_fn, max_opening=512, jump_step=40, extra_pois=()):
     """Find blind pockets: reachable floor with exactly one way in/out (counting walk, jump,
     drop, teleports, and push pads), holding no item and no spawn, whose geodesic depth from
     the opening exceeds its opening width."""
@@ -492,8 +512,11 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512, jump_step=40):
                 adj[n].add(m)
                 adj.setdefault(m, set()).add(n)
 
-    # Points of interest: spawns, team spawns, items
+    # Points of interest: spawns, team spawns, items (+ optional race route nodes / tele exits)
     pois = set()
+    for p in extra_pois:
+        if p in reach_set:
+            pois.add(p)
     for sp in d.get('spawns', []):
         pi, pj, pz = int((sp[0] - XMIN) // C), int((sp[1] - YMIN) // C), sp[2]
         for di in (-1, 0):
@@ -1188,7 +1211,13 @@ def check_mechanics(d, game=None):
     return findings
 
 
-def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
+def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
+              mode='arena', race_max_gap=DEFAULT_RACE_MAX_GAP):
+    if mode not in VALID_MODES:
+        raise ValueError(f'unknown mode {mode!r} (expected one of {VALID_MODES})')
+    race_max_gap = float(race_max_gap)
+    if not math.isfinite(race_max_gap) or race_max_gap < 0:
+        raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
     gname, gspec = resolve_game(d, game=game)
     is_q2 = (gname == 'q2')
     step_h = gspec.step_height if gspec is not None else STEP
@@ -1198,12 +1227,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
     key_item_labels = gspec.check_key_labels if gspec is not None else KEY_ITEM_LABELS
 
     C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
+    XMAX, YMAX = XMIN + NX * C, YMIN + NY * C
+    qw_coord_bounds_exceeded = max(abs(XMIN), abs(XMAX), abs(YMIN), abs(YMAX), abs(BOT), abs(TOP)) > QW_COORD_LIMIT
     cols = d['cols']
     AIR = build_air(cols, NX, NY, BOT, TOP)
 
     def out(*args, **kw):
         if not quiet:
             print(*args, **kw)
+
+    if qw_coord_bounds_exceeded:
+        out(f'note: map bounds x={XMIN}..{XMAX}, y={YMIN}..{YMAX}, z={BOT}..{TOP} exceed standard QuakeWorld +/-{QW_COORD_LIMIT} network coordinate limit (requires sv_bigcoords 1 on mvdsv and float-coord clients; stay within +/-{QW_COORD_LIMIT} for default servers)')
 
     def solid_at(x, y, z):
         i, j = int((x - XMIN) // C), int((y - YMIN) // C)
@@ -1312,11 +1346,53 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
                         water_nodes[(i, j, a)] = wt
 
     TELEPORTS = {}
-    for (r, z, dx, dy, dz, ang) in d.get('teleports', []) + d.get('pushes', []):
+    TELE_ONLY = {}
+    TELE_VOLS = []
+    TELE_BY_COL = {}
+    PUSH_MAP = {}
+    tele_meta_in = d.get('tele_meta') or {}
+    tele_fixtures_in = d.get('tele_fixtures') or []
+
+    def _tele_height(tidx):
+        meta = tele_meta_in.get(str(tidx)) or tele_meta_in.get(tidx) or {}
+        h = meta.get('height')
+        if h is not None:
+            return float(h)
+        for fx in tele_fixtures_in:
+            if fx.get('index') == tidx and fx.get('height') is not None:
+                return float(fx['height'])
+        return 72.0
+
+    for tidx, (r, z, dx, dy, dz, ang) in enumerate(d.get('teleports', [])):
+        dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
+        th = _tele_height(tidx)
+        tz0, tz1 = float(z), float(z) + th
+        TELE_VOLS.append((tidx, r, tz0, tz1, dest, (dx, dy, dz)))
+        for i in range((r[0] - XMIN) // C, (r[2] - XMIN) // C):
+            for j in range((r[1] - YMIN) // C, (r[3] - YMIN) // C):
+                TELEPORTS[(i, j, z)] = dest
+        i0 = max(0, int(math.floor((r[0] - XMIN) / C)))
+        i1 = min(NX, int(math.ceil((r[2] - XMIN) / C)))
+        j0 = max(0, int(math.floor((r[1] - YMIN) / C)))
+        j1 = min(NY, int(math.ceil((r[3] - YMIN) / C)))
+        for i in range(i0, i1):
+            cx_ = XMIN + i * C + C / 2.0
+            if not (r[0] <= cx_ < r[2]):
+                continue
+            for j in range(j0, j1):
+                cy_ = YMIN + j * C + C / 2.0
+                if not (r[1] <= cy_ < r[3]):
+                    continue
+                TELE_BY_COL.setdefault((i, j), []).append((tidx, tz0, tz1, dest))
+                for a, _b in AIR[i][j]:
+                    if (i, j, a) in nodes and tz0 < a + HEAD and tz1 > a:
+                        TELE_ONLY.setdefault((i, j, a), []).append(dest)
+    for (r, z, dx, dy, dz, ang) in d.get('pushes', []):
         dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
         for i in range(int((r[0] - XMIN) // C), int((r[2] - XMIN) // C)):
             for j in range(int((r[1] - YMIN) // C), int((r[3] - YMIN) // C)):
                 TELEPORTS[(i, j, z)] = dest
+                PUSH_MAP[(i, j, z)] = dest
     if is_q2:
         # Q2 tele_gate emits misc_teleporter flush in front of the wall (pad center at wall - sign * 32)
         tlist = d.get('teleports', [])
@@ -1348,7 +1424,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
         return (0 <= p < NX and 0 <= q < NY
                 and any(lo <= zlo and hi >= zhi for lo, hi in AIR[p][q]))
 
-    def _neighbours_walk(n, step=step_h):
+    def _neighbours_walk(n, step=step_h, max_gap=None, check_tele=False):
         i, j, z = n
         top_here = next((b for a, b in AIR[i][j] if a == z), None)
         if top_here is None:          # not a floor cell (e.g. a spawn placed inside solid)
@@ -1377,18 +1453,106 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
                 if (a2, b2, a) in nodes:
                     yield (a2, b2, a)
         if step > step_h:
-            # running jump across a real gap (floor at least 24 lower), up to 96 units, onto a landing <= +8
+            # running jump across a real gap (floor at least 24 lower): up to 96u in arena mode,
+            # or up to max_gap clear pit width (default 256u) in race mode for bhop / pre-strafe jumps.
+            if max_gap is None:
+                max_dist = 96 // C
+                drop_lo = 128
+                rise_hi = 8
+            else:
+                # Clear pit width between takeoff cell i and landing cell i + dist is (dist - 1) * C,
+                # so a 256u pit spans 16 empty cells between takeoff and landing (dist = 17).
+                max_dist = (int(max_gap // C) + 1) if max_gap >= C else 0
+                drop_lo = 256
+                rise_hi = 32
             for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                for dist in range(2, 7):
+                for dist in range(2, max_dist + 1):
                     p, q = i + dist * di, j + dist * dj
                     if not (0 <= p < NX and 0 <= q < NY):
                         break
-                    land = [a for a, b in AIR[p][q] if z - 128 <= a <= z + 8 and b - a >= head_h and (p, q, a) in nodes]
-                    mid_ok = all(any(a <= z - 24 and b >= z + head_h for a, b in AIR[i + k * di][j + k * dj])
-                                 for k in range(1, dist))
-                    if not mid_ok:
+                    land = [a for a, b in AIR[p][q] if z - drop_lo <= a <= z + rise_hi and b - a >= head_h and (p, q, a) in nodes]
+                    mid_air = []
+                    for k in range(1, dist):
+                        mi, mj = i + k * di, j + k * dj
+                        span = next(
+                            (
+                                (lo, hi) for lo, hi in AIR[mi][mj]
+                                if hi >= z + head_h and (
+                                    lo <= z - 24
+                                    or (
+                                        check_tele and lo <= z and (
+                                            (mi, mj, lo) in TELE_ONLY
+                                            or any(tz0 < lo + head_h and tz1 > lo
+                                                   for _tidx, tz0, tz1, _ in TELE_BY_COL.get((mi, mj), ()))
+                                        )
+                                    )
+                                )
+                            ),
+                            None,
+                        )
+                        if span is None:
+                            mid_air = None
+                            break
+                        mid_air.append(span)
+                    if mid_air is None:
                         break
                     for a in land:
+                        if check_tele and TELE_BY_COL:
+                            land_dests = {
+                                dst_ for _tidx, tz0_, tz1_, dst_ in TELE_BY_COL.get((p, q), ())
+                                if tz0_ < a + HEAD and tz1_ > a
+                            }
+                            arc_end = a
+                            if a < z:
+                                # On a descending jump, _race_neigh_weighted() redirects to the
+                                # highest trigger over the landing column; match its effective
+                                # destination and target height so earlier triggers cannot be
+                                # skipped by matching a lower floor trigger beneath a portal.
+                                m_hi = next((b_ for a_, b_ in AIR[p][q] if a_ == a), z + HEAD)
+                                z_lim = min(z + HEAD, m_hi)
+                                over = [
+                                    ((tz1_ > z, min(tz1_, z)), dst_)
+                                    for _tidx, tz0_, tz1_, dst_ in TELE_BY_COL.get((p, q), ())
+                                    if tz0_ < z_lim and tz1_ > a
+                                ]
+                                if over:
+                                    top = max(k_ for k_, _ in over)
+                                    land_dests = {dst_ for k_, dst_ in over if k_ == top}
+                                    if len(land_dests) != 1:
+                                        continue
+                                    arc_end = top[1]
+                            hit_tele = False
+                            for k in range(1, dist):
+                                mi, mj = i + k * di, j + k * dj
+                                tvols = TELE_BY_COL.get((mi, mj))
+                                if not tvols:
+                                    continue
+                                air_lo, air_hi = mid_air[k - 1]
+                                zf = _jump_arc_z(z, arc_end, k / dist)
+                                hit_land = False
+                                for _tidx, tz0, tz1, _dst in tvols:
+                                    if tz0 >= air_hi or tz1 <= air_lo:
+                                        continue
+                                    touched = (
+                                        (tz0 < zf + HEAD and tz1 > zf)
+                                        or (tz0 < z + HEAD and tz1 > z and air_hi < tz1 + HEAD)
+                                    )
+                                    if not touched:
+                                        continue
+                                    if _dst in land_dests:
+                                        hit_land = True
+                                    else:
+                                        hit_tele = True
+                                        break
+                                if hit_tele:
+                                    break
+                                if hit_land:
+                                    # First trigger touched wins: accept only when every trigger at
+                                    # the landing spot shares one destination (no competing reset).
+                                    hit_tele = len(land_dests) != 1
+                                    break
+                            if hit_tele:
+                                continue
                         yield (p, q, a)
 
     def _neighbours_swim(n):
@@ -1423,12 +1587,97 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
         if n in TELEPORTS and TELEPORTS[n] in nodes:
             yield TELEPORTS[n]
 
+    def _race_neigh_weighted(n, step=jump_h, max_gap=None):
+        if n in TELE_ONLY:
+            for dst in TELE_ONLY[n]:
+                if dst in nodes:
+                    yield dst, True
+            return
+        _ni, _nj, nz = n
+        for m in _neighbours_walk(n, step, max_gap=max_gap, check_tele=True):
+            # First-trigger precedence on drops / descending jumps: an elevated trigger
+            # above a lower floor (dry or trigger-covered) intercepts the fall first.
+            if m[2] < nz:
+                tvols = TELE_BY_COL.get((m[0], m[1]))
+                if tvols:
+                    m_hi = next((b for a, b in AIR[m[0]][m[1]] if a == m[2]), nz + head_h)
+                    z_lim = min(nz + head_h, m_hi)
+                    hits = [
+                        ((tz1 > nz, min(tz1, nz)), dst)
+                        for _tidx, tz0, tz1, dst in tvols
+                        if tz0 < z_lim and tz1 > m[2]
+                    ]
+                    if hits:
+                        first = max(k_ for k_, _ in hits)
+                        caught_dests = {dst for k_, dst in hits if k_ == first}
+                        if len(caught_dests) == 1:
+                            if not (m in TELE_ONLY and set(TELE_ONLY[m]) == caught_dests):
+                                dst = next(iter(caught_dests))
+                                if dst in nodes:
+                                    yield dst, True
+                                continue
+                        else:
+                            # Competing triggers with different destinations tied at first touch.
+                            continue
+            yield m, False
+        for m in _neighbours_swim(n):
+            yield m, False
+        if n in PUSH_MAP and PUSH_MAP[n] in nodes:
+            yield PUSH_MAP[n], False
+
+    def _race_neigh(n, step=jump_h, max_gap=None):
+        for m, _is_tele in _race_neigh_weighted(n, step, max_gap=max_gap):
+            yield m
+
+    def race_walk_neighbours_weighted(n, step=jump_h):
+        walk_gap = None if race_max_gap >= 96 else race_max_gap
+        yield from _race_neigh_weighted(n, step, max_gap=walk_gap)
+
+    def race_neighbours_weighted(n, step=jump_h):
+        yield from _race_neigh_weighted(n, step, max_gap=race_max_gap)
+
+    def race_neighbours(n, step=jump_h):
+        yield from _race_neigh(n, step, max_gap=race_max_gap)
+
     def bfs(start, step=step_h):
         seen = {start: 0}
         q = deque([start])
         while q:
             n = q.popleft()
             for m in neighbours(n, step):
+                if m not in seen:
+                    seen[m] = seen[n] + 1
+                    q.append(m)
+        return seen
+
+    def _dijk_grid(start, neigh_fn, step=40):
+        if start not in nodes:
+            return {}
+        dist = {start: 0.0}
+        h = [(0.0, start)]
+        while h:
+            du, u = heapq.heappop(h)
+            if du > dist.get(u, 1e18):
+                continue
+            ui, uj, _uz = u
+            for v, is_tele in neigh_fn(u, step):
+                w = 0.0 if is_tele else math.hypot((v[0] - ui) * C, (v[1] - uj) * C)
+                nd = du + w
+                if nd < dist.get(v, 1e18):
+                    dist[v] = nd
+                    heapq.heappush(h, (nd, v))
+        return dist
+
+    def _bfs_multi(starts, neigh_fn, step=STEP):
+        seen = {}
+        q = deque()
+        for st in starts:
+            if st in nodes and st not in seen:
+                seen[st] = 0
+                q.append(st)
+        while q:
+            n = q.popleft()
+            for m in neigh_fn(n, step):
                 if m not in seen:
                     seen[m] = seen[n] + 1
                     q.append(m)
@@ -1516,87 +1765,217 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
             continue
         snodes.append((i, j, z))
 
-    reach_list = [bfs(s) for s in snodes]
-    for (s, lab), r in zip(zip(snodes, [s[4] for s in spawns]), reach_list):
-        missing = [spawns[k][4] for k, t in enumerate(snodes) if t not in r]
-        if missing:
-            problems.append(f'from {lab} cannot walk to: {missing}')
+    race_routes_in = d.get('race_routes') or []
+    race_route_reports = []
+    race_problems = []
+    race_node_cells = []
+    race_poi_cells = set()
+    race_live_goals = set()
 
-    r0 = reach_list[0] if reach_list else {}
-    if is_q2 and d.get('team_spawns'):
-        for idx_ts, ts in enumerate(d['team_spawns']):
-            tx, ty, tz = ts[:3]
-            team_id = ts[4] if len(ts) > 4 else idx_ts
-            ti, tj = int((tx - XMIN) // C), int((ty - YMIN) // C)
-            ts_ok = True
-            ts_haz = False
-            ts_sub = False
-            ts_low_ceil = False
-            for di in (-1, 0):
-                for dj in (-1, 0):
-                    if hazard_at(ti + di, tj + dj, tz):
-                        ts_haz = True
-                    wt = water_nodes.get((ti + di, tj + dj, tz))
-                    if wt is not None and wt > tz + 24:
-                        ts_sub = True
-                    if not _spawn_headroom_ok(ti + di, tj + dj, tz):
-                        ts_ok = False
-                        if (ti + di, tj + dj, tz) in nodes:
-                            ts_low_ceil = True
-            if not ts_ok:
-                if ts_haz:
-                    reason = ' (in lava/slime)'
-                elif ts_low_ceil:
-                    reason = f' (need >= {spawn_head}u headroom for Q2 +10u spawn offset)'
-                else:
-                    reason = ''
-                problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} lacks floor/clearance{reason}')
-            elif ts_sub:
-                problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} is submerged in water')
-            elif r0 and (ti, tj, tz) not in r0:
-                problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} is unreachable from deathmatch spawns')
-    area = len(r0) * C * C
-    _perch = lambda n: any(r[0] <= XMIN + n[0] * C < r[2] and r[1] <= YMIN + n[1] * C < r[3] and n[2] == pz
-                           for r, pz in d.get('perches', []))
-    unreached = [n for n in nodes if n not in r0 and n[2] > BOT and not _perch(n)]
-    out(f'walkable floor reachable on foot: {area / 1e6:.2f} M sq units ({len(r0)} cells); '
-        f'unreached floor cells: {len(unreached)}')
-    if unreached:
-        zs = {}
-        for n in unreached:
-            zs[n[2]] = zs.get(n[2], 0) + 1
-        out('  unreached by height:', dict(sorted(zs.items())))
+    def _resolve_point_node(x, y, z):
+        i, j = int((x - XMIN) // C), int((y - YMIN) // C)
+        for di, dj in ((0, 0), (-1, 0), (0, -1), (-1, -1), (1, 0), (0, 1), (1, 1), (-1, 1), (1, -1)):
+            cand = (i + di, j + dj, z)
+            if cand in nodes:
+                return cand
+        return None
 
-    # sightlines between spawns (eye = origin+22 = floor+46)
-    vis_pairs = []
-    for (a, b) in itertools.combinations(range(len(spawns)), 2):
-        xa, ya, za = spawns[a][:3]
-        xb, yb, zb = spawns[b][:3]
-        za += 46
-        zb += 46
-        dist = math.dist((xa, ya, za), (xb, yb, zb))
-        steps = max(1, int(dist // 4))
-        clear = all(not solid_at(xa + (xb - xa) * t / steps, ya + (yb - ya) * t / steps, za + (zb - za) * t / steps)
-                    for t in range(1, steps))
-        if clear:
-            vis_pairs.append((spawns[a][4], spawns[b][4], int(dist)))
-    if len(spawns) >= 2:
-        min_d = min((math.dist(p[:2], q[:2]), p[4], q[4]) for p, q in itertools.combinations(spawns, 2))
-        out(f'spawns: {len(spawns)}; closest pair {min_d[1]} / {min_d[2]} at {min_d[0]:.0f} units')
+    if mode == 'race':
+        if len(race_routes_in) > KTX_MAX_ROUTES:
+            race_problems.append(
+                f'too many race routes: {len(race_routes_in)} (KTX limit is {KTX_MAX_ROUTES})'
+            )
+        for ridx, rt in enumerate(race_routes_in):
+            rname = rt.get('name') or f'route_{ridx + 1}'
+            rnodes_raw = rt.get('nodes') or []
+            wmode = rt.get('weapon_mode', 'no')
+            fmode = rt.get('falsestart', 'no')
+            timeout = rt.get('timeout', 60)
+            if len(rnodes_raw) < 2:
+                race_problems.append(f'route {rname!r}: needs at least 2 nodes (start and finish), got {len(rnodes_raw)}')
+            elif len(rnodes_raw) > KTX_MAX_ROUTE_NODES:
+                race_problems.append(
+                    f'route {rname!r}: {len(rnodes_raw)} nodes exceeds KTX limit ({KTX_MAX_ROUTE_NODES})'
+                )
+            if wmode not in KTX_WEAPON_MODES:
+                race_problems.append(f'route {rname!r}: invalid weapon_mode {wmode!r} (expected {KTX_WEAPON_MODES})')
+            if fmode not in KTX_FALSESTART_MODES:
+                race_problems.append(f'route {rname!r}: invalid falsestart {fmode!r} (expected {KTX_FALSESTART_MODES})')
+            if not (1 <= float(timeout) <= 999):
+                race_problems.append(f'route {rname!r}: timeout {timeout} out of KTX range 1..999')
+
+            resolved = []
+            for nidx, pt in enumerate(rnodes_raw):
+                nx_, ny_, nz_ = pt[0], pt[1], pt[2]
+                nlab = 'start' if nidx == 0 else ('finish' if nidx == len(rnodes_raw) - 1 else f'cp{nidx}')
+                ci, cj = int((nx_ - XMIN) // C), int((ny_ - YMIN) // C)
+                foot_ok = all((ci + di, cj + dj, nz_) in nodes for di in (-1, 0) for dj in (-1, 0))
+                cell = _resolve_point_node(nx_, ny_, nz_)
+                if cell is None:
+                    race_problems.append(f'route {rname!r} {nlab} at ({nx_},{ny_},{nz_}): no walkable floor/clearance')
+                elif not foot_ok:
+                    race_problems.append(f'route {rname!r} {nlab} at ({nx_},{ny_},{nz_}): 32x32 footprint clips wall/hazard')
+                if cell is not None:
+                    race_node_cells.append(cell)
+                    for di in (-1, 0):
+                        for dj in (-1, 0):
+                            if (ci + di, cj + dj, nz_) in nodes:
+                                race_poi_cells.add((ci + di, cj + dj, nz_))
+                    race_poi_cells.add(cell)
+                resolved.append((nlab, (nx_, ny_, nz_), cell))
+
+            segs = []
+            for k in range(len(resolved) - 1):
+                src_lab, src_pt, src_c = resolved[k]
+                dst_lab, dst_pt, dst_c = resolved[k + 1]
+                straight = math.hypot(dst_pt[0] - src_pt[0], dst_pt[1] - src_pt[1])
+                dz_seg = dst_pt[2] - src_pt[2]
+                via = 'unreached'
+                dist_u = None
+                if src_c is not None and dst_c is not None:
+                    w_dist = _dijk_grid(src_c, race_walk_neighbours_weighted, step=jump_h)
+                    if dst_c in w_dist:
+                        via = 'walk'
+                        dist_u = round(w_dist[dst_c])
+                    else:
+                        r_dist = _dijk_grid(src_c, race_neighbours_weighted, step=jump_h)
+                        if dst_c in r_dist:
+                            via = 'momentum-gap'
+                            dist_u = round(r_dist[dst_c])
+                if via == 'unreached':
+                    race_problems.append(
+                        f'route {rname!r} segment {src_lab}->{dst_lab} unreachable within {race_max_gap:g}u gap '
+                        f'(straight {straight:.0f}u, dz={dz_seg:+g}u)'
+                    )
+                    if src_c is not None:
+                        race_live_goals.add(src_c)
+                segs.append(dict(
+                    src=src_lab, dst=dst_lab, via=via,
+                    straight=round(straight), dz=dz_seg, dist=dist_u,
+                    walk_s=round(dist_u / RACE_WALK_SPEED, 1) if dist_u is not None else None,
+                    bhop_s=round(dist_u / RACE_BHOP_SPEED, 1) if dist_u is not None else None,
+                ))
+            if resolved and resolved[-1][2] is not None:
+                race_live_goals.add(resolved[-1][2])
+            race_route_reports.append(dict(
+                name=rname, desc=rt.get('desc', ''), nodes=len(rnodes_raw),
+                weapon_mode=wmode, falsestart=fmode, timeout=timeout, segments=segs,
+            ))
+
+        reach_seeds = [s for s in snodes if s in nodes] + race_node_cells
+        r0 = _bfs_multi(reach_seeds, race_neighbours, step=jump_h) if reach_seeds else {}
+        area = len(r0) * C * C
+        _perch = lambda n: any(r[0] <= XMIN + n[0] * C < r[2] and r[1] <= YMIN + n[1] * C < r[3] and n[2] == pz
+                               for r, pz in d.get('perches', []))
+        unreached = [n for n in nodes if n not in r0 and n[2] > BOT and not _perch(n)]
+        out(f'race mode (max gap {race_max_gap:g}u): reachable course floor {area / 1e6:.2f} M sq units '
+            f'({len(r0)} cells); unreached floor cells: {len(unreached)}')
+        if unreached:
+            zs = {}
+            for n in unreached:
+                zs[n[2]] = zs.get(n[2], 0) + 1
+            out('  unreached by height:', dict(sorted(zs.items())))
+        if len(spawns) >= 2:
+            min_d = min((math.dist(p[:2], q[:2]), p[4], q[4]) for p, q in itertools.combinations(spawns, 2))
+            out(f'spawns: {len(spawns)}; closest pair {min_d[1]} / {min_d[2]} at {min_d[0]:.0f} units (clustered start spawns allowed)')
+        else:
+            out(f'spawns: {len(spawns)}')
+        if race_route_reports:
+            for rr in race_route_reports:
+                out(f"race route {rr['name']!r}: {rr['nodes']} nodes (weapon={rr['weapon_mode']}, falsestart={rr['falsestart']}, timeout={rr['timeout']}s)")
+                for seg in rr['segments']:
+                    if seg['dist'] is not None:
+                        out(f"  {seg['src']} -> {seg['dst']}: {seg['via']} ({seg['dist']}u; ~{seg['walk_s']}s @320 / ~{seg['bhop_s']}s @550, dz={seg['dz']:+g})")
+                    else:
+                        out(f"  {seg['src']} -> {seg['dst']}: UNREACHED (straight {seg['straight']}u, dz={seg['dz']:+g})")
+        else:
+            out('race routes: none declared (add race_route() for directed start->finish and relaxed trap checks)')
+        problems.extend(race_problems)
+        out('PROBLEMS:' if problems else 'no spawn/route problems')
+        for p in problems:
+            out('  -', p)
     else:
-        out(f'spawns: {len(spawns)}')
-    out(f'spawn pairs with line of sight: {len(vis_pairs)}')
-    for p in vis_pairs:
-        out('   ', p)
-    out('PROBLEMS:' if problems else 'no spawn/connectivity problems')
-    for p in problems:
-        out('  -', p)
+        reach_list = [bfs(s) for s in snodes]
+        for (s, lab), r in zip(zip(snodes, [s[4] for s in spawns]), reach_list):
+            missing = [spawns[k][4] for k, t in enumerate(snodes) if t not in r]
+            if missing:
+                problems.append(f'from {lab} cannot walk to: {missing}')
+
+        r0 = reach_list[0] if reach_list else {}
+        if is_q2 and d.get('team_spawns'):
+            for idx_ts, ts in enumerate(d['team_spawns']):
+                tx, ty, tz = ts[:3]
+                team_id = ts[4] if len(ts) > 4 else idx_ts
+                ti, tj = int((tx - XMIN) // C), int((ty - YMIN) // C)
+                ts_ok = True
+                ts_haz = False
+                ts_sub = False
+                ts_low_ceil = False
+                for di in (-1, 0):
+                    for dj in (-1, 0):
+                        if hazard_at(ti + di, tj + dj, tz):
+                            ts_haz = True
+                        wt = water_nodes.get((ti + di, tj + dj, tz))
+                        if wt is not None and wt > tz + 24:
+                            ts_sub = True
+                        if not _spawn_headroom_ok(ti + di, tj + dj, tz):
+                            ts_ok = False
+                            if (ti + di, tj + dj, tz) in nodes:
+                                ts_low_ceil = True
+                if not ts_ok:
+                    if ts_haz:
+                        reason = ' (in lava/slime)'
+                    elif ts_low_ceil:
+                        reason = f' (need >= {spawn_head}u headroom for Q2 +10u spawn offset)'
+                    else:
+                        reason = ''
+                    problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} lacks floor/clearance{reason}')
+                elif ts_sub:
+                    problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} is submerged in water')
+                elif r0 and (ti, tj, tz) not in r0:
+                    problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} is unreachable from deathmatch spawns')
+        area = len(r0) * C * C
+        _perch = lambda n: any(r[0] <= XMIN + n[0] * C < r[2] and r[1] <= YMIN + n[1] * C < r[3] and n[2] == pz
+                               for r, pz in d.get('perches', []))
+        unreached = [n for n in nodes if n not in r0 and n[2] > BOT and not _perch(n)]
+        out(f'walkable floor reachable on foot: {area / 1e6:.2f} M sq units ({len(r0)} cells); '
+            f'unreached floor cells: {len(unreached)}')
+        if unreached:
+            zs = {}
+            for n in unreached:
+                zs[n[2]] = zs.get(n[2], 0) + 1
+            out('  unreached by height:', dict(sorted(zs.items())))
+
+        # sightlines between spawns (eye = origin+22 = floor+46)
+        vis_pairs = []
+        for (a, b) in itertools.combinations(range(len(spawns)), 2):
+            xa, ya, za = spawns[a][:3]
+            xb, yb, zb = spawns[b][:3]
+            za += 46
+            zb += 46
+            dist = math.dist((xa, ya, za), (xb, yb, zb))
+            steps = max(1, int(dist // 4))
+            clear = all(not solid_at(xa + (xb - xa) * t / steps, ya + (yb - ya) * t / steps, za + (zb - za) * t / steps)
+                        for t in range(1, steps))
+            if clear:
+                vis_pairs.append((spawns[a][4], spawns[b][4], int(dist)))
+        if len(spawns) >= 2:
+            min_d = min((math.dist(p[:2], q[:2]), p[4], q[4]) for p, q in itertools.combinations(spawns, 2))
+            out(f'spawns: {len(spawns)}; closest pair {min_d[1]} / {min_d[2]} at {min_d[0]:.0f} units')
+        else:
+            out(f'spawns: {len(spawns)}')
+        out(f'spawn pairs with line of sight: {len(vis_pairs)}')
+        for p in vis_pairs:
+            out('   ', p)
+        out('PROBLEMS:' if problems else 'no spawn/connectivity problems')
+        for p in problems:
+            out('  -', p)
 
     # ---------------------------------------------------------------- items
     items = d.get('items', [])
     iprob = []
     if items and snodes:
-        jump = bfs(snodes[0], step=jump_h)
+        jump = r0 if mode == 'race' else bfs(snodes[0], step=jump_h)
         prisms_ = d.get('prisms', [])
         resolved_items = []
         for cls, x, y, z, flags, lab in items:
@@ -1678,15 +2057,24 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
             out('  -', p)
 
     # ---------------------------------------------------------------- traps
-    reach = bfs(snodes[0], step=jump_h) if snodes else {}
+    active_neigh = race_neighbours if mode == 'race' else neighbours
+    if mode == 'race':
+        reach = r0
+    else:
+        reach = bfs(snodes[0], step=jump_h) if snodes else {}
     trap_groups = []
-    if snodes:
+    reset_tele_problems = []
+    if reach:
         radj = {}
         for n in reach:
-            for m in neighbours(n, jump_h):
+            for m in active_neigh(n, jump_h):
                 radj.setdefault(m, []).append(n)
-        back = {snodes[0]}
-        q = deque([snodes[0]])
+        if mode == 'race' and race_live_goals:
+            live_seeds = [g for g in race_live_goals if g in reach]
+        else:
+            live_seeds = [snodes[0]] if (snodes and snodes[0] in reach) else []
+        back = set(live_seeds)
+        q = deque(live_seeds)
         while q:
             n = q.popleft()
             for m in radj.get(n, []):
@@ -1695,7 +2083,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
                     q.append(m)
         traps = [n for n in reach if n not in back]
         if not traps:
-            out('no traps: every reachable spot has a walk/jump route back')
+            if mode == 'race' and race_live_goals:
+                out('no traps: every reachable spot reaches course finish or a valid reset/stage exit')
+            else:
+                out('no traps: every reachable spot has a walk/jump route back')
         else:
             trapset = set(traps)
             seen = set()
@@ -1714,11 +2105,78 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
                             seen.add(m)
                             qq.append(m)
                 trap_groups.append(grp)
-            out(f'TRAPS: {len(trap_groups)} area(s) you can get into but not out of without a rocket jump:')
+            if mode == 'race' and race_live_goals:
+                out(f'TRAPS: {len(trap_groups)} area(s) with no path to finish or reset teleporter:')
+            else:
+                out(f'TRAPS: {len(trap_groups)} area(s) you can get into but not out of without a rocket jump:')
             for g in sorted(trap_groups, key=len, reverse=True):
                 xs = [XMIN + i * C for i, j, z in g]
                 ys = [YMIN + j * C for i, j, z in g]
                 out(f'  - floor {g[0][2]}: x {min(xs)}..{max(xs) + C}, y {min(ys)}..{max(ys) + C} ({len(g)} cells)')
+        if mode == 'race':
+            reach_by_col = {}
+            for ri, rj, rz in reach:
+                reach_by_col.setdefault((ri, rj), []).append(rz)
+            max_fall_k = max(8, int(math.ceil(race_max_gap / C)) + 1)
+
+            def _tele_trigger_reachable(tr, tz0, tz1):
+                i0 = max(0, int(math.floor((tr[0] - XMIN) / C)))
+                i1 = min(NX, int(math.ceil((tr[2] - XMIN) / C)))
+                j0 = max(0, int(math.floor((tr[1] - YMIN) / C)))
+                j1 = min(NY, int(math.ceil((tr[3] - YMIN) / C)))
+                trig_cols = []
+                for ci in range(i0, i1):
+                    cx_ = XMIN + ci * C + C / 2.0
+                    if not (tr[0] <= cx_ < tr[2]):
+                        continue
+                    for cj in range(j0, j1):
+                        cy_ = YMIN + cj * C + C / 2.0
+                        if not (tr[1] <= cy_ < tr[3]):
+                            continue
+                        for rz in reach_by_col.get((ci, cj), ()):
+                            if tz0 < rz + HEAD and tz1 > rz:
+                                return True
+                        air_spans = [(a, b) for a, b in AIR[ci][cj] if b - a >= HEAD and a < tz1 and b > tz0]
+                        if air_spans:
+                            trig_cols.append((ci, cj, air_spans))
+                # Check fall/jump-in entry from reachable floor (covers lava/slime pits & elevated triggers).
+                for ci, cj, air_spans in trig_cols:
+                    for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        for k in range(1, max_fall_k + 1):
+                            pi, pj = ci + k * di, cj + k * dj
+                            if not (0 <= pi < NX and 0 <= pj < NY) or not AIR[pi][pj]:
+                                break
+                            rzs = reach_by_col.get((pi, pj))
+                            if not rzs:
+                                continue
+                            for uz in rzs:
+                                if not all(_clear_band(ci + m * di, cj + m * dj, uz, uz + HEAD) for m in range(1, k)):
+                                    continue
+                                top_u = next((ub for ua, ub in AIR[pi][pj] if ua == uz), None)
+                                for a, b in air_spans:
+                                    if a <= uz + 40 and b >= max(a, uz) + HEAD and tz0 < uz + 40 + HEAD and tz1 > a:
+                                        if tz0 < uz + HEAD or (top_u is not None and top_u > tz0 and b > tz0):
+                                            return True
+                return False
+
+            for tidx, tr, tz0, tz1, _dest, (tdx, tdy, tdz) in TELE_VOLS:
+                if not _tele_trigger_reachable(tr, tz0, tz1):
+                    reset_tele_problems.append(
+                        f'teleporter #{tidx}: source trigger {tr} @ z={tz0:g}..{tz1:g} is unreachable from the course'
+                    )
+                dest_cell = _resolve_point_node(tdx, tdy, tdz)
+                if dest_cell is not None:
+                    race_poi_cells.add(dest_cell)
+                    if race_live_goals and dest_cell not in back:
+                        reset_tele_problems.append(
+                            f'teleporter #{tidx}: destination ({tdx}, {tdy}, {tdz}) cannot reach course finish'
+                        )
+            if reset_tele_problems:
+                race_problems.extend(reset_tele_problems)
+                problems.extend(reset_tele_problems)
+                out(f'RACE TELEPORTER PROBLEMS ({len(reset_tele_problems)}):')
+                for rp in reset_tele_problems:
+                    out('  -', rp)
 
     # ---------------------------------------------------------------- stair feet & 16-unit slots
     def floor_cells(rect, z):
@@ -1990,7 +2448,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
         out(f'prism separation (< {min_prism_sep:g}): all {len(prisms)} clear')
 
     # ---------------------------------------------------------------- blind pockets
-    pockets = check_pockets(d, reach, neighbours, jump_step=jump_h) if snodes else []
+    pockets = check_pockets(d, reach, active_neigh, jump_step=jump_h, extra_pois=race_poi_cells if mode == 'race' else ()) if reach else []
     if not pockets:
         out('blind pockets (depth > width, no item/spawn): none')
     else:
@@ -2026,6 +2484,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
 
     return dict(
         game=gname,
+        mode=mode,
+        qw_coord_bounds_exceeded=qw_coord_bounds_exceeded,
+        race_routes=race_route_reports,
+        race_problems=race_problems,
         mechanics=mechanics_bad,
         problems=problems,
         item_problems=iprob,
@@ -2051,6 +2513,8 @@ def main(argv=None):
     args = list(sys.argv[1:] if argv is None else argv)
     min_prism_sep = DEFAULT_MIN_PRISM_SEP
     game = None
+    mode = 'arena'
+    race_max_gap = DEFAULT_RACE_MAX_GAP
     if '--min-prism-sep' in args:
         idx = args.index('--min-prism-sep')
         min_prism_sep = float(args[idx + 1])
@@ -2059,12 +2523,20 @@ def main(argv=None):
         idx = args.index('--game')
         game = args[idx + 1]
         del args[idx:idx + 2]
+    if '--mode' in args:
+        idx = args.index('--mode')
+        mode = args[idx + 1]
+        del args[idx:idx + 2]
+    if '--race-max-gap' in args:
+        idx = args.index('--race-max-gap')
+        race_max_gap = float(args[idx + 1])
+        del args[idx:idx + 2]
     if not args:
-        print('usage: check.py <map.json> [--min-prism-sep 64] [--game q1|q2]', file=sys.stderr)
+        print('usage: check.py <map.json> [--min-prism-sep 64] [--game q1|q2] [--mode arena|race] [--race-max-gap 256]', file=sys.stderr)
         sys.exit(1)
     with open(args[0]) as fh:
         d = json.load(fh)
-    return check_map(d, min_prism_sep=min_prism_sep, game=game)
+    return check_map(d, min_prism_sep=min_prism_sep, game=game, mode=mode, race_max_gap=race_max_gap)
 
 
 if globals().get('__name__') in ('__main__', None):

@@ -1,4 +1,4 @@
-"""Tiny BSP29 preview renderer: textures + compiled lightmaps, z-buffered.
+"""Tiny BSP29/BSP2/BSP2rmq preview renderer: textures + compiled lightmaps, z-buffered.
 Usage: python3 render.py map.bsp out.png x y z yaw pitch [fov]
 Companion QLIT RGB lighting is loaded automatically. See RENDERING.md for client settings."""
 import argparse
@@ -20,8 +20,12 @@ PAL = np.frombuffer(open(os.path.join(os.path.dirname(os.path.abspath(__file__))
 class BSP:
     def __init__(self, path, *, use_lit=True):
         self.path = Path(path)
-        raw = bspfile.read_bsp(self.path, allowed=(bspfile.FORMAT_BSP29,))
+        raw = bspfile.read_bsp(
+            self.path,
+            allowed=(bspfile.FORMAT_BSP29, bspfile.FORMAT_BSP2, bspfile.FORMAT_BSP2RMQ),
+        )
         self.bsp = raw
+        self.bsp_format = raw.format
         pl = raw.planes
         self.planes = [
             (n[0], n[1], n[2], d, t)

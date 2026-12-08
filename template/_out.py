@@ -1891,6 +1891,7 @@ def write_map(path):
     for (r, z, dx, dy, dz, speed, angles) in pushes:
         parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
                          box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
+    tele_meta = TELE_META if 'TELE_META' in globals() else {}
     for n, (r, z, dx, dy, dz, ang) in enumerate(teleports):
         if q2:
             fixture = next((fix for fix in TELE_FIXTURES if fix['index'] == n), None)
@@ -1909,11 +1910,51 @@ def write_map(path):
             parts.append(ent({'classname': 'misc_teleporter_dest', 'targetname': f'tele{n}',
                               'origin': f'{dx:g} {dy:g} {dz + 24:g}', 'angle': ang}))
         else:
-            height = next((fixture['height'] for fixture in TELE_FIXTURES if fixture['index'] == n), 72)
-            parts.append(ent({'classname': 'trigger_teleport', 'target': f'tele{n}'},
-                             box(r[0], r[1], z, r[2], r[3], z + height, EDGE_TEX)))
+            meta = tele_meta.get(n) or tele_meta.get(str(n)) or {}
+            height = meta.get('height') or next((fixture['height'] for fixture in TELE_FIXTURES if fixture['index'] == n), 72)
+            tkv = {'classname': 'trigger_teleport', 'target': f'tele{n}'}
+            if meta.get('race_flags'):
+                tkv['race_flags'] = int(meta['race_flags'])
+            parts.append(ent(tkv, box(r[0], r[1], z, r[2], r[3], z + height, EDGE_TEX)))
             parts.append(ent({'classname': 'info_teleport_destination', 'targetname': f'tele{n}',
                               'origin': f'{dx} {dy} {dz + 32}', 'angle': ang}))
+    # KTX /race embedded route entities (ignored quietly when server is not in /race mode).
+    # Note: KTX g_spawn.c maps race_route_start_pitch to FOFS(race_route_start_yaw), so omit
+    # race_route_start_pitch here (use RACE_ROUTE_FORMAT = 'route' when start pitch is needed).
+    route_fmt = RACE_ROUTE_FORMAT if 'RACE_ROUTE_FORMAT' in globals() else 'bsp'
+    if route_fmt not in ('bsp', 'route', 'both'):
+        raise ValueError(f"RACE_ROUTE_FORMAT must be 'bsp', 'route', or 'both', got {route_fmt!r}")
+    w_codes = {'no': 1, 'allowed': 2, '2s': 3}
+    f_codes = {'no': 1, 'yes': 2}
+    if route_fmt in ('bsp', 'both'):
+        for ridx, rt in enumerate(RACE_ROUTES if 'RACE_ROUTES' in globals() else []):
+            rnodes = rt['nodes']
+            if len(rnodes) < 2:
+                continue
+            sx, sy, sz, syaw = rnodes[0][:4]
+            rname = rt['name'].replace('"', "'").replace('\r', ' ').replace('\n', ' ')
+            rdesc = (rt.get('desc') or rt['name']).replace('"', "'").replace('\r', ' ').replace('\n', ' ')
+            parts.append(ent({
+                'classname': 'race_route_start',
+                'origin': f'{sx:g} {sy:g} {sz + 24:g}',
+                'race_route_name': rname,
+                'race_route_description': rdesc,
+                'race_route_timeout': int(round(rt['timeout'])),
+                'race_route_weapon_mode': w_codes[rt['weapon_mode']],
+                'race_route_falsestart_mode': f_codes[rt['falsestart']],
+                'race_route_start_yaw': f'{syaw:g}',
+                'target': f'race_r{ridx}_n1',
+            }))
+            for k in range(1, len(rnodes)):
+                mx, my, mz = rnodes[k][:3]
+                mkv = {
+                    'classname': 'race_route_marker',
+                    'origin': f'{mx:g} {my:g} {mz + 24:g}',
+                    'targetname': f'race_r{ridx}_n{k}',
+                }
+                if k < len(rnodes) - 1:
+                    mkv['target'] = f'race_r{ridx}_n{k + 1}'
+                parts.append(ent(mkv))
     zmap = resolve_themes()
     for L in lights:
         x, y, z, v = L[:4]
@@ -2003,6 +2044,38 @@ def write_map(path):
     return len(bs)
 
 
+def write_route(path):
+    """Write a KTX race/routes/<mapname>.route file for all declared RACE_ROUTES."""
+    routes = RACE_ROUTES if 'RACE_ROUTES' in globals() else []
+    if not routes:
+        return 0
+    w_tok = {'no': 'raceWeaponNo', 'allowed': 'raceWeaponAllowed', '2s': 'raceWeapon2s'}
+    f_tok = {'no': 'raceFalseStartNo', 'yes': 'raceFalseStartYes'}
+    lines = []
+    for rt in routes:
+        rnodes = rt['nodes']
+        if len(rnodes) < 2:
+            continue
+        lines.append('race_route_add_start')
+        for pt in rnodes:
+            nx, ny, nz = pt[0], pt[1], pt[2]
+            yaw = pt[3] if len(pt) >= 4 else 0
+            pitch = pt[4] if len(pt) >= 5 else 0
+            lines.append(f'    race_add_route_node {nx:g} {ny:g} {nz + 24:g} {pitch:g} {yaw:g}')
+        rname = rt['name'].replace('"', "'").replace('\r', ' ').replace('\n', ' ')
+        rdesc = (rt.get('desc') or rt['name']).replace('"', "'").replace('\r', ' ').replace('\n', ' ')
+        lines.append('')
+        lines.append(f'    race_set_route_name "{rname}" "{rdesc}"')
+        lines.append(f'    race_set_route_timeout {rt["timeout"]:g}')
+        lines.append(f'    race_set_route_weapon_mode {w_tok[rt["weapon_mode"]]}')
+        lines.append(f'    race_set_route_falsestart_mode {f_tok[rt["falsestart"]]}')
+        lines.append('race_route_add_end')
+        lines.append('')
+    with open(path, 'w') as fh:
+        fh.write('\n'.join(lines))
+    return len(routes)
+
+
 def dump(path):
     pgroups = [PRISM_META[k].get('group') if 'PRISM_META' in globals() and k < len(PRISM_META) else None
                for k in range(len(PRISMS))]
@@ -2010,10 +2083,13 @@ def dump(path):
     if q2:
         _q2_init_search_paths(path)
         q2_liquids = [(r, z0, z1, map_tex(t)) for r, z0, z1, t in liquids]
+    tele_meta = {str(k): v for k, v in (TELE_META.items() if 'TELE_META' in globals() else ())}
     payload = {'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
+               'mode': MODE if 'MODE' in globals() else 'arena',
                'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
                'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [], 'spawns': spawns, 'team_spawns': team_spawns, 'perches': perches, 'items': items, 'lights': lights, 'labels': labels,
-               'teleports': teleports,
+               'teleports': teleports, 'tele_meta': tele_meta,
+               'race_routes': RACE_ROUTES if 'RACE_ROUTES' in globals() else [],
                'liquids': q2_liquids if q2 else liquids,
                'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
                'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
@@ -2034,11 +2110,33 @@ def dump(path):
             tm: _q2_tex_contents(tm)
             for tm in sorted({entry[3] for entry in q2_liquids})
         }
-    json.dump(payload, open(path, 'w'))
+    with open(path, 'w') as fh:
+        json.dump(payload, fh)
 
 
 if __name__ == '__main__':
+    import os
     out = sys.argv[1] if len(sys.argv) > 1 else '.'
+    route_fmt = RACE_ROUTE_FORMAT if 'RACE_ROUTE_FORMAT' in globals() else 'bsp'
+    if route_fmt not in ('bsp', 'route', 'both'):
+        raise ValueError(f"RACE_ROUTE_FORMAT must be 'bsp', 'route', or 'both', got {route_fmt!r}")
     n = write_map(f'{out}/{NAME}.map')
     dump(f'{out}/{NAME}.json')
-    print(f'{n} brushes, {len(lights)} lights, {len(spawns)} spawns, {len(items)} items')
+    routes_decl = RACE_ROUTES if 'RACE_ROUTES' in globals() else []
+    route_path = f'{out}/{NAME}.route'
+    n_route_file = write_route(route_path) if route_fmt in ('route', 'both') else 0
+    if route_fmt == 'bsp' and os.path.exists(route_path):
+        print(
+            f"warning: stale {NAME}.route exists while RACE_ROUTE_FORMAT='bsp' embeds routes in {NAME}.map "
+            f"(remove {NAME}.route so KTX does not load duplicate routes)",
+            file=sys.stderr,
+        )
+    if route_fmt == 'bsp' and routes_decl:
+        rt_note = f', {len(routes_decl)} race route(s) embedded in {NAME}.map'
+    elif route_fmt == 'route' and n_route_file:
+        rt_note = f', {n_route_file} race route(s) -> {NAME}.route'
+    elif route_fmt == 'both' and n_route_file:
+        rt_note = f', {n_route_file} race route(s) in {NAME}.map + {NAME}.route (install only one on KTX)'
+    else:
+        rt_note = ''
+    print(f'{n} brushes, {len(lights)} lights, {len(spawns)} spawns, {len(items)} items{rt_note}')

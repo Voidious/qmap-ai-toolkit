@@ -1,6 +1,6 @@
 # Texture alignment and visual lint
 
-`texcheck.py` audits QuakeEd/Valve 220 `.map` source and compiled BSP29 files.
+`texcheck.py` audits QuakeEd/Valve 220 `.map` source and compiled BSP29/BSP2/BSP2rmq files.
 It prints actionable face identifiers, textures, coordinates, and coverage;
 `--report` writes every finding and sampled dark-cell coordinate as JSON.
 Requires Python 3, NumPy, and Pillow: the shared BSP/lightmap reader imports
@@ -82,7 +82,7 @@ content is not analyzed for whether a pattern makes a seam noticeable.
 Source-only exposure uses the face center and inset vertex probes against
 solid brushes. It removes fully buried candidates, but does not replace qbsp
 CSG/visibility. Prefer a compiled BSP when checking complex intersections.
-Brush-primitives source is refused explicitly; compile it to BSP29 or convert
+Brush-primitives source is refused explicitly; compile it to BSP or convert
 it to Valve 220. The QuakeEd axis convention follows ericw-tools' default old
 axis selection; use the compiled BSP for maps built with different options.
 Brush locations come from the collision parser's token walk, not a substring

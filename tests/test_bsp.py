@@ -677,11 +677,32 @@ class TestBSPReader(unittest.TestCase):
             qbsp_path.write_bytes(build_synthetic_ibsp38(qbism=True))
             bsp2_path = Path(td) / 'sample_bsp2.bsp'
             bsp2_path.write_bytes(build_synthetic_q1(bsp2=True))
+            bsp2rmq_path = Path(td) / 'sample_bsp2rmq.bsp'
+            bsp2rmq_path.write_bytes(build_synthetic_q1(rmq=True))
+            bad_ver_path = Path(td) / 'sample_v30.bsp'
+            bad_ver_path.write_bytes(struct.pack('<i', 30) + b'\x00' * 120)
 
-            bsp29_only_loaders = [
+            # render.BSP and texcheck.bsp_data support BSP29/BSP2/BSP2-RMQ, rejecting Q2 BSP38
+            q1_extended_loaders = [
                 ('render.BSP', lambda p: render.BSP(p, use_lit=False)),
                 ('texcheck.bsp_data', lambda p: texcheck.bsp_data(p)),
             ]
+            for target_path, expected_fmt in ((bsp2_path, 'bsp2'), (bsp2rmq_path, 'bsp2rmq')):
+                rb = render.BSP(target_path, use_lit=False)
+                self.assertEqual(rb.bsp_format, expected_fmt)
+                tb, _, _ = texcheck.bsp_data(target_path)
+                self.assertEqual(tb.bsp_format, expected_fmt)
+            for target_path, expected_label in ((q2_path, 'IBSP:38'), (qbsp_path, 'QBSP:38')):
+                for loader_name, fn in q1_extended_loaders:
+                    with self.subTest(loader=loader_name, target=expected_label):
+                        with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
+                            fn(target_path)
+                        self.assertNotIsInstance(ctx.exception, AssertionError)
+                        msg = str(ctx.exception)
+                        self.assertIn(target_path.name, msg)
+                        self.assertIn(expected_label, msg)
+
+            bsp29_only_loaders = []
             if HAS_NUMBA:
                 import combatprofile
                 import ctfprofile
@@ -699,21 +720,26 @@ class TestBSPReader(unittest.TestCase):
 
                     bsp29_only_loaders.append(('trafficprofile.prepare', lambda p: trafficprofile.prepare(p)))
 
-                # vprofile.BSP supports IBSP:38 and QBSP:38, and still rejects BSP2 with file+version
-                for target_path in (q2_path, qbsp_path):
+                # vprofile.BSP supports BSP29/BSP2/BSP2-RMQ and IBSP:38/QBSP:38, rejecting unknown versions
+                for target_path, expected_fmt in ((bsp2_path, 'bsp2'), (bsp2rmq_path, 'bsp2rmq')):
+                    vb = vprofile.BSP(str(target_path))
+                    self.assertFalse(vb.is_q2)
+                    self.assertEqual(vb.bsp_format, expected_fmt)
+                for target_path, expected_fmt in ((q2_path, 'ibsp38'), (qbsp_path, 'qbsp38')):
                     vb = vprofile.BSP(str(target_path))
                     self.assertTrue(vb.is_q2)
+                    self.assertEqual(vb.bsp_format, expected_fmt)
                     self.assertIs(vb.game, games.Q2)
-                with self.assertRaises(ValueError) as ctx:
-                    vprofile.BSP(str(bsp2_path))
+                with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
+                    vprofile.BSP(str(bad_ver_path))
                 self.assertNotIsInstance(ctx.exception, AssertionError)
-                self.assertIn(bsp2_path.name, str(ctx.exception))
-                self.assertIn('BSP2', str(ctx.exception))
+                self.assertIn(bad_ver_path.name, str(ctx.exception))
+                self.assertIn('30', str(ctx.exception))
 
             for target_path, expected_label in ((q2_path, 'IBSP:38'), (bsp2_path, 'BSP2')):
                 for loader_name, fn in bsp29_only_loaders:
                     with self.subTest(loader=loader_name, target=expected_label):
-                        with self.assertRaises(ValueError) as ctx:
+                        with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
                             fn(target_path)
                         self.assertNotIsInstance(ctx.exception, AssertionError)
                         msg = str(ctx.exception)
