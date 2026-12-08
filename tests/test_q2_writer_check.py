@@ -6,6 +6,7 @@ Self-contained: requires no ericw-tools binaries, no external BSPs, and no netwo
 Run from the repository root:
     python3 -m unittest tests/test_q2_writer_check.py -v
 """
+import dataclasses
 import io
 import json
 import os
@@ -997,6 +998,181 @@ spawn(128, -128, 0, 180, 's2', sym=False)
             self.assertGreater(int(np.sum((r > 160) & (r - b > 80) & (r - g > 50))), 500)
             self.assertGreater(int(np.sum((g > 130) & (g - r > 30) & (g - b > 30))), 500)
             self.assertGreater(int(np.sum((b > 150) & (b - r > 60))), 500)
+
+    def test_q2_jump_height_56u_traps_items_and_q1_48u_unchanged(self):
+        """Q2 check.py uses games.Q2.jump_height (56u) for traps and items; Q1 keeps 40u."""
+        def _ledge_arena(ledge, game_name):
+            c = 16
+            xmin, xmax, ymin, ymax, bot, top = -384, 384, -320, 320, -128, 384
+            nx, ny = (xmax - xmin) // c, (ymax - ymin) // c
+            cols = [[[[bot, top, None]] for _ in range(ny)] for _ in range(nx)]
+            theme = [[None] * ny for _ in range(nx)]
+
+            def set_floor(x0, y0, x1, y1, fz, cz=256):
+                for i in range((x0 - xmin) // c, (x1 - xmin) // c):
+                    for j in range((y0 - ymin) // c, (y1 - ymin) // c):
+                        cols[i][j] = [[bot, fz, None], [cz, top, None]]
+                        theme[i][j] = 'room'
+
+            # Main floor at z=0 with spawns
+            set_floor(-320, -256, 320, 256, 0)
+            # Sunken pit at z=-ledge (drop in from z=0; must jump +ledge to escape)
+            set_floor(64, 32, 256, 224, -ledge)
+            # Raised ledge at z=+ledge holding a key weapon (must jump +ledge to reach)
+            set_floor(-256, 32, -64, 224, ledge)
+
+            item_entry = (
+                ('weapon_railgun', -160, 128, ledge, 0, 'RG')
+                if game_name == 'q2'
+                else ('weapon_rocketlauncher', -160, 128, ledge, 0, 'RL')
+            )
+            d = {
+                'C': c, 'XMIN': xmin, 'YMIN': ymin, 'NX': nx, 'NY': ny, 'BOT': bot, 'TOP': top,
+                'cols': cols, 'theme': theme, 'feet': [], 'stairs': [],
+                'spawns': [(-160, -128, 0, 0, 's1'), (160, -128, 0, 180, 's2')],
+                'team_spawns': [], 'perches': [], 'items': [item_entry], 'lights': [],
+                'labels': [], 'teleports': [], 'liquids': [], 'decals': [], 'ramps': [],
+                'prisms': [], 'movers': [], 'tele_fixtures': [], 'pushes': [],
+            }
+            if game_name == 'q2':
+                d['game'] = 'q2'
+                d['player_starts'] = [(-160, -128, 0, 0)]
+            return d
+
+        # Q2: 48u and 56u pits are escapable and raised items are reachable with a jump
+        for ledge in (48, 56):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                res = check.check_map(_ledge_arena(ledge, 'q2'))
+            self.assertEqual(res['problems'], [], f'Q2 ledge={ledge}: {res["problems"]}')
+            self.assertEqual(res['traps'], [], f'Q2 ledge={ledge} should not be a trap')
+            self.assertEqual(res['item_problems'], [], f'Q2 ledge={ledge}: {res["item_problems"]}')
+            s1_row = next(line for line in buf.getvalue().splitlines() if line.strip().startswith('s1'))
+            self.assertRegex(s1_row, r's1\s+\d+', f'Q2 ledge={ledge} walk distance row: {s1_row!r}')
+
+        # Q2: 64u pit is still a trap and +64u item is unreachable
+        buf64 = io.StringIO()
+        with redirect_stdout(buf64):
+            res64 = check.check_map(_ledge_arena(64, 'q2'))
+        self.assertTrue(res64['traps'], 'Q2 64u pit must still be flagged as a trap')
+        self.assertEqual(res64['traps'][0][0][2], -64)
+        self.assertTrue(
+            any('unreachable even with jumps' in p for p in res64['item_problems']),
+            f'Expected unreachable item at +64u in Q2, got {res64["item_problems"]}',
+        )
+        s1_row64 = next(line for line in buf64.getvalue().splitlines() if line.strip().startswith('s1'))
+        self.assertIn('-', s1_row64)
+
+        # Q1: 48u behavior is unchanged (still a trap and unreachable item); 40u passes
+        res_q1_48 = check.check_map(_ledge_arena(48, 'q1'), quiet=True, game='q1')
+        self.assertTrue(res_q1_48['traps'], 'Q1 48u pit must remain a trap')
+        self.assertEqual(res_q1_48['traps'][0][0][2], -48)
+        self.assertTrue(
+            any('unreachable even with jumps' in p for p in res_q1_48['item_problems']),
+            f'Expected unreachable item at +48u in Q1, got {res_q1_48["item_problems"]}',
+        )
+        res_q1_40 = check.check_map(_ledge_arena(40, 'q1'), quiet=True, game='q1')
+        self.assertEqual(res_q1_40['traps'], [])
+        self.assertEqual(res_q1_40['item_problems'], [])
+
+    def test_q2_blind_pocket_uses_56u_jump_exit(self):
+        """check_pockets() uses Q2's 56u jump height so a 56u climb-out counts as a second exit."""
+        c = 16
+        xmin, xmax, ymin, ymax, bot, top = -320, 320, -192, 576, -128, 384
+        nx, ny = (xmax - xmin) // c, (ymax - ymin) // c
+        cols = [[[[bot, top, None]] for _ in range(ny)] for _ in range(nx)]
+        theme = [[None] * ny for _ in range(nx)]
+
+        def set_floor(x0, y0, x1, y1, fz, cz=256):
+            for i in range((x0 - xmin) // c, (x1 - xmin) // c):
+                for j in range((y0 - ymin) // c, (y1 - ymin) // c):
+                    cols[i][j] = [[bot, fz, None], [cz, top, None]]
+                    theme[i][j] = 'room'
+
+        # Main room at z=0
+        set_floor(-256, -128, 256, 128, 0)
+        # Alcove at z=0: 128u wide, 256u deep (blind pocket if north jump-out is ignored)
+        set_floor(-64, 128, 64, 384, 0)
+        # Upper gallery at z=+56: entered only by a 56u jump at y=384, drops back to main room at y=128
+        set_floor(-64, 384, 256, 512, 56)
+        set_floor(128, 128, 256, 384, 56)
+
+        d = {
+            'game': 'q2',
+            'C': c, 'XMIN': xmin, 'YMIN': ymin, 'NX': nx, 'NY': ny, 'BOT': bot, 'TOP': top,
+            'cols': cols, 'theme': theme, 'feet': [], 'stairs': [],
+            'spawns': [(-160, 0, 0, 0, 's1'), (160, 0, 0, 180, 's2')],
+            'player_starts': [(-160, 0, 0, 0)],
+            'team_spawns': [], 'perches': [], 'items': [], 'lights': [], 'labels': [],
+            'teleports': [], 'liquids': [], 'decals': [], 'ramps': [], 'prisms': [],
+            'movers': [], 'tele_fixtures': [], 'pushes': [],
+        }
+        res_q2 = check.check_map(d, quiet=True)
+        self.assertEqual(res_q2['traps'], [])
+        self.assertEqual(res_q2['pockets'], [], f'56u climb-out should clear Q2 blind pocket: {res_q2["pockets"]}')
+
+        # In Q1 mode (jump=40), the +56u gallery is unreachable so the alcove is a blind pocket
+        d_q1 = dict(d)
+        del d_q1['game']
+        del d_q1['player_starts']
+        res_q1 = check.check_map(d_q1, quiet=True, game='q1')
+        self.assertEqual(len(res_q1['pockets']), 1, f'Expected 1 blind pocket in Q1, got {res_q1["pockets"]}')
+
+    def test_check_map_helpers_use_resolved_step_h_and_head_h(self):
+        """_neighbours_walk/neighbours/bfs inside check_map() honor GameSpec step_height and standing_height."""
+        c = 16
+        xmin, xmax, ymin, ymax, bot, top = -320, 320, -192, 192, -128, 384
+        nx, ny = (xmax - xmin) // c, (ymax - ymin) // c
+
+        # 1) 24u step between s1 (z=0) and s2 (z=24): blocked on foot at step_height=18, walkable at step_height=24
+        cols_step = [[[[bot, top, None]] for _ in range(ny)] for _ in range(nx)]
+        theme_step = [[None] * ny for _ in range(nx)]
+        for i in range((-256 - xmin) // c, (256 - xmin) // c):
+            x = xmin + i * c
+            fz = 0 if x < 0 else 24
+            for j in range((-128 - ymin) // c, (128 - ymin) // c):
+                cols_step[i][j] = [[bot, fz, None], [256, top, None]]
+                theme_step[i][j] = 'room'
+        d_step = {
+            'game': 'q2',
+            'C': c, 'XMIN': xmin, 'YMIN': ymin, 'NX': nx, 'NY': ny, 'BOT': bot, 'TOP': top,
+            'cols': cols_step, 'theme': theme_step, 'feet': [], 'stairs': [],
+            'spawns': [(-128, 0, 0, 0, 's1'), (128, 0, 24, 180, 's2')],
+            'player_starts': [(-128, 0, 0, 0)],
+            'team_spawns': [], 'perches': [], 'items': [], 'lights': [], 'labels': [],
+            'teleports': [], 'liquids': [], 'decals': [], 'ramps': [], 'prisms': [],
+            'movers': [], 'tele_fixtures': [], 'pushes': [],
+        }
+        res_default_step = check.check_map(d_step, quiet=True, game=games.Q2)
+        self.assertTrue(any('cannot walk to' in p for p in res_default_step['problems']))
+        custom_step = dataclasses.replace(games.Q2, step_height=24)
+        res_custom_step = check.check_map(d_step, quiet=True, game=custom_step)
+        self.assertEqual(res_custom_step['problems'], [])
+
+        # 2) 64u-tall middle corridor between s1 and s2 (rooms 160u tall): walkable at standing_height=56, blocked at 72
+        cols_head = [[[[bot, top, None]] for _ in range(ny)] for _ in range(nx)]
+        theme_head = [[None] * ny for _ in range(nx)]
+        for i in range((-256 - xmin) // c, (256 - xmin) // c):
+            x = xmin + i * c
+            cz = 64 if (-32 <= x < 32) else 160
+            for j in range((-128 - ymin) // c, (128 - ymin) // c):
+                cols_head[i][j] = [[bot, 0, None], [cz, top, None]]
+                theme_head[i][j] = 'room'
+        d_head = dict(
+            d_step,
+            cols=cols_head,
+            theme=theme_head,
+            spawns=[(-128, 0, 0, 0, 's1'), (128, 0, 0, 180, 's2')],
+        )
+        res_default_head = check.check_map(d_head, quiet=True, game=games.Q2)
+        self.assertEqual(res_default_head['problems'], [])
+        custom_head = dataclasses.replace(
+            games.Q2,
+            standing_box=dataclasses.replace(games.Q2.standing_box, mins=(-16.0, -16.0, -24.0), maxs=(16.0, 16.0, 48.0)),
+        )
+        self.assertEqual(int(custom_head.standing_height), 72)
+        res_custom_head = check.check_map(d_head, quiet=True, game=custom_head)
+        self.assertTrue(any('cannot walk to' in p for p in res_custom_head['problems']))
 
 
 if __name__ == '__main__':
