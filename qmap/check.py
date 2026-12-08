@@ -1749,6 +1749,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
     race_poi_cells = set()
     race_live_goals = set()
     sp_problems = []
+    sp_notes = []
     sp_poi_cells = set()
     sp_live_goals = set()
     sp_start_node = None
@@ -2822,6 +2823,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
         skills_to_test = SP_SKILL_BITS if _has_skill_flags() else (('all', 0),)
         skill_issue_map = {}  # msg -> [skill_names]
+        skill_note_map = {}   # msg -> [skill_names]
         primary_sim = None
 
         for sname, sbit in skills_to_test:
@@ -2829,6 +2831,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             if primary_sim is None or sname == 'normal':
                 primary_sim = sim
             msgs = []
+            nmsgs = []
+            exit_ok = bool(sim['a_exits'] and sim['exit_reached'])
             # Report key consumption deficits (in QuakeC, each unlinked key door consumes 1 key)
             for kkind, kcls in (('silver', 'item_key1'), ('gold', 'item_key2')):
                 n_groups = len(sim['key_door_groups'][kkind])
@@ -2838,7 +2842,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         f'softlock: {n_groups} {kkind}-locked door(s) require {n_groups} {kcls}, '
                         f'but only {n_rkeys} reachable (keys are consumed on use)'
                     )
-            # Report locked doors that never unlocked
+            # Report locked doors that never unlocked (note if exit is still reachable, softlock otherwise)
             reported_key_gids = set()
             for dr in sim['a_doors']:
                 midx, mcls, mr, mz0, mz1, key_req, mtname, _mh, start_open, _ys, _msf, _mtgt, _mktgt, mlabel = dr
@@ -2846,6 +2850,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     continue
                 gid = sim['door_gid_by_midx'].get(midx)
                 gkey = sim['group_key_req'].get(gid) if gid is not None else key_req
+                target_list = nmsgs if exit_ok else msgs
+                pfx = 'unreachable optional: ' if exit_ok else 'softlock: '
                 if gkey is not None:
                     if gid in reported_key_gids:
                         continue
@@ -2855,29 +2861,37 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     n_groups = len(sim['key_door_groups'][gkey])
                     kcls = 'item_key1' if gkey == 'silver' else 'item_key2'
                     if not has_key_ent:
-                        msgs.append(f'softlock: {gkey}-locked {mlabel} cannot be opened (no {kcls} active)')
+                        target_list.append(f'{pfx}{gkey}-locked {mlabel} cannot be opened (no {kcls} active)')
                     elif n_rkeys > 0 and n_groups > n_rkeys:
                         msgs.append(
                             f'softlock: {gkey}-locked {mlabel} cannot be opened '
                             f'(all {n_rkeys} reachable {kcls} consumed by earlier door(s))'
                         )
                     else:
-                        msgs.append(f'softlock: {gkey}-locked {mlabel} cannot be opened ({kcls} unreachable without opening it)')
+                        target_list.append(f'{pfx}{gkey}-locked {mlabel} cannot be opened ({kcls} unreachable without opening it)')
                 elif mtname:
-                    msgs.append(f"softlock: targeted {mlabel} (targetname={mtname!r}) never unlocked from player_start")
+                    target_list.append(f"{pfx}targeted {mlabel} (targetname={mtname!r}) never unlocked from player_start")
             # Report targeted plats that never unlocked
             for pidx, ptname, _psf, psrc, pdst, plabel in sim['a_plats']:
                 if ptname and ptname not in sim['fired_targets']:
-                    msgs.append(f"softlock: targeted {plabel} (targetname={ptname!r}) never triggered from player_start")
+                    if exit_ok:
+                        nmsgs.append(f"unreachable optional: targeted {plabel} (targetname={ptname!r}) never triggered from player_start")
+                    else:
+                        msgs.append(f"softlock: targeted {plabel} (targetname={ptname!r}) never triggered from player_start")
             # Report trigger_counters that received partial activations (< count)
             for tidx, ttname, ttgt, _tktgt, cnt, _tsf, tlabel in sim['a_counters']:
                 if not ttname:
                     continue
                 got = len(sim['target_sources'].get(ttname, ()))
                 if not sim['target_reusable'].get(ttname) and got < cnt:
-                    msgs.append(
-                        f"softlock: {tlabel} (targetname={ttname!r}) only receives {got}/{cnt} reachable activation(s)"
-                    )
+                    if exit_ok:
+                        nmsgs.append(
+                            f"unreachable optional: {tlabel} (targetname={ttname!r}) only receives {got}/{cnt} reachable activation(s)"
+                        )
+                    else:
+                        msgs.append(
+                            f"softlock: {tlabel} (targetname={ttname!r}) only receives {got}/{cnt} reachable activation(s)"
+                        )
             if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
                 msgs.append('exit trigger_changelevel is unreachable from player_start')
             # Pre-objective one-way drop softlock check: if a key, button, or trigger is required
@@ -2994,6 +3008,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     )
             for msg in msgs:
                 skill_issue_map.setdefault(msg, []).append(sname)
+            for nmsg in nmsgs:
+                skill_note_map.setdefault(nmsg, []).append(sname)
 
         all_skill_names = [s[0] for s in skills_to_test]
         for msg, snames in skill_issue_map.items():
@@ -3001,6 +3017,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 sp_problems.append(msg)
             else:
                 sp_problems.append(f"[{'/'.join(snames)}] {msg}")
+        for nmsg, snames in skill_note_map.items():
+            if snames == all_skill_names:
+                sp_notes.append(nmsg)
+            else:
+                sp_notes.append(f"[{'/'.join(snames)}] {nmsg}")
 
         r0 = primary_sim['reach'] if primary_sim is not None else {}
         sp_active_neigh = primary_sim['neigh'] if primary_sim is not None else neighbours
@@ -3048,6 +3069,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         out('SP PROBLEMS:' if problems else 'no SP progression/spawn problems')
         for p in problems:
             out('  -', p)
+        for n in sp_notes:
+            out('  note:', n)
     else:
         reach_list = [bfs(s) for s in snodes]
         for (s, lab), r in zip(zip(snodes, [s[4] for s in check_spawns]), reach_list):
@@ -3629,6 +3652,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         race_routes=race_route_reports,
         race_problems=race_problems,
         sp_problems=sp_problems,
+        sp_notes=sp_notes,
         monster_problems=monster_problems,
         wiring_warnings=wiring_warns,
         mechanics=mechanics_bad,

@@ -3563,6 +3563,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         race_problems=[],
         race_teleporter_issues=[],
         sp_problems=[],
+        sp_notes=[],
         sp_wiring_warnings=[],
         sp_exits=0,
         monsters_clipped=monsters_clipped,
@@ -4633,12 +4634,15 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
         skills_to_test = SP_SKILL_BITS if _bsp_has_skill_flags() else (('all', 0),)
         skill_issue_map = {}
+        skill_note_map = {}
         primary_sim = None
         for sname, sbit in skills_to_test:
             sim = _simulate_sp_bsp(sbit)
             if primary_sim is None or sname == 'normal':
                 primary_sim = sim
             msgs = []
+            nmsgs = []
+            exit_ok = bool(sim['a_exits'] and sim['exit_reached'])
             for kkind, kcls in (('silver', 'item_key1'), ('gold', 'item_key2')):
                 n_groups = len(sim['key_door_groups'][kkind])
                 n_rkeys = len(sim['collected_keys'][kkind])
@@ -4654,6 +4658,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     continue
                 gid = sim['door_gid_by_eidx'].get(eidx)
                 gkey = sim['group_key_req'].get(gid) if gid is not None else key_req
+                target_list = nmsgs if exit_ok else msgs
+                pfx = 'unreachable optional: ' if exit_ok else 'softlock: '
                 if gkey is not None:
                     if gid in reported_key_gids:
                         continue
@@ -4663,26 +4669,32 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     n_groups = len(sim['key_door_groups'][gkey])
                     kcls = 'item_key1' if gkey == 'silver' else 'item_key2'
                     if not has_key_ent:
-                        msgs.append(f'softlock: {gkey}-locked {lbl} cannot be opened (no {kcls} active)')
+                        target_list.append(f'{pfx}{gkey}-locked {lbl} cannot be opened (no {kcls} active)')
                     elif n_rkeys > 0 and n_groups > n_rkeys:
                         msgs.append(
                             f'softlock: {gkey}-locked {lbl} cannot be opened '
                             f'(all {n_rkeys} reachable {kcls} consumed by earlier door(s))'
                         )
                     else:
-                        msgs.append(f'softlock: {gkey}-locked {lbl} cannot be opened ({kcls} unreachable without opening it)')
+                        target_list.append(f'{pfx}{gkey}-locked {lbl} cannot be opened ({kcls} unreachable without opening it)')
                 elif tn:
-                    msgs.append(f"softlock: targeted {lbl} (targetname={tn!r}) never unlocked from info_player_start")
+                    target_list.append(f"{pfx}targeted {lbl} (targetname={tn!r}) never unlocked from info_player_start")
             for ps in sim['a_plats']:
                 ptn = ps.get('targetname') or ''
                 if ptn and ptn not in sim['fired_targets']:
-                    msgs.append(f"softlock: targeted func_plat *{ps['model']} (targetname={ptn!r}) never triggered")
+                    if exit_ok:
+                        nmsgs.append(f"unreachable optional: targeted func_plat *{ps['model']} (targetname={ptn!r}) never triggered")
+                    else:
+                        msgs.append(f"softlock: targeted func_plat *{ps['model']} (targetname={ptn!r}) never triggered")
             for eidx, tn, tg, kt, cnt, _sf, lbl in sim['a_counters']:
                 if not tn:
                     continue
                 got = len(sim['target_sources'].get(tn, ()))
                 if not sim['target_reusable'].get(tn) and got < cnt:
-                    msgs.append(f"softlock: {lbl} (targetname={tn!r}) only receives {got}/{cnt} reachable activation(s)")
+                    if exit_ok:
+                        nmsgs.append(f"unreachable optional: {lbl} (targetname={tn!r}) only receives {got}/{cnt} reachable activation(s)")
+                    else:
+                        msgs.append(f"softlock: {lbl} (targetname={tn!r}) only receives {got}/{cnt} reachable activation(s)")
             if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
                 msgs.append('exit trigger_changelevel is unreachable from info_player_start')
             if sim['a_exits'] and sim['exit_reached'] and sp_start_node is not None:
@@ -4804,6 +4816,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     )
             for msg in msgs:
                 skill_issue_map.setdefault(msg, []).append(sname)
+            for nmsg in nmsgs:
+                skill_note_map.setdefault(nmsg, []).append(sname)
 
         all_skill_names = [s[0] for s in skills_to_test]
         for msg, snames in skill_issue_map.items():
@@ -4811,6 +4825,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 chk['sp_problems'].append(msg)
             else:
                 chk['sp_problems'].append(f"[{'/'.join(snames)}] {msg}")
+        for nmsg, snames in skill_note_map.items():
+            if snames == all_skill_names:
+                chk['sp_notes'].append(nmsg)
+            else:
+                chk['sp_notes'].append(f"[{'/'.join(snames)}] {nmsg}")
 
         R = primary_sim['reach']
         G['R'] = R
@@ -5321,6 +5340,8 @@ def check_report(res):
         for sp_err in c.get('sp_problems', []):
             bad = True
             print(f'   SP PROGRESSION: {sp_err}')
+        for sp_note in c.get('sp_notes', []):
+            print(f'   note: {sp_note}')
         for w_err in c.get('sp_wiring_warnings', []):
             print(f'   WIRING: {w_err}')
     else:

@@ -664,6 +664,24 @@ trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
         self.assertIn("sets both target='d1' and killtarget='h1'", warns)
         self.assertIn('SUB_UseTargets', warns)
 
+    def test_sp_optional_unopened_door_is_note_when_exit_reachable(self):
+        # Optional side monster-closet door only triggered on Hard; exit is reachable on all skills.
+        layout = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+carve((-64, 128, 64, 160), 0, 128, 'blue', sym=False)
+carve((-64, 160, 64, 288), 0, 192, 'blue', sym=False)
+player_start(-192, 0, 0)
+trigger_once((-128, -64, -64, 64), 0, 128, target='hard_closet', skills=('hard',))
+door((-64, 128, 64, 160), 0, 128, angle=-1, targetname='hard_closet', sym=False)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+        notes = '\n'.join(res['sp_notes'])
+        self.assertIn('[easy/normal]', notes)
+        self.assertIn("targetname='hard_closet'", notes)
+        self.assertNotIn('softlock:', notes)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1224,6 +1242,36 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             res = vprofile.profile(str(p), mode='sp', map_json=False)
             self.assertEqual(res['_check']['sp_problems'], [])
+
+    def test_bsp_sp_optional_unopened_door_is_note_when_exit_reachable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'opt_closet.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 512.0, 384.0, 192.0),
+                world_boxes=[
+                    (0.0, 256.0, 0.0, 192.0, 288.0, 192.0),
+                    (320.0, 256.0, 0.0, 512.0, 288.0, 192.0),
+                ],
+                submodels=[
+                    # Trigger only active on Hard (not_easy=256 | not_normal=512 = 768)
+                    dict(classname='trigger_once', box=(160.0, 96.0, 0.0, 224.0, 160.0, 128.0),
+                         keys={'target': 'hard_closet', 'spawnflags': '768'}),
+                    dict(classname='func_door', box=(192.0, 256.0, 0.0, 320.0, 288.0, 128.0),
+                         keys={'targetname': 'hard_closet', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(384.0, 64.0, 0.0, 480.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
+            notes = '\n'.join(res['_check']['sp_notes'])
+            self.assertIn('[easy/normal]', notes)
+            self.assertIn("targetname='hard_closet'", notes)
+            self.assertNotIn('softlock:', notes)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
