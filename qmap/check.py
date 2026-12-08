@@ -2824,9 +2824,32 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         skills_to_test = SP_SKILL_BITS if _has_skill_flags() else (('all', 0),)
         skill_issue_map = {}  # msg -> [skill_names]
         skill_note_map = {}   # msg -> [skill_names]
+        skill_sig_cache = {}
         primary_sim = None
 
         for sname, sbit in skills_to_test:
+            active_on_s = lambda sf: sbit == 0 or (sf & sbit) == 0
+            sig = (
+                tuple(k[0] for k in key_items if active_on_s(k[2])),
+                tuple(w[0] for w in wired_items if active_on_s(w[1])),
+                tuple(m[0] for m in wired_monsters if active_on_s(m[8])),
+                tuple(dr[0] for dr in door_defs if active_on_s(dr[10])),
+                tuple(b[0] for b in button_defs if active_on_s(b[9])),
+                tuple(p[0] for p in plat_defs if active_on_s(p[2])),
+                tuple(t[0] for t in brush_triggers if active_on_s(t[11])),
+                tuple(r[0] for r in relay_triggers if active_on_s(r[4])),
+                tuple(c[0] for c in counter_triggers if active_on_s(c[5])),
+                tuple(ex[0] for ex in exit_triggers if active_on_s(ex[4])),
+            )
+            if sig in skill_sig_cache:
+                sim, msgs, nmsgs = skill_sig_cache[sig]
+                if primary_sim is None or sname == 'normal':
+                    primary_sim = sim
+                for msg in msgs:
+                    skill_issue_map.setdefault(msg, []).append(sname)
+                for nmsg in nmsgs:
+                    skill_note_map.setdefault(nmsg, []).append(sname)
+                continue
             sim = _simulate_sp(sbit)
             if primary_sim is None or sname == 'normal':
                 primary_sim = sim
@@ -2973,8 +2996,54 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             key_cells_nok.update(k[3] & sim_nok['reach'].keys())
                     _check_drop_bypass(sim_nok, key_cells_nok, f'{kkind} key')
 
+                gating_targets = set()
+                for dr_ in sim['a_doors']:
+                    if dr_[6]:
+                        gating_targets.add(dr_[6])
+                for p_ in sim['a_plats']:
+                    if p_[1]:
+                        gating_targets.add(p_[1])
+                for _c, g_list in gated_tele_map.items():
+                    for _dst, tn_ in g_list:
+                        if tn_:
+                            gating_targets.add(tn_)
+                rev_tlink = {}
+                for _id, _r, _z0, _z1, tn_, tg_, kt_, *_ in sim['a_buttons']:
+                    if tn_:
+                        if tg_:
+                            rev_tlink.setdefault(tg_, set()).add(tn_)
+                        if kt_:
+                            rev_tlink.setdefault(kt_, set()).add(tn_)
+                for _id, _cl, _r, _z0, _z1, tn_, tg_, kt_, *_ in sim['a_btrigs']:
+                    if tn_:
+                        if tg_:
+                            rev_tlink.setdefault(tg_, set()).add(tn_)
+                        if kt_:
+                            rev_tlink.setdefault(kt_, set()).add(tn_)
+                for _id, tn_, tg_, kt_, _sf, _lb in relay_triggers:
+                    if tn_:
+                        if tg_:
+                            rev_tlink.setdefault(tg_, set()).add(tn_)
+                        if kt_:
+                            rev_tlink.setdefault(kt_, set()).add(tn_)
+                for _id, tn_, tg_, kt_, _cnt, _sf, _lb in sim['a_counters']:
+                    if tn_:
+                        if tg_:
+                            rev_tlink.setdefault(tg_, set()).add(tn_)
+                        if kt_:
+                            rev_tlink.setdefault(kt_, set()).add(tn_)
+                dq_gt = deque(gating_targets)
+                while dq_gt:
+                    gt_cur = dq_gt.popleft()
+                    for prev_tn in rev_tlink.get(gt_cur, ()):
+                        if prev_tn not in gating_targets:
+                            gating_targets.add(prev_tn)
+                            dq_gt.append(prev_tn)
+
                 for midx, mr, mz0, mz1, mtname, mtgt, mktgt, mhealth, _mwait, _msf, stance, mlabel in sim['a_buttons']:
                     if midx not in sim['player_activated_buttons']:
+                        continue
+                    if mtgt not in gating_targets and mktgt not in gating_targets:
                         continue
                     sim_nob = _simulate_sp(sbit, ignore_sources=(f'btn_{midx}',))
                     if sim_nob['exit_reached']:
@@ -2995,6 +3064,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 for tidx, tcls, trr, tz0, tz1, ttname, ttgt, tktgt, notouch, thealth, _reus, _tsf, tcells, tlabel in sim['a_btrigs']:
                     if tidx not in sim['player_activated_triggers']:
                         continue
+                    if ttgt not in gating_targets and tktgt not in gating_targets:
+                        continue
                     sim_not = _simulate_sp(sbit, ignore_sources=(f'trig_{tidx}',))
                     if sim_not['exit_reached']:
                         continue
@@ -3006,6 +3077,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         sim_not, trig_cells, tlabel,
                         shoot_pt=(tcx_, tcy_, tcz_) if thealth > 0 else None,
                     )
+            skill_sig_cache[sig] = (sim, msgs, nmsgs)
             for msg in msgs:
                 skill_issue_map.setdefault(msg, []).append(sname)
             for nmsg in nmsgs:

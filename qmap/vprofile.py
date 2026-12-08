@@ -3831,11 +3831,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     out_n.add(n)
             return out_n
 
-        def _bsp_trigger_fall_nodes(box_, reach_mask, cur_adj_, closed_raw=()):
+        def _bsp_trigger_fall_nodes(box_, reach_mask, cur_graph_, closed_raw=()):
             """Return reachable node indices from which stepping/jumping/falling touches a mid-air trigger."""
             bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
             pmin = (bx0_ - 16.0, by0_ - 16.0, bz0_ - 56.0)
             pmax = (bx1_ + 16.0, by1_ + 16.0, bz1_)
+            c_nodes_, c_edges_, x_adj_ = cur_graph_
             hits = []
             for n_ in np.nonzero(reach_mask)[0]:
                 u_ = int(n_)
@@ -3854,13 +3855,25 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             continue
                 # Swept drop / gap edge from u_ passing through trigger box
                 hit_e = False
-                for v_, _, _ in cur_adj_[u_]:
+                for v_, _, _ in adj[u_]:
+                    if v_ in c_nodes_ or (u_, v_) in c_edges_:
+                        continue
                     vx_, vy_, vz_ = node_xyz[v_]
                     if (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
                             or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmin, pmax)):
                         hits.append(u_)
                         hit_e = True
                         break
+                if not hit_e and u_ in x_adj_:
+                    for v_, _, _ in x_adj_[u_]:
+                        if v_ in c_nodes_:
+                            continue
+                        vx_, vy_, vz_ = node_xyz[v_]
+                        if (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
+                                or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmin, pmax)):
+                            hits.append(u_)
+                            hit_e = True
+                            break
                 if hit_e:
                     continue
                 # Open-pit fall-in (e.g. trigger over lava/void with no walkable bottom node)
@@ -4157,48 +4170,82 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                    + [x[2] for x in exit_triggers])
             return any((sf & 1792) != 0 for sf in sfs)
 
-        def _build_sp_adj(closed_boxes, fired_targets, active_plats, active_gteles, door_transfers=()):
-            blocked_node = np.zeros(N, bool)
-            if closed_boxes:
-                for n in range(N):
-                    nx_, ny_, nf_ = node_xyz[n]
-                    for bmin, bmax in closed_boxes:
-                        if bmin[0] < nx_ < bmax[0] and bmin[1] < ny_ < bmax[1] and bmin[2] < nf_ < bmax[2]:
-                            blocked_node[n] = True
-                            break
-            out_adj = defaultdict(list)
-            for u in range(N):
-                if blocked_node[u]:
-                    continue
-                pu = node_xyz[u]
-                for v, cost, kind in adj[u]:
-                    if blocked_node[v]:
+        _box_blk_cache = {}
+        def _box_blocked(bmin, bmax):
+            key = (bmin, bmax)
+            hit = _box_blk_cache.get(key)
+            if hit is not None:
+                return hit
+            bnodes = set()
+            bedges = set()
+            i0_ = max(0, int(math.floor((bmin[0] - x0) / C)))
+            i1_ = min(nx, int(math.ceil((bmax[0] - x0) / C)) + 1)
+            j0_ = max(0, int(math.floor((bmin[1] - y0) / C)))
+            j1_ = min(ny, int(math.ceil((bmax[1] - y0) / C)) + 1)
+            for gi_ in range(i0_, i1_):
+                for gj_ in range(j0_, j1_):
+                    fls_ = colof.get((gi_, gj_))
+                    if not fls_:
                         continue
-                    if closed_boxes and any(_seg_aabb_intersects(pu, node_xyz[v], bmin, bmax) for bmin, bmax in closed_boxes):
+                    for k_, nf_ in enumerate(fls_):
+                        n_ = nid[(gi_, gj_, k_)]
+                        nx_, ny_, nf_v = node_xyz[n_]
+                        if bmin[0] < nx_ < bmax[0] and bmin[1] < ny_ < bmax[1] and bmin[2] < nf_v < bmax[2]:
+                            bnodes.add(n_)
+            # Only edges originating near the box (within 144u, max gap is 128u) can cross it
+            ei0_ = max(0, int(math.floor((bmin[0] - 144.0 - x0) / C)))
+            ei1_ = min(nx, int(math.ceil((bmax[0] + 144.0 - x0) / C)) + 1)
+            ej0_ = max(0, int(math.floor((bmin[1] - 144.0 - y0) / C)))
+            ej1_ = min(ny, int(math.ceil((bmax[1] + 144.0 - y0) / C)) + 1)
+            for gi_ in range(ei0_, ei1_):
+                for gj_ in range(ej0_, ej1_):
+                    fls_ = colof.get((gi_, gj_))
+                    if not fls_:
                         continue
-                    out_adj[u].append((v, cost, kind))
+                    for k_ in range(len(fls_)):
+                        u_ = nid[(gi_, gj_, k_)]
+                        if u_ in bnodes:
+                            continue
+                        pu_ = node_xyz[u_]
+                        for v_, _, _ in adj[u_]:
+                            if v_ in bnodes:
+                                continue
+                            if _seg_aabb_intersects(pu_, node_xyz[v_], bmin, bmax):
+                                bedges.add((u_, v_))
+            res_b = (bnodes, bedges)
+            _box_blk_cache[key] = res_b
+            return res_b
+
+        def _build_sp_graph(closed_boxes, fired_targets, active_plats, active_gteles, door_transfers=()):
+            closed_nodes = set()
+            closed_edges = set()
+            for bmin, bmax in closed_boxes:
+                bn_, be_ = _box_blocked(bmin, bmax)
+                closed_nodes.update(bn_)
+                closed_edges.update(be_)
+            extra_adj = defaultdict(list)
             for ps in active_plats:
                 ptn = ps.get('targetname') or ''
                 if ptn and ptn not in fired_targets:
                     continue
                 for u, v, cost in (ps.get('gated_edges') or ()):
-                    if not blocked_node[u] and not blocked_node[v]:
-                        out_adj[u].append((v, cost, 'plat'))
+                    if u not in closed_nodes and v not in closed_nodes:
+                        extra_adj[u].append((v, cost, 'plat'))
             for tname, _tsf, src_g, dst_g in active_gteles:
-                if tname in fired_targets and not blocked_node[dst_g]:
+                if tname in fired_targets and dst_g not in closed_nodes:
                     for u in src_g:
-                        if not blocked_node[u]:
-                            out_adj[u].append((dst_g, 0.0, 'tele'))
+                        if u not in closed_nodes:
+                            extra_adj[u].append((dst_g, 0.0, 'tele'))
             for entries_, exits_, _sbox, _ztop in door_transfers:
-                en_ok = [u_ for u_ in entries_ if not blocked_node[u_]]
-                ex_ok = [v_ for v_ in exits_ if not blocked_node[v_]]
+                en_ok = [u_ for u_ in entries_ if u_ not in closed_nodes]
+                ex_ok = [v_ for v_ in exits_ if v_ not in closed_nodes]
                 if not en_ok or not ex_ok:
                     continue
                 if len(en_ok) * len(ex_ok) <= 512:
                     for u_ in en_ok:
                         for v_ in ex_ok:
                             if u_ != v_:
-                                out_adj[u_].append((v_, 16.0, 'door_surf'))
+                                extra_adj[u_].append((v_, 16.0, 'door_surf'))
                 else:
                     def _cluster_reps_bsp(nlist):
                         nset = set(nlist)
@@ -4222,25 +4269,32 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     for u_ in en_ok:
                         for v_ in ex_reps:
                             if u_ != v_:
-                                out_adj[u_].append((v_, 16.0, 'door_surf'))
+                                extra_adj[u_].append((v_, 16.0, 'door_surf'))
                     for u_ in en_reps:
                         for v_ in ex_ok:
                             if u_ != v_:
-                                out_adj[u_].append((v_, 16.0, 'door_surf'))
-            return out_adj, blocked_node
+                                extra_adj[u_].append((v_, 16.0, 'door_surf'))
+            return closed_nodes, closed_edges, extra_adj
 
-        def _bfs_sp(start_n, cur_adj, blocked_node):
+        def _bfs_sp(start_n, sp_graph):
+            closed_nodes, closed_edges, extra_adj = sp_graph
             seen = np.zeros(N, bool)
-            if start_n is None or blocked_node[start_n]:
+            if start_n is None or start_n in closed_nodes:
                 return seen
             seen[start_n] = True
             dq = deque([start_n])
             while dq:
                 u = dq.popleft()
-                for v, _, _ in cur_adj[u]:
-                    if not seen[v]:
+                for v, _, _ in adj[u]:
+                    if not seen[v] and v not in closed_nodes and (u, v) not in closed_edges:
                         seen[v] = True
                         dq.append(v)
+                ex_u = extra_adj.get(u)
+                if ex_u:
+                    for v, _, _ in ex_u:
+                        if not seen[v] and v not in closed_nodes:
+                            seen[v] = True
+                            dq.append(v)
             return seen
 
         def _simulate_sp_bsp(skill_bit, ignore_keys=(), ignore_sources=()):
@@ -4334,11 +4388,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     changed = True
                 return changed
 
-            def _min_key_crossings_bsp(kkind, cur_reach, cur_adj_):
+            def _min_key_crossings_bsp(kkind, cur_reach, cur_graph_):
                 """0-1 BFS: minimum number of already-open kkind-key door groups crossed from start."""
                 og_boxes = [(og, group_block_boxes[og]) for og in open_key_groups[kkind]]
                 if not og_boxes or sp_start_node is None or not cur_reach[sp_start_node]:
                     return {int(n_): 0 for n_ in np.nonzero(cur_reach)[0]}
+                c_nodes_, c_edges_, x_adj_ = cur_graph_
                 def _node_groups(n_):
                     nx_, ny_, nf_ = node_xyz[n_]
                     out_g = ()
@@ -4357,7 +4412,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         gu = _node_groups(u_)
                         ng_cache[u_] = gu
                     pu = node_xyz[u_]
-                    for v_, _, _ in cur_adj_[u_]:
+                    nbs_ = [v_ for v_, _, _ in adj[u_] if v_ not in c_nodes_ and (u_, v_) not in c_edges_]
+                    if u_ in x_adj_:
+                        nbs_.extend(v_ for v_, _, _ in x_adj_[u_] if v_ not in c_nodes_)
+                    for v_ in nbs_:
                         if not cur_reach[v_]:
                             continue
                         gv = ng_cache.get(v_)
@@ -4383,8 +4441,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
             reach_cur = np.zeros(N, bool)
             active_door_xfers = []
-            cur_adj = adj
-            cur_blocked = np.zeros(N, bool)
+            cur_graph = (set(), set(), {})
             for _iter in range(64):
                 closed_boxes = []
                 closed_raw = []
@@ -4422,7 +4479,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                     tcells = [n_ for n_ in group_touch_nodes[gid] if reach_cur[n_]]
                                     if tcells:
                                         if gkey not in cross_cost_cache:
-                                            cross_cost_cache[gkey] = _min_key_crossings_bsp(gkey, reach_cur, cur_adj)
+                                            cross_cost_cache[gkey] = _min_key_crossings_bsp(gkey, reach_cur, cur_graph)
                                         cc = cross_cost_cache[gkey]
                                         min_prev = min((cc.get(n_, 10 ** 9) for n_ in tcells), default=10 ** 9)
                                         if min_prev + 1 <= n_keys_have:
@@ -4483,8 +4540,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         active_door_xfers.extend(act_s)
                         active_door_xfers.extend(lift_s)
 
-                cur_adj, cur_blocked = _build_sp_adj(closed_boxes, fired_targets, a_plats, a_gteles, active_door_xfers)
-                new_reach = _bfs_sp(sp_start_node, cur_adj, cur_blocked)
+                cur_graph = _build_sp_graph(closed_boxes, fired_targets, a_plats, a_gteles, active_door_xfers)
+                new_reach = _bfs_sp(sp_start_node, cur_graph)
                 progressed = int(new_reach.sum()) != int(reach_cur.sum())
                 reach_cur = new_reach
 
@@ -4530,7 +4587,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if not fired_t and not notouch:
                         if any(reach_cur[n] for n in tcells):
                             fired_t = True
-                        elif np.any(reach_cur) and _bsp_trigger_fall_nodes(box, reach_cur, cur_adj, closed_raw=closed_raw):
+                        elif np.any(reach_cur) and _bsp_trigger_fall_nodes(box, reach_cur, cur_graph, closed_raw=closed_raw):
                             fired_t = True
                         elif hlth > 0 and np.any(reach_cur):
                             fired_t = _bsp_los_from_reach(
@@ -4604,7 +4661,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             for _eidx, _box, _sf, ecells in a_exits:
                 hit_ex = [n for n in ecells if reach_cur[n]]
                 if not hit_ex and np.any(reach_cur):
-                    hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_adj, closed_raw=closed_raw)
+                    hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_graph, closed_raw=closed_raw)
                 exit_reached.update(hit_ex)
 
             final_key_groups = {'silver': set(), 'gold': set()}
@@ -4617,7 +4674,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 final_key_groups[gkey].add(gid)
 
             return dict(
-                reach=reach_cur, adj=cur_adj, blocked=cur_blocked, closed_boxes=closed_boxes,
+                reach=reach_cur, graph=cur_graph, closed_boxes=closed_boxes,
                 closed_raw=closed_raw, door_transfers=active_door_xfers,
                 unlocked_keys=unlocked_keys, collected_keys=collected_keys,
                 key_door_groups=final_key_groups, door_gid_by_eidx=door_gid_by_eidx,
@@ -4635,8 +4692,32 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         skills_to_test = SP_SKILL_BITS if _bsp_has_skill_flags() else (('all', 0),)
         skill_issue_map = {}
         skill_note_map = {}
+        skill_sig_cache = {}
         primary_sim = None
         for sname, sbit in skills_to_test:
+            active_on_s = lambda sf: sbit == 0 or (sf & sbit) == 0
+            sig = (
+                tuple(k[0] for k in key_items if active_on_s(k[2])),
+                tuple(w[0] for w in wired_items if active_on_s(w[1])),
+                tuple(m[0] for m in wired_monsters if active_on_s(m[8])),
+                tuple(dr[0] for dr in door_defs if active_on_s(dr[8])),
+                tuple(b[0] for b in button_defs if active_on_s(b[7])),
+                tuple(p['model'] for p in triggered_plats if active_on_s(int(p.get('spawnflags', 0) or 0))),
+                tuple(gt[0] for gt in gated_teles if active_on_s(gt[1])),
+                tuple(t[0] for t in brush_triggers if active_on_s(t[9])),
+                tuple(r[0] for r in relay_triggers if active_on_s(r[4])),
+                tuple(c[0] for c in counter_triggers if active_on_s(c[5])),
+                tuple(ex[0] for ex in exit_triggers if active_on_s(ex[2])),
+            )
+            if sig in skill_sig_cache:
+                sim, msgs, nmsgs = skill_sig_cache[sig]
+                if primary_sim is None or sname == 'normal':
+                    primary_sim = sim
+                for msg in msgs:
+                    skill_issue_map.setdefault(msg, []).append(sname)
+                for nmsg in nmsgs:
+                    skill_note_map.setdefault(nmsg, []).append(sname)
+                continue
             sim = _simulate_sp_bsp(sbit)
             if primary_sim is None or sname == 'normal':
                 primary_sim = sim
@@ -4715,11 +4796,17 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if not goals:
                         return
                     rev_wo = defaultdict(list)
+                    c_nodes_wo, c_edges_wo, x_adj_wo = sim_wo['graph']
                     for u_ in np.nonzero(sim_wo['reach'])[0]:
                         iu = int(u_)
-                        for v_, _, _ in sim_wo['adj'][iu]:
-                            if sim_wo['reach'][v_]:
+                        for v_, _, _ in adj[iu]:
+                            if sim_wo['reach'][v_] and v_ not in c_nodes_wo and (iu, v_) not in c_edges_wo:
                                 rev_wo[v_].append(iu)
+                        ex_u = x_adj_wo.get(iu)
+                        if ex_u:
+                            for v_, _, _ in ex_u:
+                                if sim_wo['reach'][v_] and v_ not in c_nodes_wo:
+                                    rev_wo[v_].append(iu)
                     can_reach = np.zeros(N, bool)
                     dq_k = deque(goals)
                     for gn in goals:
@@ -4776,8 +4863,54 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     key_nodes_nok = [n for k in sim_nok['a_keys'] if k[1] == kkind for n in k[3] if sim_nok['reach'][n]]
                     _check_drop_bypass_bsp(sim_nok, key_nodes_nok, f'{kkind} key')
 
+                # Precompute targetnames that can transitively affect any door, plat, or gated teleporter
+                gating_targets = set()
+                for dr_ in sim['a_doors']:
+                    if dr_[4]:
+                        gating_targets.add(dr_[4])
+                for ps_ in sim['a_plats']:
+                    if ps_.get('targetname'):
+                        gating_targets.add(ps_['targetname'])
+                for gt_ in sim['a_gteles']:
+                    if gt_[0]:
+                        gating_targets.add(gt_[0])
+                rev_tlink = defaultdict(set)
+                for _e, _bx, tn_, tg_, kt_, *_ in sim['a_buttons']:
+                    if tn_:
+                        if tg_:
+                            rev_tlink[tg_].add(tn_)
+                        if kt_:
+                            rev_tlink[kt_].add(tn_)
+                for _e, _cl, _bx, tn_, tg_, kt_, *_ in sim['a_btrigs']:
+                    if tn_:
+                        if tg_:
+                            rev_tlink[tg_].add(tn_)
+                        if kt_:
+                            rev_tlink[kt_].add(tn_)
+                for _e, tn_, tg_, kt_, _sf in relay_triggers:
+                    if tn_:
+                        if tg_:
+                            rev_tlink[tg_].add(tn_)
+                        if kt_:
+                            rev_tlink[kt_].add(tn_)
+                for _e, tn_, tg_, kt_, _cnt, _sf, _lb in sim['a_counters']:
+                    if tn_:
+                        if tg_:
+                            rev_tlink[tg_].add(tn_)
+                        if kt_:
+                            rev_tlink[kt_].add(tn_)
+                dq_gt = deque(gating_targets)
+                while dq_gt:
+                    gt_cur = dq_gt.popleft()
+                    for prev_tn in rev_tlink.get(gt_cur, ()):
+                        if prev_tn not in gating_targets:
+                            gating_targets.add(prev_tn)
+                            dq_gt.append(prev_tn)
+
                 for eidx, box, tn, tg, kt, hlth, _wait, _sf, stance in sim['a_buttons']:
                     if eidx not in sim['player_activated_buttons']:
+                        continue
+                    if tg not in gating_targets and kt not in gating_targets:
                         continue
                     sim_nob = _simulate_sp_bsp(sbit, ignore_sources=(f'btn_{eidx}',))
                     if sim_nob['exit_reached']:
@@ -4801,6 +4934,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 for eidx, cl, box, tn, tg, kt, notouch, hlth, _reus, _sf, tcells in sim['a_btrigs']:
                     if eidx not in sim['player_activated_triggers']:
                         continue
+                    if tg not in gating_targets and kt not in gating_targets:
+                        continue
                     sim_not = _simulate_sp_bsp(sbit, ignore_sources=(f'trig_{eidx}',))
                     if sim_not['exit_reached']:
                         continue
@@ -4808,12 +4943,13 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     trig_nodes = [n_ for n_ in tcells if sim_not['reach'][n_]]
                     if not trig_nodes and np.any(sim_not['reach']):
                         trig_nodes = _bsp_trigger_fall_nodes(
-                            box, sim_not['reach'], sim_not['adj'], closed_raw=sim_not['closed_raw']
+                            box, sim_not['reach'], sim_not['graph'], closed_raw=sim_not['closed_raw']
                         )
                     _check_drop_bypass_bsp(
                         sim_not, trig_nodes, f'{cl} #{eidx}',
                         shoot_pt=(tcx_, tcy_, tcz_) if hlth > 0 else None,
                     )
+            skill_sig_cache[sig] = (sim, msgs, nmsgs)
             for msg in msgs:
                 skill_issue_map.setdefault(msg, []).append(sname)
             for nmsg in nmsgs:
@@ -4833,21 +4969,35 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
         R = primary_sim['reach']
         G['R'] = R
-        adj_pockets = primary_sim['adj']
+        p_cnodes, p_cedges, p_xadj = primary_sim['graph']
+        adj_pockets = defaultdict(list)
+        for u_ in np.nonzero(R)[0]:
+            iu = int(u_)
+            for v_, cost_, kind_ in adj[iu]:
+                if v_ not in p_cnodes and (iu, v_) not in p_cedges:
+                    adj_pockets[iu].append((v_, cost_, kind_))
+            if iu in p_xadj:
+                for v_, cost_, kind_ in p_xadj[iu]:
+                    if v_ not in p_cnodes:
+                        adj_pockets[iu].append((v_, cost_, kind_))
         if rj_bundle is None:
             # Recompute legacy RJ-reach mask on the door-gated SP graph so items behind a
             # softlocked door are flagged unreachable rather than falsely tagged "needs RJ".
             rr_sp = R.copy()
             dq_rr = deque(int(n_) for n_ in np.nonzero(R)[0])
-            blk_sp = primary_sim['blocked']
             while dq_rr:
                 u_ = dq_rr.popleft()
-                for v_, _, _ in primary_sim['adj'][u_]:
-                    if not rr_sp[v_]:
+                for v_, _, _ in adj[u_]:
+                    if not rr_sp[v_] and v_ not in p_cnodes and (u_, v_) not in p_cedges:
                         rr_sp[v_] = True
                         dq_rr.append(v_)
+                if u_ in p_xadj:
+                    for v_, _, _ in p_xadj[u_]:
+                        if not rr_sp[v_] and v_ not in p_cnodes:
+                            rr_sp[v_] = True
+                            dq_rr.append(v_)
                 for v_ in _rj_tag(u_):
-                    if not rr_sp[v_] and not blk_sp[v_]:
+                    if not rr_sp[v_] and v_ not in p_cnodes:
                         if not (primary_sim['closed_boxes'] and any(
                             _seg_aabb_intersects(node_xyz[u_], node_xyz[v_], bmin, bmax)
                             for bmin, bmax in primary_sim['closed_boxes']
@@ -4860,25 +5010,25 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         if coop_nodes and np.any(R):
             for cidx, cpt, cnode in coop_nodes:
                 if sp_live_goals:
-                    creach = _bfs_sp(cnode, primary_sim['adj'], primary_sim['blocked'])
+                    creach = _bfs_sp(cnode, primary_sim['graph'])
                     if not any(creach[g] for g in sp_live_goals):
                         chk['sp_problems'].append(f'info_player_coop #{cidx} at {cpt} cannot reach trigger_changelevel')
                 elif not R[cnode]:
                     chk['sp_problems'].append(f'info_player_coop #{cidx} at {cpt} is cut off from info_player_start')
 
         if secret_door_boxes and sp_start_node is not None and np.any(R):
-            ns_adj, ns_blk = _build_sp_adj(
+            ns_graph = _build_sp_graph(
                 secret_door_boxes, primary_sim['fired_targets'], primary_sim['a_plats'], primary_sim['a_gteles'],
                 primary_sim.get('door_transfers', ()),
             )
-            r_no_sec = _bfs_sp(sp_start_node, ns_adj, ns_blk)
+            r_no_sec = _bfs_sp(sp_start_node, ns_graph)
             for n in np.nonzero(R & ~r_no_sec)[0]:
                 extra_poi_nodes.add(int(n))
 
         rev_sp = defaultdict(list)
         for u_ in np.nonzero(R)[0]:
             iu = int(u_)
-            for v_, _, _ in primary_sim['adj'][iu]:
+            for v_, _, _ in adj_pockets[iu]:
                 if R[v_]:
                     rev_sp[v_].append(iu)
         live_sp = np.zeros(N, bool)
