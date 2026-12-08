@@ -714,8 +714,9 @@ def teleporter(r, z, dx, dy, dz, ang, sym=True, height=None, race_flags=0,
                targetname=None, spawnflags=0, player_only=False, silent=False):
     """trigger_teleport over pad rect r (top at z) to (dx, dy) on floor dz, facing ang.
     Optional height overrides the default 72u trigger brush height; race_flags sets KTX
-    race_flags (1=RACEFLAG_TOUCH_RACEFAIL, 2=RACEFLAG_TOUCH_RACEEND); targetname gates
-    activation until triggered (e.g. SP monster closets); player_only=True sets spawnflag 1,
+    race_flags (1=RACEFLAG_TOUCH_RACEFAIL, 2=RACEFLAG_TOUCH_RACEEND); targetname makes
+    the teleporter inactive until triggered, then activates it for a 0.2s pulse (teleport_use,
+    not a permanent unlock -- ideal for SP monster closets); player_only=True sets spawnflag 1,
     silent=True sets spawnflag 2."""
     if height is not None:
         assert math.isfinite(height) and height >= 16, height
