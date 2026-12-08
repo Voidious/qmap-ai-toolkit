@@ -2936,7 +2936,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             live_full.add(prev_)
                             dq_lf.append(prev_)
 
-                def _check_drop_bypass(sim_wo, goal_cells, obj_desc, shoot_pt=None):
+                def _check_drop_bypass(sim_wo, goal_cells, obj_desc, shoot_pt=None, touch_box=None):
                     goals = set(goal_cells)
                     if shoot_pt is not None and not goals:
                         # If shootable-only, seed goals from reachable nodes with clear LOS
@@ -2990,6 +2990,45 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                             can_reach.add(prev_)
                                             dq_k.append(prev_)
                                 stranded = [n_ for n_ in sim_wo['reach'] if n_ in live_full and n_ not in can_reach]
+                    if stranded and touch_box is not None:
+                        # Only nodes reachable from player_start WITHOUT touching the trigger can be
+                        # stranded by skipping it (unavoidable full-corridor / drop-shaft triggers pass).
+                        (bx0, by0, bz0), (bx1, by1, bz1) = touch_box
+                        pmn = (bx0 - 16.0, by0 - 16.0, bz0 - HEAD)
+                        pmx = (bx1 + 16.0, by1 + 16.0, bz1)
+                        pt_ = lambda n: (XMIN + n[0] * C + C / 2.0, YMIN + n[1] * C + C / 2.0, float(n[2]))
+                        in_tbox = lambda p: (pmn[0] < p[0] < pmx[0]
+                                             and pmn[1] < p[1] < pmx[1]
+                                             and pmn[2] < p[2] < pmx[2])
+                        if in_tbox(pt_(sp_start_node)):
+                            seen_ = set()
+                        else:
+                            seen_ = {sp_start_node}
+                            dq_t = deque(seen_)
+                            while dq_t:
+                                u_ = dq_t.popleft()
+                                pu = pt_(u_)
+                                tele_u = set(uncond_tele_map.get(u_, ()))
+                                for _td, _tn in gated_tele_map.get(u_, ()):
+                                    if _tn in sim_wo['fired_targets']:
+                                        tele_u.add(_td)
+                                for v_ in sim_wo['neigh'](u_, 40):
+                                    if v_ in seen_:
+                                        continue
+                                    pv = pt_(v_)
+                                    if in_tbox(pv):
+                                        continue
+                                    if v_ not in tele_u:
+                                        z_hi = max(pu[2], pv[2])
+                                        pu2 = (pu[0], pu[1], z_hi)
+                                        pm = (pv[0], pv[1], z_hi)
+                                        if ((pv[2] > pu[2] and _seg_aabb_intersects(pu, pu2, pmn, pmx))
+                                                or _seg_aabb_intersects(pu2, pm, pmn, pmx)
+                                                or (pv[2] < pu[2] and _seg_aabb_intersects(pm, pv, pmn, pmx))):
+                                            continue
+                                    seen_.add(v_)
+                                    dq_t.append(v_)
+                        stranded = [n_ for n_ in stranded if n_ in seen_]
                     if stranded:
                         xs_ = [XMIN + n_[0] * C for n_ in stranded]
                         ys_ = [YMIN + n_[1] * C for n_ in stranded]
@@ -3091,6 +3130,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     _check_drop_bypass(
                         sim_not, trig_cells, tlabel,
                         shoot_pt=(tcx_, tcy_, tcz_) if thealth > 0 else None,
+                        touch_box=((float(trr[0]), float(trr[1]), tz0), (float(trr[2]), float(trr[3]), tz1)) if thealth <= 0 else None,
                     )
             skill_sig_cache[sig] = (sim, msgs, nmsgs)
             for msg in msgs:

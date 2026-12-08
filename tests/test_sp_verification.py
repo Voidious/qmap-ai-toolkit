@@ -714,6 +714,41 @@ trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
         self.assertIn('(76,0,0)', mp)
         self.assertIn('clips prism', mp)
 
+    def test_sp_unavoidable_corridor_and_shaft_triggers_not_flagged_as_skippable(self):
+        base = """
+carve((-768, -128, -512, 128), 128, 320, 'blue', sym=False)
+carve((-512, -64, -256, 64), 128, 256, 'blue', sym=False)
+carve((-256, -192, 0, 192), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -192, 320, 192), 0, 320, 'red', sym=False)
+player_start(-640, 0, 128)
+door((0, -64, 32, 64), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((192, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        # Full-width corridor trigger before one-way drop: unavoidable -> no softlock
+        res_full = check.check_map(
+            _build_sp_json(base + "trigger_once((-416, -64, -352, 64), 128, 256, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_full['sp_problems'], [])
+
+        # High mid-air trigger filling drop shaft (z=112..128, above jump height from z=0): unavoidable -> no softlock
+        res_shaft = check.check_map(
+            _build_sp_json(base + "trigger_once((-256, -192, 0, 192), 112, 128, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_shaft['sp_problems'], [])
+
+        # Half-width corridor trigger before one-way drop: player can walk past -> softlock caught
+        res_half = check.check_map(
+            _build_sp_json(base + "trigger_once((-416, -64, -352, -16), 128, 256, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(
+            any('one-way drop bypasses required trigger_once' in p for p in res_half['sp_problems']),
+            res_half['sp_problems'],
+        )
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1304,6 +1339,65 @@ class TestVprofileSpVerification(unittest.TestCase):
             self.assertIn('[easy/normal]', notes)
             self.assertIn("targetname='hard_closet'", notes)
             self.assertNotIn('softlock:', notes)
+
+    def test_bsp_sp_unavoidable_corridor_and_shaft_triggers_not_flagged_as_skippable(self):
+        # Upper ledge x=0..400, z=128; one-way drop to z=0; door at x=640; exit beyond
+        world_boxes = [
+            (0.0, 0.0, 0.0, 400.0, 512.0, 128.0),
+            (640.0, 0.0, 0.0, 672.0, 192.0, 384.0),
+            (640.0, 320.0, 0.0, 672.0, 512.0, 384.0),
+            (640.0, 192.0, 128.0, 672.0, 320.0, 384.0),
+        ]
+        common_subs = [
+            dict(classname='func_door', box=(640.0, 192.0, 0.0, 672.0, 320.0, 128.0),
+                 keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+            dict(classname='trigger_changelevel', box=(864.0, 192.0, 0.0, 960.0, 320.0, 128.0),
+                 keys={'map': 'e1m2'}),
+        ]
+        pts = [{'classname': 'info_player_start', 'origin': '96 256 152'}]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Full-width corridor trigger on ledge before drop -> unavoidable -> OK
+            p1 = pathlib.Path(tmp) / 'unavoid_corr.bsp'
+            _write_synthetic_sp_bsp(
+                p1, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 384.0),
+                world_boxes=world_boxes,
+                submodels=common_subs + [
+                    dict(classname='trigger_once', box=(240.0, 0.0, 128.0, 300.0, 512.0, 300.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=pts,
+            )
+            self.assertEqual(vprofile.profile(str(p1), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 2) High mid-air trigger spanning the entire drop shaft (z=112..128) -> unavoidable -> OK
+            p2 = pathlib.Path(tmp) / 'unavoid_shaft.bsp'
+            _write_synthetic_sp_bsp(
+                p2, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 384.0),
+                world_boxes=world_boxes,
+                submodels=common_subs + [
+                    dict(classname='trigger_once', box=(400.0, 0.0, 112.0, 640.0, 512.0, 128.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=pts,
+            )
+            self.assertEqual(vprofile.profile(str(p2), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 3) Half-width corridor trigger on ledge -> skippable -> softlock caught
+            p3 = pathlib.Path(tmp) / 'skip_corr.bsp'
+            _write_synthetic_sp_bsp(
+                p3, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 384.0),
+                world_boxes=world_boxes,
+                submodels=common_subs + [
+                    dict(classname='trigger_once', box=(240.0, 0.0, 128.0, 300.0, 224.0, 300.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=pts,
+            )
+            probs = vprofile.profile(str(p3), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(
+                any('one-way drop bypasses required trigger_once' in pr for pr in probs),
+                probs,
+            )
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

@@ -4804,7 +4804,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             live_full[prev_] = True
                             dq_lf.append(prev_)
 
-                def _check_drop_bypass_bsp(sim_wo, goal_nodes, obj_desc, shoot_pt=None):
+                def _check_drop_bypass_bsp(sim_wo, goal_nodes, obj_desc, shoot_pt=None, touch_box=None):
                     goals = list(goal_nodes)
                     if shoot_pt is not None and not goals:
                         tx_, ty_, tz_ = shoot_pt
@@ -4870,6 +4870,46 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                             can_reach[prev_] = True
                                             dq_k.append(prev_)
                                 stranded = np.nonzero(sim_wo['reach'] & live_full & ~can_reach)[0]
+                    if len(stranded) and touch_box is not None:
+                        # Only nodes reachable from info_player_start WITHOUT touching the trigger can be
+                        # stranded by skipping it (unavoidable full-corridor / drop-shaft triggers pass).
+                        (bx0, by0, bz0), (bx1, by1, bz1) = touch_box
+                        pmn = (bx0 - 16.0, by0 - 16.0, bz0 - 56.0)
+                        pmx = (bx1 + 16.0, by1 + 16.0, bz1)
+                        in_tbox = lambda p: (pmn[0] < p[0] < pmx[0]
+                                             and pmn[1] < p[1] < pmx[1]
+                                             and pmn[2] < p[2] < pmx[2])
+                        seen_ = np.zeros(N, bool)
+                        if not in_tbox(node_xyz[sp_start_node]):
+                            seen_[sp_start_node] = True
+                            dq_t = deque([sp_start_node])
+                            while dq_t:
+                                u_ = dq_t.popleft()
+                                pu = node_xyz[u_]
+                                edges_u = [
+                                    (v_, k_) for v_, _, k_ in adj[u_]
+                                    if v_ not in c_nodes_wo and (u_, v_) not in c_edges_wo
+                                ]
+                                ex_u = x_adj_wo.get(u_)
+                                if ex_u:
+                                    edges_u.extend((v_, k_) for v_, _, k_ in ex_u if v_ not in c_nodes_wo)
+                                for v_, k_ in edges_u:
+                                    if seen_[v_]:
+                                        continue
+                                    pv = node_xyz[v_]
+                                    if in_tbox(pv):
+                                        continue
+                                    if k_ != 'tele':
+                                        z_hi = max(pu[2], pv[2])
+                                        pu2 = (pu[0], pu[1], z_hi)
+                                        pm = (pv[0], pv[1], z_hi)
+                                        if ((pv[2] > pu[2] and _seg_aabb_intersects(pu, pu2, pmn, pmx))
+                                                or _seg_aabb_intersects(pu2, pm, pmn, pmx)
+                                                or (pv[2] < pu[2] and _seg_aabb_intersects(pm, pv, pmn, pmx))):
+                                            continue
+                                    seen_[v_] = True
+                                    dq_t.append(v_)
+                        stranded = np.array([n_ for n_ in stranded if seen_[int(n_)]], dtype=stranded.dtype)
                     if len(stranded):
                         sx_ = [node_xyz[int(n)][0] for n in stranded]
                         sy_ = [node_xyz[int(n)][1] for n in stranded]
@@ -4973,6 +5013,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     _check_drop_bypass_bsp(
                         sim_not, trig_nodes, f'{cl} #{eidx}',
                         shoot_pt=(tcx_, tcy_, tcz_) if hlth > 0 else None,
+                        touch_box=((box[0], box[1], box[2]), (box[3], box[4], box[5])) if hlth <= 0 else None,
                     )
             skill_sig_cache[sig] = (sim, msgs, nmsgs)
             for msg in msgs:
