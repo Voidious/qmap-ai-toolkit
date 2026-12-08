@@ -889,6 +889,13 @@ class TestQ2Renderer(unittest.TestCase):
         # Intensity=1 gives half of Q2PRO default intensity=2
         int1 = self._render_wall(bsp, preset='q2pro', intensity=1.0)
         np.testing.assert_allclose(int1[16, 16], raw[16, 16] / 2.0, atol=2)
+        # Unlit BSP38 (no light lump) still applies Q2PRO intensity on opaque faces (surf.c:562)
+        unlit_bsp = self.root / 'unlit.bsp'
+        write_bsp38(unlit_bsp, lighting=b'', light_offset=-1)
+        ub = render.BSP(unlit_bsp)
+        self.assertEqual(ub.lighting, 'BSP38 unlit')
+        np.testing.assert_array_equal(self._render_wall(ub, preset='q2pro')[16, 16], [200, 200, 200])
+        np.testing.assert_array_equal(self._render_wall(ub, preset='q2pro', intensity=1.0)[16, 16], [100, 100, 100])
         # Named ezquake preset works on Q2 and unknown presets raise ValueError
         ez = self._render_wall(bsp, preset='ezquake')
         self.assertGreater(ez[16, 16, 0], 0)

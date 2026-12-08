@@ -609,7 +609,7 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
                 surface_intensity = eff_intensity
             else:
                 shade = np.full(S.shape + (3,), 1.0 if not len(bsp.light) else 0.0)
-                surface_intensity = 1.0
+                surface_intensity = eff_intensity
             out = np.clip(col * shade * surface_intensity, 0, 255)
             idxs = None
         else:

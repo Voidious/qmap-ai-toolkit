@@ -233,10 +233,11 @@ defaults (`gl_modulate 1`, `gl_modulate_world 1`, `gl_brightness 0`, `intensity 
   `src/refresh/surf.c`, matching default `gl_shaders 1`) before bilinear luxel filtering;
   `--modulate` is then multiplied post-filter in the shader (`src/refresh/shader.c`), so
   bright areas keep brightening above `--modulate 1` rather than clamping early in the lightmap.
-- Ordinary lit faces multiply by `--intensity` (default `2`, matching Q2PRO's `intensity`
-  in `src/refresh/texture.c` and `src/refresh/shader.c`); `SURF_SKY` and `SURF_WARP`
-  faces render unlit without the intensity multiplier, except opaque surfaces with `lava`
-  in the texture name, which receive `--intensity` (`src/refresh/surf.c`).
+- Ordinary opaque faces (including unlit maps compiled without `light`) multiply by
+  `--intensity` (default `2`, matching Q2PRO's `intensity` in `src/refresh/texture.c` and
+  `src/refresh/shader.c`); `SURF_SKY` and `SURF_WARP` faces render unlit without the
+  intensity multiplier, except opaque surfaces with `lava` in the texture name, which
+  receive `--intensity` (`src/refresh/surf.c`).
 - `--gamma` (post-process display gamma, matching ezQuake `gl_gamma` rather than Q2PRO's
   texture-upload `vid_gamma`), `--contrast`, `--modulate`, `--intensity`, and the luminance
   contrast / floor-shadow diagnostics (`brightness_stats`) apply on top of the Q2PRO
