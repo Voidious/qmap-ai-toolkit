@@ -906,9 +906,10 @@ def _mover_direction(angle):
 
 def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', sym=True,
          targetname=None, low_trigger=False, spawnflags=0):
-    """Automatic func_plat, drawn raised, starting lowered; explicit height gives exact floor travel.
-    Carve its pit to z_low-thickness and shaft to at least z_high+64 first. Stock QW dwell is 3s.
-    Optional targetname wires a triggered lift; low_trigger=True sets PLAT_LOW_TRIGGER (1)."""
+    """Automatic func_plat, drawn raised, starting lowered when untargeted; explicit height gives
+    exact floor travel. Carve its pit to z_low-thickness and shaft to at least z_high+64 first.
+    Stock QW dwell is 3s. With `targetname`, Quake starts the plat raised and disabled until
+    triggered, then lowers it (plats.qc:225-233); low_trigger=True sets PLAT_LOW_TRIGGER (1)."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     assert all(math.isfinite(value) for value in (z_low, z_high, thickness, speed)), 'finite platform dimensions/speed required'
