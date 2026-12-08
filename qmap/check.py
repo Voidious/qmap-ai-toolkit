@@ -2236,19 +2236,20 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         if _emit_target(f'item_{iidx}', itgt, iktgt):
                             progressed = True
 
-                # Buttons (guard against pressing through a solid wall or closed door)
+                # Buttons (guard against pressing through a solid wall or closed door;
+                # in QuakeC, func_button with a targetname can still be touched/shot AND
+                # can also be fired remotely with no player nearby)
                 for midx, mr, mz0, mz1, mtname, mtgt, mktgt, mhealth, mwait, _msf, stance, _mlab in a_buttons:
-                    if mtname and mtname not in fired_targets:
-                        continue
                     bcx, bcy, bcz = 0.5 * (mr[0] + mr[2]), 0.5 * (mr[1] + mr[3]), 0.5 * (mz0 + mz1)
-                    reachable_btn = False
-                    for ci_, cj_, cz_ in (stance & reach_cur.keys()):
-                        px_, py_, pz_ = XMIN + ci_ * C + C / 2.0, YMIN + cj_ * C + C / 2.0, float(cz_) + 32.0
-                        if closed_raw and any(_seg_aabb_intersects((px_, py_, pz_), (bcx, bcy, bcz), bmin, bmax) for bmin, bmax in closed_raw):
-                            continue
-                        if _los_clear(px_, py_, pz_, bcx, bcy, bcz):
-                            reachable_btn = True
-                            break
+                    reachable_btn = bool(mtname and mtname in fired_targets)
+                    if not reachable_btn:
+                        for ci_, cj_, cz_ in (stance & reach_cur.keys()):
+                            px_, py_, pz_ = XMIN + ci_ * C + C / 2.0, YMIN + cj_ * C + C / 2.0, float(cz_) + 32.0
+                            if closed_raw and any(_seg_aabb_intersects((px_, py_, pz_), (bcx, bcy, bcz), bmin, bmax) for bmin, bmax in closed_raw):
+                                continue
+                            if _los_clear(px_, py_, pz_, bcx, bcy, bcz):
+                                reachable_btn = True
+                                break
                     if not reachable_btn and mhealth > 0 and reach_cur:
                         reachable_btn = _los_from_reach(reach_cur, bcx, bcy, bcz, closed_raw=closed_raw)
                     if reachable_btn and _emit_target(f'btn_{midx}', mtgt, mktgt, reusable=(mwait >= 0)):

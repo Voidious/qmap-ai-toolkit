@@ -4012,20 +4012,19 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             progressed = True
 
                 for eidx, box, tn, tg, kt, hlth, wait, _sf, stance in a_buttons:
-                    if tn and tn not in fired_targets:
-                        continue
                     bcx, bcy, bcz = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
-                    reachable_btn = False
-                    for n in stance:
-                        if not reach_cur[n]:
-                            continue
-                        rx, ry, rf = node_xyz[n]
-                        pz = rf + 32.0
-                        if closed_raw and any(_seg_aabb_intersects((rx, ry, pz), (bcx, bcy, bcz), bmin, bmax) for bmin, bmax in closed_raw):
-                            continue
-                        if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx, ry, pz, bcx, bcy, bcz):
-                            reachable_btn = True
-                            break
+                    reachable_btn = bool(tn and tn in fired_targets)
+                    if not reachable_btn:
+                        for n in stance:
+                            if not reach_cur[n]:
+                                continue
+                            rx, ry, rf = node_xyz[n]
+                            pz = rf + 32.0
+                            if closed_raw and any(_seg_aabb_intersects((rx, ry, pz), (bcx, bcy, bcz), bmin, bmax) for bmin, bmax in closed_raw):
+                                continue
+                            if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx, ry, pz, bcx, bcy, bcz):
+                                reachable_btn = True
+                                break
                     if not reachable_btn and hlth > 0 and np.any(reach_cur):
                         reachable_btn = _bsp_los_from_reach(reach_cur, bcx, bcy, bcz, closed_raw=closed_raw)
                     if reachable_btn and _emit_target(f'btn_{eidx}', tg, kt, reusable=(wait >= 0)):

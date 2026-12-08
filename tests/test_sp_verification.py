@@ -425,6 +425,34 @@ player_start(-128, 0, 0)
         self.assertGreater(len(res['env']['r0']), 0)
         self.assertEqual(res['item_problems'], [])
 
+    def test_sp_button_with_targetname_touchable_and_remotely_triggerable(self):
+        # 1) Button with targetname can still be touched directly by the player
+        layout_touch = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+button((-128, 112, -96, 128), 32, 64, angle=90, targetname='named_btn', target='gate1', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='gate1', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout_touch), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+
+        # 2) Button behind closed door can still be fired remotely via its targetname
+        layout_remote = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+trigger_once((-192, -64, -128, 64), 0, 128, target='remote_btn')
+button((192, 112, 224, 128), 32, 64, angle=90, targetname='remote_btn', target='gate1', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='gate1', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res2 = check.check_map(_build_sp_json(layout_remote), quiet=True, mode='sp')
+        self.assertEqual(res2['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -673,6 +701,59 @@ class TestVprofileSpVerification(unittest.TestCase):
             self.assertEqual(res_arena['teleporters'], 2)
             res_sp = vprofile.profile(str(p), mode='sp', map_json=False)
             self.assertEqual(res_sp['teleporters'], 1)
+
+    def test_bsp_sp_button_with_targetname_touchable_and_remote(self):
+        # 1) Button with targetname can still be touched directly
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'btn_tname.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 192.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_button', box=(160.0, 240.0, 32.0, 192.0, 256.0, 64.0),
+                         keys={'angle': '90', 'targetname': 'named_btn', 'target': 'gate1'}),
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'targetname': 'gate1', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
+
+        # 2) Button behind closed door can be fired remotely via targetname without a player nearby
+        with tempfile.TemporaryDirectory() as tmp:
+            p2 = pathlib.Path(tmp) / 'btn_remote.bsp'
+            _write_synthetic_sp_bsp(
+                p2,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 192.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_once', box=(160.0, 96.0, 0.0, 224.0, 160.0, 128.0),
+                         keys={'target': 'remote_btn'}),
+                    dict(classname='func_button', box=(416.0, 240.0, 32.0, 448.0, 256.0, 64.0),
+                         keys={'angle': '90', 'targetname': 'remote_btn', 'target': 'gate1'}),
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'targetname': 'gate1', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                ],
+            )
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            self.assertEqual(res2['_check']['sp_problems'], [])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
