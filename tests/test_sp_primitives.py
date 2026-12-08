@@ -326,6 +326,12 @@ trigger_relay(0, 0, 64, targetname='after_silver', message='Silver gate opened')
         with self.assertRaises(ValueError):
             ns['door']((0, -64, 16, 64), 0, 128, key='gold',
                        button={'rect': (-64, 0, -56, 32), 'z0': 16, 'z1': 48, 'angle': 0}, sym=False)
+        with self.assertRaises(ValueError):
+            ns['door']((0, -64, 16, 64), 0, 128, key='silver', targetname='bypass_lock', sym=False)
+        with self.assertRaises(ValueError):
+            ns['door']((0, -64, 16, 64), 0, 128, key='gold', health=10, sym=False)
+        with self.assertRaises(ValueError):
+            ns['door']((0, -64, 16, 64), 0, 128, spawnflags=16, targetname='bypass_raw', sym=False)
 
 
 class TestSecretDoorAndTriggers(unittest.TestCase):

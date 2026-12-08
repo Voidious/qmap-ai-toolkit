@@ -993,8 +993,13 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
         flags |= _DOOR_KEY_FLAGS[norm_key]
     if (flags & (DOOR_SILVER_KEY | DOOR_GOLD_KEY)) == (DOOR_SILVER_KEY | DOOR_GOLD_KEY):
         raise ValueError('func_door cannot require both Silver (16) and Gold (8) keys at once in Quake 1')
-    if (flags & (DOOR_SILVER_KEY | DOOR_GOLD_KEY)) and button is not None:
-        raise ValueError('key-locked door() cannot also take button= (in Quake, targeted door_use bypasses key checks)')
+    if flags & (DOOR_SILVER_KEY | DOOR_GOLD_KEY):
+        if button is not None:
+            raise ValueError('key-locked door() cannot also take button= (in Quake, targeted door_use bypasses key checks)')
+        if targetname is not None:
+            raise ValueError('key-locked door() cannot also take targetname= (in Quake, door_use bypasses key checks)')
+        if health > 0:
+            raise ValueError('key-locked door() cannot also take health > 0 (in Quake, door_killed/door_use bypasses key checks)')
     wiring = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
                           delay=delay, message=message)
     size = (rect[2] - rect[0], rect[3] - rect[1], z1 - z0)
