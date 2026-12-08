@@ -1121,7 +1121,7 @@ spawn(128, -128, 0, 180, 's2', sym=False)
         self.assertEqual(len(res_q1['pockets']), 1, f'Expected 1 blind pocket in Q1, got {res_q1["pockets"]}')
 
     def test_check_map_helpers_use_resolved_step_h_and_head_h(self):
-        """_neighbours_walk/neighbours/bfs inside check_map() honor GameSpec step_height and standing_height."""
+        """_neighbours_walk/_neighbours_swim/neighbours/bfs inside check_map() honor GameSpec step_height and standing_height."""
         c = 16
         xmin, xmax, ymin, ymax, bot, top = -320, 320, -192, 192, -128, 384
         nx, ny = (xmax - xmin) // c, (ymax - ymin) // c
@@ -1151,30 +1151,56 @@ spawn(128, -128, 0, 180, 's2', sym=False)
         res_custom_step = check.check_map(d_step, quiet=True, game=custom_step)
         self.assertEqual(res_custom_step['problems'], [])
 
-        # 2) 64u-tall middle corridor between s1 and s2 (rooms 160u tall): walkable at standing_height=56, blocked at 72
-        cols_head = [[[[bot, top, None]] for _ in range(ny)] for _ in range(nx)]
-        theme_head = [[None] * ny for _ in range(nx)]
-        for i in range((-256 - xmin) // c, (256 - xmin) // c):
-            x = xmin + i * c
-            cz = 64 if (-32 <= x < 32) else 160
-            for j in range((-128 - ymin) // c, (128 - ymin) // c):
-                cols_head[i][j] = [[bot, 0, None], [cz, top, None]]
-                theme_head[i][j] = 'room'
-        d_head = dict(
-            d_step,
-            cols=cols_head,
-            theme=theme_head,
-            spawns=[(-128, 0, 0, 0, 's1'), (128, 0, 0, 180, 's2')],
-        )
-        res_default_head = check.check_map(d_head, quiet=True, game=games.Q2)
-        self.assertEqual(res_default_head['problems'], [])
         custom_head = dataclasses.replace(
             games.Q2,
             standing_box=dataclasses.replace(games.Q2.standing_box, mins=(-16.0, -16.0, -24.0), maxs=(16.0, 16.0, 48.0)),
         )
         self.assertEqual(int(custom_head.standing_height), 72)
+
+        # 2) _neighbours_walk head_h: 16u step with 72u headroom on both sides (all cells stay in nodes for head_h=72,
+        # so only _neighbours_walk's step-up ceiling check distinguishes standing_height=56 vs 72)
+        cols_head = [[[[bot, top, None]] for _ in range(ny)] for _ in range(nx)]
+        theme_head = [[None] * ny for _ in range(nx)]
+        for i in range((-256 - xmin) // c, (256 - xmin) // c):
+            x = xmin + i * c
+            fz, cz = (0, 72) if x < 0 else (16, 88)
+            for j in range((-128 - ymin) // c, (128 - ymin) // c):
+                cols_head[i][j] = [[bot, fz, None], [cz, top, None]]
+                theme_head[i][j] = 'room'
+        d_head = dict(
+            d_step,
+            cols=cols_head,
+            theme=theme_head,
+            spawns=[(-128, 0, 0, 0, 's1'), (128, 0, 16, 180, 's2')],
+        )
+        res_default_head = check.check_map(d_head, quiet=True, game=games.Q2)
+        self.assertEqual(res_default_head['problems'], [])
         res_custom_head = check.check_map(d_head, quiet=True, game=custom_head)
-        self.assertTrue(any('cannot walk to' in p for p in res_custom_head['problems']))
+        self.assertTrue(any('from s1 cannot walk to' in p for p in res_custom_head['problems']))
+
+        # 3) _neighbours_swim head_h: 64u water swim-out (exceeds walk/jump) with >=72u headroom everywhere
+        # (water ceiling z=128 clears 64+56=120 for standing_height=56, but blocks 64+72=136 for standing_height=72)
+        cols_swim = [[[[bot, top, None]] for _ in range(ny)] for _ in range(nx)]
+        theme_swim = [[None] * ny for _ in range(nx)]
+        for i in range((-256 - xmin) // c, (256 - xmin) // c):
+            x = xmin + i * c
+            fz, cz = (0, 128) if x < 0 else (64, 136)
+            for j in range((-128 - ymin) // c, (128 - ymin) // c):
+                cols_swim[i][j] = [[bot, fz, None], [cz, top, None]]
+                theme_swim[i][j] = 'room'
+        d_swim = dict(
+            d_step,
+            cols=cols_swim,
+            theme=theme_swim,
+            spawns=[(-192, 0, 0, 0, 's1'), (128, 0, 64, 180, 's2')],
+            player_starts=[(-192, 0, 0, 0)],
+            liquids=[((-128, -128, 0, 128), 0, 96, 'bktex/water')],
+            liquid_contents={'bktex/water': 'WATER'},
+        )
+        res_default_swim = check.check_map(d_swim, quiet=True, game=games.Q2)
+        self.assertEqual(res_default_swim['problems'], [])
+        res_custom_swim = check.check_map(d_swim, quiet=True, game=custom_head)
+        self.assertTrue(any('from s1 cannot walk to' in p for p in res_custom_swim['problems']))
 
 
 if __name__ == '__main__':
