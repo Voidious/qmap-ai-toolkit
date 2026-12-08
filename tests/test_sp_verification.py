@@ -1,0 +1,717 @@
+"""Self-contained unit & regression tests for Quake 1 single-player verification & hull-2 checks:
+- qmap/check.py --mode sp:
+  - player_start & coop_spawns validation (and arena-mode player_start fallback when spawns empty)
+  - directed start -> trigger_changelevel progression with intentional one-way drops vs dead pits
+  - lock-and-key softlock detection (key behind own door, missing key, pre-key one-way drop)
+  - target/targetname, shootable/touch button through-door guard, trigger_counter, targeted plat,
+    and per-skill (256/512/1024) softlock detection
+  - hull-1 (32x32x56) & hull-2 (64x64x88) monster clearance, liquids, crucified zombie skip,
+    and same-skill vs disjoint-skill overlap checks
+  - secret-alcove exemptions from BLIND POCKETS (trigger_secret & func_door_secret)
+- qmap/vprofile.py --check --mode sp (numba-gated synthetic BSP29 with real hull-2 clipnodes):
+  - hull-2 (64x64x88) vs hull-1 (32x32x56) monster clearance, walk/fly/swim/boss, crucified skip
+  - directed progression, lock-and-key, targeted func_plat lifts, trigger_counter skill softlocks,
+    pre-key one-way drop softlocks, dead-pit traps, secret-alcove blind-pocket exemptions, and
+    standalone BSP wiring warnings
+- qmap/collide_cmp.py:
+  - expanded runtime_entities() inventory covering SP movers, triggers, monsters, path_corner, and keys
+
+Run from the repository root:
+    python3 -m unittest discover -s tests -v
+"""
+import importlib.util
+import io
+import pathlib
+import struct
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+QMAP_DIR = REPO_ROOT / 'qmap'
+TEMPLATE_DIR = REPO_ROOT / 'template'
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
+for _d in (str(QMAP_DIR), str(TESTS_DIR)):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+import check  # noqa: E402
+import collide_cmp  # noqa: E402
+from test_primitives import _build_and_dump  # noqa: E402
+from test_sp_primitives import _load_sp_template  # noqa: E402
+
+HAS_NUMBA = importlib.util.find_spec('numba') is not None
+if HAS_NUMBA:
+    import vprofile  # noqa: E402
+
+
+def _build_sp_json(layout_src, items_src='', *, mode='sp'):
+    with tempfile.TemporaryDirectory() as tmp:
+        ns = _load_sp_template(mode=mode, layout_src=layout_src, items_src=items_src)
+        _, _, data = _build_and_dump(ns, tmp)
+        return data
+
+
+def _write_synthetic_sp_bsp(
+    path,
+    *,
+    room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+    world_boxes=(),
+    water_boxes=(),
+    submodels=(),
+    point_ents=(),
+):
+    """Write a self-contained BSP29 with exact hull-0, hull-1 (32x32x56), and hull-2 (64x64x88)
+    clipnode trees plus arbitrary brush submodels (doors, secret doors, buttons, plats, triggers).
+
+    submodels: list of dicts with keys:
+      classname: entity classname (e.g. 'func_door', 'func_plat', 'trigger_changelevel')
+      box: (x0, y0, z0, x1, y1, z1) brush AABB
+      keys: optional dict of extra string/numeric entity key-value pairs
+    """
+    rx0, ry0, rz0, rx1, ry1, rz1 = room
+    planes = []
+
+    def add_plane(nx, ny, nz, d):
+        idx = len(planes)
+        ptype = 0 if abs(nx) == 1 else (1 if abs(ny) == 1 else (2 if abs(nz) == 1 else 3))
+        planes.append((float(nx), float(ny), float(nz), float(d), ptype))
+        return idx
+
+    nodes = []
+    clipnodes = []
+
+    def _box_bsp(boxes, is_hull0, expand_xy=0.0, expand_z_lo=0.0, expand_z_hi=0.0,
+                 outer_empty=True, leaf_for_box=None):
+        empty_leaf = -1
+        solid_leaf = -2
+
+        def add_node(p_idx, front, back):
+            arr = nodes if is_hull0 else clipnodes
+            idx = len(arr)
+            arr.append((p_idx, front, back))
+            return idx
+
+        def box_chain(box, inside_leaf, fallback_leaf):
+            x0, y0, z0, x1, y1, z1 = box
+            cur = inside_leaf
+            for (nx, ny, nz, d), inside_is_back in (
+                ((1, 0, 0, x1), True),
+                ((1, 0, 0, x0), False),
+                ((0, 1, 0, y1), True),
+                ((0, 1, 0, y0), False),
+                ((0, 0, 1, z1), True),
+                ((0, 0, 1, z0), False),
+            ):
+                p = add_plane(nx, ny, nz, d)
+                cur = add_node(p, fallback_leaf, cur) if inside_is_back else add_node(p, cur, fallback_leaf)
+            return cur
+
+        cur = empty_leaf
+        for entry in reversed(boxes):
+            if leaf_for_box is not None:
+                b, lf = entry
+            else:
+                b, lf = entry, solid_leaf
+            eb = (b[0] - expand_xy, b[1] - expand_xy, b[2] - expand_z_lo,
+                  b[3] + expand_xy, b[4] + expand_xy, b[5] + expand_z_hi)
+            cur = box_chain(eb, lf, cur)
+        if outer_empty:
+            return cur
+
+        ox0, oy0, oz0 = rx0 + expand_xy, ry0 + expand_xy, rz0 + expand_z_hi
+        ox1, oy1, oz1 = rx1 - expand_xy, ry1 - expand_xy, rz1 - expand_z_lo
+        if ox0 >= ox1 or oy0 >= oy1 or oz0 >= oz1:
+            return solid_leaf
+        for (nx, ny, nz, d), inside_is_back in (
+            ((1, 0, 0, ox1), True),
+            ((1, 0, 0, ox0), False),
+            ((0, 1, 0, oy1), True),
+            ((0, 1, 0, oy0), False),
+            ((0, 0, 1, oz1), True),
+            ((0, 0, 1, oz0), False),
+        ):
+            p = add_plane(nx, ny, nz, d)
+            cur = add_node(p, solid_leaf, cur) if inside_is_back else add_node(p, cur, solid_leaf)
+        return cur
+
+    # Leaf indices in LUMP_LEAFS: leaf 0 = EMPTY (-1), leaf 1 = SOLID (-2), leaf 2 = WATER (-3)
+    # In hull-0 BSP nodes, negative child c encodes leaf index (-1 - c):
+    #   c == -1 -> leaf 0 (EMPTY -1), c == -2 -> leaf 1 (SOLID -2), c == -3 -> leaf 2 (WATER -3).
+    h0_entries = [(b, -2) for b in world_boxes] + [(b, -3) for b in water_boxes]
+    w_h0 = _box_bsp(h0_entries, is_hull0=True, outer_empty=False, leaf_for_box=True)
+    w_h1 = _box_bsp(world_boxes, is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=False)
+    w_h2 = _box_bsp(world_boxes, is_hull0=False, expand_xy=32.0, expand_z_lo=64.0, expand_z_hi=24.0, outer_empty=False)
+
+    models = [
+        ((rx0, ry0, rz0), (rx1, ry1, rz1), (0.0, 0.0, 0.0), (w_h0, w_h1, w_h2, 0), 3, 0, 0),
+    ]
+    ents = ['{\n"classname" "worldspawn"\n"worldtype" "0"\n}\n']
+    for pe in point_ents:
+        lines = [f'"{k}" "{v}"' for k, v in pe.items()]
+        ents.append('{\n' + '\n'.join(lines) + '\n}\n')
+    for sm in submodels:
+        box = sm['box']
+        sh0 = _box_bsp([(box, -2)], is_hull0=True, outer_empty=True, leaf_for_box=True)
+        sh1 = _box_bsp([box], is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=True)
+        sh2 = _box_bsp([box], is_hull0=False, expand_xy=32.0, expand_z_lo=64.0, expand_z_hi=24.0, outer_empty=True)
+        mi = len(models)
+        models.append((
+            (float(box[0]), float(box[1]), float(box[2])),
+            (float(box[3]), float(box[4]), float(box[5])),
+            (0.0, 0.0, 0.0),
+            (sh0, sh1, sh2, 0),
+            0, 0, 0,
+        ))
+        kv = {'classname': sm['classname'], 'model': f'*{mi}'}
+        kv.update(sm.get('keys') or {})
+        lines = [f'"{k}" "{v}"' for k, v in kv.items()]
+        ents.append('{\n' + '\n'.join(lines) + '\n}\n')
+
+    lump_ents = ''.join(ents).encode('latin1') + b'\x00'
+    lump_planes = b''.join(struct.pack('<4fi', *p) for p in planes)
+    lump_miptex = struct.pack('<i', 0)
+    lump_nodes = b''.join(
+        struct.pack('<i2h6h2H', p, f, b, 0, 0, 0, 0, 0, 0, 0, 0)
+        for p, f, b in nodes
+    )
+    lump_clipnodes = b''.join(struct.pack('<i2h', p, f, b) for p, f, b in clipnodes)
+    lump_leafs = (
+        struct.pack('<2i6h2H4B', -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        + struct.pack('<2i6h2H4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        + struct.pack('<2i6h2H4B', -3, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    )
+    lump_models = b''.join(
+        struct.pack('<3f3f3f4i3i', *mn, *mx, *org, *hd, vl, ff, nf)
+        for mn, mx, org, hd, vl, ff, nf in models
+    )
+    lumps = [b''] * 15
+    lumps[0] = lump_ents
+    lumps[1] = lump_planes
+    lumps[2] = lump_miptex
+    lumps[5] = lump_nodes
+    lumps[9] = lump_clipnodes
+    lumps[10] = lump_leafs
+    lumps[14] = lump_models
+
+    header_size = 4 + 15 * 8
+    dir_entries = []
+    body = bytearray()
+    for lp in lumps:
+        off = header_size + len(body)
+        dir_entries.append((off, len(lp)))
+        body.extend(lp)
+        while len(body) % 4:
+            body.append(0)
+    header = struct.pack('<i', 29) + b''.join(struct.pack('<2i', o, sz) for o, sz in dir_entries)
+    pathlib.Path(path).write_bytes(header + bytes(body))
+
+
+class TestCheckSpVerification(unittest.TestCase):
+    def test_sp_valid_directed_progression_with_one_way_drop_keys_and_targeted_plat(self):
+        layout = """
+# Upper start room (z=128) -> one-way drop to mid room (z=0) with Silver key ->
+# Silver-locked door -> lower lift hall (z=0) with button -> targeted plat -> exit deck (z=128)
+carve((-512, -192, -256, 192), 128, 320, 'blue', sym=False)
+carve((-256, -192, 0, 192), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 160, 'blue', sym=False)
+carve((32, -192, 224, 192), 0, 320, 'red', sym=False)
+carve((128, -64, 224, 32), -16, 320, 'red', sym=False)
+carve((224, -192, 512, 192), 128, 320, 'red', sym=False)
+# Secret alcove with trigger_secret (dead-end deeper than opening)
+carve((-192, 192, -128, 384), 0, 160, 'blue', sym=False)
+
+player_start(-384, 0, 128, angle=0)
+coop_spawn(-384, 96, 128, angle=0)
+key('silver', -128, -96, 0)
+door((0, -64, 32, 64), 0, 160, angle=-1, key='silver', sym=False)
+button((40, 176, 88, 192), 32, 64, angle=90, target='exit_lift', sym=False)
+plat((128, -64, 224, 32), 0, 128, targetname='exit_lift', sym=False)
+trigger_secret((-192, 224, -128, 368), 0, 128)
+trigger_changelevel((416, -64, 496, 64), 128, 256, next_map='e1m2')
+monster('monster_army', -128, 64, 0, angle=180)
+monster('monster_shambler', 384, 96, 128, angle=180)
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertEqual(res['mode'], 'sp')
+        self.assertEqual(res['sp_problems'], [])
+        self.assertEqual(res['monster_problems'], [])
+        self.assertEqual(res['traps'], [])
+        self.assertEqual(res['pockets'], [])
+        self.assertEqual(res['item_problems'], [])
+        self.assertEqual(res['wiring_warnings'], [])
+
+    def test_sp_key_behind_own_locked_door_softlock(self):
+        layout = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+key('silver', 160, 0, 0)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        joined = '\n'.join(res['sp_problems'])
+        self.assertIn('silver-locked', joined)
+        self.assertIn('unreachable without opening it', joined)
+        self.assertIn('trigger_changelevel is unreachable', joined)
+
+    def test_sp_missing_key_and_button_behind_own_door_softlock(self):
+        layout = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+# Targeted door whose button sits right behind the closed door (within 48u, must NOT pass through door!)
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='gate1', sym=False)
+button((48, 32, 56, 64), 32, 64, angle=90, target='gate1', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        joined = '\n'.join(res['sp_problems'])
+        self.assertIn("targetname='gate1'", joined)
+        self.assertIn('trigger_changelevel is unreachable', joined)
+
+        layout_nokey = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='gold', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res2 = check.check_map(_build_sp_json(layout_nokey), quiet=True, mode='sp')
+        self.assertIn('no item_key2 active', '\n'.join(res2['sp_problems']))
+
+    def test_sp_trigger_counter_skill_specific_softlock(self):
+        layout = """
+carve((-384, -192, 0, 192), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -192, 384, 192), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+monster('monster_army', -128, -96, 0, target='arena_cnt')
+monster('monster_army', -128, 96, 0, not_easy=True, target='arena_cnt')
+trigger_counter(-64, 0, 64, count=2, targetname='arena_cnt', target='exit_gate')
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='exit_gate', sym=False)
+trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        joined = '\n'.join(res['sp_problems'])
+        self.assertIn('[easy]', joined)
+        self.assertIn('1/2 reachable activation', joined)
+        self.assertNotIn('[normal]', joined)
+        self.assertNotIn('[hard]', joined)
+
+    def test_sp_pre_key_one_way_drop_softlock(self):
+        layout = """
+# Upper start room (z=128) holds Silver key; open one-way drop into lower room (z=0)
+# with Silver-locked door to exit -> dropping before grabbing the key is a softlock!
+carve((-512, -192, -256, 192), 128, 320, 'blue', sym=False)
+carve((-256, -192, 0, 192), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 160, 'blue', sym=False)
+carve((32, -192, 320, 192), 0, 320, 'red', sym=False)
+player_start(-384, -96, 128)
+key('silver', -384, 96, 128)
+door((0, -64, 32, 64), 0, 160, angle=-1, key='silver', sym=False)
+trigger_changelevel((192, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertTrue(
+            any('one-way drop bypasses required silver key' in p for p in res['sp_problems']),
+            res['sp_problems'],
+        )
+
+    def test_sp_dead_pit_trap_flagged_while_progression_drop_allowed(self):
+        layout = """
+carve((-384, -192, -192, 192), 128, 320, 'blue', sym=False)
+carve((-192, -192, 256, 192), 0, 320, 'blue', sym=False)
+# Separate deep dead pit at z=-128 with no escape and no exit
+carve((-64, 192, 64, 320), -128, 192, 'red', sym=False)
+player_start(-288, 0, 128)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+        self.assertEqual(len(res['traps']), 1)
+        self.assertEqual(res['traps'][0][0][2], -128)
+
+    def test_sp_secret_alcove_exemptions_and_true_blind_pocket(self):
+        layout = """
+carve((-384, -192, 384, 192), 0, 256, 'blue', sym=False)
+# 1) Secret alcove marked by trigger_secret (64 wide x 192 deep)
+carve((-256, 192, -192, 384), 0, 160, 'blue', sym=False)
+trigger_secret((-256, 224, -192, 368), 0, 128)
+# 2) Secret alcove gated by func_door_secret (64 wide x 192 deep, no trigger_secret/item)
+carve((0, 192, 64, 384), 0, 160, 'blue', sym=False)
+secret_door((0, 192, 64, 208), 0, 128, angle=90, sym=False)
+# 3) True empty blind pocket (64 wide x 192 deep, no secret or item)
+carve((192, -384, 256, -192), 0, 160, 'red', sym=False)
+
+player_start(-288, 0, 0)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertEqual(len(res['pockets']), 1, res['pockets'])
+        pk = res['pockets'][0]
+        self.assertLess(pk['y1'], -128)  # only the empty south dead-end is flagged
+
+    def test_sp_monster_clearance_hull1_hull2_liquids_and_skill_overlaps(self):
+        layout = """
+carve((-512, -256, 512, 256), 0, 256, 'blue', sym=False)
+# Low ceiling alcove (72u tall: fits hull-1 56u, blocks hull-2 88u!)
+carve((-512, 256, -256, 448), 0, 72, 'blue', sym=False)
+# Water pool for Rotfish
+carve((256, 256, 448, 448), -96, 160, 'blue', sym=False)
+liquid((256, 256, 448, 448), -96, -16, '*water_bk', sym=False)
+# Lava pool for Chthon
+carve((0, 256, 192, 448), -96, 256, 'red', sym=False)
+liquid((0, 256, 192, 448), -96, -16, '*lava_bk', sym=False)
+
+player_start(-384, -128, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+
+# Valid placements:
+monster('monster_army', -384, 320, 0)                     # hull-1 fits in 72u alcove
+monster('monster_ogre', -128, 0, 0)                       # hull-2 clear in main room
+monster('monster_wizard', 128, 0, 128)                    # fly monster in mid-air
+monster('monster_fish', 352, 352, -80)                    # swim monster in *water*
+monster('monster_zombie', -512, 0, 48, crucified=True)    # crucified zombie embedded in wall -> skipped
+monster('monster_boss', 96, 352, -64, targetname='boss1') # Chthon in lava -> exempt from lava/floor
+trigger_once((-256, -64, -192, 64), 0, 128, target='boss1')
+# Disjoint-skill monster swap at same spot (Easy vs Hard) -> valid!
+monster('monster_knight', 256, -128, 0, skills=('easy',))
+monster('monster_hell_knight', 256, -128, 0, skills=('hard',))
+
+# Invalid placements:
+monster('monster_shambler', -488, 128, 0)                 # 24u from west wall: clear in hull-1, clips hull-2!
+monster('monster_dog', -320, 320, 0)                      # hull-2 (88u tall) under 72u ceiling!
+monster('monster_fish', 0, -128, 0)                       # swim monster in dry air!
+monster('monster_army', 128, -128, 0)                     # overlaps next grunt on shared skill!
+monster('monster_army', 144, -128, 0)
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        mp = '\n'.join(res['monster_problems'])
+        self.assertIn('monster_shambler', mp)
+        self.assertIn('hull-2', mp)
+        self.assertIn('monster_dog', mp)
+        self.assertIn('swim monster not in *water*', mp)
+        self.assertIn('monsters overlap on shared skill', mp)
+        # Valid ones must NOT appear in monster_problems
+        self.assertNotIn('monster_ogre', mp)
+        self.assertNotIn('monster_wizard', mp)
+        self.assertNotIn('monster_zombie', mp)
+        self.assertNotIn('monster_boss', mp)
+        self.assertNotIn('monster_knight', mp)
+        self.assertNotIn('monster_hell_knight', mp)
+
+    def test_arena_mode_fallback_seeds_player_start_when_spawns_empty(self):
+        layout = """
+carve((-256, -256, 256, 256), 0, 192, 'blue', sym=False)
+player_start(-128, 0, 0)
+"""
+        items_src = "item('item_health', 128, 0, 0, sym=False)\n"
+        data = _build_sp_json(layout, items_src=items_src, mode='arena')
+        res = check.check_map(data, quiet=True, mode='arena')
+        self.assertGreater(len(res['env']['r0']), 0)
+        self.assertEqual(res['item_problems'], [])
+
+
+@unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
+class TestVprofileSpVerification(unittest.TestCase):
+    def test_bsp_hull2_monster_clearance_and_liquids(self):
+        # Room x=0..512, y=0..512, z=0..256; low overhang box at x=256..512, y=256..512, z=72..256 (72u headroom)
+        # Water pool box at x=320..448, y=64..192, z=0..96
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'sp_hull2.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 512.0, 512.0, 256.0),
+                world_boxes=[(256.0, 256.0, 72.0, 512.0, 512.0, 256.0)],
+                water_boxes=[(320.0, 64.0, 0.0, 448.0, 192.0, 96.0)],
+                submodels=[
+                    dict(classname='trigger_changelevel', box=(128.0, 400.0, 0.0, 192.0, 464.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '128 128 24'},
+                    # Valid hull-1 under 72u ceiling (fits 56u hull-1)
+                    {'classname': 'monster_army', 'origin': '352 384 24'},
+                    # Valid hull-2 in open 256u room
+                    {'classname': 'monster_ogre', 'origin': '192 256 24'},
+                    # Valid fly monster in mid-air
+                    {'classname': 'monster_wizard', 'origin': '192 128 160'},
+                    # Valid swim monster in water
+                    {'classname': 'monster_fish', 'origin': '384 128 48'},
+                    # Crucified zombie embedded at x=4 (must be skipped!)
+                    {'classname': 'monster_zombie', 'origin': '4 256 64', 'spawnflags': '1'},
+                    # Disjoint-skill pair at same coords (valid)
+                    {'classname': 'monster_knight', 'origin': '128 320 24', 'spawnflags': '1536'},
+                    {'classname': 'monster_hell_knight', 'origin': '128 320 24', 'spawnflags': '768'},
+                    # INVALID: hull-2 Shambler at x=24 (clear in hull-1 x>=16, STUCK in hull-2 x<32!)
+                    {'classname': 'monster_shambler', 'origin': '24 128 24'},
+                    # INVALID: hull-2 Dog under 72u overhang (clear in hull-1 56u, STUCK in hull-2 88u!)
+                    {'classname': 'monster_dog', 'origin': '416 384 24'},
+                    # INVALID: swim monster in dry air
+                    {'classname': 'monster_fish', 'origin': '128 224 48'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            chk = res['_check']
+            self.assertEqual(chk['sp_problems'], [])
+            bad_classes = {m['classname']: '; '.join(m['reasons']) for m in chk['monsters_clipped']}
+            self.assertIn('monster_shambler', bad_classes)
+            self.assertIn('hull-2', bad_classes['monster_shambler'])
+            self.assertIn('monster_dog', bad_classes)
+            self.assertIn('hull-2', bad_classes['monster_dog'])
+            self.assertIn('monster_fish', bad_classes)
+            self.assertIn('not in water', bad_classes['monster_fish'])
+            self.assertNotIn('monster_army', bad_classes)
+            self.assertNotIn('monster_ogre', bad_classes)
+            self.assertNotIn('monster_wizard', bad_classes)
+            self.assertNotIn('monster_zombie', bad_classes)
+            self.assertNotIn('monster_knight', bad_classes)
+            self.assertNotIn('monster_hell_knight', bad_classes)
+
+    def test_bsp_sp_progression_lock_and_key_targeted_plat_and_one_way_drop(self):
+        # Layout (x=0..896, y=0..384, z=0..320):
+        # - Start ledge x=0..192, z=128 (solid pedestal z=0..128) -> one-way drop to x=192..384, z=0 (Silver key)
+        # - Dividing wall at x=384..416 with doorway y=128..256 sealed by Silver-locked func_door
+        # - Lift hall x=416..640, z=0 with button triggering func_plat (x=544..640, y=128..256, z=0->128)
+        # - Upper exit deck x=640..896, z=128 (solid pedestal z=0..128) with trigger_changelevel
+        # - Dead-end secret alcove along south wall behind func_door_secret (no items/triggers)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'sp_prog.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 896.0, 384.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 192.0, 384.0, 128.0),      # upper start deck (one-way drop)
+                    (384.0, 0.0, 0.0, 416.0, 128.0, 320.0),    # south half of divider wall
+                    (384.0, 256.0, 0.0, 416.0, 384.0, 320.0),  # north half of divider wall
+                    (640.0, 0.0, 0.0, 896.0, 384.0, 128.0),    # upper exit deck
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(384.0, 128.0, 0.0, 416.0, 256.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_button', box=(416.0, 64.0, 32.0, 424.0, 96.0, 64.0),
+                         keys={'angle': '180', 'target': 'exit_lift'}),
+                    dict(classname='func_plat', box=(544.0, 128.0, 112.0, 640.0, 256.0, 128.0),
+                         keys={'height': '128', 'speed': '150', 'targetname': 'exit_lift'}),
+                    dict(classname='trigger_changelevel', box=(768.0, 128.0, 128.0, 864.0, 256.0, 256.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 152'},
+                    {'classname': 'info_player_coop', 'origin': '96 96 152'},
+                    {'classname': 'item_key1', 'origin': '288 192 32'},
+                    {'classname': 'monster_ogre', 'origin': '720 192 152'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            chk = res['_check']
+            self.assertEqual(chk['sp_problems'], [])
+            self.assertEqual(chk['sp_wiring_warnings'], [])
+            self.assertEqual(chk['monsters_clipped'], [])
+            self.assertEqual(chk['trapped'], [])
+            self.assertEqual(chk['pockets'], [])
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                vprofile.check_report(res)
+            self.assertIn('SP progression & lock-and-key checks clear', buf.getvalue())
+
+    def test_bsp_sp_softlocks_key_behind_door_skill_counter_and_pre_key_drop(self):
+        # 1) Key behind its own Silver door -> softlock
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'softlock_key.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 192.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                    {'classname': 'item_key1', 'origin': '448 128 32'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            joined = '\n'.join(res['_check']['sp_problems'])
+            self.assertIn('silver-locked', joined)
+            self.assertIn('trigger_changelevel is unreachable', joined)
+            self.assertIn(('item_key1', (448, 128, 32), False), res['_check']['items_unreached'])
+
+        # 2) Skill-specific trigger_counter softlock (1 of 2 grunts has not_easy=256)
+        with tempfile.TemporaryDirectory() as tmp:
+            p2 = pathlib.Path(tmp) / 'softlock_skill.bsp'
+            _write_synthetic_sp_bsp(
+                p2,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 192.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'targetname': 'exit_gate', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                    {'classname': 'monster_army', 'origin': '192 64 24', 'target': 'cnt1'},
+                    {'classname': 'monster_army', 'origin': '192 192 24', 'spawnflags': '256', 'target': 'cnt1'},
+                    {'classname': 'trigger_counter', 'origin': '160 128 64',
+                     'targetname': 'cnt1', 'target': 'exit_gate', 'count': '2'},
+                ],
+            )
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            joined2 = '\n'.join(res2['_check']['sp_problems'])
+            self.assertIn('[easy]', joined2)
+            self.assertIn('1/2 reachable activation', joined2)
+            self.assertNotIn('[normal]', joined2)
+
+        # 3) Pre-key one-way drop softlock
+        with tempfile.TemporaryDirectory() as tmp:
+            p3 = pathlib.Path(tmp) / 'softlock_drop.bsp'
+            _write_synthetic_sp_bsp(
+                p3,
+                room=(0.0, 0.0, 0.0, 768.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 224.0, 256.0, 128.0),      # upper start + Silver key deck
+                    (448.0, 0.0, 0.0, 480.0, 64.0, 320.0),
+                    (448.0, 192.0, 0.0, 480.0, 256.0, 320.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(448.0, 64.0, 0.0, 480.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(640.0, 64.0, 0.0, 736.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 64 152'},
+                    {'classname': 'item_key1', 'origin': '96 192 160'},
+                ],
+            )
+            res3 = vprofile.profile(str(p3), mode='sp', map_json=False)
+            self.assertTrue(
+                any('one-way drop bypasses required silver key' in s for s in res3['_check']['sp_problems']),
+                res3['_check']['sp_problems'],
+            )
+
+    def test_bsp_sp_wiring_warnings_and_secret_alcove_exemption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'sp_wiring_secret.bsp'
+            # Main room x=0..512, y=0..256 + deep secret alcove x=64..128, y=256..480 (64 wide x 224 deep)
+            # bounded by solid wings x=0..64, y=256..480 and x=128..512, y=256..480
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 512.0, 480.0, 256.0),
+                world_boxes=[
+                    (0.0, 256.0, 0.0, 64.0, 480.0, 256.0),
+                    (128.0, 256.0, 0.0, 512.0, 480.0, 256.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_secret', box=(64.0, 320.0, 0.0, 128.0, 448.0, 128.0)),
+                    dict(classname='trigger_hurt', box=(256.0, 160.0, 0.0, 320.0, 224.0, 64.0),
+                         keys={'targetname': 'lava_hurt', 'dmg': '20'}),
+                    dict(classname='trigger_once', box=(192.0, 64.0, 0.0, 256.0, 128.0, 128.0),
+                         keys={'target': 'lava_hurt'}),
+                    dict(classname='trigger_changelevel', box=(416.0, 64.0, 0.0, 480.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                    {'classname': 'trigger_relay', 'origin': '160 128 64', 'targetname': 'orphan_tn', 'target': 'missing_tgt'},
+                    {'classname': 'monster_boss', 'origin': '352 128 24'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            chk = res['_check']
+            self.assertEqual(chk['pockets'], [])  # secret alcove exempted by trigger_secret!
+            warns = '\n'.join(chk['sp_wiring_warnings'])
+            self.assertIn("dangling target 'missing_tgt'", warns)
+            self.assertIn("target 'lava_hurt' only hits entity with no .use handler", warns)
+            self.assertIn("unreferenced targetname 'orphan_tn'", warns)
+            self.assertIn('monster_boss has no targetname', warns)
+
+
+class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
+    def test_runtime_inventory_covers_sp_movers_triggers_monsters_and_keys(self):
+        layout = """
+carve((-512, -256, 512, 256), 0, 256, 'blue', sym=False)
+player_start(-384, 0, 0)
+key('silver', -256, 0, 0)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+secret_door((-128, 240, -64, 256), 0, 128, angle=90, sym=False)
+button((64, 240, 96, 256), 32, 64, angle=90, target='rel1', sym=False)
+trigger_once((-192, -64, -128, 64), 0, 128, target='rel1')
+trigger_relay(0, 0, 64, targetname='rel1', target='cnt1')
+trigger_counter(32, 0, 64, count=2, targetname='cnt1', killtarget='hurt1')
+trigger_secret((-128, 176, -64, 224), 0, 128)
+trigger_hurt((192, -192, 256, -128), 0, 64, dmg=15, targetname='hurt1')
+trigger_changelevel((384, -64, 448, 64), 0, 128, next_map='e1m2')
+monster('monster_ogre', 256, 0, 0, ambush=True)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ns = _load_sp_template(mode='sp', layout_src=layout)
+            first, _, _ = _build_and_dump(ns, tmp, 'sp_first')
+            inv = collide_cmp.runtime_entities(first)
+            classes = {rec[0] for rec in inv}
+            expected = {
+                'func_door', 'func_door_secret', 'func_button',
+                'trigger_once', 'trigger_relay', 'trigger_counter',
+                'trigger_secret', 'trigger_hurt', 'trigger_changelevel',
+                'monster_ogre', 'item_key1',
+            }
+            self.assertTrue(expected.issubset(classes), f'missing: {expected - classes}')
+            self.assertNotIn('info_player_start', classes)
+
+            # Ordinary retexturing of SP brush movers/triggers leaves inventory identical
+            retex = pathlib.Path(tmp) / 'sp_retex.map'
+            retex.write_text(first.read_text().replace('bk_trim', 'bk_base'))
+            self.assertEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(retex))
+
+            # Changing monster ambush/skill flag or trigger_changelevel map surfaces RUNTIME DECLARATIONS CHANGED
+            altered = pathlib.Path(tmp) / 'sp_altered.map'
+            altered.write_text(first.read_text().replace('"map" "e1m2"', '"map" "e1m3"'))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                collide_cmp.report_runtime(first, altered)
+            self.assertIn('RUNTIME DECLARATIONS CHANGED: +1/-1', buf.getvalue())
+            self.assertIn('trigger_changelevel +1/-1', buf.getvalue())
+
+    def test_runtime_inventory_tracks_func_wall_and_excludes_func_illusionary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = pathlib.Path(tmp) / 'a.map'
+            b = pathlib.Path(tmp) / 'b.map'
+            base = (
+                '{\n"classname" "worldspawn"\n}\n'
+                '{\n"classname" "info_player_start"\n"origin" "0 0 24"\n}\n'
+            )
+            a.write_text(base + '{\n"classname" "func_illusionary"\n}\n')
+            b.write_text(base + '{\n"classname" "func_wall"\n"targetname" "w1"\n}\n'
+                         '{\n"classname" "path_corner"\n"targetname" "p1"\n}\n')
+            self.assertEqual(len(collide_cmp.runtime_entities(a)), 0)
+            classes_b = {rec[0] for rec in collide_cmp.runtime_entities(b)}
+            self.assertEqual(classes_b, {'func_wall', 'path_corner'})
+
+
+if __name__ == '__main__':
+    unittest.main()
