@@ -2574,7 +2574,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if gkey is None:
                         continue
                     members = door_groups[gid]
-                    if any(m[8] or (m[6] and m[6] in killed_targets) for m in members):
+                    if (group_tnames[gid] & fired_targets) or any(m[8] or (m[6] and m[6] in killed_targets) for m in members):
                         continue
                     nonfree_key_groups[gkey].add(gid)
                 prev_open_cnt = len(open_doors)
@@ -2590,9 +2590,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if not is_open:
                         if gkey is not None:
                             members = door_groups[gid]
-                            free_open = any(m[8] or (m[6] and m[6] in killed_targets) for m in members)
+                            # QuakeC door_use() opens a key door without checking/consuming a key
+                            # whenever its targetname is fired.
+                            trig_open = bool(gtn & fired_targets)
+                            free_open = trig_open or any(m[8] or (m[6] and m[6] in killed_targets) for m in members)
                             if free_open:
                                 is_open = True
+                                if trig_open:
+                                    is_act = True
                             elif gid in open_key_groups[gkey]:
                                 is_open = True
                                 is_act = True
@@ -2805,13 +2810,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     hit_ex = _trigger_fall_nodes(_trr, _tz0, _tz1, reach_cur, neigh_cur, closed_raw=closed_raw)
                 exit_reached.update(hit_ex)
 
-            # Final count of non-free key-locked door groups per color (excluding start_open / killed)
+            # Final count of non-free key-locked door groups per color (excluding start_open / killed / triggered)
             final_key_groups = {'silver': set(), 'gold': set()}
             for gid, gkey in group_key_req.items():
                 if gkey is None:
                     continue
                 members = door_groups[gid]
-                if any(m[8] or (m[6] and m[6] in killed_targets) for m in members):
+                if (group_tnames[gid] & fired_targets) or any(m[8] or (m[6] and m[6] in killed_targets) for m in members):
                     continue
                 final_key_groups[gkey].add(gid)
 

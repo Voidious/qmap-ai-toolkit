@@ -4535,7 +4535,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if gkey is None:
                         continue
                     members = door_groups[gid]
-                    if any(m[6] or (m[4] and m[4] in killed_targets) for m in members):
+                    if (group_tnames[gid] & fired_targets) or any(m[6] or (m[4] and m[4] in killed_targets) for m in members):
                         continue
                     nonfree_key_groups[gkey].add(gid)
                 prev_open_cnt = len(open_doors)
@@ -4551,9 +4551,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if not is_open:
                         if gkey is not None:
                             members = door_groups[gid]
-                            free_open = any(m[6] or (m[4] and m[4] in killed_targets) for m in members)
+                            # QuakeC door_use() opens a key door without checking/consuming a key
+                            # whenever its targetname is fired.
+                            trig_open = bool(gtn & fired_targets)
+                            free_open = trig_open or any(m[6] or (m[4] and m[4] in killed_targets) for m in members)
                             if free_open:
                                 is_open = True
+                                if trig_open:
+                                    is_act = True
                             elif gid in open_key_groups[gkey]:
                                 is_open = True
                                 is_act = True
@@ -4764,7 +4769,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if gkey is None:
                     continue
                 members = door_groups[gid]
-                if any(m[6] or (m[4] and m[4] in killed_targets) for m in members):
+                if (group_tnames[gid] & fired_targets) or any(m[6] or (m[4] and m[4] in killed_targets) for m in members):
                     continue
                 final_key_groups[gkey].add(gid)
 

@@ -827,6 +827,24 @@ trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
         )
         self.assertEqual(res_ok['sp_problems'], [])
 
+    def test_sp_key_door_opened_by_trigger_does_not_require_key(self):
+        layout = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+trigger_once((-160, -64, -96, 64), 0, 128, target='gate')
+trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        # External maps can set both key spawnflag and targetname; firing targetname opens it without a key
+        for mv in data['movers']:
+            if mv.get('classname') == 'func_door':
+                mv.setdefault('keys', {})['targetname'] = 'gate'
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1621,6 +1639,30 @@ class TestVprofileSpVerification(unittest.TestCase):
                 point_ents=pts,
             )
             self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+    def test_bsp_sp_key_door_opened_by_trigger_does_not_require_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'trig_key_door.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                world_boxes=[
+                    (320.0, 0.0, 0.0, 352.0, 192.0, 256.0),
+                    (320.0, 320.0, 0.0, 352.0, 512.0, 256.0),
+                    (320.0, 192.0, 128.0, 352.0, 320.0, 256.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(320.0, 192.0, 0.0, 352.0, 320.0, 128.0),
+                         keys={'spawnflags': '16', 'targetname': 'gate', 'angle': '-1'}),
+                    dict(classname='trigger_once', box=(160.0, 192.0, 0.0, 224.0, 320.0, 128.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='trigger_changelevel', box=(800.0, 192.0, 0.0, 928.0, 320.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 24'},
+                ],
+            )
+            self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
