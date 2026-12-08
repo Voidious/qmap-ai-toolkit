@@ -1716,7 +1716,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         check_spawns = [(ps_[0], ps_[1], ps_[2], ps_[3] if len(ps_) > 3 else 0, 'player_start')]
     problems = list(liq_name_warnings)
     snodes = []
-    for x, y, z, ang, lab in (check_spawns if mode != 'sp' else ()):
+    for x, y, z, ang, lab in check_spawns:
         i, j = int((x - XMIN) // C), int((y - YMIN) // C)
         ok = True
         in_hazard = False
@@ -3174,7 +3174,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             if cls.startswith('weapon_') or lab in ('RA', 'YA', 'MH', 'QUAD'):
                 i, j = int((x - XMIN) // C), int((y - YMIN) // C)
                 groups.setdefault(lab, []).append((i, j, z))
-        if snodes and spawns:
+        if snodes and spawns and mode != 'sp':
             out('walk distance from each spawn to nearest (units, jumps allowed):')
             hdr = sorted(groups)
             out('   %-12s' % 'spawn' + ''.join('%6s' % h for h in hdr))

@@ -682,6 +682,20 @@ trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
         self.assertIn("targetname='hard_closet'", notes)
         self.assertNotIn('softlock:', notes)
 
+    def test_sp_mode_still_checks_deathmatch_spawn_clearance(self):
+        layout = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+fill((-32, -32, 32, 32), 0, 64, 'crate', sym=False)
+player_start(-192, 0, 0)
+spawn(0, 0, 0, 0, 'dm_crate', sym=False)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertTrue(
+            any('spawn dm_crate' in p and 'lacks floor/clearance' in p for p in res['problems']),
+            res['problems'],
+        )
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
