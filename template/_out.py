@@ -193,6 +193,7 @@ def wiring_warnings():
     referenced = set()
     refs_by_ent = []
     defs_by_ent = []
+    out = []
     no_use_classes = {'trigger_hurt', 'trigger_changelevel'}
 
     def record(label, cls, keys):
@@ -213,7 +214,12 @@ def wiring_warnings():
     for idx, trig in enumerate(TRIGGERS if 'TRIGGERS' in globals() else ()):
         record(f"{trig['classname']} #{idx}", trig['classname'], trig.get('keys', {}))
     for idx, mon in enumerate(MONSTERS if 'MONSTERS' in globals() else ()):
-        record(f"{mon['classname']} #{idx}", mon['classname'], mon.get('keys', {}))
+        mkeys = mon.get('keys', {})
+        record(f"{mon['classname']} #{idx}", mon['classname'], mkeys)
+        if mon['classname'] == 'monster_boss' and not mkeys.get('targetname'):
+            out.append(
+                f"warning: monster_boss #{idx} has no targetname (boss_awake only runs when triggered in vanilla Quake)"
+            )
     item_meta = ITEM_META if 'ITEM_META' in globals() else {}
     item_list = items if 'items' in globals() else ()
     for idx, meta in item_meta.items():
@@ -234,7 +240,6 @@ def wiring_warnings():
             defined_usable.add(f'race_r{ridx}_n{k}')
             referenced.add(f'race_r{ridx}_n{k}')
 
-    out = []
     for label, field, tgt in refs_by_ent:
         if tgt not in defined:
             out.append(f"warning: {label} has dangling {field}={tgt!r} (no entity defines targetname={tgt!r})")
