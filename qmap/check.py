@@ -2334,6 +2334,52 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
             return _fn
 
+        def _trigger_fall_nodes(trr, tz0, tz1, reach_nodes, cur_neigh, closed_raw=()):
+            """Return reachable nodes from which stepping/jumping/falling touches a mid-air trigger box."""
+            bx0_, by0_, bx1_, by1_ = float(trr[0]), float(trr[1]), float(trr[2]), float(trr[3])
+            pmin = (bx0_ - 16.0, by0_ - 16.0, float(tz0) - HEAD)
+            pmax = (bx1_ + 16.0, by1_ + 16.0, float(tz1))
+            hits = set()
+            for u_ in reach_nodes:
+                ux_ = XMIN + u_[0] * C + C / 2.0
+                uy_ = YMIN + u_[1] * C + C / 2.0
+                uz_ = float(u_[2])
+                if uz_ < tz0 - HEAD - 40.0:
+                    continue
+                if not (bx0_ - 144.0 <= ux_ <= bx1_ + 144.0 and by0_ - 144.0 <= uy_ <= by1_ + 144.0):
+                    continue
+                # Jump-up touch directly beneath trigger
+                if pmin[0] <= ux_ <= pmax[0] and pmin[1] <= uy_ <= pmax[1] and uz_ < tz1:
+                    if _clear_band(u_[0], u_[1], uz_, min(tz0 + 1.0, uz_ + HEAD + 40.0)):
+                        if not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (ux_, uy_, min(tz0 + 1.0, uz_ + 40.0 + 28.0)), b0, b1) for b0, b1 in closed_raw)):
+                            hits.add(u_)
+                            continue
+                # Swept drop / gap edge from u_ passing through trigger box
+                hit_e = False
+                for v_ in cur_neigh(u_, 40):
+                    vx_ = XMIN + v_[0] * C + C / 2.0
+                    vy_ = YMIN + v_[1] * C + C / 2.0
+                    vz_ = float(v_[2])
+                    if (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
+                            or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmin, pmax)):
+                        hits.add(u_)
+                        hit_e = True
+                        break
+                if hit_e:
+                    continue
+                # Open-pit fall-in (e.g. trigger suspended over lava/void with no bottom floor node)
+                if uz_ >= tz0 - HEAD:
+                    tx_ = min(max(ux_, bx0_ + 1.0), bx1_ - 1.0) if (bx1_ - bx0_) > 2.0 else 0.5 * (bx0_ + bx1_)
+                    ty_ = min(max(uy_, by0_ + 1.0), by1_ - 1.0) if (by1_ - by0_) > 2.0 else 0.5 * (by0_ + by1_)
+                    if math.hypot(tx_ - ux_, ty_ - uy_) <= 128.0:
+                        z_ent = min(uz_, tz1 - 1.0)
+                        if (not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (tx_, ty_, uz_ + 28.0), b0, b1) for b0, b1 in closed_raw)
+                                                 or any(_seg_aabb_intersects((tx_, ty_, uz_ + 28.0), (tx_, ty_, z_ent + 28.0), b0, b1) for b0, b1 in closed_raw)))
+                                and _los_clear(ux_, uy_, uz_ + 28.0, tx_, ty_, uz_ + 28.0)
+                                and _los_clear(tx_, ty_, uz_ + 28.0, tx_, ty_, z_ent + 28.0)):
+                            hits.add(u_)
+            return hits
+
         def _los_from_reach(reach_nodes, tx, ty, tz, closed_raw=()):
             # Stratified sampling across distance bands (0..2048u) and azimuth sectors so
             # shootable buttons/triggers in high niches aren't occluded by only testing cells underneath.
@@ -2660,12 +2706,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         if _emit_target(f'btn_{midx}', mtgt, mktgt, reusable=(mwait >= 0)):
                             progressed = True
 
-                # Brush triggers
+                # Brush triggers (standing inside, falling/jumping through mid-air, or shootable)
                 for tidx, tcls, trr, tz0, tz1, ttname, ttgt, tktgt, notouch, thealth, reusable, _tsf, tcells, _tlab in a_btrigs:
                     remote_t = bool(ttname and ttname in fired_targets)
                     fired_t = remote_t
                     if not fired_t and not notouch:
                         if tcells & reach_cur.keys():
+                            fired_t = True
+                        elif reach_cur and _trigger_fall_nodes(trr, tz0, tz1, reach_cur, neigh_cur, closed_raw=closed_raw):
                             fired_t = True
                         elif thealth > 0 and reach_cur:
                             fired_t = _los_from_reach(
@@ -2742,7 +2790,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
             exit_reached = set()
             for _tidx, _trr, _tz0, _tz1, _tsf, tcells, _tlab in a_exits:
-                exit_reached.update(tcells & reach_cur.keys())
+                hit_ex = tcells & reach_cur.keys()
+                if not hit_ex and reach_cur:
+                    hit_ex = _trigger_fall_nodes(_trr, _tz0, _tz1, reach_cur, neigh_cur, closed_raw=closed_raw)
+                exit_reached.update(hit_ex)
 
             # Final count of non-free key-locked door groups per color (excluding start_open / killed)
             final_key_groups = {'silver': set(), 'gold': set()}
@@ -2934,7 +2985,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if sim_not['exit_reached']:
                         continue
                     tcx_, tcy_, tcz_ = 0.5 * (trr[0] + trr[2]), 0.5 * (trr[1] + trr[3]), 0.5 * (tz0 + tz1)
-                    trig_cells = tcells & sim_not['reach'].keys()
+                    trig_cells = (tcells & sim_not['reach'].keys()) or _trigger_fall_nodes(
+                        trr, tz0, tz1, sim_not['reach'], sim_not['neigh'], closed_raw=sim_not['closed_raw']
+                    )
                     _check_drop_bypass(
                         sim_not, trig_cells, tlabel,
                         shoot_pt=(tcx_, tcy_, tcz_) if thealth > 0 else None,

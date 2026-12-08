@@ -634,6 +634,22 @@ trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
         res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
         self.assertEqual(res['sp_problems'], [])
 
+    def test_sp_midair_trigger_in_drop_shaft_fires(self):
+        # Upper start ledge (z=256) drops into lower room (z=0); mid-air trigger_once at z=96..128
+        # spans the drop shaft with no floor inside it, opening the exit door below.
+        layout = """
+carve((-384, -128, -192, 128), 256, 384, 'blue', sym=False)
+carve((-192, -128, 0, 128), 0, 384, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 320, 128), 0, 192, 'red', sym=False)
+player_start(-288, 0, 256)
+trigger_once((-192, -128, -128, 128), 96, 128, target='shaft_gate')
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='shaft_gate', sym=False)
+trigger_changelevel((224, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1159,6 +1175,33 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[
                     {'classname': 'info_player_start', 'origin': '224 96 24'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
+
+    def test_bsp_sp_midair_trigger_in_drop_shaft_fires(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'midair_trig.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 384.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 160.0, 256.0, 224.0),      # upper start ledge z=224
+                    (320.0, 0.0, 0.0, 352.0, 64.0, 384.0),
+                    (320.0, 192.0, 0.0, 352.0, 256.0, 384.0),
+                ],
+                submodels=[
+                    # Mid-air trigger_once suspended across drop shaft at z=96..128 (no floor inside!)
+                    dict(classname='trigger_once', box=(160.0, 0.0, 96.0, 256.0, 256.0, 128.0),
+                         keys={'target': 'shaft_gate'}),
+                    dict(classname='func_door', box=(320.0, 64.0, 0.0, 352.0, 192.0, 128.0),
+                         keys={'targetname': 'shaft_gate', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '80 128 248'},
                 ],
             )
             res = vprofile.profile(str(p), mode='sp', map_json=False)

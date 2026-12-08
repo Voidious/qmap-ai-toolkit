@@ -3825,6 +3825,52 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     out_n.add(n)
             return out_n
 
+        def _bsp_trigger_fall_nodes(box_, reach_mask, cur_adj_, closed_raw=()):
+            """Return reachable node indices from which stepping/jumping/falling touches a mid-air trigger."""
+            bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
+            pmin = (bx0_ - 16.0, by0_ - 16.0, bz0_ - 56.0)
+            pmax = (bx1_ + 16.0, by1_ + 16.0, bz1_)
+            hits = []
+            for n_ in np.nonzero(reach_mask)[0]:
+                u_ = int(n_)
+                ux_, uy_, uz_ = node_xyz[u_]
+                if uz_ < bz0_ - 56.0 - JUMP:
+                    continue
+                if not (bx0_ - 144.0 <= ux_ <= bx1_ + 144.0 and by0_ - 144.0 <= uy_ <= by1_ + 144.0):
+                    continue
+                # Jump-up touch directly beneath trigger
+                if pmin[0] <= ux_ <= pmax[0] and pmin[1] <= uy_ <= pmax[1] and uz_ < bz1_:
+                    z_up = min(bz0_ - 31.5, uz_ + 24.0 + JUMP)
+                    if (z_up >= uz_ + 24.0
+                            and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uz_ + 24.5, ux_, uy_, z_up)):
+                        if not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 24.5), (ux_, uy_, z_up), b0, b1) for b0, b1 in closed_raw)):
+                            hits.append(u_)
+                            continue
+                # Swept drop / gap edge from u_ passing through trigger box
+                hit_e = False
+                for v_, _, _ in cur_adj_[u_]:
+                    vx_, vy_, vz_ = node_xyz[v_]
+                    if (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
+                            or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmin, pmax)):
+                        hits.append(u_)
+                        hit_e = True
+                        break
+                if hit_e:
+                    continue
+                # Open-pit fall-in (e.g. trigger over lava/void with no walkable bottom node)
+                if uz_ >= bz0_ - 56.0:
+                    tx_ = min(max(ux_, bx0_ + 1.0), bx1_ - 1.0) if (bx1_ - bx0_) > 2.0 else 0.5 * (bx0_ + bx1_)
+                    ty_ = min(max(uy_, by0_ + 1.0), by1_ - 1.0) if (by1_ - by0_) > 2.0 else 0.5 * (by0_ + by1_)
+                    if math.hypot(tx_ - ux_, ty_ - uy_) <= 128.0:
+                        z_start = uz_ + 24.5
+                        z_enter = min(z_start, bz1_ + 23.5)
+                        if (not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, z_start), (tx_, ty_, z_start), b0, b1) for b0, b1 in closed_raw)
+                                                 or any(_seg_aabb_intersects((tx_, ty_, z_start), (tx_, ty_, z_enter), b0, b1) for b0, b1 in closed_raw)))
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_start, tx_, ty_, z_start)
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, z_start, tx_, ty_, z_enter)):
+                            hits.append(u_)
+            return hits
+
         def _bsp_los_from_reach(reach_mask, tx, ty, tz, closed_raw=()):
             r_ids = np.nonzero(reach_mask)[0]
             if not len(r_ids):
@@ -4478,6 +4524,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if not fired_t and not notouch:
                         if any(reach_cur[n] for n in tcells):
                             fired_t = True
+                        elif np.any(reach_cur) and _bsp_trigger_fall_nodes(box, reach_cur, cur_adj, closed_raw=closed_raw):
+                            fired_t = True
                         elif hlth > 0 and np.any(reach_cur):
                             fired_t = _bsp_los_from_reach(
                                 reach_cur, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5]),
@@ -4548,9 +4596,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
             exit_reached = set()
             for _eidx, _box, _sf, ecells in a_exits:
-                for n in ecells:
-                    if reach_cur[n]:
-                        exit_reached.add(n)
+                hit_ex = [n for n in ecells if reach_cur[n]]
+                if not hit_ex and np.any(reach_cur):
+                    hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_adj, closed_raw=closed_raw)
+                exit_reached.update(hit_ex)
 
             final_key_groups = {'silver': set(), 'gold': set()}
             for gid, gkey in group_key_req.items():
@@ -4740,6 +4789,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         continue
                     tcx_, tcy_, tcz_ = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
                     trig_nodes = [n_ for n_ in tcells if sim_not['reach'][n_]]
+                    if not trig_nodes and np.any(sim_not['reach']):
+                        trig_nodes = _bsp_trigger_fall_nodes(
+                            box, sim_not['reach'], sim_not['adj'], closed_raw=sim_not['closed_raw']
+                        )
                     _check_drop_bypass_bsp(
                         sim_not, trig_nodes, f'{cl} #{eidx}',
                         shoot_pt=(tcx_, tcy_, tcz_) if hlth > 0 else None,
