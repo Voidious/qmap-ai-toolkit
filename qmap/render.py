@@ -356,10 +356,12 @@ def build_q2_lightmap(lighting, offset, width, height, styles, *, modulate=1.0, 
     """Decode a BSP38 RGB lightmap (up to 4 styles) following Q2PRO src/refresh/surf.c.
 
     `offset` is a byte offset into the BSP38 lighting lump (3 bytes per RGB luxel).
-    Styles are summed at normal 'm' intensity (1.0 per style, q2pro effects.c:65),
-    adjusted via `(bl + 255*brightness) * modulate`, and hue-preserving normalized when
-    any channel exceeds 255 (q2pro surf.c adjust_color_f). Returns (height, width, 3)
-    float64 in [0, 1].
+    Styles are summed at normal 'm' intensity (1.0 per style, q2pro effects.c:65) and
+    hue-preserving normalized when any channel exceeds 255 (q2pro surf.c adjust_color_f).
+    Under Q2PRO's default `gl_shaders 1`, put_blocklights runs with modulate=1.0 and
+    brightness=0.0, and gl_modulate is multiplied post-filter in shader.c:580; the
+    optional `modulate`/`brightness` parameters model the legacy fixed-function path.
+    Returns (height, width, 3) float64 in [0, 1].
     """
     count = next((index for index, style in enumerate(styles) if style == 255), len(styles))
     if count == 0:
@@ -587,7 +589,7 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
                     face_samples = np.asarray(bsp.light[lofs:lofs + nbytes], dtype=np.float64).reshape(-1, 3)
                     lm = build_lightmap(face_samples, 0, lw, lh, (s0, s1, s2, s3), lightmode, modulate)
                 else:
-                    lm = build_q2_lightmap(bsp.light, lofs, lw, lh, (s0, s1, s2, s3), modulate=modulate)
+                    lm = build_q2_lightmap(bsp.light, lofs, lw, lh, (s0, s1, s2, s3))
                 u = np.clip(S / 16 - ms, 0, lw - 1)
                 v = np.clip(T / 16 - mt_, 0, lh - 1)
                 u0, v0 = np.floor(u).astype(int), np.floor(v).astype(int)
@@ -595,6 +597,8 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
                 fu, fv = (u - u0)[..., None], (v - v0)[..., None]
                 shade = (lm[v0, u0] * (1 - fu) * (1 - fv) + lm[v0, u1] * fu * (1 - fv) +
                          lm[v1, u0] * (1 - fu) * fv + lm[v1, u1] * fu * fv)
+                if lm_mode == 'q2pro':
+                    shade = shade * modulate
                 surface_intensity = eff_intensity
             else:
                 shade = np.full(S.shape + (3,), 1.0 if not len(bsp.light) else 0.0)

@@ -225,8 +225,10 @@ defaults (`gl_modulate 1`, `gl_modulate_world 1`, `gl_brightness 0`, `intensity 
 `vid_gamma 1`, `gl_znear 2`):
 
 - Up to four stored light styles per face are summed at normal `'m'` intensity (`1.0`,
-  `src/client/effects.c`), scaled by `--modulate`, and hue-preserving normalized to
-  `[0, 255]` (`adjust_color_f`, `src/refresh/surf.c`) before bilinear luxel filtering.
+  `src/client/effects.c`) and hue-preserving normalized to `[0, 255]` (`adjust_color_f`,
+  `src/refresh/surf.c`, matching default `gl_shaders 1`) before bilinear luxel filtering;
+  `--modulate` is then multiplied post-filter in the shader (`src/refresh/shader.c`), so
+  bright areas keep brightening above `--modulate 1` rather than clamping early in the lightmap.
 - Ordinary lit faces multiply by `--intensity` (default `2`, matching Q2PRO's `intensity`
   in `src/refresh/texture.c` and `src/refresh/shader.c`); `SURF_SKY` and `SURF_WARP`
   faces render unlit without the intensity multiplier.

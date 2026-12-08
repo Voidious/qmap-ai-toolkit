@@ -831,6 +831,15 @@ class TestQ2Renderer(unittest.TestCase):
         # Modulate scales lightmap proportionally before clipping
         mod2 = self._render_wall(bsp, preset='q2pro', modulate=2.0)
         np.testing.assert_allclose(mod2[16, 16], raw[16, 16] * 2.0, atol=3)
+        # Bright luxel at --modulate 2 keeps brightening in the shader (gl_shaders 1, shader.c:580)
+        # instead of clamping early to [255, 127.5, 63.75] inside the lightmap
+        bright_bsp = self.root / 'bright_mod.bsp'
+        write_bsp38(bright_bsp, lighting=bytes([200, 100, 50] * 9))
+        bb = render.BSP(bright_bsp)
+        mod2_i1 = self._render_wall(bb, preset='q2pro', modulate=2.0, intensity=1.0)
+        np.testing.assert_allclose(mod2_i1[16, 16], 100.0 * np.array([200.0, 100.0, 50.0]) / 255.0 * 2.0, atol=2)
+        mod2_i2 = self._render_wall(bb, preset='q2pro', modulate=2.0)
+        np.testing.assert_allclose(mod2_i2[16, 16], np.clip(100.0 * np.array([200.0, 100.0, 50.0]) / 255.0 * 4.0, 0, 255), atol=2)
         # Intensity=1 gives half of Q2PRO default intensity=2
         int1 = self._render_wall(bsp, preset='q2pro', intensity=1.0)
         np.testing.assert_allclose(int1[16, 16], raw[16, 16] / 2.0, atol=2)
