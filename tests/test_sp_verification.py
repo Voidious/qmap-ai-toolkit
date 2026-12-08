@@ -651,6 +651,29 @@ class TestVprofileSpVerification(unittest.TestCase):
             self.assertIn("unreferenced targetname 'orphan_tn'", warns)
             self.assertIn('monster_boss has no targetname', warns)
 
+    def test_arena_teleporter_count_preserved_for_midair_dest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'tele_count.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 512.0, 256.0, 256.0),
+                submodels=[
+                    dict(classname='trigger_teleport', box=(64.0, 64.0, 0.0, 128.0, 128.0, 64.0),
+                         keys={'target': 't_air'}),
+                    dict(classname='trigger_teleport', box=(192.0, 64.0, 0.0, 256.0, 128.0, 64.0),
+                         keys={'target': 't_gated', 'targetname': 'gate_tele'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_deathmatch', 'origin': '320 128 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '384 128 192', 'targetname': 't_air'},
+                    {'classname': 'info_teleport_destination', 'origin': '384 192 24', 'targetname': 't_gated'},
+                ],
+            )
+            res_arena = vprofile.profile(str(p), mode='arena', map_json=False)
+            self.assertEqual(res_arena['teleporters'], 2)
+            res_sp = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res_sp['teleporters'], 1)
+
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
     def test_runtime_inventory_covers_sp_movers_triggers_monsters_and_keys(self):

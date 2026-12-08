@@ -1834,6 +1834,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             continue
         tname = (e.get('targetname') or '').strip()
         M = B.models[model_index(e)]
+        if not (gated_tele and tname):
+            tele += 1
         d = node_near(o[0], o[1], o[2])
         if d is None:
             continue
@@ -1847,7 +1849,6 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             sf_t = int(float(e.get('spawnflags', 0) or 0))
             gated_teles.append((tname, sf_t, src_g, d))
             continue
-        tele += 1
         tele_vols.append((M, d))
         for n, (i, j, f) in enumerate(nodes):
             x, y = cxy(i, j)
