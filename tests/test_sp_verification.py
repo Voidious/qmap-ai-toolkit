@@ -547,6 +547,41 @@ trigger_changelevel((256, -64, 320, 64), 112, 224, next_map='e1m2')
         res_lift = check.check_map(_build_sp_json(layout_lift), quiet=True, mode='sp')
         self.assertEqual(res_lift['sp_problems'], [])
 
+    def test_sp_one_way_drop_bypasses_required_button_and_trigger(self):
+        # 1) Required button on upper ledge above one-way drop -> softlock if dropped first
+        layout_btn = """
+carve((-512, -192, -256, 192), 128, 320, 'blue', sym=False)
+carve((-256, -192, 0, 192), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 160, 'blue', sym=False)
+carve((32, -192, 320, 192), 0, 320, 'red', sym=False)
+player_start(-384, -96, 128)
+button((-400, 176, -368, 192), 160, 192, angle=90, target='exit_gate', sym=False)
+door((0, -64, 32, 64), 0, 160, angle=-1, targetname='exit_gate', sym=False)
+trigger_changelevel((192, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        res_btn = check.check_map(_build_sp_json(layout_btn), quiet=True, mode='sp')
+        self.assertTrue(
+            any('one-way drop bypasses required func_button' in p for p in res_btn['sp_problems']),
+            res_btn['sp_problems'],
+        )
+
+        # 2) Required trigger_once on upper ledge above one-way drop -> softlock if bypassed
+        layout_trig = """
+carve((-512, -192, -256, 192), 128, 320, 'blue', sym=False)
+carve((-256, -192, 0, 192), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 160, 'blue', sym=False)
+carve((32, -192, 320, 192), 0, 320, 'red', sym=False)
+player_start(-384, -96, 128)
+trigger_once((-416, 96, -352, 160), 128, 224, target='exit_gate')
+door((0, -64, 32, 64), 0, 160, angle=-1, targetname='exit_gate', sym=False)
+trigger_changelevel((192, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        res_trig = check.check_map(_build_sp_json(layout_trig), quiet=True, mode='sp')
+        self.assertTrue(
+            any('one-way drop bypasses required trigger_once' in p for p in res_trig['sp_problems']),
+            res_trig['sp_problems'],
+        )
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -955,6 +990,35 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
             self.assertEqual(res2['_check']['sp_problems'], [])
+
+    def test_bsp_sp_one_way_drop_bypasses_required_button(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'drop_btn.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 768.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 224.0, 256.0, 128.0),      # upper start + button deck
+                    (448.0, 0.0, 0.0, 480.0, 64.0, 320.0),
+                    (448.0, 192.0, 0.0, 480.0, 256.0, 320.0),
+                ],
+                submodels=[
+                    dict(classname='func_button', box=(64.0, 240.0, 160.0, 96.0, 256.0, 192.0),
+                         keys={'angle': '90', 'target': 'exit_gate'}),
+                    dict(classname='func_door', box=(448.0, 64.0, 0.0, 480.0, 192.0, 128.0),
+                         keys={'targetname': 'exit_gate', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(640.0, 64.0, 0.0, 736.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 64 152'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertTrue(
+                any('one-way drop bypasses required func_button' in s for s in res['_check']['sp_problems']),
+                res['_check']['sp_problems'],
+            )
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

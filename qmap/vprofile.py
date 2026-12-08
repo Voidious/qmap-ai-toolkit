@@ -4093,7 +4093,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         dq.append(v)
             return seen
 
-        def _simulate_sp_bsp(skill_bit, ignore_keys=()):
+        def _simulate_sp_bsp(skill_bit, ignore_keys=(), ignore_sources=()):
             active_on = lambda sf: skill_bit == 0 or (sf & skill_bit) == 0
             a_keys = [k for k in key_items if active_on(k[2])]
             a_witems = [w for w in wired_items if active_on(w[1])]
@@ -4116,6 +4116,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             open_doors = set()
             activated_doors = set()
             open_key_groups = {'silver': set(), 'gold': set()}
+            player_activated_buttons = set()
+            player_activated_triggers = set()
 
             # Group linked func_door brushes (QuakeC LinkDoors: touching AABBs, neither DOOR_DONT_LINK=4)
             n_ad = len(a_doors)
@@ -4163,6 +4165,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 group_block_boxes[gid] = bboxes
 
             def _emit_target(src_id, tgt, ktgt, reusable=False):
+                if src_id in ignore_sources:
+                    return False
                 changed = False
                 if tgt:
                     if tgt not in fired_targets:
@@ -4349,7 +4353,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
                 for eidx, box, tn, tg, kt, hlth, wait, _sf, stance in a_buttons:
                     bcx, bcy, bcz = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
-                    reachable_btn = bool(tn and tn in fired_targets)
+                    remote_btn = bool(tn and tn in fired_targets)
+                    reachable_btn = remote_btn
                     if not reachable_btn:
                         for n in stance:
                             if not reach_cur[n]:
@@ -4363,11 +4368,15 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                 break
                     if not reachable_btn and hlth > 0 and np.any(reach_cur):
                         reachable_btn = _bsp_los_from_reach(reach_cur, bcx, bcy, bcz, closed_raw=closed_raw)
-                    if reachable_btn and _emit_target(f'btn_{eidx}', tg, kt, reusable=(wait >= 0)):
-                        progressed = True
+                    if reachable_btn:
+                        if not remote_btn and (tg or kt):
+                            player_activated_buttons.add(eidx)
+                        if _emit_target(f'btn_{eidx}', tg, kt, reusable=(wait >= 0)):
+                            progressed = True
 
                 for eidx, cl, box, tn, tg, kt, notouch, hlth, reusable, _sf, tcells in a_btrigs:
-                    fired_t = bool(tn and tn in fired_targets)
+                    remote_t = bool(tn and tn in fired_targets)
+                    fired_t = remote_t
                     if not fired_t and not notouch:
                         if any(reach_cur[n] for n in tcells):
                             fired_t = True
@@ -4376,8 +4385,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                 reach_cur, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5]),
                                 closed_raw=closed_raw,
                             )
-                    if fired_t and _emit_target(f'trig_{eidx}', tg, kt, reusable=reusable):
-                        progressed = True
+                    if fired_t:
+                        if not remote_t and not notouch and (tg or kt):
+                            player_activated_triggers.add(eidx)
+                        if _emit_target(f'trig_{eidx}', tg, kt, reusable=reusable):
+                            progressed = True
 
                 for dr in a_doors:
                     eidx, cl, box, key_req, tn, _hlth, start_open, _ys, _sf, tg, kt, _lbl = dr
@@ -4430,14 +4442,18 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
             return dict(
                 reach=reach_cur, adj=cur_adj, blocked=cur_blocked, closed_boxes=closed_boxes,
-                door_transfers=active_door_xfers,
+                closed_raw=closed_raw, door_transfers=active_door_xfers,
                 unlocked_keys=unlocked_keys, collected_keys=collected_keys,
                 key_door_groups=final_key_groups, door_gid_by_eidx=door_gid_by_eidx,
                 group_key_req=group_key_req, fired_targets=fired_targets,
                 killed_targets=killed_targets, target_sources=target_sources,
                 target_reusable=target_reusable, open_doors=open_doors,
-                exit_reached=exit_reached, a_keys=a_keys, a_doors=a_doors,
-                a_plats=a_plats, a_gteles=a_gteles, a_counters=a_counters, a_exits=a_exits,
+                exit_reached=exit_reached,
+                player_activated_buttons=player_activated_buttons,
+                player_activated_triggers=player_activated_triggers,
+                a_keys=a_keys, a_doors=a_doors, a_buttons=a_buttons,
+                a_btrigs=a_btrigs, a_plats=a_plats, a_gteles=a_gteles,
+                a_counters=a_counters, a_exits=a_exits,
             )
 
         skills_to_test = SP_SKILL_BITS if _bsp_has_skill_flags() else (('all', 0),)
@@ -4495,6 +4511,75 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
                 msgs.append('exit trigger_changelevel is unreachable from info_player_start')
             if sim['a_exits'] and sim['exit_reached'] and sp_start_node is not None:
+                def _check_drop_bypass_bsp(sim_wo, goal_nodes, obj_desc, shoot_pt=None):
+                    goals = list(goal_nodes)
+                    if shoot_pt is not None and not goals:
+                        tx_, ty_, tz_ = shoot_pt
+                        for n_ in np.nonzero(sim_wo['reach'])[0]:
+                            in_ = int(n_)
+                            rx_, ry_, rf_ = node_xyz[in_]
+                            rez_ = rf_ + EYE
+                            if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (rez_ - tz_) ** 2 <= 1024.0 * 1024.0:
+                                if (not sim_wo['closed_raw'] or not any(
+                                        _seg_aabb_intersects((rx_, ry_, rez_), (tx_, ty_, tz_), bmin, bmax)
+                                        for bmin, bmax in sim_wo['closed_raw'])):
+                                    if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx_, ry_, rez_, tx_, ty_, tz_):
+                                        goals.append(in_)
+                    if not goals:
+                        return
+                    rev_wo = defaultdict(list)
+                    for u_ in np.nonzero(sim_wo['reach'])[0]:
+                        iu = int(u_)
+                        for v_, _, _ in sim_wo['adj'][iu]:
+                            if sim_wo['reach'][v_]:
+                                rev_wo[v_].append(iu)
+                    can_reach = np.zeros(N, bool)
+                    dq_k = deque(goals)
+                    for gn in goals:
+                        can_reach[gn] = True
+                    while dq_k:
+                        u_ = dq_k.popleft()
+                        for prev_ in rev_wo.get(u_, ()):
+                            if not can_reach[prev_]:
+                                can_reach[prev_] = True
+                                dq_k.append(prev_)
+                    stranded_mask = sim_wo['reach'] & ~can_reach
+                    stranded = np.nonzero(stranded_mask)[0]
+                    if len(stranded) and shoot_pt is not None:
+                        tx_, ty_, tz_ = shoot_pt
+                        if _bsp_los_from_reach(stranded_mask, tx_, ty_, tz_, closed_raw=sim_wo['closed_raw']):
+                            extra = []
+                            for n_ in stranded:
+                                in_ = int(n_)
+                                rx_, ry_, rf_ = node_xyz[in_]
+                                rez_ = rf_ + EYE
+                                if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (rez_ - tz_) ** 2 <= 1024.0 * 1024.0:
+                                    if (not sim_wo['closed_raw'] or not any(
+                                            _seg_aabb_intersects((rx_, ry_, rez_), (tx_, ty_, tz_), bmin, bmax)
+                                            for bmin, bmax in sim_wo['closed_raw'])):
+                                        if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx_, ry_, rez_, tx_, ty_, tz_):
+                                            extra.append(in_)
+                            if extra:
+                                for in_ in extra:
+                                    if not can_reach[in_]:
+                                        can_reach[in_] = True
+                                        dq_k.append(in_)
+                                while dq_k:
+                                    u_ = dq_k.popleft()
+                                    for prev_ in rev_wo.get(u_, ()):
+                                        if not can_reach[prev_]:
+                                            can_reach[prev_] = True
+                                            dq_k.append(prev_)
+                                stranded = np.nonzero(sim_wo['reach'] & ~can_reach)[0]
+                    if len(stranded):
+                        sx_ = [node_xyz[int(n)][0] for n in stranded]
+                        sy_ = [node_xyz[int(n)][1] for n in stranded]
+                        sz_ = [round(node_xyz[int(n)][2]) for n in stranded]
+                        msgs.append(
+                            f'softlock: one-way drop bypasses required {obj_desc} '
+                            f'(floor z={min(sz_)}..{max(sz_)}, near ({round(sum(sx_)/len(sx_))}, {round(sum(sy_)/len(sy_))}))'
+                        )
+
                 for kkind in ('silver', 'gold'):
                     if kkind not in sim['unlocked_keys']:
                         continue
@@ -4502,33 +4587,42 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if sim_nok['exit_reached']:
                         continue
                     key_nodes_nok = [n for k in sim_nok['a_keys'] if k[1] == kkind for n in k[3] if sim_nok['reach'][n]]
-                    if not key_nodes_nok:
+                    _check_drop_bypass_bsp(sim_nok, key_nodes_nok, f'{kkind} key')
+
+                for eidx, box, tn, tg, kt, hlth, _wait, _sf, stance in sim['a_buttons']:
+                    if eidx not in sim['player_activated_buttons']:
                         continue
-                    rev_nok = defaultdict(list)
-                    for u_ in np.nonzero(sim_nok['reach'])[0]:
-                        iu = int(u_)
-                        for v_, _, _ in sim_nok['adj'][iu]:
-                            if sim_nok['reach'][v_]:
-                                rev_nok[v_].append(iu)
-                    can_reach_k = np.zeros(N, bool)
-                    dq_k = deque(key_nodes_nok)
-                    for kn in key_nodes_nok:
-                        can_reach_k[kn] = True
-                    while dq_k:
-                        u_ = dq_k.popleft()
-                        for prev_ in rev_nok.get(u_, ()):
-                            if not can_reach_k[prev_]:
-                                can_reach_k[prev_] = True
-                                dq_k.append(prev_)
-                    stranded = np.nonzero(sim_nok['reach'] & ~can_reach_k)[0]
-                    if len(stranded):
-                        sx_ = [node_xyz[int(n)][0] for n in stranded]
-                        sy_ = [node_xyz[int(n)][1] for n in stranded]
-                        sz_ = [round(node_xyz[int(n)][2]) for n in stranded]
-                        msgs.append(
-                            f'softlock: one-way drop bypasses required {kkind} key '
-                            f'(floor z={min(sz_)}..{max(sz_)}, near ({round(sum(sx_)/len(sx_))}, {round(sum(sy_)/len(sy_))}))'
-                        )
+                    sim_nob = _simulate_sp_bsp(sbit, ignore_sources=(f'btn_{eidx}',))
+                    if sim_nob['exit_reached']:
+                        continue
+                    bcx_, bcy_, bcz_ = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
+                    btn_nodes = []
+                    for n_ in stance:
+                        if not sim_nob['reach'][n_]:
+                            continue
+                        rx_, ry_, rf_ = node_xyz[n_]
+                        pz_ = rf_ + 32.0
+                        if sim_nob['closed_raw'] and any(_seg_aabb_intersects((rx_, ry_, pz_), (bcx_, bcy_, bcz_), bmin, bmax) for bmin, bmax in sim_nob['closed_raw']):
+                            continue
+                        if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx_, ry_, pz_, bcx_, bcy_, bcz_):
+                            btn_nodes.append(n_)
+                    _check_drop_bypass_bsp(
+                        sim_nob, btn_nodes, f'func_button #{eidx}',
+                        shoot_pt=(bcx_, bcy_, bcz_) if hlth > 0 else None,
+                    )
+
+                for eidx, cl, box, tn, tg, kt, notouch, hlth, _reus, _sf, tcells in sim['a_btrigs']:
+                    if eidx not in sim['player_activated_triggers']:
+                        continue
+                    sim_not = _simulate_sp_bsp(sbit, ignore_sources=(f'trig_{eidx}',))
+                    if sim_not['exit_reached']:
+                        continue
+                    tcx_, tcy_, tcz_ = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
+                    trig_nodes = [n_ for n_ in tcells if sim_not['reach'][n_]]
+                    _check_drop_bypass_bsp(
+                        sim_not, trig_nodes, f'{cl} #{eidx}',
+                        shoot_pt=(tcx_, tcy_, tcz_) if hlth > 0 else None,
+                    )
             for msg in msgs:
                 skill_issue_map.setdefault(msg, []).append(sname)
 
