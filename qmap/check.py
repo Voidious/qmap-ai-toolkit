@@ -2141,20 +2141,20 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             tsf_tele = int(tmeta.get('spawnflags', 0) or 0)
             th_tele = _tele_height(tidx)
             dst = (int((tdx - XMIN) // C), int((tdy - YMIN) // C), tdz)
-            dst_valid = dst if dst in nodes else _resolve_point_node(tdx, tdy, tdz)
+            dst_valid = dst if dst in all_sp_nodes else _resolve_sp_point_node(tdx, tdy, tdz)
             tcells_m = _rect_nodes(tr, float(tz), float(tz) + th_tele, pad_xy=C, pad_z_lo=HEAD, pad_z_hi=0.0)
             if (tsf_tele & 1) == 0:  # not PLAYER_ONLY: monsters can use this teleporter
                 monster_teles.append((tname, tsf_tele, tr, float(tz), float(tz) + th_tele, dst_valid,
                                       (float(tdx), float(tdy), float(tdz)), tcells_m))
-            if dst not in nodes:
+            if dst_valid is None:
                 continue
             for ci in range((tr[0] - XMIN) // C, (tr[2] - XMIN) // C):
                 for cj in range((tr[1] - YMIN) // C, (tr[3] - YMIN) // C):
                     cell = (ci, cj, tz)
                     if tname:
-                        gated_tele_map.setdefault(cell, []).append((dst, tname))
+                        gated_tele_map.setdefault(cell, []).append((dst_valid, tname))
                     else:
-                        uncond_tele_map.setdefault(cell, []).append(dst)
+                        uncond_tele_map.setdefault(cell, []).append(dst_valid)
 
         plat_defs = []  # (idx, tname, sf, src_cells, dst_cells, label)
         plat_ride_geo = {}  # idx -> (rect, z_low, z_top)

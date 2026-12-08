@@ -4201,7 +4201,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         wired_monsters = []
         monster_teles = []  # (tname, sf, box, dst_node, (ox, oy, oz), tcells)
         triggered_plats = [ps for ps in G['plat_specs'] if ps.get('triggered')]
-        gated_teles = G.get('gated_teles') or []
+        gated_teles = []
         sp_tele_dest = {
             e.get('targetname'): (origin(e), e.get('classname'))
             for e in B.ents
@@ -4272,17 +4272,27 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 else:
                     wired_items.append((eidx, sf, icells, tg, kt))
             elif cl == 'trigger_teleport':
-                if (sf & 1) == 0:  # not PLAYER_ONLY: monsters can teleport in from closets
-                    box = _bsp_submodel_box(e)
-                    dinfo_m = sp_tele_dest.get(tg)
-                    if box is not None and dinfo_m is not None:
-                        to, dcls_m = dinfo_m
-                        z_eff_m = float(to[2]) + (27.0 if dcls_m == 'info_teleport_destination' else 0.0)
-                        dn_m = _sp_node_near(to[0], to[1], z_eff_m)
-                        if dn_m is None and dcls_m == 'info_teleport_destination':
-                            dn_m = _sp_node_near(to[0], to[1], to[2])
-                        tcells_m = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0)
-                        monster_teles.append((tn, sf, box, dn_m, (float(to[0]), float(to[1]), z_eff_m), tcells_m))
+                box = _bsp_submodel_box(e)
+                dinfo_t = sp_tele_dest.get(tg)
+                if box is not None and dinfo_t is not None:
+                    to, dcls_t = dinfo_t
+                    z_eff_t = float(to[2]) + (27.0 if dcls_t == 'info_teleport_destination' else 0.0)
+                    dn_t = _sp_node_near(to[0], to[1], z_eff_t)
+                    if dn_t is None and dcls_t == 'info_teleport_destination':
+                        dn_t = _sp_node_near(to[0], to[1], to[2])
+                    tcells_t = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.01, pad_z_hi=0.01)
+                    if (sf & 1) == 0:  # not PLAYER_ONLY: monsters can teleport in from closets
+                        monster_teles.append((tn, sf, box, dn_t, (float(to[0]), float(to[1]), z_eff_t), tcells_t))
+                    if dn_t is not None and tcells_t:
+                        if tn:
+                            gated_teles.append((tn, sf, sorted(tcells_t), dn_t))
+                        elif dn_t >= N_static:
+                            for s_t in tcells_t:
+                                door_base_adj[s_t].append((dn_t, 0.0, 'tele'))
+                        else:
+                            for s_t in tcells_t:
+                                if s_t >= N_static:
+                                    door_base_adj[s_t].append((dn_t, 0.0, 'tele'))
             elif cl.startswith('monster_') and (tg or kt):
                 if cl == 'monster_zombie' and (sf & 1):
                     continue

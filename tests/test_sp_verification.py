@@ -959,6 +959,34 @@ trigger_changelevel((400, -48, 480, 48), 0, 128, next_map='e1m2')
         self.assertTrue(any('lacks floor/clearance' in p or 'not on a walkable floor' in p for p in res_bad['sp_problems']),
                         res_bad['sp_problems'])
 
+    def test_sp_teleporter_landing_on_door_built_floor(self):
+        # 1) Teleporter lands directly on an initial func_door bridge floor -> exit reachable
+        layout_ok = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -192, 256, 'blue', sym=False)
+carve((256, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-400, 0, 0)
+teleporter((-256, -64, -208, 64), 0, 128, 0, 0, 0, sym=False)
+door((0, -128, 256, 128), -16, 0, angle=-2, targetname='nope', sym=False)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        res_ok = check.check_map(_build_sp_json(layout_ok), quiet=True, mode='sp')
+        self.assertEqual(res_ok['sp_problems'], [])
+
+        # 2) Teleporter landing on a retracted DOOR_START_OPEN floor stays blocked until extended
+        layout_retracted = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -192, 256, 'blue', sym=False)
+carve((256, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-400, 0, 0)
+teleporter((-256, -64, -208, 64), 0, 128, 0, 0, 0, sym=False)
+door((0, -64, 256, 64), -16, 0, angle=90, spawnflags=1, targetname='ext', sym=False)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        res_ret = check.check_map(_build_sp_json(layout_retracted), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_ret['sp_problems']),
+                        res_ret['sp_problems'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1934,6 +1962,54 @@ class TestVprofileSpVerification(unittest.TestCase):
             chk_bad = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']
             self.assertTrue(any('not standing on walkable floor' in pr for pr in chk_bad['sp_problems']),
                             chk_bad['sp_problems'])
+
+    def test_bsp_sp_teleporter_landing_on_door_built_floor(self):
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Teleporter lands on a func_door floor over a pit -> exit reachable
+            p_ok = pathlib.Path(tmp) / 'tele_onto_door.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes,
+                submodels=[
+                    dict(classname='func_door', box=(480.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='trigger_teleport', box=(20.0, 20.0, 256.0, 60.0, 60.0, 360.0),
+                         keys={'target': 'd'}),
+                    dict(classname='trigger_once', box=(800.0, 0.0, 256.0, 840.0, 512.0, 360.0),
+                         keys={'target': 'br'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 280'},
+                    {'classname': 'info_teleport_destination', 'origin': '600 256 264', 'targetname': 'd'},
+                ],
+            )
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 2) Teleporter landing on a retracted DOOR_START_OPEN bridge stays blocked until extended
+            p_ret = pathlib.Path(tmp) / 'tele_onto_retracted_door.bsp'
+            _write_synthetic_sp_bsp(
+                p_ret,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes,
+                submodels=[
+                    dict(classname='func_door', box=(480.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90', 'spawnflags': '1'}),
+                    dict(classname='trigger_teleport', box=(20.0, 20.0, 256.0, 60.0, 60.0, 360.0),
+                         keys={'target': 'd'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 280'},
+                    {'classname': 'info_teleport_destination', 'origin': '600 256 264', 'targetname': 'd'},
+                ],
+            )
+            probs_r = vprofile.profile(str(p_ret), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_r), probs_r)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
