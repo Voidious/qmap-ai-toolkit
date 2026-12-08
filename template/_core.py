@@ -498,6 +498,7 @@ def coop_spawn(x, y, z, angle=0, sym=False):
 
 # --- Quake 1 SP entity spawnflags & wiring helpers ----------------------------------------
 SPAWNFLAG_AMBUSH = 1
+SPAWNFLAG_ZOMBIE_AMBUSH = 2
 SPAWNFLAG_NOT_EASY = 256
 SPAWNFLAG_NOT_NORMAL = 512
 SPAWNFLAG_NOT_HARD = 1024
@@ -639,19 +640,21 @@ def monster(cls, x, y, z, angle=0, ambush=False, spawnflags=0,
             target=None, targetname=None, killtarget=None, delay=None, message=None,
             crucified=False, sym=False):
     """Place a vanilla Quake 1 monster at (x, y) with bbox bottom on floor z (origin at z + 24).
-    ambush=True sets spawnflag 1 (does not wake on nearby gunfire; invalid on monster_zombie where
-    bit 1 is SPAWN_CRUCIFIED -- pass crucified=True for crucified zombies). Skill spawnflags:
-    256 (not_easy), 512 (not_normal), 1024 (not_hard), 2048 (not_dm), or skills=('normal','hard')."""
+    ambush=True prevents waking on nearby gunfire: sets spawnflag 1 for most monsters, or
+    spawnflag 2 for monster_zombie (where bit 1 is SPAWN_CRUCIFIED; ai.qc checks spawnflags & 3).
+    Pass crucified=True for a crucified monster_zombie (mutually exclusive with ambush=True).
+    Skill spawnflags: 256 (not_easy), 512 (not_normal), 1024 (not_hard), 2048 (not_dm),
+    or skills=('normal','hard')."""
     if cls not in MONSTER_DEFS:
         raise ValueError(f'unknown Quake 1 monster {cls!r}; expected one of {sorted(MONSTER_DEFS)}')
     if not all(math.isfinite(v) for v in (x, y, z, angle)):
         raise ValueError(f'monster coordinates and angle must be finite: {(x, y, z, angle)!r}')
     flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
                               not_hard=not_hard, not_dm=not_dm, skills=skills)
+    if ambush and crucified:
+        raise ValueError('monster_zombie cannot be both crucified and ambush')
     if ambush:
-        if cls == 'monster_zombie':
-            raise ValueError('monster_zombie uses spawnflag 1 for crucified, not ambush; pass crucified=True instead')
-        flags |= SPAWNFLAG_AMBUSH
+        flags |= SPAWNFLAG_ZOMBIE_AMBUSH if cls == 'monster_zombie' else SPAWNFLAG_AMBUSH
     if crucified:
         if cls != 'monster_zombie':
             raise ValueError(f'crucified=True is only valid on monster_zombie, got {cls!r}')

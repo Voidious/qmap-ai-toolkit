@@ -144,6 +144,7 @@ monster('monster_shambler', 128, 0, 0, angle=180, skills=('hard',), not_dm=True,
 monster('monster_demon1', 128, -128, 0, angle=90, spawnflags=SPAWNFLAG_NOT_NORMAL | SPAWNFLAG_NOT_HARD)
 monster('monster_shalrath', 256, 128, 0, angle=180, ambush=True, skills=('normal', 'hard'))
 monster('monster_zombie', -128, -128, 0, angle=0, crucified=True)
+monster('monster_zombie', -192, -128, 0, angle=90, ambush=True)
 monster('monster_wizard', 0, -128, 96, angle=90, ambush=True)
 monster('monster_fish', 256, -128, 0, angle=180)
 trigger_relay(0, 0, 64, targetname='boss_dead', message='Shambler defeated!')
@@ -173,8 +174,10 @@ trigger_relay(0, 0, 64, targetname='boss_dead', message='Shambler defeated!')
             vore = ents['monster_shalrath'][0][1]
             self.assertEqual(int(vore['spawnflags']), 1 | 256)
 
-            zombie = ents['monster_zombie'][0][1]
-            self.assertEqual(int(zombie['spawnflags']), 1)
+            zombie_cruc = ents['monster_zombie'][0][1]
+            self.assertEqual(int(zombie_cruc['spawnflags']), 1)
+            zombie_ambush = ents['monster_zombie'][1][1]
+            self.assertEqual(int(zombie_ambush['spawnflags']), 2)
 
             wizard = ents['monster_wizard'][0][1]
             self.assertEqual(wizard['origin'], '0 -128 120')
@@ -194,7 +197,7 @@ trigger_relay(0, 0, 64, targetname='boss_dead', message='Shambler defeated!')
         with self.assertRaises(ValueError):
             ns['monster']('monster_bogus', 0, 0, 0)
         with self.assertRaises(ValueError):
-            ns['monster']('monster_zombie', 0, 0, 0, ambush=True)
+            ns['monster']('monster_zombie', 0, 0, 0, ambush=True, crucified=True)
         with self.assertRaises(ValueError):
             ns['monster']('monster_army', 0, 0, 0, crucified=True)
         with self.assertRaises(ValueError):
