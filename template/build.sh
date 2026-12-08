@@ -4,7 +4,6 @@
 # Q2 (GAME=q2): uses ERICW_Q2 when set, falling back to ERICW.
 # Optional positional arg (or BUILD_MAP=<path>) compiles an existing .map directly instead of running gen_map.py.
 set -e
-
 ORIG_DIR=$(pwd)
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 GAME=${GAME:-q1}
@@ -28,6 +27,7 @@ fi
 
 QMAP=${QMAP_CORE:-$(cd "$SCRIPT_DIR/../qmap" && pwd)}
 MAP_ARG=${1:-${BUILD_MAP:-}}
+MODE_FILE=""
 
 if [ -n "$MAP_ARG" ]; then
     if [ -f "$MAP_ARG" ]; then
@@ -45,9 +45,11 @@ else
     cd "$SCRIPT_DIR"
     MAP_DIR="$SCRIPT_DIR"
     N=$(sed -n "s/^NAME = '\([^']*\)'.*/\1/p" _core.py)
+    MODE_FILE=$(sed -n "s/^MODE = '\([^']*\)'.*/\1/p" _core.py)
     cat _core.py _layout.py _itemh.py _items.py _out.py > gen_map.py
     GAME="$GAME" python3 gen_map.py .
 fi
+MODE=${MODE:-${MODE_FILE:-arena}}
 
 rm -f "$N.pts"
 if [ "$GAME" = "q2" ]; then
@@ -78,19 +80,30 @@ if [ "$GAME" = "q2" ]; then
         echo "SKIP: texcheck.py does not support GAME=q2 yet"
     fi
 else
-    "$T/qbsp/qbsp" -nopercent "$N.map" > qbsp.log 2>&1
+    QBSP_FLAGS="-nopercent"
+    [ "${BSP2:-0}" = "1" ] && QBSP_FLAGS="-bsp2 $QBSP_FLAGS"
+    "$T/qbsp/qbsp" $QBSP_FLAGS "$N.map" > qbsp.log 2>&1
     [ -f "$N.pts" ] && { echo "LEAK - see $N.pts (a line from the void into the map)"; exit 1; }
     "$T/vis/vis" -nopercent "$N.bsp" > vis.log 2>&1
     "$T/light/light" -nopercent -extra4 -minlight 5 -minlight_dirt 0 "$N.bsp" > light.log 2>&1
     grep -hiE "warn|error" qbsp.log vis.log light.log | grep -v "texture skip" | grep -v "invalid size data for $" || true
-    if [ -z "$MAP_ARG" ] || [ -f "$N.json" ]; then
-        python3 "$QMAP/check.py" "$N.json"
+    if [ "$MODE" = "race" ]; then
+        if [ -z "$MAP_ARG" ] || [ -f "$N.json" ]; then
+            python3 "$QMAP/check.py" "$N.json" --mode race
+        else
+            echo "SKIP: check.py (no $N.json alongside explicit .map)"
+        fi
+        [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --mode race
     else
-        echo "SKIP: check.py (no $N.json alongside explicit .map)"
+        if [ -z "$MAP_ARG" ] || [ -f "$N.json" ]; then
+            python3 "$QMAP/check.py" "$N.json"
+        else
+            echo "SKIP: check.py (no $N.json alongside explicit .map)"
+        fi
+        # v3: player-hull check (connectivity and traps on the real collision) + how vertical is it, each
+        # measure against the range of five classic QW maps (VPROFILE=0 skips both)
+        [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets
     fi
-    # v3: player-hull check (connectivity and traps on the real collision) + how vertical is it, each
-    # measure against the range of five classic QW maps (VPROFILE=0 skips both)
-    [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets
     if [ "${TEXCHECK:-0}" = "1" ]; then
         python3 "$QMAP/texcheck.py" "$N.map" --bsp "$N.bsp" --report "$N.texcheck.json"
     fi
