@@ -711,6 +711,24 @@ class TestQ2Renderer(unittest.TestCase):
         expected = np.clip(120.0 * (np.array([80.0, 120.0, 160.0]) / 255.0) * 2.0, 0, 255)
         np.testing.assert_allclose(img[16, 16], expected, atol=2)
 
+    def test_face_lightmap_extents_rounds_16u_boundary_in_float32(self):
+        # y in [-16, 16] with float32 scale=1/3 and shift=32/3:
+        # At y=+16, float64 gives 16.000000476837158 (ceil(/16)=2 -> lw=3),
+        # while float32 (matching light and Q2PRO) rounds cleanly to 16.0 (ceil=1 -> lw=2).
+        lm_rgb = np.array([
+            [[40, 80, 120], [40, 80, 120]],
+            [[80, 160, 60], [80, 160, 60]],
+            [[140, 60, 40], [140, 60, 40]],
+        ], dtype=np.uint8)  # 2x3 = 18 bytes
+        write_bsp38(self.path, lighting=lm_rgb.tobytes(), scales=(1.0 / 3.0, 1.0), shifts=(32.0 / 3.0, 0.0))
+        write_q2_png(self.root / 'textures' / 'bktex' / 'stone.png', np.full((16, 16, 3), 100, dtype=np.uint8))
+        bsp = render.BSP(self.path)
+        ms, mt, lw, lh = render.face_lightmap_extents(bsp.face_vertices(bsp.faces[0]), bsp.texinfo[0])
+        self.assertEqual((ms, mt, lw, lh), (0, -1, 2, 3))
+        img = np.asarray(render.render(bsp, (16, 0, 0), 180, 0, 90, 33, 33, intensity=1.0))
+        # Center hits z=0 (v=1, middle row [80, 160, 60]) without row shift or over-read
+        np.testing.assert_allclose(img[16, 16], np.array([80.0, 160.0, 60.0]) * 100.0 / 255.0, atol=2)
+
     def test_bsp38_png_texture_lookup_paths_and_nonsquare_uv(self):
         # 1) ../textures/<name>.png layout (maps/test.bsp + textures/bktex/wall.png) with non-square 128x32 PNG
         mod_dir = self.root / 'mod'

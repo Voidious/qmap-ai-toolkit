@@ -324,8 +324,10 @@ def face_lightmap_extents(poly, texinfo):
     """Compute (min_s, min_t, width, height) in 16-unit luxels from face vertices and texinfo."""
     sv = np.asarray(texinfo[0:3], dtype=np.float64)
     tv = np.asarray(texinfo[4:7], dtype=np.float64)
-    ps = poly @ sv + texinfo[3]
-    pt = poly @ tv + texinfo[7]
+    # Round to float32 like light and the engines so float64 noise on a 16u boundary
+    # does not add an extra luxel column or row (q2pro surf.c:659, ericw bsputils.cc:928).
+    ps = (poly @ sv + texinfo[3]).astype(np.float32)
+    pt = (poly @ tv + texinfo[7]).astype(np.float32)
     ms = math.floor(float(ps.min()) / 16.0)
     mt = math.floor(float(pt.min()) / 16.0)
     lw = math.ceil(float(ps.max()) / 16.0) - ms + 1
