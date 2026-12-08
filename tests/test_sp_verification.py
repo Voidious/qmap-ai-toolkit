@@ -507,6 +507,46 @@ trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
         res_2k = check.check_map(_build_sp_json(layout_2k), quiet=True, mode='sp')
         self.assertEqual(res_2k['sp_problems'], [])
 
+    def test_sp_doors_used_as_floors_bridges_and_lifts(self):
+        # 1) Closed door spanning a deep chasm acts as a walkable floor/bridge
+        layout_closed_bridge = """
+carve((-384, -128, -96, 128), 0, 192, 'blue', sym=False)
+carve((-96, -128, 96, 128), -128, 192, 'blue', sym=False)
+carve((96, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+door((-96, -64, 96, 64), -16, 0, angle=-2, targetname='drop_bridge', sym=False)
+trigger_once((-256, -64, -192, 64), 0, 128, target='drop_bridge')
+trigger_changelevel((256, -64, 320, 64), 0, 128, next_map='e1m2')
+"""
+        res_cb = check.check_map(_build_sp_json(layout_closed_bridge), quiet=True, mode='sp')
+        self.assertEqual(res_cb['sp_problems'], [])
+
+        # 2) DOOR_START_OPEN bridge retracted at start, extends across chasm when button fires
+        layout_ext_bridge = """
+carve((-384, -128, -96, 128), 0, 192, 'blue', sym=False)
+carve((-96, -128, 96, 128), -128, 192, 'blue', sym=False)
+carve((96, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+button((-200, 112, -168, 128), 32, 64, angle=90, target='ext_br', sym=False)
+door((-96, -64, 96, 64), -16, 0, angle=180, lip=8, start_open=True, wait=-1, targetname='ext_br', sym=False)
+trigger_changelevel((256, -64, 320, 64), 0, 128, next_map='e1m2')
+"""
+        res_eb = check.check_map(_build_sp_json(layout_ext_bridge), quiet=True, mode='sp')
+        self.assertEqual(res_eb['sp_problems'], [])
+
+        # 3) Vertical func_door (angle=-1) acting as a lift from z=0 to z=112
+        layout_lift = """
+carve((-384, -128, 0, 128), 0, 256, 'blue', sym=False)
+carve((0, -64, 96, 64), -128, 256, 'blue', sym=False)
+carve((96, -128, 384, 128), 112, 256, 'red', sym=False)
+player_start(-256, 0, 0)
+button((-128, 112, -96, 128), 32, 64, angle=90, target='lift_door', sym=False)
+door((0, -64, 96, 64), -120, 0, angle=-1, lip=8, targetname='lift_door', sym=False)
+trigger_changelevel((256, -64, 320, 64), 112, 224, next_map='e1m2')
+"""
+        res_lift = check.check_map(_build_sp_json(layout_lift), quiet=True, mode='sp')
+        self.assertEqual(res_lift['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -861,6 +901,56 @@ class TestVprofileSpVerification(unittest.TestCase):
                 point_ents=[
                     {'classname': 'info_player_start', 'origin': '64 128 24'},
                     {'classname': 'item_key1', 'origin': '160 128 32'},
+                ],
+            )
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            self.assertEqual(res2['_check']['sp_problems'], [])
+
+    def test_bsp_sp_doors_used_as_bridges_and_lifts(self):
+        # 1) DOOR_START_OPEN extending bridge across a 192u pit (too wide to jump)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'door_bridge.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 768.0, 256.0, 256.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 256.0, 256.0, 128.0),      # west deck z=128
+                    (448.0, 0.0, 0.0, 768.0, 256.0, 128.0),    # east deck z=128 (192u chasm)
+                ],
+                submodels=[
+                    dict(classname='func_button', box=(128.0, 240.0, 160.0, 160.0, 256.0, 192.0),
+                         keys={'angle': '90', 'target': 'ext_bridge'}),
+                    dict(classname='func_door', box=(256.0, 64.0, 112.0, 448.0, 192.0, 128.0),
+                         keys={'spawnflags': '1', 'angle': '180', 'lip': '8', 'wait': '-1', 'targetname': 'ext_bridge'}),
+                    dict(classname='trigger_changelevel', box=(640.0, 64.0, 128.0, 736.0, 192.0, 224.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 152'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
+
+        # 2) Vertical func_door lift raising from z=0 to z=112
+        with tempfile.TemporaryDirectory() as tmp:
+            p2 = pathlib.Path(tmp) / 'door_lift.bsp'
+            _write_synthetic_sp_bsp(
+                p2,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 256.0),
+                world_boxes=[
+                    (384.0, 0.0, 0.0, 640.0, 256.0, 112.0),    # upper east deck z=112
+                ],
+                submodels=[
+                    dict(classname='func_button', box=(128.0, 240.0, 32.0, 160.0, 256.0, 64.0),
+                         keys={'angle': '90', 'target': 'lift1'}),
+                    dict(classname='func_door', box=(288.0, 64.0, -120.0, 384.0, 192.0, 0.0),
+                         keys={'angle': '-1', 'lip': '8', 'targetname': 'lift1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 112.0, 608.0, 192.0, 224.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
                 ],
             )
             res2 = vprofile.profile(str(p2), mode='sp', map_json=False)

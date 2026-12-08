@@ -3784,6 +3784,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             return False
 
         door_defs = []
+        door_surf_info = {}  # eidx -> (init_surfs, act_surfs, lift_xfers)
         button_defs = []
         secret_door_boxes = []
         exit_triggers = []
@@ -3795,6 +3796,115 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         wired_monsters = []
         triggered_plats = [ps for ps in G['plat_specs'] if ps.get('triggered')]
         gated_teles = G.get('gated_teles') or []
+
+        def _bsp_door_delta(box_, ent_):
+            ang_ = float(ent_.get('angle', 0) or 0)
+            lip_ = float(ent_.get('lip', 8) or 8)
+            if lip_ == 0:
+                lip_ = 8.0
+            if ang_ == -1:
+                vx_, vy_, vz_ = 0.0, 0.0, 1.0
+            elif ang_ == -2:
+                vx_, vy_, vz_ = 0.0, 0.0, -1.0
+            else:
+                rad_ = math.radians(ang_)
+                vx_, vy_, vz_ = math.cos(rad_), math.sin(rad_), 0.0
+            sx_, sy_, sz_ = box_[3] - box_[0], box_[4] - box_[1], box_[5] - box_[2]
+            travel_ = abs(vx_) * sx_ + abs(vy_) * sy_ + abs(vz_) * sz_ - lip_
+            if travel_ <= 0:
+                return (0.0, 0.0, 0.0)
+            return (vx_ * travel_, vy_ * travel_, vz_ * travel_)
+
+        def _bsp_door_surface_transfers(box_):
+            bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
+            if (bx1_ - bx0_) < 16.0 or (by1_ - by0_) < 16.0:
+                return []
+            z_top_ = float(bz1_)
+            i0_ = max(0, int(math.floor((bx0_ - 4.0 - x0) / C)))
+            i1_ = min(nx, int(math.ceil((bx1_ + 4.0 - x0) / C)))
+            j0_ = max(0, int(math.floor((by0_ - 4.0 - y0) / C)))
+            j1_ = min(ny, int(math.ceil((by1_ + 4.0 - y0) / C)))
+            clear_c = set()
+            for gi_ in range(i0_, i1_):
+                cx_ = x0 + gi_ * C + 8.0
+                if not (bx0_ - 4.0 <= cx_ <= bx1_ + 4.0):
+                    continue
+                for gj_ in range(j0_, j1_):
+                    cy_ = y0 + gj_ * C + 8.0
+                    if not (by0_ - 4.0 <= cy_ <= by1_ + 4.0):
+                        continue
+                    if (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, cx_, cy_, z_top_ + 25.0)
+                            and _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, cx_, cy_, z_top_ + 4.0) not in (-4, -5)):
+                        clear_c.add((gi_, gj_))
+            if not clear_c:
+                return []
+            seen_c = set()
+            surfs_out = []
+            for seed_ in clear_c:
+                if seed_ in seen_c:
+                    continue
+                comp_ = []
+                dq_c = deque([seed_])
+                seen_c.add(seed_)
+                while dq_c:
+                    u_ = dq_c.popleft()
+                    comp_.append(u_)
+                    ux_, uy_ = x0 + u_[0] * C + 8.0, y0 + u_[1] * C + 8.0
+                    for di_, dj_ in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        v_ = (u_[0] + di_, u_[1] + dj_)
+                        if v_ in clear_c and v_ not in seen_c:
+                            vx_, vy_ = x0 + v_[0] * C + 8.0, y0 + v_[1] * C + 8.0
+                            if _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_top_ + 25.0, vx_, vy_, z_top_ + 25.0):
+                                seen_c.add(v_)
+                                dq_c.append(v_)
+                comp_set = set(comp_)
+                entries_, exits_ = set(), set()
+                perim_cols = set()
+                for ci_, cj_ in comp_:
+                    for di_ in (-2, -1, 0, 1, 2):
+                        for dj_ in (-2, -1, 0, 1, 2):
+                            perim_cols.add((ci_ + di_, cj_ + dj_))
+                for ni_, nj_ in perim_cols:
+                    fls_ = colof.get((ni_, nj_))
+                    if not fls_:
+                        continue
+                    adj_c = None
+                    best_d2 = 99
+                    for di_ in (-2, -1, 0, 1, 2):
+                        for dj_ in (-2, -1, 0, 1, 2):
+                            cand_ = (ni_ + di_, nj_ + dj_)
+                            if cand_ in comp_set and (di_ * di_ + dj_ * dj_) < best_d2:
+                                best_d2 = di_ * di_ + dj_ * dj_
+                                adj_c = cand_
+                    if adj_c is None:
+                        continue
+                    nx_c, ny_c = x0 + ni_ * C + 8.0, y0 + nj_ * C + 8.0
+                    cx_c, cy_c = x0 + adj_c[0] * C + 8.0, y0 + adj_c[1] * C + 8.0
+                    for k_, nf_ in enumerate(fls_):
+                        n_ = nid[(ni_, nj_, k_)]
+                        # Entry onto door top
+                        if z_top_ - JUMP <= nf_ <= z_top_ + STEP:
+                            zh_ = max(float(nf_), z_top_) + 25.0
+                            if (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_c, ny_c, zh_)
+                                    and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_c, ny_c, zh_, cx_c, cy_c, zh_)):
+                                entries_.add(n_)
+                        elif nf_ > z_top_ + STEP:
+                            if (_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_c, ny_c, nf_ + 25.0, cx_c, cy_c, nf_ + 25.0)
+                                    and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, cx_c, cy_c, nf_ + 25.0, cx_c, cy_c, z_top_ + 25.0)):
+                                entries_.add(n_)
+                        # Exit off door top
+                        if z_top_ - STEP <= nf_ <= z_top_ + JUMP:
+                            zh_ = max(float(nf_), z_top_) + 25.0
+                            if (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, cx_c, cy_c, zh_)
+                                    and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, cx_c, cy_c, zh_, nx_c, ny_c, zh_)):
+                                exits_.add(n_)
+                        elif nf_ < z_top_ - STEP:
+                            if (_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, cx_c, cy_c, z_top_ + 25.0, nx_c, ny_c, z_top_ + 25.0)
+                                    and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_c, ny_c, z_top_ + 25.0, nx_c, ny_c, nf_ + 25.0)):
+                                exits_.add(n_)
+                if entries_ or exits_:
+                    surfs_out.append((entries_, exits_, box_, z_top_))
+            return surfs_out
 
         for eidx, e in enumerate(B.ents):
             cl = e.get('classname', '')
@@ -3811,7 +3921,26 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 lbl = f'{cl} #{eidx} at ({bx0:g},{by0:g})..({bx1:g},{by1:g}) z={bz0:g}..{bz1:g}'
                 if cl == 'func_door':
                     key_req = 'silver' if (sf & 16) else ('gold' if (sf & 8) else None)
-                    door_defs.append((eidx, cl, box, key_req, tn, hlth, bool(sf & 1), False, sf, tg, kt, lbl))
+                    start_open_ = bool(sf & 1)
+                    door_defs.append((eidx, cl, box, key_req, tn, hlth, start_open_, False, sf, tg, kt, lbl))
+                    ddx, ddy, ddz = _bsp_door_delta(box, e)
+                    box_moved = (bx0 + ddx, by0 + ddy, bz0 + ddz, bx1 + ddx, by1 + ddy, bz1 + ddz)
+                    pos_init, pos_act = (box_moved, box) if start_open_ else (box, box_moved)
+                    init_surfs = _bsp_door_surface_transfers(pos_init)
+                    act_surfs = _bsp_door_surface_transfers(pos_act) if (ddx or ddy or ddz) else []
+                    lift_xfers = []
+                    if abs(pos_act[5] - pos_init[5]) > STEP and init_surfs and act_surfs:
+                        e_init = set().union(*(s[0] for s in init_surfs))
+                        x_init = set().union(*(s[1] for s in init_surfs))
+                        e_act = set().union(*(s[0] for s in act_surfs))
+                        x_act = set().union(*(s[1] for s in act_surfs))
+                        dwait = float(e.get('wait', 3) if e.get('wait') is not None else 3)
+                        if e_init and x_act:
+                            lift_xfers.append((e_init, x_act, pos_act, pos_act[5]))
+                        if dwait >= 0 and e_act and x_init:
+                            lift_xfers.append((e_act, x_init, pos_init, pos_init[5]))
+                    if init_surfs or act_surfs or lift_xfers:
+                        door_surf_info[eidx] = (init_surfs, act_surfs, lift_xfers)
                 else:
                     door_defs.append((eidx, cl, box, None, tn, hlth, False, bool(sf & 16), sf, tg, kt, lbl))
                     secret_door_boxes.append(((bx0 - 15.5, by0 - 15.5, bz0 - 55.5), (bx1 + 15.5, by1 + 15.5, bz1 - 0.5)))
@@ -3878,7 +4007,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                    + [x[2] for x in exit_triggers])
             return any((sf & 1792) != 0 for sf in sfs)
 
-        def _build_sp_adj(closed_boxes, fired_targets, active_plats, active_gteles):
+        def _build_sp_adj(closed_boxes, fired_targets, active_plats, active_gteles, door_transfers=()):
             blocked_node = np.zeros(N, bool)
             if closed_boxes:
                 for n in range(N):
@@ -3910,6 +4039,44 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     for u in src_g:
                         if not blocked_node[u]:
                             out_adj[u].append((dst_g, 0.0, 'tele'))
+            for entries_, exits_, _sbox, _ztop in door_transfers:
+                en_ok = [u_ for u_ in entries_ if not blocked_node[u_]]
+                ex_ok = [v_ for v_ in exits_ if not blocked_node[v_]]
+                if not en_ok or not ex_ok:
+                    continue
+                if len(en_ok) * len(ex_ok) <= 512:
+                    for u_ in en_ok:
+                        for v_ in ex_ok:
+                            if u_ != v_:
+                                out_adj[u_].append((v_, 16.0, 'door_surf'))
+                else:
+                    def _cluster_reps_bsp(nlist):
+                        nset = set(nlist)
+                        n_seen = set()
+                        reps = []
+                        for s_ in nlist:
+                            if s_ in n_seen:
+                                continue
+                            reps.append(s_)
+                            dq_r = deque([s_])
+                            n_seen.add(s_)
+                            while dq_r:
+                                c_ = dq_r.popleft()
+                                for nb_, _, _ in adj[c_]:
+                                    if nb_ in nset and nb_ not in n_seen:
+                                        n_seen.add(nb_)
+                                        dq_r.append(nb_)
+                        return reps
+                    ex_reps = _cluster_reps_bsp(ex_ok)
+                    en_reps = _cluster_reps_bsp(en_ok)
+                    for u_ in en_ok:
+                        for v_ in ex_reps:
+                            if u_ != v_:
+                                out_adj[u_].append((v_, 16.0, 'door_surf'))
+                    for u_ in en_reps:
+                        for v_ in ex_ok:
+                            if u_ != v_:
+                                out_adj[u_].append((v_, 16.0, 'door_surf'))
             return out_adj, blocked_node
 
         def _bfs_sp(start_n, cur_adj, blocked_node):
@@ -3947,6 +4114,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             target_sources = {}
             target_reusable = {}
             open_doors = set()
+            activated_doors = set()
             open_key_groups = {'silver': set(), 'gold': set()}
 
             # Group linked func_door brushes (QuakeC LinkDoors: touching AABBs, neither DOOR_DONT_LINK=4)
@@ -4060,6 +4228,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 return dist_k
 
             reach_cur = np.zeros(N, bool)
+            active_door_xfers = []
             cur_adj = adj
             cur_blocked = np.zeros(N, bool)
             for _iter in range(64):
@@ -4079,6 +4248,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     gid = door_gid_by_eidx[eidx]
                     gkey = group_key_req[gid]
                     is_open = (eidx in open_doors) or start_open
+                    is_act = (eidx in activated_doors)
                     if not is_open:
                         if gkey is not None:
                             members = door_groups[gid]
@@ -4087,10 +4257,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                 is_open = True
                             elif gid in open_key_groups[gkey]:
                                 is_open = True
+                                is_act = True
                             elif collected_keys[gkey]:
                                 n_keys_have = len(collected_keys[gkey])
                                 if n_keys_have >= len(nonfree_key_groups[gkey]):
                                     is_open = True
+                                    is_act = True
                                     open_key_groups[gkey].add(gid)
                                 elif np.any(reach_cur):
                                     tcells = [n_ for n_ in group_touch_nodes[gid] if reach_cur[n_]]
@@ -4101,17 +4273,32 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                         min_prev = min((cc.get(n_, 10 ** 9) for n_ in tcells), default=10 ** 9)
                                         if min_prev + 1 <= n_keys_have:
                                             is_open = True
+                                            is_act = True
                                             open_key_groups[gkey].add(gid)
                         elif cl == 'func_door':
                             if not tn or tn in fired_targets or tn in killed_targets:
                                 is_open = True
+                                is_act = not (tn and tn in killed_targets)
                             elif hlth > 0 and np.any(reach_cur) and _bsp_los_from_reach(
                                 reach_cur, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
                             ):
                                 is_open = True
+                                is_act = True
                         elif cl == 'func_door_secret':
                             if not tn or yes_shoot or tn in fired_targets or tn in killed_targets:
                                 is_open = True
+                                is_act = not (tn and tn in killed_targets)
+                    elif start_open and not is_act and cl == 'func_door':
+                        if tn and tn in killed_targets:
+                            is_act = False
+                        elif not tn or tn in fired_targets:
+                            is_act = True
+                        elif hlth > 0 and np.any(reach_cur) and _bsp_los_from_reach(
+                            reach_cur, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
+                        ):
+                            is_act = True
+                        elif gkey is not None and gkey in unlocked_keys:
+                            is_act = True
                     if is_open:
                         open_doors.add(eidx)
                         if gkey is not None and cl == 'func_door':
@@ -4121,8 +4308,28 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         closed_boxes.append(((box[0] - 15.5, box[1] - 15.5, box[2] - 55.5),
                                              (box[3] + 15.5, box[4] + 15.5, box[5] - 0.5)))
                         closed_raw.append(((box[0], box[1], box[2]), (box[3], box[4], box[5])))
+                    if is_act:
+                        activated_doors.add(eidx)
+                        if gkey is not None and cl == 'func_door':
+                            for m_ in door_groups[gid]:
+                                activated_doors.add(m_[0])
 
-                cur_adj, cur_blocked = _build_sp_adj(closed_boxes, fired_targets, a_plats, a_gteles)
+                active_door_xfers = []
+                for dr in a_doors:
+                    eidx = dr[0]
+                    tn = dr[4]
+                    if tn and tn in killed_targets:
+                        continue
+                    sinfo = door_surf_info.get(eidx)
+                    if not sinfo:
+                        continue
+                    init_s, act_s, lift_s = sinfo
+                    active_door_xfers.extend(init_s)
+                    if eidx in activated_doors:
+                        active_door_xfers.extend(act_s)
+                        active_door_xfers.extend(lift_s)
+
+                cur_adj, cur_blocked = _build_sp_adj(closed_boxes, fired_targets, a_plats, a_gteles, active_door_xfers)
                 new_reach = _bfs_sp(sp_start_node, cur_adj, cur_blocked)
                 progressed = int(new_reach.sum()) != int(reach_cur.sum())
                 reach_cur = new_reach
@@ -4223,6 +4430,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
             return dict(
                 reach=reach_cur, adj=cur_adj, blocked=cur_blocked, closed_boxes=closed_boxes,
+                door_transfers=active_door_xfers,
                 unlocked_keys=unlocked_keys, collected_keys=collected_keys,
                 key_door_groups=final_key_groups, door_gid_by_eidx=door_gid_by_eidx,
                 group_key_req=group_key_req, fired_targets=fired_targets,
@@ -4368,7 +4576,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
         if secret_door_boxes and sp_start_node is not None and np.any(R):
             ns_adj, ns_blk = _build_sp_adj(
-                secret_door_boxes, primary_sim['fired_targets'], primary_sim['a_plats'], primary_sim['a_gteles']
+                secret_door_boxes, primary_sim['fired_targets'], primary_sim['a_plats'], primary_sim['a_gteles'],
+                primary_sim.get('door_transfers', ()),
             )
             r_no_sec = _bfs_sp(sp_start_node, ns_adj, ns_blk)
             for n in np.nonzero(R & ~r_no_sec)[0]:

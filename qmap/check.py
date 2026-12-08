@@ -1969,8 +1969,118 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
         plat_defs = []  # (idx, tname, sf, src_cells, dst_cells, label)
         door_defs = []  # (idx, cls, rect, z0, z1, key_req, tname, health, start_open, yes_shoot, sf, tgt, ktgt, label)
+        door_surf_info = {}  # midx -> (init_surfs, act_surfs, lift_transfers)
         button_defs = []  # (idx, rect, z0, z1, tname, tgt, ktgt, health, wait, sf, stance_cells, label)
         secret_door_boxes = []  # [(bmin, bmax)] for secret-alcove blind-pocket exemptions
+        nodes_by_col = {}
+        for _n in nodes:
+            nodes_by_col.setdefault((_n[0], _n[1]), []).append(_n[2])
+
+        def _door_delta_from_keys(box_, mkeys_, delta_=None):
+            if delta_ is not None and len(delta_) == 3:
+                return (float(delta_[0]), float(delta_[1]), float(delta_[2]))
+            ang_ = float(mkeys_.get('angle', 0) or 0)
+            lip_ = float(mkeys_.get('lip', 8) or 8)
+            if lip_ == 0:
+                lip_ = 8.0
+            if ang_ == -1:
+                vx_, vy_, vz_ = 0.0, 0.0, 1.0
+            elif ang_ == -2:
+                vx_, vy_, vz_ = 0.0, 0.0, -1.0
+            else:
+                rad_ = math.radians(ang_)
+                vx_, vy_, vz_ = math.cos(rad_), math.sin(rad_), 0.0
+            sx_, sy_, sz_ = box_[3] - box_[0], box_[4] - box_[1], box_[5] - box_[2]
+            travel_ = abs(vx_) * sx_ + abs(vy_) * sy_ + abs(vz_) * sz_ - lip_
+            if travel_ <= 0:
+                return (0.0, 0.0, 0.0)
+            return (vx_ * travel_, vy_ * travel_, vz_ * travel_)
+
+        def _door_surface_transfers(box_):
+            bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
+            if (bx1_ - bx0_) < 16.0 or (by1_ - by0_) < 16.0:
+                return []
+            z_top_ = float(bz1_)
+            i0_ = max(0, int(math.floor((bx0_ - XMIN) / C)))
+            i1_ = min(NX, int(math.ceil((bx1_ - XMIN) / C)))
+            j0_ = max(0, int(math.floor((by0_ - YMIN) / C)))
+            j1_ = min(NY, int(math.ceil((by1_ - YMIN) / C)))
+            clear_c = set()
+            for ci_ in range(i0_, i1_):
+                cx_ = XMIN + ci_ * C + C / 2.0
+                if not (bx0_ - 4.0 <= cx_ <= bx1_ + 4.0):
+                    continue
+                for cj_ in range(j0_, j1_):
+                    cy_ = YMIN + cj_ * C + C / 2.0
+                    if not (by0_ - 4.0 <= cy_ <= by1_ + 4.0):
+                        continue
+                    if _clear_band(ci_, cj_, z_top_, z_top_ + HEAD) and not hazard_at(ci_, cj_, z_top_):
+                        clear_c.add((ci_, cj_))
+            if not clear_c:
+                return []
+            seen_c = set()
+            surfs_out = []
+            for seed_ in clear_c:
+                if seed_ in seen_c:
+                    continue
+                comp_ = []
+                dq_c = deque([seed_])
+                seen_c.add(seed_)
+                while dq_c:
+                    u_ = dq_c.popleft()
+                    comp_.append(u_)
+                    for di_, dj_ in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        v_ = (u_[0] + di_, u_[1] + dj_)
+                        if v_ in clear_c and v_ not in seen_c:
+                            seen_c.add(v_)
+                            dq_c.append(v_)
+                comp_set = set(comp_)
+                entries_, exits_ = set(), set()
+                # Check adjacent floor columns within 2 cells (<=32u) of any clear cell on door top
+                perim_cols = set()
+                for ci_, cj_ in comp_:
+                    for di_ in (-2, -1, 0, 1, 2):
+                        for dj_ in (-2, -1, 0, 1, 2):
+                            if max(abs(di_), abs(dj_)) <= 2:
+                                perim_cols.add((ci_ + di_, cj_ + dj_))
+                for ni_, nj_ in perim_cols:
+                    fls_ = nodes_by_col.get((ni_, nj_))
+                    if not fls_:
+                        continue
+                    # Find nearest clear cell in comp_ (within 2 cells)
+                    adj_c = None
+                    best_d2 = 99
+                    for di_ in (-2, -1, 0, 1, 2):
+                        for dj_ in (-2, -1, 0, 1, 2):
+                            cand_ = (ni_ + di_, nj_ + dj_)
+                            if cand_ in comp_set and (di_ * di_ + dj_ * dj_) < best_d2:
+                                best_d2 = di_ * di_ + dj_ * dj_
+                                adj_c = cand_
+                    if adj_c is None:
+                        continue
+                    nx_c, ny_c = XMIN + ni_ * C + C / 2.0, YMIN + nj_ * C + C / 2.0
+                    cx_c, cy_c = XMIN + adj_c[0] * C + C / 2.0, YMIN + adj_c[1] * C + C / 2.0
+                    for nz_ in fls_:
+                        n_ = (ni_, nj_, nz_)
+                        # Entry onto door top
+                        if z_top_ - 40.0 <= nz_ <= z_top_ + STEP:
+                            zh_ = max(float(nz_), z_top_)
+                            if _clear_band(ni_, nj_, zh_, zh_ + HEAD) and _los_clear(nx_c, ny_c, zh_ + 28.0, cx_c, cy_c, zh_ + 28.0):
+                                entries_.add(n_)
+                        elif nz_ > z_top_ + STEP:
+                            if _clear_band(adj_c[0], adj_c[1], nz_, nz_ + HEAD) and _los_clear(nx_c, ny_c, nz_ + 28.0, cx_c, cy_c, nz_ + 28.0):
+                                entries_.add(n_)
+                        # Exit off door top
+                        if z_top_ - STEP <= nz_ <= z_top_ + 40.0:
+                            zh_ = max(float(nz_), z_top_)
+                            if _clear_band(adj_c[0], adj_c[1], zh_, zh_ + HEAD) and _los_clear(cx_c, cy_c, zh_ + 28.0, nx_c, ny_c, zh_ + 28.0):
+                                exits_.add(n_)
+                        elif nz_ < z_top_ - STEP:
+                            if _clear_band(ni_, nj_, z_top_, z_top_ + HEAD) and _los_clear(cx_c, cy_c, z_top_ + 28.0, nx_c, ny_c, z_top_ + 28.0):
+                                exits_.add(n_)
+                if entries_ or exits_:
+                    surfs_out.append((entries_, exits_, box_, z_top_))
+            return surfs_out
 
         for midx, mv in enumerate(movers_in):
             mcls = mv.get('classname', '')
@@ -1996,6 +2106,26 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 key_req = 'silver' if (msf & 16) else ('gold' if (msf & 8) else None)
                 start_open = bool(msf & 1)
                 door_defs.append((midx, mcls, mr, mz0, mz1, key_req, mtname, mhealth, start_open, False, msf, mtgt, mktgt, mlabel))
+                box_auth = (float(mr[0]), float(mr[1]), mz0, float(mr[2]), float(mr[3]), mz1)
+                ddx, ddy, ddz = _door_delta_from_keys(box_auth, mkeys, mv.get('delta'))
+                box_moved = (box_auth[0] + ddx, box_auth[1] + ddy, box_auth[2] + ddz,
+                             box_auth[3] + ddx, box_auth[4] + ddy, box_auth[5] + ddz)
+                pos_init, pos_act = (box_moved, box_auth) if start_open else (box_auth, box_moved)
+                init_surfs = _door_surface_transfers(pos_init)
+                act_surfs = _door_surface_transfers(pos_act) if (ddx or ddy or ddz) else []
+                lift_xfers = []
+                if abs(pos_act[5] - pos_init[5]) > STEP and init_surfs and act_surfs:
+                    e_init = set().union(*(s[0] for s in init_surfs))
+                    x_init = set().union(*(s[1] for s in init_surfs))
+                    e_act = set().union(*(s[0] for s in act_surfs))
+                    x_act = set().union(*(s[1] for s in act_surfs))
+                    dwait = float(mkeys.get('wait', 3) if mkeys.get('wait') is not None else 3)
+                    if e_init and x_act:
+                        lift_xfers.append((e_init, x_act, pos_act, pos_act[5]))
+                    if dwait >= 0 and e_act and x_init:
+                        lift_xfers.append((e_act, x_init, pos_init, pos_init[5]))
+                if init_surfs or act_surfs or lift_xfers:
+                    door_surf_info[midx] = (init_surfs, act_surfs, lift_xfers)
             elif mcls == 'func_door_secret':
                 yes_shoot = bool(msf & 16)
                 door_defs.append((midx, mcls, mr, mz0, mz1, None, mtname, mhealth, False, yes_shoot, msf, mtgt, mktgt, mlabel))
@@ -2082,7 +2212,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                        + [x[5] for x in counter_triggers] + [x[4] for x in exit_triggers])
             return any((sf & 1792) != 0 for sf in all_sfs)
 
-        def _sp_neigh_fn(closed_boxes, fired_targets, active_plats):
+        def _sp_neigh_fn(closed_boxes, fired_targets, active_plats, door_transfers=()):
             plat_adj = {}
             for _pidx, ptname, _psf, psrc, pdst, _plab in active_plats:
                 if ptname and ptname not in fired_targets:
@@ -2091,6 +2221,41 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     dst_list = list(pdst)
                     for sc in psrc:
                         plat_adj.setdefault(sc, []).extend(dst_list)
+            for entries_, exits_, _sbox, _ztop in door_transfers:
+                if not entries_ or not exits_:
+                    continue
+                if len(entries_) * len(exits_) <= 512:
+                    ex_list = list(exits_)
+                    for u_ in entries_:
+                        plat_adj.setdefault(u_, []).extend(ex_list)
+                else:
+                    # Cluster exits & entries by 2D grid adjacency so large bridges stay O(|E|+|X|)
+                    def _cluster_reps(nset):
+                        n_seen = set()
+                        reps = []
+                        for s_ in nset:
+                            if s_ in n_seen:
+                                continue
+                            reps.append(s_)
+                            dq_r = deque([s_])
+                            n_seen.add(s_)
+                            while dq_r:
+                                c_ = dq_r.popleft()
+                                for di_ in (-1, 0, 1):
+                                    for dj_ in (-1, 0, 1):
+                                        for dz_ in (0, -16, 16):
+                                            nb_ = (c_[0] + di_, c_[1] + dj_, c_[2] + dz_)
+                                            if nb_ in nset and nb_ not in n_seen:
+                                                n_seen.add(nb_)
+                                                dq_r.append(nb_)
+                        return reps
+                    ex_reps = _cluster_reps(exits_)
+                    en_reps = _cluster_reps(entries_)
+                    for u_ in entries_:
+                        plat_adj.setdefault(u_, []).extend(ex_reps)
+                    ex_list = list(exits_)
+                    for u_ in en_reps:
+                        plat_adj.setdefault(u_, []).extend(ex_list)
 
             def _node_blocked(n):
                 if not closed_boxes:
@@ -2173,6 +2338,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             target_sources = {}
             target_reusable = {}
             open_doors = set()
+            activated_doors = set()
             open_key_groups = {'silver': set(), 'gold': set()}
 
             # Group linked func_door brushes (QuakeC LinkDoors: touching AABBs, neither DOOR_DONT_LINK=4)
@@ -2287,7 +2453,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 return dist_k
 
             reach_cur = {}
-            neigh_cur = _sp_neigh_fn([], fired_targets, a_plats)
+            active_door_xfers = []
+            neigh_cur = _sp_neigh_fn([], fired_targets, a_plats, active_door_xfers)
             for _iter in range(64):
                 closed_boxes = []
                 closed_raw = []
@@ -2306,6 +2473,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     gid = door_gid_by_midx[midx]
                     gkey = group_key_req[gid]
                     is_open = (midx in open_doors) or start_open
+                    is_act = (midx in activated_doors)
                     if not is_open:
                         if gkey is not None:
                             members = door_groups[gid]
@@ -2314,10 +2482,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 is_open = True
                             elif gid in open_key_groups[gkey]:
                                 is_open = True
+                                is_act = True
                             elif collected_keys[gkey]:
                                 n_keys_have = len(collected_keys[gkey])
                                 if n_keys_have >= len(nonfree_key_groups[gkey]):
                                     is_open = True
+                                    is_act = True
                                     open_key_groups[gkey].add(gid)
                                 elif reach_cur:
                                     tcells = group_touch_cells[gid] & reach_cur.keys()
@@ -2328,17 +2498,33 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                         min_prev = min((cc.get(c_, 10 ** 9) for c_ in tcells), default=10 ** 9)
                                         if min_prev + 1 <= n_keys_have:
                                             is_open = True
+                                            is_act = True
                                             open_key_groups[gkey].add(gid)
                         elif mcls == 'func_door':
                             if not mtname or mtname in fired_targets or mtname in killed_targets:
                                 is_open = True
+                                is_act = not (mtname and mtname in killed_targets)
                             elif mhealth > 0 and reach_cur and _los_from_reach(
                                 reach_cur, 0.5 * (mr[0] + mr[2]), 0.5 * (mr[1] + mr[3]), 0.5 * (mz0 + mz1)
                             ):
                                 is_open = True
+                                is_act = True
                         elif mcls == 'func_door_secret':
                             if not mtname or yes_shoot or mtname in fired_targets or mtname in killed_targets:
                                 is_open = True
+                                is_act = not (mtname and mtname in killed_targets)
+                    elif start_open and not is_act and mcls == 'func_door':
+                        # DOOR_START_OPEN starts retracted at pos_init and moves to pos_act when activated
+                        if mtname and mtname in killed_targets:
+                            is_act = False
+                        elif not mtname or mtname in fired_targets:
+                            is_act = True
+                        elif mhealth > 0 and reach_cur and _los_from_reach(
+                            reach_cur, 0.5 * (mr[0] + mr[2]), 0.5 * (mr[1] + mr[3]), 0.5 * (mz0 + mz1)
+                        ):
+                            is_act = True
+                        elif gkey is not None and gkey in unlocked_keys:
+                            is_act = True
                     if is_open:
                         open_doors.add(midx)
                         if gkey is not None and mcls == 'func_door':
@@ -2347,8 +2533,28 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     else:
                         closed_boxes.append(((float(mr[0]), float(mr[1]), mz0 - HEAD), (float(mr[2]), float(mr[3]), mz1)))
                         closed_raw.append(((float(mr[0]), float(mr[1]), mz0), (float(mr[2]), float(mr[3]), mz1)))
+                    if is_act:
+                        activated_doors.add(midx)
+                        if gkey is not None and mcls == 'func_door':
+                            for m_ in door_groups[gid]:
+                                activated_doors.add(m_[0])
 
-                neigh_cur = _sp_neigh_fn(closed_boxes, fired_targets, a_plats)
+                active_door_xfers = []
+                for dr in a_doors:
+                    midx = dr[0]
+                    mtname = dr[6]
+                    if mtname and mtname in killed_targets:
+                        continue
+                    sinfo = door_surf_info.get(midx)
+                    if not sinfo:
+                        continue
+                    init_s, act_s, lift_s = sinfo
+                    active_door_xfers.extend(init_s)
+                    if midx in activated_doors:
+                        active_door_xfers.extend(act_s)
+                        active_door_xfers.extend(lift_s)
+
+                neigh_cur = _sp_neigh_fn(closed_boxes, fired_targets, a_plats, active_door_xfers)
                 new_reach = _bfs_multi([sp_start_node], neigh_cur, step=40) if sp_start_node is not None else {}
                 progressed = (len(new_reach) != len(reach_cur))
                 reach_cur = new_reach
@@ -2453,7 +2659,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 final_key_groups[gkey].add(gid)
 
             return dict(
-                reach=reach_cur, neigh=neigh_cur, unlocked_keys=unlocked_keys,
+                reach=reach_cur, neigh=neigh_cur, door_transfers=active_door_xfers,
+                unlocked_keys=unlocked_keys,
                 collected_keys=collected_keys, key_door_groups=final_key_groups,
                 door_gid_by_midx=door_gid_by_midx, group_key_req=group_key_req,
                 fired_targets=fired_targets, killed_targets=killed_targets,
@@ -2591,6 +2798,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 secret_door_boxes,
                 primary_sim['fired_targets'],
                 primary_sim['a_plats'],
+                primary_sim.get('door_transfers', ()),
             )
             r_no_secret = _bfs_multi([sp_start_node], no_secret_neigh, step=40)
             for cell in r0:
@@ -3169,8 +3377,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
     out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
     for finding in mechanics_bad:
         out('  - ' + finding)
-    if d.get('movers') and mode != 'sp':
-        out('NOT SIMULATED: runtime movers are absent from this static reachability graph; test activation, waiting and riding in-client')
+    if d.get('movers'):
+        if mode != 'sp':
+            out('NOT SIMULATED: runtime movers are absent from this static reachability graph; test activation, waiting and riding in-client')
+        else:
+            unmodeled = sorted({m.get('classname', '') for m in d['movers']
+                                if m.get('classname', '') not in ('func_door', 'func_door_secret', 'func_plat', 'func_button')})
+            if unmodeled:
+                out(f"NOT SIMULATED: {', '.join(unmodeled)} mover(s) are absent from SP reachability; test activation and riding in-client")
 
     zf_warns = list(d.get('zone_floor_warnings') or [])
     if zf_warns:
