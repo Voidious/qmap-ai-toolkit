@@ -873,7 +873,8 @@ def add_render_arguments(parser):
     preset_choices = tuple(sorted((*RENDER_PRESETS, *RENDER_PRESET_ALIASES)))
     parser.add_argument('--preset', choices=preset_choices, default=None,
                         help='client lighting preset (default: auto; q2pro/q2 matches Q2PRO defaults, ezquake/q1 matches ezQuake)')
-    parser.add_argument('--gamma', type=float, default=1, help='ezQuake gl_gamma / Q2PRO vid_gamma exponent (default: 1)')
+    parser.add_argument('--gamma', type=float, default=1,
+                        help='post-process display gamma exponent, matching ezQuake gl_gamma (default: 1)')
     parser.add_argument('--contrast', type=float, default=1, help='contrast before gamma (default: 1)')
     parser.add_argument('--lightmode', type=int, choices=(0, 1, 2), default=1, help='ezQuake gl_lightmode; 1 and 2 are equivalent')
     parser.add_argument('--modulate', type=float, default=1, help='gl_modulate, 0.5 to 3 (default: 1)')

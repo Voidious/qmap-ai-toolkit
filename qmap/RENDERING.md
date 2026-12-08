@@ -233,9 +233,10 @@ defaults (`gl_modulate 1`, `gl_modulate_world 1`, `gl_brightness 0`, `intensity 
   in `src/refresh/texture.c` and `src/refresh/shader.c`); `SURF_SKY` and `SURF_WARP`
   faces render unlit without the intensity multiplier, except opaque surfaces with `lava`
   in the texture name, which receive `--intensity` (`src/refresh/surf.c`).
-- `--gamma`, `--contrast`, `--modulate`, `--intensity`, and the luminance contrast /
-  floor-shadow diagnostics (`brightness_stats`) apply on top of the Q2PRO lightmap
-  pipeline, with `lightmap_lum` remaining invariant to `--gamma` and `--contrast`.
+- `--gamma` (post-process display gamma, matching ezQuake `gl_gamma` rather than Q2PRO's
+  texture-upload `vid_gamma`), `--contrast`, `--modulate`, `--intensity`, and the luminance
+  contrast / floor-shadow diagnostics (`brightness_stats`) apply on top of the Q2PRO
+  lightmap pipeline, with `lightmap_lum` remaining invariant to `--gamma` and `--contrast`.
 
 The example `0.5 / 1.2` settings match the client configuration used for the
 validation. They are not ezQuake defaults, and old brightness targets measured
