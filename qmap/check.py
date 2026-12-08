@@ -474,7 +474,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
 
 
 # ------------------------------------------------------------------ blind pocket check
-def check_pockets(d, reach, neighbours_fn, max_opening=512):
+def check_pockets(d, reach, neighbours_fn, max_opening=512, jump_step=40):
     """Find blind pockets: reachable floor with exactly one way in/out (counting walk, jump,
     drop, teleports, and push pads), holding no item and no spawn, whose geodesic depth from
     the opening exceeds its opening width."""
@@ -487,7 +487,7 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512):
     adj = {}
     for n in reach_set:
         adj.setdefault(n, set())
-        for m in neighbours_fn(n, 40):
+        for m in neighbours_fn(n, jump_step):
             if m in reach_set:
                 adj[n].add(m)
                 adj.setdefault(m, set()).add(n)
@@ -1193,6 +1193,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
     is_q2 = (gname == 'q2')
     step_h = gspec.step_height if gspec is not None else STEP
     head_h = int(gspec.standing_height) if gspec is not None else HEAD
+    jump_h = int(gspec.jump_height) if (is_q2 and gspec is not None) else 40
     item_half = int(gspec.pickup_box.width // 2) if gspec is not None else ITEM_HALF
     key_item_labels = gspec.check_key_labels if gspec is not None else KEY_ITEM_LABELS
 
@@ -1347,7 +1348,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
         return (0 <= p < NX and 0 <= q < NY
                 and any(lo <= zlo and hi >= zhi for lo, hi in AIR[p][q]))
 
-    def _neighbours_walk(n, step=STEP):
+    def _neighbours_walk(n, step=step_h):
         i, j, z = n
         top_here = next((b for a, b in AIR[i][j] if a == z), None)
         if top_here is None:          # not a floor cell (e.g. a spawn placed inside solid)
@@ -1359,31 +1360,31 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
             for a, b in AIR[a2][b2]:
                 if a <= BOT or a > z + step:
                     continue
-                if b < max(a, z) + HEAD or top_here < a + HEAD:
+                if b < max(a, z) + head_h or top_here < a + head_h:
                     continue
                 if a > z:
-                    # Step/jump up: 32-wide hull needs >32u clear behind the riser at [a, a + HEAD]
+                    # Step/jump up: 32-wide hull needs >32u clear behind the riser at [a, a + head_h]
                     # (3 cells on the 16-grid: (i, j) already checked, plus 2 more behind it).
-                    if not (_clear_band(i - di, j - dj, a, a + HEAD)
-                            and _clear_band(i - 2 * di, j - 2 * dj, a, a + HEAD)):
+                    if not (_clear_band(i - di, j - dj, a, a + head_h)
+                            and _clear_band(i - 2 * di, j - 2 * dj, a, a + head_h)):
                         continue
                 elif a < z:
                     # Step/drop down: 32-wide hull stays at z until >32u past the upper edge
                     # (3 cells on the lower side: (a2, b2) already checked, plus 2 more past it).
-                    if not (_clear_band(i + 2 * di, j + 2 * dj, z, z + HEAD)
-                            and _clear_band(i + 3 * di, j + 3 * dj, z, z + HEAD)):
+                    if not (_clear_band(i + 2 * di, j + 2 * dj, z, z + head_h)
+                            and _clear_band(i + 3 * di, j + 3 * dj, z, z + head_h)):
                         continue
                 if (a2, b2, a) in nodes:
                     yield (a2, b2, a)
-        if step > STEP:
+        if step > step_h:
             # running jump across a real gap (floor at least 24 lower), up to 96 units, onto a landing <= +8
             for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                 for dist in range(2, 7):
                     p, q = i + dist * di, j + dist * dj
                     if not (0 <= p < NX and 0 <= q < NY):
                         break
-                    land = [a for a, b in AIR[p][q] if z - 128 <= a <= z + 8 and b - a >= HEAD and (p, q, a) in nodes]
-                    mid_ok = all(any(a <= z - 24 and b >= z + HEAD for a, b in AIR[i + k * di][j + k * dj])
+                    land = [a for a, b in AIR[p][q] if z - 128 <= a <= z + 8 and b - a >= head_h and (p, q, a) in nodes]
+                    mid_ok = all(any(a <= z - 24 and b >= z + head_h for a, b in AIR[i + k * di][j + k * dj])
                                  for k in range(1, dist))
                     if not mid_ok:
                         break
@@ -1398,31 +1399,31 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
         top_here = next((b for a, b in AIR[i][j] if a == z), None)
         if top_here is None:
             return
-        z_swim_max = min(w_top, top_here - HEAD)
+        z_swim_max = min(w_top, top_here - head_h)
         for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             a2, b2 = i + di, j + dj
             if not (0 <= a2 < NX and 0 <= b2 < NY):
                 continue
             for a, b in AIR[a2][b2]:
-                if a <= z + STEP or a > z_swim_max + 32:
+                if a <= z + step_h or a > z_swim_max + 32:
                     continue
-                if b < a + HEAD or top_here < a + HEAD:
+                if b < a + head_h or top_here < a + head_h:
                     continue
                 # Swim-out up onto a ledge: match _neighbours_walk's 32-wide hull rule
-                # (>32u clear behind the riser at [a, a + HEAD]: 3 cells on the 16-grid).
-                if not (_clear_band(i - di, j - dj, a, a + HEAD)
-                        and _clear_band(i - 2 * di, j - 2 * dj, a, a + HEAD)):
+                # (>32u clear behind the riser at [a, a + head_h]: 3 cells on the 16-grid).
+                if not (_clear_band(i - di, j - dj, a, a + head_h)
+                        and _clear_band(i - 2 * di, j - 2 * dj, a, a + head_h)):
                     continue
                 if (a2, b2, a) in nodes:
                     yield (a2, b2, a)
 
-    def neighbours(n, step=STEP):
+    def neighbours(n, step=step_h):
         yield from _neighbours_walk(n, step)
         yield from _neighbours_swim(n)
         if n in TELEPORTS and TELEPORTS[n] in nodes:
             yield TELEPORTS[n]
 
-    def bfs(start, step=STEP):
+    def bfs(start, step=step_h):
         seen = {start: 0}
         q = deque([start])
         while q:
@@ -1595,7 +1596,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
     items = d.get('items', [])
     iprob = []
     if items and snodes:
-        jump = bfs(snodes[0], step=40)
+        jump = bfs(snodes[0], step=jump_h)
         prisms_ = d.get('prisms', [])
         resolved_items = []
         for cls, x, y, z, flags, lab in items:
@@ -1666,7 +1667,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
         hdr = sorted(groups)
         out('   %-12s' % 'spawn' + ''.join('%6s' % h for h in hdr))
         for sn, sp in zip(snodes, spawns):
-            dist = bfs(sn, step=40)
+            dist = bfs(sn, step=jump_h)
             row = []
             for h in hdr:
                 ds = [dist[c] for g in groups[h] for c in [(g[0] + di, g[1] + dj, g[2]) for di in (-1, 0) for dj in (-1, 0)] if c in dist]
@@ -1677,12 +1678,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
             out('  -', p)
 
     # ---------------------------------------------------------------- traps
-    reach = bfs(snodes[0], step=40) if snodes else {}
+    reach = bfs(snodes[0], step=jump_h) if snodes else {}
     trap_groups = []
     if snodes:
         radj = {}
         for n in reach:
-            for m in neighbours(n, 40):
+            for m in neighbours(n, jump_h):
                 radj.setdefault(m, []).append(n)
         back = {snodes[0]}
         q = deque([snodes[0]])
@@ -1725,7 +1726,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
         for x in range(rect[0], rect[2], C):
             for y in range(rect[1], rect[3], C):
                 i, j = int((x - XMIN) // C), int((y - YMIN) // C)
-                if not (0 <= i < NX and 0 <= j < NY) or not any(a == z and b - a >= HEAD for a, b in AIR[i][j]):
+                if not (0 <= i < NX and 0 <= j < NY) or not any(a == z and b - a >= head_h for a, b in AIR[i][j]):
                     bad.append((x, y))
         return bad
 
@@ -1786,10 +1787,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
                     in_gap_band = (gap_t0 - 1e-6 <= t_c <= gap_t1 + 1e-6)
                     if in_gap_band:
                         gap_tot += 1
-                    if any(abs(a - ze) <= STEP and b - a >= HEAD for a, b in AIR[i][j]):
+                    if any(abs(a - ze) <= step_h and b - a >= head_h for a, b in AIR[i][j]):
                         continue
                     pt = (XMIN + i * C, YMIN + j * C)
-                    if any(a < ze - STEP and b >= ze + HEAD for a, b in AIR[i][j]):
+                    if any(a < ze - step_h and b >= ze + head_h for a, b in AIR[i][j]):
                         if not gap_ok and in_gap_band:
                             gap_c.append(pt)
                     else:
@@ -1811,10 +1812,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
                     in_gap_band = (gx0 - 1e-6 <= cx_ <= gx1 + 1e-6 and gy0 - 1e-6 <= cy_ <= gy1 + 1e-6)
                     if in_gap_band:
                         gap_tot += 1
-                    if any(abs(a - ze) <= STEP and b - a >= HEAD for a, b in AIR[i][j]):
+                    if any(abs(a - ze) <= step_h and b - a >= head_h for a, b in AIR[i][j]):
                         continue
                     pt = (XMIN + i * C, YMIN + j * C)
-                    if any(a < ze - STEP and b >= ze + HEAD for a, b in AIR[i][j]):
+                    if any(a < ze - step_h and b >= ze + head_h for a, b in AIR[i][j]):
                         if not gap_ok and in_gap_band:
                             gap_c.append(pt)
                     else:
@@ -1862,7 +1863,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
     def wall_at(i, j, z):
         if not (0 <= i < NX and 0 <= j < NY):
             return True
-        return not any(a <= z + STEP and b >= z + HEAD for a, b in AIR[i][j])
+        return not any(a <= z + step_h and b >= z + head_h for a, b in AIR[i][j])
 
     slots = set()
     for (i, j, z) in nodes:
@@ -1889,8 +1890,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
         while dq:
             u = dq.popleft()
             du = seen_s[u]
-            for v in _neighbours_walk(u, STEP):
-                if abs(v[2] - u[2]) > STEP:
+            for v in _neighbours_walk(u, step_h):
+                if abs(v[2] - u[2]) > step_h:
                     continue
                 if v in target_set:
                     return (du + 1) * C
@@ -1989,7 +1990,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None):
         out(f'prism separation (< {min_prism_sep:g}): all {len(prisms)} clear')
 
     # ---------------------------------------------------------------- blind pockets
-    pockets = check_pockets(d, reach, neighbours) if snodes else []
+    pockets = check_pockets(d, reach, neighbours, jump_step=jump_h) if snodes else []
     if not pockets:
         out('blind pockets (depth > width, no item/spawn): none')
     else:
