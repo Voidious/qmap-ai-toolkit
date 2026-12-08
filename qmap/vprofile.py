@@ -1833,6 +1833,11 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
     edge(s) as outgoing transitions so players cannot walk or jump across a reset zone.
     """
     B = bsp_or_path if isinstance(bsp_or_path, BSP) else BSP(str(bsp_or_path))
+    if exclusive_tele and B.is_q2:
+        raise NotImplementedError(
+            'Race mode (--mode race / exclusive_tele) is not supported on Quake 2 BSP38 '
+            '(KTX /race is Quake 1 / QuakeWorld only).'
+        )
     game = B.game
     step = game.step_height
     jump = game.jump_height
@@ -3672,6 +3677,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     if not math.isfinite(race_max_gap) or race_max_gap < 0.0:
         raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
     B0 = path if isinstance(path, BSP) else BSP(str(path))
+    if mode == 'race' and B0.is_q2:
+        raise NotImplementedError(
+            'Race mode (--mode race) is not supported on Quake 2 BSP38 '
+            '(KTX /race is Quake 1 / QuakeWorld only).'
+        )
     if rj and B0.is_q2:
         raise NotImplementedError(
             'Rocket-jump routing (--rj) is not supported on Quake 2 BSP38 yet (planned for Q2-12).'

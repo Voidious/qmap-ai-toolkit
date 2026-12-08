@@ -491,6 +491,38 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertEqual(parsed['game'], 'q2')
             self.assertEqual(parsed['plats'], 0)
 
+    def test_q2_race_mode_refused_with_clear_message(self):
+        world_brushes = _room_shell(0, 0, 0, 256, 256, 192)
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '64 128 24'},
+            {'classname': 'info_player_deathmatch', 'origin': '192 128 24'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for label, qbism in (('ibsp38', False), ('qbsp38', True)):
+                p = _write_q2_bsp(td, f'race_{label}.bsp', world_brushes, ents, qbism=qbism)
+                with self.subTest(fmt=label):
+                    with self.assertRaises(NotImplementedError) as ctx_p:
+                        vprofile.profile(str(p), mode='race', map_json=False)
+                    self.assertIn('--mode race', str(ctx_p.exception))
+                    self.assertIn('BSP38', str(ctx_p.exception))
+
+                    with self.assertRaises(NotImplementedError) as ctx_g:
+                        vprofile.build_floor_graph(str(p), exclusive_tele=True)
+                    self.assertIn('BSP38', str(ctx_g.exception))
+
+            p_cli = Path(td) / 'race_ibsp38.bsp'
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p_cli), '--check', '--mode', 'race'],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 2, msg=f'stdout={proc.stdout!r}\nstderr={proc.stderr!r}')
+            self.assertIn('--mode race', proc.stderr)
+            self.assertIn('BSP38', proc.stderr)
+            self.assertNotIn('Traceback', proc.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

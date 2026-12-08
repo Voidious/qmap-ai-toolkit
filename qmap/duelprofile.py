@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 from numba import njit
 
+import bsp as bspfile
 import itemprofile
 import vprofile
 
@@ -343,6 +344,7 @@ def prepare(path, *, rj=True, rj_max_z=vprofile.DEFAULT_RJ_MAX_Z,
             rj_health_cost=vprofile.DEFAULT_RJ_HEALTH_COST,
             rj_health_weight=vprofile.DEFAULT_RJ_HEALTH_WEIGHT):
     """Load BSP29 and build player-hull (+ optional RJ) navigation graph."""
+    bspfile.require_version(str(path), allowed=(bspfile.FORMAT_BSP29,))
     return itemprofile.prepare(
         path, inventory_only=False, rj=rj,
         rj_max_z=rj_max_z, rj_max_horiz=rj_max_horiz,
@@ -354,6 +356,13 @@ def prepare(path, *, rj=True, rj_max_z=vprofile.DEFAULT_RJ_MAX_Z,
 def analyze(prepared):
     """Run duel spawn vulnerability, recovery, and YA+MH overlook analysis."""
     bsp = prepared['bsp']
+    if getattr(bsp, 'is_q2', False):
+        raw = getattr(bsp, 'bsp', None)
+        src = raw.source_name if raw is not None else '<bsp>'
+        ver = raw.spec.label if raw is not None else 'BSP38'
+        raise bspfile.UnsupportedBSPVersionError(
+            f'{src}: duelprofile requires BSP29 (got {ver})'
+        )
     pts = prepared['points']
     reach = prepared['reachable']
     rj_enabled = bool(prepared.get('rj') and 'adjacency_rj' in prepared['navigation'])
