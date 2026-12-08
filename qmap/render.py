@@ -222,12 +222,18 @@ class BSP:
                 if not is_hidden_tex and name not in tex_loaded:
                     tex_loaded.add(name)
                     pixels = load_q2_png_texture(name, search_roots)
-                    if pixels is None:
-                        if name:
-                            self.missing_textures.add(name)
-                    else:
+                    if pixels is not None:
                         self.tex[idx] = (name, pixels)
+                if not is_hidden_tex and not (fl & Q2_SURF_SKY) and name and self.tex[idx][1] is None:
+                    self.missing_textures.add(name)
                 self.texinfo.append((*v[0], *v[1], idx, fl))
+            if self.missing_textures:
+                names = sorted(self.missing_textures)
+                warnings.warn(
+                    f'{self.path}: {len(names)} PNG texture(s) not found, drawn grey: '
+                    + ', '.join(names[:5]) + (', ...' if len(names) > 5 else ''),
+                    stacklevel=2,
+                )
         else:
             ti = raw.texinfo
             self.texinfo = [

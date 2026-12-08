@@ -773,17 +773,40 @@ class TestQ2Renderer(unittest.TestCase):
             center = np.asarray(im)[16, 16]
             self.assertGreater(center[2], center[0] * 3)
 
-        # 4) Missing PNG falls back to neutral 128 gray and records name in missing_textures
+        # 4) Missing PNG warns, falls back to neutral 128 gray, and records name in missing_textures
         miss_bsp = write_bsp38(self.root / 'miss.bsp', texture='bktex/does_not_exist', lighting=bytes([128, 128, 128] * 9))
-        mb = render.BSP(miss_bsp)
+        with self.assertWarnsRegex(UserWarning, r'1 PNG texture\(s\) not found, drawn grey: bktex/does_not_exist$'):
+            mb = render.BSP(miss_bsp)
         self.assertIn('bktex/does_not_exist', mb.missing_textures)
         mpx = self._render_wall(mb, intensity=1.0)[16, 16]
         np.testing.assert_allclose(mpx, [64, 64, 64], atol=2)
 
+        # More than 5 missing PNGs truncates the warning list with ", ..."
+        many_lumps = [b''] * 19
+        many_lumps[0] = b'{"classname" "worldspawn"}\0'
+        many_lumps[1] = struct.pack('<4fi', 1.0, 0.0, 0.0, 0.0, 0)
+        many_lumps[5] = b''.join(
+            struct.pack('<8fii32si', 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0, 0,
+                        f'bktex/m{i}'.encode('latin1').ljust(32, b'\0'), -1)
+            for i in range(6)
+        )
+        many_bsp = self.root / 'many_miss.bsp'
+        many_bsp.write_bytes(_pack_bsp38(many_lumps))
+        with self.assertWarnsRegex(
+            UserWarning,
+            r'6 PNG texture\(s\) not found, drawn grey: bktex/m0, bktex/m1, bktex/m2, bktex/m3, bktex/m4, \.\.\.$',
+        ):
+            self.assertEqual(len(render.BSP(many_bsp).missing_textures), 6)
+
     def test_bsp38_surf_sky_nodraw_and_warp_flags(self):
-        # 1) SURF_SKY without PNG draws blue sky gradient and sets sky_mask
+        # 1) SURF_SKY without PNG draws blue sky gradient without a missing-texture warning
         write_bsp38(self.path, texture='bktex/missing_sky', tex_flags=render.Q2_SURF_SKY, lighting=bytes(27))
-        img, meta = render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 32, 32, return_meta=True)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            sky_bsp = render.BSP(self.path)
+        self.assertEqual(caught, [])
+        self.assertEqual(sky_bsp.missing_textures, set())
+        img, meta = render.render(sky_bsp, (16, 0, 0), 180, 0, 90, 32, 32, return_meta=True)
         center = np.asarray(img)[16, 16]
         self.assertTrue(meta['sky_mask'][16, 16])
         self.assertFalse(meta['floor_mask'][16, 16])
@@ -798,6 +821,7 @@ class TestQ2Renderer(unittest.TestCase):
         self.assertTrue(meta_png['sky_mask'][16, 16])
 
         # 3) Texture named sky_* WITHOUT SURF_SKY is NOT treated as sky in Q2
+        write_q2_png(self.root / 'textures' / 'sky_wall.png', np.full((16, 16, 3), [80, 120, 200], dtype=np.uint8))
         write_bsp38(self.path, texture='sky_wall', tex_flags=0, lighting=bytes(27))
         img_not_sky, meta_not_sky = render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 32, 32, return_meta=True)
         self.assertFalse(meta_not_sky['sky_mask'].any())
@@ -850,6 +874,7 @@ class TestQ2Renderer(unittest.TestCase):
             self._render_wall(bsp, preset='invalid_preset')
 
     def test_bsp38_camera_contents_and_trigger_submodel(self):
+        write_q2_png(self.root / 'textures' / 'bktex' / 'stone.png', np.full((16, 16, 3), 100, dtype=np.uint8))
         # CONTENTS_SOLID and CONTENTS_SOLID|MIST are unsafe
         for solid_bits in (1, 0x41, 0x8000001):
             with self.subTest(solid_bits=hex(solid_bits)):
