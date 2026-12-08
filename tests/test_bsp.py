@@ -706,12 +706,14 @@ class TestBSPReader(unittest.TestCase):
             if HAS_NUMBA:
                 import combatprofile
                 import ctfprofile
+                import duelprofile
                 import games
                 import itemprofile
                 import vprofile
 
                 bsp29_only_loaders.extend([
                     ('combatprofile.load_walkable_floor', lambda p: combatprofile.load_walkable_floor(str(p))),
+                    ('duelprofile.prepare', lambda p: duelprofile.prepare(p, rj=False)),
                     ('itemprofile.prepare', lambda p: itemprofile.prepare(p, inventory_only=True)),
                     ('ctfprofile.ctf_profile', lambda p: ctfprofile.ctf_profile(str(p))),
                 ])
