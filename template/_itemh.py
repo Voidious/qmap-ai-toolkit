@@ -4,7 +4,7 @@
 if 'items' not in globals():
     items = []   # (classname, x, y, floor_z, spawnflags, label)
 if 'ITEM_META' not in globals():
-    ITEM_META = {}   # items index -> optional dict(target=..., targetname=..., killtarget=..., delay=..., message=...)
+    ITEM_META = {}   # items list index -> optional wiring dict (do not reorder/filter `items` in place without remapping indices)
 
 # origin offset from (centre, floor) for each item's bounding box
 CORNER = ('item_health', 'item_shells', 'item_spikes', 'item_rockets', 'item_cells')

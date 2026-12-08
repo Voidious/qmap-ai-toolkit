@@ -611,7 +611,7 @@ def _wiring_keys(*, target=None, targetname=None, killtarget=None, delay=None, m
 
 
 items = []         # (classname, x, y, floor_z, spawnflags, label); also populated by _itemh.py
-ITEM_META = {}     # items index -> optional dict(target=..., targetname=..., killtarget=..., delay=..., message=...)
+ITEM_META = {}     # items list index -> optional wiring dict (do not reorder/filter `items` in place without remapping indices)
 MONSTERS = []      # list of dicts: classname, x, y, z, angle, hull, spawnflags, keys
 TRIGGERS = []      # list of dicts: classname, keys, plus rect/z0/z1 (brush) or origin (point)
 
