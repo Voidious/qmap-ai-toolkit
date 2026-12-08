@@ -1125,12 +1125,13 @@ def secret_door(rect, z0, z1, angle, speed=50, wait=5, sounds=3, dmg=2,
         keys.update(wiring)
         MOVERS.append(dict(classname='func_door_secret', rect=bounds, z0=z0, z1=z1,
                            delta=delta, delta1=delta1, delta2=delta2, tex=tex, keys=keys))
-        xs = (bounds[0], bounds[2], bounds[0] + delta1[0], bounds[2] + delta1[0],
-              bounds[0] + delta[0], bounds[2] + delta[0])
-        ys = (bounds[1], bounds[3], bounds[1] + delta1[1], bounds[3] + delta1[1],
-              bounds[1] + delta[1], bounds[3] + delta[1])
-        zs = (z0, z1, z0 + delta1[2], z1 + delta1[2], z0 + delta[2], z1 + delta[2])
-        FIXTURE_EXCLUSIONS.append(((min(xs), min(ys), max(xs), max(ys)), min(zs), max(zs)))
+        mid = (bounds[0] + delta1[0], bounds[1] + delta1[1], bounds[2] + delta1[0], bounds[3] + delta1[1])
+        mlo, mhi = z0 + delta1[2], z1 + delta1[2]
+        leg1 = (min(bounds[0], mid[0]), min(bounds[1], mid[1]), max(bounds[2], mid[2]), max(bounds[3], mid[3]))
+        leg2 = (min(mid[0], mid[0] + delta2[0]), min(mid[1], mid[1] + delta2[1]),
+                max(mid[2], mid[2] + delta2[0]), max(mid[3], mid[3] + delta2[1]))
+        FIXTURE_EXCLUSIONS.append((leg1, min(z0, mlo), max(z1, mhi)))
+        FIXTURE_EXCLUSIONS.append((leg2, min(mlo, mlo + delta2[2]), max(mhi, mhi + delta2[2])))
 
 
 # --- Quake 1 triggers (brush & point logic entities) --------------------------------------

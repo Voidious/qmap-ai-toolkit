@@ -334,7 +334,7 @@ class TestSecretDoorAndTriggers(unittest.TestCase):
 carve((-512, -384, 512, 384), 0, 256, 'hall', sym=False)
 secret_door((128, -64, 144, 64), 0, 128, angle=90, open_once=True, first_left=True,
             no_shoot=True, targetname='sec1', target='sec_found', sym=True)
-secret_door((-128, 128, -64, 144), 0, 128, angle=180, first_down=True,
+secret_door((-128, 224, -64, 240), 0, 128, angle=180, first_down=True,
             yes_shoot=True, t_width=16, t_length=64, sym=False)
 trigger_relay(0, 0, 64, targetname='sec_found', message='Secret opened!')
 button((256, -128, 264, -96), 32, 64, angle=0, target='sec1')
@@ -343,6 +343,7 @@ button((256, -128, 264, -96), 32, 64, angle=0, target='sec1')
             ns = _load_sp_template(sym='mirror', layout_src=layout)
             mp, _, data = _build_and_dump(ns, td)
             self.assertEqual(data['wiring_warnings'], [])
+            self.assertEqual(check.check_mechanics(data), [])
             _, warnings, _ = _parse_map_clean(mp)
             self.assertEqual(warnings, [])
 
@@ -376,6 +377,60 @@ button((256, -128, 264, -96), 32, 64, angle=0, target='sec1')
             ns['secret_door']((0, 0, 16, 64), 0, 128, angle=0, no_shoot=True, yes_shoot=True)
         with self.assertRaises(ValueError):
             ns['secret_door']((0, 0, 16, 64), 0, 128, angle=0, first_left=True, first_down=True)
+
+    def test_secret_door_check_mechanics_two_leg_sweep_and_fixture_exclusions(self):
+        # Realistic flush wall secret door: sits in carved opening (0..16, -64..64),
+        # retreats -16 into passage (-128..0), then slides +y 128 into carved pocket (-16..0, 64..192).
+        # The never-occupied corner (0..16, 64..192) stays solid wall.
+        layout = """
+carve((-256, -128, 0, 192), 0, 192, 'hall', sym=False)
+carve((0, -64, 16, 64), 0, 128, 'hall', door=True, sym=False)
+carve((16, -64, 192, 64), 0, 192, 'alcove', sym=False)
+secret_door((0, -64, 16, 64), 0, 128, angle=90, first_left=True, sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns = _load_sp_template(layout_src=layout)
+            _, _, data = _build_and_dump(ns, td)
+            self.assertEqual(check.check_mechanics(data), [])
+            # Never-occupied corner (0..16, 64..192) is NOT blocked in FIXTURE_EXCLUSIONS
+            self.assertFalse(ns['fixture_blocked']((0, 80, 16, 112), 0, 128))
+            # Leg 1 (-16..16, -64..64) and Leg 2 (-16..0, -64..192) ARE blocked
+            self.assertTrue(ns['fixture_blocked']((-16, -16, 0, 16), 0, 128))
+            self.assertTrue(ns['fixture_blocked']((-16, 96, 0, 128), 0, 128))
+
+            # Buried closed brush is flagged
+            bad_closed = json.loads(json.dumps(data))
+            bad_closed['movers'][0]['rect'] = [0, 64, 16, 192]
+            self.assertTrue(any('closed brush' in f for f in check.check_mechanics(bad_closed)))
+
+            # Out-of-bounds second leg is flagged
+            bad_oob = json.loads(json.dumps(data))
+            bad_oob['movers'][0]['delta2'] = [0, 4096, 0]
+            self.assertTrue(any('leaves map bounds' in f for f in check.check_mechanics(bad_oob)))
+
+            # Insufficient passage clearance is flagged
+            bad_clear = json.loads(json.dumps(data))
+            bad_clear['movers'][0]['delta'] = [-16, 16, 0]
+            bad_clear['movers'][0]['delta2'] = [0, 16, 0]
+            self.assertTrue(any('player-sized passage' in f for f in check.check_mechanics(bad_clear)))
+
+        # Solid-wall retraction (no carved pocket for leg 2) + mover in never-occupied corner
+        layout_solid = """
+carve((-256, -128, 0, 64), 0, 192, 'hall', sym=False)
+carve((0, -64, 16, 64), 0, 128, 'hall', door=True, sym=False)
+carve((16, -64, 192, 64), 0, 192, 'alcove', sym=False)
+carve((0, 96, 16, 160), 0, 128, 'other', sym=False)
+secret_door((0, -64, 16, 64), 0, 128, angle=90, first_left=True, sym=False)
+door((0, 96, 16, 160), 0, 128, angle=-1, sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns2 = _load_sp_template(layout_src=layout_solid)
+            _, _, data2 = _build_and_dump(ns2, td)
+            # Second door sits in never-occupied corner (0..16, 96..160): no false overlap!
+            self.assertEqual(check.check_mechanics(data2), [])
+            # Moving that door into Leg 2 (-16..0, 96..160) triggers real overlap
+            data2['movers'][1]['rect'] = [-16, 96, 0, 160]
+            self.assertTrue(any('swept mover volumes overlap' in f for f in check.check_mechanics(data2)))
 
     def test_all_seven_triggers_and_end_to_end_sp_wiring(self):
         layout = """
