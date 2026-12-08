@@ -4779,6 +4779,31 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
                 msgs.append('exit trigger_changelevel is unreachable from info_player_start')
             if sim['a_exits'] and sim['exit_reached'] and sp_start_node is not None:
+                # Only blame an objective for stranding nodes that can actually reach the exit
+                # once everything is unlocked (dead pits are reported separately under TRAPS).
+                rev_full = defaultdict(list)
+                c_nodes_f, c_edges_f, x_adj_f = sim['graph']
+                for u_ in np.nonzero(sim['reach'])[0]:
+                    iu = int(u_)
+                    for v_, _, _ in adj[iu]:
+                        if sim['reach'][v_] and v_ not in c_nodes_f and (iu, v_) not in c_edges_f:
+                            rev_full[v_].append(iu)
+                    ex_u = x_adj_f.get(iu)
+                    if ex_u:
+                        for v_, _, _ in ex_u:
+                            if sim['reach'][v_] and v_ not in c_nodes_f:
+                                rev_full[v_].append(iu)
+                live_full = np.zeros(N, bool)
+                dq_lf = deque(sim['exit_reached'])
+                for gn in sim['exit_reached']:
+                    live_full[gn] = True
+                while dq_lf:
+                    u_ = dq_lf.popleft()
+                    for prev_ in rev_full.get(u_, ()):
+                        if not live_full[prev_]:
+                            live_full[prev_] = True
+                            dq_lf.append(prev_)
+
                 def _check_drop_bypass_bsp(sim_wo, goal_nodes, obj_desc, shoot_pt=None):
                     goals = list(goal_nodes)
                     if shoot_pt is not None and not goals:
@@ -4817,7 +4842,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             if not can_reach[prev_]:
                                 can_reach[prev_] = True
                                 dq_k.append(prev_)
-                    stranded_mask = sim_wo['reach'] & ~can_reach
+                    stranded_mask = sim_wo['reach'] & live_full & ~can_reach
                     stranded = np.nonzero(stranded_mask)[0]
                     if len(stranded) and shoot_pt is not None:
                         tx_, ty_, tz_ = shoot_pt
@@ -4844,7 +4869,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                         if not can_reach[prev_]:
                                             can_reach[prev_] = True
                                             dq_k.append(prev_)
-                                stranded = np.nonzero(sim_wo['reach'] & ~can_reach)[0]
+                                stranded = np.nonzero(sim_wo['reach'] & live_full & ~can_reach)[0]
                     if len(stranded):
                         sx_ = [node_xyz[int(n)][0] for n in stranded]
                         sy_ = [node_xyz[int(n)][1] for n in stranded]

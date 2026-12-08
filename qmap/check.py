@@ -2918,9 +2918,24 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
                 msgs.append('exit trigger_changelevel is unreachable from player_start')
             # Pre-objective one-way drop softlock check: if a key, button, or trigger is required
-            # for the exit, verify no node reachable before activating it drops into an area with
-            # no path back to that objective (or to the exit).
+            # for the exit, verify no live-progression node reachable before activating it drops
+            # into an area with no path back to that objective (excluding dead pits already
+            # flagged by TRAPS that cannot reach the exit even after activating everything).
             if sim['a_exits'] and sim['exit_reached'] and sp_start_node is not None:
+                radj_full = {}
+                for n_ in sim['reach']:
+                    for m_ in sim['neigh'](n_, 40):
+                        if m_ in sim['reach']:
+                            radj_full.setdefault(m_, []).append(n_)
+                live_full = set(sim['exit_reached'])
+                dq_lf = deque(live_full)
+                while dq_lf:
+                    u_ = dq_lf.popleft()
+                    for prev_ in radj_full.get(u_, ()):
+                        if prev_ not in live_full:
+                            live_full.add(prev_)
+                            dq_lf.append(prev_)
+
                 def _check_drop_bypass(sim_wo, goal_cells, obj_desc, shoot_pt=None):
                     goals = set(goal_cells)
                     if shoot_pt is not None and not goals:
@@ -2949,7 +2964,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             if prev_ not in can_reach:
                                 can_reach.add(prev_)
                                 dq_k.append(prev_)
-                    stranded = [n_ for n_ in sim_wo['reach'] if n_ not in can_reach]
+                    stranded = [n_ for n_ in sim_wo['reach'] if n_ in live_full and n_ not in can_reach]
                     if stranded and shoot_pt is not None:
                         tx_, ty_, tz_ = shoot_pt
                         if _los_from_reach(set(stranded), tx_, ty_, tz_, closed_raw=sim_wo['closed_raw']):
@@ -2974,7 +2989,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                         if prev_ not in can_reach:
                                             can_reach.add(prev_)
                                             dq_k.append(prev_)
-                                stranded = [n_ for n_ in sim_wo['reach'] if n_ not in can_reach]
+                                stranded = [n_ for n_ in sim_wo['reach'] if n_ in live_full and n_ not in can_reach]
                     if stranded:
                         xs_ = [XMIN + n_[0] * C for n_ in stranded]
                         ys_ = [YMIN + n_[1] * C for n_ in stranded]
