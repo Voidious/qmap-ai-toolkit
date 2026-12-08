@@ -310,8 +310,8 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
             calls = self._read_calls(log_file)
-            self.assertEqual(len(calls), 3, f'Expected only qbsp/vis/light in Q2 mode, got {calls}')
-            qbsp_call, vis_call, light_call = calls
+            self.assertEqual(len(calls), 4, f'Expected qbsp/vis/light/vprofile in Q2 explicit-map mode, got {calls}')
+            qbsp_call, vis_call, light_call, vp_call = calls
 
             self.assertEqual(qbsp_call[:2], ['q2tools', 'qbsp'])
             self.assertIn('-q2bsp', qbsp_call)
@@ -331,8 +331,9 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertGreater(minlight, 0.0)
             self.assertLessEqual(minlight, 1.0)
 
+            self.assertEqual(vp_call, ['qmap', 'vprofile.py', 'smoke.bsp', '--check', '--targets'])
             self.assertIn('SKIP: check.py', res.stdout)
-            self.assertIn('SKIP: vprofile.py', res.stdout)
+            self.assertNotIn('SKIP: vprofile.py', res.stdout)
             self.assertIn('SKIP: texcheck.py', res.stdout)
 
     def test_q2_falls_back_to_ericw_when_ericw_q2_unset(self):
@@ -409,14 +410,15 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
             self.assertTrue((tpl / 'gen_map.py').is_file())
             calls = self._read_calls(log_file)
-            self.assertEqual(len(calls), 4, f'Expected qbsp/vis/light/check.py in Q2 generator mode, got {calls}')
-            qbsp_call, vis_call, light_call, check_call = calls
+            self.assertEqual(len(calls), 5, f'Expected qbsp/vis/light/check.py/vprofile.py in Q2 generator mode, got {calls}')
+            qbsp_call, vis_call, light_call, check_call, vp_call = calls
             self.assertEqual(qbsp_call[:2], ['q2tools', 'qbsp'])
             self.assertIn('-q2bsp', qbsp_call)
             self.assertEqual(vis_call[:2], ['q2tools', 'vis'])
             self.assertEqual(light_call[:2], ['q2tools', 'light'])
             self.assertEqual(check_call, ['qmap', 'check.py', 'demo_b1.json', '--game', 'q2'])
-            self.assertIn('SKIP: vprofile.py', res.stdout)
+            self.assertEqual(vp_call, ['qmap', 'vprofile.py', 'demo_b1.bsp', '--check', '--targets'])
+            self.assertNotIn('SKIP: vprofile.py', res.stdout)
 
     def test_q2_path_defaults_to_dot_when_textures_beside_map(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -454,7 +456,8 @@ class TestBuildShPlumbing(unittest.TestCase):
                 },
             )
             self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
-            qbsp_call, vis_call, light_call = self._read_calls(log_file)
+            qbsp_call, vis_call, light_call, vp_call = self._read_calls(log_file)
+            self.assertEqual(vp_call[:2], ['qmap', 'vprofile.py'])
             self.assertTrue(qbsp_call[qbsp_call.index('-path') + 1].endswith('/custom_assets'))
             self.assertEqual(
                 qbsp_call[qbsp_call.index('-path') + 1],
@@ -508,8 +511,9 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             self.assertEqual(ok.returncode, 0, msg=f'stdout={ok.stdout!r}\nstderr={ok.stderr!r}')
             calls_ok = self._read_calls(log_file)
-            self.assertEqual(len(calls_ok), 3)
+            self.assertEqual(len(calls_ok), 4)
             self.assertEqual(calls_ok[0][-1], 'smoke.map')
+            self.assertEqual(calls_ok[3], ['qmap', 'vprofile.py', 'smoke.bsp', '--check', '--targets'])
 
     def test_q1_default_unchanged_and_ignores_ericw_q2(self):
         with tempfile.TemporaryDirectory() as tmp:

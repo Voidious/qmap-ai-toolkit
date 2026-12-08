@@ -669,34 +669,49 @@ class TestBSPReader(unittest.TestCase):
             self.assertIn('bad_brush_size.bsp', str(ctx.exception))
             self.assertIn('12', str(ctx.exception))
 
-    def test_all_six_loaders_reject_ibsp38_and_bsp2_with_file_and_version(self):
+    def test_all_six_loaders_reject_unsupported_formats_with_file_and_version(self):
         with tempfile.TemporaryDirectory() as td:
             q2_path = Path(td) / 'sample_q2.bsp'
             q2_path.write_bytes(build_synthetic_ibsp38())
+            qbsp_path = Path(td) / 'sample_qbsp.bsp'
+            qbsp_path.write_bytes(build_synthetic_ibsp38(qbism=True))
             bsp2_path = Path(td) / 'sample_bsp2.bsp'
             bsp2_path.write_bytes(build_synthetic_q1(bsp2=True))
 
-            loaders = [
+            bsp29_only_loaders = [
                 ('render.BSP', lambda p: render.BSP(p, use_lit=False)),
                 ('texcheck.bsp_data', lambda p: texcheck.bsp_data(p)),
             ]
             if HAS_NUMBA:
+                import combatprofile
                 import ctfprofile
+                import games
                 import itemprofile
                 import vprofile
 
-                loaders.extend([
-                    ('vprofile.BSP', lambda p: vprofile.BSP(str(p))),
+                bsp29_only_loaders.extend([
+                    ('combatprofile.load_walkable_floor', lambda p: combatprofile.load_walkable_floor(str(p))),
                     ('itemprofile.prepare', lambda p: itemprofile.prepare(p, inventory_only=True)),
                     ('ctfprofile.ctf_profile', lambda p: ctfprofile.ctf_profile(str(p))),
                 ])
                 if HAS_SCIPY:
                     import trafficprofile
 
-                    loaders.append(('trafficprofile.prepare', lambda p: trafficprofile.prepare(p)))
+                    bsp29_only_loaders.append(('trafficprofile.prepare', lambda p: trafficprofile.prepare(p)))
+
+                # vprofile.BSP supports IBSP:38 and QBSP:38, and still rejects BSP2 with file+version
+                for target_path in (q2_path, qbsp_path):
+                    vb = vprofile.BSP(str(target_path))
+                    self.assertTrue(vb.is_q2)
+                    self.assertIs(vb.game, games.Q2)
+                with self.assertRaises(ValueError) as ctx:
+                    vprofile.BSP(str(bsp2_path))
+                self.assertNotIsInstance(ctx.exception, AssertionError)
+                self.assertIn(bsp2_path.name, str(ctx.exception))
+                self.assertIn('BSP2', str(ctx.exception))
 
             for target_path, expected_label in ((q2_path, 'IBSP:38'), (bsp2_path, 'BSP2')):
-                for loader_name, fn in loaders:
+                for loader_name, fn in bsp29_only_loaders:
                     with self.subTest(loader=loader_name, target=expected_label):
                         with self.assertRaises(ValueError) as ctx:
                             fn(target_path)

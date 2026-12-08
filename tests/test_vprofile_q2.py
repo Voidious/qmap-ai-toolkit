@@ -1,0 +1,496 @@
+"""Regression tests for qmap/vprofile.py Quake 2 (IBSP:38 / QBSP:38) mode (CDEFG-82).
+
+Self-contained: builds synthetic in-memory IBSP:38 and QBSP:38 worlds without
+requiring ericw-tools binaries, external BSPs, or network access.
+
+Run from the repository root:
+    python3 -m unittest tests/test_vprofile_q2.py -v
+"""
+
+import contextlib
+import dataclasses
+import importlib.util
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+QMAP_DIR = REPO_ROOT / 'qmap'
+TESTS_DIR = REPO_ROOT / 'tests'
+for _p in (str(QMAP_DIR), str(TESTS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import games  # noqa: E402
+from test_trace import build_synthetic_q2_world  # noqa: E402
+
+HAS_NUMBA = importlib.util.find_spec('numba') is not None
+if HAS_NUMBA:
+    import trace  # noqa: E402
+    import vprofile  # noqa: E402
+
+
+def _fmt_entities(ents: list[dict[str, object]]) -> str:
+    blocks = []
+    for e in ents:
+        lines = ['{']
+        for k, v in e.items():
+            lines.append(f'"{k}" "{v}"')
+        lines.append('}')
+        blocks.append('\n'.join(lines))
+    return '\n'.join(blocks) + '\n\x00'
+
+
+def _solid(x0, y0, z0, x1, y1, z1, contents=None):
+    return {
+        'mins': (float(x0), float(y0), float(z0)),
+        'maxs': (float(x1), float(y1), float(z1)),
+        'contents': trace.CONTENTS_SOLID if contents is None else contents,
+    }
+
+
+def _room_shell(x0, y0, z0, x1, y1, z1, wall=16.0):
+    """Return 6 enclosing solid brushes framing an interior room [x0..x1] x [y0..y1] x [z0..z1]."""
+    return [
+        _solid(x0 - wall, y0 - wall, z0 - wall, x1 + wall, y1 + wall, z0),   # floor
+        _solid(x0 - wall, y0 - wall, z1, x1 + wall, y1 + wall, z1 + wall),   # ceiling
+        _solid(x0 - wall, y0 - wall, z0, x0, y1 + wall, z1),                 # -X wall
+        _solid(x1, y0 - wall, z0, x1 + wall, y1 + wall, z1),                 # +X wall
+        _solid(x0, y0 - wall, z0, x1, y0, z1),                               # -Y wall
+        _solid(x0, y1, z0, x1, y1 + wall, z1),                               # +Y wall
+    ]
+
+
+def _write_q2_bsp(td: str, name: str, brushes, ents, *, submodels=None, qbism=False) -> Path:
+    bf = build_synthetic_q2_world(
+        brushes,
+        submodels=submodels,
+        entities_text=_fmt_entities(ents),
+        qbism=qbism,
+    )
+    out = Path(td) / name
+    out.write_bytes(bytes(bf._data))
+    return out
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile Q2 tests')
+class TestVprofileQ2(unittest.TestCase):
+    def test_clean_q2_room_ibsp38_and_qbsp38(self):
+        brushes = _room_shell(0, 0, 0, 256, 256, 128)
+        ents = [
+            {'classname': 'worldspawn', 'message': 'Clean Q2 Room'},
+            {'classname': 'info_player_start', 'origin': '64 64 24', 'angle': '0'},
+            {'classname': 'info_player_deathmatch', 'origin': '192 192 24', 'angle': '180'},
+            {'classname': 'weapon_railgun', 'origin': '128 128 16'},
+            {'classname': 'item_armor_body', 'origin': '64 192 16'},
+            {'classname': 'ammo_rockets', 'origin': '192 64 16'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for qbism, fname in ((False, 'clean_ibsp.bsp'), (True, 'clean_qbsp.bsp')):
+                with self.subTest(qbism=qbism):
+                    p = _write_q2_bsp(td, fname, brushes, ents, qbism=qbism)
+                    res = vprofile.profile(str(p), map_json=False)
+                    chk = res['_check']
+                    self.assertEqual(res['game'], 'q2')
+                    self.assertEqual(res['spawns'], 2)
+                    self.assertEqual(res['key_items'], 2)  # RG + BA
+                    self.assertEqual(chk['spawns_off_floor'], [])
+                    self.assertEqual(chk['spawn_pairs_cut'], [])
+                    self.assertEqual(chk['trapped'], [])
+                    self.assertEqual(chk['narrow_passages'], [])
+                    self.assertEqual(chk['pockets'], [])
+                    self.assertEqual(chk['items_clipped'], [])
+                    self.assertEqual(chk['items_unreached'], [])
+                    self.assertEqual(chk['plats_unsupported'], 0)
+                    buf = io.StringIO()
+                    with contextlib.redirect_stdout(buf):
+                        vprofile.check_report(res)
+                    out = buf.getvalue()
+                    self.assertIn('32x32x56 player', out)
+                    self.assertIn('every spawn reaches every other; no traps; no narrow passages', out)
+
+    def test_q2_player_box_step_height_and_minimum_standing_height(self):
+        # Room x in [0, 320], y in [0, 192], z in [0, 128]:
+        # - West [0, 128]: floor z=0, ceiling z=128
+        # - Mid-East [128, 224]: 18u step (games.Q2.step_height) -> floor z=18, ceiling z=128
+        # - Far-East [224, 320]: floor z=18, low ceiling z=18+48=66 (< games.Q2.standing_height == 56)
+        step_h = games.Q2.step_height
+        stand_h = games.Q2.standing_height
+        self.assertEqual(step_h, 18)
+        self.assertEqual(stand_h, 56.0)
+        brushes = _room_shell(0, 0, 0, 320, 192, 128) + [
+            _solid(128, 0, 0, 320, 192, step_h),
+            _solid(224, 0, step_h + 48, 320, 192, 128),
+        ]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '64 96 24'},
+            {'classname': 'info_player_deathmatch', 'origin': '176 96 42'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_q2_bsp(td, 'step_ceil.bsp', brushes, ents)
+            G = vprofile.build_floor_graph(str(p))
+            nodes = G['nodes']
+            cxy = G['cxy']
+            # Floor nodes exist on z=0 (west) and z=18 (mid-east), connected by 'walk' edges
+            west_nodes = [n for n, (i, j, f) in enumerate(nodes) if cxy(i, j)[0] < 112 and abs(f) < 1.0]
+            step_nodes = [n for n, (i, j, f) in enumerate(nodes) if cxy(i, j)[0] <= 208 and abs(f - step_h) < 1.0]
+            low_ceil_nodes = [n for n, (i, j, f) in enumerate(nodes) if cxy(i, j)[0] >= 240 and f < 128.0]
+            self.assertTrue(west_nodes)
+            self.assertTrue(step_nodes)
+            self.assertEqual(low_ceil_nodes, [], '48u ceiling (< 56u standing_height) must produce no interior standing floor nodes')
+            self.assertFalse(
+                any(G['R'][n] for n, (i, j, _) in enumerate(nodes) if cxy(i, j)[0] >= 240),
+                '48u ceiling (< 56u standing_height) must not be reachable standing',
+            )
+            self.assertTrue(all(G['R'][n] for n in step_nodes), '18u step must be reachable by walking')
+            # Confirm direct walk edge crosses the 18u step
+            step_set = set(step_nodes)
+            has_step_walk = any(
+                m in step_set and kind == 'walk'
+                for u, (i, j, f) in enumerate(nodes)
+                if abs(f) < 1.0
+                for m, _, kind in G['adj'][u]
+            )
+            self.assertTrue(has_step_walk, 'Expected walk edge climbing 18u step')
+
+            # Confirm build_floor_graph respects games.Q2.step_height and standing_box (not literals):
+            # - lowering step_height to 12 makes the 18u step non-walkable (becomes a jump edge).
+            # - lowering standing_box height to 44u makes the 48u ceiling alcove standable.
+            orig_game = vprofile.games.Q2
+            try:
+                custom_q2 = dataclasses.replace(
+                    orig_game,
+                    step_height=12,
+                    standing_box=games.BBox((-16.0, -16.0, -24.0), (16.0, 16.0, 20.0)),
+                )
+                vprofile.games.Q2 = custom_q2
+                G12 = vprofile.build_floor_graph(str(p))
+                step_set12 = {
+                    n for n, (i, j, f) in enumerate(G12['nodes'])
+                    if G12['cxy'](i, j)[0] <= 208 and abs(f - step_h) < 1.0
+                }
+                has_walk12 = any(
+                    m in step_set12 and kind == 'walk'
+                    for u, (_, _, f) in enumerate(G12['nodes'])
+                    if abs(f) < 1.0
+                    for m, _, kind in G12['adj'][u]
+                )
+                self.assertFalse(has_walk12, '18u step must not be walkable when games.Q2.step_height=12')
+                low_ceil_short = [
+                    n for n, (i, j, f) in enumerate(G12['nodes'])
+                    if G12['cxy'](i, j)[0] >= 240 and f < 128.0
+                ]
+                self.assertTrue(low_ceil_short, '48u ceiling must become standable when games.Q2.standing_box height is 44u')
+            finally:
+                vprofile.games.Q2 = orig_game
+
+    def test_q2_trap_narrow_passage_and_blind_pocket(self):
+        # 1. One-way trap: 64u deep pit (> jump_height 56) with no exit
+        pit_brushes = _room_shell(0, 0, -64, 256, 256, 128) + [
+            _solid(0, 0, -64, 128, 256, 0),  # raised west deck at z=0; east half is z=-64 pit
+        ]
+        pit_ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '64 128 24'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p_trap = _write_q2_bsp(td, 'trap.bsp', pit_brushes, pit_ents)
+            res_trap = vprofile.profile(str(p_trap), map_json=False)
+            self.assertTrue(res_trap['_check']['trapped'], '64u deep pit must be flagged as a trap')
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                vprofile.check_report(res_trap)
+            self.assertIn('TRAP:', buf.getvalue())
+
+            # 2. Narrow passage: two rooms joined by a 48u wide corridor (y in [104, 152], half-grid!)
+            nar_brushes = _room_shell(0, 0, 0, 320, 256, 128) + [
+                _solid(128, 0, 0, 192, 104, 128),    # south pinch wall -> corridor y in [104, 152] = 48u wide
+                _solid(128, 152, 0, 192, 256, 128),  # north pinch wall
+            ]
+            nar_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '64 128 24'},
+                {'classname': 'info_player_deathmatch', 'origin': '256 128 24'},
+            ]
+            p_nar = _write_q2_bsp(td, 'narrow.bsp', nar_brushes, nar_ents)
+            res_nar = vprofile.profile(str(p_nar), min_passage=64.0, map_json=False)
+            chk_nar = res_nar['_check']
+            self.assertEqual(chk_nar['spawn_pairs_cut'], [], '48u half-grid corridor must remain walkable')
+            self.assertTrue(chk_nar['narrow_passages'], '48u corridor must be flagged under min_passage=64')
+            self.assertAlmostEqual(chk_nar['narrow_passages'][0]['physical_width'], 48.0, delta=1.5)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                vprofile.check_report(res_nar)
+            self.assertIn('NARROW PASSAGE', buf.getvalue())
+
+            # Lowering min_passage to 48 clears the narrow-passage warning
+            res_nar48 = vprofile.profile(str(p_nar), min_passage=48.0, map_json=False)
+            self.assertEqual(res_nar48['_check']['narrow_passages'], [])
+
+            # 3. Blind pocket: main hall x in [0, 192], y in [0, 256] plus 64u-wide, 160u-deep dead-end
+            # alcove x in [192, 352], y in [96, 160] with no item or spawn.
+            pkt_brushes = _room_shell(0, 0, 0, 352, 256, 128) + [
+                _solid(192, 0, 0, 352, 96, 128),
+                _solid(192, 160, 0, 352, 256, 128),
+            ]
+            pkt_ents_empty = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '96 128 24'},
+            ]
+            p_pkt = _write_q2_bsp(td, 'pocket.bsp', pkt_brushes, pkt_ents_empty)
+            res_pkt = vprofile.profile(str(p_pkt), map_json=False)
+            self.assertTrue(res_pkt['_check']['pockets'], '160u-deep 64u-wide dead end must be flagged as blind pocket')
+            self.assertIsInstance(res_pkt['_check']['pockets'][0]['width'], int)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                vprofile.check_report(res_pkt)
+            self.assertIn('BLIND POCKET:', buf.getvalue())
+            self.assertIn('opening 64,', buf.getvalue())
+
+            # Adding a Q2 ammo_* pickup inside the dead end clears the blind pocket
+            pkt_ents_ammo = pkt_ents_empty + [
+                {'classname': 'ammo_rockets', 'origin': '304 128 16'},
+            ]
+            p_pkt_ok = _write_q2_bsp(td, 'pocket_ammo.bsp', pkt_brushes, pkt_ents_ammo)
+            res_pkt_ok = vprofile.profile(str(p_pkt_ok), map_json=False)
+            self.assertEqual(res_pkt_ok['_check']['pockets'], [], 'Q2 ammo_rockets POI must clear blind pocket')
+
+    def test_q2_single_jump_climbs_56_but_not_64(self):
+        # Q2 steps 18u while airborne (PM_AirMove -> PM_StepSlideMove), so one jump clears ~58u.
+        with tempfile.TemporaryDirectory() as td:
+            for depth, trapped in ((48, False), (56, False), (64, True)):
+                with self.subTest(depth=depth):
+                    brushes = _room_shell(0, 0, -depth, 256, 256, 128) + [_solid(0, 0, -depth, 128, 256, 0)]
+                    ents = [{'classname': 'worldspawn'}, {'classname': 'info_player_start', 'origin': '64 128 24'}]
+                    p = _write_q2_bsp(td, f'pit{depth}.bsp', brushes, ents)
+                    res = vprofile.profile(str(p), map_json=False)
+                    self.assertEqual(bool(res['_check']['trapped']), trapped)
+
+    def test_q2_staggered_corners_are_not_opposing_walls(self):
+        # Corners staggered (48, 48): a 45-degree ray ties on both faces of each corner.
+        with tempfile.TemporaryDirectory() as td:
+            for name, blocks, spawn in (
+                ('main', [(280, 280, 512, 512), (0, 0, 232, 232)], '64 400 24'),
+                ('anti', [(280, 0, 512, 232), (0, 280, 232, 512)], '64 64 24'),
+            ):
+                with self.subTest(diagonal=name):
+                    brushes = _room_shell(0, 0, 0, 512, 512, 128) + [
+                        _solid(x0, y0, 0, x1, y1, 128) for x0, y0, x1, y1 in blocks
+                    ]
+                    ents = [{'classname': 'worldspawn'}, {'classname': 'info_player_start', 'origin': spawn}]
+                    p = _write_q2_bsp(td, f'corner_{name}.bsp', brushes, ents)
+                    self.assertEqual(vprofile.profile(str(p), map_json=False)['_check']['narrow_passages'], [])
+
+    def test_q2_wall_flush_pad_lands(self):
+        world = _room_shell(0, 0, 0, 512, 512, 512) + [_solid(0, 256, 0, 512, 512, 128)]
+        with tempfile.TemporaryDirectory() as td:
+            for x0 in (0, 480):
+                with self.subTest(pad_x=x0):
+                    ents = [
+                        {'classname': 'worldspawn'},
+                        {'classname': 'info_player_start', 'origin': '256 64 24'},
+                        {'classname': 'trigger_push', 'model': '*1', 'angles': '-70 90 0', 'speed': '62'},
+                    ]
+                    p = _write_q2_bsp(td, f'pad{x0}.bsp', world, ents,
+                                      submodels=[[_solid(x0, 64, 0, x0 + 32, 96, 16)]])
+                    self.assertEqual(vprofile.build_floor_graph(str(p))['pad_specs'][0]['status'], 'landed')
+
+    def test_q2_high_placed_item_drops_to_floor(self):
+        # Q2 items >128u above a floor keep falling under MOVETYPE_TOSS and land normally.
+        brushes = _room_shell(0, 0, 0, 384, 256, 320) + [
+            _solid(192, 0, 0, 384, 96, 320),     # south wall of dead-end pocket
+            _solid(192, 160, 0, 384, 256, 320),  # north wall of dead-end pocket (opening y=96..160)
+        ]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '96 128 24'},
+            {'classname': 'item_armor_body', 'origin': '96 64 216'},
+            {'classname': 'ammo_rockets', 'origin': '304 128 216'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_q2_bsp(td, 'high_items.bsp', brushes, ents)
+            chk = vprofile.profile(str(p), map_json=False)['_check']
+            self.assertEqual(chk['items_clipped'], [])
+            self.assertEqual(chk['items_unreached'], [])
+            self.assertEqual(chk['pockets'], [])
+
+    def test_q2_centered_pickup_box_and_unreachable_items(self):
+        # Main room x in [0, 256], y in [0, 256], z in [0, 128];
+        # sealed unreachable closet x in [272, 384], y in [0, 128], z in [0, 128];
+        # non-solid MIST|DETAIL decorative column at [112..144, 112..144, 0..64].
+        brushes = (
+            _room_shell(0, 0, 0, 384, 256, 128)
+            + [_solid(256, 0, 0, 272, 256, 128)]  # wall sealing off east closet
+            + [_solid(112, 112, 0, 144, 144, 64, contents=trace.CONTENTS_MIST | trace.CONTENTS_DETAIL)]
+        )
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '64 64 24'},
+            # 1. Clean centered Q2 item 16u from x=0 wall (Q2 pickup box is -15..15 -> 1u clear!)
+            {'classname': 'weapon_rocketlauncher', 'origin': '16 192 16'},
+            # 2. Item inside non-solid MIST|DETAIL brush -> clear (MIST is non-solid)
+            {'classname': 'item_health_large', 'origin': '128 128 16'},
+            # 3. Item placed flush at floor+15 -> Q2 droptofloor startsolid -> flagged!
+            {'classname': 'item_health', 'origin': '192 64 15'},
+            # 4. Item 12u from x=0 wall -> -15..15 pickup box clips wall by 3u -> startsolid -> flagged!
+            {'classname': 'ammo_shells', 'origin': '12 128 16'},
+            # 5. Unreachable Q2 ammo_* item in sealed east closet (clear of solid, but unreachable)
+            {'classname': 'ammo_slugs', 'origin': '320 64 16'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_q2_bsp(td, 'items.bsp', brushes, ents)
+            res = vprofile.profile(str(p), map_json=False)
+            chk = res['_check']
+            clipped_by_cls = {it['classname']: it for it in chk['items_clipped']}
+            self.assertNotIn('weapon_rocketlauncher', clipped_by_cls, '16u from wall clears -15..15 centered Q2 pickup box')
+            self.assertNotIn('item_health_large', clipped_by_cls, 'MIST|DETAIL brush must not flag item solid')
+            self.assertNotIn('ammo_slugs', clipped_by_cls)
+            self.assertIn('item_health', clipped_by_cls, 'origin z=15 flush with floor must trigger Q2 droptofloor startsolid')
+            self.assertTrue(clipped_by_cls['item_health']['hull1_solid'])
+            self.assertIn('ammo_shells', clipped_by_cls, '12u from wall clips -15..15 centered Q2 pickup box')
+            self.assertTrue(clipped_by_cls['ammo_shells']['hull1_solid'])
+
+            unreached_cls = [cl for cl, _orig, _rj in chk['items_unreached']]
+            self.assertIn('ammo_slugs', unreached_cls, 'Sealed Q2 ammo_slugs must be reported unreachable')
+
+    def test_q2_misc_teleporter_water_swim_and_no_double_jump(self):
+        # 1. Pit at z=-64 escaped via Q2 point entity misc_teleporter -> misc_teleporter_dest
+        tele_brushes = _room_shell(0, 0, -64, 256, 256, 128) + [
+            _solid(0, 0, -64, 128, 256, 0),
+        ]
+        tele_ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '64 128 24'},
+            {'classname': 'misc_teleporter', 'origin': '192 128 -40', 'target': 't1'},
+            {'classname': 'misc_teleporter_dest', 'origin': '64 192 24', 'targetname': 't1'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p_tele = _write_q2_bsp(td, 'tele.bsp', tele_brushes, tele_ents)
+            res_tele = vprofile.profile(str(p_tele), map_json=False)
+            self.assertEqual(res_tele['teleporters'], 1)
+            self.assertEqual(res_tele['_check']['trapped'], [], 'misc_teleporter must rescue pit from trap')
+
+            # 2. Deep water pool (z=-64..0 filled with CONTENTS_WATER): swim-out edges avoid false trap
+            water_brushes = _room_shell(0, 0, -64, 256, 256, 128) + [
+                _solid(0, 0, -64, 128, 256, 0),
+                _solid(128, 0, -64, 256, 256, 0, contents=trace.CONTENTS_WATER | trace.CONTENTS_TRANSLUCENT),
+            ]
+            water_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '64 128 24'},
+            ]
+            p_water = _write_q2_bsp(td, 'water.bsp', water_brushes, water_ents)
+            G_water = vprofile.build_floor_graph(str(p_water))
+            self.assertGreater(G_water['swim_edges'], 0, 'Q2 water pool should generate swim-out edges')
+            res_water = vprofile.profile(str(p_water), map_json=False)
+            self.assertEqual(res_water['_check']['trapped'], [], 'Swimmable Q2 water pool must not be a trap')
+
+            # 3. No double-jump edges: 16u step next to an 80u ledge (single jump max is 56u,
+            # so 80 - 16 = 64u > 56u; Q2 double jump would reach it, but CDEFG-82 defers double-jump to Q2-12).
+            dj_brushes = _room_shell(0, 0, 0, 256, 192, 192) + [
+                _solid(96, 0, 0, 128, 192, 16),   # 16u step
+                _solid(128, 0, 0, 256, 192, 80),  # 80u ledge (64u above step, 80u above floor)
+            ]
+            dj_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '48 96 24'},
+            ]
+            p_dj = _write_q2_bsp(td, 'no_double_jump.bsp', dj_brushes, dj_ents)
+            G_dj = vprofile.build_floor_graph(str(p_dj))
+            ledge_nodes = [
+                n for n, (i, j, f) in enumerate(G_dj['nodes'])
+                if G_dj['cxy'](i, j)[0] >= 160 and abs(f - 80.0) < 1.0
+            ]
+            self.assertTrue(ledge_nodes, 'Expected floor nodes on 80u ledge')
+            self.assertFalse(any(G_dj['R'][n] for n in ledge_nodes), 'Double-jump edges must not be built in CDEFG-82')
+
+    def test_q2_targets_exits_0_and_rj_and_func_plat_refused(self):
+        # Room with an upper 128u ledge and a func_plat submodel *1 connecting 0 -> 128
+        world_brushes = _room_shell(0, 0, 0, 256, 256, 256) + [
+            _solid(160, 0, 0, 256, 256, 128),  # upper ledge at z=128
+        ]
+        plat_submodel = [_solid(96, 96, 112, 160, 160, 128)]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '48 128 24'},
+            {'classname': 'func_plat', 'model': '*1', 'height': '128'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_q2_bsp(td, 'plat_q2.bsp', world_brushes, ents, submodels=[plat_submodel])
+
+            # 1. func_plat lift edges refused on BSP38 (no 'plat' edges, clear refusal note)
+            G = vprofile.build_floor_graph(str(p))
+            self.assertEqual(G['plats'], 0)
+            self.assertEqual(G['plats_unsupported'], 1)
+            self.assertEqual(len(G['plat_specs']), 1)
+            self.assertTrue(G['plat_specs'][0]['unsupported'])
+            self.assertIn('Q2-12', G['plat_specs'][0]['reason'])
+            self.assertFalse(
+                any(kind == 'plat' for edges in G['adj'].values() for _, _, kind in edges),
+                'No func_plat lift edges may be built on BSP38 until Q2-12',
+            )
+
+            # 2. --rj refused via Python API
+            with self.assertRaises(NotImplementedError) as ctx_g:
+                vprofile.build_rj_graph(G)
+            self.assertIn('--rj', str(ctx_g.exception))
+            self.assertIn('Q2-12', str(ctx_g.exception))
+
+            with self.assertRaises(NotImplementedError) as ctx_p:
+                vprofile.profile(str(p), rj=True, map_json=False)
+            self.assertIn('--rj', str(ctx_p.exception))
+
+            # 3. CLI: --check --targets exits 0, prints func_plat refusal note + Q2-11 targets note
+            proc_ct = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--check', '--targets'],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc_ct.returncode, 0, msg=f'stdout={proc_ct.stdout!r}\nstderr={proc_ct.stderr!r}')
+            self.assertIn('func_plat', proc_ct.stdout)
+            self.assertIn('Q2-12', proc_ct.stdout)
+            self.assertIn('Q2-11', proc_ct.stdout)
+
+            # 4. CLI: --targets alone exits 0 and explains Q2 benchmark is pending Q2-11
+            proc_t = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--targets'],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc_t.returncode, 0, msg=f'stdout={proc_t.stdout!r}\nstderr={proc_t.stderr!r}')
+            self.assertIn('Q2-11', proc_t.stdout)
+            self.assertIn('func_plat', proc_t.stderr)
+
+            # 5. CLI: --rj exits non-zero with clear message on stderr
+            proc_rj = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--rj'],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertNotEqual(proc_rj.returncode, 0)
+            self.assertIn('--rj', proc_rj.stderr)
+            self.assertIn('Q2-12', proc_rj.stderr)
+
+            # 6. CLI: plain JSON output stays valid JSON on stdout (notes go to stderr)
+            proc_js = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc_js.returncode, 0, msg=f'stderr={proc_js.stderr!r}')
+            parsed = json.loads(proc_js.stdout)
+            self.assertEqual(parsed['game'], 'q2')
+            self.assertEqual(parsed['plats'], 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

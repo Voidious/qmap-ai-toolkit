@@ -619,8 +619,10 @@ def _bsp_has_ctf_flags(path):
     """Fast BSP29 entity-lump pre-check so non-CTF maps fail before running vprofile."""
     try:
         entities = bspfile.read_entities(path, allowed=(bspfile.FORMAT_BSP29,))
+    except bspfile.UnsupportedBSPVersionError:
+        raise
     except bspfile.BSPError:
-        return True  # let vprofile.BSP report version/format errors
+        return True  # let vprofile.BSP report malformed-file errors
     classes = {e.get('classname') for e in entities}
     return 'item_flag_team1' in classes and 'item_flag_team2' in classes
 
