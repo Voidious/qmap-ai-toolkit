@@ -45,7 +45,11 @@ looks for `_b(N-1).bsp` beside `_bN.bsp` and may appear before or after the
 positional paths. Bare `--before` also infers the previous build when placed
 after `bsp out`; before those paths its optional value consumes the next path.
 Use `--before older.bsp` or `--before=older.bsp` when builds are in separate
-directories.
+directories. For Quake 2 maps, textures live in external PNGs rather than inside
+the BSP, so `--previous` in a single folder shares the current PNGs and cannot
+show texture changes; to compare texture updates, keep the older build in its
+own folder with its `textures/` directory and pass `--before old_dir/map.bsp`
+(without a shared `--texdir` override).
 
 The renderer checks the eye against solid and sky hull-0 leaves, including visible
 brush submodels, excluding invisible triggers. It also clips every visible
