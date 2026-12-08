@@ -1063,14 +1063,16 @@ spawn(128, -128, 0, 180, 's2', sym=False)
         s1_row64 = next(line for line in buf64.getvalue().splitlines() if line.strip().startswith('s1'))
         self.assertIn('-', s1_row64)
 
-        # Q1: 48u behavior is unchanged (still a trap and unreachable item); 40u passes
-        res_q1_48 = check.check_map(_ledge_arena(48, 'q1'), quiet=True, game='q1')
-        self.assertTrue(res_q1_48['traps'], 'Q1 48u pit must remain a trap')
-        self.assertEqual(res_q1_48['traps'][0][0][2], -48)
-        self.assertTrue(
-            any('unreachable even with jumps' in p for p in res_q1_48['item_problems']),
-            f'Expected unreachable item at +48u in Q1, got {res_q1_48["item_problems"]}',
-        )
+        # Q1: keeps 40u threshold (44u == games.QW.jump_height and 48u both flag trap + unreachable item)
+        self.assertEqual(int(games.QW.jump_height), 44)
+        for ledge in (44, 48):
+            res_q1_hi = check.check_map(_ledge_arena(ledge, 'q1'), quiet=True, game='q1')
+            self.assertTrue(res_q1_hi['traps'], f'Q1 {ledge}u pit must remain a trap')
+            self.assertEqual(res_q1_hi['traps'][0][0][2], -ledge)
+            self.assertTrue(
+                any('unreachable even with jumps' in p for p in res_q1_hi['item_problems']),
+                f'Expected unreachable item at +{ledge}u in Q1, got {res_q1_hi["item_problems"]}',
+            )
         res_q1_40 = check.check_map(_ledge_arena(40, 'q1'), quiet=True, game='q1')
         self.assertEqual(res_q1_40['traps'], [])
         self.assertEqual(res_q1_40['item_problems'], [])
