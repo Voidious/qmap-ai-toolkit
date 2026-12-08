@@ -208,6 +208,11 @@ def wiring_warnings():
             if tgt:
                 referenced.add(tgt)
                 refs_by_ent.append((label, field, tgt))
+        if keys.get('target') and keys.get('killtarget'):
+            out.append(
+                f"warning: {label} sets both target={keys['target']!r} and killtarget={keys['killtarget']!r} "
+                f"(vanilla QuakeC SUB_UseTargets returns after killtarget, so target never fires)"
+            )
 
     for idx, mover in enumerate(MOVERS if 'MOVERS' in globals() else ()):
         record(f"{mover['classname']} #{idx}", mover['classname'], mover.get('keys', {}))

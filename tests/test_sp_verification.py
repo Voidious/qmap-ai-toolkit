@@ -650,6 +650,20 @@ trigger_changelevel((224, -64, 288, 64), 0, 128, next_map='e1m2')
         res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
         self.assertEqual(res['sp_problems'], [])
 
+    def test_sp_target_plus_killtarget_emits_wiring_warning(self):
+        layout = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+player_start(-192, 0, 0)
+trigger_once((-128, -64, -64, 64), 0, 128, target='d1', killtarget='h1')
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='d1', sym=False)
+trigger_hurt((64, -64, 128, 64), 0, 64, dmg=10, targetname='h1')
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        warns = '\n'.join(res['wiring_warnings'])
+        self.assertIn("sets both target='d1' and killtarget='h1'", warns)
+        self.assertIn('SUB_UseTargets', warns)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -858,12 +872,15 @@ class TestVprofileSpVerification(unittest.TestCase):
                          keys={'targetname': 'lava_hurt', 'dmg': '20'}),
                     dict(classname='trigger_once', box=(192.0, 64.0, 0.0, 256.0, 128.0, 128.0),
                          keys={'target': 'lava_hurt'}),
+                    dict(classname='trigger_once', box=(192.0, 144.0, 0.0, 256.0, 208.0, 128.0),
+                         keys={'target': 'both_tgt', 'killtarget': 'lava_hurt'}),
                     dict(classname='trigger_changelevel', box=(416.0, 64.0, 0.0, 480.0, 192.0, 128.0),
                          keys={'map': 'e1m2'}),
                 ],
                 point_ents=[
                     {'classname': 'info_player_start', 'origin': '96 128 24'},
                     {'classname': 'trigger_relay', 'origin': '160 128 64', 'targetname': 'orphan_tn', 'target': 'missing_tgt'},
+                    {'classname': 'trigger_relay', 'origin': '160 160 64', 'targetname': 'both_tgt'},
                     {'classname': 'monster_boss', 'origin': '352 128 24'},
                 ],
             )
@@ -874,6 +891,7 @@ class TestVprofileSpVerification(unittest.TestCase):
             self.assertIn("dangling target 'missing_tgt'", warns)
             self.assertIn("target 'lava_hurt' only hits entity with no .use handler", warns)
             self.assertIn("unreferenced targetname 'orphan_tn'", warns)
+            self.assertIn("sets both target='both_tgt' and killtarget='lava_hurt'", warns)
             self.assertIn('monster_boss has no targetname', warns)
 
     def test_arena_teleporter_count_preserved_for_midair_dest(self):

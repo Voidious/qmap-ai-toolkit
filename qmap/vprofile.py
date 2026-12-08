@@ -2912,7 +2912,7 @@ def _check_bsp_sp_wiring(B):
     defined = defaultdict(list)     # targetname -> [classname, ...]
     targeted_by = defaultdict(list) # target -> [classname, ...]
     killed_by = defaultdict(list)   # killtarget -> [classname, ...]
-    for e in B.ents:
+    for eidx, e in enumerate(B.ents):
         cl = e.get('classname', '')
         tn = (e.get('targetname') or '').strip()
         tg = (e.get('target') or '').strip()
@@ -2923,6 +2923,11 @@ def _check_bsp_sp_wiring(B):
             targeted_by[tg].append(cl)
         if kt:
             killed_by[kt].append(cl)
+        if tg and kt:
+            warns.append(
+                f"{cl} #{eidx} sets both target={tg!r} and killtarget={kt!r} "
+                f"(vanilla QuakeC SUB_UseTargets returns after killtarget, so target never fires)"
+            )
         if cl == 'monster_boss' and not tn:
             warns.append('monster_boss has no targetname (boss_awake only runs when triggered)')
 
