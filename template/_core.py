@@ -1270,16 +1270,18 @@ def trigger_hurt(rect, z0, z1, dmg=5, targetname=None, spawnflags=0,
 
 
 def trigger_changelevel(rect, z0, z1, next_map=None, no_intermission=False,
-                        target=None, message=None, delay=None,
+                        target=None, targetname=None, message=None, delay=None,
                         spawnflags=0, sym=False, map=None):
     """Brush trigger_changelevel: ends the level and loads `next_map` (e.g. 'e1m2' or 'start').
-    Pass no_intermission=True (spawnflag 1) to skip the intermission tally screen."""
+    Pass no_intermission=True (spawnflag 1) to skip the intermission tally screen.
+    Optional `targetname` is only useful with another entity's `killtarget=` to disable the exit
+    (trigger_changelevel has no .use handler in vanilla QuakeC)."""
     if next_map is not None and map is not None:
         raise ValueError('pass either next_map or map= to trigger_changelevel, not both')
     dest_map = next_map if next_map is not None else map
     dest_map = _check_ent_str(dest_map, 'map', allow_whitespace=False)
     flags = _int_spawnflags(spawnflags) | (CHANGELEVEL_NO_INTERMISSION if no_intermission else 0)
-    keys = _wiring_keys(target=target, delay=delay, message=message)
+    keys = _wiring_keys(target=target, targetname=targetname, delay=delay, message=message)
     keys['map'] = dest_map
     if flags:
         keys['spawnflags'] = flags

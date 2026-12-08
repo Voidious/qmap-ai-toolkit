@@ -558,12 +558,10 @@ trigger_changelevel((-64, -64, 64, 64), 0, 128, map='e1m3')
         with self.assertRaises(TypeError):
             ns['trigger_hurt']((-64, -64, 64, 64), 0, 128, target='x')
         with self.assertRaises(TypeError):
-            ns['trigger_changelevel']((-64, -64, 64, 64), 0, 128, 'e1m2', targetname='exit_lock')
-        with self.assertRaises(TypeError):
             ns['trigger_relay'](0, 0, 64, targetname='r', target='d', sounds=1)
 
-        # Dangling target, unreferenced targetname, and target= on no-.use trigger_hurt warn;
-        # killtarget= on trigger_hurt is valid (disables hazard) and emits no warning.
+        # Dangling target, unreferenced targetname, and target= on no-.use trigger_hurt/trigger_changelevel warn;
+        # killtarget= on trigger_hurt/trigger_changelevel is valid (disables hazard/exit) and emits no warning.
         layout = """
 carve((-256, -256, 256, 256), 0, 256, 'r', sym=False)
 trigger_once((-64, -64, 64, 64), 0, 128, target='missing_door')
@@ -572,21 +570,30 @@ trigger_hurt((-192, -64, -128, 64), 0, 64, dmg=10, targetname='laser_on')
 trigger_once((-128, 128, -64, 192), 0, 128, target='laser_on')
 trigger_hurt((64, 128, 128, 192), 0, 64, dmg=10, targetname='laser_off')
 trigger_once((0, 128, 64, 192), 0, 128, killtarget='laser_off')
+trigger_changelevel((-192, -192, -128, -128), 0, 128, 'e1m2', targetname='exit_use')
+trigger_once((-128, -192, -64, -128), 0, 128, target='exit_use')
+trigger_changelevel((64, -192, 128, -128), 0, 128, 'e1m2', targetname='exit_kill')
+trigger_once((0, -192, 64, -128), 0, 128, killtarget='exit_kill')
 monster('monster_boss', 0, 0, 0)
 """
         with tempfile.TemporaryDirectory() as td:
             ns2 = _load_sp_template(layout_src=layout)
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
-                _, _, data = _build_and_dump(ns2, td)
-            self.assertEqual(len(data['wiring_warnings']), 4)
+                mp, _, data = _build_and_dump(ns2, td)
+            self.assertEqual(len(data['wiring_warnings']), 5)
             self.assertTrue(any('dangling target' in w and 'missing_door' in w for w in data['wiring_warnings']))
             self.assertTrue(any('unreferenced targetname' in w and 'orphan_door' in w for w in data['wiring_warnings']))
             self.assertTrue(any('has a .use handler' in w and 'laser_on' in w for w in data['wiring_warnings']))
+            self.assertTrue(any('has a .use handler' in w and 'exit_use' in w for w in data['wiring_warnings']))
             self.assertTrue(any('monster_boss' in w and 'targetname' in w for w in data['wiring_warnings']))
             self.assertFalse(any('laser_off' in w for w in data['wiring_warnings']))
+            self.assertFalse(any('exit_kill' in w for w in data['wiring_warnings']))
             self.assertIn('missing_door', err.getvalue())
             self.assertIn('orphan_door', err.getvalue())
+            ents = _entities_by_class(mp)
+            chg_tnames = {kv.get('targetname') for _, kv in ents['trigger_changelevel']}
+            self.assertEqual(chg_tnames, {'exit_use', 'exit_kill'})
 
 
 if __name__ == '__main__':
