@@ -801,6 +801,32 @@ trigger_changelevel((400, -48, 480, 48), -192, -92, next_map='e1m2')
         )
         self.assertEqual(res_trig['sp_problems'], [])
 
+    def test_sp_linked_double_door_with_one_targetname_locks_both_halves(self):
+        base = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+door((0, -64, 32, 0), 0, 128, angle=270, targetname='gate', sym=False)
+door((0, 0, 32, 64), 0, 128, angle=90, sym=False)
+trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        # Trigger behind the linked door: neither half should open -> softlock caught
+        res_bad = check.check_map(
+            _build_sp_json(base + "trigger_once((96, -64, 160, 64), 0, 128, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(
+            any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
+            res_bad['sp_problems'],
+        )
+        # Trigger before the linked door: firing 'gate' unlocks both halves -> passes
+        res_ok = check.check_map(
+            _build_sp_json(base + "trigger_once((-160, -64, -96, 64), 0, 128, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_ok['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1556,6 +1582,45 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             res = vprofile.profile(str(p), mode='sp', map_json=False)['_check']
             self.assertEqual(res['sp_problems'], [])
+
+    def test_bsp_sp_linked_double_door_with_one_targetname_locks_both_halves(self):
+        wall_boxes = [
+            (320.0, 0.0, 0.0, 352.0, 192.0, 256.0),
+            (320.0, 320.0, 0.0, 352.0, 512.0, 256.0),
+            (320.0, 192.0, 128.0, 352.0, 320.0, 256.0),
+        ]
+        doors = [
+            dict(classname='func_door', box=(320.0, 192.0, 0.0, 352.0, 256.0, 128.0),
+                 keys={'targetname': 'gate', 'angle': '270'}),
+            dict(classname='func_door', box=(320.0, 256.0, 0.0, 352.0, 320.0, 128.0),
+                 keys={'angle': '90'}),
+            dict(classname='trigger_changelevel', box=(800.0, 192.0, 0.0, 928.0, 320.0, 128.0),
+                 keys={'map': 'e1m2'}),
+        ]
+        pts = [{'classname': 'info_player_start', 'origin': '96 256 24'}]
+        with tempfile.TemporaryDirectory() as tmp:
+            p_bad = pathlib.Path(tmp) / 'linked_tn_bad.bsp'
+            _write_synthetic_sp_bsp(
+                p_bad, world_boxes=wall_boxes,
+                submodels=doors + [
+                    dict(classname='trigger_once', box=(480.0, 192.0, 0.0, 544.0, 320.0, 128.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=pts,
+            )
+            probs = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), probs)
+
+            p_ok = pathlib.Path(tmp) / 'linked_tn_ok.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok, world_boxes=wall_boxes,
+                submodels=doors + [
+                    dict(classname='trigger_once', box=(160.0, 192.0, 0.0, 224.0, 320.0, 128.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=pts,
+            )
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

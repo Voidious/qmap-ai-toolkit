@@ -4429,21 +4429,26 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 door_groups.setdefault(_dfind_bsp(i_), []).append(dr_)
             door_gid_by_eidx = {}
             group_key_req = {}
+            group_tnames = {}
             group_touch_nodes = {}
             group_block_boxes = {}
             for gid, members in door_groups.items():
                 gkey = None
+                gtn = set()
                 tnodes = set()
                 bboxes = []
                 for dr_ in members:
                     door_gid_by_eidx[dr_[0]] = gid
                     if dr_[3] is not None and gkey is None:
                         gkey = dr_[3]
+                    if dr_[4]:
+                        gtn.add(dr_[4])
                     bx_ = dr_[2]
                     tnodes.update(_box_nodes(bx_, pad_xy=32.0, pad_z_lo=56.0, pad_z_hi=0.0))
                     bboxes.append(((bx_[0] - 15.5, bx_[1] - 15.5, bx_[2] - 55.5),
                                    (bx_[3] + 15.5, bx_[4] + 15.5, bx_[5] - 0.5)))
                 group_key_req[gid] = gkey
+                group_tnames[gid] = gtn
                 group_touch_nodes[gid] = tnodes
                 group_block_boxes[gid] = bboxes
 
@@ -4533,11 +4538,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if any(m[6] or (m[4] and m[4] in killed_targets) for m in members):
                         continue
                     nonfree_key_groups[gkey].add(gid)
+                prev_open_cnt = len(open_doors)
+                prev_act_cnt = len(activated_doors)
                 cross_cost_cache = {}
                 for dr in a_doors:
                     eidx, cl, box, key_req, tn, hlth, start_open, yes_shoot, _sf, _tg, _kt, _lbl = dr
                     gid = door_gid_by_eidx[eidx]
                     gkey = group_key_req[gid]
+                    gtn = group_tnames[gid]
                     is_open = (eidx in open_doors) or start_open
                     is_act = (eidx in activated_doors)
                     if not is_open:
@@ -4567,7 +4575,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                             is_act = True
                                             open_key_groups[gkey].add(gid)
                         elif cl == 'func_door':
-                            if not tn or tn in fired_targets or tn in killed_targets:
+                            # QuakeC LinkDoors propagates targetname to the linked door master,
+                            # so naming one half locks all touching halves without DOOR_DONT_LINK.
+                            if not gtn or (gtn & fired_targets) or (tn and tn in killed_targets):
                                 is_open = True
                                 is_act = not (tn and tn in killed_targets)
                             elif hlth > 0 and np.any(reach_cur) and _bsp_los_from_reach(
@@ -4582,7 +4592,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     elif start_open and not is_act and cl == 'func_door':
                         if tn and tn in killed_targets:
                             is_act = False
-                        elif not tn or tn in fired_targets:
+                        elif not gtn or (gtn & fired_targets):
                             is_act = True
                         elif hlth > 0 and np.any(reach_cur) and _bsp_los_from_reach(
                             reach_cur, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
@@ -4592,7 +4602,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             is_act = True
                     if is_open:
                         open_doors.add(eidx)
-                        if gkey is not None and cl == 'func_door':
+                        if cl == 'func_door' and not (tn and tn in killed_targets):
                             for m_ in door_groups[gid]:
                                 open_doors.add(m_[0])
                     else:
@@ -4601,9 +4611,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         closed_raw.append(((box[0], box[1], box[2]), (box[3], box[4], box[5])))
                     if is_act:
                         activated_doors.add(eidx)
-                        if gkey is not None and cl == 'func_door':
+                        if cl == 'func_door':
                             for m_ in door_groups[gid]:
-                                activated_doors.add(m_[0])
+                                if not (m_[4] and m_[4] in killed_targets):
+                                    activated_doors.add(m_[0])
 
                 active_door_phases = set()
                 active_lift_adj = {}
@@ -4624,7 +4635,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
                 cur_graph = _build_sp_graph(closed_boxes, fired_targets, a_plats, a_gteles, active_door_nodes, active_lift_adj)
                 new_reach = _bfs_sp(sp_start_node, cur_graph)
-                progressed = int(new_reach.sum()) != int(reach_cur.sum())
+                progressed = (int(new_reach.sum()) != int(reach_cur.sum())
+                              or len(open_doors) != prev_open_cnt
+                              or len(activated_doors) != prev_act_cnt)
                 reach_cur = new_reach
 
                 for eidx, kkind, _sf, icells, tg, kt in a_keys:
@@ -4761,7 +4774,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 active_door_nodes=active_door_nodes, active_lift_adj=active_lift_adj,
                 unlocked_keys=unlocked_keys, collected_keys=collected_keys,
                 key_door_groups=final_key_groups, door_gid_by_eidx=door_gid_by_eidx,
-                group_key_req=group_key_req, fired_targets=fired_targets,
+                group_key_req=group_key_req, group_tnames=group_tnames, fired_targets=fired_targets,
                 killed_targets=killed_targets, target_sources=target_sources,
                 target_reusable=target_reusable, open_doors=open_doors,
                 exit_reached=exit_reached,
@@ -4816,12 +4829,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         f'but only {n_rkeys} reachable (keys are consumed on use)'
                     )
             reported_key_gids = set()
+            reported_tname_gids = set()
             for dr in sim['a_doors']:
                 eidx, cl, box, key_req, tn, _hlth, _so, _ys, _sf, _tg, _kt, lbl = dr
                 if eidx in sim['open_doors']:
                     continue
                 gid = sim['door_gid_by_eidx'].get(eidx)
                 gkey = sim['group_key_req'].get(gid) if gid is not None else key_req
+                gtn = sim['group_tnames'].get(gid) if gid is not None else ({tn} if tn else set())
                 target_list = nmsgs if exit_ok else msgs
                 pfx = 'unreachable optional: ' if exit_ok else 'softlock: '
                 if gkey is not None:
@@ -4841,8 +4856,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         )
                     else:
                         target_list.append(f'{pfx}{gkey}-locked {lbl} cannot be opened ({kcls} unreachable without opening it)')
-                elif tn:
-                    target_list.append(f"{pfx}targeted {lbl} (targetname={tn!r}) never unlocked from info_player_start")
+                elif gtn:
+                    if gid in reported_tname_gids:
+                        continue
+                    reported_tname_gids.add(gid)
+                    tn_show = tn or sorted(gtn)[0]
+                    target_list.append(f"{pfx}targeted {lbl} (targetname={tn_show!r}) never unlocked from info_player_start")
             for ps in sim['a_plats']:
                 ptn = ps.get('targetname') or ''
                 if ptn and ptn not in sim['fired_targets']:

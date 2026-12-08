@@ -2470,20 +2470,25 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 door_groups.setdefault(_dfind(i_), []).append(dr_)
             door_gid_by_midx = {}
             group_key_req = {}
+            group_tnames = {}
             group_touch_cells = {}
             group_block_boxes = {}
             for gid, members in door_groups.items():
                 gkey = None
+                gtn = set()
                 tcells = set()
                 bboxes = []
                 for dr_ in members:
                     door_gid_by_midx[dr_[0]] = gid
                     if dr_[5] is not None and gkey is None:
                         gkey = dr_[5]
+                    if dr_[6]:
+                        gtn.add(dr_[6])
                     mr_, mz0_, mz1_ = dr_[2], dr_[3], dr_[4]
                     tcells.update(_rect_nodes(mr_, mz0_, mz1_, pad_xy=32.0, pad_z_lo=HEAD, pad_z_hi=0.0))
                     bboxes.append(((float(mr_[0]), float(mr_[1]), mz0_ - HEAD), (float(mr_[2]), float(mr_[3]), mz1_)))
                 group_key_req[gid] = gkey
+                group_tnames[gid] = gtn
                 group_touch_cells[gid] = tcells
                 group_block_boxes[gid] = bboxes
 
@@ -2572,11 +2577,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if any(m[8] or (m[6] and m[6] in killed_targets) for m in members):
                         continue
                     nonfree_key_groups[gkey].add(gid)
+                prev_open_cnt = len(open_doors)
+                prev_act_cnt = len(activated_doors)
                 cross_cost_cache = {}
                 for dr in a_doors:
                     midx, mcls, mr, mz0, mz1, key_req, mtname, mhealth, start_open, yes_shoot, _msf, _mtgt, _mktgt, _mlab = dr
                     gid = door_gid_by_midx[midx]
                     gkey = group_key_req[gid]
+                    gtn = group_tnames[gid]
                     is_open = (midx in open_doors) or start_open
                     is_act = (midx in activated_doors)
                     if not is_open:
@@ -2606,7 +2614,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                             is_act = True
                                             open_key_groups[gkey].add(gid)
                         elif mcls == 'func_door':
-                            if not mtname or mtname in fired_targets or mtname in killed_targets:
+                            # QuakeC LinkDoors propagates targetname to the linked door master,
+                            # so naming one half locks all touching halves without DOOR_DONT_LINK.
+                            if not gtn or (gtn & fired_targets) or (mtname and mtname in killed_targets):
                                 is_open = True
                                 is_act = not (mtname and mtname in killed_targets)
                             elif mhealth > 0 and reach_cur and _los_from_reach(
@@ -2622,7 +2632,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         # DOOR_START_OPEN starts retracted at pos_init and moves to pos_act when activated
                         if mtname and mtname in killed_targets:
                             is_act = False
-                        elif not mtname or mtname in fired_targets:
+                        elif not gtn or (gtn & fired_targets):
                             is_act = True
                         elif mhealth > 0 and reach_cur and _los_from_reach(
                             reach_cur, 0.5 * (mr[0] + mr[2]), 0.5 * (mr[1] + mr[3]), 0.5 * (mz0 + mz1)
@@ -2632,7 +2642,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             is_act = True
                     if is_open:
                         open_doors.add(midx)
-                        if gkey is not None and mcls == 'func_door':
+                        if mcls == 'func_door' and not (mtname and mtname in killed_targets):
                             for m_ in door_groups[gid]:
                                 open_doors.add(m_[0])
                     else:
@@ -2640,9 +2650,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         closed_raw.append(((float(mr[0]), float(mr[1]), mz0), (float(mr[2]), float(mr[3]), mz1)))
                     if is_act:
                         activated_doors.add(midx)
-                        if gkey is not None and mcls == 'func_door':
+                        if mcls == 'func_door':
                             for m_ in door_groups[gid]:
-                                activated_doors.add(m_[0])
+                                if not (m_[6] and m_[6] in killed_targets):
+                                    activated_doors.add(m_[0])
 
                 active_door_phases = set()
                 active_lift_adj = {}
@@ -2663,7 +2674,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
                 neigh_cur = _sp_neigh_fn(closed_boxes, fired_targets, a_plats, active_door_nodes, active_lift_adj)
                 new_reach = _bfs_multi([sp_start_node], neigh_cur, step=40) if sp_start_node is not None else {}
-                progressed = (len(new_reach) != len(reach_cur))
+                progressed = (len(new_reach) != len(reach_cur)
+                              or len(open_doors) != prev_open_cnt
+                              or len(activated_doors) != prev_act_cnt)
                 reach_cur = new_reach
 
                 # Keys & wired items
@@ -2808,7 +2821,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 closed_raw=closed_raw, unlocked_keys=unlocked_keys,
                 collected_keys=collected_keys, key_door_groups=final_key_groups,
                 door_gid_by_midx=door_gid_by_midx, group_key_req=group_key_req,
-                fired_targets=fired_targets, killed_targets=killed_targets,
+                group_tnames=group_tnames, fired_targets=fired_targets, killed_targets=killed_targets,
                 target_sources=target_sources, target_reusable=target_reusable,
                 open_doors=open_doors, exit_reached=exit_reached,
                 player_activated_buttons=player_activated_buttons,
@@ -2864,12 +2877,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     )
             # Report locked doors that never unlocked (note if exit is still reachable, softlock otherwise)
             reported_key_gids = set()
+            reported_tname_gids = set()
             for dr in sim['a_doors']:
                 midx, mcls, mr, mz0, mz1, key_req, mtname, _mh, start_open, _ys, _msf, _mtgt, _mktgt, mlabel = dr
                 if midx in sim['open_doors']:
                     continue
                 gid = sim['door_gid_by_midx'].get(midx)
                 gkey = sim['group_key_req'].get(gid) if gid is not None else key_req
+                gtn = sim['group_tnames'].get(gid) if gid is not None else ({mtname} if mtname else set())
                 target_list = nmsgs if exit_ok else msgs
                 pfx = 'unreachable optional: ' if exit_ok else 'softlock: '
                 if gkey is not None:
@@ -2889,8 +2904,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         )
                     else:
                         target_list.append(f'{pfx}{gkey}-locked {mlabel} cannot be opened ({kcls} unreachable without opening it)')
-                elif mtname:
-                    target_list.append(f"{pfx}targeted {mlabel} (targetname={mtname!r}) never unlocked from player_start")
+                elif gtn:
+                    if gid in reported_tname_gids:
+                        continue
+                    reported_tname_gids.add(gid)
+                    tn_show = mtname or sorted(gtn)[0]
+                    target_list.append(f"{pfx}targeted {mlabel} (targetname={tn_show!r}) never unlocked from player_start")
             # Report targeted plats that never unlocked
             for pidx, ptname, _psf, psrc, pdst, plabel in sim['a_plats']:
                 if ptname and ptname not in sim['fired_targets']:
