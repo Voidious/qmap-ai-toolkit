@@ -749,6 +749,58 @@ trigger_changelevel((192, -64, 288, 64), 0, 128, next_map='e1m2')
             res_half['sp_problems'],
         )
 
+    def test_sp_door_top_floor_nodes_bridge_halves_stairs_lift_button_and_key(self):
+        # 1) Two-piece bridge (two door halves meeting at x=0) + Silver key in the middle of the bridge
+        pit_bridge = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-400, 0, 0)
+door((-192, -64, 0, 64), -16, 0, angle=90, targetname='br', wait=-1, sym=False)
+door((0, -64, 192, 64), -16, 0, angle=90, targetname='br', wait=-1, sym=False)
+key('silver', 0, 0, 0)
+door((352, -128, 368, 128), 0, 256, angle=-1, key='silver', sym=False)
+trigger_once((400, -64, 440, 64), 0, 128, target='br')
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        res_br = check.check_map(_build_sp_json(pit_bridge), quiet=True, mode='sp')
+        self.assertEqual(res_br['sp_problems'], [])
+        self.assertEqual(res_br['item_problems'], [])
+
+        # 2) 4-step door staircase (each 16u higher up to z=80 ledge)
+        stairs = """
+carve((-384, -128, 0, 128), 0, 320, 'blue', sym=False)
+carve((0, -128, 256, 128), 0, 320, 'blue', sym=False)
+carve((256, -128, 512, 128), 80, 320, 'red', sym=False)
+player_start(-256, 0, 0)
+trigger_changelevel((360, -64, 440, 64), 80, 200, next_map='e1m2')
+""" + "".join(
+            f"door(({k * 64}, -128, {k * 64 + 64}, 128), 0, {16 * (k + 1)}, angle=90, targetname='nope', wait=-1, sym=False)\n"
+            for k in range(4)
+        )
+        res_st = check.check_map(_build_sp_json(stairs), quiet=True, mode='sp')
+        self.assertEqual(res_st['sp_problems'], [])
+
+        # 3) Vertical func_door lift with button on shaft wall and trigger in middle of lift
+        lift_base = """
+carve((-384, -128, 0, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -192, 256, 'blue', sym=False)
+carve((256, -64, 512, 64), -192, -64, 'red', sym=False)
+player_start(-256, 0, 0)
+door((0, -128, 256, 128), -192, 0, angle=-2, targetname='lift', wait=5, sym=False)
+trigger_changelevel((400, -48, 480, 48), -192, -92, next_map='e1m2')
+"""
+        res_btn = check.check_map(
+            _build_sp_json(lift_base + "button((248, -24, 256, 24), 32, 64, angle=0, target='lift', sym=False)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_btn['sp_problems'], [])
+        res_trig = check.check_map(
+            _build_sp_json(lift_base + "trigger_multiple((112, -32, 176, 32), 0, 64, target='lift')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_trig['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1397,6 +1449,89 @@ class TestVprofileSpVerification(unittest.TestCase):
             self.assertTrue(
                 any('one-way drop bypasses required trigger_once' in pr for pr in probs),
                 probs,
+            )
+
+    def test_bsp_sp_door_top_floor_nodes_bridge_halves_lift_button_and_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Two-piece door bridge with Silver key in the middle of the bridge
+            p1 = pathlib.Path(tmp) / 'two_piece_bridge_key.bsp'
+            _write_synthetic_sp_bsp(
+                p1,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 256.0, 512.0, 256.0),
+                    (640.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                    (768.0, 0.0, 256.0, 800.0, 192.0, 512.0),
+                    (768.0, 320.0, 256.0, 800.0, 512.0, 512.0),
+                    (768.0, 192.0, 384.0, 800.0, 320.0, 512.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(256.0, 192.0, 240.0, 448.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='func_door', box=(448.0, 192.0, 240.0, 640.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='func_door', box=(768.0, 192.0, 256.0, 800.0, 320.0, 384.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 192.0, 256.0, 960.0, 320.0, 384.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 280'},
+                    {'classname': 'item_key1', 'origin': '448 256 288'},
+                ],
+            )
+            res1 = vprofile.profile(str(p1), mode='sp', map_json=False)['_check']
+            self.assertEqual(res1['sp_problems'], [])
+            self.assertFalse(any(cl == 'item_key1' for cl, _, _ in res1['items_unreached']), res1['items_unreached'])
+
+            # 2) Vertical func_door lift with button mounted on shaft wall (e1m1 pattern)
+            p2 = pathlib.Path(tmp) / 'lift_shaft_button.bsp'
+            _write_synthetic_sp_bsp(
+                p2,
+                room=(0.0, 0.0, 0.0, 896.0, 512.0, 512.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 256.0, 512.0, 256.0),
+                    (512.0, 0.0, 128.0, 896.0, 512.0, 512.0),
+                    (256.0, 0.0, 0.0, 512.0, 128.0, 512.0),
+                    (256.0, 384.0, 0.0, 512.0, 512.0, 512.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(256.0, 128.0, 0.0, 512.0, 384.0, 256.0),
+                         keys={'angle': '-2', 'targetname': 'lift', 'wait': '5'}),
+                    dict(classname='func_button', box=(504.0, 224.0, 288.0, 512.0, 288.0, 320.0),
+                         keys={'angle': '0', 'target': 'lift'}),
+                    dict(classname='trigger_changelevel', box=(704.0, 192.0, 0.0, 832.0, 320.0, 120.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 280'},
+                ],
+            )
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)['_check']
+            self.assertEqual(res2['sp_problems'], [])
+
+            # 3) Closed trapdoor func_door over a pit cannot be dropped through until triggered
+            p3 = pathlib.Path(tmp) / 'closed_trapdoor.bsp'
+            _write_synthetic_sp_bsp(
+                p3,
+                room=(0.0, 0.0, 0.0, 512.0, 512.0, 384.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 256.0, 512.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(256.0, 0.0, 176.0, 512.0, 512.0, 192.0),
+                         keys={'angle': '0', 'targetname': 'never_fired', 'wait': '-1'}),
+                    dict(classname='trigger_changelevel', box=(320.0, 192.0, 0.0, 448.0, 320.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 216'},
+                ],
+            )
+            res3 = vprofile.profile(str(p3), mode='sp', map_json=False)['_check']
+            self.assertTrue(
+                any('exit trigger_changelevel is unreachable' in pr for pr in res3['sp_problems']),
+                res3['sp_problems'],
             )
 
 
