@@ -648,7 +648,7 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
         sub[ok] = out[ok]
         zb[ok] = t[ok]
         if return_meta:
-            shade_lum = (shade[..., 0] * 0.299 + shade[..., 1] * 0.587 + shade[..., 2] * 0.114) * 255.0
+            shade_lum = np.clip((shade[..., 0] * 0.299 + shade[..., 1] * 0.587 + shade[..., 2] * 0.114) * 255.0, 0.0, 255.0)
             if idxs is not None and not liquid:
                 shade_lum = np.where(idxs >= 224, 255.0, shade_lum)
             lightmap_lum[y0:y1, x0:x1][ok] = shade_lum[ok]

@@ -886,6 +886,26 @@ class TestQ2Renderer(unittest.TestCase):
         np.testing.assert_allclose(mod2_i1[16, 16], 100.0 * np.array([200.0, 100.0, 50.0]) / 255.0 * 2.0, atol=2)
         mod2_i2 = self._render_wall(bb, preset='q2pro', modulate=2.0)
         np.testing.assert_allclose(mod2_i2[16, 16], np.clip(100.0 * np.array([200.0, 100.0, 50.0]) / 255.0 * 4.0, 0, 255), atol=2)
+        # Diagnostics keep lightmap_lum on the documented 0..255 scale even when --modulate > 1
+        # pushes post-filter shade above 1.0, without changing the rendered image
+        mod3_img, mod3_meta = render.render(
+            bb, (16, 0, 0), 180, 0, 90, 33, 33,
+            preset='q2pro', modulate=3.0, intensity=1.0, return_meta=True,
+        )
+        np.testing.assert_allclose(
+            np.asarray(mod3_img)[16, 16],
+            np.clip(100.0 * np.array([200.0, 100.0, 50.0]) / 255.0 * 3.0, 0, 255),
+            atol=2,
+        )
+        hit_lm = mod3_meta['lightmap_lum'][mod3_meta['hit_mask']]
+        self.assertGreater(hit_lm.size, 0)
+        self.assertLessEqual(float(hit_lm.max()), 255.0)
+        self.assertEqual(float(mod3_meta['lightmap_lum'][16, 16]), 255.0)
+        mod3_stats = render.brightness_stats(mod3_img, **mod3_meta)
+        self.assertEqual(mod3_stats['lm_mean'], 255.0)
+        self.assertEqual(mod3_stats['lm_p90'], 255.0)
+        self.assertIn('flat', mod3_stats['flags'])
+        self.assertIn('washed-out', mod3_stats['flags'])
         # Intensity=1 gives half of Q2PRO default intensity=2
         int1 = self._render_wall(bsp, preset='q2pro', intensity=1.0)
         np.testing.assert_allclose(int1[16, 16], raw[16, 16] / 2.0, atol=2)
