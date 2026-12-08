@@ -773,7 +773,17 @@ class TestQ2Renderer(unittest.TestCase):
             center = np.asarray(im)[16, 16]
             self.assertGreater(center[2], center[0] * 3)
 
-        # 4) Missing PNG warns, falls back to neutral 128 gray, and records name in missing_textures
+        # 4) Dotted texture names append .png instead of replacing the suffix (rock1.5 -> rock1.5.png)
+        dot_dir = self.root / 'dot_tex'
+        dot_bsp = write_bsp38(dot_dir / 'dot.bsp', texture='bktex/rock1.5', lighting=bytes([128, 128, 128] * 9))
+        write_q2_png(dot_dir / 'textures' / 'bktex' / 'rock1.png', np.full((16, 16, 3), [220, 20, 20], dtype=np.uint8))
+        write_q2_png(dot_dir / 'textures' / 'bktex' / 'rock1.5.png', np.full((16, 16, 3), [20, 200, 40], dtype=np.uint8))
+        db = render.BSP(dot_bsp)
+        self.assertEqual(db.missing_textures, set())
+        dpx = self._render_wall(db, intensity=1.0)[16, 16]
+        np.testing.assert_allclose(dpx, np.array([20, 200, 40]) * 128 / 255, atol=2)
+
+        # 5) Missing PNG warns, falls back to neutral 128 gray, and records name in missing_textures
         miss_bsp = write_bsp38(self.root / 'miss.bsp', texture='bktex/does_not_exist', lighting=bytes([128, 128, 128] * 9))
         with self.assertWarnsRegex(UserWarning, r'1 PNG texture\(s\) not found, drawn grey: bktex/does_not_exist$'):
             mb = render.BSP(miss_bsp)

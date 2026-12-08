@@ -93,7 +93,7 @@ def _q2_texture_candidates(name, search_roots):
     if not parts or any(p in ('.', '..') or ':' in p for p in parts):
         return
     rel = Path(*parts)
-    rel_png = rel if rel.suffix.lower() == '.png' else rel.with_suffix('.png')
+    rel_png = rel if rel.suffix.lower() == '.png' else rel.with_name(rel.name + '.png')
     base_png = Path(rel_png.name)
     rel_variants = [rel_png]
     lower_rel = Path(*[p.lower() for p in rel_png.parts])
