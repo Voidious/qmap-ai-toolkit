@@ -368,6 +368,7 @@ button((256, -128, 264, -96), 32, 64, angle=0, target='sec1')
             ents = _entities_by_class(mp)
             self.assertEqual(len(ents['func_door_secret']), 3)
             self.assertTrue(all(len(brushes) == 1 for brushes, _ in ents['func_door_secret']))
+            self.assertTrue(all('speed' not in kv for _, kv in ents['func_door_secret']))
 
         # Invalid secret_door args rejected
         ns = _load_sp_template(layout_src="carve((-256,-256,256,256),0,256,'r',sym=False)")

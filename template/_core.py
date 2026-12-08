@@ -1053,24 +1053,24 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
             FIXTURE_EXCLUSIONS.append((switch_rect, switch['z0'] - 16, switch['z1'] + 16))
 
 
-def secret_door(rect, z0, z1, angle, speed=50, wait=5, sounds=3, dmg=2,
+def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
                 t_width=None, t_length=None, open_once=False, first_left=False,
                 first_down=False, no_shoot=False, yes_shoot=False, spawnflags=0,
                 target=None, targetname=None, killtarget=None, delay=None, message=None,
                 tex='bk_base', sym=False):
     """Two-stage Quake 1 func_door_secret: moves back/sideways (or down) by t_width, then slides
-    along horizontal `angle` (0/90/180/270) by t_length. Opens only when shot or triggered (touch
-    only displays `message` via secret_touch). Untargeted doors are always shootable; setting
-    `targetname` disables shooting unless yes_shoot=True (flag 16). Vanilla QuakeC ignores
-    no_shoot (flag 8) on untargeted doors. Spawnflags: open_once (1), first_left (2),
-    first_down (4), no_shoot (8), yes_shoot (16)."""
+    along horizontal `angle` (0/90/180/270) by t_length (speed is hard-coded to 50 in vanilla
+    QuakeC). Opens only when shot or triggered (touch only displays `message` via secret_touch).
+    Untargeted doors are always shootable; setting `targetname` disables shooting unless
+    yes_shoot=True (flag 16). Vanilla QuakeC ignores no_shoot (flag 8) on untargeted doors.
+    Spawnflags: open_once (1), first_left (2), first_down (4), no_shoot (8), yes_shoot (16)."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     if isinstance(angle, bool) or angle not in (0, 90, 180, 270):
         raise ValueError(f'func_door_secret angle must be horizontal cardinal (0/90/180/270), got {angle!r}')
-    if not all(math.isfinite(v) for v in (z0, z1, speed, wait, dmg)):
+    if not all(math.isfinite(v) for v in (z0, z1, wait, dmg)):
         raise ValueError('finite secret_door settings required')
-    if z1 <= z0 or speed <= 0 or not (wait > 0 or wait == -1) or sounds not in range(4) or dmg < 0:
+    if z1 <= z0 or not (wait > 0 or wait == -1) or sounds not in range(4) or dmg < 0:
         raise ValueError('invalid secret_door settings')
     if t_width is not None:
         t_width = _num_val(t_width)
@@ -1119,7 +1119,7 @@ def secret_door(rect, z0, z1, angle, speed=50, wait=5, sounds=3, dmg=2,
             delta1 = (right[0] * w * side_sign, right[1] * w * side_sign, 0)
         delta2 = (fwd[0] * l, fwd[1] * l, 0)
         delta = (delta1[0] + delta2[0], delta1[1] + delta2[1], delta1[2] + delta2[2])
-        keys = dict(angle=facing, speed=speed, wait=wait, sounds=sounds, dmg=dmg)
+        keys = dict(angle=facing, wait=wait, sounds=sounds, dmg=dmg)
         if cflags:
             keys['spawnflags'] = cflags
         if t_width is not None:
