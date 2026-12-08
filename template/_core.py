@@ -1059,9 +1059,11 @@ def secret_door(rect, z0, z1, angle, speed=50, wait=5, sounds=3, dmg=2,
                 target=None, targetname=None, killtarget=None, delay=None, message=None,
                 tex='bk_base', sym=False):
     """Two-stage Quake 1 func_door_secret: moves back/sideways (or down) by t_width, then slides
-    along horizontal `angle` (0/90/180/270) by t_length. Spawnflags: open_once (1), first_left (2),
-    first_down (4), no_shoot (8), yes_shoot (16). Default is shootable + touchable unless targeted
-    or no_shoot=True (use yes_shoot=True for a shootable targeted secret door)."""
+    along horizontal `angle` (0/90/180/270) by t_length. Opens only when shot or triggered (touch
+    only displays `message` via secret_touch). Untargeted doors are always shootable; setting
+    `targetname` disables shooting unless yes_shoot=True (flag 16). Vanilla QuakeC ignores
+    no_shoot (flag 8) on untargeted doors. Spawnflags: open_once (1), first_left (2),
+    first_down (4), no_shoot (8), yes_shoot (16)."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     if isinstance(angle, bool) or angle not in (0, 90, 180, 270):
@@ -1091,6 +1093,8 @@ def secret_door(rect, z0, z1, angle, speed=50, wait=5, sounds=3, dmg=2,
         flags |= SECRET_YES_SHOOT
     if (flags & SECRET_NO_SHOOT) and (flags & SECRET_YES_SHOOT):
         raise ValueError('secret_door cannot set both no_shoot (8) and yes_shoot (16)')
+    if (flags & SECRET_NO_SHOOT) and targetname is None:
+        raise ValueError('secret_door no_shoot (flag 8) has no effect without targetname= in vanilla QuakeC (untargeted secret doors are always shootable)')
     if (flags & SECRET_1ST_LEFT) and (flags & SECRET_1ST_DOWN):
         raise ValueError('secret_door cannot set both first_left (2) and first_down (4)')
     wiring = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,

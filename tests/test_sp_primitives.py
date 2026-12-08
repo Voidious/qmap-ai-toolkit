@@ -376,6 +376,8 @@ button((256, -128, 264, -96), 32, 64, angle=0, target='sec1')
         with self.assertRaises(ValueError):
             ns['secret_door']((0, 0, 16, 64), 0, 128, angle=0, no_shoot=True, yes_shoot=True)
         with self.assertRaises(ValueError):
+            ns['secret_door']((0, 0, 16, 64), 0, 128, angle=0, no_shoot=True)
+        with self.assertRaises(ValueError):
             ns['secret_door']((0, 0, 16, 64), 0, 128, angle=0, first_left=True, first_down=True)
 
     def test_secret_door_check_mechanics_two_leg_sweep_and_fixture_exclusions(self):
