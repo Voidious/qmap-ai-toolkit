@@ -2728,6 +2728,52 @@ def _check_monsters_solid(B, roots, roots2, roots0):
     root0 = int(roots0[0])
     active = []  # (idx, cl, ox, oy, base_z, half_xy, ent_h, smask)
 
+    # Solid brush movers (func_door, func_plat, func_train, etc.) provide floor support for
+    # walk monsters in QuakeC droptofloor(), even though they are excluded from static `roots`.
+    path_corners = {
+        (e.get('targetname') or '').strip(): origin(e)
+        for e in B.ents
+        if e.get('classname') == 'path_corner' and (e.get('targetname') or '').strip()
+    }
+    mover_floor_boxes = []  # (x0, y0, z0, x1, y1, z1)
+    for e in B.ents:
+        mcl = e.get('classname', '')
+        if mcl not in ('func_door', 'func_door_secret', 'func_plat', 'func_train', 'func_bossgate', 'func_episodegate'):
+            continue
+        mi = model_index(e)
+        if mi is None or mi <= 0 or mi >= len(B.models):
+            continue
+        bmn, bmx = B.model_bounds[mi]
+        mo = origin(e)
+        bx0_, by0_, bz0_ = float(bmn[0] + mo[0]), float(bmn[1] + mo[1]), float(bmn[2] + mo[2])
+        bx1_, by1_, bz1_ = float(bmx[0] + mo[0]), float(bmx[1] + mo[1]), float(bmx[2] + mo[2])
+        mover_floor_boxes.append((bx0_, by0_, bz0_, bx1_, by1_, bz1_))
+        if mcl == 'func_train':
+            pt = path_corners.get((e.get('target') or '').strip())
+            if pt is not None:
+                # QuakeC func_train_find: setorigin(self, targ.origin - self.mins)
+                tx0, ty0, tz0 = float(pt[0]), float(pt[1]), float(pt[2])
+                mover_floor_boxes.append((tx0, ty0, tz0, tx0 + (bx1_ - bx0_), ty0 + (by1_ - by0_), tz0 + (bz1_ - bz0_)))
+        elif mcl == 'func_plat':
+            ht_ = float(e.get('height', 0) or 0)
+            travel_ = ht_ if ht_ > 0 else max(0.0, (bz1_ - bz0_) - 8.0)
+            if travel_ > 0:
+                mover_floor_boxes.append((bx0_, by0_, bz0_ - travel_, bx1_, by1_, bz1_ - travel_))
+        elif mcl == 'func_door' and (int(float(e.get('spawnflags', 0) or 0)) & 1):
+            ang_ = float(e.get('angle', 0) or 0)
+            lip_ = float(e.get('lip', 8) or 8) or 8.0
+            if ang_ == -1:
+                vx_, vy_, vz_ = 0.0, 0.0, 1.0
+            elif ang_ == -2:
+                vx_, vy_, vz_ = 0.0, 0.0, -1.0
+            else:
+                rad_ = math.radians(ang_)
+                vx_, vy_, vz_ = math.cos(rad_), math.sin(rad_), 0.0
+            travel_ = abs(vx_) * (bx1_ - bx0_) + abs(vy_) * (by1_ - by0_) + abs(vz_) * (bz1_ - bz0_) - lip_
+            if travel_ > 0:
+                mover_floor_boxes.append((bx0_ + vx_ * travel_, by0_ + vy_ * travel_, bz0_ + vz_ * travel_,
+                                          bx1_ + vx_ * travel_, by1_ + vy_ * travel_, bz1_ + vz_ * travel_))
+
     for idx, e in enumerate(B.ents):
         cl = e.get('classname', '')
         if not cl.startswith('monster_'):
@@ -2750,20 +2796,35 @@ def _check_monsters_solid(B, roots, roots2, roots0):
         floor_z = None
 
         if mtype == 'walk':
+            mover_floor_z = None
+            for mb in mover_floor_boxes:
+                if (ox - half_xy < mb[3] + 1e-6 and ox + half_xy > mb[0] - 1e-6
+                        and oy - half_xy < mb[4] + 1e-6 and oy + half_xy > mb[1] - 1e-6
+                        and base_z - 256.0 <= mb[5] <= base_z + 1.5):
+                    if mover_floor_z is None or mb[5] > mover_floor_z:
+                        mover_floor_z = mb[5]
             drop_code, hit_z = _droptofloor1(
                 m_roots, B.cplane, B.cchild, B.pn, B.pd, ox, oy, oz + 1.0, 256.0
             )
             if drop_code == 1:
                 hull_solid = True
                 reasons.append(f'stuck in hull-{hull} solid ({2 * half_xy}x{2 * half_xy}x{hull_h}, droptofloor allsolid)')
-            elif drop_code == 0:
+            elif drop_code == 0 and mover_floor_z is None:
                 no_floor = True
                 reasons.append(f'no solid hull-{hull} floor within 256u (droptofloor fails)')
             elif drop_code < 0:
                 reasons.append('droptofloor trace exceeded clipnode depth limit')
             else:
-                floor_z = hit_z - 24.0
-                if floor_z < base_z - 0.5 and not _los_multi_exact(
+                on_mover = False
+                if drop_code == 0:
+                    floor_z = mover_floor_z
+                    on_mover = True
+                else:
+                    floor_z = hit_z - 24.0
+                    if mover_floor_z is not None and mover_floor_z > floor_z:
+                        floor_z = mover_floor_z
+                        on_mover = True
+                if not on_mover and floor_z < base_z - 0.5 and not _los_multi_exact(
                     roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
                     ox, oy, base_z + 2.0, ox, oy, floor_z + 2.0,
                 ):

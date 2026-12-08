@@ -607,6 +607,17 @@ trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
         res_po = check.check_map(_build_sp_json(layout_po), quiet=True, mode='sp')
         self.assertIn('0/2 reachable activation', '\n'.join(res_po['sp_problems']))
 
+    def test_sp_monster_standing_on_mover_not_flagged_as_hovering(self):
+        layout = """
+carve((-256, -128, 256, 128), 0, 256, 'blue', sym=False)
+player_start(-192, 0, 0)
+door((-64, -64, 64, 64), 48, 64, angle=-2, sym=False)
+monster('monster_army', 0, 0, 64)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['monster_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1078,6 +1089,35 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             res = vprofile.profile(str(p), mode='sp', map_json=False)
             self.assertEqual(res['_check']['sp_problems'], [])
+
+    def test_bsp_monster_standing_on_door_or_train_has_floor_support(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'mon_mover.bsp'
+            # Tall 512u room so monsters at z=320 have NO static world floor within 256u below!
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 512.0, 256.0, 512.0),
+                submodels=[
+                    dict(classname='func_door', box=(64.0, 64.0, 304.0, 192.0, 192.0, 320.0),
+                         keys={'angle': '-2'}),
+                    # func_train authored at (0,0,0)..(128,128,16) moves to path_corner p1 at (256, 64, 304)
+                    dict(classname='func_train', box=(0.0, 0.0, 0.0, 128.0, 128.0, 16.0),
+                         keys={'target': 'p1'}),
+                    dict(classname='trigger_changelevel', box=(416.0, 64.0, 0.0, 480.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '64 128 24'},
+                    {'classname': 'path_corner', 'origin': '256 64 304', 'targetname': 'p1'},
+                    {'classname': 'monster_army', 'origin': '128 128 344'},  # stands on func_door top z=320
+                    {'classname': 'monster_army', 'origin': '320 128 344'},  # stands on func_train top z=320
+                    {'classname': 'monster_army', 'origin': '448 128 344'},  # genuinely hovering >256u over air!
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            clipped = res['_check']['monsters_clipped']
+            self.assertEqual(len(clipped), 1, clipped)
+            self.assertEqual(clipped[0]['origin'], (448, 128, 344))
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

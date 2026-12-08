@@ -1160,6 +1160,21 @@ def check_monsters(d, AIR, liq_cols):
         return []
     C, XMIN, YMIN, NX, NY = d['C'], d['XMIN'], d['YMIN'], d['NX'], d['NY']
     prisms = d.get('prisms') or []
+    mover_floor_boxes = []  # (x0, y0, z0, x1, y1, z1) solid movers that can support walk monsters
+    for mv in (d.get('movers') or ()):
+        mcls_ = mv.get('classname', '')
+        if mcls_ not in ('func_door', 'func_door_secret', 'func_plat', 'func_train', 'func_bossgate', 'func_episodegate'):
+            continue
+        mr_ = mv.get('rect')
+        if not mr_:
+            continue
+        mz0_, mz1_ = float(mv['z0']), float(mv['z1'])
+        mover_floor_boxes.append((float(mr_[0]), float(mr_[1]), mz0_, float(mr_[2]), float(mr_[3]), mz1_))
+        mdelta_ = mv.get('delta')
+        if mdelta_ and len(mdelta_) == 3 and any(mdelta_):
+            dx_, dy_, dz_ = float(mdelta_[0]), float(mdelta_[1]), float(mdelta_[2])
+            mover_floor_boxes.append((float(mr_[0]) + dx_, float(mr_[1]) + dy_, mz0_ + dz_,
+                                      float(mr_[2]) + dx_, float(mr_[3]) + dy_, mz1_ + dz_))
     probs = []
     active = []  # (idx, cls, x, y, z, half_xy, ent_h, smask)
 
@@ -1233,6 +1248,16 @@ def check_monsters(d, AIR, liq_cols):
                 reasons.append(f'clips prism #{pidx} ({pkind or "wall"}, z={pz0}..{pz1})')
                 break
         if mtype == 'walk' and not blocked_cells:
+            if not has_floor_near and mover_floor_boxes:
+                for mx0_, my0_, _mz0, mx1_, my1_, mz1_ in mover_floor_boxes:
+                    if (x - half_xy < mx1_ + 1e-6 and x + half_xy > mx0_ - 1e-6
+                            and y - half_xy < my1_ + 1e-6 and y + half_xy > my0_ - 1e-6):
+                        if z - 32.0 - 1e-6 <= mz1_ <= z + 1.0 + 1e-6:
+                            has_floor_near = True
+                            has_floor_drop = True
+                            break
+                        if z - 256.0 - 1e-6 <= mz1_ <= z + 1.0 + 1e-6:
+                            has_floor_drop = True
             if not has_floor_drop:
                 reasons.append('no floor support within 256u below (walkmonster droptofloor fails)')
             elif not has_floor_near:
