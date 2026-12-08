@@ -836,12 +836,24 @@ class TestQ2Renderer(unittest.TestCase):
                 self.assertEqual(self._render_wall(bsp_h).max(), 0)
                 self.assertEqual(render.check_camera(bsp_h, (1, 0, 0), 180, 0), [])
 
-        # 5) SURF_WARP draws unlit and populates liquid_mask
+        # 5) SURF_WARP draws unlit and populates liquid_mask; opaque lava receives Q2PRO intensity (surf.c:566)
         write_q2_png(self.root / 'textures' / 'bktex' / 'water_bk.png', np.full((16, 16, 3), [40, 70, 100], dtype=np.uint8))
         write_bsp38(self.path, texture='bktex/water_bk', tex_flags=render.Q2_SURF_WARP, lighting=bytes(27))
         img_w, meta_w = render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 32, 32, return_meta=True)
         np.testing.assert_array_equal(np.asarray(img_w)[16, 16], [40, 70, 100])
         self.assertTrue(meta_w['liquid_mask'][16, 16])
+
+        write_q2_png(self.root / 'textures' / 'bktex' / 'lava_bk.png', np.full((16, 16, 3), [100, 40, 20], dtype=np.uint8))
+        write_bsp38(self.path, texture='bktex/lava_bk', tex_flags=render.Q2_SURF_WARP, lighting=bytes(27))
+        img_lava, meta_lava = render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 32, 32, return_meta=True)
+        np.testing.assert_array_equal(np.asarray(img_lava)[16, 16], [200, 80, 40])
+        self.assertTrue(meta_lava['liquid_mask'][16, 16])
+
+        for trans_flag in (render.Q2_SURF_TRANS33, render.Q2_SURF_TRANS66):
+            with self.subTest(trans_flag=hex(trans_flag)):
+                write_bsp38(self.path, texture='bktex/lava_bk', tex_flags=render.Q2_SURF_WARP | trans_flag, lighting=bytes(27))
+                img_tl = self._render_wall(render.BSP(self.path))
+                np.testing.assert_array_equal(img_tl[16, 16], [100, 40, 20])
 
     def test_bsp38_controls_and_presets(self):
         write_q2_png(self.root / 'textures' / 'bktex' / 'stone.png', np.full((16, 16, 3), 100, dtype=np.uint8))

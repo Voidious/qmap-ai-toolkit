@@ -584,7 +584,8 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
                     col = np.floor(np.minimum(col * (4 / 3), 255))
             if sky or no_lightmap:
                 shade = np.ones(S.shape + (3,))
-                surface_intensity = 1.0
+                opaque_lava = not sky and 'lava' in name and not (flags & (Q2_SURF_TRANS33 | Q2_SURF_TRANS66))
+                surface_intensity = eff_intensity if opaque_lava else 1.0
             elif lofs >= 0 and s0 != 255:
                 ms, mt_, lw, lh = face_lightmap_extents(poly, vs)
                 if lm_mode == 'ezquake':

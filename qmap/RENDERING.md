@@ -231,7 +231,8 @@ defaults (`gl_modulate 1`, `gl_modulate_world 1`, `gl_brightness 0`, `intensity 
   bright areas keep brightening above `--modulate 1` rather than clamping early in the lightmap.
 - Ordinary lit faces multiply by `--intensity` (default `2`, matching Q2PRO's `intensity`
   in `src/refresh/texture.c` and `src/refresh/shader.c`); `SURF_SKY` and `SURF_WARP`
-  faces render unlit without the intensity multiplier.
+  faces render unlit without the intensity multiplier, except opaque surfaces with `lava`
+  in the texture name, which receive `--intensity` (`src/refresh/surf.c`).
 - `--gamma`, `--contrast`, `--modulate`, `--intensity`, and the luminance contrast /
   floor-shadow diagnostics (`brightness_stats`) apply on top of the Q2PRO lightmap
   pipeline, with `lightmap_lum` remaining invariant to `--gamma` and `--contrast`.
