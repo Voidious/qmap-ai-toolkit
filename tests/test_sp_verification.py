@@ -1534,6 +1534,29 @@ class TestVprofileSpVerification(unittest.TestCase):
                 res3['sp_problems'],
             )
 
+    def test_bsp_sp_low_teleport_destination_adds_27u_quakec_offset(self):
+        # Two disconnected rooms linked only by trigger_teleport -> info_teleport_destination at floor + 8u.
+        # QuakeC info_teleport_destination adds +27u to origin.z at spawn; SP mode must resolve it.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'low_tele_dest.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=[(480.0, 0.0, 0.0, 544.0, 512.0, 256.0)],
+                submodels=[
+                    dict(classname='trigger_teleport', box=(320.0, 192.0, 0.0, 384.0, 320.0, 128.0),
+                         keys={'target': 't_low'}),
+                    dict(classname='trigger_changelevel', box=(832.0, 192.0, 0.0, 928.0, 320.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '640 256 8', 'targetname': 't_low'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)['_check']
+            self.assertEqual(res['sp_problems'], [])
+
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
     def test_runtime_inventory_covers_sp_movers_triggers_monsters_and_keys(self):

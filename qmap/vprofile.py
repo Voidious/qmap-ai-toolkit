@@ -1825,18 +1825,30 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     tele_nodes = set()
     tele_vols = []
     gated_teles = []
-    dest = {e.get('targetname'): origin(e) for e in B.ents if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')}
+    dest = {
+        e.get('targetname'): (origin(e), e.get('classname'))
+        for e in B.ents
+        if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
+    }
     for e in B.ents:
         if e.get('classname') != 'trigger_teleport' or model_index(e) is None:
             continue
-        o = dest.get(e.get('target'))
-        if o is None:
+        dinfo = dest.get(e.get('target'))
+        if dinfo is None:
             continue
+        o, dcls = dinfo
         tname = (e.get('targetname') or '').strip()
         M = B.models[model_index(e)]
         if not (gated_tele and tname):
             tele += 1
-        d = node_near(o[0], o[1], o[2])
+        # QuakeC info_teleport_destination adds +27u to origin.z at spawn; apply in SP mode
+        # (gated_tele) without disturbing saved arena/duel/CTF reference baselines.
+        if gated_tele and dcls == 'info_teleport_destination':
+            d = node_near(o[0], o[1], o[2] + 27.0)
+            if d is None:
+                d = node_near(o[0], o[1], o[2])
+        else:
+            d = node_near(o[0], o[1], o[2])
         if d is None:
             continue
         if gated_tele and tname:
@@ -4157,7 +4169,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         triggered_plats = [ps for ps in G['plat_specs'] if ps.get('triggered')]
         gated_teles = G.get('gated_teles') or []
         sp_tele_dest = {
-            e.get('targetname'): origin(e)
+            e.get('targetname'): (origin(e), e.get('classname'))
             for e in B.ents
             if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
         }
@@ -4228,11 +4240,15 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             elif cl == 'trigger_teleport':
                 if (sf & 1) == 0:  # not PLAYER_ONLY: monsters can teleport in from closets
                     box = _bsp_submodel_box(e)
-                    to = sp_tele_dest.get(tg)
-                    if box is not None and to is not None:
-                        dn_m = node_near(to[0], to[1], to[2])
+                    dinfo_m = sp_tele_dest.get(tg)
+                    if box is not None and dinfo_m is not None:
+                        to, dcls_m = dinfo_m
+                        z_eff_m = float(to[2]) + (27.0 if dcls_m == 'info_teleport_destination' else 0.0)
+                        dn_m = _sp_node_near(to[0], to[1], z_eff_m)
+                        if dn_m is None and dcls_m == 'info_teleport_destination':
+                            dn_m = _sp_node_near(to[0], to[1], to[2])
                         tcells_m = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0)
-                        monster_teles.append((tn, sf, box, dn_m, (float(to[0]), float(to[1]), float(to[2])), tcells_m))
+                        monster_teles.append((tn, sf, box, dn_m, (float(to[0]), float(to[1]), z_eff_m), tcells_m))
             elif cl.startswith('monster_') and (tg or kt):
                 if cl == 'monster_zombie' and (sf & 1):
                     continue
