@@ -473,6 +473,12 @@ trigger_changelevel((-64, -64, 64, 64), 0, 128, map='e1m3')
             ns['trigger_changelevel']((-64, -64, 64, 64), 0, 128, 'bad map')
         with self.assertRaises(ValueError):
             ns['trigger_once']((-64, -64, 64, 64), 0, 128, target='x', message='bad "quote"')
+        with self.assertRaises(ValueError):
+            ns['trigger_once']((-64, -64, 64, 64), 0, 128, target='x', health=10, notouch=True)
+        with self.assertRaises(ValueError):
+            ns['trigger_multiple']((-64, -64, 64, 64), 0, 128, target='x', health=10, notouch=True)
+        with self.assertRaises(ValueError):
+            ns['trigger_multiple']((-64, -64, 64, 64), 0, 128, target='x', health=10, spawnflags=1)
 
         # Dangling target & unreferenced targetname produce warnings on stderr and in JSON
         layout = """

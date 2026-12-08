@@ -1177,6 +1177,8 @@ def trigger_once(rect, z0, z1, target=None, targetname=None, message=None, killt
                               not_hard=not_hard, not_dm=not_dm, skills=skills)
     if notouch:
         flags |= TRIGGER_NOTOUCH
+    if h > 0 and (flags & TRIGGER_NOTOUCH):
+        raise ValueError('trigger_once cannot combine health > 0 with notouch (spawnflag 1); QuakeC rejects this with objerror')
     keys = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
                         delay=delay, message=message)
     if sounds:
@@ -1206,6 +1208,8 @@ def trigger_multiple(rect, z0, z1, target=None, wait=0.2, targetname=None, messa
                               not_hard=not_hard, not_dm=not_dm, skills=skills)
     if notouch:
         flags |= TRIGGER_NOTOUCH
+    if h > 0 and (flags & TRIGGER_NOTOUCH):
+        raise ValueError('trigger_multiple cannot combine health > 0 with notouch (spawnflag 1); QuakeC rejects this with objerror')
     keys = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
                         delay=delay, message=message)
     keys['wait'] = w
