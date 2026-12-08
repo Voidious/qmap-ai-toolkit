@@ -4778,7 +4778,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 closed_raw=closed_raw,
                 active_door_nodes=active_door_nodes, active_lift_adj=active_lift_adj,
                 unlocked_keys=unlocked_keys, collected_keys=collected_keys,
-                key_door_groups=final_key_groups, door_gid_by_eidx=door_gid_by_eidx,
+                key_door_groups=final_key_groups, open_key_groups=open_key_groups,
+                door_gid_by_eidx=door_gid_by_eidx,
                 group_key_req=group_key_req, group_tnames=group_tnames, fired_targets=fired_targets,
                 killed_targets=killed_targets, target_sources=target_sources,
                 target_reusable=target_reusable, open_doors=open_doors,
@@ -4828,11 +4829,18 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             for kkind, kcls in (('silver', 'item_key1'), ('gold', 'item_key2')):
                 n_groups = len(sim['key_door_groups'][kkind])
                 n_rkeys = len(sim['collected_keys'][kkind])
+                n_opened_k = len(sim['open_key_groups'][kkind])
                 if n_groups > 0 and n_rkeys > 0 and n_groups > n_rkeys:
-                    msgs.append(
-                        f'softlock: {n_groups} {kkind}-locked door(s) require {n_groups} {kcls}, '
-                        f'but only {n_rkeys} reachable (keys are consumed on use)'
-                    )
+                    if exit_ok and n_opened_k <= n_rkeys:
+                        nmsgs.append(
+                            f'unreachable optional: {n_groups} {kkind}-locked door(s) require {n_groups} {kcls}, '
+                            f'but only {n_rkeys} reachable (keys are consumed on use)'
+                        )
+                    else:
+                        msgs.append(
+                            f'softlock: {n_groups} {kkind}-locked door(s) require {n_groups} {kcls}, '
+                            f'but only {n_rkeys} reachable (keys are consumed on use)'
+                        )
             reported_key_gids = set()
             reported_tname_gids = set()
             for dr in sim['a_doors']:
@@ -4855,10 +4863,16 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if not has_key_ent:
                         target_list.append(f'{pfx}{gkey}-locked {lbl} cannot be opened (no {kcls} active)')
                     elif n_rkeys > 0 and n_groups > n_rkeys:
-                        msgs.append(
-                            f'softlock: {gkey}-locked {lbl} cannot be opened '
-                            f'(all {n_rkeys} reachable {kcls} consumed by earlier door(s))'
-                        )
+                        if exit_ok and len(sim['open_key_groups'][gkey]) <= n_rkeys:
+                            nmsgs.append(
+                                f'unreachable optional: {gkey}-locked {lbl} cannot be opened '
+                                f'(all {n_rkeys} reachable {kcls} consumed by earlier door(s))'
+                            )
+                        else:
+                            msgs.append(
+                                f'softlock: {gkey}-locked {lbl} cannot be opened '
+                                f'(all {n_rkeys} reachable {kcls} consumed by earlier door(s))'
+                            )
                     else:
                         target_list.append(f'{pfx}{gkey}-locked {lbl} cannot be opened ({kcls} unreachable without opening it)')
                 elif gtn:
