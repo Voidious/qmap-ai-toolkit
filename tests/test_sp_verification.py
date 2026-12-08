@@ -1020,6 +1020,39 @@ trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
         self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
                         res_bad['sp_problems'])
 
+    def test_sp_one_key_choice_of_two_optional_closets_is_note_not_softlock(self):
+        # 1) Exit needs NO key; 1 silver key with 2 parallel optional silver closets -> note, not softlock
+        layout_opt = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 384, 64), 0, 192, 'red', sym=False)
+carve((-320, 128, -224, 160), 0, 128, 'blue', sym=False)
+carve((-352, 160, -192, 320), 0, 192, 'red', sym=False)
+carve((-160, 128, -64, 160), 0, 128, 'blue', sym=False)
+carve((-176, 160, -32, 320), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+key('silver', -128, 0, 0)
+door((-320, 128, -224, 160), 0, 128, angle=-1, key='silver', sym=False)
+door((-160, 128, -64, 160), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((256, -48, 352, 48), 0, 128, next_map='e1m2')
+"""
+        res_opt = check.check_map(_build_sp_json(layout_opt), quiet=True, mode='sp')
+        self.assertEqual(res_opt['sp_problems'], [])
+        notes = '\n'.join(res_opt['sp_notes'])
+        self.assertIn('unreachable optional:', notes)
+        self.assertIn('2 silver-locked door(s)', notes)
+
+        # 2) Competing parallel doors when the exit IS behind one of them -> still softlock
+        layout_req = layout_opt.replace(
+            "carve((0, -64, 384, 64), 0, 192, 'red', sym=False)",
+            "carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)\ncarve((32, -64, 384, 64), 0, 192, 'red', sym=False)",
+        ).replace(
+            "door((-160, 128, -64, 160), 0, 128, angle=-1, key='silver', sym=False)",
+            "door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)",
+        )
+        res_req = check.check_map(_build_sp_json(layout_req), quiet=True, mode='sp')
+        self.assertTrue(any('2 silver-locked door(s)' in p for p in res_req['sp_problems']),
+                        res_req['sp_problems'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -2094,6 +2127,67 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             probs_b = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_b), probs_b)
+
+    def test_bsp_sp_one_key_choice_of_two_optional_closets_is_note_not_softlock(self):
+        def _closet_walls(cx):
+            return [
+                (cx - 64.0, 352.0, 0.0, cx - 32.0, 512.0, 256.0),
+                (cx + 96.0, 352.0, 0.0, cx + 128.0, 512.0, 256.0),
+                (cx - 32.0, 352.0, 0.0, cx, 384.0, 256.0),
+                (cx + 64.0, 352.0, 0.0, cx + 96.0, 384.0, 256.0),
+                (cx, 352.0, 128.0, cx + 64.0, 384.0, 256.0),
+            ]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Exit open (needs no key), 1 silver key, 2 parallel silver closets -> note, not softlock
+            p_opt = pathlib.Path(tmp) / 'two_opt_closets.bsp'
+            _write_synthetic_sp_bsp(
+                p_opt,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=_closet_walls(300.0) + _closet_walls(600.0),
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 352.0, 0.0, 364.0, 384.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(600.0, 352.0, 0.0, 664.0, 384.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 128.0, 0.0, 960.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 24'},
+                    {'classname': 'item_key1', 'origin': '200 192 32'},
+                ],
+            )
+            chk_opt = vprofile.profile(str(p_opt), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_opt['sp_problems'], [])
+            notes = '\n'.join(chk_opt['sp_notes'])
+            self.assertIn('unreachable optional:', notes)
+            self.assertIn('2 silver-locked door(s)', notes)
+
+            # 2) Competing parallel doors when the exit IS behind one of them -> still softlock
+            p_req = pathlib.Path(tmp) / 'competing_exit_and_closet.bsp'
+            _write_synthetic_sp_bsp(
+                p_req,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=_closet_walls(300.0) + [
+                    (736.0, 0.0, 0.0, 768.0, 128.0, 256.0),
+                    (736.0, 256.0, 0.0, 768.0, 512.0, 256.0),
+                    (736.0, 128.0, 128.0, 768.0, 256.0, 256.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 352.0, 0.0, 364.0, 384.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(736.0, 128.0, 0.0, 768.0, 256.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 128.0, 0.0, 960.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 24'},
+                    {'classname': 'item_key1', 'origin': '200 192 32'},
+                ],
+            )
+            probs_req = vprofile.profile(str(p_req), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('2 silver-locked door(s)' in pr for pr in probs_req), probs_req)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

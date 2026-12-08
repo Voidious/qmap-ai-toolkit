@@ -4892,12 +4892,20 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             msgs = []
             nmsgs = []
             exit_ok = bool(sim['a_exits'] and sim['exit_reached'])
+            sim_no_key = {}
+            def _get_sim_nok(kk):
+                if kk not in sim_no_key:
+                    sim_no_key[kk] = _simulate_sp_bsp(sbit, ignore_keys=(kk,))
+                return sim_no_key[kk]
+            key_deficit_optional = {}
             for kkind, kcls in (('silver', 'item_key1'), ('gold', 'item_key2')):
                 n_groups = len(sim['key_door_groups'][kkind])
                 n_rkeys = len(sim['collected_keys'][kkind])
                 n_opened_k = len(sim['open_key_groups'][kkind])
                 if n_groups > 0 and n_rkeys > 0 and n_groups > n_rkeys:
-                    if exit_ok and n_opened_k <= n_rkeys:
+                    opt_k = bool(exit_ok and (n_opened_k <= n_rkeys or _get_sim_nok(kkind)['exit_reached']))
+                    key_deficit_optional[kkind] = opt_k
+                    if opt_k:
                         nmsgs.append(
                             f'unreachable optional: {n_groups} {kkind}-locked door(s) require {n_groups} {kcls}, '
                             f'but only {n_rkeys} reachable (keys are consumed on use)'
@@ -4929,7 +4937,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if not has_key_ent:
                         target_list.append(f'{pfx}{gkey}-locked {lbl} cannot be opened (no {kcls} active)')
                     elif n_rkeys > 0 and n_groups > n_rkeys:
-                        if exit_ok and len(sim['open_key_groups'][gkey]) <= n_rkeys:
+                        if key_deficit_optional.get(gkey, False):
                             nmsgs.append(
                                 f'unreachable optional: {gkey}-locked {lbl} cannot be opened '
                                 f'(all {n_rkeys} reachable {kcls} consumed by earlier door(s))'
@@ -5109,7 +5117,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 for kkind in ('silver', 'gold'):
                     if kkind not in sim['unlocked_keys']:
                         continue
-                    sim_nok = _simulate_sp_bsp(sbit, ignore_keys=(kkind,))
+                    sim_nok = _get_sim_nok(kkind)
                     if sim_nok['exit_reached']:
                         continue
                     key_nodes_nok = [n for k in sim_nok['a_keys'] if k[1] == kkind for n in k[3] if sim_nok['reach'][n]]

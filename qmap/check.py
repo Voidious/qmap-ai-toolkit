@@ -2928,16 +2928,25 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             msgs = []
             nmsgs = []
             exit_ok = bool(sim['a_exits'] and sim['exit_reached'])
+            sim_no_key = {}
+            def _get_sim_nok(kk):
+                if kk not in sim_no_key:
+                    sim_no_key[kk] = _simulate_sp(sbit, ignore_keys=(kk,))
+                return sim_no_key[kk]
             # Report key consumption deficits (in QuakeC, each unlinked key door consumes 1 key).
-            # When the exit is reachable and <= n_rkeys doors are reachable within budget (extra
-            # doors lie strictly behind earlier key doors), the player cannot waste their key on
-            # them before reaching the exit -> report as an optional note rather than a softlock.
+            # When the exit is reachable and either <= n_rkeys doors are reachable within budget
+            # (extra doors lie strictly behind earlier key doors) or the exit is still reachable
+            # without that key color at all (optional choice of closets), the player cannot waste
+            # a required key -> report as an optional note rather than a softlock.
+            key_deficit_optional = {}
             for kkind, kcls in (('silver', 'item_key1'), ('gold', 'item_key2')):
                 n_groups = len(sim['key_door_groups'][kkind])
                 n_rkeys = len(sim['collected_keys'][kkind])
                 n_opened_k = len(sim['open_key_groups'][kkind])
                 if n_groups > 0 and n_rkeys > 0 and n_groups > n_rkeys:
-                    if exit_ok and n_opened_k <= n_rkeys:
+                    opt_k = bool(exit_ok and (n_opened_k <= n_rkeys or _get_sim_nok(kkind)['exit_reached']))
+                    key_deficit_optional[kkind] = opt_k
+                    if opt_k:
                         nmsgs.append(
                             f'unreachable optional: {n_groups} {kkind}-locked door(s) require {n_groups} {kcls}, '
                             f'but only {n_rkeys} reachable (keys are consumed on use)'
@@ -2970,7 +2979,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if not has_key_ent:
                         target_list.append(f'{pfx}{gkey}-locked {mlabel} cannot be opened (no {kcls} active)')
                     elif n_rkeys > 0 and n_groups > n_rkeys:
-                        if exit_ok and len(sim['open_key_groups'][gkey]) <= n_rkeys:
+                        if key_deficit_optional.get(gkey, False):
                             nmsgs.append(
                                 f'unreachable optional: {gkey}-locked {mlabel} cannot be opened '
                                 f'(all {n_rkeys} reachable {kcls} consumed by earlier door(s))'
@@ -3135,7 +3144,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 for kkind in ('silver', 'gold'):
                     if kkind not in sim['unlocked_keys']:
                         continue
-                    sim_nok = _simulate_sp(sbit, ignore_keys=(kkind,))
+                    sim_nok = _get_sim_nok(kkind)
                     if sim_nok['exit_reached']:
                         continue  # key is optional for reaching exit
                     key_cells_nok = set()
