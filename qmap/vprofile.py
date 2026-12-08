@@ -2119,6 +2119,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 break
 
         ride_cost = travel * (WALK_SPEED / speed)
+        src_ids = [s_n for s_n, _, _ in src]
         if is_triggered:
             # In Quake plats.qc, a func_plat with targetname starts raised and disabled until
             # triggered; keep it out of the unconditional graph and expose gated edges for SP mode.
@@ -2129,7 +2130,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
                                    travel=round(travel, 1), speed=speed, src=0, dst=0,
                                    blocked=False, triggered=True, targetname=targetname,
-                                   spawnflags=sf_p, gated_edges=gated_e))
+                                   spawnflags=sf_p, gated_edges=gated_e,
+                                   src_nodes=src_ids, clear_cols=list(clear_cols)))
         else:
             if src and dst:
                 for s_n, sx, sy in src:
@@ -2140,7 +2142,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
                                    travel=round(travel, 1), speed=speed,
                                    src=len(src), dst=len(dst), blocked=False, triggered=False,
-                                   spawnflags=sf_p))
+                                   spawnflags=sf_p, src_nodes=src_ids, clear_cols=list(clear_cols)))
     # water swim-up edges (CONTENTS_WATER == -3)
     swim_edges = _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC)
     if exclusive_tele and tele_nodes:
@@ -4054,8 +4056,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             out_n.add(n_)
             return out_n
 
-        def _bsp_trigger_fall_nodes(box_, reach_mask, cur_graph_, closed_raw=()):
-            """Return reachable node indices from which stepping/jumping/falling touches a mid-air trigger."""
+        def _bsp_trigger_fall_nodes(box_, reach_mask, cur_graph_, closed_raw=(), plat_rides=()):
+            """Return reachable node indices from which stepping/jumping/falling/riding touches a mid-air trigger."""
             bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
             pmin = (bx0_ - 16.0, by0_ - 16.0, bz0_ - 56.0)
             pmax = (bx1_ + 16.0, by1_ + 16.0, bz1_)
@@ -4064,36 +4066,38 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             for n_ in np.nonzero(reach_mask)[0]:
                 u_ = int(n_)
                 ux_, uy_, uz_ = node_xyz[u_]
-                if uz_ < bz0_ - 56.0 - JUMP:
-                    continue
                 if not (bx0_ - 144.0 <= ux_ <= bx1_ + 144.0 and by0_ - 144.0 <= uy_ <= by1_ + 144.0):
                     continue
                 # Jump-up touch directly beneath trigger
-                if pmin[0] <= ux_ <= pmax[0] and pmin[1] <= uy_ <= pmax[1] and uz_ < bz1_:
+                if pmin[0] <= ux_ <= pmax[0] and pmin[1] <= uy_ <= pmax[1] and (bz0_ - 56.0 - JUMP) <= uz_ < bz1_:
                     z_up = min(bz0_ - 31.5, uz_ + 24.0 + JUMP)
                     if (z_up >= uz_ + 24.0
                             and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uz_ + 24.5, ux_, uy_, z_up)):
                         if not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 24.5), (ux_, uy_, z_up), b0, b1) for b0, b1 in closed_raw)):
                             hits.append(u_)
                             continue
-                # Swept drop / gap edge from u_ passing through trigger box
+                # Swept drop / gap / upward lift edge from u_ passing through trigger box
                 hit_e = False
-                for v_, _, _ in _sp_edges_of(u_):
-                    if v_ in c_nodes_ or (u_, v_) in c_edges_:
+                for v_, _, k_e in _sp_edges_of(u_):
+                    if k_e == 'tele' or v_ in c_nodes_ or (u_, v_) in c_edges_:
                         continue
                     vx_, vy_, vz_ = node_xyz[v_]
-                    if (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
-                            or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmin, pmax)):
+                    if ((vz_ <= uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
+                                         or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmin, pmax)))
+                            or (vz_ > uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, vz_), pmin, pmax)
+                                               or _seg_aabb_intersects((ux_, uy_, vz_), (vx_, vy_, vz_), pmin, pmax)))):
                         hits.append(u_)
                         hit_e = True
                         break
                 if not hit_e and u_ in x_adj_:
-                    for v_, _, _ in x_adj_[u_]:
-                        if v_ in c_nodes_:
+                    for v_, _, k_e in x_adj_[u_]:
+                        if k_e == 'tele' or v_ in c_nodes_:
                             continue
                         vx_, vy_, vz_ = node_xyz[v_]
-                        if (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
-                                or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmin, pmax)):
+                        if ((vz_ <= uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
+                                             or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmin, pmax)))
+                                or (vz_ > uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, vz_), pmin, pmax)
+                                                   or _seg_aabb_intersects((ux_, uy_, vz_), (vx_, vy_, vz_), pmin, pmax)))):
                             hits.append(u_)
                             hit_e = True
                             break
@@ -4111,6 +4115,22 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                 and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_start, tx_, ty_, z_start)
                                 and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, z_start, tx_, ty_, z_enter)):
                             hits.append(u_)
+            # Riding an active func_plat vertically through a mid-shaft trigger (even when a closed
+            # door flush with the top of the shaft currently blocks stepping off onto top dst nodes).
+            for ps_ in plat_rides:
+                pz_lo = float(ps_['z_low'])
+                pz_hi = float(ps_['z_top'])
+                if not (pz_lo <= pmax[2] and pz_hi >= pmin[2]):
+                    continue
+                r_sn = [sn for sn in ps_.get('src_nodes', ()) if reach_mask[sn]]
+                if not r_sn:
+                    continue
+                z_hit_ = max(pz_lo, min(pz_hi, bz0_))
+                for rx_, ry_ in ps_.get('clear_cols', ()):
+                    if pmin[0] <= rx_ <= pmax[0] and pmin[1] <= ry_ <= pmax[1]:
+                        if not (closed_raw and any(_seg_aabb_intersects((rx_, ry_, pz_lo + 24.5), (rx_, ry_, z_hit_ + 24.5), b0, b1) for b0, b1 in closed_raw)):
+                            hits.extend(r_sn)
+                            break
             return hits
 
         def _bsp_los_from_reach(reach_mask, tx, ty, tz, closed_raw=()):
@@ -4681,13 +4701,19 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         if _emit_target(f'btn_{eidx}', tg, kt, reusable=(wait >= 0)):
                             progressed = True
 
+                active_plat_rides = [
+                    ps for ps in G['plat_specs']
+                    if (not ps.get('blocked')
+                        and active_on(int(ps.get('spawnflags', 0) or 0))
+                        and (not ps.get('triggered') or ps.get('targetname') in fired_targets))
+                ]
                 for eidx, cl, box, tn, tg, kt, notouch, hlth, reusable, _sf, tcells in a_btrigs:
                     remote_t = bool(tn and tn in fired_targets)
                     fired_t = remote_t
                     if not fired_t and not notouch:
                         if any(reach_cur[n] for n in tcells):
                             fired_t = True
-                        elif np.any(reach_cur) and _bsp_trigger_fall_nodes(box, reach_cur, cur_graph, closed_raw=closed_raw):
+                        elif np.any(reach_cur) and _bsp_trigger_fall_nodes(box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=active_plat_rides):
                             fired_t = True
                         elif hlth > 0 and np.any(reach_cur):
                             fired_t = _bsp_los_from_reach(
@@ -4758,10 +4784,16 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     break
 
             exit_reached = set()
+            final_plat_rides = [
+                ps for ps in G['plat_specs']
+                if (not ps.get('blocked')
+                    and active_on(int(ps.get('spawnflags', 0) or 0))
+                    and (not ps.get('triggered') or ps.get('targetname') in fired_targets))
+            ]
             for _eidx, _box, _sf, ecells in a_exits:
                 hit_ex = [n for n in ecells if reach_cur[n]]
                 if not hit_ex and np.any(reach_cur):
-                    hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_graph, closed_raw=closed_raw)
+                    hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=final_plat_rides)
                 exit_reached.update(hit_ex)
 
             final_key_groups = {'silver': set(), 'gold': set()}

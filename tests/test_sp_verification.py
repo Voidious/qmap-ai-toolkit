@@ -883,6 +883,54 @@ trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
         self.assertIn('unreachable optional:', notes)
         self.assertIn('2 silver-locked door(s)', notes)
 
+    def test_sp_midair_trigger_ridden_up_on_lift_and_not_touched_via_teleporter(self):
+        # 1) Riding a func_plat up through a mid-shaft trigger opens the upper gate
+        lift_layout = """
+carve((-384, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 512, 'blue', sym=False)
+carve((128, -64, 160, 64), 256, 384, 'blue', sym=False)
+carve((160, -64, 512, 64), 256, 512, 'red', sym=False)
+player_start(-256, 0, 0)
+plat((0, -64, 128, 64), 0, 256, sym=False)
+trigger_once((0, -64, 128, 64), 144, 160, target='gate')
+door((128, -64, 160, 64), 256, 384, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((400, -48, 480, 48), 256, 356, next_map='e1m2')
+"""
+        res_lift = check.check_map(_build_sp_json(lift_layout), quiet=True, mode='sp')
+        self.assertEqual(res_lift['sp_problems'], [])
+
+        # 2) High overhead trigger without a lift must NOT fire via jump-up touch
+        high_layout = """
+carve((-384, -128, 0, 128), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 320, 'red', sym=False)
+player_start(-256, 0, 0)
+trigger_once((-192, -64, -128, 64), 160, 192, target='gate')
+door((0, -64, 32, 64), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((256, -48, 336, 48), 0, 128, next_map='e1m2')
+"""
+        res_high = check.check_map(_build_sp_json(high_layout), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_high['sp_problems']),
+                        res_high['sp_problems'])
+
+        # 3) Teleporting over a sealed room containing a required trigger must NOT touch it
+        tele_layout = """
+carve((-384, -128, -128, 128), 0, 192, 'blue', sym=False)
+carve((-64, -128, 64, 128), 0, 192, 'blue', sym=False)
+carve((128, -128, 320, 128), 0, 192, 'blue', sym=False)
+carve((320, -64, 352, 64), 0, 128, 'blue', sym=False)
+carve((352, -128, 576, 128), 0, 192, 'red', sym=False)
+player_start(-320, 0, 0)
+teleporter((-192, -64, -144, 64), 0, 224, 0, 0, 0, sym=False)
+teleporter((240, 64, 288, 112), 0, -320, 0, 0, 0, sym=False)
+trigger_once((-32, -64, 32, 64), 0, 128, target='gate')
+door((320, -64, 352, 64), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((448, -48, 528, 48), 0, 128, next_map='e1m2')
+"""
+        res_tele = check.check_map(_build_sp_json(tele_layout), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_tele['sp_problems']),
+                        res_tele['sp_problems'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1734,6 +1782,89 @@ class TestVprofileSpVerification(unittest.TestCase):
             notes = '\n'.join(chk['sp_notes'])
             self.assertIn('unreachable optional:', notes)
             self.assertIn('2 silver-locked door(s)', notes)
+
+    def test_bsp_sp_midair_trigger_ridden_up_on_lift_and_not_touched_via_teleporter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Riding a func_plat up through a mid-shaft trigger opens the upper gate
+            p_lift = pathlib.Path(tmp) / 'lift_midair_trig.bsp'
+            _write_synthetic_sp_bsp(
+                p_lift,
+                room=(0.0, 0.0, 0.0, 896.0, 384.0, 512.0),
+                world_boxes=[
+                    (448.0, 0.0, 0.0, 896.0, 384.0, 256.0),     # upper deck z=256
+                    (448.0, 0.0, 256.0, 480.0, 128.0, 512.0),   # upper doorway south jamb
+                    (448.0, 256.0, 256.0, 480.0, 384.0, 512.0), # upper doorway north jamb
+                    (448.0, 128.0, 384.0, 480.0, 256.0, 512.0), # upper doorway lintel
+                ],
+                submodels=[
+                    dict(classname='func_plat', box=(320.0, 128.0, 240.0, 448.0, 256.0, 256.0),
+                         keys={'height': '256'}),
+                    dict(classname='trigger_once', box=(320.0, 128.0, 144.0, 448.0, 256.0, 160.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='func_door', box=(448.0, 128.0, 256.0, 480.0, 256.0, 384.0),
+                         keys={'targetname': 'gate', 'angle': '-1', 'wait': '-1'}),
+                    dict(classname='trigger_changelevel', box=(704.0, 128.0, 256.0, 800.0, 256.0, 384.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}],
+            )
+            self.assertEqual(vprofile.profile(str(p_lift), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 2) High overhead trigger without a lift must NOT fire via jump-up touch
+            p_high = pathlib.Path(tmp) / 'high_overhead_trig.bsp'
+            _write_synthetic_sp_bsp(
+                p_high,
+                room=(0.0, 0.0, 0.0, 768.0, 384.0, 384.0),
+                world_boxes=[
+                    (384.0, 0.0, 0.0, 416.0, 128.0, 384.0),
+                    (384.0, 256.0, 0.0, 416.0, 384.0, 384.0),
+                    (384.0, 128.0, 128.0, 416.0, 256.0, 384.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_once', box=(160.0, 128.0, 160.0, 224.0, 256.0, 192.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='func_door', box=(384.0, 128.0, 0.0, 416.0, 256.0, 128.0),
+                         keys={'targetname': 'gate', 'angle': '-1', 'wait': '-1'}),
+                    dict(classname='trigger_changelevel', box=(608.0, 128.0, 0.0, 704.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '96 192 24'}],
+            )
+            probs_h = vprofile.profile(str(p_high), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_h), probs_h)
+
+            # 3) Teleporting past a sealed room containing a required trigger must NOT touch it
+            p_tele = pathlib.Path(tmp) / 'tele_sealed_trig.bsp'
+            _write_synthetic_sp_bsp(
+                p_tele,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 512.0, 256.0),
+                    (440.0, 0.0, 0.0, 472.0, 512.0, 256.0),
+                    (720.0, 0.0, 0.0, 752.0, 192.0, 256.0),
+                    (720.0, 320.0, 0.0, 752.0, 512.0, 256.0),
+                    (720.0, 192.0, 128.0, 752.0, 320.0, 256.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_teleport', box=(224.0, 192.0, 0.0, 256.0, 320.0, 100.0),
+                         keys={'target': 'd_a'}),
+                    dict(classname='trigger_teleport', box=(500.0, 192.0, 0.0, 532.0, 320.0, 100.0),
+                         keys={'target': 'd_b'}),
+                    dict(classname='trigger_once', box=(340.0, 192.0, 0.0, 400.0, 320.0, 100.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='func_door', box=(720.0, 192.0, 0.0, 752.0, 320.0, 128.0),
+                         keys={'targetname': 'gate', 'angle': '-1', 'wait': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 192.0, 0.0, 960.0, 320.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '620 400 24', 'targetname': 'd_a'},
+                    {'classname': 'info_teleport_destination', 'origin': '100 400 24', 'targetname': 'd_b'},
+                ],
+            )
+            probs_t = vprofile.profile(str(p_tele), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_t), probs_t)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
