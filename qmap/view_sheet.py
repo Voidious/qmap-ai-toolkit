@@ -15,6 +15,7 @@ from render import (
     render,
     render_options,
     report_camera,
+    resolve_render_preset,
 )
 
 
@@ -89,14 +90,22 @@ def camera_list(cameras):
     return validated
 
 
+def _format_option_value(value):
+    return f'{value:g}' if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
+
+
 def make_sheet(bsp, out, cameras, *, before=None, fov=105, width=640, height=360,
-               strict=False, use_lit=True, **options):
-    options = {'gamma': 1, 'contrast': 1, 'lightmode': 1, 'modulate': 1, 'near': 2, **options}
+               strict=False, use_lit=True, tex_dirs=None, **options):
+    options = {k: v for k, v in {'gamma': 1, 'contrast': 1, 'lightmode': 1, 'modulate': 1, 'near': 2, **options}.items()
+               if v is not None}
     cameras = camera_list(cameras)
     paths = [Path(before), Path(bsp)] if before else [Path(bsp)]
     if Path(out).resolve() in {path.resolve() for path in paths}:
         raise ValueError('sheet output must not overwrite an input BSP')
-    builds = [BSP(path, use_lit=use_lit) for path in paths]
+    out_dir = Path(out).parent
+    builds = [BSP(path, use_lit=use_lit, tex_dirs=tex_dirs, fallback_tex_dirs=[out_dir]) for path in paths]
+    if 'preset' in options:
+        resolve_render_preset(builds[0], options['preset'])
     diagnostics = []
     unsafe_cameras = []
     for build in builds:
@@ -118,7 +127,10 @@ def make_sheet(bsp, out, cameras, *, before=None, fov=105, width=640, height=360
     rows = len(cameras) if before else (len(cameras) + 1) // 2
     sheet = Image.new('RGB', (2 * width, header_height + rows * tile_height), (16, 18, 22))
     draw = ImageDraw.Draw(sheet)
-    settings = ', '.join(f'{name}={value:g}' for name, value in options.items())
+    header_options = dict(options)
+    if any(build.is_q2 for build in builds) and 'preset' not in header_options:
+        header_options['preset'] = 'q2pro'
+    settings = ', '.join(f'{name}={_format_option_value(value)}' for name, value in header_options.items())
     draw.text((8, 5), f'Horizontal FOV {fov:g}; {settings}', fill='white')
     for build_index, build in enumerate(builds):
         title_x = build_index * width if before else 0
@@ -225,7 +237,7 @@ def main(cameras, argv=None):
         before = previous_build(args.bsp) if args.before == 'previous' else args.before
         report = make_sheet(args.bsp, args.out, cameras, before=before, fov=args.fov,
                             width=args.width, height=args.height, strict=args.strict_cameras,
-                            use_lit=not args.no_lit, **render_options(args))
+                            use_lit=not args.no_lit, tex_dirs=args.texdir, **render_options(args))
         if args.report:
             Path(args.report).write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     except (OSError, ValueError, TypeError) as error:

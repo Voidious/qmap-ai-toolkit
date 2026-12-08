@@ -1,4 +1,4 @@
-"""Self-contained BSP29 renderer and shared-camera sheet regressions."""
+"""Self-contained BSP29/BSP38 renderer and shared-camera sheet regressions."""
 import contextlib
 import io
 import json
@@ -549,6 +549,383 @@ class TestViewSheet(RendererFixture):
             self.assertLess(m['lm_p10_max'], t['washed_lm_p10_min'], row['map'])
             self.assertGreater(m['floor_lm_p05_min'], t['shadow_floor_lm_p05_max'], row['map'])
             self.assertLess(m['floor_lm_dark_share_max'], t['shadow_floor_lm_dark_share_min'], row['map'])
+
+
+def _pack_bsp38(lumps, *, qbism=False):
+    magic = b'QBSP' if qbism else b'IBSP'
+    offset = 8 + 19 * 8
+    header = bytearray(magic + struct.pack('<i', 38))
+    for lump in lumps:
+        header += struct.pack('<ii', offset, len(lump))
+        offset += len(lump)
+    return bytes(header) + b''.join(lumps)
+
+
+def write_bsp38(path, *, lighting=None, light_offset=0, styles=(0, 255, 255, 255),
+                texture='bktex/stone', tex_flags=0, shifts=(0.0, 0.0), scales=(1.0, 1.0),
+                hidden=False, back_contents=1, qbism=False):
+    """A Q2 BSP38 wall at x=0 (y=-16..16, z=-16..16), solid behind it, air in front; 3x3 RGB luxels."""
+    lumps = [b''] * 19
+    lumps[0] = b'{"classname" "worldspawn"}\0'
+    if hidden:
+        lumps[0] = b'{"classname" "worldspawn"}{"classname" "trigger_push" "model" "*1"}\0'
+    lumps[1] = struct.pack('<4fi', 1.0, 0.0, 0.0, 0.0, 0)
+    verts = [(0.0, -16.0, -16.0), (0.0, 16.0, -16.0), (0.0, 16.0, 16.0), (0.0, -16.0, 16.0)]
+    lumps[2] = b''.join(struct.pack('<3f', *p) for p in verts)
+    if qbism:
+        lumps[4] = struct.pack('<i2i6f2I', 0, -2, -1, -32.0, -32.0, -32.0, 32.0, 32.0, 32.0, 0, 1)
+    else:
+        lumps[4] = struct.pack('<i2i6h2H', 0, -2, -1, -32, -32, -32, 32, 32, 32, 0, 1)
+    tex_bytes = texture.encode('latin1')[:31].ljust(32, b'\0')
+    lumps[5] = struct.pack(
+        '<8fii32si',
+        0.0, scales[0], 0.0, shifts[0],
+        0.0, 0.0, -scales[1], shifts[1],
+        tex_flags, 0, tex_bytes, -1,
+    )
+    if qbism:
+        lumps[6] = struct.pack('<Iiiii4Bi', 0, 0, 0, 4, 0, *styles, light_offset)
+    else:
+        lumps[6] = struct.pack('<HhihH4Bi', 0, 0, 0, 4, 0, *styles, light_offset)
+    lumps[7] = bytes([64, 64, 64] * 9) if lighting is None else bytes(lighting)
+    if qbism:
+        lumps[8] = b''.join(
+            struct.pack('<iii6f4I', c, 0, 0, -32.0, -32.0, -32.0, 32.0, 32.0, 32.0, 0, 0, 0, 0)
+            for c in (back_contents, 0)
+        )
+        lumps[11] = b''.join(struct.pack('<II', i, (i + 1) % 4) for i in range(4))
+    else:
+        lumps[8] = b''.join(
+            struct.pack('<ihh6h4H', c, 0, 0, -32, -32, -32, 32, 32, 32, 0, 0, 0, 0)
+            for c in (back_contents, 0)
+        )
+        lumps[11] = b''.join(struct.pack('<HH', i, (i + 1) % 4) for i in range(4))
+    lumps[12] = struct.pack('<4i', 0, 1, 2, 3)
+    model = struct.pack('<9f3i', -32.0, -32.0, -32.0, 32.0, 32.0, 32.0, 0.0, 0.0, 0.0, 0, 0, 1)
+    lumps[13] = model
+    if hidden:
+        lumps[13] = struct.pack('<9f3i', -32.0, -32.0, -32.0, 32.0, 32.0, 32.0, 0.0, 0.0, 0.0, -2, 0, 0) + model
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(_pack_bsp38(lumps, qbism=qbism))
+    return p
+
+
+def write_q2_png(path, rgb_array):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(np.asarray(rgb_array, dtype=np.uint8), mode='RGB').save(p)
+    return p
+
+
+class TestQ2Renderer(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.path = self.root / 'q2map_b2.bsp'
+
+    def _render_wall(self, bsp, **options):
+        return np.asarray(render.render(bsp, (16, 0, 0), 180, 0, 90, 32, 32, **options))
+
+    def test_bsp38_decodes_rgb_lightmap_luxel_colours_and_renders(self):
+        # 3x3 RGB lightmap with 9 distinct luxel colours, starting at non-zero byte offset 6
+        luxels = np.array([
+            [[240, 20, 10], [200, 60, 20], [160, 100, 30]],
+            [[40, 220, 50], [120, 80, 40], [30, 140, 210]],
+            [[10, 30, 250], [90, 180, 120], [255, 255, 128]],
+        ], dtype=np.uint8)
+        padding = bytes([9, 8, 7, 6, 5, 4])  # 6-byte prefix before light_offset=6
+        lighting = padding + luxels.tobytes()
+
+        # Neutral white 16x16 PNG next to BSP under textures/bktex/stone.png
+        write_q2_png(self.root / 'textures' / 'bktex' / 'stone.png', np.full((16, 16, 3), 100, dtype=np.uint8))
+
+        for qbism, expected_fmt in ((False, 'ibsp38'), (True, 'qbsp38')):
+            with self.subTest(fmt=expected_fmt):
+                p = self.root / f'rgb_{expected_fmt}.bsp'
+                write_bsp38(p, lighting=lighting, light_offset=6, qbism=qbism)
+                bsp = render.BSP(p)
+                self.assertTrue(bsp.is_q2)
+                self.assertEqual(bsp.bsp_format, expected_fmt)
+                self.assertEqual(bsp.lighting, 'BSP38 RGB')
+                self.assertEqual(bsp.missing_textures, set())
+
+                face = bsp.faces[0]
+                poly = bsp.face_vertices(face)
+                ms, mt, lw, lh = render.face_lightmap_extents(poly, bsp.texinfo[face[4]])
+                self.assertEqual((ms, mt, lw, lh), (-1, -1, 3, 3))
+
+                # Assert exact decoded luxel colours (0..1) match the synthetic RGB lump
+                decoded = render.build_q2_lightmap(bsp.light, face[9], lw, lh, face[5:9], modulate=1.0)
+                np.testing.assert_allclose(decoded, luxels.astype(np.float64) / 255.0, atol=1e-9)
+
+                # Center pixel of 33x33 frame hits exact (0, 0, 0) -> S=0, T=0 -> luxel (u=1, v=1) = [120, 80, 40]
+                # Q2PRO default preset: modulate=1.0, intensity=2.0 -> 100 * ([120,80,40]/255) * 2
+                img = np.asarray(render.render(bsp, (16, 0, 0), 180, 0, 90, 33, 33, preset='q2pro'))
+                center = img[16, 16]
+                expected_rgb = np.clip(100.0 * (np.array([120.0, 80.0, 40.0]) / 255.0) * 2.0, 0, 255)
+                np.testing.assert_allclose(center, expected_rgb, atol=1)
+                self.assertGreater(center[0], center[1])
+                self.assertGreater(center[1], center[2])
+
+                # Auto preset on BSP38 equals explicit 'q2pro' and 'q2'
+                np.testing.assert_array_equal(
+                    np.asarray(render.render(bsp, (16, 0, 0), 180, 0, 90, 33, 33)), img
+                )
+                np.testing.assert_array_equal(
+                    np.asarray(render.render(bsp, (16, 0, 0), 180, 0, 90, 33, 33, preset='q2')), img
+                )
+
+    def test_bsp38_four_light_styles_hue_preserving_clamp_and_bounds(self):
+        # 4 styles summed at normal 'm' = 1.0
+        s0 = np.full((3, 3, 3), [100, 40, 20], dtype=np.uint8)
+        s1 = np.full((3, 3, 3), [80, 40, 20], dtype=np.uint8)
+        s2 = np.full((3, 3, 3), [60, 20, 10], dtype=np.uint8)
+        s3 = np.full((3, 3, 3), [60, 50, 25], dtype=np.uint8)
+        # Total = [300, 150, 75] -> max=300 > 255 -> hue-preserving scale 255/300 -> [1.0, 0.5, 0.25]
+        blob = np.frombuffer(s0.tobytes() + s1.tobytes() + s2.tobytes() + s3.tobytes(), dtype=np.uint8)
+        decoded = render.build_q2_lightmap(blob, 0, 3, 3, (0, 1, 2, 3), modulate=1.0)
+        np.testing.assert_allclose(decoded[1, 1], [1.0, 0.5, 0.25], atol=1e-9)
+
+        # Single style modulated by 2.0 doubles dark luxels and hue-clamps bright ones
+        one = np.frombuffer(np.array([[[60, 30, 15], [200, 100, 50]]], dtype=np.uint8).tobytes(), dtype=np.uint8)
+        mod2 = render.build_q2_lightmap(one, 0, 2, 1, (0, 255, 255, 255), modulate=2.0)
+        np.testing.assert_allclose(mod2[0, 0], [120 / 255, 60 / 255, 30 / 255], atol=1e-9)
+        np.testing.assert_allclose(mod2[0, 1], [1.0, 0.5, 0.25], atol=1e-9)
+
+        # Out-of-bounds byte offset raises ValueError
+        with self.assertRaisesRegex(ValueError, 'exceed lighting lump'):
+            render.build_q2_lightmap(blob, 3, 3, 3, (0, 1, 2, 3))
+
+    def test_bsp38_lightmap_extents_follow_texinfo_shifts_and_scales(self):
+        # Wall y=-16..16, z=-16..16; scale=(2, 1), shifts=(8, 4) -> ps in [-24, 40] -> ms=-2..3 (lw=6),
+        # pt in [-12, 20] -> mt=-1..2 (lh=4) -> 6x4 = 24 RGB luxels = 72 bytes
+        lm_rgb = np.full((4, 6, 3), [80, 120, 160], dtype=np.uint8)
+        write_bsp38(self.path, lighting=lm_rgb.tobytes(), shifts=(8.0, 4.0), scales=(2.0, 1.0))
+        write_q2_png(self.root / 'textures' / 'bktex' / 'stone.png', np.full((16, 16, 3), 120, dtype=np.uint8))
+        bsp = render.BSP(self.path)
+        ms, mt, lw, lh = render.face_lightmap_extents(bsp.face_vertices(bsp.faces[0]), bsp.texinfo[0])
+        self.assertEqual((ms, mt, lw, lh), (-2, -1, 6, 4))
+        img = self._render_wall(bsp)
+        expected = np.clip(120.0 * (np.array([80.0, 120.0, 160.0]) / 255.0) * 2.0, 0, 255)
+        np.testing.assert_allclose(img[16, 16], expected, atol=2)
+
+    def test_bsp38_png_texture_lookup_paths_and_nonsquare_uv(self):
+        # 1) ../textures/<name>.png layout (maps/test.bsp + textures/bktex/wall.png) with non-square 128x32 PNG
+        mod_dir = self.root / 'mod'
+        bsp_in_maps = mod_dir / 'maps' / 'room.bsp'
+        write_bsp38(bsp_in_maps, texture='bktex/wall', lighting=bytes([128, 128, 128] * 9))
+        striped = np.full((32, 128, 3), [40, 160, 80], dtype=np.uint8)
+        striped[:, 64:, :] = [200, 60, 40]  # negative S wraps to 112..127 (right half), positive S hits 0..15 (left half)
+        write_q2_png(mod_dir / 'textures' / 'bktex' / 'wall.png', striped)
+        bsp = render.BSP(bsp_in_maps)
+        self.assertEqual(bsp.missing_textures, set())
+        self.assertEqual(bsp.tex[0][1].shape, (32, 128, 3))
+        img_ns = np.asarray(render.render(bsp, (16, 0, 0), 180, 0, 90, 33, 33, intensity=1.0))
+        # Facing -X (yaw=180), camera right is +Y: x=8 (y < 0, S < 0) wraps to 112..127 (red); x=24 (y > 0, S > 0) hits 0..15 (green)
+        np.testing.assert_allclose(img_ns[16, 8], np.array([200, 60, 40]) * 128 / 255, atol=2)
+        np.testing.assert_allclose(img_ns[16, 24], np.array([40, 160, 80]) * 128 / 255, atol=2)
+
+        # 2) Flat PNG next to BSP and explicit --texdir override
+        flat_dir = self.root / 'flat'
+        flat_bsp = write_bsp38(flat_dir / 'flat.bsp', texture='bktex/flatwall', lighting=bytes([128, 128, 128] * 9))
+        write_q2_png(flat_dir / 'flatwall.png', np.full((16, 16, 3), [180, 40, 60], dtype=np.uint8))
+        fb = render.BSP(flat_bsp)
+        self.assertEqual(fb.missing_textures, set())
+        self.assertGreater(self._render_wall(fb)[16, 16, 0], 120)
+
+        override_dir = self.root / 'override_tex'
+        write_q2_png(override_dir / 'textures' / 'bktex' / 'flatwall.png', np.full((16, 16, 3), [20, 210, 40], dtype=np.uint8))
+        fb_ov = render.BSP(flat_bsp, tex_dirs=[override_dir])
+        ov_px = self._render_wall(fb_ov)[16, 16]
+        self.assertGreater(ov_px[1], ov_px[0] * 3)
+
+        # 3) Output-directory fallback via CLI render.main
+        iso_bsp = write_bsp38(self.root / 'iso_bsp' / 'map.bsp', texture='bktex/outtex', lighting=bytes([128, 128, 128] * 9))
+        out_dir = self.root / 'out_dir'
+        write_q2_png(out_dir / 'textures' / 'bktex' / 'outtex.png', np.full((16, 16, 3), [30, 50, 200], dtype=np.uint8))
+        out_png = out_dir / 'view.png'
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            render.main([str(iso_bsp), str(out_png), '16', '0', '0', '180', '0', '90',
+                         '--width', '32', '--height', '32', '--preset', 'q2pro', '--strict-cameras'])
+        self.assertIn('BSP38 RGB; preset=q2pro', stdout.getvalue())
+        with Image.open(out_png) as im:
+            center = np.asarray(im)[16, 16]
+            self.assertGreater(center[2], center[0] * 3)
+
+        # 4) Missing PNG falls back to neutral 128 gray and records name in missing_textures
+        miss_bsp = write_bsp38(self.root / 'miss.bsp', texture='bktex/does_not_exist', lighting=bytes([128, 128, 128] * 9))
+        mb = render.BSP(miss_bsp)
+        self.assertIn('bktex/does_not_exist', mb.missing_textures)
+        mpx = self._render_wall(mb, intensity=1.0)[16, 16]
+        np.testing.assert_allclose(mpx, [64, 64, 64], atol=2)
+
+    def test_bsp38_surf_sky_nodraw_and_warp_flags(self):
+        # 1) SURF_SKY without PNG draws blue sky gradient and sets sky_mask
+        write_bsp38(self.path, texture='bktex/missing_sky', tex_flags=render.Q2_SURF_SKY, lighting=bytes(27))
+        img, meta = render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 32, 32, return_meta=True)
+        center = np.asarray(img)[16, 16]
+        self.assertTrue(meta['sky_mask'][16, 16])
+        self.assertFalse(meta['floor_mask'][16, 16])
+        self.assertGreater(center[2], center[1])
+        self.assertGreater(center[1], center[0])
+
+        # 2) SURF_SKY with PNG draws PNG unlit (bypasses dark lightmap and 2x intensity)
+        write_q2_png(self.root / 'textures' / 'bktex' / 'sky_bk.png', np.full((16, 16, 3), [35, 55, 110], dtype=np.uint8))
+        write_bsp38(self.path, texture='bktex/sky_bk', tex_flags=render.Q2_SURF_SKY | render.Q2_SURF_NODRAW, lighting=bytes(27))
+        img_png, meta_png = render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 32, 32, return_meta=True)
+        np.testing.assert_array_equal(np.asarray(img_png)[16, 16], [35, 55, 110])
+        self.assertTrue(meta_png['sky_mask'][16, 16])
+
+        # 3) Texture named sky_* WITHOUT SURF_SKY is NOT treated as sky in Q2
+        write_bsp38(self.path, texture='sky_wall', tex_flags=0, lighting=bytes(27))
+        img_not_sky, meta_not_sky = render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 32, 32, return_meta=True)
+        self.assertFalse(meta_not_sky['sky_mask'].any())
+        self.assertEqual(np.asarray(img_not_sky)[16, 16].max(), 0)
+
+        # 4) SURF_NODRAW / SURF_SKIP / SURF_HINT faces are hidden from render and near-clip camera check
+        for hidden_flag in (render.Q2_SURF_NODRAW, render.Q2_SURF_SKIP, render.Q2_SURF_HINT):
+            with self.subTest(flag=hex(hidden_flag)):
+                write_bsp38(self.path, texture='bktex/bk_clip', tex_flags=hidden_flag, lighting=bytes([200] * 27))
+                bsp_h = render.BSP(self.path)
+                self.assertEqual(bsp_h.hidden, {0})
+                self.assertEqual(self._render_wall(bsp_h).max(), 0)
+                self.assertEqual(render.check_camera(bsp_h, (1, 0, 0), 180, 0), [])
+
+        # 5) SURF_WARP draws unlit and populates liquid_mask
+        write_q2_png(self.root / 'textures' / 'bktex' / 'water_bk.png', np.full((16, 16, 3), [40, 70, 100], dtype=np.uint8))
+        write_bsp38(self.path, texture='bktex/water_bk', tex_flags=render.Q2_SURF_WARP, lighting=bytes(27))
+        img_w, meta_w = render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 32, 32, return_meta=True)
+        np.testing.assert_array_equal(np.asarray(img_w)[16, 16], [40, 70, 100])
+        self.assertTrue(meta_w['liquid_mask'][16, 16])
+
+    def test_bsp38_controls_and_presets(self):
+        write_q2_png(self.root / 'textures' / 'bktex' / 'stone.png', np.full((16, 16, 3), 100, dtype=np.uint8))
+        write_bsp38(self.path, lighting=bytes([64, 32, 16] * 9))
+        bsp = render.BSP(self.path)
+        raw = self._render_wall(bsp, preset='q2pro')
+        # Gamma & contrast apply once after lighting
+        corrected = self._render_wall(bsp, preset='q2pro', gamma=0.5, contrast=1.2)
+        expected = 255.0 * np.sqrt(np.clip(raw.astype(float) / 255.0 * 1.2, 0.0, 1.0))
+        np.testing.assert_allclose(corrected, expected, atol=3)
+        # Modulate scales lightmap proportionally before clipping
+        mod2 = self._render_wall(bsp, preset='q2pro', modulate=2.0)
+        np.testing.assert_allclose(mod2[16, 16], raw[16, 16] * 2.0, atol=3)
+        # Intensity=1 gives half of Q2PRO default intensity=2
+        int1 = self._render_wall(bsp, preset='q2pro', intensity=1.0)
+        np.testing.assert_allclose(int1[16, 16], raw[16, 16] / 2.0, atol=2)
+        # Named ezquake preset works on Q2 and unknown presets raise ValueError
+        ez = self._render_wall(bsp, preset='ezquake')
+        self.assertGreater(ez[16, 16, 0], 0)
+        with self.assertRaisesRegex(ValueError, 'unknown render preset'):
+            self._render_wall(bsp, preset='invalid_preset')
+
+    def test_bsp38_camera_contents_and_trigger_submodel(self):
+        # CONTENTS_SOLID and CONTENTS_SOLID|MIST are unsafe
+        for solid_bits in (1, 0x41, 0x8000001):
+            with self.subTest(solid_bits=hex(solid_bits)):
+                write_bsp38(self.path, back_contents=solid_bits)
+                bsp = render.BSP(self.path)
+                self.assertEqual(render.check_camera(bsp, (16, 0, 0), 180, 0), [])
+                self.assertTrue(any('inside solid' in issue for issue in render.check_camera(bsp, (-4, 0, 0), 0, 0)))
+
+        # Air, MIST|DETAIL, water, slime, lava, playerclip are allowed for cameras
+        for non_solid in (0, 0x8000040, 0x20, 0x10, 0x8, 0x10000):
+            with self.subTest(non_solid=hex(non_solid)):
+                write_bsp38(self.path, back_contents=non_solid)
+                self.assertEqual(render.check_camera(render.BSP(self.path), (-4, 0, 0), 0, 0), [])
+
+        # Trigger brush submodel is hidden from both render and check_camera
+        write_bsp38(self.path, hidden=True)
+        bsp_t = render.BSP(self.path)
+        self.assertEqual(render.check_camera(bsp_t, (-4, 0, 0), 0, 0), [])
+        self.assertEqual(self._render_wall(bsp_t).max(), 0)
+
+    def test_bsp38_contrast_floor_shadow_diagnostics_and_before_after_sheet(self):
+        # 2-face BSP38 builder: vertical bright wall (x=0) + horizontal floor (z=-16)
+        def write_room_bsp38(out_path, wall_rgb, floor_rgb):
+            lumps = [b''] * 19
+            lumps[0] = b'{"classname" "worldspawn"}\0'
+            lumps[1] = struct.pack('<4fi', 1.0, 0.0, 0.0, 0.0, 0) + struct.pack('<4fi', 0.0, 0.0, 1.0, -16.0, 2)
+            verts = [
+                (0.0, -32.0, -16.0), (0.0, 32.0, -16.0), (0.0, 32.0, 32.0), (0.0, -32.0, 32.0),
+                (0.0, -32.0, -16.0), (64.0, -32.0, -16.0), (64.0, 32.0, -16.0), (0.0, 32.0, -16.0),
+            ]
+            lumps[2] = b''.join(struct.pack('<3f', *v) for v in verts)
+            lumps[4] = struct.pack('<i2i6h2H', 0, -2, -1, -64, -64, -64, 64, 64, 64, 0, 2)
+            wall_tex = b'bktex/wall'.ljust(32, b'\0')
+            flr_tex = b'bktex/floor'.ljust(32, b'\0')
+            lumps[5] = (
+                struct.pack('<8fii32si', 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0, 0, wall_tex, -1)
+                + struct.pack('<8fii32si', 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0, 0, flr_tex, -1)
+            )
+            # Wall: 5x4 = 20 RGB luxels (60 bytes); Floor: 5x5 = 25 RGB luxels (75 bytes)
+            lumps[6] = (
+                struct.pack('<HhihH4Bi', 0, 0, 0, 4, 0, 0, 255, 255, 255, 0)
+                + struct.pack('<HhihH4Bi', 1, 0, 4, 4, 1, 0, 255, 255, 255, 60)
+            )
+            lumps[7] = bytes(list(wall_rgb) * 20 + list(floor_rgb) * 25)
+            lumps[8] = b''.join(
+                struct.pack('<ihh6h4H', c, 0, 0, -64, -64, -64, 64, 64, 64, 0, 0, 0, 0)
+                for c in (1, 0)
+            )
+            edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4)]
+            lumps[11] = b''.join(struct.pack('<HH', a, b) for a, b in edges)
+            lumps[12] = struct.pack('<8i', *range(8))
+            lumps[13] = struct.pack('<9f3i', -64.0, -64.0, -64.0, 64.0, 64.0, 64.0, 0.0, 0.0, 0.0, 0, 0, 2)
+            Path(out_path).write_bytes(_pack_bsp38(lumps))
+            return Path(out_path)
+
+        sheet_dir = self.root / 'sheet_out'
+        # Place PNGs in the output directory to also exercise output-dir texture lookup in view_sheet
+        write_q2_png(sheet_dir / 'textures' / 'bktex' / 'wall.png', np.full((16, 16, 3), 120, dtype=np.uint8))
+        write_q2_png(sheet_dir / 'textures' / 'bktex' / 'floor.png', np.full((16, 16, 3), 110, dtype=np.uint8))
+
+        bsp_dir = self.root / 'builds'
+        bsp_dir.mkdir()
+        b1 = write_room_bsp38(bsp_dir / 'q2room_b1.bsp', wall_rgb=(160, 140, 120), floor_rgb=(0, 0, 0))
+        b2 = write_room_bsp38(bsp_dir / 'q2room_b2.bsp', wall_rgb=(160, 140, 120), floor_rgb=(70, 75, 80))
+
+        # Shadow-floor diagnostic on b1 (invariant to gamma/contrast)
+        img1, meta1 = render.render(render.BSP(b1, fallback_tex_dirs=[sheet_dir]),
+                                    (32, 0, 8), 180, 20, 90, 48, 36, return_meta=True)
+        stats1 = render.brightness_stats(img1, **meta1)
+        self.assertGreater(meta1['floor_mask'].mean(), 0.2)
+        self.assertIn('shadow-floor', stats1['flags'])
+        self.assertEqual(stats1['floor_lm_p05'], 0.0)
+        img1_g, meta1_g = render.render(render.BSP(b1, fallback_tex_dirs=[sheet_dir]),
+                                        (32, 0, 8), 180, 20, 90, 48, 36,
+                                        gamma=0.5, contrast=1.2, return_meta=True)
+        stats1_g = render.brightness_stats(img1_g, **meta1_g)
+        self.assertEqual(stats1_g['floor_lm_p05'], stats1['floor_lm_p05'])
+        self.assertEqual(stats1_g['lm_range'], stats1['lm_range'])
+        self.assertEqual(stats1_g['flags'], stats1['flags'])
+
+        # Before/after view_sheet CLI with --previous, --preset q2pro, --strict-cameras, --report
+        out_sheet = sheet_dir / 'compare.png'
+        out_report = sheet_dir / 'compare.json'
+        cams = [('room', (32, 0, 8), 180, 20)]
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            view_sheet.main(cams, [
+                str(b2), str(out_sheet), '--previous', '--preset', 'q2pro',
+                '--width', '48', '--height', '36', '--fov', '90',
+                '--strict-cameras', '--report', str(out_report),
+            ])
+        text = stdout.getvalue()
+        self.assertIn('q2room_b1.bsp', text)
+        self.assertIn('q2room_b2.bsp', text)
+        self.assertIn('BSP38 RGB', text)
+        rep = json.loads(out_report.read_text(encoding='utf-8'))
+        self.assertEqual(rep['builds'], [str(b1), str(b2)])
+        self.assertLess(rep['means'][0][0], rep['means'][1][0])
+        self.assertIn('shadow-floor', rep['brightness'][0][0]['flags'])
+        self.assertNotIn('shadow-floor', rep['brightness'][1][0]['flags'])
+        self.assertGreater(rep['summary'][1]['floor_lm_p05_min'], 50.0)
+        with Image.open(out_sheet) as sheet_img:
+            self.assertEqual(sheet_img.size, (96, 130))
 
 
 if __name__ == '__main__':

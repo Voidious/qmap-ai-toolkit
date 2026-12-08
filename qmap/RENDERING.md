@@ -1,11 +1,20 @@
 # BSP previews and camera comparisons
 
-`render.py` loads BSP29, BSP2, and BSP2rmq textures and the companion `<map>.lit` automatically.
-QLIT version 1 files must contain exactly three RGB bytes for every sample in
+`render.py` loads Quake 1 (`BSP29`, `BSP2`, `BSP2rmq`) textures with companion
+`<map>.lit` lighting and Quake 2 (`IBSP:38`, `QBSP:38`) in-BSP RGB lightmaps with
+PNG textures automatically.
+For Q1, QLIT version 1 files must contain exactly three RGB bytes for every sample in
 the BSP lighting lump. A missing companion uses monochrome lighting; an invalid
 or unreadable companion emits a warning and falls back to monochrome. An empty
 BSP lighting lump skips companion loading. Use
-`--no-lit` to check how the map reads without colored lighting.
+`--no-lit` to check how a Q1 map reads without colored lighting.
+
+For Q2 BSP38, textures are loaded from PNGs next to the BSP (`textures/<name>.png`,
+`../textures/<name>.png`, or `<name>.png`), in the output directory, or via `--texdir`
+/ `Q2_PATH` (`.wal` and the Q2 palette are intentionally out of scope). Sky faces
+(`SURF_SKY` in `texinfo`) draw unlit as sky (sampling a sky PNG when present or a
+blue sky gradient fallback); `SURF_NODRAW`/`SURF_SKIP`/`SURF_HINT` faces are hidden
+from both rendering and near-clip camera checks.
 
 ```bash
 python3 qmap/render.py map_b4.bsp view.png -470 -40 -30 90 0 106.2602 \
@@ -199,13 +208,31 @@ lightmap filtering changes.
 
 ## Client response and calibration
 
-Defaults are `--gamma 1 --contrast 1 --lightmode 1 --modulate 1`.
+Defaults are `--gamma 1 --contrast 1 --lightmode 1 --modulate 1`, with `--preset`
+auto-selecting `ezquake` for Q1 BSPs and `q2pro` (`--preset q2pro` / `q2`) for Q2 BSP38.
 `--lightmode 1` and `2` match ezQuake's nonzero `gl_lightmode`; `0` selects its
 alternate response. `--modulate` corresponds to `gl_modulate` (0.5 to 3).
 Contrast is applied before the gamma exponent. `render()` returns an image with
 those settings already applied; do not apply the old `**0.55` sheet curve again.
 Existing map scripts that still apply that curve should migrate to this
 template or remove their separate gamma step.
+
+### Quake 2 (`--preset q2pro`)
+
+The named `q2pro` preset (auto-selected on `IBSP:38`/`QBSP:38`, or explicit via
+`--preset q2pro` / `--preset q2`) models [Q2PRO `601a8df`](https://github.com/q2pro/q2pro/tree/601a8df)
+defaults (`gl_modulate 1`, `gl_modulate_world 1`, `gl_brightness 0`, `intensity 2`,
+`vid_gamma 1`, `gl_znear 2`):
+
+- Up to four stored light styles per face are summed at normal `'m'` intensity (`1.0`,
+  `src/client/effects.c`), scaled by `--modulate`, and hue-preserving normalized to
+  `[0, 255]` (`adjust_color_f`, `src/refresh/surf.c`) before bilinear luxel filtering.
+- Ordinary lit faces multiply by `--intensity` (default `2`, matching Q2PRO's `intensity`
+  in `src/refresh/texture.c` and `src/refresh/shader.c`); `SURF_SKY` and `SURF_WARP`
+  faces render unlit without the intensity multiplier.
+- `--gamma`, `--contrast`, `--modulate`, `--intensity`, and the luminance contrast /
+  floor-shadow diagnostics (`brightness_stats`) apply on top of the Q2PRO lightmap
+  pipeline, with `lightmap_lum` remaining invariant to `--gamma` and `--contrast`.
 
 The example `0.5 / 1.2` settings match the client configuration used for the
 validation. They are not ezQuake defaults, and old brightness targets measured

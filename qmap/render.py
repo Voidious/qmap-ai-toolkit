@@ -1,6 +1,7 @@
-"""Tiny BSP29/BSP2/BSP2rmq preview renderer: textures + compiled lightmaps, z-buffered.
+"""Tiny BSP29/BSP2/BSP2rmq/BSP38 preview renderer: textures + compiled lightmaps, z-buffered.
 Usage: python3 render.py map.bsp out.png x y z yaw pitch [fov]
-Companion QLIT RGB lighting is loaded automatically. See RENDERING.md for client settings."""
+Q1 loads companion QLIT RGB lighting automatically; Q2 BSP38 reads in-BSP RGB lightmaps and PNG textures.
+See RENDERING.md for ezQuake and Q2PRO client presets and settings."""
 import argparse
 import os
 import math
@@ -16,27 +17,148 @@ import bsp as bspfile
 
 PAL = np.frombuffer(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'quake_palette.lmp'), 'rb').read(), np.uint8).reshape(256, 3).astype(np.float32)
 
+# Quake 2 surface & contents bitmasks (ericw-tools bspfile_q2.hh / q2pro inc/shared/shared.h)
+Q2_CONTENTS_SOLID = 1 << 0
+Q2_SURF_LIGHT = 1 << 0
+Q2_SURF_SKY = 1 << 2
+Q2_SURF_WARP = 1 << 3
+Q2_SURF_TRANS33 = 1 << 4
+Q2_SURF_TRANS66 = 1 << 5
+Q2_SURF_NODRAW = 1 << 7
+Q2_SURF_HINT = 1 << 8
+Q2_SURF_SKIP = 1 << 9
+Q2_SURF_HIDDEN_MASK = Q2_SURF_NODRAW | Q2_SURF_HINT | Q2_SURF_SKIP
+Q2_SURF_NOLM_MASK = Q2_SURF_SKY | Q2_SURF_WARP | Q2_SURF_TRANS33 | Q2_SURF_TRANS66 | Q2_SURF_NODRAW
+
+# Fallback sky gradient when a Q2 SURF_SKY face has no PNG on disk
+Q2_SKY_HORIZON = np.array([112.0, 152.0, 204.0], dtype=np.float64)
+Q2_SKY_ZENITH = np.array([44.0, 78.0, 136.0], dtype=np.float64)
+
+# Named client response presets:
+# - ezquake: ezQuake 3.6.9 neutral defaults (gl_lightmode 1, gl_modulate 1, gl_gamma 1, contrast 1)
+# - q2pro: Q2PRO 601a8df defaults (gl_modulate 1, gl_modulate_world 1, gl_brightness 0,
+#   intensity 2, vid_gamma 1; src/refresh/{main,texture,surf,shader}.c)
+RENDER_PRESETS = {
+    'ezquake': {
+        'gamma': 1.0,
+        'contrast': 1.0,
+        'lightmode': 1,
+        'modulate': 1.0,
+        'intensity': 1.0,
+        'lightmap_mode': 'ezquake',
+    },
+    'q2pro': {
+        'gamma': 1.0,
+        'contrast': 1.0,
+        'lightmode': 1,
+        'modulate': 1.0,
+        'intensity': 2.0,
+        'lightmap_mode': 'q2pro',
+    },
+}
+RENDER_PRESET_ALIASES = {
+    'q1': 'ezquake',
+    'qw': 'ezquake',
+    'q2': 'q2pro',
+}
+
+
+def resolve_render_preset(bsp, preset=None):
+    """Resolve a preset name (or None -> auto by BSP game) to (canonical_name, config_dict)."""
+    if preset is None:
+        key = 'q2pro' if getattr(bsp, 'is_q2', False) else 'ezquake'
+    else:
+        raw = str(preset).strip().lower()
+        key = RENDER_PRESET_ALIASES.get(raw, raw)
+        if key not in RENDER_PRESETS:
+            valid = ', '.join(sorted((*RENDER_PRESETS, *RENDER_PRESET_ALIASES)))
+            raise ValueError(f'unknown render preset {preset!r} (expected one of: {valid})')
+    return key, RENDER_PRESETS[key]
+
+
+def _normalize_tex_dirs(tex_dirs):
+    if tex_dirs is None:
+        return []
+    if isinstance(tex_dirs, (str, Path)):
+        return [Path(tex_dirs)]
+    return [Path(d) for d in tex_dirs if d is not None]
+
+
+def _q2_texture_candidates(name, search_roots):
+    """Yield candidate PNG paths for a Q2 texinfo texture name across search roots."""
+    norm = name.replace('\\', '/').strip('/')
+    if not norm:
+        return
+    parts = [p for p in norm.split('/') if p]
+    if not parts or any(p in ('.', '..') or ':' in p for p in parts):
+        return
+    rel = Path(*parts)
+    rel_png = rel if rel.suffix.lower() == '.png' else rel.with_suffix('.png')
+    base_png = Path(rel_png.name)
+    rel_variants = [rel_png]
+    lower_rel = Path(*[p.lower() for p in rel_png.parts])
+    if lower_rel != rel_png:
+        rel_variants.append(lower_rel)
+    base_variants = [base_png]
+    if base_png.name.lower() != base_png.name:
+        base_variants.append(Path(base_png.name.lower()))
+    seen = set()
+    for root, allow_direct in search_roots:
+        for variant in rel_variants:
+            p = root / 'textures' / variant
+            if p not in seen:
+                seen.add(p)
+                yield p
+        if allow_direct:
+            for variant in rel_variants:
+                p = root / variant
+                if p not in seen:
+                    seen.add(p)
+                    yield p
+            if len(parts) > 1:
+                for variant in base_variants:
+                    p = root / variant
+                    if p not in seen:
+                        seen.add(p)
+                        yield p
+
+
+def load_q2_png_texture(name, search_roots):
+    """Load a Q2 PNG texture from search roots as (H, W, 3) float32 RGB, or None if missing."""
+    for candidate in _q2_texture_candidates(name, search_roots):
+        if candidate.is_file():
+            try:
+                with Image.open(candidate) as im:
+                    return np.asarray(im.convert('RGB'), dtype=np.float32)
+            except OSError as error:
+                warnings.warn(f'{candidate}: cannot read PNG texture ({error})', stacklevel=2)
+                return None
+    return None
+
 
 class BSP:
-    def __init__(self, path, *, use_lit=True):
+    def __init__(self, path, *, use_lit=True, tex_dirs=None, fallback_tex_dirs=None):
         self.path = Path(path)
         raw = bspfile.read_bsp(
             self.path,
-            allowed=(bspfile.FORMAT_BSP29, bspfile.FORMAT_BSP2, bspfile.FORMAT_BSP2RMQ),
+            allowed=(
+                bspfile.FORMAT_BSP29,
+                bspfile.FORMAT_BSP2,
+                bspfile.FORMAT_BSP2RMQ,
+                bspfile.FORMAT_IBSP38,
+                bspfile.FORMAT_QBSP38,
+            ),
         )
         self.bsp = raw
         self.bsp_format = raw.format
+        self.game = raw.game
+        self.is_q2 = raw.spec.is_q2
         pl = raw.planes
         self.planes = [
             (n[0], n[1], n[2], d, t)
             for n, d, t in zip(pl['normal'].tolist(), pl['dist'].tolist(), pl['type'].tolist())
         ]
         self.verts = raw.vertices.astype(np.float64)
-        ti = raw.texinfo
-        self.texinfo = [
-            (*v[0], *v[1], m, fl)
-            for v, m, fl in zip(ti['vecs'].tolist(), ti['miptex'].tolist(), ti['flags'].tolist())
-        ]
         self.edges = [tuple(e) for e in raw.edges.tolist()]
         self.surfedges = tuple(raw.surfedges.tolist())
         fc = raw.faces
@@ -49,8 +171,6 @@ class BSP:
             )
         ]
         self.light = raw.lighting
-        self.light_rgb = load_lit(self.path.with_suffix('.lit'), len(self.light)) if use_lit and len(self.light) else None
-        self.lighting = 'RGB .lit' if self.light_rgb is not None else 'BSP monochrome'
         nd = raw.nodes
         self.nodes = [
             (p, c[0], c[1])
@@ -58,15 +178,73 @@ class BSP:
         ]
         self.leaves = raw.leaves['contents'].tolist()
         md = raw.models
-        self.models = [
-            (*mn, *mx, *o, h[0], h[1], h[2], h[3], vl, ff, nf)
-            for mn, mx, o, h, vl, ff, nf in zip(
-                md['mins'].tolist(), md['maxs'].tolist(), md['origin'].tolist(),
-                md['headnode'].tolist(), md['visleafs'].tolist(),
-                md['firstface'].tolist(), md['numfaces'].tolist(),
+        self.missing_textures = set()
+        if self.is_q2:
+            self.light_rgb = (
+                self.light[:(len(self.light) // 3) * 3].reshape(-1, 3)
+                if len(self.light) >= 3
+                else None
             )
-        ]
-        self.tex = raw.parse_miptex(include_pixels=True)
+            self.lighting = 'BSP38 RGB' if len(self.light) else 'BSP38 unlit'
+            self.models = [
+                (*mn, *mx, *o, h, -1, -1, -1, 0, ff, nf)
+                for mn, mx, o, h, ff, nf in zip(
+                    md['mins'].tolist(), md['maxs'].tolist(), md['origin'].tolist(),
+                    md['headnode'].tolist(), md['firstface'].tolist(), md['numfaces'].tolist(),
+                )
+            ]
+            search_roots = []
+            for d in _normalize_tex_dirs(tex_dirs):
+                search_roots.append((d, True))
+                search_roots.append((d.parent, False))
+            bsp_dir = self.path.parent
+            search_roots.append((bsp_dir, True))
+            search_roots.append((bsp_dir.parent, False))
+            for d in _normalize_tex_dirs(fallback_tex_dirs):
+                search_roots.append((d, True))
+                search_roots.append((d.parent, False))
+            q2_env = os.environ.get('Q2_PATH')
+            if q2_env:
+                search_roots.append((Path(q2_env), True))
+            ti = raw.texinfo
+            ti_names = raw.texinfo_names()
+            self.tex = []
+            tex_index = {}
+            tex_loaded = set()
+            self.texinfo = []
+            for v, fl, name in zip(ti['vecs'].tolist(), ti['flags'].tolist(), ti_names):
+                is_hidden_tex = bool(fl & Q2_SURF_HIDDEN_MASK) and not (fl & Q2_SURF_SKY)
+                idx = tex_index.get(name)
+                if idx is None:
+                    idx = len(self.tex)
+                    tex_index[name] = idx
+                    self.tex.append((name, None))
+                if not is_hidden_tex and name not in tex_loaded:
+                    tex_loaded.add(name)
+                    pixels = load_q2_png_texture(name, search_roots)
+                    if pixels is None:
+                        if name:
+                            self.missing_textures.add(name)
+                    else:
+                        self.tex[idx] = (name, pixels)
+                self.texinfo.append((*v[0], *v[1], idx, fl))
+        else:
+            ti = raw.texinfo
+            self.texinfo = [
+                (*v[0], *v[1], m, fl)
+                for v, m, fl in zip(ti['vecs'].tolist(), ti['miptex'].tolist(), ti['flags'].tolist())
+            ]
+            self.light_rgb = load_lit(self.path.with_suffix('.lit'), len(self.light)) if use_lit and len(self.light) else None
+            self.lighting = 'RGB .lit' if self.light_rgb is not None else 'BSP monochrome'
+            self.models = [
+                (*mn, *mx, *o, h[0], h[1], h[2], h[3], vl, ff, nf)
+                for mn, mx, o, h, vl, ff, nf in zip(
+                    md['mins'].tolist(), md['maxs'].tolist(), md['origin'].tolist(),
+                    md['headnode'].tolist(), md['visleafs'].tolist(),
+                    md['firstface'].tolist(), md['numfaces'].tolist(),
+                )
+            ]
+            self.tex = raw.parse_miptex(include_pixels=True)
         # v3.3: trigger brushes (teleports, pushes) are invisible in game - don't draw them
         self.hidden = set()
         self.hidden_models = set()
@@ -78,6 +256,11 @@ class BSP:
                 nf = int(md[mi]['numfaces'])
                 self.hidden.update(range(ff, ff + nf))
                 self.hidden_models.add(mi)
+        if self.is_q2:
+            for fi, face in enumerate(self.faces):
+                flags = self.texinfo[face[4]][9]
+                if (flags & Q2_SURF_HIDDEN_MASK) and not (flags & Q2_SURF_SKY):
+                    self.hidden.add(fi)
 
     def face_vertices(self, face):
         first, count = face[2:4]
@@ -119,6 +302,10 @@ def load_lit(path, sample_count):
 
 def light_samples(bsp, lightmode=1):
     """ezQuake gl_oldlitscaling=0 normalization, before filtering or style scaling."""
+    if getattr(bsp, 'is_q2', False):
+        if bsp.light_rgb is None:
+            return np.zeros((0, 3), dtype=np.float64)
+        return bsp.light_rgb.astype(np.float64)
     mono = bsp.light.astype(np.float64)
     if bsp.light_rgb is None:
         return np.repeat(mono[:, None], 3, axis=1)
@@ -131,6 +318,19 @@ def light_samples(bsp, lightmode=1):
     samples = np.floor(samples + 0.5)
     samples[brightness == 0] = mono[brightness == 0, None]
     return samples
+
+
+def face_lightmap_extents(poly, texinfo):
+    """Compute (min_s, min_t, width, height) in 16-unit luxels from face vertices and texinfo."""
+    sv = np.asarray(texinfo[0:3], dtype=np.float64)
+    tv = np.asarray(texinfo[4:7], dtype=np.float64)
+    ps = poly @ sv + texinfo[3]
+    pt = poly @ tv + texinfo[7]
+    ms = math.floor(float(ps.min()) / 16.0)
+    mt = math.floor(float(pt.min()) / 16.0)
+    lw = math.ceil(float(ps.max()) / 16.0) - ms + 1
+    lh = math.ceil(float(pt.max()) / 16.0) - mt + 1
+    return ms, mt, lw, lh
 
 
 def build_lightmap(samples, offset, width, height, styles, lightmode=1, modulate=1):
@@ -148,6 +348,35 @@ def build_lightmap(samples, offset, width, height, styles, lightmode=1, modulate
     rescale = (limit << 8) // np.maximum(maximum, 1)
     fixed = np.where(maximum > limit, (fixed >> 8) * rescale, fixed)
     return (fixed >> 16).astype(np.float64) / 255
+
+
+def build_q2_lightmap(lighting, offset, width, height, styles, *, modulate=1.0, brightness=0.0):
+    """Decode a BSP38 RGB lightmap (up to 4 styles) following Q2PRO src/refresh/surf.c.
+
+    `offset` is a byte offset into the BSP38 lighting lump (3 bytes per RGB luxel).
+    Styles are summed at normal 'm' intensity (1.0 per style, q2pro effects.c:65),
+    adjusted via `(bl + 255*brightness) * modulate`, and hue-preserving normalized when
+    any channel exceeds 255 (q2pro surf.c adjust_color_f). Returns (height, width, 3)
+    float64 in [0, 1].
+    """
+    count = next((index for index, style in enumerate(styles) if style == 255), len(styles))
+    if count == 0:
+        return np.zeros((height, width, 3), dtype=np.float64)
+    size = width * height
+    nbytes = count * size * 3
+    end = offset + nbytes
+    if offset < 0 or end > len(lighting):
+        raise ValueError(f'lightmap bytes {offset}:{end} exceed lighting lump ({len(lighting)})')
+    raw = np.asarray(lighting[offset:end], dtype=np.float64).reshape(count, height, width, 3)
+    bl = raw.sum(axis=0)
+    if brightness != 0.0:
+        bl = bl + 255.0 * brightness
+    if modulate != 1.0:
+        bl = bl * modulate
+    bl = np.maximum(bl, 0.0)
+    maximum = bl.max(axis=2, keepdims=True)
+    bl = np.where(maximum > 255.0, bl * (255.0 / np.maximum(maximum, 1.0)), bl)
+    return bl / 255.0
 
 
 def liquid_uv(points, texinfo, width=64, height=64):
@@ -194,7 +423,10 @@ def check_camera(bsp, cam, yaw, pitch, fov=95, W=960, H=540, near=2):
             if model_index in bsp.hidden_models:
                 continue
             contents = bsp.contents_at(camera, model_index)
-            if contents in (-2, -6):
+            if getattr(bsp, 'is_q2', False):
+                if contents & Q2_CONTENTS_SOLID:
+                    issues.append(f'camera inside solid (model *{model_index}, eye {tuple(cam)})')
+            elif contents in (-2, -6):
                 contents_name = 'solid' if contents == -2 else 'sky'
                 issues.append(f'camera inside {contents_name} (model *{model_index}, eye {tuple(cam)})')
     forward, right, up = camera_basis(yaw, pitch)
@@ -231,16 +463,22 @@ def report_camera(issues, label, strict=False):
 
 
 def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
-           lightmode=1, modulate=1, near=2, camera_check='warn', return_meta=False):
+           lightmode=1, modulate=1, near=2, preset=None, intensity=None,
+           camera_check='warn', return_meta=False):
     validate_camera(cam, yaw, pitch, fov, W, H, near)
-    if not np.isfinite([gamma, contrast, modulate]).all() or gamma <= 0 or contrast <= 0 or not 0.5 <= modulate <= 3:
-        raise ValueError('require positive finite gamma/contrast and 0.5 <= modulate <= 3')
+    _, preset_cfg = resolve_render_preset(bsp, preset)
+    eff_intensity = preset_cfg['intensity'] if intensity is None else intensity
+    if (not np.isfinite([gamma, contrast, modulate, eff_intensity]).all()
+            or gamma <= 0 or contrast <= 0 or not 0.5 <= modulate <= 3 or eff_intensity <= 0):
+        raise ValueError('require positive finite gamma/contrast/intensity and 0.5 <= modulate <= 3')
     if camera_check not in ('warn', 'error', 'off'):
         raise ValueError('camera_check must be warn, error, or off')
     if camera_check != 'off':
         report_camera(check_camera(bsp, cam, yaw, pitch, fov, W, H, near), str(bsp.path), camera_check == 'error')
-    samples = light_samples(bsp, lightmode)
-    palette = np.floor(np.minimum(PAL * (4 / 3 if lightmode else 1), 255))
+    is_q2 = getattr(bsp, 'is_q2', False)
+    lm_mode = preset_cfg['lightmap_mode']
+    samples = None if is_q2 else light_samples(bsp, lightmode)
+    palette = None if is_q2 else np.floor(np.minimum(PAL * (4 / 3 if lightmode else 1), 255))
     fwd, right, up = camera_basis(yaw, pitch)
     f = (W / 2) / math.tan(math.radians(fov) / 2)
     cam = np.array(cam, np.float64)
@@ -295,7 +533,6 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
         # inside test for convex polygon (either winding)
         X = px[y0:y1, x0:x1]
         Y = py[y0:y1, x0:x1]
-        sgn = None
         inside = np.ones(X.shape, bool)
         m = len(sx)
         area = sum(sx[i] * syy[(i + 1) % m] - sx[(i + 1) % m] * syy[i] for i in range(m))
@@ -318,45 +555,88 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
         S = P @ sv + vs[3]
         T = P @ tv + vs[7]
         name, tex = bsp.tex[vs[8]] or ('missing', None)
-        liquid = name.startswith('*')
-        sky = name.lower().startswith('sky')
-        if tex is None:
-            col = np.full(S.shape + (3,), 128.0)
-            idxs = np.zeros(S.shape, np.uint8)
+        if is_q2:
+            flags = vs[9]
+            sky = bool(flags & Q2_SURF_SKY)
+            liquid = bool(flags & Q2_SURF_WARP)
+            no_lightmap = bool(flags & Q2_SURF_NOLM_MASK)
+            if tex is None:
+                if sky:
+                    r_len = np.linalg.norm(R, axis=2, keepdims=True)
+                    rz = np.clip(R[..., 2:3] / np.maximum(r_len, 1e-9), 0.0, 1.0)
+                    col = Q2_SKY_HORIZON * (1.0 - rz) + Q2_SKY_ZENITH * rz
+                else:
+                    col = np.full(S.shape + (3,), 128.0)
+            else:
+                h, w = tex.shape[:2]
+                col = tex[np.floor(T).astype(int) % h, np.floor(S).astype(int) % w].astype(np.float64)
+                if lm_mode == 'ezquake' and not sky and not no_lightmap and lightmode:
+                    col = np.floor(np.minimum(col * (4 / 3), 255))
+            if sky or no_lightmap:
+                shade = np.ones(S.shape + (3,))
+                surface_intensity = 1.0
+            elif lofs >= 0 and s0 != 255:
+                ms, mt_, lw, lh = face_lightmap_extents(poly, vs)
+                if lm_mode == 'ezquake':
+                    count = next((index for index, style in enumerate((s0, s1, s2, s3)) if style == 255), 4)
+                    nbytes = count * lw * lh * 3
+                    if lofs < 0 or lofs + nbytes > len(bsp.light):
+                        raise ValueError(f'lightmap bytes {lofs}:{lofs + nbytes} exceed lighting lump ({len(bsp.light)})')
+                    face_samples = np.asarray(bsp.light[lofs:lofs + nbytes], dtype=np.float64).reshape(-1, 3)
+                    lm = build_lightmap(face_samples, 0, lw, lh, (s0, s1, s2, s3), lightmode, modulate)
+                else:
+                    lm = build_q2_lightmap(bsp.light, lofs, lw, lh, (s0, s1, s2, s3), modulate=modulate)
+                u = np.clip(S / 16 - ms, 0, lw - 1)
+                v = np.clip(T / 16 - mt_, 0, lh - 1)
+                u0, v0 = np.floor(u).astype(int), np.floor(v).astype(int)
+                u1, v1 = np.minimum(u0 + 1, lw - 1), np.minimum(v0 + 1, lh - 1)
+                fu, fv = (u - u0)[..., None], (v - v0)[..., None]
+                shade = (lm[v0, u0] * (1 - fu) * (1 - fv) + lm[v0, u1] * fu * (1 - fv) +
+                         lm[v1, u0] * (1 - fu) * fv + lm[v1, u1] * fu * fv)
+                surface_intensity = eff_intensity
+            else:
+                shade = np.full(S.shape + (3,), 1.0 if not len(bsp.light) else 0.0)
+                surface_intensity = 1.0
+            out = np.clip(col * shade * surface_intensity, 0, 255)
+            idxs = None
         else:
-            h, w = tex.shape
-            texture_s, texture_t = liquid_uv(P, vs, w, h) if liquid else (S, T)
-            idxs = tex[np.floor(texture_t).astype(int) % h, np.floor(texture_s).astype(int) % w]
-            col = PAL[idxs] if liquid or sky else palette[idxs]
-        if sky:
-            shade = np.ones(S.shape + (3,))
-        elif lofs >= 0 and s0 != 255:
-            ps = poly @ sv + vs[3]
-            pt = poly @ tv + vs[7]
-            ms, mt_ = math.floor(ps.min() / 16), math.floor(pt.min() / 16)
-            lw = math.ceil(ps.max() / 16) - ms + 1
-            lh = math.ceil(pt.max() / 16) - mt_ + 1
-            lm = build_lightmap(samples, lofs, lw, lh, (s0, s1, s2, s3), lightmode, modulate)
-            u = np.clip(S / 16 - ms, 0, lw - 1)
-            v = np.clip(T / 16 - mt_, 0, lh - 1)
-            u0, v0 = np.floor(u).astype(int), np.floor(v).astype(int)
-            u1, v1 = np.minimum(u0 + 1, lw - 1), np.minimum(v0 + 1, lh - 1)
-            fu, fv = (u - u0)[..., None], (v - v0)[..., None]
-            l = (lm[v0, u0] * (1 - fu) * (1 - fv) + lm[v0, u1] * fu * (1 - fv) +
-                 lm[v1, u0] * (1 - fu) * fv + lm[v1, u1] * fu * fv)
-            shade = l
-        else:
-            shade = np.full(S.shape + (3,), 1.0 if liquid or not len(bsp.light) else 0.0)
-        out = col * shade
-        if not liquid:
-            out = np.where((idxs >= 224)[..., None], PAL[idxs], out)
-        out = np.clip(out, 0, 255)
+            liquid = name.startswith('*')
+            sky = name.lower().startswith('sky')
+            if tex is None:
+                col = np.full(S.shape + (3,), 128.0)
+                idxs = np.zeros(S.shape, np.uint8)
+            else:
+                h, w = tex.shape
+                texture_s, texture_t = liquid_uv(P, vs, w, h) if liquid else (S, T)
+                idxs = tex[np.floor(texture_t).astype(int) % h, np.floor(texture_s).astype(int) % w]
+                col = PAL[idxs] if liquid or sky else palette[idxs]
+            if sky:
+                shade = np.ones(S.shape + (3,))
+                surface_intensity = 1.0
+            elif lofs >= 0 and s0 != 255:
+                ms, mt_, lw, lh = face_lightmap_extents(poly, vs)
+                lm = build_lightmap(samples, lofs, lw, lh, (s0, s1, s2, s3), lightmode, modulate)
+                u = np.clip(S / 16 - ms, 0, lw - 1)
+                v = np.clip(T / 16 - mt_, 0, lh - 1)
+                u0, v0 = np.floor(u).astype(int), np.floor(v).astype(int)
+                u1, v1 = np.minimum(u0 + 1, lw - 1), np.minimum(v0 + 1, lh - 1)
+                fu, fv = (u - u0)[..., None], (v - v0)[..., None]
+                shade = (lm[v0, u0] * (1 - fu) * (1 - fv) + lm[v0, u1] * fu * (1 - fv) +
+                         lm[v1, u0] * (1 - fu) * fv + lm[v1, u1] * fu * fv)
+                surface_intensity = 1.0 if (intensity is None and preset is None) else eff_intensity
+            else:
+                shade = np.full(S.shape + (3,), 1.0 if liquid or not len(bsp.light) else 0.0)
+                surface_intensity = 1.0
+            out = col * shade * surface_intensity
+            if not liquid:
+                out = np.where((idxs >= 224)[..., None], PAL[idxs], out)
+            out = np.clip(out, 0, 255)
         sub = img[y0:y1, x0:x1]
         sub[ok] = out[ok]
         zb[ok] = t[ok]
         if return_meta:
             shade_lum = (shade[..., 0] * 0.299 + shade[..., 1] * 0.587 + shade[..., 2] * 0.114) * 255.0
-            if not liquid:
+            if idxs is not None and not liquid:
                 shade_lum = np.where(idxs >= 224, 255.0, shade_lum)
             lightmap_lum[y0:y1, x0:x1][ok] = shade_lum[ok]
             floor_mask[y0:y1, x0:x1][ok] = (not sky) and (not liquid) and (n[2] >= 0.7)
@@ -577,17 +857,29 @@ def format_brightness_summary(stats):
 
 
 def add_render_arguments(parser):
-    parser.add_argument('--gamma', type=float, default=1, help='ezQuake gl_gamma exponent (default: 1)')
+    preset_choices = tuple(sorted((*RENDER_PRESETS, *RENDER_PRESET_ALIASES)))
+    parser.add_argument('--preset', choices=preset_choices, default=None,
+                        help='client lighting preset (default: auto; q2pro/q2 matches Q2PRO defaults, ezquake/q1 matches ezQuake)')
+    parser.add_argument('--gamma', type=float, default=1, help='ezQuake gl_gamma / Q2PRO vid_gamma exponent (default: 1)')
     parser.add_argument('--contrast', type=float, default=1, help='contrast before gamma (default: 1)')
     parser.add_argument('--lightmode', type=int, choices=(0, 1, 2), default=1, help='ezQuake gl_lightmode; 1 and 2 are equivalent')
-    parser.add_argument('--modulate', type=float, default=1, help='ezQuake gl_modulate, 0.5 to 3')
+    parser.add_argument('--modulate', type=float, default=1, help='gl_modulate, 0.5 to 3 (default: 1)')
+    parser.add_argument('--intensity', type=float, default=None,
+                        help='Q2PRO surface intensity multiplier (default: 2 in q2pro preset, 1 in ezquake)')
     parser.add_argument('--near', type=float, default=2, help='near clipping distance in world units')
-    parser.add_argument('--no-lit', action='store_true', help='ignore companion RGB lighting')
+    parser.add_argument('--texdir', action='append', default=None,
+                        help='extra texture search directory for Q2 PNGs (repeatable)')
+    parser.add_argument('--no-lit', action='store_true', help='ignore companion RGB lighting (Q1 .lit)')
     parser.add_argument('--strict-cameras', action='store_true', help='fail instead of saving an unsafe camera')
 
 
 def render_options(args):
-    return {name: getattr(args, name) for name in ('gamma', 'contrast', 'lightmode', 'modulate', 'near')}
+    opts = {name: getattr(args, name) for name in ('gamma', 'contrast', 'lightmode', 'modulate', 'near')}
+    if getattr(args, 'preset', None) is not None:
+        opts['preset'] = args.preset
+    if getattr(args, 'intensity', None) is not None:
+        opts['intensity'] = args.intensity
+    return opts
 
 
 def main(argv=None):
@@ -602,16 +894,25 @@ def main(argv=None):
     add_render_arguments(parser)
     args = parser.parse_args(argv)
     try:
-        bsp = BSP(args.bsp, use_lit=not args.no_lit)
+        out_dir = Path(args.out).parent
+        bsp = BSP(args.bsp, use_lit=not args.no_lit, tex_dirs=args.texdir, fallback_tex_dirs=[out_dir])
+        opts = render_options(args)
         image, meta = render(bsp, (args.x, args.y, args.z), args.yaw, args.pitch, args.fov, args.width, args.height,
                              camera_check='error' if args.strict_cameras else 'warn', return_meta=True,
-                             **render_options(args))
+                             **opts)
         image.save(args.out)
         stats = brightness_stats(image, **meta)
     except (OSError, ValueError) as error:
         parser.exit(2, f'{error}\n')
-    print(f'{args.out}: {bsp.lighting}; gamma={args.gamma:g}, contrast={args.contrast:g}, '
-          f'lightmode={args.lightmode}; {format_brightness_summary(stats)}')
+    if bsp.is_q2:
+        preset_name, preset_cfg = resolve_render_preset(bsp, args.preset)
+        eff_intensity = preset_cfg['intensity'] if args.intensity is None else args.intensity
+        print(f'{args.out}: {bsp.lighting}; preset={preset_name}, gamma={args.gamma:g}, '
+              f'contrast={args.contrast:g}, modulate={args.modulate:g}, intensity={eff_intensity:g}; '
+              f'{format_brightness_summary(stats)}')
+    else:
+        print(f'{args.out}: {bsp.lighting}; gamma={args.gamma:g}, contrast={args.contrast:g}, '
+              f'lightmode={args.lightmode}; {format_brightness_summary(stats)}')
 
 
 if __name__ == '__main__':

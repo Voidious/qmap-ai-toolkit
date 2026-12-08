@@ -209,7 +209,7 @@ surrounding file and keep diffs clean and scoped.
 | `contact.py` | Clan Arena pacing proxy comparing spawn spread against a reference map. |
 | `itemprofile.py`, `ITEMS.md` | BSP29 pickup inventory, directed RL/LG/armor/MH route matrices and walk-time / major-resource transit & 1000u sound-range diagnostics (with `func_plat` lifts, water swim edges, and optional `--rj` shortcut deltas & RJ-only perch resolution), trio diagnostics, and non-destructive `--move` evaluation. |
 | `itemcheck.py` | Offline verification of generated pickup coordinates against a captured MVDSV `edicts` dump. |
-| `render.py`, `view_sheet.py`, `RENDERING.md` | BSP29/BSP2/BSP2rmq previews with companion RGB lightmaps, ezQuake lighting controls, camera checks, luminance contrast / floor-shadow diagnostics, and shared-camera before/after sheets. |
+| `render.py`, `view_sheet.py`, `RENDERING.md` | BSP29/BSP2/BSP2rmq (companion `.lit` RGB) and Quake 2 BSP38 (`IBSP:38`/`QBSP:38`, in-BSP RGB lightmaps, PNG textures, `SURF_SKY`) previews with ezQuake and `--preset q2pro` Q2PRO lighting controls, camera checks, luminance contrast / floor-shadow diagnostics, and shared-camera before/after sheets. |
 | `section.py`, `iso.py` | Vertical slice diagrams and multi-height isometric cutaways from generator JSON. |
 | `makewad.py` | Packs palette-quantized PNGs (including `_fbr` fullbrights) into a Quake WAD2 using `quake_palette.lmp`. |
 | `fsq.py` | 3x3-tiled serpentine Floyd-Steinberg error-diffusion quantizer over Quake palette subsets. |
@@ -253,9 +253,7 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 - `tests/test_texcheck.py` -- texture transforms, course/seam/portal phase (including anti-parallel
   back-to-back face exclusion), WAD/source parsing, `makewad.py` Pillow 14 deprecation silence,
   sky overlap, dark compiled floors/player clearance, CLI contracts, and template anchor consistency.
-- `tests/test_render.py` -- synthetic BSP29/.lit parsing, RGB normalization and lightmap
-  response, liquid UVs, fullbrights, camera solidity/near-plane intersections, lightmap contrast /
-  floor-shadow diagnostics & `render_refs.json` classic-envelope parity, and paired sheets.
+- `tests/test_render.py` -- synthetic BSP29/.lit and BSP38 (`IBSP:38`/`QBSP:38`) RGB lightmap & PNG texture parsing, decoded luxel colour assertions, up to 4 light styles, `SURF_SKY`/`SURF_NODRAW`/`SURF_WARP` handling, ezQuake and `--preset q2pro` response, liquid UVs, fullbrights, Q1/Q2 camera solidity/near-plane checks, lightmap contrast / floor-shadow diagnostics & `render_refs.json` classic-envelope parity, and Q1/Q2 before/after sheets.
 - `tests/test_checks.py` -- `check.py` (prism separation, item-vs-prism footprint clearance,
   blind pockets, floating structural solids, blocked stairs, liquid handling & misnamed lava/slime
   warnings, `pick_spawns*.py` dry-floor filtering, `exec()` globals compatibility,
