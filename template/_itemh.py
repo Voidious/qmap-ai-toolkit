@@ -26,6 +26,10 @@ def item(cls, x, y, z, flags=0, sym=True, target=None, targetname=None, killtarg
          not_dm=False, skills=None):
     total_flags = _skill_spawnflags(flags, not_easy=not_easy, not_normal=not_normal,
                                     not_hard=not_hard, not_dm=not_dm, skills=skills)
+    if cls == 'item_sigil' and (total_flags & 15) not in (1, 2, 4, 8):
+        raise ValueError(
+            f'item_sigil requires exactly one episode spawnflag (1=E1, 2=E2, 4=E3, 8=E4), got flags={flags!r}'
+        )
     meta = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
                         delay=delay, message=message)
     lab = SHORT[cls]

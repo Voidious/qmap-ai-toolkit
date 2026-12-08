@@ -279,6 +279,15 @@ item('item_health', 0, 128, 0, flags=2, sym=False, not_hard=True)
             self.assertEqual(report['runtime_pickups'], 5)
             self.assertTrue(report['all_intended_floors'])
 
+        # item_sigil requires exactly one episode bit (1/2/4/8); 0 or skill-only triggers QuakeC objerror/missing model
+        ns_sig = _load_sp_template(layout_src="carve((-256,-256,256,256),0,256,'r',sym=False)")
+        with self.assertRaises(ValueError):
+            ns_sig['item']('item_sigil', 0, 0, 0, sym=False)
+        with self.assertRaises(ValueError):
+            ns_sig['item']('item_sigil', 0, 0, 0, not_easy=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_sig['item']('item_sigil', 0, 0, 0, flags=3, sym=False)
+
     def test_locked_doors_wiring_and_standalone_button(self):
         layout = """
 carve((-512, -256, 512, 256), 0, 256, 'room', sym=False)
