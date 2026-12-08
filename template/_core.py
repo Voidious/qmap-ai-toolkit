@@ -1069,7 +1069,8 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
     along horizontal `angle` (0/90/180/270) by t_length (speed is hard-coded to 50 in vanilla
     QuakeC). Opens only when shot or triggered (touch only displays `message` via secret_touch).
     Untargeted doors are always shootable; setting `targetname` disables shooting unless
-    yes_shoot=True (flag 16). Vanilla QuakeC ignores no_shoot (flag 8) on untargeted doors.
+    yes_shoot=True (flag 16). no_shoot (flag 8) is decorative in vanilla QuakeC (ignored on
+    untargeted doors, redundant on targeted doors without yes_shoot), retained for id-era parity.
     Spawnflags: open_once (1), first_left (2), first_down (4), no_shoot (8), yes_shoot (16)."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
