@@ -1157,13 +1157,13 @@ spawn(128, -128, 0, 180, 's2', sym=False)
         )
         self.assertEqual(int(custom_head.standing_height), 72)
 
-        # 2) _neighbours_walk head_h: 16u step with 72u headroom on both sides (all cells stay in nodes for head_h=72,
-        # so only _neighbours_walk's step-up ceiling check distinguishes standing_height=56 vs 72)
+        # 2) _neighbours_walk head_h: 16u step with 80u headroom on both sides (all cells stay in nodes for head_h=72,
+        # step-up leaves 64u clearance for standing_height=56 (>56u for Q2) while blocking standing_height=72 (88 > 80))
         cols_head = [[[[bot, top, None]] for _ in range(ny)] for _ in range(nx)]
         theme_head = [[None] * ny for _ in range(nx)]
         for i in range((-256 - xmin) // c, (256 - xmin) // c):
             x = xmin + i * c
-            fz, cz = (0, 72) if x < 0 else (16, 88)
+            fz, cz = (0, 80) if x < 0 else (16, 96)
             for j in range((-128 - ymin) // c, (128 - ymin) // c):
                 cols_head[i][j] = [[bot, fz, None], [cz, top, None]]
                 theme_head[i][j] = 'room'
