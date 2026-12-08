@@ -857,10 +857,25 @@ def check_mechanics(d):
         lower, upper = mover['z0'], mover['z1']
         dx, dy, dz = mover['delta']
         name = f"{mover['classname']} #{index}"
-        swept = (min(bounds[0], bounds[0] + dx), min(bounds[1], bounds[1] + dy),
-                 max(bounds[2], bounds[2] + dx), max(bounds[3], bounds[3] + dy))
-        bottom, top = min(lower, lower + dz), max(upper, upper + dz)
-        sweeps.append((name, swept, bottom, top))
+        if mover['classname'] == 'func_door_secret' and 'delta1' in mover and 'delta2' in mover:
+            d1x, d1y, d1z = mover['delta1']
+            d2x, d2y, d2z = mover['delta2']
+            mid = (bounds[0] + d1x, bounds[1] + d1y, bounds[2] + d1x, bounds[3] + d1y)
+            mlo, mhi = lower + d1z, upper + d1z
+            legs = [
+                ((min(bounds[0], mid[0]), min(bounds[1], mid[1]), max(bounds[2], mid[2]), max(bounds[3], mid[3])),
+                 min(lower, mlo), max(upper, mhi)),
+                ((min(mid[0], mid[0] + d2x), min(mid[1], mid[1] + d2y),
+                  max(mid[2], mid[2] + d2x), max(mid[3], mid[3] + d2y)),
+                 min(mlo, mlo + d2z), max(mhi, mhi + d2z)),
+            ]
+        else:
+            swept = (min(bounds[0], bounds[0] + dx), min(bounds[1], bounds[1] + dy),
+                     max(bounds[2], bounds[2] + dx), max(bounds[3], bounds[3] + dy))
+            bottom, top = min(lower, lower + dz), max(upper, upper + dz)
+            legs = [(swept, bottom, top)]
+        for leg_rect, leg_bot, leg_top in legs:
+            sweeps.append((index, name, leg_rect, leg_bot, leg_top))
         if mover['classname'] == 'func_button':
             angle = math.radians(mover['keys']['angle'])
             normal = (round(math.cos(angle)), round(math.sin(angle)))
@@ -880,25 +895,33 @@ def check_mechanics(d):
             if not any(stance(horizontal, vertical, floor) for floor in candidates):
                 findings.append(f'{name}: no clear standing activation space in front of button')
             continue
-        if mover['classname'] == 'func_door':
+        if mover['classname'] in ('func_door', 'func_door_secret'):
             if not clear(bounds, lower, upper):
                 findings.append(f'{name}: closed brush intersects grid/architectural solid or leaves map bounds')
-            if not (xmin <= swept[0] < swept[2] <= xmin + nx * cell and
-                    ymin <= swept[1] < swept[3] <= ymin + ny * cell and d['BOT'] <= bottom < top <= d['TOP']):
+            if any(not (xmin <= lr[0] < lr[2] <= xmin + nx * cell and
+                        ymin <= lr[1] < lr[3] <= ymin + ny * cell and d['BOT'] <= lb < lt <= d['TOP'])
+                   for lr, lb, lt in legs):
                 findings.append(f'{name}: swept brush leaves map bounds')
-        elif not clear(swept, bottom, top):
+        elif any(not clear(lr, lb, lt) for lr, lb, lt in legs):
             findings.append(f'{name}: swept brush intersects grid/architectural solid or leaves map bounds; carve its pit/storage pocket')
         if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD):
             findings.append(f'{name}: rider shaft lacks 56-unit headroom through full lift travel')
         if mover['classname'] == 'func_door':
             if (dz and abs(dz) < HEAD) or (not dz and max(abs(dx), abs(dy)) < 32):
                 findings.append(f'{name}: open door leaves less than player-sized passage clearance')
+        elif mover['classname'] == 'func_door_secret':
+            if max(abs(dx), abs(dy)) < 32 and abs(dz) < HEAD:
+                findings.append(f'{name}: open door leaves less than player-sized passage clearance')
+    seen_overlaps = set()
     for first, second in itertools.combinations(sweeps, 2):
-        name_a, bounds_a, lower_a, upper_a = first
-        name_b, bounds_b, lower_b, upper_b = second
+        idx_a, name_a, bounds_a, lower_a, upper_a = first
+        idx_b, name_b, bounds_b, lower_b, upper_b = second
+        if idx_a == idx_b or (idx_a, idx_b) in seen_overlaps:
+            continue
         if (bounds_a[0] < bounds_b[2] and bounds_a[2] > bounds_b[0] and
                 bounds_a[1] < bounds_b[3] and bounds_a[3] > bounds_b[1] and
                 lower_a < upper_b and upper_a > lower_b):
+            seen_overlaps.add((idx_a, idx_b))
             findings.append(f'{name_a} / {name_b}: swept mover volumes overlap')
     for fixture in d.get('tele_fixtures', []):
         index = fixture['index']

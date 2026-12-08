@@ -12,6 +12,11 @@
 #   pyramid(block_rect, h, sides, z0=0)    steps down several sides; corners wrap
 #   lamp(x, y, ceiling, value) / room_lamps(rect, ceiling, step, value)
 #   spawn(x, y, floor, angle, label) / team_spawn(x, y, floor, angle, team)
+#   player_start(x, y, floor, angle) / coop_spawn(x, y, floor, angle)     SP / coop spawns (WORLDTYPE = 0|1|2)
+#   monster(cls, x, y, floor, angle, ambush=False, not_easy=..., skills=...)  Quake 1 monsters
+#   key('silver'|'gold', x, y, floor, ...) / door(..., key='silver'|'gold', target=..., targetname=...)
+#   button(rect, z0, z1, angle, target, ...) / secret_door(rect, z0, z1, angle, ...)
+#   trigger_once / trigger_multiple / trigger_relay / trigger_counter / trigger_secret / trigger_hurt / trigger_changelevel
 #   perch(rect, z) / teleporter(...) / jumppad(...) / liquid(...) / panel(...) / inlay(...) / oculus(...)
 #   strip_ramp(...) / strip_ramp_pos(...)  light strips that follow stairs (see GUIDE section 6)
 #   ramp(rect, axis, z0, z1, rev=False, tex=None)  true slope; walls beside it get sloped bands

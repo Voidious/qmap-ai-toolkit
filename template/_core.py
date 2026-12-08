@@ -18,7 +18,8 @@ import sys
 # =========================================================================
 NAME = 'mymap_b1'                 # every build gets a new name: QW clients cache maps by name
 TITLE = 'My Map (beta 1)'         # worldspawn message
-MODE = 'arena'                    # 'arena' (DM/CA/CTF/duel) | 'race' (directed start->finish course)
+MODE = 'arena'                    # 'arena' (DM/CA/CTF/duel) | 'race' (directed start->finish course) | 'sp' (single-player; build.sh uses arena checks until SP verification lands)
+WORLDTYPE = 2                     # worldspawn worldtype: 0 medieval | 1 runic | 2 base (controls key models/sounds)
 RACE_ROUTE_FORMAT = 'bsp'         # 'bsp' (in-BSP entities only) | 'route' (<NAME>.route only, preserves start pitch)
                                   # | 'both' (emit both; never install both on the same KTX server)
 SYM = 'none'                      # 'none'   - asymmetric (write everything; ca_lyceum)
@@ -471,6 +472,230 @@ def spawn(x, y, z, angle, label='', sym=True):
         spawns.append((*sym_pt(x, y), z, sym_ang(angle), label + "'"))
 
 
+PLAYER_START = None    # optional explicit (x, y, floor_z, angle) for info_player_start
+coop_spawns = []       # (x, y, floor_z, angle) for info_player_coop
+
+
+def player_start(x, y, z, angle=0):
+    """Explicit info_player_start at (x, y) standing on floor z, facing angle (single-player / coop P1).
+    Overrides _out.py's fallback to spawns[0]. May only be called once per map."""
+    global PLAYER_START
+    if PLAYER_START is not None:
+        raise ValueError('player_start() already set; a Quake map has one info_player_start')
+    if not all(math.isfinite(v) for v in (x, y, z, angle)):
+        raise ValueError(f'player_start coordinates and angle must be finite: {(x, y, z, angle)!r}')
+    PLAYER_START = (x, y, z, angle)
+
+
+def coop_spawn(x, y, z, angle=0, sym=False):
+    """info_player_coop at (x, y) standing on floor z, facing angle (players 2-4 in Quake coop)."""
+    if not all(math.isfinite(v) for v in (x, y, z, angle)):
+        raise ValueError(f'coop_spawn coordinates and angle must be finite: {(x, y, z, angle)!r}')
+    coop_spawns.append((x, y, z, angle))
+    if symmetric(sym):
+        coop_spawns.append((*sym_pt(x, y), z, sym_ang(angle)))
+
+
+# --- Quake 1 SP entity spawnflags & wiring helpers ----------------------------------------
+SPAWNFLAG_AMBUSH = 1
+SPAWNFLAG_ZOMBIE_AMBUSH = 2
+SPAWNFLAG_NOT_EASY = 256
+SPAWNFLAG_NOT_NORMAL = 512
+SPAWNFLAG_NOT_HARD = 1024
+SPAWNFLAG_NOT_DM = 2048
+
+DOOR_START_OPEN = 1
+DOOR_DONT_LINK = 4
+DOOR_GOLD_KEY = 8
+DOOR_SILVER_KEY = 16
+DOOR_TOGGLE = 32
+
+SECRET_OPEN_ONCE = 1
+SECRET_1ST_LEFT = 2
+SECRET_1ST_DOWN = 4
+SECRET_NO_SHOOT = 8
+SECRET_YES_SHOOT = 16
+
+PLAT_LOW_TRIGGER = 1
+TELE_PLAYER_ONLY = 1
+TELE_SILENT = 2
+TRIGGER_NOTOUCH = 1
+TRIGGER_NOMESSAGE = 1
+CHANGELEVEL_NO_INTERMISSION = 1
+
+_SKILL_ALIAS = {'easy': 'easy', 'normal': 'normal', 'medium': 'normal', 'hard': 'hard'}
+_DOOR_KEY_FLAGS = {
+    'silver': DOOR_SILVER_KEY, 'key1': DOOR_SILVER_KEY, 'item_key1': DOOR_SILVER_KEY, 1: DOOR_SILVER_KEY,
+    'gold': DOOR_GOLD_KEY, 'key2': DOOR_GOLD_KEY, 'item_key2': DOOR_GOLD_KEY, 2: DOOR_GOLD_KEY,
+}
+_KEY_KIND_MAP = {
+    'silver': ('item_key1', 'SKEY'), 'key1': ('item_key1', 'SKEY'), 'item_key1': ('item_key1', 'SKEY'), 1: ('item_key1', 'SKEY'),
+    'gold': ('item_key2', 'GKEY'), 'key2': ('item_key2', 'GKEY'), 'item_key2': ('item_key2', 'GKEY'), 2: ('item_key2', 'GKEY'),
+}
+
+
+def _num_val(v):
+    if isinstance(v, bool):
+        raise ValueError(f'expected number, got bool {v!r}')
+    fv = float(v)
+    if not math.isfinite(fv):
+        raise ValueError(f'expected finite number, got {v!r}')
+    return int(fv) if fv.is_integer() else fv
+
+
+def _int_spawnflags(spawnflags=0):
+    if isinstance(spawnflags, bool) or not isinstance(spawnflags, int) or spawnflags < 0:
+        raise ValueError(f'spawnflags must be a non-negative integer, got {spawnflags!r}')
+    return spawnflags
+
+
+def _skill_spawnflags(spawnflags=0, *, not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None):
+    """Combine raw spawnflags with Quake 1 skill/DM exclusion bits (256/512/1024/2048)."""
+    flags = _int_spawnflags(spawnflags)
+    if skills is not None:
+        if not_easy or not_normal or not_hard:
+            raise ValueError('pass either skills= or not_easy/not_normal/not_hard, not both')
+        if isinstance(skills, str):
+            skills = (skills,)
+        norm = set()
+        for sk in skills:
+            k = sk.lower() if isinstance(sk, str) else None
+            if k not in _SKILL_ALIAS:
+                raise ValueError(f'unknown skill {sk!r}; expected easy, normal (or medium), hard')
+            norm.add(_SKILL_ALIAS[k])
+        if not norm:
+            raise ValueError('skills must be non-empty')
+        if 'easy' not in norm:
+            flags |= SPAWNFLAG_NOT_EASY
+        if 'normal' not in norm:
+            flags |= SPAWNFLAG_NOT_NORMAL
+        if 'hard' not in norm:
+            flags |= SPAWNFLAG_NOT_HARD
+    if not_easy:
+        flags |= SPAWNFLAG_NOT_EASY
+    if not_normal:
+        flags |= SPAWNFLAG_NOT_NORMAL
+    if not_hard:
+        flags |= SPAWNFLAG_NOT_HARD
+    if not_dm:
+        flags |= SPAWNFLAG_NOT_DM
+    return flags
+
+
+def _check_ent_str(val, field, *, allow_whitespace=True):
+    if not isinstance(val, str) or not val.strip():
+        raise ValueError(f'{field} must be a non-empty string, got {val!r}')
+    if any(ch in val for ch in ('"', '\n', '\r')):
+        raise ValueError(f'{field} cannot contain double quotes or newlines (breaks Quake .map entities): {val!r}')
+    if not allow_whitespace and any(ch.isspace() for ch in val):
+        raise ValueError(f'{field} cannot contain whitespace: {val!r}')
+    return val
+
+
+def _wiring_keys(*, target=None, targetname=None, killtarget=None, delay=None, message=None):
+    out = {}
+    if target is not None:
+        out['target'] = _check_ent_str(target, 'target', allow_whitespace=False)
+    if targetname is not None:
+        out['targetname'] = _check_ent_str(targetname, 'targetname', allow_whitespace=False)
+    if killtarget is not None:
+        out['killtarget'] = _check_ent_str(killtarget, 'killtarget', allow_whitespace=False)
+    if delay is not None:
+        d = _num_val(delay)
+        if d < 0:
+            raise ValueError(f'delay must be >= 0, got {delay!r}')
+        out['delay'] = d
+    if message is not None:
+        out['message'] = _check_ent_str(message, 'message', allow_whitespace=True)
+    return out
+
+
+items = []         # (classname, x, y, floor_z, spawnflags, label); also populated by _itemh.py
+ITEM_META = {}     # items list index -> optional wiring dict (do not reorder/filter `items` in place without remapping indices)
+MONSTERS = []      # list of dicts: classname, x, y, z, angle, hull, spawnflags, keys
+TRIGGERS = []      # list of dicts: classname, keys, plus rect/z0/z1 (brush) or origin (point)
+
+# Vanilla Quake 1 (id1) monster catalog: classname -> (hull, mins, maxs, move_type)
+MONSTER_DEFS = {
+    'monster_army':        (1, (-16, -16, -24), (16, 16, 40), 'walk'),
+    'monster_dog':         (2, (-32, -32, -24), (32, 32, 40), 'walk'),
+    'monster_ogre':        (2, (-32, -32, -24), (32, 32, 64), 'walk'),
+    'monster_knight':      (1, (-16, -16, -24), (16, 16, 40), 'walk'),
+    'monster_hell_knight': (1, (-16, -16, -24), (16, 16, 40), 'walk'),
+    'monster_enforcer':    (1, (-16, -16, -24), (16, 16, 40), 'walk'),
+    'monster_demon1':      (2, (-32, -32, -24), (32, 32, 64), 'walk'),
+    'monster_wizard':      (1, (-16, -16, -24), (16, 16, 40), 'fly'),
+    'monster_zombie':      (1, (-16, -16, -24), (16, 16, 40), 'walk'),
+    'monster_tarbaby':     (1, (-16, -16, -24), (16, 16, 40), 'walk'),
+    'monster_shalrath':    (2, (-32, -32, -24), (32, 32, 64), 'walk'),
+    'monster_shambler':    (2, (-32, -32, -24), (32, 32, 64), 'walk'),
+    'monster_fish':        (1, (-16, -16, -24), (16, 16, 24), 'swim'),
+    'monster_boss':        (2, (-128, -128, -24), (128, 128, 256), 'boss'),
+    'monster_oldone':      (2, (-160, -128, -24), (160, 128, 256), 'boss'),
+}
+
+
+def monster(cls, x, y, z, angle=0, ambush=False, spawnflags=0,
+            not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None,
+            target=None, targetname=None, killtarget=None, delay=None, message=None,
+            crucified=False, sym=False):
+    """Place a vanilla Quake 1 monster at (x, y) with bbox bottom on floor z (origin at z + 24).
+    ambush=True prevents waking on nearby gunfire: sets spawnflag 1 for most monsters, or
+    spawnflag 2 for monster_zombie (where bit 1 is SPAWN_CRUCIFIED; ai.qc checks spawnflags & 3).
+    Pass crucified=True for a crucified monster_zombie (mutually exclusive with ambush=True).
+    Skill spawnflags: 256 (not_easy), 512 (not_normal), 1024 (not_hard), 2048 (not_dm),
+    or skills=('normal','hard')."""
+    if cls not in MONSTER_DEFS:
+        raise ValueError(f'unknown Quake 1 monster {cls!r}; expected one of {sorted(MONSTER_DEFS)}')
+    if not all(math.isfinite(v) for v in (x, y, z, angle)):
+        raise ValueError(f'monster coordinates and angle must be finite: {(x, y, z, angle)!r}')
+    flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
+                              not_hard=not_hard, not_dm=not_dm, skills=skills)
+    if ambush and crucified:
+        raise ValueError('monster_zombie cannot be both crucified and ambush')
+    if ambush:
+        flags |= SPAWNFLAG_ZOMBIE_AMBUSH if cls == 'monster_zombie' else SPAWNFLAG_AMBUSH
+    if crucified:
+        if cls != 'monster_zombie':
+            raise ValueError(f'crucified=True is only valid on monster_zombie, got {cls!r}')
+        flags |= 1
+    keys = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
+                        delay=delay, message=message)
+    hull = MONSTER_DEFS[cls][0]
+    MONSTERS.append(dict(classname=cls, x=x, y=y, z=z, angle=angle, hull=hull, spawnflags=flags, keys=dict(keys)))
+    if symmetric(sym):
+        sx, sy = sym_pt(x, y)
+        MONSTERS.append(dict(classname=cls, x=sx, y=sy, z=z, angle=sym_ang(angle), hull=hull,
+                             spawnflags=flags, keys=dict(keys)))
+
+
+def key(kind, x, y, z, sym=False, target=None, targetname=None, killtarget=None,
+        delay=None, message=None, spawnflags=0,
+        not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None):
+    """Place a Quake 1 Silver ('silver'/1/'item_key1') or Gold ('gold'/2/'item_key2') key on floor z.
+    Appearance and pickup sound follow WORLDTYPE (0 medieval, 1 runic, 2 base). Written at z + 32
+    so its [-16..16]x[-16..16]x[-24..32] bbox drops cleanly onto floor z. Usable in _layout.py or _items.py."""
+    norm_kind = kind.lower() if isinstance(kind, str) else kind
+    if isinstance(kind, bool) or norm_kind not in _KEY_KIND_MAP:
+        raise ValueError(f"key kind must be 'silver'/'gold' (or 1/2/'item_key1'/'item_key2'), got {kind!r}")
+    if not all(math.isfinite(v) for v in (x, y, z)):
+        raise ValueError(f'key coordinates must be finite: {(x, y, z)!r}')
+    cls, lab = _KEY_KIND_MAP[norm_kind]
+    flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
+                              not_hard=not_hard, not_dm=not_dm, skills=skills)
+    meta = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
+                        delay=delay, message=message)
+    idx = len(items)
+    items.append((cls, x, y, z, flags, lab))
+    if meta:
+        ITEM_META[idx] = dict(meta)
+    if symmetric(sym):
+        sidx = len(items)
+        items.append((cls, *sym_pt(x, y), z, flags, lab))
+        if meta:
+            ITEM_META[sidx] = dict(meta)
+
+
 
 
 liquids = []       # (rect, z0, z1, texture): lava etc., written as world brushes, not in the grid
@@ -485,21 +710,40 @@ def liquid(r, z0, z1, tex='*water_bk', sym=True):
         liquids.append((rr, z0, z1, tex))
 
 
-def teleporter(r, z, dx, dy, dz, ang, sym=True, height=None, race_flags=0):
+def teleporter(r, z, dx, dy, dz, ang, sym=True, height=None, race_flags=0,
+               targetname=None, spawnflags=0, player_only=False, silent=False):
     """trigger_teleport over pad rect r (top at z) to (dx, dy) on floor dz, facing ang.
     Optional height overrides the default 72u trigger brush height; race_flags sets KTX
-    race_flags (1=RACEFLAG_TOUCH_RACEFAIL, 2=RACEFLAG_TOUCH_RACEEND)."""
+    race_flags (1=RACEFLAG_TOUCH_RACEFAIL, 2=RACEFLAG_TOUCH_RACEEND); targetname makes
+    the teleporter inactive until triggered, then activates it for a 0.2s pulse (teleport_use,
+    not a permanent unlock -- ideal for SP monster closets); player_only=True sets spawnflag 1,
+    silent=True sets spawnflag 2."""
     if height is not None:
         assert math.isfinite(height) and height >= 16, height
+    tflags = _int_spawnflags(spawnflags)
+    if player_only:
+        tflags |= TELE_PLAYER_ONLY
+    if silent:
+        tflags |= TELE_SILENT
+    tname = _check_ent_str(targetname, 'targetname', allow_whitespace=False) if targetname is not None else None
+    meta = {}
+    if height is not None:
+        meta['height'] = height
+    if race_flags:
+        meta['race_flags'] = int(race_flags)
+    if tname is not None:
+        meta['targetname'] = tname
+    if tflags:
+        meta['spawnflags'] = tflags
     idx = len(teleports)
     teleports.append((r, z, dx, dy, dz, ang))
-    if height is not None or race_flags:
-        TELE_META[idx] = {k: v for k, v in (('height', height), ('race_flags', int(race_flags))) if v}
+    if meta:
+        TELE_META[idx] = dict(meta)
     if symmetric(sym):
         sidx = len(teleports)
         teleports.append((rot(r), z, *sym_pt(dx, dy), dz, sym_ang(ang)))
-        if height is not None or race_flags:
-            TELE_META[sidx] = {k: v for k, v in (('height', height), ('race_flags', int(race_flags))) if v}
+        if meta:
+            TELE_META[sidx] = dict(meta)
 
 
 def reset_zone(r, z, dx, dy, dz, ang, height=48, fail_run=False, sym=False):
@@ -660,57 +904,143 @@ def _mover_direction(angle):
     return (round(math.cos(math.radians(angle))), round(math.sin(math.radians(angle))), 0)
 
 
-def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', sym=True):
-    """Automatic func_plat, drawn raised, starting lowered; explicit height gives exact floor travel.
-    Carve its pit to z_low-thickness and shaft to at least z_high+64 first. Stock QW dwell is 3s."""
+def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', sym=True,
+         targetname=None, low_trigger=False, spawnflags=0):
+    """Automatic func_plat, drawn raised, starting lowered when untargeted; explicit height gives
+    exact floor travel. Carve its pit to z_low-thickness and shaft to at least z_high+64 first.
+    Stock QW dwell is 3s. With `targetname`, Quake starts the plat raised and disabled until
+    triggered, then lowers it (plats.qc:225-233); low_trigger=True sets PLAT_LOW_TRIGGER (1)."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     assert all(math.isfinite(value) for value in (z_low, z_high, thickness, speed)), 'finite platform dimensions/speed required'
     assert z_low < z_high and thickness >= 8 and speed > 0 and sounds in (1, 2), 'invalid platform settings'
     assert min(rect[2] - rect[0], rect[3] - rect[1]) >= 64, 'platform must be at least 64 wide'
+    pflags = _int_spawnflags(spawnflags) | (PLAT_LOW_TRIGGER if low_trigger else 0)
+    extra = _wiring_keys(targetname=targetname)
     for bounds in _both(rect, sym):
+        pkeys = dict(height=z_high - z_low, speed=speed, sounds=sounds, **extra)
+        if pflags:
+            pkeys['spawnflags'] = pflags
         MOVERS.append(dict(classname='func_plat', rect=bounds, z0=z_high - thickness, z1=z_high,
-                           delta=(0, 0, z_low - z_high), tex=tex,
-                           keys=dict(height=z_high - z_low, speed=speed, sounds=sounds)))
+                           delta=(0, 0, z_low - z_high), tex=tex, keys=pkeys))
         FIXTURE_EXCLUSIONS.append((bounds, z_low - thickness, z_high + 64))
 
 
-def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True):
+def _validate_button_spec(rect, z0, z1, angle, health=0, speed=40, wait=1, lip=4, sounds=2, tex='bk_wlamp'):
+    bounds = _mechanic_rect(rect, grid=1)
+    _solid_fixture_texture(tex)
+    direction = _mover_direction(angle)
+    assert angle >= 0, 'buttons must face horizontally'
+    assert all(math.isfinite(val) for val in (z0, z1, health, speed, wait, lip)), 'finite button settings required'
+    assert z1 > z0 and health >= 0 and speed > 0, 'invalid button settings'
+    assert (wait > 0 or wait == -1) and lip > 0 and sounds in range(4), 'invalid button settings'
+    size = (bounds[2] - bounds[0], bounds[3] - bounds[1], z1 - z0)
+    travel = sum(abs(component) * extent for component, extent in zip(direction, size)) - lip
+    assert travel > 0, 'button lip must be smaller than its travel dimension'
+    return bounds, travel
+
+
+def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sounds=2,
+           delay=None, message=None, targetname=None, killtarget=None, tex='bk_wlamp', sym=False):
+    """Standalone func_button firing `target` (a door, secret_door, plat, trigger_relay, trigger_counter, etc.).
+    Set health > 0 for a shootable switch; angle is the horizontal push direction (0/90/180/270)."""
+    target = _check_ent_str(target, 'target', allow_whitespace=False)
+    bounds, travel = _validate_button_spec(rect, z0, z1, angle, health=health, speed=speed,
+                                           wait=wait, lip=lip, sounds=sounds, tex=tex)
+    extra = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
+                         delay=delay, message=message)
+    copies = [(bounds, angle)]
+    if symmetric(sym):
+        copies.append((rot(bounds), sym_ang(angle)))
+    for b_rect, facing in copies:
+        direction = _mover_direction(facing)
+        keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds, **extra)
+        if health:
+            keys['health'] = health
+        MOVERS.append(dict(classname='func_button', rect=b_rect, z0=z0, z1=z1,
+                           delta=tuple(component * travel for component in direction),
+                           tex=tex, keys=keys))
+        FIXTURE_EXCLUSIONS.append((b_rect, z0 - 16, z1 + 16))
+
+
+def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True,
+         key=None, target=None, targetname=None, killtarget=None, delay=None, message=None,
+         health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0):
     """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
-    Carve its closed opening; it may retract into solid world. Copies get separate targets.
-    Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly."""
+    Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
+    Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
+    SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
+    health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     direction = _mover_direction(angle)
-    assert all(math.isfinite(value) for value in (z0, z1, speed, lip, wait)), 'finite door settings required'
+    assert all(math.isfinite(value) for value in (z0, z1, speed, lip, wait, health)), 'finite door settings required'
     assert z1 > z0 and speed > 0 and lip > 0 and (wait > 0 or wait == -1) and sounds in range(5), 'invalid door settings'
+    assert health >= 0, 'door health must be >= 0'
+    if dmg is not None:
+        dmg = _num_val(dmg)
+        assert dmg >= 0, 'door dmg must be >= 0'
+    flags = _int_spawnflags(spawnflags)
+    if start_open:
+        flags |= DOOR_START_OPEN
+    use_dont_link = bool(button) if dont_link is None else bool(dont_link)
+    if use_dont_link:
+        flags |= DOOR_DONT_LINK
+    if toggle:
+        flags |= DOOR_TOGGLE
+    if key is not None:
+        norm_key = key.lower() if isinstance(key, str) else key
+        if isinstance(key, bool) or norm_key not in _DOOR_KEY_FLAGS:
+            raise ValueError(f"door key must be 'silver'/'gold' (or 1/2/'item_key1'/'item_key2'), got {key!r}")
+        flags |= _DOOR_KEY_FLAGS[norm_key]
+    if (flags & (DOOR_SILVER_KEY | DOOR_GOLD_KEY)) == (DOOR_SILVER_KEY | DOOR_GOLD_KEY):
+        raise ValueError('func_door cannot require both Silver (16) and Gold (8) keys at once in Quake 1')
+    if flags & (DOOR_SILVER_KEY | DOOR_GOLD_KEY):
+        if button is not None:
+            raise ValueError('key-locked door() cannot also take button= (in Quake, targeted door_use bypasses key checks)')
+        if targetname is not None:
+            raise ValueError('key-locked door() cannot also take targetname= (in Quake, door_use bypasses key checks)')
+        if health > 0:
+            raise ValueError('key-locked door() cannot also take health > 0 (in Quake, door_killed/door_use bypasses key checks)')
+    wiring = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
+                          delay=delay, message=message)
     size = (rect[2] - rect[0], rect[3] - rect[1], z1 - z0)
     travel = sum(abs(component) * extent for component, extent in zip(direction, size)) - lip
     assert travel > 0, 'door lip must be smaller than its travel dimension'
     if button is not None:
-        assert set(button) <= {'rect', 'z0', 'z1', 'angle', 'health', 'speed', 'wait', 'lip', 'sounds', 'tex'}, 'unknown button setting'
-        _mechanic_rect(button['rect'], grid=1)
-        _solid_fixture_texture(button.get('tex', 'bk_wlamp'))
-        _mover_direction(button['angle'])
-        assert button['angle'] >= 0, 'buttons must face horizontally'
-        assert all(math.isfinite(button.get(key, default)) for key, default in
-                   (('z0', 0), ('z1', 0), ('health', 0), ('speed', 40), ('wait', 1), ('lip', 4))), 'finite button settings required'
-        assert button['z1'] > button['z0'] and button.get('health', 0) >= 0 and button.get('speed', 40) > 0, 'invalid button settings'
-        assert (button.get('wait', 1) > 0 or button.get('wait') == -1) and button.get('lip', 4) > 0 and button.get('sounds', 2) in range(4), 'invalid button settings'
-        bounds = button['rect']
-        size = (bounds[2] - bounds[0], bounds[3] - bounds[1], button['z1'] - button['z0'])
-        button_travel = sum(abs(component) * extent for component, extent in zip(_mover_direction(button['angle']), size)) - button.get('lip', 4)
-        assert button_travel > 0, 'button lip must be smaller than its travel dimension'
-    copies = [(rect, angle, button)]
+        allowed_btn = {'rect', 'z0', 'z1', 'angle', 'health', 'speed', 'wait', 'lip', 'sounds', 'tex',
+                       'message', 'delay', 'killtarget', 'targetname'}
+        assert set(button) <= allowed_btn, 'unknown button setting'
+        _, button_travel = _validate_button_spec(
+            button['rect'], button['z0'], button['z1'], button['angle'],
+            health=button.get('health', 0), speed=button.get('speed', 40),
+            wait=button.get('wait', 1), lip=button.get('lip', 4),
+            sounds=button.get('sounds', 2), tex=button.get('tex', 'bk_wlamp'),
+        )
+        btn_wiring = _wiring_keys(
+            targetname=button.get('targetname'), killtarget=button.get('killtarget'),
+            delay=button.get('delay'), message=button.get('message'),
+        )
+    else:
+        btn_wiring = {}
+    copies = [(rect, angle, button, False)]
     if symmetric(sym):
         twin = dict(button, rect=rot(button['rect']), angle=sym_ang(button['angle'])) if button else None
-        copies.append((rot(rect), sym_ang(angle) if angle >= 0 else angle, twin))
-    for bounds, facing, switch in copies:
+        copies.append((rot(rect), sym_ang(angle) if angle >= 0 else angle, twin, True))
+    for bounds, facing, switch, is_copy in copies:
         direction = _mover_direction(facing)
-        keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds, spawnflags=4 if switch else 0)
-        target = f'qmap_door_{len(MOVERS)}'
+        keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds, spawnflags=flags)
+        keys.update(wiring)
+        if health:
+            keys['health'] = health
+        if dmg is not None:
+            keys['dmg'] = dmg
         if switch:
-            keys['targetname'] = target
+            if targetname is not None:
+                auto_target = f'{wiring["targetname"]}_sym' if is_copy else wiring['targetname']
+            else:
+                auto_target = f'qmap_door_{len(MOVERS)}'
+            keys['targetname'] = auto_target
         delta = tuple(component * travel for component in direction)
         MOVERS.append(dict(classname='func_door', rect=bounds, z0=z0, z1=z1,
                            delta=delta, tex=tex, keys=keys))
@@ -720,13 +1050,281 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
         if switch:
             direction = _mover_direction(switch['angle'])
             switch_rect = switch['rect']
-            switch_keys = dict(angle=switch['angle'], target=target, speed=switch.get('speed', 40),
+            switch_keys = dict(angle=switch['angle'], target=auto_target, speed=switch.get('speed', 40),
                                lip=switch.get('lip', 4), wait=switch.get('wait', 1), sounds=switch.get('sounds', 2))
+            switch_keys.update(btn_wiring)
             if switch.get('health', 0):
                 switch_keys['health'] = switch['health']
             MOVERS.append(dict(classname='func_button', rect=switch_rect, z0=switch['z0'], z1=switch['z1'],
                                delta=tuple(component * button_travel for component in direction), tex=switch.get('tex', 'bk_wlamp'), keys=switch_keys))
             FIXTURE_EXCLUSIONS.append((switch_rect, switch['z0'] - 16, switch['z1'] + 16))
+
+
+def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
+                t_width=None, t_length=None, open_once=False, first_left=False,
+                first_down=False, no_shoot=False, yes_shoot=False, spawnflags=0,
+                target=None, targetname=None, killtarget=None, delay=None, message=None,
+                tex='bk_base', sym=False):
+    """Two-stage Quake 1 func_door_secret: moves back/sideways (or down) by t_width, then slides
+    along horizontal `angle` (0/90/180/270) by t_length (speed is hard-coded to 50 in vanilla
+    QuakeC). Opens only when shot or triggered (touch only displays `message` via secret_touch).
+    Untargeted doors are always shootable; setting `targetname` disables shooting unless
+    yes_shoot=True (flag 16). no_shoot (flag 8) is decorative in vanilla QuakeC (ignored on
+    untargeted doors, redundant on targeted doors without yes_shoot), retained for id-era parity.
+    Spawnflags: open_once (1), first_left (2), first_down (4), no_shoot (8), yes_shoot (16)."""
+    rect = _mechanic_rect(rect)
+    _solid_fixture_texture(tex)
+    if isinstance(angle, bool) or angle not in (0, 90, 180, 270):
+        raise ValueError(f'func_door_secret angle must be horizontal cardinal (0/90/180/270), got {angle!r}')
+    if not all(math.isfinite(v) for v in (z0, z1, wait, dmg)):
+        raise ValueError('finite secret_door settings required')
+    if z1 <= z0 or not (wait > 0 or wait == -1) or sounds not in range(4) or dmg < 0:
+        raise ValueError('invalid secret_door settings')
+    if t_width is not None:
+        t_width = _num_val(t_width)
+        if t_width <= 0:
+            raise ValueError(f't_width must be > 0, got {t_width!r}')
+    if t_length is not None:
+        t_length = _num_val(t_length)
+        if t_length <= 0:
+            raise ValueError(f't_length must be > 0, got {t_length!r}')
+    flags = _int_spawnflags(spawnflags)
+    if open_once:
+        flags |= SECRET_OPEN_ONCE
+    if first_left:
+        flags |= SECRET_1ST_LEFT
+    if first_down:
+        flags |= SECRET_1ST_DOWN
+    if no_shoot:
+        flags |= SECRET_NO_SHOOT
+    if yes_shoot:
+        flags |= SECRET_YES_SHOOT
+    if (flags & SECRET_NO_SHOOT) and (flags & SECRET_YES_SHOOT):
+        raise ValueError('secret_door cannot set both no_shoot (8) and yes_shoot (16)')
+    if (flags & SECRET_NO_SHOOT) and targetname is None:
+        raise ValueError('secret_door no_shoot (flag 8) has no effect without targetname= in vanilla QuakeC (untargeted secret doors are always shootable)')
+    if (flags & SECRET_1ST_LEFT) and (flags & SECRET_1ST_DOWN):
+        raise ValueError('secret_door cannot set both first_left (2) and first_down (4)')
+    wiring = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
+                          delay=delay, message=message)
+    copies = [(rect, angle, flags)]
+    if symmetric(sym):
+        sflags = flags ^ SECRET_1ST_LEFT if (SYM == 'mirror' and not (flags & SECRET_1ST_DOWN)) else flags
+        copies.append((rot(rect), sym_ang(angle), sflags))
+    for bounds, facing, cflags in copies:
+        rad = math.radians(facing)
+        fwd = (round(math.cos(rad)), round(math.sin(rad)), 0)
+        right = (round(math.sin(rad)), -round(math.cos(rad)), 0)
+        size = (bounds[2] - bounds[0], bounds[3] - bounds[1], z1 - z0)
+        w = t_width if t_width is not None else (
+            size[2] if (cflags & SECRET_1ST_DOWN) else abs(right[0] * size[0] + right[1] * size[1])
+        )
+        l = t_length if t_length is not None else abs(fwd[0] * size[0] + fwd[1] * size[1])
+        if cflags & SECRET_1ST_DOWN:
+            delta1 = (0, 0, -w)
+        else:
+            side_sign = -1 if (cflags & SECRET_1ST_LEFT) else 1
+            delta1 = (right[0] * w * side_sign, right[1] * w * side_sign, 0)
+        delta2 = (fwd[0] * l, fwd[1] * l, 0)
+        delta = (delta1[0] + delta2[0], delta1[1] + delta2[1], delta1[2] + delta2[2])
+        keys = dict(angle=facing, wait=wait, sounds=sounds, dmg=dmg)
+        if cflags:
+            keys['spawnflags'] = cflags
+        if t_width is not None:
+            keys['t_width'] = t_width
+        if t_length is not None:
+            keys['t_length'] = t_length
+        keys.update(wiring)
+        MOVERS.append(dict(classname='func_door_secret', rect=bounds, z0=z0, z1=z1,
+                           delta=delta, delta1=delta1, delta2=delta2, tex=tex, keys=keys))
+        mid = (bounds[0] + delta1[0], bounds[1] + delta1[1], bounds[2] + delta1[0], bounds[3] + delta1[1])
+        mlo, mhi = z0 + delta1[2], z1 + delta1[2]
+        leg1 = (min(bounds[0], mid[0]), min(bounds[1], mid[1]), max(bounds[2], mid[2]), max(bounds[3], mid[3]))
+        leg2 = (min(mid[0], mid[0] + delta2[0]), min(mid[1], mid[1] + delta2[1]),
+                max(mid[2], mid[2] + delta2[0]), max(mid[3], mid[3] + delta2[1]))
+        FIXTURE_EXCLUSIONS.append((leg1, min(z0, mlo), max(z1, mhi)))
+        FIXTURE_EXCLUSIONS.append((leg2, min(mlo, mlo + delta2[2]), max(mhi, mhi + delta2[2])))
+
+
+# --- Quake 1 triggers (brush & point logic entities) --------------------------------------
+def _trigger_bounds(rect, z0, z1):
+    bounds = _mechanic_rect(rect, grid=1)
+    if isinstance(z0, bool) or isinstance(z1, bool):
+        raise ValueError(f'trigger z bounds must be integers, got {(z0, z1)!r}')
+    if not (math.isfinite(z0) and math.isfinite(z1) and float(z0).is_integer() and float(z1).is_integer()):
+        raise ValueError(f'trigger z bounds must be finite integers, got {(z0, z1)!r}')
+    iz0, iz1 = int(z0), int(z1)
+    if not (BOT <= iz0 < iz1 <= TOP):
+        raise ValueError(f'trigger z bounds ({iz0}, {iz1}) must satisfy {BOT} <= z0 < z1 <= {TOP}')
+    return bounds, iz0, iz1
+
+
+def _add_brush_trigger(cls, rect, z0, z1, keys, sym=False):
+    bounds, iz0, iz1 = _trigger_bounds(rect, z0, z1)
+    for rr in _both(bounds, sym):
+        TRIGGERS.append(dict(classname=cls, rect=rr, z0=iz0, z1=iz1, keys=dict(keys)))
+
+
+def _add_point_trigger(cls, x, y, z, keys, sym=False):
+    if not all(math.isfinite(v) for v in (x, y, z)):
+        raise ValueError(f'{cls} origin must be finite: {(x, y, z)!r}')
+    nx, ny, nz = _num_val(x), _num_val(y), _num_val(z)
+    TRIGGERS.append(dict(classname=cls, origin=[nx, ny, nz], keys=dict(keys)))
+    if symmetric(sym):
+        sx, sy = sym_pt(nx, ny)
+        TRIGGERS.append(dict(classname=cls, origin=[_num_val(sx), _num_val(sy), nz], keys=dict(keys)))
+
+
+def trigger_once(rect, z0, z1, target=None, targetname=None, message=None, killtarget=None,
+                 delay=None, sounds=0, health=0, notouch=False, spawnflags=0,
+                 not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None, sym=False):
+    """Brush trigger_once: fires target/killtarget/message once when touched (or shot if health > 0)."""
+    if target is None and message is None and killtarget is None:
+        raise ValueError('trigger_once needs at least one of target, message, or killtarget')
+    if sounds not in range(4):
+        raise ValueError(f'trigger_once sounds must be in 0..3, got {sounds!r}')
+    h = _num_val(health)
+    if h < 0:
+        raise ValueError(f'trigger_once health must be >= 0, got {health!r}')
+    flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
+                              not_hard=not_hard, not_dm=not_dm, skills=skills)
+    if notouch:
+        flags |= TRIGGER_NOTOUCH
+    if h > 0 and (flags & TRIGGER_NOTOUCH):
+        raise ValueError('trigger_once cannot combine health > 0 with notouch (spawnflag 1); QuakeC rejects this with objerror')
+    keys = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
+                        delay=delay, message=message)
+    if sounds:
+        keys['sounds'] = sounds
+    if h:
+        keys['health'] = h
+    if flags:
+        keys['spawnflags'] = flags
+    _add_brush_trigger('trigger_once', rect, z0, z1, keys, sym=sym)
+
+
+def trigger_multiple(rect, z0, z1, target=None, wait=0.2, targetname=None, message=None, killtarget=None,
+                     delay=None, sounds=0, health=0, notouch=False, spawnflags=0,
+                     not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None, sym=False):
+    """Brush trigger_multiple: fires target/killtarget/message repeatedly with cooldown `wait` (s)."""
+    if target is None and message is None and killtarget is None:
+        raise ValueError('trigger_multiple needs at least one of target, message, or killtarget')
+    w = _num_val(wait)
+    if not (w > 0 or w == -1):
+        raise ValueError(f'trigger_multiple wait must be > 0 (or -1), got {wait!r}')
+    if sounds not in range(4):
+        raise ValueError(f'trigger_multiple sounds must be in 0..3, got {sounds!r}')
+    h = _num_val(health)
+    if h < 0:
+        raise ValueError(f'trigger_multiple health must be >= 0, got {health!r}')
+    flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
+                              not_hard=not_hard, not_dm=not_dm, skills=skills)
+    if notouch:
+        flags |= TRIGGER_NOTOUCH
+    if h > 0 and (flags & TRIGGER_NOTOUCH):
+        raise ValueError('trigger_multiple cannot combine health > 0 with notouch (spawnflag 1); QuakeC rejects this with objerror')
+    keys = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
+                        delay=delay, message=message)
+    keys['wait'] = w
+    if sounds:
+        keys['sounds'] = sounds
+    if h:
+        keys['health'] = h
+    if flags:
+        keys['spawnflags'] = flags
+    _add_brush_trigger('trigger_multiple', rect, z0, z1, keys, sym=sym)
+
+
+def trigger_secret(rect, z0, z1, target=None, targetname=None, message=None, killtarget=None,
+                   delay=None, sounds=1, notouch=False, spawnflags=0,
+                   not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None, sym=False):
+    """Brush trigger_secret: increments total_secrets/found_secrets once on touch (sounds=1 secret chime)."""
+    if sounds not in range(4):
+        raise ValueError(f'trigger_secret sounds must be in 0..3, got {sounds!r}')
+    flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
+                              not_hard=not_hard, not_dm=not_dm, skills=skills)
+    if notouch:
+        flags |= TRIGGER_NOTOUCH
+    keys = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
+                        delay=delay, message=message)
+    keys['sounds'] = sounds
+    if flags:
+        keys['spawnflags'] = flags
+    _add_brush_trigger('trigger_secret', rect, z0, z1, keys, sym=sym)
+
+
+def trigger_hurt(rect, z0, z1, dmg=5, targetname=None, spawnflags=0,
+                 not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None, sym=False):
+    """Brush trigger_hurt: deals `dmg` damage on touch (default 5; Quake applies up to once per second).
+    Optional `targetname` is only useful with another entity's `killtarget=` to remove the hazard
+    (trigger_hurt has no .use handler and never calls SUB_UseTargets in vanilla QuakeC)."""
+    d = _num_val(dmg)
+    if d <= 0:
+        raise ValueError(f'trigger_hurt dmg must be > 0, got {dmg!r}')
+    flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
+                              not_hard=not_hard, not_dm=not_dm, skills=skills)
+    keys = _wiring_keys(targetname=targetname)
+    keys['dmg'] = d
+    if flags:
+        keys['spawnflags'] = flags
+    _add_brush_trigger('trigger_hurt', rect, z0, z1, keys, sym=sym)
+
+
+def trigger_changelevel(rect, z0, z1, next_map=None, no_intermission=False,
+                        target=None, targetname=None, message=None, delay=None,
+                        spawnflags=0, sym=False, map=None):
+    """Brush trigger_changelevel: ends the level and loads `next_map` (e.g. 'e1m2' or 'start').
+    Pass no_intermission=True (spawnflag 1) to skip the intermission tally screen.
+    Optional `targetname` is only useful with another entity's `killtarget=` to disable the exit
+    (trigger_changelevel has no .use handler in vanilla QuakeC)."""
+    if next_map is not None and map is not None:
+        raise ValueError('pass either next_map or map= to trigger_changelevel, not both')
+    dest_map = next_map if next_map is not None else map
+    dest_map = _check_ent_str(dest_map, 'map', allow_whitespace=False)
+    flags = _int_spawnflags(spawnflags) | (CHANGELEVEL_NO_INTERMISSION if no_intermission else 0)
+    keys = _wiring_keys(target=target, targetname=targetname, delay=delay, message=message)
+    keys['map'] = dest_map
+    if flags:
+        keys['spawnflags'] = flags
+    _add_brush_trigger('trigger_changelevel', rect, z0, z1, keys, sym=sym)
+
+
+def trigger_relay(x, y, z, targetname, target=None, killtarget=None, message=None,
+                  delay=None, spawnflags=0,
+                  not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None, sym=False):
+    """Point trigger_relay: receives `targetname` and fires target/killtarget/message after optional delay."""
+    targetname = _check_ent_str(targetname, 'targetname', allow_whitespace=False)
+    if target is None and killtarget is None and message is None:
+        raise ValueError('trigger_relay needs at least one of target, killtarget, or message')
+    flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
+                              not_hard=not_hard, not_dm=not_dm, skills=skills)
+    keys = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
+                        delay=delay, message=message)
+    if flags:
+        keys['spawnflags'] = flags
+    _add_point_trigger('trigger_relay', x, y, z, keys, sym=sym)
+
+
+def trigger_counter(x, y, z, targetname, target=None, count=2, no_message=False,
+                    killtarget=None, message=None, delay=None, spawnflags=0,
+                    not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None, sym=False):
+    """Point trigger_counter: counts `count` activations of `targetname` (default 2), then fires target.
+    Pass no_message=True (spawnflag 1) to suppress Quake's 'N more to go...' centerprint."""
+    targetname = _check_ent_str(targetname, 'targetname', allow_whitespace=False)
+    if target is None and killtarget is None and message is None:
+        raise ValueError('trigger_counter needs at least one of target, killtarget, or message')
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError(f'trigger_counter count must be an integer >= 1, got {count!r}')
+    flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
+                              not_hard=not_hard, not_dm=not_dm, skills=skills)
+    if no_message:
+        flags |= TRIGGER_NOMESSAGE
+    keys = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
+                        delay=delay, message=message)
+    keys['count'] = count
+    if flags:
+        keys['spawnflags'] = flags
+    _add_point_trigger('trigger_counter', x, y, z, keys, sym=sym)
 
 
 decals = []        # (x0, y0, z0, x1, y1, z1, texture, texture width px): non-solid panels

@@ -57,7 +57,8 @@ fig, axes = (plt.subplots(2, 1, figsize=(16, 16 * 2 * H / W + 2)) if (two and W 
 axes = np.atleast_1d(axes)
 fig.patch.set_facecolor('#1d1f21')
 ext = [XMIN, XMIN + W, YMIN, YMIN + H]
-STY = {'w': ('#ff4d4d', 'D'), 'a': ('#ffe14d', 's'), 'h': ('#5ee36b', 'P'), 'q': ('#c77dff', '*'), 'm': ('#cfcfcf', '.')}
+STY = {'w': ('#ff4d4d', 'D'), 'a': ('#ffe14d', 's'), 'h': ('#5ee36b', 'P'), 'q': ('#c77dff', '*'),
+       'k': ('#ffd166', 'p'), 'm': ('#cfcfcf', '.')}
 panels = [(axes[0], low, f'LOWER: floors below {SPLIT}' if two else 'PLAN')] + ([(axes[1], up, f'UPPER: floors at {SPLIT} and above')] if two else [])
 for k, (ax, grid, name) in enumerate(panels):
     upper = k == 1
@@ -93,10 +94,38 @@ for k, (ax, grid, name) in enumerate(panels):
     for x, y, z, ang, team in d.get('team_spawns', []):
         if (z >= SPLIT) == upper:
             ax.plot(x, y, 's', ms=7, mfc='#ff5050' if team == 1 else '#5090ff', mec='white', mew=1.0, zorder=5)
+    pstart = d.get('player_start')
+    if pstart and ((pstart[2] >= SPLIT) == upper or not two):
+        px, py, pz, pang = pstart[:4]
+        a = math.radians(pang)
+        ax.annotate('', xy=(px + 75 * math.cos(a), py + 75 * math.sin(a)), xytext=(px, py),
+                    arrowprops=dict(arrowstyle='-|>', color='#2ecc71', lw=1.8), zorder=8)
+        ax.plot(px, py, '*', ms=11, mfc='#2ecc71', mec='black', mew=1.0, zorder=9)
+    for x, y, z, ang in d.get('coop_spawns', []):
+        if (z >= SPLIT) == upper or not two:
+            a = math.radians(ang)
+            ax.annotate('', xy=(x + 55 * math.cos(a), y + 55 * math.sin(a)), xytext=(x, y),
+                        arrowprops=dict(arrowstyle='-|>', color='#74c0fc', lw=1.2), zorder=7)
+            ax.plot(x, y, 'o', ms=6, mfc='#74c0fc', mec='black', mew=0.9, zorder=8)
+    for trig in d.get('triggers', []):
+        if 'rect' not in trig:
+            continue
+        r, tz0, tz1 = trig['rect'], trig['z0'], trig['z1']
+        if (tz0 >= SPLIT) != upper and two:
+            continue
+        cls_t = trig.get('classname', '')
+        ec = '#ff9f1c' if cls_t == 'trigger_changelevel' else ('#c77dff' if cls_t == 'trigger_secret' else '#ff6b6b' if cls_t == 'trigger_hurt' else '#8ce99a')
+        ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1], fc=ec, ec=ec, alpha=0.22, lw=1.2, ls='--', zorder=5))
+    for mon in d.get('monsters', []):
+        mx, my, mz = mon['x'], mon['y'], mon['z']
+        if (mz >= SPLIT) == upper or not two:
+            mk = '^' if mon.get('hull', 1) >= 2 else 'v'
+            ax.plot(mx, my, mk, ms=8 if mon.get('hull', 1) >= 2 else 6, mfc='#ff7a00', mec='black', mew=0.8, zorder=8)
     for cls, x, y, z, flags, lab in d['items']:
         if (z >= SPLIT) != upper:
             continue
-        kind = ('q' if 'artifact' in cls else 'w' if cls.startswith('weapon') else 'a' if ('armor' in cls or 'flag' in cls)
+        kind = ('k' if cls.startswith(('item_key', 'item_sigil')) else 'q' if 'artifact' in cls
+                else 'w' if cls.startswith('weapon') else 'a' if ('armor' in cls or 'flag' in cls)
                 else 'h' if (cls == 'item_health' and flags & 2) else 'm')
         c, mk = STY[kind]
         ax.plot(x, y, mk, ms=9 if kind != 'm' else 7, mfc=c, mec='black', mew=0.8, zorder=8)
