@@ -453,6 +453,60 @@ trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
         res2 = check.check_map(_build_sp_json(layout_remote), quiet=True, mode='sp')
         self.assertEqual(res2['sp_problems'], [])
 
+    def test_sp_key_consumption_and_linked_double_doors(self):
+        # 1) Two sequential silver doors with only 1 silver key -> softlock
+        layout_seq = """
+carve((-512, -128, -128, 128), 0, 192, 'blue', sym=False)
+carve((-128, -64, -96, 64), 0, 128, 'blue', sym=False)
+carve((-96, -128, 128, 128), 0, 192, 'blue', sym=False)
+carve((128, -64, 160, 64), 0, 128, 'blue', sym=False)
+carve((160, -128, 512, 128), 0, 192, 'red', sym=False)
+player_start(-384, 0, 0)
+key('silver', -256, 0, 0)
+door((-128, -64, -96, 64), 0, 128, angle=-1, key='silver', sym=False)
+door((128, -64, 160, 64), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((384, -64, 448, 64), 0, 128, next_map='e1m2')
+"""
+        res_seq = check.check_map(_build_sp_json(layout_seq), quiet=True, mode='sp')
+        j_seq = '\n'.join(res_seq['sp_problems'])
+        self.assertIn('2 silver-locked door(s) require 2 item_key1', j_seq)
+        self.assertIn('trigger_changelevel is unreachable', j_seq)
+
+        # 2) One silver key shared between a side closet door and the exit door -> softlock
+        layout_par = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+carve((-256, 128, -128, 160), 0, 128, 'blue', sym=False)
+carve((-256, 160, -128, 288), 0, 192, 'blue', sym=False)
+player_start(-256, 0, 0)
+key('silver', -128, 0, 0)
+door((-256, 128, -128, 160), 0, 128, angle=-1, key='silver', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_par = check.check_map(_build_sp_json(layout_par), quiet=True, mode='sp')
+        self.assertIn('2 silver-locked door(s) require 2 item_key1', '\n'.join(res_par['sp_problems']))
+
+        # 3) Linked double silver door (two touching halves, no dont_link) with 1 silver key -> valid
+        layout_dbl = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+key('silver', -128, 0, 0)
+door((0, -64, 32, 0), 0, 128, angle=270, key='silver', sym=False)
+door((0, 0, 32, 64), 0, 128, angle=90, key='silver', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_dbl = check.check_map(_build_sp_json(layout_dbl), quiet=True, mode='sp')
+        self.assertEqual(res_dbl['sp_problems'], [])
+
+        # 4) Two sequential silver doors with 2 keys (2nd key between doors) -> valid
+        layout_2k = layout_seq + "\nkey('silver', 0, 0, 0)\n"
+        res_2k = check.check_map(_build_sp_json(layout_2k), quiet=True, mode='sp')
+        self.assertEqual(res_2k['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -750,6 +804,63 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[
                     {'classname': 'info_player_start', 'origin': '96 128 24'},
+                ],
+            )
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            self.assertEqual(res2['_check']['sp_problems'], [])
+
+    def test_bsp_sp_key_consumption_and_linked_double_doors(self):
+        # 1) Two sequential silver doors with 1 silver key -> softlock + unreachable exit
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'two_silver.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 896.0, 256.0, 192.0),
+                world_boxes=[
+                    (256.0, 0.0, 0.0, 288.0, 64.0, 192.0),
+                    (256.0, 192.0, 0.0, 288.0, 256.0, 192.0),
+                    (544.0, 0.0, 0.0, 576.0, 64.0, 192.0),
+                    (544.0, 192.0, 0.0, 576.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(256.0, 64.0, 0.0, 288.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(544.0, 64.0, 0.0, 576.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(768.0, 64.0, 0.0, 864.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '64 128 24'},
+                    {'classname': 'item_key1', 'origin': '160 128 32'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            joined = '\n'.join(res['_check']['sp_problems'])
+            self.assertIn('2 silver-locked door(s) require 2 item_key1', joined)
+            self.assertIn('trigger_changelevel is unreachable', joined)
+
+        # 2) Linked double silver door (two touching halves) with 1 silver key -> valid
+        with tempfile.TemporaryDirectory() as tmp:
+            p2 = pathlib.Path(tmp) / 'double_silver.bsp'
+            _write_synthetic_sp_bsp(
+                p2,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 192.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 128.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '270'}),
+                    dict(classname='func_door', box=(288.0, 128.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '90'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '64 128 24'},
+                    {'classname': 'item_key1', 'origin': '160 128 32'},
                 ],
             )
             res2 = vprofile.profile(str(p2), mode='sp', map_json=False)

@@ -3941,11 +3941,58 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             a_exits = [ex for ex in exit_triggers if active_on(ex[2])]
 
             unlocked_keys = set()
+            collected_keys = {'silver': set(), 'gold': set()}
             fired_targets = set()
             killed_targets = set()
             target_sources = {}
             target_reusable = {}
             open_doors = set()
+            open_key_groups = {'silver': set(), 'gold': set()}
+
+            # Group linked func_door brushes (QuakeC LinkDoors: touching AABBs, neither DOOR_DONT_LINK=4)
+            n_ad = len(a_doors)
+            d_parent = list(range(n_ad))
+            def _dfind_bsp(x_):
+                while d_parent[x_] != x_:
+                    d_parent[x_] = d_parent[d_parent[x_]]
+                    x_ = d_parent[x_]
+                return x_
+            for i_ in range(n_ad):
+                if a_doors[i_][1] != 'func_door' or (a_doors[i_][8] & 4):
+                    continue
+                b1 = a_doors[i_][2]
+                for j_ in range(i_ + 1, n_ad):
+                    if a_doors[j_][1] != 'func_door' or (a_doors[j_][8] & 4):
+                        continue
+                    b2 = a_doors[j_][2]
+                    if (b1[0] <= b2[3] + 1e-6 and b2[0] <= b1[3] + 1e-6
+                            and b1[1] <= b2[4] + 1e-6 and b2[1] <= b1[4] + 1e-6
+                            and b1[2] <= b2[5] + 1e-6 and b2[2] <= b1[5] + 1e-6):
+                        ri_, rj_ = _dfind_bsp(i_), _dfind_bsp(j_)
+                        if ri_ != rj_:
+                            d_parent[rj_] = ri_
+            door_groups = {}
+            for i_, dr_ in enumerate(a_doors):
+                door_groups.setdefault(_dfind_bsp(i_), []).append(dr_)
+            door_gid_by_eidx = {}
+            group_key_req = {}
+            group_touch_nodes = {}
+            group_block_boxes = {}
+            for gid, members in door_groups.items():
+                gkey = None
+                tnodes = set()
+                bboxes = []
+                for dr_ in members:
+                    door_gid_by_eidx[dr_[0]] = gid
+                    if dr_[3] is not None and gkey is None:
+                        gkey = dr_[3]
+                    bx_ = dr_[2]
+                    tnodes.update(_box_nodes(bx_, pad_xy=32.0, pad_z_lo=56.0, pad_z_hi=0.0))
+                    bboxes.append(((bx_[0] - 15.5, bx_[1] - 15.5, bx_[2] - 55.5),
+                                   (bx_[3] + 15.5, bx_[4] + 15.5, bx_[5] - 0.5)))
+                group_key_req[gid] = gkey
+                group_touch_nodes[gid] = tnodes
+                group_block_boxes[gid] = bboxes
 
             def _emit_target(src_id, tgt, ktgt, reusable=False):
                 changed = False
@@ -3965,18 +4012,96 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     changed = True
                 return changed
 
+            def _min_key_crossings_bsp(kkind, cur_reach, cur_adj_):
+                """0-1 BFS: minimum number of already-open kkind-key door groups crossed from start."""
+                og_boxes = [(og, group_block_boxes[og]) for og in open_key_groups[kkind]]
+                if not og_boxes or sp_start_node is None or not cur_reach[sp_start_node]:
+                    return {int(n_): 0 for n_ in np.nonzero(cur_reach)[0]}
+                def _node_groups(n_):
+                    nx_, ny_, nf_ = node_xyz[n_]
+                    out_g = ()
+                    for og, bbs in og_boxes:
+                        if any(b0[0] < nx_ < b1[0] and b0[1] < ny_ < b1[1] and b0[2] < nf_ < b1[2] for b0, b1 in bbs):
+                            out_g = out_g + (og,)
+                    return out_g
+                ng_cache = {}
+                dist_k = {sp_start_node: 0}
+                dq_01 = deque([sp_start_node])
+                while dq_01:
+                    u_ = dq_01.popleft()
+                    du = dist_k[u_]
+                    gu = ng_cache.get(u_)
+                    if gu is None:
+                        gu = _node_groups(u_)
+                        ng_cache[u_] = gu
+                    pu = node_xyz[u_]
+                    for v_, _, _ in cur_adj_[u_]:
+                        if not cur_reach[v_]:
+                            continue
+                        gv = ng_cache.get(v_)
+                        if gv is None:
+                            gv = _node_groups(v_)
+                            ng_cache[v_] = gv
+                        pv = node_xyz[v_]
+                        w = 0
+                        for og, bbs in og_boxes:
+                            if og in gu:
+                                continue
+                            if og in gv or any(_seg_aabb_intersects(pu, pv, b0, b1) for b0, b1 in bbs):
+                                w = 1
+                                break
+                        nd = du + w
+                        if nd < dist_k.get(v_, 10 ** 9):
+                            dist_k[v_] = nd
+                            if w == 0:
+                                dq_01.appendleft(v_)
+                            else:
+                                dq_01.append(v_)
+                return dist_k
+
             reach_cur = np.zeros(N, bool)
             cur_adj = adj
             cur_blocked = np.zeros(N, bool)
             for _iter in range(64):
                 closed_boxes = []
                 closed_raw = []
+                nonfree_key_groups = {'silver': set(), 'gold': set()}
+                for gid, gkey in group_key_req.items():
+                    if gkey is None:
+                        continue
+                    members = door_groups[gid]
+                    if any(m[6] or (m[4] and m[4] in killed_targets) for m in members):
+                        continue
+                    nonfree_key_groups[gkey].add(gid)
+                cross_cost_cache = {}
                 for dr in a_doors:
                     eidx, cl, box, key_req, tn, hlth, start_open, yes_shoot, _sf, _tg, _kt, _lbl = dr
+                    gid = door_gid_by_eidx[eidx]
+                    gkey = group_key_req[gid]
                     is_open = (eidx in open_doors) or start_open
                     if not is_open:
-                        if key_req is not None:
-                            is_open = (key_req in unlocked_keys) or (tn and tn in killed_targets)
+                        if gkey is not None:
+                            members = door_groups[gid]
+                            free_open = any(m[6] or (m[4] and m[4] in killed_targets) for m in members)
+                            if free_open:
+                                is_open = True
+                            elif gid in open_key_groups[gkey]:
+                                is_open = True
+                            elif collected_keys[gkey]:
+                                n_keys_have = len(collected_keys[gkey])
+                                if n_keys_have >= len(nonfree_key_groups[gkey]):
+                                    is_open = True
+                                    open_key_groups[gkey].add(gid)
+                                elif np.any(reach_cur):
+                                    tcells = [n_ for n_ in group_touch_nodes[gid] if reach_cur[n_]]
+                                    if tcells:
+                                        if gkey not in cross_cost_cache:
+                                            cross_cost_cache[gkey] = _min_key_crossings_bsp(gkey, reach_cur, cur_adj)
+                                        cc = cross_cost_cache[gkey]
+                                        min_prev = min((cc.get(n_, 10 ** 9) for n_ in tcells), default=10 ** 9)
+                                        if min_prev + 1 <= n_keys_have:
+                                            is_open = True
+                                            open_key_groups[gkey].add(gid)
                         elif cl == 'func_door':
                             if not tn or tn in fired_targets or tn in killed_targets:
                                 is_open = True
@@ -3989,6 +4114,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                 is_open = True
                     if is_open:
                         open_doors.add(eidx)
+                        if gkey is not None and cl == 'func_door':
+                            for m_ in door_groups[gid]:
+                                open_doors.add(m_[0])
                     else:
                         closed_boxes.append(((box[0] - 15.5, box[1] - 15.5, box[2] - 55.5),
                                              (box[3] + 15.5, box[4] + 15.5, box[5] - 0.5)))
@@ -4001,7 +4129,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
                 for eidx, kkind, _sf, icells, tg, kt in a_keys:
                     if any(reach_cur[n] for n in icells):
-                        if kkind not in ignore_keys and kkind not in unlocked_keys:
+                        if kkind not in ignore_keys and eidx not in collected_keys[kkind]:
+                            collected_keys[kkind].add(eidx)
                             unlocked_keys.add(kkind)
                             progressed = True
                         if _emit_target(f'item_{eidx}', tg, kt):
@@ -4083,9 +4212,20 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if reach_cur[n]:
                         exit_reached.add(n)
 
+            final_key_groups = {'silver': set(), 'gold': set()}
+            for gid, gkey in group_key_req.items():
+                if gkey is None:
+                    continue
+                members = door_groups[gid]
+                if any(m[6] or (m[4] and m[4] in killed_targets) for m in members):
+                    continue
+                final_key_groups[gkey].add(gid)
+
             return dict(
                 reach=reach_cur, adj=cur_adj, blocked=cur_blocked, closed_boxes=closed_boxes,
-                unlocked_keys=unlocked_keys, fired_targets=fired_targets,
+                unlocked_keys=unlocked_keys, collected_keys=collected_keys,
+                key_door_groups=final_key_groups, door_gid_by_eidx=door_gid_by_eidx,
+                group_key_req=group_key_req, fired_targets=fired_targets,
                 killed_targets=killed_targets, target_sources=target_sources,
                 target_reusable=target_reusable, open_doors=open_doors,
                 exit_reached=exit_reached, a_keys=a_keys, a_doors=a_doors,
@@ -4100,17 +4240,38 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             if primary_sim is None or sname == 'normal':
                 primary_sim = sim
             msgs = []
+            for kkind, kcls in (('silver', 'item_key1'), ('gold', 'item_key2')):
+                n_groups = len(sim['key_door_groups'][kkind])
+                n_rkeys = len(sim['collected_keys'][kkind])
+                if n_groups > 0 and n_rkeys > 0 and n_groups > n_rkeys:
+                    msgs.append(
+                        f'softlock: {n_groups} {kkind}-locked door(s) require {n_groups} {kcls}, '
+                        f'but only {n_rkeys} reachable (keys are consumed on use)'
+                    )
+            reported_key_gids = set()
             for dr in sim['a_doors']:
                 eidx, cl, box, key_req, tn, _hlth, _so, _ys, _sf, _tg, _kt, lbl = dr
                 if eidx in sim['open_doors']:
                     continue
-                if key_req is not None:
-                    has_key_ent = any(k[1] == key_req for k in sim['a_keys'])
-                    kcls = 'item_key1' if key_req == 'silver' else 'item_key2'
+                gid = sim['door_gid_by_eidx'].get(eidx)
+                gkey = sim['group_key_req'].get(gid) if gid is not None else key_req
+                if gkey is not None:
+                    if gid in reported_key_gids:
+                        continue
+                    reported_key_gids.add(gid)
+                    has_key_ent = any(k[1] == gkey for k in sim['a_keys'])
+                    n_rkeys = len(sim['collected_keys'][gkey])
+                    n_groups = len(sim['key_door_groups'][gkey])
+                    kcls = 'item_key1' if gkey == 'silver' else 'item_key2'
                     if not has_key_ent:
-                        msgs.append(f'softlock: {key_req}-locked {lbl} cannot be opened (no {kcls} active)')
+                        msgs.append(f'softlock: {gkey}-locked {lbl} cannot be opened (no {kcls} active)')
+                    elif n_rkeys > 0 and n_groups > n_rkeys:
+                        msgs.append(
+                            f'softlock: {gkey}-locked {lbl} cannot be opened '
+                            f'(all {n_rkeys} reachable {kcls} consumed by earlier door(s))'
+                        )
                     else:
-                        msgs.append(f'softlock: {key_req}-locked {lbl} cannot be opened ({kcls} unreachable without opening it)')
+                        msgs.append(f'softlock: {gkey}-locked {lbl} cannot be opened ({kcls} unreachable without opening it)')
                 elif tn:
                     msgs.append(f"softlock: targeted {lbl} (targetname={tn!r}) never unlocked from info_player_start")
             for ps in sim['a_plats']:

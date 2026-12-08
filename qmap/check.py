@@ -2166,12 +2166,58 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             a_exits = [e for e in exit_triggers if active_on(e[4])]
 
             unlocked_keys = set()
+            collected_keys = {'silver': set(), 'gold': set()}
             fired_targets = set()
             killed_targets = set()
             # targetname -> set of activator IDs; targetname -> bool (reusable activator)
             target_sources = {}
             target_reusable = {}
             open_doors = set()
+            open_key_groups = {'silver': set(), 'gold': set()}
+
+            # Group linked func_door brushes (QuakeC LinkDoors: touching AABBs, neither DOOR_DONT_LINK=4)
+            n_ad = len(a_doors)
+            d_parent = list(range(n_ad))
+            def _dfind(x_):
+                while d_parent[x_] != x_:
+                    d_parent[x_] = d_parent[d_parent[x_]]
+                    x_ = d_parent[x_]
+                return x_
+            for i_ in range(n_ad):
+                if a_doors[i_][1] != 'func_door' or (a_doors[i_][10] & 4):
+                    continue
+                r1, z10, z11 = a_doors[i_][2], a_doors[i_][3], a_doors[i_][4]
+                for j_ in range(i_ + 1, n_ad):
+                    if a_doors[j_][1] != 'func_door' or (a_doors[j_][10] & 4):
+                        continue
+                    r2, z20, z21 = a_doors[j_][2], a_doors[j_][3], a_doors[j_][4]
+                    if (r1[0] <= r2[2] + 1e-6 and r2[0] <= r1[2] + 1e-6
+                            and r1[1] <= r2[3] + 1e-6 and r2[1] <= r1[3] + 1e-6
+                            and z10 <= z21 + 1e-6 and z20 <= z11 + 1e-6):
+                        ri_, rj_ = _dfind(i_), _dfind(j_)
+                        if ri_ != rj_:
+                            d_parent[rj_] = ri_
+            door_groups = {}  # gid -> [dr, ...]
+            for i_, dr_ in enumerate(a_doors):
+                door_groups.setdefault(_dfind(i_), []).append(dr_)
+            door_gid_by_midx = {}
+            group_key_req = {}
+            group_touch_cells = {}
+            group_block_boxes = {}
+            for gid, members in door_groups.items():
+                gkey = None
+                tcells = set()
+                bboxes = []
+                for dr_ in members:
+                    door_gid_by_midx[dr_[0]] = gid
+                    if dr_[5] is not None and gkey is None:
+                        gkey = dr_[5]
+                    mr_, mz0_, mz1_ = dr_[2], dr_[3], dr_[4]
+                    tcells.update(_rect_nodes(mr_, mz0_, mz1_, pad_xy=32.0, pad_z_lo=HEAD, pad_z_hi=0.0))
+                    bboxes.append(((float(mr_[0]), float(mr_[1]), mz0_ - HEAD), (float(mr_[2]), float(mr_[3]), mz1_)))
+                group_key_req[gid] = gkey
+                group_touch_cells[gid] = tcells
+                group_block_boxes[gid] = bboxes
 
             def _emit_target(src_id, tgt, ktgt, reusable=False):
                 changed = False
@@ -2191,17 +2237,98 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     changed = True
                 return changed
 
+            def _min_key_crossings(kkind, cur_reach, cur_neigh):
+                """0-1 BFS: minimum number of already-open kkind-key door groups crossed from start."""
+                og_boxes = [(og, group_block_boxes[og]) for og in open_key_groups[kkind]]
+                if not og_boxes or sp_start_node is None or sp_start_node not in cur_reach:
+                    return {n_: 0 for n_ in cur_reach}
+                def _node_groups(n_):
+                    cx_ = XMIN + n_[0] * C + C / 2.0
+                    cy_ = YMIN + n_[1] * C + C / 2.0
+                    fz_ = float(n_[2])
+                    out_g = ()
+                    for og, bbs in og_boxes:
+                        if any(b0[0] < cx_ < b1[0] and b0[1] < cy_ < b1[1] and b0[2] < fz_ < b1[2] for b0, b1 in bbs):
+                            out_g = out_g + (og,)
+                    return out_g
+                ng_cache = {}
+                dist_k = {sp_start_node: 0}
+                dq_01 = deque([sp_start_node])
+                while dq_01:
+                    u_ = dq_01.popleft()
+                    du = dist_k[u_]
+                    gu = ng_cache.get(u_)
+                    if gu is None:
+                        gu = _node_groups(u_)
+                        ng_cache[u_] = gu
+                    pu = (XMIN + u_[0] * C + C / 2.0, YMIN + u_[1] * C + C / 2.0, float(u_[2]))
+                    for v_ in cur_neigh(u_, 40):
+                        if v_ not in cur_reach:
+                            continue
+                        gv = ng_cache.get(v_)
+                        if gv is None:
+                            gv = _node_groups(v_)
+                            ng_cache[v_] = gv
+                        pv = (XMIN + v_[0] * C + C / 2.0, YMIN + v_[1] * C + C / 2.0, float(v_[2]))
+                        w = 0
+                        for og, bbs in og_boxes:
+                            if og in gu:
+                                continue
+                            if og in gv or any(_seg_aabb_intersects(pu, pv, b0, b1) for b0, b1 in bbs):
+                                w = 1
+                                break
+                        nd = du + w
+                        if nd < dist_k.get(v_, 10 ** 9):
+                            dist_k[v_] = nd
+                            if w == 0:
+                                dq_01.appendleft(v_)
+                            else:
+                                dq_01.append(v_)
+                return dist_k
+
             reach_cur = {}
             neigh_cur = _sp_neigh_fn([], fired_targets, a_plats)
             for _iter in range(64):
                 closed_boxes = []
                 closed_raw = []
+                # Precompute non-free key-locked groups per color for key-consumption checks
+                nonfree_key_groups = {'silver': set(), 'gold': set()}
+                for gid, gkey in group_key_req.items():
+                    if gkey is None:
+                        continue
+                    members = door_groups[gid]
+                    if any(m[8] or (m[6] and m[6] in killed_targets) for m in members):
+                        continue
+                    nonfree_key_groups[gkey].add(gid)
+                cross_cost_cache = {}
                 for dr in a_doors:
                     midx, mcls, mr, mz0, mz1, key_req, mtname, mhealth, start_open, yes_shoot, _msf, _mtgt, _mktgt, _mlab = dr
+                    gid = door_gid_by_midx[midx]
+                    gkey = group_key_req[gid]
                     is_open = (midx in open_doors) or start_open
                     if not is_open:
-                        if key_req is not None:
-                            is_open = (key_req in unlocked_keys) or (mtname and mtname in killed_targets)
+                        if gkey is not None:
+                            members = door_groups[gid]
+                            free_open = any(m[8] or (m[6] and m[6] in killed_targets) for m in members)
+                            if free_open:
+                                is_open = True
+                            elif gid in open_key_groups[gkey]:
+                                is_open = True
+                            elif collected_keys[gkey]:
+                                n_keys_have = len(collected_keys[gkey])
+                                if n_keys_have >= len(nonfree_key_groups[gkey]):
+                                    is_open = True
+                                    open_key_groups[gkey].add(gid)
+                                elif reach_cur:
+                                    tcells = group_touch_cells[gid] & reach_cur.keys()
+                                    if tcells:
+                                        if gkey not in cross_cost_cache:
+                                            cross_cost_cache[gkey] = _min_key_crossings(gkey, reach_cur, neigh_cur)
+                                        cc = cross_cost_cache[gkey]
+                                        min_prev = min((cc.get(c_, 10 ** 9) for c_ in tcells), default=10 ** 9)
+                                        if min_prev + 1 <= n_keys_have:
+                                            is_open = True
+                                            open_key_groups[gkey].add(gid)
                         elif mcls == 'func_door':
                             if not mtname or mtname in fired_targets or mtname in killed_targets:
                                 is_open = True
@@ -2214,6 +2341,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 is_open = True
                     if is_open:
                         open_doors.add(midx)
+                        if gkey is not None and mcls == 'func_door':
+                            for m_ in door_groups[gid]:
+                                open_doors.add(m_[0])
                     else:
                         closed_boxes.append(((float(mr[0]), float(mr[1]), mz0 - HEAD), (float(mr[2]), float(mr[3]), mz1)))
                         closed_raw.append(((float(mr[0]), float(mr[1]), mz0), (float(mr[2]), float(mr[3]), mz1)))
@@ -2226,7 +2356,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 # Keys & wired items
                 for iidx, kkind, _sf, icells, itgt, iktgt, _ilab in a_keys:
                     if icells & reach_cur.keys():
-                        if kkind not in ignore_keys and kkind not in unlocked_keys:
+                        if kkind not in ignore_keys and iidx not in collected_keys[kkind]:
+                            collected_keys[kkind].add(iidx)
                             unlocked_keys.add(kkind)
                             progressed = True
                         if _emit_target(f'item_{iidx}', itgt, iktgt):
@@ -2311,8 +2442,20 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             for _tidx, _trr, _tz0, _tz1, _tsf, tcells, _tlab in a_exits:
                 exit_reached.update(tcells & reach_cur.keys())
 
+            # Final count of non-free key-locked door groups per color (excluding start_open / killed)
+            final_key_groups = {'silver': set(), 'gold': set()}
+            for gid, gkey in group_key_req.items():
+                if gkey is None:
+                    continue
+                members = door_groups[gid]
+                if any(m[8] or (m[6] and m[6] in killed_targets) for m in members):
+                    continue
+                final_key_groups[gkey].add(gid)
+
             return dict(
                 reach=reach_cur, neigh=neigh_cur, unlocked_keys=unlocked_keys,
+                collected_keys=collected_keys, key_door_groups=final_key_groups,
+                door_gid_by_midx=door_gid_by_midx, group_key_req=group_key_req,
                 fired_targets=fired_targets, killed_targets=killed_targets,
                 target_sources=target_sources, target_reusable=target_reusable,
                 open_doors=open_doors, exit_reached=exit_reached,
@@ -2329,18 +2472,40 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             if primary_sim is None or sname == 'normal':
                 primary_sim = sim
             msgs = []
+            # Report key consumption deficits (in QuakeC, each unlinked key door consumes 1 key)
+            for kkind, kcls in (('silver', 'item_key1'), ('gold', 'item_key2')):
+                n_groups = len(sim['key_door_groups'][kkind])
+                n_rkeys = len(sim['collected_keys'][kkind])
+                if n_groups > 0 and n_rkeys > 0 and n_groups > n_rkeys:
+                    msgs.append(
+                        f'softlock: {n_groups} {kkind}-locked door(s) require {n_groups} {kcls}, '
+                        f'but only {n_rkeys} reachable (keys are consumed on use)'
+                    )
             # Report locked doors that never unlocked
+            reported_key_gids = set()
             for dr in sim['a_doors']:
                 midx, mcls, mr, mz0, mz1, key_req, mtname, _mh, start_open, _ys, _msf, _mtgt, _mktgt, mlabel = dr
                 if midx in sim['open_doors']:
                     continue
-                if key_req is not None:
-                    has_key_ent = any(k[1] == key_req for k in sim['a_keys'])
-                    kcls = 'item_key1' if key_req == 'silver' else 'item_key2'
+                gid = sim['door_gid_by_midx'].get(midx)
+                gkey = sim['group_key_req'].get(gid) if gid is not None else key_req
+                if gkey is not None:
+                    if gid in reported_key_gids:
+                        continue
+                    reported_key_gids.add(gid)
+                    has_key_ent = any(k[1] == gkey for k in sim['a_keys'])
+                    n_rkeys = len(sim['collected_keys'][gkey])
+                    n_groups = len(sim['key_door_groups'][gkey])
+                    kcls = 'item_key1' if gkey == 'silver' else 'item_key2'
                     if not has_key_ent:
-                        msgs.append(f'softlock: {key_req}-locked {mlabel} cannot be opened (no {kcls} active)')
+                        msgs.append(f'softlock: {gkey}-locked {mlabel} cannot be opened (no {kcls} active)')
+                    elif n_rkeys > 0 and n_groups > n_rkeys:
+                        msgs.append(
+                            f'softlock: {gkey}-locked {mlabel} cannot be opened '
+                            f'(all {n_rkeys} reachable {kcls} consumed by earlier door(s))'
+                        )
                     else:
-                        msgs.append(f'softlock: {key_req}-locked {mlabel} cannot be opened ({kcls} unreachable without opening it)')
+                        msgs.append(f'softlock: {gkey}-locked {mlabel} cannot be opened ({kcls} unreachable without opening it)')
                 elif mtname:
                     msgs.append(f"softlock: targeted {mlabel} (targetname={mtname!r}) never unlocked from player_start")
             # Report targeted plats that never unlocked
