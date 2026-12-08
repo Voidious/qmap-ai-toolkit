@@ -931,6 +931,34 @@ trigger_changelevel((448, -48, 528, 48), 0, 128, next_map='e1m2')
         self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_tele['sp_problems']),
                         res_tele['sp_problems'])
 
+    def test_sp_player_start_on_door_lift_and_not_on_unactivated_door(self):
+        # 1) Player starts on a func_door lift; trigger on the lift sends it down to the exit
+        lift_start = """
+carve((0, -128, 256, 128), -192, 256, 'blue', sym=False)
+carve((256, -64, 512, 64), -192, -64, 'red', sym=False)
+player_start(128, 0, 0)
+coop_spawn(64, 0, 0)
+door((0, -128, 256, 128), -192, 0, angle=-2, targetname='lift', wait=-1, sym=False)
+trigger_once((64, -64, 192, 64), 0, 64, target='lift')
+trigger_changelevel((400, -48, 480, 48), -192, -92, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(lift_start), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+        self.assertEqual(res['traps'], [])
+
+        # 2) Player floating above a retracted DOOR_START_OPEN bridge (not present at t=0) still fails
+        retracted_start = """
+carve((-256, -128, 0, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -192, 256, 'blue', sym=False)
+carve((256, -128, 512, 128), 0, 256, 'red', sym=False)
+player_start(128, 0, 0)
+door((0, -64, 256, 64), -16, 0, angle=90, spawnflags=1, targetname='ext', wait=-1, sym=False)
+trigger_changelevel((400, -48, 480, 48), 0, 128, next_map='e1m2')
+"""
+        res_bad = check.check_map(_build_sp_json(retracted_start), quiet=True, mode='sp')
+        self.assertTrue(any('lacks floor/clearance' in p or 'not on a walkable floor' in p for p in res_bad['sp_problems']),
+                        res_bad['sp_problems'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1865,6 +1893,47 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             probs_t = vprofile.profile(str(p_tele), mode='sp', map_json=False)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_t), probs_t)
+
+    def test_bsp_sp_player_start_on_door_floor_and_not_on_unactivated_door(self):
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) info_player_start directly on a func_door floor over a pit -> clean
+            p_ok = pathlib.Path(tmp) / 'start_on_door.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes,
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='trigger_once', box=(800.0, 0.0, 256.0, 840.0, 512.0, 360.0),
+                         keys={'target': 'br'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '500 256 280'}],
+            )
+            chk_ok = vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_ok['sp_problems'], [])
+            self.assertEqual(chk_ok['spawns_off_floor'], [])
+
+            # 2) info_player_start floating above a retracted DOOR_START_OPEN bridge -> off-floor error
+            p_bad = pathlib.Path(tmp) / 'start_on_retracted_door.bsp'
+            _write_synthetic_sp_bsp(
+                p_bad,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes,
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90', 'spawnflags': '1'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '500 256 280'}],
+            )
+            chk_bad = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('not standing on walkable floor' in pr for pr in chk_bad['sp_problems']),
+                            chk_bad['sp_problems'])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

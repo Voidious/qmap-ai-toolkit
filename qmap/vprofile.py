@@ -3794,32 +3794,6 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         chk['sp_wiring_warnings'] = _check_bsp_sp_wiring(B)
         start_ents = [e for e in B.ents if e.get('classname') == 'info_player_start']
         coop_ents = [e for e in B.ents if e.get('classname') == 'info_player_coop']
-        sp_start_node = None
-        if not start_ents:
-            chk['sp_problems'].append('no info_player_start entity found')
-            if sp_nodes:
-                sp_start_node = next((n for _, n in sp_nodes if n is not None), None)
-        else:
-            so = origin(start_ents[0])
-            sp_start_node = node_near(so[0], so[1], so[2])
-            if sp_start_node is None:
-                chk['sp_problems'].append(
-                    f'info_player_start at ({so[0]:g}, {so[1]:g}, {so[2]:g}) is not standing on walkable floor'
-                )
-            else:
-                extra_poi_nodes.add(sp_start_node)
-
-        coop_nodes = []
-        for cidx, ce in enumerate(coop_ents):
-            co = origin(ce)
-            cn = node_near(co[0], co[1], co[2])
-            if cn is None:
-                chk['sp_problems'].append(
-                    f'info_player_coop #{cidx} at ({co[0]:g}, {co[1]:g}, {co[2]:g}) is not standing on walkable floor'
-                )
-            else:
-                coop_nodes.append((cidx, tuple(int(round(v)) for v in co), cn))
-                extra_poi_nodes.add(cn)
 
         N_static = N
         sp_floor_nodes = list(nodes)
@@ -4020,7 +3994,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 for e_ in db_:
                     yield e_
 
-        def _sp_node_near(x_, y_, z_):
+        def _sp_node_near(x_, y_, z_, init_only=False):
             gi0_, gj0_ = int((x_ - x0) // C), int((y_ - y0) // C)
             for di_, dj_ in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
                 fls_ = sp_colof.get((gi0_ + di_, gj0_ + dj_))
@@ -4029,12 +4003,52 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 best_k = None
                 best_f = -1e18
                 for k_, nf_ in enumerate(fls_):
+                    n_ = sp_nid[(gi0_ + di_, gj0_ + dj_, k_)]
+                    if init_only and n_ >= N_static and not any(ph_ == 'init' for _, ph_ in door_node_owners.get(n_, ())):
+                        continue
                     if nf_ <= z_ - 24.0 + 12.0 + 0.5 and nf_ > best_f:
                         best_f = nf_
                         best_k = k_
                 if best_k is not None and (z_ - 24.0 - best_f) < 96.0:
                     return sp_nid[(gi0_ + di_, gj0_ + dj_, best_k)]
             return None
+
+        # Resolve info_player_start / info_player_coop against static + initial door-top floors
+        # (so starting a level on a door-built lift or floor works cleanly).
+        chk['spawns_off_floor'] = [
+            tuple(int(v) for v in origin(e))
+            for e in spawn_ents
+            if _sp_node_near(*origin(e)[:3], init_only=True) is None
+        ]
+        sp_start_node = None
+        if not start_ents:
+            chk['sp_problems'].append('no info_player_start entity found')
+            for e_ in spawn_ents:
+                n_ = _sp_node_near(*origin(e_)[:3], init_only=True)
+                if n_ is not None:
+                    sp_start_node = n_
+                    break
+        else:
+            so = origin(start_ents[0])
+            sp_start_node = _sp_node_near(so[0], so[1], so[2], init_only=True)
+            if sp_start_node is None:
+                chk['sp_problems'].append(
+                    f'info_player_start at ({so[0]:g}, {so[1]:g}, {so[2]:g}) is not standing on walkable floor'
+                )
+            else:
+                extra_poi_nodes.add(sp_start_node)
+
+        coop_nodes = []
+        for cidx, ce in enumerate(coop_ents):
+            co = origin(ce)
+            cn = _sp_node_near(co[0], co[1], co[2], init_only=True)
+            if cn is None:
+                chk['sp_problems'].append(
+                    f'info_player_coop #{cidx} at ({co[0]:g}, {co[1]:g}, {co[2]:g}) is not standing on walkable floor'
+                )
+            else:
+                coop_nodes.append((cidx, tuple(int(round(v)) for v in co), cn))
+                extra_poi_nodes.add(cn)
 
         def _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0):
             bx0, by0, bz0, bx1, by1, bz1 = box

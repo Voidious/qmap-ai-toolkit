@@ -1694,11 +1694,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     heapq.heappush(h, (nd, v))
         return dist
 
-    def _bfs_multi(starts, neigh_fn, step=STEP):
+    def _bfs_multi(starts, neigh_fn, step=STEP, valid_nodes=None):
+        vset = nodes if valid_nodes is None else valid_nodes
         seen = {}
         q = deque()
         for st in starts:
-            if st in nodes and st not in seen:
+            if st in vset and st not in seen:
                 seen[st] = 0
                 q.append(st)
         while q:
@@ -1889,68 +1890,6 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
     elif mode == 'sp':
         # Single-player directed progression: player_start (+ optional coop_spawns) ->
         # progressive lock-and-key / target-targetname / trigger_counter unlocking -> trigger_changelevel.
-        pstart = d.get('player_start')
-        if pstart is None and spawns:
-            pstart = list(spawns[0][:4])
-        if pstart is None:
-            sp_problems.append('no player_start (info_player_start) declared')
-        else:
-            px, py, pz = pstart[0], pstart[1], pstart[2]
-            pi, pj = int((px - XMIN) // C), int((py - YMIN) // C)
-            ok_ps, haz_ps, sub_ps = True, False, False
-            for di in (-1, 0):
-                for dj in (-1, 0):
-                    if hazard_at(pi + di, pj + dj, pz):
-                        haz_ps = True
-                    wt = water_nodes.get((pi + di, pj + dj, pz))
-                    if wt is not None and wt > pz + 24:
-                        sub_ps = True
-                    if (pi + di, pj + dj, pz) not in nodes:
-                        ok_ps = False
-            if not ok_ps:
-                reason = ' (in lava/slime)' if haz_ps else ''
-                sp_problems.append(f'player_start at {px},{py},{pz} lacks floor/clearance{reason}')
-            elif sub_ps:
-                sp_problems.append(f'player_start at {px},{py},{pz} is submerged in water')
-            sp_start_node = _resolve_point_node(px, py, pz)
-            if sp_start_node is None:
-                sp_problems.append(f'player_start at {px},{py},{pz} is not on a walkable floor cell')
-            else:
-                for di in (-1, 0):
-                    for dj in (-1, 0):
-                        if (pi + di, pj + dj, pz) in nodes:
-                            sp_poi_cells.add((pi + di, pj + dj, pz))
-                sp_poi_cells.add(sp_start_node)
-
-        for cidx, cs in enumerate(d.get('coop_spawns') or ()):
-            cx_, cy_, cz_ = cs[0], cs[1], cs[2]
-            ci, cj = int((cx_ - XMIN) // C), int((cy_ - YMIN) // C)
-            ok_c, haz_c, sub_c = True, False, False
-            for di in (-1, 0):
-                for dj in (-1, 0):
-                    if hazard_at(ci + di, cj + dj, cz_):
-                        haz_c = True
-                    wt = water_nodes.get((ci + di, cj + dj, cz_))
-                    if wt is not None and wt > cz_ + 24:
-                        sub_c = True
-                    if (ci + di, cj + dj, cz_) not in nodes:
-                        ok_c = False
-            if not ok_c:
-                reason = ' (in lava/slime)' if haz_c else ''
-                sp_problems.append(f'coop_spawn #{cidx} at {cx_},{cy_},{cz_} lacks floor/clearance{reason}')
-            elif sub_c:
-                sp_problems.append(f'coop_spawn #{cidx} at {cx_},{cy_},{cz_} is submerged in water')
-            cnode = _resolve_point_node(cx_, cy_, cz_)
-            if cnode is None:
-                sp_problems.append(f'coop_spawn #{cidx} at {cx_},{cy_},{cz_} is not on a walkable floor cell')
-            else:
-                sp_coop_nodes.append((cidx, (cx_, cy_, cz_), cnode))
-                for di in (-1, 0):
-                    for dj in (-1, 0):
-                        if (ci + di, cj + dj, cz_) in nodes:
-                            sp_poi_cells.add((ci + di, cj + dj, cz_))
-                sp_poi_cells.add(cnode)
-
         movers_in = d.get('movers') or []
         triggers_in = d.get('triggers') or []
         items_in = d.get('items') or []
@@ -2050,9 +1989,86 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     door_lift_edges[midx] = ledges
 
         all_door_nodes = set(door_node_owners.keys())
+        init_door_nodes = {
+            dn_ for dn_, owners_ in door_node_owners.items()
+            if any(ph_ == 'init' for _, ph_ in owners_)
+        }
+        sp_init_nodes = nodes | init_door_nodes
         all_sp_nodes = nodes | all_door_nodes
         for dn_ in all_door_nodes:
             sp_nodes_by_col.setdefault((dn_[0], dn_[1]), []).append(dn_[2])
+
+        def _resolve_sp_point_node(x, y, z, valid_nodes=None):
+            if valid_nodes is None:
+                valid_nodes = all_sp_nodes
+            i, j = int((x - XMIN) // C), int((y - YMIN) // C)
+            for di, dj in ((0, 0), (-1, 0), (0, -1), (-1, -1), (1, 0), (0, 1), (1, 1), (-1, 1), (1, -1)):
+                cand = (i + di, j + dj, z)
+                if cand in valid_nodes:
+                    return cand
+            return None
+
+        pstart = d.get('player_start')
+        if pstart is None and spawns:
+            pstart = list(spawns[0][:4])
+        if pstart is None:
+            sp_problems.append('no player_start (info_player_start) declared')
+        else:
+            px, py, pz = pstart[0], pstart[1], pstart[2]
+            pi, pj = int((px - XMIN) // C), int((py - YMIN) // C)
+            ok_ps, haz_ps, sub_ps = True, False, False
+            for di in (-1, 0):
+                for dj in (-1, 0):
+                    if hazard_at(pi + di, pj + dj, pz):
+                        haz_ps = True
+                    wt = water_nodes.get((pi + di, pj + dj, pz))
+                    if wt is not None and wt > pz + 24:
+                        sub_ps = True
+                    if (pi + di, pj + dj, pz) not in sp_init_nodes:
+                        ok_ps = False
+            if not ok_ps:
+                reason = ' (in lava/slime)' if haz_ps else ''
+                sp_problems.append(f'player_start at {px},{py},{pz} lacks floor/clearance{reason}')
+            elif sub_ps:
+                sp_problems.append(f'player_start at {px},{py},{pz} is submerged in water')
+            sp_start_node = _resolve_sp_point_node(px, py, pz, sp_init_nodes)
+            if sp_start_node is None:
+                sp_problems.append(f'player_start at {px},{py},{pz} is not on a walkable floor cell')
+            else:
+                for di in (-1, 0):
+                    for dj in (-1, 0):
+                        if (pi + di, pj + dj, pz) in sp_init_nodes:
+                            sp_poi_cells.add((pi + di, pj + dj, pz))
+                sp_poi_cells.add(sp_start_node)
+
+        for cidx, cs in enumerate(d.get('coop_spawns') or ()):
+            cx_, cy_, cz_ = cs[0], cs[1], cs[2]
+            ci, cj = int((cx_ - XMIN) // C), int((cy_ - YMIN) // C)
+            ok_c, haz_c, sub_c = True, False, False
+            for di in (-1, 0):
+                for dj in (-1, 0):
+                    if hazard_at(ci + di, cj + dj, cz_):
+                        haz_c = True
+                    wt = water_nodes.get((ci + di, cj + dj, cz_))
+                    if wt is not None and wt > cz_ + 24:
+                        sub_c = True
+                    if (ci + di, cj + dj, cz_) not in sp_init_nodes:
+                        ok_c = False
+            if not ok_c:
+                reason = ' (in lava/slime)' if haz_c else ''
+                sp_problems.append(f'coop_spawn #{cidx} at {cx_},{cy_},{cz_} lacks floor/clearance{reason}')
+            elif sub_c:
+                sp_problems.append(f'coop_spawn #{cidx} at {cx_},{cy_},{cz_} is submerged in water')
+            cnode = _resolve_sp_point_node(cx_, cy_, cz_, sp_init_nodes)
+            if cnode is None:
+                sp_problems.append(f'coop_spawn #{cidx} at {cx_},{cy_},{cz_} is not on a walkable floor cell')
+            else:
+                sp_coop_nodes.append((cidx, (cx_, cy_, cz_), cnode))
+                for di in (-1, 0):
+                    for dj in (-1, 0):
+                        if (ci + di, cj + dj, cz_) in sp_init_nodes:
+                            sp_poi_cells.add((ci + di, cj + dj, cz_))
+                sp_poi_cells.add(cnode)
 
         # Build walk/step/jump/drop adjacency for all door-top nodes (door<->static & door<->door)
         door_adj = {}
@@ -2698,7 +2714,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 }
 
                 neigh_cur = _sp_neigh_fn(closed_boxes, fired_targets, a_plats, active_door_nodes, active_lift_adj)
-                new_reach = _bfs_multi([sp_start_node], neigh_cur, step=40) if sp_start_node is not None else {}
+                new_reach = _bfs_multi([sp_start_node], neigh_cur, step=40, valid_nodes=all_sp_nodes) if sp_start_node is not None else {}
                 progressed = (len(new_reach) != len(reach_cur)
                               or len(open_doors) != prev_open_cnt
                               or len(activated_doors) != prev_act_cnt)
@@ -3226,7 +3242,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         if sp_coop_nodes and r0:
             for cidx, cpt, cnode in sp_coop_nodes:
                 if sp_live_goals:
-                    creach = _bfs_multi([cnode], sp_active_neigh, step=40)
+                    creach = _bfs_multi([cnode], sp_active_neigh, step=40, valid_nodes=all_sp_nodes)
                     if not (set(creach.keys()) & sp_live_goals):
                         sp_problems.append(f'coop_spawn #{cidx} at {cpt} cannot reach trigger_changelevel')
                 elif cnode not in r0:
@@ -3242,7 +3258,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 primary_sim.get('active_door_nodes'),
                 primary_sim.get('active_lift_adj'),
             )
-            r_no_secret = _bfs_multi([sp_start_node], no_secret_neigh, step=40)
+            r_no_secret = _bfs_multi([sp_start_node], no_secret_neigh, step=40, valid_nodes=all_sp_nodes)
             for cell in r0:
                 if cell not in r_no_secret:
                     sp_poi_cells.add(cell)
