@@ -582,6 +582,31 @@ trigger_changelevel((192, -64, 288, 64), 0, 128, next_map='e1m2')
             res_trig['sp_problems'],
         )
 
+    def test_sp_monster_closet_teleport_in_counts_as_killable(self):
+        # Sealed closet holds 2 grunts + triggered teleporter into arena; killing both opens exit door.
+        layout = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+# Sealed monster closet north of main room (no walk path or LOS to player)
+carve((-320, 256, -128, 384), 0, 192, 'blue', sym=False)
+player_start(-256, 0, 0)
+trigger_once((-192, -64, -128, 64), 0, 128, target='ambush_tele')
+teleporter((-224, 288, -160, 352), 0, -96, 0, 0, 180, targetname='ambush_tele', sym=False)
+monster('monster_army', -272, 304, 0, target='wave_cnt')
+monster('monster_army', -192, 320, 0, target='wave_cnt')
+trigger_counter(-64, 0, 64, count=2, targetname='wave_cnt', target='exit_gate')
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='exit_gate', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+
+        # If teleporter is PLAYER_ONLY (spawnflags=1), monsters stay trapped -> counter softlock
+        layout_po = layout.replace("targetname='ambush_tele'", "targetname='ambush_tele', spawnflags=1")
+        res_po = check.check_map(_build_sp_json(layout_po), quiet=True, mode='sp')
+        self.assertIn('0/2 reachable activation', '\n'.join(res_po['sp_problems']))
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1019,6 +1044,40 @@ class TestVprofileSpVerification(unittest.TestCase):
                 any('one-way drop bypasses required func_button' in s for s in res['_check']['sp_problems']),
                 res['_check']['sp_problems'],
             )
+
+    def test_bsp_sp_monster_closet_teleport_in_counts_as_killable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'monster_closet.bsp'
+            # Main arena y=0..256 (x=0..640) + sealed closet y=320..448 (x=64..256) separated by solid wall y=256..320
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 640.0, 448.0, 192.0),
+                world_boxes=[
+                    (0.0, 256.0, 0.0, 640.0, 320.0, 192.0),    # solid divider sealing closet
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_once', box=(128.0, 96.0, 0.0, 192.0, 160.0, 128.0),
+                         keys={'target': 'ambush_tele'}),
+                    dict(classname='trigger_teleport', box=(160.0, 352.0, 0.0, 224.0, 416.0, 96.0),
+                         keys={'targetname': 'ambush_tele', 'target': 'ambush_dst'}),
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'targetname': 'exit_gate', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '64 128 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '224 128 32', 'targetname': 'ambush_dst'},
+                    {'classname': 'monster_army', 'origin': '96 384 24', 'target': 'wave_cnt'},
+                    {'classname': 'monster_army', 'origin': '192 384 24', 'target': 'wave_cnt'},
+                    {'classname': 'trigger_counter', 'origin': '160 128 64',
+                     'targetname': 'wave_cnt', 'target': 'exit_gate', 'count': '2'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

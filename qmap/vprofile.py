@@ -3794,8 +3794,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         key_items = []
         wired_items = []
         wired_monsters = []
+        monster_teles = []  # (tname, sf, box, dst_node, (ox, oy, oz), tcells)
         triggered_plats = [ps for ps in G['plat_specs'] if ps.get('triggered')]
         gated_teles = G.get('gated_teles') or []
+        sp_tele_dest = {
+            e.get('targetname'): origin(e)
+            for e in B.ents
+            if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
+        }
 
         def _bsp_door_delta(box_, ent_):
             ang_ = float(ent_.get('angle', 0) or 0)
@@ -3987,6 +3993,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     key_items.append((eidx, 'gold', sf, icells, tg, kt))
                 else:
                     wired_items.append((eidx, sf, icells, tg, kt))
+            elif cl == 'trigger_teleport':
+                if (sf & 1) == 0:  # not PLAYER_ONLY: monsters can teleport in from closets
+                    box = _bsp_submodel_box(e)
+                    to = sp_tele_dest.get(tg)
+                    if box is not None and to is not None:
+                        dn_m = node_near(to[0], to[1], to[2])
+                        tcells_m = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0)
+                        monster_teles.append((tn, sf, box, dn_m, (float(to[0]), float(to[1]), float(to[2])), tcells_m))
             elif cl.startswith('monster_') and (tg or kt):
                 if cl == 'monster_zombie' and (sf & 1):
                     continue
@@ -4407,6 +4421,29 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     killable = bool(mn is not None and reach_cur[mn])
                     if not killable and np.any(reach_cur):
                         killable = _bsp_los_from_reach(reach_cur, mx, my, mz + 8.0, closed_raw=closed_raw)
+                    if not killable and monster_teles and np.any(reach_cur):
+                        mspec_ = MONSTER_SPECS.get(cl)
+                        m_hxy = float(mspec_[1]) if mspec_ else 16.0
+                        m_eh = float(mspec_[3]) if mspec_ else 64.0
+                        closet_walk = None
+                        for tname_m, tsf_m, tbox_m, dst_m, (tox_m, toy_m, toz_m), tcells_m in monster_teles:
+                            if not active_on(tsf_m):
+                                continue
+                            if tname_m and tname_m not in fired_targets:
+                                continue
+                            can_enter = (tbox_m[0] - m_hxy <= mx <= tbox_m[3] + m_hxy
+                                         and tbox_m[1] - m_hxy <= my <= tbox_m[4] + m_hxy
+                                         and tbox_m[2] - m_eh <= (mz - 24.0) <= tbox_m[5])
+                            if not can_enter and mn is not None and tcells_m:
+                                if closet_walk is None:
+                                    closet_walk = bfs1(mn, fwd)
+                                can_enter = any(closet_walk[n_] for n_ in tcells_m)
+                            if not can_enter:
+                                continue
+                            if ((dst_m is not None and reach_cur[dst_m])
+                                    or _bsp_los_from_reach(reach_cur, tox_m, toy_m, toz_m + 8.0, closed_raw=closed_raw)):
+                                killable = True
+                                break
                     if killable and _emit_target(f'mon_{eidx}', tg, kt):
                         progressed = True
 

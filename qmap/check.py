@@ -1953,10 +1953,18 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         # Build gated teleporters & func_plat lift edges for SP progression.
         gated_tele_map = {}   # cell -> [(dest, targetname)]
         uncond_tele_map = {}  # cell -> [dest]
+        monster_teles = []    # (tname, sf, tr, tz0, tz1, dst_cell, (tdx, tdy, tdz), trig_cells)
         for tidx, (tr, tz, tdx, tdy, tdz, _tang) in enumerate(d.get('teleports', [])):
             tmeta = tele_meta_in.get(str(tidx)) or tele_meta_in.get(tidx) or {}
             tname = (tmeta.get('targetname') or '').strip()
+            tsf_tele = int(tmeta.get('spawnflags', 0) or 0)
+            th_tele = _tele_height(tidx)
             dst = (int((tdx - XMIN) // C), int((tdy - YMIN) // C), tdz)
+            dst_valid = dst if dst in nodes else _resolve_point_node(tdx, tdy, tdz)
+            tcells_m = _rect_nodes(tr, float(tz), float(tz) + th_tele, pad_xy=C, pad_z_lo=HEAD, pad_z_hi=0.0)
+            if (tsf_tele & 1) == 0:  # not PLAYER_ONLY: monsters can use this teleporter
+                monster_teles.append((tname, tsf_tele, tr, float(tz), float(tz) + th_tele, dst_valid,
+                                      (float(tdx), float(tdy), float(tdz)), tcells_m))
             if dst not in nodes:
                 continue
             for ci in range((tr[0] - XMIN) // C, (tr[2] - XMIN) // C):
@@ -2629,7 +2637,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             if _emit_target(f'door_{midx}', mtgt, mktgt):
                                 progressed = True
 
-                # Monsters with target/killtarget
+                # Monsters with target/killtarget (including monsters teleporting in from closets)
                 for midx, mcls, mx, my, mz, mtname, mtgt, mktgt, _msf in a_wmons:
                     if mcls == 'monster_boss' and mtname and mtname not in fired_targets:
                         continue
@@ -2637,6 +2645,30 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     killable = (mnode in reach_cur) if mnode is not None else False
                     if not killable and reach_cur:
                         killable = _los_from_reach(reach_cur, mx, my, mz + 32.0, closed_raw=closed_raw)
+                    if not killable and monster_teles and reach_cur:
+                        mspec_ = MONSTER_SPECS.get(mcls)
+                        m_hxy = float(mspec_[1]) if mspec_ else 16.0
+                        m_eh = float(mspec_[3]) if mspec_ else 64.0
+                        closet_walk = None
+                        for tname_m, tsf_m, tr_m, tz0_m, tz1_m, dst_m, (tdx_m, tdy_m, tdz_m), tcells_m in monster_teles:
+                            if not active_on(tsf_m):
+                                continue
+                            if tname_m and tname_m not in fired_targets:
+                                continue
+                            # Monster either sits inside trigger_teleport or walks into it in its closet
+                            can_enter = (tr_m[0] - m_hxy <= mx <= tr_m[2] + m_hxy
+                                         and tr_m[1] - m_hxy <= my <= tr_m[3] + m_hxy
+                                         and tz0_m - m_eh <= mz <= tz1_m)
+                            if not can_enter and mnode is not None and tcells_m:
+                                if closet_walk is None:
+                                    closet_walk = _bfs_multi([mnode], _neighbours_walk, step=STEP)
+                                can_enter = bool(tcells_m & closet_walk.keys())
+                            if not can_enter:
+                                continue
+                            if ((dst_m is not None and dst_m in reach_cur)
+                                    or _los_from_reach(reach_cur, tdx_m, tdy_m, tdz_m + 32.0, closed_raw=closed_raw)):
+                                killable = True
+                                break
                     if killable and _emit_target(f'mon_{midx}', mtgt, mktgt):
                         progressed = True
 
