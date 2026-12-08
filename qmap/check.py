@@ -1244,7 +1244,7 @@ def check_monsters(d, AIR, liq_cols):
         for pidx, (P, pz0, pz1, pkind) in enumerate(prisms):
             if pz1 <= z + 1.0 or pz0 >= z + hull_h:
                 continue
-            if poly_poly_dist(mon_box, P) <= 1e-6:
+            if poly_poly_dist(mon_box, P) <= 1e-6 and poly_clip_area(mon_box, P) > 1e-6:
                 reasons.append(f'clips prism #{pidx} ({pkind or "wall"}, z={pz0}..{pz1})')
                 break
         if mtype == 'walk' and not blocked_cells:

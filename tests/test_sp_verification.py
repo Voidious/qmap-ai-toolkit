@@ -696,6 +696,24 @@ trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
             res['problems'],
         )
 
+    def test_sp_monster_flush_touching_prism_not_flagged_as_clipping(self):
+        layout = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+# Axis-aligned prism occupying x=0..64, y=-64..64
+prism([(0, -64), (64, -64), (64, 64), (0, 64)], 0, 128, sym=False)
+player_start(-192, 0, 0)
+# Flush-touching grunt: hull x=-32..0 touches prism x=0 exactly (0 overlap area) -> valid!
+monster('monster_army', -16, 0, 0)
+# Overlapping grunt: hull x=60..92 penetrates prism x=0..64 -> flagged as clipping!
+monster('monster_army', 76, 0, 0)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        mp = '\n'.join(res['monster_problems'])
+        self.assertNotIn('(-16,0,0)', mp)
+        self.assertIn('(76,0,0)', mp)
+        self.assertIn('clips prism', mp)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
