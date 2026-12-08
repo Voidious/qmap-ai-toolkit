@@ -3830,14 +3830,37 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             if not len(r_ids):
                 return False
             cands = []
+            max_r2 = 2048.0 * 2048.0
             for n in r_ids:
                 rx, ry, rf = node_xyz[int(n)]
                 rez = rf + EYE
                 d2 = (rx - tx) ** 2 + (ry - ty) ** 2 + (rez - tz) ** 2
-                if d2 <= 1024.0 * 1024.0:
+                if d2 <= max_r2:
                     cands.append((d2, rx, ry, rez))
+            if not cands:
+                return False
             cands.sort()
-            for _d2, rx, ry, rez in cands[:64]:
+            tested = list(cands[:16])
+            if len(cands) > 16:
+                buckets = {}
+                for item in cands[16:]:
+                    d2, rx, ry, rez = item
+                    ang_s = int(((math.atan2(ry - ty, rx - tx) + math.pi) / (2.0 * math.pi)) * 16.0) & 15
+                    dband = min(7, int(math.sqrt(d2) // 256.0))
+                    key = (ang_s, dband)
+                    pair = buckets.get(key)
+                    if pair is None:
+                        buckets[key] = [item, item]
+                    else:
+                        if rez < pair[0][3] or (rez == pair[0][3] and d2 > pair[0][0]):
+                            pair[0] = item
+                        if rez > pair[1][3] or (rez == pair[1][3] and d2 > pair[1][0]):
+                            pair[1] = item
+                for lo_c, hi_c in buckets.values():
+                    tested.append(lo_c)
+                    if hi_c is not lo_c:
+                        tested.append(hi_c)
+            for _d2, rx, ry, rez in tested:
                 if closed_raw and any(_seg_aabb_intersects((rx, ry, rez), (tx, ty, tz), bmin, bmax) for bmin, bmax in closed_raw):
                     continue
                 if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx, ry, rez, tx, ty, tz):
@@ -4617,7 +4640,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             in_ = int(n_)
                             rx_, ry_, rf_ = node_xyz[in_]
                             rez_ = rf_ + EYE
-                            if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (rez_ - tz_) ** 2 <= 1024.0 * 1024.0:
+                            if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (rez_ - tz_) ** 2 <= 2048.0 * 2048.0:
                                 if (not sim_wo['closed_raw'] or not any(
                                         _seg_aabb_intersects((rx_, ry_, rez_), (tx_, ty_, tz_), bmin, bmax)
                                         for bmin, bmax in sim_wo['closed_raw'])):
@@ -4651,7 +4674,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                 in_ = int(n_)
                                 rx_, ry_, rf_ = node_xyz[in_]
                                 rez_ = rf_ + EYE
-                                if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (rez_ - tz_) ** 2 <= 1024.0 * 1024.0:
+                                if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (rez_ - tz_) ** 2 <= 2048.0 * 2048.0:
                                     if (not sim_wo['closed_raw'] or not any(
                                             _seg_aabb_intersects((rx_, ry_, rez_), (tx_, ty_, tz_), bmin, bmax)
                                             for bmin, bmax in sim_wo['closed_raw'])):

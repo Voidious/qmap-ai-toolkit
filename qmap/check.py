@@ -2335,15 +2335,42 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             return _fn
 
         def _los_from_reach(reach_nodes, tx, ty, tz, closed_raw=()):
-            # Sample closest reachable nodes (within 1024u) for shootable button/trigger/monster LOS.
+            # Stratified sampling across distance bands (0..2048u) and azimuth sectors so
+            # shootable buttons/triggers in high niches aren't occluded by only testing cells underneath.
             cands = []
+            max_r2 = 2048.0 * 2048.0
             for ri, rj, rz in reach_nodes:
                 rx, ry = XMIN + ri * C + C / 2.0, YMIN + rj * C + C / 2.0
-                d2 = (rx - tx) ** 2 + (ry - ty) ** 2 + (rz + 46.0 - tz) ** 2
-                if d2 <= 1024.0 * 1024.0:
-                    cands.append((d2, rx, ry, rz + 46.0))
+                rez = rz + 46.0
+                d2 = (rx - tx) ** 2 + (ry - ty) ** 2 + (rez - tz) ** 2
+                if d2 <= max_r2:
+                    cands.append((d2, rx, ry, rez))
+            if not cands:
+                return False
             cands.sort()
-            for _d2, rx, ry, rez in cands[:64]:
+            tested = []
+            for item in cands[:16]:
+                tested.append(item)
+            if len(cands) > 16:
+                buckets = {}  # (sector_16, dist_band_8) -> [lo_z_cand, hi_z_cand]
+                for item in cands[16:]:
+                    d2, rx, ry, rez = item
+                    ang_s = int(((math.atan2(ry - ty, rx - tx) + math.pi) / (2.0 * math.pi)) * 16.0) & 15
+                    dband = min(7, int(math.sqrt(d2) // 256.0))
+                    key = (ang_s, dband)
+                    pair = buckets.get(key)
+                    if pair is None:
+                        buckets[key] = [item, item]
+                    else:
+                        if rez < pair[0][3] or (rez == pair[0][3] and d2 > pair[0][0]):
+                            pair[0] = item
+                        if rez > pair[1][3] or (rez == pair[1][3] and d2 > pair[1][0]):
+                            pair[1] = item
+                for lo_c, hi_c in buckets.values():
+                    tested.append(lo_c)
+                    if hi_c is not lo_c:
+                        tested.append(hi_c)
+            for _d2, rx, ry, rez in tested:
                 if closed_raw and any(_seg_aabb_intersects((rx, ry, rez), (tx, ty, tz), bmin, bmax) for bmin, bmax in closed_raw):
                     continue
                 if _los_clear(rx, ry, rez, tx, ty, tz):
@@ -2813,7 +2840,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         tx_, ty_, tz_ = shoot_pt
                         for ri_, rj_, rz_ in sim_wo['reach']:
                             rx_, ry_ = XMIN + ri_ * C + C / 2.0, YMIN + rj_ * C + C / 2.0
-                            if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (rz_ + 46.0 - tz_) ** 2 <= 1024.0 * 1024.0:
+                            if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (rz_ + 46.0 - tz_) ** 2 <= 2048.0 * 2048.0:
                                 if (not sim_wo['closed_raw'] or not any(
                                         _seg_aabb_intersects((rx_, ry_, rz_ + 46.0), (tx_, ty_, tz_), bmin, bmax)
                                         for bmin, bmax in sim_wo['closed_raw'])):
@@ -2842,7 +2869,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             extra = []
                             for n_ in stranded:
                                 rx_, ry_ = XMIN + n_[0] * C + C / 2.0, YMIN + n_[1] * C + C / 2.0
-                                if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (n_[2] + 46.0 - tz_) ** 2 <= 1024.0 * 1024.0:
+                                if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (n_[2] + 46.0 - tz_) ** 2 <= 2048.0 * 2048.0:
                                     if (not sim_wo['closed_raw'] or not any(
                                             _seg_aabb_intersects((rx_, ry_, n_[2] + 46.0), (tx_, ty_, tz_), bmin, bmax)
                                             for bmin, bmax in sim_wo['closed_raw'])):

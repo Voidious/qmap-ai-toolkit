@@ -618,6 +618,22 @@ trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
         res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
         self.assertEqual(res['monster_problems'], [])
 
+    def test_sp_shootable_button_in_high_recessed_niche_found(self):
+        # High niche (z=160..224, recessed 64u deep into north wall) hides the shootable button
+        # from the >64 nearest floor cells directly underneath it, while cells across the room see it.
+        layout = """
+carve((-256, -384, 256, 128), 0, 256, 'blue', sym=False)
+carve((-32, 128, 32, 192), 160, 224, 'blue', sym=False)
+carve((256, -64, 288, 64), 0, 128, 'blue', sym=False)
+carve((288, -128, 512, 128), 0, 192, 'red', sym=False)
+player_start(0, -256, 0)
+button((-16, 176, 16, 192), 176, 208, angle=90, health=1, target='niche_gate', sym=False)
+door((256, -64, 288, 64), 0, 128, angle=-1, targetname='niche_gate', sym=False)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -1118,6 +1134,35 @@ class TestVprofileSpVerification(unittest.TestCase):
             clipped = res['_check']['monsters_clipped']
             self.assertEqual(len(clipped), 1, clipped)
             self.assertEqual(clipped[0]['origin'], (448, 128, 344))
+
+    def test_bsp_sp_shootable_button_in_high_recessed_niche_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'niche_btn.bsp'
+            # Main hall y=0..448, high recessed niche y=448..512 at z=160..224 (solid lip below z=160)
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 768.0, 512.0, 256.0),
+                world_boxes=[
+                    (0.0, 448.0, 0.0, 448.0, 512.0, 160.0),    # solid wall beneath niche (blocks underneath!)
+                    (0.0, 448.0, 160.0, 192.0, 512.0, 256.0),  # west niche cheek
+                    (256.0, 448.0, 160.0, 448.0, 512.0, 256.0),# east niche cheek
+                    (448.0, 0.0, 0.0, 480.0, 160.0, 256.0),    # south divider
+                    (448.0, 288.0, 0.0, 480.0, 512.0, 256.0),  # north divider
+                ],
+                submodels=[
+                    dict(classname='func_button', box=(208.0, 496.0, 176.0, 240.0, 512.0, 208.0),
+                         keys={'angle': '90', 'health': '1', 'target': 'niche_gate'}),
+                    dict(classname='func_door', box=(448.0, 160.0, 0.0, 480.0, 288.0, 128.0),
+                         keys={'targetname': 'niche_gate', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(640.0, 160.0, 0.0, 736.0, 288.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '224 96 24'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
