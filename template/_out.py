@@ -186,17 +186,21 @@ def zone_floor_warnings():
 
 
 def wiring_warnings():
-    """Return warnings for dangling target/killtarget references or unreferenced targetnames
-    across movers, triggers, monsters, items, and teleporters."""
+    """Return warnings for dangling target/killtarget references, unreferenced targetnames,
+    or target= links whose recipients have no .use handler in vanilla QuakeC."""
     defined = set()
+    defined_usable = set()
     referenced = set()
     refs_by_ent = []
     defs_by_ent = []
+    no_use_classes = {'trigger_hurt', 'trigger_changelevel'}
 
-    def record(label, keys):
+    def record(label, cls, keys):
         tname = keys.get('targetname')
         if tname:
             defined.add(tname)
+            if cls not in no_use_classes and not cls.startswith(('item_', 'weapon_')):
+                defined_usable.add(tname)
             defs_by_ent.append((label, tname))
         for field in ('target', 'killtarget'):
             tgt = keys.get(field)
@@ -205,33 +209,40 @@ def wiring_warnings():
                 refs_by_ent.append((label, field, tgt))
 
     for idx, mover in enumerate(MOVERS if 'MOVERS' in globals() else ()):
-        record(f"{mover['classname']} #{idx}", mover.get('keys', {}))
+        record(f"{mover['classname']} #{idx}", mover['classname'], mover.get('keys', {}))
     for idx, trig in enumerate(TRIGGERS if 'TRIGGERS' in globals() else ()):
-        record(f"{trig['classname']} #{idx}", trig.get('keys', {}))
+        record(f"{trig['classname']} #{idx}", trig['classname'], trig.get('keys', {}))
     for idx, mon in enumerate(MONSTERS if 'MONSTERS' in globals() else ()):
-        record(f"{mon['classname']} #{idx}", mon.get('keys', {}))
+        record(f"{mon['classname']} #{idx}", mon['classname'], mon.get('keys', {}))
     item_meta = ITEM_META if 'ITEM_META' in globals() else {}
     item_list = items if 'items' in globals() else ()
     for idx, meta in item_meta.items():
         i_idx = int(idx)
         cls = item_list[i_idx][0] if 0 <= i_idx < len(item_list) else 'item'
-        record(f"{cls} #{i_idx}", meta)
+        record(f"{cls} #{i_idx}", cls, meta)
     tele_meta = TELE_META if 'TELE_META' in globals() else {}
     for n in range(len(teleports if 'teleports' in globals() else ())):
         defined.add(f'tele{n}')
+        defined_usable.add(f'tele{n}')
         referenced.add(f'tele{n}')
         meta = tele_meta.get(n) or tele_meta.get(str(n)) or {}
         if meta.get('targetname'):
-            record(f'trigger_teleport #{n}', meta)
+            record(f'trigger_teleport #{n}', 'trigger_teleport', meta)
     for ridx, rt in enumerate(RACE_ROUTES if 'RACE_ROUTES' in globals() else ()):
         for k in range(1, len(rt.get('nodes', ()))):
             defined.add(f'race_r{ridx}_n{k}')
+            defined_usable.add(f'race_r{ridx}_n{k}')
             referenced.add(f'race_r{ridx}_n{k}')
 
     out = []
     for label, field, tgt in refs_by_ent:
         if tgt not in defined:
             out.append(f"warning: {label} has dangling {field}={tgt!r} (no entity defines targetname={tgt!r})")
+        elif field == 'target' and tgt not in defined_usable:
+            out.append(
+                f"warning: {label} fires target={tgt!r}, but no targetname={tgt!r} entity has a .use handler "
+                f"in vanilla Quake (use killtarget= to remove it)"
+            )
     for label, tname in defs_by_ent:
         if tname not in referenced:
             out.append(f"warning: {label} defines unreferenced targetname={tname!r} (no entity targets it)")

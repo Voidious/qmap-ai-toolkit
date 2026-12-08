@@ -537,21 +537,37 @@ trigger_changelevel((-64, -64, 64, 64), 0, 128, map='e1m3')
             ns['trigger_multiple']((-64, -64, 64, 64), 0, 128, target='x', health=10, notouch=True)
         with self.assertRaises(ValueError):
             ns['trigger_multiple']((-64, -64, 64, 64), 0, 128, target='x', health=10, spawnflags=1)
+        # Inert vanilla-Quake parameters are rejected (TypeError on removed kwargs)
+        with self.assertRaises(TypeError):
+            ns['plat']((0, 0, 64, 64), 0, 96, target='x', sym=False)
+        with self.assertRaises(TypeError):
+            ns['trigger_hurt']((-64, -64, 64, 64), 0, 128, target='x')
+        with self.assertRaises(TypeError):
+            ns['trigger_changelevel']((-64, -64, 64, 64), 0, 128, 'e1m2', targetname='exit_lock')
+        with self.assertRaises(TypeError):
+            ns['trigger_relay'](0, 0, 64, targetname='r', target='d', sounds=1)
 
-        # Dangling target & unreferenced targetname produce warnings on stderr and in JSON
+        # Dangling target, unreferenced targetname, and target= on no-.use trigger_hurt warn;
+        # killtarget= on trigger_hurt is valid (disables hazard) and emits no warning.
         layout = """
 carve((-256, -256, 256, 256), 0, 256, 'r', sym=False)
 trigger_once((-64, -64, 64, 64), 0, 128, target='missing_door')
 door((128, -64, 144, 64), 0, 128, targetname='orphan_door', sym=False)
+trigger_hurt((-192, -64, -128, 64), 0, 64, dmg=10, targetname='laser_on')
+trigger_once((-128, 128, -64, 192), 0, 128, target='laser_on')
+trigger_hurt((64, 128, 128, 192), 0, 64, dmg=10, targetname='laser_off')
+trigger_once((0, 128, 64, 192), 0, 128, killtarget='laser_off')
 """
         with tempfile.TemporaryDirectory() as td:
             ns2 = _load_sp_template(layout_src=layout)
             err = io.StringIO()
             with contextlib.redirect_stderr(err):
                 _, _, data = _build_and_dump(ns2, td)
-            self.assertEqual(len(data['wiring_warnings']), 2)
+            self.assertEqual(len(data['wiring_warnings']), 3)
             self.assertTrue(any('dangling target' in w and 'missing_door' in w for w in data['wiring_warnings']))
             self.assertTrue(any('unreferenced targetname' in w and 'orphan_door' in w for w in data['wiring_warnings']))
+            self.assertTrue(any('has a .use handler' in w and 'laser_on' in w for w in data['wiring_warnings']))
+            self.assertFalse(any('laser_off' in w for w in data['wiring_warnings']))
             self.assertIn('missing_door', err.getvalue())
             self.assertIn('orphan_door', err.getvalue())
 

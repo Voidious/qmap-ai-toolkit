@@ -904,17 +904,17 @@ def _mover_direction(angle):
 
 
 def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', sym=True,
-         targetname=None, target=None, low_trigger=False, spawnflags=0):
+         targetname=None, low_trigger=False, spawnflags=0):
     """Automatic func_plat, drawn raised, starting lowered; explicit height gives exact floor travel.
     Carve its pit to z_low-thickness and shaft to at least z_high+64 first. Stock QW dwell is 3s.
-    Optional targetname/target wire triggered lifts; low_trigger=True sets PLAT_LOW_TRIGGER (1)."""
+    Optional targetname wires a triggered lift; low_trigger=True sets PLAT_LOW_TRIGGER (1)."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     assert all(math.isfinite(value) for value in (z_low, z_high, thickness, speed)), 'finite platform dimensions/speed required'
     assert z_low < z_high and thickness >= 8 and speed > 0 and sounds in (1, 2), 'invalid platform settings'
     assert min(rect[2] - rect[0], rect[3] - rect[1]) >= 64, 'platform must be at least 64 wide'
     pflags = _int_spawnflags(spawnflags) | (PLAT_LOW_TRIGGER if low_trigger else 0)
-    extra = _wiring_keys(target=target, targetname=targetname)
+    extra = _wiring_keys(targetname=targetname)
     for bounds in _both(rect, sym):
         pkeys = dict(height=z_high - z_low, speed=speed, sounds=sounds, **extra)
         if pflags:
@@ -1245,17 +1245,17 @@ def trigger_secret(rect, z0, z1, target=None, targetname=None, message=None, kil
     _add_brush_trigger('trigger_secret', rect, z0, z1, keys, sym=sym)
 
 
-def trigger_hurt(rect, z0, z1, dmg=5, target=None, targetname=None, message=None, killtarget=None,
-                 delay=None, spawnflags=0,
+def trigger_hurt(rect, z0, z1, dmg=5, targetname=None, spawnflags=0,
                  not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None, sym=False):
-    """Brush trigger_hurt: deals `dmg` damage on touch (default 5; Quake applies up to once per second)."""
+    """Brush trigger_hurt: deals `dmg` damage on touch (default 5; Quake applies up to once per second).
+    Optional `targetname` is only useful with another entity's `killtarget=` to remove the hazard
+    (trigger_hurt has no .use handler and never calls SUB_UseTargets in vanilla QuakeC)."""
     d = _num_val(dmg)
     if d <= 0:
         raise ValueError(f'trigger_hurt dmg must be > 0, got {dmg!r}')
     flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
                               not_hard=not_hard, not_dm=not_dm, skills=skills)
-    keys = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
-                        delay=delay, message=message)
+    keys = _wiring_keys(targetname=targetname)
     keys['dmg'] = d
     if flags:
         keys['spawnflags'] = flags
@@ -1263,7 +1263,7 @@ def trigger_hurt(rect, z0, z1, dmg=5, target=None, targetname=None, message=None
 
 
 def trigger_changelevel(rect, z0, z1, next_map=None, no_intermission=False,
-                        target=None, targetname=None, message=None, delay=None,
+                        target=None, message=None, delay=None,
                         spawnflags=0, sym=False, map=None):
     """Brush trigger_changelevel: ends the level and loads `next_map` (e.g. 'e1m2' or 'start').
     Pass no_intermission=True (spawnflag 1) to skip the intermission tally screen."""
@@ -1272,7 +1272,7 @@ def trigger_changelevel(rect, z0, z1, next_map=None, no_intermission=False,
     dest_map = next_map if next_map is not None else map
     dest_map = _check_ent_str(dest_map, 'map', allow_whitespace=False)
     flags = _int_spawnflags(spawnflags) | (CHANGELEVEL_NO_INTERMISSION if no_intermission else 0)
-    keys = _wiring_keys(target=target, targetname=targetname, delay=delay, message=message)
+    keys = _wiring_keys(target=target, delay=delay, message=message)
     keys['map'] = dest_map
     if flags:
         keys['spawnflags'] = flags
@@ -1280,20 +1280,16 @@ def trigger_changelevel(rect, z0, z1, next_map=None, no_intermission=False,
 
 
 def trigger_relay(x, y, z, targetname, target=None, killtarget=None, message=None,
-                  delay=None, sounds=0, spawnflags=0,
+                  delay=None, spawnflags=0,
                   not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None, sym=False):
     """Point trigger_relay: receives `targetname` and fires target/killtarget/message after optional delay."""
     targetname = _check_ent_str(targetname, 'targetname', allow_whitespace=False)
     if target is None and killtarget is None and message is None:
         raise ValueError('trigger_relay needs at least one of target, killtarget, or message')
-    if sounds not in range(4):
-        raise ValueError(f'trigger_relay sounds must be in 0..3, got {sounds!r}')
     flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
                               not_hard=not_hard, not_dm=not_dm, skills=skills)
     keys = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
                         delay=delay, message=message)
-    if sounds:
-        keys['sounds'] = sounds
     if flags:
         keys['spawnflags'] = flags
     _add_point_trigger('trigger_relay', x, y, z, keys, sym=sym)
