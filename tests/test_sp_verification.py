@@ -1,0 +1,3036 @@
+"""Self-contained unit & regression tests for Quake 1 single-player verification & hull-2 checks:
+- qmap/check.py --mode sp:
+  - player_start & coop_spawns validation (and arena-mode player_start fallback when spawns empty)
+  - directed start -> trigger_changelevel progression with intentional one-way drops vs dead pits
+  - lock-and-key softlock detection (key behind own door, missing key, pre-key one-way drop)
+  - target/targetname, shootable/touch button through-door guard, trigger_counter, targeted plat,
+    and per-skill (256/512/1024) softlock detection
+  - hull-1 (32x32x56) & hull-2 (64x64x88) monster clearance, liquids, crucified zombie skip,
+    and same-skill vs disjoint-skill overlap checks
+  - secret-alcove exemptions from BLIND POCKETS (trigger_secret & func_door_secret)
+- qmap/vprofile.py --check --mode sp (numba-gated synthetic BSP29 with real hull-2 clipnodes):
+  - hull-2 (64x64x88) vs hull-1 (32x32x56) monster clearance, walk/fly/swim/boss, crucified skip
+  - directed progression, lock-and-key, targeted func_plat lifts, trigger_counter skill softlocks,
+    pre-key one-way drop softlocks, dead-pit traps, secret-alcove blind-pocket exemptions, and
+    standalone BSP wiring warnings
+- qmap/collide_cmp.py:
+  - expanded runtime_entities() inventory covering SP movers, triggers, monsters, path_corner, and keys
+
+Run from the repository root:
+    python3 -m unittest discover -s tests -v
+"""
+import importlib.util
+import io
+import pathlib
+import struct
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+QMAP_DIR = REPO_ROOT / 'qmap'
+TEMPLATE_DIR = REPO_ROOT / 'template'
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
+for _d in (str(QMAP_DIR), str(TESTS_DIR)):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+import check  # noqa: E402
+import collide_cmp  # noqa: E402
+from test_primitives import _build_and_dump  # noqa: E402
+from test_sp_primitives import _load_sp_template  # noqa: E402
+
+HAS_NUMBA = importlib.util.find_spec('numba') is not None
+if HAS_NUMBA:
+    import vprofile  # noqa: E402
+
+
+def _build_sp_json(layout_src, items_src='', *, mode='sp'):
+    with tempfile.TemporaryDirectory() as tmp:
+        ns = _load_sp_template(mode=mode, layout_src=layout_src, items_src=items_src)
+        _, _, data = _build_and_dump(ns, tmp)
+        return data
+
+
+def _write_synthetic_sp_bsp(
+    path,
+    *,
+    room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+    world_boxes=(),
+    water_boxes=(),
+    submodels=(),
+    point_ents=(),
+):
+    """Write a self-contained BSP29 with exact hull-0, hull-1 (32x32x56), and hull-2 (64x64x88)
+    clipnode trees plus arbitrary brush submodels (doors, secret doors, buttons, plats, triggers).
+
+    submodels: list of dicts with keys:
+      classname: entity classname (e.g. 'func_door', 'func_plat', 'trigger_changelevel')
+      box: (x0, y0, z0, x1, y1, z1) brush AABB
+      keys: optional dict of extra string/numeric entity key-value pairs
+    """
+    rx0, ry0, rz0, rx1, ry1, rz1 = room
+    planes = []
+
+    def add_plane(nx, ny, nz, d):
+        idx = len(planes)
+        ptype = 0 if abs(nx) == 1 else (1 if abs(ny) == 1 else (2 if abs(nz) == 1 else 3))
+        planes.append((float(nx), float(ny), float(nz), float(d), ptype))
+        return idx
+
+    nodes = []
+    clipnodes = []
+
+    def _box_bsp(boxes, is_hull0, expand_xy=0.0, expand_z_lo=0.0, expand_z_hi=0.0,
+                 outer_empty=True, leaf_for_box=None):
+        empty_leaf = -1
+        solid_leaf = -2
+
+        def add_node(p_idx, front, back):
+            arr = nodes if is_hull0 else clipnodes
+            idx = len(arr)
+            arr.append((p_idx, front, back))
+            return idx
+
+        def box_chain(box, inside_leaf, fallback_leaf):
+            x0, y0, z0, x1, y1, z1 = box
+            cur = inside_leaf
+            for (nx, ny, nz, d), inside_is_back in (
+                ((1, 0, 0, x1), True),
+                ((1, 0, 0, x0), False),
+                ((0, 1, 0, y1), True),
+                ((0, 1, 0, y0), False),
+                ((0, 0, 1, z1), True),
+                ((0, 0, 1, z0), False),
+            ):
+                p = add_plane(nx, ny, nz, d)
+                cur = add_node(p, fallback_leaf, cur) if inside_is_back else add_node(p, cur, fallback_leaf)
+            return cur
+
+        cur = empty_leaf
+        for entry in reversed(boxes):
+            if leaf_for_box is not None:
+                b, lf = entry
+            else:
+                b, lf = entry, solid_leaf
+            eb = (b[0] - expand_xy, b[1] - expand_xy, b[2] - expand_z_lo,
+                  b[3] + expand_xy, b[4] + expand_xy, b[5] + expand_z_hi)
+            cur = box_chain(eb, lf, cur)
+        if outer_empty:
+            return cur
+
+        ox0, oy0, oz0 = rx0 + expand_xy, ry0 + expand_xy, rz0 + expand_z_hi
+        ox1, oy1, oz1 = rx1 - expand_xy, ry1 - expand_xy, rz1 - expand_z_lo
+        if ox0 >= ox1 or oy0 >= oy1 or oz0 >= oz1:
+            return solid_leaf
+        for (nx, ny, nz, d), inside_is_back in (
+            ((1, 0, 0, ox1), True),
+            ((1, 0, 0, ox0), False),
+            ((0, 1, 0, oy1), True),
+            ((0, 1, 0, oy0), False),
+            ((0, 0, 1, oz1), True),
+            ((0, 0, 1, oz0), False),
+        ):
+            p = add_plane(nx, ny, nz, d)
+            cur = add_node(p, solid_leaf, cur) if inside_is_back else add_node(p, cur, solid_leaf)
+        return cur
+
+    # Leaf indices in LUMP_LEAFS: leaf 0 = EMPTY (-1), leaf 1 = SOLID (-2), leaf 2 = WATER (-3)
+    # In hull-0 BSP nodes, negative child c encodes leaf index (-1 - c):
+    #   c == -1 -> leaf 0 (EMPTY -1), c == -2 -> leaf 1 (SOLID -2), c == -3 -> leaf 2 (WATER -3).
+    h0_entries = [(b, -2) for b in world_boxes] + [(b, -3) for b in water_boxes]
+    w_h0 = _box_bsp(h0_entries, is_hull0=True, outer_empty=False, leaf_for_box=True)
+    w_h1 = _box_bsp(world_boxes, is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=False)
+    w_h2 = _box_bsp(world_boxes, is_hull0=False, expand_xy=32.0, expand_z_lo=64.0, expand_z_hi=24.0, outer_empty=False)
+
+    models = [
+        ((rx0, ry0, rz0), (rx1, ry1, rz1), (0.0, 0.0, 0.0), (w_h0, w_h1, w_h2, 0), 3, 0, 0),
+    ]
+    ents = ['{\n"classname" "worldspawn"\n"worldtype" "0"\n}\n']
+    for pe in point_ents:
+        lines = [f'"{k}" "{v}"' for k, v in pe.items()]
+        ents.append('{\n' + '\n'.join(lines) + '\n}\n')
+    for sm in submodels:
+        box = sm['box']
+        sh0 = _box_bsp([(box, -2)], is_hull0=True, outer_empty=True, leaf_for_box=True)
+        sh1 = _box_bsp([box], is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=True)
+        sh2 = _box_bsp([box], is_hull0=False, expand_xy=32.0, expand_z_lo=64.0, expand_z_hi=24.0, outer_empty=True)
+        mi = len(models)
+        models.append((
+            (float(box[0]), float(box[1]), float(box[2])),
+            (float(box[3]), float(box[4]), float(box[5])),
+            (0.0, 0.0, 0.0),
+            (sh0, sh1, sh2, 0),
+            0, 0, 0,
+        ))
+        kv = {'classname': sm['classname'], 'model': f'*{mi}'}
+        kv.update(sm.get('keys') or {})
+        lines = [f'"{k}" "{v}"' for k, v in kv.items()]
+        ents.append('{\n' + '\n'.join(lines) + '\n}\n')
+
+    lump_ents = ''.join(ents).encode('latin1') + b'\x00'
+    lump_planes = b''.join(struct.pack('<4fi', *p) for p in planes)
+    lump_miptex = struct.pack('<i', 0)
+    lump_nodes = b''.join(
+        struct.pack('<i2h6h2H', p, f, b, 0, 0, 0, 0, 0, 0, 0, 0)
+        for p, f, b in nodes
+    )
+    lump_clipnodes = b''.join(struct.pack('<i2h', p, f, b) for p, f, b in clipnodes)
+    lump_leafs = (
+        struct.pack('<2i6h2H4B', -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        + struct.pack('<2i6h2H4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        + struct.pack('<2i6h2H4B', -3, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    )
+    lump_models = b''.join(
+        struct.pack('<3f3f3f4i3i', *mn, *mx, *org, *hd, vl, ff, nf)
+        for mn, mx, org, hd, vl, ff, nf in models
+    )
+    lumps = [b''] * 15
+    lumps[0] = lump_ents
+    lumps[1] = lump_planes
+    lumps[2] = lump_miptex
+    lumps[5] = lump_nodes
+    lumps[9] = lump_clipnodes
+    lumps[10] = lump_leafs
+    lumps[14] = lump_models
+
+    header_size = 4 + 15 * 8
+    dir_entries = []
+    body = bytearray()
+    for lp in lumps:
+        off = header_size + len(body)
+        dir_entries.append((off, len(lp)))
+        body.extend(lp)
+        while len(body) % 4:
+            body.append(0)
+    header = struct.pack('<i', 29) + b''.join(struct.pack('<2i', o, sz) for o, sz in dir_entries)
+    pathlib.Path(path).write_bytes(header + bytes(body))
+
+
+class TestCheckSpVerification(unittest.TestCase):
+    def test_sp_valid_directed_progression_with_one_way_drop_keys_and_targeted_plat(self):
+        layout = """
+# Upper start room (z=128) -> one-way drop to mid room (z=0) with Silver key ->
+# Silver-locked door -> lower lift hall (z=0) with button -> targeted plat -> exit deck (z=128)
+carve((-512, -192, -256, 192), 128, 320, 'blue', sym=False)
+carve((-256, -192, 0, 192), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 160, 'blue', sym=False)
+carve((32, -192, 224, 192), 0, 320, 'red', sym=False)
+carve((128, -64, 224, 32), -16, 320, 'red', sym=False)
+carve((224, -192, 512, 192), 128, 320, 'red', sym=False)
+# Secret alcove with trigger_secret (dead-end deeper than opening)
+carve((-192, 192, -128, 384), 0, 160, 'blue', sym=False)
+
+player_start(-384, 0, 128, angle=0)
+coop_spawn(-384, 96, 128, angle=0)
+key('silver', -128, -96, 0)
+door((0, -64, 32, 64), 0, 160, angle=-1, key='silver', sym=False)
+button((40, 176, 88, 192), 32, 64, angle=90, target='exit_lift', sym=False)
+plat((128, -64, 224, 32), 0, 128, targetname='exit_lift', sym=False)
+trigger_secret((-192, 224, -128, 368), 0, 128)
+trigger_changelevel((416, -64, 496, 64), 128, 256, next_map='e1m2')
+monster('monster_army', -128, 64, 0, angle=180)
+monster('monster_shambler', 384, 96, 128, angle=180)
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertEqual(res['mode'], 'sp')
+        self.assertEqual(res['sp_problems'], [])
+        self.assertEqual(res['monster_problems'], [])
+        self.assertEqual(res['traps'], [])
+        self.assertEqual(res['pockets'], [])
+        self.assertEqual(res['item_problems'], [])
+        self.assertEqual(res['wiring_warnings'], [])
+
+    def test_sp_key_behind_own_locked_door_softlock(self):
+        layout = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+key('silver', 160, 0, 0)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        joined = '\n'.join(res['sp_problems'])
+        self.assertIn('silver-locked', joined)
+        self.assertIn('unreachable without opening it', joined)
+        self.assertIn('trigger_changelevel is unreachable', joined)
+
+    def test_sp_missing_key_and_button_behind_own_door_softlock(self):
+        layout = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+# Targeted door whose button sits right behind the closed door (within 48u, must NOT pass through door!)
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='gate1', sym=False)
+button((48, 32, 56, 64), 32, 64, angle=90, target='gate1', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        joined = '\n'.join(res['sp_problems'])
+        self.assertIn("targetname='gate1'", joined)
+        self.assertIn('trigger_changelevel is unreachable', joined)
+
+        layout_nokey = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='gold', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res2 = check.check_map(_build_sp_json(layout_nokey), quiet=True, mode='sp')
+        self.assertIn('no item_key2 active', '\n'.join(res2['sp_problems']))
+
+    def test_sp_trigger_counter_skill_specific_softlock(self):
+        layout = """
+carve((-384, -192, 0, 192), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -192, 384, 192), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+monster('monster_army', -128, -96, 0, target='arena_cnt')
+monster('monster_army', -128, 96, 0, not_easy=True, target='arena_cnt')
+trigger_counter(-64, 0, 64, count=2, targetname='arena_cnt', target='exit_gate')
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='exit_gate', sym=False)
+trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        joined = '\n'.join(res['sp_problems'])
+        self.assertIn('[easy]', joined)
+        self.assertIn('1/2 reachable activation', joined)
+        self.assertNotIn('[normal]', joined)
+        self.assertNotIn('[hard]', joined)
+
+    def test_sp_pre_key_one_way_drop_softlock(self):
+        layout = """
+# Upper start room (z=128) holds Silver key; open one-way drop into lower room (z=0)
+# with Silver-locked door to exit -> dropping before grabbing the key is a softlock!
+carve((-512, -192, -256, 192), 128, 320, 'blue', sym=False)
+carve((-256, -192, 0, 192), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 160, 'blue', sym=False)
+carve((32, -192, 320, 192), 0, 320, 'red', sym=False)
+player_start(-384, -96, 128)
+key('silver', -384, 96, 128)
+door((0, -64, 32, 64), 0, 160, angle=-1, key='silver', sym=False)
+trigger_changelevel((192, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertTrue(
+            any('one-way drop bypasses required silver key' in p for p in res['sp_problems']),
+            res['sp_problems'],
+        )
+
+    def test_sp_dead_pit_trap_flagged_while_progression_drop_allowed(self):
+        layout = """
+carve((-384, -192, -192, 192), 128, 320, 'blue', sym=False)
+carve((-192, -192, 256, 192), 0, 320, 'blue', sym=False)
+# Separate deep dead pit at z=-128 with no escape and no exit
+carve((-64, 192, 64, 320), -128, 192, 'red', sym=False)
+player_start(-288, 0, 128)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+
+    def test_sp_optional_second_key_door_beyond_first_is_note_not_softlock(self):
+        layout = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+carve((96, 128, 224, 160), 0, 128, 'blue', sym=False)
+carve((64, 160, 256, 320), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+key('silver', -128, 0, 0)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+door((96, 128, 224, 160), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+        notes = '\n'.join(res['sp_notes'])
+        self.assertIn('unreachable optional:', notes)
+        self.assertIn('2 silver-locked door(s)', notes)
+        self.assertEqual(len(res['traps']), 1)
+        self.assertEqual(res['traps'][0][0][2], -128)
+
+    def test_sp_secret_alcove_exemptions_and_true_blind_pocket(self):
+        layout = """
+carve((-384, -192, 384, 192), 0, 256, 'blue', sym=False)
+# 1) Secret alcove marked by trigger_secret (64 wide x 192 deep)
+carve((-256, 192, -192, 384), 0, 160, 'blue', sym=False)
+trigger_secret((-256, 224, -192, 368), 0, 128)
+# 2) Secret alcove gated by func_door_secret (64 wide x 192 deep, no trigger_secret/item)
+carve((0, 192, 64, 384), 0, 160, 'blue', sym=False)
+secret_door((0, 192, 64, 208), 0, 128, angle=90, sym=False)
+# 3) True empty blind pocket (64 wide x 192 deep, no secret or item)
+carve((192, -384, 256, -192), 0, 160, 'red', sym=False)
+
+player_start(-288, 0, 0)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertEqual(len(res['pockets']), 1, res['pockets'])
+        pk = res['pockets'][0]
+        self.assertLess(pk['y1'], -128)  # only the empty south dead-end is flagged
+
+    def test_sp_monster_clearance_hull1_hull2_liquids_and_skill_overlaps(self):
+        layout = """
+carve((-512, -256, 512, 256), 0, 256, 'blue', sym=False)
+# Low ceiling alcove (72u tall: fits hull-1 56u, blocks hull-2 88u!)
+carve((-512, 256, -256, 448), 0, 72, 'blue', sym=False)
+# Water pool for Rotfish
+carve((256, 256, 448, 448), -96, 160, 'blue', sym=False)
+liquid((256, 256, 448, 448), -96, -16, '*water_bk', sym=False)
+# Lava pool for Chthon
+carve((0, 256, 192, 448), -96, 256, 'red', sym=False)
+liquid((0, 256, 192, 448), -96, -16, '*lava_bk', sym=False)
+
+player_start(-384, -128, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+
+# Valid placements:
+monster('monster_army', -384, 320, 0)                     # hull-1 fits in 72u alcove
+monster('monster_ogre', -128, 0, 0)                       # hull-2 clear in main room
+monster('monster_wizard', 128, 0, 128)                    # fly monster in mid-air
+monster('monster_fish', 352, 352, -80)                    # swim monster in *water*
+monster('monster_zombie', -512, 0, 48, crucified=True)    # crucified zombie embedded in wall -> skipped
+monster('monster_boss', 96, 352, -64, targetname='boss1') # Chthon in lava -> exempt from lava/floor
+trigger_once((-256, -64, -192, 64), 0, 128, target='boss1')
+# Disjoint-skill monster swap at same spot (Easy vs Hard) -> valid!
+monster('monster_knight', 256, -128, 0, skills=('easy',))
+monster('monster_hell_knight', 256, -128, 0, skills=('hard',))
+
+# Invalid placements:
+monster('monster_shambler', -488, 128, 0)                 # 24u from west wall: clear in hull-1, clips hull-2!
+monster('monster_dog', -320, 320, 0)                      # hull-2 (88u tall) under 72u ceiling!
+monster('monster_fish', 0, -128, 0)                       # swim monster in dry air!
+monster('monster_army', 128, -128, 0)                     # overlaps next grunt on shared skill!
+monster('monster_army', 144, -128, 0)
+"""
+        data = _build_sp_json(layout)
+        res = check.check_map(data, quiet=True, mode='sp')
+        mp = '\n'.join(res['monster_problems'])
+        self.assertIn('monster_shambler', mp)
+        self.assertIn('hull-2', mp)
+        self.assertIn('monster_dog', mp)
+        self.assertIn('swim monster not in *water*', mp)
+        self.assertIn('monsters overlap on shared skill', mp)
+        # Valid ones must NOT appear in monster_problems
+        self.assertNotIn('monster_ogre', mp)
+        self.assertNotIn('monster_wizard', mp)
+        self.assertNotIn('monster_zombie', mp)
+        self.assertNotIn('monster_boss', mp)
+        self.assertNotIn('monster_knight', mp)
+        self.assertNotIn('monster_hell_knight', mp)
+
+    def test_arena_mode_fallback_seeds_player_start_when_spawns_empty(self):
+        layout = """
+carve((-256, -256, 256, 256), 0, 192, 'blue', sym=False)
+player_start(-128, 0, 0)
+"""
+        items_src = "item('item_health', 128, 0, 0, sym=False)\n"
+        data = _build_sp_json(layout, items_src=items_src, mode='arena')
+        res = check.check_map(data, quiet=True, mode='arena')
+        self.assertGreater(len(res['env']['r0']), 0)
+        self.assertEqual(res['item_problems'], [])
+
+    def test_sp_button_with_targetname_touchable_and_remotely_triggerable(self):
+        # 1) Button with targetname can still be touched directly by the player
+        layout_touch = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+button((-128, 112, -96, 128), 32, 64, angle=90, targetname='named_btn', target='gate1', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='gate1', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout_touch), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+
+        # 2) Button behind closed door can still be fired remotely via its targetname
+        layout_remote = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+trigger_once((-192, -64, -128, 64), 0, 128, target='remote_btn')
+button((192, 112, 224, 128), 32, 64, angle=90, targetname='remote_btn', target='gate1', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='gate1', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res2 = check.check_map(_build_sp_json(layout_remote), quiet=True, mode='sp')
+        self.assertEqual(res2['sp_problems'], [])
+
+    def test_sp_key_consumption_and_linked_double_doors(self):
+        # 1) Two sequential silver doors with only 1 silver key -> softlock
+        layout_seq = """
+carve((-512, -128, -128, 128), 0, 192, 'blue', sym=False)
+carve((-128, -64, -96, 64), 0, 128, 'blue', sym=False)
+carve((-96, -128, 128, 128), 0, 192, 'blue', sym=False)
+carve((128, -64, 160, 64), 0, 128, 'blue', sym=False)
+carve((160, -128, 512, 128), 0, 192, 'red', sym=False)
+player_start(-384, 0, 0)
+key('silver', -256, 0, 0)
+door((-128, -64, -96, 64), 0, 128, angle=-1, key='silver', sym=False)
+door((128, -64, 160, 64), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((384, -64, 448, 64), 0, 128, next_map='e1m2')
+"""
+        res_seq = check.check_map(_build_sp_json(layout_seq), quiet=True, mode='sp')
+        j_seq = '\n'.join(res_seq['sp_problems'])
+        self.assertIn('2 silver-locked door(s) require 2 item_key1', j_seq)
+        self.assertIn('trigger_changelevel is unreachable', j_seq)
+
+        # 2) One silver key shared between a side closet door and the exit door -> softlock
+        layout_par = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+carve((-256, 128, -128, 160), 0, 128, 'blue', sym=False)
+carve((-256, 160, -128, 288), 0, 192, 'blue', sym=False)
+player_start(-256, 0, 0)
+key('silver', -128, 0, 0)
+door((-256, 128, -128, 160), 0, 128, angle=-1, key='silver', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_par = check.check_map(_build_sp_json(layout_par), quiet=True, mode='sp')
+        self.assertIn('2 silver-locked door(s) require 2 item_key1', '\n'.join(res_par['sp_problems']))
+
+        # 3) Linked double silver door (two touching halves, no dont_link) with 1 silver key -> valid
+        layout_dbl = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+key('silver', -128, 0, 0)
+door((0, -64, 32, 0), 0, 128, angle=270, key='silver', sym=False)
+door((0, 0, 32, 64), 0, 128, angle=90, key='silver', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_dbl = check.check_map(_build_sp_json(layout_dbl), quiet=True, mode='sp')
+        self.assertEqual(res_dbl['sp_problems'], [])
+
+        # 4) Two sequential silver doors with 2 keys (2nd key between doors) -> valid
+        layout_2k = layout_seq + "\nkey('silver', 0, 0, 0)\n"
+        res_2k = check.check_map(_build_sp_json(layout_2k), quiet=True, mode='sp')
+        self.assertEqual(res_2k['sp_problems'], [])
+
+    def test_sp_doors_used_as_floors_bridges_and_lifts(self):
+        # 1) Closed door spanning a deep chasm acts as a walkable floor/bridge
+        layout_closed_bridge = """
+carve((-384, -128, -96, 128), 0, 192, 'blue', sym=False)
+carve((-96, -128, 96, 128), -128, 192, 'blue', sym=False)
+carve((96, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+door((-96, -64, 96, 64), -16, 0, angle=-2, targetname='drop_bridge', sym=False)
+trigger_once((-256, -64, -192, 64), 0, 128, target='drop_bridge')
+trigger_changelevel((256, -64, 320, 64), 0, 128, next_map='e1m2')
+"""
+        res_cb = check.check_map(_build_sp_json(layout_closed_bridge), quiet=True, mode='sp')
+        self.assertEqual(res_cb['sp_problems'], [])
+
+        # 2) DOOR_START_OPEN bridge retracted at start, extends across chasm when button fires
+        layout_ext_bridge = """
+carve((-384, -128, -96, 128), 0, 192, 'blue', sym=False)
+carve((-96, -128, 96, 128), -128, 192, 'blue', sym=False)
+carve((96, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+button((-200, 112, -168, 128), 32, 64, angle=90, target='ext_br', sym=False)
+door((-96, -64, 96, 64), -16, 0, angle=180, lip=8, start_open=True, wait=-1, targetname='ext_br', sym=False)
+trigger_changelevel((256, -64, 320, 64), 0, 128, next_map='e1m2')
+"""
+        res_eb = check.check_map(_build_sp_json(layout_ext_bridge), quiet=True, mode='sp')
+        self.assertEqual(res_eb['sp_problems'], [])
+
+        # 3) Vertical func_door (angle=-1) acting as a lift from z=0 to z=112
+        layout_lift = """
+carve((-384, -128, 0, 128), 0, 256, 'blue', sym=False)
+carve((0, -64, 96, 64), -128, 256, 'blue', sym=False)
+carve((96, -128, 384, 128), 112, 256, 'red', sym=False)
+player_start(-256, 0, 0)
+button((-128, 112, -96, 128), 32, 64, angle=90, target='lift_door', sym=False)
+door((0, -64, 96, 64), -120, 0, angle=-1, lip=8, targetname='lift_door', sym=False)
+trigger_changelevel((256, -64, 320, 64), 112, 224, next_map='e1m2')
+"""
+        res_lift = check.check_map(_build_sp_json(layout_lift), quiet=True, mode='sp')
+        self.assertEqual(res_lift['sp_problems'], [])
+
+    def test_sp_one_way_drop_bypasses_required_button_and_trigger(self):
+        # 1) Required button on upper ledge above one-way drop -> softlock if dropped first
+        layout_btn = """
+carve((-512, -192, -256, 192), 128, 320, 'blue', sym=False)
+carve((-256, -192, 0, 192), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 160, 'blue', sym=False)
+carve((32, -192, 320, 192), 0, 320, 'red', sym=False)
+player_start(-384, -96, 128)
+button((-400, 176, -368, 192), 160, 192, angle=90, target='exit_gate', sym=False)
+door((0, -64, 32, 64), 0, 160, angle=-1, targetname='exit_gate', sym=False)
+trigger_changelevel((192, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        res_btn = check.check_map(_build_sp_json(layout_btn), quiet=True, mode='sp')
+        self.assertTrue(
+            any('one-way drop bypasses required func_button' in p for p in res_btn['sp_problems']),
+            res_btn['sp_problems'],
+        )
+
+        # 2) Required trigger_once on upper ledge above one-way drop -> softlock if bypassed
+        layout_trig = """
+carve((-512, -192, -256, 192), 128, 320, 'blue', sym=False)
+carve((-256, -192, 0, 192), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 160, 'blue', sym=False)
+carve((32, -192, 320, 192), 0, 320, 'red', sym=False)
+player_start(-384, -96, 128)
+trigger_once((-416, 96, -352, 160), 128, 224, target='exit_gate')
+door((0, -64, 32, 64), 0, 160, angle=-1, targetname='exit_gate', sym=False)
+trigger_changelevel((192, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        res_trig = check.check_map(_build_sp_json(layout_trig), quiet=True, mode='sp')
+        self.assertTrue(
+            any('one-way drop bypasses required trigger_once' in p for p in res_trig['sp_problems']),
+            res_trig['sp_problems'],
+        )
+
+    def test_sp_monster_closet_teleport_in_counts_as_killable(self):
+        # Sealed closet holds 2 grunts + triggered teleporter into arena; killing both opens exit door.
+        layout = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+# Sealed monster closet north of main room (no walk path or LOS to player)
+carve((-320, 256, -128, 384), 0, 192, 'blue', sym=False)
+player_start(-256, 0, 0)
+trigger_once((-192, -64, -128, 64), 0, 128, target='ambush_tele')
+teleporter((-224, 288, -160, 352), 0, -96, 0, 0, 180, targetname='ambush_tele', sym=False)
+monster('monster_army', -272, 304, 0, target='wave_cnt')
+monster('monster_army', -192, 320, 0, target='wave_cnt')
+trigger_counter(-64, 0, 64, count=2, targetname='wave_cnt', target='exit_gate')
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='exit_gate', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+
+        # If teleporter is PLAYER_ONLY (spawnflags=1), monsters stay trapped -> counter softlock
+        layout_po = layout.replace("targetname='ambush_tele'", "targetname='ambush_tele', spawnflags=1")
+        res_po = check.check_map(_build_sp_json(layout_po), quiet=True, mode='sp')
+        self.assertIn('0/2 reachable activation', '\n'.join(res_po['sp_problems']))
+
+    def test_sp_monster_standing_on_mover_not_flagged_as_hovering(self):
+        layout = """
+carve((-256, -128, 256, 128), 0, 256, 'blue', sym=False)
+player_start(-192, 0, 0)
+door((-64, -64, 64, 64), 48, 64, angle=-2, sym=False)
+monster('monster_army', 0, 0, 64)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['monster_problems'], [])
+
+    def test_sp_shootable_button_in_high_recessed_niche_found(self):
+        # High niche (z=160..224, recessed 64u deep into north wall) hides the shootable button
+        # from the >64 nearest floor cells directly underneath it, while cells across the room see it.
+        layout = """
+carve((-256, -384, 256, 128), 0, 256, 'blue', sym=False)
+carve((-32, 128, 32, 192), 160, 224, 'blue', sym=False)
+carve((256, -64, 288, 64), 0, 128, 'blue', sym=False)
+carve((288, -128, 512, 128), 0, 192, 'red', sym=False)
+player_start(0, -256, 0)
+button((-16, 176, 16, 192), 176, 208, angle=90, health=1, target='niche_gate', sym=False)
+door((256, -64, 288, 64), 0, 128, angle=-1, targetname='niche_gate', sym=False)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+
+    def test_sp_midair_trigger_in_drop_shaft_fires(self):
+        # Upper start ledge (z=256) drops into lower room (z=0); mid-air trigger_once at z=96..128
+        # spans the drop shaft with no floor inside it, opening the exit door below.
+        layout = """
+carve((-384, -128, -192, 128), 256, 384, 'blue', sym=False)
+carve((-192, -128, 0, 128), 0, 384, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 320, 128), 0, 192, 'red', sym=False)
+player_start(-288, 0, 256)
+trigger_once((-192, -128, -128, 128), 96, 128, target='shaft_gate')
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='shaft_gate', sym=False)
+trigger_changelevel((224, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+
+    def test_sp_target_plus_killtarget_emits_wiring_warning(self):
+        layout = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+player_start(-192, 0, 0)
+trigger_once((-128, -64, -64, 64), 0, 128, target='d1', killtarget='h1')
+door((0, -64, 32, 64), 0, 128, angle=-1, targetname='d1', sym=False)
+trigger_hurt((64, -64, 128, 64), 0, 64, dmg=10, targetname='h1')
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        warns = '\n'.join(res['wiring_warnings'])
+        self.assertIn("sets both target='d1' and killtarget='h1'", warns)
+        self.assertIn('SUB_UseTargets', warns)
+
+    def test_sp_optional_unopened_door_is_note_when_exit_reachable(self):
+        # Optional side monster-closet door only triggered on Hard; exit is reachable on all skills.
+        layout = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+carve((-64, 128, 64, 160), 0, 128, 'blue', sym=False)
+carve((-64, 160, 64, 288), 0, 192, 'blue', sym=False)
+player_start(-192, 0, 0)
+trigger_once((-128, -64, -64, 64), 0, 128, target='hard_closet', skills=('hard',))
+door((-64, 128, 64, 160), 0, 128, angle=-1, targetname='hard_closet', sym=False)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+        notes = '\n'.join(res['sp_notes'])
+        self.assertIn('[easy/normal]', notes)
+        self.assertIn("targetname='hard_closet'", notes)
+        self.assertNotIn('softlock:', notes)
+
+    def test_sp_mode_still_checks_deathmatch_spawn_clearance(self):
+        layout = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+fill((-32, -32, 32, 32), 0, 64, 'crate', sym=False)
+player_start(-192, 0, 0)
+spawn(0, 0, 0, 0, 'dm_crate', sym=False)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertTrue(
+            any('spawn dm_crate' in p and 'lacks floor/clearance' in p for p in res['problems']),
+            res['problems'],
+        )
+
+    def test_sp_monster_flush_touching_prism_not_flagged_as_clipping(self):
+        layout = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+# Axis-aligned prism occupying x=0..64, y=-64..64
+prism([(0, -64), (64, -64), (64, 64), (0, 64)], 0, 128, sym=False)
+player_start(-192, 0, 0)
+# Flush-touching grunt: hull x=-32..0 touches prism x=0 exactly (0 overlap area) -> valid!
+monster('monster_army', -16, 0, 0)
+# Overlapping grunt: hull x=60..92 penetrates prism x=0..64 -> flagged as clipping!
+monster('monster_army', 76, 0, 0)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        mp = '\n'.join(res['monster_problems'])
+        self.assertNotIn('(-16,0,0)', mp)
+        self.assertIn('(76,0,0)', mp)
+        self.assertIn('clips prism', mp)
+
+    def test_sp_unavoidable_corridor_and_shaft_triggers_not_flagged_as_skippable(self):
+        base = """
+carve((-768, -128, -512, 128), 128, 320, 'blue', sym=False)
+carve((-512, -64, -256, 64), 128, 256, 'blue', sym=False)
+carve((-256, -192, 0, 192), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -192, 320, 192), 0, 320, 'red', sym=False)
+player_start(-640, 0, 128)
+door((0, -64, 32, 64), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((192, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        # Full-width corridor trigger before one-way drop: unavoidable -> no softlock
+        res_full = check.check_map(
+            _build_sp_json(base + "trigger_once((-416, -64, -352, 64), 128, 256, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_full['sp_problems'], [])
+
+        # High mid-air trigger filling drop shaft (z=112..128, above jump height from z=0): unavoidable -> no softlock
+        res_shaft = check.check_map(
+            _build_sp_json(base + "trigger_once((-256, -192, 0, 192), 112, 128, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_shaft['sp_problems'], [])
+
+        # Half-width corridor trigger before one-way drop: player can walk past -> softlock caught
+        res_half = check.check_map(
+            _build_sp_json(base + "trigger_once((-416, -64, -352, -16), 128, 256, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(
+            any('one-way drop bypasses required trigger_once' in p for p in res_half['sp_problems']),
+            res_half['sp_problems'],
+        )
+
+    def test_sp_door_top_floor_nodes_bridge_halves_stairs_lift_button_and_key(self):
+        # 1) Two-piece bridge (two door halves meeting at x=0) + Silver key in the middle of the bridge
+        pit_bridge = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-400, 0, 0)
+door((-192, -64, 0, 64), -16, 0, angle=90, targetname='br', wait=-1, sym=False)
+door((0, -64, 192, 64), -16, 0, angle=90, targetname='br', wait=-1, sym=False)
+key('silver', 0, 0, 0)
+door((352, -128, 368, 128), 0, 256, angle=-1, key='silver', sym=False)
+trigger_once((400, -64, 440, 64), 0, 128, target='br')
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        res_br = check.check_map(_build_sp_json(pit_bridge), quiet=True, mode='sp')
+        self.assertEqual(res_br['sp_problems'], [])
+        self.assertEqual(res_br['item_problems'], [])
+
+        # 2) 4-step door staircase (each 16u higher up to z=80 ledge)
+        stairs = """
+carve((-384, -128, 0, 128), 0, 320, 'blue', sym=False)
+carve((0, -128, 256, 128), 0, 320, 'blue', sym=False)
+carve((256, -128, 512, 128), 80, 320, 'red', sym=False)
+player_start(-256, 0, 0)
+trigger_changelevel((360, -64, 440, 64), 80, 200, next_map='e1m2')
+""" + "".join(
+            f"door(({k * 64}, -128, {k * 64 + 64}, 128), 0, {16 * (k + 1)}, angle=90, targetname='nope', wait=-1, sym=False)\n"
+            for k in range(4)
+        )
+        res_st = check.check_map(_build_sp_json(stairs), quiet=True, mode='sp')
+        self.assertEqual(res_st['sp_problems'], [])
+
+        # 3) Vertical func_door lift with button on shaft wall and trigger in middle of lift
+        lift_base = """
+carve((-384, -128, 0, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -192, 256, 'blue', sym=False)
+carve((256, -64, 512, 64), -192, -64, 'red', sym=False)
+player_start(-256, 0, 0)
+door((0, -128, 256, 128), -192, 0, angle=-2, targetname='lift', wait=5, sym=False)
+trigger_changelevel((400, -48, 480, 48), -192, -92, next_map='e1m2')
+"""
+        res_btn = check.check_map(
+            _build_sp_json(lift_base + "button((248, -24, 256, 24), 32, 64, angle=0, target='lift', sym=False)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_btn['sp_problems'], [])
+        res_trig = check.check_map(
+            _build_sp_json(lift_base + "trigger_multiple((112, -32, 176, 32), 0, 64, target='lift')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_trig['sp_problems'], [])
+
+    def test_sp_linked_double_door_with_one_targetname_locks_both_halves(self):
+        base = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+door((0, -64, 32, 0), 0, 128, angle=270, targetname='gate', sym=False)
+door((0, 0, 32, 64), 0, 128, angle=90, sym=False)
+trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        # Trigger behind the linked door: neither half should open -> softlock caught
+        res_bad = check.check_map(
+            _build_sp_json(base + "trigger_once((96, -64, 160, 64), 0, 128, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(
+            any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
+            res_bad['sp_problems'],
+        )
+        # Trigger before the linked door: firing 'gate' unlocks both halves -> passes
+        res_ok = check.check_map(
+            _build_sp_json(base + "trigger_once((-160, -64, -96, 64), 0, 128, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_ok['sp_problems'], [])
+
+    def test_sp_key_door_opened_by_trigger_does_not_require_key(self):
+        layout = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+trigger_once((-160, -64, -96, 64), 0, 128, target='gate')
+trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        data = _build_sp_json(layout)
+        # External maps can set both key spawnflag and targetname; firing targetname opens it without a key
+        for mv in data['movers']:
+            if mv.get('classname') == 'func_door':
+                mv.setdefault('keys', {})['targetname'] = 'gate'
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+
+    def test_sp_optional_second_key_door_beyond_first_is_note_not_softlock(self):
+        layout = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+carve((96, 128, 224, 160), 0, 128, 'blue', sym=False)
+carve((64, 160, 256, 320), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+key('silver', -128, 0, 0)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+door((96, 128, 224, 160), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+        notes = '\n'.join(res['sp_notes'])
+        self.assertIn('unreachable optional:', notes)
+        self.assertIn('2 silver-locked door(s)', notes)
+
+    def test_sp_midair_trigger_ridden_up_on_lift_and_not_touched_via_teleporter(self):
+        # 1) Riding a func_plat up through a mid-shaft trigger opens the upper gate
+        lift_layout = """
+carve((-384, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 512, 'blue', sym=False)
+carve((128, -64, 160, 64), 256, 384, 'blue', sym=False)
+carve((160, -64, 512, 64), 256, 512, 'red', sym=False)
+player_start(-256, 0, 0)
+plat((0, -64, 128, 64), 0, 256, sym=False)
+trigger_once((0, -64, 128, 64), 144, 160, target='gate')
+door((128, -64, 160, 64), 256, 384, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((400, -48, 480, 48), 256, 356, next_map='e1m2')
+"""
+        res_lift = check.check_map(_build_sp_json(lift_layout), quiet=True, mode='sp')
+        self.assertEqual(res_lift['sp_problems'], [])
+
+        # 2) High overhead trigger without a lift must NOT fire via jump-up touch
+        high_layout = """
+carve((-384, -128, 0, 128), 0, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 320, 'red', sym=False)
+player_start(-256, 0, 0)
+trigger_once((-192, -64, -128, 64), 160, 192, target='gate')
+door((0, -64, 32, 64), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((256, -48, 336, 48), 0, 128, next_map='e1m2')
+"""
+        res_high = check.check_map(_build_sp_json(high_layout), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_high['sp_problems']),
+                        res_high['sp_problems'])
+
+        # 3) Teleporting over a sealed room containing a required trigger must NOT touch it
+        tele_layout = """
+carve((-384, -128, -128, 128), 0, 192, 'blue', sym=False)
+carve((-64, -128, 64, 128), 0, 192, 'blue', sym=False)
+carve((128, -128, 320, 128), 0, 192, 'blue', sym=False)
+carve((320, -64, 352, 64), 0, 128, 'blue', sym=False)
+carve((352, -128, 576, 128), 0, 192, 'red', sym=False)
+player_start(-320, 0, 0)
+teleporter((-192, -64, -144, 64), 0, 224, 0, 0, 0, sym=False)
+teleporter((240, 64, 288, 112), 0, -320, 0, 0, 0, sym=False)
+trigger_once((-32, -64, 32, 64), 0, 128, target='gate')
+door((320, -64, 352, 64), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((448, -48, 528, 48), 0, 128, next_map='e1m2')
+"""
+        res_tele = check.check_map(_build_sp_json(tele_layout), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_tele['sp_problems']),
+                        res_tele['sp_problems'])
+
+    def test_sp_player_start_on_door_lift_and_not_on_unactivated_door(self):
+        # 1) Player starts on a func_door lift; trigger on the lift sends it down to the exit
+        lift_start = """
+carve((0, -128, 256, 128), -192, 256, 'blue', sym=False)
+carve((256, -64, 512, 64), -192, -64, 'red', sym=False)
+player_start(128, 0, 0)
+coop_spawn(64, 0, 0)
+door((0, -128, 256, 128), -192, 0, angle=-2, targetname='lift', wait=-1, sym=False)
+trigger_once((64, -64, 192, 64), 0, 64, target='lift')
+trigger_changelevel((400, -48, 480, 48), -192, -92, next_map='e1m2')
+"""
+        res = check.check_map(_build_sp_json(lift_start), quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+        self.assertEqual(res['traps'], [])
+
+        # 2) Player floating above a retracted DOOR_START_OPEN bridge (not present at t=0) still fails
+        retracted_start = """
+carve((-256, -128, 0, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -192, 256, 'blue', sym=False)
+carve((256, -128, 512, 128), 0, 256, 'red', sym=False)
+player_start(128, 0, 0)
+door((0, -64, 256, 64), -16, 0, angle=90, spawnflags=1, targetname='ext', wait=-1, sym=False)
+trigger_changelevel((400, -48, 480, 48), 0, 128, next_map='e1m2')
+"""
+        res_bad = check.check_map(_build_sp_json(retracted_start), quiet=True, mode='sp')
+        self.assertTrue(any('lacks floor/clearance' in p or 'not on a walkable floor' in p for p in res_bad['sp_problems']),
+                        res_bad['sp_problems'])
+
+    def test_sp_teleporter_landing_on_door_built_floor(self):
+        # 1) Teleporter lands directly on an initial func_door bridge floor -> exit reachable
+        layout_ok = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -192, 256, 'blue', sym=False)
+carve((256, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-400, 0, 0)
+teleporter((-256, -64, -208, 64), 0, 128, 0, 0, 0, sym=False)
+door((0, -128, 256, 128), -16, 0, angle=-2, targetname='nope', sym=False)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        res_ok = check.check_map(_build_sp_json(layout_ok), quiet=True, mode='sp')
+        self.assertEqual(res_ok['sp_problems'], [])
+
+        # 2) Teleporter landing on a retracted DOOR_START_OPEN floor stays blocked until extended
+        layout_retracted = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -192, 256, 'blue', sym=False)
+carve((256, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-400, 0, 0)
+teleporter((-256, -64, -208, 64), 0, 128, 0, 0, 0, sym=False)
+door((0, -64, 256, 64), -16, 0, angle=90, spawnflags=1, targetname='ext', sym=False)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        res_ret = check.check_map(_build_sp_json(layout_retracted), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_ret['sp_problems']),
+                        res_ret['sp_problems'])
+
+    def test_sp_bridge_killtargeted_after_crossing_stays_reachable(self):
+        # 1) Crossing a func_door bridge and then destroying it via killtarget -> exit still reachable
+        layout_after = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-400, 0, 0)
+door((-192, -64, 192, 64), -16, 0, angle=90, targetname='br', wait=-1, sym=False)
+trigger_once((300, -128, 340, 128), 0, 128, killtarget='br')
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        res_ok = check.check_map(_build_sp_json(layout_after), quiet=True, mode='sp')
+        self.assertEqual(res_ok['sp_problems'], [])
+        # Only the dry pit floor at z=-192 may be trapped; the start ledge at z=0 reaches the exit
+        self.assertTrue(all(n[2] < 0 for grp in res_ok['traps'] for n in grp), res_ok['traps'])
+
+        # 2) Bridge behind a locked gate that is killed before the gate opens -> softlock
+        layout_killed_early = """
+carve((-512, -128, -224, 128), 0, 256, 'blue', sym=False)
+carve((-224, -64, -192, 64), 0, 128, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_once((-384, -64, -320, 64), 0, 128, target='gate')
+trigger_once((-320, -64, -256, 64), 0, 128, killtarget='br')
+door((-224, -64, -192, 64), 0, 128, angle=-1, targetname='gate', wait=-1, sym=False)
+door((-192, -64, 192, 64), -16, 0, angle=90, targetname='br', wait=-1, sym=False)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        res_bad = check.check_map(_build_sp_json(layout_killed_early), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
+                        res_bad['sp_problems'])
+
+    def test_sp_one_key_choice_of_two_optional_closets_is_note_not_softlock(self):
+        # 1) Exit needs NO key; 1 silver key with 2 parallel optional silver closets -> note, not softlock
+        layout_opt = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 384, 64), 0, 192, 'red', sym=False)
+carve((-320, 128, -224, 160), 0, 128, 'blue', sym=False)
+carve((-352, 160, -192, 320), 0, 192, 'red', sym=False)
+carve((-160, 128, -64, 160), 0, 128, 'blue', sym=False)
+carve((-176, 160, -32, 320), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+key('silver', -128, 0, 0)
+door((-320, 128, -224, 160), 0, 128, angle=-1, key='silver', sym=False)
+door((-160, 128, -64, 160), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((256, -48, 352, 48), 0, 128, next_map='e1m2')
+"""
+        res_opt = check.check_map(_build_sp_json(layout_opt), quiet=True, mode='sp')
+        self.assertEqual(res_opt['sp_problems'], [])
+        notes = '\n'.join(res_opt['sp_notes'])
+        self.assertIn('unreachable optional:', notes)
+        self.assertIn('2 silver-locked door(s)', notes)
+
+        # 2) Competing parallel doors when the exit IS behind one of them -> still softlock
+        layout_req = layout_opt.replace(
+            "carve((0, -64, 384, 64), 0, 192, 'red', sym=False)",
+            "carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)\ncarve((32, -64, 384, 64), 0, 192, 'red', sym=False)",
+        ).replace(
+            "door((-160, 128, -64, 160), 0, 128, angle=-1, key='silver', sym=False)",
+            "door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)",
+        )
+        res_req = check.check_map(_build_sp_json(layout_req), quiet=True, mode='sp')
+        self.assertTrue(any('2 silver-locked door(s)' in p for p in res_req['sp_problems']),
+                        res_req['sp_problems'])
+
+    def test_sp_lift_ride_traced_inside_shaft(self):
+        # 1) Shaft-filling trigger -> ledge -> one-way drop -> gate -> exit is unavoidable (no false softlock)
+        base_drop = """
+carve((-384, -64, 0, 64), 0, 512, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 512, 'blue', sym=False)
+carve((128, -64, 320, 64), 256, 512, 'red', sym=False)
+carve((320, -64, 512, 64), 0, 512, 'red', sym=False)
+carve((512, -64, 544, 64), 0, 128, 'red', sym=False)
+carve((544, -64, 768, 64), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+plat((0, -64, 128, 64), 0, 256, sym=False)
+door((512, -64, 544, 64), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((660, -48, 720, 48), 0, 100, next_map='e1m2')
+"""
+        res_ok = check.check_map(
+            _build_sp_json(base_drop + "trigger_once((0, -64, 128, 64), 144, 160, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_ok['sp_problems'], [])
+
+        # Control: skippable half-width trigger on upper ledge still reports one-way drop bypass
+        res_skip = check.check_map(
+            _build_sp_json(base_drop + "trigger_once((200, -64, 240, -24), 256, 400, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('one-way drop bypasses' in p for p in res_skip['sp_problems']),
+                        res_skip['sp_problems'])
+
+        # 2) Required trigger sealed in an unreachable room beside the shaft above the lift approach -> softlock
+        layout_sealed = """
+carve((-384, -64, 0, 64), 0, 128, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 704, 'blue', sym=False)
+carve((-256, -64, -16, 64), 192, 320, 'red', sym=False)
+carve((128, -64, 384, 64), 512, 704, 'red', sym=False)
+carve((384, -64, 416, 64), 512, 640, 'red', sym=False)
+carve((416, -64, 640, 64), 512, 704, 'red', sym=False)
+player_start(-256, 0, 0)
+plat((0, -64, 128, 64), 0, 512, sym=False)
+door((384, -64, 416, 64), 512, 640, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_once((-64, -64, -16, 64), 192, 300, target='gate')
+trigger_changelevel((540, -48, 600, 48), 512, 612, next_map='e1m2')
+"""
+        res_sealed = check.check_map(_build_sp_json(layout_sealed), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_sealed['sp_problems']),
+                        res_sealed['sp_problems'])
+
+    def test_sp_bridge_killtargeted_before_crossing_is_softlock(self):
+        base = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+door((-192, -64, 192, 64), -16, 0, angle=90, targetname='br', wait=-1, sym=False)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        # 1) Full-width killtarget trigger blocking the only path to the bridge -> softlock
+        res_direct = check.check_map(
+            _build_sp_json(base + "trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_direct['sp_problems']),
+                        res_direct['sp_problems'])
+
+        # 2) Same via trigger_relay -> softlock
+        res_relay = check.check_map(
+            _build_sp_json(base + "trigger_once((-320, -128, -280, 128), 0, 128, target='r_kill')\n"
+                                  "trigger_relay(-300, 0, 64, targetname='r_kill', killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_relay['sp_problems']),
+                        res_relay['sp_problems'])
+
+        # 3) Avoidable half-width killtarget trigger before the bridge -> still reachable
+        res_half = check.check_map(
+            _build_sp_json(base + "trigger_once((-320, -128, -280, -32), 0, 128, killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_half['sp_problems'], [])
+
+    def test_sp_one_way_drop_bypasses_lift_only_midshaft_trigger(self):
+        # Side one-way drop into a live room gated by the same target as a lift-only mid-shaft trigger
+        # (flush gate at top of lift blocks stepping off until the lift ride fires the trigger).
+        layout = """
+carve((-384, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 512, 'blue', sym=False)
+carve((128, -64, 160, 64), 256, 384, 'blue', sym=False)
+carve((160, -64, 512, 64), 256, 512, 'red', sym=False)
+carve((-384, 128, -256, 256), -192, 256, 'blue', sym=False)
+carve((-384, 256, -256, 288), -192, -64, 'blue', sym=False)
+carve((-384, 288, -256, 480), -192, 64, 'red', sym=False)
+player_start(-256, 0, 0)
+plat((0, -64, 128, 64), 0, 256, sym=False)
+door((128, -64, 160, 64), 256, 384, angle=-1, wait=-1, targetname='gate', sym=False)
+door((-384, 256, -256, 288), -192, -64, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_once((0, -64, 128, 64), 144, 160, target='gate')
+trigger_changelevel((400, -48, 480, 48), 256, 356, next_map='e1m2')
+trigger_changelevel((-360, 400, -280, 460), -192, -92, next_map='e1m3')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertTrue(any('one-way drop bypasses' in p for p in res['sp_problems']), res['sp_problems'])
+
+    def test_sp_wait_neg1_bridge_retracted_before_crossing_is_softlock(self):
+        base = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        br_perm = "door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)\n"
+        # 1) Full-width target trigger retracts wait=-1 bridge permanently before crossing -> softlock
+        res_bad = check.check_map(
+            _build_sp_json(base + br_perm + "trigger_once((-320, -128, -280, 128), 0, 128, target='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
+                        res_bad['sp_problems'])
+
+        # 2) Same via trigger_relay -> softlock
+        res_rel = check.check_map(
+            _build_sp_json(base + br_perm + "trigger_once((-320, -128, -280, 128), 0, 128, target='r_br')\n"
+                                            "trigger_relay(-300, 0, 64, targetname='r_br', target='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_rel['sp_problems']),
+                        res_rel['sp_problems'])
+
+        # 3) Retracted AFTER crossing -> still OK
+        res_after = check.check_map(
+            _build_sp_json(base + br_perm + "trigger_once((320, -128, 360, 128), 0, 128, target='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_after['sp_problems'], [])
+
+        # 4) Timed bridge (wait=3) returns after retracting -> still OK
+        br_timed = "door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=3, sym=False)\n"
+        res_timed = check.check_map(
+            _build_sp_json(base + br_timed + "trigger_once((-320, -128, -280, 128), 0, 128, target='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_timed['sp_problems'], [])
+
+        # 5) Trapdoor with trigger covering the entire trapdoor top itself -> still opens and drops to exit
+        layout_td = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -240, 256, 'blue', sym=False)
+player_start(-400, 0, 0)
+teleporter((-256, -64, -208, 64), 0, 128, 128, 0, 0, sym=False)
+door((0, -128, 256, 128), -16, 0, angle=90, targetname='td', wait=-1, sym=False)
+trigger_once((0, -128, 256, 128), 0, 64, target='td')
+trigger_changelevel((60, -64, 200, 64), -240, -140, next_map='e1m2')
+"""
+        res_td = check.check_map(_build_sp_json(layout_td), quiet=True, mode='sp')
+        self.assertEqual(res_td['sp_problems'], [])
+
+    def test_sp_delayed_trigger_allows_crossing_bridge(self):
+        base = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+"""
+        for extra in (
+            "trigger_once((-320, -128, -280, 128), 0, 128, target='br', delay=5)\n",
+            "trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br', delay=5)\n",
+            "trigger_once((-320, -128, -280, 128), 0, 128, target='r_br')\n"
+            "trigger_relay(-300, 0, 64, targetname='r_br', target='br', delay=5)\n",
+        ):
+            res = check.check_map(_build_sp_json(base + extra), quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [], extra)
+
+    def test_sp_removed_trapdoor_teleport_and_start_drop_to_floor_below(self):
+        td = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -240, 256, 'blue', sym=False)
+door((0, -128, 256, 128), -16, 0, angle=90, targetname='td', wait=-1, sym=False)
+trigger_changelevel((60, -64, 200, 64), -240, -140, next_map='e1m2')
+"""
+        for label, extra in (
+            ('start_kill', "player_start(128, 0, 0)\ntrigger_once((0, -128, 256, 128), 0, 64, killtarget='td')\n"),
+            ('start_target', "player_start(128, 0, 0)\ntrigger_once((0, -128, 256, 128), 0, 64, target='td')\n"),
+            ('tele_on_kill', "player_start(-400, 0, 0)\nteleporter((-256, -64, -208, 64), 0, 128, 128, 0, 0, sym=False)\n"
+                             "trigger_once((0, -128, 256, 128), 0, 64, killtarget='td')\n"),
+            ('tele_pre_target', "player_start(-400, 0, 0)\nteleporter((-256, -64, -208, 64), 0, 128, 128, 0, 0, sym=False)\n"
+                                "trigger_once((-340, -128, -300, 128), 0, 64, target='td')\n"),
+            ('tele_pre_kill', "player_start(-400, 0, 0)\nteleporter((-256, -64, -208, 64), 0, 128, 128, 0, 0, sym=False)\n"
+                              "trigger_once((-340, -128, -300, 128), 0, 64, killtarget='td')\n"),
+        ):
+            res = check.check_map(_build_sp_json(td + extra), quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [], label)
+
+        # Negative control: trapdoor never opened -> still softlock
+        res_bad = check.check_map(
+            _build_sp_json(td + "player_start(-400, 0, 0)\nteleporter((-256, -64, -208, 64), 0, 128, 128, 0, 0, sym=False)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
+                        res_bad['sp_problems'])
+
+    def test_sp_rising_door_lift_approach_trigger_boarding_window(self):
+        lift = """
+carve((-512, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 512, 'blue', sym=False)
+carve((128, -128, 512, 128), 256, 512, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((400, -64, 480, 64), 256, 356, next_map='e1m2')
+"""
+        dl = "door((0, -64, 128, 64), -248, 8, angle=-1, lip=8, wait=-1, targetname='lf', sym=False)\n"
+        # Trigger 20u and 40u in front of rising door-lift -> player can still step/jump on as it rises
+        for trig in (
+            "trigger_once((-40, -128, -20, 128), 0, 72, target='lf')\n",
+            "trigger_once((-60, -128, -40, 128), 0, 72, target='lf')\n",
+        ):
+            res = check.check_map(_build_sp_json(lift + dl + trig), quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [], trig)
+
+        # Negative control 1: trigger 200u back -> lift rises out of jump reach before arrival -> softlock
+        res_far = check.check_map(
+            _build_sp_json(lift + dl + "trigger_once((-220, -128, -200, 128), 0, 72, target='lf')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_far['sp_problems']),
+                        res_far['sp_problems'])
+
+        # Negative control 2: fast lift (speed=400) triggered 40u away -> rises past jump reach -> softlock
+        dl_fast = "door((0, -64, 128, 64), -248, 8, angle=-1, lip=8, wait=-1, speed=400, targetname='lf', sym=False)\n"
+        res_fast = check.check_map(
+            _build_sp_json(lift + dl_fast + "trigger_once((-60, -128, -40, 128), 0, 72, target='lf')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_fast['sp_problems']),
+                        res_fast['sp_problems'])
+
+    def test_sp_items_and_triggers_across_removed_bridge_are_not_kept(self):
+        hub = """
+carve((-640, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+carve((-640, 128, -512, 160), 0, 128, 'blue', sym=False)
+carve((-640, 160, -512, 448), 0, 192, 'red', sym=False)
+player_start(-576, 0, 0)
+trigger_changelevel((-620, 360, -540, 420), 0, 100, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+"""
+        sil = "door((-640, 128, -512, 160), 0, 128, angle=-1, key='silver', sym=False)\nkey('silver', 400, 0, 0)\n"
+        gate = ("door((-640, 128, -512, 160), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)\n"
+                "trigger_once((400, -64, 460, 64), 0, 100, target='gate')\n")
+        for nm, trig in (
+            ('kill', "trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br')\n"),
+            ('target', "trigger_once((-320, -128, -280, 128), 0, 128, target='br')\n"),
+        ):
+            res_k = check.check_map(_build_sp_json(hub + sil + trig), quiet=True, mode='sp')
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_k['sp_problems']),
+                            (nm, 'key', res_k['sp_problems']))
+            res_g = check.check_map(_build_sp_json(hub + gate + trig), quiet=True, mode='sp')
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_g['sp_problems']),
+                            (nm, 'gate', res_g['sp_problems']))
+
+        # Positive control: bridge stays -> key across bridge opens exit door on start side
+        res_ok = check.check_map(_build_sp_json(hub + sil), quiet=True, mode='sp')
+        self.assertEqual(res_ok['sp_problems'], [])
+
+    def test_sp_kill_trigger_on_bridge_cuts_past_trigger_and_allows_gated_alt_path(self):
+        base = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+"""
+        # Kill triggers near the start or middle of a 384u bridge remove the rest -> softlock
+        for nm, x0, x1 in (
+            ('near_end', -192, -140),
+            ('whole_bridge', -192, 192),
+            ('60u_in', -132, -100),
+            ('ledge_lip', -200, -150),
+        ):
+            res = check.check_map(
+                _build_sp_json(base + f"trigger_once(({x0}, -128, {x1}, 128), 0, 128, killtarget='br')\n"),
+                quiet=True, mode='sp',
+            )
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res['sp_problems']),
+                            (nm, res['sp_problems']))
+
+        # Kill trigger on the last 90u of the bridge can be cleared with a running jump -> OK
+        res_jump = check.check_map(
+            _build_sp_json(base + "trigger_once((100, -128, 140, 128), 0, 128, killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_jump['sp_problems'], [])
+
+        # Short path has killer/retractor trigger, long path behind button-opened gate -> OK
+        alt = """
+carve((-800, -128, -672, 384), 0, 256, 'blue', sym=False)
+carve((-672, -128, -320, -32), 0, 128, 'blue', sym=False)
+carve((-672, 256, -320, 384), 0, 128, 'blue', sym=False)
+carve((-320, -128, -192, 384), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-760, 0, 0)
+button((-800, -32, -792, 32), 32, 64, angle=180, target='g', wait=-1, sym=False)
+door((-496, 256, -464, 384), 0, 128, angle=-1, wait=-1, targetname='g', sym=False)
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        for nm, trig in (
+            ('kill', "trigger_once((-500, -128, -460, -32), 0, 128, killtarget='br')\n"),
+            ('target', "trigger_once((-500, -128, -460, -32), 0, 128, target='br')\n"),
+        ):
+            res_alt = check.check_map(_build_sp_json(alt + trig), quiet=True, mode='sp')
+            self.assertEqual(res_alt['sp_problems'], [], (nm, res_alt['sp_problems']))
+
+    def test_sp_kill_trigger_on_bridge_drops_post_trigger_key_and_gate_trigger(self):
+        hub = """
+carve((-640, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+carve((-640, 128, -512, 160), 0, 128, 'blue', sym=False)
+carve((-640, 160, -512, 448), 0, 192, 'red', sym=False)
+player_start(-576, 0, 0)
+trigger_changelevel((-620, 360, -540, 420), 0, 100, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+"""
+        kt = "trigger_once((-100, -128, -60, 128), 0, 128, killtarget='br')\n"
+        sil_door = "door((-640, 128, -512, 160), 0, 128, angle=-1, key='silver', sym=False)\n"
+        # Keys on the vanished bridge past the kill trigger (even within 288u jump range) -> softlock
+        for kx in (0, 100, 180):
+            res = check.check_map(
+                _build_sp_json(hub + sil_door + f"key('silver', {kx}, 0, 0)\n" + kt),
+                quiet=True, mode='sp',
+            )
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res['sp_problems']),
+                            (kx, res['sp_problems']))
+
+        # Gate trigger on the vanished bridge past the kill trigger -> softlock (cannot fall into dead pit and return)
+        gate_post = (
+            "door((-640, 128, -512, 160), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)\n"
+            "trigger_once((0, -128, 40, 128), 0, 100, target='gate')\n"
+        )
+        res_gate = check.check_map(_build_sp_json(hub + gate_post + kt), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_gate['sp_problems']),
+                        res_gate['sp_problems'])
+
+        # Positive controls: key placed before the kill trigger, or no kill trigger at all -> OK
+        res_before = check.check_map(
+            _build_sp_json(hub + sil_door + "key('silver', -150, 0, 0)\n" + kt),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_before['sp_problems'], [])
+        res_ctrl = check.check_map(
+            _build_sp_json(hub + sil_door + "key('silver', 0, 0, 0)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_ctrl['sp_problems'], [])
+
+
+@unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
+class TestVprofileSpVerification(unittest.TestCase):
+    def test_bsp_hull2_monster_clearance_and_liquids(self):
+        # Room x=0..512, y=0..512, z=0..256; low overhang box at x=256..512, y=256..512, z=72..256 (72u headroom)
+        # Water pool box at x=320..448, y=64..192, z=0..96
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'sp_hull2.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 512.0, 512.0, 256.0),
+                world_boxes=[(256.0, 256.0, 72.0, 512.0, 512.0, 256.0)],
+                water_boxes=[(320.0, 64.0, 0.0, 448.0, 192.0, 96.0)],
+                submodels=[
+                    dict(classname='trigger_changelevel', box=(128.0, 400.0, 0.0, 192.0, 464.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '128 128 24'},
+                    # Valid hull-1 under 72u ceiling (fits 56u hull-1)
+                    {'classname': 'monster_army', 'origin': '352 384 24'},
+                    # Valid hull-2 in open 256u room
+                    {'classname': 'monster_ogre', 'origin': '192 256 24'},
+                    # Valid fly monster in mid-air
+                    {'classname': 'monster_wizard', 'origin': '192 128 160'},
+                    # Valid swim monster in water
+                    {'classname': 'monster_fish', 'origin': '384 128 48'},
+                    # Crucified zombie embedded at x=4 (must be skipped!)
+                    {'classname': 'monster_zombie', 'origin': '4 256 64', 'spawnflags': '1'},
+                    # Disjoint-skill pair at same coords (valid)
+                    {'classname': 'monster_knight', 'origin': '128 320 24', 'spawnflags': '1536'},
+                    {'classname': 'monster_hell_knight', 'origin': '128 320 24', 'spawnflags': '768'},
+                    # INVALID: hull-2 Shambler at x=24 (clear in hull-1 x>=16, STUCK in hull-2 x<32!)
+                    {'classname': 'monster_shambler', 'origin': '24 128 24'},
+                    # INVALID: hull-2 Dog under 72u overhang (clear in hull-1 56u, STUCK in hull-2 88u!)
+                    {'classname': 'monster_dog', 'origin': '416 384 24'},
+                    # INVALID: swim monster in dry air
+                    {'classname': 'monster_fish', 'origin': '128 224 48'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            chk = res['_check']
+            self.assertEqual(chk['sp_problems'], [])
+            bad_classes = {m['classname']: '; '.join(m['reasons']) for m in chk['monsters_clipped']}
+            self.assertIn('monster_shambler', bad_classes)
+            self.assertIn('hull-2', bad_classes['monster_shambler'])
+            self.assertIn('monster_dog', bad_classes)
+            self.assertIn('hull-2', bad_classes['monster_dog'])
+            self.assertIn('monster_fish', bad_classes)
+            self.assertIn('not in water', bad_classes['monster_fish'])
+            self.assertNotIn('monster_army', bad_classes)
+            self.assertNotIn('monster_ogre', bad_classes)
+            self.assertNotIn('monster_wizard', bad_classes)
+            self.assertNotIn('monster_zombie', bad_classes)
+            self.assertNotIn('monster_knight', bad_classes)
+            self.assertNotIn('monster_hell_knight', bad_classes)
+
+    def test_bsp_sp_progression_lock_and_key_targeted_plat_and_one_way_drop(self):
+        # Layout (x=0..896, y=0..384, z=0..320):
+        # - Start ledge x=0..192, z=128 (solid pedestal z=0..128) -> one-way drop to x=192..384, z=0 (Silver key)
+        # - Dividing wall at x=384..416 with doorway y=128..256 sealed by Silver-locked func_door
+        # - Lift hall x=416..640, z=0 with button triggering func_plat (x=544..640, y=128..256, z=0->128)
+        # - Upper exit deck x=640..896, z=128 (solid pedestal z=0..128) with trigger_changelevel
+        # - Dead-end secret alcove along south wall behind func_door_secret (no items/triggers)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'sp_prog.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 896.0, 384.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 192.0, 384.0, 128.0),      # upper start deck (one-way drop)
+                    (384.0, 0.0, 0.0, 416.0, 128.0, 320.0),    # south half of divider wall
+                    (384.0, 256.0, 0.0, 416.0, 384.0, 320.0),  # north half of divider wall
+                    (640.0, 0.0, 0.0, 896.0, 384.0, 128.0),    # upper exit deck
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(384.0, 128.0, 0.0, 416.0, 256.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_button', box=(416.0, 64.0, 32.0, 424.0, 96.0, 64.0),
+                         keys={'angle': '180', 'target': 'exit_lift'}),
+                    dict(classname='func_plat', box=(544.0, 128.0, 112.0, 640.0, 256.0, 128.0),
+                         keys={'height': '128', 'speed': '150', 'targetname': 'exit_lift'}),
+                    dict(classname='trigger_changelevel', box=(768.0, 128.0, 128.0, 864.0, 256.0, 256.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 152'},
+                    {'classname': 'info_player_coop', 'origin': '96 96 152'},
+                    {'classname': 'item_key1', 'origin': '288 192 32'},
+                    {'classname': 'monster_ogre', 'origin': '720 192 152'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            chk = res['_check']
+            self.assertEqual(chk['sp_problems'], [])
+            self.assertEqual(chk['sp_wiring_warnings'], [])
+            self.assertEqual(chk['monsters_clipped'], [])
+            self.assertEqual(chk['trapped'], [])
+            self.assertEqual(chk['pockets'], [])
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                vprofile.check_report(res)
+            self.assertIn('SP progression & lock-and-key checks clear', buf.getvalue())
+
+    def test_bsp_sp_softlocks_key_behind_door_skill_counter_and_pre_key_drop(self):
+        # 1) Key behind its own Silver door -> softlock
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'softlock_key.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 192.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                    {'classname': 'item_key1', 'origin': '448 128 32'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            joined = '\n'.join(res['_check']['sp_problems'])
+            self.assertIn('silver-locked', joined)
+            self.assertIn('trigger_changelevel is unreachable', joined)
+            self.assertIn(('item_key1', (448, 128, 32), False), res['_check']['items_unreached'])
+
+        # 2) Skill-specific trigger_counter softlock (1 of 2 grunts has not_easy=256)
+        with tempfile.TemporaryDirectory() as tmp:
+            p2 = pathlib.Path(tmp) / 'softlock_skill.bsp'
+            _write_synthetic_sp_bsp(
+                p2,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 192.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'targetname': 'exit_gate', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                    {'classname': 'monster_army', 'origin': '192 64 24', 'target': 'cnt1'},
+                    {'classname': 'monster_army', 'origin': '192 192 24', 'spawnflags': '256', 'target': 'cnt1'},
+                    {'classname': 'trigger_counter', 'origin': '160 128 64',
+                     'targetname': 'cnt1', 'target': 'exit_gate', 'count': '2'},
+                ],
+            )
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            joined2 = '\n'.join(res2['_check']['sp_problems'])
+            self.assertIn('[easy]', joined2)
+            self.assertIn('1/2 reachable activation', joined2)
+            self.assertNotIn('[normal]', joined2)
+
+        # 3) Pre-key one-way drop softlock
+        with tempfile.TemporaryDirectory() as tmp:
+            p3 = pathlib.Path(tmp) / 'softlock_drop.bsp'
+            _write_synthetic_sp_bsp(
+                p3,
+                room=(0.0, 0.0, 0.0, 768.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 224.0, 256.0, 128.0),      # upper start + Silver key deck
+                    (448.0, 0.0, 0.0, 480.0, 64.0, 320.0),
+                    (448.0, 192.0, 0.0, 480.0, 256.0, 320.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(448.0, 64.0, 0.0, 480.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(640.0, 64.0, 0.0, 736.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 64 152'},
+                    {'classname': 'item_key1', 'origin': '96 192 160'},
+                ],
+            )
+            res3 = vprofile.profile(str(p3), mode='sp', map_json=False)
+            self.assertTrue(
+                any('one-way drop bypasses required silver key' in s for s in res3['_check']['sp_problems']),
+                res3['_check']['sp_problems'],
+            )
+
+    def test_bsp_sp_wiring_warnings_and_secret_alcove_exemption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'sp_wiring_secret.bsp'
+            # Main room x=0..512, y=0..256 + deep secret alcove x=64..128, y=256..480 (64 wide x 224 deep)
+            # bounded by solid wings x=0..64, y=256..480 and x=128..512, y=256..480
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 512.0, 480.0, 256.0),
+                world_boxes=[
+                    (0.0, 256.0, 0.0, 64.0, 480.0, 256.0),
+                    (128.0, 256.0, 0.0, 512.0, 480.0, 256.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_secret', box=(64.0, 320.0, 0.0, 128.0, 448.0, 128.0)),
+                    dict(classname='trigger_hurt', box=(256.0, 160.0, 0.0, 320.0, 224.0, 64.0),
+                         keys={'targetname': 'lava_hurt', 'dmg': '20'}),
+                    dict(classname='trigger_once', box=(192.0, 64.0, 0.0, 256.0, 128.0, 128.0),
+                         keys={'target': 'lava_hurt'}),
+                    dict(classname='trigger_once', box=(192.0, 144.0, 0.0, 256.0, 208.0, 128.0),
+                         keys={'target': 'both_tgt', 'killtarget': 'lava_hurt'}),
+                    dict(classname='trigger_changelevel', box=(416.0, 64.0, 0.0, 480.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                    {'classname': 'trigger_relay', 'origin': '160 128 64', 'targetname': 'orphan_tn', 'target': 'missing_tgt'},
+                    {'classname': 'trigger_relay', 'origin': '160 160 64', 'targetname': 'both_tgt'},
+                    {'classname': 'monster_boss', 'origin': '352 128 24'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            chk = res['_check']
+            self.assertEqual(chk['pockets'], [])  # secret alcove exempted by trigger_secret!
+            warns = '\n'.join(chk['sp_wiring_warnings'])
+            self.assertIn("dangling target 'missing_tgt'", warns)
+            self.assertIn("target 'lava_hurt' only hits entity with no .use handler", warns)
+            self.assertIn("unreferenced targetname 'orphan_tn'", warns)
+            self.assertIn("sets both target='both_tgt' and killtarget='lava_hurt'", warns)
+            self.assertIn('monster_boss has no targetname', warns)
+
+    def test_arena_teleporter_count_preserved_for_midair_dest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'tele_count.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 512.0, 256.0, 256.0),
+                submodels=[
+                    dict(classname='trigger_teleport', box=(64.0, 64.0, 0.0, 128.0, 128.0, 64.0),
+                         keys={'target': 't_air'}),
+                    dict(classname='trigger_teleport', box=(192.0, 64.0, 0.0, 256.0, 128.0, 64.0),
+                         keys={'target': 't_gated', 'targetname': 'gate_tele'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_deathmatch', 'origin': '320 128 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '384 128 192', 'targetname': 't_air'},
+                    {'classname': 'info_teleport_destination', 'origin': '384 192 24', 'targetname': 't_gated'},
+                ],
+            )
+            res_arena = vprofile.profile(str(p), mode='arena', map_json=False)
+            self.assertEqual(res_arena['teleporters'], 2)
+            res_sp = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res_sp['teleporters'], 1)
+
+    def test_bsp_sp_button_with_targetname_touchable_and_remote(self):
+        # 1) Button with targetname can still be touched directly
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'btn_tname.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 192.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_button', box=(160.0, 240.0, 32.0, 192.0, 256.0, 64.0),
+                         keys={'angle': '90', 'targetname': 'named_btn', 'target': 'gate1'}),
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'targetname': 'gate1', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
+
+        # 2) Button behind closed door can be fired remotely via targetname without a player nearby
+        with tempfile.TemporaryDirectory() as tmp:
+            p2 = pathlib.Path(tmp) / 'btn_remote.bsp'
+            _write_synthetic_sp_bsp(
+                p2,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 192.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_once', box=(160.0, 96.0, 0.0, 224.0, 160.0, 128.0),
+                         keys={'target': 'remote_btn'}),
+                    dict(classname='func_button', box=(416.0, 240.0, 32.0, 448.0, 256.0, 64.0),
+                         keys={'angle': '90', 'targetname': 'remote_btn', 'target': 'gate1'}),
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'targetname': 'gate1', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                ],
+            )
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            self.assertEqual(res2['_check']['sp_problems'], [])
+
+    def test_bsp_sp_key_consumption_and_linked_double_doors(self):
+        # 1) Two sequential silver doors with 1 silver key -> softlock + unreachable exit
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'two_silver.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 896.0, 256.0, 192.0),
+                world_boxes=[
+                    (256.0, 0.0, 0.0, 288.0, 64.0, 192.0),
+                    (256.0, 192.0, 0.0, 288.0, 256.0, 192.0),
+                    (544.0, 0.0, 0.0, 576.0, 64.0, 192.0),
+                    (544.0, 192.0, 0.0, 576.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(256.0, 64.0, 0.0, 288.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(544.0, 64.0, 0.0, 576.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(768.0, 64.0, 0.0, 864.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '64 128 24'},
+                    {'classname': 'item_key1', 'origin': '160 128 32'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            joined = '\n'.join(res['_check']['sp_problems'])
+            self.assertIn('2 silver-locked door(s) require 2 item_key1', joined)
+            self.assertIn('trigger_changelevel is unreachable', joined)
+
+        # 2) Linked double silver door (two touching halves) with 1 silver key -> valid
+        with tempfile.TemporaryDirectory() as tmp:
+            p2 = pathlib.Path(tmp) / 'double_silver.bsp'
+            _write_synthetic_sp_bsp(
+                p2,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 192.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 128.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '270'}),
+                    dict(classname='func_door', box=(288.0, 128.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '90'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '64 128 24'},
+                    {'classname': 'item_key1', 'origin': '160 128 32'},
+                ],
+            )
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            self.assertEqual(res2['_check']['sp_problems'], [])
+
+    def test_bsp_sp_doors_used_as_bridges_and_lifts(self):
+        # 1) DOOR_START_OPEN extending bridge across a 192u pit (too wide to jump)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'door_bridge.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 768.0, 256.0, 256.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 256.0, 256.0, 128.0),      # west deck z=128
+                    (448.0, 0.0, 0.0, 768.0, 256.0, 128.0),    # east deck z=128 (192u chasm)
+                ],
+                submodels=[
+                    dict(classname='func_button', box=(128.0, 240.0, 160.0, 160.0, 256.0, 192.0),
+                         keys={'angle': '90', 'target': 'ext_bridge'}),
+                    dict(classname='func_door', box=(256.0, 64.0, 112.0, 448.0, 192.0, 128.0),
+                         keys={'spawnflags': '1', 'angle': '180', 'lip': '8', 'wait': '-1', 'targetname': 'ext_bridge'}),
+                    dict(classname='trigger_changelevel', box=(640.0, 64.0, 128.0, 736.0, 192.0, 224.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 152'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
+
+        # 2) Vertical func_door lift raising from z=0 to z=112
+        with tempfile.TemporaryDirectory() as tmp:
+            p2 = pathlib.Path(tmp) / 'door_lift.bsp'
+            _write_synthetic_sp_bsp(
+                p2,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 256.0),
+                world_boxes=[
+                    (384.0, 0.0, 0.0, 640.0, 256.0, 112.0),    # upper east deck z=112
+                ],
+                submodels=[
+                    dict(classname='func_button', box=(128.0, 240.0, 32.0, 160.0, 256.0, 64.0),
+                         keys={'angle': '90', 'target': 'lift1'}),
+                    dict(classname='func_door', box=(288.0, 64.0, -120.0, 384.0, 192.0, 0.0),
+                         keys={'angle': '-1', 'lip': '8', 'targetname': 'lift1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 112.0, 608.0, 192.0, 224.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                ],
+            )
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            self.assertEqual(res2['_check']['sp_problems'], [])
+
+    def test_bsp_sp_one_way_drop_bypasses_required_button(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'drop_btn.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 768.0, 256.0, 320.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 224.0, 256.0, 128.0),      # upper start + button deck
+                    (448.0, 0.0, 0.0, 480.0, 64.0, 320.0),
+                    (448.0, 192.0, 0.0, 480.0, 256.0, 320.0),
+                ],
+                submodels=[
+                    dict(classname='func_button', box=(64.0, 240.0, 160.0, 96.0, 256.0, 192.0),
+                         keys={'angle': '90', 'target': 'exit_gate'}),
+                    dict(classname='func_door', box=(448.0, 64.0, 0.0, 480.0, 192.0, 128.0),
+                         keys={'targetname': 'exit_gate', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(640.0, 64.0, 0.0, 736.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 64 152'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertTrue(
+                any('one-way drop bypasses required func_button' in s for s in res['_check']['sp_problems']),
+                res['_check']['sp_problems'],
+            )
+
+    def test_bsp_sp_monster_closet_teleport_in_counts_as_killable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'monster_closet.bsp'
+            # Main arena y=0..256 (x=0..640) + sealed closet y=320..448 (x=64..256) separated by solid wall y=256..320
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 640.0, 448.0, 192.0),
+                world_boxes=[
+                    (0.0, 256.0, 0.0, 640.0, 320.0, 192.0),    # solid divider sealing closet
+                    (288.0, 0.0, 0.0, 320.0, 64.0, 192.0),
+                    (288.0, 192.0, 0.0, 320.0, 256.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_once', box=(128.0, 96.0, 0.0, 192.0, 160.0, 128.0),
+                         keys={'target': 'ambush_tele'}),
+                    dict(classname='trigger_teleport', box=(160.0, 352.0, 0.0, 224.0, 416.0, 96.0),
+                         keys={'targetname': 'ambush_tele', 'target': 'ambush_dst'}),
+                    dict(classname='func_door', box=(288.0, 64.0, 0.0, 320.0, 192.0, 128.0),
+                         keys={'targetname': 'exit_gate', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '64 128 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '224 128 32', 'targetname': 'ambush_dst'},
+                    {'classname': 'monster_army', 'origin': '96 384 24', 'target': 'wave_cnt'},
+                    {'classname': 'monster_army', 'origin': '192 384 24', 'target': 'wave_cnt'},
+                    {'classname': 'trigger_counter', 'origin': '160 128 64',
+                     'targetname': 'wave_cnt', 'target': 'exit_gate', 'count': '2'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
+
+    def test_bsp_monster_standing_on_door_or_train_has_floor_support(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'mon_mover.bsp'
+            # Tall 512u room so monsters at z=320 have NO static world floor within 256u below!
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 512.0, 256.0, 512.0),
+                submodels=[
+                    dict(classname='func_door', box=(64.0, 64.0, 304.0, 192.0, 192.0, 320.0),
+                         keys={'angle': '-2'}),
+                    # func_train authored at (0,0,0)..(128,128,16) moves to path_corner p1 at (256, 64, 304)
+                    dict(classname='func_train', box=(0.0, 0.0, 0.0, 128.0, 128.0, 16.0),
+                         keys={'target': 'p1'}),
+                    dict(classname='trigger_changelevel', box=(416.0, 64.0, 0.0, 480.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '64 128 24'},
+                    {'classname': 'path_corner', 'origin': '256 64 304', 'targetname': 'p1'},
+                    {'classname': 'monster_army', 'origin': '128 128 344'},  # stands on func_door top z=320
+                    {'classname': 'monster_army', 'origin': '320 128 344'},  # stands on func_train top z=320
+                    {'classname': 'monster_army', 'origin': '448 128 344'},  # genuinely hovering >256u over air!
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            clipped = res['_check']['monsters_clipped']
+            self.assertEqual(len(clipped), 1, clipped)
+            self.assertEqual(clipped[0]['origin'], (448, 128, 344))
+
+    def test_bsp_sp_shootable_button_in_high_recessed_niche_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'niche_btn.bsp'
+            # Main hall y=0..448, high recessed niche y=448..512 at z=160..224 (solid lip below z=160)
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 768.0, 512.0, 256.0),
+                world_boxes=[
+                    (0.0, 448.0, 0.0, 448.0, 512.0, 160.0),    # solid wall beneath niche (blocks underneath!)
+                    (0.0, 448.0, 160.0, 192.0, 512.0, 256.0),  # west niche cheek
+                    (256.0, 448.0, 160.0, 448.0, 512.0, 256.0),# east niche cheek
+                    (448.0, 0.0, 0.0, 480.0, 160.0, 256.0),    # south divider
+                    (448.0, 288.0, 0.0, 480.0, 512.0, 256.0),  # north divider
+                ],
+                submodels=[
+                    dict(classname='func_button', box=(208.0, 496.0, 176.0, 240.0, 512.0, 208.0),
+                         keys={'angle': '90', 'health': '1', 'target': 'niche_gate'}),
+                    dict(classname='func_door', box=(448.0, 160.0, 0.0, 480.0, 288.0, 128.0),
+                         keys={'targetname': 'niche_gate', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(640.0, 160.0, 0.0, 736.0, 288.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '224 96 24'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
+
+    def test_bsp_sp_midair_trigger_in_drop_shaft_fires(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'midair_trig.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 384.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 160.0, 256.0, 224.0),      # upper start ledge z=224
+                    (320.0, 0.0, 0.0, 352.0, 64.0, 384.0),
+                    (320.0, 192.0, 0.0, 352.0, 256.0, 384.0),
+                ],
+                submodels=[
+                    # Mid-air trigger_once suspended across drop shaft at z=96..128 (no floor inside!)
+                    dict(classname='trigger_once', box=(160.0, 0.0, 96.0, 256.0, 256.0, 128.0),
+                         keys={'target': 'shaft_gate'}),
+                    dict(classname='func_door', box=(320.0, 64.0, 0.0, 352.0, 192.0, 128.0),
+                         keys={'targetname': 'shaft_gate', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '80 128 248'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
+
+    def test_bsp_sp_optional_unopened_door_is_note_when_exit_reachable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'opt_closet.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 512.0, 384.0, 192.0),
+                world_boxes=[
+                    (0.0, 256.0, 0.0, 192.0, 288.0, 192.0),
+                    (320.0, 256.0, 0.0, 512.0, 288.0, 192.0),
+                ],
+                submodels=[
+                    # Trigger only active on Hard (not_easy=256 | not_normal=512 = 768)
+                    dict(classname='trigger_once', box=(160.0, 96.0, 0.0, 224.0, 160.0, 128.0),
+                         keys={'target': 'hard_closet', 'spawnflags': '768'}),
+                    dict(classname='func_door', box=(192.0, 256.0, 0.0, 320.0, 288.0, 128.0),
+                         keys={'targetname': 'hard_closet', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(384.0, 64.0, 0.0, 480.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            self.assertEqual(res['_check']['sp_problems'], [])
+            notes = '\n'.join(res['_check']['sp_notes'])
+            self.assertIn('[easy/normal]', notes)
+            self.assertIn("targetname='hard_closet'", notes)
+            self.assertNotIn('softlock:', notes)
+
+    def test_bsp_sp_unavoidable_corridor_and_shaft_triggers_not_flagged_as_skippable(self):
+        # Upper ledge x=0..400, z=128; one-way drop to z=0; door at x=640; exit beyond
+        world_boxes = [
+            (0.0, 0.0, 0.0, 400.0, 512.0, 128.0),
+            (640.0, 0.0, 0.0, 672.0, 192.0, 384.0),
+            (640.0, 320.0, 0.0, 672.0, 512.0, 384.0),
+            (640.0, 192.0, 128.0, 672.0, 320.0, 384.0),
+        ]
+        common_subs = [
+            dict(classname='func_door', box=(640.0, 192.0, 0.0, 672.0, 320.0, 128.0),
+                 keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+            dict(classname='trigger_changelevel', box=(864.0, 192.0, 0.0, 960.0, 320.0, 128.0),
+                 keys={'map': 'e1m2'}),
+        ]
+        pts = [{'classname': 'info_player_start', 'origin': '96 256 152'}]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Full-width corridor trigger on ledge before drop -> unavoidable -> OK
+            p1 = pathlib.Path(tmp) / 'unavoid_corr.bsp'
+            _write_synthetic_sp_bsp(
+                p1, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 384.0),
+                world_boxes=world_boxes,
+                submodels=common_subs + [
+                    dict(classname='trigger_once', box=(240.0, 0.0, 128.0, 300.0, 512.0, 300.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=pts,
+            )
+            self.assertEqual(vprofile.profile(str(p1), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 2) High mid-air trigger spanning the entire drop shaft (z=112..128) -> unavoidable -> OK
+            p2 = pathlib.Path(tmp) / 'unavoid_shaft.bsp'
+            _write_synthetic_sp_bsp(
+                p2, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 384.0),
+                world_boxes=world_boxes,
+                submodels=common_subs + [
+                    dict(classname='trigger_once', box=(400.0, 0.0, 112.0, 640.0, 512.0, 128.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=pts,
+            )
+            self.assertEqual(vprofile.profile(str(p2), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 3) Half-width corridor trigger on ledge -> skippable -> softlock caught
+            p3 = pathlib.Path(tmp) / 'skip_corr.bsp'
+            _write_synthetic_sp_bsp(
+                p3, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 384.0),
+                world_boxes=world_boxes,
+                submodels=common_subs + [
+                    dict(classname='trigger_once', box=(240.0, 0.0, 128.0, 300.0, 224.0, 300.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=pts,
+            )
+            probs = vprofile.profile(str(p3), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(
+                any('one-way drop bypasses required trigger_once' in pr for pr in probs),
+                probs,
+            )
+
+    def test_bsp_sp_door_top_floor_nodes_bridge_halves_lift_button_and_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Two-piece door bridge with Silver key in the middle of the bridge
+            p1 = pathlib.Path(tmp) / 'two_piece_bridge_key.bsp'
+            _write_synthetic_sp_bsp(
+                p1,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 256.0, 512.0, 256.0),
+                    (640.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                    (768.0, 0.0, 256.0, 800.0, 192.0, 512.0),
+                    (768.0, 320.0, 256.0, 800.0, 512.0, 512.0),
+                    (768.0, 192.0, 384.0, 800.0, 320.0, 512.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(256.0, 192.0, 240.0, 448.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='func_door', box=(448.0, 192.0, 240.0, 640.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='func_door', box=(768.0, 192.0, 256.0, 800.0, 320.0, 384.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 192.0, 256.0, 960.0, 320.0, 384.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 280'},
+                    {'classname': 'item_key1', 'origin': '448 256 288'},
+                ],
+            )
+            res1 = vprofile.profile(str(p1), mode='sp', map_json=False)['_check']
+            self.assertEqual(res1['sp_problems'], [])
+            self.assertFalse(any(cl == 'item_key1' for cl, _, _ in res1['items_unreached']), res1['items_unreached'])
+
+            # 2) Vertical func_door lift with button mounted on shaft wall (e1m1 pattern)
+            p2 = pathlib.Path(tmp) / 'lift_shaft_button.bsp'
+            _write_synthetic_sp_bsp(
+                p2,
+                room=(0.0, 0.0, 0.0, 896.0, 512.0, 512.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 256.0, 512.0, 256.0),
+                    (512.0, 0.0, 128.0, 896.0, 512.0, 512.0),
+                    (256.0, 0.0, 0.0, 512.0, 128.0, 512.0),
+                    (256.0, 384.0, 0.0, 512.0, 512.0, 512.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(256.0, 128.0, 0.0, 512.0, 384.0, 256.0),
+                         keys={'angle': '-2', 'targetname': 'lift', 'wait': '5'}),
+                    dict(classname='func_button', box=(504.0, 224.0, 288.0, 512.0, 288.0, 320.0),
+                         keys={'angle': '0', 'target': 'lift'}),
+                    dict(classname='trigger_changelevel', box=(704.0, 192.0, 0.0, 832.0, 320.0, 120.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 280'},
+                ],
+            )
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)['_check']
+            self.assertEqual(res2['sp_problems'], [])
+
+            # 3) Closed trapdoor func_door over a pit cannot be dropped through until triggered
+            p3 = pathlib.Path(tmp) / 'closed_trapdoor.bsp'
+            _write_synthetic_sp_bsp(
+                p3,
+                room=(0.0, 0.0, 0.0, 512.0, 512.0, 384.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 256.0, 512.0, 192.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(256.0, 0.0, 176.0, 512.0, 512.0, 192.0),
+                         keys={'angle': '0', 'targetname': 'never_fired', 'wait': '-1'}),
+                    dict(classname='trigger_changelevel', box=(320.0, 192.0, 0.0, 448.0, 320.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 216'},
+                ],
+            )
+            res3 = vprofile.profile(str(p3), mode='sp', map_json=False)['_check']
+            self.assertTrue(
+                any('exit trigger_changelevel is unreachable' in pr for pr in res3['sp_problems']),
+                res3['sp_problems'],
+            )
+
+    def test_bsp_sp_low_teleport_destination_adds_27u_quakec_offset(self):
+        # Two disconnected rooms linked only by trigger_teleport -> info_teleport_destination at floor + 8u.
+        # QuakeC info_teleport_destination adds +27u to origin.z at spawn; SP mode must resolve it.
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'low_tele_dest.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=[(480.0, 0.0, 0.0, 544.0, 512.0, 256.0)],
+                submodels=[
+                    dict(classname='trigger_teleport', box=(320.0, 192.0, 0.0, 384.0, 320.0, 128.0),
+                         keys={'target': 't_low'}),
+                    dict(classname='trigger_changelevel', box=(832.0, 192.0, 0.0, 928.0, 320.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '640 256 8', 'targetname': 't_low'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='sp', map_json=False)['_check']
+            self.assertEqual(res['sp_problems'], [])
+
+    def test_bsp_sp_linked_double_door_with_one_targetname_locks_both_halves(self):
+        wall_boxes = [
+            (320.0, 0.0, 0.0, 352.0, 192.0, 256.0),
+            (320.0, 320.0, 0.0, 352.0, 512.0, 256.0),
+            (320.0, 192.0, 128.0, 352.0, 320.0, 256.0),
+        ]
+        doors = [
+            dict(classname='func_door', box=(320.0, 192.0, 0.0, 352.0, 256.0, 128.0),
+                 keys={'targetname': 'gate', 'angle': '270'}),
+            dict(classname='func_door', box=(320.0, 256.0, 0.0, 352.0, 320.0, 128.0),
+                 keys={'angle': '90'}),
+            dict(classname='trigger_changelevel', box=(800.0, 192.0, 0.0, 928.0, 320.0, 128.0),
+                 keys={'map': 'e1m2'}),
+        ]
+        pts = [{'classname': 'info_player_start', 'origin': '96 256 24'}]
+        with tempfile.TemporaryDirectory() as tmp:
+            p_bad = pathlib.Path(tmp) / 'linked_tn_bad.bsp'
+            _write_synthetic_sp_bsp(
+                p_bad, world_boxes=wall_boxes,
+                submodels=doors + [
+                    dict(classname='trigger_once', box=(480.0, 192.0, 0.0, 544.0, 320.0, 128.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=pts,
+            )
+            probs = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), probs)
+
+            p_ok = pathlib.Path(tmp) / 'linked_tn_ok.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok, world_boxes=wall_boxes,
+                submodels=doors + [
+                    dict(classname='trigger_once', box=(160.0, 192.0, 0.0, 224.0, 320.0, 128.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=pts,
+            )
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+    def test_bsp_sp_key_door_opened_by_trigger_does_not_require_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'trig_key_door.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                world_boxes=[
+                    (320.0, 0.0, 0.0, 352.0, 192.0, 256.0),
+                    (320.0, 320.0, 0.0, 352.0, 512.0, 256.0),
+                    (320.0, 192.0, 128.0, 352.0, 320.0, 256.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(320.0, 192.0, 0.0, 352.0, 320.0, 128.0),
+                         keys={'spawnflags': '16', 'targetname': 'gate', 'angle': '-1'}),
+                    dict(classname='trigger_once', box=(160.0, 192.0, 0.0, 224.0, 320.0, 128.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='trigger_changelevel', box=(800.0, 192.0, 0.0, 928.0, 320.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 24'},
+                ],
+            )
+            self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+    def test_bsp_sp_optional_second_key_door_beyond_first_is_note_not_softlock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'opt_second_key_door.bsp'
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=[
+                    (320.0, 0.0, 0.0, 352.0, 128.0, 256.0),
+                    (320.0, 256.0, 0.0, 352.0, 512.0, 256.0),
+                    (320.0, 128.0, 128.0, 352.0, 256.0, 256.0),
+                    (352.0, 320.0, 0.0, 512.0, 352.0, 256.0),
+                    (640.0, 320.0, 0.0, 1024.0, 352.0, 256.0),
+                    (512.0, 320.0, 128.0, 640.0, 352.0, 256.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(320.0, 128.0, 0.0, 352.0, 256.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(512.0, 320.0, 0.0, 640.0, 352.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(800.0, 128.0, 0.0, 928.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 24'},
+                    {'classname': 'item_key1', 'origin': '192 192 32'},
+                ],
+            )
+            chk = vprofile.profile(str(p), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk['sp_problems'], [])
+            notes = '\n'.join(chk['sp_notes'])
+            self.assertIn('unreachable optional:', notes)
+            self.assertIn('2 silver-locked door(s)', notes)
+
+    def test_bsp_sp_midair_trigger_ridden_up_on_lift_and_not_touched_via_teleporter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Riding a func_plat up through a mid-shaft trigger opens the upper gate
+            p_lift = pathlib.Path(tmp) / 'lift_midair_trig.bsp'
+            _write_synthetic_sp_bsp(
+                p_lift,
+                room=(0.0, 0.0, 0.0, 896.0, 384.0, 512.0),
+                world_boxes=[
+                    (448.0, 0.0, 0.0, 896.0, 384.0, 256.0),     # upper deck z=256
+                    (448.0, 0.0, 256.0, 480.0, 128.0, 512.0),   # upper doorway south jamb
+                    (448.0, 256.0, 256.0, 480.0, 384.0, 512.0), # upper doorway north jamb
+                    (448.0, 128.0, 384.0, 480.0, 256.0, 512.0), # upper doorway lintel
+                ],
+                submodels=[
+                    dict(classname='func_plat', box=(320.0, 128.0, 240.0, 448.0, 256.0, 256.0),
+                         keys={'height': '256'}),
+                    dict(classname='trigger_once', box=(320.0, 128.0, 144.0, 448.0, 256.0, 160.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='func_door', box=(448.0, 128.0, 256.0, 480.0, 256.0, 384.0),
+                         keys={'targetname': 'gate', 'angle': '-1', 'wait': '-1'}),
+                    dict(classname='trigger_changelevel', box=(704.0, 128.0, 256.0, 800.0, 256.0, 384.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}],
+            )
+            self.assertEqual(vprofile.profile(str(p_lift), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 2) High overhead trigger without a lift must NOT fire via jump-up touch
+            p_high = pathlib.Path(tmp) / 'high_overhead_trig.bsp'
+            _write_synthetic_sp_bsp(
+                p_high,
+                room=(0.0, 0.0, 0.0, 768.0, 384.0, 384.0),
+                world_boxes=[
+                    (384.0, 0.0, 0.0, 416.0, 128.0, 384.0),
+                    (384.0, 256.0, 0.0, 416.0, 384.0, 384.0),
+                    (384.0, 128.0, 128.0, 416.0, 256.0, 384.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_once', box=(160.0, 128.0, 160.0, 224.0, 256.0, 192.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='func_door', box=(384.0, 128.0, 0.0, 416.0, 256.0, 128.0),
+                         keys={'targetname': 'gate', 'angle': '-1', 'wait': '-1'}),
+                    dict(classname='trigger_changelevel', box=(608.0, 128.0, 0.0, 704.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '96 192 24'}],
+            )
+            probs_h = vprofile.profile(str(p_high), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_h), probs_h)
+
+            # 3) Teleporting past a sealed room containing a required trigger must NOT touch it
+            p_tele = pathlib.Path(tmp) / 'tele_sealed_trig.bsp'
+            _write_synthetic_sp_bsp(
+                p_tele,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=[
+                    (288.0, 0.0, 0.0, 320.0, 512.0, 256.0),
+                    (440.0, 0.0, 0.0, 472.0, 512.0, 256.0),
+                    (720.0, 0.0, 0.0, 752.0, 192.0, 256.0),
+                    (720.0, 320.0, 0.0, 752.0, 512.0, 256.0),
+                    (720.0, 192.0, 128.0, 752.0, 320.0, 256.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_teleport', box=(224.0, 192.0, 0.0, 256.0, 320.0, 100.0),
+                         keys={'target': 'd_a'}),
+                    dict(classname='trigger_teleport', box=(500.0, 192.0, 0.0, 532.0, 320.0, 100.0),
+                         keys={'target': 'd_b'}),
+                    dict(classname='trigger_once', box=(340.0, 192.0, 0.0, 400.0, 320.0, 100.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='func_door', box=(720.0, 192.0, 0.0, 752.0, 320.0, 128.0),
+                         keys={'targetname': 'gate', 'angle': '-1', 'wait': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 192.0, 0.0, 960.0, 320.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '620 400 24', 'targetname': 'd_a'},
+                    {'classname': 'info_teleport_destination', 'origin': '100 400 24', 'targetname': 'd_b'},
+                ],
+            )
+            probs_t = vprofile.profile(str(p_tele), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_t), probs_t)
+
+    def test_bsp_sp_player_start_on_door_floor_and_not_on_unactivated_door(self):
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) info_player_start directly on a func_door floor over a pit -> clean
+            p_ok = pathlib.Path(tmp) / 'start_on_door.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes,
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='trigger_once', box=(800.0, 0.0, 256.0, 840.0, 512.0, 360.0),
+                         keys={'target': 'br'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '500 256 280'}],
+            )
+            chk_ok = vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_ok['sp_problems'], [])
+            self.assertEqual(chk_ok['spawns_off_floor'], [])
+
+            # 2) info_player_start floating above a retracted DOOR_START_OPEN bridge -> off-floor error
+            p_bad = pathlib.Path(tmp) / 'start_on_retracted_door.bsp'
+            _write_synthetic_sp_bsp(
+                p_bad,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes,
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90', 'spawnflags': '1'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '500 256 280'}],
+            )
+            chk_bad = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('not standing on walkable floor' in pr for pr in chk_bad['sp_problems']),
+                            chk_bad['sp_problems'])
+
+    def test_bsp_sp_teleporter_landing_on_door_built_floor(self):
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Teleporter lands on a func_door floor over a pit -> exit reachable
+            p_ok = pathlib.Path(tmp) / 'tele_onto_door.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes,
+                submodels=[
+                    dict(classname='func_door', box=(480.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='trigger_teleport', box=(20.0, 20.0, 256.0, 60.0, 60.0, 360.0),
+                         keys={'target': 'd'}),
+                    dict(classname='trigger_once', box=(800.0, 0.0, 256.0, 840.0, 512.0, 360.0),
+                         keys={'target': 'br'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 280'},
+                    {'classname': 'info_teleport_destination', 'origin': '600 256 264', 'targetname': 'd'},
+                ],
+            )
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 2) Teleporter landing on a retracted DOOR_START_OPEN bridge stays blocked until extended
+            p_ret = pathlib.Path(tmp) / 'tele_onto_retracted_door.bsp'
+            _write_synthetic_sp_bsp(
+                p_ret,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes,
+                submodels=[
+                    dict(classname='func_door', box=(480.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90', 'spawnflags': '1'}),
+                    dict(classname='trigger_teleport', box=(20.0, 20.0, 256.0, 60.0, 60.0, 360.0),
+                         keys={'target': 'd'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 280'},
+                    {'classname': 'info_teleport_destination', 'origin': '600 256 264', 'targetname': 'd'},
+                ],
+            )
+            probs_r = vprofile.profile(str(p_ret), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_r), probs_r)
+
+    def test_bsp_sp_bridge_killtargeted_after_crossing_stays_reachable(self):
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Crossing a func_door bridge then hitting killtarget='br' -> exit stays reachable
+            p_ok = pathlib.Path(tmp) / 'bridge_kill_after.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes,
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='trigger_once', box=(800.0, 0.0, 256.0, 840.0, 512.0, 360.0),
+                         keys={'killtarget': 'br'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '96 256 280'}],
+            )
+            chk_ok = vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_ok['sp_problems'], [])
+            # Only the dry pit floor at z=0 may be trapped; the start ledge at z=256 reaches the exit
+            self.assertTrue(all(t[4] < 256 for t in chk_ok['trapped']), chk_ok['trapped'])
+
+            # 2) Bridge behind a locked gate killed before the gate opens -> softlock
+            p_bad = pathlib.Path(tmp) / 'bridge_kill_before_gate.bsp'
+            _write_synthetic_sp_bsp(
+                p_bad,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes + [
+                    (268.0, 0.0, 256.0, 300.0, 192.0, 512.0),
+                    (268.0, 320.0, 256.0, 300.0, 512.0, 512.0),
+                    (268.0, 192.0, 384.0, 300.0, 320.0, 512.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(268.0, 192.0, 256.0, 300.0, 320.0, 384.0),
+                         keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+                    dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90'}),
+                    dict(classname='trigger_once', box=(128.0, 192.0, 256.0, 176.0, 320.0, 360.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='trigger_once', box=(192.0, 192.0, 256.0, 240.0, 320.0, 360.0),
+                         keys={'killtarget': 'br'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '64 256 280'}],
+            )
+            probs_b = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_b), probs_b)
+
+    def test_bsp_sp_one_key_choice_of_two_optional_closets_is_note_not_softlock(self):
+        def _closet_walls(cx):
+            return [
+                (cx - 64.0, 352.0, 0.0, cx - 32.0, 512.0, 256.0),
+                (cx + 96.0, 352.0, 0.0, cx + 128.0, 512.0, 256.0),
+                (cx - 32.0, 352.0, 0.0, cx, 384.0, 256.0),
+                (cx + 64.0, 352.0, 0.0, cx + 96.0, 384.0, 256.0),
+                (cx, 352.0, 128.0, cx + 64.0, 384.0, 256.0),
+            ]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Exit open (needs no key), 1 silver key, 2 parallel silver closets -> note, not softlock
+            p_opt = pathlib.Path(tmp) / 'two_opt_closets.bsp'
+            _write_synthetic_sp_bsp(
+                p_opt,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=_closet_walls(300.0) + _closet_walls(600.0),
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 352.0, 0.0, 364.0, 384.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(600.0, 352.0, 0.0, 664.0, 384.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 128.0, 0.0, 960.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 24'},
+                    {'classname': 'item_key1', 'origin': '200 192 32'},
+                ],
+            )
+            chk_opt = vprofile.profile(str(p_opt), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_opt['sp_problems'], [])
+            notes = '\n'.join(chk_opt['sp_notes'])
+            self.assertIn('unreachable optional:', notes)
+            self.assertIn('2 silver-locked door(s)', notes)
+
+            # 2) Competing parallel doors when the exit IS behind one of them -> still softlock
+            p_req = pathlib.Path(tmp) / 'competing_exit_and_closet.bsp'
+            _write_synthetic_sp_bsp(
+                p_req,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=_closet_walls(300.0) + [
+                    (736.0, 0.0, 0.0, 768.0, 128.0, 256.0),
+                    (736.0, 256.0, 0.0, 768.0, 512.0, 256.0),
+                    (736.0, 128.0, 128.0, 768.0, 256.0, 256.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 352.0, 0.0, 364.0, 384.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(736.0, 128.0, 0.0, 768.0, 256.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 128.0, 0.0, 960.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 24'},
+                    {'classname': 'item_key1', 'origin': '200 192 32'},
+                ],
+            )
+            probs_req = vprofile.profile(str(p_req), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('2 silver-locked door(s)' in pr for pr in probs_req), probs_req)
+
+    def test_bsp_sp_lift_ride_traced_inside_shaft(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 640.0)
+        side = [(0.0, 0.0, 0.0, 1024.0, 192.0, 640.0), (0.0, 320.0, 0.0, 1024.0, 512.0, 640.0)]
+        pl = dict(classname='func_plat', box=(256.0, 192.0, 0.0, 384.0, 320.0, 256.0), keys={'height': '248'})
+        s0 = {'classname': 'info_player_start', 'origin': '64 256 24'}
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Shaft-filling trigger -> ledge -> one-way drop -> gate -> exit is unavoidable (no false softlock)
+            w_drop = side + [(384.0, 192.0, 0.0, 560.0, 320.0, 256.0), (752.0, 192.0, 128.0, 784.0, 320.0, 640.0)]
+            gate = dict(classname='func_door', box=(752.0, 192.0, 0.0, 784.0, 320.0, 128.0),
+                        keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'})
+            ex = dict(classname='trigger_changelevel', box=(900.0, 200.0, 0.0, 980.0, 312.0, 100.0),
+                      keys={'map': 'e1m2'})
+            p_ok = pathlib.Path(tmp) / 'lift_shaft_trigger_drop.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok, room=room, world_boxes=w_drop,
+                submodels=[pl, gate, ex, dict(classname='trigger_once',
+                                              box=(256.0, 192.0, 144.0, 384.0, 320.0, 160.0),
+                                              keys={'target': 'gate'})],
+                point_ents=[s0],
+            )
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # Control: half-width trigger on upper ledge still reports one-way drop bypass
+            p_skip = pathlib.Path(tmp) / 'lift_half_ledge_drop.bsp'
+            _write_synthetic_sp_bsp(
+                p_skip, room=room, world_boxes=w_drop,
+                submodels=[pl, gate, ex, dict(classname='trigger_once',
+                                              box=(450.0, 192.0, 256.0, 490.0, 232.0, 400.0),
+                                              keys={'target': 'gate'})],
+                point_ents=[s0],
+            )
+            probs_s = vprofile.profile(str(p_skip), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('one-way drop bypasses' in pr for pr in probs_s), probs_s)
+
+            # 2) Required trigger sealed in an unreachable room beside the shaft above approach -> softlock
+            w_seal = side + [
+                (384.0, 192.0, 0.0, 752.0, 320.0, 256.0),
+                (0.0, 192.0, 112.0, 256.0, 320.0, 192.0),
+                (240.0, 192.0, 192.0, 256.0, 320.0, 640.0),
+                (752.0, 192.0, 0.0, 1024.0, 320.0, 256.0),
+                (752.0, 192.0, 384.0, 784.0, 320.0, 640.0),
+            ]
+            gate1 = dict(classname='func_door', box=(752.0, 192.0, 256.0, 784.0, 320.0, 384.0),
+                         keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'})
+            ex1 = dict(classname='trigger_changelevel', box=(900.0, 200.0, 256.0, 980.0, 312.0, 356.0),
+                       keys={'map': 'e1m2'})
+            p_seal = pathlib.Path(tmp) / 'lift_sealed_beside.bsp'
+            _write_synthetic_sp_bsp(
+                p_seal, room=room, world_boxes=w_seal,
+                submodels=[pl, gate1, ex1, dict(classname='trigger_once',
+                                                box=(180.0, 192.0, 192.0, 240.0, 320.0, 230.0),
+                                                keys={'target': 'gate'})],
+                point_ents=[s0],
+            )
+            probs_seal = vprofile.profile(str(p_seal), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_seal), probs_seal)
+
+    def test_bsp_sp_bridge_killtargeted_before_crossing_is_softlock(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        bridge = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                      keys={'targetname': 'br', 'wait': '-1', 'angle': '90'})
+        ex = dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '96 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Full-width killtarget trigger before crossing -> softlock
+            p_dir = pathlib.Path(tmp) / 'bridge_kill_before.bsp'
+            _write_synthetic_sp_bsp(
+                p_dir, room=room, world_boxes=pit_boxes,
+                submodels=[bridge, ex, dict(classname='trigger_once',
+                                            box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                            keys={'killtarget': 'br'})],
+                point_ents=[s0],
+            )
+            probs_d = vprofile.profile(str(p_dir), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_d), probs_d)
+
+            # 2) Same via trigger_relay -> softlock
+            p_rel = pathlib.Path(tmp) / 'bridge_kill_before_relay.bsp'
+            _write_synthetic_sp_bsp(
+                p_rel, room=room, world_boxes=pit_boxes,
+                submodels=[bridge, ex, dict(classname='trigger_once',
+                                            box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                            keys={'target': 'r_kill'})],
+                point_ents=[s0, {'classname': 'trigger_relay', 'origin': '200 256 320',
+                                 'targetname': 'r_kill', 'killtarget': 'br'}],
+            )
+            probs_r = vprofile.profile(str(p_rel), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_r), probs_r)
+
+            # 3) Avoidable half-width killtarget trigger before crossing -> still reachable
+            p_half = pathlib.Path(tmp) / 'bridge_kill_before_half.bsp'
+            _write_synthetic_sp_bsp(
+                p_half, room=room, world_boxes=pit_boxes,
+                submodels=[bridge, ex, dict(classname='trigger_once',
+                                            box=(180.0, 0.0, 256.0, 220.0, 200.0, 360.0),
+                                            keys={'killtarget': 'br'})],
+                point_ents=[s0],
+            )
+            self.assertEqual(vprofile.profile(str(p_half), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+    def test_bsp_sp_one_way_drop_bypasses_lift_only_midshaft_trigger(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 768.0)
+        w = [
+            (0.0, 0.0, 0.0, 1024.0, 192.0, 768.0),
+            (0.0, 192.0, 0.0, 256.0, 320.0, 128.0),
+            (256.0, 192.0, 0.0, 384.0, 320.0, 128.0),
+            (384.0, 192.0, 0.0, 1024.0, 320.0, 384.0),
+            (128.0, 320.0, 0.0, 1024.0, 512.0, 768.0),
+            (0.0, 400.0, 128.0, 128.0, 432.0, 768.0),
+            (384.0, 192.0, 512.0, 400.0, 320.0, 768.0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'drop_bypass_lift_only_trigger.bsp'
+            _write_synthetic_sp_bsp(
+                p, room=room, world_boxes=w,
+                submodels=[
+                    dict(classname='func_plat', box=(256.0, 192.0, 128.0, 384.0, 320.0, 384.0), keys={'height': '248'}),
+                    dict(classname='func_door', box=(384.0, 192.0, 384.0, 400.0, 320.0, 512.0),
+                         keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+                    dict(classname='func_door', box=(0.0, 400.0, 0.0, 128.0, 432.0, 128.0),
+                         keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+                    dict(classname='trigger_once', box=(256.0, 192.0, 240.0, 384.0, 320.0, 260.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 200.0, 384.0, 980.0, 312.0, 484.0),
+                         keys={'map': 'e1m2'}),
+                    dict(classname='trigger_changelevel', box=(20.0, 460.0, 0.0, 100.0, 500.0, 100.0),
+                         keys={'map': 'e1m3'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '200 256 152'}],
+            )
+            probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('one-way drop bypasses' in pr for pr in probs), probs)
+
+    def test_bsp_sp_wait_neg1_bridge_retracted_before_crossing_is_softlock(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        br_perm = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                       keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+        br_timed = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                        keys={'targetname': 'br', 'wait': '3', 'angle': '180'})
+        ex = dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '96 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Full-width target trigger retracts wait=-1 bridge permanently before crossing -> softlock
+            p_bad = pathlib.Path(tmp) / 'bridge_target_before.bsp'
+            _write_synthetic_sp_bsp(
+                p_bad, room=room, world_boxes=pit_boxes,
+                submodels=[br_perm, ex, dict(classname='trigger_once',
+                                             box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                             keys={'target': 'br'})],
+                point_ents=[s0],
+            )
+            probs_b = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_b), probs_b)
+
+            # 2) Same via trigger_relay -> softlock
+            p_rel = pathlib.Path(tmp) / 'bridge_target_before_relay.bsp'
+            _write_synthetic_sp_bsp(
+                p_rel, room=room, world_boxes=pit_boxes,
+                submodels=[br_perm, ex, dict(classname='trigger_once',
+                                             box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                             keys={'target': 'r_br'})],
+                point_ents=[s0, {'classname': 'trigger_relay', 'origin': '200 256 320',
+                                 'targetname': 'r_br', 'target': 'br'}],
+            )
+            probs_r = vprofile.profile(str(p_rel), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_r), probs_r)
+
+            # 3) Retracted AFTER crossing -> still OK
+            p_after = pathlib.Path(tmp) / 'bridge_target_after.bsp'
+            _write_synthetic_sp_bsp(
+                p_after, room=room, world_boxes=pit_boxes,
+                submodels=[br_perm, ex, dict(classname='trigger_once',
+                                             box=(800.0, 0.0, 256.0, 840.0, 512.0, 360.0),
+                                             keys={'target': 'br'})],
+                point_ents=[s0],
+            )
+            self.assertEqual(vprofile.profile(str(p_after), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 4) Timed bridge (wait=3) returns after retracting -> still OK
+            p_timed = pathlib.Path(tmp) / 'bridge_target_timed.bsp'
+            _write_synthetic_sp_bsp(
+                p_timed, room=room, world_boxes=pit_boxes,
+                submodels=[br_timed, ex, dict(classname='trigger_once',
+                                              box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                              keys={'target': 'br'})],
+                point_ents=[s0],
+            )
+            self.assertEqual(vprofile.profile(str(p_timed), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+    def test_bsp_sp_delayed_trigger_allows_crossing_bridge(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        br_perm = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                       keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+        ex = dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '96 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, tkeys, extra_ents in (
+                ('delay_target.bsp', {'target': 'br', 'delay': '5'}, []),
+                ('delay_kill.bsp', {'killtarget': 'br', 'delay': '5'}, []),
+                ('delay_relay.bsp', {'target': 'r_br'},
+                 [{'classname': 'trigger_relay', 'origin': '200 256 320',
+                   'targetname': 'r_br', 'killtarget': 'br', 'delay': '5'}]),
+            ):
+                p = pathlib.Path(tmp) / name
+                _write_synthetic_sp_bsp(
+                    p, room=room, world_boxes=pit_boxes,
+                    submodels=[br_perm, ex, dict(classname='trigger_once',
+                                                 box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                                 keys=tkeys)],
+                    point_ents=[s0, *extra_ents],
+                )
+                self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [], name)
+
+    def test_bsp_sp_removed_trapdoor_teleport_and_start_drop_to_floor_below(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        full = [
+            (0.0, 0.0, 0.0, 300.0, 512.0, 256.0),
+            (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+            (300.0, 0.0, 0.0, 700.0, 192.0, 256.0),
+            (300.0, 320.0, 0.0, 700.0, 512.0, 256.0),
+            (240.0, 0.0, 256.0, 256.0, 512.0, 512.0),
+        ]
+        td = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                  keys={'targetname': 'td', 'wait': '-1', 'angle': '0'})
+        tele = dict(classname='trigger_teleport', box=(200.0, 200.0, 256.0, 232.0, 312.0, 360.0),
+                    keys={'target': 'td_dst'})
+        dst = {'classname': 'info_teleport_destination', 'origin': '500 256 264', 'targetname': 'td_dst'}
+        ex = dict(classname='trigger_changelevel', box=(320.0, 220.0, 0.0, 400.0, 300.0, 100.0),
+                  keys={'map': 'e1m2'})
+        st_side = {'classname': 'info_player_start', 'origin': '60 256 280'}
+        st_td = {'classname': 'info_player_start', 'origin': '500 256 280'}
+        on_box = (300.0, 192.0, 256.0, 700.0, 320.0, 320.0)
+        pre_box = (110.0, 0.0, 256.0, 150.0, 512.0, 360.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            for nm, tkeys in (('kill', {'killtarget': 'td'}), ('target', {'target': 'td'})):
+                for tag, subs, pents in (
+                    (f'tele_on_{nm}', [td, ex, tele, dict(classname='trigger_once', box=on_box, keys=tkeys)], [st_side, dst]),
+                    (f'tele_pre_{nm}', [td, ex, tele, dict(classname='trigger_once', box=pre_box, keys=tkeys)], [st_side, dst]),
+                    (f'start_on_{nm}', [td, ex, dict(classname='trigger_once', box=on_box, keys=tkeys)], [st_td]),
+                ):
+                    p = pathlib.Path(tmp) / f'{tag}.bsp'
+                    _write_synthetic_sp_bsp(p, room=room, world_boxes=full, submodels=subs, point_ents=pents)
+                    self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [], tag)
+
+            # Negative control: trapdoor never opened -> still softlock
+            p_bad = pathlib.Path(tmp) / 'tele_closed_td.bsp'
+            _write_synthetic_sp_bsp(p_bad, room=room, world_boxes=full, submodels=[td, ex, tele], point_ents=[st_side, dst])
+            probs = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), probs)
+
+    def test_bsp_sp_rising_door_lift_approach_trigger_boarding_window(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 768.0)
+        wl = [
+            (0.0, 0.0, 0.0, 400.0, 512.0, 256.0),
+            (528.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+            (400.0, 0.0, 0.0, 528.0, 192.0, 768.0),
+            (400.0, 320.0, 0.0, 528.0, 512.0, 768.0),
+        ]
+        lf = dict(classname='func_door', box=(400.0, 192.0, 8.0, 528.0, 320.0, 264.0),
+                  keys={'targetname': 'lf', 'wait': '-1', 'angle': '-1', 'lip': '8'})
+        lf_fast = dict(classname='func_door', box=(400.0, 192.0, 8.0, 528.0, 320.0, 264.0),
+                       keys={'targetname': 'lf', 'wait': '-1', 'angle': '-1', 'lip': '8', 'speed': '400'})
+        ex = dict(classname='trigger_changelevel', box=(900.0, 192.0, 512.0, 980.0, 320.0, 612.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '120 256 280'}
+        tb = lambda a, b: dict(classname='trigger_once', box=(a, 0.0, 256.0, b, 512.0, 330.0), keys={'target': 'lf'})
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, x0_, x1_ in (('near_20.bsp', 360.0, 380.0), ('near_40.bsp', 340.0, 360.0)):
+                p = pathlib.Path(tmp) / name
+                _write_synthetic_sp_bsp(p, room=room, world_boxes=wl, submodels=[lf, ex, tb(x0_, x1_)], point_ents=[s0])
+                self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [], name)
+
+            # Negative controls: far trigger (200u back) and fast lift (speed=400, 40u back) -> softlock
+            for name, door_, x0_, x1_ in (('far_200.bsp', lf, 180.0, 200.0), ('fast_40.bsp', lf_fast, 340.0, 360.0)):
+                p = pathlib.Path(tmp) / name
+                _write_synthetic_sp_bsp(p, room=room, world_boxes=wl, submodels=[door_, ex, tb(x0_, x1_)], point_ents=[s0])
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (name, probs))
+
+    def test_bsp_sp_items_and_triggers_across_removed_bridge_are_not_kept(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        w = [
+            (0.0, 0.0, 0.0, 300.0, 512.0, 256.0),
+            (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+            (64.0, 0.0, 256.0, 80.0, 192.0, 512.0),
+            (64.0, 320.0, 256.0, 80.0, 512.0, 512.0),
+            (64.0, 192.0, 384.0, 80.0, 320.0, 512.0),
+        ]
+        br = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                  keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+        ex = dict(classname='trigger_changelevel', box=(4.0, 200.0, 256.0, 40.0, 312.0, 356.0),
+                  keys={'map': 'e1m2'})
+        sil = dict(classname='func_door', box=(64.0, 192.0, 256.0, 80.0, 320.0, 384.0),
+                   keys={'spawnflags': '16', 'angle': '-1'})
+        gate = dict(classname='func_door', box=(64.0, 192.0, 256.0, 80.0, 320.0, 384.0),
+                    keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'})
+        far_t = dict(classname='trigger_once', box=(800.0, 0.0, 256.0, 860.0, 512.0, 360.0),
+                     keys={'target': 'gate'})
+        s0 = {'classname': 'info_player_start', 'origin': '120 256 280'}
+        key1 = {'classname': 'item_key1', 'origin': '860 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            for nm, tkeys in (('kill', {'killtarget': 'br'}), ('target', {'target': 'br'})):
+                pre_t = dict(classname='trigger_once', box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0), keys=tkeys)
+                p_k = pathlib.Path(tmp) / f'key_{nm}.bsp'
+                _write_synthetic_sp_bsp(p_k, room=room, world_boxes=w, submodels=[br, sil, ex, pre_t], point_ents=[s0, key1])
+                probs_k = vprofile.profile(str(p_k), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_k), (nm, 'key', probs_k))
+
+                p_g = pathlib.Path(tmp) / f'gate_{nm}.bsp'
+                _write_synthetic_sp_bsp(p_g, room=room, world_boxes=w, submodels=[br, gate, ex, pre_t, far_t], point_ents=[s0])
+                probs_g = vprofile.profile(str(p_g), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_g), (nm, 'gate', probs_g))
+
+            # Positive control: bridge stays -> key across bridge opens exit door on start side
+            p_ok = pathlib.Path(tmp) / 'bridge_ok.bsp'
+            _write_synthetic_sp_bsp(p_ok, room=room, world_boxes=w, submodels=[br, sil, ex], point_ents=[s0, key1])
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+    def test_bsp_sp_kill_trigger_on_bridge_cuts_past_trigger_and_allows_gated_alt_path(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        pit = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        br = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                  keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+        ex = dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '60 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            for nm, x0, x1 in (
+                ('near_end', 300.0, 350.0),
+                ('8u_in', 318.0, 350.0),
+                ('60u_in', 360.0, 400.0),
+                ('whole_bridge', 300.0, 700.0),
+            ):
+                p = pathlib.Path(tmp) / f'{nm}.bsp'
+                t = dict(classname='trigger_once', box=(x0, 0.0, 256.0, x1, 512.0, 360.0),
+                         keys={'killtarget': 'br'})
+                _write_synthetic_sp_bsp(p, room=room, world_boxes=pit, submodels=[br, ex, t], point_ents=[s0])
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (nm, probs))
+
+            # Kill trigger on the last 100u of the 400u bridge -> jumpable -> OK
+            p_jump = pathlib.Path(tmp) / 'last_100u.bsp'
+            t_jump = dict(classname='trigger_once', box=(600.0, 0.0, 256.0, 650.0, 512.0, 360.0),
+                          keys={'killtarget': 'br'})
+            _write_synthetic_sp_bsp(p_jump, room=room, world_boxes=pit, submodels=[br, ex, t_jump], point_ents=[s0])
+            self.assertEqual(vprofile.profile(str(p_jump), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # Short lower corridor has killer/retractor trigger; upper corridor behind button-opened gate -> OK
+            alt_w = list(pit) + [
+                (128.0, 144.0, 256.0, 224.0, 368.0, 512.0),  # center divider splitting y=0..144 and y=368..512
+                (160.0, 368.0, 384.0, 192.0, 512.0, 512.0),  # lintel above upper gate
+            ]
+            gate = dict(classname='func_door', box=(160.0, 368.0, 256.0, 192.0, 512.0, 384.0),
+                        keys={'targetname': 'g', 'wait': '-1', 'angle': '-1'})
+            btn = dict(classname='func_button', box=(0.0, 224.0, 288.0, 16.0, 288.0, 320.0),
+                       keys={'target': 'g', 'wait': '-1', 'angle': '180'})
+            for nm, tkeys in (('kill', {'killtarget': 'br'}), ('target', {'target': 'br'})):
+                p_alt = pathlib.Path(tmp) / f'alt_{nm}.bsp'
+                t_short = dict(classname='trigger_once', box=(160.0, 0.0, 256.0, 192.0, 144.0, 360.0), keys=tkeys)
+                _write_synthetic_sp_bsp(p_alt, room=room, world_boxes=alt_w,
+                                        submodels=[br, gate, btn, ex, t_short], point_ents=[s0])
+                self.assertEqual(vprofile.profile(str(p_alt), mode='sp', map_json=False)['_check']['sp_problems'], [], nm)
+
+    def test_bsp_sp_kill_trigger_on_bridge_drops_post_trigger_key_and_gate_trigger(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        w = [
+            (0.0, 0.0, 0.0, 300.0, 512.0, 256.0),
+            (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+            (64.0, 0.0, 256.0, 80.0, 192.0, 512.0),
+            (64.0, 320.0, 256.0, 80.0, 512.0, 512.0),
+            (64.0, 192.0, 384.0, 80.0, 320.0, 512.0),
+        ]
+        br = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                  keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+        sil = dict(classname='func_door', box=(64.0, 192.0, 256.0, 80.0, 320.0, 384.0),
+                   keys={'spawnflags': '16', 'angle': '-1'})
+        gate = dict(classname='func_door', box=(64.0, 192.0, 256.0, 80.0, 320.0, 384.0),
+                    keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'})
+        ex = dict(classname='trigger_changelevel', box=(4.0, 200.0, 256.0, 40.0, 312.0, 356.0),
+                  keys={'map': 'e1m2'})
+        kt = dict(classname='trigger_once', box=(360.0, 0.0, 256.0, 400.0, 512.0, 360.0),
+                  keys={'killtarget': 'br'})
+        s0 = {'classname': 'info_player_start', 'origin': '120 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            # Keys on the vanished bridge past the kill trigger -> softlock
+            for kx in (500, 560, 680):
+                p = pathlib.Path(tmp) / f'key_{kx}.bsp'
+                k_ent = {'classname': 'item_key1', 'origin': f'{kx} 256 280'}
+                _write_synthetic_sp_bsp(p, room=room, world_boxes=w, submodels=[br, sil, ex, kt],
+                                        point_ents=[s0, k_ent])
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (kx, probs))
+
+            # Gate trigger on the vanished bridge past the kill trigger -> softlock
+            p_g = pathlib.Path(tmp) / 'gate_post.bsp'
+            t_gate = dict(classname='trigger_once', box=(480.0, 192.0, 256.0, 520.0, 320.0, 330.0),
+                          keys={'target': 'gate'})
+            _write_synthetic_sp_bsp(p_g, room=room, world_boxes=w, submodels=[br, gate, ex, kt, t_gate],
+                                    point_ents=[s0])
+            probs_g = vprofile.profile(str(p_g), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_g), probs_g)
+
+            # Positive controls: key before the kill trigger, or no kill trigger -> OK
+            p_pre = pathlib.Path(tmp) / 'key_pre.bsp'
+            _write_synthetic_sp_bsp(
+                p_pre, room=room, world_boxes=w, submodels=[br, sil, ex, kt],
+                point_ents=[s0, {'classname': 'item_key1', 'origin': '330 256 280'}],
+            )
+            self.assertEqual(vprofile.profile(str(p_pre), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            p_ctrl = pathlib.Path(tmp) / 'key_ctrl.bsp'
+            _write_synthetic_sp_bsp(
+                p_ctrl, room=room, world_boxes=w, submodels=[br, sil, ex],
+                point_ents=[s0, {'classname': 'item_key1', 'origin': '500 256 280'}],
+            )
+            self.assertEqual(vprofile.profile(str(p_ctrl), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+
+class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
+    def test_runtime_inventory_covers_sp_movers_triggers_monsters_and_keys(self):
+        layout = """
+carve((-512, -256, 512, 256), 0, 256, 'blue', sym=False)
+player_start(-384, 0, 0)
+key('silver', -256, 0, 0)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+secret_door((-128, 240, -64, 256), 0, 128, angle=90, sym=False)
+button((64, 240, 96, 256), 32, 64, angle=90, target='rel1', sym=False)
+trigger_once((-192, -64, -128, 64), 0, 128, target='rel1')
+trigger_relay(0, 0, 64, targetname='rel1', target='cnt1')
+trigger_counter(32, 0, 64, count=2, targetname='cnt1', killtarget='hurt1')
+trigger_secret((-128, 176, -64, 224), 0, 128)
+trigger_hurt((192, -192, 256, -128), 0, 64, dmg=15, targetname='hurt1')
+trigger_changelevel((384, -64, 448, 64), 0, 128, next_map='e1m2')
+monster('monster_ogre', 256, 0, 0, ambush=True)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ns = _load_sp_template(mode='sp', layout_src=layout)
+            first, _, _ = _build_and_dump(ns, tmp, 'sp_first')
+            inv = collide_cmp.runtime_entities(first)
+            classes = {rec[0] for rec in inv}
+            expected = {
+                'func_door', 'func_door_secret', 'func_button',
+                'trigger_once', 'trigger_relay', 'trigger_counter',
+                'trigger_secret', 'trigger_hurt', 'trigger_changelevel',
+                'monster_ogre', 'item_key1',
+            }
+            self.assertTrue(expected.issubset(classes), f'missing: {expected - classes}')
+            self.assertNotIn('info_player_start', classes)
+
+            # Ordinary retexturing of SP brush movers/triggers leaves inventory identical
+            retex = pathlib.Path(tmp) / 'sp_retex.map'
+            retex.write_text(first.read_text().replace('bk_trim', 'bk_base'))
+            self.assertEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(retex))
+
+            # Changing monster ambush/skill flag or trigger_changelevel map surfaces RUNTIME DECLARATIONS CHANGED
+            altered = pathlib.Path(tmp) / 'sp_altered.map'
+            altered.write_text(first.read_text().replace('"map" "e1m2"', '"map" "e1m3"'))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                collide_cmp.report_runtime(first, altered)
+            self.assertIn('RUNTIME DECLARATIONS CHANGED: +1/-1', buf.getvalue())
+            self.assertIn('trigger_changelevel +1/-1', buf.getvalue())
+
+    def test_runtime_inventory_tracks_func_wall_and_excludes_func_illusionary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a = pathlib.Path(tmp) / 'a.map'
+            b = pathlib.Path(tmp) / 'b.map'
+            base = (
+                '{\n"classname" "worldspawn"\n}\n'
+                '{\n"classname" "info_player_start"\n"origin" "0 0 24"\n}\n'
+            )
+            a.write_text(base + '{\n"classname" "func_illusionary"\n}\n')
+            b.write_text(base + '{\n"classname" "func_wall"\n"targetname" "w1"\n}\n'
+                         '{\n"classname" "path_corner"\n"targetname" "p1"\n}\n')
+            self.assertEqual(len(collide_cmp.runtime_entities(a)), 0)
+            classes_b = {rec[0] for rec in collide_cmp.runtime_entities(b)}
+            self.assertEqual(classes_b, {'func_wall', 'path_corner'})
+
+
+if __name__ == '__main__':
+    unittest.main()
