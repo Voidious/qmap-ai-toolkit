@@ -2120,6 +2120,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
 
         ride_cost = travel * (WALK_SPEED / speed)
         src_ids = [s_n for s_n, _, _ in src]
+        dst_ids = [d_n for d_n, _, _ in dst]
         if is_triggered:
             # In Quake plats.qc, a func_plat with targetname starts raised and disabled until
             # triggered; keep it out of the unconditional graph and expose gated edges for SP mode.
@@ -2131,7 +2132,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                                    travel=round(travel, 1), speed=speed, src=0, dst=0,
                                    blocked=False, triggered=True, targetname=targetname,
                                    spawnflags=sf_p, gated_edges=gated_e,
-                                   src_nodes=src_ids, clear_cols=list(clear_cols)))
+                                   src_nodes=src_ids, dst_nodes=dst_ids, clear_cols=list(clear_cols)))
         else:
             if src and dst:
                 for s_n, sx, sy in src:
@@ -2142,7 +2143,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
                                    travel=round(travel, 1), speed=speed,
                                    src=len(src), dst=len(dst), blocked=False, triggered=False,
-                                   spawnflags=sf_p, src_nodes=src_ids, clear_cols=list(clear_cols)))
+                                   spawnflags=sf_p, src_nodes=src_ids, dst_nodes=dst_ids, clear_cols=list(clear_cols)))
     # water swim-up edges (CONTENTS_WATER == -3)
     swim_edges = _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC)
     if exclusive_tele and tele_nodes:
@@ -4070,6 +4071,68 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             out_n.add(n_)
             return out_n
 
+        plat_spec_sets = [
+            (set(ps_.get('src_nodes', ())), set(ps_.get('dst_nodes', ())),
+             float(ps_['z_low']), float(ps_['z_top']), ps_.get('clear_cols', ()))
+            for ps_ in G['plat_specs']
+            if not ps_.get('blocked') and ps_.get('clear_cols')
+        ]
+
+        def _bsp_reach_without_touching(boxes, graph_):
+            """Mask of nodes reachable from info_player_start without touching any trigger volume in `boxes`."""
+            pboxes = [
+                ((b0[0] - 16.0, b0[1] - 16.0, b0[2] - 56.0), (b1[0] + 16.0, b1[1] + 16.0, b1[2]))
+                for b0, b1 in boxes
+            ]
+            in_tbox = lambda p: any(
+                pmn[0] < p[0] < pmx[0] and pmn[1] < p[1] < pmx[1] and pmn[2] < p[2] < pmx[2]
+                for pmn, pmx in pboxes
+            )
+            seg_hits = lambda p0, p1: any(_seg_aabb_intersects(p0, p1, pmn, pmx) for pmn, pmx in pboxes)
+            c_n, c_e, x_a = graph_
+            seen_ = np.zeros(N_sp, bool)
+            if sp_start_node is None or not pboxes or in_tbox(node_xyz[sp_start_node]):
+                return seen_
+
+            def _touches(pu, pv):
+                z_hi = max(pu[2], pv[2])
+                pu2, pm = (pu[0], pu[1], z_hi), (pv[0], pv[1], z_hi)
+                return ((pv[2] > pu[2] and seg_hits(pu, pu2))
+                        or seg_hits(pu2, pm)
+                        or (pv[2] < pu[2] and seg_hits(pm, pv)))
+
+            def _ride_touches(u_, v_, pu, pv):
+                # The rider travels inside the plat shaft along clear_cols rather than vertically at pu.
+                for s_set, d_set, zl_, zt_, ccols in plat_spec_sets:
+                    if u_ in s_set and v_ in d_set:
+                        for rx_, ry_ in ccols:
+                            if (not _touches(pu, (rx_, ry_, zl_))
+                                    and not seg_hits((rx_, ry_, zl_), (rx_, ry_, zt_))
+                                    and not _touches((rx_, ry_, zt_), pv)):
+                                return False
+                return True
+
+            seen_[sp_start_node] = True
+            dq_t = deque([sp_start_node])
+            while dq_t:
+                u_ = dq_t.popleft()
+                pu = node_xyz[u_]
+                edges_u = [(v_, k_) for v_, _, k_ in _sp_edges_of(u_) if v_ not in c_n and (u_, v_) not in c_e]
+                ex_u = x_a.get(u_)
+                if ex_u:
+                    edges_u.extend((v_, k_) for v_, _, k_ in ex_u if v_ not in c_n)
+                for v_, k_ in edges_u:
+                    if seen_[v_]:
+                        continue
+                    pv = node_xyz[v_]
+                    if in_tbox(pv):
+                        continue
+                    if k_ != 'tele' and (_ride_touches(u_, v_, pu, pv) if k_ == 'plat' else _touches(pu, pv)):
+                        continue
+                    seen_[v_] = True
+                    dq_t.append(v_)
+            return seen_
+
         def _bsp_trigger_fall_nodes(box_, reach_mask, cur_graph_, closed_raw=(), plat_rides=()):
             """Return reachable node indices from which stepping/jumping/falling/riding touches a mid-air trigger."""
             bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
@@ -4093,7 +4156,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 # Swept drop / gap / upward lift edge from u_ passing through trigger box
                 hit_e = False
                 for v_, _, k_e in _sp_edges_of(u_):
-                    if k_e == 'tele' or v_ in c_nodes_ or (u_, v_) in c_edges_:
+                    if k_e in ('tele', 'plat') or v_ in c_nodes_ or (u_, v_) in c_edges_:
                         continue
                     vx_, vy_, vz_ = node_xyz[v_]
                     if ((vz_ <= uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
@@ -4105,7 +4168,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         break
                 if not hit_e and u_ in x_adj_:
                     for v_, _, k_e in x_adj_[u_]:
-                        if k_e == 'tele' or v_ in c_nodes_:
+                        if k_e in ('tele', 'plat') or v_ in c_nodes_:
                             continue
                         vx_, vy_, vz_ = node_xyz[v_]
                         if ((vz_ <= uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
@@ -4141,7 +4204,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     continue
                 z_hit_ = max(pz_lo, min(pz_hi, bz0_))
                 for rx_, ry_ in ps_.get('clear_cols', ()):
-                    if pmin[0] <= rx_ <= pmax[0] and pmin[1] <= ry_ <= pmax[1]:
+                    if pmin[0] < rx_ < pmax[0] and pmin[1] < ry_ < pmax[1]:
                         if not (closed_raw and any(_seg_aabb_intersects((rx_, ry_, pz_lo + 24.5), (rx_, ry_, z_hit_ + 24.5), b0, b1) for b0, b1 in closed_raw)):
                             hits.extend(r_sn)
                             break
@@ -5068,42 +5131,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if len(stranded) and touch_box is not None:
                         # Only nodes reachable from info_player_start WITHOUT touching the trigger can be
                         # stranded by skipping it (unavoidable full-corridor / drop-shaft triggers pass).
-                        (bx0, by0, bz0), (bx1, by1, bz1) = touch_box
-                        pmn = (bx0 - 16.0, by0 - 16.0, bz0 - 56.0)
-                        pmx = (bx1 + 16.0, by1 + 16.0, bz1)
-                        in_tbox = lambda p: (pmn[0] < p[0] < pmx[0]
-                                             and pmn[1] < p[1] < pmx[1]
-                                             and pmn[2] < p[2] < pmx[2])
-                        seen_ = np.zeros(N_sp, bool)
-                        if not in_tbox(node_xyz[sp_start_node]):
-                            seen_[sp_start_node] = True
-                            dq_t = deque([sp_start_node])
-                            while dq_t:
-                                u_ = dq_t.popleft()
-                                pu = node_xyz[u_]
-                                edges_u = [
-                                    (v_, k_) for v_, _, k_ in _sp_edges_of(u_)
-                                    if v_ not in c_nodes_wo and (u_, v_) not in c_edges_wo
-                                ]
-                                ex_u = x_adj_wo.get(u_)
-                                if ex_u:
-                                    edges_u.extend((v_, k_) for v_, _, k_ in ex_u if v_ not in c_nodes_wo)
-                                for v_, k_ in edges_u:
-                                    if seen_[v_]:
-                                        continue
-                                    pv = node_xyz[v_]
-                                    if in_tbox(pv):
-                                        continue
-                                    if k_ != 'tele':
-                                        z_hi = max(pu[2], pv[2])
-                                        pu2 = (pu[0], pu[1], z_hi)
-                                        pm = (pv[0], pv[1], z_hi)
-                                        if ((pv[2] > pu[2] and _seg_aabb_intersects(pu, pu2, pmn, pmx))
-                                                or _seg_aabb_intersects(pu2, pm, pmn, pmx)
-                                                or (pv[2] < pu[2] and _seg_aabb_intersects(pm, pv, pmn, pmx))):
-                                            continue
-                                    seen_[v_] = True
-                                    dq_t.append(v_)
+                        seen_ = _bsp_reach_without_touching([touch_box], sim_wo['graph'])
                         stranded = np.array([n_ for n_ in stranded if seen_[int(n_)]], dtype=stranded.dtype)
                     if len(stranded):
                         sx_ = [node_xyz[int(n)][0] for n in stranded]

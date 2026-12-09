@@ -1053,6 +1053,52 @@ trigger_changelevel((256, -48, 352, 48), 0, 128, next_map='e1m2')
         self.assertTrue(any('2 silver-locked door(s)' in p for p in res_req['sp_problems']),
                         res_req['sp_problems'])
 
+    def test_sp_lift_ride_traced_inside_shaft(self):
+        # 1) Shaft-filling trigger -> ledge -> one-way drop -> gate -> exit is unavoidable (no false softlock)
+        base_drop = """
+carve((-384, -64, 0, 64), 0, 512, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 512, 'blue', sym=False)
+carve((128, -64, 320, 64), 256, 512, 'red', sym=False)
+carve((320, -64, 512, 64), 0, 512, 'red', sym=False)
+carve((512, -64, 544, 64), 0, 128, 'red', sym=False)
+carve((544, -64, 768, 64), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+plat((0, -64, 128, 64), 0, 256, sym=False)
+door((512, -64, 544, 64), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((660, -48, 720, 48), 0, 100, next_map='e1m2')
+"""
+        res_ok = check.check_map(
+            _build_sp_json(base_drop + "trigger_once((0, -64, 128, 64), 144, 160, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_ok['sp_problems'], [])
+
+        # Control: skippable half-width trigger on upper ledge still reports one-way drop bypass
+        res_skip = check.check_map(
+            _build_sp_json(base_drop + "trigger_once((200, -64, 240, -24), 256, 400, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('one-way drop bypasses' in p for p in res_skip['sp_problems']),
+                        res_skip['sp_problems'])
+
+        # 2) Required trigger sealed in an unreachable room beside the shaft above the lift approach -> softlock
+        layout_sealed = """
+carve((-384, -64, 0, 64), 0, 128, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 704, 'blue', sym=False)
+carve((-256, -64, -16, 64), 192, 320, 'red', sym=False)
+carve((128, -64, 384, 64), 512, 704, 'red', sym=False)
+carve((384, -64, 416, 64), 512, 640, 'red', sym=False)
+carve((416, -64, 640, 64), 512, 704, 'red', sym=False)
+player_start(-256, 0, 0)
+plat((0, -64, 128, 64), 0, 512, sym=False)
+door((384, -64, 416, 64), 512, 640, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_once((-64, -64, -16, 64), 192, 300, target='gate')
+trigger_changelevel((540, -48, 600, 48), 512, 612, next_map='e1m2')
+"""
+        res_sealed = check.check_map(_build_sp_json(layout_sealed), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_sealed['sp_problems']),
+                        res_sealed['sp_problems'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -2188,6 +2234,63 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             probs_req = vprofile.profile(str(p_req), mode='sp', map_json=False)['_check']['sp_problems']
             self.assertTrue(any('2 silver-locked door(s)' in pr for pr in probs_req), probs_req)
+
+    def test_bsp_sp_lift_ride_traced_inside_shaft(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 640.0)
+        side = [(0.0, 0.0, 0.0, 1024.0, 192.0, 640.0), (0.0, 320.0, 0.0, 1024.0, 512.0, 640.0)]
+        pl = dict(classname='func_plat', box=(256.0, 192.0, 0.0, 384.0, 320.0, 256.0), keys={'height': '248'})
+        s0 = {'classname': 'info_player_start', 'origin': '64 256 24'}
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Shaft-filling trigger -> ledge -> one-way drop -> gate -> exit is unavoidable (no false softlock)
+            w_drop = side + [(384.0, 192.0, 0.0, 560.0, 320.0, 256.0), (752.0, 192.0, 128.0, 784.0, 320.0, 640.0)]
+            gate = dict(classname='func_door', box=(752.0, 192.0, 0.0, 784.0, 320.0, 128.0),
+                        keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'})
+            ex = dict(classname='trigger_changelevel', box=(900.0, 200.0, 0.0, 980.0, 312.0, 100.0),
+                      keys={'map': 'e1m2'})
+            p_ok = pathlib.Path(tmp) / 'lift_shaft_trigger_drop.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok, room=room, world_boxes=w_drop,
+                submodels=[pl, gate, ex, dict(classname='trigger_once',
+                                              box=(256.0, 192.0, 144.0, 384.0, 320.0, 160.0),
+                                              keys={'target': 'gate'})],
+                point_ents=[s0],
+            )
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # Control: half-width trigger on upper ledge still reports one-way drop bypass
+            p_skip = pathlib.Path(tmp) / 'lift_half_ledge_drop.bsp'
+            _write_synthetic_sp_bsp(
+                p_skip, room=room, world_boxes=w_drop,
+                submodels=[pl, gate, ex, dict(classname='trigger_once',
+                                              box=(450.0, 192.0, 256.0, 490.0, 232.0, 400.0),
+                                              keys={'target': 'gate'})],
+                point_ents=[s0],
+            )
+            probs_s = vprofile.profile(str(p_skip), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('one-way drop bypasses' in pr for pr in probs_s), probs_s)
+
+            # 2) Required trigger sealed in an unreachable room beside the shaft above approach -> softlock
+            w_seal = side + [
+                (384.0, 192.0, 0.0, 752.0, 320.0, 256.0),
+                (0.0, 192.0, 112.0, 256.0, 320.0, 192.0),
+                (240.0, 192.0, 192.0, 256.0, 320.0, 640.0),
+                (752.0, 192.0, 0.0, 1024.0, 320.0, 256.0),
+                (752.0, 192.0, 384.0, 784.0, 320.0, 640.0),
+            ]
+            gate1 = dict(classname='func_door', box=(752.0, 192.0, 256.0, 784.0, 320.0, 384.0),
+                         keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'})
+            ex1 = dict(classname='trigger_changelevel', box=(900.0, 200.0, 256.0, 980.0, 312.0, 356.0),
+                       keys={'map': 'e1m2'})
+            p_seal = pathlib.Path(tmp) / 'lift_sealed_beside.bsp'
+            _write_synthetic_sp_bsp(
+                p_seal, room=room, world_boxes=w_seal,
+                submodels=[pl, gate1, ex1, dict(classname='trigger_once',
+                                                box=(180.0, 192.0, 192.0, 240.0, 320.0, 230.0),
+                                                keys={'target': 'gate'})],
+                point_ents=[s0],
+            )
+            probs_seal = vprofile.profile(str(p_seal), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_seal), probs_seal)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

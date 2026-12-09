@@ -2346,6 +2346,76 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
             return _fn
 
+        def _plat_ride_of(u_, v_, fired=None):
+            """Return (rect, z_low, z_top) when u_ -> v_ is a func_plat ride rather than walk/step."""
+            if v_[2] - u_[2] <= 40:
+                return None
+            for pidx, ptname, _psf, psrc, pdst, _plab in plat_defs:
+                if fired is not None and ptname and ptname not in fired:
+                    continue
+                if u_ in psrc and v_ in pdst and pidx in plat_ride_geo:
+                    return plat_ride_geo[pidx]
+            return None
+
+        def _reach_without_touching(boxes, neigh, fired):
+            """Nodes reachable from player_start without touching any trigger volume in `boxes`."""
+            pboxes = [
+                ((b0[0] - 16.0, b0[1] - 16.0, b0[2] - HEAD), (b1[0] + 16.0, b1[1] + 16.0, b1[2]))
+                for b0, b1 in boxes
+            ]
+            pt_ = lambda n: (XMIN + n[0] * C + C / 2.0, YMIN + n[1] * C + C / 2.0, float(n[2]))
+            in_tbox = lambda p: any(
+                pmn[0] < p[0] < pmx[0] and pmn[1] < p[1] < pmx[1] and pmn[2] < p[2] < pmx[2]
+                for pmn, pmx in pboxes
+            )
+            seg_hits = lambda p0, p1: any(_seg_aabb_intersects(p0, p1, pmn, pmx) for pmn, pmx in pboxes)
+
+            def _edge_hits(pu, pv):
+                z_hi = max(pu[2], pv[2])
+                pu2 = (pu[0], pu[1], z_hi)
+                pm = (pv[0], pv[1], z_hi)
+                return ((pv[2] > pu[2] and seg_hits(pu, pu2))
+                        or seg_hits(pu2, pm)
+                        or (pv[2] < pu[2] and seg_hits(pm, pv)))
+
+            if sp_start_node is None or not pboxes or in_tbox(pt_(sp_start_node)):
+                return set()
+            seen_ = {sp_start_node}
+            dq_t = deque(seen_)
+            while dq_t:
+                u_ = dq_t.popleft()
+                pu = pt_(u_)
+                tele_u = set(uncond_tele_map.get(u_, ()))
+                for _td, _tn in gated_tele_map.get(u_, ()):
+                    if _tn in fired:
+                        tele_u.add(_td)
+                for v_ in neigh(u_, 40):
+                    if v_ in seen_:
+                        continue
+                    pv = pt_(v_)
+                    if in_tbox(pv):
+                        continue
+                    if v_ not in tele_u:
+                        ride = _plat_ride_of(u_, v_, fired)
+                        if ride is not None:
+                            (rx0, ry0, rx1, ry1), zl_, zt_ = ride
+                            p_in = (min(max(pu[0], rx0), rx1), min(max(pu[1], ry0), ry1), float(zl_))
+                            p_out = (min(max(pv[0], rx0), rx1), min(max(pv[1], ry0), ry1), float(zt_))
+                            ix0, ix1 = (rx0 + 16.0, rx1 - 16.0) if (rx1 - rx0) >= 32.0 else (0.5 * (rx0 + rx1), 0.5 * (rx0 + rx1))
+                            iy0, iy1 = (ry0 + 16.0, ry1 - 16.0) if (ry1 - ry0) >= 32.0 else (0.5 * (ry0 + ry1), 0.5 * (ry0 + ry1))
+                            shaft_blocked = any(
+                                pmn[0] <= ix0 and pmx[0] >= ix1 and pmn[1] <= iy0 and pmx[1] >= iy1
+                                and pmn[2] < zt_ and pmx[2] > zl_
+                                for pmn, pmx in pboxes
+                            )
+                            if shaft_blocked or _edge_hits(pu, p_in) or _edge_hits(p_out, pv):
+                                continue
+                        elif _edge_hits(pu, pv):
+                            continue
+                    seen_.add(v_)
+                    dq_t.append(v_)
+            return seen_
+
         def _trigger_fall_nodes(trr, tz0, tz1, reach_nodes, cur_neigh, closed_raw=(), plat_rides=()):
             """Return reachable nodes from which stepping/jumping/falling/riding touches a mid-air trigger box."""
             bx0_, by0_, bx1_, by1_ = float(trr[0]), float(trr[1]), float(trr[2]), float(trr[3])
@@ -2368,7 +2438,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 hit_e = False
                 tele_u = set(uncond_tele_map.get(u_, ())) | {t_[0] for t_ in gated_tele_map.get(u_, ())}
                 for v_ in cur_neigh(u_, 40):
-                    if v_ in tele_u:
+                    if v_ in tele_u or _plat_ride_of(u_, v_) is not None:
                         continue
                     vx_ = XMIN + v_[0] * C + C / 2.0
                     vy_ = YMIN + v_[1] * C + C / 2.0
@@ -2396,14 +2466,18 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             # Riding an active func_plat vertically through a mid-shaft trigger (even if a closed
             # door flush with the top of the shaft currently blocks stepping off onto dst_cells).
             for psrc, pmr, pz_low, pz_top in plat_rides:
-                if not (pmr[0] <= pmax[0] and pmr[2] >= pmin[0] and pmr[1] <= pmax[1] and pmr[3] >= pmin[1]
+                ix0_ = pmr[0] + 16.0 if (pmr[2] - pmr[0]) >= 32.0 else 0.5 * (pmr[0] + pmr[2])
+                ix1_ = pmr[2] - 16.0 if (pmr[2] - pmr[0]) >= 32.0 else 0.5 * (pmr[0] + pmr[2])
+                iy0_ = pmr[1] + 16.0 if (pmr[3] - pmr[1]) >= 32.0 else 0.5 * (pmr[1] + pmr[3])
+                iy1_ = pmr[3] - 16.0 if (pmr[3] - pmr[1]) >= 32.0 else 0.5 * (pmr[1] + pmr[3])
+                if not (ix0_ < pmax[0] and ix1_ > pmin[0] and iy0_ < pmax[1] and iy1_ > pmin[1]
                         and pz_low <= pmax[2] and pz_top >= pmin[2]):
                     continue
                 r_src = psrc.intersection(reach_nodes)
                 if not r_src:
                     continue
-                rx_ = 0.5 * (max(float(pmr[0]), pmin[0]) + min(float(pmr[2]), pmax[0]))
-                ry_ = 0.5 * (max(float(pmr[1]), pmin[1]) + min(float(pmr[3]), pmax[1]))
+                rx_ = 0.5 * (max(float(ix0_), pmin[0]) + min(float(ix1_), pmax[0]))
+                ry_ = 0.5 * (max(float(iy0_), pmin[1]) + min(float(iy1_), pmax[1]))
                 z_hit_ = max(pz_low, min(pz_top, float(tz0) + 1.0))
                 if closed_raw and any(_seg_aabb_intersects((rx_, ry_, pz_low + 28.0), (rx_, ry_, z_hit_ + 28.0), b0, b1) for b0, b1 in closed_raw):
                     continue
@@ -3096,41 +3170,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if stranded and touch_box is not None:
                         # Only nodes reachable from player_start WITHOUT touching the trigger can be
                         # stranded by skipping it (unavoidable full-corridor / drop-shaft triggers pass).
-                        (bx0, by0, bz0), (bx1, by1, bz1) = touch_box
-                        pmn = (bx0 - 16.0, by0 - 16.0, bz0 - HEAD)
-                        pmx = (bx1 + 16.0, by1 + 16.0, bz1)
-                        pt_ = lambda n: (XMIN + n[0] * C + C / 2.0, YMIN + n[1] * C + C / 2.0, float(n[2]))
-                        in_tbox = lambda p: (pmn[0] < p[0] < pmx[0]
-                                             and pmn[1] < p[1] < pmx[1]
-                                             and pmn[2] < p[2] < pmx[2])
-                        if in_tbox(pt_(sp_start_node)):
-                            seen_ = set()
-                        else:
-                            seen_ = {sp_start_node}
-                            dq_t = deque(seen_)
-                            while dq_t:
-                                u_ = dq_t.popleft()
-                                pu = pt_(u_)
-                                tele_u = set(uncond_tele_map.get(u_, ()))
-                                for _td, _tn in gated_tele_map.get(u_, ()):
-                                    if _tn in sim_wo['fired_targets']:
-                                        tele_u.add(_td)
-                                for v_ in sim_wo['neigh'](u_, 40):
-                                    if v_ in seen_:
-                                        continue
-                                    pv = pt_(v_)
-                                    if in_tbox(pv):
-                                        continue
-                                    if v_ not in tele_u:
-                                        z_hi = max(pu[2], pv[2])
-                                        pu2 = (pu[0], pu[1], z_hi)
-                                        pm = (pv[0], pv[1], z_hi)
-                                        if ((pv[2] > pu[2] and _seg_aabb_intersects(pu, pu2, pmn, pmx))
-                                                or _seg_aabb_intersects(pu2, pm, pmn, pmx)
-                                                or (pv[2] < pu[2] and _seg_aabb_intersects(pm, pv, pmn, pmx))):
-                                            continue
-                                    seen_.add(v_)
-                                    dq_t.append(v_)
+                        seen_ = _reach_without_touching([touch_box], sim_wo['neigh'], sim_wo['fired_targets'])
                         stranded = [n_ for n_ in stranded if n_ in seen_]
                     if stranded:
                         xs_ = [XMIN + n_[0] * C for n_ in stranded]
