@@ -2204,6 +2204,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         exit_triggers = []  # (tidx, rect, z0, z1, sf, cells, label)
         brush_triggers = []  # (tidx, cls, rect, z0, z1, tname, tgt, ktgt, notouch, health, reusable, sf, cells, label)
         relay_triggers = []  # (tidx, tname, tgt, ktgt, sf, label)
+        delayed_srcs = set()  # triggers/relays with delay > 0 (player has time to cross before firing)
         counter_triggers = []  # (tidx, tname, tgt, ktgt, count, sf, label)
         for tidx, tr in enumerate(triggers_in):
             tcls = tr.get('classname', '')
@@ -2221,15 +2222,21 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     exit_triggers.append((tidx, trr, tz0, tz1, tsf, tcells, tlabel))
                     sp_poi_cells.update(tcells)
                 elif tcls == 'trigger_secret':
+                    if float(tkeys.get('delay', 0) or 0) > 0:
+                        delayed_srcs.add(tidx)
                     sp_poi_cells.update(tcells)
                     brush_triggers.append((tidx, tcls, trr, tz0, tz1, ttname, ttgt, tktgt, bool(tsf & 1),
                                            float(tkeys.get('health', 0) or 0), False, tsf, tcells, tlabel))
                 elif tcls in ('trigger_once', 'trigger_multiple'):
+                    if float(tkeys.get('delay', 0) or 0) > 0:
+                        delayed_srcs.add(tidx)
                     twait = float(tkeys.get('wait', 0.2) if tkeys.get('wait') is not None else 0.2)
                     reusable = (tcls == 'trigger_multiple' and twait >= 0)
                     brush_triggers.append((tidx, tcls, trr, tz0, tz1, ttname, ttgt, tktgt, bool(tsf & 1),
                                            float(tkeys.get('health', 0) or 0), reusable, tsf, tcells, tlabel))
             elif tcls == 'trigger_relay':
+                if float(tkeys.get('delay', 0) or 0) > 0:
+                    delayed_srcs.add(tidx)
                 relay_triggers.append((tidx, ttname, ttgt, tktgt, tsf, f'trigger_relay #{tidx}'))
             elif tcls == 'trigger_counter':
                 cnt = int(float(tkeys.get('count', 2) or 2))
@@ -2559,7 +2566,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
             relay_by_tname = {}
             for _ridx, rtn_, rtg_, rkt_, _rsf, _rlab in a_relays:
-                if rtn_:
+                if rtn_ and _ridx not in delayed_srcs:
                     relay_by_tname.setdefault(rtn_, []).append((rtg_, rkt_))
 
             def _trigger_effects(tgt_, ktgt_):
@@ -2584,7 +2591,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             kill_trigger_boxes = {}
             fire_trigger_boxes = {}
             for tidx_, _tcl, trr_, tz0_, tz1_, _ttn, ttg_, tkt_, notouch_, thealth_, _reus, _tsf, _tc, _tlb in a_btrigs:
-                if notouch_ or thealth_ > 0 or f'trig_{tidx_}' in ignore_sources:
+                if notouch_ or thealth_ > 0 or tidx_ in delayed_srcs or f'trig_{tidx_}' in ignore_sources:
                     continue
                 fset, kset = _trigger_effects(ttg_, tkt_)
                 if kset or fset:

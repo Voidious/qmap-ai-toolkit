@@ -1208,6 +1208,24 @@ trigger_changelevel((60, -64, 200, 64), -240, -140, next_map='e1m2')
         res_td = check.check_map(_build_sp_json(layout_td), quiet=True, mode='sp')
         self.assertEqual(res_td['sp_problems'], [])
 
+    def test_sp_delayed_trigger_allows_crossing_bridge(self):
+        base = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+"""
+        for extra in (
+            "trigger_once((-320, -128, -280, 128), 0, 128, target='br', delay=5)\n",
+            "trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br', delay=5)\n",
+            "trigger_once((-320, -128, -280, 128), 0, 128, target='r_br')\n"
+            "trigger_relay(-300, 0, 64, targetname='r_br', target='br', delay=5)\n",
+        ):
+            res = check.check_map(_build_sp_json(base + extra), quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [], extra)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -2536,6 +2554,32 @@ class TestVprofileSpVerification(unittest.TestCase):
                 point_ents=[s0],
             )
             self.assertEqual(vprofile.profile(str(p_timed), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+    def test_bsp_sp_delayed_trigger_allows_crossing_bridge(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        br_perm = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                       keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+        ex = dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '96 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, tkeys, extra_ents in (
+                ('delay_target.bsp', {'target': 'br', 'delay': '5'}, []),
+                ('delay_kill.bsp', {'killtarget': 'br', 'delay': '5'}, []),
+                ('delay_relay.bsp', {'target': 'r_br'},
+                 [{'classname': 'trigger_relay', 'origin': '200 256 320',
+                   'targetname': 'r_br', 'killtarget': 'br', 'delay': '5'}]),
+            ):
+                p = pathlib.Path(tmp) / name
+                _write_synthetic_sp_bsp(
+                    p, room=room, world_boxes=pit_boxes,
+                    submodels=[br_perm, ex, dict(classname='trigger_once',
+                                                 box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                                 keys=tkeys)],
+                    point_ents=[s0, *extra_ents],
+                )
+                self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [], name)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

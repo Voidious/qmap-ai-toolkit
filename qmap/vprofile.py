@@ -4259,6 +4259,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         exit_triggers = []
         brush_triggers = []
         relay_triggers = []
+        delayed_srcs = set()  # triggers/relays with delay > 0 (player has time to cross before firing)
         counter_triggers = []
         key_items = []
         wired_items = []
@@ -4319,8 +4320,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     extra_poi_nodes.update(tcells)
                 wait = float(e.get('wait', 0.2) if e.get('wait') is not None else 0.2)
                 reusable = (cl == 'trigger_multiple' and wait >= 0)
+                if float(e.get('delay', 0) or 0) > 0:
+                    delayed_srcs.add(eidx)
                 brush_triggers.append((eidx, cl, box, tn, tg, kt, bool(sf & 1), hlth, reusable, sf, tcells))
             elif cl == 'trigger_relay':
+                if float(e.get('delay', 0) or 0) > 0:
+                    delayed_srcs.add(eidx)
                 relay_triggers.append((eidx, tn, tg, kt, sf))
             elif cl == 'trigger_counter':
                 cnt = int(float(e.get('count', 2) or 2))
@@ -4515,7 +4520,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
             relay_by_tname = defaultdict(list)
             for _reidx, rtn_, rtg_, rkt_, _rsf in a_relays:
-                if rtn_:
+                if rtn_ and _reidx not in delayed_srcs:
                     relay_by_tname[rtn_].append((rtg_, rkt_))
 
             def _trigger_effects_bsp(tgt_, ktgt_):
@@ -4540,7 +4545,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             kill_trigger_boxes = defaultdict(list)
             fire_trigger_boxes = defaultdict(list)
             for eidx_, _cl, box_, _tn, tg_, kt_, notouch_, hlth_, _reus, _sf, _tc in a_btrigs:
-                if notouch_ or hlth_ > 0 or f'trig_{eidx_}' in ignore_sources:
+                if notouch_ or hlth_ > 0 or eidx_ in delayed_srcs or f'trig_{eidx_}' in ignore_sources:
                     continue
                 fset, kset = _trigger_effects_bsp(tg_, kt_)
                 if kset or fset:
