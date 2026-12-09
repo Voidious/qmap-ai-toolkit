@@ -3325,7 +3325,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         continue
                     tcx_, tcy_, tcz_ = 0.5 * (trr[0] + trr[2]), 0.5 * (trr[1] + trr[3]), 0.5 * (tz0 + tz1)
                     trig_cells = (tcells & sim_not['reach'].keys()) or _trigger_fall_nodes(
-                        trr, tz0, tz1, sim_not['reach'], sim_not['neigh'], closed_raw=sim_not['closed_raw']
+                        trr, tz0, tz1, sim_not['reach'], sim_not['neigh'], closed_raw=sim_not['closed_raw'],
+                        plat_rides=[
+                            (p_[3], *plat_ride_geo[p_[0]])
+                            for p_ in sim_not['a_plats']
+                            if (not p_[1] or p_[1] in sim_not['fired_targets']) and p_[3] and p_[0] in plat_ride_geo
+                        ],
                     )
                     _check_drop_bypass(
                         sim_not, trig_cells, tlabel,

@@ -1132,6 +1132,28 @@ trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
         )
         self.assertEqual(res_half['sp_problems'], [])
 
+    def test_sp_one_way_drop_bypasses_lift_only_midshaft_trigger(self):
+        # Side one-way drop into a live room gated by the same target as a lift-only mid-shaft trigger
+        # (flush gate at top of lift blocks stepping off until the lift ride fires the trigger).
+        layout = """
+carve((-384, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 512, 'blue', sym=False)
+carve((128, -64, 160, 64), 256, 384, 'blue', sym=False)
+carve((160, -64, 512, 64), 256, 512, 'red', sym=False)
+carve((-384, 128, -256, 256), -192, 256, 'blue', sym=False)
+carve((-384, 256, -256, 288), -192, -64, 'blue', sym=False)
+carve((-384, 288, -256, 480), -192, 64, 'red', sym=False)
+player_start(-256, 0, 0)
+plat((0, -64, 128, 64), 0, 256, sym=False)
+door((128, -64, 160, 64), 256, 384, angle=-1, wait=-1, targetname='gate', sym=False)
+door((-384, 256, -256, 288), -192, -64, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_once((0, -64, 128, 64), 144, 160, target='gate')
+trigger_changelevel((400, -48, 480, 48), 256, 356, next_map='e1m2')
+trigger_changelevel((-360, 400, -280, 460), -192, -92, next_map='e1m3')
+"""
+        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+        self.assertTrue(any('one-way drop bypasses' in p for p in res['sp_problems']), res['sp_problems'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -2369,6 +2391,39 @@ class TestVprofileSpVerification(unittest.TestCase):
                 point_ents=[s0],
             )
             self.assertEqual(vprofile.profile(str(p_half), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+    def test_bsp_sp_one_way_drop_bypasses_lift_only_midshaft_trigger(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 768.0)
+        w = [
+            (0.0, 0.0, 0.0, 1024.0, 192.0, 768.0),
+            (0.0, 192.0, 0.0, 256.0, 320.0, 128.0),
+            (256.0, 192.0, 0.0, 384.0, 320.0, 128.0),
+            (384.0, 192.0, 0.0, 1024.0, 320.0, 384.0),
+            (128.0, 320.0, 0.0, 1024.0, 512.0, 768.0),
+            (0.0, 400.0, 128.0, 128.0, 432.0, 768.0),
+            (384.0, 192.0, 512.0, 400.0, 320.0, 768.0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'drop_bypass_lift_only_trigger.bsp'
+            _write_synthetic_sp_bsp(
+                p, room=room, world_boxes=w,
+                submodels=[
+                    dict(classname='func_plat', box=(256.0, 192.0, 128.0, 384.0, 320.0, 384.0), keys={'height': '248'}),
+                    dict(classname='func_door', box=(384.0, 192.0, 384.0, 400.0, 320.0, 512.0),
+                         keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+                    dict(classname='func_door', box=(0.0, 400.0, 0.0, 128.0, 432.0, 128.0),
+                         keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+                    dict(classname='trigger_once', box=(256.0, 192.0, 240.0, 384.0, 320.0, 260.0),
+                         keys={'target': 'gate'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 200.0, 384.0, 980.0, 312.0, 484.0),
+                         keys={'map': 'e1m2'}),
+                    dict(classname='trigger_changelevel', box=(20.0, 460.0, 0.0, 100.0, 500.0, 100.0),
+                         keys={'map': 'e1m3'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '200 256 152'}],
+            )
+            probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('one-way drop bypasses' in pr for pr in probs), probs)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

@@ -5288,7 +5288,13 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     trig_nodes = [n_ for n_ in tcells if sim_not['reach'][n_]]
                     if not trig_nodes and np.any(sim_not['reach']):
                         trig_nodes = _bsp_trigger_fall_nodes(
-                            box, sim_not['reach'], sim_not['graph'], closed_raw=sim_not['closed_raw']
+                            box, sim_not['reach'], sim_not['graph'], closed_raw=sim_not['closed_raw'],
+                            plat_rides=[
+                                ps for ps in G['plat_specs']
+                                if (not ps.get('blocked')
+                                    and (sbit == 0 or (int(ps.get('spawnflags', 0) or 0) & sbit) == 0)
+                                    and (not ps.get('triggered') or ps.get('targetname') in sim_not['fired_targets']))
+                            ],
                         )
                     _check_drop_bypass_bsp(
                         sim_not, trig_nodes, f'{cl} #{eidx}',
