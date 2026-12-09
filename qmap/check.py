@@ -1947,6 +1947,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         # bridges/staircases connect to them directly.
         door_node_owners = {}   # door-top node (not in static nodes) -> [(midx, 'init'|'act')]
         door_lift_edges = {}    # midx -> [(u, v), ...] ride edges gated on midx activation
+        door_rising_speed = {}  # midx -> speed (u/s) for rising func_door lifts (pos_act top > pos_init top)
         for midx, mv in enumerate(movers_in):
             if mv.get('classname', '') != 'func_door':
                 continue
@@ -1987,6 +1988,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             ledges.append((v_, u_))
                 if ledges:
                     door_lift_edges[midx] = ledges
+                    if pos_act[5] > pos_init[5]:
+                        dspd = float(mkeys.get('speed', 100) or 100)
+                        door_rising_speed[midx] = dspd if dspd > 0 else 100.0
 
         all_door_nodes = set(door_node_owners.keys())
         init_door_nodes = {
@@ -2747,6 +2751,54 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 dq_01.append(v_)
                 return dist_k
 
+            def _can_board_rising_lift(midx_f, init_dns_set, pre_nodes, neigh_fn, fired):
+                spd = door_rising_speed.get(midx_f)
+                if spd is None:
+                    return False
+                max_dist = 320.0 * 44.0 / spd + 24.0
+                seeds = set()
+                if pre_nodes:
+                    for u_ in pre_nodes:
+                        for v_ in neigh_fn(u_, 40):
+                            if v_ not in pre_nodes:
+                                seeds.add(v_)
+                elif sp_start_node is not None:
+                    seeds.add(sp_start_node)
+                if not seeds:
+                    return False
+                if any(s_ in init_dns_set for s_ in seeds):
+                    return True
+                dist_b = {s_: 0.0 for s_ in seeds}
+                pq_b = [(0.0, s_) for s_ in seeds]
+                heapq.heapify(pq_b)
+                while pq_b:
+                    du, u_ = heapq.heappop(pq_b)
+                    if du > dist_b.get(u_, 1e18) or du > max_dist:
+                        continue
+                    ux_, uy_, uz_ = XMIN + u_[0] * C + C / 2.0, YMIN + u_[1] * C + C / 2.0, float(u_[2])
+                    tele_u = set(uncond_tele_map.get(u_, ()))
+                    for _td, _tn in gated_tele_map.get(u_, ()):
+                        if _tn in fired:
+                            tele_u.add(_td)
+                    if hasattr(neigh_fn, 'tele_land'):
+                        tele_u |= {d_l for d_l in (neigh_fn.tele_land(d_) for d_ in tele_u) if d_l is not None}
+                    lift_u = set(active_lift_adj.get(u_, ()))
+                    for v_ in neigh_fn(u_, 40):
+                        if v_ in tele_u or v_ in lift_u or _plat_ride_of(u_, v_, fired) is not None:
+                            continue
+                        vx_, vy_, vz_ = XMIN + v_[0] * C + C / 2.0, YMIN + v_[1] * C + C / 2.0, float(v_[2])
+                        nd = du + math.hypot(vx_ - ux_, vy_ - uy_)
+                        if v_ in init_dns_set:
+                            dz0 = max(0.0, vz_ - uz_)
+                            eff_d = max(0.0, nd - 24.0)
+                            if dz0 + spd * (eff_d / 320.0) <= 44.0:
+                                return True
+                            continue
+                        if nd <= max_dist and nd < dist_b.get(v_, 1e18):
+                            dist_b[v_] = nd
+                            heapq.heappush(pq_b, (nd, v_))
+                return False
+
             reach_cur = {}
             active_door_nodes = set()
             active_lift_adj = {}
@@ -3062,8 +3114,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 continue
                             pre_ = _reach_without_touching(pre_boxes, neigh_cur, fired_targets)
                             if not any(dn_ in pre_ for dn_ in init_dns):
-                                reached_door_phases.discard((midx_f, 'init'))
-                                progressed = True
+                                if not _can_board_rising_lift(midx_f, set(init_dns), pre_, neigh_cur, fired_targets):
+                                    reached_door_phases.discard((midx_f, 'init'))
+                                    progressed = True
 
                 if not progressed:
                     break

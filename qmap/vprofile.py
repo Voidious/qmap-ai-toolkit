@@ -3837,6 +3837,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         # bridges/staircases connect to them directly.
         door_node_owners = {}   # node_id (>= N_static) -> [(eidx, 'init'|'act')]
         door_lift_edges = {}    # eidx -> [(u, v), ...] ride edges gated on eidx activation
+        door_rising_speed = {}  # eidx -> speed (u/s) for rising func_door lifts (pos_act top > pos_init top)
 
         def _bsp_door_top_nodes(box_, eidx_, phase_):
             bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
@@ -3912,6 +3913,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             ledges.append((v_, u_))
                 if ledges:
                     door_lift_edges[eidx] = ledges
+                    if pos_act[5] > pos_init[5]:
+                        dspd = float(e.get('speed', 100) or 100)
+                        door_rising_speed[eidx] = dspd if dspd > 0 else 100.0
 
         N_sp = len(sp_floor_nodes)
         door_base_adj = defaultdict(list)
@@ -4718,6 +4722,55 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                 dq_01.append(v_)
                 return dist_k
 
+            def _bsp_can_board_rising_lift(eidx_f, init_dns_set, pre_mask, graph_):
+                spd = door_rising_speed.get(eidx_f)
+                if spd is None:
+                    return False
+                max_dist = 320.0 * 44.0 / spd + 24.0
+                c_n, c_e, x_a = graph_
+                seeds = set()
+                pre_ids = np.nonzero(pre_mask)[0]
+                if len(pre_ids):
+                    for n_ in pre_ids:
+                        u_ = int(n_)
+                        for v_, _, _ in _sp_edges_of(u_):
+                            if v_ not in c_n and (u_, v_) not in c_e and not pre_mask[v_]:
+                                seeds.add(v_)
+                        ex_u = x_a.get(u_)
+                        if ex_u:
+                            for v_, _, _ in ex_u:
+                                if v_ not in c_n and not pre_mask[v_]:
+                                    seeds.add(v_)
+                elif sp_start_node is not None and sp_start_node not in c_n:
+                    seeds.add(sp_start_node)
+                if not seeds:
+                    return False
+                if any(s_ in init_dns_set for s_ in seeds):
+                    return True
+                dist_b = {s_: 0.0 for s_ in seeds}
+                pq_b = [(0.0, s_) for s_ in seeds]
+                heapq.heapify(pq_b)
+                while pq_b:
+                    du, u_ = heapq.heappop(pq_b)
+                    if du > dist_b.get(u_, 1e18) or du > max_dist:
+                        continue
+                    ux_, uy_, uz_ = node_xyz[u_]
+                    for v_, _, k_e in _sp_edges_of(u_):
+                        if k_e in ('tele', 'plat', 'door_lift') or v_ in c_n or (u_, v_) in c_e:
+                            continue
+                        vx_, vy_, vz_ = node_xyz[v_]
+                        nd = du + math.hypot(vx_ - ux_, vy_ - uy_)
+                        if v_ in init_dns_set:
+                            dz0 = max(0.0, vz_ - uz_)
+                            eff_d = max(0.0, nd - 24.0)
+                            if dz0 + spd * (eff_d / 320.0) <= 44.0:
+                                return True
+                            continue
+                        if nd <= max_dist and nd < dist_b.get(v_, 1e18):
+                            dist_b[v_] = nd
+                            heapq.heappush(pq_b, (nd, v_))
+                return False
+
             reach_cur = np.zeros(N_sp, bool)
             active_door_nodes = set()
             active_lift_adj = {}
@@ -5026,8 +5079,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                 continue
                             pre_ = _bsp_reach_without_touching(pre_boxes, cur_graph)
                             if not any(pre_[dn_] for dn_ in init_dns):
-                                reached_door_phases.discard((eidx_f, 'init'))
-                                progressed = True
+                                if not _bsp_can_board_rising_lift(eidx_f, set(init_dns), pre_, cur_graph):
+                                    reached_door_phases.discard((eidx_f, 'init'))
+                                    progressed = True
 
                 if not progressed:
                     break

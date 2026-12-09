@@ -1254,6 +1254,40 @@ trigger_changelevel((60, -64, 200, 64), -240, -140, next_map='e1m2')
         self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
                         res_bad['sp_problems'])
 
+    def test_sp_rising_door_lift_approach_trigger_boarding_window(self):
+        lift = """
+carve((-512, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 512, 'blue', sym=False)
+carve((128, -128, 512, 128), 256, 512, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((400, -64, 480, 64), 256, 356, next_map='e1m2')
+"""
+        dl = "door((0, -64, 128, 64), -248, 8, angle=-1, lip=8, wait=-1, targetname='lf', sym=False)\n"
+        # Trigger 20u and 40u in front of rising door-lift -> player can still step/jump on as it rises
+        for trig in (
+            "trigger_once((-40, -128, -20, 128), 0, 72, target='lf')\n",
+            "trigger_once((-60, -128, -40, 128), 0, 72, target='lf')\n",
+        ):
+            res = check.check_map(_build_sp_json(lift + dl + trig), quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [], trig)
+
+        # Negative control 1: trigger 200u back -> lift rises out of jump reach before arrival -> softlock
+        res_far = check.check_map(
+            _build_sp_json(lift + dl + "trigger_once((-220, -128, -200, 128), 0, 72, target='lf')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_far['sp_problems']),
+                        res_far['sp_problems'])
+
+        # Negative control 2: fast lift (speed=400) triggered 40u away -> rises past jump reach -> softlock
+        dl_fast = "door((0, -64, 128, 64), -248, 8, angle=-1, lip=8, wait=-1, speed=400, targetname='lf', sym=False)\n"
+        res_fast = check.check_map(
+            _build_sp_json(lift + dl_fast + "trigger_once((-60, -128, -40, 128), 0, 72, target='lf')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_fast['sp_problems']),
+                        res_fast['sp_problems'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -2645,6 +2679,35 @@ class TestVprofileSpVerification(unittest.TestCase):
             _write_synthetic_sp_bsp(p_bad, room=room, world_boxes=full, submodels=[td, ex, tele], point_ents=[st_side, dst])
             probs = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), probs)
+
+    def test_bsp_sp_rising_door_lift_approach_trigger_boarding_window(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 768.0)
+        wl = [
+            (0.0, 0.0, 0.0, 400.0, 512.0, 256.0),
+            (528.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+            (400.0, 0.0, 0.0, 528.0, 192.0, 768.0),
+            (400.0, 320.0, 0.0, 528.0, 512.0, 768.0),
+        ]
+        lf = dict(classname='func_door', box=(400.0, 192.0, 8.0, 528.0, 320.0, 264.0),
+                  keys={'targetname': 'lf', 'wait': '-1', 'angle': '-1', 'lip': '8'})
+        lf_fast = dict(classname='func_door', box=(400.0, 192.0, 8.0, 528.0, 320.0, 264.0),
+                       keys={'targetname': 'lf', 'wait': '-1', 'angle': '-1', 'lip': '8', 'speed': '400'})
+        ex = dict(classname='trigger_changelevel', box=(900.0, 192.0, 512.0, 980.0, 320.0, 612.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '120 256 280'}
+        tb = lambda a, b: dict(classname='trigger_once', box=(a, 0.0, 256.0, b, 512.0, 330.0), keys={'target': 'lf'})
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, x0_, x1_ in (('near_20.bsp', 360.0, 380.0), ('near_40.bsp', 340.0, 360.0)):
+                p = pathlib.Path(tmp) / name
+                _write_synthetic_sp_bsp(p, room=room, world_boxes=wl, submodels=[lf, ex, tb(x0_, x1_)], point_ents=[s0])
+                self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [], name)
+
+            # Negative controls: far trigger (200u back) and fast lift (speed=400, 40u back) -> softlock
+            for name, door_, x0_, x1_ in (('far_200.bsp', lf, 180.0, 200.0), ('fast_40.bsp', lf_fast, 340.0, 360.0)):
+                p = pathlib.Path(tmp) / name
+                _write_synthetic_sp_bsp(p, room=room, world_boxes=wl, submodels=[door_, ex, tb(x0_, x1_)], point_ents=[s0])
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (name, probs))
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
