@@ -4144,7 +4144,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     dq_t.append(v_)
             return seen_
 
-        def _bsp_trigger_fall_nodes(box_, reach_mask, cur_graph_, closed_raw=(), plat_rides=()):
+        def _bsp_trigger_fall_nodes(box_, reach_mask, cur_graph_, closed_raw=(), plat_rides=(), allow_open_pit=False):
             """Return reachable node indices from which stepping/jumping/falling/riding touches a mid-air trigger."""
             bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
             pmin = (bx0_ - 16.0, by0_ - 16.0, bz0_ - 56.0)
@@ -4154,7 +4154,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             for n_ in np.nonzero(reach_mask)[0]:
                 u_ = int(n_)
                 ux_, uy_, uz_ = node_xyz[u_]
-                if not (bx0_ - 144.0 <= ux_ <= bx1_ + 144.0 and by0_ - 144.0 <= uy_ <= by1_ + 144.0):
+                if u_ not in x_adj_ and not (bx0_ - 144.0 <= ux_ <= bx1_ + 144.0 and by0_ - 144.0 <= uy_ <= by1_ + 144.0):
                     continue
                 # Jump-up touch directly beneath trigger
                 if pmin[0] <= ux_ <= pmax[0] and pmin[1] <= uy_ <= pmax[1] and (bz0_ - 56.0 - JUMP) <= uz_ < bz1_:
@@ -4191,8 +4191,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             break
                 if hit_e:
                     continue
-                # Open-pit fall-in (e.g. trigger over lava/void with no walkable bottom node)
-                if uz_ >= bz0_ - 56.0:
+                # Open-pit fall-in (only for exit triggers over lava/void with no walkable bottom node)
+                if allow_open_pit and uz_ >= bz0_ - 56.0:
                     tx_ = min(max(ux_, bx0_ + 1.0), bx1_ - 1.0) if (bx1_ - bx0_) > 2.0 else 0.5 * (bx0_ + bx1_)
                     ty_ = min(max(uy_, by0_ + 1.0), by1_ - 1.0) if (by1_ - by0_) > 2.0 else 0.5 * (by0_ + by1_)
                     if math.hypot(tx_ - ux_, ty_ - uy_) <= 128.0:
@@ -4449,7 +4449,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             _box_blk_cache[key] = res_b
             return res_b
 
-        def _build_sp_graph(closed_boxes, fired_targets, active_plats, active_gteles, active_door_nodes=None, active_lift_adj=None):
+        def _build_sp_graph(closed_boxes, fired_targets, active_plats, active_gteles, active_door_nodes=None, active_lift_adj=None, cut_jump_adj=None):
             closed_nodes = set()
             closed_edges = set()
             if active_door_nodes is None:
@@ -4513,6 +4513,27 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     for v_ in vlist_:
                         if v_ not in closed_nodes:
                             extra_adj[u_].append((v_, 16.0, 'door_lift'))
+            if cut_jump_adj:
+                for u_, vlist_ in cut_jump_adj.items():
+                    if u_ in closed_nodes:
+                        continue
+                    pu_ = node_xyz[u_]
+                    for v_ in vlist_:
+                        if v_ in closed_nodes:
+                            continue
+                        if closed_boxes:
+                            pv_ = node_xyz[v_]
+                            z_hi = pu_[2] if pu_[2] >= pv_[2] else pv_[2]
+                            pu_h = (pu_[0], pu_[1], z_hi)
+                            pv_h = (pv_[0], pv_[1], z_hi)
+                            if any(
+                                (pv_[2] > pu_[2] and _seg_aabb_intersects(pu_, pu_h, b0, b1))
+                                or _seg_aabb_intersects(pu_h, pv_h, b0, b1)
+                                or (pv_[2] < pu_[2] and _seg_aabb_intersects(pv_h, pv_, b0, b1))
+                                for b0, b1 in closed_boxes
+                            ):
+                                continue
+                        extra_adj[u_].append((v_, 16.0, 'cut_jump'))
             return closed_nodes, closed_edges, extra_adj
 
         def _bfs_sp(start_n, sp_graph):
@@ -4777,6 +4798,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             reached_door_phases = set()
             barred_phases = set()  # door floors removed before the player can reach them
             cut_floors = {}  # door phase -> nodes usable before a killtarget trigger touched on the door removes it
+            cut_jumps = {}  # pre-trigger node -> {solid/surviving landing nodes} jumped to when the bridge vanishes
 
             def _restart_without(phases_):
                 """Forget everything gained by crossing door floors that were gone before they could be reached."""
@@ -4908,7 +4930,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if any(op_ in active_door_phases and (op_ not in cut_floors or dn_ in cut_floors[op_]) for op_ in owners_)
                 }
 
-                cur_graph = _build_sp_graph(closed_boxes, fired_targets, a_plats, a_gteles, active_door_nodes, active_lift_adj)
+                cur_graph = _build_sp_graph(closed_boxes, fired_targets, a_plats, a_gteles, active_door_nodes, active_lift_adj, cut_jumps)
                 new_reach = _bfs_sp(sp_start_node, cur_graph)
                 progressed = (int(new_reach.sum()) != int(reach_cur.sum())
                               or len(open_doors) != prev_open_cnt
@@ -5059,48 +5081,72 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             pre_ = _bsp_reach_without_touching([tb_ for _, tb_ in kentries], cur_graph, enter=kd_nodes)
                             keep_ = {op_ for dn_ in active_door_nodes if pre_[dn_] for op_ in door_node_owners[dn_]}
                             gone_ |= {op_ for op_ in reached_door_phases if op_[0] in kd_ and op_ not in keep_}
-                            # Past a killtarget trigger touched on the door, the floor is gone: only a running
-                            # jump (288u, more when dropping) from an unobstructed pre-trigger node gets further.
+                            # Past a killtarget trigger touched on the door, the floor is gone: drop all
+                            # post-trigger bridge cells and add one-way running jumps (288u, more when
+                            # dropping) from unobstructed pre-trigger nodes to surviving landing floor.
                             lost_ = {dn_ for dn_ in kd_nodes if not pre_[dn_]}
-                            if lost_:
-                                _in_kbox = lambda p_: any(
-                                    b0[0] - 16.0 < p_[0] < b1[0] + 16.0 and b0[1] - 16.0 < p_[1] < b1[1] + 16.0
-                                    and b0[2] - 56.0 < p_[2] < b1[2] for _, (b0, b1) in kentries
-                                )
-                                _jclear = lambda a_, b_: (
-                                    not (closed_raw and any(_seg_aabb_intersects(a_, b_, b0, b1) for b0, b1 in closed_raw))
-                                    and _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-                                                         a_[0], a_[1], a_[2], b_[0], b_[1], b_[2])
-                                )
-                                lost_pts = [(dn_, node_xyz[dn_]) for dn_ in lost_]
-                                lx0 = min(p_[0] for _, p_ in lost_pts)
-                                lx1 = max(p_[0] for _, p_ in lost_pts)
-                                ly0 = min(p_[1] for _, p_ in lost_pts)
-                                ly1 = max(p_[1] for _, p_ in lost_pts)
-                                lz0 = min(p_[2] for _, p_ in lost_pts)
-                                free_ = []
-                                for n_raw in np.nonzero(pre_)[0]:
-                                    n_ = int(n_raw)
-                                    q_ = node_xyz[n_]
-                                    if n_ in kd_nodes and _in_kbox(q_):
-                                        continue
-                                    if q_[2] < lz0 - 44.0:
-                                        continue
-                                    max_r = 288.0 + max(0.0, q_[2] - lz0)
-                                    if lx0 - max_r <= q_[0] <= lx1 + max_r and ly0 - max_r <= q_[1] <= ly1 + max_r:
-                                        free_.append(q_)
-                                for dn_, p_ in lost_pts:
-                                    p32 = (p_[0], p_[1], p_[2] + 32.0)
-                                    for q_ in free_:
-                                        if (q_[2] >= p_[2] - 44.0
-                                                and math.hypot(q_[0] - p_[0], q_[1] - p_[1]) <= 288.0 + max(0.0, q_[2] - p_[2])):
+                            if lost_ and keep_:
+                                c_n_, c_e_, x_a_ = cur_graph
+                                land_ = set()
+                                for l_ in lost_:
+                                    for v_, _, k_e in _sp_edges_of(l_):
+                                        if (k_e not in ('tele', 'plat', 'door_lift', 'cut_jump')
+                                                and v_ not in c_n_ and (l_, v_) not in c_e_
+                                                and v_ not in kd_nodes and not pre_[v_]):
+                                            land_.add(v_)
+                                    ex_l = x_a_.get(l_)
+                                    if ex_l:
+                                        for v_, _, k_e in ex_l:
+                                            if (k_e not in ('tele', 'plat', 'door_lift', 'cut_jump')
+                                                    and v_ not in c_n_ and v_ not in kd_nodes and not pre_[v_]):
+                                                land_.add(v_)
+                                if land_:
+                                    _in_kbox = lambda p_: any(
+                                        b0[0] - 16.0 < p_[0] < b1[0] + 16.0 and b0[1] - 16.0 < p_[1] < b1[1] + 16.0
+                                        and b0[2] - 56.0 < p_[2] < b1[2] for _, (b0, b1) in kentries
+                                    )
+                                    _jclear = lambda a_, b_: (
+                                        not (closed_raw and any(_seg_aabb_intersects(a_, b_, b0, b1) for b0, b1 in closed_raw))
+                                        and _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                                                             a_[0], a_[1], a_[2], b_[0], b_[1], b_[2])
+                                    )
+                                    land_pts = [(vn_, node_xyz[vn_]) for vn_ in land_]
+                                    lx0 = min(p_[0] for _, p_ in land_pts)
+                                    lx1 = max(p_[0] for _, p_ in land_pts)
+                                    ly0 = min(p_[1] for _, p_ in land_pts)
+                                    ly1 = max(p_[1] for _, p_ in land_pts)
+                                    lz0 = min(p_[2] for _, p_ in land_pts)
+                                    free_ = []
+                                    for n_raw in np.nonzero(pre_)[0]:
+                                        n_ = int(n_raw)
+                                        q_ = node_xyz[n_]
+                                        if n_ in kd_nodes and _in_kbox(q_):
+                                            continue
+                                        if q_[2] < lz0 - 44.0:
+                                            continue
+                                        max_r = 288.0 + max(0.0, q_[2] - lz0)
+                                        if lx0 - max_r <= q_[0] <= lx1 + max_r and ly0 - max_r <= q_[1] <= ly1 + max_r:
+                                            free_.append((n_, q_))
+                                    for vn_, p_ in land_pts:
+                                        p32 = (p_[0], p_[1], p_[2] + 32.0)
+                                        cands_ = []
+                                        for un_, q_ in free_:
+                                            if q_[2] >= p_[2] - 44.0:
+                                                dh = math.hypot(q_[0] - p_[0], q_[1] - p_[1])
+                                                if dh <= 288.0 + max(0.0, q_[2] - p_[2]):
+                                                    cands_.append((dh, un_, q_))
+                                        cands_.sort()
+                                        for _dh, un_, q_ in cands_:
                                             q32 = (q_[0], q_[1], q_[2] + 32.0)
                                             if _jclear(q32, p32) or (
                                                 q_[2] > p_[2]
                                                 and _jclear(q32, (p_[0], p_[1], q_[2] + 32.0))
                                                 and _jclear((p_[0], p_[1], q_[2] + 32.0), p32)
                                             ):
-                                                lost_.discard(dn_)
+                                                jset_ = cut_jumps.setdefault(un_, set())
+                                                if vn_ not in jset_:
+                                                    jset_.add(vn_)
+                                                    recut_ = True
                                                 break
                             for op_ in {op_ for dn_ in lost_ for op_ in door_node_owners[dn_]} & keep_:
                                 if op_[0] in kd_:
@@ -5162,7 +5208,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             for _eidx, _box, _sf, ecells in a_exits:
                 hit_ex = [n for n in ecells if reach_cur[n]]
                 if not hit_ex and np.any(reach_cur):
-                    hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=final_plat_rides)
+                    hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=final_plat_rides, allow_open_pit=True)
                 exit_reached.update(hit_ex)
 
             final_key_groups = {'silver': set(), 'gold': set()}

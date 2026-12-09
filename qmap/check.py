@@ -2288,7 +2288,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                        + [x[5] for x in counter_triggers] + [x[4] for x in exit_triggers])
             return any((sf & 1792) != 0 for sf in all_sfs)
 
-        def _sp_neigh_fn(closed_boxes, fired_targets, active_plats, active_door_nodes=None, active_lift_adj=None):
+        def _sp_neigh_fn(closed_boxes, fired_targets, active_plats, active_door_nodes=None, active_lift_adj=None, cut_jump_adj=None):
             plat_adj = {}
             for _pidx, ptname, _psf, psrc, pdst, _plab in active_plats:
                 if ptname and ptname not in fired_targets:
@@ -2301,6 +2301,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 active_door_nodes = ()
             if active_lift_adj is None:
                 active_lift_adj = {}
+            if cut_jump_adj is None:
+                cut_jump_adj = {}
 
             def _node_blocked(n):
                 if n in all_door_nodes and n not in active_door_nodes:
@@ -2373,8 +2375,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 for dst in active_lift_adj.get(n, ()):
                     if not _node_blocked(dst):
                         yield dst
+                for dst in cut_jump_adj.get(n, ()):
+                    if not _node_blocked(dst) and not _edge_blocked(n, dst):
+                        yield dst
 
             _fn.tele_land = _tele_land
+            _fn.cut_jump_adj = cut_jump_adj
             return _fn
 
         def _plat_ride_of(u_, v_, fired=None):
@@ -2455,17 +2461,18 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     dq_t.append(v_)
             return seen_ | entered_
 
-        def _trigger_fall_nodes(trr, tz0, tz1, reach_nodes, cur_neigh, closed_raw=(), plat_rides=()):
+        def _trigger_fall_nodes(trr, tz0, tz1, reach_nodes, cur_neigh, closed_raw=(), plat_rides=(), allow_open_pit=False):
             """Return reachable nodes from which stepping/jumping/falling/riding touches a mid-air trigger box."""
             bx0_, by0_, bx1_, by1_ = float(trr[0]), float(trr[1]), float(trr[2]), float(trr[3])
             pmin = (bx0_ - 16.0, by0_ - 16.0, float(tz0) - HEAD)
             pmax = (bx1_ + 16.0, by1_ + 16.0, float(tz1))
+            cut_j = getattr(cur_neigh, 'cut_jump_adj', None) or ()
             hits = set()
             for u_ in reach_nodes:
                 ux_ = XMIN + u_[0] * C + C / 2.0
                 uy_ = YMIN + u_[1] * C + C / 2.0
                 uz_ = float(u_[2])
-                if not (bx0_ - 144.0 <= ux_ <= bx1_ + 144.0 and by0_ - 144.0 <= uy_ <= by1_ + 144.0):
+                if u_ not in cut_j and not (bx0_ - 144.0 <= ux_ <= bx1_ + 144.0 and by0_ - 144.0 <= uy_ <= by1_ + 144.0):
                     continue
                 # Jump-up touch directly beneath trigger
                 if pmin[0] <= ux_ <= pmax[0] and pmin[1] <= uy_ <= pmax[1] and (tz0 - HEAD - 40.0) <= uz_ < tz1:
@@ -2493,8 +2500,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         break
                 if hit_e:
                     continue
-                # Open-pit fall-in (e.g. trigger suspended over lava/void with no bottom floor node)
-                if uz_ >= tz0 - HEAD:
+                # Open-pit fall-in (only for exit triggers suspended over lava/void with no bottom floor node)
+                if allow_open_pit and uz_ >= tz0 - HEAD:
                     tx_ = min(max(ux_, bx0_ + 1.0), bx1_ - 1.0) if (bx1_ - bx0_) > 2.0 else 0.5 * (bx0_ + bx1_)
                     ty_ = min(max(uy_, by0_ + 1.0), by1_ - 1.0) if (by1_ - by0_) > 2.0 else 0.5 * (by0_ + by1_)
                     if math.hypot(tx_ - ux_, ty_ - uy_) <= 128.0:
@@ -2805,6 +2812,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             reached_door_phases = set()
             barred_phases = set()  # door floors removed before the player can reach them
             cut_floors = {}  # door phase -> nodes usable before a killtarget trigger touched on the door removes it
+            cut_jumps = {}  # pre-trigger node -> {solid/surviving landing nodes} jumped to when the bridge vanishes
 
             def _restart_without(phases_):
                 """Forget everything gained by crossing door floors that were gone before they could be reached."""
@@ -2814,7 +2822,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             kill_prune_sig, fire_prune_sig, *collected_keys.values(), *open_key_groups.values()):
                     st_.clear()
 
-            neigh_cur = _sp_neigh_fn([], fired_targets, a_plats, active_door_nodes, active_lift_adj)
+            neigh_cur = _sp_neigh_fn([], fired_targets, a_plats, active_door_nodes, active_lift_adj, cut_jumps)
             for _iter in range(64 + 64 * len(a_doors)):
                 closed_boxes = []
                 closed_raw = []
@@ -2937,7 +2945,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if any(op_ in active_door_phases and (op_ not in cut_floors or dn_ in cut_floors[op_]) for op_ in owners_)
                 }
 
-                neigh_cur = _sp_neigh_fn(closed_boxes, fired_targets, a_plats, active_door_nodes, active_lift_adj)
+                neigh_cur = _sp_neigh_fn(closed_boxes, fired_targets, a_plats, active_door_nodes, active_lift_adj, cut_jumps)
                 new_reach = _bfs_multi([sp_start_node], neigh_cur, step=40, valid_nodes=all_sp_nodes) if sp_start_node is not None else {}
                 progressed = (len(new_reach) != len(reach_cur)
                               or len(open_doors) != prev_open_cnt
@@ -3094,47 +3102,72 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             pre_ = _reach_without_touching([tb_ for _, tb_ in kentries], neigh_cur, fired_targets, enter=kd_nodes)
                             keep_ = {op_ for dn_ in active_door_nodes if dn_ in pre_ for op_ in door_node_owners[dn_]}
                             gone_ |= {op_ for op_ in reached_door_phases if op_[0] in kd_ and op_ not in keep_}
-                            # Past a killtarget trigger touched on the door, the floor is gone: only a running
-                            # jump (288u, more when dropping) from an unobstructed pre-trigger node gets further.
+                            # Past a killtarget trigger touched on the door, the floor is gone: drop all
+                            # post-trigger bridge cells and add one-way running jumps (288u, more when
+                            # dropping) from unobstructed pre-trigger nodes to surviving landing floor.
                             lost_ = {dn_ for dn_ in kd_nodes if dn_ not in pre_}
-                            if lost_:
-                                _kpos = lambda dn_: (XMIN + dn_[0] * C + C / 2.0, YMIN + dn_[1] * C + C / 2.0, float(dn_[2]))
-                                _in_kbox = lambda p_: any(
-                                    b0[0] - 16.0 < p_[0] < b1[0] + 16.0 and b0[1] - 16.0 < p_[1] < b1[1] + 16.0
-                                    and b0[2] - HEAD < p_[2] < b1[2] for _, (b0, b1) in kentries
-                                )
-                                _jclear = lambda a_, b_: (
-                                    not (closed_raw and any(_seg_aabb_intersects(a_, b_, b0, b1) for b0, b1 in closed_raw))
-                                    and _los_clear(a_[0], a_[1], a_[2], b_[0], b_[1], b_[2])
-                                )
-                                lost_pts = [(dn_, _kpos(dn_)) for dn_ in lost_]
-                                lx0 = min(p_[0] for _, p_ in lost_pts)
-                                lx1 = max(p_[0] for _, p_ in lost_pts)
-                                ly0 = min(p_[1] for _, p_ in lost_pts)
-                                ly1 = max(p_[1] for _, p_ in lost_pts)
-                                lz0 = min(p_[2] for _, p_ in lost_pts)
-                                free_ = []
-                                for n_ in pre_:
-                                    q_ = _kpos(n_)
-                                    if n_ in kd_nodes and _in_kbox(q_):
-                                        continue
-                                    if q_[2] < lz0 - 44.0:
-                                        continue
-                                    max_r = 288.0 + max(0.0, q_[2] - lz0)
-                                    if lx0 - max_r <= q_[0] <= lx1 + max_r and ly0 - max_r <= q_[1] <= ly1 + max_r:
-                                        free_.append(q_)
-                                for dn_, p_ in lost_pts:
-                                    p32 = (p_[0], p_[1], p_[2] + 32.0)
-                                    for q_ in free_:
-                                        if (q_[2] >= p_[2] - 44.0
-                                                and math.hypot(q_[0] - p_[0], q_[1] - p_[1]) <= 288.0 + max(0.0, q_[2] - p_[2])):
+                            if lost_ and keep_:
+                                land_ = set()
+                                for l_ in lost_:
+                                    tele_l = set(uncond_tele_map.get(l_, ()))
+                                    for _td, _tn in gated_tele_map.get(l_, ()):
+                                        if _tn in fired_targets:
+                                            tele_l.add(_td)
+                                    if hasattr(neigh_cur, 'tele_land'):
+                                        tele_l |= {d_l for d_l in (neigh_cur.tele_land(d_) for d_ in tele_l) if d_l is not None}
+                                    lift_l = set(active_lift_adj.get(l_, ()))
+                                    cj_l = cut_jumps.get(l_, ())
+                                    for v_ in neigh_cur(l_, 40):
+                                        if (v_ not in kd_nodes and v_ not in pre_
+                                                and v_ not in tele_l and v_ not in lift_l and v_ not in cj_l
+                                                and _plat_ride_of(l_, v_, fired_targets) is None):
+                                            land_.add(v_)
+                                if land_:
+                                    _kpos = lambda dn_: (XMIN + dn_[0] * C + C / 2.0, YMIN + dn_[1] * C + C / 2.0, float(dn_[2]))
+                                    _in_kbox = lambda p_: any(
+                                        b0[0] - 16.0 < p_[0] < b1[0] + 16.0 and b0[1] - 16.0 < p_[1] < b1[1] + 16.0
+                                        and b0[2] - HEAD < p_[2] < b1[2] for _, (b0, b1) in kentries
+                                    )
+                                    _jclear = lambda a_, b_: (
+                                        not (closed_raw and any(_seg_aabb_intersects(a_, b_, b0, b1) for b0, b1 in closed_raw))
+                                        and _los_clear(a_[0], a_[1], a_[2], b_[0], b_[1], b_[2])
+                                    )
+                                    land_pts = [(vn_, _kpos(vn_)) for vn_ in land_]
+                                    lx0 = min(p_[0] for _, p_ in land_pts)
+                                    lx1 = max(p_[0] for _, p_ in land_pts)
+                                    ly0 = min(p_[1] for _, p_ in land_pts)
+                                    ly1 = max(p_[1] for _, p_ in land_pts)
+                                    lz0 = min(p_[2] for _, p_ in land_pts)
+                                    free_ = []
+                                    for n_ in pre_:
+                                        q_ = _kpos(n_)
+                                        if n_ in kd_nodes and _in_kbox(q_):
+                                            continue
+                                        if q_[2] < lz0 - 44.0:
+                                            continue
+                                        max_r = 288.0 + max(0.0, q_[2] - lz0)
+                                        if lx0 - max_r <= q_[0] <= lx1 + max_r and ly0 - max_r <= q_[1] <= ly1 + max_r:
+                                            free_.append((n_, q_))
+                                    for vn_, p_ in land_pts:
+                                        p32 = (p_[0], p_[1], p_[2] + 32.0)
+                                        cands_ = []
+                                        for un_, q_ in free_:
+                                            if q_[2] >= p_[2] - 44.0:
+                                                dh = math.hypot(q_[0] - p_[0], q_[1] - p_[1])
+                                                if dh <= 288.0 + max(0.0, q_[2] - p_[2]):
+                                                    cands_.append((dh, un_, q_))
+                                        cands_.sort()
+                                        for _dh, un_, q_ in cands_:
                                             q32 = (q_[0], q_[1], q_[2] + 32.0)
                                             if _jclear(q32, p32) or (
                                                 q_[2] > p_[2]
                                                 and _jclear(q32, (p_[0], p_[1], q_[2] + 32.0))
                                                 and _jclear((p_[0], p_[1], q_[2] + 32.0), p32)
                                             ):
-                                                lost_.discard(dn_)
+                                                jset_ = cut_jumps.setdefault(un_, set())
+                                                if vn_ not in jset_:
+                                                    jset_.add(vn_)
+                                                    recut_ = True
                                                 break
                             for op_ in {op_ for dn_ in lost_ for op_ in door_node_owners[dn_]} & keep_:
                                 if op_[0] in kd_:
@@ -3195,7 +3228,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             for _tidx, _trr, _tz0, _tz1, _tsf, tcells, _tlab in a_exits:
                 hit_ex = tcells & reach_cur.keys()
                 if not hit_ex and reach_cur:
-                    hit_ex = _trigger_fall_nodes(_trr, _tz0, _tz1, reach_cur, neigh_cur, closed_raw=closed_raw, plat_rides=final_plat_rides)
+                    hit_ex = _trigger_fall_nodes(_trr, _tz0, _tz1, reach_cur, neigh_cur, closed_raw=closed_raw, plat_rides=final_plat_rides, allow_open_pit=True)
                 exit_reached.update(hit_ex)
 
             # Final count of non-free key-locked door groups per color (excluding start_open / killed / triggered)
