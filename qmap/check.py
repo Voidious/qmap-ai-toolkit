@@ -2804,6 +2804,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             active_lift_adj = {}
             reached_door_phases = set()
             barred_phases = set()  # door floors removed before the player can reach them
+            cut_floors = {}  # door phase -> nodes usable before a killtarget trigger touched on the door removes it
 
             def _restart_without(phases_):
                 """Forget everything gained by crossing door floors that were gone before they could be reached."""
@@ -2933,7 +2934,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 active_door_phases -= barred_phases
                 active_door_nodes = {
                     dn_ for dn_, owners_ in door_node_owners.items()
-                    if any(op_ in active_door_phases for op_ in owners_)
+                    if any(op_ in active_door_phases and (op_ not in cut_floors or dn_ in cut_floors[op_]) for op_ in owners_)
                 }
 
                 neigh_cur = _sp_neigh_fn(closed_boxes, fired_targets, a_plats, active_door_nodes, active_lift_adj)
@@ -3069,8 +3070,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         if _emit_target(f'counter_{tidx}', ttgt, tktgt):
                             progressed = True
 
+                if progressed:
+                    continue  # judge removed door floors only once every other route is open
+
                 # A door floor only outlives its killtarget if reachable without touching the killer trigger(s).
                 gone_ = set()
+                recut_ = False
                 if killed_targets and reached_door_phases:
                     for kt_name in killed_targets:
                         kentries = [
@@ -3089,6 +3094,55 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             pre_ = _reach_without_touching([tb_ for _, tb_ in kentries], neigh_cur, fired_targets, enter=kd_nodes)
                             keep_ = {op_ for dn_ in active_door_nodes if dn_ in pre_ for op_ in door_node_owners[dn_]}
                             gone_ |= {op_ for op_ in reached_door_phases if op_[0] in kd_ and op_ not in keep_}
+                            # Past a killtarget trigger touched on the door, the floor is gone: only a running
+                            # jump (288u, more when dropping) from an unobstructed pre-trigger node gets further.
+                            lost_ = {dn_ for dn_ in kd_nodes if dn_ not in pre_}
+                            if lost_:
+                                _kpos = lambda dn_: (XMIN + dn_[0] * C + C / 2.0, YMIN + dn_[1] * C + C / 2.0, float(dn_[2]))
+                                _in_kbox = lambda p_: any(
+                                    b0[0] - 16.0 < p_[0] < b1[0] + 16.0 and b0[1] - 16.0 < p_[1] < b1[1] + 16.0
+                                    and b0[2] - HEAD < p_[2] < b1[2] for _, (b0, b1) in kentries
+                                )
+                                _jclear = lambda a_, b_: (
+                                    not (closed_raw and any(_seg_aabb_intersects(a_, b_, b0, b1) for b0, b1 in closed_raw))
+                                    and _los_clear(a_[0], a_[1], a_[2], b_[0], b_[1], b_[2])
+                                )
+                                lost_pts = [(dn_, _kpos(dn_)) for dn_ in lost_]
+                                lx0 = min(p_[0] for _, p_ in lost_pts)
+                                lx1 = max(p_[0] for _, p_ in lost_pts)
+                                ly0 = min(p_[1] for _, p_ in lost_pts)
+                                ly1 = max(p_[1] for _, p_ in lost_pts)
+                                lz0 = min(p_[2] for _, p_ in lost_pts)
+                                free_ = []
+                                for n_ in pre_:
+                                    q_ = _kpos(n_)
+                                    if n_ in kd_nodes and _in_kbox(q_):
+                                        continue
+                                    if q_[2] < lz0 - 44.0:
+                                        continue
+                                    max_r = 288.0 + max(0.0, q_[2] - lz0)
+                                    if lx0 - max_r <= q_[0] <= lx1 + max_r and ly0 - max_r <= q_[1] <= ly1 + max_r:
+                                        free_.append(q_)
+                                for dn_, p_ in lost_pts:
+                                    p32 = (p_[0], p_[1], p_[2] + 32.0)
+                                    for q_ in free_:
+                                        if (q_[2] >= p_[2] - 44.0
+                                                and math.hypot(q_[0] - p_[0], q_[1] - p_[1]) <= 288.0 + max(0.0, q_[2] - p_[2])):
+                                            q32 = (q_[0], q_[1], q_[2] + 32.0)
+                                            if _jclear(q32, p32) or (
+                                                q_[2] > p_[2]
+                                                and _jclear(q32, (p_[0], p_[1], q_[2] + 32.0))
+                                                and _jclear((p_[0], p_[1], q_[2] + 32.0), p32)
+                                            ):
+                                                lost_.discard(dn_)
+                                                break
+                            for op_ in {op_ for dn_ in lost_ for op_ in door_node_owners[dn_]} & keep_:
+                                if op_[0] in kd_:
+                                    cur_op_nodes = {dn_ for dn_ in kd_nodes if op_ in door_node_owners[dn_]}
+                                    new_cut = (cut_floors[op_] if op_ in cut_floors else cur_op_nodes) - lost_
+                                    if op_ not in cut_floors or new_cut != cut_floors[op_]:
+                                        cut_floors[op_] = new_cut
+                                        recut_ = True
 
                 # A wait<0 (non-toggle) door's init floor only outlives its target if reachable before
                 # touching the firing trigger(s) (excluding triggers overlapping the door floor itself).
@@ -3126,12 +3180,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 if not _can_board_rising_lift(midx_f, set(init_dns), pre_, neigh_cur, fired_targets):
                                     gone_.add((midx_f, 'init'))
 
-                if gone_:
+                if gone_ or recut_:
                     _restart_without(gone_)
                     reach_cur = {}
                     continue
-                if not progressed:
-                    break
+                break
 
             exit_reached = set()
             final_plat_rides = [

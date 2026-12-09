@@ -1317,6 +1317,57 @@ door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=Fals
         res_ok = check.check_map(_build_sp_json(hub + sil), quiet=True, mode='sp')
         self.assertEqual(res_ok['sp_problems'], [])
 
+    def test_sp_kill_trigger_on_bridge_cuts_past_trigger_and_allows_gated_alt_path(self):
+        base = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+"""
+        # Kill triggers near the start or middle of a 384u bridge remove the rest -> softlock
+        for nm, x0, x1 in (
+            ('near_end', -192, -140),
+            ('whole_bridge', -192, 192),
+            ('60u_in', -132, -100),
+            ('ledge_lip', -200, -150),
+        ):
+            res = check.check_map(
+                _build_sp_json(base + f"trigger_once(({x0}, -128, {x1}, 128), 0, 128, killtarget='br')\n"),
+                quiet=True, mode='sp',
+            )
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res['sp_problems']),
+                            (nm, res['sp_problems']))
+
+        # Kill trigger on the last 90u of the bridge can be cleared with a running jump -> OK
+        res_jump = check.check_map(
+            _build_sp_json(base + "trigger_once((100, -128, 140, 128), 0, 128, killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_jump['sp_problems'], [])
+
+        # Short path has killer/retractor trigger, long path behind button-opened gate -> OK
+        alt = """
+carve((-800, -128, -672, 384), 0, 256, 'blue', sym=False)
+carve((-672, -128, -320, -32), 0, 128, 'blue', sym=False)
+carve((-672, 256, -320, 384), 0, 128, 'blue', sym=False)
+carve((-320, -128, -192, 384), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-760, 0, 0)
+button((-800, -32, -792, 32), 32, 64, angle=180, target='g', wait=-1, sym=False)
+door((-496, 256, -464, 384), 0, 128, angle=-1, wait=-1, targetname='g', sym=False)
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        for nm, trig in (
+            ('kill', "trigger_once((-500, -128, -460, -32), 0, 128, killtarget='br')\n"),
+            ('target', "trigger_once((-500, -128, -460, -32), 0, 128, target='br')\n"),
+        ):
+            res_alt = check.check_map(_build_sp_json(alt + trig), quiet=True, mode='sp')
+            self.assertEqual(res_alt['sp_problems'], [], (nm, res_alt['sp_problems']))
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -2776,6 +2827,51 @@ class TestVprofileSpVerification(unittest.TestCase):
             p_ok = pathlib.Path(tmp) / 'bridge_ok.bsp'
             _write_synthetic_sp_bsp(p_ok, room=room, world_boxes=w, submodels=[br, sil, ex], point_ents=[s0, key1])
             self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+    def test_bsp_sp_kill_trigger_on_bridge_cuts_past_trigger_and_allows_gated_alt_path(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        pit = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        br = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                  keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+        ex = dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '60 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            for nm, x0, x1 in (
+                ('near_end', 300.0, 350.0),
+                ('8u_in', 318.0, 350.0),
+                ('60u_in', 360.0, 400.0),
+                ('whole_bridge', 300.0, 700.0),
+            ):
+                p = pathlib.Path(tmp) / f'{nm}.bsp'
+                t = dict(classname='trigger_once', box=(x0, 0.0, 256.0, x1, 512.0, 360.0),
+                         keys={'killtarget': 'br'})
+                _write_synthetic_sp_bsp(p, room=room, world_boxes=pit, submodels=[br, ex, t], point_ents=[s0])
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (nm, probs))
+
+            # Kill trigger on the last 100u of the 400u bridge -> jumpable -> OK
+            p_jump = pathlib.Path(tmp) / 'last_100u.bsp'
+            t_jump = dict(classname='trigger_once', box=(600.0, 0.0, 256.0, 650.0, 512.0, 360.0),
+                          keys={'killtarget': 'br'})
+            _write_synthetic_sp_bsp(p_jump, room=room, world_boxes=pit, submodels=[br, ex, t_jump], point_ents=[s0])
+            self.assertEqual(vprofile.profile(str(p_jump), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # Short lower corridor has killer/retractor trigger; upper corridor behind button-opened gate -> OK
+            alt_w = list(pit) + [
+                (128.0, 144.0, 256.0, 224.0, 368.0, 512.0),  # center divider splitting y=0..144 and y=368..512
+                (160.0, 368.0, 384.0, 192.0, 512.0, 512.0),  # lintel above upper gate
+            ]
+            gate = dict(classname='func_door', box=(160.0, 368.0, 256.0, 192.0, 512.0, 384.0),
+                        keys={'targetname': 'g', 'wait': '-1', 'angle': '-1'})
+            btn = dict(classname='func_button', box=(0.0, 224.0, 288.0, 16.0, 288.0, 320.0),
+                       keys={'target': 'g', 'wait': '-1', 'angle': '180'})
+            for nm, tkeys in (('kill', {'killtarget': 'br'}), ('target', {'target': 'br'})):
+                p_alt = pathlib.Path(tmp) / f'alt_{nm}.bsp'
+                t_short = dict(classname='trigger_once', box=(160.0, 0.0, 256.0, 192.0, 144.0, 360.0), keys=tkeys)
+                _write_synthetic_sp_bsp(p_alt, room=room, world_boxes=alt_w,
+                                        submodels=[br, gate, btn, ex, t_short], point_ents=[s0])
+                self.assertEqual(vprofile.profile(str(p_alt), mode='sp', map_json=False)['_check']['sp_problems'], [], nm)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
