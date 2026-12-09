@@ -1288,6 +1288,35 @@ trigger_changelevel((400, -64, 480, 64), 256, 356, next_map='e1m2')
         self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_fast['sp_problems']),
                         res_fast['sp_problems'])
 
+    def test_sp_items_and_triggers_across_removed_bridge_are_not_kept(self):
+        hub = """
+carve((-640, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+carve((-640, 128, -512, 160), 0, 128, 'blue', sym=False)
+carve((-640, 160, -512, 448), 0, 192, 'red', sym=False)
+player_start(-576, 0, 0)
+trigger_changelevel((-620, 360, -540, 420), 0, 100, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+"""
+        sil = "door((-640, 128, -512, 160), 0, 128, angle=-1, key='silver', sym=False)\nkey('silver', 400, 0, 0)\n"
+        gate = ("door((-640, 128, -512, 160), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)\n"
+                "trigger_once((400, -64, 460, 64), 0, 100, target='gate')\n")
+        for nm, trig in (
+            ('kill', "trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br')\n"),
+            ('target', "trigger_once((-320, -128, -280, 128), 0, 128, target='br')\n"),
+        ):
+            res_k = check.check_map(_build_sp_json(hub + sil + trig), quiet=True, mode='sp')
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_k['sp_problems']),
+                            (nm, 'key', res_k['sp_problems']))
+            res_g = check.check_map(_build_sp_json(hub + gate + trig), quiet=True, mode='sp')
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_g['sp_problems']),
+                            (nm, 'gate', res_g['sp_problems']))
+
+        # Positive control: bridge stays -> key across bridge opens exit door on start side
+        res_ok = check.check_map(_build_sp_json(hub + sil), quiet=True, mode='sp')
+        self.assertEqual(res_ok['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -2708,6 +2737,45 @@ class TestVprofileSpVerification(unittest.TestCase):
                 _write_synthetic_sp_bsp(p, room=room, world_boxes=wl, submodels=[door_, ex, tb(x0_, x1_)], point_ents=[s0])
                 probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
                 self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (name, probs))
+
+    def test_bsp_sp_items_and_triggers_across_removed_bridge_are_not_kept(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        w = [
+            (0.0, 0.0, 0.0, 300.0, 512.0, 256.0),
+            (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+            (64.0, 0.0, 256.0, 80.0, 192.0, 512.0),
+            (64.0, 320.0, 256.0, 80.0, 512.0, 512.0),
+            (64.0, 192.0, 384.0, 80.0, 320.0, 512.0),
+        ]
+        br = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                  keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+        ex = dict(classname='trigger_changelevel', box=(4.0, 200.0, 256.0, 40.0, 312.0, 356.0),
+                  keys={'map': 'e1m2'})
+        sil = dict(classname='func_door', box=(64.0, 192.0, 256.0, 80.0, 320.0, 384.0),
+                   keys={'spawnflags': '16', 'angle': '-1'})
+        gate = dict(classname='func_door', box=(64.0, 192.0, 256.0, 80.0, 320.0, 384.0),
+                    keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'})
+        far_t = dict(classname='trigger_once', box=(800.0, 0.0, 256.0, 860.0, 512.0, 360.0),
+                     keys={'target': 'gate'})
+        s0 = {'classname': 'info_player_start', 'origin': '120 256 280'}
+        key1 = {'classname': 'item_key1', 'origin': '860 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            for nm, tkeys in (('kill', {'killtarget': 'br'}), ('target', {'target': 'br'})):
+                pre_t = dict(classname='trigger_once', box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0), keys=tkeys)
+                p_k = pathlib.Path(tmp) / f'key_{nm}.bsp'
+                _write_synthetic_sp_bsp(p_k, room=room, world_boxes=w, submodels=[br, sil, ex, pre_t], point_ents=[s0, key1])
+                probs_k = vprofile.profile(str(p_k), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_k), (nm, 'key', probs_k))
+
+                p_g = pathlib.Path(tmp) / f'gate_{nm}.bsp'
+                _write_synthetic_sp_bsp(p_g, room=room, world_boxes=w, submodels=[br, gate, ex, pre_t, far_t], point_ents=[s0])
+                probs_g = vprofile.profile(str(p_g), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_g), (nm, 'gate', probs_g))
+
+            # Positive control: bridge stays -> key across bridge opens exit door on start side
+            p_ok = pathlib.Path(tmp) / 'bridge_ok.bsp'
+            _write_synthetic_sp_bsp(p_ok, room=room, world_boxes=w, submodels=[br, sil, ex], point_ents=[s0, key1])
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

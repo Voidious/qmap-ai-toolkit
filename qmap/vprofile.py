@@ -4775,8 +4775,18 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             active_door_nodes = set()
             active_lift_adj = {}
             reached_door_phases = set()
+            barred_phases = set()  # door floors removed before the player can reach them
+
+            def _restart_without(phases_):
+                """Forget everything gained by crossing door floors that were gone before they could be reached."""
+                barred_phases.update(phases_)
+                for st_ in (unlocked_keys, fired_targets, killed_targets, target_sources, target_reusable, open_doors,
+                            activated_doors, player_activated_buttons, player_activated_triggers, reached_door_phases,
+                            kill_prune_sig, fire_prune_sig, *collected_keys.values(), *open_key_groups.values()):
+                    st_.clear()
+
             cur_graph = (set(), set(), {})
-            for _iter in range(64):
+            for _iter in range(64 + 64 * len(a_doors)):
                 closed_boxes = []
                 closed_raw = []
                 nonfree_key_groups = {'silver': set(), 'gold': set()}
@@ -4891,6 +4901,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         active_door_phases.add((eidx, 'act'))
                         for lu_, lv_ in door_lift_edges.get(eidx, ()):
                             active_lift_adj.setdefault(lu_, []).append(lv_)
+                active_door_phases -= barred_phases
                 active_door_nodes = {
                     dn_ for dn_, owners_ in door_node_owners.items()
                     if any(op_ in active_door_phases for op_ in owners_)
@@ -5024,6 +5035,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             progressed = True
 
                 # A door floor only outlives its killtarget if reachable without touching the killer trigger(s).
+                gone_ = set()
                 if killed_targets and reached_door_phases:
                     for kt_name in killed_targets:
                         kentries = [
@@ -5041,10 +5053,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             kd_nodes = {dn_ for dn_ in active_door_nodes if any(op_[0] in kd_ for op_ in door_node_owners[dn_])}
                             pre_ = _bsp_reach_without_touching([tb_ for _, tb_ in kentries], cur_graph, enter=kd_nodes)
                             keep_ = {op_ for dn_ in active_door_nodes if pre_[dn_] for op_ in door_node_owners[dn_]}
-                            new_rdp = {op_ for op_ in reached_door_phases if op_[0] not in kd_ or op_ in keep_}
-                            if len(new_rdp) != len(reached_door_phases):
-                                reached_door_phases = new_rdp
-                                progressed = True
+                            gone_ |= {op_ for op_ in reached_door_phases if op_[0] in kd_ and op_ not in keep_}
 
                 # A wait<0 (non-toggle) door's init floor only outlives its target if reachable before
                 # touching the firing trigger(s) (excluding triggers overlapping the door floor itself).
@@ -5080,9 +5089,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             pre_ = _bsp_reach_without_touching(pre_boxes, cur_graph)
                             if not any(pre_[dn_] for dn_ in init_dns):
                                 if not _bsp_can_board_rising_lift(eidx_f, set(init_dns), pre_, cur_graph):
-                                    reached_door_phases.discard((eidx_f, 'init'))
-                                    progressed = True
+                                    gone_.add((eidx_f, 'init'))
 
+                if gone_:
+                    _restart_without(gone_)
+                    reach_cur = np.zeros(N_sp, bool)
+                    continue
                 if not progressed:
                     break
 
