@@ -4509,6 +4509,41 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             player_activated_buttons = set()
             player_activated_triggers = set()
 
+            relay_by_tname = defaultdict(list)
+            for _reidx, rtn_, rtg_, rkt_, _rsf in a_relays:
+                if rtn_:
+                    relay_by_tname[rtn_].append((rtg_, rkt_))
+
+            def _trigger_effects_bsp(tgt_, ktgt_):
+                fires_, kills_ = set(), set()
+                if ktgt_:
+                    kills_.add(ktgt_)
+                    return fires_, kills_
+                if not tgt_:
+                    return fires_, kills_
+                dq_e = deque([tgt_])
+                fires_.add(tgt_)
+                while dq_e:
+                    cur_t = dq_e.popleft()
+                    for rtg_, rkt_ in relay_by_tname.get(cur_t, ()):
+                        if rkt_:
+                            kills_.add(rkt_)
+                        elif rtg_ and rtg_ not in fires_:
+                            fires_.add(rtg_)
+                            dq_e.append(rtg_)
+                return fires_, kills_
+
+            kill_trigger_boxes = defaultdict(list)
+            for eidx_, _cl, box_, _tn, tg_, kt_, notouch_, hlth_, _reus, _sf, _tc in a_btrigs:
+                if notouch_ or hlth_ > 0 or f'trig_{eidx_}' in ignore_sources:
+                    continue
+                _fset, kset = _trigger_effects_bsp(tg_, kt_)
+                if kset:
+                    tbox_ = (box_[:3], box_[3:])
+                    for kn_ in kset:
+                        kill_trigger_boxes[kn_].append((eidx_, tbox_))
+            kill_prune_sig = {}
+
             # Group linked func_door brushes (QuakeC LinkDoors: touching AABBs, neither DOOR_DONT_LINK=4)
             n_ad = len(a_doors)
             d_parent = list(range(n_ad))
@@ -4876,6 +4911,28 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if target_reusable.get(tn) or len(srcs) >= cnt:
                         if _emit_target(f'counter_{eidx}', tg, kt):
                             progressed = True
+
+                # A door floor only outlives its killtarget if reachable without touching the killer trigger(s).
+                if killed_targets and reached_door_phases:
+                    for kt_name in killed_targets:
+                        kentries = [
+                            (eidx_, tbox_) for eidx_, tbox_ in kill_trigger_boxes.get(kt_name, ())
+                            if eidx_ in player_activated_triggers
+                        ]
+                        if not kentries:
+                            continue
+                        ksig = frozenset(eidx_ for eidx_, _ in kentries)
+                        if kill_prune_sig.get(kt_name) == ksig:
+                            continue
+                        kill_prune_sig[kt_name] = ksig
+                        kd_ = {dr[0] for dr in a_doors if dr[4] == kt_name} & {m_ for m_, _ph in reached_door_phases}
+                        if kd_:
+                            pre_ = _bsp_reach_without_touching([tb_ for _, tb_ in kentries], cur_graph)
+                            keep_ = {op_ for dn_ in active_door_nodes if pre_[dn_] for op_ in door_node_owners[dn_]}
+                            new_rdp = {op_ for op_ in reached_door_phases if op_[0] not in kd_ or op_ in keep_}
+                            if len(new_rdp) != len(reached_door_phases):
+                                reached_door_phases = new_rdp
+                                progressed = True
 
                 if not progressed:
                     break

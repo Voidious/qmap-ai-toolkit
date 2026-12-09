@@ -1099,6 +1099,39 @@ trigger_changelevel((540, -48, 600, 48), 512, 612, next_map='e1m2')
         self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_sealed['sp_problems']),
                         res_sealed['sp_problems'])
 
+    def test_sp_bridge_killtargeted_before_crossing_is_softlock(self):
+        base = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+door((-192, -64, 192, 64), -16, 0, angle=90, targetname='br', wait=-1, sym=False)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        # 1) Full-width killtarget trigger blocking the only path to the bridge -> softlock
+        res_direct = check.check_map(
+            _build_sp_json(base + "trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_direct['sp_problems']),
+                        res_direct['sp_problems'])
+
+        # 2) Same via trigger_relay -> softlock
+        res_relay = check.check_map(
+            _build_sp_json(base + "trigger_once((-320, -128, -280, 128), 0, 128, target='r_kill')\n"
+                                  "trigger_relay(-300, 0, 64, targetname='r_kill', killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_relay['sp_problems']),
+                        res_relay['sp_problems'])
+
+        # 3) Avoidable half-width killtarget trigger before the bridge -> still reachable
+        res_half = check.check_map(
+            _build_sp_json(base + "trigger_once((-320, -128, -280, -32), 0, 128, killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_half['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -2291,6 +2324,51 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             probs_seal = vprofile.profile(str(p_seal), mode='sp', map_json=False)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_seal), probs_seal)
+
+    def test_bsp_sp_bridge_killtargeted_before_crossing_is_softlock(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        bridge = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                      keys={'targetname': 'br', 'wait': '-1', 'angle': '90'})
+        ex = dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '96 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Full-width killtarget trigger before crossing -> softlock
+            p_dir = pathlib.Path(tmp) / 'bridge_kill_before.bsp'
+            _write_synthetic_sp_bsp(
+                p_dir, room=room, world_boxes=pit_boxes,
+                submodels=[bridge, ex, dict(classname='trigger_once',
+                                            box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                            keys={'killtarget': 'br'})],
+                point_ents=[s0],
+            )
+            probs_d = vprofile.profile(str(p_dir), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_d), probs_d)
+
+            # 2) Same via trigger_relay -> softlock
+            p_rel = pathlib.Path(tmp) / 'bridge_kill_before_relay.bsp'
+            _write_synthetic_sp_bsp(
+                p_rel, room=room, world_boxes=pit_boxes,
+                submodels=[bridge, ex, dict(classname='trigger_once',
+                                            box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                            keys={'target': 'r_kill'})],
+                point_ents=[s0, {'classname': 'trigger_relay', 'origin': '200 256 320',
+                                 'targetname': 'r_kill', 'killtarget': 'br'}],
+            )
+            probs_r = vprofile.profile(str(p_rel), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_r), probs_r)
+
+            # 3) Avoidable half-width killtarget trigger before crossing -> still reachable
+            p_half = pathlib.Path(tmp) / 'bridge_kill_before_half.bsp'
+            _write_synthetic_sp_bsp(
+                p_half, room=room, world_boxes=pit_boxes,
+                submodels=[bridge, ex, dict(classname='trigger_once',
+                                            box=(180.0, 0.0, 256.0, 220.0, 200.0, 360.0),
+                                            keys={'killtarget': 'br'})],
+                point_ents=[s0],
+            )
+            self.assertEqual(vprofile.profile(str(p_half), mode='sp', map_json=False)['_check']['sp_problems'], [])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
