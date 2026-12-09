@@ -682,25 +682,34 @@ class TestBSPReader(unittest.TestCase):
             bad_ver_path = Path(td) / 'sample_v30.bsp'
             bad_ver_path.write_bytes(struct.pack('<i', 30) + b'\x00' * 120)
 
-            # render.BSP and texcheck.bsp_data support BSP29/BSP2/BSP2-RMQ, rejecting Q2 BSP38
-            q1_extended_loaders = [
-                ('render.BSP', lambda p: render.BSP(p, use_lit=False)),
-                ('texcheck.bsp_data', lambda p: texcheck.bsp_data(p)),
-            ]
+            # texcheck.bsp_data supports BSP29/BSP2/BSP2-RMQ, rejecting Q2 BSP38
             for target_path, expected_fmt in ((bsp2_path, 'bsp2'), (bsp2rmq_path, 'bsp2rmq')):
-                rb = render.BSP(target_path, use_lit=False)
-                self.assertEqual(rb.bsp_format, expected_fmt)
                 tb, _, _ = texcheck.bsp_data(target_path)
                 self.assertEqual(tb.bsp_format, expected_fmt)
             for target_path, expected_label in ((q2_path, 'IBSP:38'), (qbsp_path, 'QBSP:38')):
-                for loader_name, fn in q1_extended_loaders:
-                    with self.subTest(loader=loader_name, target=expected_label):
-                        with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
-                            fn(target_path)
-                        self.assertNotIsInstance(ctx.exception, AssertionError)
-                        msg = str(ctx.exception)
-                        self.assertIn(target_path.name, msg)
-                        self.assertIn(expected_label, msg)
+                with self.subTest(loader='texcheck.bsp_data', target=expected_label):
+                    with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
+                        texcheck.bsp_data(target_path)
+                    self.assertNotIsInstance(ctx.exception, AssertionError)
+                    msg = str(ctx.exception)
+                    self.assertIn(target_path.name, msg)
+                    self.assertIn(expected_label, msg)
+
+            # render.BSP supports BSP29/BSP2/BSP2-RMQ and IBSP:38/QBSP:38, rejecting unknown versions
+            for target_path, expected_fmt, expected_q2 in (
+                (bsp2_path, 'bsp2', False),
+                (bsp2rmq_path, 'bsp2rmq', False),
+                (q2_path, 'ibsp38', True),
+                (qbsp_path, 'qbsp38', True),
+            ):
+                rb = render.BSP(target_path, use_lit=False)
+                self.assertEqual(rb.bsp_format, expected_fmt)
+                self.assertEqual(rb.is_q2, expected_q2)
+            with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
+                render.BSP(bad_ver_path, use_lit=False)
+            self.assertNotIsInstance(ctx.exception, AssertionError)
+            self.assertIn(bad_ver_path.name, str(ctx.exception))
+            self.assertIn('30', str(ctx.exception))
 
             bsp29_only_loaders = []
             if HAS_NUMBA:
