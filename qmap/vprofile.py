@@ -4253,6 +4253,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             return False
 
         door_defs = []
+        door_stay_open = set()  # func_door eidx with wait < 0 and not DOOR_TOGGLE (permanently leave init)
         button_defs = []
         secret_door_boxes = []
         exit_triggers = []
@@ -4287,6 +4288,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if cl == 'func_door':
                     key_req = 'silver' if (sf & 16) else ('gold' if (sf & 8) else None)
                     start_open_ = bool(sf & 1)
+                    wait_d = float(e.get('wait', 3) if e.get('wait') is not None else 3)
+                    if wait_d < 0 and not (sf & 32):
+                        door_stay_open.add(eidx)
                     door_defs.append((eidx, cl, box, key_req, tn, hlth, start_open_, False, sf, tg, kt, lbl))
                 else:
                     door_defs.append((eidx, cl, box, None, tn, hlth, False, bool(sf & 16), sf, tg, kt, lbl))
@@ -4534,15 +4538,19 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 return fires_, kills_
 
             kill_trigger_boxes = defaultdict(list)
+            fire_trigger_boxes = defaultdict(list)
             for eidx_, _cl, box_, _tn, tg_, kt_, notouch_, hlth_, _reus, _sf, _tc in a_btrigs:
                 if notouch_ or hlth_ > 0 or f'trig_{eidx_}' in ignore_sources:
                     continue
-                _fset, kset = _trigger_effects_bsp(tg_, kt_)
-                if kset:
+                fset, kset = _trigger_effects_bsp(tg_, kt_)
+                if kset or fset:
                     tbox_ = (box_[:3], box_[3:])
                     for kn_ in kset:
                         kill_trigger_boxes[kn_].append((eidx_, tbox_))
+                    for fn_ in fset:
+                        fire_trigger_boxes[fn_].append((eidx_, tbox_))
             kill_prune_sig = {}
+            fire_prune_sig = {}
 
             # Group linked func_door brushes (QuakeC LinkDoors: touching AABBs, neither DOOR_DONT_LINK=4)
             n_ad = len(a_doors)
@@ -4775,7 +4783,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         if (eidx, 'act') in reached_door_phases:
                             active_door_phases.add((eidx, 'act'))
                         continue
-                    active_door_phases.add((eidx, 'init'))
+                    gtn_ = group_tnames[door_gid_by_eidx[eidx]]
+                    if eidx in door_stay_open and gtn_ and (gtn_ & fired_targets):
+                        if (eidx, 'init') in reached_door_phases:
+                            active_door_phases.add((eidx, 'init'))
+                    else:
+                        active_door_phases.add((eidx, 'init'))
                     if eidx in activated_doors:
                         active_door_phases.add((eidx, 'act'))
                         for lu_, lv_ in door_lift_edges.get(eidx, ()):
@@ -4932,6 +4945,42 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             new_rdp = {op_ for op_ in reached_door_phases if op_[0] not in kd_ or op_ in keep_}
                             if len(new_rdp) != len(reached_door_phases):
                                 reached_door_phases = new_rdp
+                                progressed = True
+
+                # A wait<0 (non-toggle) door's init floor only outlives its target if reachable before
+                # touching the firing trigger(s) (excluding triggers overlapping the door floor itself).
+                if fired_targets and reached_door_phases and door_stay_open:
+                    for fn_name in fired_targets:
+                        fentries = [
+                            (eidx_, tbox_) for eidx_, tbox_ in fire_trigger_boxes.get(fn_name, ())
+                            if eidx_ in player_activated_triggers
+                        ]
+                        if not fentries:
+                            continue
+                        fsig = frozenset(eidx_ for eidx_, _ in fentries)
+                        if fire_prune_sig.get(fn_name) == fsig:
+                            continue
+                        fire_prune_sig[fn_name] = fsig
+                        fd_ = {
+                            dr[0] for dr in a_doors
+                            if dr[0] in door_stay_open and fn_name in group_tnames[door_gid_by_eidx[dr[0]]]
+                        } & {m_ for m_, ph_ in reached_door_phases if ph_ == 'init'}
+                        for eidx_f in fd_:
+                            init_dns = [dn_ for dn_ in active_door_nodes if (eidx_f, 'init') in door_node_owners[dn_]]
+                            pre_boxes = [
+                                tb_ for _, tb_ in fentries
+                                if not any(
+                                    tb_[0][0] - 16.0 < node_xyz[dn_][0] < tb_[1][0] + 16.0
+                                    and tb_[0][1] - 16.0 < node_xyz[dn_][1] < tb_[1][1] + 16.0
+                                    and tb_[0][2] - 56.0 < node_xyz[dn_][2] < tb_[1][2]
+                                    for dn_ in init_dns
+                                )
+                            ]
+                            if not pre_boxes:
+                                continue
+                            pre_ = _bsp_reach_without_touching(pre_boxes, cur_graph)
+                            if not any(pre_[dn_] for dn_ in init_dns):
+                                reached_door_phases.discard((eidx_f, 'init'))
                                 progressed = True
 
                 if not progressed:

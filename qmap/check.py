@@ -2159,6 +2159,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         plat_defs = []  # (idx, tname, sf, src_cells, dst_cells, label)
         plat_ride_geo = {}  # idx -> (rect, z_low, z_top)
         door_defs = []  # (idx, cls, rect, z0, z1, key_req, tname, health, start_open, yes_shoot, sf, tgt, ktgt, label)
+        door_stay_open = set()  # func_door indices with wait < 0 and not DOOR_TOGGLE (permanently leave init)
         button_defs = []  # (idx, rect, z0, z1, tname, tgt, ktgt, health, wait, sf, stance_cells, label)
         secret_door_boxes = []  # [(bmin, bmax)] for secret-alcove blind-pocket exemptions
 
@@ -2186,6 +2187,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             elif mcls == 'func_door':
                 key_req = 'silver' if (msf & 16) else ('gold' if (msf & 8) else None)
                 start_open = bool(msf & 1)
+                mwait_d = float(mkeys.get('wait', 3) if mkeys.get('wait') is not None else 3)
+                if mwait_d < 0 and not (msf & 32):
+                    door_stay_open.add(midx)
                 door_defs.append((midx, mcls, mr, mz0, mz1, key_req, mtname, mhealth, start_open, False, msf, mtgt, mktgt, mlabel))
             elif mcls == 'func_door_secret':
                 yes_shoot = bool(msf & 16)
@@ -2578,15 +2582,19 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 return fires_, kills_
 
             kill_trigger_boxes = {}
+            fire_trigger_boxes = {}
             for tidx_, _tcl, trr_, tz0_, tz1_, _ttn, ttg_, tkt_, notouch_, thealth_, _reus, _tsf, _tc, _tlb in a_btrigs:
                 if notouch_ or thealth_ > 0 or f'trig_{tidx_}' in ignore_sources:
                     continue
-                _fset, kset = _trigger_effects(ttg_, tkt_)
-                if kset:
+                fset, kset = _trigger_effects(ttg_, tkt_)
+                if kset or fset:
                     tbox_ = ((float(trr_[0]), float(trr_[1]), tz0_), (float(trr_[2]), float(trr_[3]), tz1_))
                     for kn_ in kset:
                         kill_trigger_boxes.setdefault(kn_, []).append((tidx_, tbox_))
+                    for fn_ in fset:
+                        fire_trigger_boxes.setdefault(fn_, []).append((tidx_, tbox_))
             kill_prune_sig = {}
+            fire_prune_sig = {}
 
             # Group linked func_door brushes (QuakeC LinkDoors: touching AABBs, neither DOOR_DONT_LINK=4)
             n_ad = len(a_doors)
@@ -2817,7 +2825,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         if (midx, 'act') in reached_door_phases:
                             active_door_phases.add((midx, 'act'))
                         continue
-                    active_door_phases.add((midx, 'init'))
+                    gtn_ = group_tnames[door_gid_by_midx[midx]]
+                    if midx in door_stay_open and gtn_ and (gtn_ & fired_targets):
+                        if (midx, 'init') in reached_door_phases:
+                            active_door_phases.add((midx, 'init'))
+                    else:
+                        active_door_phases.add((midx, 'init'))
                     if midx in activated_doors:
                         active_door_phases.add((midx, 'act'))
                         for lu_, lv_ in door_lift_edges.get(midx, ()):
@@ -2980,6 +2993,42 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             new_rdp = {op_ for op_ in reached_door_phases if op_[0] not in kd_ or op_ in keep_}
                             if len(new_rdp) != len(reached_door_phases):
                                 reached_door_phases = new_rdp
+                                progressed = True
+
+                # A wait<0 (non-toggle) door's init floor only outlives its target if reachable before
+                # touching the firing trigger(s) (excluding triggers overlapping the door floor itself).
+                if fired_targets and reached_door_phases and door_stay_open:
+                    for fn_name in fired_targets:
+                        fentries = [
+                            (tidx_, tbox_) for tidx_, tbox_ in fire_trigger_boxes.get(fn_name, ())
+                            if tidx_ in player_activated_triggers
+                        ]
+                        if not fentries:
+                            continue
+                        fsig = frozenset(tidx_ for tidx_, _ in fentries)
+                        if fire_prune_sig.get(fn_name) == fsig:
+                            continue
+                        fire_prune_sig[fn_name] = fsig
+                        fd_ = {
+                            dr[0] for dr in a_doors
+                            if dr[0] in door_stay_open and fn_name in group_tnames[door_gid_by_midx[dr[0]]]
+                        } & {m_ for m_, ph_ in reached_door_phases if ph_ == 'init'}
+                        for midx_f in fd_:
+                            init_dns = [dn_ for dn_ in active_door_nodes if (midx_f, 'init') in door_node_owners[dn_]]
+                            pre_boxes = [
+                                tb_ for _, tb_ in fentries
+                                if not any(
+                                    tb_[0][0] - 16.0 < XMIN + dn_[0] * C + C / 2.0 < tb_[1][0] + 16.0
+                                    and tb_[0][1] - 16.0 < YMIN + dn_[1] * C + C / 2.0 < tb_[1][1] + 16.0
+                                    and tb_[0][2] - HEAD < float(dn_[2]) < tb_[1][2]
+                                    for dn_ in init_dns
+                                )
+                            ]
+                            if not pre_boxes:
+                                continue
+                            pre_ = _reach_without_touching(pre_boxes, neigh_cur, fired_targets)
+                            if not any(dn_ in pre_ for dn_ in init_dns):
+                                reached_door_phases.discard((midx_f, 'init'))
                                 progressed = True
 
                 if not progressed:

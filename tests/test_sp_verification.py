@@ -1154,6 +1154,60 @@ trigger_changelevel((-360, 400, -280, 460), -192, -92, next_map='e1m3')
         res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
         self.assertTrue(any('one-way drop bypasses' in p for p in res['sp_problems']), res['sp_problems'])
 
+    def test_sp_wait_neg1_bridge_retracted_before_crossing_is_softlock(self):
+        base = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        br_perm = "door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)\n"
+        # 1) Full-width target trigger retracts wait=-1 bridge permanently before crossing -> softlock
+        res_bad = check.check_map(
+            _build_sp_json(base + br_perm + "trigger_once((-320, -128, -280, 128), 0, 128, target='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
+                        res_bad['sp_problems'])
+
+        # 2) Same via trigger_relay -> softlock
+        res_rel = check.check_map(
+            _build_sp_json(base + br_perm + "trigger_once((-320, -128, -280, 128), 0, 128, target='r_br')\n"
+                                            "trigger_relay(-300, 0, 64, targetname='r_br', target='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_rel['sp_problems']),
+                        res_rel['sp_problems'])
+
+        # 3) Retracted AFTER crossing -> still OK
+        res_after = check.check_map(
+            _build_sp_json(base + br_perm + "trigger_once((320, -128, 360, 128), 0, 128, target='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_after['sp_problems'], [])
+
+        # 4) Timed bridge (wait=3) returns after retracting -> still OK
+        br_timed = "door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=3, sym=False)\n"
+        res_timed = check.check_map(
+            _build_sp_json(base + br_timed + "trigger_once((-320, -128, -280, 128), 0, 128, target='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_timed['sp_problems'], [])
+
+        # 5) Trapdoor with trigger covering the entire trapdoor top itself -> still opens and drops to exit
+        layout_td = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -240, 256, 'blue', sym=False)
+player_start(-400, 0, 0)
+teleporter((-256, -64, -208, 64), 0, 128, 128, 0, 0, sym=False)
+door((0, -128, 256, 128), -16, 0, angle=90, targetname='td', wait=-1, sym=False)
+trigger_once((0, -128, 256, 128), 0, 64, target='td')
+trigger_changelevel((60, -64, 200, 64), -240, -140, next_map='e1m2')
+"""
+        res_td = check.check_map(_build_sp_json(layout_td), quiet=True, mode='sp')
+        self.assertEqual(res_td['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -2424,6 +2478,64 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
             self.assertTrue(any('one-way drop bypasses' in pr for pr in probs), probs)
+
+    def test_bsp_sp_wait_neg1_bridge_retracted_before_crossing_is_softlock(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+        br_perm = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                       keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+        br_timed = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                        keys={'targetname': 'br', 'wait': '3', 'angle': '180'})
+        ex = dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '96 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Full-width target trigger retracts wait=-1 bridge permanently before crossing -> softlock
+            p_bad = pathlib.Path(tmp) / 'bridge_target_before.bsp'
+            _write_synthetic_sp_bsp(
+                p_bad, room=room, world_boxes=pit_boxes,
+                submodels=[br_perm, ex, dict(classname='trigger_once',
+                                             box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                             keys={'target': 'br'})],
+                point_ents=[s0],
+            )
+            probs_b = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_b), probs_b)
+
+            # 2) Same via trigger_relay -> softlock
+            p_rel = pathlib.Path(tmp) / 'bridge_target_before_relay.bsp'
+            _write_synthetic_sp_bsp(
+                p_rel, room=room, world_boxes=pit_boxes,
+                submodels=[br_perm, ex, dict(classname='trigger_once',
+                                             box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                             keys={'target': 'r_br'})],
+                point_ents=[s0, {'classname': 'trigger_relay', 'origin': '200 256 320',
+                                 'targetname': 'r_br', 'target': 'br'}],
+            )
+            probs_r = vprofile.profile(str(p_rel), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_r), probs_r)
+
+            # 3) Retracted AFTER crossing -> still OK
+            p_after = pathlib.Path(tmp) / 'bridge_target_after.bsp'
+            _write_synthetic_sp_bsp(
+                p_after, room=room, world_boxes=pit_boxes,
+                submodels=[br_perm, ex, dict(classname='trigger_once',
+                                             box=(800.0, 0.0, 256.0, 840.0, 512.0, 360.0),
+                                             keys={'target': 'br'})],
+                point_ents=[s0],
+            )
+            self.assertEqual(vprofile.profile(str(p_after), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 4) Timed bridge (wait=3) returns after retracting -> still OK
+            p_timed = pathlib.Path(tmp) / 'bridge_target_timed.bsp'
+            _write_synthetic_sp_bsp(
+                p_timed, room=room, world_boxes=pit_boxes,
+                submodels=[br_timed, ex, dict(classname='trigger_once',
+                                              box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                              keys={'target': 'br'})],
+                point_ents=[s0],
+            )
+            self.assertEqual(vprofile.profile(str(p_timed), mode='sp', map_json=False)['_check']['sp_problems'], [])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
