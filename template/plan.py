@@ -160,10 +160,19 @@ for k, (ax, grid, name) in enumerate(panels):
 cnt = {h: int(np.sum(low == h) + np.sum(up == h)) for h in heights}
 main = sorted(h for h in heights if cnt[h] >= 0.03 * sum(cnt.values()))[:10]
 legend = [Patch(color=cmap(idx[h]), label=f'floor {h}') for h in main]
-legend += [Patch(color='white', label='spawn (arrow = facing)'), Patch(color='#5090ff', label='team start'),
-           Patch(color='#ff4d4d', label='weapon'), Patch(color='#ffe14d', label='armour / flag'),
-           Patch(color='#5ee36b', label='Mega'), Patch(color='#c77dff', label='powerup'),
-           Patch(color='#cfcfcf', label='ammo / health'), Patch(color='#ff9ad5', label='perch (hook)')]
+is_sp = (d.get('mode') == 'sp' or d.get('player_start') is not None
+         or bool(d.get('monsters')) or bool(d.get('coop_spawns')))
+if is_sp:
+    legend += [Patch(color='#2ecc71', label='player start'), Patch(color='#74c0fc', label='co-op start'),
+               Patch(color='#ff7a00', label='monster (▲h2 / ▼h1)'), Patch(color='#ffd166', label='key'),
+               Patch(color='#ff9f1c', label='exit'), Patch(color='#c77dff', label='secret / powerup'),
+               Patch(color='#ff4d4d', label='weapon'), Patch(color='#ffe14d', label='armour'),
+               Patch(color='#5ee36b', label='Mega'), Patch(color='#cfcfcf', label='ammo / health')]
+else:
+    legend += [Patch(color='white', label='spawn (arrow = facing)'), Patch(color='#5090ff', label='team start'),
+               Patch(color='#ff4d4d', label='weapon'), Patch(color='#ffe14d', label='armour / flag'),
+               Patch(color='#5ee36b', label='Mega'), Patch(color='#c77dff', label='powerup'),
+               Patch(color='#cfcfcf', label='ammo / health'), Patch(color='#ff9ad5', label='perch (hook)')]
 fig.legend(handles=legend, loc='lower center', ncol=min(8, len(legend)), fontsize=8, facecolor='#2a2c2e',
            labelcolor='white', edgecolor='#555')
 fig.suptitle(title, color='white', fontsize=14)

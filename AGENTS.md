@@ -35,8 +35,9 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
   to the build directory containing `qbsp/qbsp`, `vis/vis`, and `light/light`, plus `bash`. On
   Windows, run `build.sh` (and `numba`-dependent checks if `numba` is installed in WSL) from
   WSL/Linux.
-- **Optional playtest tools**: a QuakeWorld client (such as `ezQuake`) for visual inspection and
-  screenshots, and `mvdsv` for capturing `edicts` dumps for `qmap/itemcheck.py`.
+- **Optional playtest tools**: a QuakeWorld client (such as `ezQuake`) for multiplayer/race visual
+  inspection and screenshots, `mvdsv` for capturing `edicts` dumps for `qmap/itemcheck.py`, or a
+  vanilla Quake 1 SP engine (`Ironwail`, `QuakeSpasm`, `vkQuake`) for single-player playtesting.
 
 ## Build / test / verify
 
@@ -154,7 +155,7 @@ surrounding file and keep diffs clean and scoped.
 | `_out.py` | `.map` + `.json` (+ opt-in KTX `.route`) writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`, `fortress`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers (including `func_door_secret`) and aligned non-solid slipgate fixtures, SP entities (`worldtype`, explicit `info_player_start`, `info_player_coop`, Quake 1 monsters, keys with `z + 32` origin, brush & point triggers, target/targetname wiring warnings), KTX `race_route_start`/`race_route_marker` chains, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
 | `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks. |
 | `build.sh` | Concatenates `_core.._out` -> `gen_map.py` -> `qbsp` (`BSP2=1` for `-bsp2`) -> `vis` -> `light` -> `check.py` -> `vprofile.py` (`--mode race` when `MODE=race`, `--mode sp` when `MODE=sp`, else `--check --targets`; plus optional `TEXCHECK=1` `texcheck.py` lint). |
-| `plan.py`, `views.py` | Top-down multi-level floor plan (with race route overlay) and software-rendered preview sheet with ezQuake brightness, dynamic-range, and floor-shadow diagnostics. |
+| `plan.py`, `views.py` | Top-down multi-level floor plan (with race route & SP overlays/legend) and software-rendered preview sheet with ezQuake brightness, dynamic-range, and floor-shadow diagnostics. |
 
 ### `qmap/` -- shared verification, analytics, rendering & texture tools
 
