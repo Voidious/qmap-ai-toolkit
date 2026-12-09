@@ -3915,6 +3915,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
         N_sp = len(sp_floor_nodes)
         door_base_adj = defaultdict(list)
+        door_teles = []  # (src nodes, door-floor dest node) of untargeted teleporters
         for u_ in range(N_static, N_sp):
             ui_, uj_, uf_ = sp_floor_nodes[u_]
             ux_, uy_, _ = node_xyz[u_]
@@ -4078,8 +4079,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             if not ps_.get('blocked') and ps_.get('clear_cols')
         ]
 
-        def _bsp_reach_without_touching(boxes, graph_):
-            """Mask of nodes reachable from info_player_start without touching any trigger volume in `boxes`."""
+        def _bsp_reach_without_touching(boxes, graph_, enter=()):
+            """Mask of nodes reachable from info_player_start without touching any trigger volume in `boxes`
+            (`enter` nodes also count when the trigger is first touched on them)."""
             pboxes = [
                 ((b0[0] - 16.0, b0[1] - 16.0, b0[2] - 56.0), (b1[0] + 16.0, b1[1] + 16.0, b1[2]))
                 for b0, b1 in boxes
@@ -4091,7 +4093,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             seg_hits = lambda p0, p1: any(_seg_aabb_intersects(p0, p1, pmn, pmx) for pmn, pmx in pboxes)
             c_n, c_e, x_a = graph_
             seen_ = np.zeros(N_sp, bool)
-            if sp_start_node is None or not pboxes or in_tbox(node_xyz[sp_start_node]):
+            if sp_start_node is None or not pboxes:
+                return seen_
+            if in_tbox(node_xyz[sp_start_node]):
+                seen_[sp_start_node] = sp_start_node in enter
                 return seen_
 
             def _touches(pu, pv):
@@ -4126,6 +4131,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         continue
                     pv = node_xyz[v_]
                     if in_tbox(pv):
+                        if v_ in enter:
+                            seen_[v_] = True  # counted, not expanded
                         continue
                     if k_ != 'tele' and (_ride_touches(u_, v_, pu, pv) if k_ == 'plat' else _touches(pu, pv)):
                         continue
@@ -4361,6 +4368,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         elif dn_t >= N_static:
                             for s_t in tcells_t:
                                 door_base_adj[s_t].append((dn_t, 0.0, 'tele'))
+                            door_teles.append((sorted(tcells_t), dn_t))
                         else:
                             for s_t in tcells_t:
                                 if s_t >= N_static:
@@ -4457,8 +4465,40 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 for u, v, cost in (ps.get('gated_edges') or ()):
                     if u not in closed_nodes and v not in closed_nodes:
                         extra_adj[u].append((v, cost, 'plat'))
+            def _tele_land(dst_):
+                """Where a teleport to dst_ ends up: the floor below when the door floor at dst_ is gone (or None)."""
+                if dst_ not in door_node_owners or dst_ in active_door_nodes:
+                    return None if dst_ in closed_nodes else dst_
+                gi_, gj_, dz_ = sp_floor_nodes[dst_]
+                dx_, dy_, _ = node_xyz[dst_]
+                fls_ = sp_colof.get((gi_, gj_))
+                if not fls_:
+                    return None
+                below_ = [
+                    (nf_, sp_nid[(gi_, gj_, k_)])
+                    for k_, nf_ in enumerate(fls_)
+                    if nf_ < dz_
+                    and not (sp_nid[(gi_, gj_, k_)] in door_node_owners and sp_nid[(gi_, gj_, k_)] not in active_door_nodes)
+                ]
+                if not below_:
+                    return None
+                z_, n_ = max(below_)
+                if (n_ in closed_nodes
+                        or not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, dx_, dy_, dz_ + 24.5, dx_, dy_, z_ + 24.5)
+                        or any(_seg_aabb_intersects((dx_, dy_, dz_), (dx_, dy_, z_), b0, b1) for b0, b1 in closed_boxes)):
+                    return None
+                return n_
+
+            for src_d, dst_d in door_teles:
+                if dst_d not in active_door_nodes:
+                    land_ = _tele_land(dst_d)
+                    if land_ is not None:
+                        for u in src_d:
+                            if u not in closed_nodes:
+                                extra_adj[u].append((land_, 0.0, 'tele'))
             for tname, _tsf, src_g, dst_g in active_gteles:
-                if tname in fired_targets and dst_g not in closed_nodes:
+                dst_g = _tele_land(dst_g) if tname in fired_targets else None
+                if dst_g is not None:
                     for u in src_g:
                         if u not in closed_nodes:
                             extra_adj[u].append((dst_g, 0.0, 'tele'))
@@ -4945,7 +4985,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         kill_prune_sig[kt_name] = ksig
                         kd_ = {dr[0] for dr in a_doors if dr[4] == kt_name} & {m_ for m_, _ph in reached_door_phases}
                         if kd_:
-                            pre_ = _bsp_reach_without_touching([tb_ for _, tb_ in kentries], cur_graph)
+                            kd_nodes = {dn_ for dn_ in active_door_nodes if any(op_[0] in kd_ for op_ in door_node_owners[dn_])}
+                            pre_ = _bsp_reach_without_touching([tb_ for _, tb_ in kentries], cur_graph, enter=kd_nodes)
                             keep_ = {op_ for dn_ in active_door_nodes if pre_[dn_] for op_ in door_node_owners[dn_]}
                             new_rdp = {op_ for op_ in reached_door_phases if op_[0] not in kd_ or op_ in keep_}
                             if len(new_rdp) != len(reached_door_phases):

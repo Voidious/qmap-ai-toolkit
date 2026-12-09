@@ -2328,6 +2328,19 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         return True
                 return False
 
+            def _tele_land(dst):
+                """Where a teleport to dst ends up: the floor below when the door floor at dst is gone (or None)."""
+                if dst not in all_door_nodes or dst in active_door_nodes:
+                    return None if _node_blocked(dst) else dst
+                for z_ in sorted((z_ for z_ in sp_nodes_by_col.get(dst[:2], ()) if z_ < dst[2]), reverse=True):
+                    m = (dst[0], dst[1], z_)
+                    if m in all_door_nodes and m not in active_door_nodes:
+                        continue
+                    if not _clear_band(dst[0], dst[1], z_, dst[2] + HEAD):
+                        return None
+                    return None if _node_blocked(m) or _edge_blocked(dst, m) else m
+                return None
+
             def _fn(n, step=40):
                 if _node_blocked(n):
                     return
@@ -2341,10 +2354,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if not _node_blocked(m) and not _edge_blocked(n, m):
                         yield m
                 for dst in uncond_tele_map.get(n, ()):
-                    if not _node_blocked(dst):
+                    dst = _tele_land(dst)
+                    if dst is not None:
                         yield dst
                 for dst, tname in gated_tele_map.get(n, ()):
-                    if tname in fired_targets and not _node_blocked(dst):
+                    dst = _tele_land(dst) if tname in fired_targets else None
+                    if dst is not None:
                         yield dst
                 if n in PUSH_MAP and PUSH_MAP[n] in all_sp_nodes and not _node_blocked(PUSH_MAP[n]):
                     yield PUSH_MAP[n]
@@ -2355,6 +2370,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if not _node_blocked(dst):
                         yield dst
 
+            _fn.tele_land = _tele_land
             return _fn
 
         def _plat_ride_of(u_, v_, fired=None):
@@ -2368,8 +2384,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     return plat_ride_geo[pidx]
             return None
 
-        def _reach_without_touching(boxes, neigh, fired):
-            """Nodes reachable from player_start without touching any trigger volume in `boxes`."""
+        def _reach_without_touching(boxes, neigh, fired, enter=()):
+            """Nodes reachable from player_start without touching any trigger volume in `boxes`
+            (`enter` nodes also count when the trigger is first touched on them)."""
             pboxes = [
                 ((b0[0] - 16.0, b0[1] - 16.0, b0[2] - HEAD), (b1[0] + 16.0, b1[1] + 16.0, b1[2]))
                 for b0, b1 in boxes
@@ -2389,9 +2406,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         or seg_hits(pu2, pm)
                         or (pv[2] < pu[2] and seg_hits(pm, pv)))
 
-            if sp_start_node is None or not pboxes or in_tbox(pt_(sp_start_node)):
+            if sp_start_node is None or not pboxes:
                 return set()
+            if in_tbox(pt_(sp_start_node)):
+                return {sp_start_node} & set(enter)
             seen_ = {sp_start_node}
+            entered_ = set()
             dq_t = deque(seen_)
             while dq_t:
                 u_ = dq_t.popleft()
@@ -2400,11 +2420,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 for _td, _tn in gated_tele_map.get(u_, ()):
                     if _tn in fired:
                         tele_u.add(_td)
+                if hasattr(neigh, 'tele_land'):
+                    tele_u |= {d_l for d_l in (neigh.tele_land(d_) for d_ in tele_u) if d_l is not None}
                 for v_ in neigh(u_, 40):
                     if v_ in seen_:
                         continue
                     pv = pt_(v_)
                     if in_tbox(pv):
+                        if v_ in enter:
+                            entered_.add(v_)
                         continue
                     if v_ not in tele_u:
                         ride = _plat_ride_of(u_, v_, fired)
@@ -2425,7 +2449,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             continue
                     seen_.add(v_)
                     dq_t.append(v_)
-            return seen_
+            return seen_ | entered_
 
         def _trigger_fall_nodes(trr, tz0, tz1, reach_nodes, cur_neigh, closed_raw=(), plat_rides=()):
             """Return reachable nodes from which stepping/jumping/falling/riding touches a mid-air trigger box."""
@@ -2448,6 +2472,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 # Swept drop / gap / upward lift edge from u_ passing through trigger box
                 hit_e = False
                 tele_u = set(uncond_tele_map.get(u_, ())) | {t_[0] for t_ in gated_tele_map.get(u_, ())}
+                if hasattr(cur_neigh, 'tele_land'):
+                    tele_u |= {d_l for d_l in (cur_neigh.tele_land(d_) for d_ in tele_u) if d_l is not None}
                 for v_ in cur_neigh(u_, 40):
                     if v_ in tele_u or _plat_ride_of(u_, v_) is not None:
                         continue
@@ -2995,7 +3021,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         kill_prune_sig[kt_name] = ksig
                         kd_ = {dr[0] for dr in a_doors if dr[6] == kt_name} & {m_ for m_, _ph in reached_door_phases}
                         if kd_:
-                            pre_ = _reach_without_touching([tb_ for _, tb_ in kentries], neigh_cur, fired_targets)
+                            kd_nodes = {dn_ for dn_ in active_door_nodes if any(op_[0] in kd_ for op_ in door_node_owners[dn_])}
+                            pre_ = _reach_without_touching([tb_ for _, tb_ in kentries], neigh_cur, fired_targets, enter=kd_nodes)
                             keep_ = {op_ for dn_ in active_door_nodes if dn_ in pre_ for op_ in door_node_owners[dn_]}
                             new_rdp = {op_ for op_ in reached_door_phases if op_[0] not in kd_ or op_ in keep_}
                             if len(new_rdp) != len(reached_door_phases):

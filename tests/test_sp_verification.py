@@ -1226,6 +1226,34 @@ door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=Fals
             res = check.check_map(_build_sp_json(base + extra), quiet=True, mode='sp')
             self.assertEqual(res['sp_problems'], [], extra)
 
+    def test_sp_removed_trapdoor_teleport_and_start_drop_to_floor_below(self):
+        td = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 256, 128), -240, 256, 'blue', sym=False)
+door((0, -128, 256, 128), -16, 0, angle=90, targetname='td', wait=-1, sym=False)
+trigger_changelevel((60, -64, 200, 64), -240, -140, next_map='e1m2')
+"""
+        for label, extra in (
+            ('start_kill', "player_start(128, 0, 0)\ntrigger_once((0, -128, 256, 128), 0, 64, killtarget='td')\n"),
+            ('start_target', "player_start(128, 0, 0)\ntrigger_once((0, -128, 256, 128), 0, 64, target='td')\n"),
+            ('tele_on_kill', "player_start(-400, 0, 0)\nteleporter((-256, -64, -208, 64), 0, 128, 128, 0, 0, sym=False)\n"
+                             "trigger_once((0, -128, 256, 128), 0, 64, killtarget='td')\n"),
+            ('tele_pre_target', "player_start(-400, 0, 0)\nteleporter((-256, -64, -208, 64), 0, 128, 128, 0, 0, sym=False)\n"
+                                "trigger_once((-340, -128, -300, 128), 0, 64, target='td')\n"),
+            ('tele_pre_kill', "player_start(-400, 0, 0)\nteleporter((-256, -64, -208, 64), 0, 128, 128, 0, 0, sym=False)\n"
+                              "trigger_once((-340, -128, -300, 128), 0, 64, killtarget='td')\n"),
+        ):
+            res = check.check_map(_build_sp_json(td + extra), quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [], label)
+
+        # Negative control: trapdoor never opened -> still softlock
+        res_bad = check.check_map(
+            _build_sp_json(td + "player_start(-400, 0, 0)\nteleporter((-256, -64, -208, 64), 0, 128, 128, 0, 0, sym=False)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
+                        res_bad['sp_problems'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -2580,6 +2608,43 @@ class TestVprofileSpVerification(unittest.TestCase):
                     point_ents=[s0, *extra_ents],
                 )
                 self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [], name)
+
+    def test_bsp_sp_removed_trapdoor_teleport_and_start_drop_to_floor_below(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        full = [
+            (0.0, 0.0, 0.0, 300.0, 512.0, 256.0),
+            (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+            (300.0, 0.0, 0.0, 700.0, 192.0, 256.0),
+            (300.0, 320.0, 0.0, 700.0, 512.0, 256.0),
+            (240.0, 0.0, 256.0, 256.0, 512.0, 512.0),
+        ]
+        td = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                  keys={'targetname': 'td', 'wait': '-1', 'angle': '0'})
+        tele = dict(classname='trigger_teleport', box=(200.0, 200.0, 256.0, 232.0, 312.0, 360.0),
+                    keys={'target': 'td_dst'})
+        dst = {'classname': 'info_teleport_destination', 'origin': '500 256 264', 'targetname': 'td_dst'}
+        ex = dict(classname='trigger_changelevel', box=(320.0, 220.0, 0.0, 400.0, 300.0, 100.0),
+                  keys={'map': 'e1m2'})
+        st_side = {'classname': 'info_player_start', 'origin': '60 256 280'}
+        st_td = {'classname': 'info_player_start', 'origin': '500 256 280'}
+        on_box = (300.0, 192.0, 256.0, 700.0, 320.0, 320.0)
+        pre_box = (110.0, 0.0, 256.0, 150.0, 512.0, 360.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            for nm, tkeys in (('kill', {'killtarget': 'td'}), ('target', {'target': 'td'})):
+                for tag, subs, pents in (
+                    (f'tele_on_{nm}', [td, ex, tele, dict(classname='trigger_once', box=on_box, keys=tkeys)], [st_side, dst]),
+                    (f'tele_pre_{nm}', [td, ex, tele, dict(classname='trigger_once', box=pre_box, keys=tkeys)], [st_side, dst]),
+                    (f'start_on_{nm}', [td, ex, dict(classname='trigger_once', box=on_box, keys=tkeys)], [st_td]),
+                ):
+                    p = pathlib.Path(tmp) / f'{tag}.bsp'
+                    _write_synthetic_sp_bsp(p, room=room, world_boxes=full, submodels=subs, point_ents=pents)
+                    self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [], tag)
+
+            # Negative control: trapdoor never opened -> still softlock
+            p_bad = pathlib.Path(tmp) / 'tele_closed_td.bsp'
+            _write_synthetic_sp_bsp(p_bad, room=room, world_boxes=full, submodels=[td, ex, tele], point_ents=[st_side, dst])
+            probs = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), probs)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
