@@ -940,8 +940,9 @@ def _stub_hub_layout(first_map):
 # Returning players with any rune (serverflags != 0) spawn at player_start2() in the hub room.
 # A single-episode hub leaves its sole portal open so returning players are never trapped
 # (vanilla QuakeC func_bossgate requires all 4 runes, so there is no 1-rune finale gate).
-# When expanding to 2-4 episodes, add additional portals plus episode_gate(..., episode=N)
-# on each portal and sigil(N, ...) at each episode's final map (and boss_gate(...) if all 4).
+# When expanding to 2-4 episodes, add portals plus episode_gate(..., episode=N) and sigil(N, ...)
+# at each episode's final map, keeping at least one exit open once every gated rune is held
+# (either an ungated replay/finale portal, or boss_gate(...) when all 4 episodes award sigils).
 
 # Skill-selection entry hall (west) -> main hub room (east)
 carve((-512, -320, -128, 320), 0, 192, 'entry', sym=False, primary=True)
@@ -957,8 +958,9 @@ trigger_setskill((-192, -240, -128, -144), 0, 128, 'easy')
 trigger_setskill((-192, -48, -128, 48), 0, 128, 'normal')
 trigger_setskill((-192, 144, -128, 240), 0, 128, 'hard')
 
-# Initial spawn (faces east toward skill corridors) and return spawn in hub room
+# Initial spawn (faces east toward skill corridors) and hub return spawn
 player_start(-384, 0, 0, 0)
+# Unused until a map awards a sigil() (Quake only selects info_player_start2 when serverflags != 0)
 player_start2(0, 0, 0, 0)
 coop_spawn(-384, -80, 0, 0)
 coop_spawn(-384, 80, 0, 0)
@@ -966,7 +968,7 @@ coop_spawn(-320, 0, 0, 0)
 
 # Episode 1 portal alcove (east)
 carve((384, -96, 512, 96), 0, 160, 'portal', sym=False)
-# Multi-episode hubs can seal completed portals once a second episode portal exists:
+# Multi-episode hubs can seal completed portals once an ungated exit (or 4-rune boss_gate) exists:
 # episode_gate((384, -96, 400, 96), 0, 128, episode=1, tex='bk_trim')
 trigger_changelevel((432, -64, 496, 64), 0, 128, {first_map!r})
 
