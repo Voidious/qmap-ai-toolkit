@@ -5762,8 +5762,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         # Hub return-state checks for func_episodegate / func_bossgate:
         # SelectSpawnPoint uses info_player_start2 whenever serverflags != 0 (falling back to
         # info_player_start if no info_player_start2 exists). Verify returning with each gated
-        # episode rune still leaves an exit reachable, and when func_bossgate is present verify
-        # returning with all 4 runes (serverflags=15: episode gates closed, boss gate open) works.
+        # episode rune still leaves an exit reachable, and verify returning once all gated runes
+        # accumulate in serverflags (since func_episodegate only closes as runes are added).
+        # When all 4 episode bits are gated alongside a func_bossgate, also check each 3-rune
+        # subset (func_bossgate stays solid for serverflags != 15) before checking serverflags=15.
         if (episode_gate_defs or boss_gate_defs) and exit_triggers:
             if start2_nodes:
                 ret_entries = [
@@ -5779,14 +5781,39 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 (b, lab) for b, lab in ((1, 'E1'), (2, 'E2'), (4, 'E3'), (8, 'E4'))
                 if any((eg[2] & b) != 0 for eg in episode_gate_defs)
             ]
+            all_ep_mask = 0
+            for ep_b, _ in ep_bits_used:
+                all_ep_mask |= ep_b
             for ret_label, ret_node in ret_entries:
+                single_ep_failed = False
                 for ep_b, ep_lab in ep_bits_used:
                     sim_ep = _simulate_sp_bsp(primary_sbit, serverflags=ep_b, start_node=ret_node)
                     if sim_ep['a_exits'] and not sim_ep['exit_reached']:
+                        single_ep_failed = True
                         chk['sp_problems'].append(
                             f'{ret_label} cannot reach trigger_changelevel with {ep_lab} rune held '
                             f'(blocked by func_episodegate)'
                         )
+                if len(ep_bits_used) > 1 and not single_ep_failed:
+                    if all_ep_mask == 15 and boss_gate_defs:
+                        for omit_b, _ in ep_bits_used:
+                            mask3 = 15 ^ omit_b
+                            labs3 = '+'.join(lab for b, lab in ep_bits_used if b != omit_b)
+                            sim_3 = _simulate_sp_bsp(primary_sbit, serverflags=mask3, start_node=ret_node)
+                            if sim_3['a_exits'] and not sim_3['exit_reached']:
+                                chk['sp_problems'].append(
+                                    f'{ret_label} cannot reach trigger_changelevel with {labs3} runes held '
+                                    f'(blocked by func_episodegate/func_bossgate)'
+                                )
+                    else:
+                        all_ep_lab = '+'.join(lab for _, lab in ep_bits_used)
+                        blocker = 'func_episodegate/func_bossgate' if boss_gate_defs else 'func_episodegate'
+                        sim_all = _simulate_sp_bsp(primary_sbit, serverflags=all_ep_mask, start_node=ret_node)
+                        if sim_all['a_exits'] and not sim_all['exit_reached']:
+                            chk['sp_problems'].append(
+                                f'{ret_label} cannot reach trigger_changelevel with {all_ep_lab} runes held '
+                                f'(blocked by {blocker})'
+                            )
                 if boss_gate_defs:
                     sim_boss = _simulate_sp_bsp(primary_sbit, serverflags=15, start_node=ret_node)
                     if sim_boss['a_exits'] and not sim_boss['exit_reached']:

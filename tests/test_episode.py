@@ -272,8 +272,8 @@ player_start2(0, 0, 0, 0)
 episode_gate((384, -96, 400, 96), 0, 160, episode=1, tex='bk_trim')
 trigger_changelevel((432, -64, 496, 64), 0, 128, 'ep1m1')
 """
-        # 3. Valid 2-episode hub: sealing E1 leaves E2 open, sealing E2 leaves E1 open
-        layout_2ep_ok = """
+        # 3. Broken 2-episode hub: every portal is gated (E1 and E2), so serverflags=3 softlocks
+        layout_2ep_all_gated_trap = """
 carve((-384, -256, 384, 256), 0, 192, 'hub', sym=False, primary=True)
 carve((384, -224, 512, -64), 0, 160, 'p1', sym=False)
 carve((384, 64, 512, 224), 0, 160, 'p2', sym=False)
@@ -284,7 +284,12 @@ trigger_changelevel((432, -192, 496, -96), 0, 128, 'e1m1')
 episode_gate((384, 64, 400, 224), 0, 160, episode=2, tex='bk_trim')
 trigger_changelevel((432, 96, 496, 192), 0, 128, 'e2m1')
 """
-        # 4. Valid 4-episode hub with boss_gate guarding the 'end' portal
+        # 4. Valid 2-episode hub: E1 & E2 gated plus an ungated replay/finale portal stays open at serverflags=3
+        layout_2ep_ok = layout_2ep_all_gated_trap + """
+carve((-96, 256, 96, 384), 0, 160, 'pfree', sym=False)
+trigger_changelevel((-64, 304, 64, 368), 0, 128, 'bonus')
+"""
+        # 5. Valid 4-episode hub with boss_gate guarding the 'end' portal
         layout_4ep_ok = """
 carve((-384, -384, 384, 384), 0, 192, 'hub', sym=False, primary=True)
 carve((384, -352, 512, -224), 0, 160, 'p1', sym=False)
@@ -305,17 +310,24 @@ trigger_changelevel((432, 256, 496, 320), 0, 128, 'e4m1')
 boss_gate((-96, 384, 96, 400), 0, 160, tex='bk_trim')
 trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
 """
-        # 5. Broken 4-episode hub: boss_gate opens on 4 runes, but has no exit behind it
+        # 6. Broken 4-episode hub: boss_gate opens on 4 runes, but has no exit behind it
         layout_4ep_broken_end = layout_4ep_ok.replace(
             "trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')\n", ""
+        )
+        # 7. Broken 4-episode hub: E4 portal accidentally checks E1 too, softlocking at E1+E2+E3 (serverflags=7)
+        layout_4ep_3rune_trap = layout_4ep_ok.replace(
+            "episode_gate((384, 224, 400, 352), 0, 160, episode=4, tex='bk_trim')",
+            "episode_gate((384, 224, 400, 352), 0, 160, episode=(1, 4), tex='bk_trim')",
         )
         with tempfile.TemporaryDirectory() as td:
             for name, src in (
                 ('boss_trap', layout_boss_trap),
                 ('ep1_trap', layout_ep1_trap),
+                ('ep2_trap', layout_2ep_all_gated_trap),
                 ('ep2_ok', layout_2ep_ok),
                 ('ep4_ok', layout_4ep_ok),
                 ('ep4_bad', layout_4ep_broken_end),
+                ('ep4_3rune_trap', layout_4ep_3rune_trap),
             ):
                 sub = pathlib.Path(td) / name
                 sub.mkdir()
@@ -326,10 +338,14 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
                     self.assertTrue(any('unreachable from player_start' in p and 'func_bossgate' in p for p in res['sp_problems']), res['sp_problems'])
                 elif name == 'ep1_trap':
                     self.assertTrue(any('E1 rune' in p and 'func_episodegate' in p for p in res['sp_problems']), res['sp_problems'])
+                elif name == 'ep2_trap':
+                    self.assertTrue(any('E1+E2 runes' in p and 'func_episodegate' in p for p in res['sp_problems']), res['sp_problems'])
                 elif name in ('ep2_ok', 'ep4_ok'):
                     self.assertEqual(res['sp_problems'], [], f'{name}: {res["sp_problems"]}')
                 elif name == 'ep4_bad':
                     self.assertTrue(any('all 4 runes' in p and 'func_bossgate' in p for p in res['sp_problems']), res['sp_problems'])
+                elif name == 'ep4_3rune_trap':
+                    self.assertTrue(any('E1+E2+E3 runes' in p and 'func_episodegate' in p for p in res['sp_problems']), res['sp_problems'])
 
     @unittest.skipUnless(HAS_NUMBA, 'numba not installed')
     def test_vprofile_sp_models_bossgate_and_episodegate_reachability(self):
@@ -382,10 +398,10 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
             chk_ep1 = vprofile.profile(str(bsp_ep1), mode='sp', map_json=False)['_check']
             self.assertTrue(any('E1 rune' in p and 'func_episodegate' in p for p in chk_ep1['sp_problems']), chk_ep1['sp_problems'])
 
-            # 3. Valid 2-episode hub: closing E1 leaves E2 reachable, closing E2 leaves E1 reachable
-            bsp_2ep = pathlib.Path(td) / 'hub_2ep_ok.bsp'
+            # 3. Broken 2-episode hub: every portal is gated (E1 & E2), softlocking once serverflags=3
+            bsp_2ep_trap = pathlib.Path(td) / 'hub_2ep_trap.bsp'
             _write_synthetic_sp_bsp(
-                bsp_2ep,
+                bsp_2ep_trap,
                 room=(0.0, 0.0, 0.0, 768.0, 512.0, 256.0),
                 world_boxes=wall_two_doors,
                 submodels=[
@@ -399,8 +415,29 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
                     {'classname': 'info_player_start2', 'origin': '288 256 24', 'angle': '0'},
                 ],
             )
-            chk_2ep = vprofile.profile(str(bsp_2ep), mode='sp', map_json=False)['_check']
-            self.assertEqual(chk_2ep['sp_problems'], [], chk_2ep['sp_problems'])
+            chk_2ep_trap = vprofile.profile(str(bsp_2ep_trap), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('E1+E2 runes' in p and 'func_episodegate' in p for p in chk_2ep_trap['sp_problems']), chk_2ep_trap['sp_problems'])
+
+            # 4. Valid 2-episode hub: E1 & E2 gated plus an ungated replay portal stays open at serverflags=3
+            bsp_2ep_ok = pathlib.Path(td) / 'hub_2ep_ok.bsp'
+            _write_synthetic_sp_bsp(
+                bsp_2ep_ok,
+                room=(0.0, 0.0, 0.0, 768.0, 512.0, 256.0),
+                world_boxes=wall_two_doors,
+                submodels=[
+                    {'classname': 'func_episodegate', 'box': (512, 64, 0, 528, 192, 256), 'keys': {'spawnflags': '1'}},
+                    {'classname': 'trigger_changelevel', 'box': (608, 64, 0, 704, 192, 128), 'keys': {'map': 'e1m1'}},
+                    {'classname': 'func_episodegate', 'box': (512, 320, 0, 528, 448, 256), 'keys': {'spawnflags': '2'}},
+                    {'classname': 'trigger_changelevel', 'box': (608, 320, 0, 704, 448, 128), 'keys': {'map': 'e2m1'}},
+                    {'classname': 'trigger_changelevel', 'box': (256, 384, 0, 352, 480, 128), 'keys': {'map': 'bonus'}},
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 24', 'angle': '0'},
+                    {'classname': 'info_player_start2', 'origin': '288 256 24', 'angle': '0'},
+                ],
+            )
+            chk_2ep_ok = vprofile.profile(str(bsp_2ep_ok), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_2ep_ok['sp_problems'], [], chk_2ep_ok['sp_problems'])
 
 
 class TestEpisodeScaffoldingAndValidation(unittest.TestCase):

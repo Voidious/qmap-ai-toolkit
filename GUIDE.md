@@ -1115,14 +1115,17 @@ balance**.
     setting the matching `serverflags` bit on pickup.
   - `episode_gate(rect, z0, z1, episode)` (`func_episodegate`): starts **open/absent** when
     `!(serverflags & bits)` and turns **solid** once that episode's rune is held to seal completed
-    episode portals. Only use `episode_gate` in hubs with **2+ episode portals** — sealing a
-    single-episode hub's sole portal traps returning players at `info_player_start2`.
+    episode portals. Because runes accumulate in `serverflags`, **at least one exit must remain
+    open once every rune the hub gates is held** — either leave an ungated portal (e.g., for replay
+    or a finale) or gate all 4 episodes and open a `func_bossgate` finale at `serverflags == 15`.
+    Sealing every portal in a 1–3 episode hub softlocks returning players once all its runes are
+    collected.
   - `boss_gate(rect, z0, z1)` (`func_bossgate`): starts **solid** and disappears only when **all
     four runes** are held (`(serverflags & 15) == 15` is hardcoded in vanilla QuakeC — do not gate
     a 1-episode finale behind `func_bossgate`). Both `check.py --mode sp` and
     `vprofile.py --check --mode sp` model `func_bossgate` (solid on fresh `serverflags == 0`, open
-    at `serverflags == 15`) and `func_episodegate` (closing per episode bit on return) in SP
-    reachability.
+    at `serverflags == 15`) and `func_episodegate` (single-rune, combined-runes, and 3-rune
+    pre-finale hub return states) in SP reachability.
   - Run `python3 qmap/episode.py check episode.json --source bsp` (or `--source json` before
     compiling) to verify every `trigger_changelevel` target resolves to a built map (or explicit
     `external_maps`), catch orphan/unreachable maps, dead ends (use `terminal_maps` or
@@ -2010,7 +2013,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     triggered.
 40. **Vanilla Quake 1 episode & hub traps (`func_episodegate`, `func_bossgate`, `start.bsp` reset):**
     `func_episodegate` starts **open/absent** and turns solid *after* its episode rune is collected
-    (blocking re-entry), whereas `func_bossgate` starts **solid** and opens only when **all four**
+    (blocking re-entry — never seal every hub portal without leaving an ungated exit or a 4-rune
+    `func_bossgate` finale, because runes accumulate in `serverflags`), whereas `func_bossgate`
+    starts **solid** and opens only when **all four**
     runes are held (`(serverflags & 15) == 15` is hardcoded in vanilla QuakeC — never gate a
     1-episode finale behind `func_bossgate`). Returning to `maps/start.bsp` **with at least one rune
     (`serverflags != 0`)** triggers `DecodeLevelParms()` → `SetNewParms()`, resetting weapons, ammo,
