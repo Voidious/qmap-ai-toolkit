@@ -971,11 +971,14 @@ clearance, and secret-alcove blind-pocket exemptions.
   - **Pattern B — Teleport monster closet:** Place monsters in an isolated room outside player
     reach inside targeted `teleporter(..., targetname='...')` brushes (`teleport_use` activates for
     a `0.2 s` pulse with `force_retouch = 2`, warping stationary monsters straight into the arena —
-    ideal for repopulating a hub on the return trip). **Never warp two monsters to the same
-    destination at the same instant** or the second will telefrag the first: give each monster its
-    own `teleporter()` pad + destination or stagger them via `trigger_relay(..., delay=0.8)`. Note
-    that isolated teleport closets intentionally appear in `check.py`'s `unreached floor cells`
-    count (expected, like pillar tops; `vprofile.py --mode sp` ignores unreachable sealed rooms).
+    ideal for repopulating a hub on the return trip). **Give each monster its own `teleporter()`
+    pad and its own destination:** a single pulse teleports every monster touching the same pad,
+    and a teleported monster does not acquire an enemy or move off its destination until it sees
+    the player, so staggering two arrivals onto one destination can still telefrag the first
+    monster (use `trigger_relay(..., delay=...)` only as optional wave pacing on top of separate
+    pads and destinations). Note that isolated teleport closets intentionally appear in
+    `check.py`'s `unreached floor cells` count (expected, like pillar tops; `vprofile.py --mode
+    sp` ignores unreachable sealed rooms).
 * **Locks, switches, lifts & secrets:**
   - **Key-locked doors:** `door(..., key='silver'|'gold', wait=-1)` cannot also set `targetname=`,
     `button=`, or `health > 0` (in QuakeC, `door_use`/`door_killed` bypasses key checks; `door()`
@@ -1868,13 +1871,15 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     monster-closet doorways `>= 96–128u` wide and closets `>= 128×128×128`, and verify with
     `check.py --mode sp` and `vprofile.py --check --mode sp` (which trace real compiled `m['h'][2]`
     clipnodes).
-38. **Teleport monster closets telefrag if two monsters share one destination at the same instant:**
+38. **Teleport monster closets need one pad and one destination per monster to avoid telefragging:**
     in vanilla QuakeC, a targeted `trigger_teleport` activates for a `0.2 s` pulse (`force_retouch
-    = 2`), warping stationary monsters out immediately. If two monsters sit inside the same
-    `trigger_teleport` (or two pads target the same `info_teleport_destination` on the same
-    instant), the second monster telefrags the first. Give each monster its own `teleporter()` pad
-    + destination or stagger activations with `trigger_relay(..., delay=0.8)`. Sealed teleport
-    closets also appear in `check.py`'s `unreached floor cells` count by design.
+    = 2`), warping every stationary monster touching that pad immediately — and a teleported
+    monster does not get an enemy or walk off its destination until it sees the player. Sharing a
+    pad warps both on one pulse, and even a delayed arrival (`trigger_relay(..., delay=...)`) onto
+    a shared destination can still telefrag a monster still standing there. Give each monster its
+    own `teleporter()` pad + `info_teleport_destination` (using `trigger_relay` only for optional
+    wave pacing on top). Sealed teleport closets also appear in `check.py`'s `unreached floor
+    cells` count by design.
 39. **Vanilla QuakeC SP entity flag traps (locked doors, secret doors, zombie ambush, targeted plats):**
     a key-locked `func_door` (`key='silver'|'gold'`) must not also have `targetname`, `button`, or
     `health > 0` (`door_use`/`door_killed` bypasses key checks); an untargeted `func_door_secret`
