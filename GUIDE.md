@@ -966,11 +966,11 @@ clearance, and secret-alcove blind-pocket exemptions.
     hull-2 monsters) closed by a fast `door(..., targetname='...', wait=-1, speed=200..300)` fired
     by `key(..., target=...)`, `button()`, or `trigger_once()`. Vanilla Quake has no sound-based
     waking: monsters wake on direct sight (`visible()` + range/facing, with nearby gunfire lifting
-    only the facing test) or by seeing another monster that just woke (`sight_entity`). A closed
-    closet door already blocks `visible()`; `ambush=True` disables the `sight_entity` relay so
-    monsters wait for direct player line-of-sight instead of chain-waking from each other once
-    exposed. Put a small health or ammo box inside the closet so exploring it feels rewarding and
-    opened closets never trip `BLIND POCKETS`.
+    only the facing test), by seeing another monster that just woke (`sight_entity`), or on taking
+    damage (`T_Damage`). A closed closet door already blocks `visible()`; `ambush=True` disables
+    the `sight_entity` relay so monsters wait for direct player line-of-sight (or damage) instead
+    of chain-waking from each other once exposed. Put a small health or ammo box inside the closet
+    so exploring it feels rewarding and opened closets never trip `BLIND POCKETS`.
   - **Pattern B — Teleport monster closet:** Place monsters in an isolated room outside player
     reach inside targeted `teleporter(..., targetname='...')` brushes (`teleport_use` activates for
     a `0.2 s` pulse with `force_retouch = 2`, warping stationary monsters straight into the arena —
