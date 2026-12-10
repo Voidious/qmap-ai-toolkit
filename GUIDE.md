@@ -1036,11 +1036,11 @@ clearance, and secret-alcove blind-pocket exemptions.
     mistakes per encounter wing (on a compact 15–22 monster map, ~150–250 ordinary HP + 2–3 armors
     on the main path, with `YA`/`MH` upgrades tucked into secrets).
 * **SP lighting & visual telegraphing:**
-  - Vanilla Quake 1 SP engines default to darker gamma (`~0.9–1.0`, `r_fullbright 0`) than
-    competitive QuakeWorld (`ezQuake` `--gamma 0.5 --contrast 1.2`) and load companion `.lit`
-    colored lightmaps automatically. Competitive-bright `FLOOR_MINLIGHT = 30` washes out SP mood;
-    drop `FLOOR_MINLIGHT` to **`14–20`** (e.g., `16`) and confirm in `views.py` that `floor min
-    lm05` stays readable with `lm<4 = 0.0%` while `lm range` stays high (`> 100`).
+  - Render SP previews with `render.py`'s defaults (`--gamma 1 --contrast 1`); the `lm`/floor stats
+    are gamma-independent either way. Competitive multiplayer's bright `FLOOR_MINLIGHT = 30`
+    washes out SP mood; drop `FLOOR_MINLIGHT` to **`14–20`** (e.g., `16`) and confirm in
+    `views.py` that `floor min lm05` stays readable with `lm<4 = 0.0%` while `lm range` stays
+    high (roughly `> 100` as a starting target).
   - **Use lighting and bespoke textures as silent navigation cues:** contrast color temperatures
     across wings (warm amber entry → cool moonlit courtyard → damp teal cistern → molten orange
     furnace → silver-blue sanctum), spotlight key pedestals, switches, locked gates, and the exit
@@ -1584,12 +1584,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   beneath grated bridges, and inside lava-fall recesses so nearby geometry picks up real molten
   underglow. Give deep underwater tunnels subtle cool-tinted fill lights so submerged navigation
   stays legible without washing out the room above.
-* **SP engines (`Ironwail` / `QuakeSpasm` / `vkQuake`) vs. competitive `ezQuake`:** vanilla SP
-  engines default to darker gamma (`~0.9–1.0`, `r_fullbright 0`) and load `.lit` colored lightmaps
-  by default. For SP maps, lower `FLOOR_MINLIGHT` to `14–20` (instead of multiplayer's `30`) so
-  dark stone alcoves keep dramatic Quake 1 contrast while `views.py`'s `floor min lm05` stays clear
-  of `[SHADOW-FLOOR]`, and use warm/cool room transitions and spotlights to guide players toward
-  keys, switches, locked gates, and exits.
+* **SP maps (`Ironwail` / `QuakeSpasm` / `vkQuake`):** render SP previews with `render.py`'s
+  defaults (`--gamma 1 --contrast 1`; the `lm`/floor stats are gamma-independent either way).
+  Lower `FLOOR_MINLIGHT` to `14–20` (instead of multiplayer's `30`) so dark stone alcoves keep
+  dramatic Quake 1 contrast while `views.py`'s `floor min lm05` stays clear of `[SHADOW-FLOOR]`,
+  and use warm/cool room transitions and spotlights to guide players toward keys, switches, locked
+  gates, and exits.
 * **Sky** is a texture on a ceiling; in CTF the **grapple sticks to sky**, so keep sky out of
   reach or accept it as an anchor.
 
