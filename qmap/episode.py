@@ -901,8 +901,11 @@ def package_episode(manifest_path, out_dir, fmt='dir', run_check=True, allow_ext
 # ---------------------------------------------------------------------------
 def _stub_hub_layout(first_map):
     return f"""# Start hub map (start.bsp): skill-selection hall -> hub room -> Episode 1 portal.
-# Returning players with any rune (serverflags != 0) spawn at player_start2() in the hub room,
-# and episode_gate(episode=1) appears solid once Episode 1's sigil is collected.
+# Returning players with any rune (serverflags != 0) spawn at player_start2() in the hub room.
+# A single-episode hub leaves its sole portal open so returning players are never trapped
+# (vanilla QuakeC func_bossgate requires all 4 runes, so there is no 1-rune finale gate).
+# When expanding to 2-4 episodes, add additional portals plus episode_gate(..., episode=N)
+# on each portal and sigil(N, ...) at each episode's final map (and boss_gate(...) if all 4).
 
 # Skill-selection entry hall (west) -> main hub room (east)
 carve((-512, -320, -128, 320), 0, 192, 'entry', sym=False, primary=True)
@@ -925,9 +928,10 @@ coop_spawn(-384, -80, 0, 0)
 coop_spawn(-384, 80, 0, 0)
 coop_spawn(-320, 0, 0, 0)
 
-# Episode 1 portal alcove (east): episode_gate starts open, closes once E1 sigil is held
+# Episode 1 portal alcove (east)
 carve((384, -96, 512, 96), 0, 160, 'portal', sym=False)
-episode_gate((384, -96, 400, 96), 0, 128, episode=1, tex='bk_trim')
+# Multi-episode hubs can seal completed portals once a second episode portal exists:
+# episode_gate((384, -96, 400, 96), 0, 128, episode=1, tex='bk_trim')
 trigger_changelevel((432, -64, 496, 64), 0, 128, {first_map!r})
 
 # Lighting
@@ -937,8 +941,11 @@ lamp(448, 0, 160, 260, sym=False)
 """
 
 
-def _stub_level_layout(map_name, next_map, award_sigil=None):
-    sigil_line = f"sigil({award_sigil}, 128, 0, 0)\n" if award_sigil is not None else ''
+def _stub_level_layout(map_name, next_map, hub_finale=False):
+    sigil_note = (
+        "# When expanding to 2-4 episodes with hub episode_gate()s, award this episode's rune here:\n"
+        "# sigil(1, 128, 0, 0)\n"
+    ) if hub_finale else ''
     return f"""# Single-player episode map: {map_name} -> {next_map}
 carve((-384, -256, 384, 256), 0, 224, 'hall', sym=False, primary=True)
 
@@ -947,7 +954,7 @@ coop_spawn(-256, -64, 0, 0)
 coop_spawn(-256, 64, 0, 0)
 coop_spawn(-192, 0, 0, 0)
 
-{sigil_line}trigger_changelevel((256, -64, 336, 64), 0, 128, {next_map!r})
+{sigil_note}trigger_changelevel((256, -64, 336, 64), 0, 128, {next_map!r})
 
 lamp(-192, 0, 224, 340, sym=False)
 lamp(192, 0, 224, 340, sym=False)
@@ -1064,8 +1071,7 @@ def init_episode(dest_dir, mod, map_names, hub=False, title=None, worldtype=0, s
         else:
             is_last = (idx == len(ordered) - 1)
             next_map = 'start' if is_last else ordered[idx + 1]
-            award_sigil = 1 if (hub and is_last) else None
-            layout_src = _stub_level_layout(mname, next_map, award_sigil=award_sigil)
+            layout_src = _stub_level_layout(mname, next_map, hub_finale=(hub and is_last))
         (mdir / '_layout.py').write_text(layout_src, encoding='utf-8')
         (mdir / '_items.py').write_text(_stub_items(), encoding='utf-8')
         manifest_maps.append({'name': mname, 'dir': mname, 'hub': is_hub_map})
@@ -1147,7 +1153,7 @@ def main(argv=None):
     p_init.add_argument('dir', help='Target directory to create')
     p_init.add_argument('--mod', required=True, help='Lowercase -game <mod> folder name (not id1)')
     p_init.add_argument('--maps', nargs='+', required=True, help='Ordered stable map stems (e.g. ep1m1 ep1m2)')
-    p_init.add_argument('--hub', action='store_true', help='Prepend a start.bsp hub with skill corridors & episode_gate')
+    p_init.add_argument('--hub', action='store_true', help='Prepend a start.bsp hub with skill corridors & player_start2')
     p_init.add_argument('--title', default=None, help='Episode display title')
     p_init.add_argument('--worldtype', type=int, default=0, choices=(0, 1, 2), help='0=medieval, 1=runic, 2=base')
     p_init.add_argument('--shared-wad', action='store_true', help='Configure all maps to share ../episode.wad')

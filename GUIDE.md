@@ -1078,7 +1078,7 @@ balance**.
     python3 qmap/episode.py init my_episode --mod my_episode --maps ep1m1 ep1m2 --hub --worldtype 0
     ```
     This creates an `episode.json` manifest, one `template/`-based directory per map (plus an
-    optional `start/` hub with skill corridors, `player_start2()`, and `episode_gate()`), and a
+    optional `start/` hub with skill corridors and `player_start2()`), and a
     multi-map `build_episode.sh` that compiles each map, runs per-map `check.py --mode sp` and
     `vprofile.py --check --mode sp`, validates the whole episode chain, and stages the mod output.
   - Each map can build its own `<NAME>.wad` or share one episode WAD by setting `WAD = '../episode.wad'`
@@ -1112,10 +1112,14 @@ balance**.
     setting the matching `serverflags` bit on pickup.
   - `episode_gate(rect, z0, z1, episode)` (`func_episodegate`): starts **open/absent** when
     `!(serverflags & bits)` and turns **solid** once that episode's rune is held to seal completed
-    episode portals.
+    episode portals. Only use `episode_gate` in hubs with **2+ episode portals** — sealing a
+    single-episode hub's sole portal traps returning players at `info_player_start2`.
   - `boss_gate(rect, z0, z1)` (`func_bossgate`): starts **solid** and disappears only when **all
     four runes** are held (`(serverflags & 15) == 15` is hardcoded in vanilla QuakeC — do not gate
-    a 1-episode finale behind `func_bossgate`).
+    a 1-episode finale behind `func_bossgate`). Both `check.py --mode sp` and
+    `vprofile.py --check --mode sp` model `func_bossgate` (solid on fresh `serverflags == 0`, open
+    at `serverflags == 15`) and `func_episodegate` (closing per episode bit on return) in SP
+    reachability.
   - Run `python3 qmap/episode.py check episode.json --source bsp` (or `--source json` before
     compiling) to verify every `trigger_changelevel` target resolves to a built map (or explicit
     `external_maps`), catch orphan/unreachable maps, dead ends (use `terminal_maps` or
