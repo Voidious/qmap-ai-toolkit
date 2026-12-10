@@ -1133,9 +1133,12 @@ balance**.
     not carry over, and severely wounded players recover to 50 HP). **Keys** and **powerups** never
     carry over.
   - **When inventory resets to pistol-start (`100 HP`, `25 shells`, Shotgun + Axe, `0 armor`):**
-    (1) entering **`maps/start.bsp`** resets inventory while keeping `serverflags`, (2) dying and
-    respawning without loading a save resets to pistol-start, and (3) players frequently test or
-    replay individual maps directly via `map ep1m2`.
+    (1) entering **`maps/start.bsp` with `serverflags != 0`** (returning after collecting a rune —
+    if you have no runes yet, `DecodeLevelParms()` keeps your carried inventory) calls
+    `SetNewParms()` while keeping `serverflags`, and (2) players start or warp directly to a map
+    via `map ep1m2` (a common way to test or replay individual maps). Note that in vanilla SP,
+    dying and respawning (`restart`) reloads the map with the inventory you **entered** that level
+    with rather than forcing pistol-start.
   - **Design for both continuous carry-over and pistol-start survival:**
     - **Pace new weapon introductions across the episode** (e.g., Map 1 introduces `SSG` + `NG`;
       Map 2 introduces `GL`/`SNG`; Map 3 introduces `RL`/`LG`) while placing early fallback pickups on
@@ -2006,9 +2009,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     `func_episodegate` starts **open/absent** and turns solid *after* its episode rune is collected
     (blocking re-entry), whereas `func_bossgate` starts **solid** and opens only when **all four**
     runes are held (`(serverflags & 15) == 15` is hardcoded in vanilla QuakeC — never gate a
-    1-episode finale behind `func_bossgate`). Returning to `maps/start.bsp` triggers
-    `DecodeLevelParms()` → `SetNewParms()`, resetting weapons, ammo, health, and armor to
-    pistol-start while keeping `serverflags`, and normal `trigger_changelevel` transitions clamp
+    1-episode finale behind `func_bossgate`). Returning to `maps/start.bsp` **with at least one rune
+    (`serverflags != 0`)** triggers `DecodeLevelParms()` → `SetNewParms()`, resetting weapons, ammo,
+    health, and armor to pistol-start while keeping `serverflags` (with `serverflags == 0`,
+    inventory carries over), and normal `trigger_changelevel` transitions clamp
     health to `[50, 100]` (stripping Megahealth overheal) and drop keys/powerups. Always keep
     episode BSP filenames stable (no `_bN` renames) and verify links with `qmap/episode.py check`.
 

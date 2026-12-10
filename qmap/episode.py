@@ -649,7 +649,7 @@ def check_episode(target, source='auto', allow_external=(), maps_dir=None):
         if mons.get('monster_zombie', 0) > 0 and not (weapons & EXPLOSIVE_WEAPONS):
             notes.append(
                 f'pistol-start note: {mname} has {mons["monster_zombie"]} live monster_zombie(s) '
-                f'but places no GL/RL locally (pistol-start / respawn players cannot gib zombies without carry-over or lava)'
+                f'but places no GL/RL locally (pistol-start players via `map {mname}` cannot gib zombies without carry-over or lava)'
             )
         if mons.get('monster_shambler', 0) > 0 and not (weapons & ANTI_SHAMBLER_WEAPONS):
             notes.append(
@@ -660,7 +660,7 @@ def check_episode(target, source='auto', allow_external=(), maps_dir=None):
         if mname != entry_map and heavy_count > 0 and not weapons:
             notes.append(
                 f'pistol-start note: {mname} places no weapons locally despite {heavy_count} heavy monster(s) '
-                f'(players entering via `map {mname}` or respawning after death only have Shotgun + 25 shells)'
+                f'(players entering via `map {mname}` only have Shotgun + 25 shells)'
             )
 
     return {

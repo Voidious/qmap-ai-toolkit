@@ -526,10 +526,11 @@ class TestEpisodeScaffoldingAndValidation(unittest.TestCase):
             self.assertTrue(any('duplicate E1 sigil' in w for w in rep['warnings']))
             self.assertTrue(any('checks E2' in w and 'no map' in w for w in rep['warnings']))
 
-            # Pistol-start notes
+            # Pistol-start notes (should not misstate SP death/respawn as pistol-start)
             self.assertTrue(any('monster_zombie' in n and 'GL/RL' in n for n in rep['notes']))
             self.assertTrue(any('monster_shambler' in n for n in rep['notes']))
             self.assertTrue(any('places no weapons locally' in n for n in rep['notes']))
+            self.assertFalse(any('respawn' in n.lower() for n in rep['notes']))
 
     def test_secret_branch_and_oldone_finale_and_bare_dir_discovery(self):
         with tempfile.TemporaryDirectory() as td:
