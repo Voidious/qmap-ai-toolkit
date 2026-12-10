@@ -1027,14 +1027,16 @@ clearance, and secret-alcove blind-pocket exemptions.
     | Shambler (`monster_shambler`) | 600 | 2 | **50% explosive resist** | | | |
 
   - **Target non-secret nominal damage ratio:** budget placed non-secret ammo (pistol-start 25
-    shells plus non-secret weapon/ammo pickups, **excluding** secret caches and monster drops —
-    usable drops such as Grunt shells and Ogre rockets add roughly `+0.3×–0.7×` cushion on top,
-    while unusable drops such as Enforcer cells without an LG should be ignored) to roughly
-    **`2.5×–3.5×` total monster HP on Normal** and **`1.8×–2.5×` on Hard** (calibrated to classic
-    id1 pistol-start pacing; covers ~55–65% real accuracy, shotgun spread, splash waste, zombie
-    gibs, and Shambler explosive resistance without drowning Hard in surplus). Easy naturally sits
-    higher (`~3.5×–5.0×`) because fewer or weaker monsters are placed with skill spawnflags
-    (vanilla Quake skill never changes an individual monster's HP or damage).
+    shells plus non-secret weapon/ammo pickups whose ammo type has a weapon on the map — ignore
+    unusable placed ammo such as nail boxes with no NG/SNG or cells with no LG, and **exclude**
+    secret caches and monster drops; usable drops such as Grunt shells and Ogre rockets add roughly
+    `+0.3×–0.7×` cushion on top, while unusable drops like Enforcer cells without an LG do not
+    count) to roughly **`2.5×–3.5×` total monster HP on Normal** and **`1.8×–2.5×` on Hard**
+    (calibrated to classic id1 pistol-start pacing; covers ~55–65% real accuracy, shotgun spread,
+    splash waste, zombie gibs, and Shambler explosive resistance without drowning Hard in surplus).
+    Easy naturally sits higher (roughly `~3.5×–5.0×` as a rule of thumb, though classic id1 spreads
+    wider) because fewer or weaker monsters are placed with skill spawnflags (vanilla Quake skill
+    never changes an individual monster's HP or damage).
   - **Health & armor pacing:** supply enough non-secret healing and armor to absorb ~2–3 real
     mistakes per encounter wing (on a compact 15–22 monster map, ~150–250 ordinary HP + 2–3 armors
     on the main path, with `YA`/`MH` upgrades tucked into secrets).
