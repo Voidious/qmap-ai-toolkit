@@ -1082,7 +1082,7 @@ clearance, and secret-alcove blind-pocket exemptions.
   (all 15 vanilla Q1 monsters with `ambush`, `crucified` on zombies, skill flags `256`/`512`/`1024`/`2048`
   or `skills=`, and target/killtarget wiring), `key('silver'|'gold', ...)`, `button` (standalone
   `func_button`), `secret_door` (two-stage `func_door_secret`), key-locked/wired `door()`,
-  `plat(..., targetname=...)`, `teleporter(..., targetname=...)`, and all 7 triggers
+  `plat(..., targetname=...)`, `teleporter(..., targetname=...)`, and 7 trigger primitives
   (`trigger_once`, `trigger_multiple`, `trigger_relay`, `trigger_counter`, `trigger_secret`,
   `trigger_hurt`, `trigger_changelevel`), with automatic `wiring_warnings()` on stderr and JSON.
 * **Themes**: every carved space has a theme. By default, the first carve of a theme sets its main
