@@ -505,11 +505,19 @@ trigger_changelevel((448, -64, 512, 64), 0, 128, 'e1m2', no_intermission=True)
             self.assertEqual(ents['trigger_changelevel'][0][1]['spawnflags'], '1')
             self.assertEqual(len(data['triggers']), 7)
 
-            # plan.py renders SP JSON (player_start, monsters, triggers) cleanly when matplotlib is available
+            # plan.py renders SP JSON (player_start, monsters, triggers, co-located skill-swap items) cleanly
             if importlib.util.find_spec('matplotlib') is not None:
+                plan_data = json.loads((pathlib.Path(td) / 'testmap.json').read_text(encoding='utf-8'))
+                plan_data['items'].extend([
+                    ['item_armor2', 192, -64, 0, 1024, 'YA'],
+                    ['item_armor1', 192, -64, 0, 768, 'GA'],
+                    ['item_key1', -128, 128, 32, 0, 'SKEY'],
+                ])
+                plan_json = pathlib.Path(td) / 'testmap_plan.json'
+                plan_json.write_text(json.dumps(plan_data), encoding='utf-8')
                 png_path = pathlib.Path(td) / 'sp_plan.png'
                 subprocess.run(
-                    [sys.executable, str(TEMPLATE_DIR / 'plan.py'), str(pathlib.Path(td) / 'testmap.json'),
+                    [sys.executable, str(TEMPLATE_DIR / 'plan.py'), str(plan_json),
                      str(png_path), 'SP plan'],
                     check=True, capture_output=True, text=True,
                 )

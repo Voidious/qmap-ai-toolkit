@@ -12,7 +12,9 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
+from matplotlib import patheffects as pe  # noqa: E402
 from matplotlib.colors import BoundaryNorm, ListedColormap  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
 d = json.load(open(sys.argv[1]))
@@ -58,7 +60,7 @@ axes = np.atleast_1d(axes)
 fig.patch.set_facecolor('#1d1f21')
 ext = [XMIN, XMIN + W, YMIN, YMIN + H]
 STY = {'w': ('#ff4d4d', 'D'), 'a': ('#ffe14d', 's'), 'h': ('#5ee36b', 'P'), 'q': ('#c77dff', '*'),
-       'k': ('#ffd166', 'p'), 'm': ('#cfcfcf', '.')}
+       'k': ('#00e5ff', 'p'), 'm': ('#cfcfcf', '.')}
 panels = [(axes[0], low, f'LOWER: floors below {SPLIT}' if two else 'PLAN')] + ([(axes[1], up, f'UPPER: floors at {SPLIT} and above')] if two else [])
 for k, (ax, grid, name) in enumerate(panels):
     upper = k == 1
@@ -114,13 +116,14 @@ for k, (ax, grid, name) in enumerate(panels):
         if (tz0 >= SPLIT) != upper and two:
             continue
         cls_t = trig.get('classname', '')
-        ec = '#ff9f1c' if cls_t == 'trigger_changelevel' else ('#c77dff' if cls_t == 'trigger_secret' else '#ff6b6b' if cls_t == 'trigger_hurt' else '#8ce99a')
+        ec = '#ff2e93' if cls_t == 'trigger_changelevel' else ('#c77dff' if cls_t == 'trigger_secret' else '#ff6b6b' if cls_t == 'trigger_hurt' else '#8ce99a')
         ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1], fc=ec, ec=ec, alpha=0.22, lw=1.2, ls='--', zorder=5))
     for mon in d.get('monsters', []):
         mx, my, mz = mon['x'], mon['y'], mon['z']
         if (mz >= SPLIT) == upper or not two:
             mk = '^' if mon.get('hull', 1) >= 2 else 'v'
             ax.plot(mx, my, mk, ms=8 if mon.get('hull', 1) >= 2 else 6, mfc='#ff7a00', mec='black', mew=0.8, zorder=8)
+    label_slots = {}
     for cls, x, y, z, flags, lab in d['items']:
         if (z >= SPLIT) != upper:
             continue
@@ -130,7 +133,12 @@ for k, (ax, grid, name) in enumerate(panels):
         c, mk = STY[kind]
         ax.plot(x, y, mk, ms=9 if kind != 'm' else 7, mfc=c, mec='black', mew=0.8, zorder=8)
         if kind != 'm' or lab != 'h':
-            ax.text(x + 22, y + 14, lab, color=c, fontsize=8, weight='bold', zorder=9)
+            slot_key = (round(x / 16), round(y / 16))
+            slot = label_slots.get(slot_key, 0)
+            label_slots[slot_key] = slot + 1
+            ax.annotate(lab, xy=(x, y), xytext=(6, 4 - 10 * slot), textcoords='offset points',
+                        color=c, fontsize=8, weight='bold', zorder=9,
+                        path_effects=[pe.withStroke(linewidth=1.8, foreground='#111')])
     for rt in d.get('race_routes', []):
         rnodes = rt.get('nodes') or []
         for idx_n, pt in enumerate(rnodes):
@@ -162,12 +170,27 @@ main = sorted(h for h in heights if cnt[h] >= 0.03 * sum(cnt.values()))[:10]
 legend = [Patch(color=cmap(idx[h]), label=f'floor {h}') for h in main]
 is_sp = (d.get('mode') == 'sp' or d.get('player_start') is not None
          or bool(d.get('monsters')) or bool(d.get('coop_spawns')))
+def _mk(color, marker, label, ms=7):
+    return Line2D([], [], marker=marker, ls='None', mfc=color, mec='black', mew=0.8, ms=ms, label=label)
+
+
+def _zone(color, label):
+    return Patch(fc=color + '44', ec=color, ls='--', lw=1.2, label=label)
+
+
 if is_sp:
-    legend += [Patch(color='#2ecc71', label='player start'), Patch(color='#74c0fc', label='co-op start'),
-               Patch(color='#ff7a00', label='monster (▲h2 / ▼h1)'), Patch(color='#ffd166', label='key'),
-               Patch(color='#ff9f1c', label='exit'), Patch(color='#c77dff', label='secret / powerup'),
-               Patch(color='#ff4d4d', label='weapon'), Patch(color='#ffe14d', label='armour'),
-               Patch(color='#5ee36b', label='Mega'), Patch(color='#cfcfcf', label='ammo / health')]
+    brush_trigs = {t.get('classname', '') for t in d.get('triggers', []) if 'rect' in t}
+    legend += [_mk('#2ecc71', '*', 'player start', 9), _mk('#74c0fc', 'o', 'co-op start', 6),
+               _mk('#ff7a00', '^', 'monster (▲h2 / ▼h1)', 7), _mk('#00e5ff', 'p', 'key', 8),
+               _zone('#ff2e93', 'exit'), _zone('#c77dff', 'secret / powerup')]
+    if brush_trigs - {'trigger_changelevel', 'trigger_secret', 'trigger_hurt'}:
+        legend.append(_zone('#8ce99a', 'trigger'))
+    if 'trigger_hurt' in brush_trigs:
+        legend.append(_zone('#ff6b6b', 'hurt'))
+    if d.get('teleports'):
+        legend.append(Patch(fc='#39f', ec='white', lw=1.0, label='teleport'))
+    legend += [_mk('#ff4d4d', 'D', 'weapon', 7), _mk('#ffe14d', 's', 'armour', 7),
+               _mk('#5ee36b', 'P', 'Mega', 7), _mk('#cfcfcf', '.', 'ammo / health', 8)]
 else:
     legend += [Patch(color='white', label='spawn (arrow = facing)'), Patch(color='#5090ff', label='team start'),
                Patch(color='#ff4d4d', label='weapon'), Patch(color='#ffe14d', label='armour / flag'),
@@ -176,5 +199,5 @@ else:
 fig.legend(handles=legend, loc='lower center', ncol=min(8, len(legend)), fontsize=8, facecolor='#2a2c2e',
            labelcolor='white', edgecolor='#555')
 fig.suptitle(title, color='white', fontsize=14)
-plt.tight_layout(rect=(0, 0.06, 1, 0.96))
+plt.tight_layout(rect=(0, 0.08 if is_sp else 0.06, 1, 0.96))
 plt.savefig(out, facecolor=fig.get_facecolor(), dpi=90)
