@@ -1034,7 +1034,7 @@ clearance, and secret-alcove blind-pocket exemptions.
     count) to roughly **`2.5×–3.5×` total monster HP on Normal** and **`1.8×–2.5×` on Hard**
     (calibrated to classic id1 pistol-start pacing; covers ~55–65% real accuracy, shotgun spread,
     splash waste, zombie gibs, and Shambler explosive resistance without drowning Hard in surplus).
-    Easy naturally sits higher (roughly `~3.5×–5.0×` as a rule of thumb, though classic id1 spreads
+    Easy naturally sits higher (roughly `3.5×–5.0×` as a rule of thumb, though classic id1 spreads
     wider) because fewer or weaker monsters are placed with skill spawnflags (vanilla Quake skill
     never changes an individual monster's HP or damage).
   - **Health & armor pacing:** supply enough non-secret healing and armor to absorb ~2–3 real
