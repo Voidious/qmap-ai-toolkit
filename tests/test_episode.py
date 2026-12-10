@@ -630,6 +630,20 @@ class TestEpisodePackagingAndPak(unittest.TestCase):
             names = [e['name'] for e in episode.read_pak(pak_file)]
             self.assertEqual(names, ['maps/start.bsp', 'maps/start.lit', 'maps/ep1m1.bsp', 'README.txt'])
 
+            # Switching formats in the same --out cleans stale counterpart files so pak0.pak cannot shadow loose maps
+            shared_out = root / 'dist_shared'
+            episode.package_episode(mpath, shared_out, fmt='pak')
+            self.assertTrue((shared_out / 'demo_ep' / 'pak0.pak').is_file())
+            res_to_dir = episode.package_episode(mpath, shared_out, fmt='dir')
+            self.assertEqual(res_to_dir['cleaned'], ['pak0.pak'])
+            self.assertFalse((shared_out / 'demo_ep' / 'pak0.pak').exists())
+            self.assertTrue((shared_out / 'demo_ep' / 'maps' / 'start.bsp').is_file())
+            self.assertTrue((shared_out / 'demo_ep' / 'maps' / 'start.lit').is_file())
+            res_to_pak = episode.package_episode(mpath, shared_out, fmt='pak')
+            self.assertEqual(sorted(res_to_pak['cleaned']), ['maps/ep1m1.bsp', 'maps/start.bsp', 'maps/start.lit'])
+            self.assertTrue((shared_out / 'demo_ep' / 'pak0.pak').is_file())
+            self.assertFalse((shared_out / 'demo_ep' / 'maps').exists())
+
             # CLI smoke check: check, package, inspect-pak
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):

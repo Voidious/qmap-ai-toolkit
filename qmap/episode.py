@@ -873,12 +873,31 @@ def package_episode(manifest_path, out_dir, fmt='dir', run_check=True, allow_ext
     mod_dir = pathlib.Path(out_dir) / mod
     mod_dir.mkdir(parents=True, exist_ok=True)
     pak_path = None
+    cleaned = []
     if fmt == 'dir':
+        # Quake 1 COM_AddGameDirectory puts pakN.pak ahead of loose <mod>/ files in the
+        # search path, so remove any stale pak0.pak that would shadow fresh loose maps.
+        stale_pak = mod_dir / 'pak0.pak'
+        if stale_pak.is_file():
+            stale_pak.unlink()
+            cleaned.append('pak0.pak')
         for arc_name, src_p in assets:
             dst_p = mod_dir / arc_name
             dst_p.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_p, dst_p)
     else:
+        # Remove loose maps/*.bsp|.lit (and empty maps/) so formats are never mixed in <mod>/.
+        loose_maps = mod_dir / 'maps'
+        if loose_maps.is_dir():
+            for f in sorted(loose_maps.iterdir()):
+                if f.is_file() and f.suffix.lower() in ('.bsp', '.lit'):
+                    f.unlink()
+                    cleaned.append(f'maps/{f.name}')
+            try:
+                if not any(loose_maps.iterdir()):
+                    loose_maps.rmdir()
+            except OSError:
+                pass
         pak_path = mod_dir / 'pak0.pak'
         write_pak(pak_path, assets)
 
@@ -891,6 +910,7 @@ def package_episode(manifest_path, out_dir, fmt='dir', run_check=True, allow_ext
         'mod_dir': str(mod_dir),
         'pak_path': str(pak_path) if pak_path else None,
         'files': [arc for arc, _ in assets],
+        'cleaned': cleaned,
         'launch_cmd': launch_cmd,
         'report': report,
     }
@@ -1132,6 +1152,8 @@ def _cmd_package(args):
         run_check=not args.no_check, allow_external=allow_ext, maps_dir=args.maps_dir,
     )
     print(f"packaged {len(res['files'])} file(s) -> {res['pak_path'] or res['mod_dir']}")
+    if res['cleaned']:
+        print(f"cleaned stale counterpart file(s): {', '.join(res['cleaned'])}")
     print(f"launch: {res['launch_cmd']}")
     return 0
 

@@ -1089,11 +1089,14 @@ balance**.
     ```bash
     python3 qmap/episode.py package episode.json --out dist --format dir
     ```
-  - Or pack a standard Quake 1 `PACK` archive (`dist/<mod>/pak0.pak`, never mixing loose `maps/` and
-    `pak0.pak` in the same `<mod>/` folder so loose files don't shadow the PAK):
+  - Or pack a standard Quake 1 `PACK` archive (`dist/<mod>/pak0.pak`):
     ```bash
     python3 qmap/episode.py package episode.json --out dist --format pak
     ```
+    In Quake 1 (`COM_AddGameDirectory`), `pakN.pak` archives take precedence over loose files in
+    `<mod>/maps/`, so a stale `pak0.pak` will shadow freshly built loose `.bsp`s. `episode.py
+    package` avoids mixed outputs automatically — staging `dir` removes any existing `<mod>/pak0.pak`,
+    and staging `pak` removes loose `<mod>/maps/*.bsp|.lit`.
   - Copy `<mod>/` next to `id1/` and launch in `Ironwail` / `QuakeSpasm` / `vkQuake`:
     - With a `start.bsp` hub: `ironwail -game <mod>` (New Game automatically loads `start.bsp`).
     - Hubless linear chain: `ironwail -game <mod> +map ep1m1`. (Avoid dropping a bare custom
