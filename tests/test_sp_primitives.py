@@ -514,6 +514,7 @@ trigger_changelevel((448, -64, 512, 64), 0, 128, 'e1m2', no_intermission=True)
                     ['item_armor2', 200, 0, 0, 1024, 'YA'],
                     ['item_armor1', 216, 0, 0, 768, 'GA'],
                     ['item_key1', -128, 128, 32, 0, 'SKEY'],
+                    ['item_artifact_super_damage', 64, 128, 0, 0, 'Q'],
                 ])
                 plan_json = pathlib.Path(td) / 'testmap_plan.json'
                 plan_json.write_text(json.dumps(plan_data), encoding='utf-8')

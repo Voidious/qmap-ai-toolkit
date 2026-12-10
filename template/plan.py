@@ -187,7 +187,7 @@ if is_sp:
     brush_trigs = {t.get('classname', '') for t in d.get('triggers', []) if 'rect' in t}
     legend += [_mk('#2ecc71', '*', 'player start', 9), _mk('#74c0fc', 'o', 'co-op start', 6),
                _mk('#ff7a00', '^', 'monster (▲h2 / ▼h1)', 7), _mk('#00e5ff', 'p', 'key', 8),
-               _zone('#ff2e93', 'exit'), _zone('#c77dff', 'secret / powerup')]
+               _zone('#ff2e93', 'exit'), _zone('#c77dff', 'secret')]
     if brush_trigs - {'trigger_changelevel', 'trigger_secret', 'trigger_hurt'}:
         legend.append(_zone('#8ce99a', 'trigger'))
     if 'trigger_hurt' in brush_trigs:
@@ -195,7 +195,8 @@ if is_sp:
     if d.get('teleports'):
         legend.append(Patch(fc='#39f', ec='white', lw=1.0, label='teleport'))
     legend += [_mk('#ff4d4d', 'D', 'weapon', 7), _mk('#ffe14d', 's', 'armour', 7),
-               _mk('#5ee36b', 'P', 'Mega', 7), _mk('#cfcfcf', '.', 'ammo / health', 8)]
+               _mk('#5ee36b', 'P', 'Mega', 7), _mk('#c77dff', '*', 'powerup', 9),
+               _mk('#cfcfcf', '.', 'ammo / health', 8)]
 else:
     legend += [Patch(color='white', label='spawn (arrow = facing)'), Patch(color='#5090ff', label='team start'),
                Patch(color='#ff4d4d', label='weapon'), Patch(color='#ffe14d', label='armour / flag'),
