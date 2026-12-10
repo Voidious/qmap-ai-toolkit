@@ -928,10 +928,13 @@ clearance, and secret-alcove blind-pocket exemptions.
   - Place one explicit `player_start(x, y, z, angle)` (`info_player_start`) and 3 nearby
     `coop_spawn()` spots (`info_player_coop`, spaced `>= 48u` apart) so the level also supports
     4-player co-op cleanly.
-  - Keep small-to-medium SP maps inside **BSP29 (`±4096`)** for universal vanilla/limit-removing
-    engine support; pass `BSP2=1 bash build.sh` (`qbsp -bsp2`) when a larger or more detailed SP
-    map exceeds BSP29 clipnode/face limits (`Ironwail`, `QuakeSpasm`, and `vkQuake` all load BSP2
-    natively, as do `vprofile.py`, `render.py`, and `texcheck.py`).
+  - Keep small-to-medium SP maps inside **`±4096` coordinates** (the vanilla Quake protocol 15
+    coordinate limit — coordinates beyond `±4096` require an extended protocol such as
+    `sv_protocol 999` in `Ironwail`/`QuakeSpasm`) and within **BSP29** limits for universal
+    vanilla/limit-removing engine support. Pass `BSP2=1 bash build.sh` (`qbsp -bsp2`) when a
+    larger or more detailed SP map exceeds BSP29 clipnode/face limits (`-bsp2` lifts geometry/hull
+    index limits, not the protocol-15 coordinate cap; `Ironwail`, `QuakeSpasm`, and `vkQuake` all
+    load BSP2 natively, as do `vprofile.py`, `render.py`, and `texcheck.py`).
 * **Spatial pacing, visual teases & looping interconnect:**
   - **Avoid linear corridor-box-corridor chains.** Classic Episode 1 maps (`e1m1`–`e1m3`) stay
     memorable through **hub-and-loop geometry**: tease the locked Silver/Gold gate or an upper
