@@ -123,7 +123,7 @@ for k, (ax, grid, name) in enumerate(panels):
         if (mz >= SPLIT) == upper or not two:
             mk = '^' if mon.get('hull', 1) >= 2 else 'v'
             ax.plot(mx, my, mk, ms=8 if mon.get('hull', 1) >= 2 else 6, mfc='#ff7a00', mec='black', mew=0.8, zorder=8)
-    label_slots = {}
+    labeled = []
     for cls, x, y, z, flags, lab in d['items']:
         if (z >= SPLIT) != upper:
             continue
@@ -133,12 +133,17 @@ for k, (ax, grid, name) in enumerate(panels):
         c, mk = STY[kind]
         ax.plot(x, y, mk, ms=9 if kind != 'm' else 7, mfc=c, mec='black', mew=0.8, zorder=8)
         if kind != 'm' or lab != 'h':
-            slot_key = (round(x / 16), round(y / 16))
-            slot = label_slots.get(slot_key, 0)
-            label_slots[slot_key] = slot + 1
-            ax.annotate(lab, xy=(x, y), xytext=(6, 4 - 10 * slot), textcoords='offset points',
-                        color=c, fontsize=8, weight='bold', zorder=9,
-                        path_effects=[pe.withStroke(linewidth=1.8, foreground='#111')])
+            labeled.append((x, y, c, lab))
+    placed_labels = []
+    for x, y, c, lab in sorted(labeled, key=lambda it: (-it[1], it[0])):
+        used = {s for px, py, s in placed_labels if math.hypot(x - px, y - py) <= 24}
+        slot = 0
+        while slot in used:
+            slot += 1
+        placed_labels.append((x, y, slot))
+        ax.annotate(lab, xy=(x, y), xytext=(6, 4 - 10 * slot), textcoords='offset points',
+                    color=c, fontsize=8, weight='bold', zorder=9,
+                    path_effects=[pe.withStroke(linewidth=1.8, foreground='#111')])
     for rt in d.get('race_routes', []):
         rnodes = rt.get('nodes') or []
         for idx_n, pt in enumerate(rnodes):
