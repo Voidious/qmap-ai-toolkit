@@ -961,10 +961,13 @@ clearance, and secret-alcove blind-pocket exemptions.
 * **Monster closets & ambush scripting (two vanilla Quake 1 patterns):**
   - **Pattern A — Door-reveal closet:** Carve a sealed room behind a wall (`>= 128×128×128` for
     hull-2 monsters) closed by a fast `door(..., targetname='...', wait=-1, speed=200..300)` fired
-    by `key(..., target=...)`, `button()`, or `trigger_once()`. Set `ambush=True` on monsters
-    inside if they should stay silent until the door opens (default `ambush=False` wakes on
-    gunfire through connected sound channels). Put a small health or ammo box inside the closet so
-    exploring it feels rewarding and opened closets never trip `BLIND POCKETS`.
+    by `key(..., target=...)`, `button()`, or `trigger_once()`. Vanilla Quake has no sound-based
+    waking: monsters wake on direct sight (`visible()` + range/facing, with nearby gunfire lifting
+    only the facing test) or by seeing another monster that just woke (`sight_entity`). A closed
+    closet door already blocks `visible()`; `ambush=True` disables the `sight_entity` relay so
+    monsters wait for direct player line-of-sight instead of chain-waking from each other once
+    exposed. Put a small health or ammo box inside the closet so exploring it feels rewarding and
+    opened closets never trip `BLIND POCKETS`.
   - **Pattern B — Teleport monster closet:** Place monsters in an isolated room outside player
     reach inside targeted `teleporter(..., targetname='...')` brushes (`teleport_use` activates for
     a `0.2 s` pulse with `force_retouch = 2`, warping stationary monsters straight into the arena —
