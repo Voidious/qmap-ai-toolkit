@@ -1027,7 +1027,8 @@ clearance, and secret-alcove blind-pocket exemptions.
     ignoring unusable drops such as Enforcer cells if the map has no LG) to roughly **`1.8×–2.5×`
     total monster HP on Normal and Hard** (covers ~55–65% real accuracy, shotgun spread, splash
     waste, zombie gibs, and Shambler explosive resistance without drowning the player in surplus).
-    Easy naturally sits higher (`~3.0×–4.5×`) as monster HP scales down.
+    Easy naturally sits higher (`~3.0×–4.5×`) because fewer or weaker monsters are placed with
+    skill spawnflags (vanilla Quake skill never changes an individual monster's HP or damage).
   - **Health & armor pacing:** supply enough non-secret healing and armor to absorb ~2–3 real
     mistakes per encounter wing (on a compact 15–22 monster map, ~150–250 ordinary HP + 2–3 armors
     on the main path, with `YA`/`MH` upgrades tucked into secrets).
