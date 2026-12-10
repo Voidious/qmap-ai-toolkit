@@ -3730,6 +3730,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             elif any(c in jump for c in pc):
                 iprob.append(f'perch {r} @{pz}: reachable with a plain jump (not hook-only)')
         for a, b in itertools.combinations(items, 2):
+            if mode == 'sp':
+                sa, sb = int(a[4] or 0), int(b[4] or 0)
+                sma = (0 if (sa & 256) else 1) | (0 if (sa & 512) else 2) | (0 if (sa & 1024) else 4)
+                smb = (0 if (sb & 256) else 1) | (0 if (sb & 512) else 2) | (0 if (sb & 1024) else 4)
+                if not (sma & smb):
+                    continue
             if a[3] == b[3] and math.dist(a[1:3], b[1:3]) < 48:
                 iprob.append(f'items overlap: {a[5]} {a[1:4]} / {b[5]} {b[1:4]}')
         for it in items:

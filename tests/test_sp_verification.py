@@ -3032,5 +3032,42 @@ monster('monster_ogre', 256, 0, 0, ambush=True)
             self.assertEqual(classes_b, {'func_wall', 'path_corner'})
 
 
+class TestCheckSpItemSkillSwaps(unittest.TestCase):
+    def test_disjoint_skill_item_swap_allowed_but_shared_skill_overlap_flagged(self):
+        layout = """
+carve((-256, -128, 256, 128), 0, 160, 'blue', sym=False)
+player_start(-192, 0, 0)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        disjoint_items = """
+item('item_armor2', 0, 0, 0, sym=False, skills=('easy', 'normal'))
+item('item_armor1', 0, 0, 0, sym=False, skills=('hard',))
+"""
+        shared_items = """
+item('item_armor2', 0, 0, 0, sym=False, skills=('easy', 'normal'))
+item('item_armor1', 0, 0, 0, sym=False, skills=('normal', 'hard'))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            ns_ok = _load_sp_template(mode='sp', layout_src=layout, items_src=disjoint_items)
+            _, _, d_ok = _build_and_dump(ns_ok, tmp, 'sp_swap_ok')
+            res_ok = check.check_map(d_ok, mode='sp', quiet=True)
+            self.assertEqual(res_ok['item_problems'], [])
+
+            ns_bad = _load_sp_template(mode='sp', layout_src=layout, items_src=shared_items)
+            _, _, d_bad = _build_and_dump(ns_bad, tmp, 'sp_swap_bad')
+            res_bad = check.check_map(d_bad, mode='sp', quiet=True)
+            self.assertTrue(
+                any('items overlap' in p for p in res_bad['item_problems']),
+                f'expected items overlap on shared skill, got {res_bad["item_problems"]}',
+            )
+
+            # In arena mode, QuakeWorld DM ignores SP skill flags so co-located items still flag
+            res_arena = check.check_map(d_ok, mode='arena', quiet=True)
+            self.assertTrue(
+                any('items overlap' in p for p in res_arena['item_problems']),
+                f'expected arena overlap warning, got {res_arena["item_problems"]}',
+            )
+
+
 if __name__ == '__main__':
     unittest.main()
