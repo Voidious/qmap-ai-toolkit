@@ -945,10 +945,10 @@ clearance, and secret-alcove blind-pocket exemptions.
   - **Vary encounter beats & match geometry to monsters:** alternate tight skirmishes, vertical
     exploration, ambush spikes, puzzle breathers, and a climax arena. Design arenas around
     specific monster mechanics:
-    - **Hull-2 monsters (`64×64×88`: Ogre, Fiend, Shambler, Vore; Dog is `64×64×64`)** need wide
-      doorways (`>= 96–128u`), roomy closets (`>= 128×128×128`), and `>= 96u` ceiling headroom on
-      ledges or under barrel vaults/gables (`z_spring - ledge_z >= 96`) so they don't spawn
-      `allsolid` or wedge in doors.
+    - **Hull-2 monsters (`64×64×88`: Ogre, Fiend, Shambler, Vore; Dog has a `64×64×64` bbox, but
+      clips as hull 2 `64×64×88` like the others)** need wide doorways (`>= 96–128u`), roomy
+      closets (`>= 128×128×128`), and `>= 96u` ceiling headroom on ledges or under barrel
+      vaults/gables (`z_spring - ledge_z >= 96`) so they don't spawn `allsolid` or wedge in doors.
     - **Shamblers** fire hitscan lightning: always provide sturdy columns or masonry piers for
       line-of-sight cover, and remember they take **50% damage from explosives** (supply SNG/LG/SSG
       before a Shambler fight, not just rockets).
@@ -1004,7 +1004,7 @@ clearance, and secret-alcove blind-pocket exemptions.
     | Monster | HP | Hull | Drop / Note | Weapon / Pickup | Qty | Nominal dmg / unit |
     |---|---:|---|---|---|---:|---:|
     | Grunt (`monster_army`) | 30 | 1 | drops 5 shells | Start (Shotgun) | 25 shells | ~24–28 / shell |
-    | Rottweiler (`monster_dog`) | 25 | 2 | `64×64×64` | `weapon_supershotgun` | +5 shells | 28 / shell (56/shot) |
+    | Rottweiler (`monster_dog`) | 25 | 2 | `64×64×64` bbox (clips as hull 2) | `weapon_supershotgun` | +5 shells | 28 / shell (56/shot) |
     | Rotfish (`monster_fish`) | 25 | 1 | must be in `*water*` | `weapon_nailgun` / `SNG` | +30 nails | 9 / nail |
     | Zombie (`monster_zombie`) | 60 | 1 | needs explosive gib | `weapon_grenadelauncher` / `RL` | +5 rockets | ~100–120 / rocket |
     | Knight (`monster_knight`) | 75 | 1 | melee rush | `weapon_lightning` | +15 cells | 30 / cell |
@@ -1858,7 +1858,7 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     arch crown so it cannot straddle a doorway, low wall, or open corner). `check.py`
     (`check_mechanics()`) verifies `tele_recess()` enclosure walls and `tele_gate()` backing walls on
     every build.
-37. **Hull-2 monsters (`64×64×88`: Ogre, Fiend, Shambler, Vore; Dog `64×64×64`) need `>= 96u` headroom and wider doorways/closets:**
+37. **Hull-2 monsters (`64×64×88`: Ogre, Fiend, Shambler, Vore; Dog has a `64×64×64` bbox, but clips as hull 2 like the others) need `>= 96u` headroom and wider doorways/closets:**
     a ledge or closet that clears a `32×32×56` player can still trap a hull-2 monster `allsolid`
     under a low barrel vault (`z_spring - ledge_z < 96`) or wedge it in a `64u` doorway. Keep
     headroom `>= 96u` above every hull-2 monster floor (including under vaulted/gabled eaves), make
