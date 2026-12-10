@@ -1499,7 +1499,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **Size textures to the object**, **anchor them to the object** on both axes: boxes and columns
   from their own corner and top (a column built from several brushes uses the whole column's
   corner); plates and medallions from their own rect (`inlay`, `stand`); wall stone from the
-  room's common course origin (`ZONE_FLOOR + 32`), above and below strips.
+  room's common course origin (`ZONE_FLOOR + 32`), above and below strips. When carving sunken
+  trenches or lift pits inside a room, reuse the parent room's `primary=True` theme (or align
+  `ZONE_FLOOR % 128`) so `texcheck.py` doesn't report wall-course mismatches between sub-themes
+  sharing a stone texture.
   **Floor patterns: centre them on the room** (`FLOOR_OFFSET`) — a pattern starting at one
   wall leaves a stray band along the other, and a pattern cut across a platform reads as an
   error; give platforms their own fitted texture.
@@ -1893,9 +1896,7 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     is always shootable while a targeted one ignores gunfire unless `yes_shoot=True` (flag `16`);
     `monster_zombie` uses bit `1` for `crucified=True` and bit `2` for `ambush=True` (handled by
     `monster()`); and `func_plat` with a `targetname` starts **raised and disabled** until
-    triggered. Also, when carving sunken trenches or lift pits inside a room, reuse the parent
-    room's `primary=True` theme (or align `ZONE_FLOOR % 128`) so `texcheck.py` doesn't report
-    wall-course mismatches between sub-themes sharing a stone texture.
+    triggered.
 
 ---
 
