@@ -89,7 +89,7 @@ MONSTER_SPECS = {
     'monster_oldone':      (2, 32, 88, 280, 'boss'),
 }
 SP_SKILL_BITS = (('easy', 256), ('normal', 512), ('hard', 1024))
-SP_NO_USE_CLASSES = frozenset({'trigger_hurt', 'trigger_changelevel'})
+SP_NO_USE_CLASSES = frozenset({'trigger_hurt', 'trigger_changelevel', 'trigger_setskill'})
 
 
 def _seg_aabb_intersects(p0, p1, bmin, bmax):
@@ -1312,7 +1312,7 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512, extra_poi_nodes=
 
     for e in B.ents:
         cl = e.get('classname', '')
-        if cl in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
+        if cl in ('info_player_deathmatch', 'info_player_start', 'info_player_start2', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
             o = origin(e)
             mark_near(o[0], o[1], o[2] - 24)
         elif cl.startswith(('item_', 'weapon_')):
@@ -2152,7 +2152,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     # spawns
     spn = []
     for e in B.ents:
-        if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
+        if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_start2', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
             o = origin(e)
             n = node_near(o[0], o[1], o[2])
             if n is not None:
@@ -2901,7 +2901,7 @@ def _check_monsters_solid(B, roots, roots2, roots0):
     # Monster-vs-start overlaps
     for e in B.ents:
         scl = e.get('classname', '')
-        if scl not in ('info_player_start', 'info_player_coop'):
+        if scl not in ('info_player_start', 'info_player_start2', 'info_player_coop'):
             continue
         so = origin(e)
         sx, sy, sz = float(so[0]), float(so[1]), float(so[2]) - 24.0
@@ -3556,7 +3556,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     for n in range(N):
         for m in fwd[n]:
             rev[m].append(n)
-    spawn_ents = [e for e in B.ents if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop')]
+    spawn_ents = [e for e in B.ents if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_start2', 'info_player_team1', 'info_player_team2', 'info_player_coop')]
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
     items_clipped, items_notes = _check_items_solid(B, roots, roots0)
@@ -3794,6 +3794,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     elif mode == 'sp':
         chk['sp_wiring_warnings'] = _check_bsp_sp_wiring(B)
         start_ents = [e for e in B.ents if e.get('classname') == 'info_player_start']
+        start2_ents = [e for e in B.ents if e.get('classname') == 'info_player_start2']
         coop_ents = [e for e in B.ents if e.get('classname') == 'info_player_coop']
 
         N_static = N
@@ -4055,6 +4056,18 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             else:
                 coop_nodes.append((cidx, tuple(int(round(v)) for v in co), cn))
                 extra_poi_nodes.add(cn)
+
+        start2_nodes = []
+        for s2idx, s2e in enumerate(start2_ents):
+            s2o = origin(s2e)
+            s2n = _sp_node_near(s2o[0], s2o[1], s2o[2])
+            if s2n is None:
+                chk['sp_problems'].append(
+                    f'info_player_start2 #{s2idx} at ({s2o[0]:g}, {s2o[1]:g}, {s2o[2]:g}) is not standing on walkable floor'
+                )
+            else:
+                start2_nodes.append((s2idx, tuple(int(round(v)) for v in s2o), s2n))
+                extra_poi_nodes.add(s2n)
 
         def _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0):
             bx0, by0, bz0, bx1, by1, bz1 = box
@@ -4322,6 +4335,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 ecells = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0)
                 extra_poi_nodes.update(ecells)
                 exit_triggers.append((eidx, box, sf, ecells))
+            elif cl == 'trigger_setskill':
+                box = _bsp_submodel_box(e)
+                if box is None:
+                    continue
+                scells = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0)
+                extra_poi_nodes.update(scells)
             elif cl in ('trigger_once', 'trigger_multiple', 'trigger_secret'):
                 box = _bsp_submodel_box(e)
                 if box is None:
@@ -5677,6 +5696,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         chk['sp_problems'].append(f'info_player_coop #{cidx} at {cpt} cannot reach trigger_changelevel')
                 elif not R_sp[cnode]:
                     chk['sp_problems'].append(f'info_player_coop #{cidx} at {cpt} is cut off from info_player_start')
+        if start2_nodes and np.any(R_sp):
+            for s2idx, s2pt, s2node in start2_nodes:
+                if sp_live_goals:
+                    s2reach = _bfs_sp(s2node, primary_sim['graph'])
+                    if not any(s2reach[g] for g in sp_live_goals):
+                        chk['sp_problems'].append(f'info_player_start2 #{s2idx} at {s2pt} cannot reach trigger_changelevel')
+                elif not R_sp[s2node]:
+                    chk['sp_problems'].append(f'info_player_start2 #{s2idx} at {s2pt} is cut off from info_player_start')
 
         if secret_door_boxes and sp_start_node is not None and np.any(R_sp):
             ns_graph = _build_sp_graph(

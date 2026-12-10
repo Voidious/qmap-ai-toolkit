@@ -928,6 +928,10 @@ def check_mechanics(d):
             if not any(stance(horizontal, vertical, floor) for floor in candidates):
                 findings.append(f'{name}: no clear standing activation space in front of button')
             continue
+        if mover['classname'] in ('func_episodegate', 'func_bossgate'):
+            if not clear(bounds, lower, upper):
+                findings.append(f'{name}: gate brush intersects grid/architectural solid or leaves map bounds')
+            continue
         if mover['classname'] in ('func_door', 'func_door_secret'):
             if not clear(bounds, lower, upper):
                 findings.append(f'{name}: closed brush intersects grid/architectural solid or leaves map bounds')
@@ -1285,6 +1289,9 @@ def check_monsters(d, AIR, liq_cols):
     if d.get('player_start') is not None:
         ps = d['player_start']
         starts.append(('player_start', float(ps[0]), float(ps[1]), float(ps[2])))
+    if d.get('player_start2') is not None:
+        ps2 = d['player_start2']
+        starts.append(('player_start2', float(ps2[0]), float(ps2[1]), float(ps2[2])))
     for ci, cs in enumerate(d.get('coop_spawns') or ()):
         starts.append((f'coop_spawn #{ci}', float(cs[0]), float(cs[1]), float(cs[2])))
     for slab, sx, sy, sz in starts:
@@ -2074,6 +2081,37 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             sp_poi_cells.add((ci + di, cj + dj, cz_))
                 sp_poi_cells.add(cnode)
 
+        sp_start2_node = None
+        sp_start2_pt = None
+        if d.get('player_start2') is not None:
+            sx2, sy2, sz2 = d['player_start2'][:3]
+            sp_start2_pt = (sx2, sy2, sz2)
+            ci2, cj2 = int((sx2 - XMIN) // C), int((sy2 - YMIN) // C)
+            ok2, sub2, haz2 = True, False, False
+            for di in (-1, 0):
+                for dj in (-1, 0):
+                    if hazard_at(ci2 + di, cj2 + dj, sz2):
+                        haz2 = True
+                    wt2 = water_nodes.get((ci2 + di, cj2 + dj, sz2))
+                    if wt2 is not None and wt2 > sz2 + 24:
+                        sub2 = True
+                    if (ci2 + di, cj2 + dj, sz2) not in sp_init_nodes:
+                        ok2 = False
+            if not ok2:
+                reason = ' (in lava/slime)' if haz2 else ''
+                sp_problems.append(f'player_start2 at {sx2},{sy2},{sz2} lacks floor/clearance{reason}')
+            elif sub2:
+                sp_problems.append(f'player_start2 at {sx2},{sy2},{sz2} is submerged in water')
+            sp_start2_node = _resolve_sp_point_node(sx2, sy2, sz2, sp_init_nodes)
+            if sp_start2_node is None:
+                sp_problems.append(f'player_start2 at {sx2},{sy2},{sz2} is not on a walkable floor cell')
+            else:
+                for di in (-1, 0):
+                    for dj in (-1, 0):
+                        if (ci2 + di, cj2 + dj, sz2) in sp_init_nodes:
+                            sp_poi_cells.add((ci2 + di, cj2 + dj, sz2))
+                sp_poi_cells.add(sp_start2_node)
+
         # Build walk/step/jump/drop adjacency for all door-top nodes (door<->static & door<->door)
         door_adj = {}
         for u_ in all_door_nodes:
@@ -2224,6 +2262,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 tlabel = f'{tcls} #{tidx} at ({trr[0]:g},{trr[1]:g})..({trr[2]:g},{trr[3]:g})'
                 if tcls == 'trigger_changelevel':
                     exit_triggers.append((tidx, trr, tz0, tz1, tsf, tcells, tlabel))
+                    sp_poi_cells.update(tcells)
+                elif tcls == 'trigger_setskill':
                     sp_poi_cells.update(tcells)
                 elif tcls == 'trigger_secret':
                     if float(tkeys.get('delay', 0) or 0) > 0:
@@ -3593,7 +3633,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         sp_active_neigh = primary_sim['neigh'] if primary_sim is not None else neighbours
         sp_live_goals = set(primary_sim['exit_reached']) if primary_sim is not None else set()
 
-        # Co-op spawns should also reach the exit / main progression
+        # Co-op spawns and hub return start (player_start2) should also reach the exit / main progression
         if sp_coop_nodes and r0:
             for cidx, cpt, cnode in sp_coop_nodes:
                 if sp_live_goals:
@@ -3602,6 +3642,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         sp_problems.append(f'coop_spawn #{cidx} at {cpt} cannot reach trigger_changelevel')
                 elif cnode not in r0:
                     sp_problems.append(f'coop_spawn #{cidx} at {cpt} is cut off from player_start')
+        if sp_start2_node is not None and r0:
+            if sp_live_goals:
+                s2reach = _bfs_multi([sp_start2_node], sp_active_neigh, step=40, valid_nodes=all_sp_nodes)
+                if not (set(s2reach.keys()) & sp_live_goals):
+                    sp_problems.append(f'player_start2 at {sp_start2_pt} cannot reach trigger_changelevel')
+            elif sp_start2_node not in r0:
+                sp_problems.append(f'player_start2 at {sp_start2_pt} is cut off from player_start')
 
         # Secret-door alcove exemption for blind pockets: any cell in r0 that becomes unreachable
         # when all func_door_secret brushes are closed is inside a secret alcove.
@@ -4204,7 +4251,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             out('NOT SIMULATED: runtime movers are absent from this static reachability graph; test activation, waiting and riding in-client')
         else:
             unmodeled = sorted({m.get('classname', '') for m in d['movers']
-                                if m.get('classname', '') not in ('func_door', 'func_door_secret', 'func_plat', 'func_button')})
+                                if m.get('classname', '') not in ('func_door', 'func_door_secret', 'func_plat', 'func_button', 'func_episodegate', 'func_bossgate')})
             if unmodeled:
                 out(f"NOT SIMULATED: {', '.join(unmodeled)} mover(s) are absent from SP reachability; test activation and riding in-client")
 

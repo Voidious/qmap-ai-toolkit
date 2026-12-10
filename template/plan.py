@@ -103,6 +103,13 @@ for k, (ax, grid, name) in enumerate(panels):
         ax.annotate('', xy=(px + 75 * math.cos(a), py + 75 * math.sin(a)), xytext=(px, py),
                     arrowprops=dict(arrowstyle='-|>', color='#2ecc71', lw=1.8), zorder=8)
         ax.plot(px, py, '*', ms=11, mfc='#2ecc71', mec='black', mew=1.0, zorder=9)
+    pstart2 = d.get('player_start2')
+    if pstart2 and ((pstart2[2] >= SPLIT) == upper or not two):
+        px2, py2, pz2, pang2 = pstart2[:4]
+        a2 = math.radians(pang2)
+        ax.annotate('', xy=(px2 + 75 * math.cos(a2), py2 + 75 * math.sin(a2)), xytext=(px2, py2),
+                    arrowprops=dict(arrowstyle='-|>', color='#ffd43b', lw=1.6), zorder=8)
+        ax.plot(px2, py2, '*', ms=11, mfc='#ffd43b', mec='black', mew=1.0, zorder=9)
     for x, y, z, ang in d.get('coop_spawns', []):
         if (z >= SPLIT) == upper or not two:
             a = math.radians(ang)
@@ -116,7 +123,8 @@ for k, (ax, grid, name) in enumerate(panels):
         if (tz0 >= SPLIT) != upper and two:
             continue
         cls_t = trig.get('classname', '')
-        ec = '#ff2e93' if cls_t == 'trigger_changelevel' else ('#c77dff' if cls_t == 'trigger_secret' else '#ff6b6b' if cls_t == 'trigger_hurt' else '#8ce99a')
+        ec = ('#ff2e93' if cls_t == 'trigger_changelevel' else '#c77dff' if cls_t == 'trigger_secret'
+              else '#ff6b6b' if cls_t == 'trigger_hurt' else '#ffd43b' if cls_t == 'trigger_setskill' else '#8ce99a')
         ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1], fc=ec, ec=ec, alpha=0.22, lw=1.2, ls='--', zorder=5))
     for mon in d.get('monsters', []):
         mx, my, mz = mon['x'], mon['y'], mon['z']
@@ -174,6 +182,7 @@ cnt = {h: int(np.sum(low == h) + np.sum(up == h)) for h in heights}
 main = sorted(h for h in heights if cnt[h] >= 0.03 * sum(cnt.values()))[:10]
 legend = [Patch(color=cmap(idx[h]), label=f'floor {h}') for h in main]
 is_sp = (d.get('mode') == 'sp' or d.get('player_start') is not None
+         or d.get('player_start2') is not None
          or bool(d.get('monsters')) or bool(d.get('coop_spawns')))
 def _mk(color, marker, label, ms=7):
     return Line2D([], [], marker=marker, ls='None', mfc=color, mec='black', mew=0.8, ms=ms, label=label)
@@ -185,10 +194,15 @@ def _zone(color, label):
 
 if is_sp:
     brush_trigs = {t.get('classname', '') for t in d.get('triggers', []) if 'rect' in t}
-    legend += [_mk('#2ecc71', '*', 'player start', 9), _mk('#74c0fc', 'o', 'co-op start', 6),
-               _mk('#ff7a00', '^', 'monster (▲h2 / ▼h1)', 7), _mk('#00e5ff', 'p', 'key', 8),
+    legend += [_mk('#2ecc71', '*', 'player start', 9)]
+    if d.get('player_start2') is not None:
+        legend.append(_mk('#ffd43b', '*', 'hub return', 9))
+    legend += [_mk('#74c0fc', 'o', 'co-op start', 6),
+               _mk('#ff7a00', '^', 'monster (▲h2 / ▼h1)', 7), _mk('#00e5ff', 'p', 'key / sigil', 8),
                _zone('#ff2e93', 'exit'), _zone('#c77dff', 'secret')]
-    if brush_trigs - {'trigger_changelevel', 'trigger_secret', 'trigger_hurt'}:
+    if 'trigger_setskill' in brush_trigs:
+        legend.append(_zone('#ffd43b', 'skill'))
+    if brush_trigs - {'trigger_changelevel', 'trigger_secret', 'trigger_hurt', 'trigger_setskill'}:
         legend.append(_zone('#8ce99a', 'trigger'))
     if 'trigger_hurt' in brush_trigs:
         legend.append(_zone('#ff6b6b', 'hurt'))

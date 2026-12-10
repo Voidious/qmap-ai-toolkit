@@ -1,0 +1,507 @@
+"""Self-contained unit & regression tests for Quake 1 SP episodes & hub support:
+- template/ hub & episode primitives:
+  - player_start2() (info_player_start2), sigil() (item_sigil), trigger_setskill(),
+    episode_gate() (func_episodegate), boss_gate() (func_bossgate), optional WAD override
+  - wiring_warnings() for trigger_setskill (no .use handler), plan.py hub rendering,
+    and collide_cmp.py runtime inventory
+- qmap/check.py --mode sp & numba-gated qmap/vprofile.py --check --mode sp:
+  - info_player_start2 placement/reachability/monster-overlap checks, trigger_setskill
+    blind-pocket exemption, and func_episodegate/func_bossgate mechanics clearance
+- qmap/episode.py:
+  - init scaffolding (linear & --hub & --shared-wad) producing check-clean SP maps
+  - chain & hub validation across JSON, synthetic BSP29/BSP2, and bare maps directories
+  - broken trigger_changelevel targets, .bsp suffix, self-loops, orphan maps, dead ends,
+    terminal_maps & monster_oldone finales, external_maps allowlist, non-hub cycles
+  - hub checks: trigger_setskill messages/core skills, info_player_start2 warning,
+    item_sigil / func_episodegate / func_bossgate consistency, duplicate sigils
+  - cross-map carry-over vs. pistol-start fallback notes
+  - Quake 1 PACK (.pak) binary writer/reader and -game <mod>/maps/ + pak0.pak packaging
+
+Run from the repository root:
+    python3 -m unittest discover -s tests -v
+"""
+import contextlib
+import importlib.util
+import io
+import json
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+QMAP_DIR = REPO_ROOT / 'qmap'
+TEMPLATE_DIR = REPO_ROOT / 'template'
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
+for _d in (str(QMAP_DIR), str(TESTS_DIR)):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+import check  # noqa: E402
+import collide_cmp  # noqa: E402
+import episode  # noqa: E402
+from test_primitives import _build_and_dump  # noqa: E402
+from test_sp_primitives import _entities_by_class, _load_sp_template, _parse_map_clean  # noqa: E402
+from test_sp_verification import _write_synthetic_sp_bsp  # noqa: E402
+
+HAS_NUMBA = importlib.util.find_spec('numba') is not None
+if HAS_NUMBA:
+    import vprofile  # noqa: E402
+
+
+def _make_minimal_bsp(path, ent_text, *, magic=b'\x1d\x00\x00\x00'):
+    """Write a minimal valid BSP29/BSP2/BSP2rmq header + LUMP_ENTITIES for episode.py tests."""
+    ent_bytes = ent_text.encode('latin1') + b'\x00'
+    header_size = 4 + 15 * 8
+    lumps = [(header_size, len(ent_bytes))] + [(0, 0)] * 14
+    buf = bytearray(magic)
+    for ofs, length in lumps:
+        buf.extend(struct.pack('<II', ofs, length))
+    buf.extend(ent_bytes)
+    pathlib.Path(path).write_bytes(buf)
+
+
+def _ent_str(ents):
+    blocks = []
+    for e in ents:
+        lines = ['{']
+        for k, v in e.items():
+            lines.append(f'"{k}" "{v}"')
+        lines.append('}')
+        blocks.append('\n'.join(lines))
+    return '\n'.join(blocks) + '\n'
+
+
+class TestHubAndEpisodePrimitives(unittest.TestCase):
+    def test_player_start2_sigil_setskill_gates_and_wad_override(self):
+        layout = """
+WAD = '../episode.wad'
+carve((-512, -320, 512, 320), 0, 224, 'hub', sym=False, primary=True)
+player_start(-384, 0, 0, 0)
+player_start2(0, 0, 0, 90)
+trigger_setskill((-256, -240, -192, -144), 0, 128, 'easy')
+trigger_setskill((-256, -48, -192, 48), 0, 128, 1)
+trigger_setskill((-256, 144, -192, 240), 0, 128, 'hard')
+trigger_setskill((-128, 144, -64, 240), 0, 128, 'nightmare')
+episode_gate((256, -96, 272, 96), 0, 128, episode=1, tex='bk_trim')
+episode_gate((256, 128, 272, 224), 0, 128, episode=('e2', 3), tex='bk_trim')
+boss_gate((256, -224, 272, -128), 0, 128, tex='bk_trim')
+sigil(1, -64, -128, 0)
+sigil('e4', -64, 128, 0, target='after_sigil')
+trigger_relay(0, 128, 64, targetname='after_sigil', message='Rune collected!')
+trigger_changelevel((352, -64, 432, 64), 0, 128, 'ep1m1')
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns = _load_sp_template(layout_src=layout)
+            mp, jp, data = _build_and_dump(ns, td)
+            self.assertEqual(data['wiring_warnings'], [])
+            self.assertEqual(check.check_mechanics(data), [])
+            _, warns, _ = _parse_map_clean(mp)
+            self.assertEqual(warns, [])
+
+            ents = _entities_by_class(mp)
+            self.assertEqual(ents['worldspawn'][0][1]['wad'], '../episode.wad')
+            self.assertEqual(ents['info_player_start2'][0][1]['origin'], '0 0 24')
+            self.assertEqual(ents['info_player_start2'][0][1]['angle'], '90')
+            self.assertEqual(data['player_start2'], [0, 0, 0, 90])
+
+            ss_msgs = sorted(kv['message'] for _, kv in ents['trigger_setskill'])
+            self.assertEqual(ss_msgs, ['0', '1', '2', '3'])
+
+            ep_sfs = sorted(int(kv['spawnflags']) for _, kv in ents['func_episodegate'])
+            self.assertEqual(ep_sfs, [1, 2 | 4])
+            self.assertEqual(len(ents['func_bossgate']), 1)
+            self.assertNotIn('spawnflags', ents['func_bossgate'][0][1])
+
+            sigils = sorted((int(kv['spawnflags']), kv['origin']) for _, kv in ents['item_sigil'])
+            self.assertEqual(sigils, [(1, '-64 -128 32'), (8, '-64 128 32')])
+
+            # collide_cmp runtime inventory tracks hub entities
+            rt = collide_cmp.runtime_entities(mp)
+            rt_classes = {rec[0] for rec in rt}
+            self.assertTrue({'func_episodegate', 'func_bossgate', 'trigger_setskill', 'item_sigil'} <= rt_classes)
+
+            # check.py --mode sp passes cleanly with hub entities
+            res = check.check_map(data, quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [])
+            self.assertEqual(res['monster_problems'], [])
+
+            # plan.py renders hub entities (player_start2, trigger_setskill, item_sigil) cleanly
+            if importlib.util.find_spec('matplotlib') is not None:
+                png = pathlib.Path(td) / 'hub_plan.png'
+                subprocess.run(
+                    [sys.executable, str(TEMPLATE_DIR / 'plan.py'), str(jp), str(png), 'Start Hub'],
+                    check=True, capture_output=True, text=True,
+                )
+                self.assertTrue(png.is_file() and png.stat().st_size > 0)
+
+    def test_hub_primitive_validation_guards(self):
+        ns = _load_sp_template(layout_src="carve((-256,-256,256,256),0,256,'r',sym=False)")
+        ns['player_start2'](0, 0, 0, 0)
+        with self.assertRaises(ValueError):
+            ns['player_start2'](64, 0, 0, 0)  # duplicate
+        with self.assertRaises(ValueError):
+            ns['sigil'](5, 0, 0, 0)
+        with self.assertRaises(ValueError):
+            ns['sigil'](True, 0, 0, 0)
+        with self.assertRaises(ValueError):
+            ns['sigil'](1, 0, 0, 0, spawnflags=2)
+        with self.assertRaises(ValueError):
+            ns['trigger_setskill']((-64, -64, 64, 64), 0, 128, 4)
+        with self.assertRaises(ValueError):
+            ns['trigger_setskill']((-64, -64, 64, 64), 0, 128, True)
+        with self.assertRaises(TypeError):
+            ns['trigger_setskill']((-64, -64, 64, 64), 0, 128, 1, target='x')
+        with self.assertRaises(ValueError):
+            ns['episode_gate']((0, -32, 16, 32), 0, 128, episode=0)
+        with self.assertRaises(ValueError):
+            ns['episode_gate']((0, -32, 16, 32), 0, 128, episode=1, spawnflags=2)
+        with self.assertRaises(ValueError):
+            ns['boss_gate']((0, -32, 16, 32), 0, 128, spawnflags=1)
+
+    def test_trigger_setskill_wiring_no_use_and_killtarget_allowed(self):
+        layout = """
+carve((-256, -256, 256, 256), 0, 256, 'r', sym=False)
+trigger_setskill((-128, -64, -64, 64), 0, 128, 'hard', targetname='bad_use')
+trigger_once((-192, -64, -128, 64), 0, 128, target='bad_use')
+trigger_setskill((64, -64, 128, 64), 0, 128, 'easy', targetname='ok_kill')
+trigger_once((0, -64, 64, 64), 0, 128, killtarget='ok_kill')
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns = _load_sp_template(layout_src=layout)
+            with contextlib.redirect_stderr(io.StringIO()):
+                _, _, data = _build_and_dump(ns, td)
+            self.assertEqual(len(data['wiring_warnings']), 1)
+            self.assertIn('bad_use', data['wiring_warnings'][0])
+            self.assertIn('.use handler', data['wiring_warnings'][0])
+
+
+class TestHubVerification(unittest.TestCase):
+    def test_check_sp_flags_trapped_start2_and_solid_gate(self):
+        layout = """
+carve((-384, -192, 192, 192), 0, 192, 'main', sym=False, primary=True)
+carve((320, -128, 512, 128), 0, 192, 'isolated', sym=False)
+player_start(-256, 0, 0, 0)
+player_start2(416, 0, 0, 180)
+episode_gate((-384, 176, -320, 224), 0, 128, episode=1, tex='bk_trim')
+trigger_changelevel((64, -64, 128, 64), 0, 128, 'ep1m1')
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns = _load_sp_template(layout_src=layout)
+            _, _, data = _build_and_dump(ns, td)
+            res = check.check_map(data, quiet=True, mode='sp')
+            self.assertTrue(any('player_start2' in p and 'cannot reach trigger_changelevel' in p for p in res['sp_problems']))
+            mech = check.check_mechanics(data)
+            self.assertTrue(any('func_episodegate' in m and 'gate brush' in m for m in mech))
+
+    def test_check_sp_skill_alcove_not_blind_pocket_and_start2_monster_overlap(self):
+        layout = """
+carve((-384, -256, 384, 256), 0, 192, 'hub', sym=False, primary=True)
+carve((-128, 256, 128, 512), 0, 192, 'skill_alcove', sym=False)
+player_start(-256, 0, 0, 0)
+player_start2(0, 0, 0, 0)
+trigger_setskill((-64, 416, 64, 496), 0, 128, 'nightmare')
+monster('monster_knight', 0, 0, 0)
+trigger_changelevel((256, -64, 336, 64), 0, 128, 'ep1m1')
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns = _load_sp_template(layout_src=layout)
+            _, _, data = _build_and_dump(ns, td)
+            res = check.check_map(data, quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [])
+            self.assertTrue(any('overlaps player_start2' in p for p in res['monster_problems']))
+
+    @unittest.skipUnless(HAS_NUMBA, 'numba not installed')
+    def test_vprofile_sp_validates_start2_and_trigger_setskill(self):
+        with tempfile.TemporaryDirectory() as td:
+            bsp_ok = pathlib.Path(td) / 'hub_ok.bsp'
+            _write_synthetic_sp_bsp(
+                bsp_ok,
+                room=(0.0, 0.0, 0.0, 768.0, 512.0, 256.0),
+                submodels=[
+                    {'classname': 'trigger_setskill', 'box': (128, 384, 0, 256, 480, 128), 'keys': {'message': '2'}},
+                    {'classname': 'func_episodegate', 'box': (512, 192, 0, 528, 320, 128), 'keys': {'spawnflags': '1'}},
+                    {'classname': 'trigger_changelevel', 'box': (608, 192, 0, 704, 320, 128), 'keys': {'map': 'ep1m1'}},
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 24', 'angle': '0'},
+                    {'classname': 'info_player_start2', 'origin': '288 256 24', 'angle': '0'},
+                ],
+            )
+            res = vprofile.profile(str(bsp_ok), mode='sp', map_json=False)
+            chk = res['_check']
+            self.assertEqual(chk['sp_problems'], [])
+            self.assertEqual(chk['sp_wiring_warnings'], [])
+
+            # Trapped info_player_start2 behind a solid partition wall is caught
+            bsp_bad = pathlib.Path(td) / 'hub_bad.bsp'
+            _write_synthetic_sp_bsp(
+                bsp_bad,
+                room=(0.0, 0.0, 0.0, 768.0, 512.0, 256.0),
+                world_boxes=[(384.0, 0.0, 0.0, 416.0, 512.0, 256.0)],
+                submodels=[
+                    {'classname': 'trigger_changelevel', 'box': (224, 192, 0, 320, 320, 128), 'keys': {'map': 'ep1m1'}},
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 24', 'angle': '0'},
+                    {'classname': 'info_player_start2', 'origin': '576 256 24', 'angle': '180'},
+                ],
+            )
+            res2 = vprofile.profile(str(bsp_bad), mode='sp', map_json=False)
+            chk2 = res2['_check']
+            self.assertTrue(any('info_player_start2' in p and 'cannot reach trigger_changelevel' in p for p in chk2['sp_problems']))
+
+
+class TestEpisodeScaffoldingAndValidation(unittest.TestCase):
+    def _run_gen(self, map_dir):
+        parts = ['_core.py', '_layout.py', '_itemh.py', '_items.py', '_out.py']
+        gen = map_dir / 'gen_map.py'
+        gen.write_text(''.join((map_dir / p).read_text(encoding='utf-8') for p in parts), encoding='utf-8')
+        subprocess.run([sys.executable, str(gen), str(map_dir)], check=True, capture_output=True, text=True)
+
+    def test_init_hub_episode_builds_and_validates_cleanly(self):
+        with tempfile.TemporaryDirectory() as td:
+            ep_dir = pathlib.Path(td) / 'my_ep'
+            mp = episode.init_episode(ep_dir, mod='my_ep', map_names=['ep1m1', 'ep1m2'], hub=True, worldtype=0)
+            self.assertTrue(mp.is_file())
+            self.assertTrue((ep_dir / 'build_episode.sh').is_file())
+
+            for m in ('start', 'ep1m1', 'ep1m2'):
+                mdir = ep_dir / m
+                self._run_gen(mdir)
+                data = json.loads((mdir / f'{m}.json').read_text(encoding='utf-8'))
+                res = check.check_map(data, quiet=True, mode='sp')
+                self.assertEqual(res['sp_problems'], [], f'{m} sp_problems: {res["sp_problems"]}')
+                self.assertEqual(check.check_mechanics(data), [], f'{m} mechanics')
+                self.assertEqual(data['wiring_warnings'], [], f'{m} wiring')
+
+            rep = episode.check_episode(mp, source='json')
+            self.assertEqual(rep['problems'], [])
+            self.assertEqual(rep['warnings'], [])
+            self.assertEqual(rep['reachable'], ['start', 'ep1m1', 'ep1m2'])
+            self.assertEqual(rep['unreachable'], [])
+
+    def test_init_linear_shared_wad_episode(self):
+        with tempfile.TemporaryDirectory() as td:
+            ep_dir = pathlib.Path(td) / 'lin_ep'
+            mp = episode.init_episode(ep_dir, mod='lin_ep', map_names=['m1', 'm2'], hub=False, shared_wad=True)
+            for m in ('m1', 'm2'):
+                mdir = ep_dir / m
+                self._run_gen(mdir)
+                ents = _entities_by_class(mdir / f'{m}.map')
+                self.assertEqual(ents['worldspawn'][0][1]['wad'], '../episode.wad')
+            rep = episode.check_episode(mp, source='json')
+            self.assertEqual(rep['problems'], [])
+            self.assertEqual(rep['warnings'], [])
+            self.assertIn(('m2', 'start', True), rep['edges'])
+
+    def test_chain_and_hub_error_and_warning_detection_on_bsp29_and_bsp2(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            # Build a 4-map BSP set (mixing BSP29 and BSP2) with deliberate faults
+            _make_minimal_bsp(
+                root / 'start.bsp',
+                _ent_str([
+                    {'classname': 'worldspawn', 'message': 'Hub'},
+                    {'classname': 'info_player_start', 'origin': '0 0 24'},
+                    {'classname': 'trigger_setskill', 'message': '0'},
+                    {'classname': 'trigger_setskill', 'message': '9'},  # invalid skill message
+                    {'classname': 'func_episodegate', 'spawnflags': '1'},
+                    {'classname': 'func_episodegate', 'spawnflags': '2'},  # E2 never awarded
+                    {'classname': 'func_episodegate', 'spawnflags': '0'},  # 0 bits = problem
+                    {'classname': 'func_bossgate', 'spawnflags': '1'},     # warns on bits + <4 sigils
+                    {'classname': 'trigger_changelevel', 'map': 'ep1m1'},
+                ]),
+                magic=b'\x1d\x00\x00\x00',
+            )
+            _make_minimal_bsp(
+                root / 'ep1m1.bsp',
+                _ent_str([
+                    {'classname': 'worldspawn', 'message': 'Map 1'},
+                    {'classname': 'info_player_start', 'origin': '0 0 24'},
+                    {'classname': 'item_sigil', 'spawnflags': '1', 'origin': '64 0 32'},
+                    {'classname': 'trigger_changelevel', 'map': 'ep1m2'},
+                    {'classname': 'trigger_changelevel', 'map': 'missing_map'},  # broken link
+                    {'classname': 'trigger_changelevel', 'map': 'ep1m2.bsp'},    # .bsp suffix
+                ]),
+                magic=b'BSP2',
+            )
+            _make_minimal_bsp(
+                root / 'ep1m2.bsp',
+                _ent_str([
+                    {'classname': 'worldspawn', 'message': 'Map 2'},
+                    {'classname': 'info_player_start', 'origin': '0 0 24'},
+                    {'classname': 'item_sigil', 'spawnflags': '1', 'origin': '64 0 32'},  # duplicate E1
+                    {'classname': 'monster_zombie', 'origin': '128 0 24'},
+                    {'classname': 'monster_shambler', 'origin': '256 0 24'},
+                    {'classname': 'trigger_changelevel', 'map': 'start'},
+                ]),
+                magic=b'2PSB',
+            )
+            _make_minimal_bsp(
+                root / 'orphan.bsp',
+                _ent_str([
+                    {'classname': 'worldspawn', 'message': 'Orphan'},
+                    {'classname': 'info_player_start', 'origin': '0 0 24'},
+                ]),
+            )
+            manifest = {
+                'mod': 'broken_ep',
+                'title': 'Broken Ep',
+                'entry': 'start',
+                'maps': [
+                    {'name': 'start', 'dir': '.', 'hub': True},
+                    {'name': 'ep1m1', 'dir': '.'},
+                    {'name': 'ep1m2', 'dir': '.'},
+                    {'name': 'orphan', 'dir': '.'},
+                ],
+            }
+            mpath = root / 'episode.json'
+            mpath.write_text(json.dumps(manifest), encoding='utf-8')
+            rep = episode.check_episode(mpath, source='bsp')
+
+            # Hard problems
+            self.assertTrue(any('missing_map' in p for p in rep['problems']))
+            self.assertTrue(any('ep1m2.bsp' in p for p in rep['problems']))
+            self.assertTrue(any("unreachable map 'orphan'" in p for p in rep['problems']))
+            self.assertTrue(any("dead-end map 'orphan'" in p for p in rep['problems']))
+            self.assertTrue(any('trigger_setskill' in p and "'9'" in p for p in rep['problems']))
+            self.assertTrue(any('func_episodegate' in p and 'no episode spawnflag' in p for p in rep['problems']))
+
+            # Hub warnings
+            self.assertTrue(any('omits core difficulty' in w for w in rep['warnings']))
+            self.assertTrue(any('no info_player_start2' in w for w in rep['warnings']))
+            self.assertTrue(any('func_bossgate' in w and 'all 4 sigils' in w for w in rep['warnings']))
+            self.assertTrue(any('duplicate E1 sigil' in w for w in rep['warnings']))
+            self.assertTrue(any('checks E2' in w and 'no map' in w for w in rep['warnings']))
+
+            # Pistol-start notes
+            self.assertTrue(any('monster_zombie' in n and 'GL/RL' in n for n in rep['notes']))
+            self.assertTrue(any('monster_shambler' in n for n in rep['notes']))
+            self.assertTrue(any('places no weapons locally' in n for n in rep['notes']))
+
+    def test_secret_branch_and_oldone_finale_and_bare_dir_discovery(self):
+        with tempfile.TemporaryDirectory() as td:
+            maps_dir = pathlib.Path(td) / 'maps'
+            maps_dir.mkdir()
+            _make_minimal_bsp(maps_dir / 'e1m1.bsp', _ent_str([
+                {'classname': 'worldspawn'}, {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'weapon_supershotgun', 'origin': '32 0 8'},
+                {'classname': 'trigger_changelevel', 'map': 'e1m2'},
+                {'classname': 'trigger_changelevel', 'map': 'e1m9'},
+            ]))
+            _make_minimal_bsp(maps_dir / 'e1m9.bsp', _ent_str([
+                {'classname': 'worldspawn'}, {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'trigger_changelevel', 'map': 'e1m2'},
+            ]))
+            _make_minimal_bsp(maps_dir / 'e1m2.bsp', _ent_str([
+                {'classname': 'worldspawn'}, {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'monster_oldone', 'origin': '128 0 24'},
+            ]))
+            rep = episode.check_episode(maps_dir, source='bsp')
+            self.assertEqual(rep['problems'], [])
+            self.assertEqual(rep['warnings'], [])
+            self.assertEqual(set(rep['reachable']), {'e1m1', 'e1m9', 'e1m2'})
+
+
+class TestEpisodePackagingAndPak(unittest.TestCase):
+    def test_pak_roundtrip_and_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            pak = pathlib.Path(td) / 'pak0.pak'
+            payloads = [
+                ('maps/start.bsp', b'BSPDATA_START_12345'),
+                ('maps/start.lit', b'QLIT\x01\x00\x00\x00\xff\x80\x40'),
+                ('maps/ep1m1.bsp', b'BSPDATA_EP1M1_67890'),
+            ]
+            entries = episode.write_pak(pak, payloads)
+            self.assertEqual(len(entries), 3)
+            raw = pak.read_bytes()
+            self.assertEqual(raw[:4], b'PACK')
+            read_back = episode.read_pak(pak)
+            self.assertEqual([e['name'] for e in read_back], [p[0] for p in payloads])
+            for name, expected in payloads:
+                self.assertEqual(episode.read_pak_member(pak, name), expected)
+
+            # Security & Quake format guards
+            with self.assertRaises(ValueError):
+                episode.write_pak(pak, [('../escape.bsp', b'x')])
+            with self.assertRaises(ValueError):
+                episode.write_pak(pak, [('maps/' + 'a' * 55 + '.bsp', b'x')])
+            with self.assertRaises(ValueError):
+                episode.write_pak(pak, [('maps/E1M1.bsp', b'a'), ('maps/e1m1.bsp', b'b')])
+
+    def test_package_dir_and_pak_and_refuses_broken_chain(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            for m in ('start', 'ep1m1'):
+                (root / m).mkdir()
+            _make_minimal_bsp(root / 'start' / 'start.bsp', _ent_str([
+                {'classname': 'worldspawn'}, {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'info_player_start2', 'origin': '64 0 24'},
+                {'classname': 'trigger_setskill', 'message': '0'},
+                {'classname': 'trigger_setskill', 'message': '1'},
+                {'classname': 'trigger_setskill', 'message': '2'},
+                {'classname': 'func_episodegate', 'spawnflags': '1'},
+                {'classname': 'trigger_changelevel', 'map': 'ep1m1'},
+            ]))
+            (root / 'start' / 'start.lit').write_bytes(b'QLIT\x01\x00\x00\x00\x10\x20\x30')
+            _make_minimal_bsp(root / 'ep1m1' / 'ep1m1.bsp', _ent_str([
+                {'classname': 'worldspawn'}, {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'item_sigil', 'spawnflags': '1', 'origin': '32 0 32'},
+                {'classname': 'trigger_changelevel', 'map': 'start'},
+            ]))
+            (root / 'README.txt').write_text('Play with ironwail -game demo_ep\n', encoding='utf-8')
+            mpath = root / 'episode.json'
+            mpath.write_text(json.dumps({
+                'mod': 'demo_ep',
+                'title': 'Demo Episode',
+                'entry': 'start',
+                'maps': [
+                    {'name': 'start', 'dir': 'start', 'hub': True},
+                    {'name': 'ep1m1', 'dir': 'ep1m1'},
+                ],
+                'extra_files': ['README.txt'],
+            }), encoding='utf-8')
+
+            # Loose -game <mod>/maps/ staging
+            res_dir = episode.package_episode(mpath, root / 'dist_dir', fmt='dir')
+            self.assertEqual(res_dir['launch_cmd'], 'ironwail -game demo_ep')
+            self.assertTrue((root / 'dist_dir' / 'demo_ep' / 'maps' / 'start.bsp').is_file())
+            self.assertTrue((root / 'dist_dir' / 'demo_ep' / 'maps' / 'start.lit').is_file())
+            self.assertTrue((root / 'dist_dir' / 'demo_ep' / 'maps' / 'ep1m1.bsp').is_file())
+            self.assertTrue((root / 'dist_dir' / 'demo_ep' / 'README.txt').is_file())
+
+            # Quake 1 pak0.pak staging
+            res_pak = episode.package_episode(mpath, root / 'dist_pak', fmt='pak')
+            pak_file = pathlib.Path(res_pak['pak_path'])
+            self.assertTrue(pak_file.is_file())
+            names = [e['name'] for e in episode.read_pak(pak_file)]
+            self.assertEqual(names, ['maps/start.bsp', 'maps/start.lit', 'maps/ep1m1.bsp', 'README.txt'])
+
+            # CLI smoke check: check, package, inspect-pak
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(episode.main(['check', str(mpath), '--source', 'bsp', '--strict']), 0)
+                self.assertEqual(episode.main(['inspect-pak', str(pak_file)]), 0)
+            self.assertIn('EPISODE CHECK: OK', buf.getvalue())
+            self.assertIn('maps/ep1m1.bsp', buf.getvalue())
+
+            # Refuses to package if a changelevel link is broken
+            _make_minimal_bsp(root / 'ep1m1' / 'ep1m1.bsp', _ent_str([
+                {'classname': 'worldspawn'}, {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'trigger_changelevel', 'map': 'nonexistent'},
+            ]))
+            with self.assertRaises(ValueError):
+                episode.package_episode(mpath, root / 'dist_fail', fmt='dir')
+
+            # Rejects mod == 'id1'
+            bad_m = root / 'bad_id1.json'
+            bad_m.write_text(json.dumps({'mod': 'id1', 'maps': ['start']}), encoding='utf-8')
+            with self.assertRaises(ValueError):
+                episode.package_episode(bad_m, root / 'dist_id1', fmt='dir', run_check=False)
+
+
+if __name__ == '__main__':
+    unittest.main()
