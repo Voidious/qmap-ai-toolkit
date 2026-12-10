@@ -555,6 +555,31 @@ class TestEpisodeScaffoldingAndValidation(unittest.TestCase):
             self.assertEqual(rep['warnings'], [])
             self.assertEqual(set(rep['reachable']), {'e1m1', 'e1m9', 'e1m2'})
 
+    def test_warns_on_non_hub_start2_and_skill_flagged_sigil(self):
+        with tempfile.TemporaryDirectory() as td:
+            maps_dir = pathlib.Path(td) / 'maps'
+            maps_dir.mkdir()
+            # Non-hub map with info_player_start2 + skill-excluded sigil (256=NOT_EASY)
+            _make_minimal_bsp(maps_dir / 'ep1m1.bsp', _ent_str([
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'info_player_start2', 'origin': '64 0 24'},
+                {'classname': 'item_sigil', 'spawnflags': str(1 | 256), 'origin': '128 0 32'},
+                {'classname': 'trigger_changelevel', 'map': 'ep1m2'},
+            ]))
+            # NOT_DEATHMATCH (2048) on item_sigil should NOT trigger an SP skill warning
+            _make_minimal_bsp(maps_dir / 'ep1m2.bsp', _ent_str([
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'item_sigil', 'spawnflags': str(2 | 2048), 'origin': '128 0 32'},
+                {'classname': 'monster_oldone', 'origin': '256 0 24'},
+            ]))
+            rep = episode.check_episode(maps_dir, source='bsp')
+            self.assertEqual(rep['problems'], [])
+            self.assertTrue(any('non-hub map' in w and 'info_player_start2' in w for w in rep['warnings']), rep['warnings'])
+            self.assertTrue(any('item_sigil' in w and 'Easy' in w for w in rep['warnings']), rep['warnings'])
+            self.assertFalse(any('ep1m2' in w and 'item_sigil' in w for w in rep['warnings']), rep['warnings'])
+
 
 class TestEpisodePackagingAndPak(unittest.TestCase):
     def test_pak_roundtrip_and_validation(self):

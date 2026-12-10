@@ -554,14 +554,24 @@ def check_episode(target, source='auto', allow_external=(), maps_dir=None):
     sigils_by_bit = collections.defaultdict(list)
     for mname, info in map_infos.items():
         for idx, sg in enumerate(info['sigils']):
-            ep_bits = sg['spawnflags'] & 15
+            sf = sg['spawnflags']
+            ep_bits = sf & 15
             if ep_bits not in VALID_SIGIL_BITS:
                 problems.append(
-                    f'{mname}: item_sigil #{idx} has invalid episode spawnflags {sg["spawnflags"]} '
+                    f'{mname}: item_sigil #{idx} has invalid episode spawnflags {sf} '
                     f'(low 4 bits must be exactly one of 1=E1, 2=E2, 4=E3, 8=E4)'
                 )
             else:
                 sigils_by_bit[ep_bits].append(mname)
+            omitted_skills = [
+                lab for bit, lab in ((256, 'Easy'), (512, 'Normal'), (1024, 'Hard/Nightmare'))
+                if sf & bit
+            ]
+            if omitted_skills:
+                warnings.append(
+                    f"{mname}: item_sigil #{idx} sets skill-exclusion spawnflags "
+                    f"(omitted on {', '.join(omitted_skills)}); the rune will not spawn on that skill"
+                )
 
     for bit, owners in sorted(sigils_by_bit.items()):
         if len(owners) > 1:
@@ -573,8 +583,14 @@ def check_episode(target, source='auto', allow_external=(), maps_dir=None):
     gated_bits = set()
 
     for mname, info in map_infos.items():
-        is_hub = (mname in hub_names or info['has_player_start2'] or bool(info['setskills'])
+        is_hub = (mname in hub_names or bool(info['setskills'])
                   or bool(info['episodegates']) or bool(info['bossgates']))
+        if info['has_player_start2'] and not is_hub:
+            warnings.append(
+                f'{mname}: non-hub map contains info_player_start2 '
+                f'(vanilla QuakeC SelectSpawnPoint spawns players there instead of info_player_start '
+                f'on any map whenever serverflags != 0)'
+            )
         # trigger_setskill validation
         if info['setskills']:
             seen_skills = set()
