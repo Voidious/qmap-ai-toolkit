@@ -4939,6 +4939,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         triggered_plats = [ps for ps in G['plat_specs'] if ps.get('triggered')]
         gated_teles = []
         tele_defs = []    # (eidx, tname, sf, box, tcells_sorted, dn_t, dest_drop_t)
+        rejected_teles = []  # (eidx, target, tname, sf, box, tcells_sorted, dest_orig, fail_kind)
         shaft_teles = []  # (eidx, tname, sf, box, dst_node, dest_drop) for all trigger_teleport volumes (incl. mid-air)
         sp_tele_dest = {
             e.get('targetname'): (origin(e), e.get('classname'))
@@ -4948,7 +4949,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
         def _sp_resolve_tele_dest(to_, dcls_t_):
             """Resolve an SP teleporter destination (preserving +27u QuakeC offset), falling back to
-            unobstructed vertical drop-to-floor resolution while rejecting clipped/hazard/void targets."""
+            unobstructed vertical drop-to-floor resolution while rejecting clipped/hazard/void targets.
+            Returns (dest_node_or_None, drop_seg_or_None, fail_kind_or_None)."""
             z_eff_ = float(to_[2]) + (27.0 if dcls_t_ == 'info_teleport_destination' else 0.0)
             n_near_ = _sp_node_near(to_[0], to_[1], z_eff_, init_only=False)
             if n_near_ is not None and ((z_eff_ - 24.0) - float(node_xyz[n_near_][2])) <= 16.0:
@@ -4959,14 +4961,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         z_clr_ = zt_
                         break
                 if z_clr_ is None:
-                    return None, None
+                    return None, None, 'clipped'
                 if _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, to_[0], to_[1], z_clr_ - 20.0) in (-4, -5):
-                    return None, None
-                return n_near_, None
+                    return None, None, 'hazard'
+                return n_near_, None, None
             dn_, tinfo_ = _sp_resolve_spawn(to_[0], to_[1], z_eff_, init_only=True)
             if dn_ is None:
-                return None, None
-            return dn_, _spawn_drop_seg((to_[0], to_[1], z_eff_), tinfo_)
+                return None, None, (tinfo_.get('kind') or 'off_floor')
+            return dn_, _spawn_drop_seg((to_[0], to_[1], z_eff_), tinfo_), None
 
         for eidx, e in enumerate(B.ents):
             cl = e.get('classname', '')
@@ -5065,11 +5067,13 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if box is not None and dinfo_t is not None:
                     to, dcls_t = dinfo_t
                     z_eff_t = float(to[2]) + (27.0 if dcls_t == 'info_teleport_destination' else 0.0)
-                    dn_t, dest_drop_t = _sp_resolve_tele_dest(to, dcls_t)
+                    dn_t, dest_drop_t, fail_kind_t = _sp_resolve_tele_dest(to, dcls_t)
                     tcells_t = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.01, pad_z_hi=0.01)
                     tcells_sorted = sorted(tcells_t)
                     shaft_teles.append((eidx, tn, sf, box, dn_t, dest_drop_t))
                     tele_defs.append((eidx, tn, sf, box, tcells_sorted, dn_t, dest_drop_t, (float(to[0]), float(to[1]))))
+                    if dn_t is None:
+                        rejected_teles.append((eidx, tg, tn, sf, box, tcells_sorted, (float(to[0]), float(to[1]), float(to[2])), fail_kind_t))
                     if (sf & 1) == 0:  # not PLAYER_ONLY: monsters can teleport in from closets
                         monster_teles.append((tn, sf, box, dn_t, (float(to[0]), float(to[1]), z_eff_t), tcells_t))
                     if dn_t is not None and tcells_t:
@@ -6072,7 +6076,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 a_keys=a_keys, a_doors=a_doors, a_buttons=a_buttons,
                 a_btrigs=a_btrigs, a_plats=a_plats, a_gteles=a_gteles, a_teles=a_teles,
                 a_egates=a_egates, a_bgates=a_bgates,
-                a_counters=a_counters, a_exits=a_exits,
+                a_counters=a_counters, a_exits=a_exits, plat_rides=final_plat_rides,
             )
 
         skills_to_test = SP_SKILL_BITS if _bsp_has_skill_flags() else (('all', 0),)
@@ -6194,6 +6198,39 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         nmsgs.append(f"unreachable optional: {lbl} (targetname={tn!r}) only receives {got}/{cnt} reachable activation(s)")
                     else:
                         msgs.append(f"softlock: {lbl} (targetname={tn!r}) only receives {got}/{cnt} reachable activation(s)")
+            if rejected_teles and sp_start_node is not None:
+                _tele_reason_map = {
+                    'clipped': 'clipped inside solid/void',
+                    'hazard': 'in/drops into lava/slime',
+                    'void': 'drops into void',
+                }
+                for eidx_t, tg_t, tn_t, sf_t, box_t, tcells_t, orig_t, fk_t in rejected_teles:
+                    if not active_on_s(sf_t) or (sf_t & 1792) == 1792:
+                        continue
+                    if tn_t and tn_t not in sim['fired_targets']:
+                        continue
+                    trig_hit = any(sim['reach'][u_] for u_ in tcells_t)
+                    if not trig_hit and sim['eff_drops'] and any(_drop_hits_box(ds_, box_t) for ds_ in sim['eff_drops']):
+                        trig_hit = True
+                    if not trig_hit and sim['a_teles']:
+                        for _teidx, tn_o, tcells_o, _edst, etdrops in sim['a_teles']:
+                            if (etdrops and (not tn_o or tn_o in sim['fired_targets'])
+                                    and any(_drop_hits_box(ds_, box_t) for ds_ in etdrops)
+                                    and any(sim['reach'][u_] for u_ in tcells_o)):
+                                trig_hit = True
+                                break
+                    if not trig_hit and np.any(sim['reach']):
+                        if _bsp_trigger_fall_nodes(
+                            box_t, sim['reach'], sim['graph'],
+                            closed_raw=sim['closed_raw'], plat_rides=sim['plat_rides'], allow_open_pit=False,
+                        ):
+                            trig_hit = True
+                    if trig_hit:
+                        reason_t = _tele_reason_map.get(fk_t, 'not on walkable floor')
+                        pt_t = f'({orig_t[0]:g}, {orig_t[1]:g}, {orig_t[2]:g})'
+                        msgs.append(
+                            f'trigger_teleport #{eidx_t} (target={tg_t!r}): destination at {pt_t} has no walkable floor ({reason_t})'
+                        )
             if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
                 if sim['a_bgates']:
                     msgs.append('exit trigger_changelevel is unreachable from info_player_start (func_bossgate is solid at serverflags=0)')

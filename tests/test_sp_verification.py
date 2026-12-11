@@ -4125,8 +4125,9 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '400 192 224', 'targetname': 'tdst'},
                 ],
             )
-            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
-                                for pr in vprofile.profile(str(p_clip), mode='sp', map_json=False)['_check']['sp_problems']))
+            probs_clip = vprofile.profile(str(p_clip), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_clip), probs_clip)
+            self.assertTrue(any('trigger_teleport' in pr and 'clipped inside solid/void' in pr for pr in probs_clip), probs_clip)
 
             p_lava = pathlib.Path(tmp) / 'elev_tele_lava.bsp'
             _write_synthetic_sp_bsp(
@@ -4139,8 +4140,27 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}, dst_elev],
             )
-            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
-                                for pr in vprofile.profile(str(p_lava), mode='sp', map_json=False)['_check']['sp_problems']))
+            probs_lava = vprofile.profile(str(p_lava), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_lava), probs_lava)
+            self.assertTrue(any('trigger_teleport' in pr and 'lava/slime' in pr for pr in probs_lava), probs_lava)
+
+            # Sealed unreachable monster-closet teleporter targeting lava must NOT flag as an SP problem
+            p_mcloset = pathlib.Path(tmp) / 'monster_closet_lava_tele.bsp'
+            _write_synthetic_sp_bsp(
+                p_mcloset, room=room_two, world_boxes=split_wall,
+                lava_boxes=[(160.0, 0.0, 0.0, 256.0, 128.0, 48.0)],
+                submodels=[
+                    dict(classname='trigger_changelevel', box=(288.0, 192.0, 0.0, 352.0, 320.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                    dict(classname='trigger_teleport', box=(512.0, 128.0, 0.0, 640.0, 256.0, 96.0),
+                         keys={'target': 'mdst'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '208 64 200', 'targetname': 'mdst'},
+                ],
+            )
+            self.assertEqual(vprofile.profile(str(p_mcloset), mode='sp', map_json=False)['_check']['sp_problems'], [])
 
             # Slab non-tunneling: solid slab at z=128..160 seals upper pocket from lower z=0 exit room
             p_slab = pathlib.Path(tmp) / 'elev_tele_slab.bsp'
