@@ -3353,28 +3353,50 @@ class TestVprofileSpVerification(unittest.TestCase):
         ex = dict(classname='trigger_changelevel', box=(860.0, 192.0, 0.0, 960.0, 320.0, 128.0),
                   keys={'map': 'e1m2'})
         with tempfile.TemporaryDirectory() as tmp:
-            # 1) Spawn 4u or 8u low on an initial func_door top -> SV_CheckStuck lifts player cleanly
+            # 1) Spawn 4u, 8u, or 17u low on an initial func_door top -> SV_CheckStuck lifts cleanly
             door_plat = dict(classname='func_door', box=(64.0, 192.0, 0.0, 256.0, 320.0, 64.0),
                              keys={'targetname': 'd', 'angle': '-1'})
-            for sink_u in (4, 8):
+            for sink_u in (4, 8, 17):
                 p_door = pathlib.Path(tmp) / f'door_sunk_{sink_u}.bsp'
                 _write_synthetic_sp_bsp(
                     p_door, room=room, submodels=[door_plat, ex],
                     point_ents=[{'classname': 'info_player_start', 'origin': f'160 256 {64 + 24 - sink_u}'}],
                 )
                 chk_d = vprofile.profile(str(p_door), mode='sp', map_json=False)['_check']
-                self.assertEqual(chk_d['sp_problems'], [], f'sink={sink_u}')
-                self.assertEqual(chk_d['spawns_off_floor'], [], f'sink={sink_u}')
+                self.assertEqual(chk_d['sp_problems'], [], f'door sink={sink_u}')
+                self.assertEqual(chk_d['spawns_off_floor'], [], f'door sink={sink_u}')
 
-            # Negative control: sunk 24u into initial func_door top (> 18u) -> still rejected as clipped
-            p_door_deep = pathlib.Path(tmp) / 'door_sunk_24.bsp'
+            # Exact boundary & deeper negative controls on initial func_door top (18u and 24u > 17u)
+            for sink_u in (18, 24):
+                p_door_deep = pathlib.Path(tmp) / f'door_sunk_{sink_u}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_door_deep, room=room, submodels=[door_plat, ex],
+                    point_ents=[{'classname': 'info_player_start', 'origin': f'160 256 {64 + 24 - sink_u}'}],
+                )
+                chk_dd = vprofile.profile(str(p_door_deep), mode='sp', map_json=False)['_check']
+                self.assertTrue(any('clipped' in pr for pr in chk_dd['sp_problems']),
+                                f'door sink={sink_u}: {chk_dd["sp_problems"]}')
+                self.assertTrue(bool(chk_dd['spawns_off_floor']), f'door sink={sink_u}')
+
+            # Exact SV_CheckStuck boundary on a static world ledge: 17u passes, 18u fails
+            ledge = [(64.0, 192.0, 0.0, 256.0, 320.0, 64.0)]
+            p_ledge_17 = pathlib.Path(tmp) / 'ledge_sunk_17.bsp'
             _write_synthetic_sp_bsp(
-                p_door_deep, room=room, submodels=[door_plat, ex],
-                point_ents=[{'classname': 'info_player_start', 'origin': '160 256 64'}],
+                p_ledge_17, room=room, world_boxes=ledge, submodels=[ex],
+                point_ents=[{'classname': 'info_player_start', 'origin': f'160 256 {64 + 24 - 17}'}],
             )
-            chk_dd = vprofile.profile(str(p_door_deep), mode='sp', map_json=False)['_check']
-            self.assertTrue(any('clipped' in pr for pr in chk_dd['sp_problems']), chk_dd['sp_problems'])
-            self.assertTrue(bool(chk_dd['spawns_off_floor']))
+            chk_l17 = vprofile.profile(str(p_ledge_17), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_l17['sp_problems'], [])
+            self.assertEqual(chk_l17['spawns_off_floor'], [])
+
+            p_ledge_18 = pathlib.Path(tmp) / 'ledge_sunk_18.bsp'
+            _write_synthetic_sp_bsp(
+                p_ledge_18, room=room, world_boxes=ledge, submodels=[ex],
+                point_ents=[{'classname': 'info_player_start', 'origin': f'160 256 {64 + 24 - 18}'}],
+            )
+            chk_l18 = vprofile.profile(str(p_ledge_18), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('clipped' in pr for pr in chk_l18['sp_problems']), chk_l18['sp_problems'])
+            self.assertTrue(bool(chk_l18['spawns_off_floor']))
 
             # 2) Spawn at z=24 straddling a 16u step edge (like e3m7 DM spawn) -> passes and counted
             p_step = pathlib.Path(tmp) / 'step_straddle.bsp'

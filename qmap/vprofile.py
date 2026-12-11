@@ -1619,11 +1619,11 @@ def _resolve_bsp_spawn_drop(
         return False
 
     # Vanilla NQ SV_CheckStuck (WinQuake sv_phys.c:783-792) lifts a slightly sunk player up to 17u
-    # (e.g. spawns straddling a 16u step edge or resting 4-8u low on an initial func_door top).
-    # Treat a spawn as clipped only when hull-1 is solid or overlaps an initial door box at z_
-    # and every step from z_+1 through z_+18.
+    # (`for (z=0 ; z<18 ; z++)`, e.g. spawns straddling a 16u step edge or resting low on an
+    # initial func_door top). Treat a spawn as clipped only when hull-1 is solid or overlaps an
+    # initial door box at z_ and every step from z_+1 through z_+17.
     z_clear = None
-    for dz_u in range(0, 19):
+    for dz_u in range(0, 18):
         zt = float(z_) + dz_u
         if not _is_blocked_at(zt):
             z_clear = zt
