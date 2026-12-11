@@ -59,8 +59,11 @@ def _write_synthetic_sp_bsp(
     room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
     world_boxes=(),
     water_boxes=(),
+    slime_boxes=(),
+    lava_boxes=(),
     submodels=(),
     point_ents=(),
+    world_keys=None,
 ):
     """Write a self-contained BSP29 with exact hull-0, hull-1 (32x32x56), and hull-2 (64x64x88)
     clipnode trees plus arbitrary brush submodels (doors, secret doors, buttons, plats, triggers).
@@ -136,18 +139,28 @@ def _write_synthetic_sp_bsp(
             cur = add_node(p, solid_leaf, cur) if inside_is_back else add_node(p, cur, solid_leaf)
         return cur
 
-    # Leaf indices in LUMP_LEAFS: leaf 0 = EMPTY (-1), leaf 1 = SOLID (-2), leaf 2 = WATER (-3)
+    # Leaf indices in LUMP_LEAFS:
+    #   leaf 0 = EMPTY (-1), leaf 1 = SOLID (-2), leaf 2 = WATER (-3),
+    #   leaf 3 = SLIME (-4), leaf 4 = LAVA (-5).
     # In hull-0 BSP nodes, negative child c encodes leaf index (-1 - c):
-    #   c == -1 -> leaf 0 (EMPTY -1), c == -2 -> leaf 1 (SOLID -2), c == -3 -> leaf 2 (WATER -3).
-    h0_entries = [(b, -2) for b in world_boxes] + [(b, -3) for b in water_boxes]
+    #   c == -1 -> EMPTY, c == -2 -> SOLID, c == -3 -> WATER, c == -4 -> SLIME, c == -5 -> LAVA.
+    h0_entries = (
+        [(b, -2) for b in world_boxes]
+        + [(b, -3) for b in water_boxes]
+        + [(b, -4) for b in slime_boxes]
+        + [(b, -5) for b in lava_boxes]
+    )
     w_h0 = _box_bsp(h0_entries, is_hull0=True, outer_empty=False, leaf_for_box=True)
     w_h1 = _box_bsp(world_boxes, is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=False)
     w_h2 = _box_bsp(world_boxes, is_hull0=False, expand_xy=32.0, expand_z_lo=64.0, expand_z_hi=24.0, outer_empty=False)
 
     models = [
-        ((rx0, ry0, rz0), (rx1, ry1, rz1), (0.0, 0.0, 0.0), (w_h0, w_h1, w_h2, 0), 3, 0, 0),
+        ((rx0, ry0, rz0), (rx1, ry1, rz1), (0.0, 0.0, 0.0), (w_h0, w_h1, w_h2, 0), 5, 0, 0),
     ]
-    ents = ['{\n"classname" "worldspawn"\n"worldtype" "0"\n}\n']
+    wkv = {'classname': 'worldspawn', 'worldtype': '0'}
+    if world_keys:
+        wkv.update(world_keys)
+    ents = ['{\n' + '\n'.join(f'"{k}" "{v}"' for k, v in wkv.items()) + '\n}\n']
     for pe in point_ents:
         lines = [f'"{k}" "{v}"' for k, v in pe.items()]
         ents.append('{\n' + '\n'.join(lines) + '\n}\n')
@@ -181,6 +194,8 @@ def _write_synthetic_sp_bsp(
         struct.pack('<2i6h2H4B', -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         + struct.pack('<2i6h2H4B', -2, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         + struct.pack('<2i6h2H4B', -3, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        + struct.pack('<2i6h2H4B', -4, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        + struct.pack('<2i6h2H4B', -5, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     )
     lump_models = b''.join(
         struct.pack('<3f3f3f4i3i', *mn, *mx, *org, *hd, vl, ff, nf)
@@ -946,7 +961,9 @@ trigger_changelevel((400, -48, 480, 48), -192, -92, next_map='e1m2')
         self.assertEqual(res['sp_problems'], [])
         self.assertEqual(res['traps'], [])
 
-        # 2) Player floating above a retracted DOOR_START_OPEN bridge (not present at t=0) still fails
+        # 2) Player floating above a retracted DOOR_START_OPEN bridge (not present at t=0) must NOT
+        # snap onto the unactivated bridge: over a dry pit they drop into the inescapable pit, and
+        # over a lava pit they fail with drops into lava/slime.
         retracted_start = """
 carve((-256, -128, 0, 128), 0, 256, 'blue', sym=False)
 carve((0, -128, 256, 128), -192, 256, 'blue', sym=False)
@@ -956,8 +973,15 @@ door((0, -64, 256, 64), -16, 0, angle=90, spawnflags=1, targetname='ext', wait=-
 trigger_changelevel((400, -48, 480, 48), 0, 128, next_map='e1m2')
 """
         res_bad = check.check_map(_build_sp_json(retracted_start), quiet=True, mode='sp')
-        self.assertTrue(any('lacks floor/clearance' in p or 'not on a walkable floor' in p for p in res_bad['sp_problems']),
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
                         res_bad['sp_problems'])
+        self.assertEqual(len(res_bad['sp_spawn_drops']), 1)
+        self.assertEqual(res_bad['sp_spawn_drops'][0]['landing_z'], -192.0)
+
+        retracted_lava = retracted_start + "liquid((0, -128, 256, 128), -192, -144, '*lava1', sym=False)\n"
+        res_lava = check.check_map(_build_sp_json(retracted_lava), quiet=True, mode='sp')
+        self.assertTrue(any('drops into lava/slime' in p for p in res_lava['sp_problems']),
+                        res_lava['sp_problems'])
 
     def test_sp_teleporter_landing_on_door_built_floor(self):
         # 1) Teleporter lands directly on an initial func_door bridge floor -> exit reachable
@@ -1410,6 +1434,125 @@ door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=Fals
             quiet=True, mode='sp',
         )
         self.assertEqual(res_ctrl['sp_problems'], [])
+
+    def test_sp_elevated_spawn_drops_gravity_water_and_invalid_guards(self):
+        # 1) Tall dry drop (400u) at default sv_gravity=800 vs e1m8 auto-gravity (100) vs explicit gravity=100
+        tall_drop = """
+carve((-256, -128, 512, 128), 0, 512, 'blue', sym=False)
+player_start(-128, 0, 400)
+coop_spawn(-64, 0, 400)
+player_start2(0, 0, 400)
+trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
+"""
+        d_tall = _build_sp_json(tall_drop)
+        # Default sv_gravity=800: 400u dry drop resolves cleanly and notes 5 HP Quake 1 fall damage
+        res_800 = check.check_map(d_tall, quiet=True, mode='sp')
+        self.assertEqual(res_800['sp_problems'], [])
+        self.assertEqual(res_800['sp_gravity'], 800.0)
+        self.assertEqual(len(res_800['sp_spawn_drops']), 3)
+        self.assertEqual(res_800['sp_spawn_drops'][0]['drop'], 400.0)
+        self.assertEqual(res_800['sp_spawn_drops'][0]['fall_damage'], 5)
+        self.assertFalse(res_800['sp_spawn_drops'][0]['in_water'])
+        self.assertTrue(any('5 HP Quake 1 fall damage' in n for n in res_800['sp_notes']), res_800['sp_notes'])
+
+        # e1m8 map_name auto-selects sv_gravity=100 -> 0 fall damage (~283 u/s)
+        res_e1m8 = check.check_map(d_tall, quiet=True, mode='sp', map_name='e1m8')
+        self.assertEqual(res_e1m8['sp_problems'], [])
+        self.assertEqual(res_e1m8['sp_gravity'], 100.0)
+        self.assertEqual(res_e1m8['sp_spawn_drops'][0]['fall_damage'], 0)
+        self.assertTrue(any('sv_gravity=100; 0 fall damage' in n for n in res_e1m8['sp_notes']), res_e1m8['sp_notes'])
+
+        # JSON gravity key / explicit gravity override
+        d_lowg = dict(d_tall, gravity=100)
+        res_lowg = check.check_map(d_lowg, quiet=True, mode='sp')
+        self.assertEqual(res_lowg['sp_problems'], [])
+        self.assertEqual(res_lowg['sp_gravity'], 100.0)
+        self.assertEqual(res_lowg['sp_spawn_drops'][0]['fall_damage'], 0)
+
+        res_ovr = check.check_map(d_tall, quiet=True, mode='sp', gravity=100)
+        self.assertEqual(res_ovr['sp_gravity'], 100.0)
+        self.assertEqual(res_ovr['sp_spawn_drops'][0]['fall_damage'], 0)
+
+        # 2) Elevated drop (400u) from dry air into a *water* pool at sv_gravity=800 -> 0 fall damage,
+        # NOT flagged as submerged, and player swims out to reach the exit
+        water_drop = """
+carve((-256, -128, 64, 128), 0, 512, 'blue', sym=False)
+carve((64, -128, 512, 128), 96, 512, 'red', sym=False)
+liquid((-256, -128, 64, 128), 0, 128, '*water1', sym=False)
+player_start(-128, 0, 400)
+trigger_changelevel((384, -64, 464, 64), 96, 224, next_map='e1m2')
+"""
+        res_w = check.check_map(_build_sp_json(water_drop), quiet=True, mode='sp')
+        self.assertEqual(res_w['sp_problems'], [])
+        self.assertEqual(len(res_w['sp_spawn_drops']), 1)
+        self.assertTrue(res_w['sp_spawn_drops'][0]['in_water'])
+        self.assertEqual(res_w['sp_spawn_drops'][0]['fall_damage'], 0)
+        self.assertTrue(any('into water' in n and '0 fall damage' in n for n in res_w['sp_notes']), res_w['sp_notes'])
+
+        # 3) Mid-air water curtain above dry floor must NOT falsely count as a water-cushioned landing
+        curtain_drop = """
+carve((-256, -128, 512, 128), 0, 512, 'blue', sym=False)
+liquid((-256, -128, 0, 128), 256, 320, '*water1', sym=False)
+player_start(-128, 0, 400)
+trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
+"""
+        res_curt = check.check_map(_build_sp_json(curtain_drop), quiet=True, mode='sp')
+        self.assertEqual(res_curt['sp_problems'], [])
+        self.assertFalse(res_curt['sp_spawn_drops'][0]['in_water'])
+        self.assertEqual(res_curt['sp_spawn_drops'][0]['fall_damage'], 5)
+
+        # 4) Negative controls: clipped in ceiling, void/out-of-bounds, open-bottom void, lava drop
+        # above a dry lower room (no slab tunneling), and clipped inside initial closed func_door
+        clipped_ceil = """
+carve((-256, -128, 512, 128), 0, 256, 'blue', sym=False)
+player_start(-128, 0, 288)
+trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
+"""
+        res_clip = check.check_map(_build_sp_json(clipped_ceil), quiet=True, mode='sp')
+        self.assertTrue(any('lacks floor/clearance' in p for p in res_clip['sp_problems']), res_clip['sp_problems'])
+        self.assertEqual(res_clip['sp_spawn_drops'], [])
+
+        oob_void = """
+carve((-256, -128, 512, 128), 0, 256, 'blue', sym=False)
+player_start(2000, 2000, 128)
+trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
+"""
+        res_oob = check.check_map(_build_sp_json(oob_void), quiet=True, mode='sp')
+        self.assertTrue(any('lacks floor/clearance' in p for p in res_oob['sp_problems']), res_oob['sp_problems'])
+
+        # Lava floor at z=256 above a dry lower room at z=0: must stop at z=256 lava, NOT tunnel to z=0
+        lava_over_room = """
+carve((-256, -128, 512, 128), 0, 192, 'blue', sym=False)
+carve((-256, -128, 512, 128), 256, 512, 'red', sym=False)
+liquid((-256, -128, 0, 128), 256, 288, '*lava1', sym=False)
+player_start(-128, 0, 448)
+trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
+"""
+        res_lv = check.check_map(_build_sp_json(lava_over_room), quiet=True, mode='sp')
+        self.assertTrue(any('drops into lava/slime' in p for p in res_lv['sp_problems']), res_lv['sp_problems'])
+        self.assertEqual(res_lv['sp_spawn_drops'], [])
+
+        # Clipped inside an initial closed func_door at t=0
+        in_door = """
+carve((-256, -128, 512, 128), 0, 256, 'blue', sym=False)
+door((-160, -64, -96, 64), 0, 128, angle=-1, targetname='d', sym=False)
+player_start(-128, 0, 32)
+trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
+"""
+        res_id = check.check_map(_build_sp_json(in_door), quiet=True, mode='sp')
+        self.assertTrue(any('lacks floor/clearance' in p for p in res_id['sp_problems']), res_id['sp_problems'])
+
+        # Open-bottom void (carved all the way down to BOT)
+        d_void = _build_sp_json(tall_drop)
+        bot = d_void['BOT']
+        # Clear floor under player_start (-128, 0) down to BOT so there is no solid floor below
+        pi = int((-128 - d_void['XMIN']) // d_void['C'])
+        pj = int((0 - d_void['YMIN']) // d_void['C'])
+        for di in (-1, 0):
+            for dj in (-1, 0):
+                d_void['cols'][pi + di][pj + dj] = [[512, d_void['TOP'], None]]
+        res_v = check.check_map(d_void, quiet=True, mode='sp')
+        self.assertTrue(any('drops into void' in p for p in res_v['sp_problems']), res_v['sp_problems'])
 
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
@@ -2369,7 +2512,9 @@ class TestVprofileSpVerification(unittest.TestCase):
             self.assertEqual(chk_ok['sp_problems'], [])
             self.assertEqual(chk_ok['spawns_off_floor'], [])
 
-            # 2) info_player_start floating above a retracted DOOR_START_OPEN bridge -> off-floor error
+            # 2) info_player_start floating above a retracted DOOR_START_OPEN bridge must NOT snap
+            # onto the unactivated bridge: over a dry pit it drops to z=0 (exit unreachable); over
+            # a lava pit it fails with not standing on walkable floor (drops into lava/slime).
             p_bad = pathlib.Path(tmp) / 'start_on_retracted_door.bsp'
             _write_synthetic_sp_bsp(
                 p_bad,
@@ -2384,8 +2529,29 @@ class TestVprofileSpVerification(unittest.TestCase):
                 point_ents=[{'classname': 'info_player_start', 'origin': '500 256 280'}],
             )
             chk_bad = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']
-            self.assertTrue(any('not standing on walkable floor' in pr for pr in chk_bad['sp_problems']),
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_bad['sp_problems']),
                             chk_bad['sp_problems'])
+            self.assertEqual(len(chk_bad['sp_spawn_drops']), 1)
+            self.assertEqual(chk_bad['sp_spawn_drops'][0]['landing_z'], 0.0)
+
+            p_lava = pathlib.Path(tmp) / 'start_on_retracted_door_lava.bsp'
+            _write_synthetic_sp_bsp(
+                p_lava,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=pit_boxes,
+                lava_boxes=[(300.0, 0.0, 0.0, 700.0, 512.0, 48.0)],
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '90', 'spawnflags': '1'}),
+                    dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '500 256 280'}],
+            )
+            chk_lava = vprofile.profile(str(p_lava), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('not standing on walkable floor' in pr and 'lava/slime' in pr
+                                for pr in chk_lava['sp_problems']), chk_lava['sp_problems'])
+            self.assertTrue(bool(chk_lava['spawns_off_floor']))
 
     def test_bsp_sp_teleporter_landing_on_door_built_floor(self):
         pit_boxes = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
@@ -2969,6 +3135,142 @@ class TestVprofileSpVerification(unittest.TestCase):
                 point_ents=[s0, {'classname': 'item_key1', 'origin': '500 256 280'}],
             )
             self.assertEqual(vprofile.profile(str(p_ctrl), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+    def test_bsp_sp_elevated_spawn_drops_gravity_water_and_invalid_guards(self):
+        tall_room = (0.0, 0.0, 0.0, 1024.0, 512.0, 640.0)
+        ex = dict(classname='trigger_changelevel', box=(860.0, 192.0, 0.0, 960.0, 320.0, 128.0),
+                  keys={'map': 'e1m2'})
+        sp_high = [
+            {'classname': 'info_player_start', 'origin': '128 256 424'},
+            {'classname': 'info_player_coop', 'origin': '192 256 424'},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) e1m8.bsp auto-detects sv_gravity=100; 400u drop resolves cleanly with 0 fall damage
+            p_e1m8 = pathlib.Path(tmp) / 'e1m8.bsp'
+            _write_synthetic_sp_bsp(p_e1m8, room=tall_room, submodels=[ex], point_ents=sp_high)
+            res_e1m8 = vprofile.profile(str(p_e1m8), mode='sp', map_json=False)
+            chk_e1m8 = res_e1m8['_check']
+            self.assertEqual(chk_e1m8['sp_problems'], [])
+            self.assertEqual(chk_e1m8['spawns_off_floor'], [])
+            self.assertEqual(chk_e1m8['sp_gravity'], 100.0)
+            self.assertGreaterEqual(res_e1m8['spawns'], 1)
+            self.assertEqual(len(chk_e1m8['sp_spawn_drops']), 2)
+            self.assertEqual(chk_e1m8['sp_spawn_drops'][0]['drop'], 400.0)
+            self.assertEqual(chk_e1m8['sp_spawn_drops'][0]['fall_damage'], 0)
+            self.assertTrue(any('sv_gravity=100; 0 fall damage' in n for n in chk_e1m8['sp_notes']),
+                            chk_e1m8['sp_notes'])
+
+            # 2) Non-e1m8 map at default sv_gravity=800 resolves 400u dry drop with 5 HP fall-damage note;
+            # worldspawn "gravity" "100" or explicit gravity=100 clears fall damage
+            p_dry = pathlib.Path(tmp) / 'tall_dry.bsp'
+            _write_synthetic_sp_bsp(p_dry, room=tall_room, submodels=[ex], point_ents=sp_high[:1])
+            chk_800 = vprofile.profile(str(p_dry), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_800['sp_problems'], [])
+            self.assertEqual(chk_800['spawns_off_floor'], [])
+            self.assertEqual(chk_800['sp_gravity'], 800.0)
+            self.assertEqual(chk_800['sp_spawn_drops'][0]['fall_damage'], 5)
+            self.assertTrue(any('5 HP Quake 1 fall damage' in n for n in chk_800['sp_notes']), chk_800['sp_notes'])
+
+            chk_ovr = vprofile.profile(str(p_dry), mode='sp', map_json=False, gravity=100)['_check']
+            self.assertEqual(chk_ovr['sp_gravity'], 100.0)
+            self.assertEqual(chk_ovr['sp_spawn_drops'][0]['fall_damage'], 0)
+
+            p_wg = pathlib.Path(tmp) / 'world_lowgrav.bsp'
+            _write_synthetic_sp_bsp(
+                p_wg, room=tall_room, submodels=[ex], point_ents=sp_high[:1],
+                world_keys={'gravity': '100'},
+            )
+            chk_wg = vprofile.profile(str(p_wg), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_wg['sp_problems'], [])
+            self.assertEqual(chk_wg['sp_gravity'], 100.0)
+            self.assertEqual(chk_wg['sp_spawn_drops'][0]['fall_damage'], 0)
+
+            # 3) Elevated drop into *water* pool at sv_gravity=800 -> 0 fall damage & swims out to exit
+            p_water = pathlib.Path(tmp) / 'water_drop.bsp'
+            _write_synthetic_sp_bsp(
+                p_water,
+                room=tall_room,
+                world_boxes=[(320.0, 0.0, 0.0, 1024.0, 512.0, 96.0)],
+                water_boxes=[(0.0, 0.0, 0.0, 320.0, 512.0, 128.0)],
+                submodels=[dict(classname='trigger_changelevel', box=(860.0, 192.0, 96.0, 960.0, 320.0, 224.0),
+                                keys={'map': 'e1m2'})],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 256 424'}],
+            )
+            chk_w = vprofile.profile(str(p_water), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_w['sp_problems'], [])
+            self.assertEqual(chk_w['spawns_off_floor'], [])
+            self.assertTrue(chk_w['sp_spawn_drops'][0]['in_water'])
+            self.assertEqual(chk_w['sp_spawn_drops'][0]['fall_damage'], 0)
+            self.assertTrue(any('into water' in n and '0 fall damage' in n for n in chk_w['sp_notes']),
+                            chk_w['sp_notes'])
+
+            # 4) Mid-air water curtain above dry floor must NOT falsely mark landing as in_water
+            p_curt = pathlib.Path(tmp) / 'water_curtain.bsp'
+            _write_synthetic_sp_bsp(
+                p_curt, room=tall_room,
+                water_boxes=[(0.0, 0.0, 240.0, 320.0, 512.0, 300.0)],
+                submodels=[ex],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 256 424'}],
+            )
+            chk_curt = vprofile.profile(str(p_curt), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_curt['sp_problems'], [])
+            self.assertFalse(chk_curt['sp_spawn_drops'][0]['in_water'])
+            self.assertEqual(chk_curt['sp_spawn_drops'][0]['fall_damage'], 5)
+
+            # 5) Negative controls: clipped inside solid brush above floor, outside map in void,
+            # lava floor above dry lower room (no tunneling), and clipped inside initial closed func_door
+            p_clip = pathlib.Path(tmp) / 'clipped_above_floor.bsp'
+            _write_synthetic_sp_bsp(
+                p_clip, room=tall_room,
+                world_boxes=[(64.0, 192.0, 192.0, 256.0, 320.0, 320.0)],
+                submodels=[ex],
+                point_ents=[{'classname': 'info_player_start', 'origin': '160 256 256'}],
+            )
+            chk_clip = vprofile.profile(str(p_clip), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('not standing on walkable floor' in pr and 'clipped' in pr
+                                for pr in chk_clip['sp_problems']), chk_clip['sp_problems'])
+            self.assertTrue(bool(chk_clip['spawns_off_floor']))
+
+            p_void = pathlib.Path(tmp) / 'void_spawn.bsp'
+            _write_synthetic_sp_bsp(
+                p_void, room=tall_room, submodels=[ex],
+                point_ents=[{'classname': 'info_player_start', 'origin': '-500 256 128'}],
+            )
+            chk_void = vprofile.profile(str(p_void), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('not standing on walkable floor' in pr for pr in chk_void['sp_problems']),
+                            chk_void['sp_problems'])
+            self.assertTrue(bool(chk_void['spawns_off_floor']))
+
+            # Two-story room: upper floor slab at z=224..256 topped with lava z=256..288 over dry lower z=0.
+            # Spawn at z=480 must stop at the upper lava slab and fail (never tunnel to z=0).
+            p_lava_slab = pathlib.Path(tmp) / 'lava_above_dry.bsp'
+            _write_synthetic_sp_bsp(
+                p_lava_slab, room=tall_room,
+                world_boxes=[(0.0, 0.0, 224.0, 512.0, 512.0, 256.0)],
+                lava_boxes=[(0.0, 0.0, 256.0, 512.0, 512.0, 288.0)],
+                submodels=[ex],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 256 480'}],
+            )
+            chk_ls = vprofile.profile(str(p_lava_slab), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('not standing on walkable floor' in pr and 'lava/slime' in pr
+                                for pr in chk_ls['sp_problems']), chk_ls['sp_problems'])
+            self.assertTrue(bool(chk_ls['spawns_off_floor']))
+
+            # Spawn clipped inside an initial closed func_door at t=0
+            p_door_clip = pathlib.Path(tmp) / 'door_clip.bsp'
+            _write_synthetic_sp_bsp(
+                p_door_clip, room=tall_room,
+                submodels=[
+                    dict(classname='func_door', box=(96.0, 192.0, 0.0, 160.0, 320.0, 128.0),
+                         keys={'targetname': 'd', 'angle': '-1'}),
+                    ex,
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 256 56'}],
+            )
+            chk_dc = vprofile.profile(str(p_door_clip), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('not standing on walkable floor' in pr and 'clipped' in pr
+                                for pr in chk_dc['sp_problems']), chk_dc['sp_problems'])
+            self.assertTrue(bool(chk_dc['spawns_off_floor']))
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

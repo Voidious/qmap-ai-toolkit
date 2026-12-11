@@ -3,7 +3,7 @@ be measured the same way - ours and the classics.
 
     python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large] [--check] [--min-passage 64]
                         [--mode arena|race|sp] [--race-max-gap 256] [--route-file map.route]
-                        [--map-json map.json]
+                        [--gravity 800] [--map-json map.json]
                         [--rj] [--rj-max-z 240] [--rj-max-horiz 192] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0]
                         [--json out.json] [--png-dir figs/]
 
@@ -57,6 +57,10 @@ STEP, JUMP, RJ = 18, 44, 240
 EYE, BODY = 46, 32
 WALK_SPEED = 320.0
 GRAVITY = 800.0
+E1M8_GRAVITY = 100.0
+SP_FALL_LAND_SPEED = 300.0     # vanilla Quake 1 client.qc landing-sound threshold (0 damage)
+SP_FALL_DAMAGE_SPEED = 650.0   # vanilla Quake 1 client.qc 5 HP fall-damage threshold (dry floor)
+SP_DROP_NOTE_MIN = 64.0        # report SP drop notes at/above 64u (or water drop >= 32u, or fall damage > 0)
 
 
 def _jump_arc_z(f0, f1, u):
@@ -1545,7 +1549,217 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC):
     return added
 
 
-def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_tele=False):
+def _resolve_sp_gravity(B, path=None, name=None, map_data=None, gravity=None):
+    """Resolve effective Quake 1 sv_gravity (u/s^2) for SP drop analysis.
+
+    Priority: explicit override > worldspawn `gravity`/`sv_gravity` > companion JSON >
+    vanilla world.qc `e1m8` (100) > default 800.
+    """
+    if gravity is not None:
+        g = float(gravity)
+        if not math.isfinite(g) or g <= 0.0:
+            raise ValueError(f'gravity must be finite and > 0, got {gravity!r}')
+        return g, 'override'
+    for e in B.ents:
+        if e.get('classname') == 'worldspawn':
+            for key in ('gravity', 'sv_gravity'):
+                raw = e.get(key)
+                if raw is not None:
+                    try:
+                        g = float(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(g) and g > 0.0:
+                        return g, 'worldspawn'
+            break
+    if isinstance(map_data, dict):
+        for key in ('gravity', 'sv_gravity'):
+            raw = map_data.get(key)
+            if raw is not None:
+                try:
+                    g = float(raw)
+                except (TypeError, ValueError):
+                    continue
+                if math.isfinite(g) and g > 0.0:
+                    return g, 'map_json'
+    stems = []
+    if path is not None:
+        stems.append(os.path.splitext(os.path.basename(str(path)))[0].strip().lower())
+    if name:
+        stems.append(str(name).strip().lower())
+    if 'e1m8' in stems:
+        return E1M8_GRAVITY, 'e1m8 default'
+    return GRAVITY, 'default'
+
+
+def _format_sp_drop_note(label, pt_str, drop, land_z, in_water, gravity):
+    """Format an informational SP note describing an elevated spawn's vertical drop."""
+    v_impact = math.sqrt(2.0 * gravity * max(0.0, drop))
+    if in_water:
+        return f'{label} at {pt_str} drops {drop:g}u into water onto floor z={land_z:g} (0 fall damage)'
+    if v_impact <= SP_FALL_DAMAGE_SPEED:
+        return (
+            f'{label} at {pt_str} drops {drop:g}u onto floor z={land_z:g} '
+            f'(~{v_impact:.0f} u/s at sv_gravity={gravity:g}; 0 fall damage)'
+        )
+    return (
+        f'{label} at {pt_str} drops {drop:g}u onto dry floor z={land_z:g} '
+        f'(~{v_impact:.0f} u/s at sv_gravity={gravity:g}; 5 HP Quake 1 fall damage — '
+        f'water or lower sv_gravity avoids damage)'
+    )
+
+
+def _hull_overlaps_box(x, y, zo, box):
+    """True when hull-1 player box at origin (x, y, zo) strictly overlaps AABB `box`."""
+    return (
+        box[0] + 1e-3 < x + 16.0 and x - 16.0 < box[3] - 1e-3
+        and box[1] + 1e-3 < y + 16.0 and y - 16.0 < box[4] - 1e-3
+        and box[2] + 1e-3 < zo + 32.0 and zo - 24.0 < box[5] - 1e-3
+    )
+
+
+def _resolve_bsp_spawn_drop(
+    x_, y_, z_, *,
+    roots, B, root0, m0, x0, y0,
+    colof_, nid_, node_xyz_, N_static,
+    node_near_fn,
+    door_node_owners=None,
+    init_door_boxes=(),
+    init_only=True,
+):
+    """Resolve an SP spawn at entity origin (x_, y_, z_) to a walkable floor node.
+
+    Standing spawns (within 16u of floor) use the fast path after rejecting spawns deeply
+    clipped inside solid/doors or lava/slime. Elevated mid-air spawns trace straight down in
+    hull-1 through unobstructed air to the first static floor or initial func_door top,
+    rejecting void/clipped/lava/slime drops without tunneling through solid slabs.
+    """
+    n_near = node_near_fn(x_, y_, z_)
+    if n_near is not None:
+        nf = float(node_xyz_[n_near][2])
+        drop_near = (z_ - 24.0) - nf
+        if drop_near <= 16.0:
+            clipped_static = (
+                _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, z_)
+                and _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, z_ + 1.0)
+                and _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, max(z_, nf + 24.5))
+            )
+            if clipped_static or (init_only and any(_hull_overlaps_box(x_, y_, z_, b) for b in init_door_boxes)):
+                return None, dict(kind='clipped', drop=0.0, landing_z=None, in_water=False)
+            if _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_ - 20.0) in (-4, -5):
+                return None, dict(kind='hazard', drop=0.0, landing_z=None, in_water=False)
+            return n_near, dict(kind='floor', drop=max(0.0, drop_near), landing_z=nf, in_water=False)
+
+    # Elevated spawn: spawn origin itself must be in clear hull-1 air (not solid, void, door, or hazard)
+    if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, z_):
+        return None, dict(kind='clipped', drop=0.0, landing_z=None, in_water=False)
+    if init_only and any(_hull_overlaps_box(x_, y_, z_, b) for b in init_door_boxes):
+        return None, dict(kind='clipped', drop=0.0, landing_z=None, in_water=False)
+    c_orig = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_)
+    c_feet = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_ - 20.0)
+    if c_orig in (-4, -5) or c_feet in (-4, -5):
+        return None, dict(kind='hazard', drop=0.0, landing_z=None, in_water=False)
+
+    z_door_top = None
+    if init_only and init_door_boxes:
+        for b in init_door_boxes:
+            if (b[0] + 1e-3 < x_ + 16.0 and x_ - 16.0 < b[3] - 1e-3
+                    and b[1] + 1e-3 < y_ + 16.0 and y_ - 16.0 < b[4] - 1e-3
+                    and b[5] <= z_ - 24.0 + 1.0):
+                if z_door_top is None or b[5] > z_door_top:
+                    z_door_top = float(b[5])
+
+    z_min = float(m0['mn'][2]) - 8.0
+    z_prev = float(z_)
+    z_cur = z_prev - 4.0
+    hit_solid = False
+    z_land_origin = None
+    hit_hazard = False
+
+    while z_cur >= z_min - 4.0:
+        if z_door_top is not None and (z_cur - 24.0) <= z_door_top:
+            z_door_orig = z_door_top + 24.0
+            if not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, z_door_orig):
+                z_land_origin = z_door_orig
+                hit_solid = True
+                break
+        if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, z_cur):
+            lo_s, hi_e = z_cur, z_prev
+            for _ in range(6):
+                mid_z = 0.5 * (lo_s + hi_e)
+                if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, mid_z):
+                    lo_s = mid_z
+                else:
+                    hi_e = mid_z
+            z_land_origin = hi_e
+            hit_solid = True
+            break
+        lc_ = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_cur - 20.0)
+        if lc_ in (-4, -5):
+            hit_hazard = True
+        z_prev = z_cur
+        z_cur -= 4.0
+
+    if not hit_solid:
+        return None, dict(kind='void', drop=0.0, landing_z=None, in_water=False)
+
+    z_land_floor = z_land_origin - 24.0
+    lc_f4 = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_land_floor + 4.0)
+    lc_f24 = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_land_floor + 24.0)
+    if hit_hazard or lc_f4 in (-4, -5) or lc_f24 in (-4, -5):
+        return None, dict(
+            kind='hazard',
+            drop=max(0.0, (z_ - 24.0) - z_land_floor),
+            landing_z=z_land_floor,
+            in_water=False,
+        )
+    # Quake 1 client.qc only cancels fall damage when water is present at landing (not mid-air above)
+    in_water = (lc_f4 == -3 or lc_f24 == -3)
+
+    gi0_, gj0_ = int((x_ - x0) // C), int((y_ - y0) // C)
+    best_n = None
+    best_key = None
+    for di_, dj_ in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
+        fls_ = colof_.get((gi0_ + di_, gj0_ + dj_))
+        if not fls_:
+            continue
+        for k_, nf_ in enumerate(fls_):
+            n_ = nid_[(gi0_ + di_, gj0_ + dj_, k_)]
+            if (init_only and door_node_owners is not None and n_ >= N_static
+                    and not any(ph_ == 'init' for _, ph_ in door_node_owners.get(n_, ()))):
+                continue
+            dz_ = abs(float(nf_) - z_land_floor)
+            if dz_ > STEP:
+                continue
+            nx_, ny_, _ = node_xyz_[n_]
+            zh_ = max(z_land_floor, float(nf_)) + 24.5
+            if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, zh_):
+                zh_ = max(z_land_floor, float(nf_)) + 24.0
+            if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, zh_, nx_, ny_, zh_):
+                continue
+            ckey = (dz_ > 2.0, math.hypot(nx_ - x_, ny_ - y_), dz_)
+            if best_key is None or ckey < best_key:
+                best_key = ckey
+                best_n = n_
+
+    if best_n is None:
+        return None, dict(
+            kind='no_floor',
+            drop=max(0.0, (z_ - 24.0) - z_land_floor),
+            landing_z=z_land_floor,
+            in_water=in_water,
+        )
+    land_z = float(node_xyz_[best_n][2])
+    return best_n, dict(
+        kind='drop',
+        drop=max(0.0, (z_ - 24.0) - land_z),
+        landing_z=land_z,
+        in_water=in_water,
+    )
+
+
+def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_tele=False,
+                      allow_spawn_drop=False):
     """Build the 16-unit player-hull walkable floor graph and spawn reachability from a BSP29/BSP2.
 
     Shared by profile() and downstream BSP analyzers (combatprofile.py, etc.) so movement rules
@@ -2151,10 +2365,20 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             adj[n] = [edge for edge in adj[n] if edge[2] == 'tele']
     # spawns
     spn = []
+    static_xyz = [(cxy(nodes[n_][0], nodes[n_][1])[0], cxy(nodes[n_][0], nodes[n_][1])[1], float(nodes[n_][2]))
+                  for n_ in range(N)] if allow_spawn_drop else None
     for e in B.ents:
         if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_start2', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
             o = origin(e)
-            n = node_near(o[0], o[1], o[2])
+            if allow_spawn_drop:
+                n, _ = _resolve_bsp_spawn_drop(
+                    o[0], o[1], o[2],
+                    roots=roots, B=B, root0=root0, m0=m0, x0=x0, y0=y0,
+                    colof_=colof, nid_=nid, node_xyz_=static_xyz, N_static=N,
+                    node_near_fn=node_near, init_only=True,
+                )
+            else:
+                n = node_near(o[0], o[1], o[2])
             if n is not None:
                 spn.append(n)
 
@@ -3456,7 +3680,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             rj=False, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_HORIZ,
             rj_time_cost=DEFAULT_RJ_TIME_COST, rj_health_cost=DEFAULT_RJ_HEALTH_COST,
             rj_health_weight=DEFAULT_RJ_HEALTH_WEIGHT, map_json=None,
-            mode='arena', race_max_gap=DEFAULT_RACE_MAX_GAP, route_file=None):
+            mode='arena', race_max_gap=DEFAULT_RACE_MAX_GAP, route_file=None,
+            gravity=None):
     if mode not in VALID_MODES:
         raise ValueError(f'unknown --mode {mode!r} (expected one of {VALID_MODES})')
     race_max_gap = float(race_max_gap)
@@ -3467,6 +3692,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         max_gap=(race_max_gap if mode == 'race' else 128.0),
         exclusive_tele=(mode == 'race'),
         gated_tele=(mode == 'sp'),
+        allow_spawn_drop=(mode == 'sp'),
     )
     B = G['bsp']
     name = name or os.path.splitext(os.path.basename(path))[0]
@@ -3479,6 +3705,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     spn, bfs, R, D8 = G['spn'], G['bfs'], G['R'], G['D8']
 
     map_data = _load_map_json(path, map_json=map_json)
+    sp_gravity, _sp_gravity_source = _resolve_sp_gravity(B, path=path, name=name, map_data=map_data, gravity=gravity)
     race_routes_raw = _load_race_routes(path, B, map_data=map_data, route_file=route_file) if mode == 'race' else []
     race_route_resolved = []
     race_extra_seeds = []
@@ -3579,6 +3806,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         race_teleporter_issues=[],
         sp_problems=[],
         sp_notes=[],
+        sp_gravity=sp_gravity,
+        sp_spawn_drops=[],
         sp_wiring_warnings=[],
         sp_exits=0,
         monsters_clipped=monsters_clipped,
@@ -3839,6 +4068,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         door_node_owners = {}   # node_id (>= N_static) -> [(eidx, 'init'|'act')]
         door_lift_edges = {}    # eidx -> [(u, v), ...] ride edges gated on eidx activation
         door_rising_speed = {}  # eidx -> speed (u/s) for rising func_door lifts (pos_act top > pos_init top)
+        init_door_boxes = []
 
         def _bsp_door_top_nodes(box_, eidx_, phase_):
             bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
@@ -3896,6 +4126,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             ddx, ddy, ddz = _bsp_door_delta(box, e)
             box_moved = (bx0 + ddx, by0 + ddy, bz0 + ddz, bx1 + ddx, by1 + ddy, bz1 + ddz)
             pos_init, pos_act = (box_moved, box) if start_open_ else (box, box_moved)
+            init_door_boxes.append(pos_init)
             init_list = _bsp_door_top_nodes(pos_init, eidx, 'init')
             act_list = _bsp_door_top_nodes(pos_act, eidx, 'act') if (ddx or ddy or ddz) else []
             if (ddx or ddy or ddz) and init_list and act_list:
@@ -4020,52 +4251,102 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     return sp_nid[(gi0_ + di_, gj0_ + dj_, best_k)]
             return None
 
-        # Resolve info_player_start / info_player_coop against static + initial door-top floors
-        # (so starting a level on a door-built lift or floor works cleanly).
-        chk['spawns_off_floor'] = [
-            tuple(int(v) for v in origin(e))
-            for e in spawn_ents
-            if _sp_node_near(*origin(e)[:3], init_only=True) is None
-        ]
+        m0_sp = B.models[0]
+
+        def _sp_resolve_spawn(x_, y_, z_, *, init_only=True):
+            return _resolve_bsp_spawn_drop(
+                x_, y_, z_,
+                roots=roots, B=B, root0=root0, m0=m0_sp, x0=x0, y0=y0,
+                colof_=sp_colof, nid_=sp_nid, node_xyz_=node_xyz, N_static=N_static,
+                node_near_fn=lambda px_, py_, pz_: _sp_node_near(px_, py_, pz_, init_only=init_only),
+                door_node_owners=door_node_owners,
+                init_door_boxes=init_door_boxes,
+                init_only=init_only,
+            )
+
+        def _sp_spawn_fail_msg(label, orig, info):
+            pt_str = f'({orig[0]:g}, {orig[1]:g}, {orig[2]:g})'
+            kind = info.get('kind')
+            if kind == 'clipped':
+                return f'{label} at {pt_str} is not standing on walkable floor (clipped inside solid/void)'
+            if kind == 'hazard':
+                return f'{label} at {pt_str} is not standing on walkable floor (in/drops into lava/slime)'
+            if kind == 'void':
+                return f'{label} at {pt_str} is not standing on walkable floor (drops into void)'
+            return f'{label} at {pt_str} is not standing on walkable floor'
+
+        def _record_sp_drop(label, orig, info):
+            if info.get('kind') != 'drop':
+                return
+            drop = float(info.get('drop', 0.0))
+            in_water = bool(info.get('in_water', False))
+            land_z = float(info.get('landing_z', 0.0))
+            v_impact = math.sqrt(2.0 * sp_gravity * max(0.0, drop))
+            fall_dmg = 0 if (in_water or v_impact <= SP_FALL_DAMAGE_SPEED) else 5
+            chk['sp_spawn_drops'].append(dict(
+                label=label,
+                origin=(float(orig[0]), float(orig[1]), float(orig[2])),
+                landing_z=round(land_z, 1),
+                drop=round(drop, 1),
+                in_water=in_water,
+                gravity=sp_gravity,
+                impact_speed=round(v_impact, 1),
+                fall_damage=fall_dmg,
+            ))
+            if drop >= SP_DROP_NOTE_MIN or (in_water and drop >= 32.0) or fall_dmg > 0:
+                pt_str = f'({orig[0]:g}, {orig[1]:g}, {orig[2]:g})'
+                chk['sp_notes'].append(_format_sp_drop_note(label, pt_str, drop, land_z, in_water, sp_gravity))
+
+        # Resolve info_player_start / info_player_coop / info_player_start2 against static + initial
+        # door-top floors, supporting unobstructed vertical drops (e.g. e1m8 low-gravity / water drops)
+        # while still rejecting clipped, void, or lava/slime spawns.
+        chk['spawns_off_floor'] = []
+        for e_sp in spawn_ents:
+            o_sp = origin(e_sp)
+            init_o = e_sp.get('classname') != 'info_player_start2'
+            n_sp, _info_sp = _sp_resolve_spawn(o_sp[0], o_sp[1], o_sp[2], init_only=init_o)
+            if n_sp is None:
+                chk['spawns_off_floor'].append(tuple(int(v) for v in o_sp))
+            elif n_sp < N_static and n_sp not in spn:
+                spn.append(n_sp)
+
         sp_start_node = None
         if not start_ents:
             chk['sp_problems'].append('no info_player_start entity found')
             for e_ in spawn_ents:
-                n_ = _sp_node_near(*origin(e_)[:3], init_only=True)
+                o_ = origin(e_)
+                n_, _ = _sp_resolve_spawn(o_[0], o_[1], o_[2], init_only=True)
                 if n_ is not None:
                     sp_start_node = n_
                     break
         else:
             so = origin(start_ents[0])
-            sp_start_node = _sp_node_near(so[0], so[1], so[2], init_only=True)
+            sp_start_node, s_info = _sp_resolve_spawn(so[0], so[1], so[2], init_only=True)
             if sp_start_node is None:
-                chk['sp_problems'].append(
-                    f'info_player_start at ({so[0]:g}, {so[1]:g}, {so[2]:g}) is not standing on walkable floor'
-                )
+                chk['sp_problems'].append(_sp_spawn_fail_msg('info_player_start', so, s_info))
             else:
+                _record_sp_drop('info_player_start', so, s_info)
                 extra_poi_nodes.add(sp_start_node)
 
         coop_nodes = []
         for cidx, ce in enumerate(coop_ents):
             co = origin(ce)
-            cn = _sp_node_near(co[0], co[1], co[2], init_only=True)
+            cn, c_info = _sp_resolve_spawn(co[0], co[1], co[2], init_only=True)
             if cn is None:
-                chk['sp_problems'].append(
-                    f'info_player_coop #{cidx} at ({co[0]:g}, {co[1]:g}, {co[2]:g}) is not standing on walkable floor'
-                )
+                chk['sp_problems'].append(_sp_spawn_fail_msg(f'info_player_coop #{cidx}', co, c_info))
             else:
+                _record_sp_drop(f'info_player_coop #{cidx}', co, c_info)
                 coop_nodes.append((cidx, tuple(int(round(v)) for v in co), cn))
                 extra_poi_nodes.add(cn)
 
         start2_nodes = []
         for s2idx, s2e in enumerate(start2_ents):
             s2o = origin(s2e)
-            s2n = _sp_node_near(s2o[0], s2o[1], s2o[2])
+            s2n, s2_info = _sp_resolve_spawn(s2o[0], s2o[1], s2o[2], init_only=False)
             if s2n is None:
-                chk['sp_problems'].append(
-                    f'info_player_start2 #{s2idx} at ({s2o[0]:g}, {s2o[1]:g}, {s2o[2]:g}) is not standing on walkable floor'
-                )
+                chk['sp_problems'].append(_sp_spawn_fail_msg(f'info_player_start2 #{s2idx}', s2o, s2_info))
             else:
+                _record_sp_drop(f'info_player_start2 #{s2idx}', s2o, s2_info)
                 start2_nodes.append((s2idx, tuple(int(round(v)) for v in s2o), s2n))
                 extra_poi_nodes.add(s2n)
 
@@ -6493,6 +6774,7 @@ if __name__ == '__main__':
     mode = args[args.index('--mode') + 1] if '--mode' in args else 'arena'
     race_max_gap = float(args[args.index('--race-max-gap') + 1]) if '--race-max-gap' in args else DEFAULT_RACE_MAX_GAP
     route_file = args[args.index('--route-file') + 1] if '--route-file' in args else None
+    gravity = float(args[args.index('--gravity') + 1]) if '--gravity' in args else None
     use_rj = '--rj' in args
     rj_max_z = float(args[args.index('--rj-max-z') + 1]) if '--rj-max-z' in args else DEFAULT_RJ_MAX_Z
     rj_max_horiz = float(args[args.index('--rj-max-horiz') + 1]) if '--rj-max-horiz' in args else DEFAULT_RJ_MAX_HORIZ
@@ -6517,6 +6799,7 @@ if __name__ == '__main__':
             rj_time_cost=rj_time_cost,
             rj_health_cost=rj_health_cost, rj_health_weight=rj_health_weight,
             map_json=mj, mode=mode, race_max_gap=race_max_gap, route_file=route_file,
+            gravity=gravity,
         )
         if pd_:
             os.makedirs(pd_, exist_ok=True)

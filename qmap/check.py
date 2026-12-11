@@ -12,16 +12,21 @@
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure and gate backing walls, and teleporter landings, exit runways and ledge-drop margins
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
-- single-player mode (`--mode sp`): explicit `player_start`/`coop_spawns` validation, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag softlock detection, pre-key one-way drop checks, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance checks
+- single-player mode (`--mode sp [--gravity 800]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns with fall-height awareness), directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag softlock detection, pre-key one-way drop checks, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance checks
 """
 import heapq
 import itertools
 import json
 import math
+import os
 import sys
 from collections import Counter, deque
 
 STEP, HEAD = 18, 56
+DEFAULT_SP_GRAVITY = 800.0
+E1M8_GRAVITY = 100.0
+SP_FALL_LAND_SPEED = 300.0         # vanilla Quake 1 client.qc landing-sound threshold (0 damage)
+SP_FALL_DAMAGE_SPEED = 650.0       # vanilla Quake 1 client.qc 5 HP fall-damage threshold (dry floor)
 DEFAULT_MIN_PRISM_SEP = 64
 VALID_MODES = ('arena', 'race', 'sp')
 # Vanilla Quake 1 monster catalog: classname -> (bsp_hull, half_xy, hull_height, ent_height, move_type)
@@ -1304,13 +1309,56 @@ def check_monsters(d, AIR, liq_cols):
     return probs
 
 
+def _resolve_sp_gravity(d, gravity=None, map_name=None):
+    """Resolve effective Quake 1 sv_gravity (u/s^2) for SP drop analysis.
+
+    Priority: explicit override > JSON `gravity`/`sv_gravity` > vanilla world.qc `e1m8` (100) > 800.
+    """
+    if gravity is not None:
+        g = float(gravity)
+        if not math.isfinite(g) or g <= 0.0:
+            raise ValueError(f'gravity must be finite and > 0, got {gravity!r}')
+        return g, 'override'
+    for key in ('gravity', 'sv_gravity'):
+        raw = d.get(key)
+        if raw is not None:
+            try:
+                g = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(g) and g > 0.0:
+                return g, 'map'
+    stem = str(d.get('name') or map_name or '').strip().lower()
+    if stem == 'e1m8':
+        return E1M8_GRAVITY, 'e1m8 default'
+    return DEFAULT_SP_GRAVITY, 'default'
+
+
+def _format_sp_drop_note(label, pt_str, drop, land_z, in_water, gravity):
+    """Format an informational SP note describing an elevated spawn's vertical drop."""
+    v_impact = math.sqrt(2.0 * gravity * max(0.0, drop))
+    if in_water:
+        return f'{label} at {pt_str} drops {drop:g}u into water onto floor z={land_z:g} (0 fall damage)'
+    if v_impact <= SP_FALL_DAMAGE_SPEED:
+        return (
+            f'{label} at {pt_str} drops {drop:g}u onto floor z={land_z:g} '
+            f'(~{v_impact:.0f} u/s at sv_gravity={gravity:g}; 0 fall damage)'
+        )
+    return (
+        f'{label} at {pt_str} drops {drop:g}u onto dry floor z={land_z:g} '
+        f'(~{v_impact:.0f} u/s at sv_gravity={gravity:g}; 5 HP Quake 1 fall damage — '
+        f'water or lower sv_gravity avoids damage)'
+    )
+
+
 def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
-              race_max_gap=DEFAULT_RACE_MAX_GAP):
+              race_max_gap=DEFAULT_RACE_MAX_GAP, gravity=None, map_name=None):
     if mode not in VALID_MODES:
         raise ValueError(f'unknown mode {mode!r} (expected one of {VALID_MODES})')
     race_max_gap = float(race_max_gap)
     if not math.isfinite(race_max_gap) or race_max_gap < 0:
         raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
+    sp_gravity, sp_gravity_source = _resolve_sp_gravity(d, gravity=gravity, map_name=map_name)
     C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
     XMAX, YMAX = XMIN + NX * C, YMIN + NY * C
     qw_coord_bounds_exceeded = max(abs(XMIN), abs(XMAX), abs(YMIN), abs(YMAX), abs(BOT), abs(TOP)) > QW_COORD_LIMIT
@@ -1758,6 +1806,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
     race_live_goals = set()
     sp_problems = []
     sp_notes = []
+    sp_spawn_drops = []
     sp_poi_cells = set()
     sp_live_goals = set()
     sp_start_node = None
@@ -1955,6 +2004,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         door_node_owners = {}   # door-top node (not in static nodes) -> [(midx, 'init'|'act')]
         door_lift_edges = {}    # midx -> [(u, v), ...] ride edges gated on midx activation
         door_rising_speed = {}  # midx -> speed (u/s) for rising func_door lifts (pos_act top > pos_init top)
+        init_door_boxes = []
         for midx, mv in enumerate(movers_in):
             if mv.get('classname', '') != 'func_door':
                 continue
@@ -1970,6 +2020,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             box_moved = (box_auth[0] + ddx, box_auth[1] + ddy, box_auth[2] + ddz,
                          box_auth[3] + ddx, box_auth[4] + ddy, box_auth[5] + ddz)
             pos_init, pos_act = (box_moved, box_auth) if start_open else (box_auth, box_moved)
+            init_door_boxes.append(pos_init)
             init_nodes = _door_top_nodes(pos_init)
             act_nodes = _door_top_nodes(pos_act) if (ddx or ddy or ddz) else set()
             for dn_ in init_nodes:
@@ -2019,6 +2070,172 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     return cand
             return None
 
+        sp_prisms = d.get('prisms') or ()
+
+        def _resolve_sp_spawn_grid(label, sx, sy, sz):
+            """Resolve an SP spawn at (sx, sy, floor_z=sz) directly or via unobstructed vertical drop.
+
+            Rejects spawns clipped inside solid/doors/prisms/void or dropping into lava/slime/void,
+            while resolving elevated mid-air drops (e.g. e1m8 low-gravity or water drops) onto the
+            first walkable floor directly below and recording fall-height/water/gravity metadata.
+            """
+            si, sj = int((sx - XMIN) // C), int((sy - YMIN) // C)
+            cells = [(si + di, sj + dj) for di in (-1, 0) for dj in (-1, 0)]
+            sbox = [
+                (sx - 16.0, sy - 16.0), (sx + 16.0, sy - 16.0),
+                (sx + 16.0, sy + 16.0), (sx - 16.0, sy + 16.0),
+            ]
+            pt_str = f'{sx},{sy},{sz}'
+
+            def _hits_init_door(z_lo, z_hi):
+                for bx0_, by0_, bz0_, bx1_, by1_, bz1_ in init_door_boxes:
+                    if (bx0_ + 1e-3 < sx + 16.0 and sx - 16.0 < bx1_ - 1e-3
+                            and by0_ + 1e-3 < sy + 16.0 and sy - 16.0 < by1_ - 1e-3
+                            and bz0_ + 1e-3 < z_hi and z_lo < bz1_ - 1e-3):
+                        return True
+                return False
+
+            def _hits_prism(z_lo, z_hi):
+                for P, pz0_, pz1_, _ in sp_prisms:
+                    if pz0_ + 1e-3 < z_hi and z_lo < pz1_ - 1e-3:
+                        if poly_poly_dist(sbox, P) <= 1e-6 and poly_clip_area(sbox, P) > 1e-6:
+                            return True
+                return False
+
+            ok_s, haz_s, sub_s = True, False, False
+            for ci, cj in cells:
+                if hazard_at(ci, cj, sz):
+                    haz_s = True
+                wt = water_nodes.get((ci, cj, sz))
+                if wt is not None and wt > sz + 24:
+                    sub_s = True
+                if (ci, cj, sz) not in sp_init_nodes:
+                    ok_s = False
+
+            if ok_s and not _hits_init_door(sz, sz + HEAD) and not _hits_prism(sz, sz + HEAD):
+                if sub_s:
+                    sp_problems.append(f'{label} at {pt_str} is submerged in water')
+                snode = _resolve_sp_point_node(sx, sy, sz, sp_init_nodes)
+                if snode is None:
+                    sp_problems.append(f'{label} at {pt_str} is not on a walkable floor cell')
+                    return None
+                for ci, cj in cells:
+                    if (ci, cj, sz) in sp_init_nodes:
+                        sp_poi_cells.add((ci, cj, sz))
+                sp_poi_cells.add(snode)
+                return snode
+
+            # Elevated mid-air spawn check: all 4 footprint cells must be in-bounds with clear
+            # hull-1 air at [sz, sz + HEAD], not inside an initial door/prism, and not in lava/slime.
+            air_spans = []
+            clipped = haz_s or _hits_init_door(sz, sz + HEAD) or _hits_prism(sz, sz + HEAD)
+            if not clipped:
+                for ci, cj in cells:
+                    if not (0 <= ci < NX and 0 <= cj < NY):
+                        clipped = True
+                        break
+                    span = next((s for s in AIR[ci][cj] if s[0] <= sz + 1e-6 and s[1] >= sz + HEAD - 1e-6), None)
+                    if span is None:
+                        clipped = True
+                        break
+                    air_spans.append((ci, cj, span[0], span[1]))
+
+            if not clipped:
+                # Trace straight down inside the contiguous air span of each footprint cell to
+                # find the highest solid surface (static floor, initial door top, or prism top).
+                cell_floors = []
+                for ci, cj, a_c, _b_c in air_spans:
+                    c_floor = a_c if a_c > BOT else None
+                    for dn_z in sp_nodes_by_col.get((ci, cj), ()):
+                        if (ci, cj, dn_z) in init_door_nodes and a_c < dn_z <= sz + 1e-6:
+                            if c_floor is None or dn_z > c_floor:
+                                c_floor = dn_z
+                    cell_floors.append(c_floor)
+                # Also stop on any initial func_door or prism top strictly inside the drop shaft below sz
+                obstacle_tops = []
+                min_a = min(a_c for _, _, a_c, _ in air_spans)
+                for bx0_, by0_, _bz0, bx1_, by1_, bz1_ in init_door_boxes:
+                    if (bx0_ + 1e-3 < sx + 16.0 and sx - 16.0 < bx1_ - 1e-3
+                            and by0_ + 1e-3 < sy + 16.0 and sy - 16.0 < by1_ - 1e-3
+                            and min_a < bz1_ <= sz + 1e-6):
+                        obstacle_tops.append(bz1_)
+                for P, pz0_, pz1_, _ in sp_prisms:
+                    if min_a < pz1_ <= sz + 1e-6:
+                        if poly_poly_dist(sbox, P) <= 1e-6 and poly_clip_area(sbox, P) > 1e-6:
+                            obstacle_tops.append(pz1_)
+
+                valid_floors = [f for f in cell_floors if f is not None] + obstacle_tops
+                if not valid_floors:
+                    sp_problems.append(f'{label} at {pt_str} lacks floor/clearance (drops into void)')
+                    sp_problems.append(f'{label} at {pt_str} is not on a walkable floor cell')
+                    return None
+
+                z_land_raw = max(valid_floors)
+                z_land = int(round(z_land_raw)) if abs(z_land_raw - round(z_land_raw)) < 1e-6 else float(z_land_raw)
+                drop = float(sz) - float(z_land)
+                if drop > 1e-6:
+                    # Reject if any lava/slime intersects the drop shaft or landing floor
+                    drop_haz = any(
+                        k in ('lava', 'slime') and lz0 < sz + HEAD and lz1 > z_land
+                        for ci, cj in cells
+                        for lz0, lz1, k in liq_cols.get((ci, cj), ())
+                    )
+                    if drop_haz:
+                        sp_problems.append(f'{label} at {pt_str} lacks floor/clearance (drops into lava/slime)')
+                        sp_problems.append(f'{label} at {pt_str} is not on a walkable floor cell')
+                        return None
+
+                    land_cells = [(ci, cj, z_land) for ci, cj in cells if (ci, cj, z_land) in sp_init_nodes]
+                    if land_cells:
+                        # Check if spawn origin itself is underwater vs dropping from air into water
+                        spawn_sub = any(
+                            k == 'water' and lz0 <= sz + 24.0 < lz1
+                            for ci, cj in cells
+                            for lz0, lz1, k in liq_cols.get((ci, cj), ())
+                        )
+                        if spawn_sub:
+                            sp_problems.append(f'{label} at {pt_str} is submerged in water')
+                        in_water = (
+                            any(c in water_nodes for c in land_cells)
+                            or any(
+                                k == 'water' and lz0 <= z_land + 32.0 and lz1 > z_land
+                                for ci, cj in cells
+                                for lz0, lz1, k in liq_cols.get((ci, cj), ())
+                            )
+                        )
+                        land_node = _resolve_sp_point_node(sx, sy, z_land, sp_init_nodes)
+                        if land_node is None:
+                            land_node = land_cells[0]
+                        for c in land_cells:
+                            sp_poi_cells.add(c)
+                        sp_poi_cells.add(land_node)
+                        v_impact = math.sqrt(2.0 * sp_gravity * drop)
+                        fall_dmg = 0 if (in_water or v_impact <= SP_FALL_DAMAGE_SPEED) else 5
+                        sp_spawn_drops.append(dict(
+                            label=label,
+                            origin=(sx, sy, sz),
+                            landing_z=float(z_land),
+                            drop=round(drop, 1),
+                            in_water=in_water,
+                            gravity=sp_gravity,
+                            impact_speed=round(v_impact, 1),
+                            fall_damage=fall_dmg,
+                        ))
+                        sp_notes.append(_format_sp_drop_note(label, pt_str, drop, z_land, in_water, sp_gravity))
+                        return land_node
+
+            reason = ' (in lava/slime)' if haz_s else ''
+            sp_problems.append(f'{label} at {pt_str} lacks floor/clearance{reason}')
+            snode = _resolve_sp_point_node(sx, sy, sz, sp_init_nodes)
+            if snode is None:
+                sp_problems.append(f'{label} at {pt_str} is not on a walkable floor cell')
+                return None
+            for ci, cj in cells:
+                if (ci, cj, sz) in sp_init_nodes:
+                    sp_poi_cells.add((ci, cj, sz))
+            sp_poi_cells.add(snode)
+            return snode
+
         pstart = d.get('player_start')
         if pstart is None and spawns:
             pstart = list(spawns[0][:4])
@@ -2026,91 +2243,20 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             sp_problems.append('no player_start (info_player_start) declared')
         else:
             px, py, pz = pstart[0], pstart[1], pstart[2]
-            pi, pj = int((px - XMIN) // C), int((py - YMIN) // C)
-            ok_ps, haz_ps, sub_ps = True, False, False
-            for di in (-1, 0):
-                for dj in (-1, 0):
-                    if hazard_at(pi + di, pj + dj, pz):
-                        haz_ps = True
-                    wt = water_nodes.get((pi + di, pj + dj, pz))
-                    if wt is not None and wt > pz + 24:
-                        sub_ps = True
-                    if (pi + di, pj + dj, pz) not in sp_init_nodes:
-                        ok_ps = False
-            if not ok_ps:
-                reason = ' (in lava/slime)' if haz_ps else ''
-                sp_problems.append(f'player_start at {px},{py},{pz} lacks floor/clearance{reason}')
-            elif sub_ps:
-                sp_problems.append(f'player_start at {px},{py},{pz} is submerged in water')
-            sp_start_node = _resolve_sp_point_node(px, py, pz, sp_init_nodes)
-            if sp_start_node is None:
-                sp_problems.append(f'player_start at {px},{py},{pz} is not on a walkable floor cell')
-            else:
-                for di in (-1, 0):
-                    for dj in (-1, 0):
-                        if (pi + di, pj + dj, pz) in sp_init_nodes:
-                            sp_poi_cells.add((pi + di, pj + dj, pz))
-                sp_poi_cells.add(sp_start_node)
+            sp_start_node = _resolve_sp_spawn_grid('player_start', px, py, pz)
 
         for cidx, cs in enumerate(d.get('coop_spawns') or ()):
             cx_, cy_, cz_ = cs[0], cs[1], cs[2]
-            ci, cj = int((cx_ - XMIN) // C), int((cy_ - YMIN) // C)
-            ok_c, haz_c, sub_c = True, False, False
-            for di in (-1, 0):
-                for dj in (-1, 0):
-                    if hazard_at(ci + di, cj + dj, cz_):
-                        haz_c = True
-                    wt = water_nodes.get((ci + di, cj + dj, cz_))
-                    if wt is not None and wt > cz_ + 24:
-                        sub_c = True
-                    if (ci + di, cj + dj, cz_) not in sp_init_nodes:
-                        ok_c = False
-            if not ok_c:
-                reason = ' (in lava/slime)' if haz_c else ''
-                sp_problems.append(f'coop_spawn #{cidx} at {cx_},{cy_},{cz_} lacks floor/clearance{reason}')
-            elif sub_c:
-                sp_problems.append(f'coop_spawn #{cidx} at {cx_},{cy_},{cz_} is submerged in water')
-            cnode = _resolve_sp_point_node(cx_, cy_, cz_, sp_init_nodes)
-            if cnode is None:
-                sp_problems.append(f'coop_spawn #{cidx} at {cx_},{cy_},{cz_} is not on a walkable floor cell')
-            else:
+            cnode = _resolve_sp_spawn_grid(f'coop_spawn #{cidx}', cx_, cy_, cz_)
+            if cnode is not None:
                 sp_coop_nodes.append((cidx, (cx_, cy_, cz_), cnode))
-                for di in (-1, 0):
-                    for dj in (-1, 0):
-                        if (ci + di, cj + dj, cz_) in sp_init_nodes:
-                            sp_poi_cells.add((ci + di, cj + dj, cz_))
-                sp_poi_cells.add(cnode)
 
         sp_start2_node = None
         sp_start2_pt = None
         if d.get('player_start2') is not None:
             sx2, sy2, sz2 = d['player_start2'][:3]
             sp_start2_pt = (sx2, sy2, sz2)
-            ci2, cj2 = int((sx2 - XMIN) // C), int((sy2 - YMIN) // C)
-            ok2, sub2, haz2 = True, False, False
-            for di in (-1, 0):
-                for dj in (-1, 0):
-                    if hazard_at(ci2 + di, cj2 + dj, sz2):
-                        haz2 = True
-                    wt2 = water_nodes.get((ci2 + di, cj2 + dj, sz2))
-                    if wt2 is not None and wt2 > sz2 + 24:
-                        sub2 = True
-                    if (ci2 + di, cj2 + dj, sz2) not in sp_init_nodes:
-                        ok2 = False
-            if not ok2:
-                reason = ' (in lava/slime)' if haz2 else ''
-                sp_problems.append(f'player_start2 at {sx2},{sy2},{sz2} lacks floor/clearance{reason}')
-            elif sub2:
-                sp_problems.append(f'player_start2 at {sx2},{sy2},{sz2} is submerged in water')
-            sp_start2_node = _resolve_sp_point_node(sx2, sy2, sz2, sp_init_nodes)
-            if sp_start2_node is None:
-                sp_problems.append(f'player_start2 at {sx2},{sy2},{sz2} is not on a walkable floor cell')
-            else:
-                for di in (-1, 0):
-                    for dj in (-1, 0):
-                        if (ci2 + di, cj2 + dj, sz2) in sp_init_nodes:
-                            sp_poi_cells.add((ci2 + di, cj2 + dj, sz2))
-                sp_poi_cells.add(sp_start2_node)
+            sp_start2_node = _resolve_sp_spawn_grid('player_start2', sx2, sy2, sz2)
 
         # Build walk/step/jump/drop adjacency for all door-top nodes (door<->static & door<->door)
         door_adj = {}
@@ -4372,6 +4518,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         race_problems=race_problems,
         sp_problems=sp_problems,
         sp_notes=sp_notes,
+        sp_gravity=sp_gravity,
+        sp_spawn_drops=sp_spawn_drops,
         monster_problems=monster_problems,
         wiring_warnings=wiring_warns,
         mechanics=mechanics_bad,
@@ -4400,6 +4548,7 @@ def main(argv=None):
     min_prism_sep = DEFAULT_MIN_PRISM_SEP
     mode = 'arena'
     race_max_gap = DEFAULT_RACE_MAX_GAP
+    gravity = None
     if '--min-prism-sep' in args:
         idx = args.index('--min-prism-sep')
         min_prism_sep = float(args[idx + 1])
@@ -4412,12 +4561,18 @@ def main(argv=None):
         idx = args.index('--race-max-gap')
         race_max_gap = float(args[idx + 1])
         del args[idx:idx + 2]
+    if '--gravity' in args:
+        idx = args.index('--gravity')
+        gravity = float(args[idx + 1])
+        del args[idx:idx + 2]
     if not args:
-        print('usage: check.py <map.json> [--min-prism-sep 64] [--mode arena|race|sp] [--race-max-gap 256]', file=sys.stderr)
+        print('usage: check.py <map.json> [--min-prism-sep 64] [--mode arena|race|sp] [--race-max-gap 256] [--gravity 800]', file=sys.stderr)
         sys.exit(1)
     with open(args[0]) as fh:
         d = json.load(fh)
-    return check_map(d, min_prism_sep=min_prism_sep, mode=mode, race_max_gap=race_max_gap)
+    map_name = os.path.splitext(os.path.basename(args[0]))[0]
+    return check_map(d, min_prism_sep=min_prism_sep, mode=mode, race_max_gap=race_max_gap,
+                     gravity=gravity, map_name=map_name)
 
 
 if globals().get('__name__') in ('__main__', None):
