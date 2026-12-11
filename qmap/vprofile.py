@@ -6228,7 +6228,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if trig_hit:
                         reason_t = _tele_reason_map.get(fk_t, 'not on walkable floor')
                         pt_t = f'({orig_t[0]:g}, {orig_t[1]:g}, {orig_t[2]:g})'
-                        msgs.append(
+                        # Lava/slime destinations kill rather than softlock (allowing deliberate
+                        # death-teleporter traps when the exit is reachable another way), while
+                        # clipped/void destinations permanently softlock the player.
+                        target_t = nmsgs if fk_t == 'hazard' else msgs
+                        target_t.append(
                             f'trigger_teleport #{eidx_t} (target={tg_t!r}): destination at {pt_t} has no walkable floor ({reason_t})'
                         )
             if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
