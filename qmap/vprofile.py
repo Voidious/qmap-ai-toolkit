@@ -1634,29 +1634,40 @@ def _resolve_bsp_spawn_drop(
     hull-1 through unobstructed air to the first static floor or initial func_door top,
     rejecting void/clipped/lava/slime drops without tunneling through solid slabs.
     """
+    def _is_blocked_at(zt):
+        if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, zt):
+            return True
+        if init_only and init_door_boxes and any(_hull_overlaps_box(x_, y_, zt, b) for b in init_door_boxes):
+            return True
+        return False
+
+    # Vanilla NQ SV_CheckStuck (WinQuake sv_phys.c:783-792) lifts a slightly sunk player up to 17u
+    # (e.g. spawns straddling a 16u step edge or resting 4-8u low on an initial func_door top).
+    # Treat a spawn as clipped only when hull-1 is solid or overlaps an initial door box at z_
+    # and every step from z_+1 through z_+18.
+    z_clear = None
+    for dz_u in range(0, 19):
+        zt = float(z_) + dz_u
+        if not _is_blocked_at(zt):
+            z_clear = zt
+            break
+
     n_near = node_near_fn(x_, y_, z_)
     if n_near is not None:
         nf = float(node_xyz_[n_near][2])
         drop_near = (z_ - 24.0) - nf
         if drop_near <= 16.0:
-            clipped_static = (
-                _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, z_)
-                and _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, z_ + 1.0)
-                and _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, max(z_, nf + 24.5))
-            )
-            if clipped_static or (init_only and any(_hull_overlaps_box(x_, y_, z_, b) for b in init_door_boxes)):
+            if z_clear is None:
                 return None, dict(kind='clipped', drop=0.0, landing_z=None, in_water=False)
-            if _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_ - 20.0) in (-4, -5):
+            if _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_clear - 20.0) in (-4, -5):
                 return None, dict(kind='hazard', drop=0.0, landing_z=None, in_water=False)
             return n_near, dict(kind='floor', drop=max(0.0, drop_near), landing_z=nf, in_water=False)
 
-    # Elevated spawn: spawn origin itself must be in clear hull-1 air (not solid, void, door, or hazard)
-    if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, z_):
+    # Elevated spawn: spawn origin (or SV_CheckStuck-lifted origin) must be in clear hull-1 air
+    if z_clear is None:
         return None, dict(kind='clipped', drop=0.0, landing_z=None, in_water=False)
-    if init_only and any(_hull_overlaps_box(x_, y_, z_, b) for b in init_door_boxes):
-        return None, dict(kind='clipped', drop=0.0, landing_z=None, in_water=False)
-    c_orig = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_)
-    c_feet = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_ - 20.0)
+    c_orig = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_clear)
+    c_feet = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_clear - 20.0)
     if c_orig in (-4, -5) or c_feet in (-4, -5):
         return None, dict(kind='hazard', drop=0.0, landing_z=None, in_water=False)
 
@@ -1665,12 +1676,12 @@ def _resolve_bsp_spawn_drop(
         for b in init_door_boxes:
             if (b[0] + 1e-3 < x_ + 16.0 and x_ - 16.0 < b[3] - 1e-3
                     and b[1] + 1e-3 < y_ + 16.0 and y_ - 16.0 < b[4] - 1e-3
-                    and b[5] <= z_ - 24.0 + 1.0):
+                    and b[5] <= z_clear - 24.0 + 1.0):
                 if z_door_top is None or b[5] > z_door_top:
                     z_door_top = float(b[5])
 
     z_min = float(m0['mn'][2]) - 8.0
-    z_prev = float(z_)
+    z_prev = float(z_clear)
     z_cur = z_prev - 4.0
     hit_solid = False
     z_land_origin = None
@@ -1750,9 +1761,10 @@ def _resolve_bsp_spawn_drop(
             in_water=in_water,
         )
     land_z = float(node_xyz_[best_n][2])
+    drop_dist = max(0.0, (z_ - 24.0) - land_z)
     return best_n, dict(
-        kind='drop',
-        drop=max(0.0, (z_ - 24.0) - land_z),
+        kind='drop' if drop_dist > 1e-6 else 'floor',
+        drop=drop_dist,
         landing_z=land_z,
         in_water=in_water,
     )

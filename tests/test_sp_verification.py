@@ -3272,6 +3272,51 @@ class TestVprofileSpVerification(unittest.TestCase):
                                 for pr in chk_dc['sp_problems']), chk_dc['sp_problems'])
             self.assertTrue(bool(chk_dc['spawns_off_floor']))
 
+    def test_bsp_sp_sunk_spawns_within_checkstuck_tolerance_pass(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        ex = dict(classname='trigger_changelevel', box=(860.0, 192.0, 0.0, 960.0, 320.0, 128.0),
+                  keys={'map': 'e1m2'})
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Spawn 4u or 8u low on an initial func_door top -> SV_CheckStuck lifts player cleanly
+            door_plat = dict(classname='func_door', box=(64.0, 192.0, 0.0, 256.0, 320.0, 64.0),
+                             keys={'targetname': 'd', 'angle': '-1'})
+            for sink_u in (4, 8):
+                p_door = pathlib.Path(tmp) / f'door_sunk_{sink_u}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_door, room=room, submodels=[door_plat, ex],
+                    point_ents=[{'classname': 'info_player_start', 'origin': f'160 256 {64 + 24 - sink_u}'}],
+                )
+                chk_d = vprofile.profile(str(p_door), mode='sp', map_json=False)['_check']
+                self.assertEqual(chk_d['sp_problems'], [], f'sink={sink_u}')
+                self.assertEqual(chk_d['spawns_off_floor'], [], f'sink={sink_u}')
+
+            # Negative control: sunk 24u into initial func_door top (> 18u) -> still rejected as clipped
+            p_door_deep = pathlib.Path(tmp) / 'door_sunk_24.bsp'
+            _write_synthetic_sp_bsp(
+                p_door_deep, room=room, submodels=[door_plat, ex],
+                point_ents=[{'classname': 'info_player_start', 'origin': '160 256 64'}],
+            )
+            chk_dd = vprofile.profile(str(p_door_deep), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('clipped' in pr for pr in chk_dd['sp_problems']), chk_dd['sp_problems'])
+            self.assertTrue(bool(chk_dd['spawns_off_floor']))
+
+            # 2) Spawn at z=24 straddling a 16u step edge (like e3m7 DM spawn) -> passes and counted
+            p_step = pathlib.Path(tmp) / 'step_straddle.bsp'
+            _write_synthetic_sp_bsp(
+                p_step, room=room,
+                world_boxes=[(256.0, 0.0, 0.0, 512.0, 512.0, 16.0)],
+                submodels=[ex],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '128 256 24'},
+                    {'classname': 'info_player_deathmatch', 'origin': '252 256 24'},
+                ],
+            )
+            res_st = vprofile.profile(str(p_step), mode='sp', map_json=False)
+            chk_st = res_st['_check']
+            self.assertEqual(chk_st['sp_problems'], [])
+            self.assertEqual(chk_st['spawns_off_floor'], [])
+            self.assertEqual(res_st['spawns'], 2)
+
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
     def test_runtime_inventory_covers_sp_movers_triggers_monsters_and_keys(self):
