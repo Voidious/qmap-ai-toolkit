@@ -89,7 +89,7 @@ MONSTER_SPECS = {
     'monster_oldone':      (2, 32, 88, 280, 'boss'),
 }
 SP_SKILL_BITS = (('easy', 256), ('normal', 512), ('hard', 1024))
-SP_NO_USE_CLASSES = frozenset({'trigger_hurt', 'trigger_changelevel'})
+SP_NO_USE_CLASSES = frozenset({'trigger_hurt', 'trigger_changelevel', 'trigger_setskill'})
 
 
 def _seg_aabb_intersects(p0, p1, bmin, bmax):
@@ -1312,7 +1312,7 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512, extra_poi_nodes=
 
     for e in B.ents:
         cl = e.get('classname', '')
-        if cl in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
+        if cl in ('info_player_deathmatch', 'info_player_start', 'info_player_start2', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
             o = origin(e)
             mark_near(o[0], o[1], o[2] - 24)
         elif cl.startswith(('item_', 'weapon_')):
@@ -2152,7 +2152,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     # spawns
     spn = []
     for e in B.ents:
-        if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
+        if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_start2', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
             o = origin(e)
             n = node_near(o[0], o[1], o[2])
             if n is not None:
@@ -2901,7 +2901,7 @@ def _check_monsters_solid(B, roots, roots2, roots0):
     # Monster-vs-start overlaps
     for e in B.ents:
         scl = e.get('classname', '')
-        if scl not in ('info_player_start', 'info_player_coop'):
+        if scl not in ('info_player_start', 'info_player_start2', 'info_player_coop'):
             continue
         so = origin(e)
         sx, sy, sz = float(so[0]), float(so[1]), float(so[2]) - 24.0
@@ -3556,7 +3556,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     for n in range(N):
         for m in fwd[n]:
             rev[m].append(n)
-    spawn_ents = [e for e in B.ents if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_team1', 'info_player_team2', 'info_player_coop')]
+    spawn_ents = [e for e in B.ents if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_start2', 'info_player_team1', 'info_player_team2', 'info_player_coop')]
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
     items_clipped, items_notes = _check_items_solid(B, roots, roots0)
@@ -3794,6 +3794,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     elif mode == 'sp':
         chk['sp_wiring_warnings'] = _check_bsp_sp_wiring(B)
         start_ents = [e for e in B.ents if e.get('classname') == 'info_player_start']
+        start2_ents = [e for e in B.ents if e.get('classname') == 'info_player_start2']
         coop_ents = [e for e in B.ents if e.get('classname') == 'info_player_coop']
 
         N_static = N
@@ -4056,6 +4057,18 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 coop_nodes.append((cidx, tuple(int(round(v)) for v in co), cn))
                 extra_poi_nodes.add(cn)
 
+        start2_nodes = []
+        for s2idx, s2e in enumerate(start2_ents):
+            s2o = origin(s2e)
+            s2n = _sp_node_near(s2o[0], s2o[1], s2o[2])
+            if s2n is None:
+                chk['sp_problems'].append(
+                    f'info_player_start2 #{s2idx} at ({s2o[0]:g}, {s2o[1]:g}, {s2o[2]:g}) is not standing on walkable floor'
+                )
+            else:
+                start2_nodes.append((s2idx, tuple(int(round(v)) for v in s2o), s2n))
+                extra_poi_nodes.add(s2n)
+
         def _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0):
             bx0, by0, bz0, bx1, by1, bz1 = box
             out_n = set()
@@ -4083,9 +4096,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             if not ps_.get('blocked') and ps_.get('clear_cols')
         ]
 
-        def _bsp_reach_without_touching(boxes, graph_, enter=()):
-            """Mask of nodes reachable from info_player_start without touching any trigger volume in `boxes`
+        def _bsp_reach_without_touching(boxes, graph_, enter=(), start_n=None):
+            """Mask of nodes reachable from start_n (default info_player_start) without touching any trigger volume in `boxes`
             (`enter` nodes also count when the trigger is first touched on them)."""
+            st_n = sp_start_node if start_n is None else start_n
             pboxes = [
                 ((b0[0] - 16.0, b0[1] - 16.0, b0[2] - 56.0), (b1[0] + 16.0, b1[1] + 16.0, b1[2]))
                 for b0, b1 in boxes
@@ -4097,10 +4111,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             seg_hits = lambda p0, p1: any(_seg_aabb_intersects(p0, p1, pmn, pmx) for pmn, pmx in pboxes)
             c_n, c_e, x_a = graph_
             seen_ = np.zeros(N_sp, bool)
-            if sp_start_node is None or not pboxes:
+            if st_n is None or not pboxes:
                 return seen_
-            if in_tbox(node_xyz[sp_start_node]):
-                seen_[sp_start_node] = sp_start_node in enter
+            if in_tbox(node_xyz[st_n]):
+                seen_[st_n] = st_n in enter
                 return seen_
 
             def _touches(pu, pv):
@@ -4121,8 +4135,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                 return False
                 return True
 
-            seen_[sp_start_node] = True
-            dq_t = deque([sp_start_node])
+            seen_[st_n] = True
+            dq_t = deque([st_n])
             while dq_t:
                 u_ = dq_t.popleft()
                 pu = node_xyz[u_]
@@ -4267,6 +4281,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         door_stay_open = set()  # func_door eidx with wait < 0 and not DOOR_TOGGLE (permanently leave init)
         button_defs = []
         secret_door_boxes = []
+        episode_gate_defs = []  # (eidx, box, ep_bits, tn, sf, lbl)
+        boss_gate_defs = []     # (eidx, box, tn, sf, lbl)
         exit_triggers = []
         brush_triggers = []
         relay_triggers = []
@@ -4315,6 +4331,21 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 stance = _box_nodes(box, pad_xy=48.0, pad_z_lo=64.0, pad_z_hi=32.0)
                 extra_poi_nodes.update(stance)
                 button_defs.append((eidx, box, tn, tg, kt, hlth, wait, sf, stance))
+            elif cl == 'func_episodegate':
+                box = _bsp_submodel_box(e)
+                if box is None:
+                    continue
+                bx0, by0, bz0, bx1, by1, bz1 = box
+                lbl = f'{cl} #{eidx} at ({bx0:g},{by0:g})..({bx1:g},{by1:g}) z={bz0:g}..{bz1:g}'
+                episode_gate_defs.append((eidx, box, sf & 15, tn, sf, lbl))
+            elif cl == 'func_bossgate':
+                box = _bsp_submodel_box(e)
+                if box is None:
+                    continue
+                bx0, by0, bz0, bx1, by1, bz1 = box
+                lbl = f'{cl} #{eidx} at ({bx0:g},{by0:g})..({bx1:g},{by1:g}) z={bz0:g}..{bz1:g}'
+                boss_gate_defs.append((eidx, box, tn, sf, lbl))
+                extra_poi_nodes.update(_box_nodes(box, pad_xy=32.0, pad_z_lo=56.0, pad_z_hi=0.0))
             elif cl == 'trigger_changelevel':
                 box = _bsp_submodel_box(e)
                 if box is None:
@@ -4322,6 +4353,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 ecells = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0)
                 extra_poi_nodes.update(ecells)
                 exit_triggers.append((eidx, box, sf, ecells))
+            elif cl == 'trigger_setskill':
+                box = _bsp_submodel_box(e)
+                if box is None:
+                    continue
+                scells = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0)
+                extra_poi_nodes.update(scells)
             elif cl in ('trigger_once', 'trigger_multiple', 'trigger_secret'):
                 box = _bsp_submodel_box(e)
                 if box is None:
@@ -4392,6 +4429,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             sfs = ([x[2] for x in key_items] + [x[1] for x in wired_items]
                    + [x[8] for x in wired_monsters] + [x[8] for x in door_defs]
                    + [x[7] for x in button_defs] + [int(p.get('spawnflags', 0) or 0) for p in triggered_plats]
+                   + [x[4] for x in episode_gate_defs] + [x[3] for x in boss_gate_defs]
                    + [x[1] for x in gated_teles] + [x[9] for x in brush_triggers]
                    + [x[4] for x in relay_triggers] + [x[5] for x in counter_triggers]
                    + [x[2] for x in exit_triggers])
@@ -4557,7 +4595,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             dq.append(v)
             return seen
 
-        def _simulate_sp_bsp(skill_bit, ignore_keys=(), ignore_sources=()):
+        def _simulate_sp_bsp(skill_bit, ignore_keys=(), ignore_sources=(), serverflags=0, start_node=None):
+            sim_start = sp_start_node if start_node is None else start_node
             active_on = lambda sf: skill_bit == 0 or (sf & skill_bit) == 0
             a_keys = [k for k in key_items if active_on(k[2])]
             a_witems = [w for w in wired_items if active_on(w[1])]
@@ -4565,6 +4604,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             a_doors = [dr for dr in door_defs if active_on(dr[8])]
             a_buttons = [b for b in button_defs if active_on(b[7])]
             a_plats = [p for p in triggered_plats if active_on(int(p.get('spawnflags', 0) or 0))]
+            a_egates = [eg for eg in episode_gate_defs if active_on(eg[4])]
+            a_bgates = [bg for bg in boss_gate_defs if active_on(bg[3])]
             a_gteles = [gt for gt in gated_teles if active_on(gt[1])]
             a_btrigs = [t for t in brush_triggers if active_on(t[9])]
             a_relays = [r for r in relay_triggers if active_on(r[4])]
@@ -4695,7 +4736,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             def _min_key_crossings_bsp(kkind, cur_reach, cur_graph_):
                 """0-1 BFS: minimum number of already-open kkind-key door groups crossed from start."""
                 og_boxes = [(og, group_block_boxes[og]) for og in open_key_groups[kkind]]
-                if not og_boxes or sp_start_node is None or not cur_reach[sp_start_node]:
+                if not og_boxes or sim_start is None or not cur_reach[sim_start]:
                     return {int(n_): 0 for n_ in np.nonzero(cur_reach)[0]}
                 c_nodes_, c_edges_, x_adj_ = cur_graph_
                 def _node_groups(n_):
@@ -4706,8 +4747,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             out_g = out_g + (og,)
                     return out_g
                 ng_cache = {}
-                dist_k = {sp_start_node: 0}
-                dq_01 = deque([sp_start_node])
+                dist_k = {sim_start: 0}
+                dq_01 = deque([sim_start])
                 while dq_01:
                     u_ = dq_01.popleft()
                     du = dist_k[u_]
@@ -4762,8 +4803,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             for v_, _, _ in ex_u:
                                 if v_ not in c_n and not pre_mask[v_]:
                                     seeds.add(v_)
-                elif sp_start_node is not None and sp_start_node not in c_n:
-                    seeds.add(sp_start_node)
+                elif sim_start is not None and sim_start not in c_n:
+                    seeds.add(sim_start)
                 if not seeds:
                     return False
                 if any(s_ in init_dns_set for s_ in seeds):
@@ -4812,6 +4853,22 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             for _iter in range(64 + 64 * len(a_doors)):
                 closed_boxes = []
                 closed_raw = []
+                # QuakeC hub gates: func_bossgate is solid whenever (serverflags & 15) != 15;
+                # func_episodegate is solid whenever (serverflags & ep_bits) != 0.
+                if (serverflags & 15) != 15:
+                    for _beidx, bbox, btn, _bsf, _blbl in a_bgates:
+                        if btn and btn in killed_targets:
+                            continue
+                        closed_boxes.append(((bbox[0] - 15.5, bbox[1] - 15.5, bbox[2] - 55.5),
+                                             (bbox[3] + 15.5, bbox[4] + 15.5, bbox[5] - 0.5)))
+                        closed_raw.append(((bbox[0], bbox[1], bbox[2]), (bbox[3], bbox[4], bbox[5])))
+                for _eeidx, ebox, ep_bits, etn, _esf, _elbl in a_egates:
+                    if ep_bits and (serverflags & ep_bits) != 0:
+                        if etn and etn in killed_targets:
+                            continue
+                        closed_boxes.append(((ebox[0] - 15.5, ebox[1] - 15.5, ebox[2] - 55.5),
+                                             (ebox[3] + 15.5, ebox[4] + 15.5, ebox[5] - 0.5)))
+                        closed_raw.append(((ebox[0], ebox[1], ebox[2]), (ebox[3], ebox[4], ebox[5])))
                 nonfree_key_groups = {'silver': set(), 'gold': set()}
                 for gid, gkey in group_key_req.items():
                     if gkey is None:
@@ -4931,7 +4988,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 }
 
                 cur_graph = _build_sp_graph(closed_boxes, fired_targets, a_plats, a_gteles, active_door_nodes, active_lift_adj, cut_jumps)
-                new_reach = _bfs_sp(sp_start_node, cur_graph)
+                new_reach = _bfs_sp(sim_start, cur_graph)
                 progressed = (int(new_reach.sum()) != int(reach_cur.sum())
                               or len(open_doors) != prev_open_cnt
                               or len(activated_doors) != prev_act_cnt)
@@ -5078,7 +5135,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         kd_ = {dr[0] for dr in a_doors if dr[4] == kt_name} & {m_ for m_, _ph in reached_door_phases}
                         if kd_:
                             kd_nodes = {dn_ for dn_ in active_door_nodes if any(op_[0] in kd_ for op_ in door_node_owners[dn_])}
-                            pre_ = _bsp_reach_without_touching([tb_ for _, tb_ in kentries], cur_graph, enter=kd_nodes)
+                            pre_ = _bsp_reach_without_touching([tb_ for _, tb_ in kentries], cur_graph, enter=kd_nodes, start_n=sim_start)
                             keep_ = {op_ for dn_ in active_door_nodes if pre_[dn_] for op_ in door_node_owners[dn_]}
                             gone_ |= {op_ for op_ in reached_door_phases if op_[0] in kd_ and op_ not in keep_}
                             # Past a killtarget trigger touched on the door, the floor is gone: drop all
@@ -5187,7 +5244,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             ]
                             if not pre_boxes:
                                 continue
-                            pre_ = _bsp_reach_without_touching(pre_boxes, cur_graph)
+                            pre_ = _bsp_reach_without_touching(pre_boxes, cur_graph, start_n=sim_start)
                             if not any(pre_[dn_] for dn_ in init_dns):
                                 if not _bsp_can_board_rising_lift(eidx_f, set(init_dns), pre_, cur_graph):
                                     gone_.add((eidx_f, 'init'))
@@ -5235,6 +5292,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 player_activated_triggers=player_activated_triggers,
                 a_keys=a_keys, a_doors=a_doors, a_buttons=a_buttons,
                 a_btrigs=a_btrigs, a_plats=a_plats, a_gteles=a_gteles,
+                a_egates=a_egates, a_bgates=a_bgates,
                 a_counters=a_counters, a_exits=a_exits,
             )
 
@@ -5243,6 +5301,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         skill_note_map = {}
         skill_sig_cache = {}
         primary_sim = None
+        primary_sbit = 0
         for sname, sbit in skills_to_test:
             active_on_s = lambda sf: sbit == 0 or (sf & sbit) == 0
             sig = (
@@ -5252,6 +5311,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 tuple(dr[0] for dr in door_defs if active_on_s(dr[8])),
                 tuple(b[0] for b in button_defs if active_on_s(b[7])),
                 tuple(p['model'] for p in triggered_plats if active_on_s(int(p.get('spawnflags', 0) or 0))),
+                tuple(eg[0] for eg in episode_gate_defs if active_on_s(eg[4])),
+                tuple(bg[0] for bg in boss_gate_defs if active_on_s(bg[3])),
                 tuple(gt[0] for gt in gated_teles if active_on_s(gt[1])),
                 tuple(t[0] for t in brush_triggers if active_on_s(t[9])),
                 tuple(r[0] for r in relay_triggers if active_on_s(r[4])),
@@ -5262,6 +5323,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 sim, msgs, nmsgs = skill_sig_cache[sig]
                 if primary_sim is None or sname == 'normal':
                     primary_sim = sim
+                    primary_sbit = sbit
                 for msg in msgs:
                     skill_issue_map.setdefault(msg, []).append(sname)
                 for nmsg in nmsgs:
@@ -5270,6 +5332,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             sim = _simulate_sp_bsp(sbit)
             if primary_sim is None or sname == 'normal':
                 primary_sim = sim
+                primary_sbit = sbit
             msgs = []
             nmsgs = []
             exit_ok = bool(sim['a_exits'] and sim['exit_reached'])
@@ -5353,7 +5416,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     else:
                         msgs.append(f"softlock: {lbl} (targetname={tn!r}) only receives {got}/{cnt} reachable activation(s)")
             if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
-                msgs.append('exit trigger_changelevel is unreachable from info_player_start')
+                if sim['a_bgates']:
+                    msgs.append('exit trigger_changelevel is unreachable from info_player_start (func_bossgate is solid at serverflags=0)')
+                else:
+                    msgs.append('exit trigger_changelevel is unreachable from info_player_start')
             if sim['a_exits'] and sim['exit_reached'] and sp_start_node is not None:
                 # Only blame an objective for stranding nodes that can actually reach the exit
                 # once everything is unlocked (dead pits are reported separately under TRAPS).
@@ -5677,6 +5743,84 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         chk['sp_problems'].append(f'info_player_coop #{cidx} at {cpt} cannot reach trigger_changelevel')
                 elif not R_sp[cnode]:
                     chk['sp_problems'].append(f'info_player_coop #{cidx} at {cpt} is cut off from info_player_start')
+        s2_base_ok = {}
+        if start2_nodes and np.any(R_sp):
+            for s2idx, s2pt, s2node in start2_nodes:
+                if sp_live_goals:
+                    s2reach = _bfs_sp(s2node, primary_sim['graph'])
+                    if not any(s2reach[g] for g in sp_live_goals):
+                        s2_base_ok[s2idx] = False
+                        chk['sp_problems'].append(f'info_player_start2 #{s2idx} at {s2pt} cannot reach trigger_changelevel')
+                    else:
+                        s2_base_ok[s2idx] = True
+                elif not R_sp[s2node]:
+                    s2_base_ok[s2idx] = False
+                    chk['sp_problems'].append(f'info_player_start2 #{s2idx} at {s2pt} is cut off from info_player_start')
+                else:
+                    s2_base_ok[s2idx] = True
+
+        # Hub return-state checks for func_episodegate / func_bossgate:
+        # SelectSpawnPoint uses info_player_start2 whenever serverflags != 0 (falling back to
+        # info_player_start if no info_player_start2 exists). Verify returning with each gated
+        # episode rune still leaves an exit reachable, and verify returning once all gated runes
+        # accumulate in serverflags (since func_episodegate only closes as runes are added).
+        # When all 4 episode bits are gated alongside a func_bossgate, also check each 3-rune
+        # subset (func_bossgate stays solid for serverflags != 15) before checking serverflags=15.
+        if (episode_gate_defs or boss_gate_defs) and exit_triggers:
+            if start2_nodes:
+                ret_entries = [
+                    (f'info_player_start2 #{s2idx} at {s2pt}', s2node)
+                    for s2idx, s2pt, s2node in start2_nodes
+                    if s2_base_ok.get(s2idx, True)
+                ]
+            elif sp_start_node is not None:
+                ret_entries = [('info_player_start', sp_start_node)]
+            else:
+                ret_entries = []
+            ep_bits_used = [
+                (b, lab) for b, lab in ((1, 'E1'), (2, 'E2'), (4, 'E3'), (8, 'E4'))
+                if any((eg[2] & b) != 0 for eg in episode_gate_defs)
+            ]
+            all_ep_mask = 0
+            for ep_b, _ in ep_bits_used:
+                all_ep_mask |= ep_b
+            for ret_label, ret_node in ret_entries:
+                single_ep_failed = False
+                for ep_b, ep_lab in ep_bits_used:
+                    sim_ep = _simulate_sp_bsp(primary_sbit, serverflags=ep_b, start_node=ret_node)
+                    if sim_ep['a_exits'] and not sim_ep['exit_reached']:
+                        single_ep_failed = True
+                        chk['sp_problems'].append(
+                            f'{ret_label} cannot reach trigger_changelevel with {ep_lab} rune held '
+                            f'(blocked by func_episodegate)'
+                        )
+                if len(ep_bits_used) > 1 and not single_ep_failed:
+                    if all_ep_mask == 15 and boss_gate_defs:
+                        for omit_b, _ in ep_bits_used:
+                            mask3 = 15 ^ omit_b
+                            labs3 = '+'.join(lab for b, lab in ep_bits_used if b != omit_b)
+                            sim_3 = _simulate_sp_bsp(primary_sbit, serverflags=mask3, start_node=ret_node)
+                            if sim_3['a_exits'] and not sim_3['exit_reached']:
+                                chk['sp_problems'].append(
+                                    f'{ret_label} cannot reach trigger_changelevel with {labs3} runes held '
+                                    f'(blocked by func_episodegate/func_bossgate)'
+                                )
+                    else:
+                        all_ep_lab = '+'.join(lab for _, lab in ep_bits_used)
+                        blocker = 'func_episodegate/func_bossgate' if boss_gate_defs else 'func_episodegate'
+                        sim_all = _simulate_sp_bsp(primary_sbit, serverflags=all_ep_mask, start_node=ret_node)
+                        if sim_all['a_exits'] and not sim_all['exit_reached']:
+                            chk['sp_problems'].append(
+                                f'{ret_label} cannot reach trigger_changelevel with {all_ep_lab} runes held '
+                                f'(blocked by {blocker})'
+                            )
+                if boss_gate_defs:
+                    sim_boss = _simulate_sp_bsp(primary_sbit, serverflags=15, start_node=ret_node)
+                    if sim_boss['a_exits'] and not sim_boss['exit_reached']:
+                        chk['sp_problems'].append(
+                            f'{ret_label} cannot reach trigger_changelevel with all 4 runes held '
+                            f'(func_episodegate closed, func_bossgate open)'
+                        )
 
         if secret_door_boxes and sp_start_node is not None and np.any(R_sp):
             ns_graph = _build_sp_graph(

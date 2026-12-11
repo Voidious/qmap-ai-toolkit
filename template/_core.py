@@ -16,7 +16,8 @@ import sys
 # =========================================================================
 # SETTINGS - per map
 # =========================================================================
-NAME = 'mymap_b1'                 # every build gets a new name: QW clients cache maps by name
+NAME = 'mymap_b1'                 # every build gets a new name in QW; SP episodes use stable names ('start', 'ep1m1', ...)
+WAD = None                        # optional WAD override (e.g. '../episode.wad'); default f'{NAME}.wad'
 TITLE = 'My Map (beta 1)'         # worldspawn message
 MODE = 'arena'                    # 'arena' (DM/CA/CTF/duel) | 'race' (directed start->finish course) | 'sp' (single-player)
 WORLDTYPE = 2                     # worldspawn worldtype: 0 medieval | 1 runic | 2 base (controls key models/sounds)
@@ -473,6 +474,7 @@ def spawn(x, y, z, angle, label='', sym=True):
 
 
 PLAYER_START = None    # optional explicit (x, y, floor_z, angle) for info_player_start
+PLAYER_START2 = None   # optional explicit (x, y, floor_z, angle) for info_player_start2 (hub return spawn)
 coop_spawns = []       # (x, y, floor_z, angle) for info_player_coop
 
 
@@ -485,6 +487,18 @@ def player_start(x, y, z, angle=0):
     if not all(math.isfinite(v) for v in (x, y, z, angle)):
         raise ValueError(f'player_start coordinates and angle must be finite: {(x, y, z, angle)!r}')
     PLAYER_START = (x, y, z, angle)
+
+
+def player_start2(x, y, z, angle=0):
+    """Explicit info_player_start2 at (x, y) standing on floor z, facing angle (episode hub return spawn).
+    Vanilla QuakeC SelectSpawnPoint spawns the player here when returning to start.bsp with any rune
+    (serverflags != 0). May only be called once per map."""
+    global PLAYER_START2
+    if PLAYER_START2 is not None:
+        raise ValueError('player_start2() already set; a Quake hub map has one info_player_start2')
+    if not all(math.isfinite(v) for v in (x, y, z, angle)):
+        raise ValueError(f'player_start2 coordinates and angle must be finite: {(x, y, z, angle)!r}')
+    PLAYER_START2 = (x, y, z, angle)
 
 
 def coop_spawn(x, y, z, angle=0, sym=False):
@@ -531,6 +545,18 @@ _DOOR_KEY_FLAGS = {
 _KEY_KIND_MAP = {
     'silver': ('item_key1', 'SKEY'), 'key1': ('item_key1', 'SKEY'), 'item_key1': ('item_key1', 'SKEY'), 1: ('item_key1', 'SKEY'),
     'gold': ('item_key2', 'GKEY'), 'key2': ('item_key2', 'GKEY'), 'item_key2': ('item_key2', 'GKEY'), 2: ('item_key2', 'GKEY'),
+}
+_EPISODE_BIT_MAP = {
+    1: (1, 'SIGIL1'), 'e1': (1, 'SIGIL1'), 'ep1': (1, 'SIGIL1'), 'episode1': (1, 'SIGIL1'),
+    2: (2, 'SIGIL2'), 'e2': (2, 'SIGIL2'), 'ep2': (2, 'SIGIL2'), 'episode2': (2, 'SIGIL2'),
+    3: (4, 'SIGIL3'), 'e3': (4, 'SIGIL3'), 'ep3': (4, 'SIGIL3'), 'episode3': (4, 'SIGIL3'),
+    4: (8, 'SIGIL4'), 'e4': (8, 'SIGIL4'), 'ep4': (8, 'SIGIL4'), 'episode4': (8, 'SIGIL4'),
+}
+_SETSKILL_MAP = {
+    0: '0', '0': '0', 'easy': '0',
+    1: '1', '1': '1', 'normal': '1', 'medium': '1',
+    2: '2', '2': '2', 'hard': '2',
+    3: '3', '3': '3', 'nightmare': '3',
 }
 
 
@@ -692,6 +718,40 @@ def key(kind, x, y, z, sym=False, target=None, targetname=None, killtarget=None,
     if symmetric(sym):
         sidx = len(items)
         items.append((cls, *sym_pt(x, y), z, flags, lab))
+        if meta:
+            ITEM_META[sidx] = dict(meta)
+
+
+def _episode_bit(episode):
+    norm = episode.lower() if isinstance(episode, str) else episode
+    if isinstance(episode, bool) or norm not in _EPISODE_BIT_MAP:
+        raise ValueError(f"episode must be 1..4 (or 'e1'..'e4' / 'ep1'..'ep4'), got {episode!r}")
+    return _EPISODE_BIT_MAP[norm]
+
+
+def sigil(episode, x, y, z, sym=False, target=None, targetname=None, killtarget=None,
+          delay=None, message=None, spawnflags=0,
+          not_easy=False, not_normal=False, not_hard=False, not_dm=False, skills=None):
+    """Place a Quake 1 episode rune (item_sigil) for episode 1..4 on floor z (written at z + 32).
+    Sets episode spawnflag 1 (E1), 2 (E2), 4 (E3), or 8 (E4); picking it up sets the matching
+    serverflags bit for start.bsp hub gates and info_player_start2. Usable in _layout.py or _items.py."""
+    bit, lab = _episode_bit(episode)
+    if not all(math.isfinite(v) for v in (x, y, z)):
+        raise ValueError(f'sigil coordinates must be finite: {(x, y, z)!r}')
+    flags = _skill_spawnflags(spawnflags, not_easy=not_easy, not_normal=not_normal,
+                              not_hard=not_hard, not_dm=not_dm, skills=skills)
+    if (flags & 15) and (flags & 15) != bit:
+        raise ValueError(f'sigil episode={episode!r} (bit {bit}) conflicts with spawnflags={spawnflags!r}')
+    flags |= bit
+    meta = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
+                        delay=delay, message=message)
+    idx = len(items)
+    items.append(('item_sigil', x, y, z, flags, lab))
+    if meta:
+        ITEM_META[idx] = dict(meta)
+    if symmetric(sym):
+        sidx = len(items)
+        items.append(('item_sigil', *sym_pt(x, y), z, flags, lab))
         if meta:
             ITEM_META[sidx] = dict(meta)
 
@@ -1146,6 +1206,60 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
         FIXTURE_EXCLUSIONS.append((leg2, min(mlo, mlo + delta2[2]), max(mhi, mhi + delta2[2])))
 
 
+def episode_gate(rect, z0, z1, episode, tex='bk_base', targetname=None,
+                 spawnflags=0, not_dm=False, sym=False):
+    """Brush func_episodegate for start.bsp hubs: starts OPEN/absent when !(serverflags & bits),
+    and appears SOLID once the player holds the matching episode rune(s) to block re-entry.
+    Pass episode=1..4 (or 'e1'..'e4'), or an iterable of episodes (e.g. (1, 2))."""
+    bounds = _mechanic_rect(rect)
+    _solid_fixture_texture(tex)
+    if not (math.isfinite(z0) and math.isfinite(z1)) or z1 <= z0 or not (BOT <= z0 < z1 <= TOP):
+        raise ValueError(f'episode_gate z bounds ({z0}, {z1}) must satisfy {BOT} <= z0 < z1 <= {TOP}')
+    if isinstance(episode, (list, tuple, set)):
+        if not episode:
+            raise ValueError('episode_gate episode list must be non-empty')
+        ep_bits = 0
+        for ep in episode:
+            ep_bits |= _episode_bit(ep)[0]
+    else:
+        ep_bits = _episode_bit(episode)[0]
+    flags = _skill_spawnflags(spawnflags, not_dm=not_dm)
+    if (flags & 15) and (flags & 15) != ep_bits:
+        raise ValueError(f'episode_gate episode={episode!r} (bits {ep_bits}) conflicts with spawnflags={spawnflags!r}')
+    flags |= ep_bits
+    wiring = _wiring_keys(targetname=targetname)
+    for rr in _both(bounds, sym):
+        keys = dict(spawnflags=flags)
+        keys.update(wiring)
+        MOVERS.append(dict(classname='func_episodegate', rect=rr, z0=z0, z1=z1,
+                           delta=(0, 0, 0), tex=tex, keys=keys))
+        FIXTURE_EXCLUSIONS.append((rr, z0, z1))
+
+
+def boss_gate(rect, z0, z1, tex='bk_base', targetname=None,
+              spawnflags=0, not_dm=False, sym=False):
+    """Brush func_bossgate for start.bsp hubs: starts SOLID blocking the finale portal until all
+    four episode runes are collected ((serverflags & 15) == 15 in vanilla QuakeC), then disappears."""
+    bounds = _mechanic_rect(rect)
+    _solid_fixture_texture(tex)
+    if not (math.isfinite(z0) and math.isfinite(z1)) or z1 <= z0 or not (BOT <= z0 < z1 <= TOP):
+        raise ValueError(f'boss_gate z bounds ({z0}, {z1}) must satisfy {BOT} <= z0 < z1 <= {TOP}')
+    flags = _skill_spawnflags(spawnflags, not_dm=not_dm)
+    if flags & 15:
+        raise ValueError(
+            f'func_bossgate always checks all 4 sigils (serverflags & 15 == 15) in vanilla QuakeC; '
+            f'do not set episode bits in spawnflags={spawnflags!r} (use episode_gate() for per-episode gates)'
+        )
+    wiring = _wiring_keys(targetname=targetname)
+    for rr in _both(bounds, sym):
+        keys = dict(wiring)
+        if flags:
+            keys['spawnflags'] = flags
+        MOVERS.append(dict(classname='func_bossgate', rect=rr, z0=z0, z1=z1,
+                           delta=(0, 0, 0), tex=tex, keys=keys))
+        FIXTURE_EXCLUSIONS.append((rr, z0, z1))
+
+
 # --- Quake 1 triggers (brush & point logic entities) --------------------------------------
 def _trigger_bounds(rect, z0, z1):
     bounds = _mechanic_rect(rect, grid=1)
@@ -1287,6 +1401,21 @@ def trigger_changelevel(rect, z0, z1, next_map=None, no_intermission=False,
     if flags:
         keys['spawnflags'] = flags
     _add_brush_trigger('trigger_changelevel', rect, z0, z1, keys, sym=sym)
+
+
+def trigger_setskill(rect, z0, z1, skill, targetname=None, spawnflags=0, not_dm=False, sym=False):
+    """Brush trigger_setskill for start.bsp hubs: sets the Quake `skill` cvar on touch via `message`
+    ('0'=Easy, '1'=Normal, '2'=Hard, '3'=Nightmare). Repeatable; never fires targets and has no .use
+    handler in vanilla QuakeC (optional targetname is only useful with killtarget=)."""
+    norm = skill.lower() if isinstance(skill, str) else skill
+    if isinstance(skill, bool) or norm not in _SETSKILL_MAP:
+        raise ValueError(f"trigger_setskill skill must be 0..3 or 'easy'/'normal'/'hard'/'nightmare', got {skill!r}")
+    flags = _skill_spawnflags(spawnflags, not_dm=not_dm)
+    keys = _wiring_keys(targetname=targetname)
+    keys['message'] = _SETSKILL_MAP[norm]
+    if flags:
+        keys['spawnflags'] = flags
+    _add_brush_trigger('trigger_setskill', rect, z0, z1, keys, sym=sym)
 
 
 def trigger_relay(x, y, z, targetname, target=None, killtarget=None, message=None,

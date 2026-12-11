@@ -62,6 +62,8 @@ qmap/                   shared tools - reuse or extend as needed
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers, palette quantising
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
+  episode.py            multi-map SP episode scaffolding (init), trigger_changelevel chain & start.bsp
+                        hub validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
   vprofile.py           compiled BSP29/BSP2/BSP2rmq player-hull check (--check: connectivity, traps, narrow
                         passages, blind pockets, item solid/slab-drop clearance, hull-1/hull-2 monster clearance,
                         plus JSON-backed push-pad landing, blocked-stair & diag_ramp continuity checks),
@@ -1060,6 +1062,106 @@ clearance, and secret-alcove blind-pocket exemptions.
     hulls/liquids and prints an explicit `RUNTIME` inventory covering SP movers, `func_door_secret`,
     triggers, monsters, and keys.
 
+### Multi-map episodes & hub campaigns
+
+Chaining multiple SP maps into a Quake 1 episode introduces three constraints beyond standalone SP
+maps: **stable map filenames**, **start-hub scripting**, and **carry-over vs. pistol-start
+balance**.
+
+* **Multi-map project layout & stable map names (`qmap/episode.py`):**
+  - Unlike QuakeWorld multiplayer (where every build bumps `_bN` because QW clients cache maps by
+    filename), `trigger_changelevel` hardcodes its destination map stem (`"map" "ep1m2"`, no
+    `.bsp` suffix) inside the compiled BSP. Episode maps therefore keep **stable names** (`start`,
+    `ep1m1`, `ep1m2`, ...), while releases are versioned at the packaged mod folder or archive level.
+  - Scaffold a new multi-map project with:
+    ```bash
+    python3 qmap/episode.py init my_episode --mod my_episode --maps ep1m1 ep1m2 --hub --worldtype 0
+    ```
+    This creates an `episode.json` manifest, one `template/`-based directory per map (plus an
+    optional `start/` hub with skill corridors and `player_start2()`), and a
+    multi-map `build_episode.sh` that compiles each map, runs per-map `check.py --mode sp` and
+    `vprofile.py --check --mode sp`, validates the whole episode chain, and stages the mod output.
+  - Each map can build its own `<NAME>.wad` or share one episode WAD by setting `WAD = '../episode.wad'`
+    in `_core.py` (`--shared-wad` on `init`). Because `qbsp` embeds used textures directly into each
+    `.bsp`, `.wad` files are compile-time only and are never shipped in `<mod>/maps/` or `pak0.pak`.
+* **Packaging & launching (`-game <mod>/maps/` or `pak0.pak`):**
+  - Stage loose mod files (`dist/<mod>/maps/*.bsp` + `.lit`):
+    ```bash
+    python3 qmap/episode.py package episode.json --out dist --format dir
+    ```
+  - Or pack a standard Quake 1 `PACK` archive (`dist/<mod>/pak0.pak`):
+    ```bash
+    python3 qmap/episode.py package episode.json --out dist --format pak
+    ```
+    In Quake 1 (`COM_AddGameDirectory`), `pakN.pak` archives take precedence over loose files in
+    `<mod>/maps/`, so a stale `pak0.pak` will shadow freshly built loose `.bsp`s. `episode.py
+    package` avoids mixed outputs automatically — staging `dir` removes any existing `<mod>/pak0.pak`,
+    and staging `pak` removes loose `<mod>/maps/*.bsp|.lit`.
+  - Copy `<mod>/` next to `id1/` and launch in `Ironwail` / `QuakeSpasm` / `vkQuake`:
+    - With a `start.bsp` hub: `ironwail -game <mod>` (New Game automatically loads `start.bsp`).
+    - Hubless linear chain: `ironwail -game <mod> +map ep1m1`. (Avoid dropping a bare custom
+      `quake.rc` just to auto-start a map: in Quake 1, a mod's `quake.rc` completely replaces
+      `id1/quake.rc`, which skips `default.cfg`/`config.cfg`/`autoexec.cfg` unless you re-include
+      them.)
+* **Start hub (`start.bsp`) primitives & chain validation:**
+  - `player_start2(x, y, z, angle)` (`info_player_start2`): hub return spawn used automatically by
+    vanilla QuakeC (`SelectSpawnPoint`) whenever `serverflags != 0` (returning after collecting a
+    rune), skipping the initial skill-selection hall. Both `check.py --mode sp` and
+    `vprofile.py --check --mode sp` verify its placement and reachability.
+  - `trigger_setskill(rect, z0, z1, skill)`: sets the `skill` cvar on touch via `message` (`'0'`
+    Easy, `'1'` Normal, `'2'` Hard, `'3'` Nightmare). Repeatable; has no `.use` handler and never
+    fires targets; skill corridors are exempt from `BLIND POCKETS`.
+  - `sigil(episode, x, y, z)` (`item_sigil`): awards episode rune `1`..`4` (spawnflags `1`/`2`/`4`/`8`),
+    setting the matching `serverflags` bit on pickup.
+  - `episode_gate(rect, z0, z1, episode)` (`func_episodegate`): starts **open/absent** when
+    `!(serverflags & bits)` and turns **solid** once that episode's rune is held to seal completed
+    episode portals. Because runes accumulate in `serverflags`, **at least one exit must remain
+    open once every rune the hub gates is held** — either leave an ungated portal (e.g., for replay
+    or a finale) or gate all 4 episodes and open a `func_bossgate` finale at `serverflags == 15`.
+    Sealing every portal in a 1–3 episode hub softlocks returning players once all its runes are
+    collected.
+  - `boss_gate(rect, z0, z1)` (`func_bossgate`): starts **solid** and disappears only when **all
+    four runes** are held (`(serverflags & 15) == 15` is hardcoded in vanilla QuakeC — do not gate
+    a 1-episode finale behind `func_bossgate`). Both `check.py --mode sp` and
+    `vprofile.py --check --mode sp` model `func_bossgate` (solid on fresh `serverflags == 0`, open
+    at `serverflags == 15`) and `func_episodegate` (single-rune, combined-runes, and 3-rune
+    pre-finale hub return states) in SP reachability.
+  - Run `python3 qmap/episode.py check episode.json --source bsp` (or `--source json` before
+    compiling) to verify every `trigger_changelevel` target resolves to a built map (or explicit
+    `external_maps`), catch orphan/unreachable maps, dead ends (use `terminal_maps` or
+    `monster_oldone` for intentional finales), invalid `trigger_setskill` messages, missing
+    `info_player_start2`, and `item_sigil` vs. `func_episodegate`/`func_bossgate` mismatches.
+* **Cross-map weapon/ammo/armor carry-over vs. pistol-start fallback:**
+  - **What vanilla Quake 1 carries over (`SetChangeParms` / `DecodeLevelParms`):** across normal
+    `trigger_changelevel` transitions, the player keeps all owned **weapons**, all four **ammo
+    pools** (with shells topped up to at least `25`), **armor value & type** (`GA`/`YA`/`RA`), and
+    **`serverflags`** (runes). **Health** is clamped to **`[50, 100]`** (Megahealth over-100 does
+    not carry over, and severely wounded players recover to 50 HP). **Keys** and **powerups** never
+    carry over.
+  - **When inventory resets to pistol-start (`100 HP`, `25 shells`, Shotgun + Axe, `0 armor`):**
+    (1) entering **`maps/start.bsp` with `serverflags != 0`** (returning after collecting a rune —
+    if you have no runes yet, `DecodeLevelParms()` keeps your carried inventory) calls
+    `SetNewParms()` while keeping `serverflags`, and (2) players start or warp directly to a map
+    via `map ep1m2` (a common way to test or replay individual maps). Note that in vanilla SP,
+    dying and respawning (`restart`) reloads the map with the inventory you **entered** that level
+    with rather than forcing pistol-start.
+  - **Design for both continuous carry-over and pistol-start survival:**
+    - **Pace new weapon introductions across the episode** (e.g., Map 1 introduces `SSG` + `NG`;
+      Map 2 introduces `GL`/`SNG`; Map 3 introduces `RL`/`LG`) while placing early fallback pickups on
+      Map 2+ so a pistol-starter recovers an `SSG`/`NG` within the opening encounter.
+    - **Never depend purely on carry-over for hard monster counters:** every map with live
+      `monster_zombie` must supply a local `GL`/`RL` (or lava/telefrag) before or in that encounter,
+      and every map with a `monster_shambler` must supply a local non-explosive counter (`SSG`/`SNG`/`LG`).
+      `episode.py check` prints pistol-start notes whenever a map omits these local counters or puts
+      heavy monsters on a map with zero local weapons.
+    - **Avoid over-feeding carry-over players:** on Map 2+, aim toward the lower edge of the single-map
+      ammo band (roughly `2.0×–2.5×` Normal / `1.6×–2.0×` Hard non-secret placed ammo, assuming early
+      weapons carry modest ammo rather than giant back-to-back caches), and place the first armor
+      upgrade after the opening skirmish rather than right at spawn so pistol-starters earn protection
+      quickly without giving already-armored carry-over players a free stack.
+    - **Playtest both paths in-engine:** play Map 2+ continuously from Map 1 (`carry-over`) and
+      directly from console via `skill 1; map ep1m2` / `skill 2; map ep1m2` (`pistol-start`).
+
 ---
 
 ## 4. Generator architecture (`template/`)
@@ -1080,13 +1182,16 @@ clearance, and secret-alcove blind-pocket exemptions.
   takes it only when the rect covers it wholly), `oculus` (ceiling becomes sky;
   texture only), `strip_ramp` /
   `strip_ramp_pos` (light strips that follow stairs), `label` (plan text), plus **SP primitives**:
-  `WORLDTYPE` (`0` medieval / `1` runic / `2` base), `player_start`, `coop_spawn`, `monster`
+  `WORLDTYPE` (`0` medieval / `1` runic / `2` base), optional `WAD` override (for shared episode
+  WADs), `player_start`, `player_start2` (`info_player_start2` hub return), `coop_spawn`, `monster`
   (all 15 vanilla Q1 monsters with `ambush`, `crucified` on zombies, skill flags `256`/`512`/`1024`/`2048`
-  or `skills=`, and target/killtarget wiring), `key('silver'|'gold', ...)`, `button` (standalone
-  `func_button`), `secret_door` (two-stage `func_door_secret`), key-locked/wired `door()`,
-  `plat(..., targetname=...)`, `teleporter(..., targetname=...)`, and 7 trigger primitives
+  or `skills=`, and target/killtarget wiring), `key('silver'|'gold', ...)`, `sigil(1..4, ...)`
+  (`item_sigil`), `button` (standalone `func_button`), `secret_door` (two-stage `func_door_secret`),
+  `episode_gate` (`func_episodegate`), `boss_gate` (`func_bossgate`), key-locked/wired `door()`,
+  `plat(..., targetname=...)`, `teleporter(..., targetname=...)`, and 8 trigger primitives
   (`trigger_once`, `trigger_multiple`, `trigger_relay`, `trigger_counter`, `trigger_secret`,
-  `trigger_hurt`, `trigger_changelevel`), with automatic `wiring_warnings()` on stderr and JSON.
+  `trigger_hurt`, `trigger_changelevel`, `trigger_setskill`), with automatic `wiring_warnings()` on
+  stderr and JSON.
 * **Themes**: every carved space has a theme. By default, the first carve of a theme sets its main
   floor (`ZONE_FLOOR`) and light-strip height (`STRIPE_Z`, default floor + 144). Pass `primary=True`
   on the main room's `carve()` if a smaller stairwell or ramp bay of the same theme is carved first
@@ -1384,6 +1489,13 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   overlaps while permitting disjoint-skill monster and item swaps), intentional one-way drops vs.
   dead pits (`TRAP`), and secret-alcove blind-pocket exemptions (`trigger_secret` and
   `func_door_secret`). See section 3, *Single-player map design & vanilla Quake 1 workflow*.
+* **Episode chain, hub & packaging (`qmap/episode.py`)**: for multi-map SP episodes, run
+  `python3 qmap/episode.py check episode.json --source bsp` (or `--source json` pre-compile) to
+  verify every `trigger_changelevel` resolves to a built map, catch orphan maps and dead ends,
+  validate `start.bsp` hub entities (`info_player_start2`, `trigger_setskill`, `func_episodegate`,
+  `func_bossgate`, `item_sigil`), and surface pistol-start fallback notes; package with
+  `python3 qmap/episode.py package episode.json --out dist --format dir|pak`. See section 3,
+  *Multi-map episodes & hub campaigns*.
 * **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
   units and seconds at 320 u/s (real carriers in our demos) and 460 u/s (a solo hook run).
 * **CTF route independence & hook/walk travel** (`ctfprofile.py map.bsp --png-dir figs/`): on
@@ -1899,6 +2011,18 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     `monster_zombie` uses bit `1` for `crucified=True` and bit `2` for `ambush=True` (handled by
     `monster()`); and `func_plat` with a `targetname` starts **raised and disabled** until
     triggered.
+40. **Vanilla Quake 1 episode & hub traps (`func_episodegate`, `func_bossgate`, `start.bsp` reset):**
+    `func_episodegate` starts **open/absent** and turns solid *after* its episode rune is collected
+    (blocking re-entry — never seal every hub portal without leaving an ungated exit or a 4-rune
+    `func_bossgate` finale, because runes accumulate in `serverflags`), whereas `func_bossgate`
+    starts **solid** and opens only when **all four**
+    runes are held (`(serverflags & 15) == 15` is hardcoded in vanilla QuakeC — never gate a
+    1-episode finale behind `func_bossgate`). Returning to `maps/start.bsp` **with at least one rune
+    (`serverflags != 0`)** triggers `DecodeLevelParms()` → `SetNewParms()`, resetting weapons, ammo,
+    health, and armor to pistol-start while keeping `serverflags` (with `serverflags == 0`,
+    inventory carries over), and normal `trigger_changelevel` transitions clamp
+    health to `[50, 100]` (stripping Megahealth overheal) and drop keys/powerups. Always keep
+    episode BSP filenames stable (no `_bN` renames) and verify links with `qmap/episode.py check`.
 
 ---
 
@@ -1930,8 +2054,11 @@ textures; don't redraw known emblems, logos or characters. Release maps with the
 
 ## 12. Starting a new map
 
-1. Copy `template/` to a new folder. Set `NAME`, `TITLE`, `MODE` (`'arena'` / `'race'` / `'sp'`),
-   `WORLDTYPE` (for SP: `0` medieval / `1` runic / `2` base), `SYM`, and bounds in `_core.py`.
+1. Copy `template/` to a new folder (or for a multi-map SP episode, scaffold with
+   `python3 qmap/episode.py init <dir> --mod <mod> --maps ep1m1 ep1m2 [--hub]` so every map keeps
+   stable filenames and shares `episode.json` + `build_episode.sh`). Set `NAME`, `TITLE`, `MODE`
+   (`'arena'` / `'race'` / `'sp'`), `WORLDTYPE` (for SP: `0` medieval / `1` runic / `2` base),
+   `SYM`, and bounds in `_core.py`.
 2. Do the **concept step** (section 3) — plan *and* section for each candidate (or for the
    human's own concept if co-designing hands-on), with where the items sit in height — and align
    before building.

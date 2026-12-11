@@ -194,7 +194,7 @@ def wiring_warnings():
     refs_by_ent = []
     defs_by_ent = []
     out = []
-    no_use_classes = {'trigger_hurt', 'trigger_changelevel'}
+    no_use_classes = {'trigger_hurt', 'trigger_changelevel', 'trigger_setskill'}
 
     def record(label, cls, keys):
         tname = keys.get('targetname')
@@ -1580,10 +1580,13 @@ def _validated_worldtype():
 def write_map(path):
     bs = brushes()
     worldtype = _validated_worldtype()
+    wad_val = WAD if ('WAD' in globals() and WAD is not None) else f'{NAME}.wad'
+    if not isinstance(wad_val, str) or not wad_val.strip() or any(ch in wad_val for ch in ('"', '\n', '\r')):
+        raise ValueError(f'WAD must be a non-empty string without quotes/newlines, got {wad_val!r}')
     world = {
         'classname': 'worldspawn',
         'message': TITLE,
-        'wad': f'{NAME}.wad',
+        'wad': wad_val,
         'worldtype': str(worldtype),
         'sounds': '0',
         '_bounce': '0',
@@ -1800,6 +1803,9 @@ def write_map(path):
     else:
         x, y, z, ang, _ = (spawns or [(0, 0, 0, 0, '')])[0]
     parts.append(ent({'classname': 'info_player_start', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
+    if 'PLAYER_START2' in globals() and PLAYER_START2 is not None:
+        x2, y2, z2, ang2 = PLAYER_START2[:4]
+        parts.append(ent({'classname': 'info_player_start2', 'origin': f'{x2} {y2} {z2 + 24}', 'angle': ang2}))
     parts.append(ent({'classname': 'info_intermission', 'origin': INTERMISSION[0], 'mangle': INTERMISSION[1]}))
     with open(path, 'w') as fh:
         fh.write(''.join(parts))
@@ -1848,6 +1854,7 @@ def dump(path):
     tele_meta = {str(k): v for k, v in (TELE_META.items() if 'TELE_META' in globals() else ())}
     item_meta = {str(k): v for k, v in (ITEM_META.items() if 'ITEM_META' in globals() else ())}
     pstart = list(PLAYER_START) if ('PLAYER_START' in globals() and PLAYER_START is not None) else None
+    pstart2 = list(PLAYER_START2) if ('PLAYER_START2' in globals() and PLAYER_START2 is not None) else None
     with open(path, 'w') as fh:
         json.dump({'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                    'mode': MODE if 'MODE' in globals() else 'arena',
@@ -1856,6 +1863,7 @@ def dump(path):
                    'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [],
                    'spawns': spawns, 'team_spawns': team_spawns,
                    'player_start': pstart,
+                   'player_start2': pstart2,
                    'coop_spawns': coop_spawns if 'coop_spawns' in globals() else [],
                    'perches': perches, 'items': items, 'item_meta': item_meta,
                    'monsters': MONSTERS if 'MONSTERS' in globals() else [],

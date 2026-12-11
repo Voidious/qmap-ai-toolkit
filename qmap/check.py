@@ -928,6 +928,10 @@ def check_mechanics(d):
             if not any(stance(horizontal, vertical, floor) for floor in candidates):
                 findings.append(f'{name}: no clear standing activation space in front of button')
             continue
+        if mover['classname'] in ('func_episodegate', 'func_bossgate'):
+            if not clear(bounds, lower, upper):
+                findings.append(f'{name}: gate brush intersects grid/architectural solid or leaves map bounds')
+            continue
         if mover['classname'] in ('func_door', 'func_door_secret'):
             if not clear(bounds, lower, upper):
                 findings.append(f'{name}: closed brush intersects grid/architectural solid or leaves map bounds')
@@ -1285,6 +1289,9 @@ def check_monsters(d, AIR, liq_cols):
     if d.get('player_start') is not None:
         ps = d['player_start']
         starts.append(('player_start', float(ps[0]), float(ps[1]), float(ps[2])))
+    if d.get('player_start2') is not None:
+        ps2 = d['player_start2']
+        starts.append(('player_start2', float(ps2[0]), float(ps2[1]), float(ps2[2])))
     for ci, cs in enumerate(d.get('coop_spawns') or ()):
         starts.append((f'coop_spawn #{ci}', float(cs[0]), float(cs[1]), float(cs[2])))
     for slab, sx, sy, sz in starts:
@@ -2074,6 +2081,37 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             sp_poi_cells.add((ci + di, cj + dj, cz_))
                 sp_poi_cells.add(cnode)
 
+        sp_start2_node = None
+        sp_start2_pt = None
+        if d.get('player_start2') is not None:
+            sx2, sy2, sz2 = d['player_start2'][:3]
+            sp_start2_pt = (sx2, sy2, sz2)
+            ci2, cj2 = int((sx2 - XMIN) // C), int((sy2 - YMIN) // C)
+            ok2, sub2, haz2 = True, False, False
+            for di in (-1, 0):
+                for dj in (-1, 0):
+                    if hazard_at(ci2 + di, cj2 + dj, sz2):
+                        haz2 = True
+                    wt2 = water_nodes.get((ci2 + di, cj2 + dj, sz2))
+                    if wt2 is not None and wt2 > sz2 + 24:
+                        sub2 = True
+                    if (ci2 + di, cj2 + dj, sz2) not in sp_init_nodes:
+                        ok2 = False
+            if not ok2:
+                reason = ' (in lava/slime)' if haz2 else ''
+                sp_problems.append(f'player_start2 at {sx2},{sy2},{sz2} lacks floor/clearance{reason}')
+            elif sub2:
+                sp_problems.append(f'player_start2 at {sx2},{sy2},{sz2} is submerged in water')
+            sp_start2_node = _resolve_sp_point_node(sx2, sy2, sz2, sp_init_nodes)
+            if sp_start2_node is None:
+                sp_problems.append(f'player_start2 at {sx2},{sy2},{sz2} is not on a walkable floor cell')
+            else:
+                for di in (-1, 0):
+                    for dj in (-1, 0):
+                        if (ci2 + di, cj2 + dj, sz2) in sp_init_nodes:
+                            sp_poi_cells.add((ci2 + di, cj2 + dj, sz2))
+                sp_poi_cells.add(sp_start2_node)
+
         # Build walk/step/jump/drop adjacency for all door-top nodes (door<->static & door<->door)
         door_adj = {}
         for u_ in all_door_nodes:
@@ -2166,6 +2204,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         door_stay_open = set()  # func_door indices with wait < 0 and not DOOR_TOGGLE (permanently leave init)
         button_defs = []  # (idx, rect, z0, z1, tname, tgt, ktgt, health, wait, sf, stance_cells, label)
         secret_door_boxes = []  # [(bmin, bmax)] for secret-alcove blind-pocket exemptions
+        episode_gate_defs = []  # (idx, rect, z0, z1, ep_bits, tname, sf, label)
+        boss_gate_defs = []     # (idx, rect, z0, z1, tname, sf, label)
 
         for midx, mv in enumerate(movers_in):
             mcls = mv.get('classname', '')
@@ -2204,6 +2244,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 stance = _rect_nodes(mr, mz0, mz1, pad_xy=48.0, pad_z_lo=HEAD + 8.0, pad_z_hi=32.0)
                 sp_poi_cells.update(stance)
                 button_defs.append((midx, mr, mz0, mz1, mtname, mtgt, mktgt, mhealth, mwait, msf, stance, mlabel))
+            elif mcls == 'func_episodegate':
+                episode_gate_defs.append((midx, mr, mz0, mz1, msf & 15, mtname, msf, mlabel))
+            elif mcls == 'func_bossgate':
+                boss_gate_defs.append((midx, mr, mz0, mz1, mtname, msf, mlabel))
+                sp_poi_cells.update(_rect_nodes(mr, mz0, mz1, pad_xy=32.0, pad_z_lo=HEAD, pad_z_hi=0.0))
 
         exit_triggers = []  # (tidx, rect, z0, z1, sf, cells, label)
         brush_triggers = []  # (tidx, cls, rect, z0, z1, tname, tgt, ktgt, notouch, health, reusable, sf, cells, label)
@@ -2224,6 +2269,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 tlabel = f'{tcls} #{tidx} at ({trr[0]:g},{trr[1]:g})..({trr[2]:g},{trr[3]:g})'
                 if tcls == 'trigger_changelevel':
                     exit_triggers.append((tidx, trr, tz0, tz1, tsf, tcells, tlabel))
+                    sp_poi_cells.update(tcells)
+                elif tcls == 'trigger_setskill':
                     sp_poi_cells.update(tcells)
                 elif tcls == 'trigger_secret':
                     if float(tkeys.get('delay', 0) or 0) > 0:
@@ -2284,6 +2331,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             all_sfs = ([x[2] for x in key_items] + [x[1] for x in wired_items]
                        + [x[8] for x in wired_monsters] + [x[10] for x in door_defs]
                        + [x[9] for x in button_defs] + [x[2] for x in plat_defs]
+                       + [x[6] for x in episode_gate_defs] + [x[5] for x in boss_gate_defs]
                        + [x[11] for x in brush_triggers] + [x[4] for x in relay_triggers]
                        + [x[5] for x in counter_triggers] + [x[4] for x in exit_triggers])
             return any((sf & 1792) != 0 for sf in all_sfs)
@@ -2381,6 +2429,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
             _fn.tele_land = _tele_land
             _fn.cut_jump_adj = cut_jump_adj
+            _fn.node_blocked = _node_blocked
             return _fn
 
         def _plat_ride_of(u_, v_, fired=None):
@@ -2394,9 +2443,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     return plat_ride_geo[pidx]
             return None
 
-        def _reach_without_touching(boxes, neigh, fired, enter=()):
-            """Nodes reachable from player_start without touching any trigger volume in `boxes`
+        def _reach_without_touching(boxes, neigh, fired, enter=(), start_n=None):
+            """Nodes reachable from start_n (default player_start) without touching any trigger volume in `boxes`
             (`enter` nodes also count when the trigger is first touched on them)."""
+            st_n = sp_start_node if start_n is None else start_n
             pboxes = [
                 ((b0[0] - 16.0, b0[1] - 16.0, b0[2] - HEAD), (b1[0] + 16.0, b1[1] + 16.0, b1[2]))
                 for b0, b1 in boxes
@@ -2416,11 +2466,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         or seg_hits(pu2, pm)
                         or (pv[2] < pu[2] and seg_hits(pm, pv)))
 
-            if sp_start_node is None or not pboxes:
+            if st_n is None or not pboxes:
                 return set()
-            if in_tbox(pt_(sp_start_node)):
-                return {sp_start_node} & set(enter)
-            seen_ = {sp_start_node}
+            if in_tbox(pt_(st_n)):
+                return {st_n} & set(enter)
+            seen_ = {st_n}
             entered_ = set()
             dq_t = deque(seen_)
             while dq_t:
@@ -2575,7 +2625,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     return True
             return False
 
-        def _simulate_sp(skill_bit, ignore_keys=(), ignore_sources=()):
+        def _simulate_sp(skill_bit, ignore_keys=(), ignore_sources=(), serverflags=0, start_node=None):
+            sim_start = sp_start_node if start_node is None else start_node
             active_on = lambda sf: skill_bit == 0 or (sf & skill_bit) == 0
             a_keys = [k for k in key_items if active_on(k[2])]
             a_witems = [w for w in wired_items if active_on(w[1])]
@@ -2583,6 +2634,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             a_doors = [dr for dr in door_defs if active_on(dr[10])]
             a_buttons = [b for b in button_defs if active_on(b[9])]
             a_plats = [p for p in plat_defs if active_on(p[2])]
+            a_egates = [eg for eg in episode_gate_defs if active_on(eg[6])]
+            a_bgates = [bg for bg in boss_gate_defs if active_on(bg[5])]
             a_btrigs = [t for t in brush_triggers if active_on(t[11])]
             a_relays = [r for r in relay_triggers if active_on(r[4])]
             a_counters = [c for c in counter_triggers if active_on(c[5])]
@@ -2712,7 +2765,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             def _min_key_crossings(kkind, cur_reach, cur_neigh):
                 """0-1 BFS: minimum number of already-open kkind-key door groups crossed from start."""
                 og_boxes = [(og, group_block_boxes[og]) for og in open_key_groups[kkind]]
-                if not og_boxes or sp_start_node is None or sp_start_node not in cur_reach:
+                if not og_boxes or sim_start is None or sim_start not in cur_reach:
                     return {n_: 0 for n_ in cur_reach}
                 def _node_groups(n_):
                     cx_ = XMIN + n_[0] * C + C / 2.0
@@ -2724,8 +2777,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             out_g = out_g + (og,)
                     return out_g
                 ng_cache = {}
-                dist_k = {sp_start_node: 0}
-                dq_01 = deque([sp_start_node])
+                dist_k = {sim_start: 0}
+                dq_01 = deque([sim_start])
                 while dq_01:
                     u_ = dq_01.popleft()
                     du = dist_k[u_]
@@ -2769,8 +2822,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         for v_ in neigh_fn(u_, 40):
                             if v_ not in pre_nodes:
                                 seeds.add(v_)
-                elif sp_start_node is not None:
-                    seeds.add(sp_start_node)
+                elif sim_start is not None:
+                    seeds.add(sim_start)
                 if not seeds:
                     return False
                 if any(s_ in init_dns_set for s_ in seeds):
@@ -2826,6 +2879,20 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             for _iter in range(64 + 64 * len(a_doors)):
                 closed_boxes = []
                 closed_raw = []
+                # QuakeC hub gates: func_bossgate is solid whenever (serverflags & 15) != 15;
+                # func_episodegate is solid whenever (serverflags & ep_bits) != 0.
+                if (serverflags & 15) != 15:
+                    for _bidx, bmr, bmz0, bmz1, bmtname, _bmsf, _bmlab in a_bgates:
+                        if bmtname and bmtname in killed_targets:
+                            continue
+                        closed_boxes.append(((float(bmr[0]), float(bmr[1]), bmz0 - HEAD), (float(bmr[2]), float(bmr[3]), bmz1)))
+                        closed_raw.append(((float(bmr[0]), float(bmr[1]), bmz0), (float(bmr[2]), float(bmr[3]), bmz1)))
+                for _eidx, emr, emz0, emz1, ep_bits, emtname, _emsf, _emlab in a_egates:
+                    if ep_bits and (serverflags & ep_bits) != 0:
+                        if emtname and emtname in killed_targets:
+                            continue
+                        closed_boxes.append(((float(emr[0]), float(emr[1]), emz0 - HEAD), (float(emr[2]), float(emr[3]), emz1)))
+                        closed_raw.append(((float(emr[0]), float(emr[1]), emz0), (float(emr[2]), float(emr[3]), emz1)))
                 # Precompute non-free key-locked groups per color for key-consumption checks
                 nonfree_key_groups = {'silver': set(), 'gold': set()}
                 for gid, gkey in group_key_req.items():
@@ -2946,7 +3013,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 }
 
                 neigh_cur = _sp_neigh_fn(closed_boxes, fired_targets, a_plats, active_door_nodes, active_lift_adj, cut_jumps)
-                new_reach = _bfs_multi([sp_start_node], neigh_cur, step=40, valid_nodes=all_sp_nodes) if sp_start_node is not None else {}
+                new_reach = (
+                    _bfs_multi([sim_start], neigh_cur, step=40, valid_nodes=all_sp_nodes)
+                    if (sim_start is not None and not neigh_cur.node_blocked(sim_start))
+                    else {}
+                )
                 progressed = (len(new_reach) != len(reach_cur)
                               or len(open_doors) != prev_open_cnt
                               or len(activated_doors) != prev_act_cnt)
@@ -3099,7 +3170,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         kd_ = {dr[0] for dr in a_doors if dr[6] == kt_name} & {m_ for m_, _ph in reached_door_phases}
                         if kd_:
                             kd_nodes = {dn_ for dn_ in active_door_nodes if any(op_[0] in kd_ for op_ in door_node_owners[dn_])}
-                            pre_ = _reach_without_touching([tb_ for _, tb_ in kentries], neigh_cur, fired_targets, enter=kd_nodes)
+                            pre_ = _reach_without_touching([tb_ for _, tb_ in kentries], neigh_cur, fired_targets, enter=kd_nodes, start_n=sim_start)
                             keep_ = {op_ for dn_ in active_door_nodes if dn_ in pre_ for op_ in door_node_owners[dn_]}
                             gone_ |= {op_ for op_ in reached_door_phases if op_[0] in kd_ and op_ not in keep_}
                             # Past a killtarget trigger touched on the door, the floor is gone: drop all
@@ -3208,7 +3279,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             ]
                             if not pre_boxes:
                                 continue
-                            pre_ = _reach_without_touching(pre_boxes, neigh_cur, fired_targets)
+                            pre_ = _reach_without_touching(pre_boxes, neigh_cur, fired_targets, start_n=sim_start)
                             if not any(dn_ in pre_ for dn_ in init_dns):
                                 if not _can_board_rising_lift(midx_f, set(init_dns), pre_, neigh_cur, fired_targets):
                                     gone_.add((midx_f, 'init'))
@@ -3255,6 +3326,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 player_activated_triggers=player_activated_triggers,
                 a_keys=a_keys, a_doors=a_doors, a_buttons=a_buttons,
                 a_btrigs=a_btrigs, a_plats=a_plats,
+                a_egates=a_egates, a_bgates=a_bgates,
                 a_counters=a_counters, a_exits=a_exits,
             )
 
@@ -3263,6 +3335,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         skill_note_map = {}   # msg -> [skill_names]
         skill_sig_cache = {}
         primary_sim = None
+        primary_sbit = 0
 
         for sname, sbit in skills_to_test:
             active_on_s = lambda sf: sbit == 0 or (sf & sbit) == 0
@@ -3273,6 +3346,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 tuple(dr[0] for dr in door_defs if active_on_s(dr[10])),
                 tuple(b[0] for b in button_defs if active_on_s(b[9])),
                 tuple(p[0] for p in plat_defs if active_on_s(p[2])),
+                tuple(eg[0] for eg in episode_gate_defs if active_on_s(eg[6])),
+                tuple(bg[0] for bg in boss_gate_defs if active_on_s(bg[5])),
                 tuple(t[0] for t in brush_triggers if active_on_s(t[11])),
                 tuple(r[0] for r in relay_triggers if active_on_s(r[4])),
                 tuple(c[0] for c in counter_triggers if active_on_s(c[5])),
@@ -3282,6 +3357,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 sim, msgs, nmsgs = skill_sig_cache[sig]
                 if primary_sim is None or sname == 'normal':
                     primary_sim = sim
+                    primary_sbit = sbit
                 for msg in msgs:
                     skill_issue_map.setdefault(msg, []).append(sname)
                 for nmsg in nmsgs:
@@ -3290,6 +3366,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             sim = _simulate_sp(sbit)
             if primary_sim is None or sname == 'normal':
                 primary_sim = sim
+                primary_sbit = sbit
             msgs = []
             nmsgs = []
             exit_ok = bool(sim['a_exits'] and sim['exit_reached'])
@@ -3384,7 +3461,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             f"softlock: {tlabel} (targetname={ttname!r}) only receives {got}/{cnt} reachable activation(s)"
                         )
             if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
-                msgs.append('exit trigger_changelevel is unreachable from player_start')
+                if sim['a_bgates']:
+                    msgs.append('exit trigger_changelevel is unreachable from player_start (func_bossgate is solid at serverflags=0)')
+                else:
+                    msgs.append('exit trigger_changelevel is unreachable from player_start')
             # Pre-objective one-way drop softlock check: if a key, button, or trigger is required
             # for the exit, verify no live-progression node reachable before activating it drops
             # into an area with no path back to that objective (excluding dead pits already
@@ -3593,7 +3673,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         sp_active_neigh = primary_sim['neigh'] if primary_sim is not None else neighbours
         sp_live_goals = set(primary_sim['exit_reached']) if primary_sim is not None else set()
 
-        # Co-op spawns should also reach the exit / main progression
+        # Co-op spawns and hub return start (player_start2) should also reach the exit / main progression
         if sp_coop_nodes and r0:
             for cidx, cpt, cnode in sp_coop_nodes:
                 if sp_live_goals:
@@ -3602,6 +3682,71 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         sp_problems.append(f'coop_spawn #{cidx} at {cpt} cannot reach trigger_changelevel')
                 elif cnode not in r0:
                     sp_problems.append(f'coop_spawn #{cidx} at {cpt} is cut off from player_start')
+        s2_base_ok = True
+        if sp_start2_node is not None and r0:
+            if sp_live_goals:
+                s2reach = _bfs_multi([sp_start2_node], sp_active_neigh, step=40, valid_nodes=all_sp_nodes)
+                if not (set(s2reach.keys()) & sp_live_goals):
+                    s2_base_ok = False
+                    sp_problems.append(f'player_start2 at {sp_start2_pt} cannot reach trigger_changelevel')
+            elif sp_start2_node not in r0:
+                s2_base_ok = False
+                sp_problems.append(f'player_start2 at {sp_start2_pt} is cut off from player_start')
+
+        # Hub return-state checks for func_episodegate / func_bossgate:
+        # SelectSpawnPoint uses info_player_start2 whenever serverflags != 0 (falling back to
+        # info_player_start if no info_player_start2 exists). Verify returning with each gated
+        # episode rune still leaves an exit reachable, and verify returning once all gated runes
+        # accumulate in serverflags (since func_episodegate only closes as runes are added).
+        # When all 4 episode bits are gated alongside a func_bossgate, also check each 3-rune
+        # subset (func_bossgate stays solid for serverflags != 15) before checking serverflags=15.
+        if (episode_gate_defs or boss_gate_defs) and exit_triggers:
+            ret_node = sp_start2_node if sp_start2_node is not None else sp_start_node
+            ret_label = f'player_start2 at {sp_start2_pt}' if sp_start2_node is not None else 'player_start'
+            if ret_node is not None and (sp_start2_node is None or s2_base_ok):
+                ep_bits_used = [
+                    (b, lab) for b, lab in ((1, 'E1'), (2, 'E2'), (4, 'E3'), (8, 'E4'))
+                    if any((eg[4] & b) != 0 for eg in episode_gate_defs)
+                ]
+                single_ep_failed = False
+                for ep_b, ep_lab in ep_bits_used:
+                    sim_ep = _simulate_sp(primary_sbit, serverflags=ep_b, start_node=ret_node)
+                    if sim_ep['a_exits'] and not sim_ep['exit_reached']:
+                        single_ep_failed = True
+                        sp_problems.append(
+                            f'{ret_label} cannot reach trigger_changelevel with {ep_lab} rune held '
+                            f'(blocked by func_episodegate)'
+                        )
+                all_ep_mask = 0
+                for ep_b, _ in ep_bits_used:
+                    all_ep_mask |= ep_b
+                if len(ep_bits_used) > 1 and not single_ep_failed:
+                    if all_ep_mask == 15 and boss_gate_defs:
+                        for omit_b, _ in ep_bits_used:
+                            mask3 = 15 ^ omit_b
+                            labs3 = '+'.join(lab for b, lab in ep_bits_used if b != omit_b)
+                            sim_3 = _simulate_sp(primary_sbit, serverflags=mask3, start_node=ret_node)
+                            if sim_3['a_exits'] and not sim_3['exit_reached']:
+                                sp_problems.append(
+                                    f'{ret_label} cannot reach trigger_changelevel with {labs3} runes held '
+                                    f'(blocked by func_episodegate/func_bossgate)'
+                                )
+                    else:
+                        all_ep_lab = '+'.join(lab for _, lab in ep_bits_used)
+                        blocker = 'func_episodegate/func_bossgate' if boss_gate_defs else 'func_episodegate'
+                        sim_all = _simulate_sp(primary_sbit, serverflags=all_ep_mask, start_node=ret_node)
+                        if sim_all['a_exits'] and not sim_all['exit_reached']:
+                            sp_problems.append(
+                                f'{ret_label} cannot reach trigger_changelevel with {all_ep_lab} runes held '
+                                f'(blocked by {blocker})'
+                            )
+                if boss_gate_defs:
+                    sim_boss = _simulate_sp(primary_sbit, serverflags=15, start_node=ret_node)
+                    if sim_boss['a_exits'] and not sim_boss['exit_reached']:
+                        sp_problems.append(
+                            f'{ret_label} cannot reach trigger_changelevel with all 4 runes held '
+                            f'(func_episodegate closed, func_bossgate open)'
+                        )
 
         # Secret-door alcove exemption for blind pockets: any cell in r0 that becomes unreachable
         # when all func_door_secret brushes are closed is inside a secret alcove.
@@ -4204,7 +4349,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             out('NOT SIMULATED: runtime movers are absent from this static reachability graph; test activation, waiting and riding in-client')
         else:
             unmodeled = sorted({m.get('classname', '') for m in d['movers']
-                                if m.get('classname', '') not in ('func_door', 'func_door_secret', 'func_plat', 'func_button')})
+                                if m.get('classname', '') not in ('func_door', 'func_door_secret', 'func_plat', 'func_button', 'func_episodegate', 'func_bossgate')})
             if unmodeled:
                 out(f"NOT SIMULATED: {', '.join(unmodeled)} mover(s) are absent from SP reachability; test activation and riding in-client")
 
