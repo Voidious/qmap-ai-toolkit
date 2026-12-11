@@ -1554,6 +1554,57 @@ trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
         res_v = check.check_map(d_void, quiet=True, mode='sp')
         self.assertTrue(any('drops into void' in p for p in res_v['sp_problems']), res_v['sp_problems'])
 
+    def test_sp_drop_shaft_triggers_and_teleporter(self):
+        # 1) Mid-air trigger_once at z=160..192 in the spawn drop shaft opens the only exit gate -> passes
+        shaft_trig = """
+carve((-256, -128, 128, 128), 0, 512, 'blue', sym=False)
+carve((128, -64, 256, 64), 0, 128, 'blue', sym=False)
+carve((256, -128, 512, 128), 0, 256, 'red', sym=False)
+door((144, -64, 176, 64), 0, 128, angle=-1, targetname='exit_gate', wait=-1, sym=False)
+trigger_once((-192, -64, -64, 64), 160, 192, target='exit_gate')
+player_start(-128, 0, 400)
+trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
+"""
+        res_ok = check.check_map(_build_sp_json(shaft_trig), quiet=True, mode='sp')
+        self.assertEqual(res_ok['sp_problems'], [])
+
+        # 2) Mid-air trigger_teleport in the spawn drop shaft leading to a sealed closet -> softlock!
+        shaft_tele_trap = """
+carve((-256, -128, 512, 128), 0, 512, 'blue', sym=False)
+carve((-256, 256, -64, 448), 0, 160, 'red', sym=False)
+teleporter((-192, -64, -64, 64), 160, -160, 352, 0, 0, height=64)
+player_start(-128, 0, 400)
+trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
+"""
+        res_trap = check.check_map(_build_sp_json(shaft_tele_trap), quiet=True, mode='sp')
+        self.assertTrue(
+            any('exit trigger_changelevel is unreachable' in p for p in res_trap['sp_problems']),
+            res_trap['sp_problems'],
+        )
+
+        # 3) Shaft teleporter to exit room with trigger_once ABOVE teleporter -> fires & passes;
+        #    trigger_once BELOW teleporter -> never reached before teleporting -> softlock!
+        for z_t0, z_t1, expect_ok in ((280, 312, True), (48, 80, False)):
+            layout = f"""
+carve((-256, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((-256, 256, 128, 448), 0, 160, 'red', sym=False)
+carve((128, 288, 256, 416), 0, 128, 'red', sym=False)
+carve((256, 256, 512, 448), 0, 160, 'red', sym=False)
+door((144, 288, 176, 416), 0, 128, angle=-1, targetname='dst_gate', wait=-1, sym=False)
+teleporter((-192, -64, -64, 64), 160, -160, 352, 0, 0, height=64)
+trigger_once((-192, -64, -64, 64), {z_t0}, {z_t1}, target='dst_gate')
+player_start(-128, 0, 400)
+trigger_changelevel((384, 288, 464, 416), 0, 128, next_map='e1m2')
+"""
+            res_t = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
+            if expect_ok:
+                self.assertEqual(res_t['sp_problems'], [], f'z={z_t0}..{z_t1}')
+            else:
+                self.assertTrue(
+                    any('exit trigger_changelevel is unreachable' in p for p in res_t['sp_problems']),
+                    (z_t0, z_t1, res_t['sp_problems']),
+                )
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -3345,6 +3396,88 @@ class TestVprofileSpVerification(unittest.TestCase):
             self.assertEqual(chk['sp_spawn_drops'][0]['label'], 'info_player_start2 #0')
             self.assertEqual(chk['sp_spawn_drops'][0]['landing_z'], 128.0)
             self.assertEqual(chk['sp_spawn_drops'][0]['drop'], 176.0)
+
+    def test_bsp_sp_drop_shaft_triggers_and_teleporter(self):
+        tall_room = (0.0, 0.0, 0.0, 1024.0, 512.0, 640.0)
+        # Partition wall at x=512..544 with doorway at y=192..320 z=0..128
+        gate_wall = [
+            (512.0, 0.0, 0.0, 544.0, 192.0, 640.0),
+            (512.0, 320.0, 0.0, 544.0, 512.0, 640.0),
+            (512.0, 192.0, 128.0, 544.0, 320.0, 640.0),
+        ]
+        gate = dict(classname='func_door', box=(512.0, 192.0, 0.0, 544.0, 320.0, 128.0),
+                    keys={'targetname': 'exit_gate', 'wait': '-1', 'angle': '-1'})
+        ex = dict(classname='trigger_changelevel', box=(860.0, 192.0, 0.0, 960.0, 320.0, 128.0),
+                  keys={'map': 'e1m2'})
+        s_hi = {'classname': 'info_player_start', 'origin': '128 256 424'}
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Mid-air trigger_once at z=160..192 in spawn drop shaft opens exit gate -> passes
+            p_trig = pathlib.Path(tmp) / 'shaft_trig.bsp'
+            _write_synthetic_sp_bsp(
+                p_trig, room=tall_room, world_boxes=gate_wall,
+                submodels=[
+                    gate, ex,
+                    dict(classname='trigger_once', box=(64.0, 192.0, 160.0, 192.0, 320.0, 192.0),
+                         keys={'target': 'exit_gate'}),
+                ],
+                point_ents=[s_hi],
+            )
+            self.assertEqual(vprofile.profile(str(p_trig), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 2) Mid-air trigger_teleport in spawn drop shaft leading to a sealed closet -> softlock
+            closet_wall = [(512.0, 0.0, 0.0, 544.0, 512.0, 640.0)]
+            p_trap = pathlib.Path(tmp) / 'shaft_tele_trap.bsp'
+            _write_synthetic_sp_bsp(
+                p_trap, room=tall_room, world_boxes=closet_wall,
+                submodels=[
+                    dict(classname='trigger_changelevel', box=(320.0, 192.0, 0.0, 420.0, 320.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                    dict(classname='trigger_teleport', box=(64.0, 192.0, 160.0, 192.0, 320.0, 224.0),
+                         keys={'target': 'closet_dst'}),
+                ],
+                point_ents=[
+                    s_hi,
+                    {'classname': 'info_teleport_destination', 'origin': '768 256 24', 'targetname': 'closet_dst'},
+                ],
+            )
+            probs_trap = vprofile.profile(str(p_trap), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(
+                any('exit trigger_changelevel is unreachable' in pr for pr in probs_trap),
+                probs_trap,
+            )
+
+            # 3) Shaft teleporter to gated room: trigger_once ABOVE teleporter fires & opens gate;
+            #    trigger_once BELOW teleporter never fires before teleporting -> softlock
+            split_and_gate = [
+                (384.0, 0.0, 0.0, 416.0, 512.0, 640.0),  # seals shaft from destination room
+                (704.0, 0.0, 0.0, 736.0, 192.0, 640.0),
+                (704.0, 320.0, 0.0, 736.0, 512.0, 640.0),
+                (704.0, 192.0, 128.0, 736.0, 320.0, 640.0),
+            ]
+            dst_gate = dict(classname='func_door', box=(704.0, 192.0, 0.0, 736.0, 320.0, 128.0),
+                            keys={'targetname': 'dst_gate', 'wait': '-1', 'angle': '-1'})
+            shaft_tele = dict(classname='trigger_teleport', box=(64.0, 192.0, 160.0, 192.0, 320.0, 224.0),
+                              keys={'target': 'main_dst'})
+            dst_ent = {'classname': 'info_teleport_destination', 'origin': '560 256 24', 'targetname': 'main_dst'}
+            for tag, z0_, z1_, expect_ok in (('above', 280.0, 312.0, True), ('below', 48.0, 80.0, False)):
+                p_ord = pathlib.Path(tmp) / f'shaft_tele_{tag}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_ord, room=tall_room, world_boxes=split_and_gate,
+                    submodels=[
+                        dst_gate, ex, shaft_tele,
+                        dict(classname='trigger_once', box=(64.0, 192.0, z0_, 192.0, 320.0, z1_),
+                             keys={'target': 'dst_gate'}),
+                    ],
+                    point_ents=[s_hi, dst_ent],
+                )
+                probs_o = vprofile.profile(str(p_ord), mode='sp', map_json=False)['_check']['sp_problems']
+                if expect_ok:
+                    self.assertEqual(probs_o, [], tag)
+                else:
+                    self.assertTrue(
+                        any('exit trigger_changelevel is unreachable' in pr for pr in probs_o),
+                        (tag, probs_o),
+                    )
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
