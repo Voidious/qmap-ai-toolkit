@@ -4315,8 +4315,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         chk['spawns_off_floor'] = []
         for e_sp in spawn_ents:
             o_sp = origin(e_sp)
-            init_o = e_sp.get('classname') != 'info_player_start2'
-            n_sp, _info_sp = _sp_resolve_spawn(o_sp[0], o_sp[1], o_sp[2], init_only=init_o)
+            n_sp, _info_sp = _sp_resolve_spawn(o_sp[0], o_sp[1], o_sp[2], init_only=True)
             if n_sp is None:
                 chk['spawns_off_floor'].append(tuple(int(v) for v in o_sp))
             elif n_sp < N_static and n_sp not in spn:
@@ -4354,7 +4353,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         start2_nodes = []
         for s2idx, s2e in enumerate(start2_ents):
             s2o = origin(s2e)
-            s2n, s2_info = _sp_resolve_spawn(s2o[0], s2o[1], s2o[2], init_only=False)
+            s2n, s2_info = _sp_resolve_spawn(s2o[0], s2o[1], s2o[2], init_only=True)
             if s2n is None:
                 chk['sp_problems'].append(_sp_spawn_fail_msg(f'info_player_start2 #{s2idx}', s2o, s2_info))
             else:

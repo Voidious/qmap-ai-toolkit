@@ -3317,6 +3317,35 @@ class TestVprofileSpVerification(unittest.TestCase):
             self.assertEqual(chk_st['spawns_off_floor'], [])
             self.assertEqual(res_st['spawns'], 2)
 
+    def test_bsp_sp_elevated_start2_lands_on_initial_closed_door_bridge_over_lava(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        ledges = [
+            (0.0, 0.0, 0.0, 300.0, 512.0, 128.0),
+            (700.0, 0.0, 0.0, 1024.0, 512.0, 128.0),
+        ]
+        lava_pit = [(300.0, 0.0, 0.0, 700.0, 512.0, 64.0)]
+        bridge = dict(classname='func_door', box=(300.0, 192.0, 112.0, 700.0, 320.0, 128.0),
+                      keys={'targetname': 'br', 'angle': '180'})
+        ex = dict(classname='trigger_changelevel', box=(860.0, 192.0, 128.0, 960.0, 320.0, 256.0),
+                  keys={'map': 'e1m2'})
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / 'start2_bridge_drop.bsp'
+            _write_synthetic_sp_bsp(
+                p, room=room, world_boxes=ledges, lava_boxes=lava_pit,
+                submodels=[bridge, ex],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '128 256 152'},
+                    {'classname': 'info_player_start2', 'origin': '500 256 328'},
+                ],
+            )
+            chk = vprofile.profile(str(p), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk['sp_problems'], [])
+            self.assertEqual(chk['spawns_off_floor'], [])
+            self.assertEqual(len(chk['sp_spawn_drops']), 1)
+            self.assertEqual(chk['sp_spawn_drops'][0]['label'], 'info_player_start2 #0')
+            self.assertEqual(chk['sp_spawn_drops'][0]['landing_z'], 128.0)
+            self.assertEqual(chk['sp_spawn_drops'][0]['drop'], 176.0)
+
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
     def test_runtime_inventory_covers_sp_movers_triggers_monsters_and_keys(self):
