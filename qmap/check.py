@@ -25,8 +25,8 @@ from collections import Counter, deque
 STEP, HEAD = 18, 56
 DEFAULT_SP_GRAVITY = 800.0
 E1M8_GRAVITY = 100.0
-SP_FALL_LAND_SPEED = 300.0         # vanilla Quake 1 client.qc landing-sound threshold (0 damage)
 SP_FALL_DAMAGE_SPEED = 650.0       # vanilla Quake 1 client.qc 5 HP fall-damage threshold (dry floor)
+SP_DROP_NOTE_MIN = 64.0            # report SP drop notes at/above 64u (or water drop >= 32u, or fall damage > 0)
 DEFAULT_MIN_PRISM_SEP = 64
 VALID_MODES = ('arena', 'race', 'sp')
 # Vanilla Quake 1 monster catalog: classname -> (bsp_hull, half_xy, hull_height, ent_height, move_type)
@@ -2213,7 +2213,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             impact_speed=round(v_impact, 1),
                             fall_damage=fall_dmg,
                         ))
-                        sp_notes.append(_format_sp_drop_note(label, pt_str, drop, z_land, in_water, sp_gravity))
+                        if drop >= SP_DROP_NOTE_MIN or (in_water and drop >= 32.0) or fall_dmg > 0:
+                            sp_notes.append(_format_sp_drop_note(label, pt_str, drop, z_land, in_water, sp_gravity))
                         return land_node, (float(sx), float(sy), float(sz), float(z_land))
 
             reason = ' (in lava/slime)' if haz_s else ''

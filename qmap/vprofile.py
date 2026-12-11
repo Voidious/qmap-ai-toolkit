@@ -58,7 +58,6 @@ EYE, BODY = 46, 32
 WALK_SPEED = 320.0
 GRAVITY = 800.0
 E1M8_GRAVITY = 100.0
-SP_FALL_LAND_SPEED = 300.0     # vanilla Quake 1 client.qc landing-sound threshold (0 damage)
 SP_FALL_DAMAGE_SPEED = 650.0   # vanilla Quake 1 client.qc 5 HP fall-damage threshold (dry floor)
 SP_DROP_NOTE_MIN = 64.0        # report SP drop notes at/above 64u (or water drop >= 32u, or fall damage > 0)
 

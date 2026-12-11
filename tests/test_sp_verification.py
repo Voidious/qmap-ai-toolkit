@@ -1474,6 +1474,18 @@ trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
         self.assertEqual(res_ovr['sp_gravity'], 100.0)
         self.assertEqual(res_ovr['sp_spawn_drops'][0]['fall_damage'], 0)
 
+        # Small 8u drop stays quiet in sp_notes (matching vprofile's SP_DROP_NOTE_MIN=64u threshold)
+        small_drop = """
+carve((-256, -128, 512, 128), 0, 256, 'blue', sym=False)
+player_start(-128, 0, 8)
+trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
+"""
+        res_small = check.check_map(_build_sp_json(small_drop), quiet=True, mode='sp')
+        self.assertEqual(res_small['sp_problems'], [])
+        self.assertEqual(len(res_small['sp_spawn_drops']), 1)
+        self.assertEqual(res_small['sp_spawn_drops'][0]['drop'], 8.0)
+        self.assertEqual(res_small['sp_notes'], [])
+
         # 2) Elevated drop (400u) from dry air into a *water* pool at sv_gravity=800 -> 0 fall damage,
         # NOT flagged as submerged, and player swims out to reach the exit
         water_drop = """
