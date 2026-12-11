@@ -439,6 +439,76 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
             chk_2ep_ok = vprofile.profile(str(bsp_2ep_ok), mode='sp', map_json=False)['_check']
             self.assertEqual(chk_2ep_ok['sp_problems'], [], chk_2ep_ok['sp_problems'])
 
+            # 5-7. 4-episode hub with func_bossgate: valid, broken all-4-runes finale, and 3-rune subset trap
+            # Compact room (0..512, 0..384, 0..128): east wall (x=352..368) has 4 isolated 64u alcoves
+            # (y=16..80, 112..176, 208..272, 304..368); west wall (x=144..160) has the func_bossgate doorway (y=144..240).
+            room_4ep = (0.0, 0.0, 0.0, 512.0, 384.0, 128.0)
+            wall_four_doors = [
+                (352.0, 0.0, 0.0, 512.0, 16.0, 128.0),
+                (352.0, 80.0, 0.0, 512.0, 112.0, 128.0),
+                (352.0, 176.0, 0.0, 512.0, 208.0, 128.0),
+                (352.0, 272.0, 0.0, 512.0, 304.0, 128.0),
+                (352.0, 368.0, 0.0, 512.0, 384.0, 128.0),
+                (144.0, 0.0, 0.0, 160.0, 144.0, 128.0),
+                (144.0, 240.0, 0.0, 160.0, 384.0, 128.0),
+            ]
+            spawns_4ep = [
+                {'classname': 'info_player_start', 'origin': '224 144 24', 'angle': '0'},
+                {'classname': 'info_player_start2', 'origin': '256 240 24', 'angle': '0'},
+            ]
+            submodels_4ep_base = [
+                {'classname': 'func_episodegate', 'box': (352, 16, 0, 368, 80, 128), 'keys': {'spawnflags': '1'}},
+                {'classname': 'trigger_changelevel', 'box': (400, 16, 0, 480, 80, 96), 'keys': {'map': 'e1m1'}},
+                {'classname': 'func_episodegate', 'box': (352, 112, 0, 368, 176, 128), 'keys': {'spawnflags': '2'}},
+                {'classname': 'trigger_changelevel', 'box': (400, 112, 0, 480, 176, 96), 'keys': {'map': 'e2m1'}},
+                {'classname': 'func_episodegate', 'box': (352, 208, 0, 368, 272, 128), 'keys': {'spawnflags': '4'}},
+                {'classname': 'trigger_changelevel', 'box': (400, 208, 0, 480, 272, 96), 'keys': {'map': 'e3m1'}},
+                {'classname': 'func_episodegate', 'box': (352, 304, 0, 368, 368, 128), 'keys': {'spawnflags': '8'}},
+                {'classname': 'trigger_changelevel', 'box': (400, 304, 0, 480, 368, 96), 'keys': {'map': 'e4m1'}},
+                {'classname': 'func_bossgate', 'box': (144, 144, 0, 160, 240, 128)},
+            ]
+            end_portal = {'classname': 'trigger_changelevel', 'box': (32, 160, 0, 112, 224, 96), 'keys': {'map': 'end'}}
+
+            # 5. Valid 4-episode hub with func_bossgate guarding the 'end' portal
+            bsp_4ep_ok = pathlib.Path(td) / 'hub_4ep_ok.bsp'
+            _write_synthetic_sp_bsp(
+                bsp_4ep_ok,
+                room=room_4ep,
+                world_boxes=wall_four_doors,
+                submodels=submodels_4ep_base + [end_portal],
+                point_ents=spawns_4ep,
+            )
+            chk_4ep_ok = vprofile.profile(str(bsp_4ep_ok), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_4ep_ok['sp_problems'], [], chk_4ep_ok['sp_problems'])
+
+            # 6. Broken 4-episode hub: func_bossgate opens at 4 runes, but has no exit behind it
+            bsp_4ep_bad = pathlib.Path(td) / 'hub_4ep_bad.bsp'
+            _write_synthetic_sp_bsp(
+                bsp_4ep_bad,
+                room=room_4ep,
+                world_boxes=wall_four_doors,
+                submodels=submodels_4ep_base,
+                point_ents=spawns_4ep,
+            )
+            chk_4ep_bad = vprofile.profile(str(bsp_4ep_bad), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('all 4 runes' in p and 'func_bossgate' in p for p in chk_4ep_bad['sp_problems']), chk_4ep_bad['sp_problems'])
+
+            # 7. Broken 4-episode hub: E4 portal checks E1 too (spawnflags=9), softlocking at E1+E2+E3 (serverflags=7)
+            submodels_4ep_3rune_trap = [
+                dict(sm, keys={'spawnflags': '9'}) if sm.get('keys', {}).get('spawnflags') == '8' else sm
+                for sm in submodels_4ep_base
+            ] + [end_portal]
+            bsp_4ep_3rune = pathlib.Path(td) / 'hub_4ep_3rune_trap.bsp'
+            _write_synthetic_sp_bsp(
+                bsp_4ep_3rune,
+                room=room_4ep,
+                world_boxes=wall_four_doors,
+                submodels=submodels_4ep_3rune_trap,
+                point_ents=spawns_4ep,
+            )
+            chk_4ep_3rune = vprofile.profile(str(bsp_4ep_3rune), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('E1+E2+E3 runes' in p and 'func_episodegate' in p for p in chk_4ep_3rune['sp_problems']), chk_4ep_3rune['sp_problems'])
+
 
 class TestEpisodeScaffoldingAndValidation(unittest.TestCase):
     def _run_gen(self, map_dir):
