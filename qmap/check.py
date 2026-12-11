@@ -2929,18 +2929,77 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 if allow_open_pit and uz_ >= tz0 - HEAD:
                     tx_ = min(max(ux_, bx0_ + 1.0), bx1_ - 1.0) if (bx1_ - bx0_) > 2.0 else 0.5 * (bx0_ + bx1_)
                     ty_ = min(max(uy_, by0_ + 1.0), by1_ - 1.0) if (by1_ - by0_) > 2.0 else 0.5 * (by0_ + by1_)
-                    pit_lim = sp_open_pit_gap
-                    if sp_custom_g:
+                    dist_h = math.hypot(tx_ - ux_, ty_ - uy_)
+                    z_ent = min(uz_, float(tz1) - 1.0)
+                    if not sp_custom_g:
+                        if dist_h <= sp_open_pit_gap:
+                            if (not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (tx_, ty_, uz_ + 28.0), b0, b1) for b0, b1 in closed_raw)
+                                                     or any(_seg_aabb_intersects((tx_, ty_, uz_ + 28.0), (tx_, ty_, z_ent + 28.0), b0, b1) for b0, b1 in closed_raw)))
+                                    and _los_clear(ux_, uy_, uz_ + 28.0, tx_, ty_, uz_ + 28.0)
+                                    and _los_clear(tx_, ty_, uz_ + 28.0, tx_, ty_, z_ent + 28.0)):
+                                hits.add(u_)
+                    else:
                         top_u = next((b for a, b in AIR[u_[0]][u_[1]] if a == u_[2]), uz_ + HEAD)
                         hr_u = max(0.0, float(top_u) - (uz_ + HEAD))
-                        dz_pit = min(0.0, float(tz1) - uz_) if tz1 < uz_ else 0.0
+                        ci_t = int((tx_ - XMIN) // C)
+                        cj_t = int((ty_ - YMIN) // C)
+                        if 0 <= ci_t < NX and 0 <= cj_t < NY:
+                            best_ent = None
+                            for alo_, ahi_ in AIR[ci_t][cj_t]:
+                                if ahi_ - alo_ < HEAD:
+                                    continue
+                                lo_f = max(float(alo_), float(tz0) - HEAD + 1.0)
+                                hi_f = min(float(ahi_) - HEAD, float(tz1) - 1.0, uz_)
+                                if lo_f <= hi_f + 1e-6 and (best_ent is None or hi_f > best_ent):
+                                    best_ent = hi_f
+                            if best_ent is not None:
+                                z_ent = best_ent
+                        dz_pit = z_ent - uz_
                         pit_lim = _sp_max_gap(sp_gravity, base_gap=128.0, dz=dz_pit, h_ceil=hr_u)
-                    if math.hypot(tx_ - ux_, ty_ - uy_) <= pit_lim:
-                        z_ent = min(uz_, tz1 - 1.0)
-                        if (not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (tx_, ty_, uz_ + 28.0), b0, b1) for b0, b1 in closed_raw)
-                                                 or any(_seg_aabb_intersects((tx_, ty_, uz_ + 28.0), (tx_, ty_, z_ent + 28.0), b0, b1) for b0, b1 in closed_raw)))
-                                and _los_clear(ux_, uy_, uz_ + 28.0, tx_, ty_, uz_ + 28.0)
-                                and _los_clear(tx_, ty_, uz_ + 28.0, tx_, ty_, z_ent + 28.0)):
+
+                        def _pit_arc_ok(walk_only=False):
+                            if dist_h < 1e-6:
+                                if not _clear_band(u_[0], u_[1], z_ent + 1e-6, uz_ + HEAD - 1e-6):
+                                    return False
+                                if closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (ux_, uy_, z_ent + 28.0), b0, b1) for b0, b1 in closed_raw):
+                                    return False
+                                return True
+                            d_edge = min(float(C) * 0.5, dist_h) if walk_only else 0.0
+                            rem_h = dist_h - d_edge
+                            nseg_p = max(4, int(math.ceil(dist_h / (C * 0.5))))
+                            qx0_, qy0_, qz0_ = ux_, uy_, uz_ + 28.0
+                            for seg_ in range(1, nseg_p + 1):
+                                u_s = seg_ / nseg_p
+                                d_s = dist_h * u_s
+                                qx1_ = ux_ + (tx_ - ux_) * u_s
+                                qy1_ = uy_ + (ty_ - uy_) * u_s
+                                if seg_ == nseg_p:
+                                    zf1_ = z_ent
+                                elif walk_only:
+                                    if d_s <= d_edge + 1e-6 or rem_h <= 1e-6:
+                                        zf1_ = uz_
+                                    else:
+                                        u_d = (d_s - d_edge) / rem_h
+                                        zf1_ = uz_ + dz_pit * u_d * u_d
+                                else:
+                                    zf1_ = _jump_arc_z(uz_, z_ent, u_s, g=sp_gravity, h_ceil=hr_u)
+                                ci_ = int((qx1_ - XMIN) // C)
+                                cj_ = int((qy1_ - YMIN) // C)
+                                if not _clear_band(ci_, cj_, zf1_ + 1e-6, zf1_ + HEAD - 1e-6):
+                                    return False
+                                qz1_ = zf1_ + 28.0
+                                if closed_raw and any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw):
+                                    return False
+                                qx0_, qy0_, qz0_ = qx1_, qy1_, qz1_
+                            return True
+
+                        arc_hit = (dist_h <= pit_lim and _pit_arc_ok(walk_only=False))
+                        if not arc_hit and dz_pit < -1e-6:
+                            t_fall = math.sqrt(2.0 * (-dz_pit) / sp_gravity)
+                            walk_lim = min(1024.0, 128.0 * (t_fall / (2.0 * JUMP_SPEED / DEFAULT_SP_GRAVITY)))
+                            if dist_h <= walk_lim and _pit_arc_ok(walk_only=True):
+                                arc_hit = True
+                        if arc_hit:
                             hits.add(u_)
             # Riding an active func_plat vertically through a mid-shaft trigger (even if a closed
             # door flush with the top of the shaft currently blocks stepping off onto dst_cells).

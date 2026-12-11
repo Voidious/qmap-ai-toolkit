@@ -1734,6 +1734,50 @@ trigger_changelevel((208, -64, 288, 64), 0, 128, next_map='e1m2')
                             for p in check.check_map(d_htrig, quiet=True, mode='sp', gravity=800)['sp_problems']))
         self.assertEqual(check.check_map(d_htrig, quiet=True, mode='sp', gravity=100)['sp_problems'], [])
 
+    def test_sp_low_gravity_open_pit_exit_uses_parabolic_arc(self):
+        # 1) Plain-view exit inside a low corridor (16u spare) across a 96u lava pit with 32u overhang
+        #    must NOT pass via a flat-line open-pit trace at g=100.
+        low_ov_plain = """
+carve((-240, -128, -48, 128), 0, 512, 'blue', sym=False)
+carve((-48, -128, 48, 128), -128, 512, 'blue', sym=False)
+carve((48, -128, 240, 128), 0, 512, 'red', sym=False)
+liquid((-48, -128, 48, 128), -128, -64, '*lava_bk')
+fill((16, -128, 240, 128), 72, 512, None, sym=False)
+player_start(-144, 0, 0)
+trigger_changelevel((112, -64, 192, 64), 0, 72, next_map='e1m2')
+"""
+        probs_ov = check.check_map(_build_sp_json(low_ov_plain), quiet=True, mode='sp', gravity=100)['sp_problems']
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in probs_ov), probs_ov)
+
+        # 2) Genuine suspended open-pit exit over a wide lava pit (no floor node beneath trigger):
+        #    unreachable at g=800, reachable via parabolic jump arc at g=100, blocked by mid-pit beam.
+        open_pit_exit = """
+carve((-256, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -128, 320, 128), -128, 512, 'red', sym=False)
+liquid((0, -128, 320, 128), -128, -64, '*lava_bk')
+player_start(-128, 0, 0)
+trigger_changelevel((224, -64, 288, 64), 0, 72, next_map='e1m2')
+"""
+        d_pit = _build_sp_json(open_pit_exit)
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p
+                            for p in check.check_map(d_pit, quiet=True, mode='sp', gravity=800)['sp_problems']))
+        self.assertEqual(check.check_map(d_pit, quiet=True, mode='sp', gravity=100)['sp_problems'], [])
+
+        beam_pit_exit = open_pit_exit + "\nfill((96, -128, 128, 128), 72, 512, None, sym=False)\n"
+        probs_beam = check.check_map(_build_sp_json(beam_pit_exit), quiet=True, mode='sp', gravity=100)['sp_problems']
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in probs_beam), probs_beam)
+
+        # 3) Strictly lower suspended exit under a low overhang remains reachable via walk-off drop
+        walkoff_exit = """
+carve((-256, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -128, 192, 128), -128, 512, 'red', sym=False)
+liquid((0, -128, 192, 128), -128, -96, '*lava_bk')
+fill((32, -128, 192, 128), 72, 512, None, sym=False)
+player_start(-128, 0, 0)
+trigger_changelevel((64, -64, 128, 64), -96, -32, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(walkoff_exit), quiet=True, mode='sp', gravity=100)['sp_problems'], [])
+
     def test_sp_elevated_teleporter_destinations_floor_and_shaft(self):
         # 1) Floor teleporter -> elevated destination (224u above exit deck) resolves cleanly
         floor_elev = """
@@ -3896,6 +3940,82 @@ class TestVprofileSpVerification(unittest.TestCase):
             p_open = pathlib.Path(tmp) / 'w128_open.bsp'
             _write_overhang_bsp(p_open, 128.0, None)
             self.assertEqual(vprofile.profile(str(p_open), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+
+    def test_vprofile_sp_low_gravity_open_pit_exit_uses_parabolic_arc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Plain-view exit in low corridor (16u spare) across lava pit with downstream overhang
+            #    or mid-pit hanging beam must NOT pass via flat-line open-pit trace at g=100.
+            for tag, gap_w, ov, beam in (
+                ('plain_w128_ov32', 128.0, 32.0, False),
+                ('plain_w96_ov32', 96.0, 32.0, False),
+                ('plain_w128_beam', 128.0, None, True),
+            ):
+                gx1 = 256.0 + gap_w
+                boxes = [
+                    (0.0, 0.0, 0.0, 256.0, 384.0, 128.0),
+                    (gx1, 0.0, 0.0, gx1 + 256.0, 384.0, 128.0),
+                ]
+                if beam:
+                    mid = 256.0 + gap_w / 2.0
+                    boxes.append((mid - 16.0, 0.0, 200.0, mid + 16.0, 384.0, 512.0))
+                else:
+                    boxes.append((gx1 - ov, 0.0, 200.0, gx1 + 256.0, 384.0, 512.0))
+                p_bad = pathlib.Path(tmp) / f'{tag}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_bad,
+                    room=(0.0, 0.0, 0.0, gx1 + 256.0, 384.0, 512.0),
+                    world_boxes=boxes,
+                    lava_boxes=[(256.0, 0.0, 0.0, gx1, 384.0, 64.0)],
+                    submodels=[dict(classname='trigger_changelevel',
+                                    box=(gx1 + 96.0, 128.0, 128.0, gx1 + 192.0, 256.0, 200.0),
+                                    keys={'map': 'e1m2'})],
+                    point_ents=[{'classname': 'info_player_start', 'origin': '128 192 152'}],
+                )
+                probs = vprofile.profile(str(p_bad), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (tag, probs))
+
+            # 2) Genuine suspended open-pit exit over lava: unreachable at g=800, reachable at g=100,
+            #    and rejected when a hanging beam blocks the parabolic jump arc.
+            pit_ex = dict(classname='trigger_changelevel', box=(480.0, 128.0, 128.0, 560.0, 256.0, 200.0),
+                          keys={'map': 'e1m2'})
+            p_open = pathlib.Path(tmp) / 'open_pit_exit.bsp'
+            _write_synthetic_sp_bsp(
+                p_open,
+                room=(0.0, 0.0, 0.0, 640.0, 384.0, 512.0),
+                world_boxes=[(0.0, 0.0, 0.0, 256.0, 384.0, 128.0)],
+                lava_boxes=[(256.0, 0.0, 0.0, 640.0, 384.0, 64.0)],
+                submodels=[pit_ex],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 192 152'}],
+            )
+            probs_800 = vprofile.profile(str(p_open), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_800), probs_800)
+            self.assertEqual(vprofile.profile(str(p_open), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+
+            p_beam = pathlib.Path(tmp) / 'open_pit_exit_beam.bsp'
+            _write_synthetic_sp_bsp(
+                p_beam,
+                room=(0.0, 0.0, 0.0, 640.0, 384.0, 512.0),
+                world_boxes=[(0.0, 0.0, 0.0, 256.0, 384.0, 128.0), (352.0, 0.0, 200.0, 384.0, 384.0, 512.0)],
+                lava_boxes=[(256.0, 0.0, 0.0, 640.0, 384.0, 64.0)],
+                submodels=[pit_ex],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 192 152'}],
+            )
+            probs_bm = vprofile.profile(str(p_beam), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_bm), probs_bm)
+
+            # 3) Strictly lower suspended exit under a low overhang remains reachable via walk-off drop
+            p_walkoff = pathlib.Path(tmp) / 'open_pit_walkoff.bsp'
+            _write_synthetic_sp_bsp(
+                p_walkoff,
+                room=(0.0, 0.0, 0.0, 512.0, 384.0, 512.0),
+                world_boxes=[(0.0, 0.0, 0.0, 256.0, 384.0, 128.0), (288.0, 0.0, 200.0, 512.0, 384.0, 512.0)],
+                lava_boxes=[(256.0, 0.0, 0.0, 512.0, 384.0, 32.0)],
+                submodels=[dict(classname='trigger_changelevel',
+                                box=(320.0, 128.0, 32.0, 384.0, 256.0, 96.0),
+                                keys={'map': 'e1m2'})],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 192 152'}],
+            )
+            self.assertEqual(vprofile.profile(str(p_walkoff), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
 
     def test_vprofile_sp_elevated_teleporter_destinations_floor_and_shaft(self):
         room_two = (0.0, 0.0, 0.0, 960.0, 384.0, 512.0)

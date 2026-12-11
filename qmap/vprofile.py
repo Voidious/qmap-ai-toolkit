@@ -4741,22 +4741,90 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if allow_open_pit and uz_ >= bz0_ - 56.0:
                     tx_ = min(max(ux_, bx0_ + 1.0), bx1_ - 1.0) if (bx1_ - bx0_) > 2.0 else 0.5 * (bx0_ + bx1_)
                     ty_ = min(max(uy_, by0_ + 1.0), by1_ - 1.0) if (by1_ - by0_) > 2.0 else 0.5 * (by0_ + by1_)
-                    pit_lim = sp_max_gap
-                    if sp_custom_g:
-                        hr_u = float(_climb_headroom1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uz_ + 24.5, sp_jump_h + 8.0))
-                        if hr_u < 0.0:
-                            pit_lim = 0.0
-                        else:
-                            dz_pit = min(0.0, float(bz1_) - uz_) if bz1_ < uz_ else 0.0
+                    dist_h = math.hypot(tx_ - ux_, ty_ - uy_)
+                    z_start = uz_ + 24.5
+                    z_enter = min(z_start, bz1_ + 23.5)
+                    if not sp_custom_g:
+                        if dist_h <= sp_max_gap:
+                            if (not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, z_start), (tx_, ty_, z_start), b0, b1) for b0, b1 in closed_raw)
+                                                     or any(_seg_aabb_intersects((tx_, ty_, z_start), (tx_, ty_, z_enter), b0, b1) for b0, b1 in closed_raw)))
+                                    and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_start, tx_, ty_, z_start)
+                                    and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, z_start, tx_, ty_, z_enter)):
+                                hits.append(u_)
+                    else:
+                        hr_u = float(_climb_headroom1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_start, sp_jump_h + 8.0))
+                        if hr_u >= 0.0:
+                            # First step (16u) toward the trigger sits within takeoff hull reach and
+                            # can clip the initial upward jump; downstream ceilings are checked by the arc.
+                            if dist_h > 16.0:
+                                ux1_ = ux_ + (tx_ - ux_) * (16.0 / dist_h)
+                                uy1_ = uy_ + (ty_ - uy_) * (16.0 / dist_h)
+                                if not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux1_, uy1_, z_start):
+                                    hr1_ = float(_climb_headroom1(roots, B.cplane, B.cchild, B.pn, B.pd, ux1_, uy1_, z_start, sp_jump_h + 8.0))
+                                    if 0.0 <= hr1_ < hr_u:
+                                        hr_u = hr1_
+                            lf_ent = min(uz_, float(bz1_) - 1.0)
+                            if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, lf_ent + 24.5) and float(bz0_) < lf_ent:
+                                lf_ent = float(bz0_)
+                            dz_pit = lf_ent - uz_
                             pit_lim = _sp_max_gap(sp_gravity, base_gap=128.0, dz=dz_pit, h_ceil=hr_u)
-                    if math.hypot(tx_ - ux_, ty_ - uy_) <= pit_lim:
-                        z_start = uz_ + 24.5
-                        z_enter = min(z_start, bz1_ + 23.5)
-                        if (not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, z_start), (tx_, ty_, z_start), b0, b1) for b0, b1 in closed_raw)
-                                                 or any(_seg_aabb_intersects((tx_, ty_, z_start), (tx_, ty_, z_enter), b0, b1) for b0, b1 in closed_raw)))
-                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_start, tx_, ty_, z_start)
-                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, z_start, tx_, ty_, z_enter)):
-                            hits.append(u_)
+                            arc_hit = False
+                            if dist_h < 1e-6:
+                                z_ent_c = lf_ent + 24.5
+                                if (not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, z_start), (ux_, uy_, z_ent_c), b0, b1) for b0, b1 in closed_raw))
+                                        and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_start, ux_, uy_, z_ent_c)):
+                                    arc_hit = True
+                            else:
+                                nseg_p = max(4, min(16, int(math.ceil(dist_h / 16.0))))
+                                if dist_h <= pit_lim and _sp_gap_arc_clear(
+                                    roots, B.cplane, B.cchild, B.pn, B.pd,
+                                    ux_, uy_, uz_, tx_, ty_, lf_ent, sp_gravity, hr_u, nseg_p,
+                                ):
+                                    if not closed_raw:
+                                        arc_hit = True
+                                    else:
+                                        qx0_, qy0_, qz0_ = ux_, uy_, z_start
+                                        clr_d = True
+                                        for seg_ in range(1, nseg_p + 1):
+                                            u_s = seg_ / nseg_p
+                                            qx1_ = ux_ + (tx_ - ux_) * u_s
+                                            qy1_ = uy_ + (ty_ - uy_) * u_s
+                                            qz1_ = (lf_ent if seg_ == nseg_p else _jump_arc_z(uz_, lf_ent, u_s, g=sp_gravity, h_ceil=hr_u)) + 24.5
+                                            if any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw):
+                                                clr_d = False
+                                                break
+                                            qx0_, qy0_, qz0_ = qx1_, qy1_, qz1_
+                                        arc_hit = clr_d
+                                if not arc_hit and dz_pit < -1e-6:
+                                    # Walk-off drop (no jump, v0_z=0) into a strictly lower pit trigger
+                                    t_fall = math.sqrt(2.0 * (-dz_pit) / sp_gravity)
+                                    walk_lim = min(1024.0, 128.0 * (t_fall / (2.0 * JUMP_SPEED / GRAVITY)))
+                                    if dist_h <= walk_lim:
+                                        d_edge = min(16.0, dist_h)
+                                        rem_h = dist_h - d_edge
+                                        qx0_, qy0_, qz0_ = ux_, uy_, z_start
+                                        clr_w = True
+                                        for seg_ in range(1, nseg_p + 1):
+                                            u_s = seg_ / nseg_p
+                                            d_s = dist_h * u_s
+                                            qx1_ = ux_ + (tx_ - ux_) * u_s
+                                            qy1_ = uy_ + (ty_ - uy_) * u_s
+                                            if seg_ == nseg_p:
+                                                zf1_ = lf_ent
+                                            elif d_s <= d_edge + 1e-6 or rem_h <= 1e-6:
+                                                zf1_ = uz_
+                                            else:
+                                                u_d = (d_s - d_edge) / rem_h
+                                                zf1_ = uz_ + dz_pit * u_d * u_d
+                                            qz1_ = zf1_ + 24.5
+                                            if ((closed_raw and any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw))
+                                                    or not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, qx0_, qy0_, qz0_, qx1_, qy1_, qz1_)):
+                                                clr_w = False
+                                                break
+                                            qx0_, qy0_, qz0_ = qx1_, qy1_, qz1_
+                                        arc_hit = clr_w
+                            if arc_hit:
+                                hits.append(u_)
             # Riding an active func_plat vertically through a mid-shaft trigger (even when a closed
             # door flush with the top of the shaft currently blocks stepping off onto top dst nodes).
             for ps_ in plat_rides:
