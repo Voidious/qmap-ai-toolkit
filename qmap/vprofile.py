@@ -2037,33 +2037,35 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     if mm1 is not None and F[mm1] > f - 24.0:
                         continue
                     h_ceil_min = h_ceil_takeoff
-                    max_h_dir = _sp_max_gap(g_eff, base_gap=max_gap_f, dz=-sp_drop_lo, h_ceil=h_ceil_takeoff)
+                    # Only the first column past takeoff (within the player hull's own reach at
+                    # takeoff) can clip the initial upward jump; downstream low ceilings are
+                    # checked by the parabolic arc trace rather than lowering the jump height.
+                    pi1, pj1 = i + di, j + dj
+                    ck_1 = (pi1, pj1, z_key_n)
+                    hr_1 = hr_gap_cache.get(ck_1)
+                    if hr_1 is None:
+                        px_1, py_1 = cxy(pi1, pj1)
+                        if not S1(px_1, py_1, f + 24.5):
+                            hr_1 = float(_climb_headroom1(
+                                roots, B.cplane, B.cchild, B.pn, B.pd,
+                                px_1, py_1, f + 24.5, hr_cap,
+                            ))
+                        else:
+                            hr_1 = -1.0
+                        hr_gap_cache[ck_1] = hr_1
+                    if hr_1 >= 0.0 and hr_1 < h_ceil_min:
+                        h_ceil_min = hr_1
+                    max_h_dir = _sp_max_gap(g_eff, base_gap=max_gap_f, dz=-sp_drop_lo, h_ceil=h_ceil_min)
                     seen_land_bands = set()
                     for s in range(2, max_s + 1):
                         h_dist = step_h * s
                         if h_dist > max_h_dir + 1e-6:
                             break
-                        # Update minimum open-air ceiling headroom along intermediate column t = s - 1
-                        pi, pj = i + di * (s - 1), j + dj * (s - 1)
                         if s > 2:
+                            pi, pj = i + di * (s - 1), j + dj * (s - 1)
                             mm_p = floor_at(pi, pj, f + STEP)
                             if mm_p is not None and F[mm_p] > f - 24.0:
                                 break
-                        ck_p = (pi, pj, z_key_n)
-                        hr_p = hr_gap_cache.get(ck_p)
-                        if hr_p is None:
-                            px_p, py_p = cxy(pi, pj)
-                            if not S1(px_p, py_p, f + 24.5):
-                                hr_p = float(_climb_headroom1(
-                                    roots, B.cplane, B.cchild, B.pn, B.pd,
-                                    px_p, py_p, f + 24.5, hr_cap,
-                                ))
-                            else:
-                                # Solid at takeoff z; only blocked outright if solid up to peak too
-                                hr_p = -2.0 if S1(px_p, py_p, f + 24.5 + h_ceil_takeoff) else -1.0
-                            hr_gap_cache[ck_p] = hr_p
-                        if hr_p >= 0.0 and hr_p < h_ceil_min:
-                            h_ceil_min = hr_p
                         ti, tj = i + di * s, j + dj * s
                         tfl = colof.get((ti, tj))
                         if not tfl:

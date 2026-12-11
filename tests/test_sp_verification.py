@@ -3853,6 +3853,50 @@ class TestVprofileSpVerification(unittest.TestCase):
                                 for pr in vprofile.profile(str(p_htrig), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']))
             self.assertEqual(vprofile.profile(str(p_htrig), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
 
+    def test_vprofile_sp_low_gravity_overhang_does_not_lower_takeoff_arc(self):
+        # Two z=128 decks across a lava pit with a low ceiling (16u hull headroom, z=200) over the far
+        # deck overhanging the pit by `ov`, and the exit tucked around a corner wall so only gap edges
+        # can reach it. Downstream overhangs must not retroactively lower takeoff h_ceil_min.
+        def _write_overhang_bsp(path, gap_w, ov):
+            gx1 = 256.0 + gap_w
+            boxes = [
+                (0.0, 0.0, 0.0, 256.0, 384.0, 128.0),
+                (gx1, 0.0, 0.0, gx1 + 256.0, 384.0, 128.0),
+                (gx1 + 64.0, 0.0, 128.0, gx1 + 80.0, 256.0, 512.0),
+            ]
+            if ov is not None:
+                boxes.append((gx1 - ov, 0.0, 200.0, gx1 + 256.0, 384.0, 512.0))
+            _write_synthetic_sp_bsp(
+                path,
+                room=(0.0, 0.0, 0.0, gx1 + 256.0, 384.0, 512.0),
+                world_boxes=boxes,
+                lava_boxes=[(256.0, 0.0, 0.0, gx1, 384.0, 64.0)],
+                submodels=[dict(classname='trigger_changelevel',
+                                box=(gx1 + 96.0, 16.0, 128.0, gx1 + 192.0, 112.0, 200.0),
+                                keys={'map': 'e1m2'})],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 192 152'}],
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Downstream overhangs (past takeoff hull reach) block the rising low-gravity jump arc
+            for tag, gap_w, ov in (('w128_ov32', 128.0, 32.0), ('w128_ov64', 128.0, 64.0), ('w96_ov32', 96.0, 32.0)):
+                p_bad = pathlib.Path(tmp) / f'{tag}.bsp'
+                _write_overhang_bsp(p_bad, gap_w, ov)
+                probs = vprofile.profile(str(p_bad), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (tag, probs))
+
+            # Overhang reaching the first column past takeoff (W=96, ov=64) legitimately clips takeoff at g=100
+            p_ok_clip = pathlib.Path(tmp) / 'w96_ov64.bsp'
+            _write_overhang_bsp(p_ok_clip, 96.0, 64.0)
+            self.assertEqual(vprofile.profile(str(p_ok_clip), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+            probs_800 = vprofile.profile(str(p_ok_clip), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_800), probs_800)
+
+            # Open sky (no low overhang) passes cleanly across W=128 at g=100
+            p_open = pathlib.Path(tmp) / 'w128_open.bsp'
+            _write_overhang_bsp(p_open, 128.0, None)
+            self.assertEqual(vprofile.profile(str(p_open), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+
     def test_vprofile_sp_elevated_teleporter_destinations_floor_and_shaft(self):
         room_two = (0.0, 0.0, 0.0, 960.0, 384.0, 512.0)
         split_wall = [(384.0, 0.0, 0.0, 416.0, 384.0, 512.0)]
