@@ -1310,24 +1310,16 @@ def check_monsters(d, AIR, liq_cols):
 
 
 def _resolve_sp_gravity(d, gravity=None, map_name=None):
-    """Resolve effective Quake 1 sv_gravity (u/s^2) for SP drop analysis.
+    """Resolve effective vanilla Quake 1 sv_gravity (u/s^2) for SP drop analysis.
 
-    Priority: explicit override > JSON `gravity`/`sv_gravity` > vanilla world.qc `e1m8` (100) > 800.
+    Priority: explicit override (--gravity) > vanilla world.qc `e1m8` (100) > default 800.
+    Vanilla progs ignore worldspawn `gravity`/`sv_gravity` keys, so mod gravity requires --gravity.
     """
     if gravity is not None:
         g = float(gravity)
         if not math.isfinite(g) or g <= 0.0:
             raise ValueError(f'gravity must be finite and > 0, got {gravity!r}')
         return g, 'override'
-    for key in ('gravity', 'sv_gravity'):
-        raw = d.get(key)
-        if raw is not None:
-            try:
-                g = float(raw)
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(g) and g > 0.0:
-                return g, 'map'
     stem = str(d.get('name') or map_name or '').strip().lower()
     if stem == 'e1m8':
         return E1M8_GRAVITY, 'e1m8 default'

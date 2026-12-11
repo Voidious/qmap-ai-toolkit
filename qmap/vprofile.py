@@ -1550,38 +1550,16 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC):
 
 
 def _resolve_sp_gravity(B, path=None, name=None, map_data=None, gravity=None):
-    """Resolve effective Quake 1 sv_gravity (u/s^2) for SP drop analysis.
+    """Resolve effective vanilla Quake 1 sv_gravity (u/s^2) for SP drop analysis.
 
-    Priority: explicit override > worldspawn `gravity`/`sv_gravity` > companion JSON >
-    vanilla world.qc `e1m8` (100) > default 800.
+    Priority: explicit override (--gravity) > vanilla world.qc `e1m8` (100) > default 800.
+    Vanilla progs ignore worldspawn `gravity`/`sv_gravity` keys, so mod gravity requires --gravity.
     """
     if gravity is not None:
         g = float(gravity)
         if not math.isfinite(g) or g <= 0.0:
             raise ValueError(f'gravity must be finite and > 0, got {gravity!r}')
         return g, 'override'
-    for e in B.ents:
-        if e.get('classname') == 'worldspawn':
-            for key in ('gravity', 'sv_gravity'):
-                raw = e.get(key)
-                if raw is not None:
-                    try:
-                        g = float(raw)
-                    except (TypeError, ValueError):
-                        continue
-                    if math.isfinite(g) and g > 0.0:
-                        return g, 'worldspawn'
-            break
-    if isinstance(map_data, dict):
-        for key in ('gravity', 'sv_gravity'):
-            raw = map_data.get(key)
-            if raw is not None:
-                try:
-                    g = float(raw)
-                except (TypeError, ValueError):
-                    continue
-                if math.isfinite(g) and g > 0.0:
-                    return g, 'map_json'
     stems = []
     if path is not None:
         stems.append(os.path.splitext(os.path.basename(str(path)))[0].strip().lower())

@@ -1462,12 +1462,13 @@ trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
         self.assertEqual(res_e1m8['sp_spawn_drops'][0]['fall_damage'], 0)
         self.assertTrue(any('sv_gravity=100; 0 fall damage' in n for n in res_e1m8['sp_notes']), res_e1m8['sp_notes'])
 
-        # JSON gravity key / explicit gravity override
+        # Vanilla progs ignore JSON/worldspawn gravity keys (world.qc forces 800 outside e1m8);
+        # only explicit gravity override or e1m8 changes effective sv_gravity.
         d_lowg = dict(d_tall, gravity=100)
         res_lowg = check.check_map(d_lowg, quiet=True, mode='sp')
         self.assertEqual(res_lowg['sp_problems'], [])
-        self.assertEqual(res_lowg['sp_gravity'], 100.0)
-        self.assertEqual(res_lowg['sp_spawn_drops'][0]['fall_damage'], 0)
+        self.assertEqual(res_lowg['sp_gravity'], 800.0)
+        self.assertEqual(res_lowg['sp_spawn_drops'][0]['fall_damage'], 5)
 
         res_ovr = check.check_map(d_tall, quiet=True, mode='sp', gravity=100)
         self.assertEqual(res_ovr['sp_gravity'], 100.0)
@@ -3212,7 +3213,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                             chk_e1m8['sp_notes'])
 
             # 2) Non-e1m8 map at default sv_gravity=800 resolves 400u dry drop with 5 HP fall-damage note;
-            # worldspawn "gravity" "100" or explicit gravity=100 clears fall damage
+            # vanilla world.qc ignores worldspawn "gravity", so only explicit gravity=100 clears fall damage
             p_dry = pathlib.Path(tmp) / 'tall_dry.bsp'
             _write_synthetic_sp_bsp(p_dry, room=tall_room, submodels=[ex], point_ents=sp_high[:1])
             chk_800 = vprofile.profile(str(p_dry), mode='sp', map_json=False)['_check']
@@ -3233,8 +3234,8 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             chk_wg = vprofile.profile(str(p_wg), mode='sp', map_json=False)['_check']
             self.assertEqual(chk_wg['sp_problems'], [])
-            self.assertEqual(chk_wg['sp_gravity'], 100.0)
-            self.assertEqual(chk_wg['sp_spawn_drops'][0]['fall_damage'], 0)
+            self.assertEqual(chk_wg['sp_gravity'], 800.0)
+            self.assertEqual(chk_wg['sp_spawn_drops'][0]['fall_damage'], 5)
 
             # 3) Elevated drop into *water* pool at sv_gravity=800 -> 0 fall damage & swims out to exit
             p_water = pathlib.Path(tmp) / 'water_drop.bsp'
