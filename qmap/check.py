@@ -2187,13 +2187,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         )
                         if spawn_sub:
                             sp_problems.append(f'{label} at {pt_str} is submerged in water')
-                        in_water = (
-                            any(c in water_nodes for c in land_cells)
-                            or any(
-                                k == 'water' and lz0 <= z_land + 32.0 and lz1 > z_land
-                                for ci, cj in cells
-                                for lz0, lz1, k in liq_cols.get((ci, cj), ())
-                            )
+                        # Quake 1 SV_CheckWater tests only the player center at origin+mins+1
+                        # (i.e. (sx, sy, z_land + 1)), not adjacent hull-edge footprint cells.
+                        in_water = any(
+                            liquid_kind(tex) == 'water'
+                            and r[0] <= sx < r[2] and r[1] <= sy < r[3]
+                            and float(lz0) <= z_land + 1.0 < float(lz1)
+                            for r, lz0, lz1, tex in d.get('liquids', ())
                         )
                         land_node = _resolve_sp_point_node(sx, sy, z_land, sp_init_nodes)
                         if land_node is None:

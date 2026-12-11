@@ -1514,6 +1514,18 @@ trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
         self.assertFalse(res_curt['sp_spawn_drops'][0]['in_water'])
         self.assertEqual(res_curt['sp_spawn_drops'][0]['fall_damage'], 5)
 
+        # 3b) Water touching only an edge footprint cell (center on dry floor) must NOT mark in_water
+        edge_water_drop = """
+carve((-256, -128, 512, 128), 0, 512, 'blue', sym=False)
+liquid((-256, -128, 0, 128), 0, 128, '*water1', sym=False)
+player_start(8, 0, 400)
+trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
+"""
+        res_ew = check.check_map(_build_sp_json(edge_water_drop), quiet=True, mode='sp')
+        self.assertEqual(res_ew['sp_problems'], [])
+        self.assertFalse(res_ew['sp_spawn_drops'][0]['in_water'])
+        self.assertEqual(res_ew['sp_spawn_drops'][0]['fall_damage'], 5)
+
         # 4) Negative controls: clipped in ceiling, void/out-of-bounds, open-bottom void, lava drop
         # above a dry lower room (no slab tunneling), and clipped inside initial closed func_door
         clipped_ceil = """
