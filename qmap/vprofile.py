@@ -1548,7 +1548,7 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC):
     return added
 
 
-def _resolve_sp_gravity(B, path=None, name=None, map_data=None, gravity=None):
+def _resolve_sp_gravity(path=None, name=None, gravity=None):
     """Resolve effective vanilla Quake 1 sv_gravity (u/s^2) for SP drop analysis.
 
     Priority: explicit override (--gravity) > vanilla world.qc `e1m8` (100) > default 800.
@@ -3694,7 +3694,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     spn, bfs, R, D8 = G['spn'], G['bfs'], G['R'], G['D8']
 
     map_data = _load_map_json(path, map_json=map_json)
-    sp_gravity, _sp_gravity_source = _resolve_sp_gravity(B, path=path, name=name, map_data=map_data, gravity=gravity)
+    sp_gravity, _sp_gravity_source = _resolve_sp_gravity(path=path, name=name, gravity=gravity)
     race_routes_raw = _load_race_routes(path, B, map_data=map_data, route_file=route_file) if mode == 'race' else []
     race_route_resolved = []
     race_extra_seeds = []
