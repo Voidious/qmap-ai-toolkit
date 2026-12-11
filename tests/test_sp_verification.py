@@ -1630,6 +1630,216 @@ trigger_changelevel((384, 288, 464, 416), 0, 128, next_map='e1m2')
                     (z_t0, z_t1, res_t['sp_problems']),
                 )
 
+    def test_sp_gravity_scaled_jump_height_ceiling_clip_and_gap_reach(self):
+        # 1) Vertical jump climb: 256u high ledge fails at g=800, passes at g=100 & map_name='e1m8',
+        #    while a 400u ledge (> ~362u peak at g=100) still fails at g=100.
+        ledge_256 = """
+carve((-256, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -128, 256, 128), 256, 512, 'red', sym=False)
+player_start(-128, 0, 0)
+trigger_changelevel((128, -64, 224, 64), 256, 384, next_map='e1m2')
+"""
+        d_256 = _build_sp_json(ledge_256)
+        res_800 = check.check_map(d_256, quiet=True, mode='sp', gravity=800)
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_800['sp_problems']), res_800['sp_problems'])
+        res_100 = check.check_map(d_256, quiet=True, mode='sp', gravity=100)
+        self.assertEqual(res_100['sp_problems'], [])
+        self.assertEqual(res_100['traps'], [])
+        res_e1m8 = check.check_map(d_256, quiet=True, mode='sp', map_name='e1m8')
+        self.assertEqual(res_e1m8['sp_gravity'], 100.0)
+        self.assertEqual(res_e1m8['sp_problems'], [])
+
+        ledge_400 = """
+carve((-256, -128, 0, 128), 0, 608, 'blue', sym=False)
+carve((0, -128, 256, 128), 400, 608, 'red', sym=False)
+player_start(-128, 0, 0)
+trigger_changelevel((128, -64, 224, 64), 400, 528, next_map='e1m2')
+"""
+        res_400 = check.check_map(_build_sp_json(ledge_400), quiet=True, mode='sp', gravity=100)
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_400['sp_problems']), res_400['sp_problems'])
+
+        # 2) Ceiling-clipped vertical climb: solid slab at z=160..176 blocks 256u climb even at g=100.
+        ledge_ceil_blk = """
+carve((-256, -128, 0, 128), 0, 512, 'blue', sym=False)
+fill((-256, -128, 0, 128), 160, 176, None, sym=False)
+carve((0, -128, 256, 128), 256, 512, 'red', sym=False)
+player_start(-128, 0, 0)
+trigger_changelevel((128, -64, 224, 64), 256, 384, next_map='e1m2')
+"""
+        res_cblk = check.check_map(_build_sp_json(ledge_ceil_blk), quiet=True, mode='sp', gravity=100)
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_cblk['sp_problems']), res_cblk['sp_problems'])
+
+        # 3) Horizontal gap reach & low-ceiling air-time clipping + high-gravity tightening.
+        def _gap_layout(gap_w, ceil_z):
+            gx0 = -((gap_w // 32) * 16)
+            gx1 = gx0 + gap_w
+            return f"""
+carve(({gx0 - 192}, -128, {gx0}, 128), 0, {ceil_z}, 'blue', sym=False)
+carve(({gx0}, -128, {gx1}, 128), -128, {ceil_z}, 'blue', sym=False)
+carve(({gx1}, -128, {gx1 + 192}, 128), 0, {ceil_z}, 'red', sym=False)
+liquid(({gx0}, -128, {gx1}, 128), -128, -64, '*lava_bk')
+player_start({gx0 - 96}, 0, 0)
+trigger_changelevel(({gx1 + 64}, -64, {gx1 + 144}, 64), 0, min(112, {ceil_z}), next_map='e1m2')
+"""
+        d_gap_tall = _build_sp_json(_gap_layout(256, 512))
+        self.assertTrue(
+            any('exit trigger_changelevel is unreachable' in p
+                for p in check.check_map(d_gap_tall, quiet=True, mode='sp', gravity=800)['sp_problems'])
+        )
+        self.assertEqual(check.check_map(d_gap_tall, quiet=True, mode='sp', gravity=100)['sp_problems'], [])
+        # Low ceiling (z=112 -> h_ceil=56u) clips air time so 256u gap fails even at g=100
+        d_gap_low = _build_sp_json(_gap_layout(256, 112))
+        self.assertTrue(
+            any('exit trigger_changelevel is unreachable' in p
+                for p in check.check_map(d_gap_low, quiet=True, mode='sp', gravity=100)['sp_problems'])
+        )
+        # High gravity (g=1600): 64u clear pit (80u center-to-center) passes at g=800 (<=96u) but fails at g=1600 (<=48u)
+        d_gap_64 = _build_sp_json(_gap_layout(64, 256))
+        self.assertEqual(check.check_map(d_gap_64, quiet=True, mode='sp', gravity=800)['sp_problems'], [])
+        self.assertTrue(
+            any('exit trigger_changelevel is unreachable' in p
+                for p in check.check_map(d_gap_64, quiet=True, mode='sp', gravity=1600)['sp_problems'])
+        )
+
+        # 4) Gravity-scaled jumpable wall button & mid-air trigger_once (with ceiling guard)
+        high_btn = """
+carve((-256, -128, 0, 128), 0, 384, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 128, 'blue', sym=False)
+carve((128, -128, 320, 128), 0, 192, 'red', sym=False)
+door((16, -64, 48, 64), 0, 128, angle=-1, targetname='g1', wait=-1, sym=False)
+button((-144, 112, -112, 128), 200, 232, angle=90, target='g1', sym=False)
+player_start(-128, 0, 0)
+trigger_changelevel((208, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        d_hbtn = _build_sp_json(high_btn)
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p
+                            for p in check.check_map(d_hbtn, quiet=True, mode='sp', gravity=800)['sp_problems']))
+        self.assertEqual(check.check_map(d_hbtn, quiet=True, mode='sp', gravity=100)['sp_problems'], [])
+
+        high_btn_blk = high_btn + "\nfill((-256, -128, 0, 128), 128, 144, None, sym=False)\n"
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p
+                            for p in check.check_map(_build_sp_json(high_btn_blk), quiet=True, mode='sp', gravity=100)['sp_problems']))
+
+        high_trig = """
+carve((-256, -128, 0, 128), 0, 384, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 128, 'blue', sym=False)
+carve((128, -128, 320, 128), 0, 192, 'red', sym=False)
+door((16, -64, 48, 64), 0, 128, angle=-1, targetname='g1', wait=-1, sym=False)
+trigger_once((-160, -48, -96, 48), 200, 232, target='g1')
+player_start(-128, 0, 0)
+trigger_changelevel((208, -64, 288, 64), 0, 128, next_map='e1m2')
+"""
+        d_htrig = _build_sp_json(high_trig)
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p
+                            for p in check.check_map(d_htrig, quiet=True, mode='sp', gravity=800)['sp_problems']))
+        self.assertEqual(check.check_map(d_htrig, quiet=True, mode='sp', gravity=100)['sp_problems'], [])
+
+    def test_sp_elevated_teleporter_destinations_floor_and_shaft(self):
+        # 1) Floor teleporter -> elevated destination (224u above exit deck) resolves cleanly
+        floor_elev = """
+carve((-256, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((256, -128, 512, 128), 0, 384, 'red', sym=False)
+teleporter((-96, -48, -32, 48), 0, 320, 0, 224, 0, height=72)
+player_start(-192, 0, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        res_fe = check.check_map(_build_sp_json(floor_elev), quiet=True, mode='sp')
+        self.assertEqual(res_fe['sp_problems'], [])
+        self.assertEqual(res_fe['mechanics'], [])
+
+        # 2) Shaft teleporter -> elevated destination (224u above exit deck) resolves cleanly
+        shaft_elev = """
+carve((-256, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((256, -128, 512, 128), 0, 384, 'red', sym=False)
+teleporter((-192, -64, -64, 64), 160, 320, 0, 224, 0, height=64)
+player_start(-128, 0, 400)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        res_se = check.check_map(_build_sp_json(shaft_elev), quiet=True, mode='sp')
+        self.assertEqual(res_se['sp_problems'], [])
+        self.assertEqual(res_se['mechanics'], [])
+
+        # 3) Mid-air trigger_once inside destination drop shaft opens the exit gate
+        dest_shaft_trig = """
+carve((-256, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((256, -128, 448, 128), 0, 384, 'red', sym=False)
+carve((448, -64, 576, 64), 0, 128, 'red', sym=False)
+carve((576, -128, 768, 128), 0, 192, 'red', sym=False)
+door((480, -64, 512, 64), 0, 128, angle=-1, targetname='ex_gate', wait=-1, sym=False)
+teleporter((-96, -48, -32, 48), 0, 320, 0, 240, 0, height=72)
+trigger_once((272, -48, 368, 48), 112, 144, target='ex_gate')
+player_start(-192, 0, 0)
+trigger_changelevel((640, -64, 720, 64), 0, 128, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(dest_shaft_trig), quiet=True, mode='sp')['sp_problems'], [])
+
+        # 4) Chained shaft teleporter in Dest 1's drop shaft redirects to Room 3 and truncates triggers below it
+        for z_t0, z_t1, expect_ok in ((192, 224, True), (32, 64, False)):
+            chained = f"""
+carve((-256, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((256, -128, 448, 128), 0, 384, 'red', sym=False)
+carve((576, -128, 768, 128), 0, 192, 'blue', sym=False)
+carve((768, -64, 896, 64), 0, 128, 'blue', sym=False)
+carve((896, -128, 1088, 128), 0, 192, 'red', sym=False)
+door((800, -64, 832, 64), 0, 128, angle=-1, targetname='c_gate', wait=-1, sym=False)
+teleporter((-96, -48, -32, 48), 0, 320, 0, 280, 0, height=72)
+teleporter((272, -48, 368, 48), 112, 640, 0, 0, 0, height=64)
+trigger_once((272, -48, 368, 48), {z_t0}, {z_t1}, target='c_gate')
+player_start(-192, 0, 0)
+trigger_changelevel((960, -64, 1040, 64), 0, 128, next_map='e1m2')
+"""
+            res_ch = check.check_map(_build_sp_json(chained), quiet=True, mode='sp')
+            if expect_ok:
+                self.assertEqual(res_ch['sp_problems'], [], f'chained z={z_t0}..{z_t1}')
+            else:
+                self.assertTrue(
+                    any('exit trigger_changelevel is unreachable' in p for p in res_ch['sp_problems']),
+                    (z_t0, z_t1, res_ch['sp_problems']),
+                )
+
+        # 5) Negative controls: clipped in solid, drops into lava, drops into void; positive: water landing
+        dest_clipped = """
+carve((-256, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((256, -128, 512, 128), 0, 384, 'red', sym=False)
+teleporter((-96, -48, -32, 48), 0, 128, 0, 224, 0, height=72)
+player_start(-192, 0, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p
+                            for p in check.check_map(_build_sp_json(dest_clipped), quiet=True, mode='sp')['sp_problems']))
+
+        dest_lava = """
+carve((-256, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((256, -128, 512, 128), 0, 384, 'red', sym=False)
+liquid((256, -128, 384, 128), 0, 48, '*lava_bk')
+teleporter((-96, -48, -32, 48), 0, 320, 0, 224, 0, height=72)
+player_start(-192, 0, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p
+                            for p in check.check_map(_build_sp_json(dest_lava), quiet=True, mode='sp')['sp_problems']))
+
+        dest_void = """
+carve((-256, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((256, -128, 512, 128), 0, 384, 'red', sym=False)
+carve((272, -80, 368, 80), BOT, 384, 'red', sym=False)
+teleporter((-96, -48, -32, 48), 0, 320, 0, 224, 0, height=72)
+player_start(-192, 0, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p
+                            for p in check.check_map(_build_sp_json(dest_void), quiet=True, mode='sp')['sp_problems']))
+
+        dest_water = """
+carve((-256, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((256, -128, 512, 128), 0, 384, 'red', sym=False)
+liquid((256, -128, 384, 128), 0, 64, '*water_bk')
+teleporter((-96, -48, -32, 48), 0, 320, 0, 224, 0, height=72)
+player_start(-192, 0, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(dest_water), quiet=True, mode='sp')['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -3525,6 +3735,280 @@ class TestVprofileSpVerification(unittest.TestCase):
                         any('exit trigger_changelevel is unreachable' in pr for pr in probs_o),
                         (tag, probs_o),
                     )
+
+    def test_vprofile_sp_gravity_scaled_jump_height_ceiling_clip_and_gap_reach(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) 256u high tier: fails at g=800, passes at gravity=100 & e1m8.bsp auto-gravity;
+            #    arena mode on e1m8.bsp stays at g=800 (does not reach z=256).
+            p_def = pathlib.Path(tmp) / 'tier256.bsp'
+            p_e1m8 = pathlib.Path(tmp) / 'e1m8.bsp'
+            room_t = (0.0, 0.0, 0.0, 768.0, 384.0, 512.0)
+            ledge_256 = [(384.0, 0.0, 0.0, 768.0, 384.0, 256.0)]
+            ex_256 = dict(classname='trigger_changelevel', box=(576.0, 128.0, 256.0, 704.0, 256.0, 384.0),
+                          keys={'map': 'e1m2'})
+            st_lo = {'classname': 'info_player_start', 'origin': '128 192 24'}
+            dm_lo = {'classname': 'info_player_deathmatch', 'origin': '128 192 24'}
+            for p_ in (p_def, p_e1m8):
+                _write_synthetic_sp_bsp(p_, room=room_t, world_boxes=ledge_256,
+                                        submodels=[ex_256], point_ents=[st_lo, dm_lo])
+            probs_800 = vprofile.profile(str(p_def), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_800), probs_800)
+            self.assertEqual(vprofile.profile(str(p_def), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+            res_e1m8 = vprofile.profile(str(p_e1m8), mode='sp', map_json=False)
+            self.assertEqual(res_e1m8['_check']['sp_gravity'], 100.0)
+            self.assertEqual(res_e1m8['_check']['sp_problems'], [])
+            # Non-SP arena mode ignores e1m8 low gravity
+            res_arena = vprofile.profile(str(p_e1m8), mode='arena', map_json=False)
+            self.assertEqual(res_arena['height_full'], 0)
+
+            # 400u tier (> ~363u peak at g=100) still unreachable at gravity=100
+            p_400 = pathlib.Path(tmp) / 'tier400.bsp'
+            _write_synthetic_sp_bsp(
+                p_400, room=(0.0, 0.0, 0.0, 768.0, 384.0, 640.0),
+                world_boxes=[(384.0, 0.0, 0.0, 768.0, 384.0, 400.0)],
+                submodels=[dict(classname='trigger_changelevel', box=(576.0, 128.0, 400.0, 704.0, 256.0, 528.0),
+                                keys={'map': 'e1m2'})],
+                point_ents=[st_lo],
+            )
+            probs_400 = vprofile.profile(str(p_400), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_400), probs_400)
+
+            # 2) Ceiling-clipped vertical climb: solid slab at z=160..192 blocks 256u climb at g=100
+            p_cblk = pathlib.Path(tmp) / 'tier256_cblk.bsp'
+            _write_synthetic_sp_bsp(
+                p_cblk, room=room_t,
+                world_boxes=ledge_256 + [(0.0, 0.0, 160.0, 384.0, 384.0, 192.0)],
+                submodels=[ex_256], point_ents=[st_lo],
+            )
+            probs_cblk = vprofile.profile(str(p_cblk), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_cblk), probs_cblk)
+
+            # 3) Horizontal gap reach & low-ceiling air-time clipping + high-gravity tightening
+            def _write_gap_bsp(path_, gap_w, ceil_z):
+                gx1 = 256.0 + gap_w
+                _write_synthetic_sp_bsp(
+                    path_, room=(0.0, 0.0, 0.0, gx1 + 256.0, 384.0, float(ceil_z)),
+                    world_boxes=[
+                        (0.0, 0.0, 0.0, 256.0, 384.0, 128.0),
+                        (gx1, 0.0, 0.0, gx1 + 256.0, 384.0, 128.0),
+                    ],
+                    lava_boxes=[(256.0, 0.0, 0.0, gx1, 384.0, 64.0)],
+                    submodels=[dict(classname='trigger_changelevel',
+                                    box=(gx1 + 96.0, 128.0, 128.0, gx1 + 192.0, 256.0, min(float(ceil_z), 256.0)),
+                                    keys={'map': 'e1m2'})],
+                    point_ents=[{'classname': 'info_player_start', 'origin': '128 192 152'}],
+                )
+
+            p_gap_tall = pathlib.Path(tmp) / 'gap320_tall.bsp'
+            _write_gap_bsp(p_gap_tall, 320.0, 512.0)
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
+                                for pr in vprofile.profile(str(p_gap_tall), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']))
+            self.assertEqual(vprofile.profile(str(p_gap_tall), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+
+            # Low ceiling (128u above deck -> h_ceil=72u, max reach ~281u < 320u) clips air time -> fails at g=100
+            p_gap_low = pathlib.Path(tmp) / 'gap320_low.bsp'
+            _write_gap_bsp(p_gap_low, 320.0, 256.0)
+            probs_glow = vprofile.profile(str(p_gap_low), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_glow), probs_glow)
+
+            # High gravity (g=1600): 96u chasm passes at g=800 (<=128u) but fails at g=1600 (<=64u)
+            p_gap_96 = pathlib.Path(tmp) / 'gap96.bsp'
+            _write_gap_bsp(p_gap_96, 96.0, 384.0)
+            self.assertEqual(vprofile.profile(str(p_gap_96), mode='sp', map_json=False, gravity=800)['_check']['sp_problems'], [])
+            probs_g1600 = vprofile.profile(str(p_gap_96), mode='sp', map_json=False, gravity=1600)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_g1600), probs_g1600)
+
+            # 4) Gravity-scaled jumpable wall button & mid-air trigger (with ceiling guard)
+            gate_wall = [
+                (384.0, 0.0, 0.0, 416.0, 128.0, 384.0),
+                (384.0, 256.0, 0.0, 416.0, 384.0, 384.0),
+                (384.0, 128.0, 128.0, 416.0, 256.0, 384.0),
+            ]
+            gate_dr = dict(classname='func_door', box=(384.0, 128.0, 0.0, 416.0, 256.0, 128.0),
+                           keys={'targetname': 'g1', 'wait': '-1', 'angle': '-1'})
+            ex_g = dict(classname='trigger_changelevel', box=(576.0, 128.0, 0.0, 704.0, 256.0, 128.0),
+                        keys={'map': 'e1m2'})
+            hi_btn = dict(classname='func_button', box=(160.0, 368.0, 200.0, 224.0, 384.0, 232.0),
+                          keys={'target': 'g1', 'angle': '90'})
+            p_hbtn = pathlib.Path(tmp) / 'high_btn.bsp'
+            _write_synthetic_sp_bsp(p_hbtn, room=(0.0, 0.0, 0.0, 768.0, 384.0, 384.0),
+                                    world_boxes=gate_wall, submodels=[gate_dr, ex_g, hi_btn], point_ents=[st_lo])
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
+                                for pr in vprofile.profile(str(p_hbtn), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']))
+            self.assertEqual(vprofile.profile(str(p_hbtn), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+
+            p_hbtn_blk = pathlib.Path(tmp) / 'high_btn_blk.bsp'
+            _write_synthetic_sp_bsp(p_hbtn_blk, room=(0.0, 0.0, 0.0, 768.0, 384.0, 384.0),
+                                    world_boxes=gate_wall + [(0.0, 0.0, 128.0, 384.0, 384.0, 160.0)],
+                                    submodels=[gate_dr, ex_g, hi_btn], point_ents=[st_lo])
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
+                                for pr in vprofile.profile(str(p_hbtn_blk), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']))
+
+            hi_trig = dict(classname='trigger_once', box=(160.0, 160.0, 200.0, 224.0, 224.0, 232.0),
+                           keys={'target': 'g1'})
+            p_htrig = pathlib.Path(tmp) / 'high_trig.bsp'
+            _write_synthetic_sp_bsp(p_htrig, room=(0.0, 0.0, 0.0, 768.0, 384.0, 384.0),
+                                    world_boxes=gate_wall, submodels=[gate_dr, ex_g, hi_trig], point_ents=[st_lo])
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
+                                for pr in vprofile.profile(str(p_htrig), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']))
+            self.assertEqual(vprofile.profile(str(p_htrig), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+
+    def test_vprofile_sp_elevated_teleporter_destinations_floor_and_shaft(self):
+        room_two = (0.0, 0.0, 0.0, 960.0, 384.0, 512.0)
+        split_wall = [(384.0, 0.0, 0.0, 416.0, 384.0, 512.0)]
+        ex_r2 = dict(classname='trigger_changelevel', box=(768.0, 128.0, 0.0, 896.0, 256.0, 128.0),
+                     keys={'map': 'e1m2'})
+        dst_elev = {'classname': 'info_teleport_destination', 'origin': '560 192 224', 'targetname': 'tdst'}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Floor teleporter -> elevated info_teleport_destination (224u above deck, +27u QuakeC offset)
+            p_fe = pathlib.Path(tmp) / 'floor_elev_tele.bsp'
+            _write_synthetic_sp_bsp(
+                p_fe, room=room_two, world_boxes=split_wall,
+                submodels=[
+                    ex_r2,
+                    dict(classname='trigger_teleport', box=(224.0, 128.0, 0.0, 320.0, 256.0, 96.0),
+                         keys={'target': 'tdst'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}, dst_elev],
+            )
+            self.assertEqual(vprofile.profile(str(p_fe), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 2) Shaft teleporter -> elevated info_teleport_destination (224u above deck)
+            p_se = pathlib.Path(tmp) / 'shaft_elev_tele.bsp'
+            _write_synthetic_sp_bsp(
+                p_se, room=room_two, world_boxes=split_wall,
+                submodels=[
+                    ex_r2,
+                    dict(classname='trigger_teleport', box=(64.0, 128.0, 160.0, 192.0, 256.0, 224.0),
+                         keys={'target': 'tdst'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 192 400'}, dst_elev],
+            )
+            self.assertEqual(vprofile.profile(str(p_se), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 3) Mid-air trigger_once in elevated teleporter destination's drop shaft opens exit gate
+            r2_gate_walls = split_wall + [
+                (672.0, 0.0, 0.0, 704.0, 128.0, 512.0),
+                (672.0, 256.0, 0.0, 704.0, 384.0, 512.0),
+                (672.0, 128.0, 128.0, 704.0, 256.0, 512.0),
+            ]
+            r2_gate = dict(classname='func_door', box=(672.0, 128.0, 0.0, 704.0, 256.0, 128.0),
+                           keys={'targetname': 'ex_gate', 'wait': '-1', 'angle': '-1'})
+            p_dtrig = pathlib.Path(tmp) / 'dest_shaft_trig.bsp'
+            _write_synthetic_sp_bsp(
+                p_dtrig, room=room_two, world_boxes=r2_gate_walls,
+                submodels=[
+                    r2_gate, ex_r2,
+                    dict(classname='trigger_teleport', box=(224.0, 128.0, 0.0, 320.0, 256.0, 96.0),
+                         keys={'target': 'tdst'}),
+                    dict(classname='trigger_once', box=(496.0, 128.0, 112.0, 624.0, 256.0, 144.0),
+                         keys={'target': 'ex_gate'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}, dst_elev],
+            )
+            self.assertEqual(vprofile.profile(str(p_dtrig), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 4) Chained shaft teleporter in Dest 1's drop shaft: trigger ABOVE fires, trigger BELOW truncated
+            room_three = (0.0, 0.0, 0.0, 1344.0, 384.0, 512.0)
+            three_walls = [
+                (384.0, 0.0, 0.0, 416.0, 384.0, 512.0),
+                (672.0, 0.0, 0.0, 704.0, 384.0, 512.0),
+                (992.0, 0.0, 0.0, 1024.0, 128.0, 512.0),
+                (992.0, 256.0, 0.0, 1024.0, 384.0, 512.0),
+                (992.0, 128.0, 128.0, 1024.0, 256.0, 512.0),
+            ]
+            c_gate = dict(classname='func_door', box=(992.0, 128.0, 0.0, 1024.0, 256.0, 128.0),
+                          keys={'targetname': 'c_gate', 'wait': '-1', 'angle': '-1'})
+            ex_r3 = dict(classname='trigger_changelevel', box=(1152.0, 128.0, 0.0, 1280.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'})
+            for tag, tz0, tz1, expect_ok in (('above', 224.0, 256.0, True), ('below', 32.0, 64.0, False)):
+                p_ch = pathlib.Path(tmp) / f'chained_tele_{tag}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_ch, room=room_three, world_boxes=three_walls,
+                    submodels=[
+                        c_gate, ex_r3,
+                        dict(classname='trigger_teleport', box=(224.0, 128.0, 0.0, 320.0, 256.0, 96.0),
+                             keys={'target': 'tdst1'}),
+                        dict(classname='trigger_teleport', box=(480.0, 128.0, 128.0, 624.0, 256.0, 176.0),
+                             keys={'target': 'tdst2'}),
+                        dict(classname='trigger_once', box=(480.0, 128.0, tz0, 624.0, 256.0, tz1),
+                             keys={'target': 'c_gate'}),
+                    ],
+                    point_ents=[
+                        {'classname': 'info_player_start', 'origin': '128 192 24'},
+                        {'classname': 'info_teleport_destination', 'origin': '560 192 320', 'targetname': 'tdst1'},
+                        {'classname': 'info_teleport_destination', 'origin': '832 192 24', 'targetname': 'tdst2'},
+                    ],
+                )
+                probs_ch = vprofile.profile(str(p_ch), mode='sp', map_json=False)['_check']['sp_problems']
+                if expect_ok:
+                    self.assertEqual(probs_ch, [], tag)
+                else:
+                    self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_ch), (tag, probs_ch))
+
+            # 5) Negative controls: clipped in solid, drops into lava, slab non-tunneling; positive: water landing
+            p_clip = pathlib.Path(tmp) / 'elev_tele_clipped.bsp'
+            _write_synthetic_sp_bsp(
+                p_clip, room=room_two, world_boxes=split_wall,
+                submodels=[
+                    ex_r2,
+                    dict(classname='trigger_teleport', box=(224.0, 128.0, 0.0, 320.0, 256.0, 96.0),
+                         keys={'target': 'tdst'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '128 192 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '400 192 224', 'targetname': 'tdst'},
+                ],
+            )
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
+                                for pr in vprofile.profile(str(p_clip), mode='sp', map_json=False)['_check']['sp_problems']))
+
+            p_lava = pathlib.Path(tmp) / 'elev_tele_lava.bsp'
+            _write_synthetic_sp_bsp(
+                p_lava, room=room_two, world_boxes=split_wall,
+                lava_boxes=[(448.0, 0.0, 0.0, 672.0, 384.0, 64.0)],
+                submodels=[
+                    ex_r2,
+                    dict(classname='trigger_teleport', box=(224.0, 128.0, 0.0, 320.0, 256.0, 96.0),
+                         keys={'target': 'tdst'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}, dst_elev],
+            )
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
+                                for pr in vprofile.profile(str(p_lava), mode='sp', map_json=False)['_check']['sp_problems']))
+
+            # Slab non-tunneling: solid slab at z=128..160 seals upper pocket from lower z=0 exit room
+            p_slab = pathlib.Path(tmp) / 'elev_tele_slab.bsp'
+            _write_synthetic_sp_bsp(
+                p_slab, room=room_two,
+                world_boxes=split_wall + [(416.0, 0.0, 128.0, 960.0, 384.0, 160.0)],
+                submodels=[
+                    ex_r2,
+                    dict(classname='trigger_teleport', box=(224.0, 128.0, 0.0, 320.0, 256.0, 96.0),
+                         keys={'target': 'tdst'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '128 192 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '560 192 320', 'targetname': 'tdst'},
+                ],
+            )
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
+                                for pr in vprofile.profile(str(p_slab), mode='sp', map_json=False)['_check']['sp_problems']))
+
+            # Water landing: elevated destination drops into water and swims out to exit
+            p_wat = pathlib.Path(tmp) / 'elev_tele_water.bsp'
+            _write_synthetic_sp_bsp(
+                p_wat, room=room_two, world_boxes=split_wall,
+                water_boxes=[(448.0, 0.0, 0.0, 672.0, 384.0, 64.0)],
+                submodels=[
+                    ex_r2,
+                    dict(classname='trigger_teleport', box=(224.0, 128.0, 0.0, 320.0, 256.0, 96.0),
+                         keys={'target': 'tdst'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}, dst_elev],
+            )
+            self.assertEqual(vprofile.profile(str(p_wat), mode='sp', map_json=False)['_check']['sp_problems'], [])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

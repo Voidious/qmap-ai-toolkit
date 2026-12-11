@@ -1483,8 +1483,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `_core.py`), `check.py map.json --mode sp` and `vprofile.py map.bsp --check --mode sp` validate
   directed `info_player_start` → `trigger_changelevel` progression independently across Easy,
   Normal, and Hard, co-op spawn reachability, elevated mid-air / low-gravity / water-drop SP spawns
-  (using `--gravity` when supplied, vanilla `world.qc`'s `e1m8` `sv_gravity 100`, or default `800`,
-  with fall-height/water notes while still rejecting clipped, void, and lava/slime spawns), lock-and-key / target-targetname / `trigger_counter`
+  and elevated `info_teleport_destination` drops (using `--gravity` when supplied, vanilla
+  `world.qc`'s `e1m8` `sv_gravity 100`, or default `800`; scaling SP vertical jump climb
+  `v0^2 / (2g)`, ceiling-clipped jump arcs, horizontal gap reach, and vertical button/trigger jump
+  bounds by `sv_gravity`, preserving QuakeC's `+27u` Z offset and drop-shaft triggers/teleporters,
+  and emitting fall-height/water notes while still rejecting clipped, void, and lava/slime drops),
+  lock-and-key / target-targetname / `trigger_counter`
   / targeted `func_plat` / pre-key one-way drop softlocks, standalone BSP wiring warnings,
   **hull-1 (`32×32×56`) and hull-2 (`64×64×88`) monster clearance** (including compiled `m['h'][2]`
   clipnodes, `droptofloor`, `monster_fish` in water, crucified zombie skip, and same-skill

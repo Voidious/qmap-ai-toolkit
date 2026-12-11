@@ -56,19 +56,75 @@ C = 16                     # grid
 STEP, JUMP, RJ = 18, 44, 240
 EYE, BODY = 46, 32
 WALK_SPEED = 320.0
+JUMP_SPEED = 270.0             # vanilla Quake 1 SV_Jump upward velocity (u/s)
 GRAVITY = 800.0
 E1M8_GRAVITY = 100.0
 SP_FALL_DAMAGE_SPEED = 650.0   # vanilla Quake 1 client.qc 5 HP fall-damage threshold (dry floor)
 SP_DROP_NOTE_MIN = 64.0        # report SP drop notes at/above 64u (or water drop >= 32u, or fall damage > 0)
 
 
-def _jump_arc_z(f0, f1, u):
-    """Player feet Z along a QuakeWorld jump arc (v0=270, g=800) from f0 to f1 at fraction u in [0, 1]."""
+def _sp_jump_height(g=GRAVITY):
+    """Max vertical jump climb (units) at sv_gravity=g (exact JUMP=44 at g=800)."""
+    g = float(g)
+    if abs(g - GRAVITY) < 1e-6:
+        return float(JUMP)
+    if g < GRAVITY:
+        margin = (JUMP_SPEED * JUMP_SPEED) / (2.0 * GRAVITY) - float(JUMP)
+        return max(0.0, (JUMP_SPEED * JUMP_SPEED) / (2.0 * g) - margin)
+    return float(JUMP) * (GRAVITY / g)
+
+
+def _sp_jump_air_time(dz, g=GRAVITY, h_ceil=None):
+    """Total air time (s) for a Quake 1 jump (v0=270, sv_gravity=g) to delta-z `dz`,
+    modeling Quake's ceiling-clipped upward velocity when headroom `h_ceil` < peak climb."""
+    g = float(g)
+    h_peak = (JUMP_SPEED * JUMP_SPEED) / (2.0 * g)
+    if h_ceil is not None and h_ceil < h_peak:
+        if h_ceil < 0.0 or dz > h_ceil + 1e-6:
+            return 0.0
+        disc_up = JUMP_SPEED * JUMP_SPEED - 2.0 * g * h_ceil
+        t_up = (JUMP_SPEED - math.sqrt(disc_up if disc_up > 0.0 else 0.0)) / g
+        t_dn = math.sqrt(max(0.0, 2.0 * (h_ceil - dz) / g))
+        return t_up + t_dn
+    if dz > h_peak + 1e-6:
+        return 0.0
+    disc = JUMP_SPEED * JUMP_SPEED - 2.0 * g * dz
+    return (JUMP_SPEED + math.sqrt(disc if disc > 0.0 else 0.0)) / g
+
+
+def _sp_max_gap(g=GRAVITY, base_gap=128.0, dz=0.0, h_ceil=None, cap=1024.0):
+    """Gravity-scaled horizontal running-gap reach (exact `base_gap` at g=800, dz=0)."""
+    g = float(g)
+    if abs(g - GRAVITY) < 1e-6 and dz == 0.0 and h_ceil is None:
+        return float(base_gap)
+    t_ref = 2.0 * JUMP_SPEED / GRAVITY
+    t_air = _sp_jump_air_time(dz, g=g, h_ceil=h_ceil)
+    if t_air <= 0.0:
+        return 0.0
+    return min(float(cap), float(base_gap) * (t_air / t_ref))
+
+
+def _jump_arc_z(f0, f1, u, g=GRAVITY, h_ceil=None):
+    """Player feet Z along a Quake 1 jump arc (v0=270, sv_gravity=g) from f0 to f1 at fraction u in [0, 1].
+    When `h_ceil` is below peak climb, models Quake's ceiling-clipped upward velocity."""
+    g = float(g)
     dz = f1 - f0
-    disc = 270.0 * 270.0 - 1600.0 * dz
-    t_tot = (270.0 + math.sqrt(disc if disc > 0.0 else 0.0)) / 800.0
+    h_peak = (JUMP_SPEED * JUMP_SPEED) / (2.0 * g)
+    if h_ceil is not None and h_ceil < h_peak:
+        hc = max(0.0, float(h_ceil))
+        disc_up = JUMP_SPEED * JUMP_SPEED - 2.0 * g * hc
+        t_up = (JUMP_SPEED - math.sqrt(disc_up if disc_up > 0.0 else 0.0)) / g
+        t_dn = math.sqrt(max(0.0, 2.0 * max(0.0, hc - dz) / g))
+        t_tot = t_up + t_dn
+        t = u * t_tot
+        if t <= t_up:
+            return f0 + JUMP_SPEED * t - 0.5 * g * t * t
+        dt = t - t_up
+        return f0 + hc - 0.5 * g * dt * dt
+    disc = JUMP_SPEED * JUMP_SPEED - 2.0 * g * dz
+    t_tot = (JUMP_SPEED + math.sqrt(disc if disc > 0.0 else 0.0)) / g
     t = u * t_tot
-    return f0 + 270.0 * t - 400.0 * t * t
+    return f0 + JUMP_SPEED * t - 0.5 * g * t * t
 DEFAULT_MIN_PASSAGE = 64.0
 VALID_MODES = ('arena', 'race', 'sp')
 # Vanilla Quake 1 monster catalog: classname -> (bsp_hull, half_xy, hull_height, ent_height, move_type)
@@ -873,6 +929,47 @@ def _climb_headroom1(roots, cplane, cchild, pn, pd, x, y, z0, max_climb):
         if code == 2 and frac < best_frac:
             best_frac = frac
     return best_frac * max_climb
+
+
+@njit(cache=True)
+def _sp_gap_arc_clear(roots, cplane, cchild, pn, pd, x, y, f, lx, ly, lf, g_eff, h_ceil, nseg):
+    """Verify hull-1 clearance along a gravity-scaled, ceiling-clipped Quake 1 jump arc."""
+    z_start = f + 24.5
+    z_end = (lf + 24.5) if not _solid1(roots, cplane, cchild, pn, pd, lx, ly, lf + 24.5) else (lf + 24.0)
+    dz = lf - f
+    h_peak = (270.0 * 270.0) / (2.0 * g_eff)
+    clipped = h_ceil < h_peak
+    if clipped:
+        hc = h_ceil if h_ceil > 0.0 else 0.0
+        disc_up = 270.0 * 270.0 - 2.0 * g_eff * hc
+        t_up = (270.0 - math.sqrt(disc_up if disc_up > 0.0 else 0.0)) / g_eff
+        rem = hc - dz
+        t_dn = math.sqrt(2.0 * (rem if rem > 0.0 else 0.0) / g_eff)
+        t_tot = t_up + t_dn
+    else:
+        disc = 270.0 * 270.0 - 2.0 * g_eff * dz
+        t_tot = (270.0 + math.sqrt(disc if disc > 0.0 else 0.0)) / g_eff
+        t_up = t_tot
+        hc = h_peak
+    qx0, qy0, qz0 = x, y, z_start
+    for seg in range(1, nseg + 1):
+        u_s = seg / nseg
+        qx1 = x + (lx - x) * u_s
+        qy1 = y + (ly - y) * u_s
+        if seg == nseg:
+            qz1 = z_end
+        else:
+            t = u_s * t_tot
+            if clipped and t > t_up:
+                dt = t - t_up
+                zf = f + hc - 0.5 * g_eff * dt * dt
+            else:
+                zf = f + 270.0 * t - 0.5 * g_eff * t * t
+            qz1 = zf + 24.5
+        if not _trace_clear1(roots, cplane, cchild, pn, pd, qx0, qy0, qz0, qx1, qy1, qz1):
+            return False
+        qx0, qy0, qz0 = qx1, qy1, qz1
+    return True
 
 
 @njit(cache=True)
@@ -1748,7 +1845,7 @@ def _resolve_bsp_spawn_drop(
 
 
 def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_tele=False,
-                      allow_spawn_drop=False):
+                      allow_spawn_drop=False, gravity=GRAVITY):
     """Build the 16-unit player-hull walkable floor graph and spawn reachability from a BSP29/BSP2.
 
     Shared by profile() and downstream BSP analyzers (combatprofile.py, etc.) so movement rules
@@ -1758,6 +1855,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     edge(s) as outgoing transitions so players cannot walk or jump across a reset zone.
     When gated_tele is True (sp mode), trigger_teleport entities with a targetname are deferred to
     `gated_teles` rather than added unconditionally to `adj`.
+    When `gravity` differs from 800 (SP low/high gravity), scales jump height, ceiling-clipped
+    arcs, horizontal gap reach, and trigger_push physics while keeping g=800 behavior unchanged.
     """
     B = bsp_or_path if isinstance(bsp_or_path, BSP) else BSP(str(bsp_or_path))
     m0 = B.models[0]
@@ -1826,14 +1925,32 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     adj = defaultdict(list)                # n -> [(m, cost, kind)]
     drops, jumps, graded = set(), set(), set()
     D8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+    g_eff = float(gravity) if gravity is not None else GRAVITY
+    custom_g = abs(g_eff - GRAVITY) > 1e-6
+    jump_h = _sp_jump_height(g_eff) if custom_g else float(JUMP)
     max_gap_f = float(max_gap)
     race_gap_mode = exclusive_tele or max_gap_f > 128.0
     if race_gap_mode:
         # Hull-1 floor overhangs each 16u-aligned pit edge by 8u (16u total), so a pit of clear
         # width W has center-to-center distance h_dist = W - C, i.e. (s + 1) * C == W.
         max_s = max(0, int(math.floor(max_gap_f / C)) - 1)
+    elif custom_g:
+        sp_drop_lo = min(512.0, 64.0 * (GRAVITY / g_eff)) if g_eff < GRAVITY else 64.0
+        sp_rise_hi = max(8.0, jump_h) if g_eff < GRAVITY else min(8.0, jump_h)
+        sp_gap_max_any = _sp_max_gap(g_eff, base_gap=max_gap_f, dz=-sp_drop_lo)
+        max_s = max(0, int(math.floor(sp_gap_max_any / C)))
     else:
         max_s = 8
+    node_headroom = None
+    hr_gap_cache = {}
+    hr_cap = max(jump_h, float(JUMP)) + 8.0
+    if custom_g and N > 0:
+        node_headroom = np.empty(N, np.float64)
+        for _n_hr, (_ih, _jh, _fh) in enumerate(nodes):
+            _xh, _yh = cxy(_ih, _jh)
+            node_headroom[_n_hr] = _climb_headroom1(
+                roots, B.cplane, B.cchild, B.pn, B.pd, _xh, _yh, _fh + 24.5, hr_cap
+            )
     # Pre-index trigger_teleport volumes and nodes for race mode so gap jumps check mid-air trigger
     # clearance and can take off slightly before a rim trigger without altering arena-mode behavior.
     race_tele_vols = []
@@ -1884,10 +2001,20 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     adj[n].append((m, h, 'walk'))
                     if 2 <= abs(dz):
                         graded.add(n)
-                elif STEP < dz <= JUMP and not S1(x, y, f + 24 + dz + 4) and not S1(nx_, ny_, g + 24):
-                    m = nid[(i + di, j + dj, k)]
-                    adj[n].append((m, h + 32, 'jump'))
-                    jumps.add(n)
+                elif STEP < dz <= jump_h:
+                    if not custom_g:
+                        can_jump_up = (not S1(x, y, f + 24 + dz + 4) and not S1(nx_, ny_, g + 24))
+                    else:
+                        zh_j = (g + 24.5) if not S1(nx_, ny_, g + 24.5) else (g + 24.0)
+                        can_jump_up = (
+                            node_headroom[n] >= (zh_j - (f + 24.5))
+                            and not S1(nx_, ny_, g + 24.0)
+                            and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, x, y, zh_j, nx_, ny_, zh_j)
+                        )
+                    if can_jump_up:
+                        m = nid[(i + di, j + dj, k)]
+                        adj[n].append((m, h + 32, 'jump'))
+                        jumps.add(n)
             # drop: walk off the edge at our height, fall to the first floor below
             if not S1(nx_, ny_, f + 24 + 1):
                 m = floor_at(i + di, j + dj, f)
@@ -1895,8 +2022,75 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                     adj[n].append((m, h, 'drop'))
                     if F[m] < f - 40:
                         drops.add(n)
-        # running gap jumps (2..8 cells <= 128u in arena mode; up to max_gap clear pit width in race mode)
+        # running gap jumps (2..8 cells <= 128u in arena mode; up to max_gap clear pit width in race mode;
+        # gravity-scaled with ceiling-clipped parabolic arc clearance in custom-gravity SP mode)
         if exclusive_tele and n in race_tele_nodes:
+            continue
+        if custom_g and not race_gap_mode:
+            if max_s >= 2 and node_headroom[n] >= 0.0:
+                h_ceil_takeoff = float(node_headroom[n])
+                z_key_n = int(round(f / 8.0))
+                for di, dj in D8:
+                    step_h = C * math.hypot(di, dj)
+                    # Interior flat-floor fast path: walk covers plain adjacent floor at t=1
+                    mm1 = floor_at(i + di, j + dj, f + STEP)
+                    if mm1 is not None and F[mm1] > f - 24.0:
+                        continue
+                    h_ceil_min = h_ceil_takeoff
+                    max_h_dir = _sp_max_gap(g_eff, base_gap=max_gap_f, dz=-sp_drop_lo, h_ceil=h_ceil_takeoff)
+                    seen_land_bands = set()
+                    for s in range(2, max_s + 1):
+                        h_dist = step_h * s
+                        if h_dist > max_h_dir + 1e-6:
+                            break
+                        # Update minimum open-air ceiling headroom along intermediate column t = s - 1
+                        pi, pj = i + di * (s - 1), j + dj * (s - 1)
+                        if s > 2:
+                            mm_p = floor_at(pi, pj, f + STEP)
+                            if mm_p is not None and F[mm_p] > f - 24.0:
+                                break
+                        ck_p = (pi, pj, z_key_n)
+                        hr_p = hr_gap_cache.get(ck_p)
+                        if hr_p is None:
+                            px_p, py_p = cxy(pi, pj)
+                            if not S1(px_p, py_p, f + 24.5):
+                                hr_p = float(_climb_headroom1(
+                                    roots, B.cplane, B.cchild, B.pn, B.pd,
+                                    px_p, py_p, f + 24.5, hr_cap,
+                                ))
+                            else:
+                                # Solid at takeoff z; only blocked outright if solid up to peak too
+                                hr_p = -2.0 if S1(px_p, py_p, f + 24.5 + h_ceil_takeoff) else -1.0
+                            hr_gap_cache[ck_p] = hr_p
+                        if hr_p >= 0.0 and hr_p < h_ceil_min:
+                            h_ceil_min = hr_p
+                        ti, tj = i + di * s, j + dj * s
+                        tfl = colof.get((ti, tj))
+                        if not tfl:
+                            continue
+                        lx, ly = cxy(ti, tj)
+                        landed_level = False
+                        for k_t, lf in enumerate(tfl):
+                            if lf < f - sp_drop_lo or lf > f + sp_rise_hi:
+                                continue
+                            lband = int(round(lf / 16.0))
+                            if lband in seen_land_bands:
+                                continue
+                            h_reach = _sp_max_gap(g_eff, base_gap=max_gap_f, dz=(lf - f), h_ceil=h_ceil_min)
+                            if h_dist > h_reach + 1e-6:
+                                continue
+                            nseg = max(4, min(10, s))
+                            if _sp_gap_arc_clear(
+                                roots, B.cplane, B.cchild, B.pn, B.pd,
+                                x, y, f, lx, ly, lf, g_eff, h_ceil_min, nseg,
+                            ):
+                                m = nid[(ti, tj, k_t)]
+                                adj[n].append((m, h_dist + 16, 'gap'))
+                                seen_land_bands.add(lband)
+                                if lf > f - 24.0:
+                                    landed_level = True
+                        if landed_level:
+                            break
             continue
         for di, dj in D8:
             step_h = C * math.hypot(di, dj)
@@ -2033,6 +2227,10 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         for e in B.ents
         if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
     }
+    node_xyz_bg = (
+        [(cxy(i_, j_)[0], cxy(i_, j_)[1], float(f_)) for i_, j_, f_ in nodes]
+        if allow_spawn_drop else None
+    )
     for e in B.ents:
         if e.get('classname') != 'trigger_teleport' or model_index(e) is None:
             continue
@@ -2046,7 +2244,15 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             tele += 1
         # QuakeC info_teleport_destination adds +27u to origin.z at spawn; apply in SP mode
         # (gated_tele) without disturbing saved arena/duel/CTF reference baselines.
-        if gated_tele and dcls == 'info_teleport_destination':
+        if allow_spawn_drop:
+            z_eff_t = float(o[2]) + (27.0 if dcls == 'info_teleport_destination' else 0.0)
+            d, _tinfo = _resolve_bsp_spawn_drop(
+                o[0], o[1], z_eff_t,
+                roots=roots, B=B, root0=root0, m0=m0, x0=x0, y0=y0,
+                colof_=colof, nid_=nid, node_xyz_=node_xyz_bg, N_static=N,
+                node_near_fn=node_near, init_only=False,
+            )
+        elif gated_tele and dcls == 'info_teleport_destination':
             d = node_near(o[0], o[1], o[2] + 27.0)
             if d is None:
                 d = node_near(o[0], o[1], o[2])
@@ -2179,7 +2385,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             pv = in_push(pos)
             if pv is not None:
                 v = pv.copy()
-            v[2] -= 800 * 0.01
+            v[2] -= g_eff * 0.01
             nxt = pos + v * 0.01
             if S1(*nxt):
                 if v[2] < 0 and in_push(nxt) is None:
@@ -3676,15 +3882,17 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     race_max_gap = float(race_max_gap)
     if not math.isfinite(race_max_gap) or race_max_gap < 0.0:
         raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
+    name = name or os.path.splitext(os.path.basename(path))[0]
+    sp_gravity, _sp_gravity_source = _resolve_sp_gravity(path=path, name=name, gravity=gravity)
     G = build_floor_graph(
         path,
         max_gap=(race_max_gap if mode == 'race' else 128.0),
         exclusive_tele=(mode == 'race'),
         gated_tele=(mode == 'sp'),
         allow_spawn_drop=(mode == 'sp'),
+        gravity=(sp_gravity if mode == 'sp' else GRAVITY),
     )
     B = G['bsp']
-    name = name or os.path.splitext(os.path.basename(path))[0]
     roots, roots2, roots0, root0 = G['roots'], G['roots2'], G['roots0'], G['root0']
     x0, y0, nx, ny = G['x0'], G['y0'], G['nx'], G['ny']
     nodes, nid, colof, N, F = G['nodes'], G['nid'], G['colof'], G['N'], G['F']
@@ -3694,7 +3902,6 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     spn, bfs, R, D8 = G['spn'], G['bfs'], G['R'], G['D8']
 
     map_data = _load_map_json(path, map_json=map_json)
-    sp_gravity, _sp_gravity_source = _resolve_sp_gravity(path=path, name=name, gravity=gravity)
     race_routes_raw = _load_race_routes(path, B, map_data=map_data, route_file=route_file) if mode == 'race' else []
     race_route_resolved = []
     race_extra_seeds = []
@@ -4021,6 +4228,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     for n in range(N_static)]
         sp_colof = {k: list(v) for k, v in colof.items()}
         sp_nid = dict(nid)
+        sp_custom_g = abs(sp_gravity - GRAVITY) > 1e-6
+        sp_jump_h = _sp_jump_height(sp_gravity) if sp_custom_g else float(JUMP)
+        sp_max_gap = _sp_max_gap(sp_gravity, base_gap=128.0) if sp_custom_g else 128.0
+        sp_cut_jump_r = min(1024.0, 288.0 * (GRAVITY / sp_gravity)) if sp_custom_g else 288.0
+        sp_door_rise_hi = max(8.0, sp_jump_h) if (sp_custom_g and sp_gravity < GRAVITY) else (min(8.0, sp_jump_h) if sp_custom_g else 8.0)
+        sp_door_drop_lo = min(512.0, 64.0 * (GRAVITY / sp_gravity)) if (sp_custom_g and sp_gravity < GRAVITY) else 64.0
 
         def _bsp_submodel_box(ent):
             mi = model_index(ent)
@@ -4163,10 +4376,17 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                 and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, zh_)
                                 and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_, nx_, ny_, zh_)):
                             door_base_adj[u_].append((v_, h_, 'walk'))
-                    elif STEP < dz_ <= JUMP:
-                        if (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.0 + dz_ + 4.0)
-                                and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 24.0)
-                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, nf_ + 25.0, nx_, ny_, nf_ + 25.0)):
+                    elif STEP < dz_ <= sp_jump_h:
+                        zh_j = (nf_ + 25.0) if not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 25.0) else (nf_ + 24.0)
+                        if not sp_custom_g:
+                            j_ok_ = (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.0 + dz_ + 4.0)
+                                     and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 24.0)
+                                     and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, nf_ + 25.0, nx_, ny_, nf_ + 25.0))
+                        else:
+                            j_ok_ = (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 24.0)
+                                     and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.5, ux_, uy_, zh_j)
+                                     and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_j, nx_, ny_, zh_j))
+                        if j_ok_:
                             door_base_adj[u_].append((v_, h_ + 32.0, 'jump'))
                     elif dz_ < -STEP:
                         if (_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 25.0, nx_, ny_, uf_ + 25.0)
@@ -4183,10 +4403,17 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                     and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_)
                                     and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, zh_, ux_, uy_, zh_)):
                                 door_base_adj[v_].append((u_, h_, 'walk'))
-                        elif STEP < dz2_ <= JUMP:
-                            if (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 24.0 + dz2_ + 4.0)
-                                    and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.0)
-                                    and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, uf_ + 25.0, ux_, uy_, uf_ + 25.0)):
+                        elif STEP < dz2_ <= sp_jump_h:
+                            zh_j2 = (uf_ + 25.0) if not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 25.0) else (uf_ + 24.0)
+                            if not sp_custom_g:
+                                j_ok2_ = (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 24.0 + dz2_ + 4.0)
+                                          and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.0)
+                                          and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, uf_ + 25.0, ux_, uy_, uf_ + 25.0))
+                            else:
+                                j_ok2_ = (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.0)
+                                          and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 24.5, nx_, ny_, zh_j2)
+                                          and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, zh_j2, ux_, uy_, zh_j2))
+                            if j_ok2_:
                                 door_base_adj[v_].append((u_, h_ + 32.0, 'jump'))
                         elif dz2_ < -STEP:
                             if (_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 25.0, ux_, uy_, nf_ + 25.0)
@@ -4201,14 +4428,16 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 nx2_, ny2_ = x0 + ni2_ * C + 8.0, y0 + nj2_ * C + 8.0
                 for k_, nf_ in enumerate(fls2_):
                     v_ = sp_nid[(ni2_, nj2_, k_)]
-                    if uf_ - 64.0 <= nf_ <= uf_ + 8.0:
+                    if uf_ - sp_door_drop_lo <= nf_ <= uf_ + sp_door_rise_hi:
                         zh_ = max(uf_, nf_) + 25.0
-                        if (_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_, nx2_, ny2_, zh_)
+                        if ((nf_ <= uf_ + STEP or _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.5, ux_, uy_, zh_))
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_, nx2_, ny2_, zh_)
                                 and (nf_ >= uf_ - STEP or _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx2_, ny2_, zh_, nx2_, ny2_, nf_ + 25.0))):
                             door_base_adj[u_].append((v_, 32.0 + 16.0, 'gap'))
-                    if v_ < N_static and nf_ - 64.0 <= uf_ <= nf_ + 8.0:
+                    if v_ < N_static and nf_ - sp_door_drop_lo <= uf_ <= nf_ + sp_door_rise_hi:
                         zh_ = max(nf_, uf_) + 25.0
-                        if (_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx2_, ny2_, zh_, ux_, uy_, zh_)
+                        if ((uf_ <= nf_ + STEP or _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx2_, ny2_, nf_ + 24.5, nx2_, ny2_, zh_))
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx2_, ny2_, zh_, ux_, uy_, zh_)
                                 and (uf_ >= nf_ - STEP or _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_, ux_, uy_, uf_ + 25.0))):
                             door_base_adj[v_].append((u_, 32.0 + 16.0, 'gap'))
 
@@ -4388,7 +4617,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 (bx1_ + 16.0, by1_ + 16.0, bz1_),
             )
 
-        def _bsp_reach_without_touching(boxes, graph_, enter=(), start_n=None, start_drop=None):
+        def _bsp_reach_without_touching(boxes, graph_, enter=(), start_n=None, start_drop=None, tele_drop_edges=None):
             """Mask of nodes reachable from start_n (default info_player_start) without touching any trigger volume in `boxes`
             (`enter` nodes also count when the trigger is first touched on them)."""
             st_n = sp_start_node if start_n is None else start_n
@@ -4405,8 +4634,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             seen_ = np.zeros(N_sp, bool)
             if st_n is None or not pboxes:
                 return seen_
-            if start_drop is not None and any(_drop_hits_pbox(start_drop, pmn, pmx) for pmn, pmx in pboxes):
-                return seen_
+            if start_drop is not None:
+                s_drops = [start_drop] if (isinstance(start_drop, tuple) and len(start_drop) == 4 and not isinstance(start_drop[0], tuple)) else start_drop
+                if any(_drop_hits_pbox(ds_, pmn, pmx) for ds_ in s_drops for pmn, pmx in pboxes):
+                    return seen_
             if in_tbox(node_xyz[st_n]):
                 seen_[st_n] = st_n in enter
                 return seen_
@@ -4442,6 +4673,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if seen_[v_]:
                         continue
                     pv = node_xyz[v_]
+                    if k_ == 'tele' and tele_drop_edges:
+                        td_segs = tele_drop_edges.get((u_, v_))
+                        if td_segs and any(_drop_hits_pbox(ds_, pmn, pmx) for ds_ in td_segs for pmn, pmx in pboxes):
+                            continue
                     if in_tbox(pv):
                         if v_ in enter:
                             seen_[v_] = True  # counted, not expanded
@@ -4458,15 +4693,16 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             pmin = (bx0_ - 16.0, by0_ - 16.0, bz0_ - 56.0)
             pmax = (bx1_ + 16.0, by1_ + 16.0, bz1_)
             c_nodes_, c_edges_, x_adj_ = cur_graph_
+            fall_pad = max(144.0, sp_max_gap + 16.0)
             hits = []
             for n_ in np.nonzero(reach_mask)[0]:
                 u_ = int(n_)
                 ux_, uy_, uz_ = node_xyz[u_]
-                if u_ not in x_adj_ and not (bx0_ - 144.0 <= ux_ <= bx1_ + 144.0 and by0_ - 144.0 <= uy_ <= by1_ + 144.0):
+                if u_ not in x_adj_ and not (bx0_ - fall_pad <= ux_ <= bx1_ + fall_pad and by0_ - fall_pad <= uy_ <= by1_ + fall_pad):
                     continue
                 # Jump-up touch directly beneath trigger
-                if pmin[0] <= ux_ <= pmax[0] and pmin[1] <= uy_ <= pmax[1] and (bz0_ - 56.0 - JUMP) <= uz_ < bz1_:
-                    z_up = min(bz0_ - 31.5, uz_ + 24.0 + JUMP)
+                if pmin[0] <= ux_ <= pmax[0] and pmin[1] <= uy_ <= pmax[1] and (bz0_ - 56.0 - sp_jump_h) <= uz_ < bz1_:
+                    z_up = min(bz0_ - 31.5, uz_ + 24.0 + sp_jump_h)
                     if (z_up >= uz_ + 24.0
                             and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uz_ + 24.5, ux_, uy_, z_up)):
                         if not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 24.5), (ux_, uy_, z_up), b0, b1) for b0, b1 in closed_raw)):
@@ -4503,7 +4739,15 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if allow_open_pit and uz_ >= bz0_ - 56.0:
                     tx_ = min(max(ux_, bx0_ + 1.0), bx1_ - 1.0) if (bx1_ - bx0_) > 2.0 else 0.5 * (bx0_ + bx1_)
                     ty_ = min(max(uy_, by0_ + 1.0), by1_ - 1.0) if (by1_ - by0_) > 2.0 else 0.5 * (by0_ + by1_)
-                    if math.hypot(tx_ - ux_, ty_ - uy_) <= 128.0:
+                    pit_lim = sp_max_gap
+                    if sp_custom_g:
+                        hr_u = float(_climb_headroom1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uz_ + 24.5, sp_jump_h + 8.0))
+                        if hr_u < 0.0:
+                            pit_lim = 0.0
+                        else:
+                            dz_pit = min(0.0, float(bz1_) - uz_) if bz1_ < uz_ else 0.0
+                            pit_lim = _sp_max_gap(sp_gravity, base_gap=128.0, dz=dz_pit, h_ceil=hr_u)
+                    if math.hypot(tx_ - ux_, ty_ - uy_) <= pit_lim:
                         z_start = uz_ + 24.5
                         z_enter = min(z_start, bz1_ + 23.5)
                         if (not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, z_start), (tx_, ty_, z_start), b0, b1) for b0, b1 in closed_raw)
@@ -4571,6 +4815,42 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     return True
             return False
 
+        def _bsp_button_touch_nodes(box_, stance_, reach_mask, closed_raw=()):
+            """Return reachable nodes that can touch `box_` (standing stance, plus ceiling-checked
+            gravity-scaled jump-up touch when `sp_jump_h > JUMP`)."""
+            bcx_ = 0.5 * (box_[0] + box_[3])
+            bcy_ = 0.5 * (box_[1] + box_[4])
+            bcz_ = 0.5 * (box_[2] + box_[5])
+            hits_ = []
+            for n_ in stance_:
+                if not reach_mask[n_]:
+                    continue
+                rx_, ry_, rf_ = node_xyz[n_]
+                pz_ = rf_ + 32.0
+                if closed_raw and any(_seg_aabb_intersects((rx_, ry_, pz_), (bcx_, bcy_, bcz_), bmin, bmax) for bmin, bmax in closed_raw):
+                    continue
+                if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx_, ry_, pz_, bcx_, bcy_, bcz_):
+                    hits_.append(n_)
+            if sp_jump_h > float(JUMP) + 1e-6:
+                jcands = _box_nodes(box_, pad_xy=48.0, pad_z_lo=56.0 + sp_jump_h, pad_z_hi=32.0) - stance_
+                for n_ in jcands:
+                    if not reach_mask[n_]:
+                        continue
+                    rx_, ry_, rf_ = node_xyz[n_]
+                    z_up = min(float(box_[2]) - 31.5, rf_ + 24.0 + sp_jump_h)
+                    if z_up < rf_ + 24.0:
+                        continue
+                    if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, rx_, ry_, rf_ + 24.5, rx_, ry_, z_up):
+                        continue
+                    if closed_raw and any(_seg_aabb_intersects((rx_, ry_, rf_ + 24.5), (rx_, ry_, z_up), bmin, bmax) for bmin, bmax in closed_raw):
+                        continue
+                    pz_j = z_up + 8.0
+                    if closed_raw and any(_seg_aabb_intersects((rx_, ry_, pz_j), (bcx_, bcy_, bcz_), bmin, bmax) for bmin, bmax in closed_raw):
+                        continue
+                    if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx_, ry_, pz_j, bcx_, bcy_, bcz_):
+                        hits_.append(n_)
+            return hits_
+
         door_defs = []
         door_stay_open = set()  # func_door eidx with wait < 0 and not DOOR_TOGGLE (permanently leave init)
         button_defs = []
@@ -4588,12 +4868,35 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         monster_teles = []  # (tname, sf, box, dst_node, (ox, oy, oz), tcells)
         triggered_plats = [ps for ps in G['plat_specs'] if ps.get('triggered')]
         gated_teles = []
-        shaft_teles = []  # (tname, sf, box, dst_node) for all trigger_teleport volumes (incl. mid-air)
+        tele_defs = []    # (eidx, tname, sf, box, tcells_sorted, dn_t, dest_drop_t)
+        shaft_teles = []  # (eidx, tname, sf, box, dst_node, dest_drop) for all trigger_teleport volumes (incl. mid-air)
         sp_tele_dest = {
             e.get('targetname'): (origin(e), e.get('classname'))
             for e in B.ents
             if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
         }
+
+        def _sp_resolve_tele_dest(to_, dcls_t_):
+            """Resolve an SP teleporter destination (preserving +27u QuakeC offset), falling back to
+            unobstructed vertical drop-to-floor resolution while rejecting clipped/hazard/void targets."""
+            z_eff_ = float(to_[2]) + (27.0 if dcls_t_ == 'info_teleport_destination' else 0.0)
+            n_near_ = _sp_node_near(to_[0], to_[1], z_eff_, init_only=False)
+            if n_near_ is not None and ((z_eff_ - 24.0) - float(node_xyz[n_near_][2])) <= 16.0:
+                z_clr_ = None
+                for dz_u in range(0, 18):
+                    zt_ = z_eff_ + dz_u
+                    if not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, to_[0], to_[1], zt_):
+                        z_clr_ = zt_
+                        break
+                if z_clr_ is None:
+                    return None, None
+                if _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, to_[0], to_[1], z_clr_ - 20.0) in (-4, -5):
+                    return None, None
+                return n_near_, None
+            dn_, tinfo_ = _sp_resolve_spawn(to_[0], to_[1], z_eff_, init_only=True)
+            if dn_ is None:
+                return None, None
+            return dn_, _spawn_drop_seg((to_[0], to_[1], z_eff_), tinfo_)
 
         for eidx, e in enumerate(B.ents):
             cl = e.get('classname', '')
@@ -4692,20 +4995,20 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if box is not None and dinfo_t is not None:
                     to, dcls_t = dinfo_t
                     z_eff_t = float(to[2]) + (27.0 if dcls_t == 'info_teleport_destination' else 0.0)
-                    dn_t = _sp_node_near(to[0], to[1], z_eff_t)
-                    if dn_t is None and dcls_t == 'info_teleport_destination':
-                        dn_t = _sp_node_near(to[0], to[1], to[2])
+                    dn_t, dest_drop_t = _sp_resolve_tele_dest(to, dcls_t)
                     tcells_t = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.01, pad_z_hi=0.01)
-                    shaft_teles.append((tn, sf, box, dn_t))
+                    tcells_sorted = sorted(tcells_t)
+                    shaft_teles.append((eidx, tn, sf, box, dn_t, dest_drop_t))
+                    tele_defs.append((eidx, tn, sf, box, tcells_sorted, dn_t, dest_drop_t, (float(to[0]), float(to[1]))))
                     if (sf & 1) == 0:  # not PLAYER_ONLY: monsters can teleport in from closets
                         monster_teles.append((tn, sf, box, dn_t, (float(to[0]), float(to[1]), z_eff_t), tcells_t))
                     if dn_t is not None and tcells_t:
                         if tn:
-                            gated_teles.append((tn, sf, sorted(tcells_t), dn_t))
+                            gated_teles.append((tn, sf, tcells_sorted, dn_t))
                         elif dn_t >= N_static:
                             for s_t in tcells_t:
                                 door_base_adj[s_t].append((dn_t, 0.0, 'tele'))
-                            door_teles.append((sorted(tcells_t), dn_t))
+                            door_teles.append((tcells_sorted, dn_t))
                         else:
                             for s_t in tcells_t:
                                 if s_t >= N_static:
@@ -4731,6 +5034,21 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                    + [x[2] for x in exit_triggers])
             return any((sf & 1792) != 0 for sf in sfs)
 
+        _long_sp_edges = []
+        if sp_max_gap > 128.0:
+            for u_l in range(N_sp):
+                pu_l = node_xyz[u_l]
+                for v_l, _, k_l in _sp_edges_of(u_l):
+                    if k_l == 'tele':
+                        continue
+                    pv_l = node_xyz[v_l]
+                    if abs(pv_l[0] - pu_l[0]) > 144.0 or abs(pv_l[1] - pu_l[1]) > 144.0:
+                        _long_sp_edges.append((
+                            u_l, v_l,
+                            min(pu_l[0], pv_l[0]), min(pu_l[1], pv_l[1]), min(pu_l[2], pv_l[2]),
+                            max(pu_l[0], pv_l[0]), max(pu_l[1], pv_l[1]), max(pu_l[2], pv_l[2]),
+                        ))
+
         _box_blk_cache = {}
         def _box_blocked(bmin, bmax):
             key = (bmin, bmax)
@@ -4753,7 +5071,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         nx_, ny_, nf_v = node_xyz[n_]
                         if bmin[0] < nx_ < bmax[0] and bmin[1] < ny_ < bmax[1] and bmin[2] < nf_v < bmax[2]:
                             bnodes.add(n_)
-            # Only edges originating near the box (within 144u, max gap is 128u) can cross it
+            # Normal edges originating near the box (within 144u) + any longer low-grav gap edges
             ei0_ = max(0, int(math.floor((bmin[0] - 144.0 - x0) / C)))
             ei1_ = min(nx, int(math.ceil((bmax[0] + 144.0 - x0) / C)) + 1)
             ej0_ = max(0, int(math.floor((bmin[1] - 144.0 - y0) / C)))
@@ -4779,11 +5097,25 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                     or _seg_aabb_intersects(pu_h, pv_h, bmin, bmax)
                                     or (pv_[2] < pu_[2] and _seg_aabb_intersects(pv_h, pv_, bmin, bmax))):
                                 bedges.add((u_, v_))
+            for u_, v_, ex0, ey0, ez0, ex1, ey1, ez1 in _long_sp_edges:
+                if u_ in bnodes or v_ in bnodes or (u_, v_) in bedges:
+                    continue
+                if ex1 < bmin[0] or ex0 > bmax[0] or ey1 < bmin[1] or ey0 > bmax[1] or ez1 < bmin[2] or ez0 > bmax[2]:
+                    continue
+                pu_ = node_xyz[u_]
+                pv_ = node_xyz[v_]
+                z_hi = pu_[2] if pu_[2] >= pv_[2] else pv_[2]
+                pu_h = (pu_[0], pu_[1], z_hi)
+                pv_h = (pv_[0], pv_[1], z_hi)
+                if ((pv_[2] > pu_[2] and _seg_aabb_intersects(pu_, pu_h, bmin, bmax))
+                        or _seg_aabb_intersects(pu_h, pv_h, bmin, bmax)
+                        or (pv_[2] < pu_[2] and _seg_aabb_intersects(pv_h, pv_, bmin, bmax))):
+                    bedges.add((u_, v_))
             res_b = (bnodes, bedges)
             _box_blk_cache[key] = res_b
             return res_b
 
-        def _build_sp_graph(closed_boxes, fired_targets, active_plats, active_gteles, active_door_nodes=None, active_lift_adj=None, cut_jump_adj=None):
+        def _build_sp_graph(closed_boxes, fired_targets, active_plats, active_gteles, active_door_nodes=None, active_lift_adj=None, cut_jump_adj=None, tele_redirects=None):
             closed_nodes = set()
             closed_edges = set()
             if active_door_nodes is None:
@@ -4805,6 +5137,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         extra_adj[u].append((v, cost, 'plat'))
             def _tele_land(dst_):
                 """Where a teleport to dst_ ends up: the floor below when the door floor at dst_ is gone (or None)."""
+                if dst_ is None:
+                    return None
                 if dst_ not in door_node_owners or dst_ in active_door_nodes:
                     return None if dst_ in closed_nodes else dst_
                 gi_, gj_, dz_ = sp_floor_nodes[dst_]
@@ -4827,12 +5161,19 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     return None
                 return n_
 
+            if tele_redirects:
+                for (u_r, old_d), new_d in tele_redirects.items():
+                    closed_edges.add((u_r, old_d))
+                    if u_r not in closed_nodes:
+                        land_r = _tele_land(new_d)
+                        if land_r is not None:
+                            extra_adj[u_r].append((land_r, 0.0, 'tele'))
             for src_d, dst_d in door_teles:
                 if dst_d not in active_door_nodes:
                     land_ = _tele_land(dst_d)
                     if land_ is not None:
                         for u in src_d:
-                            if u not in closed_nodes:
+                            if u not in closed_nodes and (not tele_redirects or (u, dst_d) not in tele_redirects):
                                 extra_adj[u].append((land_, 0.0, 'tele'))
             for tname, _tsf, src_g, dst_g in active_gteles:
                 dst_g = _tele_land(dst_g) if tname in fired_targets else None
@@ -4891,31 +5232,44 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             dq.append(v)
             return seen
 
-        def _resolve_drop_shaft_tele(drop_seg, base_node, active_on_fn):
-            """Intercept an elevated spawn drop with the highest active untargeted trigger_teleport in the shaft."""
-            if drop_seg is None:
-                return base_node, None
-            sx_, sy_, z_hi_, z_lo_ = drop_seg
-            best_z = None
-            best_dst = None
-            for tn_t, sf_t, box_t, dst_t in shaft_teles:
-                if tn_t or not active_on_fn(sf_t):
-                    continue
-                if _drop_hits_box(drop_seg, box_t):
-                    z_hit = max(z_lo_, min(z_hi_, float(box_t[5])))
-                    if best_z is None or z_hit > best_z:
-                        best_z = z_hit
-                        best_dst = dst_t
-            if best_z is not None:
-                return best_dst, (sx_, sy_, z_hi_, best_z)
-            return base_node, drop_seg
+        def _resolve_drop_shaft_tele(drop_seg, base_node, active_on_fn, seen_teles=None):
+            """Follow an elevated drop through any chained active untargeted trigger_teleport(s) in the shaft.
+            Returns (final_landing_node, list_of_traversed_drop_segments)."""
+            segs = []
+            visited = set() if seen_teles is None else set(seen_teles)
+            cur_drop = drop_seg
+            cur_node = base_node
+            while cur_drop is not None:
+                sx_, sy_, z_hi_, z_lo_ = cur_drop
+                best_z = None
+                best_hit = None
+                for teidx_t, tn_t, sf_t, box_t, dst_t, ddrop_t in shaft_teles:
+                    if tn_t or not active_on_fn(sf_t):
+                        continue
+                    if _drop_hits_box(cur_drop, box_t):
+                        z_hit = max(z_lo_, min(z_hi_, float(box_t[5])))
+                        if best_z is None or z_hit > best_z:
+                            best_z = z_hit
+                            best_hit = (teidx_t, dst_t, ddrop_t)
+                if best_hit is None:
+                    segs.append(cur_drop)
+                    return cur_node, segs
+                teidx_h, dst_h, ddrop_h = best_hit
+                if z_hi_ > best_z + 1e-6:
+                    segs.append((sx_, sy_, z_hi_, best_z))
+                if teidx_h in visited:
+                    return None, segs
+                visited.add(teidx_h)
+                cur_node = dst_h
+                cur_drop = ddrop_h
+            return cur_node, segs
 
         def _simulate_sp_bsp(skill_bit, ignore_keys=(), ignore_sources=(), serverflags=0,
                              start_node=None, start_drop=None):
             active_on = lambda sf: skill_bit == 0 or (sf & skill_bit) == 0
             base_start = sp_start_node if start_node is None else start_node
             base_drop = sp_start_drop if start_node is None else start_drop
-            sim_start, eff_drop = _resolve_drop_shaft_tele(base_drop, base_start, active_on)
+            sim_start, eff_drops = _resolve_drop_shaft_tele(base_drop, base_start, active_on)
             a_keys = [k for k in key_items if active_on(k[2])]
             a_witems = [w for w in wired_items if active_on(w[1])]
             a_wmons = [m for m in wired_monsters if active_on(m[8])]
@@ -4924,7 +5278,36 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             a_plats = [p for p in triggered_plats if active_on(int(p.get('spawnflags', 0) or 0))]
             a_egates = [eg for eg in episode_gate_defs if active_on(eg[4])]
             a_bgates = [bg for bg in boss_gate_defs if active_on(bg[3])]
-            a_gteles = [gt for gt in gated_teles if active_on(gt[1])]
+            a_gteles = []
+            tele_redirects = {}
+            a_teles = []  # (eidx, tn, tcells, eff_dst, eff_t_drops)
+            tele_drop_edges = {}
+            for teidx_, tn_t, sf_t, _tbox, tcells_t, dn_t, ddrop_t, (tx_t, ty_t) in tele_defs:
+                if not active_on(sf_t):
+                    continue
+                eff_dst_t, eff_tdrops_t = _resolve_drop_shaft_tele(ddrop_t, dn_t, active_on, seen_teles={teidx_})
+                if tcells_t:
+                    a_teles.append((teidx_, tn_t, tcells_t, eff_dst_t, eff_tdrops_t))
+                    if tn_t:
+                        if eff_dst_t is not None:
+                            a_gteles.append((tn_t, sf_t, tcells_t, eff_dst_t))
+                    else:
+                        if dn_t is not None and eff_dst_t != dn_t:
+                            for s_t in tcells_t:
+                                tele_redirects[(s_t, dn_t)] = eff_dst_t
+                        # Suppress any raw static adj 'tele' edge from build_floor_graph that bypassed
+                        # an initial func_door trapdoor/bridge (or door clip) under this destination.
+                        if dn_t is None or dn_t >= N_static:
+                            for s_t in tcells_t:
+                                if s_t < N_static:
+                                    for old_d, _, k_e in adj[s_t]:
+                                        if k_e == 'tele' and old_d != eff_dst_t:
+                                            ox_d, oy_d, _ = node_xyz[old_d]
+                                            if abs(ox_d - tx_t) <= 32.0 and abs(oy_d - ty_t) <= 32.0:
+                                                tele_redirects[(s_t, old_d)] = eff_dst_t
+                    if eff_dst_t is not None and eff_tdrops_t:
+                        for s_t in tcells_t:
+                            tele_drop_edges[(s_t, eff_dst_t)] = eff_tdrops_t
             a_btrigs = [t for t in brush_triggers if active_on(t[9])]
             a_relays = [r for r in relay_triggers if active_on(r[4])]
             a_counters = [c for c in counter_triggers if active_on(c[5])]
@@ -5106,7 +5489,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 spd = door_rising_speed.get(eidx_f)
                 if spd is None:
                     return False
-                max_dist = 320.0 * 44.0 / spd + 24.0
+                max_dist = 320.0 * sp_jump_h / spd + 24.0
                 c_n, c_e, x_a = graph_
                 seeds = set()
                 pre_ids = np.nonzero(pre_mask)[0]
@@ -5143,7 +5526,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         if v_ in init_dns_set:
                             dz0 = max(0.0, vz_ - uz_)
                             eff_d = max(0.0, nd - 24.0)
-                            if dz0 + spd * (eff_d / 320.0) <= 44.0:
+                            if dz0 + spd * (eff_d / 320.0) <= sp_jump_h:
                                 return True
                             continue
                         if nd <= max_dist and nd < dist_b.get(v_, 1e18):
@@ -5305,7 +5688,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if any(op_ in active_door_phases and (op_ not in cut_floors or dn_ in cut_floors[op_]) for op_ in owners_)
                 }
 
-                cur_graph = _build_sp_graph(closed_boxes, fired_targets, a_plats, a_gteles, active_door_nodes, active_lift_adj, cut_jumps)
+                cur_graph = _build_sp_graph(closed_boxes, fired_targets, a_plats, a_gteles, active_door_nodes, active_lift_adj, cut_jumps, tele_redirects=tele_redirects)
                 new_reach = _bfs_sp(sim_start, cur_graph)
                 progressed = (int(new_reach.sum()) != int(reach_cur.sum())
                               or len(open_doors) != prev_open_cnt
@@ -5335,16 +5718,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     remote_btn = bool(tn and tn in fired_targets)
                     reachable_btn = remote_btn
                     if not reachable_btn:
-                        for n in stance:
-                            if not reach_cur[n]:
-                                continue
-                            rx, ry, rf = node_xyz[n]
-                            pz = rf + 32.0
-                            if closed_raw and any(_seg_aabb_intersects((rx, ry, pz), (bcx, bcy, bcz), bmin, bmax) for bmin, bmax in closed_raw):
-                                continue
-                            if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx, ry, pz, bcx, bcy, bcz):
-                                reachable_btn = True
-                                break
+                        reachable_btn = bool(_bsp_button_touch_nodes(box, stance, reach_cur, closed_raw=closed_raw))
                     if not reachable_btn and hlth > 0 and np.any(reach_cur):
                         reachable_btn = _bsp_los_from_reach(reach_cur, bcx, bcy, bcz, closed_raw=closed_raw)
                     if reachable_btn:
@@ -5359,13 +5733,19 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         and active_on(int(ps.get('spawnflags', 0) or 0))
                         and (not ps.get('triggered') or ps.get('targetname') in fired_targets))
                 ]
+                active_tele_drops = [
+                    ds_ for _teidx, tn_t, tcells_t, _edst, etdrops in a_teles
+                    if etdrops and (not tn_t or tn_t in fired_targets) and any(reach_cur[n_] for n_ in tcells_t)
+                    for ds_ in etdrops
+                ]
+                active_drops = eff_drops + active_tele_drops if active_tele_drops else eff_drops
                 for eidx, cl, box, tn, tg, kt, notouch, hlth, reusable, _sf, tcells in a_btrigs:
                     remote_t = bool(tn and tn in fired_targets)
                     fired_t = remote_t
                     if not fired_t and not notouch:
                         if any(reach_cur[n] for n in tcells):
                             fired_t = True
-                        elif eff_drop is not None and _drop_hits_box(eff_drop, box):
+                        elif active_drops and any(_drop_hits_box(ds_, box) for ds_ in active_drops):
                             fired_t = True
                         elif np.any(reach_cur) and _bsp_trigger_fall_nodes(box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=active_plat_rides):
                             fired_t = True
@@ -5455,12 +5835,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         kd_ = {dr[0] for dr in a_doors if dr[4] == kt_name} & {m_ for m_, _ph in reached_door_phases}
                         if kd_:
                             kd_nodes = {dn_ for dn_ in active_door_nodes if any(op_[0] in kd_ for op_ in door_node_owners[dn_])}
-                            pre_ = _bsp_reach_without_touching([tb_ for _, tb_ in kentries], cur_graph, enter=kd_nodes, start_n=sim_start, start_drop=eff_drop)
+                            pre_ = _bsp_reach_without_touching([tb_ for _, tb_ in kentries], cur_graph, enter=kd_nodes, start_n=sim_start, start_drop=eff_drops, tele_drop_edges=tele_drop_edges)
                             keep_ = {op_ for dn_ in active_door_nodes if pre_[dn_] for op_ in door_node_owners[dn_]}
                             gone_ |= {op_ for op_ in reached_door_phases if op_[0] in kd_ and op_ not in keep_}
                             # Past a killtarget trigger touched on the door, the floor is gone: drop all
-                            # post-trigger bridge cells and add one-way running jumps (288u, more when
-                            # dropping) from unobstructed pre-trigger nodes to surviving landing floor.
+                            # post-trigger bridge cells and add one-way running jumps (288u at g=800,
+                            # gravity-scaled, more when dropping) from unobstructed pre-trigger nodes.
                             lost_ = {dn_ for dn_ in kd_nodes if not pre_[dn_]}
                             if lost_ and keep_:
                                 c_n_, c_e_, x_a_ = cur_graph
@@ -5499,18 +5879,18 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                         q_ = node_xyz[n_]
                                         if n_ in kd_nodes and _in_kbox(q_):
                                             continue
-                                        if q_[2] < lz0 - 44.0:
+                                        if q_[2] < lz0 - sp_jump_h:
                                             continue
-                                        max_r = 288.0 + max(0.0, q_[2] - lz0)
+                                        max_r = sp_cut_jump_r + max(0.0, q_[2] - lz0)
                                         if lx0 - max_r <= q_[0] <= lx1 + max_r and ly0 - max_r <= q_[1] <= ly1 + max_r:
                                             free_.append((n_, q_))
                                     for vn_, p_ in land_pts:
                                         p32 = (p_[0], p_[1], p_[2] + 32.0)
                                         cands_ = []
                                         for un_, q_ in free_:
-                                            if q_[2] >= p_[2] - 44.0:
+                                            if q_[2] >= p_[2] - sp_jump_h:
                                                 dh = math.hypot(q_[0] - p_[0], q_[1] - p_[1])
-                                                if dh <= 288.0 + max(0.0, q_[2] - p_[2]):
+                                                if dh <= sp_cut_jump_r + max(0.0, q_[2] - p_[2]):
                                                     cands_.append((dh, un_, q_))
                                         cands_.sort()
                                         for _dh, un_, q_ in cands_:
@@ -5564,7 +5944,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             ]
                             if not pre_boxes:
                                 continue
-                            pre_ = _bsp_reach_without_touching(pre_boxes, cur_graph, start_n=sim_start, start_drop=eff_drop)
+                            pre_ = _bsp_reach_without_touching(pre_boxes, cur_graph, start_n=sim_start, start_drop=eff_drops, tele_drop_edges=tele_drop_edges)
                             if not any(pre_[dn_] for dn_ in init_dns):
                                 if not _bsp_can_board_rising_lift(eidx_f, set(init_dns), pre_, cur_graph):
                                     gone_.add((eidx_f, 'init'))
@@ -5584,8 +5964,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             ]
             for _eidx, _box, _sf, ecells in a_exits:
                 hit_ex = [n for n in ecells if reach_cur[n]]
-                if not hit_ex and eff_drop is not None and sim_start is not None and _drop_hits_box(eff_drop, _box):
+                if not hit_ex and eff_drops and sim_start is not None and any(_drop_hits_box(ds_, _box) for ds_ in eff_drops):
                     hit_ex = [sim_start]
+                if not hit_ex and a_teles:
+                    for _teidx, tn_t, tcells_t, _edst, etdrops in a_teles:
+                        if etdrops and (not tn_t or tn_t in fired_targets) and any(_drop_hits_box(ds_, _box) for ds_ in etdrops):
+                            r_ts = [n_ for n_ in tcells_t if reach_cur[n_]]
+                            if r_ts:
+                                hit_ex.extend(r_ts)
                 if not hit_ex and np.any(reach_cur):
                     hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=final_plat_rides, allow_open_pit=True)
                 exit_reached.update(hit_ex)
@@ -5601,7 +5987,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
             return dict(
                 reach=reach_cur, graph=cur_graph, closed_boxes=closed_boxes,
-                closed_raw=closed_raw, sim_start=sim_start, eff_drop=eff_drop,
+                closed_raw=closed_raw, sim_start=sim_start, eff_drops=eff_drops,
+                tele_redirects=tele_redirects, tele_drop_edges=tele_drop_edges,
                 active_door_nodes=active_door_nodes, active_lift_adj=active_lift_adj,
                 unlocked_keys=unlocked_keys, collected_keys=collected_keys,
                 key_door_groups=final_key_groups, open_key_groups=open_key_groups,
@@ -5613,7 +6000,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 player_activated_buttons=player_activated_buttons,
                 player_activated_triggers=player_activated_triggers,
                 a_keys=a_keys, a_doors=a_doors, a_buttons=a_buttons,
-                a_btrigs=a_btrigs, a_plats=a_plats, a_gteles=a_gteles,
+                a_btrigs=a_btrigs, a_plats=a_plats, a_gteles=a_gteles, a_teles=a_teles,
                 a_egates=a_egates, a_bgates=a_bgates,
                 a_counters=a_counters, a_exits=a_exits,
             )
@@ -5635,7 +6022,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 tuple(p['model'] for p in triggered_plats if active_on_s(int(p.get('spawnflags', 0) or 0))),
                 tuple(eg[0] for eg in episode_gate_defs if active_on_s(eg[4])),
                 tuple(bg[0] for bg in boss_gate_defs if active_on_s(bg[3])),
-                tuple(gt[0] for gt in gated_teles if active_on_s(gt[1])),
+                tuple(td[0] for td in tele_defs if active_on_s(td[2])),
                 tuple(t[0] for t in brush_triggers if active_on_s(t[9])),
                 tuple(r[0] for r in relay_triggers if active_on_s(r[4])),
                 tuple(c[0] for c in counter_triggers if active_on_s(c[5])),
@@ -5839,7 +6226,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         # stranded by skipping it (unavoidable full-corridor / drop-shaft triggers pass).
                         seen_ = _bsp_reach_without_touching(
                             [touch_box], sim_wo['graph'],
-                            start_n=sim_wo['sim_start'], start_drop=sim_wo['eff_drop'],
+                            start_n=sim_wo['sim_start'], start_drop=sim_wo['eff_drops'],
+                            tele_drop_edges=sim_wo.get('tele_drop_edges'),
                         )
                         stranded = np.array([n_ for n_ in stranded if seen_[int(n_)]], dtype=stranded.dtype)
                     if len(stranded):
@@ -5913,16 +6301,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if sim_nob['exit_reached']:
                         continue
                     bcx_, bcy_, bcz_ = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
-                    btn_nodes = []
-                    for n_ in stance:
-                        if not sim_nob['reach'][n_]:
-                            continue
-                        rx_, ry_, rf_ = node_xyz[n_]
-                        pz_ = rf_ + 32.0
-                        if sim_nob['closed_raw'] and any(_seg_aabb_intersects((rx_, ry_, pz_), (bcx_, bcy_, bcz_), bmin, bmax) for bmin, bmax in sim_nob['closed_raw']):
-                            continue
-                        if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx_, ry_, pz_, bcx_, bcy_, bcz_):
-                            btn_nodes.append(n_)
+                    btn_nodes = _bsp_button_touch_nodes(box, stance, sim_nob['reach'], closed_raw=sim_nob['closed_raw'])
                     _check_drop_bypass_bsp(
                         sim_nob, btn_nodes, f'func_button #{eidx}',
                         shoot_pt=(bcx_, bcy_, bcz_) if hlth > 0 else None,
@@ -5938,8 +6317,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         continue
                     tcx_, tcy_, tcz_ = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
                     trig_nodes = [n_ for n_ in tcells if sim_not['reach'][n_]]
-                    if not trig_nodes and sim_not['eff_drop'] is not None and sim_not['sim_start'] is not None and _drop_hits_box(sim_not['eff_drop'], box):
+                    if not trig_nodes and sim_not['eff_drops'] and sim_not['sim_start'] is not None and any(_drop_hits_box(ds_, box) for ds_ in sim_not['eff_drops']):
                         trig_nodes = [sim_not['sim_start']]
+                    if not trig_nodes and sim_not.get('a_teles'):
+                        for _teidx, tn_t, tcells_t, _edst, etdrops in sim_not['a_teles']:
+                            if etdrops and (not tn_t or tn_t in sim_not['fired_targets']) and any(_drop_hits_box(ds_, box) for ds_ in etdrops):
+                                trig_nodes.extend(n_ for n_ in tcells_t if sim_not['reach'][n_])
                     if not trig_nodes and np.any(sim_not['reach']):
                         trig_nodes = _bsp_trigger_fall_nodes(
                             box, sim_not['reach'], sim_not['graph'], closed_raw=sim_not['closed_raw'],
@@ -6162,6 +6545,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             ns_graph = _build_sp_graph(
                 secret_door_boxes, primary_sim['fired_targets'], primary_sim['a_plats'], primary_sim['a_gteles'],
                 primary_sim.get('active_door_nodes'), primary_sim.get('active_lift_adj'),
+                tele_redirects=primary_sim.get('tele_redirects'),
             )
             r_no_sec = _bfs_sp(sp_eff_start, ns_graph)
             for n in np.nonzero(R_sp[:N_static] & ~r_no_sec[:N_static])[0]:
