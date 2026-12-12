@@ -1494,7 +1494,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `killtarget` removal & skill flags without blocking weapon LOS, while non-lethal `dmg < 100`
   remains traversable and emits an SP note when reachable),
   lock-and-key / target-targetname / `trigger_counter`
-  / targeted `func_plat` / pre-key one-way drop softlocks, standalone BSP wiring warnings,
+  / targeted `func_plat` / pre-key one-way drop softlocks, bounded event-order / state search
+  detecting multi-key wrong-order stranding (when an optional or out-of-order same-color key door
+  can consume a key needed to reach the exit) and return-trip stranding after irreversible one-way
+  bridge removal (`func_door` removed via `killtarget` or `wait < 0` `target` on the far side when
+  the exit requires crossing back), standalone BSP wiring warnings,
   **hull-1 (`32×32×56`) and hull-2 (`64×64×88`) monster clearance** (including compiled `m['h'][2]`
   clipnodes, `droptofloor`, `monster_fish` in water, crucified zombie skip, and same-skill
   overlaps while permitting disjoint-skill monster and item swaps), intentional one-way drops vs.

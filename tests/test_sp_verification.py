@@ -2185,6 +2185,330 @@ trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
         self.assertEqual(res_fnl['sp_problems'], [])
         self.assertTrue(any('dmg=10' in n and 'non-lethal' in n for n in res_fnl['sp_notes']), res_fnl['sp_notes'])
 
+    def test_sp_multi_key_wrong_order_stranding_search(self):
+        # 1) 2 silver keys, 2 silver doors (n_groups == n_rkeys == 2):
+        #    K1 in start room, K2 + exit behind required Door A, optional dead-end Door B in start room.
+        #    Opening Door B first consumes K1 and strands the player from Door A / K2 / exit.
+        layout_2k2d = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+carve((-256, 128, -128, 160), 0, 128, 'blue', sym=False)
+carve((-256, 160, -128, 320), 0, 192, 'blue', sym=False)
+player_start(-256, 0, 0)
+key('silver', -128, 0, 0)
+key('silver', 160, 0, 0)
+door((-256, 128, -128, 160), 0, 128, angle=-1, key='silver', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_2k2d = check.check_map(_build_sp_json(layout_2k2d), quiet=True, mode='sp')
+        self.assertTrue(any('wrong-order silver-key stranding' in p for p in res_2k2d['sp_problems']),
+                        res_2k2d['sp_problems'])
+
+        # 2) 2 silver keys, 2 silver doors cross-branch dependency:
+        #    Door A -> K2 + gate button; Door B -> gate -> exit. Opening Door B first strands!
+        layout_xbranch = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((-256, 128, -128, 160), 0, 128, 'blue', sym=False)
+carve((-256, 160, -128, 352), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 256, 128), 0, 192, 'red', sym=False)
+carve((256, -64, 288, 64), 0, 128, 'red', sym=False)
+carve((288, -128, 512, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+key('silver', -128, 0, 0)
+key('silver', -192, 240, 0)
+button((-208, 344, -176, 352), 32, 64, angle=90, target='exit_gate', wait=-1, sym=False)
+door((-256, 128, -128, 160), 0, 128, angle=-1, key='silver', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+door((256, -64, 288, 64), 0, 128, angle=-1, targetname='exit_gate', wait=-1, sym=False)
+trigger_changelevel((400, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        res_xb = check.check_map(_build_sp_json(layout_xbranch), quiet=True, mode='sp')
+        self.assertTrue(any('wrong-order silver-key stranding' in p for p in res_xb['sp_problems']),
+                        res_xb['sp_problems'])
+
+        # 3) 3 silver keys, 2 silver doors (n_rkeys > n_groups!): K2 & K3 both behind Door A -> still strands!
+        res_3k2d = check.check_map(
+            _build_sp_json(layout_2k2d + "key('silver', 224, 0, 0)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('wrong-order silver-key stranding' in p for p in res_3k2d['sp_problems']),
+                        res_3k2d['sp_problems'])
+
+        # 4) 2-step wrong-order stranding (3 keys, 3 doors):
+        #    Start has K1; Door A -> K2 + optional Door C; Door B -> K3 + exit.
+        #    Opening A (gets K2) then opening C consumes K2 and strands from B!
+        layout_2step = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((-256, 128, -128, 160), 0, 128, 'blue', sym=False)
+carve((-256, 160, -128, 352), 0, 192, 'blue', sym=False)
+carve((-256, 352, -128, 384), 0, 128, 'blue', sym=False)
+carve((-256, 384, -128, 512), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+player_start(-256, 0, 0)
+key('silver', -128, 0, 0)
+key('silver', -192, 240, 0)
+key('silver', 160, 0, 0)
+door((-256, 128, -128, 160), 0, 128, angle=-1, key='silver', sym=False)
+door((-256, 352, -128, 384), 0, 128, angle=-1, key='silver', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_2step = check.check_map(_build_sp_json(layout_2step), quiet=True, mode='sp')
+        self.assertTrue(any('wrong-order silver-key stranding' in p for p in res_2step['sp_problems']),
+                        res_2step['sp_problems'])
+
+        # 5) Gold key wrong-order stranding
+        layout_gold = layout_2k2d.replace("'silver'", "'gold'")
+        res_gold = check.check_map(_build_sp_json(layout_gold), quiet=True, mode='sp')
+        self.assertTrue(any('wrong-order gold-key stranding' in p for p in res_gold['sp_problems']),
+                        res_gold['sp_problems'])
+
+        # 6) Cross-color interaction: Start has S1 + G1, optional SD_opt, required SD_req -> exit,
+        #    and Gold Door GD -> S2 (backup silver key -> SAFE) vs GD -> G2 (no backup -> SOFTLOCK).
+        layout_cross_base = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
+carve((-320, 128, -224, 160), 0, 128, 'blue', sym=False)
+carve((-320, 160, -224, 288), 0, 192, 'blue', sym=False)
+carve((-160, -160, -64, -128), 0, 128, 'blue', sym=False)
+carve((-160, -288, -64, -160), 0, 192, 'blue', sym=False)
+player_start(-256, 0, 0)
+key('silver', -160, 0, 0)
+key('gold', -96, 0, 0)
+door((-320, 128, -224, 160), 0, 128, angle=-1, key='silver', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
+door((-160, -160, -64, -128), 0, 128, angle=-1, key='gold', sym=False)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_x_ok = check.check_map(
+            _build_sp_json(layout_cross_base + "key('silver', -112, -224, 0)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_x_ok['sp_problems'], [])
+        res_x_bad = check.check_map(
+            _build_sp_json(layout_cross_base + "key('gold', -112, -224, 0)\nkey('silver', 160, 0, 0)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('wrong-order silver-key stranding' in p for p in res_x_bad['sp_problems']),
+                        res_x_bad['sp_problems'])
+
+        # 7) Positive controls:
+        #    a) Both K1 and K2 in start room -> either order works -> SAFE
+        layout_both_start = layout_2k2d.replace("key('silver', 160, 0, 0)", "key('silver', -64, 0, 0)")
+        self.assertEqual(check.check_map(_build_sp_json(layout_both_start), quiet=True, mode='sp')['sp_problems'], [])
+
+        #    b) Optional Door B refunds K2 (no extra locked door behind B) -> SAFE
+        layout_refund = layout_2k2d.replace("key('silver', 160, 0, 0)", "key('silver', -192, 240, 0)")
+        self.assertEqual(check.check_map(_build_sp_json(layout_refund), quiet=True, mode='sp')['sp_problems'], [])
+
+        # 8) Skill-specific wrong-order stranding: backup K2 in start room only on easy/normal
+        layout_skill = layout_2k2d + "key('silver', -64, 0, 0, skills=('easy', 'normal'))\n"
+        res_sk = check.check_map(_build_sp_json(layout_skill), quiet=True, mode='sp')
+        self.assertTrue(
+            any('[hard]' in p and 'wrong-order silver-key stranding' in p for p in res_sk['sp_problems']),
+            res_sk['sp_problems'],
+        )
+
+        # 9) Untargeted wait=-1 rising door-lift in a valid multi-key map stays walkable & boardable (no FP)
+        layout_lift_mk = """
+carve((-384, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 512, 'blue', sym=False)
+carve((128, -128, 512, 128), 256, 512, 'red', sym=False)
+carve((512, -64, 544, 64), 256, 384, 'red', sym=False)
+carve((544, -128, 768, 128), 256, 512, 'red', sym=False)
+carve((-256, 128, -128, 160), 0, 128, 'blue', sym=False)
+carve((-256, 160, -128, 288), 0, 192, 'blue', sym=False)
+player_start(-320, 0, 0)
+key('silver', -192, 0, 0)
+key('silver', -96, 0, 0)
+door((-256, 128, -128, 160), 0, 128, angle=-1, key='silver', sym=False)
+door((0, -64, 128, 64), -248, 8, angle=-1, lip=8, wait=-1, sym=False)
+door((512, -64, 544, 64), 256, 384, angle=-1, key='silver', sym=False)
+trigger_changelevel((640, -64, 720, 64), 256, 384, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(layout_lift_mk), quiet=True, mode='sp')['sp_problems'], [])
+
+        # 10) One-way drop into a dead pit holding an optional key door with spare keys must not blame key order
+        layout_pit_kd = """
+carve((-384, -128, 0, 128), 128, 320, 'blue', sym=False)
+carve((0, -64, 32, 64), 128, 256, 'blue', sym=False)
+carve((32, -128, 384, 128), 128, 320, 'red', sym=False)
+carve((-384, 128, -128, 320), 0, 320, 'blue', sym=False)
+carve((-320, 320, -192, 352), 0, 128, 'blue', sym=False)
+carve((-320, 352, -192, 480), 0, 192, 'blue', sym=False)
+player_start(-256, 0, 128)
+key('silver', -160, 0, 128)
+key('silver', -96, 0, 128)
+door((0, -64, 32, 64), 128, 256, angle=-1, key='silver', sym=False)
+door((-320, 320, -192, 352), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((256, -64, 352, 64), 128, 256, next_map='e1m2')
+"""
+        res_pkd = check.check_map(_build_sp_json(layout_pit_kd), quiet=True, mode='sp')
+        self.assertFalse(any('wrong-order' in p for p in res_pkd['sp_problems']), res_pkd['sp_problems'])
+
+    def test_sp_return_trip_stranding_after_one_way_bridge_removal(self):
+        hub = """
+carve((-640, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+carve((-640, 128, -512, 160), 0, 128, 'blue', sym=False)
+carve((-640, 160, -512, 448), 0, 192, 'red', sym=False)
+player_start(-576, 0, 0)
+trigger_changelevel((-620, 360, -540, 420), 0, 100, next_map='e1m2')
+"""
+        br_perm = "door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)\n"
+        sil_door = "door((-640, 128, -512, 160), 0, 128, angle=-1, key='silver', sym=False)\n"
+        gate_door = "door((-640, 128, -512, 160), 0, 128, angle=-1, wait=-1, targetname='gate', sym=False)\n"
+
+        # 1) Far-side full-width killtarget before silver key, exit on start side -> return-trip softlock
+        res_kill_k = check.check_map(
+            _build_sp_json(hub + br_perm + sil_door
+                           + "trigger_once((280, -128, 320, 128), 0, 128, killtarget='br')\n"
+                           + "key('silver', 480, 0, 0)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('return-trip stranding' in p for p in res_kill_k['sp_problems']),
+                        res_kill_k['sp_problems'])
+
+        # 2) Far-side full-width wait<0 target='br' before gate button, exit on start side -> return-trip softlock
+        res_tgt_g = check.check_map(
+            _build_sp_json(hub + br_perm + gate_door
+                           + "trigger_once((280, -128, 320, 128), 0, 128, target='br')\n"
+                           + "button((632, -32, 640, 32), 32, 64, angle=0, target='gate', wait=-1, sym=False)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('return-trip stranding' in p for p in res_tgt_g['sp_problems']),
+                        res_tgt_g['sp_problems'])
+
+        # 3) Far-side gate switch itself removes the bridge via relay (both killtarget and wait<0 target)
+        for nm, rel_arg in (('kill', "killtarget='br'"), ('target', "target='br'")):
+            res_rel = check.check_map(
+                _build_sp_json(hub + br_perm + gate_door
+                               + "button((632, -32, 640, 32), 32, 64, angle=0, target='r_both', wait=-1, sym=False)\n"
+                               + "trigger_relay(500, 0, 64, targetname='r_both', target='gate')\n"
+                               + f"trigger_relay(500, 32, 64, targetname='r_both', {rel_arg})\n"),
+                quiet=True, mode='sp',
+            )
+            self.assertTrue(any('return-trip stranding' in p for p in res_rel['sp_problems']),
+                            (nm, res_rel['sp_problems']))
+
+        # 4) Far-side kill trigger overlapping the silver key itself -> return-trip softlock
+        res_ov = check.check_map(
+            _build_sp_json(hub + br_perm + sil_door
+                           + "key('silver', 480, 0, 0)\n"
+                           + "trigger_once((448, -48, 512, 48), 0, 128, killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('return-trip stranding' in p for p in res_ov['sp_problems']),
+                        res_ov['sp_problems'])
+
+        # 5) On-bridge kill trigger near far end (jumpable onto E, cannot return to W) -> return-trip softlock
+        res_jump_ret = check.check_map(
+            _build_sp_json(hub + br_perm + sil_door
+                           + "trigger_once((100, -128, 140, 128), 0, 128, killtarget='br')\n"
+                           + "key('silver', 480, 0, 0)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('return-trip stranding' in p for p in res_jump_ret['sp_problems']),
+                        res_jump_ret['sp_problems'])
+
+        # 6) Positive controls:
+        #    a) Return teleporter on far side back to start side -> SAFE
+        res_ret_tele = check.check_map(
+            _build_sp_json(hub + br_perm + sil_door
+                           + "trigger_once((280, -128, 320, 128), 0, 128, killtarget='br')\n"
+                           + "key('silver', 480, 0, 0)\n"
+                           + "teleporter((560, -48, 624, 48), 0, -320, 0, 0, 180, sym=False)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_ret_tele['sp_problems'], [])
+
+        #    b) Timed bridge (wait=3) returns after retracting -> SAFE
+        br_timed = "door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=3, sym=False)\n"
+        res_timed = check.check_map(
+            _build_sp_json(hub + br_timed + gate_door
+                           + "trigger_once((280, -128, 320, 128), 0, 128, target='br')\n"
+                           + "button((632, -32, 640, 32), 32, 64, angle=0, target='gate', wait=-1, sym=False)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_timed['sp_problems'], [])
+
+        #    c) Avoidable half-width killtarget on far side -> SAFE
+        res_half = check.check_map(
+            _build_sp_json(hub + br_perm + sil_door
+                           + "trigger_once((280, -128, 320, -32), 0, 128, killtarget='br')\n"
+                           + "key('silver', 480, 0, 0)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_half['sp_problems'], [])
+
+        #    d) Shootable button on far side visible from start side -> player shoots without crossing -> SAFE
+        res_shoot = check.check_map(
+            _build_sp_json(hub + br_perm + gate_door
+                           + "button((632, -32, 640, 32), 32, 64, angle=0, target='r_both', health=1, wait=-1, sym=False)\n"
+                           + "trigger_relay(500, 0, 64, targetname='r_both', target='gate')\n"
+                           + "trigger_relay(500, 32, 64, targetname='r_both', killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_shoot['sp_problems'], [])
+
+        #    e) Shootable button tucked in a side alcove on far side (NO LOS from start side) -> STILL softlock
+        res_shoot_hid = check.check_map(
+            _build_sp_json(hub + br_perm + gate_door
+                           + "carve((480, 128, 640, 320), 0, 192, 'red', sym=False)\n"
+                           + "button((632, 224, 640, 288), 32, 64, angle=0, target='r_both', health=1, wait=-1, sym=False)\n"
+                           + "trigger_relay(500, 0, 64, targetname='r_both', target='gate')\n"
+                           + "trigger_relay(500, 32, 64, targetname='r_both', killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('return-trip stranding' in p for p in res_shoot_hid['sp_problems']),
+                        res_shoot_hid['sp_problems'])
+
+        # 7) Combined CDEFG-119 + CDEFG-121:
+        #    Start side has K1, required silver exit door, and optional silver closet.
+        #    K2 is on far side past killtarget='br' (no return path). Opening closet wastes K1!
+        comb = (
+            hub + br_perm + sil_door
+            + "carve((-416, 128, -320, 160), 0, 128, 'blue', sym=False)\n"
+            + "carve((-416, 160, -320, 320), 0, 192, 'blue', sym=False)\n"
+            + "door((-416, 128, -320, 160), 0, 128, angle=-1, key='silver', sym=False)\n"
+            + "key('silver', -448, 0, 0)\n"
+            + "trigger_once((280, -128, 320, 128), 0, 128, killtarget='br')\n"
+            + "key('silver', 480, 0, 0)\n"
+        )
+        res_comb = check.check_map(_build_sp_json(comb), quiet=True, mode='sp')
+        self.assertTrue(any('wrong-order silver-key stranding' in p for p in res_comb['sp_problems']),
+                        res_comb['sp_problems'])
+
+        # 8) Chained remote trigger -> targeted button with killtarget='br' + gate on far side -> return-trip softlock
+        res_chain = check.check_map(
+            _build_sp_json(hub + br_perm + gate_door
+                           + "trigger_once((280, -128, 320, 128), 0, 128, target='b_rem')\n"
+                           + "button((632, -32, 640, 32), 32, 64, angle=0, targetname='b_rem', target='r_both', wait=-1, sym=False)\n"
+                           + "trigger_relay(500, 0, 64, targetname='r_both', target='gate')\n"
+                           + "trigger_relay(500, 32, 64, targetname='r_both', killtarget='br')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('return-trip stranding' in p for p in res_chain['sp_problems']),
+                        res_chain['sp_problems'])
+
+        # 9) Button-activated wait=-1 rising door-lift within boarding window -> SAFE (no FP)
+        layout_btn_lift = """
+carve((-512, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -64, 128, 64), 0, 512, 'blue', sym=False)
+carve((128, -128, 512, 128), 256, 512, 'red', sym=False)
+player_start(-448, 0, 0)
+button((-40, 120, -8, 128), 32, 64, angle=90, target='lf', wait=-1, sym=False)
+door((0, -64, 128, 64), -248, 8, angle=-1, lip=8, wait=-1, targetname='lf', sym=False)
+trigger_changelevel((400, -64, 480, 64), 256, 356, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(layout_btn_lift), quiet=True, mode='sp')['sp_problems'], [])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -4947,6 +5271,335 @@ class TestVprofileSpVerification(unittest.TestCase):
             chk_fnl = vprofile.profile(str(p_fnl), mode='sp', map_json=False)['_check']
             self.assertEqual(chk_fnl['sp_problems'], [])
             self.assertTrue(any('dmg=10' in n and 'non-lethal' in n for n in chk_fnl['sp_notes']), chk_fnl['sp_notes'])
+
+    def test_bsp_sp_multi_key_wrong_order_stranding_search(self):
+        def _closet_walls(cx):
+            return [
+                (cx - 64.0, 352.0, 0.0, cx - 32.0, 512.0, 256.0),
+                (cx + 96.0, 352.0, 0.0, cx + 128.0, 512.0, 256.0),
+                (cx - 32.0, 352.0, 0.0, cx, 384.0, 256.0),
+                (cx + 64.0, 352.0, 0.0, cx + 96.0, 384.0, 256.0),
+                (cx, 352.0, 128.0, cx + 64.0, 384.0, 256.0),
+            ]
+        exit_wall = [
+            (736.0, 0.0, 0.0, 768.0, 128.0, 256.0),
+            (736.0, 256.0, 0.0, 768.0, 512.0, 256.0),
+            (736.0, 128.0, 128.0, 768.0, 256.0, 256.0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) 2 silver keys, 2 silver doors (n_groups == n_rkeys == 2):
+            #    K1 in start room, K2 + exit behind Door A, optional Door B in start room -> wrong-order softlock
+            p_2k2d = pathlib.Path(tmp) / 'multi_key_2k2d.bsp'
+            _write_synthetic_sp_bsp(
+                p_2k2d,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=_closet_walls(300.0) + exit_wall,
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 352.0, 0.0, 364.0, 384.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(736.0, 128.0, 0.0, 768.0, 256.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 128.0, 0.0, 960.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 24'},
+                    {'classname': 'item_key1', 'origin': '200 192 32'},
+                    {'classname': 'item_key1', 'origin': '816 192 32'},
+                ],
+            )
+            probs = vprofile.profile(str(p_2k2d), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('wrong-order silver-key stranding' in pr for pr in probs), probs)
+
+            # 2) Gold key variant -> wrong-order gold-key stranding
+            p_gold = pathlib.Path(tmp) / 'multi_key_gold.bsp'
+            _write_synthetic_sp_bsp(
+                p_gold,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=_closet_walls(300.0) + exit_wall,
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 352.0, 0.0, 364.0, 384.0, 128.0),
+                         keys={'spawnflags': '8', 'angle': '-1'}),
+                    dict(classname='func_door', box=(736.0, 128.0, 0.0, 768.0, 256.0, 128.0),
+                         keys={'spawnflags': '8', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 128.0, 0.0, 960.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 24'},
+                    {'classname': 'item_key2', 'origin': '200 192 32'},
+                    {'classname': 'item_key2', 'origin': '816 192 32'},
+                ],
+            )
+            probs_g = vprofile.profile(str(p_gold), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('wrong-order gold-key stranding' in pr for pr in probs_g), probs_g)
+
+            # 3) Cross-branch 2k2d: Door A (closet) -> K2 + gate trigger; Door B -> gate -> exit
+            p_xb = pathlib.Path(tmp) / 'multi_key_xbranch.bsp'
+            _write_synthetic_sp_bsp(
+                p_xb,
+                room=(0.0, 0.0, 0.0, 1280.0, 512.0, 256.0),
+                world_boxes=_closet_walls(300.0) + exit_wall + [
+                    (960.0, 0.0, 0.0, 992.0, 128.0, 256.0),
+                    (960.0, 256.0, 0.0, 992.0, 512.0, 256.0),
+                    (960.0, 128.0, 128.0, 992.0, 256.0, 256.0),
+                ],
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 352.0, 0.0, 364.0, 384.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_once', box=(300.0, 420.0, 0.0, 364.0, 480.0, 128.0),
+                         keys={'target': 'exit_gate'}),
+                    dict(classname='func_door', box=(736.0, 128.0, 0.0, 768.0, 256.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(960.0, 128.0, 0.0, 992.0, 256.0, 128.0),
+                         keys={'targetname': 'exit_gate', 'wait': '-1', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(1088.0, 128.0, 0.0, 1184.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 24'},
+                    {'classname': 'item_key1', 'origin': '200 192 32'},
+                    {'classname': 'item_key1', 'origin': '332 450 32'},
+                ],
+            )
+            probs_xb = vprofile.profile(str(p_xb), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('wrong-order silver-key stranding' in pr for pr in probs_xb), probs_xb)
+
+            # 4) Cross-color interaction: Gold door holds backup silver key -> SAFE; holds gold key -> SOFTLOCK
+            p_xok = pathlib.Path(tmp) / 'multi_key_cross_ok.bsp'
+            _write_synthetic_sp_bsp(
+                p_xok,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=_closet_walls(200.0) + _closet_walls(500.0) + exit_wall,
+                submodels=[
+                    dict(classname='func_door', box=(200.0, 352.0, 0.0, 264.0, 384.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(500.0, 352.0, 0.0, 564.0, 384.0, 128.0),
+                         keys={'spawnflags': '8', 'angle': '-1'}),
+                    dict(classname='func_door', box=(736.0, 128.0, 0.0, 768.0, 256.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 128.0, 0.0, 960.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 24'},
+                    {'classname': 'item_key1', 'origin': '200 192 32'},
+                    {'classname': 'item_key2', 'origin': '320 192 32'},
+                    {'classname': 'item_key1', 'origin': '532 448 32'},
+                ],
+            )
+            self.assertEqual(vprofile.profile(str(p_xok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            p_xbad = pathlib.Path(tmp) / 'multi_key_cross_bad.bsp'
+            _write_synthetic_sp_bsp(
+                p_xbad,
+                room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                world_boxes=_closet_walls(200.0) + _closet_walls(500.0) + exit_wall,
+                submodels=[
+                    dict(classname='func_door', box=(200.0, 352.0, 0.0, 264.0, 384.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(500.0, 352.0, 0.0, 564.0, 384.0, 128.0),
+                         keys={'spawnflags': '8', 'angle': '-1'}),
+                    dict(classname='func_door', box=(736.0, 128.0, 0.0, 768.0, 256.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(864.0, 128.0, 0.0, 960.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 24'},
+                    {'classname': 'item_key1', 'origin': '200 192 32'},
+                    {'classname': 'item_key2', 'origin': '320 192 32'},
+                    {'classname': 'item_key2', 'origin': '532 448 32'},
+                    {'classname': 'item_key1', 'origin': '816 192 32'},
+                ],
+            )
+            probs_xbad = vprofile.profile(str(p_xbad), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('wrong-order silver-key stranding' in pr for pr in probs_xbad), probs_xbad)
+
+            # 5) Positive controls: both keys in start room -> SAFE; optional closet refunds key -> SAFE
+            for nm, k2_orig in (('both_start', '320 192 32'), ('refund', '332 448 32')):
+                p_ok = pathlib.Path(tmp) / f'multi_key_{nm}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_ok,
+                    room=(0.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+                    world_boxes=_closet_walls(300.0) + exit_wall,
+                    submodels=[
+                        dict(classname='func_door', box=(300.0, 352.0, 0.0, 364.0, 384.0, 128.0),
+                             keys={'spawnflags': '16', 'angle': '-1'}),
+                        dict(classname='func_door', box=(736.0, 128.0, 0.0, 768.0, 256.0, 128.0),
+                             keys={'spawnflags': '16', 'angle': '-1'}),
+                        dict(classname='trigger_changelevel', box=(864.0, 128.0, 0.0, 960.0, 256.0, 128.0),
+                             keys={'map': 'e1m2'}),
+                    ],
+                    point_ents=[
+                        {'classname': 'info_player_start', 'origin': '96 192 24'},
+                        {'classname': 'item_key1', 'origin': '200 192 32'},
+                        {'classname': 'item_key1', 'origin': k2_orig},
+                    ],
+                )
+                self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [], nm)
+
+    def test_bsp_sp_return_trip_stranding_after_one_way_bridge_removal(self):
+        # Start side x=0..300 (z=256), chasm x=300..700 (z=0), far side x=700..1024 (z=256).
+        # Exit room behind locked door at y=384..512 on start side (x=0..192, z=256).
+        hub_boxes = [
+            (0.0, 0.0, 0.0, 300.0, 512.0, 256.0),
+            (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+            # Exit alcove walls on start side (door opening x=64..160 at y=352..384)
+            (0.0, 352.0, 256.0, 64.0, 384.0, 512.0),
+            (160.0, 352.0, 256.0, 300.0, 384.0, 512.0),
+            (64.0, 352.0, 384.0, 160.0, 384.0, 512.0),
+            (192.0, 384.0, 256.0, 224.0, 512.0, 512.0),
+        ]
+        br_perm = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                       keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+        sil_door = dict(classname='func_door', box=(64.0, 352.0, 256.0, 160.0, 384.0, 384.0),
+                        keys={'spawnflags': '16', 'angle': '-1'})
+        gate_door = dict(classname='func_door', box=(64.0, 352.0, 256.0, 160.0, 384.0, 384.0),
+                         keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'})
+        ex_trig = dict(classname='trigger_changelevel', box=(64.0, 416.0, 256.0, 160.0, 480.0, 360.0),
+                       keys={'map': 'e1m2'})
+        st_ent = {'classname': 'info_player_start', 'origin': '96 192 280'}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Far-side full-width killtarget before silver key, exit on start side -> return-trip softlock
+            p_kill = pathlib.Path(tmp) / 'ret_kill.bsp'
+            _write_synthetic_sp_bsp(
+                p_kill, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0), world_boxes=hub_boxes,
+                submodels=[
+                    br_perm, sil_door, ex_trig,
+                    dict(classname='trigger_once', box=(760.0, 0.0, 256.0, 800.0, 512.0, 360.0),
+                         keys={'killtarget': 'br'}),
+                ],
+                point_ents=[st_ent, {'classname': 'item_key1', 'origin': '900 256 288'}],
+            )
+            probs_k = vprofile.profile(str(p_kill), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('return-trip stranding' in pr for pr in probs_k), probs_k)
+
+            # 2) Far-side full-width wait<0 target='br' before gate trigger -> return-trip softlock
+            p_tgt = pathlib.Path(tmp) / 'ret_tgt.bsp'
+            _write_synthetic_sp_bsp(
+                p_tgt, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0), world_boxes=hub_boxes,
+                submodels=[
+                    br_perm, gate_door, ex_trig,
+                    dict(classname='trigger_once', box=(760.0, 0.0, 256.0, 800.0, 512.0, 360.0),
+                         keys={'target': 'br'}),
+                    dict(classname='trigger_once', box=(880.0, 192.0, 256.0, 940.0, 320.0, 360.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=[st_ent],
+            )
+            probs_t = vprofile.profile(str(p_tgt), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('return-trip stranding' in pr for pr in probs_t), probs_t)
+
+            # 3) Far-side gate button triggers relay firing gate + killtarget='br' -> return-trip softlock
+            p_rel = pathlib.Path(tmp) / 'ret_rel.bsp'
+            _write_synthetic_sp_bsp(
+                p_rel, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0), world_boxes=hub_boxes,
+                submodels=[
+                    br_perm, gate_door, ex_trig,
+                    dict(classname='func_button', box=(1008.0, 224.0, 288.0, 1024.0, 288.0, 336.0),
+                         keys={'target': 'r_both', 'wait': '-1', 'angle': '0'}),
+                ],
+                point_ents=[
+                    st_ent,
+                    {'classname': 'trigger_relay', 'origin': '900 200 320', 'targetname': 'r_both', 'target': 'gate'},
+                    {'classname': 'trigger_relay', 'origin': '900 240 320', 'targetname': 'r_both', 'killtarget': 'br'},
+                ],
+            )
+            probs_r = vprofile.profile(str(p_rel), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('return-trip stranding' in pr for pr in probs_r), probs_r)
+
+            # 4) On-bridge kill trigger near far end (jumpable onto far side, cannot return) -> return-trip softlock
+            p_jmp = pathlib.Path(tmp) / 'ret_jump.bsp'
+            _write_synthetic_sp_bsp(
+                p_jmp, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0), world_boxes=hub_boxes,
+                submodels=[
+                    br_perm, sil_door, ex_trig,
+                    dict(classname='trigger_once', box=(600.0, 0.0, 256.0, 640.0, 512.0, 360.0),
+                         keys={'killtarget': 'br'}),
+                ],
+                point_ents=[st_ent, {'classname': 'item_key1', 'origin': '900 256 288'}],
+            )
+            probs_j = vprofile.profile(str(p_jmp), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('return-trip stranding' in pr for pr in probs_j), probs_j)
+
+            # 5) Positive controls:
+            #    a) Return teleporter from far side back to start side -> SAFE
+            p_tele = pathlib.Path(tmp) / 'ret_tele_ok.bsp'
+            _write_synthetic_sp_bsp(
+                p_tele, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0), world_boxes=hub_boxes,
+                submodels=[
+                    br_perm, sil_door, ex_trig,
+                    dict(classname='trigger_once', box=(760.0, 0.0, 256.0, 800.0, 512.0, 360.0),
+                         keys={'killtarget': 'br'}),
+                    dict(classname='trigger_teleport', box=(940.0, 192.0, 256.0, 1004.0, 320.0, 360.0),
+                         keys={'target': 'ret_dst'}),
+                ],
+                point_ents=[
+                    st_ent,
+                    {'classname': 'item_key1', 'origin': '880 256 288'},
+                    {'classname': 'info_teleport_destination', 'origin': '200 192 280', 'targetname': 'ret_dst'},
+                ],
+            )
+            self.assertEqual(vprofile.profile(str(p_tele), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            #    b) Timed bridge (wait=3) -> SAFE
+            br_timed = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                            keys={'targetname': 'br', 'wait': '3', 'angle': '180'})
+            p_timed = pathlib.Path(tmp) / 'ret_timed_ok.bsp'
+            _write_synthetic_sp_bsp(
+                p_timed, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0), world_boxes=hub_boxes,
+                submodels=[
+                    br_timed, gate_door, ex_trig,
+                    dict(classname='trigger_once', box=(760.0, 0.0, 256.0, 800.0, 512.0, 360.0),
+                         keys={'target': 'br'}),
+                    dict(classname='trigger_once', box=(880.0, 192.0, 256.0, 940.0, 320.0, 360.0),
+                         keys={'target': 'gate'}),
+                ],
+                point_ents=[st_ent],
+            )
+            self.assertEqual(vprofile.profile(str(p_timed), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            #    c) Avoidable half-width killtarget on far side -> SAFE
+            p_half = pathlib.Path(tmp) / 'ret_half_ok.bsp'
+            _write_synthetic_sp_bsp(
+                p_half, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0), world_boxes=hub_boxes,
+                submodels=[
+                    br_perm, sil_door, ex_trig,
+                    dict(classname='trigger_once', box=(760.0, 0.0, 256.0, 800.0, 128.0, 360.0),
+                         keys={'killtarget': 'br'}),
+                ],
+                point_ents=[st_ent, {'classname': 'item_key1', 'origin': '900 256 288'}],
+            )
+            self.assertEqual(vprofile.profile(str(p_half), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 6) Combined CDEFG-119 + CDEFG-121: start side has K1 + required exit door + optional closet,
+            #    while K2 is on far side past killtarget='br' (no return path) -> wrong-order stranding!
+            p_comb = pathlib.Path(tmp) / 'ret_plus_multikey.bsp'
+            _write_synthetic_sp_bsp(
+                p_comb, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0),
+                world_boxes=hub_boxes + [
+                    (0.0, 128.0, 256.0, 64.0, 160.0, 512.0),
+                    (160.0, 128.0, 256.0, 224.0, 160.0, 512.0),
+                    (64.0, 128.0, 384.0, 160.0, 160.0, 512.0),
+                    (192.0, 0.0, 256.0, 224.0, 128.0, 512.0),
+                ],
+                submodels=[
+                    br_perm, sil_door, ex_trig,
+                    dict(classname='func_door', box=(64.0, 128.0, 256.0, 160.0, 160.0, 384.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_once', box=(760.0, 0.0, 256.0, 800.0, 512.0, 360.0),
+                         keys={'killtarget': 'br'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 256 280'},
+                    {'classname': 'item_key1', 'origin': '240 256 288'},
+                    {'classname': 'item_key1', 'origin': '900 256 288'},
+                ],
+            )
+            probs_c = vprofile.profile(str(p_comb), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('wrong-order silver-key stranding' in pr for pr in probs_c), probs_c)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
