@@ -149,6 +149,34 @@ MONSTER_SPECS = {
 }
 SP_SKILL_BITS = (('easy', 256), ('normal', 512), ('hard', 1024))
 SP_NO_USE_CLASSES = frozenset({'trigger_hurt', 'trigger_changelevel', 'trigger_setskill'})
+SP_TRIGGER_HURT_DEFAULT_DMG = 5.0   # vanilla QuakeC triggers.qc: if (!self.dmg) self.dmg = 5
+SP_TRIGGER_HURT_LETHAL_DMG = 100.0  # lethal on one touch for an unarmored 100 HP Quake 1 player
+SP_TRIGGER_HURT_Z_PAD = 2.0         # Quake SV_LinkEdict expands player & trigger absbox by 1u each on Z
+
+
+def _parse_trigger_hurt_dmg(val):
+    """Parse trigger_hurt `dmg` matching vanilla QuakeC triggers.qc (`if (!self.dmg) self.dmg = 5`)."""
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return SP_TRIGGER_HURT_DEFAULT_DMG
+    try:
+        d = float(val)
+    except (TypeError, ValueError):
+        return SP_TRIGGER_HURT_DEFAULT_DMG
+    if not math.isfinite(d) or d == 0.0:
+        return SP_TRIGGER_HURT_DEFAULT_DMG
+    return d
+
+
+def _hull_swept_hits_hurt(x, y, z_floor_lo, z_floor_hi, hurt_boxes):
+    """Return matching `dmg` (or None) if hull-1 swept vertically over floor-z [z_floor_lo, z_floor_hi]
+    touches any `(box, dmg)` trigger_hurt AABB (including Quake's +/-2u vertical SV_LinkEdict touch margin)."""
+    zpad = SP_TRIGGER_HURT_Z_PAD + 1e-3
+    for hbox, hdmg in hurt_boxes:
+        if (hbox[0] + 1e-3 < x + 16.0 and x - 16.0 < hbox[3] - 1e-3
+                and hbox[1] + 1e-3 < y + 16.0 and y - 16.0 < hbox[4] - 1e-3
+                and hbox[2] - zpad < z_floor_hi + 56.0 and z_floor_lo < hbox[5] + zpad):
+            return hdmg
+    return None
 
 
 def _seg_aabb_intersects(p0, p1, bmin, bmax):
@@ -1700,13 +1728,15 @@ def _resolve_bsp_spawn_drop(
     door_node_owners=None,
     init_door_boxes=(),
     init_only=True,
+    lethal_hurt_boxes=(),
 ):
     """Resolve an SP spawn at entity origin (x_, y_, z_) to a walkable floor node.
 
     Standing spawns (within 16u of floor) use the fast path after rejecting spawns deeply
-    clipped inside solid/doors or lava/slime. Elevated mid-air spawns trace straight down in
-    hull-1 through unobstructed air to the first static floor or initial func_door top,
-    rejecting void/clipped/lava/slime drops without tunneling through solid slabs.
+    clipped inside solid/doors, lava/slime, or lethal trigger_hurt volumes. Elevated mid-air
+    spawns trace straight down in hull-1 through unobstructed air to the first static floor or
+    initial func_door top, rejecting void/clipped/lava/slime/lethal trigger_hurt drops without
+    tunneling through solid slabs.
     """
     def _is_blocked_at(zt):
         if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, zt):
@@ -1735,6 +1765,10 @@ def _resolve_bsp_spawn_drop(
                 return None, dict(kind='clipped', drop=0.0, landing_z=None, in_water=False)
             if _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_clear - 20.0) in (-4, -5):
                 return None, dict(kind='hazard', drop=0.0, landing_z=None, in_water=False)
+            if lethal_hurt_boxes:
+                hdmg_ = _hull_swept_hits_hurt(x_, y_, min(z_clear - 24.0, nf), z_clear - 24.0, lethal_hurt_boxes)
+                if hdmg_ is not None:
+                    return None, dict(kind='hurt', drop=0.0, landing_z=None, in_water=False, dmg=hdmg_)
             return n_near, dict(kind='floor', drop=max(0.0, drop_near), landing_z=nf, in_water=False)
 
     # Elevated spawn: spawn origin (or SV_CheckStuck-lifted origin) must be in clear hull-1 air
@@ -1744,6 +1778,10 @@ def _resolve_bsp_spawn_drop(
     c_feet = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_clear - 20.0)
     if c_orig in (-4, -5) or c_feet in (-4, -5):
         return None, dict(kind='hazard', drop=0.0, landing_z=None, in_water=False)
+    if lethal_hurt_boxes:
+        hdmg_s = _hull_swept_hits_hurt(x_, y_, z_clear - 24.0, z_clear - 24.0, lethal_hurt_boxes)
+        if hdmg_s is not None:
+            return None, dict(kind='hurt', drop=0.0, landing_z=None, in_water=False, dmg=hdmg_s)
 
     z_door_top = None
     if init_only and init_door_boxes:
@@ -1786,6 +1824,10 @@ def _resolve_bsp_spawn_drop(
         z_cur -= 4.0
 
     if not hit_solid:
+        if lethal_hurt_boxes:
+            hdmg_v = _hull_swept_hits_hurt(x_, y_, z_min - 24.0, z_clear - 24.0, lethal_hurt_boxes)
+            if hdmg_v is not None:
+                return None, dict(kind='hurt', drop=max(0.0, (z_ - 24.0) - (z_min - 24.0)), landing_z=None, in_water=False, dmg=hdmg_v)
         return None, dict(kind='void', drop=0.0, landing_z=None, in_water=False)
 
     z_land_floor = z_land_origin - 24.0
@@ -1798,6 +1840,16 @@ def _resolve_bsp_spawn_drop(
             landing_z=z_land_floor,
             in_water=False,
         )
+    if lethal_hurt_boxes:
+        hdmg_d = _hull_swept_hits_hurt(x_, y_, z_land_floor, z_clear - 24.0, lethal_hurt_boxes)
+        if hdmg_d is not None:
+            return None, dict(
+                kind='hurt',
+                drop=max(0.0, (z_ - 24.0) - z_land_floor),
+                landing_z=z_land_floor,
+                in_water=False,
+                dmg=hdmg_d,
+            )
     # Quake 1 client.qc only cancels fall damage when water is present at landing (not mid-air above)
     in_water = (lc_f4 == -3 or lc_f24 == -3)
 
@@ -4473,7 +4525,37 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
         m0_sp = B.models[0]
 
-        def _sp_resolve_spawn(x_, y_, z_, *, init_only=True):
+        # Parse trigger_hurt submodels before resolving SP spawns and teleporter destinations
+        # (dmg defaults to 5 per vanilla QuakeC triggers.qc; dmg >= 100 is single-touch lethal;
+        # DM-only trigger_hurt with 256|512|1024 all set never spawns in SP).
+        hurt_defs = []  # (eidx, box, dmg, tname, sf, lethal)
+        for heidx_, he_ in enumerate(B.ents):
+            if he_.get('classname', '') != 'trigger_hurt':
+                continue
+            hbox_ = _bsp_submodel_box(he_)
+            if hbox_ is None:
+                continue
+            hsf_ = int(float(he_.get('spawnflags', 0) or 0))
+            if (hsf_ & 1792) == 1792:
+                continue
+            hdmg_ = _parse_trigger_hurt_dmg(he_.get('dmg'))
+            if hdmg_ <= 0.0:
+                continue
+            htn_ = (he_.get('targetname') or '').strip()
+            hurt_defs.append((heidx_, hbox_, hdmg_, htn_, hsf_, hdmg_ >= SP_TRIGGER_HURT_LETHAL_DMG))
+
+        sp_uncond_spawn_hurts = [
+            (hb_, hdmg_) for _he, hb_, hdmg_, _htn, hsf_, hleth_ in hurt_defs
+            if hleth_ and (hsf_ & 1792) == 0
+        ]
+        sp_uncond_tele_hurts = [
+            (hb_, hdmg_) for _he, hb_, hdmg_, htn_, hsf_, hleth_ in hurt_defs
+            if hleth_ and not htn_ and (hsf_ & 1792) == 0
+        ]
+
+        def _sp_resolve_spawn(x_, y_, z_, *, init_only=True, lethal_hurt_boxes=None):
+            if lethal_hurt_boxes is None:
+                lethal_hurt_boxes = sp_uncond_spawn_hurts
             return _resolve_bsp_spawn_drop(
                 x_, y_, z_,
                 roots=roots, B=B, root0=root0, m0=m0_sp, x0=x0, y0=y0,
@@ -4482,6 +4564,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 door_node_owners=door_node_owners,
                 init_door_boxes=init_door_boxes,
                 init_only=init_only,
+                lethal_hurt_boxes=lethal_hurt_boxes,
             )
 
         def _sp_spawn_fail_msg(label, orig, info):
@@ -4491,6 +4574,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 return f'{label} at {pt_str} is not standing on walkable floor (clipped inside solid/void)'
             if kind == 'hazard':
                 return f'{label} at {pt_str} is not standing on walkable floor (in/drops into lava/slime)'
+            if kind == 'hurt':
+                dmg_s = f', dmg={info["dmg"]:g}' if info.get('dmg') is not None else ''
+                return f'{label} at {pt_str} is not standing on walkable floor (in/drops into lethal trigger_hurt{dmg_s})'
             if kind == 'void':
                 return f'{label} at {pt_str} is not standing on walkable floor (drops into void)'
             return f'{label} at {pt_str} is not standing on walkable floor'
@@ -4519,14 +4605,15 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
         # Resolve info_player_start / info_player_coop / info_player_start2 against static + initial
         # door-top floors, supporting unobstructed vertical drops (e.g. e1m8 low-gravity / water drops)
-        # while still rejecting clipped, void, or lava/slime spawns.
+        # while still rejecting clipped, void, lava/slime, or lethal trigger_hurt spawns.
         chk['spawns_off_floor'] = []
+        spn = []
         for e_sp in spawn_ents:
             o_sp = origin(e_sp)
             n_sp, _info_sp = _sp_resolve_spawn(o_sp[0], o_sp[1], o_sp[2], init_only=True)
             if n_sp is None:
                 chk['spawns_off_floor'].append(tuple(int(v) for v in o_sp))
-            elif n_sp < N_static and n_sp not in spn:
+            elif n_sp < N_static:
                 spn.append(n_sp)
 
         def _spawn_drop_seg(orig, info):
@@ -4689,7 +4776,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     dq_t.append(v_)
             return seen_
 
-        def _bsp_trigger_fall_nodes(box_, reach_mask, cur_graph_, closed_raw=(), plat_rides=(), allow_open_pit=False):
+        def _bsp_trigger_fall_nodes(box_, reach_mask, cur_graph_, closed_raw=(), plat_rides=(), allow_open_pit=False, hurt_boxes=()):
             """Return reachable node indices from which stepping/jumping/falling/riding touches a mid-air trigger."""
             bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
             pmin = (bx0_ - 16.0, by0_ - 16.0, bz0_ - 56.0)
@@ -4707,7 +4794,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     z_up = min(bz0_ - 31.5, uz_ + 24.0 + sp_jump_h)
                     if (z_up >= uz_ + 24.0
                             and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uz_ + 24.5, ux_, uy_, z_up)):
-                        if not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 24.5), (ux_, uy_, z_up), b0, b1) for b0, b1 in closed_raw)):
+                        if (not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 24.5), (ux_, uy_, z_up), b0, b1) for b0, b1 in closed_raw))
+                                and not (hurt_boxes and any(_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, z_up - 24.0), b0, b1) for b0, b1 in hurt_boxes))):
                             hits.append(u_)
                             continue
                 # Swept drop / gap / upward lift edge from u_ passing through trigger box
@@ -4744,10 +4832,13 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     dist_h = math.hypot(tx_ - ux_, ty_ - uy_)
                     z_start = uz_ + 24.5
                     z_enter = min(z_start, bz1_ + 23.5)
+                    z_enter_f = min(uz_, float(bz1_) - 1.0)
                     if not sp_custom_g:
                         if dist_h <= sp_max_gap:
                             if (not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, z_start), (tx_, ty_, z_start), b0, b1) for b0, b1 in closed_raw)
                                                      or any(_seg_aabb_intersects((tx_, ty_, z_start), (tx_, ty_, z_enter), b0, b1) for b0, b1 in closed_raw)))
+                                    and not (hurt_boxes and (any(_seg_aabb_intersects((ux_, uy_, uz_), (tx_, ty_, uz_), b0, b1) for b0, b1 in hurt_boxes)
+                                                             or any(_seg_aabb_intersects((tx_, ty_, uz_), (tx_, ty_, z_enter_f), b0, b1) for b0, b1 in hurt_boxes)))
                                     and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_start, tx_, ty_, z_start)
                                     and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, z_start, tx_, ty_, z_enter)):
                                 hits.append(u_)
@@ -4772,6 +4863,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             if dist_h < 1e-6:
                                 z_ent_c = lf_ent + 24.5
                                 if (not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, z_start), (ux_, uy_, z_ent_c), b0, b1) for b0, b1 in closed_raw))
+                                        and not (hurt_boxes and any(_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, lf_ent), b0, b1) for b0, b1 in hurt_boxes))
                                         and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_start, ux_, uy_, z_ent_c)):
                                     arc_hit = True
                             else:
@@ -4780,20 +4872,22 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                     roots, B.cplane, B.cchild, B.pn, B.pd,
                                     ux_, uy_, uz_, tx_, ty_, lf_ent, sp_gravity, hr_u, nseg_p,
                                 ):
-                                    if not closed_raw:
+                                    if not closed_raw and not hurt_boxes:
                                         arc_hit = True
                                     else:
-                                        qx0_, qy0_, qz0_ = ux_, uy_, z_start
+                                        qx0_, qy0_, qz0_, qf0_ = ux_, uy_, z_start, uz_
                                         clr_d = True
                                         for seg_ in range(1, nseg_p + 1):
                                             u_s = seg_ / nseg_p
                                             qx1_ = ux_ + (tx_ - ux_) * u_s
                                             qy1_ = uy_ + (ty_ - uy_) * u_s
-                                            qz1_ = (lf_ent if seg_ == nseg_p else _jump_arc_z(uz_, lf_ent, u_s, g=sp_gravity, h_ceil=hr_u)) + 24.5
-                                            if any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw):
+                                            qf1_ = lf_ent if seg_ == nseg_p else _jump_arc_z(uz_, lf_ent, u_s, g=sp_gravity, h_ceil=hr_u)
+                                            qz1_ = qf1_ + 24.5
+                                            if ((closed_raw and any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw))
+                                                    or (hurt_boxes and any(_seg_aabb_intersects((qx0_, qy0_, qf0_), (qx1_, qy1_, qf1_), b0, b1) for b0, b1 in hurt_boxes))):
                                                 clr_d = False
                                                 break
-                                            qx0_, qy0_, qz0_ = qx1_, qy1_, qz1_
+                                            qx0_, qy0_, qz0_, qf0_ = qx1_, qy1_, qz1_, qf1_
                                         arc_hit = clr_d
                                 if not arc_hit and dz_pit < -1e-6:
                                     # Walk-off drop (no jump, v0_z=0) into a strictly lower pit trigger
@@ -4802,7 +4896,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                     if dist_h <= walk_lim:
                                         d_edge = min(16.0, dist_h)
                                         rem_h = dist_h - d_edge
-                                        qx0_, qy0_, qz0_ = ux_, uy_, z_start
+                                        qx0_, qy0_, qz0_, qf0_ = ux_, uy_, z_start, uz_
                                         clr_w = True
                                         for seg_ in range(1, nseg_p + 1):
                                             u_s = seg_ / nseg_p
@@ -4818,10 +4912,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                                 zf1_ = uz_ + dz_pit * u_d * u_d
                                             qz1_ = zf1_ + 24.5
                                             if ((closed_raw and any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw))
+                                                    or (hurt_boxes and any(_seg_aabb_intersects((qx0_, qy0_, qf0_), (qx1_, qy1_, zf1_), b0, b1) for b0, b1 in hurt_boxes))
                                                     or not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, qx0_, qy0_, qz0_, qx1_, qy1_, qz1_)):
                                                 clr_w = False
                                                 break
-                                            qx0_, qy0_, qz0_ = qx1_, qy1_, qz1_
+                                            qx0_, qy0_, qz0_, qf0_ = qx1_, qy1_, qz1_, zf1_
                                         arc_hit = clr_w
                             if arc_hit:
                                 hits.append(u_)
@@ -4838,7 +4933,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 z_hit_ = max(pz_lo, min(pz_hi, bz0_))
                 for rx_, ry_ in ps_.get('clear_cols', ()):
                     if pmin[0] < rx_ < pmax[0] and pmin[1] < ry_ < pmax[1]:
-                        if not (closed_raw and any(_seg_aabb_intersects((rx_, ry_, pz_lo + 24.5), (rx_, ry_, z_hit_ + 24.5), b0, b1) for b0, b1 in closed_raw)):
+                        if (not (closed_raw and any(_seg_aabb_intersects((rx_, ry_, pz_lo + 24.5), (rx_, ry_, z_hit_ + 24.5), b0, b1) for b0, b1 in closed_raw))
+                                and not (hurt_boxes and any(_seg_aabb_intersects((rx_, ry_, pz_lo), (rx_, ry_, z_hit_), b0, b1) for b0, b1 in hurt_boxes))):
                             hits.extend(r_sn)
                             break
             return hits
@@ -4937,6 +5033,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         wired_monsters = []
         monster_teles = []  # (tname, sf, box, dst_node, (ox, oy, oz), tcells)
         triggered_plats = [ps for ps in G['plat_specs'] if ps.get('triggered')]
+        untriggered_plats = [
+            ps for ps in G['plat_specs']
+            if not ps.get('blocked') and not ps.get('triggered') and ps.get('clear_cols')
+        ]
         gated_teles = []
         tele_defs = []    # (eidx, tname, sf, box, tcells_sorted, dn_t, dest_drop_t)
         rejected_teles = []  # (eidx, target, tname, sf, box, tcells_sorted, dest_orig, fail_kind)
@@ -4949,7 +5049,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
         def _sp_resolve_tele_dest(to_, dcls_t_):
             """Resolve an SP teleporter destination (preserving +27u QuakeC offset), falling back to
-            unobstructed vertical drop-to-floor resolution while rejecting clipped/hazard/void targets.
+            unobstructed vertical drop-to-floor resolution while rejecting clipped/hazard/hurt/void targets.
             Returns (dest_node_or_None, drop_seg_or_None, fail_kind_or_None)."""
             z_eff_ = float(to_[2]) + (27.0 if dcls_t_ == 'info_teleport_destination' else 0.0)
             n_near_ = _sp_node_near(to_[0], to_[1], z_eff_, init_only=False)
@@ -4964,8 +5064,18 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     return None, None, 'clipped'
                 if _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, to_[0], to_[1], z_clr_ - 20.0) in (-4, -5):
                     return None, None, 'hazard'
+                if (sp_uncond_tele_hurts
+                        and _hull_swept_hits_hurt(
+                            to_[0], to_[1],
+                            min(z_clr_ - 24.0, float(node_xyz[n_near_][2])),
+                            z_clr_ - 24.0,
+                            sp_uncond_tele_hurts,
+                        ) is not None):
+                    return None, None, 'hurt'
                 return n_near_, None, None
-            dn_, tinfo_ = _sp_resolve_spawn(to_[0], to_[1], z_eff_, init_only=True)
+            dn_, tinfo_ = _sp_resolve_spawn(
+                to_[0], to_[1], z_eff_, init_only=True, lethal_hurt_boxes=sp_uncond_tele_hurts,
+            )
             if dn_ is None:
                 return None, None, (tinfo_.get('kind') or 'off_floor')
             return dn_, _spawn_drop_seg((to_[0], to_[1], z_eff_), tinfo_), None
@@ -5071,7 +5181,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     tcells_t = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.01, pad_z_hi=0.01)
                     tcells_sorted = sorted(tcells_t)
                     shaft_teles.append((eidx, tn, sf, box, dn_t, dest_drop_t))
-                    tele_defs.append((eidx, tn, sf, box, tcells_sorted, dn_t, dest_drop_t, (float(to[0]), float(to[1]))))
+                    tele_defs.append((eidx, tn, sf, box, tcells_sorted, dn_t, dest_drop_t, (float(to[0]), float(to[1]), float(to[2])), tg))
                     if dn_t is None:
                         rejected_teles.append((eidx, tg, tn, sf, box, tcells_sorted, (float(to[0]), float(to[1]), float(to[2])), fail_kind_t))
                     if (sf & 1) == 0:  # not PLAYER_ONLY: monsters can teleport in from closets
@@ -5105,7 +5215,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                    + [x[4] for x in episode_gate_defs] + [x[3] for x in boss_gate_defs]
                    + [x[1] for x in gated_teles] + [x[9] for x in brush_triggers]
                    + [x[4] for x in relay_triggers] + [x[5] for x in counter_triggers]
-                   + [x[2] for x in exit_triggers])
+                   + [x[2] for x in exit_triggers] + [x[4] for x in hurt_defs])
             return any((sf & 1792) != 0 for sf in sfs)
 
         _long_sp_edges = []
@@ -5189,7 +5299,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             _box_blk_cache[key] = res_b
             return res_b
 
-        def _build_sp_graph(closed_boxes, fired_targets, active_plats, active_gteles, active_door_nodes=None, active_lift_adj=None, cut_jump_adj=None, tele_redirects=None):
+        def _build_sp_graph(closed_boxes, fired_targets, active_plats, active_gteles, active_door_nodes=None, active_lift_adj=None, cut_jump_adj=None, tele_redirects=None, hurt_boxes=(), blocked_tele_pairs=None):
             closed_nodes = set()
             closed_edges = set()
             if active_door_nodes is None:
@@ -5201,11 +5311,31 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 bn_, be_ = _box_blocked(bmin, bmax)
                 closed_nodes.update(bn_)
                 closed_edges.update(be_)
+            if blocked_tele_pairs:
+                closed_edges.update(blocked_tele_pairs)
+            if hurt_boxes and untriggered_plats:
+                for ps in untriggered_plats:
+                    zl_p, zt_p = float(ps['z_low']), float(ps['z_top'])
+                    if all(
+                        any(_seg_aabb_intersects((rx_p, ry_p, zl_p), (rx_p, ry_p, zt_p), b0, b1) for b0, b1 in hurt_boxes)
+                        for rx_p, ry_p in ps['clear_cols']
+                    ):
+                        for u_p in ps.get('src_nodes', ()):
+                            for v_p in ps.get('dst_nodes', ()):
+                                if u_p != v_p:
+                                    closed_edges.add((u_p, v_p))
             extra_adj = defaultdict(list)
             for ps in active_plats:
                 ptn = ps.get('targetname') or ''
                 if ptn and ptn not in fired_targets:
                     continue
+                if hurt_boxes and ps.get('clear_cols'):
+                    zl_p, zt_p = float(ps['z_low']), float(ps['z_top'])
+                    if all(
+                        any(_seg_aabb_intersects((rx_p, ry_p, zl_p), (rx_p, ry_p, zt_p), b0, b1) for b0, b1 in hurt_boxes)
+                        for rx_p, ry_p in ps['clear_cols']
+                    ):
+                        continue
                 for u, v, cost in (ps.get('gated_edges') or ()):
                     if u not in closed_nodes and v not in closed_nodes:
                         extra_adj[u].append((v, cost, 'plat'))
@@ -5238,7 +5368,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             if tele_redirects:
                 for (u_r, old_d), new_d in tele_redirects.items():
                     closed_edges.add((u_r, old_d))
-                    if u_r not in closed_nodes:
+                    if u_r not in closed_nodes and (not blocked_tele_pairs or (u_r, new_d) not in blocked_tele_pairs):
                         land_r = _tele_land(new_d)
                         if land_r is not None:
                             extra_adj[u_r].append((land_r, 0.0, 'tele'))
@@ -5247,13 +5377,16 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     land_ = _tele_land(dst_d)
                     if land_ is not None:
                         for u in src_d:
-                            if u not in closed_nodes and (not tele_redirects or (u, dst_d) not in tele_redirects):
+                            if (u not in closed_nodes
+                                    and (not tele_redirects or (u, dst_d) not in tele_redirects)
+                                    and (not blocked_tele_pairs or (u, dst_d) not in blocked_tele_pairs)):
                                 extra_adj[u].append((land_, 0.0, 'tele'))
             for tname, _tsf, src_g, dst_g in active_gteles:
+                dst_g_raw = dst_g
                 dst_g = _tele_land(dst_g) if tname in fired_targets else None
                 if dst_g is not None:
                     for u in src_g:
-                        if u not in closed_nodes:
+                        if u not in closed_nodes and (not blocked_tele_pairs or (u, dst_g_raw) not in blocked_tele_pairs):
                             extra_adj[u].append((dst_g, 0.0, 'tele'))
             if active_lift_adj:
                 for u_, vlist_ in active_lift_adj.items():
@@ -5344,6 +5477,22 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             base_start = sp_start_node if start_node is None else start_node
             base_drop = sp_start_drop if start_node is None else start_drop
             sim_start, eff_drops = _resolve_drop_shaft_tele(base_drop, base_start, active_on)
+            a_hurts = [h for h in hurt_defs if active_on(h[4])]
+            start_hurt_hit = None
+            if sim_start is not None:
+                # Reject starts hitting any active lethal trigger_hurt at t=0 (skill-specific
+                # hurts, or targetname-d hurts on a drop-shaft teleporter landing/drop; at t=0
+                # nothing has been killtargeted yet).
+                init_lethal_h = [(he_, hb_, hdmg_) for he_, hb_, hdmg_, _htn, _hsf, hleth_ in a_hurts if hleth_]
+                if init_lethal_h:
+                    sx_0, sy_0, sf_0 = node_xyz[sim_start]
+                    for he_, hb_, hdmg_ in init_lethal_h:
+                        if (_hull_swept_hits_hurt(sx_0, sy_0, sf_0, sf_0, [(hb_, hdmg_)]) is not None
+                                or (eff_drops and any(_drop_hits_box(ds_, hb_) for ds_ in eff_drops))):
+                            start_hurt_hit = (he_, hdmg_)
+                            sim_start = None
+                            eff_drops = []
+                            break
             a_keys = [k for k in key_items if active_on(k[2])]
             a_witems = [w for w in wired_items if active_on(w[1])]
             a_wmons = [m for m in wired_monsters if active_on(m[8])]
@@ -5356,7 +5505,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             tele_redirects = {}
             a_teles = []  # (eidx, tn, tcells, eff_dst, eff_t_drops)
             tele_drop_edges = {}
-            for teidx_, tn_t, sf_t, _tbox, tcells_t, dn_t, ddrop_t, (tx_t, ty_t) in tele_defs:
+            for teidx_, tn_t, sf_t, _tbox, tcells_t, dn_t, ddrop_t, (tx_t, ty_t, _tz_t), _tg_t in tele_defs:
                 if not active_on(sf_t):
                     continue
                 eff_dst_t, eff_tdrops_t = _resolve_drop_shaft_tele(ddrop_t, dn_t, active_on, seen_teles={teidx_})
@@ -5625,9 +5774,26 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     st_.clear()
 
             cur_graph = (set(), set(), {})
+            active_hurt_boxes = []
+            blocked_tele_eidxs = set()
+            blocked_tele_pairs = set()
             for _iter in range(64 + 64 * len(a_doors)):
                 closed_boxes = []
                 closed_raw = []
+                # Active lethal trigger_hurt volumes block player movement/drops (like lava/slime),
+                # but are NOT added to closed_raw because trigger brushes do not block weapon LOS.
+                # Widen Z by SP_TRIGGER_HURT_Z_PAD (2u) for Quake's SV_LinkEdict +/-1u absbox growth
+                # on player + trigger so flush/<=2u-gap floor & overhead hurts trigger touch, while
+                # keeping X/Y at +/-15.5 so walkway cells beside a pit stay open.
+                hurt_zpad = SP_TRIGGER_HURT_Z_PAD + 1e-3
+                active_hurt_boxes = [
+                    ((hb_[0] - 15.5, hb_[1] - 15.5, hb_[2] - (56.0 + hurt_zpad)),
+                     (hb_[3] + 15.5, hb_[4] + 15.5, hb_[5] + hurt_zpad))
+                    for _he, hb_, _hdmg, htn_, _hsf, hleth_ in a_hurts
+                    if hleth_ and not (htn_ and htn_ in killed_targets)
+                ]
+                if active_hurt_boxes:
+                    closed_boxes.extend(active_hurt_boxes)
                 # QuakeC hub gates: func_bossgate is solid whenever (serverflags & 15) != 15;
                 # func_episodegate is solid whenever (serverflags & ep_bits) != 0.
                 if (serverflags & 15) != 15:
@@ -5762,7 +5928,35 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if any(op_ in active_door_phases and (op_ not in cut_floors or dn_ in cut_floors[op_]) for op_ in owners_)
                 }
 
-                cur_graph = _build_sp_graph(closed_boxes, fired_targets, a_plats, a_gteles, active_door_nodes, active_lift_adj, cut_jumps, tele_redirects=tele_redirects)
+                blocked_tele_pairs = set()
+                blocked_tele_eidxs = set()
+                if active_hurt_boxes:
+                    for teidx_b, _tn_b, tcells_b, edst_b, etdrops_b in a_teles:
+                        if edst_b is None:
+                            continue
+                        ex_b, ey_b, ef_b = node_xyz[edst_b]
+                        dst_hit_h = any(
+                            b0[0] < ex_b < b1[0] and b0[1] < ey_b < b1[1] and b0[2] < ef_b < b1[2]
+                            for b0, b1 in active_hurt_boxes
+                        )
+                        drop_hit_h = bool(
+                            etdrops_b and any(
+                                _drop_hits_pbox(ds_, b0, b1)
+                                for ds_ in etdrops_b for b0, b1 in active_hurt_boxes
+                            )
+                        )
+                        if dst_hit_h or drop_hit_h:
+                            blocked_tele_eidxs.add(teidx_b)
+                            for s_b in tcells_b:
+                                blocked_tele_pairs.add((s_b, edst_b))
+
+                cur_graph = _build_sp_graph(
+                    closed_boxes, fired_targets, a_plats, a_gteles,
+                    active_door_nodes, active_lift_adj, cut_jumps,
+                    tele_redirects=tele_redirects,
+                    hurt_boxes=active_hurt_boxes,
+                    blocked_tele_pairs=blocked_tele_pairs,
+                )
                 new_reach = _bfs_sp(sim_start, cur_graph)
                 progressed = (int(new_reach.sum()) != int(reach_cur.sum())
                               or len(open_doors) != prev_open_cnt
@@ -5808,8 +6002,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         and (not ps.get('triggered') or ps.get('targetname') in fired_targets))
                 ]
                 active_tele_drops = [
-                    ds_ for _teidx, tn_t, tcells_t, _edst, etdrops in a_teles
-                    if etdrops and (not tn_t or tn_t in fired_targets) and any(reach_cur[n_] for n_ in tcells_t)
+                    ds_ for teidx_a, tn_t, tcells_t, _edst, etdrops in a_teles
+                    if (teidx_a not in blocked_tele_eidxs and etdrops
+                        and (not tn_t or tn_t in fired_targets) and any(reach_cur[n_] for n_ in tcells_t))
                     for ds_ in etdrops
                 ]
                 active_drops = eff_drops + active_tele_drops if active_tele_drops else eff_drops
@@ -5821,7 +6016,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             fired_t = True
                         elif active_drops and any(_drop_hits_box(ds_, box) for ds_ in active_drops):
                             fired_t = True
-                        elif np.any(reach_cur) and _bsp_trigger_fall_nodes(box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=active_plat_rides):
+                        elif np.any(reach_cur) and _bsp_trigger_fall_nodes(box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=active_plat_rides, hurt_boxes=active_hurt_boxes):
                             fired_t = True
                         elif hlth > 0 and np.any(reach_cur):
                             fired_t = _bsp_los_from_reach(
@@ -6041,13 +6236,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if not hit_ex and eff_drops and sim_start is not None and any(_drop_hits_box(ds_, _box) for ds_ in eff_drops):
                     hit_ex = [sim_start]
                 if not hit_ex and a_teles:
-                    for _teidx, tn_t, tcells_t, _edst, etdrops in a_teles:
-                        if etdrops and (not tn_t or tn_t in fired_targets) and any(_drop_hits_box(ds_, _box) for ds_ in etdrops):
+                    for teidx_x, tn_t, tcells_t, _edst, etdrops in a_teles:
+                        if (teidx_x not in blocked_tele_eidxs and etdrops
+                                and (not tn_t or tn_t in fired_targets) and any(_drop_hits_box(ds_, _box) for ds_ in etdrops)):
                             r_ts = [n_ for n_ in tcells_t if reach_cur[n_]]
                             if r_ts:
                                 hit_ex.extend(r_ts)
                 if not hit_ex and np.any(reach_cur):
-                    hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=final_plat_rides, allow_open_pit=True)
+                    hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=final_plat_rides, allow_open_pit=True, hurt_boxes=active_hurt_boxes)
                 exit_reached.update(hit_ex)
 
             final_key_groups = {'silver': set(), 'gold': set()}
@@ -6077,6 +6273,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 a_btrigs=a_btrigs, a_plats=a_plats, a_gteles=a_gteles, a_teles=a_teles,
                 a_egates=a_egates, a_bgates=a_bgates,
                 a_counters=a_counters, a_exits=a_exits, plat_rides=final_plat_rides,
+                a_hurts=a_hurts, active_hurt_boxes=active_hurt_boxes,
+                start_hurt_hit=start_hurt_hit, blocked_tele_eidxs=blocked_tele_eidxs,
+                blocked_tele_pairs=blocked_tele_pairs,
             )
 
         skills_to_test = SP_SKILL_BITS if _bsp_has_skill_flags() else (('all', 0),)
@@ -6101,6 +6300,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 tuple(r[0] for r in relay_triggers if active_on_s(r[4])),
                 tuple(c[0] for c in counter_triggers if active_on_s(c[5])),
                 tuple(ex[0] for ex in exit_triggers if active_on_s(ex[2])),
+                tuple(h[0] for h in hurt_defs if active_on_s(h[4])),
             )
             if sig in skill_sig_cache:
                 sim, msgs, nmsgs = skill_sig_cache[sig]
@@ -6198,13 +6398,22 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         nmsgs.append(f"unreachable optional: {lbl} (targetname={tn!r}) only receives {got}/{cnt} reachable activation(s)")
                     else:
                         msgs.append(f"softlock: {lbl} (targetname={tn!r}) only receives {got}/{cnt} reachable activation(s)")
-            if rejected_teles and sp_start_node is not None:
+            if sim.get('start_hurt_hit') is not None:
+                he_s, hdmg_s = sim['start_hurt_hit']
+                msgs.append(f'info_player_start is in/drops into lethal trigger_hurt #{he_s} (dmg={hdmg_s:g})')
+            if (rejected_teles or sim.get('blocked_tele_eidxs')) and sp_start_node is not None:
                 _tele_reason_map = {
                     'clipped': 'clipped inside solid/void',
                     'hazard': 'in/drops into lava/slime',
+                    'hurt': 'in/drops into lethal trigger_hurt',
                     'void': 'drops into void',
                 }
-                for eidx_t, tg_t, tn_t, sf_t, box_t, tcells_t, orig_t, fk_t in rejected_teles:
+                _dyn_hurt_teles = [
+                    (teidx_, tg_t, tn_t, sf_t, tbox_t, tcells_t, torig_t, 'hurt')
+                    for teidx_, tn_t, sf_t, tbox_t, tcells_t, _dn_t, _ddrop_t, torig_t, tg_t in tele_defs
+                    if teidx_ in sim.get('blocked_tele_eidxs', ())
+                ]
+                for eidx_t, tg_t, tn_t, sf_t, box_t, tcells_t, orig_t, fk_t in list(rejected_teles) + _dyn_hurt_teles:
                     if not active_on_s(sf_t) or (sf_t & 1792) == 1792:
                         continue
                     if tn_t and tn_t not in sim['fired_targets']:
@@ -6213,8 +6422,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if not trig_hit and sim['eff_drops'] and any(_drop_hits_box(ds_, box_t) for ds_ in sim['eff_drops']):
                         trig_hit = True
                     if not trig_hit and sim['a_teles']:
-                        for _teidx, tn_o, tcells_o, _edst, etdrops in sim['a_teles']:
-                            if (etdrops and (not tn_o or tn_o in sim['fired_targets'])
+                        for teidx_o, tn_o, tcells_o, _edst, etdrops in sim['a_teles']:
+                            if (teidx_o not in sim.get('blocked_tele_eidxs', ()) and etdrops
+                                    and (not tn_o or tn_o in sim['fired_targets'])
                                     and any(_drop_hits_box(ds_, box_t) for ds_ in etdrops)
                                     and any(sim['reach'][u_] for u_ in tcells_o)):
                                 trig_hit = True
@@ -6222,19 +6432,46 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if not trig_hit and np.any(sim['reach']):
                         if _bsp_trigger_fall_nodes(
                             box_t, sim['reach'], sim['graph'],
-                            closed_raw=sim['closed_raw'], plat_rides=sim['plat_rides'], allow_open_pit=False,
+                            closed_raw=sim['closed_raw'], plat_rides=sim['plat_rides'],
+                            allow_open_pit=False, hurt_boxes=sim['active_hurt_boxes'],
                         ):
                             trig_hit = True
                     if trig_hit:
                         reason_t = _tele_reason_map.get(fk_t, 'not on walkable floor')
                         pt_t = f'({orig_t[0]:g}, {orig_t[1]:g}, {orig_t[2]:g})'
-                        # Lava/slime destinations kill rather than softlock (allowing deliberate
-                        # death-teleporter traps when the exit is reachable another way), while
-                        # clipped/void destinations permanently softlock the player.
-                        target_t = nmsgs if fk_t == 'hazard' else msgs
+                        # Lava/slime and lethal trigger_hurt destinations kill rather than softlock
+                        # (allowing deliberate death-teleporter traps when the exit is reachable
+                        # another way), while clipped/void destinations permanently softlock.
+                        target_t = nmsgs if fk_t in ('hazard', 'hurt') else msgs
                         target_t.append(
                             f'trigger_teleport #{eidx_t} (target={tg_t!r}): destination at {pt_t} has no walkable floor ({reason_t})'
                         )
+            for he_, hb_, hdmg_, htn_, _hsf, hleth_ in sim['a_hurts']:
+                if hleth_ or (htn_ and htn_ in sim['killed_targets']):
+                    continue
+                hzpad_ = SP_TRIGGER_HURT_Z_PAD + 1e-3
+                hcells_ = _box_nodes(hb_, pad_xy=15.5, pad_z_lo=56.0 + hzpad_, pad_z_hi=hzpad_)
+                h_hit = any(sim['reach'][u_] for u_ in hcells_)
+                hb_zpad_ = (hb_[0], hb_[1], hb_[2] - hzpad_, hb_[3], hb_[4], hb_[5] + hzpad_)
+                if not h_hit and sim['eff_drops'] and any(_drop_hits_box(ds_, hb_zpad_) for ds_ in sim['eff_drops']):
+                    h_hit = True
+                if not h_hit and sim['a_teles']:
+                    for teidx_o, tn_o, tcells_o, _edst, etdrops in sim['a_teles']:
+                        if (teidx_o not in sim.get('blocked_tele_eidxs', ()) and etdrops
+                                and (not tn_o or tn_o in sim['fired_targets'])
+                                and any(_drop_hits_box(ds_, hb_zpad_) for ds_ in etdrops)
+                                and any(sim['reach'][u_] for u_ in tcells_o)):
+                            h_hit = True
+                            break
+                if not h_hit and np.any(sim['reach']):
+                    if _bsp_trigger_fall_nodes(
+                        hb_zpad_, sim['reach'], sim['graph'],
+                        closed_raw=sim['closed_raw'], plat_rides=sim['plat_rides'],
+                        allow_open_pit=False, hurt_boxes=sim['active_hurt_boxes'],
+                    ):
+                        h_hit = True
+                if h_hit:
+                    nmsgs.append(f'trigger_hurt #{he_} (dmg={hdmg_:g}): non-lethal damage volume on reachable path')
             if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
                 if sim['a_bgates']:
                     msgs.append('exit trigger_changelevel is unreachable from info_player_start (func_bossgate is solid at serverflags=0)')
@@ -6370,6 +6607,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 for gt_ in sim['a_gteles']:
                     if gt_[0]:
                         gating_targets.add(gt_[0])
+                for _he, _hb, _hdmg, htn_, _hsf, hleth_ in sim['a_hurts']:
+                    if hleth_ and htn_:
+                        gating_targets.add(htn_)
                 rev_tlink = defaultdict(set)
                 for _e, _bx, tn_, tg_, kt_, *_ in sim['a_buttons']:
                     if tn_:
@@ -6431,8 +6671,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     if not trig_nodes and sim_not['eff_drops'] and sim_not['sim_start'] is not None and any(_drop_hits_box(ds_, box) for ds_ in sim_not['eff_drops']):
                         trig_nodes = [sim_not['sim_start']]
                     if not trig_nodes and sim_not.get('a_teles'):
-                        for _teidx, tn_t, tcells_t, _edst, etdrops in sim_not['a_teles']:
-                            if etdrops and (not tn_t or tn_t in sim_not['fired_targets']) and any(_drop_hits_box(ds_, box) for ds_ in etdrops):
+                        for teidx_t, tn_t, tcells_t, _edst, etdrops in sim_not['a_teles']:
+                            if (teidx_t not in sim_not.get('blocked_tele_eidxs', ()) and etdrops
+                                    and (not tn_t or tn_t in sim_not['fired_targets'])
+                                    and any(_drop_hits_box(ds_, box) for ds_ in etdrops)):
                                 trig_nodes.extend(n_ for n_ in tcells_t if sim_not['reach'][n_])
                     if not trig_nodes and np.any(sim_not['reach']):
                         trig_nodes = _bsp_trigger_fall_nodes(
@@ -6443,6 +6685,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                     and (sbit == 0 or (int(ps.get('spawnflags', 0) or 0) & sbit) == 0)
                                     and (not ps.get('triggered') or ps.get('targetname') in sim_not['fired_targets']))
                             ],
+                            hurt_boxes=sim_not['active_hurt_boxes'],
                         )
                     _check_drop_bypass_bsp(
                         sim_not, trig_nodes, f'{cl} #{eidx}',
@@ -6558,9 +6801,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         sp_eff_start = primary_sim['sim_start']
         _primary_active_on = lambda sf_: primary_sbit == 0 or (sf_ & primary_sbit) == 0
 
+        p_hurt_boxes = primary_sim.get('active_hurt_boxes') or ()
         if coop_nodes and np.any(R_sp):
             for cidx, cpt, cnode, cdrop in coop_nodes:
-                c_eff, _ = _resolve_drop_shaft_tele(cdrop, cnode, _primary_active_on)
+                c_eff, c_drops = _resolve_drop_shaft_tele(cdrop, cnode, _primary_active_on)
+                if c_eff is not None and p_hurt_boxes and c_drops and any(_drop_hits_pbox(ds_, b0, b1) for ds_ in c_drops for b0, b1 in p_hurt_boxes):
+                    c_eff = None
                 if c_eff is None:
                     chk['sp_problems'].append(f'info_player_coop #{cidx} at {cpt} cannot reach trigger_changelevel')
                 elif sp_live_goals:
@@ -6572,7 +6818,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         s2_base_ok = {}
         if start2_nodes and np.any(R_sp):
             for s2idx, s2pt, s2node, s2drop in start2_nodes:
-                s2_eff, _ = _resolve_drop_shaft_tele(s2drop, s2node, _primary_active_on)
+                s2_eff, s2_drops = _resolve_drop_shaft_tele(s2drop, s2node, _primary_active_on)
+                if s2_eff is not None and p_hurt_boxes and s2_drops and any(_drop_hits_pbox(ds_, b0, b1) for ds_ in s2_drops for b0, b1 in p_hurt_boxes):
+                    s2_eff = None
                 if s2_eff is None:
                     s2_base_ok[s2idx] = False
                     chk['sp_problems'].append(f'info_player_start2 #{s2idx} at {s2pt} cannot reach trigger_changelevel')
@@ -6654,9 +6902,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
         if secret_door_boxes and sp_eff_start is not None and np.any(R_sp):
             ns_graph = _build_sp_graph(
-                secret_door_boxes, primary_sim['fired_targets'], primary_sim['a_plats'], primary_sim['a_gteles'],
+                list(secret_door_boxes) + list(p_hurt_boxes),
+                primary_sim['fired_targets'], primary_sim['a_plats'], primary_sim['a_gteles'],
                 primary_sim.get('active_door_nodes'), primary_sim.get('active_lift_adj'),
                 tele_redirects=primary_sim.get('tele_redirects'),
+                hurt_boxes=p_hurt_boxes,
+                blocked_tele_pairs=primary_sim.get('blocked_tele_pairs'),
             )
             r_no_sec = _bfs_sp(sp_eff_start, ns_graph)
             for n in np.nonzero(R_sp[:N_static] & ~r_no_sec[:N_static])[0]:

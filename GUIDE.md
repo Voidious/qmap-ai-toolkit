@@ -1487,7 +1487,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `world.qc`'s `e1m8` `sv_gravity 100`, or default `800`; scaling SP vertical jump climb
   `v0^2 / (2g)`, ceiling-clipped jump arcs, horizontal gap reach, and vertical button/trigger jump
   bounds by `sv_gravity`, preserving QuakeC's `+27u` Z offset and drop-shaft triggers/teleporters,
-  and emitting fall-height/water notes while still rejecting clipped, void, and lava/slime drops),
+  and emitting fall-height/water notes while still rejecting clipped, void, lava/slime, and lethal
+  `trigger_hurt` drops), `trigger_hurt` hazard modeling (`dmg` defaults to `5` per vanilla QuakeC
+  `triggers.qc`; `dmg >= 100` — lethal for a 100 HP player with no armor — excludes floor
+  nodes/transitions/drops using Quake's ±2u vertical touch margin and supports
+  `killtarget` removal & skill flags without blocking weapon LOS, while non-lethal `dmg < 100`
+  remains traversable and emits an SP note when reachable),
   lock-and-key / target-targetname / `trigger_counter`
   / targeted `func_plat` / pre-key one-way drop softlocks, standalone BSP wiring warnings,
   **hull-1 (`32×32×56`) and hull-2 (`64×64×88`) monster clearance** (including compiled `m['h'][2]`
