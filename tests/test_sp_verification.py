@@ -4647,6 +4647,26 @@ class TestVprofileSpVerification(unittest.TestCase):
             self.assertEqual(chk_cl['sp_problems'], [])
             self.assertEqual(chk_cl['sp_notes'], [])
 
+            # 5) Two valid spawns resolving to the same floor cell preserve spawns==2 (no deduplication),
+            #    while a spawn rejected by lethal trigger_hurt is excluded from res['spawns'].
+            p_spn = pathlib.Path(tmp) / 'spawn_count_parity.bsp'
+            _write_synthetic_sp_bsp(
+                p_spn, room=room,
+                submodels=[
+                    ex,
+                    dict(classname='trigger_hurt', box=(192.0, 32.0, 0.0, 320.0, 224.0, 64.0), keys={'dmg': '500'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                    {'classname': 'info_player_coop', 'origin': '96 128 88'},
+                    {'classname': 'info_player_coop', 'origin': '256 128 24'},
+                ],
+            )
+            res_spn = vprofile.profile(str(p_spn), mode='sp', map_json=False)
+            self.assertEqual(res_spn['spawns'], 2)
+            self.assertTrue(any('info_player_coop #1' in pr and 'lethal trigger_hurt' in pr
+                                for pr in res_spn['_check']['sp_problems']), res_spn['_check']['sp_problems'])
+
     def test_vprofile_sp_trigger_hurt_progression_killtarget_skills_and_nonlethal(self):
         with tempfile.TemporaryDirectory() as tmp:
             # 1) Safe 64u jump over pit with lethal trigger_hurt at bottom -> 0 SP problems, 0 trapped

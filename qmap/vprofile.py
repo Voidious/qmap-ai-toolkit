@@ -4613,7 +4613,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             n_sp, _info_sp = _sp_resolve_spawn(o_sp[0], o_sp[1], o_sp[2], init_only=True)
             if n_sp is None:
                 chk['spawns_off_floor'].append(tuple(int(v) for v in o_sp))
-            elif n_sp < N_static and n_sp not in spn:
+            elif n_sp < N_static:
                 spn.append(n_sp)
 
         def _spawn_drop_seg(orig, info):
