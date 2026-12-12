@@ -4662,6 +4662,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             dq_r.append(p_)
                 return seen_, scc_, fwd_adj, fwd_nontele, touched_
 
+            def _held(coll_, spent_, kk_):
+                return (sum(1 for ki_ in coll_ if key_color.get(ki_) == kk_)
+                        - sum(1 for g_ in spent_ if group_key_req.get(g_) == kk_))
+
+            a_keys_ord = sorted(a_keys, key=lambda k_: (0 if (k_[4] or k_[5]) else 1))
+
             def _close_state(pos_n, collected_, key_spent_, fired_, killed_, csources_, creusable_,
                              shoot_open_, fired_destr_trigs_, is_init=False):
                 """Deterministically absorb all non-destructive, non-key-consuming progress inside SCC(pos_n)."""
@@ -4683,12 +4689,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         pos_n, neigh_w, fired, avoid_tboxes, start_drops=start_drops,
                     )
                     progressed = False
-                    # Non-destructive keys in SCC
-                    for iidx, kkind, _sf, icells, itgt, iktgt, _ilab in a_keys:
+                    # Non-destructive keys in SCC (QuakeC items.qc key_touch: at most one held key per color)
+                    for iidx, kkind, _sf, icells, itgt, iktgt, _ilab in a_keys_ord:
                         if iidx in destr_keys and _still_destructive(*destr_keys[iidx], fired, killed):
                             continue
                         if icells & scc:
                             if iidx not in collected:
+                                if _held(collected, key_spent_, kkind) > 0:
+                                    continue
                                 collected.add(iidx)
                                 progressed = True
                             if _apply_emit(f'item_{iidx}', itgt, iktgt, False, fired, killed, csources, creusable, allow_destr=False):
@@ -5077,9 +5085,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         members = door_groups[gid]
                         if any(m_[0] in st['open_doors'] for m_ in members):
                             continue
-                        n_have = sum(1 for ki_ in st['collected'] if key_color.get(ki_) == gkey)
-                        n_used = sum(1 for g_ in st['key_spent'] if group_key_req.get(g_) == gkey)
-                        if n_have - n_used <= 0:
+                        if _held(st['collected'], st['key_spent'], gkey) <= 0:
                             continue
                         t_hit = group_touch_cells[gid] & scc
                         if not t_hit:
@@ -5206,6 +5212,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     # 2c) Destructive keys & wired items
                     for iidx, kkind, _sf, icells, itgt, iktgt, _ilab in a_keys:
                         if iidx in st['collected'] or iidx not in destr_keys or not _still_destructive(*destr_keys[iidx], st['fired'], st['killed']):
+                            continue
+                        if _held(st['collected'], st['key_spent'], kkind) > 0:
                             continue
                         hit_k = icells & r_fwd
                         if not hit_k:

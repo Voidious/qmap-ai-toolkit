@@ -2509,6 +2509,57 @@ trigger_changelevel((400, -64, 480, 64), 256, 356, next_map='e1m2')
 """
         self.assertEqual(check.check_map(_build_sp_json(layout_btn_lift), quiet=True, mode='sp')['sp_problems'], [])
 
+        # 10) QuakeC one-key-per-color inventory limit across irreversible bridge removal:
+        #     2 silver keys on start side, full-width killtarget='br' on far side, 2 silver doors in series -> FLAG;
+        #     controls (1 far door, 2nd key between doors, no bridge kill, or silver+gold) -> PASS.
+        br_onekey = """
+carve((-640, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 400, 128), 0, 256, 'red', sym=False)
+carve((400, -64, 432, 64), 0, 128, 'red', sym=False)
+carve((432, -128, 560, 128), 0, 192, 'red', sym=False)
+carve((560, -64, 592, 64), 0, 128, 'red', sym=False)
+carve((592, -128, 720, 128), 0, 192, 'blue', sym=False)
+player_start(-576, 0, 0)
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+trigger_once((216, -128, 256, 128), 0, 128, killtarget='br')
+door((400, -64, 432, 64), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((640, -64, 700, 64), 0, 100, next_map='e1m2')
+"""
+        door_b = "door((560, -64, 592, 64), 0, 128, angle=-1, key='silver', sym=False)\n"
+        keys2 = "key('silver', -560, -64, 0)\nkey('silver', -400, 64, 0)\n"
+        res_ok_bad = check.check_map(_build_sp_json(br_onekey + door_b + keys2), quiet=True, mode='sp')
+        self.assertTrue(any('stranding' in p for p in res_ok_bad['sp_problems']), res_ok_bad['sp_problems'])
+        self.assertEqual(check.check_map(_build_sp_json(br_onekey + keys2), quiet=True, mode='sp')['sp_problems'], [])
+        self.assertEqual(
+            check.check_map(
+                _build_sp_json(br_onekey + door_b + "key('silver', -560, -64, 0)\nkey('silver', 496, 0, 0)\n"),
+                quiet=True, mode='sp',
+            )['sp_problems'],
+            [],
+        )
+        self.assertEqual(
+            check.check_map(
+                _build_sp_json(
+                    br_onekey.replace("trigger_once((216, -128, 256, 128), 0, 128, killtarget='br')\n", "")
+                    + door_b + keys2
+                ),
+                quiet=True, mode='sp',
+            )['sp_problems'],
+            [],
+        )
+        self.assertEqual(
+            check.check_map(
+                _build_sp_json(
+                    br_onekey
+                    + door_b.replace("key='silver'", "key='gold'")
+                    + "key('silver', -560, -64, 0)\nkey('gold', -400, 64, 0)\n"
+                ),
+                quiet=True, mode='sp',
+            )['sp_problems'],
+            [],
+        )
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -5600,6 +5651,69 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             probs_c = vprofile.profile(str(p_comb), mode='sp', map_json=False)['_check']['sp_problems']
             self.assertTrue(any('wrong-order silver-key stranding' in pr for pr in probs_c), probs_c)
+
+            # 7) QuakeC one-key-per-color inventory limit across bridge removal:
+            #    2 silver keys on start side, killtarget='br' on far side, 2 silver doors in series -> FLAG;
+            #    controls (no bridge kill -> 2 trips, or 2nd key between doors) -> PASS.
+            ok_boxes = [
+                (0.0, 0.0, 0.0, 300.0, 256.0, 256.0),
+                (700.0, 0.0, 0.0, 1280.0, 256.0, 256.0),
+                # Door 1 wall at x=864..896 (opening y=64..192)
+                (864.0, 0.0, 256.0, 896.0, 64.0, 512.0),
+                (864.0, 192.0, 256.0, 896.0, 256.0, 512.0),
+                (864.0, 64.0, 384.0, 896.0, 192.0, 512.0),
+                # Door 2 wall at x=1056..1088 (opening y=64..192)
+                (1056.0, 0.0, 256.0, 1088.0, 64.0, 512.0),
+                (1056.0, 192.0, 256.0, 1088.0, 256.0, 512.0),
+                (1056.0, 64.0, 384.0, 1088.0, 192.0, 512.0),
+            ]
+            ok_br = dict(classname='func_door', box=(300.0, 64.0, 240.0, 700.0, 192.0, 256.0),
+                         keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+            ok_d1 = dict(classname='func_door', box=(864.0, 64.0, 256.0, 896.0, 192.0, 384.0),
+                         keys={'spawnflags': '16', 'angle': '-1'})
+            ok_d2 = dict(classname='func_door', box=(1056.0, 64.0, 256.0, 1088.0, 192.0, 384.0),
+                         keys={'spawnflags': '16', 'angle': '-1'})
+            ok_ex = dict(classname='trigger_changelevel', box=(1160.0, 64.0, 256.0, 1240.0, 192.0, 384.0),
+                         keys={'map': 'e1m2'})
+            ok_kill = dict(classname='trigger_once', box=(740.0, 0.0, 256.0, 780.0, 256.0, 384.0),
+                           keys={'killtarget': 'br'})
+            ok_st = {'classname': 'info_player_start', 'origin': '80 128 280'}
+            p_ok1 = pathlib.Path(tmp) / 'one_key_limit_bad.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok1, room=(0.0, 0.0, 0.0, 1280.0, 256.0, 512.0), world_boxes=ok_boxes,
+                submodels=[ok_br, ok_d1, ok_d2, ok_ex, ok_kill],
+                point_ents=[
+                    ok_st,
+                    {'classname': 'item_key1', 'origin': '160 80 288'},
+                    {'classname': 'item_key1', 'origin': '220 176 288'},
+                ],
+            )
+            probs_ok1 = vprofile.profile(str(p_ok1), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('stranding' in pr for pr in probs_ok1), probs_ok1)
+
+            p_ok2 = pathlib.Path(tmp) / 'one_key_limit_2trips.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok2, room=(0.0, 0.0, 0.0, 1280.0, 256.0, 512.0), world_boxes=ok_boxes,
+                submodels=[ok_br, ok_d1, ok_d2, ok_ex],
+                point_ents=[
+                    ok_st,
+                    {'classname': 'item_key1', 'origin': '160 80 288'},
+                    {'classname': 'item_key1', 'origin': '220 176 288'},
+                ],
+            )
+            self.assertEqual(vprofile.profile(str(p_ok2), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            p_ok3 = pathlib.Path(tmp) / 'one_key_limit_between.bsp'
+            _write_synthetic_sp_bsp(
+                p_ok3, room=(0.0, 0.0, 0.0, 1280.0, 256.0, 512.0), world_boxes=ok_boxes,
+                submodels=[ok_br, ok_d1, ok_d2, ok_ex, ok_kill],
+                point_ents=[
+                    ok_st,
+                    {'classname': 'item_key1', 'origin': '160 80 288'},
+                    {'classname': 'item_key1', 'origin': '976 128 288'},
+                ],
+            )
+            self.assertEqual(vprofile.profile(str(p_ok3), mode='sp', map_json=False)['_check']['sp_problems'], [])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
