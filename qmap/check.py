@@ -1367,6 +1367,34 @@ def check_monsters(d, AIR, liq_cols):
     return probs
 
 
+SP_TRIGGER_HURT_DEFAULT_DMG = 5.0   # vanilla QuakeC triggers.qc: if (!self.dmg) self.dmg = 5
+SP_TRIGGER_HURT_LETHAL_DMG = 100.0  # single-touch kill on unarmored 100 HP Quake 1 player
+
+
+def _parse_trigger_hurt_dmg(val):
+    """Parse trigger_hurt `dmg` matching vanilla QuakeC triggers.qc (`if (!self.dmg) self.dmg = 5`)."""
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return SP_TRIGGER_HURT_DEFAULT_DMG
+    try:
+        d = float(val)
+    except (TypeError, ValueError):
+        return SP_TRIGGER_HURT_DEFAULT_DMG
+    if not math.isfinite(d) or d == 0.0:
+        return SP_TRIGGER_HURT_DEFAULT_DMG
+    return d
+
+
+def _hull_swept_hits_hurt(x, y, z_floor_lo, z_floor_hi, hurt_boxes):
+    """Return matching `dmg` (or None) if hull-1 swept vertically over floor-z [z_floor_lo, z_floor_hi]
+    strictly overlaps any `(box, dmg)` trigger_hurt AABB."""
+    for hbox, hdmg in hurt_boxes:
+        if (hbox[0] + 1e-3 < x + 16.0 and x - 16.0 < hbox[3] - 1e-3
+                and hbox[1] + 1e-3 < y + 16.0 and y - 16.0 < hbox[4] - 1e-3
+                and hbox[2] + 1e-3 < z_floor_hi + HEAD and z_floor_lo < hbox[5] - 1e-3):
+            return hdmg
+    return None
+
+
 def _resolve_sp_gravity(d, gravity=None, map_name=None):
     """Resolve effective vanilla Quake 1 sv_gravity (u/s^2) for SP drop analysis.
 
@@ -2184,13 +2212,45 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
         sp_prisms = d.get('prisms') or ()
 
-        def _resolve_sp_drop_grid(sx, sy, sz, *, init_only=True):
+        # Parse trigger_hurt brush triggers before resolving SP spawns and teleporter destinations
+        # (dmg defaults to 5 per vanilla QuakeC triggers.qc; dmg >= 100 is single-touch lethal;
+        # DM-only trigger_hurt with 256|512|1024 all set never spawns in SP).
+        hurt_defs = []  # (tidx, box, dmg, tname, sf, lethal, tlabel)
+        for tidx_h, tr_h in enumerate(triggers_in):
+            if tr_h.get('classname', '') != 'trigger_hurt' or 'rect' not in tr_h:
+                continue
+            hkeys_ = tr_h.get('keys') or {}
+            hsf_ = int(hkeys_.get('spawnflags', 0) or 0)
+            if (hsf_ & 1792) == 1792:
+                continue
+            hdmg_ = _parse_trigger_hurt_dmg(hkeys_.get('dmg'))
+            if hdmg_ <= 0.0:
+                continue
+            hr_ = tr_h['rect']
+            hz0_, hz1_ = float(tr_h['z0']), float(tr_h['z1'])
+            hbox_ = (float(hr_[0]), float(hr_[1]), hz0_, float(hr_[2]), float(hr_[3]), hz1_)
+            htn_ = str(hkeys_.get('targetname') or '').strip()
+            hlab_ = f'trigger_hurt #{tidx_h} at ({hr_[0]:g},{hr_[1]:g})..({hr_[2]:g},{hr_[3]:g})'
+            hurt_defs.append((tidx_h, hbox_, hdmg_, htn_, hsf_, hdmg_ >= SP_TRIGGER_HURT_LETHAL_DMG, hlab_))
+
+        sp_uncond_spawn_hurts = [
+            (hb_, hdmg_) for _ht, hb_, hdmg_, _htn, hsf_, hleth_, _hl in hurt_defs
+            if hleth_ and (hsf_ & 1792) == 0
+        ]
+        sp_uncond_tele_hurts = [
+            (hb_, hdmg_) for _ht, hb_, hdmg_, htn_, hsf_, hleth_, _hl in hurt_defs
+            if hleth_ and not htn_ and (hsf_ & 1792) == 0
+        ]
+
+        def _resolve_sp_drop_grid(sx, sy, sz, *, init_only=True, lethal_hurt_boxes=None):
             """Resolve an SP point (spawn or teleporter destination) at (sx, sy, floor_z=sz) directly
             or via unobstructed vertical drop onto the highest solid/initial-door/prism surface below.
 
             Returns (node, drop_seg, info) where info['kind'] is one of:
-            'floor', 'drop', 'clipped', 'hazard', 'void', 'no_floor'.
+            'floor', 'drop', 'clipped', 'hazard', 'hurt', 'void', 'no_floor'.
             """
+            if lethal_hurt_boxes is None:
+                lethal_hurt_boxes = sp_uncond_spawn_hurts
             si, sj = int((sx - XMIN) // C), int((sy - YMIN) // C)
             cells = [(si + di, sj + dj) for di in (-1, 0) for dj in (-1, 0)]
             sbox = [
@@ -2227,6 +2287,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     ok_s = False
 
             if ok_s and not _hits_init_door(sz, sz + HEAD) and not _hits_prism(sz, sz + HEAD):
+                if lethal_hurt_boxes:
+                    hdmg_0 = _hull_swept_hits_hurt(float(sx), float(sy), float(sz), float(sz), lethal_hurt_boxes)
+                    if hdmg_0 is not None:
+                        return None, None, dict(kind='hurt', drop=0.0, landing_z=None, in_water=False, submerged=sub_s, cells=cells, land_cells=[], dmg=hdmg_0)
                 snode = _resolve_sp_point_node(sx, sy, sz, valid_stand)
                 if snode is None:
                     return None, None, dict(kind='no_floor', drop=0.0, landing_z=None, in_water=False, submerged=sub_s, cells=cells, land_cells=[])
@@ -2234,7 +2298,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 return snode, None, dict(kind='floor', drop=0.0, landing_z=float(sz), in_water=False, submerged=sub_s, cells=cells, land_cells=lcells)
 
             # Elevated mid-air drop check: all 4 footprint cells must be in-bounds with clear
-            # hull-1 air at [sz, sz + HEAD], not inside an initial door/prism, and not in lava/slime.
+            # hull-1 air at [sz, sz + HEAD], not inside an initial door/prism, and not in lava/slime
+            # or lethal trigger_hurt.
             air_spans = []
             clipped = haz_s or _hits_init_door(sz, sz + HEAD) or _hits_prism(sz, sz + HEAD)
             if not clipped:
@@ -2250,6 +2315,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
             if clipped:
                 return None, None, dict(kind=('hazard' if haz_s else 'clipped'), drop=0.0, landing_z=None, in_water=False, submerged=False, cells=cells, land_cells=[])
+
+            if lethal_hurt_boxes:
+                hdmg_s = _hull_swept_hits_hurt(float(sx), float(sy), float(sz), float(sz), lethal_hurt_boxes)
+                if hdmg_s is not None:
+                    return None, None, dict(kind='hurt', drop=0.0, landing_z=None, in_water=False, submerged=False, cells=cells, land_cells=[], dmg=hdmg_s)
 
             # Trace straight down inside the contiguous air span of each footprint cell to
             # find the highest solid surface (static floor, initial door top, or prism top).
@@ -2275,6 +2345,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
             valid_floors = [f for f in cell_floors if f is not None] + obstacle_tops
             if not valid_floors:
+                if lethal_hurt_boxes:
+                    hdmg_v = _hull_swept_hits_hurt(float(sx), float(sy), float(BOT), float(sz), lethal_hurt_boxes)
+                    if hdmg_v is not None:
+                        return None, None, dict(kind='hurt', drop=max(0.0, float(sz) - float(BOT)), landing_z=None, in_water=False, submerged=False, cells=cells, land_cells=[], dmg=hdmg_v)
                 return None, None, dict(kind='void', drop=0.0, landing_z=None, in_water=False, submerged=False, cells=cells, land_cells=[])
 
             z_land_raw = max(valid_floors)
@@ -2288,6 +2362,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 )
                 if drop_haz:
                     return None, None, dict(kind='hazard', drop=drop, landing_z=float(z_land), in_water=False, submerged=False, cells=cells, land_cells=[])
+                if lethal_hurt_boxes:
+                    hdmg_d = _hull_swept_hits_hurt(float(sx), float(sy), float(z_land), float(sz), lethal_hurt_boxes)
+                    if hdmg_d is not None:
+                        return None, None, dict(kind='hurt', drop=drop, landing_z=float(z_land), in_water=False, submerged=False, cells=cells, land_cells=[], dmg=hdmg_d)
 
                 land_cells = [(ci, cj, z_land) for ci, cj in cells if (ci, cj, z_land) in sp_init_nodes]
                 if land_cells:
@@ -2360,6 +2438,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 return node_r, drop_r
             if kind == 'void':
                 sp_problems.append(f'{label} at {pt_str} lacks floor/clearance (drops into void)')
+                sp_problems.append(f'{label} at {pt_str} is not on a walkable floor cell')
+                return None, None
+            if kind == 'hurt':
+                dmg_s = f', dmg={info_r["dmg"]:g}' if info_r.get('dmg') is not None else ''
+                verb_h = 'drops into' if info_r['drop'] > 1e-6 else 'in'
+                sp_problems.append(f'{label} at {pt_str} lacks floor/clearance ({verb_h} lethal trigger_hurt{dmg_s})')
                 sp_problems.append(f'{label} at {pt_str} is not on a walkable floor cell')
                 return None, None
             if kind == 'hazard' and info_r['drop'] > 1e-6:
@@ -2469,10 +2553,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
         # Build gated teleporters & func_plat lift edges for SP progression.
         # Resolve elevated teleporter destinations via unobstructed vertical drop-to-floor,
-        # rejecting clipped, lava/slime, and void destinations.
+        # rejecting clipped, lava/slime, lethal trigger_hurt, and void destinations.
         gated_tele_map = {}   # cell -> [(dest, targetname)]
         uncond_tele_map = {}  # cell -> [dest]
-        tele_defs = []        # (tidx, tname, sf, box, src_cells, dst_cell, dest_drop)
+        tele_defs = []        # (tidx, tname, sf, box, src_cells, dst_cell, dest_drop, (tdx, tdy, tdz))
+        rejected_teles = []   # (tidx, tname, sf, box, src_cells, (tdx, tdy, tdz), fail_kind, dmg_or_None)
         shaft_teles = []      # (tidx, tname, sf, box, dst_cell, dest_drop) for all teleporters (incl. mid-air)
         monster_teles = []    # (tname, sf, tr, tz0, tz1, dst_cell, (tdx, tdy, tdz), trig_cells)
         for tidx, (tr, tz, tdx, tdy, tdz, _tang) in enumerate(d.get('teleports', [])):
@@ -2482,13 +2567,29 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             th_tele = _tele_height(tidx)
             dst_cand = (int((tdx - XMIN) // C), int((tdy - YMIN) // C), tdz)
             dst_stand = dst_cand if dst_cand in all_sp_nodes else _resolve_sp_point_node(tdx, tdy, tdz)
-            if dst_stand is not None and not hazard_at(dst_stand[0], dst_stand[1], dst_stand[2]):
+            stand_hurt_dmg = (
+                _hull_swept_hits_hurt(float(tdx), float(tdy), float(tdz), float(tdz), sp_uncond_tele_hurts)
+                if sp_uncond_tele_hurts else None
+            )
+            fail_kind_t = None
+            fail_dmg_t = None
+            if dst_stand is not None and not hazard_at(dst_stand[0], dst_stand[1], dst_stand[2]) and stand_hurt_dmg is None:
                 dst_valid = dst_stand
                 dest_drop_t = None
+            elif stand_hurt_dmg is not None and dst_stand is not None:
+                dst_valid = None
+                dest_drop_t = None
+                fail_kind_t = 'hurt'
+                fail_dmg_t = stand_hurt_dmg
             else:
-                dst_valid, dest_drop_t, tinfo_d = _resolve_sp_drop_grid(tdx, tdy, tdz, init_only=True)
+                dst_valid, dest_drop_t, tinfo_d = _resolve_sp_drop_grid(
+                    tdx, tdy, tdz, init_only=True, lethal_hurt_boxes=sp_uncond_tele_hurts,
+                )
                 if dst_valid is not None and tinfo_d.get('kind') == 'drop':
                     sp_elevated_tele_ok.add(tidx)
+                elif dst_valid is None:
+                    fail_kind_t = tinfo_d.get('kind')
+                    fail_dmg_t = tinfo_d.get('dmg')
             tbox_s = (float(tr[0]), float(tr[1]), float(tz), float(tr[2]), float(tr[3]), float(tz) + th_tele)
             src_cells_t = [
                 (ci, cj, tz)
@@ -2496,7 +2597,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 for cj in range((tr[1] - YMIN) // C, (tr[3] - YMIN) // C)
             ]
             shaft_teles.append((tidx, tname, tsf_tele, tbox_s, dst_valid, dest_drop_t))
-            tele_defs.append((tidx, tname, tsf_tele, tbox_s, src_cells_t, dst_valid, dest_drop_t))
+            tele_defs.append((tidx, tname, tsf_tele, tbox_s, src_cells_t, dst_valid, dest_drop_t, (float(tdx), float(tdy), float(tdz))))
+            if dst_valid is None and fail_kind_t in ('hurt', 'hazard'):
+                rejected_teles.append((tidx, tname, tsf_tele, tbox_s, src_cells_t, (float(tdx), float(tdy), float(tdz)), fail_kind_t, fail_dmg_t))
             tcells_m = _rect_nodes(tr, float(tz), float(tz) + th_tele, pad_xy=C, pad_z_lo=HEAD, pad_z_hi=0.0)
             if (tsf_tele & 1) == 0:  # not PLAYER_ONLY: monsters can use this teleporter
                 monster_teles.append((tname, tsf_tele, tr, float(tz), float(tz) + th_tele, dst_valid,
@@ -2644,15 +2747,26 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                        + [x[9] for x in button_defs] + [x[2] for x in plat_defs]
                        + [x[6] for x in episode_gate_defs] + [x[5] for x in boss_gate_defs]
                        + [x[11] for x in brush_triggers] + [x[4] for x in relay_triggers]
-                       + [x[5] for x in counter_triggers] + [x[4] for x in exit_triggers])
+                       + [x[5] for x in counter_triggers] + [x[4] for x in exit_triggers]
+                       + [x[4] for x in hurt_defs])
             return any((sf & 1792) != 0 for sf in all_sfs)
 
         def _sp_neigh_fn(closed_boxes, fired_targets, active_plats, active_door_nodes=None, active_lift_adj=None, cut_jump_adj=None,
-                         active_uncond_teles=None, active_gated_teles=None):
+                         active_uncond_teles=None, active_gated_teles=None, hurt_boxes=(), blocked_tele_pairs=None):
             plat_adj = {}
-            for _pidx, ptname, _psf, psrc, pdst, _plab in active_plats:
+            for pidx, ptname, _psf, psrc, pdst, _plab in active_plats:
                 if ptname and ptname not in fired_targets:
                     continue
+                if hurt_boxes and pidx in plat_ride_geo:
+                    (rx0, ry0, rx1, ry1), zl_, zt_ = plat_ride_geo[pidx]
+                    ix0, ix1 = (rx0 + 16.0, rx1 - 16.0) if (rx1 - rx0) >= 32.0 else (0.5 * (rx0 + rx1), 0.5 * (rx0 + rx1))
+                    iy0, iy1 = (ry0 + 16.0, ry1 - 16.0) if (ry1 - ry0) >= 32.0 else (0.5 * (ry0 + ry1), 0.5 * (ry0 + ry1))
+                    if any(
+                        b0[0] <= ix0 and b1[0] >= ix1 and b0[1] <= iy0 and b1[1] >= iy1
+                        and b0[2] < zt_ and b1[2] > zl_
+                        for b0, b1 in hurt_boxes
+                    ):
+                        continue
                 if psrc and pdst:
                     dst_list = list(pdst)
                     for sc in psrc:
@@ -2725,10 +2839,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if not _node_blocked(m) and not _edge_blocked(n, m):
                         yield m
                 for dst in u_tmap.get(n, ()):
+                    if blocked_tele_pairs and (n, dst) in blocked_tele_pairs:
+                        continue
                     dst = _tele_land(dst)
                     if dst is not None:
                         yield dst
                 for dst, tname in g_tmap.get(n, ()):
+                    if blocked_tele_pairs and (n, dst) in blocked_tele_pairs:
+                        continue
                     dst = _tele_land(dst) if tname in fired_targets else None
                     if dst is not None:
                         yield dst
@@ -2883,7 +3001,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     dq_t.append(v_)
             return seen_ | entered_
 
-        def _trigger_fall_nodes(trr, tz0, tz1, reach_nodes, cur_neigh, closed_raw=(), plat_rides=(), allow_open_pit=False):
+        def _trigger_fall_nodes(trr, tz0, tz1, reach_nodes, cur_neigh, closed_raw=(), plat_rides=(), allow_open_pit=False, hurt_boxes=()):
             """Return reachable nodes from which stepping/jumping/falling/riding touches a mid-air trigger box."""
             bx0_, by0_, bx1_, by1_ = float(trr[0]), float(trr[1]), float(trr[2]), float(trr[3])
             pmin = (bx0_ - 16.0, by0_ - 16.0, float(tz0) - HEAD)
@@ -2902,7 +3020,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 # Jump-up touch directly beneath trigger
                 if pmin[0] <= ux_ <= pmax[0] and pmin[1] <= uy_ <= pmax[1] and (tz0 - HEAD - sp_jump_h) <= uz_ < tz1:
                     if _clear_band(u_[0], u_[1], uz_, min(tz0 + 1.0, uz_ + HEAD + sp_jump_h)):
-                        if not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (ux_, uy_, min(tz0 + 1.0, uz_ + sp_jump_h + 28.0)), b0, b1) for b0, b1 in closed_raw)):
+                        z_up_f = min(float(tz0) - HEAD + 1.0, uz_ + sp_jump_h)
+                        if (not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (ux_, uy_, min(tz0 + 1.0, uz_ + sp_jump_h + 28.0)), b0, b1) for b0, b1 in closed_raw))
+                                and not (hurt_boxes and any(_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, max(uz_, z_up_f)), b0, b1) for b0, b1 in hurt_boxes))):
                             hits.add(u_)
                             continue
                 # Swept drop / gap / upward lift edge from u_ passing through trigger box
@@ -2935,6 +3055,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         if dist_h <= sp_open_pit_gap:
                             if (not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (tx_, ty_, uz_ + 28.0), b0, b1) for b0, b1 in closed_raw)
                                                      or any(_seg_aabb_intersects((tx_, ty_, uz_ + 28.0), (tx_, ty_, z_ent + 28.0), b0, b1) for b0, b1 in closed_raw)))
+                                    and not (hurt_boxes and (any(_seg_aabb_intersects((ux_, uy_, uz_), (tx_, ty_, uz_), b0, b1) for b0, b1 in hurt_boxes)
+                                                             or any(_seg_aabb_intersects((tx_, ty_, uz_), (tx_, ty_, z_ent), b0, b1) for b0, b1 in hurt_boxes)))
                                     and _los_clear(ux_, uy_, uz_ + 28.0, tx_, ty_, uz_ + 28.0)
                                     and _los_clear(tx_, ty_, uz_ + 28.0, tx_, ty_, z_ent + 28.0)):
                                 hits.add(u_)
@@ -2963,11 +3085,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     return False
                                 if closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (ux_, uy_, z_ent + 28.0), b0, b1) for b0, b1 in closed_raw):
                                     return False
+                                if hurt_boxes and any(_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, z_ent), b0, b1) for b0, b1 in hurt_boxes):
+                                    return False
                                 return True
                             d_edge = min(float(C) * 0.5, dist_h) if walk_only else 0.0
                             rem_h = dist_h - d_edge
                             nseg_p = max(4, int(math.ceil(dist_h / (C * 0.5))))
-                            qx0_, qy0_, qz0_ = ux_, uy_, uz_ + 28.0
+                            qx0_, qy0_, qz0_, qf0_ = ux_, uy_, uz_ + 28.0, uz_
                             for seg_ in range(1, nseg_p + 1):
                                 u_s = seg_ / nseg_p
                                 d_s = dist_h * u_s
@@ -2990,7 +3114,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 qz1_ = zf1_ + 28.0
                                 if closed_raw and any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw):
                                     return False
-                                qx0_, qy0_, qz0_ = qx1_, qy1_, qz1_
+                                if hurt_boxes and any(_seg_aabb_intersects((qx0_, qy0_, qf0_), (qx1_, qy1_, zf1_), b0, b1) for b0, b1 in hurt_boxes):
+                                    return False
+                                qx0_, qy0_, qz0_, qf0_ = qx1_, qy1_, qz1_, zf1_
                             return True
 
                         arc_hit = (dist_h <= pit_lim and _pit_arc_ok(walk_only=False))
@@ -3018,6 +3144,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 ry_ = 0.5 * (max(float(iy0_), pmin[1]) + min(float(iy1_), pmax[1]))
                 z_hit_ = max(pz_low, min(pz_top, float(tz0) + 1.0))
                 if closed_raw and any(_seg_aabb_intersects((rx_, ry_, pz_low + 28.0), (rx_, ry_, z_hit_ + 28.0), b0, b1) for b0, b1 in closed_raw):
+                    continue
+                if hurt_boxes and any(_seg_aabb_intersects((rx_, ry_, pz_low), (rx_, ry_, z_hit_), b0, b1) for b0, b1 in hurt_boxes):
                     continue
                 hits.update(r_src)
             return hits
@@ -3102,6 +3230,24 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             base_start = sp_start_node if start_node is None else start_node
             base_drop = sp_start_drop if start_node is None else start_drop
             sim_start, eff_drops = _resolve_drop_shaft_tele(base_drop, base_start, active_on)
+            a_hurts = [h for h in hurt_defs if active_on(h[4])]
+            start_hurt_hit = None
+            if sim_start is not None:
+                # Reject starts hitting any active lethal trigger_hurt at t=0 (skill-specific
+                # hurts, or targetname-d hurts on a drop-shaft teleporter landing/drop; at t=0
+                # nothing has been killtargeted yet).
+                init_lethal_h = [(ht_, hb_, hdmg_) for ht_, hb_, hdmg_, _htn, _hsf, hleth_, _hl in a_hurts if hleth_]
+                if init_lethal_h:
+                    sx_0 = XMIN + sim_start[0] * C + C / 2.0
+                    sy_0 = YMIN + sim_start[1] * C + C / 2.0
+                    sf_0 = float(sim_start[2])
+                    for ht_, hb_, hdmg_ in init_lethal_h:
+                        if (_hull_swept_hits_hurt(sx_0, sy_0, sf_0, sf_0, [(hb_, hdmg_)]) is not None
+                                or (eff_drops and any(_drop_hits_box(ds_, *hb_) for ds_ in eff_drops))):
+                            start_hurt_hit = (ht_, hdmg_)
+                            sim_start = None
+                            eff_drops = []
+                            break
             a_keys = [k for k in key_items if active_on(k[2])]
             a_witems = [w for w in wired_items if active_on(w[1])]
             a_wmons = [m for m in wired_monsters if active_on(m[8])]
@@ -3114,7 +3260,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             a_gated_teles = {}
             a_teles = []
             tele_drop_edges = {}
-            for tidx_t, tn_t, sf_t, _tbox, src_cells_t, dst_t, ddrop_t in tele_defs:
+            for tidx_t, tn_t, sf_t, _tbox, src_cells_t, dst_t, ddrop_t, _tdorig in tele_defs:
                 if not active_on(sf_t):
                     continue
                 eff_dst_t, eff_tdrops_t = _resolve_drop_shaft_tele(ddrop_t, dst_t, active_on, seen_teles={tidx_t})
@@ -3369,9 +3515,22 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
             neigh_cur = _sp_neigh_fn([], fired_targets, a_plats, active_door_nodes, active_lift_adj, cut_jumps,
                                      active_uncond_teles=a_uncond_teles, active_gated_teles=a_gated_teles)
+            active_hurt_boxes = []
+            blocked_tele_tidxs = set()
+            blocked_tele_pairs = set()
             for _iter in range(64 + 64 * len(a_doors)):
                 closed_boxes = []
                 closed_raw = []
+                # Active lethal trigger_hurt volumes block player movement/drops (like lava/slime),
+                # but are NOT added to closed_raw because trigger brushes do not block weapon LOS.
+                active_hurt_boxes = [
+                    ((hb_[0] - 15.5, hb_[1] - 15.5, hb_[2] - (HEAD - 0.5)),
+                     (hb_[3] + 15.5, hb_[4] + 15.5, hb_[5] - 0.5))
+                    for _ht, hb_, _hdmg, htn_, _hsf, hleth_, _hl in a_hurts
+                    if hleth_ and not (htn_ and htn_ in killed_targets)
+                ]
+                if active_hurt_boxes:
+                    closed_boxes.extend(active_hurt_boxes)
                 # QuakeC hub gates: func_bossgate is solid whenever (serverflags & 15) != 15;
                 # func_episodegate is solid whenever (serverflags & ep_bits) != 0.
                 if (serverflags & 15) != 15:
@@ -3505,8 +3664,35 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if any(op_ in active_door_phases and (op_ not in cut_floors or dn_ in cut_floors[op_]) for op_ in owners_)
                 }
 
-                neigh_cur = _sp_neigh_fn(closed_boxes, fired_targets, a_plats, active_door_nodes, active_lift_adj, cut_jumps,
-                                         active_uncond_teles=a_uncond_teles, active_gated_teles=a_gated_teles)
+                blocked_tele_pairs = set()
+                blocked_tele_tidxs = set()
+                if active_hurt_boxes:
+                    for tidx_b, _tn_b, sc_set_b, edst_b, etdrops_b in a_teles:
+                        if edst_b is None:
+                            continue
+                        ex_b = XMIN + edst_b[0] * C + C / 2.0
+                        ey_b = YMIN + edst_b[1] * C + C / 2.0
+                        ef_b = float(edst_b[2])
+                        dst_hit_h = any(
+                            b0[0] < ex_b < b1[0] and b0[1] < ey_b < b1[1] and b0[2] < ef_b < b1[2]
+                            for b0, b1 in active_hurt_boxes
+                        )
+                        drop_hit_h = bool(
+                            etdrops_b and any(
+                                _drop_hits_pbox(ds_, b0, b1)
+                                for ds_ in etdrops_b for b0, b1 in active_hurt_boxes
+                            )
+                        )
+                        if dst_hit_h or drop_hit_h:
+                            blocked_tele_tidxs.add(tidx_b)
+                            for sc_b in sc_set_b:
+                                blocked_tele_pairs.add((sc_b, edst_b))
+
+                neigh_cur = _sp_neigh_fn(
+                    closed_boxes, fired_targets, a_plats, active_door_nodes, active_lift_adj, cut_jumps,
+                    active_uncond_teles=a_uncond_teles, active_gated_teles=a_gated_teles,
+                    hurt_boxes=active_hurt_boxes, blocked_tele_pairs=blocked_tele_pairs,
+                )
                 new_reach = (
                     _bfs_multi([sim_start], neigh_cur, step=sp_step, valid_nodes=all_sp_nodes)
                     if (sim_start is not None and not neigh_cur.node_blocked(sim_start))
@@ -3560,8 +3746,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if (not ptname or ptname in fired_targets) and psrc and pidx in plat_ride_geo
                 ]
                 active_tele_drops = [
-                    ds_ for _tidx_t, tn_t, sc_set, _edst, etdrops in a_teles
-                    if etdrops and (not tn_t or tn_t in fired_targets) and (sc_set & reach_cur.keys())
+                    ds_ for tidx_a, tn_t, sc_set, _edst, etdrops in a_teles
+                    if (tidx_a not in blocked_tele_tidxs and etdrops
+                        and (not tn_t or tn_t in fired_targets) and (sc_set & reach_cur.keys()))
                     for ds_ in etdrops
                 ]
                 active_drops = eff_drops + active_tele_drops if active_tele_drops else eff_drops
@@ -3573,7 +3760,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             fired_t = True
                         elif active_drops and any(_drop_hits_box(ds_, float(trr[0]), float(trr[1]), tz0, float(trr[2]), float(trr[3]), tz1) for ds_ in active_drops):
                             fired_t = True
-                        elif reach_cur and _trigger_fall_nodes(trr, tz0, tz1, reach_cur, neigh_cur, closed_raw=closed_raw, plat_rides=active_plat_rides):
+                        elif reach_cur and _trigger_fall_nodes(trr, tz0, tz1, reach_cur, neigh_cur, closed_raw=closed_raw, plat_rides=active_plat_rides, hurt_boxes=active_hurt_boxes):
                             fired_t = True
                         elif thealth > 0 and reach_cur:
                             fired_t = _los_from_reach(
@@ -3797,11 +3984,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 if not hit_ex and eff_drops and sim_start is not None and any(_drop_hits_box(ds_, float(_trr[0]), float(_trr[1]), _tz0, float(_trr[2]), float(_trr[3]), _tz1) for ds_ in eff_drops):
                     hit_ex = {sim_start}
                 if not hit_ex and a_teles:
-                    for _tidx_t, tn_t, sc_set, _edst, etdrops in a_teles:
-                        if etdrops and (not tn_t or tn_t in fired_targets) and any(_drop_hits_box(ds_, float(_trr[0]), float(_trr[1]), _tz0, float(_trr[2]), float(_trr[3]), _tz1) for ds_ in etdrops):
+                    for tidx_x, tn_t, sc_set, _edst, etdrops in a_teles:
+                        if (tidx_x not in blocked_tele_tidxs and etdrops
+                                and (not tn_t or tn_t in fired_targets) and any(_drop_hits_box(ds_, float(_trr[0]), float(_trr[1]), _tz0, float(_trr[2]), float(_trr[3]), _tz1) for ds_ in etdrops)):
                             hit_ex = hit_ex | (sc_set & reach_cur.keys())
                 if not hit_ex and reach_cur:
-                    hit_ex = _trigger_fall_nodes(_trr, _tz0, _tz1, reach_cur, neigh_cur, closed_raw=closed_raw, plat_rides=final_plat_rides, allow_open_pit=True)
+                    hit_ex = _trigger_fall_nodes(_trr, _tz0, _tz1, reach_cur, neigh_cur, closed_raw=closed_raw, plat_rides=final_plat_rides, allow_open_pit=True, hurt_boxes=active_hurt_boxes)
                 exit_reached.update(hit_ex)
 
             # Final count of non-free key-locked door groups per color (excluding start_open / killed / triggered)
@@ -3833,6 +4021,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 a_btrigs=a_btrigs, a_plats=a_plats,
                 a_egates=a_egates, a_bgates=a_bgates,
                 a_counters=a_counters, a_exits=a_exits,
+                a_hurts=a_hurts, active_hurt_boxes=active_hurt_boxes,
+                start_hurt_hit=start_hurt_hit, blocked_tele_tidxs=blocked_tele_tidxs,
+                blocked_tele_pairs=blocked_tele_pairs,
+                plat_rides=final_plat_rides,
             )
 
         skills_to_test = SP_SKILL_BITS if _has_skill_flags() else (('all', 0),)
@@ -3858,6 +4050,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 tuple(r[0] for r in relay_triggers if active_on_s(r[4])),
                 tuple(c[0] for c in counter_triggers if active_on_s(c[5])),
                 tuple(ex[0] for ex in exit_triggers if active_on_s(ex[4])),
+                tuple(h[0] for h in hurt_defs if active_on_s(h[4])),
             )
             if sig in skill_sig_cache:
                 sim, msgs, nmsgs = skill_sig_cache[sig]
@@ -3966,6 +4159,74 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         msgs.append(
                             f"softlock: {tlabel} (targetname={ttname!r}) only receives {got}/{cnt} reachable activation(s)"
                         )
+            if sim.get('start_hurt_hit') is not None:
+                ht_s, hdmg_s = sim['start_hurt_hit']
+                msgs.append(f'player_start is in/drops into lethal trigger_hurt #{ht_s} (dmg={hdmg_s:g})')
+            if (rejected_teles or sim.get('blocked_tele_tidxs')) and sp_start_node is not None:
+                _dyn_hurt_teles = [
+                    (tidx_d, tn_d, sf_d, tbox_d, sc_d, torig_d, 'hurt', None)
+                    for tidx_d, tn_d, sf_d, tbox_d, sc_d, _dst_d, _ddrop_d, torig_d in tele_defs
+                    if tidx_d in sim.get('blocked_tele_tidxs', ())
+                ]
+                for tidx_t, tn_t, sf_t, box_t, sc_t, orig_t, fk_t, fdmg_t in list(rejected_teles) + _dyn_hurt_teles:
+                    if not active_on_s(sf_t) or (sf_t & 1792) == 1792:
+                        continue
+                    if tn_t and tn_t not in sim['fired_targets']:
+                        continue
+                    tbox_r = (box_t[0], box_t[1], box_t[3], box_t[4])
+                    trig_hit = any(c_ in sim['reach'] for c_ in sc_t)
+                    if not trig_hit and sim['eff_drops'] and any(_drop_hits_box(ds_, *box_t) for ds_ in sim['eff_drops']):
+                        trig_hit = True
+                    if not trig_hit and sim['a_teles']:
+                        for tidx_o, tn_o, sc_o, _edst, etdrops in sim['a_teles']:
+                            if (tidx_o not in sim.get('blocked_tele_tidxs', ()) and etdrops
+                                    and (not tn_o or tn_o in sim['fired_targets'])
+                                    and any(_drop_hits_box(ds_, *box_t) for ds_ in etdrops)
+                                    and (sc_o & sim['reach'].keys())):
+                                trig_hit = True
+                                break
+                    if not trig_hit and sim['reach']:
+                        if _trigger_fall_nodes(
+                            tbox_r, box_t[2], box_t[5], sim['reach'], sim['neigh'],
+                            closed_raw=sim['closed_raw'], plat_rides=sim['plat_rides'],
+                            allow_open_pit=False, hurt_boxes=sim['active_hurt_boxes'],
+                        ):
+                            trig_hit = True
+                    if trig_hit:
+                        pt_t = f'({orig_t[0]:g}, {orig_t[1]:g}, {orig_t[2]:g})'
+                        if fk_t == 'hurt':
+                            dmg_s = f', dmg={fdmg_t:g}' if fdmg_t is not None else ''
+                            reason_t = f'in/drops into lethal trigger_hurt{dmg_s}'
+                        else:
+                            reason_t = 'in/drops into lava/slime'
+                        nmsgs.append(
+                            f'teleporter #{tidx_t}: destination at {pt_t} has no walkable floor ({reason_t})'
+                        )
+            for ht_, hb_, hdmg_, htn_, _hsf, hleth_, _hl in sim['a_hurts']:
+                if hleth_ or (htn_ and htn_ in sim['killed_targets']):
+                    continue
+                hrect_ = (hb_[0], hb_[1], hb_[3], hb_[4])
+                hcells_ = _rect_nodes(hrect_, hb_[2], hb_[5], pad_xy=C, pad_z_lo=HEAD, pad_z_hi=0.0)
+                h_hit = bool(hcells_ & sim['reach'].keys())
+                if not h_hit and sim['eff_drops'] and any(_drop_hits_box(ds_, *hb_) for ds_ in sim['eff_drops']):
+                    h_hit = True
+                if not h_hit and sim['a_teles']:
+                    for tidx_o, tn_o, sc_o, _edst, etdrops in sim['a_teles']:
+                        if (tidx_o not in sim.get('blocked_tele_tidxs', ()) and etdrops
+                                and (not tn_o or tn_o in sim['fired_targets'])
+                                and any(_drop_hits_box(ds_, *hb_) for ds_ in etdrops)
+                                and (sc_o & sim['reach'].keys())):
+                            h_hit = True
+                            break
+                if not h_hit and sim['reach']:
+                    if _trigger_fall_nodes(
+                        hrect_, hb_[2], hb_[5], sim['reach'], sim['neigh'],
+                        closed_raw=sim['closed_raw'], plat_rides=sim['plat_rides'],
+                        allow_open_pit=False, hurt_boxes=sim['active_hurt_boxes'],
+                    ):
+                        h_hit = True
+                if h_hit:
+                    nmsgs.append(f'trigger_hurt #{ht_} (dmg={hdmg_:g}): non-lethal damage volume on reachable path')
             if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
                 if sim['a_bgates']:
                     msgs.append('exit trigger_changelevel is unreachable from player_start (func_bossgate is solid at serverflags=0)')
@@ -4085,6 +4346,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     for _dst, tn_ in g_list:
                         if tn_:
                             gating_targets.add(tn_)
+                for _ht, _hb, _hdmg, htn_, _hsf, hleth_, _hl in sim['a_hurts']:
+                    if hleth_ and htn_:
+                        gating_targets.add(htn_)
                 rev_tlink = {}
                 for _id, _r, _z0, _z1, tn_, tg_, kt_, *_ in sim['a_buttons']:
                     if tn_:
@@ -4146,8 +4410,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if not trig_cells and sim_not['eff_drops'] and sim_not['sim_start'] is not None and any(_drop_hits_box(ds_, float(trr[0]), float(trr[1]), tz0, float(trr[2]), float(trr[3]), tz1) for ds_ in sim_not['eff_drops']):
                         trig_cells = {sim_not['sim_start']}
                     if not trig_cells and sim_not.get('a_teles'):
-                        for _tidx_t, tn_t, sc_set, _edst, etdrops in sim_not['a_teles']:
-                            if etdrops and (not tn_t or tn_t in sim_not['fired_targets']) and any(_drop_hits_box(ds_, float(trr[0]), float(trr[1]), tz0, float(trr[2]), float(trr[3]), tz1) for ds_ in etdrops):
+                        for tidx_t, tn_t, sc_set, _edst, etdrops in sim_not['a_teles']:
+                            if (tidx_t not in sim_not.get('blocked_tele_tidxs', ()) and etdrops
+                                    and (not tn_t or tn_t in sim_not['fired_targets'])
+                                    and any(_drop_hits_box(ds_, float(trr[0]), float(trr[1]), tz0, float(trr[2]), float(trr[3]), tz1) for ds_ in etdrops)):
                                 trig_cells = trig_cells | (sc_set & sim_not['reach'].keys())
                     if not trig_cells:
                         trig_cells = _trigger_fall_nodes(
@@ -4157,6 +4423,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 for p_ in sim_not['a_plats']
                                 if (not p_[1] or p_[1] in sim_not['fired_targets']) and p_[3] and p_[0] in plat_ride_geo
                             ],
+                            hurt_boxes=sim_not['active_hurt_boxes'],
                         )
                     _check_drop_bypass(
                         sim_not, trig_cells, tlabel,
@@ -4188,9 +4455,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         _primary_active_on = lambda sf_: primary_sbit == 0 or (sf_ & primary_sbit) == 0
 
         # Co-op spawns and hub return start (player_start2) should also reach the exit / main progression
+        p_hurt_boxes = primary_sim.get('active_hurt_boxes') if primary_sim is not None else ()
         if sp_coop_nodes and r0:
             for cidx, cpt, cnode, cdrop in sp_coop_nodes:
-                c_eff, _ = _resolve_drop_shaft_tele(cdrop, cnode, _primary_active_on)
+                c_eff, c_drops = _resolve_drop_shaft_tele(cdrop, cnode, _primary_active_on)
+                if c_eff is not None and p_hurt_boxes and c_drops and any(_drop_hits_pbox(ds_, b0, b1) for ds_ in c_drops for b0, b1 in p_hurt_boxes):
+                    c_eff = None
                 if c_eff is None:
                     sp_problems.append(f'coop_spawn #{cidx} at {cpt} cannot reach trigger_changelevel')
                 elif sp_live_goals:
@@ -4201,7 +4471,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     sp_problems.append(f'coop_spawn #{cidx} at {cpt} is cut off from player_start')
         s2_base_ok = True
         if sp_start2_node is not None and r0:
-            s2_eff, _ = _resolve_drop_shaft_tele(sp_start2_drop, sp_start2_node, _primary_active_on)
+            s2_eff, s2_drops = _resolve_drop_shaft_tele(sp_start2_drop, sp_start2_node, _primary_active_on)
+            if s2_eff is not None and p_hurt_boxes and s2_drops and any(_drop_hits_pbox(ds_, b0, b1) for ds_ in s2_drops for b0, b1 in p_hurt_boxes):
+                s2_eff = None
             if s2_eff is None:
                 s2_base_ok = False
                 sp_problems.append(f'player_start2 at {sp_start2_pt} cannot reach trigger_changelevel')
@@ -4274,13 +4546,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
         # when all func_door_secret brushes are closed is inside a secret alcove.
         if secret_door_boxes and sp_eff_start is not None and r0:
             no_secret_neigh = _sp_neigh_fn(
-                secret_door_boxes,
+                list(secret_door_boxes) + list(p_hurt_boxes),
                 primary_sim['fired_targets'],
                 primary_sim['a_plats'],
                 primary_sim.get('active_door_nodes'),
                 primary_sim.get('active_lift_adj'),
                 active_uncond_teles=primary_sim.get('a_uncond_teles'),
                 active_gated_teles=primary_sim.get('a_gated_teles'),
+                hurt_boxes=p_hurt_boxes,
+                blocked_tele_pairs=primary_sim.get('blocked_tele_pairs'),
             )
             r_no_secret = _bfs_multi([sp_eff_start], no_secret_neigh, step=sp_step, valid_nodes=all_sp_nodes)
             for cell in r0:

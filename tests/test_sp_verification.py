@@ -1884,6 +1884,247 @@ trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
 """
         self.assertEqual(check.check_map(_build_sp_json(dest_water), quiet=True, mode='sp')['sp_problems'], [])
 
+    def test_sp_trigger_hurt_spawns_and_teleporter_drops(self):
+        # 1) Standing player_start inside lethal trigger_hurt (dmg=500 and boundary dmg=100) rejected
+        for dmg_val in (500, 100):
+            stand_hurt = f"""
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+player_start(-160, 0, 0)
+trigger_hurt((-224, -64, -96, 64), 0, 64, dmg={dmg_val})
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+            res = check.check_map(_build_sp_json(stand_hurt), quiet=True, mode='sp')
+            self.assertTrue(
+                any('lethal trigger_hurt' in p and f'dmg={dmg_val}' in p for p in res['sp_problems']),
+                res['sp_problems'],
+            )
+            self.assertEqual(len(res['env']['reach']), 0)
+
+        # 2) coop_spawn and player_start2 inside lethal trigger_hurt rejected
+        coop_s2_hurt = """
+carve((-256, -128, 384, 128), 0, 192, 'blue', sym=False)
+player_start(-192, 0, 0)
+coop_spawn(0, -64, 0)
+player_start2(0, 64, 0)
+trigger_hurt((-64, -128, 64, 128), 0, 64, dmg=500)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_cs2 = check.check_map(_build_sp_json(coop_s2_hurt), quiet=True, mode='sp')
+        self.assertTrue(any('coop_spawn #0' in p and 'lethal trigger_hurt' in p for p in res_cs2['sp_problems']), res_cs2['sp_problems'])
+        self.assertTrue(any('player_start2' in p and 'lethal trigger_hurt' in p for p in res_cs2['sp_problems']), res_cs2['sp_problems'])
+
+        # 3) Elevated player_start dropping into pit-bottom lethal trigger_hurt rejected
+        drop_bottom = """
+carve((-256, -128, 256, 128), 0, 384, 'blue', sym=False)
+player_start(-128, 0, 256)
+trigger_hurt((-192, -64, -64, 64), 0, 48, dmg=500)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res_db = check.check_map(_build_sp_json(drop_bottom), quiet=True, mode='sp')
+        self.assertTrue(any('drops into lethal trigger_hurt' in p for p in res_db['sp_problems']), res_db['sp_problems'])
+
+        # 4) Elevated player_start falling through a mid-air lethal trigger_hurt curtain above safe floor rejected
+        drop_midair = """
+carve((-256, -128, 256, 128), 0, 384, 'blue', sym=False)
+player_start(-128, 0, 256)
+trigger_hurt((-192, -64, -64, 64), 96, 128, dmg=500)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res_dm = check.check_map(_build_sp_json(drop_midair), quiet=True, mode='sp')
+        self.assertTrue(any('drops into lethal trigger_hurt' in p for p in res_dm['sp_problems']), res_dm['sp_problems'])
+
+        # 5) Blocking elevated & floor teleporters into lethal trigger_hurt fail exit reachability + note
+        for dest_z in (224, 0):
+            tele_block = f"""
+carve((-256, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((256, -128, 512, 128), 0, 384, 'red', sym=False)
+trigger_hurt((272, -80, 368, 80), 0, 48, dmg=500)
+teleporter((-96, -48, -32, 48), 0, 320, 0, {dest_z}, 0, height=72)
+player_start(-192, 0, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+            res_tb = check.check_map(_build_sp_json(tele_block), quiet=True, mode='sp')
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_tb['sp_problems']), res_tb['sp_problems'])
+            self.assertTrue(any('lethal trigger_hurt' in n for n in res_tb['sp_notes']), res_tb['sp_notes'])
+
+        # 6) Deliberate side death-teleporter into lethal trigger_hurt with reachable exit -> 0 sp_problems + note
+        tele_side = """
+carve((-256, -128, 512, 128), 0, 384, 'blue', sym=False)
+carve((256, 256, 512, 512), 0, 384, 'red', sym=False)
+trigger_hurt((304, 304, 464, 464), 0, 64, dmg=500)
+teleporter((-96, -48, -32, 48), 0, 384, 384, 224, 0, height=72)
+player_start(-192, 0, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        res_ts = check.check_map(_build_sp_json(tele_side), quiet=True, mode='sp')
+        self.assertEqual(res_ts['sp_problems'], [])
+        self.assertTrue(any('lethal trigger_hurt' in n for n in res_ts['sp_notes']), res_ts['sp_notes'])
+
+    def test_sp_trigger_hurt_progression_killtarget_skills_and_nonlethal(self):
+        # 1) Safe jump across 64u pit with lethal trigger_hurt at bottom -> 0 SP problems, 0 traps
+        jump_pit = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+carve((-32, -128, 32, 128), -128, 0, 'red', sym=False)
+trigger_hurt((-32, -128, 32, 128), -128, -16, dmg=500)
+player_start(-192, 0, 0)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res_jp = check.check_map(_build_sp_json(jump_pit), quiet=True, mode='sp')
+        self.assertEqual(res_jp['sp_problems'], [])
+        self.assertEqual(res_jp['traps'], [])
+
+        # 2) Wide/full-corridor lethal trigger_hurt cannot be routed through -> exit unreachable
+        blocked_pit = """
+carve((-256, -128, 384, 128), 0, 192, 'blue', sym=False)
+carve((-64, -128, 128, 128), -128, 0, 'red', sym=False)
+trigger_hurt((-64, -128, 128, 128), -128, -16, dmg=500)
+player_start(-192, 0, 0)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_bp = check.check_map(_build_sp_json(blocked_pit), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bp['sp_problems']), res_bp['sp_problems'])
+
+        # 3) Dry one-way pit whose only walk-out corridor is blocked by lethal trigger_hurt -> caught as TRAP
+        dry_pit_blocked = """
+carve((-256, -128, 384, 128), 0, 192, 'blue', sym=False)
+carve((-64, 128, 128, 384), -96, 192, 'red', sym=False)
+carve((128, 128, 256, 384), -96, 192, 'red', sym=False)
+stairs(128, 128, 256, 320, 'y', -96, 0, sym=False, rev=True)
+trigger_hurt((112, 128, 160, 384), -96, 192, dmg=500)
+player_start(-192, 0, 0)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_dp = check.check_map(_build_sp_json(dry_pit_blocked), quiet=True, mode='sp')
+        self.assertEqual(res_dp['sp_problems'], [])
+        self.assertTrue(len(res_dp['traps']) >= 1, res_dp)
+
+        # 4) Lethal trigger_hurt disarmed via killtarget opens path, and weapon LOS crosses lethal trigger_hurt
+        killtarget_ok = """
+carve((-256, -128, 384, 128), 0, 192, 'blue', sym=False)
+trigger_hurt((0, -128, 64, 128), 0, 192, dmg=500, targetname='laser_wall')
+trigger_relay(0, 0, 64, targetname='off_rel', killtarget='laser_wall')
+button((192, 112, 224, 128), 32, 64, 90, 'off_rel', health=1, sym=False)
+player_start(-192, 0, 0)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_kt = check.check_map(_build_sp_json(killtarget_ok), quiet=True, mode='sp')
+        self.assertEqual(res_kt['sp_problems'], [])
+
+        # 5) One-way drop bypassing required shutoff button for lethal trigger_hurt -> softlock
+        drop_bypass = """
+carve((-256, -128, 0, 128), 128, 288, 'blue', sym=False)
+carve((0, -128, 384, 128), 0, 288, 'red', sym=False)
+trigger_relay(0, 0, 64, targetname='off_rel', killtarget='laser_wall')
+button((-224, 112, -192, 128), 160, 192, 90, 'off_rel', sym=False)
+trigger_hurt((128, -128, 192, 128), 0, 288, dmg=500, targetname='laser_wall')
+player_start(-128, 0, 128)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res_by = check.check_map(_build_sp_json(drop_bypass), quiet=True, mode='sp')
+        self.assertTrue(any('bypasses required func_button' in p for p in res_by['sp_problems']), res_by['sp_problems'])
+
+        # 6) Open-pit exit buried under lethal trigger_hurt fails; exit suspended above lethal trigger_hurt passes
+        exit_below = """
+carve((-256, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -128, 256, 128), -160, 192, 'red', sym=False)
+trigger_hurt((0, -128, 256, 128), -64, 0, dmg=500)
+trigger_changelevel((32, -64, 128, 64), -160, -80, next_map='e1m2')
+player_start(-192, 0, 0)
+"""
+        res_eb = check.check_map(_build_sp_json(exit_below), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_eb['sp_problems']), res_eb['sp_problems'])
+
+        exit_above = """
+carve((-256, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -128, 256, 128), -160, 192, 'red', sym=False)
+trigger_hurt((0, -128, 256, 128), -160, -96, dmg=500)
+trigger_changelevel((32, -64, 128, 64), -48, 32, next_map='e1m2')
+player_start(-192, 0, 0)
+"""
+        res_ea = check.check_map(_build_sp_json(exit_above), quiet=True, mode='sp')
+        self.assertEqual(res_ea['sp_problems'], [])
+
+        # 7) Hard-only lethal trigger_hurt fails ONLY [hard]; DM-only lethal trigger_hurt is ignored
+        hard_only = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+trigger_hurt((0, -128, 64, 128), 0, 192, dmg=500, skills=('hard',))
+player_start(-192, 0, 0)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res_ho = check.check_map(_build_sp_json(hard_only), quiet=True, mode='sp')
+        self.assertEqual(res_ho['sp_problems'], ['[hard] exit trigger_changelevel is unreachable from player_start'])
+
+        dm_only = _build_sp_json("""
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+trigger_hurt((0, -128, 64, 128), 0, 192, dmg=500)
+player_start(-192, 0, 0)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+""")
+        for tr in dm_only['triggers']:
+            if tr.get('classname') == 'trigger_hurt':
+                tr['keys']['spawnflags'] = 256 | 512 | 1024
+        res_dm = check.check_map(dm_only, quiet=True, mode='sp')
+        self.assertEqual(res_dm['sp_problems'], [])
+        self.assertEqual(res_dm['sp_notes'], [])
+
+        # 8) Non-lethal trigger_hurt (omitted dmg -> default 5, dmg=0 -> default 5, dmg=20, dmg=50) passes with note;
+        #    unreachable sealed closet non-lethal trigger_hurt emits no note.
+        nonlethal_base = _build_sp_json("""
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+carve((-256, 256, -128, 384), 0, 192, 'red', sym=False)
+trigger_hurt((0, -128, 64, 128), 0, 64, dmg=20)
+trigger_hurt((-224, 288, -160, 352), 0, 64, dmg=15)
+player_start(-192, 0, 0)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+""")
+        res_nl = check.check_map(nonlethal_base, quiet=True, mode='sp')
+        self.assertEqual(res_nl['sp_problems'], [])
+        self.assertEqual(len(res_nl['sp_notes']), 1, res_nl['sp_notes'])
+        self.assertIn('dmg=20', res_nl['sp_notes'][0])
+        self.assertIn('non-lethal', res_nl['sp_notes'][0])
+
+        # Verify omitted dmg and dmg=0 default to 5 per vanilla QuakeC triggers.qc
+        for raw_dmg in (None, 0):
+            d_def = _build_sp_json("""
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+trigger_hurt((0, -128, 64, 128), 0, 64, dmg=5)
+player_start(-192, 0, 0)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+""")
+            for tr in d_def['triggers']:
+                if tr.get('classname') == 'trigger_hurt':
+                    if raw_dmg is None:
+                        tr['keys'].pop('dmg', None)
+                    else:
+                        tr['keys']['dmg'] = raw_dmg
+            res_def = check.check_map(d_def, quiet=True, mode='sp')
+            self.assertEqual(res_def['sp_problems'], [])
+            self.assertTrue(any('dmg=5' in n and 'non-lethal' in n for n in res_def['sp_notes']), res_def['sp_notes'])
+
+        # 9) Hard-only lethal trigger_hurt on player_start fails ONLY [hard]
+        start_hard_hurt = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+player_start(-160, 0, 0)
+trigger_hurt((-224, -64, -96, 64), 0, 64, dmg=500, skills=('hard',))
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res_sh = check.check_map(_build_sp_json(start_hard_hurt), quiet=True, mode='sp')
+        self.assertTrue(any(p.startswith('[hard] ') and 'lethal trigger_hurt' in p for p in res_sh['sp_problems']), res_sh['sp_problems'])
+        self.assertFalse(any('[easy' in p or '[normal' in p for p in res_sh['sp_problems']), res_sh['sp_problems'])
+
+        # 10) Untargeted func_plat whose shaft crosses a mid-air lethal trigger_hurt is blocked
+        plat_shaft_hurt = """
+carve((-256, -128, 0, 128), 0, 320, 'blue', sym=False)
+carve((0, -128, 256, 128), 160, 320, 'red', sym=False)
+carve((-128, -64, 0, 64), -16, 0, 'blue', sym=False)
+plat((-128, -64, 0, 64), 0, 160, sym=False)
+trigger_hurt((-128, -64, 0, 64), 72, 104, dmg=500)
+player_start(-192, 0, 0)
+trigger_changelevel((128, -64, 224, 64), 160, 288, next_map='e1m2')
+"""
+        res_ps = check.check_map(_build_sp_json(plat_shaft_hurt), quiet=True, mode='sp')
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_ps['sp_problems']), res_ps['sp_problems'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -4234,6 +4475,316 @@ class TestVprofileSpVerification(unittest.TestCase):
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}, dst_elev],
             )
             self.assertEqual(vprofile.profile(str(p_wat), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+    def test_vprofile_sp_trigger_hurt_spawns_and_teleporter_drops(self):
+        room = (0.0, 0.0, 0.0, 512.0, 256.0, 384.0)
+        ex = dict(classname='trigger_changelevel', box=(416.0, 64.0, 0.0, 480.0, 192.0, 128.0), keys={'map': 'e1m2'})
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Standing info_player_start inside lethal trigger_hurt (dmg=500 and boundary dmg=100) rejected
+            for dmg_val in ('500', '100'):
+                p_st = pathlib.Path(tmp) / f'stand_hurt_{dmg_val}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_st, room=room,
+                    submodels=[
+                        ex,
+                        dict(classname='trigger_hurt', box=(32.0, 64.0, 0.0, 160.0, 192.0, 64.0), keys={'dmg': dmg_val}),
+                    ],
+                    point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
+                )
+                chk_st = vprofile.profile(str(p_st), mode='sp', map_json=False)['_check']
+                self.assertTrue(
+                    any('lethal trigger_hurt' in pr and f'dmg={dmg_val}' in pr for pr in chk_st['sp_problems']),
+                    chk_st['sp_problems'],
+                )
+
+            # 2) info_player_coop and info_player_start2 inside lethal trigger_hurt rejected
+            p_cs2 = pathlib.Path(tmp) / 'coop_s2_hurt.bsp'
+            _write_synthetic_sp_bsp(
+                p_cs2, room=room,
+                submodels=[
+                    ex,
+                    dict(classname='trigger_hurt', box=(192.0, 32.0, 0.0, 320.0, 224.0, 64.0), keys={'dmg': '500'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                    {'classname': 'info_player_coop', 'origin': '256 96 24'},
+                    {'classname': 'info_player_start2', 'origin': '256 160 24'},
+                ],
+            )
+            chk_cs2 = vprofile.profile(str(p_cs2), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('info_player_coop #0' in pr and 'lethal trigger_hurt' in pr for pr in chk_cs2['sp_problems']), chk_cs2['sp_problems'])
+            self.assertTrue(any('info_player_start2 #0' in pr and 'lethal trigger_hurt' in pr for pr in chk_cs2['sp_problems']), chk_cs2['sp_problems'])
+
+            # 3) Elevated info_player_start dropping into pit-bottom or through mid-air lethal trigger_hurt rejected
+            for tag, hz0, hz1 in (('bottom', 0.0, 48.0), ('midair', 96.0, 128.0)):
+                p_dr = pathlib.Path(tmp) / f'drop_hurt_{tag}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_dr, room=room,
+                    submodels=[
+                        ex,
+                        dict(classname='trigger_hurt', box=(32.0, 64.0, hz0, 160.0, 192.0, hz1), keys={'dmg': '500'}),
+                    ],
+                    point_ents=[{'classname': 'info_player_start', 'origin': '96 128 280'}],
+                )
+                chk_dr = vprofile.profile(str(p_dr), mode='sp', map_json=False)['_check']
+                self.assertTrue(any('lethal trigger_hurt' in pr for pr in chk_dr['sp_problems']), chk_dr['sp_problems'])
+
+            # 4) Floor & elevated teleporter into lethal trigger_hurt: blocking fails exit + note;
+            #    deliberate side death-teleporter is a note with 0 SP problems; sealed closet is silent.
+            room_two = (0.0, 0.0, 0.0, 960.0, 384.0, 512.0)
+            split_wall = [(384.0, 0.0, 0.0, 416.0, 384.0, 512.0)]
+            ex_r2 = dict(classname='trigger_changelevel', box=(768.0, 128.0, 0.0, 896.0, 256.0, 128.0), keys={'map': 'e1m2'})
+            for dest_z in (224, 24):
+                p_tb = pathlib.Path(tmp) / f'tele_hurt_block_{dest_z}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_tb, room=room_two, world_boxes=split_wall,
+                    submodels=[
+                        ex_r2,
+                        dict(classname='trigger_hurt', box=(480.0, 128.0, 0.0, 640.0, 256.0, 64.0), keys={'dmg': '500'}),
+                        dict(classname='trigger_teleport', box=(224.0, 128.0, 0.0, 320.0, 256.0, 96.0), keys={'target': 'tdst'}),
+                    ],
+                    point_ents=[
+                        {'classname': 'info_player_start', 'origin': '128 192 24'},
+                        {'classname': 'info_teleport_destination', 'origin': f'560 192 {dest_z}', 'targetname': 'tdst'},
+                    ],
+                )
+                chk_tb = vprofile.profile(str(p_tb), mode='sp', map_json=False)['_check']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_tb['sp_problems']), chk_tb['sp_problems'])
+                self.assertTrue(any('trigger_teleport' in n and 'lethal trigger_hurt' in n for n in chk_tb['sp_notes']), chk_tb['sp_notes'])
+
+            p_ts = pathlib.Path(tmp) / 'tele_hurt_side.bsp'
+            _write_synthetic_sp_bsp(
+                p_ts, room=room_two, world_boxes=split_wall,
+                submodels=[
+                    dict(classname='trigger_changelevel', box=(256.0, 256.0, 0.0, 352.0, 352.0, 128.0), keys={'map': 'e1m2'}),
+                    dict(classname='trigger_hurt', box=(480.0, 128.0, 0.0, 640.0, 256.0, 64.0), keys={'dmg': '500'}),
+                    dict(classname='trigger_teleport', box=(224.0, 64.0, 0.0, 320.0, 160.0, 96.0), keys={'target': 'tdst'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '128 192 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '560 192 224', 'targetname': 'tdst'},
+                ],
+            )
+            chk_ts = vprofile.profile(str(p_ts), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_ts['sp_problems'], [])
+            self.assertTrue(any('trigger_teleport' in n and 'lethal trigger_hurt' in n for n in chk_ts['sp_notes']), chk_ts['sp_notes'])
+
+            # Sealed monster-closet teleporter into lethal trigger_hurt stays completely silent
+            p_cl = pathlib.Path(tmp) / 'tele_hurt_closet.bsp'
+            _write_synthetic_sp_bsp(
+                p_cl, room=room_two, world_boxes=split_wall,
+                submodels=[
+                    dict(classname='trigger_changelevel', box=(256.0, 256.0, 0.0, 352.0, 352.0, 128.0), keys={'map': 'e1m2'}),
+                    dict(classname='trigger_hurt', box=(704.0, 128.0, 0.0, 864.0, 256.0, 64.0), keys={'dmg': '500'}),
+                    dict(classname='trigger_teleport', box=(480.0, 128.0, 0.0, 576.0, 256.0, 96.0), keys={'target': 'tdst'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '128 192 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '768 192 224', 'targetname': 'tdst'},
+                ],
+            )
+            chk_cl = vprofile.profile(str(p_cl), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_cl['sp_problems'], [])
+            self.assertEqual(chk_cl['sp_notes'], [])
+
+    def test_vprofile_sp_trigger_hurt_progression_killtarget_skills_and_nonlethal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Safe 64u jump over pit with lethal trigger_hurt at bottom -> 0 SP problems, 0 trapped
+            p_jp = pathlib.Path(tmp) / 'jump_pit_hurt.bsp'
+            _write_synthetic_sp_bsp(
+                p_jp,
+                room=(0.0, 0.0, -128.0, 640.0, 256.0, 192.0),
+                world_boxes=[
+                    (0.0, 0.0, -128.0, 256.0, 256.0, 0.0),
+                    (320.0, 0.0, -128.0, 640.0, 256.0, 0.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_hurt', box=(256.0, 0.0, -128.0, 320.0, 256.0, -16.0), keys={'dmg': '500'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 576.0, 192.0, 128.0), keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
+            )
+            chk_jp = vprofile.profile(str(p_jp), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_jp['sp_problems'], [])
+            self.assertEqual(chk_jp['trapped'], [])
+
+            # 2) Wide unjumpable pit with lethal trigger_hurt -> exit unreachable (does not route through pit)
+            p_bp = pathlib.Path(tmp) / 'wide_pit_hurt.bsp'
+            _write_synthetic_sp_bsp(
+                p_bp,
+                room=(0.0, 0.0, -128.0, 768.0, 256.0, 192.0),
+                world_boxes=[
+                    (0.0, 0.0, -128.0, 256.0, 256.0, 0.0),
+                    (448.0, 0.0, -128.0, 768.0, 256.0, 0.0),
+                ],
+                submodels=[
+                    dict(classname='trigger_hurt', box=(256.0, 0.0, -128.0, 448.0, 256.0, -16.0), keys={'dmg': '500'}),
+                    dict(classname='trigger_changelevel', box=(640.0, 64.0, 0.0, 704.0, 192.0, 128.0), keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
+            )
+            chk_bp = vprofile.profile(str(p_bp), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_bp['sp_problems']), chk_bp['sp_problems'])
+
+            # 2b) Dry one-way pit whose only exit teleporter is blocked by lethal trigger_hurt -> caught as TRAP
+            p_dp = pathlib.Path(tmp) / 'dry_pit_hurt_trap.bsp'
+            _write_synthetic_sp_bsp(
+                p_dp,
+                room=(0.0, 0.0, -96.0, 640.0, 512.0, 192.0),
+                world_boxes=[(0.0, 0.0, -96.0, 640.0, 256.0, 0.0)],
+                submodels=[
+                    dict(classname='trigger_hurt', box=(352.0, 256.0, -96.0, 416.0, 512.0, 192.0), keys={'dmg': '500'}),
+                    dict(classname='trigger_teleport', box=(480.0, 320.0, -96.0, 576.0, 448.0, 0.0), keys={'target': 'back_up'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 576.0, 192.0, 128.0), keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 128 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '192 128 24', 'targetname': 'back_up'},
+                ],
+            )
+            chk_dp = vprofile.profile(str(p_dp), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_dp['sp_problems'], [])
+            self.assertTrue(len(chk_dp['trapped']) >= 1, chk_dp)
+
+            # 3) Lethal trigger_hurt disarmed via killtarget + shootable button LOS across lethal trigger_hurt
+            p_kt = pathlib.Path(tmp) / 'hurt_killtarget_los.bsp'
+            _write_synthetic_sp_bsp(
+                p_kt,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 192.0),
+                submodels=[
+                    dict(classname='trigger_hurt', box=(256.0, 0.0, 0.0, 320.0, 256.0, 192.0),
+                         keys={'dmg': '500', 'targetname': 'laser_wall'}),
+                    dict(classname='func_button', box=(448.0, 240.0, 32.0, 480.0, 256.0, 64.0),
+                         keys={'angle': '90', 'health': '1', 'killtarget': 'laser_wall'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 576.0, 192.0, 128.0), keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
+            )
+            chk_kt = vprofile.profile(str(p_kt), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_kt['sp_problems'], [])
+
+            # 4) One-way drop bypassing required shutoff button for lethal trigger_hurt -> softlock
+            p_by = pathlib.Path(tmp) / 'hurt_drop_bypass.bsp'
+            _write_synthetic_sp_bsp(
+                p_by,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 288.0),
+                world_boxes=[(0.0, 0.0, 0.0, 256.0, 256.0, 128.0)],
+                submodels=[
+                    dict(classname='func_button', box=(32.0, 240.0, 160.0, 64.0, 256.0, 192.0),
+                         keys={'angle': '90', 'killtarget': 'laser_wall'}),
+                    dict(classname='trigger_hurt', box=(384.0, 0.0, 0.0, 448.0, 256.0, 288.0),
+                         keys={'dmg': '500', 'targetname': 'laser_wall'}),
+                    dict(classname='trigger_changelevel', box=(512.0, 64.0, 0.0, 576.0, 192.0, 128.0), keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 128 152'}],
+            )
+            chk_by = vprofile.profile(str(p_by), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('bypasses required func_button' in pr for pr in chk_by['sp_problems']), chk_by['sp_problems'])
+
+            # 5) Open-pit exit buried under lethal trigger_hurt fails; exit suspended above lethal trigger_hurt passes
+            for tag, ex_z0, ex_z1, h_z0, h_z1, expect_ok in (
+                ('below', -160.0, -80.0, -64.0, 0.0, False),
+                ('above', -48.0, 32.0, -160.0, -96.0, True),
+            ):
+                p_ex = pathlib.Path(tmp) / f'pit_exit_{tag}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_ex,
+                    room=(0.0, 0.0, -160.0, 512.0, 256.0, 192.0),
+                    world_boxes=[(0.0, 0.0, -160.0, 256.0, 256.0, 0.0)],
+                    submodels=[
+                        dict(classname='trigger_hurt', box=(256.0, 0.0, h_z0, 512.0, 256.0, h_z1), keys={'dmg': '500'}),
+                        dict(classname='trigger_changelevel', box=(288.0, 64.0, ex_z0, 384.0, 192.0, ex_z1), keys={'map': 'e1m2'}),
+                    ],
+                    point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
+                )
+                chk_ex = vprofile.profile(str(p_ex), mode='sp', map_json=False)['_check']
+                if expect_ok:
+                    self.assertEqual(chk_ex['sp_problems'], [])
+                else:
+                    self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_ex['sp_problems']), chk_ex['sp_problems'])
+
+            # 6) Hard-only lethal trigger_hurt fails ONLY [hard]; DM-only ignored
+            p_ho = pathlib.Path(tmp) / 'hurt_hard_only.bsp'
+            _write_synthetic_sp_bsp(
+                p_ho,
+                room=(0.0, 0.0, 0.0, 512.0, 256.0, 192.0),
+                submodels=[
+                    dict(classname='trigger_hurt', box=(224.0, 0.0, 0.0, 288.0, 256.0, 192.0),
+                         keys={'dmg': '500', 'spawnflags': str(256 | 512)}),
+                    dict(classname='trigger_changelevel', box=(416.0, 64.0, 0.0, 480.0, 192.0, 128.0), keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
+            )
+            chk_ho = vprofile.profile(str(p_ho), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_ho['sp_problems'], ['[hard] exit trigger_changelevel is unreachable from info_player_start'])
+
+            p_dm = pathlib.Path(tmp) / 'hurt_dm_only.bsp'
+            _write_synthetic_sp_bsp(
+                p_dm,
+                room=(0.0, 0.0, 0.0, 512.0, 256.0, 192.0),
+                submodels=[
+                    dict(classname='trigger_hurt', box=(224.0, 0.0, 0.0, 288.0, 256.0, 192.0),
+                         keys={'dmg': '500', 'spawnflags': str(256 | 512 | 1024)}),
+                    dict(classname='trigger_changelevel', box=(416.0, 64.0, 0.0, 480.0, 192.0, 128.0), keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
+            )
+            chk_dm = vprofile.profile(str(p_dm), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_dm['sp_problems'], [])
+            self.assertEqual(chk_dm['sp_notes'], [])
+
+            # 7) Non-lethal trigger_hurt (omitted dmg -> 5, dmg='0' -> 5, dmg='20') passes with note;
+            #    unreachable sealed closet non-lethal trigger_hurt emits no note.
+            for tag, hkeys, exp_dmg in (('omit', {}, '5'), ('zero', {'dmg': '0'}, '5'), ('d20', {'dmg': '20'}, '20')):
+                p_nl = pathlib.Path(tmp) / f'hurt_nonlethal_{tag}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_nl,
+                    room=(0.0, 0.0, 0.0, 768.0, 256.0, 192.0),
+                    world_boxes=[(512.0, 0.0, 0.0, 544.0, 256.0, 192.0)],
+                    submodels=[
+                        dict(classname='trigger_hurt', box=(224.0, 0.0, 0.0, 288.0, 256.0, 64.0), keys=hkeys),
+                        dict(classname='trigger_hurt', box=(608.0, 64.0, 0.0, 672.0, 192.0, 64.0), keys={'dmg': '15'}),
+                        dict(classname='trigger_changelevel', box=(416.0, 64.0, 0.0, 480.0, 192.0, 128.0), keys={'map': 'e1m2'}),
+                    ],
+                    point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
+                )
+                chk_nl = vprofile.profile(str(p_nl), mode='sp', map_json=False)['_check']
+                self.assertEqual(chk_nl['sp_problems'], [])
+                self.assertEqual(len(chk_nl['sp_notes']), 1, chk_nl['sp_notes'])
+                self.assertIn(f'dmg={exp_dmg}', chk_nl['sp_notes'][0])
+                self.assertIn('non-lethal', chk_nl['sp_notes'][0])
+
+            # 8) Hard-only lethal trigger_hurt on info_player_start fails ONLY [hard]
+            p_sh = pathlib.Path(tmp) / 'hurt_start_hard.bsp'
+            _write_synthetic_sp_bsp(
+                p_sh,
+                room=(0.0, 0.0, 0.0, 512.0, 256.0, 192.0),
+                submodels=[
+                    dict(classname='trigger_hurt', box=(32.0, 64.0, 0.0, 160.0, 192.0, 64.0),
+                         keys={'dmg': '500', 'spawnflags': str(256 | 512)}),
+                    dict(classname='trigger_changelevel', box=(416.0, 64.0, 0.0, 480.0, 192.0, 128.0), keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
+            )
+            chk_sh = vprofile.profile(str(p_sh), mode='sp', map_json=False)['_check']
+            self.assertTrue(any(pr.startswith('[hard] ') and 'lethal trigger_hurt' in pr for pr in chk_sh['sp_problems']), chk_sh['sp_problems'])
+            self.assertFalse(any('[easy' in pr or '[normal' in pr for pr in chk_sh['sp_problems']), chk_sh['sp_problems'])
+
+            # 9) Untargeted func_plat whose shaft crosses a mid-air lethal trigger_hurt is blocked
+            p_ps = pathlib.Path(tmp) / 'hurt_untargeted_plat_shaft.bsp'
+            _write_synthetic_sp_bsp(
+                p_ps,
+                room=(0.0, 0.0, 0.0, 512.0, 256.0, 384.0),
+                world_boxes=[(320.0, 0.0, 0.0, 512.0, 256.0, 160.0)],
+                submodels=[
+                    dict(classname='func_plat', box=(192.0, 64.0, 144.0, 320.0, 192.0, 160.0), keys={'height': '160'}),
+                    dict(classname='trigger_hurt', box=(192.0, 64.0, 72.0, 320.0, 192.0, 104.0), keys={'dmg': '500'}),
+                    dict(classname='trigger_changelevel', box=(416.0, 64.0, 160.0, 480.0, 192.0, 288.0), keys={'map': 'e1m2'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '64 128 24'}],
+            )
+            chk_ps = vprofile.profile(str(p_ps), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_ps['sp_problems']), chk_ps['sp_problems'])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):
