@@ -2125,6 +2125,66 @@ trigger_changelevel((128, -64, 224, 64), 160, 288, next_map='e1m2')
         res_ps = check.check_map(_build_sp_json(plat_shaft_hurt), quiet=True, mode='sp')
         self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_ps['sp_problems']), res_ps['sp_problems'])
 
+        # 11) Quake SV_LinkEdict +/-2u vertical touch margin: flush/<=2u-gap floor & overhead hurts
+        #     trigger touch (bridge over pit, flush floor spawn, overhead hurt), >2u gap stays safe,
+        #     X/Y margin stays unexpanded so adjacent walkway cells stay open, and flush non-lethal notes fire.
+        for top_z, expect_ok in ((0, False), (-1, False), (-2, False), (-3, True), (-8, True)):
+            bridge_src = f"""
+carve((-256, -128, 512, 128), 0, 192, 'blue', sym=False)
+carve((96, -128, 224, -32), -128, 0, 'red', sym=False)
+carve((96, 32, 224, 128), -128, 0, 'red', sym=False)
+trigger_hurt((96, -128, 224, 128), -128, {top_z}, dmg=500)
+player_start(-192, 0, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+            res_br = check.check_map(_build_sp_json(bridge_src), quiet=True, mode='sp')
+            if expect_ok:
+                self.assertEqual(res_br['sp_problems'], [], (top_z, res_br['sp_problems']))
+            else:
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_br['sp_problems']),
+                                (top_z, res_br['sp_problems']))
+
+        for bot_z, expect_ok in ((57, False), (58, False), (59, True)):
+            ov_src = f"""
+carve((-256, -128, 512, 128), 0, 192, 'blue', sym=False)
+trigger_hurt((96, -128, 160, 128), {bot_z}, 128, dmg=500)
+player_start(-192, 0, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+            res_ov = check.check_map(_build_sp_json(ov_src), quiet=True, mode='sp')
+            if expect_ok:
+                self.assertEqual(res_ov['sp_problems'], [], (bot_z, res_ov['sp_problems']))
+            else:
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_ov['sp_problems']),
+                                (bot_z, res_ov['sp_problems']))
+
+        half_w = """
+carve((-256, -128, 512, 128), 0, 192, 'blue', sym=False)
+trigger_hurt((96, -128, 160, 0), 0, 64, dmg=500)
+player_start(-192, 0, 0)
+trigger_changelevel((416, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(half_w), quiet=True, mode='sp')['sp_problems'], [])
+
+        flush_spawn = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+trigger_hurt((-224, -64, -160, 64), -16, 0, dmg=500)
+player_start(-192, 0, 0)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res_fs = check.check_map(_build_sp_json(flush_spawn), quiet=True, mode='sp')
+        self.assertTrue(any('lethal trigger_hurt' in p for p in res_fs['sp_problems']), res_fs['sp_problems'])
+
+        flush_nl = """
+carve((-256, -128, 256, 128), 0, 192, 'blue', sym=False)
+trigger_hurt((0, -128, 64, 128), -16, 0, dmg=10)
+player_start(-192, 0, 0)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res_fnl = check.check_map(_build_sp_json(flush_nl), quiet=True, mode='sp')
+        self.assertEqual(res_fnl['sp_problems'], [])
+        self.assertTrue(any('dmg=10' in n and 'non-lethal' in n for n in res_fnl['sp_notes']), res_fnl['sp_notes'])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -4785,6 +4845,88 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             chk_ps = vprofile.profile(str(p_ps), mode='sp', map_json=False)['_check']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_ps['sp_problems']), chk_ps['sp_problems'])
+
+            # 10) Quake SV_LinkEdict +/-2u vertical touch margin: flush/<=2u-gap floor & overhead hurts
+            #     block bridge/corridor/spawn, >2u gap stays safe, X/Y margin leaves adjacent walkway open,
+            #     and flush non-lethal hurt emits an SP note.
+            ex_br = dict(classname='trigger_changelevel', box=(640.0, 64.0, 0.0, 704.0, 192.0, 128.0), keys={'map': 'e1m2'})
+            st_br = {'classname': 'info_player_start', 'origin': '96 128 24'}
+            for top_z, expect_ok in ((0.0, False), (-1.0, False), (-2.0, False), (-3.0, True), (-8.0, True)):
+                p_br = pathlib.Path(tmp) / f'hurt_bridge_{int(top_z)}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_br,
+                    room=(0.0, 0.0, -128.0, 768.0, 256.0, 192.0),
+                    world_boxes=[
+                        (0.0, 0.0, -128.0, 256.0, 256.0, 0.0),
+                        (384.0, 0.0, -128.0, 768.0, 256.0, 0.0),
+                        (256.0, 96.0, -128.0, 384.0, 160.0, 0.0),
+                    ],
+                    submodels=[
+                        ex_br,
+                        dict(classname='trigger_hurt', box=(256.0, 0.0, -128.0, 384.0, 256.0, top_z), keys={'dmg': '500'}),
+                    ],
+                    point_ents=[st_br],
+                )
+                chk_br = vprofile.profile(str(p_br), mode='sp', map_json=False)['_check']
+                if expect_ok:
+                    self.assertEqual(chk_br['sp_problems'], [], (top_z, chk_br['sp_problems']))
+                else:
+                    self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_br['sp_problems']),
+                                    (top_z, chk_br['sp_problems']))
+
+            room_fl = (0.0, 0.0, 0.0, 768.0, 256.0, 192.0)
+            for bot_z, expect_ok in ((57.0, False), (58.0, False), (59.0, True)):
+                p_ov = pathlib.Path(tmp) / f'hurt_overhead_{int(bot_z)}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_ov, room=room_fl,
+                    submodels=[
+                        ex_br,
+                        dict(classname='trigger_hurt', box=(256.0, 0.0, bot_z, 320.0, 256.0, 128.0), keys={'dmg': '500'}),
+                    ],
+                    point_ents=[st_br],
+                )
+                chk_ov = vprofile.profile(str(p_ov), mode='sp', map_json=False)['_check']
+                if expect_ok:
+                    self.assertEqual(chk_ov['sp_problems'], [], (bot_z, chk_ov['sp_problems']))
+                else:
+                    self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_ov['sp_problems']),
+                                    (bot_z, chk_ov['sp_problems']))
+
+            p_hw = pathlib.Path(tmp) / 'hurt_half_width.bsp'
+            _write_synthetic_sp_bsp(
+                p_hw, room=room_fl,
+                submodels=[
+                    ex_br,
+                    dict(classname='trigger_hurt', box=(256.0, 0.0, 0.0, 320.0, 128.0, 64.0), keys={'dmg': '500'}),
+                ],
+                point_ents=[st_br],
+            )
+            self.assertEqual(vprofile.profile(str(p_hw), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            p_fs = pathlib.Path(tmp) / 'hurt_flush_spawn.bsp'
+            _write_synthetic_sp_bsp(
+                p_fs, room=room_fl,
+                submodels=[
+                    ex_br,
+                    dict(classname='trigger_hurt', box=(32.0, 64.0, -16.0, 160.0, 192.0, 0.0), keys={'dmg': '500'}),
+                ],
+                point_ents=[st_br],
+            )
+            chk_fs = vprofile.profile(str(p_fs), mode='sp', map_json=False)['_check']
+            self.assertTrue(any('lethal trigger_hurt' in pr for pr in chk_fs['sp_problems']), chk_fs['sp_problems'])
+
+            p_fnl = pathlib.Path(tmp) / 'hurt_flush_nonlethal.bsp'
+            _write_synthetic_sp_bsp(
+                p_fnl, room=room_fl,
+                submodels=[
+                    ex_br,
+                    dict(classname='trigger_hurt', box=(256.0, 0.0, -16.0, 320.0, 256.0, 0.0), keys={'dmg': '10'}),
+                ],
+                point_ents=[st_br],
+            )
+            chk_fnl = vprofile.profile(str(p_fnl), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_fnl['sp_problems'], [])
+            self.assertTrue(any('dmg=10' in n and 'non-lethal' in n for n in chk_fnl['sp_notes']), chk_fnl['sp_notes'])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

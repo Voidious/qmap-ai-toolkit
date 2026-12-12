@@ -1368,7 +1368,8 @@ def check_monsters(d, AIR, liq_cols):
 
 
 SP_TRIGGER_HURT_DEFAULT_DMG = 5.0   # vanilla QuakeC triggers.qc: if (!self.dmg) self.dmg = 5
-SP_TRIGGER_HURT_LETHAL_DMG = 100.0  # single-touch kill on unarmored 100 HP Quake 1 player
+SP_TRIGGER_HURT_LETHAL_DMG = 100.0  # lethal on one touch for an unarmored 100 HP Quake 1 player
+SP_TRIGGER_HURT_Z_PAD = 2.0         # Quake SV_LinkEdict expands player & trigger absbox by 1u each on Z
 
 
 def _parse_trigger_hurt_dmg(val):
@@ -1386,11 +1387,12 @@ def _parse_trigger_hurt_dmg(val):
 
 def _hull_swept_hits_hurt(x, y, z_floor_lo, z_floor_hi, hurt_boxes):
     """Return matching `dmg` (or None) if hull-1 swept vertically over floor-z [z_floor_lo, z_floor_hi]
-    strictly overlaps any `(box, dmg)` trigger_hurt AABB."""
+    touches any `(box, dmg)` trigger_hurt AABB (including Quake's +/-2u vertical SV_LinkEdict touch margin)."""
+    zpad = SP_TRIGGER_HURT_Z_PAD + 1e-3
     for hbox, hdmg in hurt_boxes:
         if (hbox[0] + 1e-3 < x + 16.0 and x - 16.0 < hbox[3] - 1e-3
                 and hbox[1] + 1e-3 < y + 16.0 and y - 16.0 < hbox[4] - 1e-3
-                and hbox[2] + 1e-3 < z_floor_hi + HEAD and z_floor_lo < hbox[5] - 1e-3):
+                and hbox[2] - zpad < z_floor_hi + HEAD and z_floor_lo < hbox[5] + zpad):
             return hdmg
     return None
 
@@ -3523,9 +3525,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 closed_raw = []
                 # Active lethal trigger_hurt volumes block player movement/drops (like lava/slime),
                 # but are NOT added to closed_raw because trigger brushes do not block weapon LOS.
+                # Widen Z by SP_TRIGGER_HURT_Z_PAD (2u) for Quake's SV_LinkEdict +/-1u absbox growth
+                # on player + trigger so flush/<=2u-gap floor & overhead hurts trigger touch, while
+                # keeping X/Y at +/-15.5 so walkway cells beside a pit stay open.
+                hurt_zpad = SP_TRIGGER_HURT_Z_PAD + 1e-3
                 active_hurt_boxes = [
-                    ((hb_[0] - 15.5, hb_[1] - 15.5, hb_[2] - (HEAD - 0.5)),
-                     (hb_[3] + 15.5, hb_[4] + 15.5, hb_[5] - 0.5))
+                    ((hb_[0] - 15.5, hb_[1] - 15.5, hb_[2] - (HEAD + hurt_zpad)),
+                     (hb_[3] + 15.5, hb_[4] + 15.5, hb_[5] + hurt_zpad))
                     for _ht, hb_, _hdmg, htn_, _hsf, hleth_, _hl in a_hurts
                     if hleth_ and not (htn_ and htn_ in killed_targets)
                 ]
@@ -4206,21 +4212,23 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 if hleth_ or (htn_ and htn_ in sim['killed_targets']):
                     continue
                 hrect_ = (hb_[0], hb_[1], hb_[3], hb_[4])
-                hcells_ = _rect_nodes(hrect_, hb_[2], hb_[5], pad_xy=C, pad_z_lo=HEAD, pad_z_hi=0.0)
+                hzpad_ = SP_TRIGGER_HURT_Z_PAD + 1e-3
+                hcells_ = _rect_nodes(hrect_, hb_[2], hb_[5], pad_xy=15.5, pad_z_lo=HEAD + hzpad_, pad_z_hi=hzpad_)
                 h_hit = bool(hcells_ & sim['reach'].keys())
-                if not h_hit and sim['eff_drops'] and any(_drop_hits_box(ds_, *hb_) for ds_ in sim['eff_drops']):
+                hb_zpad_ = (hb_[0], hb_[1], hb_[2] - hzpad_, hb_[3], hb_[4], hb_[5] + hzpad_)
+                if not h_hit and sim['eff_drops'] and any(_drop_hits_box(ds_, *hb_zpad_) for ds_ in sim['eff_drops']):
                     h_hit = True
                 if not h_hit and sim['a_teles']:
                     for tidx_o, tn_o, sc_o, _edst, etdrops in sim['a_teles']:
                         if (tidx_o not in sim.get('blocked_tele_tidxs', ()) and etdrops
                                 and (not tn_o or tn_o in sim['fired_targets'])
-                                and any(_drop_hits_box(ds_, *hb_) for ds_ in etdrops)
+                                and any(_drop_hits_box(ds_, *hb_zpad_) for ds_ in etdrops)
                                 and (sc_o & sim['reach'].keys())):
                             h_hit = True
                             break
                 if not h_hit and sim['reach']:
                     if _trigger_fall_nodes(
-                        hrect_, hb_[2], hb_[5], sim['reach'], sim['neigh'],
+                        hrect_, hb_[2] - hzpad_, hb_[5] + hzpad_, sim['reach'], sim['neigh'],
                         closed_raw=sim['closed_raw'], plat_rides=sim['plat_rides'],
                         allow_open_pit=False, hurt_boxes=sim['active_hurt_boxes'],
                     ):
