@@ -1489,7 +1489,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   bounds by `sv_gravity`, preserving QuakeC's `+27u` Z offset and drop-shaft triggers/teleporters,
   and emitting fall-height/water notes while still rejecting clipped, void, lava/slime, and lethal
   `trigger_hurt` drops), `trigger_hurt` hazard modeling (`dmg` defaults to `5` per vanilla QuakeC
-  `triggers.qc`; lethal `dmg >= 100` excludes floor nodes/transitions/drops and supports
+  `triggers.qc`; `dmg >= 100` — lethal for a 100 HP player with no armor — excludes floor
+  nodes/transitions/drops using Quake's ±2u vertical touch margin and supports
   `killtarget` removal & skill flags without blocking weapon LOS, while non-lethal `dmg < 100`
   remains traversable and emits an SP note when reachable),
   lock-and-key / target-targetname / `trigger_counter`
