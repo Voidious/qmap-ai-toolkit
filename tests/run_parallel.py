@@ -2,7 +2,7 @@
 """Stdlib-only method-level parallel unittest runner for qmap-ai-toolkit.
 
 Usage (from repository root):
-    python3 tests/run_parallel.py [-j N] [-p PATTERN] [--durations N] [-v]
+    python3 tests/run_parallel.py [-j N] [-p PATTERN] [-k PATTERN] [--durations N] [-v]
 
 Discovers tests via ``unittest.TestLoader().discover('tests', pattern=...)`` and
 dispatches them across a ``ProcessPoolExecutor`` dynamic work queue at the
@@ -387,6 +387,12 @@ def _non_negative_int(value):
     return parsed
 
 
+def _convert_select_pattern(pattern):
+    if '*' not in pattern:
+        return f'*{pattern}*'
+    return pattern
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
         description='Run unittest suite in parallel at the individual test-method level.'
@@ -401,6 +407,13 @@ def build_parser():
         '-p', '--pattern',
         default='test*.py',
         help="Pattern to match test files (default: 'test*.py').",
+    )
+    parser.add_argument(
+        '-k',
+        dest='test_name_patterns',
+        action='append',
+        metavar='PATTERN',
+        help='Only run tests which match the given substring or glob (repeatable).',
     )
     parser.add_argument(
         '-s', '--start-directory',
@@ -552,6 +565,10 @@ def run_parallel(args, stream=None):
 
     start_dir = _resolve_start_dir(args.start_directory)
     loader = unittest.TestLoader()
+    if args.test_name_patterns:
+        loader.testNamePatterns = [
+            _convert_select_pattern(p) for p in args.test_name_patterns
+        ]
     suite = loader.discover(
         start_dir,
         pattern=args.pattern,

@@ -401,6 +401,55 @@ class TestRunParallelCli(unittest.TestCase):
             bad_jobs = _run_cli(['-s', str(root), '-j', '0'])
             self.assertNotEqual(bad_jobs.returncode, 0)
 
+    def test_k_pattern_filters_by_substring_glob_and_multiple_flags(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / 'test_alpha.py').write_text(textwrap.dedent("""
+                import unittest
+
+                class AlphaCase(unittest.TestCase):
+                    def test_fast(self):
+                        pass
+
+                    def test_slower(self):
+                        pass
+
+                    def test_medium(self):
+                        pass
+            """), encoding='utf-8')
+            (root / 'test_beta.py').write_text(textwrap.dedent("""
+                import unittest
+
+                class BetaCase(unittest.TestCase):
+                    def test_beta_only(self):
+                        pass
+            """), encoding='utf-8')
+
+            sub = _run_cli(['-s', str(root), '-j', '2', '-k', 'slower', '-v', '--no-warmup'])
+            self.assertEqual(sub.returncode, 0, sub.stderr)
+            self.assertIn('Ran 1 test in ', sub.stderr)
+            self.assertIn('test_slower', sub.stderr)
+
+            glob_run = _run_cli(['-s', str(root), '-j', '2', '-k', '*_medium', '-v', '--no-warmup'])
+            self.assertEqual(glob_run.returncode, 0, glob_run.stderr)
+            self.assertIn('Ran 1 test in ', glob_run.stderr)
+            self.assertIn('test_medium', glob_run.stderr)
+
+            multi = _run_cli([
+                '-s', str(root), '-j', '2', '-k', 'fast', '-k', 'BetaCase', '-v', '--no-warmup',
+            ])
+            self.assertEqual(multi.returncode, 0, multi.stderr)
+            self.assertIn('Ran 2 tests in ', multi.stderr)
+            self.assertIn('test_fast', multi.stderr)
+            self.assertIn('test_beta_only', multi.stderr)
+            self.assertNotIn('test_slower', multi.stderr)
+
+            combo = _run_cli([
+                '-s', str(root), '-p', 'test_alpha.py', '-k', 'BetaCase', '--no-warmup',
+            ])
+            self.assertEqual(combo.returncode, 5, combo.stderr)
+            self.assertIn('NO TESTS RAN', combo.stderr)
+
     def test_warm_numba_cache_invokes_vprofile_when_loaded(self):
         saved = sys.modules.pop('vprofile', None)
         try:

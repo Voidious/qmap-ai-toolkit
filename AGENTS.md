@@ -43,12 +43,14 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
 
 Use a two-tier test workflow from the repository root:
 
-- **Iterate** (fast feedback on targeted module(s) while editing):
+- **Iterate** (fast feedback on targeted test(s) while editing):
 
   ```bash
-  python3 tests/run_parallel.py -p 'test_sp*.py'
-  # or run a single module directly:
-  python3 -m unittest tests.test_sp_verification -v
+  python3 tests/run_parallel.py -k <name>
+  # combine with -p to avoid importing unrelated modules (e.g. focused SP checks):
+  python3 tests/run_parallel.py -p 'test_sp*.py' -k trigger_hurt
+  # or run a single test class/method directly:
+  python3 -m unittest tests.test_sp_verification.TestCheckSpVerification.test_sp_trigger_hurt_progression_killtarget_skills_and_nonlethal -v
   ```
 
 - **Done / hand-off** (full regression suite across workers):
@@ -64,9 +66,10 @@ Use a two-tier test workflow from the repository root:
   ```
 
 `tests/run_parallel.py` supports `-j N` (defaults to `min(os.cpu_count() or 1, 8)`), `-p PATTERN`,
-`--durations N`, `-v`, and `--shuffle`. It warms the `qmap/vprofile.py` Numba cache once in the
-parent process before spawning workers and caps per-worker native/JIT threads (`OMP_NUM_THREADS=1`,
-`OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `NUMBA_NUM_THREADS=1`).
+`-k PATTERN` (repeatable substring/glob filter matching `unittest -k`), `--durations N`, `-v`, and
+`--shuffle`. It warms the `qmap/vprofile.py` Numba cache once in the parent process before spawning
+workers and caps per-worker native/JIT threads (`OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`,
+`MKL_NUM_THREADS=1`, `NUMBA_NUM_THREADS=1`).
 
 A change isn't done until the full `tests/` suite passes. Check the test output for skipped
 `numba` tests whenever your change touches `qmap/vprofile.py`, `qmap/ctfprofile.py`,
