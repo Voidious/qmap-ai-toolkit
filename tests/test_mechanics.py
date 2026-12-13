@@ -7,7 +7,7 @@ import re
 import tempfile
 import unittest
 
-from test_primitives import _load_template, _build_and_dump, _parse_map_clean
+from _helpers import _build_and_dump, _dump_template_data, _load_template, _parse_map_clean
 import check
 import collide_cmp
 import texcheck
@@ -222,9 +222,8 @@ spawn(0, 256, 0, 0, sym=False)
 carve((-512,-512,512,512),0,256,'room',sym=False)
 tele_gate(512,0,0,128,128,0,180,side='+x',sym=False)
 """
-        template = _load_template(layout_src=layout, items_src='')
-        with tempfile.TemporaryDirectory() as temporary:
-            _, _, data = _build_and_dump(template, temporary)
+        template = _load_template(layout_src=layout, items_src='', bounds='auto')
+        data = _dump_template_data(template)
         self.assertEqual(check.check_mechanics(data), [])
         cases = [(0, 0, 0, True), (31, 31, 0, True), (32, 0, 0, False), (0, 32, 0, False),
                  (0, 0, 55, True), (0, 0, 56, False), (0, 0, -55, True), (0, 0, -56, False), (128, 0, 0, False)]
@@ -264,7 +263,7 @@ door((384, -64, 512, -48), -16, 112,
                 self.assertTrue(any('rider shaft' in finding for finding in findings))
 
     def test_invalid_settings_and_unsafe_travel_are_rejected_or_reported(self):
-        template = _load_template(layout_src="carve((-512,-512,512,512),0,256,'room',sym=False)", items_src='')
+        template = _load_template(layout_src="carve((-512,-512,512,512),0,256,'room',sym=False)", items_src='', bounds='auto')
         with self.assertRaises(AssertionError):
             template['plat']((0, 0, 32, 32), 0, 128)
         with self.assertRaises(AssertionError):
@@ -277,8 +276,7 @@ door((384, -64, 512, -48), -16, 112,
             template['tele_gate'](0, 0, 0, 0, 0, 0, 0, frame='*water')
         template['plat']((128, 128, 224, 224), 0, 240)
         template['door']((-256, -128, -240, 0), 0, 64, angle=0)
-        with tempfile.TemporaryDirectory() as temporary:
-            _, _, data = _build_and_dump(template, temporary)
+        data = _dump_template_data(template)
         findings = check.check_mechanics(data)
         self.assertTrue(any('swept brush' in finding for finding in findings))
         self.assertTrue(any('rider shaft' in finding for finding in findings))
@@ -292,8 +290,8 @@ door((384, -64, 512, -48), -16, 112,
 carve((-256,-256,256,256),-128,384,'room',sym=False)
 door((-64,0,64,16),0,{height},angle={angle},sym=False)
 """
-                    template = _load_template(layout_src=layout, items_src='')
-                    _, _, data = _build_and_dump(template, temporary)
+                    template = _load_template(layout_src=layout, items_src='', bounds='auto')
+                    data = _dump_template_data(template)
                     findings = check.check_mechanics(data)
                     self.assertEqual(any('player-sized passage' in finding for finding in findings), height == 48)
                     if height == 128:
@@ -310,8 +308,8 @@ door((-64,-16,64,0),0,128,angle={angle},sym=False)
 spawn(0,-128,0,90,sym=False)
 spawn(0,128,0,270,sym=False)
 """
-                template = _load_template(layout_src=layout, items_src='')
-                _, _, data = _build_and_dump(template, temporary)
+                template = _load_template(layout_src=layout, items_src='', bounds='auto')
+                data = _dump_template_data(template)
                 result = check.check_map(data, quiet=True)
                 for key in ('mechanics', 'problems', 'slots', 'pockets'):
                     self.assertEqual(result[key], [], key)
@@ -330,8 +328,8 @@ carve((64,64,256,256),-128,256,'room',sym=False)
 door((-128,-128,0,-112),0,128,
      button={{'rect':(128,128,160,160),'z0':96,'z1':128,'angle':{angle},'health':1}},sym=False)
 """
-                template = _load_template(layout_src=layout, items_src='')
-                _, _, data = _build_and_dump(template, temporary)
+                template = _load_template(layout_src=layout, items_src='', bounds='auto')
+                data = _dump_template_data(template)
                 self.assertEqual(check.check_mechanics(data), [])
                 data['movers'][1]['keys']['health'] = 0
                 self.assertTrue(any('standing activation' in finding for finding in check.check_mechanics(data)))
@@ -390,9 +388,9 @@ door((-64,0,64,16),0,128,button={'rect':(128,64,136,96),'z0':32,'z1':64,'angle':
 
     def test_default_demo_mechanics_are_clear_in_all_symmetry_modes(self):
         for symmetry in ('none', 'rotate', 'mirror'):
-            with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as temporary:
+            with self.subTest(symmetry=symmetry):
                 template = _load_template(symmetry)
-                _, _, data = _build_and_dump(template, temporary)
+                data = _dump_template_data(template)
                 self.assertTrue(data['movers'])
                 self.assertTrue(data['tele_fixtures'])
                 doors = [mover for mover in data['movers'] if mover['classname'] == 'func_door']
@@ -441,9 +439,8 @@ plat((128,-128,224,-32),0,128,sym=False)
 door((-128,-64,0,-48),0,128,
      button={'rect':(320,64,328,96),'z0':32,'z1':64,'angle':0,'health':1},sym=False)
 """
-        template = _load_template(layout_src=layout, items_src='')
-        with tempfile.TemporaryDirectory() as temporary:
-            _, _, data = _build_and_dump(template, temporary)
+        template = _load_template(layout_src=layout, items_src='', bounds='auto')
+        data = _dump_template_data(template)
         self.assertEqual(check.check_mechanics(data), [])
         for target in data['movers'][:2]:
             with self.subTest(classname=target['classname']):
@@ -636,18 +633,17 @@ carve((-512, -512, 512, 512), -64, 384, 'hall', sym=False)
 fill((-512, 192, 512, 512), BOT, 128, None, sym=False)
 tele_recess(-512, 352, 128, -256, 256, 128, {ang}, side='-x', sym=False)
 """
-        with tempfile.TemporaryDirectory() as td:
-            ns_bad = _load_template(layout_src=tpl.format(ang=315), items_src='')
-            _, _, data_bad = _build_and_dump(ns_bad, td, 'bad')
-            findings_bad = check.check_mechanics(data_bad)
-            self.assertTrue(
-                any('exit runway drops 192u' in f and 'angle 315' in f for f in findings_bad),
-                findings_bad,
-            )
+        ns_bad = _load_template(layout_src=tpl.format(ang=315), items_src='', bounds='auto')
+        data_bad = _dump_template_data(ns_bad)
+        findings_bad = check.check_mechanics(data_bad)
+        self.assertTrue(
+            any('exit runway drops 192u' in f and 'angle 315' in f for f in findings_bad),
+            findings_bad,
+        )
 
-            ns_ok = _load_template(layout_src=tpl.format(ang=0), items_src='')
-            _, _, data_ok = _build_and_dump(ns_ok, td, 'ok')
-            self.assertEqual(check.check_mechanics(data_ok), [])
+        ns_ok = _load_template(layout_src=tpl.format(ang=0), items_src='', bounds='auto')
+        data_ok = _dump_template_data(ns_ok)
+        self.assertEqual(check.check_mechanics(data_ok), [])
 
     def test_teleporter_exit_runway_wall_low_ceiling_and_walkable_up_stair(self):
         # 1. Wall 64u ahead of exit center (player hits wall before 96u runway) -> flagged
@@ -675,17 +671,16 @@ fill((160, -256, 512, 256), BOT, 64, None, sym=False)
 stairs(32, -128, 160, 128, 'x', 0, 64, run=32, sym=False)
 tele_recess(-256, 32, 0, 0, 0, 0, 0, side='-x', sym=False)
 """
-        with tempfile.TemporaryDirectory() as td:
-            for tag, src in (('wall', layout_wall), ('low_ceil', layout_low_ceil)):
-                _, _, data = _build_and_dump(_load_template(layout_src=src, items_src=''), td, tag)
-                findings = check.check_mechanics(data)
-                self.assertTrue(
-                    any('exit runway blocked by wall/low ceiling' in f for f in findings),
-                    f'{tag}: {findings}',
-                )
-            for tag, src in (('exact96', layout_exact), ('up_stair', layout_stair)):
-                _, _, data = _build_and_dump(_load_template(layout_src=src, items_src=''), td, tag)
-                self.assertEqual(check.check_mechanics(data), [], tag)
+        for tag, src in (('wall', layout_wall), ('low_ceil', layout_low_ceil)):
+            data = _dump_template_data(_load_template(layout_src=src, items_src='', bounds='auto'))
+            findings = check.check_mechanics(data)
+            self.assertTrue(
+                any('exit runway blocked by wall/low ceiling' in f for f in findings),
+                f'{tag}: {findings}',
+            )
+        for tag, src in (('exact96', layout_exact), ('up_stair', layout_stair)):
+            data = _dump_template_data(_load_template(layout_src=src, items_src='', bounds='auto'))
+            self.assertEqual(check.check_mechanics(data), [], tag)
 
     def test_teleporter_exit_nearby_drop_margin_and_parapet_wall(self):
         # Exit facing parallel (angle=0) with a clear forward runway, next to a 96u drop on the south:
@@ -709,16 +704,15 @@ carve((-512, -512, 512, 512), 48, 320, 'hall', sym=False)
 fill((-512, -48, 512, 512), BOT, 96, None, sym=False)
 tele_recess(-512, 32, 96, 0, 0, 96, 0, side='-x', sym=False)
 """
-        with tempfile.TemporaryDirectory() as td:
-            _, _, d_near = _build_and_dump(_load_template(layout_src=layout_near, items_src=''), td, 'near')
-            f_near = check.check_mechanics(d_near)
-            self.assertTrue(
-                any('drop of 96u sits 32u from exit bbox' in f for f in f_near),
-                f_near,
-            )
-            for tag, src in (('parapet', layout_parapet), ('margin48', layout_safe_margin), ('shallow48', layout_shallow)):
-                _, _, data = _build_and_dump(_load_template(layout_src=src, items_src=''), td, tag)
-                self.assertEqual(check.check_mechanics(data), [], tag)
+        d_near = _dump_template_data(_load_template(layout_src=layout_near, items_src='', bounds='auto'))
+        f_near = check.check_mechanics(d_near)
+        self.assertTrue(
+            any('drop of 96u sits 32u from exit bbox' in f for f in f_near),
+            f_near,
+        )
+        for tag, src in (('parapet', layout_parapet), ('margin48', layout_safe_margin), ('shallow48', layout_shallow)):
+            data = _dump_template_data(_load_template(layout_src=src, items_src='', bounds='auto'))
+            self.assertEqual(check.check_mechanics(data), [], tag)
 
     def test_bare_teleporter_and_symmetry_copies_checked_for_exit_runway(self):
         # 1. Plain teleporter() (no tele_fixtures) gets runway & nearby-drop checks too
@@ -727,11 +721,10 @@ carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
 fill((-512, -512, 64, 512), BOT, 128, None, sym=False)
 teleporter((-448, -32, -384, 32), 128, 0, 0, 128, 0, sym=False)
 """
-        with tempfile.TemporaryDirectory() as td:
-            _, _, data_raw = _build_and_dump(_load_template(layout_src=layout_raw, items_src=''), td, 'raw')
-            self.assertEqual(data_raw['tele_fixtures'], [])
-            f_raw = check.check_mechanics(data_raw)
-            self.assertTrue(any('exit runway drops 128u' in f for f in f_raw), f_raw)
+        data_raw = _dump_template_data(_load_template(layout_src=layout_raw, items_src='', bounds='auto'))
+        self.assertEqual(data_raw['tele_fixtures'], [])
+        f_raw = check.check_mechanics(data_raw)
+        self.assertTrue(any('exit runway drops 128u' in f for f in f_raw), f_raw)
 
         # 2. Both symmetric copies flagged in rotate and mirror modes
         for sym in ('rotate', 'mirror'):
@@ -740,8 +733,8 @@ carve((-512, -512, 512, 512), 0, 320, 'hall', sym=False)
 fill((-512, 192, -64, 512), BOT, 128, None)
 tele_recess(-512, 352, 128, -128, 256, 128, 0, side='-x')
 """
-            with self.subTest(sym=sym), tempfile.TemporaryDirectory() as td:
-                _, _, data_sym = _build_and_dump(_load_template(sym, layout_src=layout_sym, items_src=''), td, sym)
+            with self.subTest(sym=sym):
+                data_sym = _dump_template_data(_load_template(sym, layout_src=layout_sym, items_src='', bounds='auto'))
                 f_sym = check.check_mechanics(data_sym)
                 runway_hits = [f for f in f_sym if 'exit runway drops 128u' in f]
                 self.assertEqual(len(runway_hits), 2, f'{sym}: {f_sym}')
@@ -776,8 +769,8 @@ carve({stack_rect}, {floor - 128}, {floor - 16}, 'below', sym=False)
 carve({stack_rect}, {floor + height + 16}, {floor + height + 144}, 'above', sym=False)
 tele_recess({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
 """
-            with self.subTest(side=side), tempfile.TemporaryDirectory() as td:
-                _, _, data = _build_and_dump(_load_template(layout_src=layout, items_src=''), td, f'ok_{side}')
+            with self.subTest(side=side):
+                data = _dump_template_data(_load_template(layout_src=layout, items_src='', bounds='auto'))
                 self.assertEqual(check.check_mechanics(data), [])
 
     def test_tele_recess_enclosure_breaches_and_viaduct_repro(self):
@@ -789,15 +782,14 @@ carve((-512, -1024, 512, -576), 0, 256, 'vault', sym=False)
 carve((512, -896, 768, -704), 0, 224, 'tunnel', sym=False)
 tele_recess(544, -640, 64, 704, 0, 64, 0, side='-y', sym=False)
 """
-        with tempfile.TemporaryDirectory() as td:
-            _, _, data = _build_and_dump(_load_template(layout_src=layout_repro, items_src=''), td, 'viaduct')
-            findings = check.check_mechanics(data)
-            self.assertEqual(len(findings), 1, findings)
-            self.assertEqual(
-                findings[0],
-                'teleporter #0: tele_recess enclosure breached on back, right jamb (-x) '
-                '(need >= 80u solid wall depth; >= 16u solid past pocket sides (+/-48u from snapped center))',
-            )
+        data = _dump_template_data(_load_template(layout_src=layout_repro, items_src='', bounds='auto'))
+        findings = check.check_mechanics(data)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertEqual(
+            findings[0],
+            'teleporter #0: tele_recess enclosure breached on back, right jamb (-x) '
+            '(need >= 80u solid wall depth; >= 16u solid past pocket sides (+/-48u from snapped center))',
+        )
 
         # 2. Individual side breaches across all four orientations (back, left jamb, right jamb,
         # partial-height duct, floor, ceiling, combined floor+ceiling, and sky ceiling)
@@ -840,8 +832,8 @@ carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False
 {extra_carve}
 tele_recess({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
 """
-                with self.subTest(side=side, case=tag), tempfile.TemporaryDirectory() as td:
-                    _, _, data = _build_and_dump(_load_template(layout_src=layout, items_src=''), td, f'{side}_{tag}')
+                with self.subTest(side=side, case=tag):
+                    data = _dump_template_data(_load_template(layout_src=layout, items_src='', bounds='auto'))
                     findings = check.check_mechanics(data)
                     self.assertEqual(len(findings), 1, findings)
                     self.assertEqual(
@@ -854,17 +846,16 @@ tele_recess({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', 
 carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
 tele_recess(256, 32, 0, 0, 0, 0, 0, side='+x', height=128, sym=False)
 """
-        with tempfile.TemporaryDirectory() as td:
-            _, _, data_sky = _build_and_dump(_load_template(layout_src=layout_sky, items_src=''), td, 'sky')
-            gi = int((256 - data_sky['XMIN']) // data_sky['C'])
-            gj = int((32 - data_sky['YMIN']) // data_sky['C'])
-            data_sky['cols'][gi][gj] = [[data_sky['BOT'], 0, None], [128, data_sky['TOP'], 'sky']]
-            findings = check.check_mechanics(data_sky)
-            self.assertEqual(len(findings), 1, findings)
-            self.assertEqual(
-                findings[0],
-                'teleporter #0: tele_recess enclosure breached on ceiling (need >= 16u solid seal above pocket)',
-            )
+        data_sky = _dump_template_data(_load_template(layout_src=layout_sky, items_src='', bounds='auto'))
+        gi = int((256 - data_sky['XMIN']) // data_sky['C'])
+        gj = int((32 - data_sky['YMIN']) // data_sky['C'])
+        data_sky['cols'][gi][gj] = [[data_sky['BOT'], 0, None], [128, data_sky['TOP'], 'sky']]
+        findings = check.check_mechanics(data_sky)
+        self.assertEqual(len(findings), 1, findings)
+        self.assertEqual(
+            findings[0],
+            'teleporter #0: tele_recess enclosure breached on ceiling (need >= 16u solid seal above pocket)',
+        )
 
         # 4. Both symmetric copies flagged in rotate and mirror modes
         for sym in ('rotate', 'mirror'):
@@ -873,8 +864,8 @@ carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
 carve((320, -128, 448, 128), 0, 128, 'back')
 tele_recess(256, 32, 0, 0, 0, 0, 0, side='+x')
 """
-            with self.subTest(sym=sym), tempfile.TemporaryDirectory() as td:
-                _, _, data_sym = _build_and_dump(_load_template(sym, layout_src=layout_sym, items_src=''), td, sym)
+            with self.subTest(sym=sym):
+                data_sym = _dump_template_data(_load_template(sym, layout_src=layout_sym, items_src='', bounds='auto'))
                 hits = [f for f in check.check_mechanics(data_sym) if 'tele_recess enclosure breached on back' in f]
                 self.assertEqual(len(hits), 2, f'{sym}: {hits}')
 
@@ -926,16 +917,16 @@ carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False
 carve({rect_at(wall, wall + sign * 128, along + right_sign * 32, along + right_sign * 128)}, {floor}, {floor + height}, 'corner', sym=False)
 tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
 """
-            with self.subTest(side=side), tempfile.TemporaryDirectory() as td:
-                _, _, d_thin = _build_and_dump(_load_template(layout_src=layout_thin, items_src=''), td, f'thin_{side}')
+            with self.subTest(side=side):
+                d_thin = _dump_template_data(_load_template(layout_src=layout_thin, items_src='', bounds='auto'))
                 self.assertEqual(check.check_mechanics(d_thin), [])
 
-                _, _, d_door = _build_and_dump(_load_template(layout_src=layout_door, items_src=''), td, f'door_{side}')
+                d_door = _dump_template_data(_load_template(layout_src=layout_door, items_src='', bounds='auto'))
                 f_door = check.check_mechanics(d_door)
                 self.assertEqual(len(f_door), 1, f_door)
                 self.assertIn('tele_gate backing wall breached on portal ', f_door[0])
 
-                _, _, d_wide = _build_and_dump(_load_template(layout_src=layout_wide, items_src=''), td, f'wide_{side}')
+                d_wide = _dump_template_data(_load_template(layout_src=layout_wide, items_src='', bounds='auto'))
                 f_wide = check.check_mechanics(d_wide)
                 self.assertEqual(len(f_wide), 1, f_wide)
                 self.assertIn(
@@ -943,12 +934,12 @@ tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', he
                     f_wide[0],
                 )
 
-                _, _, d_lc = _build_and_dump(_load_template(layout_src=layout_left_corner, items_src=''), td, f'lc_{side}')
+                d_lc = _dump_template_data(_load_template(layout_src=layout_left_corner, items_src='', bounds='auto'))
                 f_lc = check.check_mechanics(d_lc)
                 self.assertEqual(len(f_lc), 1, f_lc)
                 self.assertIn(f'tele_gate backing wall breached on left jamb ({left_dir}) ', f_lc[0])
 
-                _, _, d_rc = _build_and_dump(_load_template(layout_src=layout_right_corner, items_src=''), td, f'rc_{side}')
+                d_rc = _dump_template_data(_load_template(layout_src=layout_right_corner, items_src='', bounds='auto'))
                 f_rc = check.check_mechanics(d_rc)
                 self.assertEqual(len(f_rc), 1, f_rc)
                 self.assertIn(f'tele_gate backing wall breached on right jamb ({right_dir}) ', f_rc[0])
@@ -959,15 +950,14 @@ carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
 carve((256, 16, 384, 48), 48, 96, 'window', door=True, sym=False)
 tele_gate(256, 32, 0, 0, 0, 0, 0, side='+x', height=128, sym=False)
 """
-        with tempfile.TemporaryDirectory() as td:
-            _, _, d_win = _build_and_dump(_load_template(layout_src=layout_window, items_src=''), td, 'window')
-            f_win = check.check_mechanics(d_win)
-            self.assertEqual(len(f_win), 1, f_win)
-            self.assertEqual(
-                f_win[0],
-                'teleporter #0: tele_gate backing wall breached on portal '
-                '(need >= 16u solid wall backing across 96u frame width)',
-            )
+        d_win = _dump_template_data(_load_template(layout_src=layout_window, items_src='', bounds='auto'))
+        f_win = check.check_mechanics(d_win)
+        self.assertEqual(len(f_win), 1, f_win)
+        self.assertEqual(
+            f_win[0],
+            'teleporter #0: tele_gate backing wall breached on portal '
+            '(need >= 16u solid wall backing across 96u frame width)',
+        )
 
         # 6. Arch crown backing (z+height..z+height+16 across along +/- 32):
         #    - Wall stopping at z+height (balcony / upper room behind it) fails on crown
@@ -1005,8 +995,8 @@ carve((-256, -256, 256, 256), {floor}, {floor + height + 128}, 'room', sym=False
 carve({rect_at(wall, wall + sign * 128, along - 64, along + 64)}, {floor}, {floor + height + 64}, 'open', door=True, sym=False)
 tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', height={height}, sym=False)
 """
-            with self.subTest(crown_side=side), tempfile.TemporaryDirectory() as td:
-                _, _, d_cb = _build_and_dump(_load_template(layout_src=layout_crown_breach, items_src=''), td, f'cb_{side}')
+            with self.subTest(crown_side=side):
+                d_cb = _dump_template_data(_load_template(layout_src=layout_crown_breach, items_src='', bounds='auto'))
                 f_cb = check.check_mechanics(d_cb)
                 self.assertEqual(len(f_cb), 1, f_cb)
                 self.assertEqual(
@@ -1015,10 +1005,10 @@ tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', he
                     '(need >= 16u solid backing behind arch crown (height + 16u))',
                 )
 
-                _, _, d_ce = _build_and_dump(_load_template(layout_src=layout_crown_exact, items_src=''), td, f'ce_{side}')
+                d_ce = _dump_template_data(_load_template(layout_src=layout_crown_exact, items_src='', bounds='auto'))
                 self.assertEqual(check.check_mechanics(d_ce), [])
 
-                _, _, d_fo = _build_and_dump(_load_template(layout_src=layout_full_open, items_src=''), td, f'fo_{side}')
+                d_fo = _dump_template_data(_load_template(layout_src=layout_full_open, items_src='', bounds='auto'))
                 f_fo = check.check_mechanics(d_fo)
                 self.assertEqual(len(f_fo), 1, f_fo)
                 self.assertEqual(

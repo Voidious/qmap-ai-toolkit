@@ -38,19 +38,16 @@ for _d in (str(QMAP_DIR), str(TESTS_DIR)):
 
 import check  # noqa: E402
 import collide_cmp  # noqa: E402
-from test_primitives import _build_and_dump  # noqa: E402
-from test_sp_primitives import _load_sp_template  # noqa: E402
+from _helpers import _build_and_dump, _dump_template_data, _load_sp_template  # noqa: E402
 
 HAS_NUMBA = importlib.util.find_spec('numba') is not None
 if HAS_NUMBA:
     import vprofile  # noqa: E402
 
 
-def _build_sp_json(layout_src, items_src='', *, mode='sp'):
-    with tempfile.TemporaryDirectory() as tmp:
-        ns = _load_sp_template(mode=mode, layout_src=layout_src, items_src=items_src)
-        _, _, data = _build_and_dump(ns, tmp)
-        return data
+def _build_sp_json(layout_src, items_src='', *, mode='sp', bounds='auto'):
+    ns = _load_sp_template(mode=mode, layout_src=layout_src, items_src=items_src, bounds=bounds)
+    return _dump_template_data(ns)
 
 
 def _write_synthetic_sp_bsp(
@@ -3036,7 +3033,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'monster_fish', 'origin': '128 224 48'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             chk = res['_check']
             self.assertEqual(chk['sp_problems'], [])
             bad_classes = {m['classname']: '; '.join(m['reasons']) for m in chk['monsters_clipped']}
@@ -3088,7 +3085,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'monster_ogre', 'origin': '720 192 152'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             chk = res['_check']
             self.assertEqual(chk['sp_problems'], [])
             self.assertEqual(chk['sp_wiring_warnings'], [])
@@ -3122,7 +3119,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '448 128 32'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             joined = '\n'.join(res['_check']['sp_problems'])
             self.assertIn('silver-locked', joined)
             self.assertIn('trigger_changelevel is unreachable', joined)
@@ -3152,7 +3149,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                      'targetname': 'cnt1', 'target': 'exit_gate', 'count': '2'},
                 ],
             )
-            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False, check_only=True)
             joined2 = '\n'.join(res2['_check']['sp_problems'])
             self.assertIn('[easy]', joined2)
             self.assertIn('1/2 reachable activation', joined2)
@@ -3180,7 +3177,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '96 192 160'},
                 ],
             )
-            res3 = vprofile.profile(str(p3), mode='sp', map_json=False)
+            res3 = vprofile.profile(str(p3), mode='sp', map_json=False, check_only=True)
             self.assertTrue(
                 any('one-way drop bypasses required silver key' in s for s in res3['_check']['sp_problems']),
                 res3['_check']['sp_problems'],
@@ -3216,7 +3213,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'monster_boss', 'origin': '352 128 24'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             chk = res['_check']
             self.assertEqual(chk['pockets'], [])  # secret alcove exempted by trigger_secret!
             warns = '\n'.join(chk['sp_wiring_warnings'])
@@ -3244,9 +3241,9 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '384 192 24', 'targetname': 't_gated'},
                 ],
             )
-            res_arena = vprofile.profile(str(p), mode='arena', map_json=False)
+            res_arena = vprofile.profile(str(p), mode='arena', map_json=False, check_only=True)
             self.assertEqual(res_arena['teleporters'], 2)
-            res_sp = vprofile.profile(str(p), mode='sp', map_json=False)
+            res_sp = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res_sp['teleporters'], 1)
 
     def test_bsp_sp_button_with_targetname_touchable_and_remote(self):
@@ -3272,7 +3269,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start', 'origin': '96 128 24'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res['_check']['sp_problems'], [])
 
         # 2) Button behind closed door can be fired remotely via targetname without a player nearby
@@ -3299,7 +3296,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start', 'origin': '96 128 24'},
                 ],
             )
-            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res2['_check']['sp_problems'], [])
 
     def test_bsp_sp_key_consumption_and_linked_double_doors(self):
@@ -3328,7 +3325,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '160 128 32'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             joined = '\n'.join(res['_check']['sp_problems'])
             self.assertIn('2 silver-locked door(s) require 2 item_key1', joined)
             self.assertIn('trigger_changelevel is unreachable', joined)
@@ -3356,7 +3353,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '160 128 32'},
                 ],
             )
-            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res2['_check']['sp_problems'], [])
 
     def test_bsp_sp_doors_used_as_bridges_and_lifts(self):
@@ -3382,7 +3379,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start', 'origin': '96 128 152'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res['_check']['sp_problems'], [])
 
         # 2) Vertical func_door lift raising from z=0 to z=112
@@ -3406,7 +3403,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start', 'origin': '96 128 24'},
                 ],
             )
-            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res2['_check']['sp_problems'], [])
 
     def test_bsp_sp_one_way_drop_bypasses_required_button(self):
@@ -3432,7 +3429,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start', 'origin': '96 64 152'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             self.assertTrue(
                 any('one-way drop bypasses required func_button' in s for s in res['_check']['sp_problems']),
                 res['_check']['sp_problems'],
@@ -3469,7 +3466,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                      'targetname': 'wave_cnt', 'target': 'exit_gate', 'count': '2'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res['_check']['sp_problems'], [])
 
     def test_bsp_monster_standing_on_door_or_train_has_floor_support(self):
@@ -3496,7 +3493,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'monster_army', 'origin': '448 128 344'},  # genuinely hovering >256u over air!
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             clipped = res['_check']['monsters_clipped']
             self.assertEqual(len(clipped), 1, clipped)
             self.assertEqual(clipped[0]['origin'], (448, 128, 344))
@@ -3527,7 +3524,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start', 'origin': '224 96 24'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res['_check']['sp_problems'], [])
 
     def test_bsp_sp_midair_trigger_in_drop_shaft_fires(self):
@@ -3554,7 +3551,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start', 'origin': '80 128 248'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res['_check']['sp_problems'], [])
 
     def test_bsp_sp_optional_unopened_door_is_note_when_exit_reachable(self):
@@ -3580,7 +3577,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start', 'origin': '96 128 24'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res['_check']['sp_problems'], [])
             notes = '\n'.join(res['_check']['sp_notes'])
             self.assertIn('[easy/normal]', notes)
@@ -3614,7 +3611,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=pts,
             )
-            self.assertEqual(vprofile.profile(str(p1), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p1), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 2) High mid-air trigger spanning the entire drop shaft (z=112..128) -> unavoidable -> OK
             p2 = pathlib.Path(tmp) / 'unavoid_shaft.bsp'
@@ -3627,7 +3624,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=pts,
             )
-            self.assertEqual(vprofile.profile(str(p2), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p2), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 3) Half-width corridor trigger on ledge -> skippable -> softlock caught
             p3 = pathlib.Path(tmp) / 'skip_corr.bsp'
@@ -3640,7 +3637,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=pts,
             )
-            probs = vprofile.profile(str(p3), mode='sp', map_json=False)['_check']['sp_problems']
+            probs = vprofile.profile(str(p3), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(
                 any('one-way drop bypasses required trigger_once' in pr for pr in probs),
                 probs,
@@ -3675,7 +3672,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '448 256 288'},
                 ],
             )
-            res1 = vprofile.profile(str(p1), mode='sp', map_json=False)['_check']
+            res1 = vprofile.profile(str(p1), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(res1['sp_problems'], [])
             self.assertFalse(any(cl == 'item_key1' for cl, _, _ in res1['items_unreached']), res1['items_unreached'])
 
@@ -3702,7 +3699,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start', 'origin': '96 256 280'},
                 ],
             )
-            res2 = vprofile.profile(str(p2), mode='sp', map_json=False)['_check']
+            res2 = vprofile.profile(str(p2), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(res2['sp_problems'], [])
 
             # 3) Closed trapdoor func_door over a pit cannot be dropped through until triggered
@@ -3723,7 +3720,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start', 'origin': '96 256 216'},
                 ],
             )
-            res3 = vprofile.profile(str(p3), mode='sp', map_json=False)['_check']
+            res3 = vprofile.profile(str(p3), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(
                 any('exit trigger_changelevel is unreachable' in pr for pr in res3['sp_problems']),
                 res3['sp_problems'],
@@ -3749,7 +3746,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '640 256 8', 'targetname': 't_low'},
                 ],
             )
-            res = vprofile.profile(str(p), mode='sp', map_json=False)['_check']
+            res = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(res['sp_problems'], [])
 
     def test_bsp_sp_linked_double_door_with_one_targetname_locks_both_halves(self):
@@ -3777,7 +3774,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=pts,
             )
-            probs = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            probs = vprofile.profile(str(p_bad), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), probs)
 
             p_ok = pathlib.Path(tmp) / 'linked_tn_ok.bsp'
@@ -3789,7 +3786,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=pts,
             )
-            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
     def test_bsp_sp_key_door_opened_by_trigger_does_not_require_key(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3813,7 +3810,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start', 'origin': '96 256 24'},
                 ],
             )
-            self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
     def test_bsp_sp_optional_second_key_door_beyond_first_is_note_not_softlock(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3842,7 +3839,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '192 192 32'},
                 ],
             )
-            chk = vprofile.profile(str(p), mode='sp', map_json=False)['_check']
+            chk = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk['sp_problems'], [])
             notes = '\n'.join(chk['sp_notes'])
             self.assertIn('unreachable optional:', notes)
@@ -3873,7 +3870,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}],
             )
-            self.assertEqual(vprofile.profile(str(p_lift), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_lift), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 2) High overhead trigger without a lift must NOT fire via jump-up touch
             p_high = pathlib.Path(tmp) / 'high_overhead_trig.bsp'
@@ -3895,7 +3892,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '96 192 24'}],
             )
-            probs_h = vprofile.profile(str(p_high), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_h = vprofile.profile(str(p_high), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_h), probs_h)
 
             # 3) Teleporting past a sealed room containing a required trigger must NOT touch it
@@ -3928,7 +3925,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '100 400 24', 'targetname': 'd_b'},
                 ],
             )
-            probs_t = vprofile.profile(str(p_tele), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_t = vprofile.profile(str(p_tele), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_t), probs_t)
 
     def test_bsp_sp_player_start_on_door_floor_and_not_on_unactivated_door(self):
@@ -3950,7 +3947,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '500 256 280'}],
             )
-            chk_ok = vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']
+            chk_ok = vprofile.profile(str(p_ok), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_ok['sp_problems'], [])
             self.assertEqual(chk_ok['spawns_off_floor'], [])
 
@@ -3970,7 +3967,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '500 256 280'}],
             )
-            chk_bad = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']
+            chk_bad = vprofile.profile(str(p_bad), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_bad['sp_problems']),
                             chk_bad['sp_problems'])
             self.assertEqual(len(chk_bad['sp_spawn_drops']), 1)
@@ -3990,7 +3987,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '500 256 280'}],
             )
-            chk_lava = vprofile.profile(str(p_lava), mode='sp', map_json=False)['_check']
+            chk_lava = vprofile.profile(str(p_lava), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('not standing on walkable floor' in pr and 'lava/slime' in pr
                                 for pr in chk_lava['sp_problems']), chk_lava['sp_problems'])
             self.assertTrue(bool(chk_lava['spawns_off_floor']))
@@ -4019,7 +4016,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '600 256 264', 'targetname': 'd'},
                 ],
             )
-            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 2) Teleporter landing on a retracted DOOR_START_OPEN bridge stays blocked until extended
             p_ret = pathlib.Path(tmp) / 'tele_onto_retracted_door.bsp'
@@ -4040,7 +4037,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '600 256 264', 'targetname': 'd'},
                 ],
             )
-            probs_r = vprofile.profile(str(p_ret), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_r = vprofile.profile(str(p_ret), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_r), probs_r)
 
     def test_bsp_sp_bridge_killtargeted_after_crossing_stays_reachable(self):
@@ -4062,7 +4059,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '96 256 280'}],
             )
-            chk_ok = vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']
+            chk_ok = vprofile.profile(str(p_ok), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_ok['sp_problems'], [])
             # Only the dry pit floor at z=0 may be trapped; the start ledge at z=256 reaches the exit
             self.assertTrue(all(t[4] < 256 for t in chk_ok['trapped']), chk_ok['trapped'])
@@ -4091,7 +4088,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '64 256 280'}],
             )
-            probs_b = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_b = vprofile.profile(str(p_bad), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_b), probs_b)
 
     def test_bsp_sp_one_key_choice_of_two_optional_closets_is_note_not_softlock(self):
@@ -4123,7 +4120,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '200 192 32'},
                 ],
             )
-            chk_opt = vprofile.profile(str(p_opt), mode='sp', map_json=False)['_check']
+            chk_opt = vprofile.profile(str(p_opt), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_opt['sp_problems'], [])
             notes = '\n'.join(chk_opt['sp_notes'])
             self.assertIn('unreachable optional:', notes)
@@ -4152,7 +4149,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '200 192 32'},
                 ],
             )
-            probs_req = vprofile.profile(str(p_req), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_req = vprofile.profile(str(p_req), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('2 silver-locked door(s)' in pr for pr in probs_req), probs_req)
 
     def test_bsp_sp_lift_ride_traced_inside_shaft(self):
@@ -4175,7 +4172,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                               keys={'target': 'gate'})],
                 point_ents=[s0],
             )
-            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # Control: half-width trigger on upper ledge still reports one-way drop bypass
             p_skip = pathlib.Path(tmp) / 'lift_half_ledge_drop.bsp'
@@ -4186,7 +4183,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                               keys={'target': 'gate'})],
                 point_ents=[s0],
             )
-            probs_s = vprofile.profile(str(p_skip), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_s = vprofile.profile(str(p_skip), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('one-way drop bypasses' in pr for pr in probs_s), probs_s)
 
             # 2) Required trigger sealed in an unreachable room beside the shaft above approach -> softlock
@@ -4209,7 +4206,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                                 keys={'target': 'gate'})],
                 point_ents=[s0],
             )
-            probs_seal = vprofile.profile(str(p_seal), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_seal = vprofile.profile(str(p_seal), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_seal), probs_seal)
 
     def test_bsp_sp_bridge_killtargeted_before_crossing_is_softlock(self):
@@ -4230,7 +4227,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                             keys={'killtarget': 'br'})],
                 point_ents=[s0],
             )
-            probs_d = vprofile.profile(str(p_dir), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_d = vprofile.profile(str(p_dir), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_d), probs_d)
 
             # 2) Same via trigger_relay -> softlock
@@ -4243,7 +4240,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 point_ents=[s0, {'classname': 'trigger_relay', 'origin': '200 256 320',
                                  'targetname': 'r_kill', 'killtarget': 'br'}],
             )
-            probs_r = vprofile.profile(str(p_rel), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_r = vprofile.profile(str(p_rel), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_r), probs_r)
 
             # 3) Avoidable half-width killtarget trigger before crossing -> still reachable
@@ -4255,7 +4252,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                             keys={'killtarget': 'br'})],
                 point_ents=[s0],
             )
-            self.assertEqual(vprofile.profile(str(p_half), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_half), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
     def test_bsp_sp_one_way_drop_bypasses_lift_only_midshaft_trigger(self):
         room = (0.0, 0.0, 0.0, 1024.0, 512.0, 768.0)
@@ -4287,7 +4284,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '200 256 152'}],
             )
-            probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+            probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('one-way drop bypasses' in pr for pr in probs), probs)
 
     def test_bsp_sp_wait_neg1_bridge_retracted_before_crossing_is_softlock(self):
@@ -4310,7 +4307,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                              keys={'target': 'br'})],
                 point_ents=[s0],
             )
-            probs_b = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_b = vprofile.profile(str(p_bad), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_b), probs_b)
 
             # 2) Same via trigger_relay -> softlock
@@ -4323,7 +4320,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 point_ents=[s0, {'classname': 'trigger_relay', 'origin': '200 256 320',
                                  'targetname': 'r_br', 'target': 'br'}],
             )
-            probs_r = vprofile.profile(str(p_rel), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_r = vprofile.profile(str(p_rel), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_r), probs_r)
 
             # 3) Retracted AFTER crossing -> still OK
@@ -4335,7 +4332,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                              keys={'target': 'br'})],
                 point_ents=[s0],
             )
-            self.assertEqual(vprofile.profile(str(p_after), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_after), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 4) Timed bridge (wait=3) returns after retracting -> still OK
             p_timed = pathlib.Path(tmp) / 'bridge_target_timed.bsp'
@@ -4346,7 +4343,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                               keys={'target': 'br'})],
                 point_ents=[s0],
             )
-            self.assertEqual(vprofile.profile(str(p_timed), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_timed), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
     def test_bsp_sp_delayed_trigger_allows_crossing_bridge(self):
         room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
@@ -4372,7 +4369,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                                  keys=tkeys)],
                     point_ents=[s0, *extra_ents],
                 )
-                self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [], name)
+                self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [], name)
 
     def test_bsp_sp_removed_trapdoor_teleport_and_start_drop_to_floor_below(self):
         room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
@@ -4403,12 +4400,12 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ):
                     p = pathlib.Path(tmp) / f'{tag}.bsp'
                     _write_synthetic_sp_bsp(p, room=room, world_boxes=full, submodels=subs, point_ents=pents)
-                    self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [], tag)
+                    self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [], tag)
 
             # Negative control: trapdoor never opened -> still softlock
             p_bad = pathlib.Path(tmp) / 'tele_closed_td.bsp'
             _write_synthetic_sp_bsp(p_bad, room=room, world_boxes=full, submodels=[td, ex, tele], point_ents=[st_side, dst])
-            probs = vprofile.profile(str(p_bad), mode='sp', map_json=False)['_check']['sp_problems']
+            probs = vprofile.profile(str(p_bad), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), probs)
 
     def test_bsp_sp_rising_door_lift_approach_trigger_boarding_window(self):
@@ -4431,13 +4428,13 @@ class TestVprofileSpVerification(unittest.TestCase):
             for name, x0_, x1_ in (('near_20.bsp', 360.0, 380.0), ('near_40.bsp', 340.0, 360.0)):
                 p = pathlib.Path(tmp) / name
                 _write_synthetic_sp_bsp(p, room=room, world_boxes=wl, submodels=[lf, ex, tb(x0_, x1_)], point_ents=[s0])
-                self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems'], [], name)
+                self.assertEqual(vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [], name)
 
             # Negative controls: far trigger (200u back) and fast lift (speed=400, 40u back) -> softlock
             for name, door_, x0_, x1_ in (('far_200.bsp', lf, 180.0, 200.0), ('fast_40.bsp', lf_fast, 340.0, 360.0)):
                 p = pathlib.Path(tmp) / name
                 _write_synthetic_sp_bsp(p, room=room, world_boxes=wl, submodels=[door_, ex, tb(x0_, x1_)], point_ents=[s0])
-                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (name, probs))
 
     def test_bsp_sp_unified_timing_short_delay_below_floor_lift_slow_bridge_and_ferry(self):
@@ -4474,7 +4471,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                                     keys=tkeys)],
                     point_ents=[s0_br, *extras],
                 )
-                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 if expect_ok:
                     self.assertEqual(probs, [], (nm, probs))
                 else:
@@ -4507,7 +4504,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                                    box=(x0_, 0.0, 256.0, x1_, 512.0, 330.0), keys=tk)],
                     point_ents=[s0_lf],
                 )
-                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 if expect_ok:
                     self.assertEqual(probs, [], (nm, probs))
                 else:
@@ -4521,7 +4518,7 @@ class TestVprofileSpVerification(unittest.TestCase):
             p_sl = pathlib.Path(tmp) / 'slow_long.bsp'
             _write_synthetic_sp_bsp(p_sl, room=room_br, world_boxes=pit_br,
                                     submodels=[br_slow_long, ex_br, trig_br], point_ents=[s0_br])
-            self.assertEqual(vprofile.profile(str(p_sl), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_sl), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             pit_side = pit_br + [
                 (300.0, 0.0, 0.0, 700.0, 192.0, 512.0),
@@ -4533,7 +4530,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 p = pathlib.Path(tmp) / nm
                 _write_synthetic_sp_bsp(p, room=room_br, world_boxes=pit_side,
                                         submodels=[br_sd, ex_br, trig_br], point_ents=[s0_br])
-                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 if expect_ok:
                     self.assertEqual(probs, [], (nm, probs))
                 else:
@@ -4562,7 +4559,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                                box=(x0_, 0.0, 256.0, x1_, 512.0, 330.0), keys=tk)],
                     point_ents=[s0_fy],
                 )
-                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 if expect_ok:
                     self.assertEqual(probs, [], (nm, probs))
                 else:
@@ -4610,7 +4607,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                                        keys=tkeys)],
                     point_ents=[s0, *extras],
                 )
-                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 if expect_ok:
                     self.assertEqual(probs, [], (nm, probs))
                 else:
@@ -4642,7 +4639,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                                       keys={kind: 'br', 'delay': dly_})],
                         point_ents=[s0],
                     )
-                    probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                    probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                     if expect_ok:
                         self.assertEqual(probs, [], (kind, dly_, probs))
                     else:
@@ -4669,7 +4666,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     submodels=[hbr1, hbr2, ex, htrig],
                     point_ents=[s0, r1, r2],
                 )
-                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 if expect_ok:
                     self.assertEqual(probs, [], ('hop', dly_, probs))
                 else:
@@ -4704,18 +4701,18 @@ class TestVprofileSpVerification(unittest.TestCase):
                 pre_t = dict(classname='trigger_once', box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0), keys=tkeys)
                 p_k = pathlib.Path(tmp) / f'key_{nm}.bsp'
                 _write_synthetic_sp_bsp(p_k, room=room, world_boxes=w, submodels=[br, sil, ex, pre_t], point_ents=[s0, key1])
-                probs_k = vprofile.profile(str(p_k), mode='sp', map_json=False)['_check']['sp_problems']
+                probs_k = vprofile.profile(str(p_k), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_k), (nm, 'key', probs_k))
 
                 p_g = pathlib.Path(tmp) / f'gate_{nm}.bsp'
                 _write_synthetic_sp_bsp(p_g, room=room, world_boxes=w, submodels=[br, gate, ex, pre_t, far_t], point_ents=[s0])
-                probs_g = vprofile.profile(str(p_g), mode='sp', map_json=False)['_check']['sp_problems']
+                probs_g = vprofile.profile(str(p_g), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_g), (nm, 'gate', probs_g))
 
             # Positive control: bridge stays -> key across bridge opens exit door on start side
             p_ok = pathlib.Path(tmp) / 'bridge_ok.bsp'
             _write_synthetic_sp_bsp(p_ok, room=room, world_boxes=w, submodels=[br, sil, ex], point_ents=[s0, key1])
-            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
     def test_bsp_sp_kill_trigger_on_bridge_cuts_past_trigger_and_allows_gated_alt_path(self):
         room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
@@ -4736,7 +4733,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 t = dict(classname='trigger_once', box=(x0, 0.0, 256.0, x1, 512.0, 360.0),
                          keys={'killtarget': 'br'})
                 _write_synthetic_sp_bsp(p, room=room, world_boxes=pit, submodels=[br, ex, t], point_ents=[s0])
-                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (nm, probs))
 
             # Kill trigger on the last 100u of the 400u bridge -> jumpable -> OK
@@ -4744,7 +4741,7 @@ class TestVprofileSpVerification(unittest.TestCase):
             t_jump = dict(classname='trigger_once', box=(600.0, 0.0, 256.0, 650.0, 512.0, 360.0),
                           keys={'killtarget': 'br'})
             _write_synthetic_sp_bsp(p_jump, room=room, world_boxes=pit, submodels=[br, ex, t_jump], point_ents=[s0])
-            self.assertEqual(vprofile.profile(str(p_jump), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_jump), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # Short lower corridor has killer/retractor trigger; upper corridor behind button-opened gate -> OK
             alt_w = list(pit) + [
@@ -4760,7 +4757,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 t_short = dict(classname='trigger_once', box=(160.0, 0.0, 256.0, 192.0, 144.0, 360.0), keys=tkeys)
                 _write_synthetic_sp_bsp(p_alt, room=room, world_boxes=alt_w,
                                         submodels=[br, gate, btn, ex, t_short], point_ents=[s0])
-                self.assertEqual(vprofile.profile(str(p_alt), mode='sp', map_json=False)['_check']['sp_problems'], [], nm)
+                self.assertEqual(vprofile.profile(str(p_alt), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [], nm)
 
     def test_bsp_sp_kill_trigger_on_bridge_drops_post_trigger_key_and_gate_trigger(self):
         room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
@@ -4789,7 +4786,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 k_ent = {'classname': 'item_key1', 'origin': f'{kx} 256 280'}
                 _write_synthetic_sp_bsp(p, room=room, world_boxes=w, submodels=[br, sil, ex, kt],
                                         point_ents=[s0, k_ent])
-                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (kx, probs))
 
             # Gate trigger on the vanished bridge past the kill trigger -> softlock
@@ -4798,7 +4795,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                           keys={'target': 'gate'})
             _write_synthetic_sp_bsp(p_g, room=room, world_boxes=w, submodels=[br, gate, ex, kt, t_gate],
                                     point_ents=[s0])
-            probs_g = vprofile.profile(str(p_g), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_g = vprofile.profile(str(p_g), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_g), probs_g)
 
             # Positive controls: key before the kill trigger, or no kill trigger -> OK
@@ -4807,14 +4804,14 @@ class TestVprofileSpVerification(unittest.TestCase):
                 p_pre, room=room, world_boxes=w, submodels=[br, sil, ex, kt],
                 point_ents=[s0, {'classname': 'item_key1', 'origin': '330 256 280'}],
             )
-            self.assertEqual(vprofile.profile(str(p_pre), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_pre), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             p_ctrl = pathlib.Path(tmp) / 'key_ctrl.bsp'
             _write_synthetic_sp_bsp(
                 p_ctrl, room=room, world_boxes=w, submodels=[br, sil, ex],
                 point_ents=[s0, {'classname': 'item_key1', 'origin': '500 256 280'}],
             )
-            self.assertEqual(vprofile.profile(str(p_ctrl), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_ctrl), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
     def test_bsp_sp_elevated_spawn_drops_gravity_water_and_invalid_guards(self):
         tall_room = (0.0, 0.0, 0.0, 1024.0, 512.0, 640.0)
@@ -4828,7 +4825,7 @@ class TestVprofileSpVerification(unittest.TestCase):
             # 1) e1m8.bsp auto-detects sv_gravity=100; 400u drop resolves cleanly with 0 fall damage
             p_e1m8 = pathlib.Path(tmp) / 'e1m8.bsp'
             _write_synthetic_sp_bsp(p_e1m8, room=tall_room, submodels=[ex], point_ents=sp_high)
-            res_e1m8 = vprofile.profile(str(p_e1m8), mode='sp', map_json=False)
+            res_e1m8 = vprofile.profile(str(p_e1m8), mode='sp', map_json=False, check_only=True)
             chk_e1m8 = res_e1m8['_check']
             self.assertEqual(chk_e1m8['sp_problems'], [])
             self.assertEqual(chk_e1m8['spawns_off_floor'], [])
@@ -4844,14 +4841,14 @@ class TestVprofileSpVerification(unittest.TestCase):
             # vanilla world.qc ignores worldspawn "gravity", so only explicit gravity=100 clears fall damage
             p_dry = pathlib.Path(tmp) / 'tall_dry.bsp'
             _write_synthetic_sp_bsp(p_dry, room=tall_room, submodels=[ex], point_ents=sp_high[:1])
-            chk_800 = vprofile.profile(str(p_dry), mode='sp', map_json=False)['_check']
+            chk_800 = vprofile.profile(str(p_dry), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_800['sp_problems'], [])
             self.assertEqual(chk_800['spawns_off_floor'], [])
             self.assertEqual(chk_800['sp_gravity'], 800.0)
             self.assertEqual(chk_800['sp_spawn_drops'][0]['fall_damage'], 5)
             self.assertTrue(any('5 HP Quake 1 fall damage' in n for n in chk_800['sp_notes']), chk_800['sp_notes'])
 
-            chk_ovr = vprofile.profile(str(p_dry), mode='sp', map_json=False, gravity=100)['_check']
+            chk_ovr = vprofile.profile(str(p_dry), mode='sp', map_json=False, gravity=100, check_only=True)['_check']
             self.assertEqual(chk_ovr['sp_gravity'], 100.0)
             self.assertEqual(chk_ovr['sp_spawn_drops'][0]['fall_damage'], 0)
 
@@ -4860,7 +4857,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 p_wg, room=tall_room, submodels=[ex], point_ents=sp_high[:1],
                 world_keys={'gravity': '100'},
             )
-            chk_wg = vprofile.profile(str(p_wg), mode='sp', map_json=False)['_check']
+            chk_wg = vprofile.profile(str(p_wg), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_wg['sp_problems'], [])
             self.assertEqual(chk_wg['sp_gravity'], 800.0)
             self.assertEqual(chk_wg['sp_spawn_drops'][0]['fall_damage'], 5)
@@ -4876,7 +4873,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                 keys={'map': 'e1m2'})],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 256 424'}],
             )
-            chk_w = vprofile.profile(str(p_water), mode='sp', map_json=False)['_check']
+            chk_w = vprofile.profile(str(p_water), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_w['sp_problems'], [])
             self.assertEqual(chk_w['spawns_off_floor'], [])
             self.assertTrue(chk_w['sp_spawn_drops'][0]['in_water'])
@@ -4892,7 +4889,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 submodels=[ex],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 256 424'}],
             )
-            chk_curt = vprofile.profile(str(p_curt), mode='sp', map_json=False)['_check']
+            chk_curt = vprofile.profile(str(p_curt), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_curt['sp_problems'], [])
             self.assertFalse(chk_curt['sp_spawn_drops'][0]['in_water'])
             self.assertEqual(chk_curt['sp_spawn_drops'][0]['fall_damage'], 5)
@@ -4906,7 +4903,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 submodels=[ex],
                 point_ents=[{'classname': 'info_player_start', 'origin': '160 256 256'}],
             )
-            chk_clip = vprofile.profile(str(p_clip), mode='sp', map_json=False)['_check']
+            chk_clip = vprofile.profile(str(p_clip), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('not standing on walkable floor' in pr and 'clipped' in pr
                                 for pr in chk_clip['sp_problems']), chk_clip['sp_problems'])
             self.assertTrue(bool(chk_clip['spawns_off_floor']))
@@ -4916,7 +4913,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 p_void, room=tall_room, submodels=[ex],
                 point_ents=[{'classname': 'info_player_start', 'origin': '-500 256 128'}],
             )
-            chk_void = vprofile.profile(str(p_void), mode='sp', map_json=False)['_check']
+            chk_void = vprofile.profile(str(p_void), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('not standing on walkable floor' in pr for pr in chk_void['sp_problems']),
                             chk_void['sp_problems'])
             self.assertTrue(bool(chk_void['spawns_off_floor']))
@@ -4931,7 +4928,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 submodels=[ex],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 256 480'}],
             )
-            chk_ls = vprofile.profile(str(p_lava_slab), mode='sp', map_json=False)['_check']
+            chk_ls = vprofile.profile(str(p_lava_slab), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('not standing on walkable floor' in pr and 'lava/slime' in pr
                                 for pr in chk_ls['sp_problems']), chk_ls['sp_problems'])
             self.assertTrue(bool(chk_ls['spawns_off_floor']))
@@ -4947,7 +4944,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 256 56'}],
             )
-            chk_dc = vprofile.profile(str(p_door_clip), mode='sp', map_json=False)['_check']
+            chk_dc = vprofile.profile(str(p_door_clip), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('not standing on walkable floor' in pr and 'clipped' in pr
                                 for pr in chk_dc['sp_problems']), chk_dc['sp_problems'])
             self.assertTrue(bool(chk_dc['spawns_off_floor']))
@@ -4966,7 +4963,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     p_door, room=room, submodels=[door_plat, ex],
                     point_ents=[{'classname': 'info_player_start', 'origin': f'160 256 {64 + 24 - sink_u}'}],
                 )
-                chk_d = vprofile.profile(str(p_door), mode='sp', map_json=False)['_check']
+                chk_d = vprofile.profile(str(p_door), mode='sp', map_json=False, check_only=True)['_check']
                 self.assertEqual(chk_d['sp_problems'], [], f'door sink={sink_u}')
                 self.assertEqual(chk_d['spawns_off_floor'], [], f'door sink={sink_u}')
 
@@ -4977,7 +4974,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     p_door_deep, room=room, submodels=[door_plat, ex],
                     point_ents=[{'classname': 'info_player_start', 'origin': f'160 256 {64 + 24 - sink_u}'}],
                 )
-                chk_dd = vprofile.profile(str(p_door_deep), mode='sp', map_json=False)['_check']
+                chk_dd = vprofile.profile(str(p_door_deep), mode='sp', map_json=False, check_only=True)['_check']
                 self.assertTrue(any('clipped' in pr for pr in chk_dd['sp_problems']),
                                 f'door sink={sink_u}: {chk_dd["sp_problems"]}')
                 self.assertTrue(bool(chk_dd['spawns_off_floor']), f'door sink={sink_u}')
@@ -4989,7 +4986,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 p_ledge_17, room=room, world_boxes=ledge, submodels=[ex],
                 point_ents=[{'classname': 'info_player_start', 'origin': f'160 256 {64 + 24 - 17}'}],
             )
-            chk_l17 = vprofile.profile(str(p_ledge_17), mode='sp', map_json=False)['_check']
+            chk_l17 = vprofile.profile(str(p_ledge_17), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_l17['sp_problems'], [])
             self.assertEqual(chk_l17['spawns_off_floor'], [])
 
@@ -4998,7 +4995,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 p_ledge_18, room=room, world_boxes=ledge, submodels=[ex],
                 point_ents=[{'classname': 'info_player_start', 'origin': f'160 256 {64 + 24 - 18}'}],
             )
-            chk_l18 = vprofile.profile(str(p_ledge_18), mode='sp', map_json=False)['_check']
+            chk_l18 = vprofile.profile(str(p_ledge_18), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('clipped' in pr for pr in chk_l18['sp_problems']), chk_l18['sp_problems'])
             self.assertTrue(bool(chk_l18['spawns_off_floor']))
 
@@ -5013,7 +5010,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_deathmatch', 'origin': '252 256 24'},
                 ],
             )
-            res_st = vprofile.profile(str(p_step), mode='sp', map_json=False)
+            res_st = vprofile.profile(str(p_step), mode='sp', map_json=False, check_only=True)
             chk_st = res_st['_check']
             self.assertEqual(chk_st['sp_problems'], [])
             self.assertEqual(chk_st['spawns_off_floor'], [])
@@ -5040,7 +5037,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start2', 'origin': '500 256 328'},
                 ],
             )
-            chk = vprofile.profile(str(p), mode='sp', map_json=False)['_check']
+            chk = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk['sp_problems'], [])
             self.assertEqual(chk['spawns_off_floor'], [])
             self.assertEqual(len(chk['sp_spawn_drops']), 1)
@@ -5073,7 +5070,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[s_hi],
             )
-            self.assertEqual(vprofile.profile(str(p_trig), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_trig), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 2) Mid-air trigger_teleport in spawn drop shaft leading to a sealed closet -> softlock
             closet_wall = [(512.0, 0.0, 0.0, 544.0, 512.0, 640.0)]
@@ -5091,7 +5088,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '768 256 24', 'targetname': 'closet_dst'},
                 ],
             )
-            probs_trap = vprofile.profile(str(p_trap), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_trap = vprofile.profile(str(p_trap), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(
                 any('exit trigger_changelevel is unreachable' in pr for pr in probs_trap),
                 probs_trap,
@@ -5121,7 +5118,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     ],
                     point_ents=[s_hi, dst_ent],
                 )
-                probs_o = vprofile.profile(str(p_ord), mode='sp', map_json=False)['_check']['sp_problems']
+                probs_o = vprofile.profile(str(p_ord), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 if expect_ok:
                     self.assertEqual(probs_o, [], tag)
                 else:
@@ -5145,14 +5142,14 @@ class TestVprofileSpVerification(unittest.TestCase):
             for p_ in (p_def, p_e1m8):
                 _write_synthetic_sp_bsp(p_, room=room_t, world_boxes=ledge_256,
                                         submodels=[ex_256], point_ents=[st_lo, dm_lo])
-            probs_800 = vprofile.profile(str(p_def), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']
+            probs_800 = vprofile.profile(str(p_def), mode='sp', map_json=False, gravity=800, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_800), probs_800)
-            self.assertEqual(vprofile.profile(str(p_def), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
-            res_e1m8 = vprofile.profile(str(p_e1m8), mode='sp', map_json=False)
+            self.assertEqual(vprofile.profile(str(p_def), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems'], [])
+            res_e1m8 = vprofile.profile(str(p_e1m8), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res_e1m8['_check']['sp_gravity'], 100.0)
             self.assertEqual(res_e1m8['_check']['sp_problems'], [])
             # Non-SP arena mode ignores e1m8 low gravity
-            res_arena = vprofile.profile(str(p_e1m8), mode='arena', map_json=False)
+            res_arena = vprofile.profile(str(p_e1m8), mode='arena', map_json=False, check_only=True)
             self.assertEqual(res_arena['height_full'], 0)
 
             # 400u tier (> ~363u peak at g=100) still unreachable at gravity=100
@@ -5164,7 +5161,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                 keys={'map': 'e1m2'})],
                 point_ents=[st_lo],
             )
-            probs_400 = vprofile.profile(str(p_400), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+            probs_400 = vprofile.profile(str(p_400), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_400), probs_400)
 
             # 2) Ceiling-clipped vertical climb: solid slab at z=160..192 blocks 256u climb at g=100
@@ -5174,7 +5171,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 world_boxes=ledge_256 + [(0.0, 0.0, 160.0, 384.0, 384.0, 192.0)],
                 submodels=[ex_256], point_ents=[st_lo],
             )
-            probs_cblk = vprofile.profile(str(p_cblk), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+            probs_cblk = vprofile.profile(str(p_cblk), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_cblk), probs_cblk)
 
             # 3) Horizontal gap reach & low-ceiling air-time clipping + high-gravity tightening
@@ -5196,20 +5193,20 @@ class TestVprofileSpVerification(unittest.TestCase):
             p_gap_tall = pathlib.Path(tmp) / 'gap320_tall.bsp'
             _write_gap_bsp(p_gap_tall, 320.0, 512.0)
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
-                                for pr in vprofile.profile(str(p_gap_tall), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']))
-            self.assertEqual(vprofile.profile(str(p_gap_tall), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+                                for pr in vprofile.profile(str(p_gap_tall), mode='sp', map_json=False, gravity=800, check_only=True)['_check']['sp_problems']))
+            self.assertEqual(vprofile.profile(str(p_gap_tall), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems'], [])
 
             # Low ceiling (128u above deck -> h_ceil=72u, max reach ~281u < 320u) clips air time -> fails at g=100
             p_gap_low = pathlib.Path(tmp) / 'gap320_low.bsp'
             _write_gap_bsp(p_gap_low, 320.0, 256.0)
-            probs_glow = vprofile.profile(str(p_gap_low), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+            probs_glow = vprofile.profile(str(p_gap_low), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_glow), probs_glow)
 
             # High gravity (g=1600): 96u chasm passes at g=800 (<=128u) but fails at g=1600 (<=64u)
             p_gap_96 = pathlib.Path(tmp) / 'gap96.bsp'
             _write_gap_bsp(p_gap_96, 96.0, 384.0)
-            self.assertEqual(vprofile.profile(str(p_gap_96), mode='sp', map_json=False, gravity=800)['_check']['sp_problems'], [])
-            probs_g1600 = vprofile.profile(str(p_gap_96), mode='sp', map_json=False, gravity=1600)['_check']['sp_problems']
+            self.assertEqual(vprofile.profile(str(p_gap_96), mode='sp', map_json=False, gravity=800, check_only=True)['_check']['sp_problems'], [])
+            probs_g1600 = vprofile.profile(str(p_gap_96), mode='sp', map_json=False, gravity=1600, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_g1600), probs_g1600)
 
             # 4) Gravity-scaled jumpable wall button & mid-air trigger (with ceiling guard)
@@ -5228,15 +5225,15 @@ class TestVprofileSpVerification(unittest.TestCase):
             _write_synthetic_sp_bsp(p_hbtn, room=(0.0, 0.0, 0.0, 768.0, 384.0, 384.0),
                                     world_boxes=gate_wall, submodels=[gate_dr, ex_g, hi_btn], point_ents=[st_lo])
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
-                                for pr in vprofile.profile(str(p_hbtn), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']))
-            self.assertEqual(vprofile.profile(str(p_hbtn), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+                                for pr in vprofile.profile(str(p_hbtn), mode='sp', map_json=False, gravity=800, check_only=True)['_check']['sp_problems']))
+            self.assertEqual(vprofile.profile(str(p_hbtn), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems'], [])
 
             p_hbtn_blk = pathlib.Path(tmp) / 'high_btn_blk.bsp'
             _write_synthetic_sp_bsp(p_hbtn_blk, room=(0.0, 0.0, 0.0, 768.0, 384.0, 384.0),
                                     world_boxes=gate_wall + [(0.0, 0.0, 128.0, 384.0, 384.0, 160.0)],
                                     submodels=[gate_dr, ex_g, hi_btn], point_ents=[st_lo])
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
-                                for pr in vprofile.profile(str(p_hbtn_blk), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']))
+                                for pr in vprofile.profile(str(p_hbtn_blk), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems']))
 
             hi_trig = dict(classname='trigger_once', box=(160.0, 160.0, 200.0, 224.0, 224.0, 232.0),
                            keys={'target': 'g1'})
@@ -5244,8 +5241,8 @@ class TestVprofileSpVerification(unittest.TestCase):
             _write_synthetic_sp_bsp(p_htrig, room=(0.0, 0.0, 0.0, 768.0, 384.0, 384.0),
                                     world_boxes=gate_wall, submodels=[gate_dr, ex_g, hi_trig], point_ents=[st_lo])
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
-                                for pr in vprofile.profile(str(p_htrig), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']))
-            self.assertEqual(vprofile.profile(str(p_htrig), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+                                for pr in vprofile.profile(str(p_htrig), mode='sp', map_json=False, gravity=800, check_only=True)['_check']['sp_problems']))
+            self.assertEqual(vprofile.profile(str(p_htrig), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems'], [])
 
     def test_vprofile_sp_low_gravity_overhang_does_not_lower_takeoff_arc(self):
         # Two z=128 decks across a lava pit with a low ceiling (16u hull headroom, z=200) over the far
@@ -5276,20 +5273,20 @@ class TestVprofileSpVerification(unittest.TestCase):
             for tag, gap_w, ov in (('w128_ov32', 128.0, 32.0), ('w128_ov64', 128.0, 64.0), ('w96_ov32', 96.0, 32.0)):
                 p_bad = pathlib.Path(tmp) / f'{tag}.bsp'
                 _write_overhang_bsp(p_bad, gap_w, ov)
-                probs = vprofile.profile(str(p_bad), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+                probs = vprofile.profile(str(p_bad), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems']
                 self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (tag, probs))
 
             # Overhang reaching the first column past takeoff (W=96, ov=64) legitimately clips takeoff at g=100
             p_ok_clip = pathlib.Path(tmp) / 'w96_ov64.bsp'
             _write_overhang_bsp(p_ok_clip, 96.0, 64.0)
-            self.assertEqual(vprofile.profile(str(p_ok_clip), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
-            probs_800 = vprofile.profile(str(p_ok_clip), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']
+            self.assertEqual(vprofile.profile(str(p_ok_clip), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems'], [])
+            probs_800 = vprofile.profile(str(p_ok_clip), mode='sp', map_json=False, gravity=800, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_800), probs_800)
 
             # Open sky (no low overhang) passes cleanly across W=128 at g=100
             p_open = pathlib.Path(tmp) / 'w128_open.bsp'
             _write_overhang_bsp(p_open, 128.0, None)
-            self.assertEqual(vprofile.profile(str(p_open), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_open), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems'], [])
 
     def test_vprofile_sp_low_gravity_open_pit_exit_uses_parabolic_arc(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -5321,7 +5318,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                     keys={'map': 'e1m2'})],
                     point_ents=[{'classname': 'info_player_start', 'origin': '128 192 152'}],
                 )
-                probs = vprofile.profile(str(p_bad), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+                probs = vprofile.profile(str(p_bad), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems']
                 self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (tag, probs))
 
             # 2) Genuine suspended open-pit exit over lava: unreachable at g=800, reachable at g=100,
@@ -5337,9 +5334,9 @@ class TestVprofileSpVerification(unittest.TestCase):
                 submodels=[pit_ex],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 192 152'}],
             )
-            probs_800 = vprofile.profile(str(p_open), mode='sp', map_json=False, gravity=800)['_check']['sp_problems']
+            probs_800 = vprofile.profile(str(p_open), mode='sp', map_json=False, gravity=800, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_800), probs_800)
-            self.assertEqual(vprofile.profile(str(p_open), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_open), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems'], [])
 
             p_beam = pathlib.Path(tmp) / 'open_pit_exit_beam.bsp'
             _write_synthetic_sp_bsp(
@@ -5350,7 +5347,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 submodels=[pit_ex],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 192 152'}],
             )
-            probs_bm = vprofile.profile(str(p_beam), mode='sp', map_json=False, gravity=100)['_check']['sp_problems']
+            probs_bm = vprofile.profile(str(p_beam), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_bm), probs_bm)
 
             # 3) Strictly lower suspended exit under a low overhang remains reachable via walk-off drop
@@ -5365,7 +5362,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                                 keys={'map': 'e1m2'})],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 192 152'}],
             )
-            self.assertEqual(vprofile.profile(str(p_walkoff), mode='sp', map_json=False, gravity=100)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_walkoff), mode='sp', map_json=False, gravity=100, check_only=True)['_check']['sp_problems'], [])
 
     def test_vprofile_sp_elevated_teleporter_destinations_floor_and_shaft(self):
         room_two = (0.0, 0.0, 0.0, 960.0, 384.0, 512.0)
@@ -5386,7 +5383,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}, dst_elev],
             )
-            self.assertEqual(vprofile.profile(str(p_fe), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_fe), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 2) Shaft teleporter -> elevated info_teleport_destination (224u above deck)
             p_se = pathlib.Path(tmp) / 'shaft_elev_tele.bsp'
@@ -5399,7 +5396,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 192 400'}, dst_elev],
             )
-            self.assertEqual(vprofile.profile(str(p_se), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_se), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 3) Mid-air trigger_once in elevated teleporter destination's drop shaft opens exit gate
             r2_gate_walls = split_wall + [
@@ -5421,7 +5418,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}, dst_elev],
             )
-            self.assertEqual(vprofile.profile(str(p_dtrig), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_dtrig), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 4) Chained shaft teleporter in Dest 1's drop shaft: trigger ABOVE fires, trigger BELOW truncated
             room_three = (0.0, 0.0, 0.0, 1344.0, 384.0, 512.0)
@@ -5455,7 +5452,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                         {'classname': 'info_teleport_destination', 'origin': '832 192 24', 'targetname': 'tdst2'},
                     ],
                 )
-                probs_ch = vprofile.profile(str(p_ch), mode='sp', map_json=False)['_check']['sp_problems']
+                probs_ch = vprofile.profile(str(p_ch), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 if expect_ok:
                     self.assertEqual(probs_ch, [], tag)
                 else:
@@ -5475,7 +5472,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '400 192 224', 'targetname': 'tdst'},
                 ],
             )
-            probs_clip = vprofile.profile(str(p_clip), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_clip = vprofile.profile(str(p_clip), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_clip), probs_clip)
             self.assertTrue(any('trigger_teleport' in pr and 'clipped inside solid/void' in pr for pr in probs_clip), probs_clip)
 
@@ -5490,7 +5487,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}, dst_elev],
             )
-            res_lava = vprofile.profile(str(p_lava), mode='sp', map_json=False)['_check']
+            res_lava = vprofile.profile(str(p_lava), mode='sp', map_json=False, check_only=True)['_check']
             probs_lava = res_lava['sp_problems']
             notes_lava = res_lava['sp_notes']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_lava), probs_lava)
@@ -5511,7 +5508,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '96 256 24'}, dst_elev],
             )
-            res_trap = vprofile.profile(str(p_death_trap), mode='sp', map_json=False)['_check']
+            res_trap = vprofile.profile(str(p_death_trap), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(res_trap['sp_problems'], [])
             self.assertTrue(any('trigger_teleport' in nt and 'lava/slime' in nt for nt in res_trap['sp_notes']), res_trap['sp_notes'])
 
@@ -5530,7 +5527,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '400 192 224', 'targetname': 'tdst'},
                 ],
             )
-            probs_sclip = vprofile.profile(str(p_side_clip), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_sclip = vprofile.profile(str(p_side_clip), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('trigger_teleport' in pr and 'clipped inside solid/void' in pr for pr in probs_sclip), probs_sclip)
 
             # Sealed unreachable monster-closet teleporter targeting lava must NOT flag as an SP problem or note
@@ -5549,7 +5546,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '208 64 200', 'targetname': 'mdst'},
                 ],
             )
-            res_mcloset = vprofile.profile(str(p_mcloset), mode='sp', map_json=False)['_check']
+            res_mcloset = vprofile.profile(str(p_mcloset), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(res_mcloset['sp_problems'], [])
             self.assertEqual(res_mcloset['sp_notes'], [])
 
@@ -5569,7 +5566,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
             )
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr
-                                for pr in vprofile.profile(str(p_slab), mode='sp', map_json=False)['_check']['sp_problems']))
+                                for pr in vprofile.profile(str(p_slab), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']))
 
             # Water landing: elevated destination drops into water and swims out to exit
             p_wat = pathlib.Path(tmp) / 'elev_tele_water.bsp'
@@ -5583,7 +5580,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 192 24'}, dst_elev],
             )
-            self.assertEqual(vprofile.profile(str(p_wat), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_wat), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
     def test_vprofile_sp_trigger_hurt_spawns_and_teleporter_drops(self):
         room = (0.0, 0.0, 0.0, 512.0, 256.0, 384.0)
@@ -5600,7 +5597,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     ],
                     point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
                 )
-                chk_st = vprofile.profile(str(p_st), mode='sp', map_json=False)['_check']
+                chk_st = vprofile.profile(str(p_st), mode='sp', map_json=False, check_only=True)['_check']
                 self.assertTrue(
                     any('lethal trigger_hurt' in pr and f'dmg={dmg_val}' in pr for pr in chk_st['sp_problems']),
                     chk_st['sp_problems'],
@@ -5620,7 +5617,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_start2', 'origin': '256 160 24'},
                 ],
             )
-            chk_cs2 = vprofile.profile(str(p_cs2), mode='sp', map_json=False)['_check']
+            chk_cs2 = vprofile.profile(str(p_cs2), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('info_player_coop #0' in pr and 'lethal trigger_hurt' in pr for pr in chk_cs2['sp_problems']), chk_cs2['sp_problems'])
             self.assertTrue(any('info_player_start2 #0' in pr and 'lethal trigger_hurt' in pr for pr in chk_cs2['sp_problems']), chk_cs2['sp_problems'])
 
@@ -5635,7 +5632,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     ],
                     point_ents=[{'classname': 'info_player_start', 'origin': '96 128 280'}],
                 )
-                chk_dr = vprofile.profile(str(p_dr), mode='sp', map_json=False)['_check']
+                chk_dr = vprofile.profile(str(p_dr), mode='sp', map_json=False, check_only=True)['_check']
                 self.assertTrue(any('lethal trigger_hurt' in pr for pr in chk_dr['sp_problems']), chk_dr['sp_problems'])
 
             # 4) Floor & elevated teleporter into lethal trigger_hurt: blocking fails exit + note;
@@ -5657,7 +5654,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                         {'classname': 'info_teleport_destination', 'origin': f'560 192 {dest_z}', 'targetname': 'tdst'},
                     ],
                 )
-                chk_tb = vprofile.profile(str(p_tb), mode='sp', map_json=False)['_check']
+                chk_tb = vprofile.profile(str(p_tb), mode='sp', map_json=False, check_only=True)['_check']
                 self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_tb['sp_problems']), chk_tb['sp_problems'])
                 self.assertTrue(any('trigger_teleport' in n and 'lethal trigger_hurt' in n for n in chk_tb['sp_notes']), chk_tb['sp_notes'])
 
@@ -5674,7 +5671,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '560 192 224', 'targetname': 'tdst'},
                 ],
             )
-            chk_ts = vprofile.profile(str(p_ts), mode='sp', map_json=False)['_check']
+            chk_ts = vprofile.profile(str(p_ts), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_ts['sp_problems'], [])
             self.assertTrue(any('trigger_teleport' in n and 'lethal trigger_hurt' in n for n in chk_ts['sp_notes']), chk_ts['sp_notes'])
 
@@ -5692,7 +5689,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '768 192 224', 'targetname': 'tdst'},
                 ],
             )
-            chk_cl = vprofile.profile(str(p_cl), mode='sp', map_json=False)['_check']
+            chk_cl = vprofile.profile(str(p_cl), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_cl['sp_problems'], [])
             self.assertEqual(chk_cl['sp_notes'], [])
 
@@ -5711,7 +5708,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_player_coop', 'origin': '256 128 24'},
                 ],
             )
-            res_spn = vprofile.profile(str(p_spn), mode='sp', map_json=False)
+            res_spn = vprofile.profile(str(p_spn), mode='sp', map_json=False, check_only=True)
             self.assertEqual(res_spn['spawns'], 2)
             self.assertTrue(any('info_player_coop #1' in pr and 'lethal trigger_hurt' in pr
                                 for pr in res_spn['_check']['sp_problems']), res_spn['_check']['sp_problems'])
@@ -5733,7 +5730,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
             )
-            chk_jp = vprofile.profile(str(p_jp), mode='sp', map_json=False)['_check']
+            chk_jp = vprofile.profile(str(p_jp), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_jp['sp_problems'], [])
             self.assertEqual(chk_jp['trapped'], [])
 
@@ -5752,7 +5749,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
             )
-            chk_bp = vprofile.profile(str(p_bp), mode='sp', map_json=False)['_check']
+            chk_bp = vprofile.profile(str(p_bp), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_bp['sp_problems']), chk_bp['sp_problems'])
 
             # 2b) Dry one-way pit whose only exit teleporter is blocked by lethal trigger_hurt -> caught as TRAP
@@ -5771,7 +5768,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '192 128 24', 'targetname': 'back_up'},
                 ],
             )
-            chk_dp = vprofile.profile(str(p_dp), mode='sp', map_json=False)['_check']
+            chk_dp = vprofile.profile(str(p_dp), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_dp['sp_problems'], [])
             self.assertTrue(len(chk_dp['trapped']) >= 1, chk_dp)
 
@@ -5789,7 +5786,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
             )
-            chk_kt = vprofile.profile(str(p_kt), mode='sp', map_json=False)['_check']
+            chk_kt = vprofile.profile(str(p_kt), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_kt['sp_problems'], [])
 
             # 4) One-way drop bypassing required shutoff button for lethal trigger_hurt -> softlock
@@ -5807,7 +5804,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 128 152'}],
             )
-            chk_by = vprofile.profile(str(p_by), mode='sp', map_json=False)['_check']
+            chk_by = vprofile.profile(str(p_by), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('bypasses required func_button' in pr for pr in chk_by['sp_problems']), chk_by['sp_problems'])
 
             # 5) Open-pit exit buried under lethal trigger_hurt fails; exit suspended above lethal trigger_hurt passes
@@ -5826,7 +5823,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     ],
                     point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
                 )
-                chk_ex = vprofile.profile(str(p_ex), mode='sp', map_json=False)['_check']
+                chk_ex = vprofile.profile(str(p_ex), mode='sp', map_json=False, check_only=True)['_check']
                 if expect_ok:
                     self.assertEqual(chk_ex['sp_problems'], [])
                 else:
@@ -5844,7 +5841,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
             )
-            chk_ho = vprofile.profile(str(p_ho), mode='sp', map_json=False)['_check']
+            chk_ho = vprofile.profile(str(p_ho), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_ho['sp_problems'], ['[hard] exit trigger_changelevel is unreachable from info_player_start'])
 
             p_dm = pathlib.Path(tmp) / 'hurt_dm_only.bsp'
@@ -5858,7 +5855,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
             )
-            chk_dm = vprofile.profile(str(p_dm), mode='sp', map_json=False)['_check']
+            chk_dm = vprofile.profile(str(p_dm), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_dm['sp_problems'], [])
             self.assertEqual(chk_dm['sp_notes'], [])
 
@@ -5877,7 +5874,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     ],
                     point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
                 )
-                chk_nl = vprofile.profile(str(p_nl), mode='sp', map_json=False)['_check']
+                chk_nl = vprofile.profile(str(p_nl), mode='sp', map_json=False, check_only=True)['_check']
                 self.assertEqual(chk_nl['sp_problems'], [])
                 self.assertEqual(len(chk_nl['sp_notes']), 1, chk_nl['sp_notes'])
                 self.assertIn(f'dmg={exp_dmg}', chk_nl['sp_notes'][0])
@@ -5895,7 +5892,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '96 128 24'}],
             )
-            chk_sh = vprofile.profile(str(p_sh), mode='sp', map_json=False)['_check']
+            chk_sh = vprofile.profile(str(p_sh), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any(pr.startswith('[hard] ') and 'lethal trigger_hurt' in pr for pr in chk_sh['sp_problems']), chk_sh['sp_problems'])
             self.assertFalse(any('[easy' in pr or '[normal' in pr for pr in chk_sh['sp_problems']), chk_sh['sp_problems'])
 
@@ -5912,7 +5909,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '64 128 24'}],
             )
-            chk_ps = vprofile.profile(str(p_ps), mode='sp', map_json=False)['_check']
+            chk_ps = vprofile.profile(str(p_ps), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in chk_ps['sp_problems']), chk_ps['sp_problems'])
 
             # 10) Quake SV_LinkEdict +/-2u vertical touch margin: flush/<=2u-gap floor & overhead hurts
@@ -5936,7 +5933,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     ],
                     point_ents=[st_br],
                 )
-                chk_br = vprofile.profile(str(p_br), mode='sp', map_json=False)['_check']
+                chk_br = vprofile.profile(str(p_br), mode='sp', map_json=False, check_only=True)['_check']
                 if expect_ok:
                     self.assertEqual(chk_br['sp_problems'], [], (top_z, chk_br['sp_problems']))
                 else:
@@ -5954,7 +5951,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     ],
                     point_ents=[st_br],
                 )
-                chk_ov = vprofile.profile(str(p_ov), mode='sp', map_json=False)['_check']
+                chk_ov = vprofile.profile(str(p_ov), mode='sp', map_json=False, check_only=True)['_check']
                 if expect_ok:
                     self.assertEqual(chk_ov['sp_problems'], [], (bot_z, chk_ov['sp_problems']))
                 else:
@@ -5970,7 +5967,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[st_br],
             )
-            self.assertEqual(vprofile.profile(str(p_hw), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_hw), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             p_fs = pathlib.Path(tmp) / 'hurt_flush_spawn.bsp'
             _write_synthetic_sp_bsp(
@@ -5981,7 +5978,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[st_br],
             )
-            chk_fs = vprofile.profile(str(p_fs), mode='sp', map_json=False)['_check']
+            chk_fs = vprofile.profile(str(p_fs), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('lethal trigger_hurt' in pr for pr in chk_fs['sp_problems']), chk_fs['sp_problems'])
 
             p_fnl = pathlib.Path(tmp) / 'hurt_flush_nonlethal.bsp'
@@ -5993,7 +5990,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[st_br],
             )
-            chk_fnl = vprofile.profile(str(p_fnl), mode='sp', map_json=False)['_check']
+            chk_fnl = vprofile.profile(str(p_fnl), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_fnl['sp_problems'], [])
             self.assertTrue(any('dmg=10' in n and 'non-lethal' in n for n in chk_fnl['sp_notes']), chk_fnl['sp_notes'])
 
@@ -6033,7 +6030,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '816 192 32'},
                 ],
             )
-            probs = vprofile.profile(str(p_2k2d), mode='sp', map_json=False)['_check']['sp_problems']
+            probs = vprofile.profile(str(p_2k2d), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('wrong-order silver-key stranding' in pr for pr in probs), probs)
 
             # 2) Gold key variant -> wrong-order gold-key stranding
@@ -6056,7 +6053,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key2', 'origin': '816 192 32'},
                 ],
             )
-            probs_g = vprofile.profile(str(p_gold), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_g = vprofile.profile(str(p_gold), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('wrong-order gold-key stranding' in pr for pr in probs_g), probs_g)
 
             # 3) Cross-branch 2k2d: Door A (closet) -> K2 + gate trigger; Door B -> gate -> exit
@@ -6087,7 +6084,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '332 450 32'},
                 ],
             )
-            probs_xb = vprofile.profile(str(p_xb), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_xb = vprofile.profile(str(p_xb), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('wrong-order silver-key stranding' in pr for pr in probs_xb), probs_xb)
 
             # 4) Cross-color interaction: Gold door holds backup silver key -> SAFE; holds gold key -> SOFTLOCK
@@ -6113,7 +6110,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '532 448 32'},
                 ],
             )
-            self.assertEqual(vprofile.profile(str(p_xok), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_xok), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             p_xbad = pathlib.Path(tmp) / 'multi_key_cross_bad.bsp'
             _write_synthetic_sp_bsp(
@@ -6138,7 +6135,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '816 192 32'},
                 ],
             )
-            probs_xbad = vprofile.profile(str(p_xbad), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_xbad = vprofile.profile(str(p_xbad), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('wrong-order silver-key stranding' in pr for pr in probs_xbad), probs_xbad)
 
             # 5) Positive controls: both keys in start room -> SAFE; optional closet refunds key -> SAFE
@@ -6162,7 +6159,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                         {'classname': 'item_key1', 'origin': k2_orig},
                     ],
                 )
-                self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [], nm)
+                self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [], nm)
 
             # 6) Uncapped order search overrules key-deficit heuristic when no wrong-order door exists:
             #    3 gold doors (1 optional hub closet, 1 exit door, 1 optional inner door behind exit room)
@@ -6193,7 +6190,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key2', 'origin': '320 192 32'},
                 ],
             )
-            chk_def_ok = vprofile.profile(str(p_def_ok), mode='sp', map_json=False)['_check']
+            chk_def_ok = vprofile.profile(str(p_def_ok), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_def_ok['sp_problems'], [], chk_def_ok['sp_problems'])
             self.assertTrue(
                 any('unreachable optional:' in n and '3 gold-locked door(s)' in n for n in chk_def_ok['sp_notes']),
@@ -6234,7 +6231,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[st_ent, {'classname': 'item_key1', 'origin': '900 256 288'}],
             )
-            probs_k = vprofile.profile(str(p_kill), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_k = vprofile.profile(str(p_kill), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('return-trip stranding' in pr for pr in probs_k), probs_k)
 
             # 2) Far-side full-width wait<0 target='br' before gate trigger -> return-trip softlock
@@ -6250,7 +6247,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[st_ent],
             )
-            probs_t = vprofile.profile(str(p_tgt), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_t = vprofile.profile(str(p_tgt), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('return-trip stranding' in pr for pr in probs_t), probs_t)
 
             # 3) Far-side gate button triggers relay firing gate + killtarget='br' -> return-trip softlock
@@ -6268,7 +6265,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'trigger_relay', 'origin': '900 240 320', 'targetname': 'r_both', 'killtarget': 'br'},
                 ],
             )
-            probs_r = vprofile.profile(str(p_rel), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_r = vprofile.profile(str(p_rel), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('return-trip stranding' in pr for pr in probs_r), probs_r)
 
             # 4) On-bridge kill trigger near far end (jumpable onto far side, cannot return) -> return-trip softlock
@@ -6282,7 +6279,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[st_ent, {'classname': 'item_key1', 'origin': '900 256 288'}],
             )
-            probs_j = vprofile.profile(str(p_jmp), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_j = vprofile.profile(str(p_jmp), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('return-trip stranding' in pr for pr in probs_j), probs_j)
 
             # 5) Positive controls:
@@ -6303,7 +6300,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'info_teleport_destination', 'origin': '200 192 280', 'targetname': 'ret_dst'},
                 ],
             )
-            self.assertEqual(vprofile.profile(str(p_tele), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_tele), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             #    b) Timed bridge (wait=3) -> SAFE
             br_timed = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
@@ -6320,7 +6317,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[st_ent],
             )
-            self.assertEqual(vprofile.profile(str(p_timed), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_timed), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             #    c) Avoidable half-width killtarget on far side -> SAFE (no hard softlock, emits advisory note)
             p_half = pathlib.Path(tmp) / 'ret_half_ok.bsp'
@@ -6333,7 +6330,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[st_ent, {'classname': 'item_key1', 'origin': '900 256 288'}],
             )
-            chk_half = vprofile.profile(str(p_half), mode='sp', map_json=False)['_check']
+            chk_half = vprofile.profile(str(p_half), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_half['sp_problems'], [])
             self.assertTrue(any('avoidable bridge removal:' in n for n in chk_half['sp_notes']), chk_half['sp_notes'])
 
@@ -6361,7 +6358,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '900 256 288'},
                 ],
             )
-            probs_c = vprofile.profile(str(p_comb), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_c = vprofile.profile(str(p_comb), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('wrong-order silver-key stranding' in pr for pr in probs_c), probs_c)
 
             # 7) QuakeC one-key-per-color inventory limit across bridge removal:
@@ -6400,7 +6397,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '220 176 288'},
                 ],
             )
-            probs_ok1 = vprofile.profile(str(p_ok1), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_ok1 = vprofile.profile(str(p_ok1), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('stranding' in pr for pr in probs_ok1), probs_ok1)
 
             p_ok2 = pathlib.Path(tmp) / 'one_key_limit_2trips.bsp'
@@ -6413,7 +6410,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '220 176 288'},
                 ],
             )
-            self.assertEqual(vprofile.profile(str(p_ok2), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_ok2), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             p_ok3 = pathlib.Path(tmp) / 'one_key_limit_between.bsp'
             _write_synthetic_sp_bsp(
@@ -6425,7 +6422,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '976 128 288'},
                 ],
             )
-            self.assertEqual(vprofile.profile(str(p_ok3), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_ok3), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 8) Causal bridge attribution: ledge drop + 2 silver keys / 2 silver doors below + unrelated
             #    killtargeted side bridge must report 'ordered progression stranding', not blame the bridge.
@@ -6466,7 +6463,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     {'classname': 'item_key1', 'origin': '224 176 192'},
                 ],
             )
-            probs_unrel = vprofile.profile(str(p_unrel), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_unrel = vprofile.profile(str(p_unrel), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('ordered progression stranding' in pr for pr in probs_unrel), probs_unrel)
             self.assertFalse(
                 any('return-trip stranding after one-way bridge removal' in pr for pr in probs_unrel),
@@ -6526,7 +6523,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     p_pk, room=(0.0, 0.0, 0.0, 768.0, 640.0, 256.0),
                     world_boxes=pk_boxes + [pk_wall_opt], submodels=pk_sub_base, point_ents=pents_,
                 )
-                probs_pk = vprofile.profile(str(p_pk), mode='sp', map_json=False)['_check']['sp_problems']
+                probs_pk = vprofile.profile(str(p_pk), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 self.assertTrue(
                     any('wrong-order silver-key stranding' in pr and 'one key per color' in pr for pr in probs_pk),
                     (nm_, probs_pk),
@@ -6537,14 +6534,14 @@ class TestVprofileSpVerification(unittest.TestCase):
                 p_pk_only, room=(0.0, 0.0, 0.0, 768.0, 640.0, 256.0),
                 world_boxes=pk_boxes + [pk_wall_opt], submodels=pk_sub_base, point_ents=[pk_st, pk_kgate],
             )
-            self.assertEqual(vprofile.profile(str(p_pk_only), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_pk_only), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
             p_pk_safe = pathlib.Path(tmp) / 'pk_with_closet.bsp'
             _write_synthetic_sp_bsp(
                 p_pk_safe, room=(0.0, 0.0, 0.0, 768.0, 640.0, 256.0),
                 world_boxes=pk_boxes, submodels=pk_sub_base + [pk_opt_door],
                 point_ents=[pk_st, pk_kharm, pk_kgate],
             )
-            self.assertEqual(vprofile.profile(str(p_pk_safe), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_pk_safe), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 10) Same-wired same-color keys separated across a removable bridge:
             #     H (plain key A) --br--> M (plain key B) --br--> R (killtarget='br') --silver D2--> T
@@ -6602,7 +6599,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     p_bp, room=(0.0, 0.0, 0.0, 1408.0, 640.0, 512.0), world_boxes=bp_boxes,
                     submodels=bp_subs_nokill + [bp_kill], point_ents=bp_base_ents + korder_,
                 )
-                probs_bp = vprofile.profile(str(p_bp), mode='sp', map_json=False)['_check']['sp_problems']
+                probs_bp = vprofile.profile(str(p_bp), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 self.assertTrue(
                     any('wrong-order silver-key stranding' in pr and 'picking up' in pr and 'one key per color' in pr
                         for pr in probs_bp),
@@ -6624,7 +6621,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     submodels=subs_, point_ents=bp_base_ents + korder_,
                 )
                 self.assertEqual(
-                    vprofile.profile(str(p_bp_c), mode='sp', map_json=False)['_check']['sp_problems'],
+                    vprofile.profile(str(p_bp_c), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'],
                     [],
                     nm_,
                 )
@@ -6706,26 +6703,72 @@ item('item_armor1', 0, 0, 0, sym=False, skills=('hard',))
 item('item_armor2', 0, 0, 0, sym=False, skills=('easy', 'normal'))
 item('item_armor1', 0, 0, 0, sym=False, skills=('normal', 'hard'))
 """
+        ns_ok = _load_sp_template(mode='sp', layout_src=layout, items_src=disjoint_items, bounds='auto')
+        d_ok = _dump_template_data(ns_ok)
+        res_ok = check.check_map(d_ok, mode='sp', quiet=True)
+        self.assertEqual(res_ok['item_problems'], [])
+
+        ns_bad = _load_sp_template(mode='sp', layout_src=layout, items_src=shared_items, bounds='auto')
+        d_bad = _dump_template_data(ns_bad)
+        res_bad = check.check_map(d_bad, mode='sp', quiet=True)
+        self.assertTrue(
+            any('items overlap' in p for p in res_bad['item_problems']),
+            f'expected items overlap on shared skill, got {res_bad["item_problems"]}',
+        )
+
+        # In arena mode, QuakeWorld DM ignores SP skill flags so co-located items still flag
+        res_arena = check.check_map(d_ok, mode='arena', quiet=True)
+        self.assertTrue(
+            any('items overlap' in p for p in res_arena['item_problems']),
+            f'expected arena overlap warning, got {res_arena["item_problems"]}',
+        )
+
+    def test_sp_helpers_json_parity_bounds_fallback_and_lightweight_imports(self):
+        import subprocess
+
+        # 1. Tight auto-bounds in-memory builder matches full-grid _build_and_dump check_map output
+        layout = """
+carve((-256, -128, 256, 128), 0, 192, 'hall', sym=False)
+player_start(-192, 0, 0, 0)
+key('silver', -64, 0, 0)
+door((0, -64, 16, 64), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((128, -64, 192, 64), 0, 128, next_map='e1m2')
+"""
+        fast_data = _build_sp_json(layout)
+        self.assertLess(fast_data['NX'], 192)
         with tempfile.TemporaryDirectory() as tmp:
-            ns_ok = _load_sp_template(mode='sp', layout_src=layout, items_src=disjoint_items)
-            _, _, d_ok = _build_and_dump(ns_ok, tmp, 'sp_swap_ok')
-            res_ok = check.check_map(d_ok, mode='sp', quiet=True)
-            self.assertEqual(res_ok['item_problems'], [])
+            ns_full = _load_sp_template(mode='sp', layout_src=layout)
+            _, _, full_data = _build_and_dump(ns_full, tmp, 'parity')
+        res_fast = check.check_map(fast_data, mode='sp', quiet=True)
+        res_full = check.check_map(full_data, mode='sp', quiet=True)
+        for key in ('problems', 'traps', 'pockets', 'mechanics', 'sp_problems', 'sp_notes', 'monster_problems', 'item_problems'):
+            self.assertEqual(res_fast[key], res_full[key], key)
 
-            ns_bad = _load_sp_template(mode='sp', layout_src=layout, items_src=shared_items)
-            _, _, d_bad = _build_and_dump(ns_bad, tmp, 'sp_swap_bad')
-            res_bad = check.check_map(d_bad, mode='sp', quiet=True)
-            self.assertTrue(
-                any('items overlap' in p for p in res_bad['item_problems']),
-                f'expected items overlap on shared skill, got {res_bad["item_problems"]}',
-            )
+        # 2. Computed coordinates exceeding the inferred literal bucket fall back cleanly to full bounds
+        dyn_layout = """
+far = 16 * 60
+carve((-far, -128, far, 128), 0, 192, 'long', sym=False)
+player_start(-far + 64, 0, 0, 0)
+trigger_changelevel((far - 128, -64, far - 64, 64), 0, 128, next_map='e1m2')
+"""
+        dyn_data = _build_sp_json(dyn_layout)
+        self.assertEqual(dyn_data['NX'], 192)
+        self.assertEqual(check.check_map(dyn_data, mode='sp', quiet=True)['sp_problems'], [])
 
-            # In arena mode, QuakeWorld DM ignores SP skill flags so co-located items still flag
-            res_arena = check.check_map(d_ok, mode='arena', quiet=True)
-            self.assertTrue(
-                any('items overlap' in p for p in res_arena['item_problems']),
-                f'expected arena overlap warning, got {res_arena["item_problems"]}',
-            )
+        # 3. Importing test_sp_verification stays decoupled from texcheck / render / PIL
+        proc = subprocess.run(
+            [
+                sys.executable, '-c',
+                (
+                    f"import sys; sys.path.insert(0, {str(TESTS_DIR)!r}); "
+                    "import test_sp_verification; "
+                    "bad = [m for m in ('texcheck', 'render', 'PIL') if m in sys.modules]; "
+                    "assert not bad, bad"
+                ),
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
 
 
 if __name__ == '__main__':

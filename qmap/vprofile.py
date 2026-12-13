@@ -586,6 +586,44 @@ def _los(root, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
 
 
 @njit(cache=True)
+def _overlook_sight_batch(root, nplane, nchild, lcont, pn, pd, P):
+    """Batch sampled overlook & cross-level sight LOS sweep over sampled floor coords P (M x 3)."""
+    m = P.shape[0]
+    over = np.zeros(m, np.bool_)
+    vis_all = 0
+    vis_x = 0
+    for a in range(m):
+        ax = P[a, 0]
+        ay = P[a, 1]
+        az = P[a, 2]
+        aez = az + EYE
+        for b in range(m):
+            if b == a:
+                continue
+            dx = P[b, 0] - ax
+            dy = P[b, 1] - ay
+            d = math.hypot(dx, dy)
+            if d <= 0.0 or d > 1200.0:
+                continue
+            if _los(root, nplane, nchild, lcont, pn, pd, ax, ay, aez, P[b, 0], P[b, 1], P[b, 2] + BODY):
+                vis_all += 1
+                dz = P[b, 2] - az
+                if abs(dz) >= 64.0:
+                    vis_x += 1
+                if dz <= -64.0:
+                    over[a] = True
+    return over, vis_all, vis_x
+
+
+_RJ_TAG_OFFSETS = tuple(
+    (di, dj)
+    for di in range(-12, 13)
+    for dj in range(-12, 13)
+    if di * di + dj * dj <= 144
+)
+
+
+@njit(cache=True)
 def _los_tree_exact(root, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
     """Exact iterative hull-0 BSP visibility test for segment a -> b (False on solid -2 or sky -6)."""
     MAXD = 128
@@ -3930,7 +3968,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             rj_time_cost=DEFAULT_RJ_TIME_COST, rj_health_cost=DEFAULT_RJ_HEALTH_COST,
             rj_health_weight=DEFAULT_RJ_HEALTH_WEIGHT, map_json=None,
             mode='arena', race_max_gap=DEFAULT_RACE_MAX_GAP, route_file=None,
-            gravity=None):
+            gravity=None, check_only=False):
     if mode not in VALID_MODES:
         raise ValueError(f'unknown --mode {mode!r} (expected one of {VALID_MODES})')
     race_max_gap = float(race_max_gap)
@@ -3998,19 +4036,20 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         )
         RR = rj_bundle['R_rj']
     else:
+        f_max = float(F.max()) if N else -1e9
+
         def _rj_tag(n):              # legacy skill-floor tag when --rj is off
             i, j, f = nodes[n]
+            if f + JUMP >= f_max:
+                return ()
             out = []
-            for di in range(-12, 13):
-                for dj in range(-12, 13):
-                    if di * di + dj * dj > 144:
-                        continue
-                    fl = colof.get((i + di, j + dj))
-                    if not fl:
-                        continue
-                    for k, g in enumerate(fl):
-                        if JUMP < g - f <= RJ:
-                            out.append(nid[(i + di, j + dj, k)])
+            for di, dj in _RJ_TAG_OFFSETS:
+                fl = colof.get((i + di, j + dj))
+                if not fl:
+                    continue
+                for k, g in enumerate(fl):
+                    if JUMP < g - f <= RJ:
+                        out.append(nid[(i + di, j + dj, k)])
             return out
         RR = bfs(_rj_tag)
         if mode == 'race' and race_extra_seeds:
@@ -9199,22 +9238,19 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             if min(abs(n[0]), abs(n[1])) > 0.02:
                 ang += a
     # overlooks and cross-level sight (sampled)
-    rng = np.random.default_rng(1)
-    smp = reach if len(reach) <= 900 else rng.choice(reach, 900, replace=False)
-    P = np.array([(cxy(nodes[n][0], nodes[n][1])[0], cxy(nodes[n][0], nodes[n][1])[1], F[n]) for n in smp])
-    over = np.zeros(len(smp), bool)
-    vis_all = vis_x = 0
-    for a in range(len(smp)):
-        d = np.hypot(P[:, 0] - P[a, 0], P[:, 1] - P[a, 1])
-        cand = np.nonzero((d <= 1200) & (d > 0))[0]
-        for b in cand:
-            if _los(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P[a, 0], P[a, 1], P[a, 2] + EYE, P[b, 0], P[b, 1], P[b, 2] + BODY):
-                vis_all += 1
-                dz = P[b, 2] - P[a, 2]
-                if abs(dz) >= 64:
-                    vis_x += 1
-                if dz <= -64:
-                    over[a] = True
+    if check_only:
+        overlook_share = None
+        cross_level_sight = None
+    else:
+        rng = np.random.default_rng(1)
+        smp = reach if len(reach) <= 900 else rng.choice(reach, 900, replace=False)
+        P = np.array(
+            [(cxy(nodes[n][0], nodes[n][1])[0], cxy(nodes[n][0], nodes[n][1])[1], F[n]) for n in smp],
+            dtype=np.float64,
+        ).reshape(-1, 3)
+        over, vis_all, vis_x = _overlook_sight_batch(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P)
+        overlook_share = round(float(over.mean()), 2) if len(over) else 0.0
+        cross_level_sight = round(vis_x / vis_all, 2) if vis_all else 0
     # vertical link sites: connected groups of cells
     def groups(cells):
         cells = {(nodes[n][0], nodes[n][1]) for n in cells if R[n]}
@@ -9268,37 +9304,47 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 keys.append((lab, n))
     def dijk(s):
         return _dijkstra(adj, s)
-    vchg = hlen = 0.0
-    lvl_pairs = pairs = 0
-    for a in range(len(keys)):
-        dist, prev = dijk(keys[a][1])
-        for b in range(a + 1, len(keys)):
-            t = keys[b][1]
-            if t not in dist:
-                continue
-            path = [t]
-            while path[-1] != keys[a][1]:
-                path.append(prev[path[-1]])
-            hs = F[path]
-            vchg += np.abs(np.diff(hs)).sum()
-            hlen += dist[t]
-            pairs += 1
-            if hs.max() - hs.min() >= 64:
-                lvl_pairs += 1
-    # v3.3: SIZE as players feel it - walking distance between random spots on reachable floor
-    # (floor area alone overrates vertical maps: stacked floor adds area, not distance)
-    rs = np.random.default_rng(7)
-    smp_t = rs.choice(reach, min(60, len(reach)), replace=False) if len(reach) else []
-    dd = []
-    walk_pairs_map = {}
-    for a_ in smp_t:
-        dist_, _ = dijk(int(a_))
-        for b_ in smp_t:
-            if int(b_) != int(a_) and int(b_) in dist_:
-                dd.append(dist_[int(b_)])
-                walk_pairs_map[(int(a_), int(b_))] = dist_[int(b_)]
-    travel_med = float(np.median(dd)) if dd else 0.0
-    travel_p90 = float(np.percentile(dd, 90)) if dd else 0.0
+    if check_only:
+        route_vert_per_1000 = None
+        route_level_pairs = None
+        smp_t = []
+        walk_pairs_map = {}
+        travel_med = None
+        travel_p90 = None
+    else:
+        vchg = hlen = 0.0
+        lvl_pairs = pairs = 0
+        for a in range(len(keys)):
+            dist, prev = dijk(keys[a][1])
+            for b in range(a + 1, len(keys)):
+                t = keys[b][1]
+                if t not in dist:
+                    continue
+                path = [t]
+                while path[-1] != keys[a][1]:
+                    path.append(prev[path[-1]])
+                hs = F[path]
+                vchg += np.abs(np.diff(hs)).sum()
+                hlen += dist[t]
+                pairs += 1
+                if hs.max() - hs.min() >= 64:
+                    lvl_pairs += 1
+        route_vert_per_1000 = round(1000 * vchg / hlen) if hlen else 0
+        route_level_pairs = round(lvl_pairs / pairs, 2) if pairs else 0
+        # v3.3: SIZE as players feel it - walking distance between random spots on reachable floor
+        # (floor area alone overrates vertical maps: stacked floor adds area, not distance)
+        rs = np.random.default_rng(7)
+        smp_t = rs.choice(reach, min(60, len(reach)), replace=False) if len(reach) else []
+        dd = []
+        walk_pairs_map = {}
+        for a_ in smp_t:
+            dist_, _ = dijk(int(a_))
+            for b_ in smp_t:
+                if int(b_) != int(a_) and int(b_) in dist_:
+                    dd.append(dist_[int(b_)])
+                    walk_pairs_map[(int(a_), int(b_))] = dist_[int(b_)]
+        travel_med = float(np.median(dd)) if dd else 0.0
+        travel_p90 = float(np.percentile(dd, 90)) if dd else 0.0
     item_h = np.array([F[n] for _, n in keys]) if keys else np.zeros(1)
     span = float(np.percentile(FR, 95) - np.percentile(FR, 5))
     srt = np.sort(FR)                          # dominant level: most floor within any 48-unit height window
@@ -9311,15 +9357,16 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         eff_levels=round(eff_levels, 2), dominant_level=round(dom / len(FR), 2),
         graded_share=round(float(np.mean([n in graded for n in reach])), 2),
         sloped_floor_faces=round(sl / fa, 2) if fa else 0, angled_walls=round(ang / wa, 2) if wa else 0,
-        overlook_share=round(float(over.mean()), 2), cross_level_sight=round(vis_x / vis_all, 2) if vis_all else 0,
+        overlook_share=overlook_share, cross_level_sight=cross_level_sight,
         stair_runs=runs, drop_sites=groups(drops), jump_sites=groups(jumps), teleporters=tele, pads=pads, plats=plats,
-        route_vert_per_1000=round(1000 * vchg / hlen) if hlen else 0, route_level_pairs=round(lvl_pairs / pairs, 2) if pairs else 0,
+        route_vert_per_1000=route_vert_per_1000, route_level_pairs=route_level_pairs,
         item_height_spread=round(float(np.std(item_h)) / span, 2) if span else 0, key_items=len(keys),
         skill_floor_share=round(float((RR & ~R).sum() / max(1, RR.sum())), 3),
         unreached_share=round(float((~RR).sum() / N), 3),
-        travel_median=round(travel_med), travel_p90=round(travel_p90),
+        travel_median=round(travel_med) if travel_med is not None else None,
+        travel_p90=round(travel_p90) if travel_p90 is not None else None,
     )
-    if rj_bundle is not None:
+    if rj_bundle is not None and not check_only:
         adj_rj = rj_bundle['adjacency_rj']
         dijk_rj = lambda s: _dijkstra(adj_rj, s)
         rj_vchg = rj_hlen = 0.0
