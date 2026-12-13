@@ -2487,7 +2487,7 @@ trigger_changelevel((-620, 360, -540, 420), 0, 100, next_map='e1m2')
         )
         self.assertEqual(res_timed['sp_problems'], [])
 
-        #    c) Avoidable half-width killtarget on far side -> SAFE
+        #    c) Avoidable half-width killtarget on far side -> SAFE (no hard softlock, emits advisory note)
         res_half = check.check_map(
             _build_sp_json(hub + br_perm + sil_door
                            + "trigger_once((280, -128, 320, -32), 0, 128, killtarget='br')\n"
@@ -2495,6 +2495,10 @@ trigger_changelevel((-620, 360, -540, 420), 0, 100, next_map='e1m2')
             quiet=True, mode='sp',
         )
         self.assertEqual(res_half['sp_problems'], [])
+        self.assertTrue(
+            any('avoidable bridge removal:' in n for n in res_half['sp_notes']),
+            res_half['sp_notes'],
+        )
 
         #    d) Shootable button on far side visible from start side -> player shoots without crossing -> SAFE
         res_shoot = check.check_map(
@@ -2505,6 +2509,7 @@ trigger_changelevel((-620, 360, -540, 420), 0, 100, next_map='e1m2')
             quiet=True, mode='sp',
         )
         self.assertEqual(res_shoot['sp_problems'], [])
+        self.assertFalse(any('avoidable bridge removal:' in n for n in res_shoot['sp_notes']), res_shoot['sp_notes'])
 
         #    e) Shootable button tucked in a side alcove on far side (NO LOS from start side) -> STILL softlock
         res_shoot_hid = check.check_map(
@@ -5728,7 +5733,7 @@ class TestVprofileSpVerification(unittest.TestCase):
             )
             self.assertEqual(vprofile.profile(str(p_timed), mode='sp', map_json=False)['_check']['sp_problems'], [])
 
-            #    c) Avoidable half-width killtarget on far side -> SAFE
+            #    c) Avoidable half-width killtarget on far side -> SAFE (no hard softlock, emits advisory note)
             p_half = pathlib.Path(tmp) / 'ret_half_ok.bsp'
             _write_synthetic_sp_bsp(
                 p_half, room=(0.0, 0.0, 0.0, 1024.0, 512.0, 512.0), world_boxes=hub_boxes,
@@ -5739,7 +5744,9 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[st_ent, {'classname': 'item_key1', 'origin': '900 256 288'}],
             )
-            self.assertEqual(vprofile.profile(str(p_half), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            chk_half = vprofile.profile(str(p_half), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_half['sp_problems'], [])
+            self.assertTrue(any('avoidable bridge removal:' in n for n in chk_half['sp_notes']), chk_half['sp_notes'])
 
             # 6) Combined CDEFG-119 + CDEFG-121: start side has K1 + required exit door + optional closet,
             #    while K2 is on far side past killtarget='br' (no return path) -> wrong-order stranding!

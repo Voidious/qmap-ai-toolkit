@@ -4224,6 +4224,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             destr_doors = {}    # midx -> (retract_tnames, kill_tnames)
             destr_wmons = {}    # midx -> (retract_tnames, kill_tnames)
             btrig_by_idx = {t_[0]: t_ for t_ in a_btrigs}
+            button_by_midx = {b_[0]: b_ for b_ in a_buttons}
+            key_by_iidx = {k_[0]: k_ for k_ in a_keys}
+            witem_by_iidx = {w_[0]: w_ for w_ in a_witems}
+            wmon_by_midx = {m_[0]: m_ for m_ in a_wmons}
             for t_ in a_btrigs:
                 tidx_, _tcl, trr_, tz0_, tz1_, _ttn, ttg_, tkt_, _nt, _th, _reus, _tsf, _tc, _tlb = t_
                 if tidx_ not in delayed_srcs:
@@ -5449,10 +5453,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             wrong_order_doors = []  # [(kkind, gid, door_label)]
             seen_wo = set()
             has_unresolved_key_branch = False
+            avoidable_bridge_removals = []  # [(src_label, [bridge_labels])]
+            seen_abr = set()
             if s0_k in def_win:
                 for src_k, elist in edges.items():
                     if src_k not in def_win:
                         continue
+                    destr_by_act = {}
                     for ekind, emeta, dst_k in elist:
                         if ekind == 'key_door':
                             if dst_k not in may_win:
@@ -5463,12 +5470,43 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     wrong_order_doors.append((gkey, gid, dlab))
                             elif dst_k not in def_win:
                                 has_unresolved_key_branch = True
+                        elif ekind.startswith('destr_'):
+                            destr_by_act.setdefault((ekind, emeta), []).append(dst_k)
+                    src_phases = states[src_k]['active_door_phases']
+                    for (ekind, emeta), dsts_d in destr_by_act.items():
+                        if (ekind, emeta) in seen_abr or not all(d_ not in may_win for d_ in dsts_d):
+                            continue
+                        gone_m = set()
+                        for d_ in dsts_d:
+                            for m_g, _ph_g in (src_phases - states[d_]['active_door_phases']):
+                                if m_g in removable_doors and m_g in door_by_midx:
+                                    gone_m.add(m_g)
+                        if not gone_m:
+                            continue
+                        seen_abr.add((ekind, emeta))
+                        if ekind == 'destr_trig' and emeta in btrig_by_idx:
+                            s_lab = btrig_by_idx[emeta][13]
+                        elif ekind == 'destr_btn' and emeta in button_by_midx:
+                            s_lab = button_by_midx[emeta][11]
+                        elif ekind == 'destr_key' and emeta in key_by_iidx:
+                            s_lab = key_by_iidx[emeta][6]
+                        elif ekind == 'destr_item' and emeta in witem_by_iidx:
+                            s_lab = witem_by_iidx[emeta][5]
+                        elif ekind == 'destr_door' and emeta in door_by_midx:
+                            s_lab = door_by_midx[emeta][13]
+                        elif ekind == 'destr_mon' and emeta in wmon_by_midx:
+                            s_lab = f'{wmon_by_midx[emeta][1]} #{emeta}'
+                        else:
+                            s_lab = f'{ekind} #{emeta}'
+                        blabs_d = [door_by_midx[m_][13] for m_ in sorted(gone_m)]
+                        avoidable_bridge_removals.append((s_lab, blabs_d))
 
             rem_ids = tuple(m_ for m_ in sorted(removed_bridge_mids) if m_ in door_by_midx)
             bridge_labels = [door_by_midx[m_][13] for m_ in rem_ids]
             return dict(
                 exit_unreachable=exit_unreachable,
                 wrong_order_doors=wrong_order_doors,
+                avoidable_bridge_removals=avoidable_bridge_removals,
                 has_removable_bridges=bool(rem_ids),
                 removed_bridge_ids=rem_ids,
                 bridge_labels=bridge_labels,
@@ -5736,6 +5774,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     f'softlock: wrong-order {gkey_w}-key stranding: '
                                     f'opening {dlab_w} consumes a {gkey_w} key needed to reach trigger_changelevel'
                                 )
+                        for src_lab_a, blabs_a in order_res.get('avoidable_bridge_removals', ()):
+                            bdesc_a = ', '.join(blabs_a[:3])
+                            nmsgs.append(
+                                f'avoidable bridge removal: triggering {src_lab_a} removes {bdesc_a} '
+                                f'and strands exit trigger_changelevel'
+                            )
                     if order_res['capped']:
                         nmsgs.append('order search state cap reached before exhausting all key/bridge transitions')
             # Pre-objective one-way drop softlock check: if a key, button, or trigger is required

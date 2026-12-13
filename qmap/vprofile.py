@@ -6468,6 +6468,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             destr_doors = {}
             destr_wmons = {}
             btrig_by_eidx = {t_[0]: t_ for t_ in a_btrigs}
+            key_by_eidx = {k_[0]: k_ for k_ in a_keys}
+            wmon_by_eidx = {m_[0]: m_ for m_ in a_wmons}
             for t_ in a_btrigs:
                 eidx_, _cl, box_, _tn, tg_, kt_, _nt, _hl, _reus, _sf, _tc = t_
                 if eidx_ not in delayed_srcs:
@@ -7715,10 +7717,13 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             wrong_order_doors = []
             seen_wo = set()
             has_unresolved_key_branch = False
+            avoidable_bridge_removals = []
+            seen_abr = set()
             if s0_k in def_win:
                 for src_k, elist in edges.items():
                     if src_k not in def_win:
                         continue
+                    destr_by_act = {}
                     for ekind, emeta, dst_k in elist:
                         if ekind == 'key_door':
                             if dst_k not in may_win:
@@ -7729,12 +7734,43 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                     wrong_order_doors.append((gkey, gid, dlab))
                             elif dst_k not in def_win:
                                 has_unresolved_key_branch = True
+                        elif ekind.startswith('destr_'):
+                            destr_by_act.setdefault((ekind, emeta), []).append(dst_k)
+                    src_phases = states[src_k]['active_door_phases']
+                    for (ekind, emeta), dsts_d in destr_by_act.items():
+                        if (ekind, emeta) in seen_abr or not all(d_ not in may_win for d_ in dsts_d):
+                            continue
+                        gone_e = set()
+                        for d_ in dsts_d:
+                            for e_g, _ph_g in (src_phases - states[d_]['active_door_phases']):
+                                if e_g in removable_doors and e_g in door_by_eidx:
+                                    gone_e.add(e_g)
+                        if not gone_e:
+                            continue
+                        seen_abr.add((ekind, emeta))
+                        if ekind == 'destr_trig' and emeta in btrig_by_eidx:
+                            s_lab = f'{btrig_by_eidx[emeta][1]} #{emeta}'
+                        elif ekind == 'destr_btn':
+                            s_lab = f'func_button #{emeta}'
+                        elif ekind == 'destr_key' and emeta in key_by_eidx:
+                            s_lab = f'{key_by_eidx[emeta][1]} key #{emeta}'
+                        elif ekind == 'destr_item':
+                            s_lab = f'item #{emeta}'
+                        elif ekind == 'destr_door' and emeta in door_by_eidx:
+                            s_lab = door_by_eidx[emeta][11]
+                        elif ekind == 'destr_mon' and emeta in wmon_by_eidx:
+                            s_lab = f'{wmon_by_eidx[emeta][1]} #{emeta}'
+                        else:
+                            s_lab = f'{ekind} #{emeta}'
+                        blabs_d = [door_by_eidx[e_][11] for e_ in sorted(gone_e)]
+                        avoidable_bridge_removals.append((s_lab, blabs_d))
 
             rem_ids = tuple(e_ for e_ in sorted(removed_bridge_eids) if e_ in door_by_eidx)
             bridge_labels = [door_by_eidx[e_][11] for e_ in rem_ids]
             return dict(
                 exit_unreachable=exit_unreachable,
                 wrong_order_doors=wrong_order_doors,
+                avoidable_bridge_removals=avoidable_bridge_removals,
                 has_removable_bridges=bool(rem_ids),
                 removed_bridge_ids=rem_ids,
                 bridge_labels=bridge_labels,
@@ -7994,6 +8030,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                     f'softlock: wrong-order {gkey_w}-key stranding: '
                                     f'opening {dlab_w} consumes a {gkey_w} key needed to reach trigger_changelevel'
                                 )
+                        for src_lab_a, blabs_a in order_res.get('avoidable_bridge_removals', ()):
+                            bdesc_a = ', '.join(blabs_a[:3])
+                            nmsgs.append(
+                                f'avoidable bridge removal: triggering {src_lab_a} removes {bdesc_a} '
+                                f'and strands exit trigger_changelevel'
+                            )
                     if order_res['capped']:
                         nmsgs.append('order search state cap reached before exhausting all key/bridge transitions')
             if sim['a_exits'] and sim['exit_reached'] and not order_exit_stranded and sp_start_node is not None:
