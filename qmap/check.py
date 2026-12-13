@@ -4254,6 +4254,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     if k_[1] == kk_ and k_[0] in sim['collected_keys'][kk_]
                 }) >= 2
             }
+            # With removable bridges, identically wired keys are not interchangeable: where a key
+            # lies decides whether it can still be fetched after a bridge is gone.
+            loc_cols = {
+                kk_ for kk_ in ('silver', 'gold')
+                if removable_doors and len(sim['collected_keys'][kk_]) >= 2
+            }
+            multi_sig_cols |= loc_cols
             has_multi_key = any(
                 len(sim['key_door_groups'][kk]) >= 2 and len(sim['collected_keys'][kk]) >= 1
                 for kk in ('silver', 'gold')
@@ -4696,7 +4703,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             a_keys_ord = sorted(a_keys, key=lambda k_: (0 if (k_[4] or k_[5]) else 1))
 
             def _pick_choices(coll_, spent_, scc_, fired_, killed_):
-                # {color: {(rel_tgt, rel_ktgt, is_destr): iidx}} when holding no key of a multi-signature color
+                # {color: {(rel_tgt, rel_ktgt, is_destr, loc_id): iidx}} when holding no key of a multi-signature color
                 out_ = {}
                 if not scc_ or not multi_sig_cols:
                     return out_
@@ -4709,7 +4716,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             continue
                         dk_ = iidx_ in destr_keys and _still_destructive(*destr_keys[iidx_], fired_, killed_)
                         rtg_, rkt_ = _key_rel_sig(itgt_, iktgt_)
-                        sig_.setdefault((rtg_, rkt_, dk_), iidx_)
+                        sig_.setdefault((rtg_, rkt_, dk_, iidx_ if kk_ in loc_cols else -1), iidx_)
                     if sig_:
                         out_[kk_] = sig_
                 return out_
@@ -5166,7 +5173,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
                 # 1b) Which same-color key to pick up (one held key per color blocks other pickups)
                 for kk_p, sig_p in _pick_choices(st['collected'], st['key_spent'], scc, st['fired'], st['killed']).items():
-                    for (_rtg, _rkt, pdk_), piidx in sig_p.items():
+                    for (_rtg, _rkt, pdk_, _ploc), piidx in sig_p.items():
                         if pdk_:
                             continue  # destructive keys handled in 2c
                         ptg_, pkt_ = key_by_iidx[piidx][4], key_by_iidx[piidx][5]
