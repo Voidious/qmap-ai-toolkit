@@ -2645,6 +2645,74 @@ trigger_changelevel((560, -64, 620, 64), 0, 100, next_map='e1m2')
             res_unrel_br['sp_problems'],
         )
 
+        # 12) Same-color key pickup choice under QuakeC one-key-per-color rule:
+        #     two differently-wired silver keys in hub where only one opens the gate to the exit;
+        #     picking the wrong key first leaves the gate key unpickable even with only 1 silver door
+        #     (and regardless of entity order), while an optional silver closet makes either order safe.
+        hub_pick = """
+carve((-640, -128, 640, 128), 0, 192, 'blue', sym=False)
+player_start(-600, 0, 0)
+carve((-544, 128, -416, 160), 0, 128, 'blue', sym=False)
+carve((-544, 160, -416, 352), 0, 192, 'red', sym=False)
+door((-544, 128, -416, 160), 0, 128, angle=-1, targetname='t1', wait=-1, sym=False)
+carve((96, 128, 224, 160), 0, 128, 'blue', sym=False)
+carve((96, 160, 224, 352), 0, 192, 'red', sym=False)
+door((96, 128, 224, 160), 0, 128, angle=-1, targetname='gate', wait=-1, sym=False)
+carve((96, 352, 224, 384), 0, 128, 'red', sym=False)
+carve((96, 384, 224, 576), 0, 192, 'blue', sym=False)
+door((96, 352, 224, 384), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((120, 520, 200, 560), 0, 100, next_map='e1m2')
+"""
+        k_harm = "key('silver', -300, -64, 0, target='t1')\n"
+        k_gate = "key('silver', 300, -64, 0, target='gate')\n"
+        k_plain = "key('silver', -300, -64, 0)\n"
+        k_closet = """
+carve((416, 128, 544, 160), 0, 128, 'blue', sym=False)
+carve((416, 160, 544, 352), 0, 192, 'red', sym=False)
+door((416, 128, 544, 160), 0, 128, angle=-1, key='silver', sym=False)
+"""
+        for variant in (k_harm + k_gate, k_gate + k_harm, k_plain + k_gate, k_gate + k_plain):
+            res_pk = check.check_map(_build_sp_json(hub_pick + variant), quiet=True, mode='sp')
+            self.assertTrue(
+                any('wrong-order silver-key stranding' in p and 'one key per color' in p for p in res_pk['sp_problems']),
+                res_pk['sp_problems'],
+            )
+        # Controls: gate key alone, or extra silver closet allowing wrong key to be spent first -> SAFE
+        self.assertEqual(check.check_map(_build_sp_json(hub_pick + k_gate), quiet=True, mode='sp')['sp_problems'], [])
+        self.assertEqual(
+            check.check_map(_build_sp_json(hub_pick + k_closet + k_harm + k_gate), quiet=True, mode='sp')['sp_problems'],
+            [],
+        )
+        self.assertEqual(
+            check.check_map(_build_sp_json(hub_pick + k_closet + k_plain + k_gate), quiet=True, mode='sp')['sp_problems'],
+            [],
+        )
+        # Two silver doors in series behind the gate (+ 3rd key between doors): both entity orders flag wrong-pick
+        hub_pick_2d = hub_pick.replace(
+            "trigger_changelevel((120, 520, 200, 560), 0, 100, next_map='e1m2')\n",
+            """
+carve((96, 576, 224, 608), 0, 128, 'blue', sym=False)
+carve((96, 608, 224, 800), 0, 192, 'red', sym=False)
+door((96, 576, 224, 608), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((120, 740, 200, 780), 0, 100, next_map='e1m2')
+key('silver', 160, 480, 0)
+""",
+        )
+        for variant in (k_harm + k_gate, k_gate + k_harm, k_plain + k_gate):
+            res_pk2 = check.check_map(_build_sp_json(hub_pick_2d + variant), quiet=True, mode='sp')
+            self.assertTrue(
+                any('wrong-order silver-key stranding' in p and 'picking up' in p for p in res_pk2['sp_problems']),
+                res_pk2['sp_problems'],
+            )
+            self.assertFalse(
+                any('ordered progression stranding' in p for p in res_pk2['sp_problems']),
+                res_pk2['sp_problems'],
+            )
+        self.assertEqual(
+            check.check_map(_build_sp_json(hub_pick_2d + k_closet + k_harm + k_gate), quiet=True, mode='sp')['sp_problems'],
+            [],
+        )
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -5883,6 +5951,79 @@ class TestVprofileSpVerification(unittest.TestCase):
                 any('return-trip stranding after one-way bridge removal' in pr for pr in probs_unrel),
                 probs_unrel,
             )
+
+            # 9) Same-color key pickup choice under QuakeC one-key-per-color rule:
+            #    Hub (x=0..768, y=0..256) with harmless closet 't1' (x=64..192, y=288..448),
+            #    gate 'gate' (x=320..448, y=256..288) -> mid room -> silver door (y=448..480) -> exit,
+            #    plus optional silver closet (x=576..704, y=288..448) for safe controls.
+            pk_boxes = [
+                # North wall of hub (y=256..288) with 3 doorways: x=64..192, x=320..448, x=576..704
+                (0.0, 256.0, 0.0, 64.0, 288.0, 256.0),
+                (192.0, 256.0, 0.0, 320.0, 288.0, 256.0),
+                (448.0, 256.0, 0.0, 576.0, 288.0, 256.0),
+                (704.0, 256.0, 0.0, 768.0, 288.0, 256.0),
+                # Door lintels at z=128..256
+                (64.0, 256.0, 128.0, 192.0, 288.0, 256.0),
+                (320.0, 256.0, 128.0, 448.0, 288.0, 256.0),
+                (576.0, 256.0, 128.0, 704.0, 288.0, 256.0),
+                # Partition walls north of y=288 separating the 3 wings
+                (0.0, 288.0, 0.0, 64.0, 640.0, 256.0),
+                (192.0, 288.0, 0.0, 320.0, 640.0, 256.0),
+                (448.0, 288.0, 0.0, 576.0, 640.0, 256.0),
+                (704.0, 288.0, 0.0, 768.0, 640.0, 256.0),
+                # Back walls for side closets at y=448..640
+                (64.0, 448.0, 0.0, 192.0, 640.0, 256.0),
+                (576.0, 448.0, 0.0, 704.0, 640.0, 256.0),
+                # Lintel over middle silver door at y=448..480
+                (320.0, 448.0, 128.0, 448.0, 480.0, 256.0),
+            ]
+            pk_wall_opt = (576.0, 256.0, 0.0, 704.0, 288.0, 256.0)
+            pk_sub_base = [
+                dict(classname='func_door', box=(64.0, 256.0, 0.0, 192.0, 288.0, 128.0),
+                     keys={'targetname': 't1', 'wait': '-1', 'angle': '-1'}),
+                dict(classname='func_door', box=(320.0, 256.0, 0.0, 448.0, 288.0, 128.0),
+                     keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+                dict(classname='func_door', box=(320.0, 448.0, 0.0, 448.0, 480.0, 128.0),
+                     keys={'spawnflags': '16', 'angle': '-1'}),
+                dict(classname='trigger_changelevel', box=(344.0, 560.0, 0.0, 424.0, 624.0, 128.0),
+                     keys={'map': 'e1m2'}),
+            ]
+            pk_opt_door = dict(classname='func_door', box=(576.0, 256.0, 0.0, 704.0, 288.0, 128.0),
+                               keys={'spawnflags': '16', 'angle': '-1'})
+            pk_st = {'classname': 'info_player_start', 'origin': '128 128 24'}
+            pk_kgate = {'classname': 'item_key1', 'origin': '512 128 32', 'target': 'gate'}
+            pk_kharm = {'classname': 'item_key1', 'origin': '256 128 32', 'target': 't1'}
+            pk_kplain = {'classname': 'item_key1', 'origin': '256 128 32'}
+            for nm_, pents_ in (
+                ('pk_harm_gate', [pk_st, pk_kharm, pk_kgate]),
+                ('pk_gate_harm', [pk_st, pk_kgate, pk_kharm]),
+                ('pk_plain_gate', [pk_st, pk_kplain, pk_kgate]),
+                ('pk_gate_plain', [pk_st, pk_kgate, pk_kplain]),
+            ):
+                p_pk = pathlib.Path(tmp) / f'{nm_}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_pk, room=(0.0, 0.0, 0.0, 768.0, 640.0, 256.0),
+                    world_boxes=pk_boxes + [pk_wall_opt], submodels=pk_sub_base, point_ents=pents_,
+                )
+                probs_pk = vprofile.profile(str(p_pk), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(
+                    any('wrong-order silver-key stranding' in pr and 'one key per color' in pr for pr in probs_pk),
+                    (nm_, probs_pk),
+                )
+            # Controls: gate key only, or extra silver closet in hub -> PASS
+            p_pk_only = pathlib.Path(tmp) / 'pk_gate_only.bsp'
+            _write_synthetic_sp_bsp(
+                p_pk_only, room=(0.0, 0.0, 0.0, 768.0, 640.0, 256.0),
+                world_boxes=pk_boxes + [pk_wall_opt], submodels=pk_sub_base, point_ents=[pk_st, pk_kgate],
+            )
+            self.assertEqual(vprofile.profile(str(p_pk_only), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            p_pk_safe = pathlib.Path(tmp) / 'pk_with_closet.bsp'
+            _write_synthetic_sp_bsp(
+                p_pk_safe, room=(0.0, 0.0, 0.0, 768.0, 640.0, 256.0),
+                world_boxes=pk_boxes, submodels=pk_sub_base + [pk_opt_door],
+                point_ents=[pk_st, pk_kharm, pk_kgate],
+            )
+            self.assertEqual(vprofile.profile(str(p_pk_safe), mode='sp', map_json=False)['_check']['sp_problems'], [])
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

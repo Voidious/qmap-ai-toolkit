@@ -4077,11 +4077,6 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             reached_phases = sim['reached_door_phases']
             active_on = lambda sf: skill_bit == 0 or (sf & skill_bit) == 0
 
-            has_multi_key = any(
-                len(sim['key_door_groups'][kk]) >= 2 and len(sim['collected_keys'][kk]) >= 1
-                for kk in ('silver', 'gold')
-            )
-
             imm_relays = {}
             for ridx_, rtn_, rtg_, rkt_, _rsf, _rlab in a_relays:
                 if rtn_ and ridx_ not in delayed_srcs:
@@ -4207,6 +4202,63 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 if is_rem:
                     removable_doors.add(midx_)
 
+            # Targetnames relevant to state canonicalization (prune unused cosmetic targets)
+            rel_fire_tnames = set(counter_tnames) | set(removable_retract_tnames)
+            for gid_, gtn_ in group_tnames.items():
+                rel_fire_tnames |= gtn_
+            for p_ in a_plats:
+                if p_[1]:
+                    rel_fire_tnames.add(p_[1])
+            for _ti, tn_t, *_ in a_teles:
+                if tn_t:
+                    rel_fire_tnames.add(tn_t)
+            for b_ in a_buttons:
+                if b_[4]:
+                    rel_fire_tnames.add(b_[4])
+            for t_ in a_btrigs:
+                if t_[5]:
+                    rel_fire_tnames.add(t_[5])
+            for r_ in a_relays:
+                if r_[1]:
+                    rel_fire_tnames.add(r_[1])
+            for m_ in a_wmons:
+                if m_[5]:
+                    rel_fire_tnames.add(m_[5])
+            for m_t in monster_teles:
+                if m_t[0]:
+                    rel_fire_tnames.add(m_t[0])
+            rel_kill_tnames = set(removable_kill_tnames)
+            for dr_ in a_doors:
+                if dr_[6]:
+                    rel_kill_tnames.add(dr_[6])
+            for h_ in a_hurts:
+                if h_[3]:
+                    rel_kill_tnames.add(h_[3])
+            for eg_ in a_egates:
+                if eg_[5]:
+                    rel_kill_tnames.add(eg_[5])
+            for bg_ in a_bgates:
+                if bg_[4]:
+                    rel_kill_tnames.add(bg_[4])
+
+            def _key_rel_sig(itgt_, iktgt_):
+                return (
+                    itgt_ if (itgt_ and itgt_ in rel_fire_tnames) else '',
+                    iktgt_ if (iktgt_ and iktgt_ in rel_kill_tnames) else '',
+                )
+
+            multi_sig_cols = {
+                kk_ for kk_ in ('silver', 'gold')
+                if len({
+                    _key_rel_sig(k_[4], k_[5]) for k_ in a_keys
+                    if k_[1] == kk_ and k_[0] in sim['collected_keys'][kk_]
+                }) >= 2
+            }
+            has_multi_key = any(
+                len(sim['key_door_groups'][kk]) >= 2 and len(sim['collected_keys'][kk]) >= 1
+                for kk in ('silver', 'gold')
+            ) or bool(multi_sig_cols)
+
             if not has_multi_key and not removable_doors and not preserve_set:
                 return None
 
@@ -4254,45 +4306,6 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 rf_, rk_ = _destr_targets(m_[6], m_[7])
                 if rf_ or rk_:
                     destr_wmons[m_[0]] = (rf_, rk_)
-
-            # Targetnames relevant to state canonicalization (prune unused cosmetic targets)
-            rel_fire_tnames = set(counter_tnames) | set(removable_retract_tnames)
-            for gid_, gtn_ in group_tnames.items():
-                rel_fire_tnames |= gtn_
-            for p_ in a_plats:
-                if p_[1]:
-                    rel_fire_tnames.add(p_[1])
-            for _ti, tn_t, *_ in a_teles:
-                if tn_t:
-                    rel_fire_tnames.add(tn_t)
-            for b_ in a_buttons:
-                if b_[4]:
-                    rel_fire_tnames.add(b_[4])
-            for t_ in a_btrigs:
-                if t_[5]:
-                    rel_fire_tnames.add(t_[5])
-            for r_ in a_relays:
-                if r_[1]:
-                    rel_fire_tnames.add(r_[1])
-            for m_ in a_wmons:
-                if m_[5]:
-                    rel_fire_tnames.add(m_[5])
-            for m_t in monster_teles:
-                if m_t[0]:
-                    rel_fire_tnames.add(m_t[0])
-            rel_kill_tnames = set(removable_kill_tnames)
-            for dr_ in a_doors:
-                if dr_[6]:
-                    rel_kill_tnames.add(dr_[6])
-            for h_ in a_hurts:
-                if h_[3]:
-                    rel_kill_tnames.add(h_[3])
-            for eg_ in a_egates:
-                if eg_[5]:
-                    rel_kill_tnames.add(eg_[5])
-            for bg_ in a_bgates:
-                if bg_[4]:
-                    rel_kill_tnames.add(bg_[4])
 
             key_color = {k_[0]: k_[1] for k_ in a_keys}
             door_phase_nodes = {}
@@ -4682,6 +4695,25 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
             a_keys_ord = sorted(a_keys, key=lambda k_: (0 if (k_[4] or k_[5]) else 1))
 
+            def _pick_choices(coll_, spent_, scc_, fired_, killed_):
+                # {color: {(rel_tgt, rel_ktgt, is_destr): iidx}} when holding no key of a multi-signature color
+                out_ = {}
+                if not scc_ or not multi_sig_cols:
+                    return out_
+                for kk_ in multi_sig_cols:
+                    if _held(coll_, spent_, kk_) > 0:
+                        continue
+                    sig_ = {}
+                    for iidx_, kkind_, _sf_, icells_, itgt_, iktgt_, _il_ in a_keys:
+                        if kkind_ != kk_ or iidx_ in coll_ or not (icells_ & scc_):
+                            continue
+                        dk_ = iidx_ in destr_keys and _still_destructive(*destr_keys[iidx_], fired_, killed_)
+                        rtg_, rkt_ = _key_rel_sig(itgt_, iktgt_)
+                        sig_.setdefault((rtg_, rkt_, dk_), iidx_)
+                    if sig_:
+                        out_[kk_] = sig_
+                return out_
+
             def _close_state(pos_n, collected_, key_spent_, fired_, killed_, csources_, creusable_,
                              shoot_open_, fired_destr_trigs_, is_init=False):
                 """Deterministically absorb all non-destructive, non-key-consuming progress inside SCC(pos_n)."""
@@ -4693,8 +4725,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 shoot_open = set(shoot_open_)
                 fired_destr_trigs = set(fired_destr_trigs_)
                 start_drops = eff_drops if is_init else ()
+                keys_ok = False
 
-                for _it in range(32 + 8 * len(a_doors)):
+                for _it in range(64 + 16 * len(a_doors)):
                     (neigh_w, closed_raw, active_hurt_boxes, active_door_phases, active_door_nodes,
                      active_lift_adj, open_doors, activated_doors, blocked_tele_tidxs, avoid_tboxes) = _build_world_graph(
                         fired, killed, key_spent_, shoot_open, fired_destr_trigs,
@@ -4703,13 +4736,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         pos_n, neigh_w, fired, avoid_tboxes, start_drops=start_drops,
                     )
                     progressed = False
+                    amb_cols = _pick_choices(collected, key_spent_, scc, fired, killed)
                     # Non-destructive keys in SCC (QuakeC items.qc key_touch: at most one held key per color)
                     for iidx, kkind, _sf, icells, itgt, iktgt, _ilab in a_keys_ord:
                         if iidx in destr_keys and _still_destructive(*destr_keys[iidx], fired, killed):
                             continue
                         if icells & scc:
                             if iidx not in collected:
-                                if _held(collected, key_spent_, kkind) > 0:
+                                if not keys_ok or _held(collected, key_spent_, kkind) > 0 or kkind in amb_cols:
                                     continue
                                 collected.add(iidx)
                                 progressed = True
@@ -4837,7 +4871,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         if killable and _apply_emit(f'mon_{midx}', mtgt, mktgt, False, fired, killed, csources, creusable, allow_destr=False):
                             progressed = True
                     if not progressed:
-                        break
+                        if keys_ok:
+                            break
+                        keys_ok = True
+                        continue
+                    keys_ok = False
 
                 # Check exit reachability from r_fwd (including drops/falls/tele-drops)
                 exit_hit = False
@@ -5125,6 +5163,22 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
                 if st['reached_exit']:
                     continue
+
+                # 1b) Which same-color key to pick up (one held key per color blocks other pickups)
+                for kk_p, sig_p in _pick_choices(st['collected'], st['key_spent'], scc, st['fired'], st['killed']).items():
+                    for (_rtg, _rkt, pdk_), piidx in sig_p.items():
+                        if pdk_:
+                            continue  # destructive keys handled in 2c
+                        ptg_, pkt_ = key_by_iidx[piidx][4], key_by_iidx[piidx][5]
+                        nf = set(st['fired'])
+                        nk = set(st['killed'])
+                        ncs = {k_: set(v_) for k_, v_ in st['csources'].items()}
+                        ncr = set(st['creusable'])
+                        _apply_emit(f'item_{piidx}', ptg_, pkt_, False, nf, nk, ncs, ncr, allow_destr=False)
+                        _emit_post_states(
+                            st, 'key_pick', (kk_p, piidx), [st['pos']],
+                            st['collected'] | {piidx}, st['key_spent'], nf, nk, ncs, ncr, st['shoot_open'], st['fired_destr_trigs'],
+                        )
 
                 # 2) Destructive bridge-removing events
                 # 2a) Destructive brush triggers (remotely fired, touched on boundary, mid-air fall, or shootable)
@@ -5452,6 +5506,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             exit_unreachable = (s0_k not in may_win)
             wrong_order_doors = []  # [(kkind, gid, door_label)]
             seen_wo = set()
+            wrong_pick_keys = []  # [(kkind, key_label)]
+            seen_wp = set()
             has_unresolved_key_branch = False
             avoidable_bridge_removals = []  # [(src_label, [bridge_labels])]
             seen_abr = set()
@@ -5468,6 +5524,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     seen_wo.add((gkey, gid))
                                     dlab = door_groups[gid][0][13]
                                     wrong_order_doors.append((gkey, gid, dlab))
+                            elif dst_k not in def_win:
+                                has_unresolved_key_branch = True
+                        elif ekind == 'key_pick':
+                            if dst_k not in may_win:
+                                if emeta not in seen_wp:
+                                    seen_wp.add(emeta)
+                                    wrong_pick_keys.append((emeta[0], key_by_iidx[emeta[1]][6]))
                             elif dst_k not in def_win:
                                 has_unresolved_key_branch = True
                         elif ekind.startswith('destr_'):
@@ -5506,6 +5569,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             return dict(
                 exit_unreachable=exit_unreachable,
                 wrong_order_doors=wrong_order_doors,
+                wrong_pick_keys=wrong_pick_keys,
                 avoidable_bridge_removals=avoidable_bridge_removals,
                 has_removable_bridges=bool(rem_ids),
                 removed_bridge_ids=rem_ids,
@@ -5759,7 +5823,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             )
                     else:
                         if not order_res['capped'] and not order_res.get('truncated') and order_res.get('searched_keys'):
-                            wo_cols = {g_ for g_, _gi, _dl in order_res['wrong_order_doors']}
+                            wo_cols = {g_ for g_, _gi, _dl in order_res['wrong_order_doors']} | {g_ for g_, _kl in order_res['wrong_pick_keys']}
                             for kk_d in ('silver', 'gold'):
                                 if kk_d in wo_cols or key_deficit_optional.get(kk_d, True):
                                     continue
@@ -5774,6 +5838,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     f'softlock: wrong-order {gkey_w}-key stranding: '
                                     f'opening {dlab_w} consumes a {gkey_w} key needed to reach trigger_changelevel'
                                 )
+                        for gkey_p, klab_p in order_res['wrong_pick_keys']:
+                            msgs.append(
+                                f'softlock: wrong-order {gkey_p}-key stranding: '
+                                f'picking up {klab_p} first leaves the {gkey_p} key needed to reach '
+                                f'trigger_changelevel on the floor (one key per color)'
+                            )
                         for src_lab_a, blabs_a in order_res.get('avoidable_bridge_removals', ()):
                             bdesc_a = ', '.join(blabs_a[:3])
                             nmsgs.append(

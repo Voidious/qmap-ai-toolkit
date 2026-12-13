@@ -6322,11 +6322,6 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             reached_phases = sim['reached_door_phases']
             active_on = lambda sf: skill_bit == 0 or (sf & skill_bit) == 0
 
-            has_multi_key = any(
-                len(sim['key_door_groups'][kk]) >= 2 and len(sim['collected_keys'][kk]) >= 1
-                for kk in ('silver', 'gold')
-            )
-
             imm_relays = defaultdict(list)
             for reidx_, rtn_, rtg_, rkt_, _rsf in a_relays:
                 if rtn_ and reidx_ not in delayed_srcs:
@@ -6452,6 +6447,62 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if is_rem:
                     removable_doors.add(eidx_)
 
+            rel_fire_tnames = set(counter_tnames) | set(removable_retract_tnames)
+            for gid_, gtn_ in group_tnames.items():
+                rel_fire_tnames |= gtn_
+            for ps_ in a_plats:
+                if ps_.get('targetname'):
+                    rel_fire_tnames.add(ps_['targetname'])
+            for _te, tn_t, *_ in a_teles:
+                if tn_t:
+                    rel_fire_tnames.add(tn_t)
+            for b_ in a_buttons:
+                if b_[2]:
+                    rel_fire_tnames.add(b_[2])
+            for t_ in a_btrigs:
+                if t_[3]:
+                    rel_fire_tnames.add(t_[3])
+            for r_ in a_relays:
+                if r_[1]:
+                    rel_fire_tnames.add(r_[1])
+            for m_ in a_wmons:
+                if m_[5]:
+                    rel_fire_tnames.add(m_[5])
+            for m_t in monster_teles:
+                if m_t[0]:
+                    rel_fire_tnames.add(m_t[0])
+            rel_kill_tnames = set(removable_kill_tnames)
+            for dr_ in a_doors:
+                if dr_[4]:
+                    rel_kill_tnames.add(dr_[4])
+            for h_ in a_hurts:
+                if h_[3]:
+                    rel_kill_tnames.add(h_[3])
+            for eg_ in a_egates:
+                if eg_[3]:
+                    rel_kill_tnames.add(eg_[3])
+            for bg_ in a_bgates:
+                if bg_[2]:
+                    rel_kill_tnames.add(bg_[2])
+
+            def _key_rel_sig(itgt_, iktgt_):
+                return (
+                    itgt_ if (itgt_ and itgt_ in rel_fire_tnames) else '',
+                    iktgt_ if (iktgt_ and iktgt_ in rel_kill_tnames) else '',
+                )
+
+            multi_sig_cols = {
+                kk_ for kk_ in ('silver', 'gold')
+                if len({
+                    _key_rel_sig(k_[4], k_[5]) for k_ in a_keys
+                    if k_[1] == kk_ and k_[0] in sim['collected_keys'][kk_]
+                }) >= 2
+            }
+            has_multi_key = any(
+                len(sim['key_door_groups'][kk]) >= 2 and len(sim['collected_keys'][kk]) >= 1
+                for kk in ('silver', 'gold')
+            ) or bool(multi_sig_cols)
+
             if not has_multi_key and not removable_doors and not preserve_set:
                 return None
 
@@ -6496,44 +6547,6 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 rf_, rk_ = _destr_targets(m_[6], m_[7])
                 if rf_ or rk_:
                     destr_wmons[m_[0]] = (rf_, rk_)
-
-            rel_fire_tnames = set(counter_tnames) | set(removable_retract_tnames)
-            for gid_, gtn_ in group_tnames.items():
-                rel_fire_tnames |= gtn_
-            for ps_ in a_plats:
-                if ps_.get('targetname'):
-                    rel_fire_tnames.add(ps_['targetname'])
-            for _te, tn_t, *_ in a_teles:
-                if tn_t:
-                    rel_fire_tnames.add(tn_t)
-            for b_ in a_buttons:
-                if b_[2]:
-                    rel_fire_tnames.add(b_[2])
-            for t_ in a_btrigs:
-                if t_[3]:
-                    rel_fire_tnames.add(t_[3])
-            for r_ in a_relays:
-                if r_[1]:
-                    rel_fire_tnames.add(r_[1])
-            for m_ in a_wmons:
-                if m_[5]:
-                    rel_fire_tnames.add(m_[5])
-            for m_t in monster_teles:
-                if m_t[0]:
-                    rel_fire_tnames.add(m_t[0])
-            rel_kill_tnames = set(removable_kill_tnames)
-            for dr_ in a_doors:
-                if dr_[4]:
-                    rel_kill_tnames.add(dr_[4])
-            for h_ in a_hurts:
-                if h_[3]:
-                    rel_kill_tnames.add(h_[3])
-            for eg_ in a_egates:
-                if eg_[3]:
-                    rel_kill_tnames.add(eg_[3])
-            for bg_ in a_bgates:
-                if bg_[2]:
-                    rel_kill_tnames.add(bg_[2])
 
             key_color = {k_[0]: k_[1] for k_ in a_keys}
             door_phase_nodes = defaultdict(set)
@@ -6963,6 +6976,25 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
             a_keys_ord = sorted(a_keys, key=lambda k_: (0 if (k_[4] or k_[5]) else 1))
 
+            def _pick_choices(coll_, spent_, scc_, fired_, killed_):
+                # {color: {(rel_tgt, rel_ktgt, is_destr): eidx}} when holding no key of a multi-signature color
+                out_ = {}
+                if not scc_ or not multi_sig_cols:
+                    return out_
+                for kk_ in multi_sig_cols:
+                    if _held(coll_, spent_, kk_) > 0:
+                        continue
+                    sig_ = {}
+                    for eidx_, kkind_, _sf_, icells_, itgt_, iktgt_ in a_keys:
+                        if kkind_ != kk_ or eidx_ in coll_ or not any(n_ in scc_ for n_ in icells_):
+                            continue
+                        dk_ = eidx_ in destr_keys and _still_destructive(*destr_keys[eidx_], fired_, killed_)
+                        rtg_, rkt_ = _key_rel_sig(itgt_, iktgt_)
+                        sig_.setdefault((rtg_, rkt_, dk_), eidx_)
+                    if sig_:
+                        out_[kk_] = sig_
+                return out_
+
             def _close_state(pos_n, collected_, key_spent_, fired_, killed_, csources_, creusable_,
                              shoot_open_, fired_destr_trigs_, is_init=False):
                 collected = set(collected_)
@@ -6973,8 +7005,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 shoot_open = set(shoot_open_)
                 fired_destr_trigs = set(fired_destr_trigs_)
                 start_drops = eff_drops if is_init else ()
+                keys_ok = False
 
-                for _it in range(32 + 8 * len(a_doors)):
+                for _it in range(64 + 16 * len(a_doors)):
                     (graph_w, closed_boxes, closed_raw, active_hurt_boxes, active_door_phases,
                      active_door_nodes, active_lift_adj, open_doors, activated_doors,
                      blocked_tele_eidxs, avoid_tboxes) = _build_world_graph(
@@ -6985,12 +7018,13 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     )
                     scc_mask = _mask_of(scc)
                     progressed = False
+                    amb_cols = _pick_choices(collected, key_spent_, scc, fired, killed)
                     for eidx, kkind, _sf, icells, tg, kt in a_keys_ord:
                         if eidx in destr_keys and _still_destructive(*destr_keys[eidx], fired, killed):
                             continue
                         if any(n_ in scc for n_ in icells):
                             if eidx not in collected:
-                                if _held(collected, key_spent_, kkind) > 0:
+                                if not keys_ok or _held(collected, key_spent_, kkind) > 0 or kkind in amb_cols:
                                     continue
                                 collected.add(eidx)
                                 progressed = True
@@ -7112,7 +7146,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         if killable and _apply_emit(f'mon_{eidx}', tg, kt, False, fired, killed, csources, creusable, allow_destr=False):
                             progressed = True
                     if not progressed:
-                        break
+                        if keys_ok:
+                            break
+                        keys_ok = True
+                        continue
+                    keys_ok = False
 
                 r_fwd_mask = _mask_of(r_fwd)
                 exit_hit = False
@@ -7396,6 +7434,22 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
                 if st['reached_exit']:
                     continue
+
+                # 1b) Which same-color key to pick up (one held key per color blocks other pickups)
+                for kk_p, sig_p in _pick_choices(st['collected'], st['key_spent'], scc, st['fired'], st['killed']).items():
+                    for (_rtg, _rkt, pdk_), peidx in sig_p.items():
+                        if pdk_:
+                            continue  # destructive keys handled in 2c
+                        ptg_, pkt_ = key_by_eidx[peidx][4], key_by_eidx[peidx][5]
+                        nf = set(st['fired'])
+                        nk = set(st['killed'])
+                        ncs = {k_: set(v_) for k_, v_ in st['csources'].items()}
+                        ncr = set(st['creusable'])
+                        _apply_emit(f'item_{peidx}', ptg_, pkt_, False, nf, nk, ncs, ncr, allow_destr=False)
+                        _emit_post_states(
+                            st, 'key_pick', (kk_p, peidx), [st['pos']],
+                            st['collected'] | {peidx}, st['key_spent'], nf, nk, ncs, ncr, st['shoot_open'], st['fired_destr_trigs'],
+                        )
 
                 # 2) Destructive bridge-removing events (CDEFG-121)
                 for eidx_, (rf_, rk_, tbox_) in destr_btrigs.items():
@@ -7716,6 +7770,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             exit_unreachable = (s0_k not in may_win)
             wrong_order_doors = []
             seen_wo = set()
+            wrong_pick_keys = []
+            seen_wp = set()
             has_unresolved_key_branch = False
             avoidable_bridge_removals = []
             seen_abr = set()
@@ -7732,6 +7788,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                     seen_wo.add((gkey, gid))
                                     dlab = door_groups[gid][0][11]
                                     wrong_order_doors.append((gkey, gid, dlab))
+                            elif dst_k not in def_win:
+                                has_unresolved_key_branch = True
+                        elif ekind == 'key_pick':
+                            if dst_k not in may_win:
+                                if emeta not in seen_wp:
+                                    seen_wp.add(emeta)
+                                    kcls_p = 'item_key1' if emeta[0] == 'silver' else 'item_key2'
+                                    wrong_pick_keys.append((emeta[0], f'{kcls_p} #{emeta[1]}'))
                             elif dst_k not in def_win:
                                 has_unresolved_key_branch = True
                         elif ekind.startswith('destr_'):
@@ -7770,6 +7834,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             return dict(
                 exit_unreachable=exit_unreachable,
                 wrong_order_doors=wrong_order_doors,
+                wrong_pick_keys=wrong_pick_keys,
                 avoidable_bridge_removals=avoidable_bridge_removals,
                 has_removable_bridges=bool(rem_ids),
                 removed_bridge_ids=rem_ids,
@@ -8015,7 +8080,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             )
                     else:
                         if not order_res['capped'] and not order_res.get('truncated') and order_res.get('searched_keys'):
-                            wo_cols = {g_ for g_, _gi, _dl in order_res['wrong_order_doors']}
+                            wo_cols = {g_ for g_, _gi, _dl in order_res['wrong_order_doors']} | {g_ for g_, _kl in order_res['wrong_pick_keys']}
                             for kk_d in ('silver', 'gold'):
                                 if kk_d in wo_cols or key_deficit_optional.get(kk_d, True):
                                     continue
@@ -8030,6 +8095,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                     f'softlock: wrong-order {gkey_w}-key stranding: '
                                     f'opening {dlab_w} consumes a {gkey_w} key needed to reach trigger_changelevel'
                                 )
+                        for gkey_p, klab_p in order_res['wrong_pick_keys']:
+                            msgs.append(
+                                f'softlock: wrong-order {gkey_p}-key stranding: '
+                                f'picking up {klab_p} first leaves the {gkey_p} key needed to reach '
+                                f'trigger_changelevel on the floor (one key per color)'
+                            )
                         for src_lab_a, blabs_a in order_res.get('avoidable_bridge_removals', ()):
                             bdesc_a = ', '.join(blabs_a[:3])
                             nmsgs.append(
