@@ -1501,6 +1501,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   under QuakeC's one-key-per-color inventory rule) and
   return-trip stranding after irreversible one-way bridge removal (`func_door` removed via
   `killtarget` or `wait < 0` `target` on the far side when the exit requires crossing back;
+  crossing and boarding windows are evaluated with a unified `320 u/s` delay + door-motion
+  timing check combining trigger/relay `delay`, door `speed` and travel geometry — covering
+  short- vs. long-delay bridges, deferred delayed removals behind button-opened gates, below-floor
+  `wait < 0` rising lifts, slow-retracting horizontal bridges, and `func_door` ferry platforms;
   avoidable removal triggers that still leave a valid route emit a best-effort advisory note under
   SP notes when detected from an explored pre-exit state, since non-destructive SCC progress is
   collapsed eagerly and expansion stops once the exit is reached), standalone BSP wiring warnings,
