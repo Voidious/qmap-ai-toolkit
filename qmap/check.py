@@ -3998,7 +3998,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         )
                         if (midx, 'init') in reached_door_phases or defer_k:
                             active_door_phases.add((midx, 'init'))
-                        if (midx, 'act') in reached_door_phases or defer_k:
+                        if (midx, 'act') in reached_door_phases or (defer_k and midx in activated_doors):
                             active_door_phases.add((midx, 'act'))
                         continue
                     gtn_ = group_tnames[door_gid_by_midx[midx]]
@@ -4234,7 +4234,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             # Check whether a delayed killtarget still leaves time to cross to surviving far-side floor
                             if (unreached_kd or lost_) and any(kd_d > 0.0 for _, _, kd_d in kentries):
                                 rem_map = {
-                                    m_: ('kill', {dn_ for dn_ in kd_nodes if any(op_[0] == m_ for op_ in door_node_owners[dn_])}, 0.0)
+                                    m_: ('kill', {dn_ for dn_ in kd_nodes if any(op_[0] == m_ and op_ in active_door_phases for op_ in door_node_owners[dn_])}, 0.0)
                                     for m_ in kd_
                                 }
                                 _bm, cross_l = _eval_door_timing(

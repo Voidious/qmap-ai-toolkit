@@ -6255,7 +6255,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                         )
                         if (eidx, 'init') in reached_door_phases or defer_k:
                             active_door_phases.add((eidx, 'init'))
-                        if (eidx, 'act') in reached_door_phases or defer_k:
+                        if (eidx, 'act') in reached_door_phases or (defer_k and eidx in activated_doors):
                             active_door_phases.add((eidx, 'act'))
                         continue
                     gtn_ = group_tnames[door_gid_by_eidx[eidx]]
@@ -6477,7 +6477,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             unreached_kd = {op_ for op_ in reached_door_phases if op_[0] in kd_ and op_ not in keep_}
                             if (unreached_kd or lost_) and any(kd_d > 0.0 for _, _, kd_d in kentries):
                                 rem_map = {
-                                    e_: ('kill', {dn_ for dn_ in kd_nodes if any(op_[0] == e_ for op_ in door_node_owners[dn_])}, 0.0)
+                                    e_: ('kill', {dn_ for dn_ in kd_nodes if any(op_[0] == e_ and op_ in active_door_phases for op_ in door_node_owners[dn_])}, 0.0)
                                     for e_ in kd_
                                 }
                                 _bm, cross_l = _bsp_eval_door_timing(
