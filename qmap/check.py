@@ -5461,6 +5461,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 has_removable_bridges=bool(removed_bridge_mids),
                 bridge_labels=bridge_labels,
                 capped=((s0_k not in def_win and s0_k in may_win) or has_unresolved_key_branch),
+                searched_keys=has_multi_key,
+                truncated=bool(truncated),
             )
 
         skills_to_test = SP_SKILL_BITS if _has_skill_flags() else (('all', 0),)
@@ -5690,6 +5692,16 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 'exit trigger_changelevel is unreachable under valid key/transition order'
                             )
                     else:
+                        if not order_res['capped'] and not order_res.get('truncated') and order_res.get('searched_keys'):
+                            wo_cols = {g_ for g_, _gi, _dl in order_res['wrong_order_doors']}
+                            for kk_d in ('silver', 'gold'):
+                                if kk_d in wo_cols or key_deficit_optional.get(kk_d, True):
+                                    continue
+                                for i_m, m_ in enumerate(msgs):
+                                    if m_.startswith('softlock: ') and 'consumed' in m_ and (f'{kk_d}-locked' in m_):
+                                        nmsgs.append('unreachable optional: ' + m_[len('softlock: '):])
+                                        msgs[i_m] = None
+                                msgs[:] = [m_ for m_ in msgs if m_ is not None]
                         for gkey_w, _gid_w, dlab_w in order_res['wrong_order_doors']:
                             if len(sim['collected_keys'][gkey_w]) >= 2 or key_deficit_optional.get(gkey_w, True):
                                 msgs.append(

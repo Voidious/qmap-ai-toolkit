@@ -2351,6 +2351,55 @@ trigger_changelevel((256, -64, 352, 64), 128, 256, next_map='e1m2')
         res_pkd = check.check_map(_build_sp_json(layout_pit_kd), quiet=True, mode='sp')
         self.assertFalse(any('wrong-order' in p for p in res_pkd['sp_problems']), res_pkd['sp_problems'])
 
+        # 11) Uncapped order search overrules key-deficit heuristic when no wrong-order door exists:
+        #     3 gold doors (1 optional outer closet, 1 exit door, 1 optional inner door behind exit room)
+        #     with 2 gold keys in hub -> every order reaches exit -> 0 sp_problems, downgraded to note;
+        #     moving the 3rd gold door to the hub (2 optional outer closets + 1 exit door, 2 keys) -> STILL flags!
+        layout_def_ok = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((-256, 128, -128, 160), 0, 128, 'blue', sym=False)
+carve((-256, 160, -128, 320), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 320, 128), 0, 192, 'red', sym=False)
+carve((320, -64, 352, 64), 0, 128, 'red', sym=False)
+carve((352, -128, 512, 128), 0, 192, 'red', sym=False)
+player_start(-320, 0, 0)
+key('gold', -192, 0, 0)
+key('gold', -96, 0, 0)
+door((-256, 128, -128, 160), 0, 128, angle=-1, key='gold', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='gold', sym=False)
+door((320, -64, 352, 64), 0, 128, angle=-1, key='gold', sym=False)
+trigger_changelevel((128, -64, 224, 64), 0, 100, next_map='e1m2')
+"""
+        res_def_ok = check.check_map(_build_sp_json(layout_def_ok), quiet=True, mode='sp')
+        self.assertEqual(res_def_ok['sp_problems'], [], res_def_ok['sp_problems'])
+        self.assertTrue(
+            any('unreachable optional:' in n and '3 gold-locked door(s)' in n for n in res_def_ok['sp_notes']),
+            res_def_ok['sp_notes'],
+        )
+        # Negative control: 3 gold doors all off the hub with only 2 gold keys -> wasting both strands exit!
+        layout_def_bad = """
+carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((-352, 128, -224, 160), 0, 128, 'blue', sym=False)
+carve((-352, 160, -224, 320), 0, 192, 'blue', sym=False)
+carve((-160, 128, -32, 160), 0, 128, 'blue', sym=False)
+carve((-160, 160, -32, 320), 0, 192, 'blue', sym=False)
+carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
+carve((32, -128, 320, 128), 0, 192, 'red', sym=False)
+player_start(-320, 0, 0)
+key('gold', -192, 0, 0)
+key('gold', -96, 0, 0)
+door((-352, 128, -224, 160), 0, 128, angle=-1, key='gold', sym=False)
+door((-160, 128, -32, 160), 0, 128, angle=-1, key='gold', sym=False)
+door((0, -64, 32, 64), 0, 128, angle=-1, key='gold', sym=False)
+trigger_changelevel((128, -64, 224, 64), 0, 100, next_map='e1m2')
+"""
+        res_def_bad = check.check_map(_build_sp_json(layout_def_bad), quiet=True, mode='sp')
+        self.assertTrue(
+            any('wrong-order gold-key stranding' in p or '3 gold-locked door(s)' in p for p in res_def_bad['sp_problems']),
+            res_def_bad['sp_problems'],
+        )
+
     def test_sp_return_trip_stranding_after_one_way_bridge_removal(self):
         hub = """
 carve((-640, -128, -192, 128), 0, 256, 'blue', sym=False)
@@ -5489,6 +5538,42 @@ class TestVprofileSpVerification(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(vprofile.profile(str(p_ok), mode='sp', map_json=False)['_check']['sp_problems'], [], nm)
+
+            # 6) Uncapped order search overrules key-deficit heuristic when no wrong-order door exists:
+            #    3 gold doors (1 optional hub closet, 1 exit door, 1 optional inner door behind exit room)
+            #    with 2 gold keys in hub -> 0 sp_problems and downgraded to unreachable optional note.
+            inner_wall = [
+                (992.0, 0.0, 0.0, 1024.0, 128.0, 256.0),
+                (992.0, 256.0, 0.0, 1024.0, 512.0, 256.0),
+                (992.0, 128.0, 128.0, 1024.0, 256.0, 256.0),
+            ]
+            p_def_ok = pathlib.Path(tmp) / 'multi_key_deficit_overrule.bsp'
+            _write_synthetic_sp_bsp(
+                p_def_ok,
+                room=(0.0, 0.0, 0.0, 1280.0, 512.0, 256.0),
+                world_boxes=_closet_walls(300.0) + exit_wall + inner_wall,
+                submodels=[
+                    dict(classname='func_door', box=(300.0, 352.0, 0.0, 364.0, 384.0, 128.0),
+                         keys={'spawnflags': '8', 'angle': '-1'}),
+                    dict(classname='func_door', box=(736.0, 128.0, 0.0, 768.0, 256.0, 128.0),
+                         keys={'spawnflags': '8', 'angle': '-1'}),
+                    dict(classname='func_door', box=(992.0, 128.0, 0.0, 1024.0, 256.0, 128.0),
+                         keys={'spawnflags': '8', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(832.0, 128.0, 0.0, 928.0, 256.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '96 192 24'},
+                    {'classname': 'item_key2', 'origin': '200 192 32'},
+                    {'classname': 'item_key2', 'origin': '320 192 32'},
+                ],
+            )
+            chk_def_ok = vprofile.profile(str(p_def_ok), mode='sp', map_json=False)['_check']
+            self.assertEqual(chk_def_ok['sp_problems'], [], chk_def_ok['sp_problems'])
+            self.assertTrue(
+                any('unreachable optional:' in n and '3 gold-locked door(s)' in n for n in chk_def_ok['sp_notes']),
+                chk_def_ok['sp_notes'],
+            )
 
     def test_bsp_sp_return_trip_stranding_after_one_way_bridge_removal(self):
         # Start side x=0..300 (z=256), chasm x=300..700 (z=0), far side x=700..1024 (z=256).
