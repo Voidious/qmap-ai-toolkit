@@ -2609,6 +2609,37 @@ trigger_changelevel((640, -64, 700, 64), 0, 100, next_map='e1m2')
             [],
         )
 
+        # 11) Causal bridge attribution: map stranded by 2 silver keys on a high ledge above a one-way
+        #     drop (2 silver doors in series below) that ALSO has an unrelated killtargeted side bridge
+        #     must report 'ordered progression stranding', NOT blame 'one-way bridge removal'.
+        ledge_plus_side_br = """
+carve((-640, -128, -128, 128), 128, 320, 'blue', sym=False)
+carve((-128, -128, 256, 128), 0, 320, 'red', sym=False)
+carve((256, -64, 288, 64), 0, 128, 'red', sym=False)
+carve((288, -128, 448, 128), 0, 192, 'red', sym=False)
+carve((448, -64, 480, 64), 0, 128, 'red', sym=False)
+carve((480, -128, 640, 128), 0, 192, 'blue', sym=False)
+carve((-512, 128, -256, 384), -64, 320, 'blue', sym=False)
+carve((-512, 384, -256, 512), 128, 320, 'blue', sym=False)
+player_start(-576, 0, 128)
+key('silver', -480, -64, 128)
+key('silver', -352, 64, 128)
+door((-448, 128, -320, 384), 112, 128, angle=180, targetname='side_br', wait=-1, sym=False)
+trigger_once((-512, 416, -256, 464), 128, 240, killtarget='side_br')
+door((256, -64, 288, 64), 0, 128, angle=-1, key='silver', sym=False)
+door((448, -64, 480, 64), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((560, -64, 620, 64), 0, 100, next_map='e1m2')
+"""
+        res_unrel_br = check.check_map(_build_sp_json(ledge_plus_side_br), quiet=True, mode='sp')
+        self.assertTrue(
+            any('ordered progression stranding' in p for p in res_unrel_br['sp_problems']),
+            res_unrel_br['sp_problems'],
+        )
+        self.assertFalse(
+            any('return-trip stranding after one-way bridge removal' in p for p in res_unrel_br['sp_problems']),
+            res_unrel_br['sp_problems'],
+        )
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -5799,6 +5830,52 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
             )
             self.assertEqual(vprofile.profile(str(p_ok3), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 8) Causal bridge attribution: ledge drop + 2 silver keys / 2 silver doors below + unrelated
+            #    killtargeted side bridge must report 'ordered progression stranding', not blame the bridge.
+            unrel_boxes = [
+                # Upper start ledge x=0..320, y=0..256, z=0..160
+                (0.0, 0.0, 0.0, 320.0, 256.0, 160.0),
+                # Side alcove beyond side bridge: y=448..576, x=0..320, z=0..160 (chasm at y=256..448)
+                (0.0, 448.0, 0.0, 320.0, 576.0, 160.0),
+                # Solid wall separating lower hall (x=320..1024) from side chasm/alcove (y=256..576)
+                (320.0, 256.0, 0.0, 1024.0, 576.0, 384.0),
+                # Door 1 wall at x=576..608 (opening y=64..192)
+                (576.0, 0.0, 0.0, 608.0, 64.0, 384.0),
+                (576.0, 192.0, 0.0, 608.0, 256.0, 384.0),
+                (576.0, 64.0, 128.0, 608.0, 192.0, 384.0),
+                # Door 2 wall at x=768..800 (opening y=64..192)
+                (768.0, 0.0, 0.0, 800.0, 64.0, 384.0),
+                (768.0, 192.0, 0.0, 800.0, 256.0, 384.0),
+                (768.0, 64.0, 128.0, 800.0, 192.0, 384.0),
+            ]
+            p_unrel = pathlib.Path(tmp) / 'unrel_bridge_stranding.bsp'
+            _write_synthetic_sp_bsp(
+                p_unrel, room=(0.0, 0.0, 0.0, 1024.0, 576.0, 384.0), world_boxes=unrel_boxes,
+                submodels=[
+                    dict(classname='func_door', box=(96.0, 256.0, 144.0, 224.0, 448.0, 160.0),
+                         keys={'targetname': 'side_br', 'wait': '-1', 'angle': '180'}),
+                    dict(classname='trigger_once', box=(0.0, 480.0, 160.0, 320.0, 528.0, 288.0),
+                         keys={'killtarget': 'side_br'}),
+                    dict(classname='func_door', box=(576.0, 64.0, 0.0, 608.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='func_door', box=(768.0, 64.0, 0.0, 800.0, 192.0, 128.0),
+                         keys={'spawnflags': '16', 'angle': '-1'}),
+                    dict(classname='trigger_changelevel', box=(896.0, 64.0, 0.0, 976.0, 192.0, 128.0),
+                         keys={'map': 'e1m2'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_start', 'origin': '64 128 184'},
+                    {'classname': 'item_key1', 'origin': '160 80 192'},
+                    {'classname': 'item_key1', 'origin': '224 176 192'},
+                ],
+            )
+            probs_unrel = vprofile.profile(str(p_unrel), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('ordered progression stranding' in pr for pr in probs_unrel), probs_unrel)
+            self.assertFalse(
+                any('return-trip stranding after one-way bridge removal' in pr for pr in probs_unrel),
+                probs_unrel,
+            )
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

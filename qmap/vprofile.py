@@ -6283,7 +6283,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 serverflags=serverflags,
             )
 
-        def _sp_order_search_bsp(sim, skill_bit, max_states=256):
+        def _sp_order_search_bsp(sim, skill_bit, max_states=256, preserve_bridge_floors=()):
             """Bounded event-order / state search on compiled BSP SP graph for:
             1) Multi-key wrong-order stranding (2+ same-color key doors where an optional/early
                door consumes a key needed to reach the exit).
@@ -6426,12 +6426,15 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     imm_fired_all |= f_
                     imm_killed_all |= k_
 
+            preserve_set = set(preserve_bridge_floors)
             removable_doors = set()
             removable_kill_tnames = set()
             removable_retract_tnames = set()
             door_by_eidx = {dr_[0]: dr_ for dr_ in a_doors}
             for dr_ in a_doors:
                 eidx_ = dr_[0]
+                if eidx_ in preserve_set:
+                    continue
                 tn_ = dr_[4]
                 gid_ = door_gid_by_eidx[eidx_]
                 gtn_ = group_tnames[gid_]
@@ -6449,7 +6452,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if is_rem:
                     removable_doors.add(eidx_)
 
-            if not has_multi_key and not removable_doors:
+            if not has_multi_key and not removable_doors and not preserve_set:
                 return None
 
             def _destr_targets(tgt_, ktgt_):
@@ -6761,6 +6764,13 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 for dr_ in a_doors:
                     eidx = dr_[0]
                     tn = dr_[4]
+                    if eidx in preserve_set:
+                        active_door_phases.add((eidx, 'init'))
+                        if eidx in activated_doors or ((eidx, 'act') in reached_phases and tn and tn in killed_):
+                            active_door_phases.add((eidx, 'act'))
+                            for lu_, lv_ in door_lift_edges.get(eidx, ()):
+                                active_lift_adj.setdefault(lu_, []).append(lv_)
+                        continue
                     if tn and tn in killed_:
                         continue
                     gid = door_gid_by_eidx[eidx]
@@ -7720,11 +7730,13 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                             elif dst_k not in def_win:
                                 has_unresolved_key_branch = True
 
-            bridge_labels = [door_by_eidx[e_][11] for e_ in sorted(removed_bridge_eids) if e_ in door_by_eidx]
+            rem_ids = tuple(e_ for e_ in sorted(removed_bridge_eids) if e_ in door_by_eidx)
+            bridge_labels = [door_by_eidx[e_][11] for e_ in rem_ids]
             return dict(
                 exit_unreachable=exit_unreachable,
                 wrong_order_doors=wrong_order_doors,
-                has_removable_bridges=bool(removed_bridge_eids),
+                has_removable_bridges=bool(rem_ids),
+                removed_bridge_ids=rem_ids,
                 bridge_labels=bridge_labels,
                 capped=((s0_k not in def_win and s0_k in may_win) or has_unresolved_key_branch),
                 searched_keys=has_multi_key,
@@ -7938,8 +7950,24 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if order_res is not None:
                     if order_res['exit_unreachable']:
                         order_exit_stranded = True
-                        if order_res['has_removable_bridges']:
-                            bdesc = ', '.join(order_res['bridge_labels'][:3])
+                        rem_eids = order_res['removed_bridge_ids']
+                        causal_labels = []
+                        if rem_eids:
+                            cf_all = _sp_order_search_bsp(sim, sbit, preserve_bridge_floors=rem_eids)
+                            if cf_all is not None and not cf_all['exit_unreachable']:
+                                if len(rem_eids) == 1:
+                                    causal_labels = list(order_res['bridge_labels'])
+                                elif len(rem_eids) <= 4:
+                                    for e_cf, lab_cf in zip(rem_eids, order_res['bridge_labels']):
+                                        cf_one = _sp_order_search_bsp(sim, sbit, preserve_bridge_floors=(e_cf,))
+                                        if cf_one is not None and not cf_one['exit_unreachable']:
+                                            causal_labels.append(lab_cf)
+                                    if not causal_labels:
+                                        causal_labels = list(order_res['bridge_labels'])
+                                else:
+                                    causal_labels = list(order_res['bridge_labels'])
+                        if causal_labels:
+                            bdesc = ', '.join(causal_labels[:3])
                             msgs.append(
                                 f'softlock: return-trip stranding after one-way bridge removal ({bdesc}): '
                                 f'exit trigger_changelevel is unreachable once bridge is removed'

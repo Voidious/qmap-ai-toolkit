@@ -4038,7 +4038,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 serverflags=serverflags,
             )
 
-        def _sp_order_search(sim, skill_bit, max_states=256):
+        def _sp_order_search(sim, skill_bit, max_states=256, preserve_bridge_floors=()):
             """Bounded event-order / state search for:
             1) Multi-key wrong-order stranding (2+ same-color key doors where an optional/early
                door consumes a key needed to reach the exit).
@@ -4181,12 +4181,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     imm_fired_all |= f_
                     imm_killed_all |= k_
 
+            preserve_set = set(preserve_bridge_floors)
             removable_doors = set()
             removable_kill_tnames = set()
             removable_retract_tnames = set()
             door_by_midx = {dr_[0]: dr_ for dr_ in a_doors}
             for dr_ in a_doors:
                 midx_ = dr_[0]
+                if midx_ in preserve_set:
+                    continue
                 mtname_ = dr_[6]
                 gid_ = door_gid_by_midx[midx_]
                 gtn_ = group_tnames[gid_]
@@ -4204,7 +4207,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 if is_rem:
                     removable_doors.add(midx_)
 
-            if not has_multi_key and not removable_doors:
+            if not has_multi_key and not removable_doors and not preserve_set:
                 return None
 
             # Classify immediate destructive sources (those that can remove a removable door floor)
@@ -4488,6 +4491,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 for dr_ in a_doors:
                     midx = dr_[0]
                     mtname = dr_[6]
+                    if midx in preserve_set:
+                        active_door_phases.add((midx, 'init'))
+                        if midx in activated_doors or ((midx, 'act') in reached_phases and mtname and mtname in killed_):
+                            active_door_phases.add((midx, 'act'))
+                            for lu_, lv_ in door_lift_edges.get(midx, ()):
+                                active_lift_adj.setdefault(lu_, []).append(lv_)
+                        continue
                     if mtname and mtname in killed_:
                         continue
                     gid = door_gid_by_midx[midx]
@@ -5454,11 +5464,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             elif dst_k not in def_win:
                                 has_unresolved_key_branch = True
 
-            bridge_labels = [door_by_midx[m_][13] for m_ in sorted(removed_bridge_mids) if m_ in door_by_midx]
+            rem_ids = tuple(m_ for m_ in sorted(removed_bridge_mids) if m_ in door_by_midx)
+            bridge_labels = [door_by_midx[m_][13] for m_ in rem_ids]
             return dict(
                 exit_unreachable=exit_unreachable,
                 wrong_order_doors=wrong_order_doors,
-                has_removable_bridges=bool(removed_bridge_mids),
+                has_removable_bridges=bool(rem_ids),
+                removed_bridge_ids=rem_ids,
                 bridge_labels=bridge_labels,
                 capped=((s0_k not in def_win and s0_k in may_win) or has_unresolved_key_branch),
                 searched_keys=has_multi_key,
@@ -5680,8 +5692,24 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 if order_res is not None:
                     if order_res['exit_unreachable']:
                         order_exit_stranded = True
-                        if order_res['has_removable_bridges']:
-                            bdesc = ', '.join(order_res['bridge_labels'][:3])
+                        rem_mids = order_res['removed_bridge_ids']
+                        causal_labels = []
+                        if rem_mids:
+                            cf_all = _sp_order_search(sim, sbit, preserve_bridge_floors=rem_mids)
+                            if cf_all is not None and not cf_all['exit_unreachable']:
+                                if len(rem_mids) == 1:
+                                    causal_labels = list(order_res['bridge_labels'])
+                                elif len(rem_mids) <= 4:
+                                    for m_cf, lab_cf in zip(rem_mids, order_res['bridge_labels']):
+                                        cf_one = _sp_order_search(sim, sbit, preserve_bridge_floors=(m_cf,))
+                                        if cf_one is not None and not cf_one['exit_unreachable']:
+                                            causal_labels.append(lab_cf)
+                                    if not causal_labels:
+                                        causal_labels = list(order_res['bridge_labels'])
+                                else:
+                                    causal_labels = list(order_res['bridge_labels'])
+                        if causal_labels:
+                            bdesc = ', '.join(causal_labels[:3])
                             msgs.append(
                                 f'softlock: return-trip stranding after one-way bridge removal ({bdesc}): '
                                 f'exit trigger_changelevel is unreachable once bridge is removed'
