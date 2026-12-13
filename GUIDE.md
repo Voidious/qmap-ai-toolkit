@@ -1496,9 +1496,13 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   lock-and-key / target-targetname / `trigger_counter`
   / targeted `func_plat` / pre-key one-way drop softlocks, bounded event-order / state search
   detecting multi-key wrong-order stranding (when an optional or out-of-order same-color key door
-  can consume a key needed to reach the exit) and return-trip stranding after irreversible one-way
-  bridge removal (`func_door` removed via `killtarget` or `wait < 0` `target` on the far side when
-  the exit requires crossing back), standalone BSP wiring warnings,
+  consumes a key needed to reach the exit, or when picking up the wrong differently-wired key of
+  the same color first blocks the needed key under QuakeC's one-key-per-color inventory rule) and
+  return-trip stranding after irreversible one-way bridge removal (`func_door` removed via
+  `killtarget` or `wait < 0` `target` on the far side when the exit requires crossing back;
+  avoidable removal triggers that still leave a valid route emit a best-effort advisory note under
+  SP notes when detected from an explored pre-exit state, since non-destructive SCC progress is
+  collapsed eagerly and expansion stops once the exit is reached), standalone BSP wiring warnings,
   **hull-1 (`32×32×56`) and hull-2 (`64×64×88`) monster clearance** (including compiled `m['h'][2]`
   clipnodes, `droptofloor`, `monster_fish` in water, crucified zombie skip, and same-skill
   overlaps while permitting disjoint-skill monster and item swaps), intentional one-way drops vs.
