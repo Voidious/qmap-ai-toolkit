@@ -2760,6 +2760,120 @@ trigger_changelevel((-456, 500, -376, 540), 0, 100, next_map='e1m2')
                      br_pick_base + br_kA + br_kB + br_spare, br_pick_base + br_kB + br_kA + br_spare):
             self.assertEqual(check.check_map(_build_sp_json(ctrl), quiet=True, mode='sp')['sp_problems'], [])
 
+    def test_sp_runoff_drop_through_midair_trigger_with_landing_validation(self):
+        # Upper ledge x=-512..0 at z=256 drops 384u (> drop_lo=128) into lower room x=0..512 at z=-128;
+        # exit gate at x=512..544 and trigger_changelevel beyond.
+        dr = """
+carve((-512, -128, 0, 128), 256, 512, 'blue', sym=False)
+carve((0, -128, 512, 128), -128, 512, 'blue', sym=False)
+carve((512, -64, 544, 64), -128, 0, 'blue', sym=False)
+carve((544, -128, 800, 128), -128, 64, 'red', sym=False)
+player_start(-448, 0, 256)
+door((512, -64, 544, 64), -128, 0, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((640, -64, 720, 64), -128, -28, next_map='e1m2')
+"""
+        # 1) Mid-air trigger 96u and 128u out from upper ledge with NO return path:
+        #    flags accurate one-way drop bypass instead of never-unlocked + exit-unreachable.
+        for x0, x1 in ((96, 160), (128, 192)):
+            probs = check.check_map(
+                _build_sp_json(dr + f"trigger_once(({x0}, -128, {x1}, 128), 0, 96, target='gate')\n"),
+                quiet=True, mode='sp',
+            )['sp_problems']
+            self.assertTrue(any('one-way drop bypasses required trigger_once' in p for p in probs), (x0, probs))
+            self.assertFalse(any('never unlocked' in p or 'exit trigger_changelevel is unreachable' in p for p in probs), (x0, probs))
+
+        # 2) Same mid-air triggers WITH a return path (teleporter or func_plat) -> genuinely finishable!
+        ret_tele = "teleporter((400, 64, 464, 128), -128, -384, 0, 256, 0, sym=False)\n"
+        ret_plat = "plat((0, 64, 96, 128), -128, 256, sym=False)\n"
+        for x0, x1, ret_s in ((96, 160, ret_tele), (128, 192, ret_tele), (96, 160, ret_plat)):
+            res_ok = check.check_map(
+                _build_sp_json(dr + f"trigger_once(({x0}, -128, {x1}, 128), 0, 96, target='gate')\n" + ret_s),
+                quiet=True, mode='sp',
+            )
+            self.assertEqual(res_ok['sp_problems'], [], (x0, res_ok['sp_problems']))
+
+        # 3) Full-width drop-room trigger (control) -> unavoidable, no softlock
+        res_full = check.check_map(
+            _build_sp_json(dr + "trigger_once((0, -128, 512, 128), 0, 96, target='gate')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_full['sp_problems'], [])
+
+        # 4) Beyond 128u horizontal reach (x=200..264) at g=800 -> unreachable; at low gravity g=200
+        #    (trigger z=160..224, above g=200 jump reach from z=-128): bypass without return, ok with return.
+        far_tr = dr + "trigger_once((200, -128, 264, 128), 160, 224, target='gate')\n"
+        probs_far_800 = check.check_map(_build_sp_json(far_tr), quiet=True, mode='sp', gravity=800)['sp_problems']
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in probs_far_800), probs_far_800)
+        probs_far_200_noret = check.check_map(_build_sp_json(far_tr), quiet=True, mode='sp', gravity=200)['sp_problems']
+        self.assertTrue(any('one-way drop bypasses required trigger_once' in p for p in probs_far_200_noret), probs_far_200_noret)
+        self.assertEqual(
+            check.check_map(_build_sp_json(far_tr + ret_tele), quiet=True, mode='sp', gravity=200)['sp_problems'],
+            [],
+        )
+
+        # 5) Landing-floor & path obstructions must preserve softlock detection:
+        #    (a) lava pit directly beneath trigger
+        probs_lava = check.check_map(
+            _build_sp_json(dr + "trigger_once((96, -128, 160, 128), 0, 96, target='gate')\nliquid((0, -128, 256, 128), -128, -64, '*lava_bk')\n"),
+            quiet=True, mode='sp',
+        )['sp_problems']
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in probs_lava), probs_lava)
+        #    (b) lethal trigger_hurt directly beneath trigger
+        probs_hurt = check.check_map(
+            _build_sp_json(dr + "trigger_once((96, -128, 160, 128), 0, 96, target='gate')\ntrigger_hurt((64, -128, 192, 128), -128, -64, dmg=1000)\n"),
+            quiet=True, mode='sp',
+        )['sp_problems']
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in probs_hurt), probs_hurt)
+        #    (c) ceiling/beam blocking horizontal run-off from upper ledge
+        probs_beam = check.check_map(
+            _build_sp_json(dr + "trigger_once((96, -128, 160, 128), 0, 96, target='gate')\nfill((48, -128, 64, 128), 256, 512, None, sym=False)\n" + ret_tele),
+            quiet=True, mode='sp',
+        )['sp_problems']
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in probs_beam), probs_beam)
+        #    (d) sealed dead pit (gate + exit on upper ledge, no way back from lower room) -> softlock;
+        #        control adding a return teleporter makes the upper-ledge exit reachable -> passes!
+        deadpit = """
+carve((-512, -128, 0, 128), 256, 512, 'blue', sym=False)
+carve((-544, -64, -512, 64), 256, 384, 'blue', sym=False)
+carve((-800, -128, -544, 128), 256, 448, 'red', sym=False)
+carve((0, -128, 512, 128), -128, 512, 'blue', sym=False)
+player_start(-256, 0, 256)
+door((-544, -64, -512, 64), 256, 384, angle=-1, wait=-1, targetname='gate', sym=False)
+trigger_changelevel((-720, -64, -640, 64), 256, 356, next_map='e1m2')
+trigger_once((96, -128, 160, 128), 0, 96, target='gate')
+"""
+        probs_dp = check.check_map(_build_sp_json(deadpit), quiet=True, mode='sp')['sp_problems']
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in probs_dp), probs_dp)
+        self.assertEqual(
+            check.check_map(_build_sp_json(deadpit + ret_tele), quiet=True, mode='sp')['sp_problems'],
+            [],
+        )
+
+        # 6) Combined with multi-key order search (_sp_order_search): return path passes cleanly,
+        #    no return path reports accurate one-way drop bypass (not false ordered stranding).
+        mk_base = """
+carve((-512, -128, 0, 128), 256, 512, 'blue', sym=False)
+carve((0, -128, 512, 128), -128, 512, 'blue', sym=False)
+carve((512, -64, 544, 64), -128, 0, 'blue', sym=False)
+carve((544, -128, 800, 128), -128, 64, 'red', sym=False)
+carve((800, -64, 832, 64), -128, 0, 'blue', sym=False)
+carve((832, -128, 1088, 128), -128, 64, 'red', sym=False)
+carve((544, 128, 672, 160), -128, 0, 'blue', sym=False)
+carve((544, 160, 672, 288), -128, 64, 'red', sym=False)
+player_start(-448, 0, 256)
+key('silver', -320, 0, 256)
+key('silver', 320, 0, -128)
+door((512, -64, 544, 64), -128, 0, angle=-1, wait=-1, targetname='gate', sym=False)
+door((800, -64, 832, 64), -128, 0, angle=-1, key='silver', sym=False)
+door((544, 128, 672, 160), -128, 0, angle=-1, key='silver', sym=False)
+trigger_changelevel((928, -64, 1024, 64), -128, -28, next_map='e1m2')
+trigger_once((96, -128, 160, 128), 0, 96, target='gate')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(mk_base + ret_tele), quiet=True, mode='sp')['sp_problems'], [])
+        probs_mk_noret = check.check_map(_build_sp_json(mk_base), quiet=True, mode='sp')['sp_problems']
+        self.assertTrue(any('one-way drop bypasses required trigger_once' in p for p in probs_mk_noret), probs_mk_noret)
+        self.assertFalse(any('ordered progression stranding' in p for p in probs_mk_noret), probs_mk_noret)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
@@ -6154,6 +6268,224 @@ class TestVprofileSpVerification(unittest.TestCase):
                     [],
                     nm_,
                 )
+
+    def test_bsp_sp_runoff_drop_through_midair_trigger_with_landing_validation(self):
+        # Upper start ledge x=0..256 at z=384 drops 384u (> drop_lo=64) into lower room x=256..768 at z=0;
+        # gated door at x=768..800 and exit at x=896..992.
+        base_world = [
+            (0.0, 0.0, 0.0, 256.0, 256.0, 384.0),
+            (768.0, 0.0, 0.0, 800.0, 64.0, 512.0),
+            (768.0, 192.0, 0.0, 800.0, 256.0, 512.0),
+            (768.0, 64.0, 128.0, 800.0, 192.0, 512.0),
+        ]
+        base_subs = [
+            dict(classname='func_door', box=(768.0, 64.0, 0.0, 800.0, 192.0, 128.0),
+                 keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+            dict(classname='trigger_changelevel', box=(896.0, 64.0, 0.0, 992.0, 192.0, 128.0),
+                 keys={'map': 'e1m2'}),
+        ]
+        base_ents = [{'classname': 'info_player_start', 'origin': '224 128 408'}]
+        ret_tele_sub = dict(classname='trigger_teleport', box=(640.0, 176.0, 0.0, 704.0, 240.0, 96.0),
+                            keys={'target': 'ret'})
+        ret_tele_ent = {'classname': 'info_teleport_destination', 'origin': '128 128 408', 'targetname': 'ret'}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Mid-air trigger 96u (x=352..416) and 128u (x=384..448) out from ledge with NO return path ->
+            #    flags one-way drop bypass (not never-unlocked / exit-unreachable).
+            for label, x0, x1 in (('t96', 352.0, 416.0), ('t128', 384.0, 448.0)):
+                p = pathlib.Path(tmp) / f'{label}_noret.bsp'
+                _write_synthetic_sp_bsp(
+                    p, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 576.0), world_boxes=base_world,
+                    submodels=base_subs + [
+                        dict(classname='trigger_once', box=(x0, 0.0, 128.0, x1, 256.0, 224.0), keys={'target': 'gate'}),
+                    ],
+                    point_ents=base_ents,
+                )
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(any('one-way drop bypasses required trigger_once' in pr for pr in probs), (label, probs))
+                self.assertFalse(any('never unlocked' in pr or 'exit trigger_changelevel is unreachable' in pr for pr in probs), (label, probs))
+
+                # 2) Same mid-air triggers WITH return teleporter -> genuinely finishable!
+                p_ret = pathlib.Path(tmp) / f'{label}_ret.bsp'
+                _write_synthetic_sp_bsp(
+                    p_ret, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 576.0), world_boxes=base_world,
+                    submodels=base_subs + [
+                        dict(classname='trigger_once', box=(x0, 0.0, 128.0, x1, 256.0, 224.0), keys={'target': 'gate'}),
+                        ret_tele_sub,
+                    ],
+                    point_ents=base_ents + [ret_tele_ent],
+                )
+                self.assertEqual(vprofile.profile(str(p_ret), mode='sp', map_json=False)['_check']['sp_problems'], [], label)
+
+            # 3) Mid-air trigger with func_plat return on a 192u drop (> drop_lo=64) -> passes cleanly!
+            p_plat = pathlib.Path(tmp) / 'plat_ret.bsp'
+            _write_synthetic_sp_bsp(
+                p_plat, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 384.0),
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 256.0, 256.0, 192.0),
+                    (768.0, 0.0, 0.0, 800.0, 64.0, 384.0),
+                    (768.0, 192.0, 0.0, 800.0, 256.0, 384.0),
+                    (768.0, 64.0, 128.0, 800.0, 192.0, 384.0),
+                ],
+                submodels=base_subs + [
+                    dict(classname='trigger_once', box=(352.0, 0.0, 64.0, 416.0, 128.0, 128.0), keys={'target': 'gate'}),
+                    dict(classname='func_plat', box=(256.0, 160.0, 176.0, 352.0, 256.0, 192.0),
+                         keys={'height': '192', 'speed': '150'}),
+                ],
+                point_ents=[{'classname': 'info_player_start', 'origin': '128 128 216'}],
+            )
+            self.assertEqual(vprofile.profile(str(p_plat), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 4) Full-width drop-room trigger (control) -> unavoidable, no softlock
+            p_full = pathlib.Path(tmp) / 'full_noret.bsp'
+            _write_synthetic_sp_bsp(
+                p_full, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 576.0), world_boxes=base_world,
+                submodels=base_subs + [
+                    dict(classname='trigger_once', box=(256.0, 0.0, 128.0, 768.0, 256.0, 224.0), keys={'target': 'gate'}),
+                ],
+                point_ents=base_ents,
+            )
+            self.assertEqual(vprofile.profile(str(p_full), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 5) 200u out (x=456..520): unreachable at g=800, reachable at low gravity g=200
+            p_far = pathlib.Path(tmp) / 'far_ret.bsp'
+            _write_synthetic_sp_bsp(
+                p_far, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 576.0), world_boxes=base_world,
+                submodels=base_subs + [
+                    dict(classname='trigger_once', box=(456.0, 0.0, 128.0, 520.0, 256.0, 224.0), keys={'target': 'gate'}),
+                    ret_tele_sub,
+                ],
+                point_ents=base_ents + [ret_tele_ent],
+            )
+            probs_far_800 = vprofile.profile(str(p_far), mode='sp', map_json=False, gravity=800.0)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_far_800), probs_far_800)
+            self.assertEqual(
+                vprofile.profile(str(p_far), mode='sp', map_json=False, gravity=200.0)['_check']['sp_problems'],
+                [],
+            )
+
+            # 6) Landing-floor & path obstructions preserve softlock detection:
+            #    (a) lava pit directly beneath trigger
+            p_lava = pathlib.Path(tmp) / 'lava.bsp'
+            _write_synthetic_sp_bsp(
+                p_lava, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 576.0), world_boxes=base_world,
+                lava_boxes=[(256.0, 0.0, 0.0, 512.0, 256.0, 64.0)],
+                submodels=base_subs + [
+                    dict(classname='trigger_once', box=(352.0, 0.0, 128.0, 416.0, 256.0, 224.0), keys={'target': 'gate'}),
+                ],
+                point_ents=base_ents,
+            )
+            probs_lava = vprofile.profile(str(p_lava), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_lava), probs_lava)
+
+            #    (b) lethal trigger_hurt directly beneath trigger
+            p_hurt = pathlib.Path(tmp) / 'hurt.bsp'
+            _write_synthetic_sp_bsp(
+                p_hurt, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 576.0), world_boxes=base_world,
+                submodels=base_subs + [
+                    dict(classname='trigger_once', box=(352.0, 0.0, 128.0, 416.0, 256.0, 224.0), keys={'target': 'gate'}),
+                    dict(classname='trigger_hurt', box=(320.0, 0.0, 0.0, 448.0, 256.0, 64.0), keys={'dmg': '1000'}),
+                ],
+                point_ents=base_ents,
+            )
+            probs_hurt = vprofile.profile(str(p_hurt), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_hurt), probs_hurt)
+
+            #    (c) beam blocking horizontal run-off
+            p_beam = pathlib.Path(tmp) / 'beam.bsp'
+            _write_synthetic_sp_bsp(
+                p_beam, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 576.0),
+                world_boxes=base_world + [(304.0, 0.0, 384.0, 320.0, 256.0, 576.0)],
+                submodels=base_subs + [
+                    dict(classname='trigger_once', box=(352.0, 0.0, 128.0, 416.0, 256.0, 224.0), keys={'target': 'gate'}),
+                    ret_tele_sub,
+                ],
+                point_ents=base_ents + [ret_tele_ent],
+            )
+            probs_beam = vprofile.profile(str(p_beam), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_beam), probs_beam)
+
+            #    (d) sealed dead pit (gate + exit on upper ledge, no way back up) -> softlock;
+            #        control with return teleporter passes cleanly!
+            dp_world = [
+                (0.0, 0.0, 0.0, 384.0, 256.0, 384.0),
+                (128.0, 0.0, 384.0, 160.0, 64.0, 512.0),
+                (128.0, 192.0, 384.0, 160.0, 256.0, 512.0),
+            ]
+            dp_subs = [
+                dict(classname='func_door', box=(128.0, 64.0, 384.0, 160.0, 192.0, 512.0),
+                     keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+                dict(classname='trigger_changelevel', box=(16.0, 64.0, 384.0, 96.0, 192.0, 480.0),
+                     keys={'map': 'e1m2'}),
+                dict(classname='trigger_once', box=(480.0, 0.0, 128.0, 544.0, 256.0, 224.0),
+                     keys={'target': 'gate'}),
+            ]
+            p_dp = pathlib.Path(tmp) / 'deadpit.bsp'
+            _write_synthetic_sp_bsp(
+                p_dp, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 576.0), world_boxes=dp_world,
+                submodels=dp_subs, point_ents=base_ents,
+            )
+            probs_dp = vprofile.profile(str(p_dp), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_dp), probs_dp)
+
+            p_dp_ret = pathlib.Path(tmp) / 'deadpit_ret.bsp'
+            _write_synthetic_sp_bsp(
+                p_dp_ret, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 576.0), world_boxes=dp_world,
+                submodels=dp_subs + [
+                    dict(classname='trigger_teleport', box=(800.0, 160.0, 0.0, 864.0, 224.0, 96.0), keys={'target': 'ret'}),
+                ],
+                point_ents=base_ents + [{'classname': 'info_teleport_destination', 'origin': '224 128 408', 'targetname': 'ret'}],
+            )
+            self.assertEqual(vprofile.profile(str(p_dp_ret), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            # 7) Combined with multi-key order search (_sp_order_search_bsp): return path passes cleanly,
+            #    no return path reports accurate one-way drop bypass (not false ordered stranding).
+            mk_world = [
+                (0.0, 0.0, 0.0, 256.0, 256.0, 384.0),        # upper start ledge z=384
+                (768.0, 0.0, 0.0, 800.0, 64.0, 512.0),       # gate divider south
+                (768.0, 192.0, 0.0, 800.0, 256.0, 512.0),    # gate divider north
+                (768.0, 64.0, 128.0, 800.0, 192.0, 512.0),   # gate header
+                (1024.0, 0.0, 0.0, 1056.0, 64.0, 512.0),     # exit silver door divider south
+                (1024.0, 192.0, 0.0, 1056.0, 256.0, 512.0),  # exit silver door divider north
+                (1024.0, 64.0, 128.0, 1056.0, 192.0, 512.0),
+                (800.0, 256.0, 0.0, 864.0, 288.0, 512.0),    # side silver door wall west
+                (960.0, 256.0, 0.0, 1024.0, 288.0, 512.0),   # side silver door wall east
+                (864.0, 256.0, 128.0, 960.0, 288.0, 512.0),
+                (0.0, 256.0, 0.0, 800.0, 448.0, 576.0),      # solid north filler west of alcove
+                (1024.0, 256.0, 0.0, 1280.0, 448.0, 576.0),  # solid north filler east of alcove
+            ]
+            mk_subs = [
+                dict(classname='func_door', box=(768.0, 64.0, 0.0, 800.0, 192.0, 128.0),
+                     keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1'}),
+                dict(classname='func_door', box=(1024.0, 64.0, 0.0, 1056.0, 192.0, 128.0),
+                     keys={'spawnflags': '16', 'angle': '-1'}),
+                dict(classname='func_door', box=(864.0, 256.0, 0.0, 960.0, 288.0, 128.0),
+                     keys={'spawnflags': '16', 'angle': '-1'}),
+                dict(classname='trigger_changelevel', box=(1152.0, 64.0, 0.0, 1248.0, 192.0, 128.0),
+                     keys={'map': 'e1m2'}),
+                dict(classname='trigger_once', box=(352.0, 0.0, 128.0, 416.0, 256.0, 224.0),
+                     keys={'target': 'gate'}),
+            ]
+            mk_ents = [
+                {'classname': 'info_player_start', 'origin': '128 128 408'},
+                {'classname': 'item_key1', 'origin': '192 128 416'},
+                {'classname': 'item_key1', 'origin': '560 128 32'},
+            ]
+            p_mk_ret = pathlib.Path(tmp) / 'mk_ret.bsp'
+            _write_synthetic_sp_bsp(
+                p_mk_ret, room=(0.0, 0.0, 0.0, 1280.0, 448.0, 576.0), world_boxes=mk_world,
+                submodels=mk_subs + [ret_tele_sub], point_ents=mk_ents + [ret_tele_ent],
+            )
+            self.assertEqual(vprofile.profile(str(p_mk_ret), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            p_mk_noret = pathlib.Path(tmp) / 'mk_noret.bsp'
+            _write_synthetic_sp_bsp(
+                p_mk_noret, room=(0.0, 0.0, 0.0, 1280.0, 448.0, 576.0), world_boxes=mk_world,
+                submodels=mk_subs, point_ents=mk_ents,
+            )
+            probs_mk_noret = vprofile.profile(str(p_mk_noret), mode='sp', map_json=False)['_check']['sp_problems']
+            self.assertTrue(any('one-way drop bypasses required trigger_once' in pr for pr in probs_mk_noret), probs_mk_noret)
+            self.assertFalse(any('ordered progression stranding' in pr for pr in probs_mk_noret), probs_mk_noret)
 
 
 class TestCollideCmpSpRuntimeInventory(unittest.TestCase):

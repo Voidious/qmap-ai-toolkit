@@ -1494,7 +1494,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `killtarget` removal & skill flags without blocking weapon LOS, while non-lethal `dmg < 100`
   remains traversable and emits an SP note when reachable),
   lock-and-key / target-targetname / `trigger_counter`
-  / targeted `func_plat` / pre-key one-way drop softlocks, bounded event-order / state search
+  / targeted `func_plat` / pre-key one-way drop softlocks (including horizontal run-off drop
+  trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation so
+  deep drops with return paths pass while triggers over lava/void or dead pits stay flagged),
+  bounded event-order / state search
   detecting multi-key wrong-order stranding (when an optional or out-of-order same-color key door
   consumes a key needed to reach the exit, or when picking up the wrong key of the same color
   first — whether differently wired or separated across a removable bridge — blocks the needed key
