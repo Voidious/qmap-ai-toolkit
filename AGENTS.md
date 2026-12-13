@@ -41,11 +41,32 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
 
 ## Build / test / verify
 
-Run the full regression suite from the repository root:
+Use a two-tier test workflow from the repository root:
 
-```bash
-python3 -m unittest discover -s tests -v
-```
+- **Iterate** (fast feedback on targeted module(s) while editing):
+
+  ```bash
+  python3 tests/run_parallel.py -p 'test_sp*.py'
+  # or run a single module directly:
+  python3 -m unittest tests.test_sp_verification -v
+  ```
+
+- **Done / hand-off** (full regression suite across workers):
+
+  ```bash
+  python3 tests/run_parallel.py
+  ```
+
+- **Serial CI / fallback** (plain stdlib `unittest`):
+
+  ```bash
+  python3 -m unittest discover -s tests -v
+  ```
+
+`tests/run_parallel.py` supports `-j N` (defaults to `min(os.cpu_count() or 1, 8)`), `-p PATTERN`,
+`--durations N`, `-v`, and `--shuffle`. It warms the `qmap/vprofile.py` Numba cache once in the
+parent process before spawning workers and caps per-worker native/JIT threads (`OMP_NUM_THREADS=1`,
+`OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `NUMBA_NUM_THREADS=1`).
 
 A change isn't done until the full `tests/` suite passes. Check the test output for skipped
 `numba` tests whenever your change touches `qmap/vprofile.py`, `qmap/ctfprofile.py`,
@@ -262,6 +283,10 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 - `tests/test_version.py` -- `VERSION` SemVer format, `CHANGES.md` heading alignment, absence of
   hardcoded version numbers or `qmap-toolkit` in doc titles and `template/` banners, and
   `README.md` local link/anchor validation.
+- `tests/run_parallel.py` & `tests/test_run_parallel.py` -- stdlib-only method-level parallel
+  `unittest` runner (grouping classes with custom `setUpClass`/`tearDownClass` or modules with
+  `setUpModule`/`tearDownModule`, Numba cache warmup, and per-worker thread caps) and its
+  self-contained sharding, merge, traceback, exit-code, and CLI regression tests.
 
 Keep all tests self-contained: no `ericw-tools`/`qbsp` binaries, no external `.bsp` or `.mvd`
 files, and no network access. Build synthetic grids (`MiniGrid`), synthetic `.map` inputs, or
