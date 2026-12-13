@@ -16,12 +16,14 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import argparse
 import contextlib
 import io
+import multiprocessing
 import os
 import pathlib
 import random
 import struct
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import unittest
@@ -227,9 +229,20 @@ class _ShardTestResult(unittest.TestResult):
         }
 
 
-def _worker_init(import_root):
-    """Initialize worker process env vars and import path."""
+def _exit_when_parent_dies():
+    """Terminate a pool worker immediately if its parent process disappears."""
+    parent = multiprocessing.parent_process()
+    if parent is not None:
+        parent.join()
+        os._exit(1)
+
+
+def _worker_init(import_root, watch_parent=True):
+    """Initialize worker process env vars, parent-death watchdog, and import path."""
     apply_worker_env()
+    if watch_parent:
+        # A killed parent (tool timeout, SIGTERM/SIGKILL) must not leave workers behind.
+        threading.Thread(target=_exit_when_parent_dies, daemon=True).start()
     if import_root and import_root not in sys.path:
         sys.path.insert(0, import_root)
 
@@ -578,16 +591,17 @@ def run_parallel(args, stream=None):
 
     if shards:
         if workers == 1:
-            _worker_init(import_root)
+            _worker_init(import_root, watch_parent=False)
             for shard in shards:
                 outcome = _run_shard(shard)
                 _merge_outcome(totals, outcome, args.verbose, stream)
         else:
-            with ProcessPoolExecutor(
+            executor = ProcessPoolExecutor(
                 max_workers=workers,
                 initializer=_worker_init,
                 initargs=(import_root,),
-            ) as executor:
+            )
+            try:
                 future_to_shard = {
                     executor.submit(_run_shard, shard): shard
                     for shard in shards
@@ -610,6 +624,28 @@ def run_parallel(args, stream=None):
                             'durations': [],
                         }
                     _merge_outcome(totals, outcome, args.verbose, stream)
+            except BaseException:
+                # Don't drain the queue: drop pending shards and stop running workers.
+                procs = list((getattr(executor, '_processes', None) or {}).values())
+                executor.shutdown(wait=False, cancel_futures=True)
+                for proc in procs:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
+                deadline = time.monotonic() + 1.0
+                for proc in procs:
+                    remaining = max(0.0, deadline - time.monotonic())
+                    try:
+                        proc.join(timeout=remaining)
+                        if proc.is_alive():
+                            proc.kill()
+                            proc.join(timeout=0.5)
+                    except Exception:
+                        pass
+                raise
+            else:
+                executor.shutdown()
 
     elapsed = time.perf_counter() - t0
     return _format_and_print_report(

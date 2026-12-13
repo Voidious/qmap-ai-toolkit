@@ -1,13 +1,18 @@
 """Self-contained unit and CLI regressions for tests/run_parallel.py."""
 
+import ctypes
+import io
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
+from unittest import mock
 
 
 TESTS_DIR = pathlib.Path(__file__).resolve().parent
@@ -18,6 +23,79 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 import run_parallel
+
+
+def _pid_is_alive(pid):
+    if os.name == 'nt':
+        k32 = ctypes.windll.kernel32
+        handle = k32.OpenProcess(0x00100000, False, pid)
+        if not handle:
+            return False
+        try:
+            return k32.WaitForSingleObject(handle, 0) == 258
+        finally:
+            k32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    stat_path = pathlib.Path(f'/proc/{pid}/stat')
+    if stat_path.exists():
+        try:
+            state = stat_path.read_text(encoding='utf-8').rsplit(')', 1)[1].split()[0]
+            if state == 'Z':
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _wait_for_pids_dead(pids, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not any(_pid_is_alive(pid) for pid in pids):
+            return True
+        time.sleep(0.05)
+    return not any(_pid_is_alive(pid) for pid in pids)
+
+
+def _write_slow_worker_suite(root, count=4, sleep_s=30.0):
+    pid_dir = root / 'pids'
+    pid_dir.mkdir()
+    methods = '\n'.join(
+        f"    def test_slow_{i}(self):\n"
+        f"        (PID_DIR / f'{{os.getpid()}}_{i}.pid').write_text(str(os.getpid()), encoding='utf-8')\n"
+        f"        time.sleep({sleep_s})\n"
+        for i in range(count)
+    )
+    (root / 'test_slow_cancel.py').write_text(
+        "import os\n"
+        "import pathlib\n"
+        "import time\n"
+        "import unittest\n\n"
+        f"PID_DIR = pathlib.Path({str(pid_dir)!r})\n\n"
+        "class SlowCancelCase(unittest.TestCase):\n"
+        + methods,
+        encoding='utf-8',
+    )
+    return pid_dir
+
+
+def _wait_for_worker_pids(pid_dir, expected=2, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        pids = set()
+        for p in pid_dir.glob('*.pid'):
+            try:
+                pids.add(int(p.read_text(encoding='utf-8').strip()))
+            except (OSError, ValueError):
+                pass
+        if len(pids) >= expected:
+            return pids
+        time.sleep(0.05)
+    raise AssertionError(f'Timed out waiting for {expected} worker PIDs in {pid_dir}')
 
 
 def _run_cli(args, env=None):
@@ -349,6 +427,109 @@ class TestRunParallelCli(unittest.TestCase):
                 sys.modules.pop('vprofile', None)
             else:
                 sys.modules['vprofile'] = saved
+
+    def test_killed_parent_terminates_workers(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            pid_dir = _write_slow_worker_suite(root, count=4, sleep_s=30.0)
+            proc = subprocess.Popen(
+                [sys.executable, str(RUNNER), '-s', str(root), '-j', '2', '--no-warmup'],
+                cwd=str(REPO_ROOT),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            worker_pids = set()
+            try:
+                worker_pids = _wait_for_worker_pids(pid_dir, expected=2)
+                proc.kill()
+                proc.wait(timeout=5)
+                self.assertTrue(
+                    _wait_for_pids_dead(worker_pids, timeout=5.0),
+                    f'Worker PIDs stayed alive after parent kill: {worker_pids}',
+                )
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                for pid in worker_pids:
+                    if _pid_is_alive(pid):
+                        try:
+                            os.kill(pid, signal.SIGTERM)
+                        except OSError:
+                            pass
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+
+    def test_interrupt_stops_workers_without_draining_queue(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            pid_dir = _write_slow_worker_suite(root, count=4, sleep_s=30.0)
+            if os.name == 'posix':
+                for sig in (signal.SIGINT, signal.SIGTERM):
+                    with self.subTest(signal=sig.name):
+                        for f in pid_dir.glob('*.pid'):
+                            f.unlink()
+                        proc = subprocess.Popen(
+                            [sys.executable, str(RUNNER), '-s', str(root), '-j', '2', '--no-warmup'],
+                            cwd=str(REPO_ROOT),
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                        )
+                        worker_pids = set()
+                        try:
+                            worker_pids = _wait_for_worker_pids(pid_dir, expected=2)
+                            t0 = time.monotonic()
+                            proc.send_signal(sig)
+                            proc.wait(timeout=5)
+                            elapsed = time.monotonic() - t0
+                            self.assertNotEqual(proc.returncode, 0)
+                            self.assertLess(elapsed, 5.0)
+                            self.assertTrue(
+                                _wait_for_pids_dead(worker_pids, timeout=5.0),
+                                f'Worker PIDs stayed alive after {sig.name}: {worker_pids}',
+                            )
+                            # Pending shards must not have been drained.
+                            self.assertLess(len(list(pid_dir.glob('*.pid'))), 4)
+                        finally:
+                            if proc.poll() is None:
+                                proc.kill()
+                                proc.wait(timeout=5)
+                            for pid in worker_pids:
+                                if _pid_is_alive(pid):
+                                    try:
+                                        os.kill(pid, signal.SIGKILL)
+                                    except OSError:
+                                        pass
+                            if proc.stdout:
+                                proc.stdout.close()
+                            if proc.stderr:
+                                proc.stderr.close()
+            else:
+                worker_pids = set()
+
+                def _interrupt_once_started(futures):
+                    nonlocal worker_pids
+                    worker_pids = _wait_for_worker_pids(pid_dir, expected=2)
+                    raise KeyboardInterrupt()
+
+                args = run_parallel.build_parser().parse_args(
+                    ['-s', str(root), '-j', '2', '--no-warmup']
+                )
+                old_path = list(sys.path)
+                try:
+                    with mock.patch.object(run_parallel, 'as_completed', side_effect=_interrupt_once_started):
+                        with self.assertRaises(KeyboardInterrupt):
+                            run_parallel.run_parallel(args, stream=io.StringIO())
+                    self.assertTrue(
+                        _wait_for_pids_dead(worker_pids, timeout=5.0),
+                        f'Worker PIDs stayed alive after KeyboardInterrupt: {worker_pids}',
+                    )
+                    self.assertLess(len(list(pid_dir.glob('*.pid'))), 4)
+                finally:
+                    sys.path[:] = old_path
+                    sys.modules.pop('test_slow_cancel', None)
 
 
 if __name__ == '__main__':
