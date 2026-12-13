@@ -3454,111 +3454,127 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         best_tau[(s_, 0)] = t0_
                         heapq.heappush(pq_t, (t0_, s_, 0))
 
+            hop_land = None
             while pq_t:
-                tau_u, u_, cr_ = heapq.heappop(pq_t)
-                if tau_u > best_tau.get((u_, cr_), 1e18) + 1e-9 or tau_u > tau_limit:
-                    continue
-                ux_, uy_, uz_ = _pt_g(u_)
-                z_u_eff = _support_z(u_, tau_u) if cr_ == 1 else uz_
-                if cr_ == 1 and z_u_eff is None:
-                    continue
-                tele_u = set(u_tmap.get(u_, ()))
-                for _td, _tn in g_tmap.get(u_, ()):
-                    if _tn in fired:
-                        tele_u.add(_td)
-                if hasattr(neigh_fn, 'tele_land'):
-                    tele_u |= {d_l for d_l in (neigh_fn.tele_land(d_) for d_ in tele_u) if d_l is not None}
-                lift_u = set(active_lift_adj.get(u_, ())) if active_lift_adj else set()
-                for v_ in neigh_fn(u_, sp_step):
-                    if v_ in tele_u or v_ in lift_u or _plat_ride_of(u_, v_, fired) is not None:
+                while pq_t:
+                    tau_u, u_, cr_ = heapq.heappop(pq_t)
+                    if tau_u > best_tau.get((u_, cr_), 1e18) + 1e-9 or tau_u > tau_limit:
                         continue
-                    vx_, vy_, vz_ = _pt_g(v_)
-                    tau_v = tau_u + math.hypot(vx_ - ux_, vy_ - uy_) / 320.0
-                    if v_ in all_rem_dns:
-                        if cr_ == 0:
-                            for m_, mode_, ed_ in node_doors.get(v_, ()):
-                                if has_new_ride_dest.get(m_) and m_ not in boardable_mids:
-                                    if _can_board_moving_door(m_, u_, tau_v - 24.0 / 320.0 - ed_):
-                                        boardable_mids.add(m_)
-                        if tau_v <= tau_limit and _support_z(v_, tau_v, uz_prev=z_u_eff) is not None:
-                            if tau_v < best_tau.get((v_, 1), 1e18) - 1e-9:
-                                best_tau[(v_, 1)] = tau_v
-                                heapq.heappush(pq_t, (tau_v, v_, 1))
-                        elif cr_ == 0:
-                            # Horizontal bridge sliding away from start edge (e.g. angle=0): allow short hop onto moving bridge
-                            for m_, mode_, ed_ in node_doors.get(v_, ()):
-                                if mode_ != 'retract' or (u_, m_) in tried_away_hop or m_ not in door_motion:
-                                    continue
-                                tried_away_hop.add((u_, m_))
-                                for w_ in removed_doors[m_][1]:
-                                    wx_, wy_, wz_ = _pt_g(w_)
-                                    dh_w = math.hypot(wx_ - ux_, wy_ - uy_)
-                                    if dh_w > h_hop_cc + max(0.0, uz_ - wz_):
-                                        continue
-                                    tau_w = tau_u + dh_w / 320.0
-                                    if tau_w > tau_limit:
-                                        continue
-                                    zw_ = _support_z(w_, tau_w, uz_prev=uz_)
-                                    if zw_ is not None and _jclear_t((ux_, uy_, max(uz_, zw_) + 32.0), (wx_, wy_, max(uz_, zw_) + 32.0)):
-                                        if tau_w < best_tau.get((w_, 1), 1e18) - 1e-9:
-                                            best_tau[(w_, 1)] = tau_w
-                                            heapq.heappush(pq_t, (tau_w, w_, 1))
-                    else:
-                        if cr_ == 0:
-                            tau_v = _clamp_trig_tau(v_, tau_v)
-                            if tau_v <= tau_limit and tau_v < best_tau.get((v_, 0), 1e18) - 1e-9:
-                                best_tau[(v_, 0)] = tau_v
-                                heapq.heappush(pq_t, (tau_v, v_, 0))
-                        else:
-                            if (z_u_eff >= vz_ - sp_lift_jump_h and v_ not in start_side
-                                    and (new_neigh is None or not new_neigh.node_blocked(v_))):
-                                cross_landings.add(v_)
-
-            # Short hop (<= sp_retract_hop clear gap, gravity-scaled) off the last supported bridge cells
-            reached_br = [
-                (u_, tau_u, _pt_g(u_), _support_z(u_, tau_u))
-                for (u_, cr_), tau_u in best_tau.items()
-                if cr_ == 1 and u_ in all_rem_dns
-            ]
-            reached_br = [(u_, tau_u, q_, zq_) for u_, tau_u, q_, zq_ in reached_br if zq_ is not None]
-            if reached_br:
-                land_ = set()
-                for l_ in all_rem_dns:
-                    tele_l = set(u_tmap.get(l_, ()))
-                    for _td, _tn in g_tmap.get(l_, ()):
+                    ux_, uy_, uz_ = _pt_g(u_)
+                    z_u_eff = _support_z(u_, tau_u) if cr_ == 1 else uz_
+                    if cr_ == 1 and z_u_eff is None:
+                        continue
+                    tele_u = set(u_tmap.get(u_, ()))
+                    for _td, _tn in g_tmap.get(u_, ()):
                         if _tn in fired:
-                            tele_l.add(_td)
+                            tele_u.add(_td)
                     if hasattr(neigh_fn, 'tele_land'):
-                        tele_l |= {d_l for d_l in (neigh_fn.tele_land(d_) for d_ in tele_l) if d_l is not None}
-                    lift_l = set(active_lift_adj.get(l_, ())) if active_lift_adj else set()
-                    cj_l = getattr(neigh_fn, 'cut_jump_adj', None)
-                    cj_s = cj_l.get(l_, ()) if cj_l else ()
-                    for v_ in neigh_fn(l_, sp_step):
-                        if (v_ not in all_rem_dns and v_ not in start_side and v_ not in cross_landings
-                                and v_ not in tele_l and v_ not in lift_l and v_ not in cj_s
-                                and _plat_ride_of(l_, v_, fired) is None
-                                and (new_neigh is None or not new_neigh.node_blocked(v_))):
-                            land_.add(v_)
-                if land_:
-                    for vn_ in land_:
-                        p_ = _pt_g(vn_)
-                        p32 = (p_[0], p_[1], p_[2] + 32.0)
-                        cands_ = []
-                        for _un, _tu, q_, zq_ in reached_br:
-                            if zq_ >= p_[2] - sp_lift_jump_h:
-                                dh_ = math.hypot(q_[0] - p_[0], q_[1] - p_[1])
-                                if dh_ <= h_hop_cc + max(0.0, zq_ - p_[2]):
-                                    cands_.append((dh_, q_, zq_))
-                        cands_.sort()
-                        for _dh, q_, zq_ in cands_:
-                            q32 = (q_[0], q_[1], zq_ + 32.0)
-                            if _jclear_t(q32, p32) or (
-                                zq_ > p_[2]
-                                and _jclear_t(q32, (p_[0], p_[1], zq_ + 32.0))
-                                and _jclear_t((p_[0], p_[1], zq_ + 32.0), p32)
-                            ):
-                                cross_landings.add(vn_)
-                                break
+                        tele_u |= {d_l for d_l in (neigh_fn.tele_land(d_) for d_ in tele_u) if d_l is not None}
+                    lift_u = set(active_lift_adj.get(u_, ())) if active_lift_adj else set()
+                    for v_ in neigh_fn(u_, sp_step):
+                        if v_ in tele_u or v_ in lift_u or _plat_ride_of(u_, v_, fired) is not None:
+                            continue
+                        vx_, vy_, vz_ = _pt_g(v_)
+                        tau_v = tau_u + math.hypot(vx_ - ux_, vy_ - uy_) / 320.0
+                        if v_ in all_rem_dns:
+                            if cr_ == 0:
+                                for m_, mode_, ed_ in node_doors.get(v_, ()):
+                                    if has_new_ride_dest.get(m_) and m_ not in boardable_mids:
+                                        if _can_board_moving_door(m_, u_, tau_v - 24.0 / 320.0 - ed_):
+                                            boardable_mids.add(m_)
+                            if tau_v <= tau_limit and _support_z(v_, tau_v, uz_prev=z_u_eff) is not None:
+                                if tau_v < best_tau.get((v_, 1), 1e18) - 1e-9:
+                                    best_tau[(v_, 1)] = tau_v
+                                    heapq.heappush(pq_t, (tau_v, v_, 1))
+                            elif cr_ == 0:
+                                # Horizontal bridge sliding away from start edge (e.g. angle=0): allow short hop onto moving bridge
+                                for m_, mode_, ed_ in node_doors.get(v_, ()):
+                                    if mode_ != 'retract' or (u_, m_) in tried_away_hop or m_ not in door_motion:
+                                        continue
+                                    tried_away_hop.add((u_, m_))
+                                    for w_ in removed_doors[m_][1]:
+                                        wx_, wy_, wz_ = _pt_g(w_)
+                                        dh_w = math.hypot(wx_ - ux_, wy_ - uy_)
+                                        if dh_w > h_hop_cc + max(0.0, uz_ - wz_):
+                                            continue
+                                        tau_w = tau_u + dh_w / 320.0
+                                        if tau_w > tau_limit:
+                                            continue
+                                        zw_ = _support_z(w_, tau_w, uz_prev=uz_)
+                                        if zw_ is not None and _jclear_t((ux_, uy_, max(uz_, zw_) + 32.0), (wx_, wy_, max(uz_, zw_) + 32.0)):
+                                            if tau_w < best_tau.get((w_, 1), 1e18) - 1e-9:
+                                                best_tau[(w_, 1)] = tau_w
+                                                heapq.heappush(pq_t, (tau_w, w_, 1))
+                        else:
+                            if cr_ == 0:
+                                tau_v = _clamp_trig_tau(v_, tau_v)
+                                if tau_v <= tau_limit and tau_v < best_tau.get((v_, 0), 1e18) - 1e-9:
+                                    best_tau[(v_, 0)] = tau_v
+                                    heapq.heappush(pq_t, (tau_v, v_, 0))
+                            else:
+                                if (z_u_eff >= vz_ - sp_lift_jump_h and v_ not in start_side
+                                        and (new_neigh is None or not new_neigh.node_blocked(v_))):
+                                    cross_landings.add(v_)
+                                    # Keep running across intermediate static islands to time later removed segments
+                                    tau_v = _clamp_trig_tau(v_, tau_v)
+                                    if tau_v <= tau_limit and tau_v < best_tau.get((v_, 0), 1e18) - 1e-9:
+                                        best_tau[(v_, 0)] = tau_v
+                                        heapq.heappush(pq_t, (tau_v, v_, 0))
+
+                # Short hop (<= sp_retract_hop clear gap, gravity-scaled) off the last supported bridge cells;
+                # re-enqueue newly hopped landings so multi-bridge runs continue across intermediate islands.
+                reached_br = [
+                    (u_, tau_u, _pt_g(u_), _support_z(u_, tau_u))
+                    for (u_, cr_), tau_u in best_tau.items()
+                    if cr_ == 1 and u_ in all_rem_dns
+                ]
+                reached_br = [(u_, tau_u, q_, zq_) for u_, tau_u, q_, zq_ in reached_br if zq_ is not None]
+                if not reached_br:
+                    break
+                if hop_land is None:
+                    hop_land = set()
+                    for l_ in all_rem_dns:
+                        tele_l = set(u_tmap.get(l_, ()))
+                        for _td, _tn in g_tmap.get(l_, ()):
+                            if _tn in fired:
+                                tele_l.add(_td)
+                        if hasattr(neigh_fn, 'tele_land'):
+                            tele_l |= {d_l for d_l in (neigh_fn.tele_land(d_) for d_ in tele_l) if d_l is not None}
+                        lift_l = set(active_lift_adj.get(l_, ())) if active_lift_adj else set()
+                        cj_l = getattr(neigh_fn, 'cut_jump_adj', None)
+                        cj_s = cj_l.get(l_, ()) if cj_l else ()
+                        for v_ in neigh_fn(l_, sp_step):
+                            if (v_ not in all_rem_dns and v_ not in start_side
+                                    and v_ not in tele_l and v_ not in lift_l and v_ not in cj_s
+                                    and _plat_ride_of(l_, v_, fired) is None
+                                    and (new_neigh is None or not new_neigh.node_blocked(v_))):
+                                hop_land.add(v_)
+                land_ = hop_land - cross_landings
+                if not land_:
+                    break
+                for vn_ in land_:
+                    p_ = _pt_g(vn_)
+                    p32 = (p_[0], p_[1], p_[2] + 32.0)
+                    cands_ = []
+                    for _un, _tu, q_, zq_ in reached_br:
+                        if zq_ >= p_[2] - sp_lift_jump_h:
+                            dh_ = math.hypot(q_[0] - p_[0], q_[1] - p_[1])
+                            if dh_ <= h_hop_cc + max(0.0, zq_ - p_[2]):
+                                cands_.append((_tu + dh_ / 320.0, dh_, q_, zq_))
+                    cands_.sort()
+                    for tau_h, _dh, q_, zq_ in cands_:
+                        q32 = (q_[0], q_[1], zq_ + 32.0)
+                        if _jclear_t(q32, p32) or (
+                            zq_ > p_[2]
+                            and _jclear_t(q32, (p_[0], p_[1], zq_ + 32.0))
+                            and _jclear_t((p_[0], p_[1], zq_ + 32.0), p32)
+                        ):
+                            cross_landings.add(vn_)
+                            tau_v = _clamp_trig_tau(vn_, tau_h)
+                            if tau_v <= tau_limit and tau_v < best_tau.get((vn_, 0), 1e18) - 1e-9:
+                                best_tau[(vn_, 0)] = tau_v
+                                heapq.heappush(pq_t, (tau_v, vn_, 0))
+                            break
 
             return boardable_mids, cross_landings
 
