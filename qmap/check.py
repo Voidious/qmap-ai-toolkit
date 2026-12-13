@@ -3276,10 +3276,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             `removed_doors`: {midx: (mode, dns_set, extra_delay)} where mode is 'kill' or 'retract'.
             `seed_taus`: iterable of (node, init_tau) where init_tau = -trigger_delay (or 0.0 when
                 per-door delays are passed in `extra_delay`).
-            Returns `(boardable_mids, cross_landings)`.
+            Returns `(boardable_mids, cross_landings, crossed_mids)`.
             """
             if not removed_doors or not seed_taus:
-                return set(), set()
+                return set(), set(), set()
             all_rem_dns = set()
             node_doors = {}
             for m_, (mode_, dns_, ed_) in removed_doors.items():
@@ -3287,7 +3287,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 for dn_ in dns_:
                     node_doors.setdefault(dn_, []).append((m_, mode_, ed_))
             if not all_rem_dns:
-                return set(), set()
+                return set(), set(), set()
 
             u_tmap = getattr(neigh_fn, 'uncond_tele_map', None) if uncond_teles is None else uncond_teles
             g_tmap = getattr(neigh_fn, 'gated_tele_map', None) if gated_teles is None else gated_teles
@@ -3355,29 +3355,28 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             tau_ = -d_b
                 return tau_
 
-            def _support_z(dn_, tau_, uz_prev=None):
+            def _door_z_at(dn_, tau_, m_, mode_, ed_):
                 vx_, vy_, vz_ = _pt_g(dn_)
+                te_ = tau_ - ed_
+                if mode_ == 'kill':
+                    return vz_ if te_ <= 1e-9 else None
+                if m_ not in door_motion:
+                    return vz_ if te_ <= 1e-9 else None
+                tm_ = door_motion[m_][6]
+                if te_ >= tm_ - 1e-9 and (m_, 'act') not in door_node_owners.get(dn_, ()):
+                    return None
+                bx0, by0, _bz0, bx1, by1, bz1 = _door_box_at(m_, te_)
+                pxy_ = 4.0 if te_ <= 1e-9 else 0.0
+                if not (bx0 - pxy_ <= vx_ <= bx1 + pxy_ and by0 - pxy_ <= vy_ <= by1 + pxy_):
+                    return None
+                return bz1
+
+            def _support_z(dn_, tau_, uz_prev=None):
                 best_z = None
                 for m_, mode_, ed_ in node_doors.get(dn_, ()):
-                    te_ = tau_ - ed_
-                    if mode_ == 'kill':
-                        if te_ > 1e-9:
-                            continue
-                        zt_ = vz_
-                    else:
-                        if m_ not in door_motion:
-                            if te_ > 1e-9:
-                                continue
-                            zt_ = vz_
-                        else:
-                            tm_ = door_motion[m_][6]
-                            if te_ >= tm_ - 1e-9 and (m_, 'act') not in door_node_owners.get(dn_, ()):
-                                continue
-                            bx0, by0, _bz0, bx1, by1, bz1 = _door_box_at(m_, te_)
-                            pxy_ = 4.0 if te_ <= 1e-9 else 0.0
-                            if not (bx0 - pxy_ <= vx_ <= bx1 + pxy_ and by0 - pxy_ <= vy_ <= by1 + pxy_):
-                                continue
-                            zt_ = bz1
+                    zt_ = _door_z_at(dn_, tau_, m_, mode_, ed_)
+                    if zt_ is None:
+                        continue
                     if uz_prev is not None and zt_ > uz_prev + sp_lift_jump_h:
                         continue
                     if best_z is None or zt_ > best_z:
@@ -3429,7 +3428,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
 
             boardable_mids = set()
             cross_landings = set()
+            cross_sources = {}
+            board_sources = []
             best_tau = {}
+            parent_t = {}
             pq_t = []
             h_hop_cc = sp_retract_hop + 16.0
             tried_away_hop = set()
@@ -3482,9 +3484,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     if has_new_ride_dest.get(m_) and m_ not in boardable_mids:
                                         if _can_board_moving_door(m_, u_, tau_v - 24.0 / 320.0 - ed_):
                                             boardable_mids.add(m_)
+                                            board_sources.append((u_, 0))
                             if tau_v <= tau_limit and _support_z(v_, tau_v, uz_prev=z_u_eff) is not None:
                                 if tau_v < best_tau.get((v_, 1), 1e18) - 1e-9:
                                     best_tau[(v_, 1)] = tau_v
+                                    parent_t[(v_, 1)] = (u_, cr_)
                                     heapq.heappush(pq_t, (tau_v, v_, 1))
                             elif cr_ == 0:
                                 # Horizontal bridge sliding away from start edge (e.g. angle=0): allow short hop onto moving bridge
@@ -3504,21 +3508,26 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                         if zw_ is not None and _jclear_t((ux_, uy_, max(uz_, zw_) + 32.0), (wx_, wy_, max(uz_, zw_) + 32.0)):
                                             if tau_w < best_tau.get((w_, 1), 1e18) - 1e-9:
                                                 best_tau[(w_, 1)] = tau_w
+                                                parent_t[(w_, 1)] = (u_, 0)
                                                 heapq.heappush(pq_t, (tau_w, w_, 1))
                         else:
                             if cr_ == 0:
                                 tau_v = _clamp_trig_tau(v_, tau_v)
                                 if tau_v <= tau_limit and tau_v < best_tau.get((v_, 0), 1e18) - 1e-9:
                                     best_tau[(v_, 0)] = tau_v
+                                    parent_t[(v_, 0)] = (u_, 0)
                                     heapq.heappush(pq_t, (tau_v, v_, 0))
                             else:
                                 if (z_u_eff >= vz_ - sp_lift_jump_h and v_ not in start_side
+                                        and (v_, 0) not in best_tau
                                         and (new_neigh is None or not new_neigh.node_blocked(v_))):
                                     cross_landings.add(v_)
+                                    cross_sources.setdefault(v_, []).append(u_)
                                     # Keep running across intermediate static islands to time later removed segments
                                     tau_v = _clamp_trig_tau(v_, tau_v)
                                     if tau_v <= tau_limit and tau_v < best_tau.get((v_, 0), 1e18) - 1e-9:
                                         best_tau[(v_, 0)] = tau_v
+                                        parent_t[(v_, 0)] = (u_, 1)
                                         heapq.heappush(pq_t, (tau_v, v_, 0))
 
                 # Short hop (<= sp_retract_hop clear gap, gravity-scaled) off the last supported bridge cells;
@@ -3549,20 +3558,20 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     and _plat_ride_of(l_, v_, fired) is None
                                     and (new_neigh is None or not new_neigh.node_blocked(v_))):
                                 hop_land.add(v_)
-                land_ = hop_land - cross_landings
+                land_ = {vn_ for vn_ in hop_land if vn_ not in cross_landings and (vn_, 0) not in best_tau}
                 if not land_:
                     break
                 for vn_ in land_:
                     p_ = _pt_g(vn_)
                     p32 = (p_[0], p_[1], p_[2] + 32.0)
                     cands_ = []
-                    for _un, _tu, q_, zq_ in reached_br:
+                    for un_, _tu, q_, zq_ in reached_br:
                         if zq_ >= p_[2] - sp_lift_jump_h:
                             dh_ = math.hypot(q_[0] - p_[0], q_[1] - p_[1])
                             if dh_ <= h_hop_cc + max(0.0, zq_ - p_[2]):
-                                cands_.append((_tu + dh_ / 320.0, dh_, q_, zq_))
+                                cands_.append((_tu + dh_ / 320.0, dh_, un_, q_, zq_))
                     cands_.sort()
-                    for tau_h, _dh, q_, zq_ in cands_:
+                    for tau_h, _dh, un_, q_, zq_ in cands_:
                         q32 = (q_[0], q_[1], zq_ + 32.0)
                         if _jclear_t(q32, p32) or (
                             zq_ > p_[2]
@@ -3570,13 +3579,66 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             and _jclear_t((p_[0], p_[1], zq_ + 32.0), p32)
                         ):
                             cross_landings.add(vn_)
+                            cross_sources.setdefault(vn_, []).append(un_)
                             tau_v = _clamp_trig_tau(vn_, tau_h)
                             if tau_v <= tau_limit and tau_v < best_tau.get((vn_, 0), 1e18) - 1e-9:
                                 best_tau[(vn_, 0)] = tau_v
+                                parent_t[(vn_, 0)] = (un_, 1)
                                 heapq.heappush(pq_t, (tau_v, vn_, 0))
                             break
 
-            return boardable_mids, cross_landings
+            crossed_mids = set()
+            island_reach_cache = {}
+            def _static_reach_from(src_):
+                r_ = island_reach_cache.get(src_)
+                if r_ is not None:
+                    return r_
+                r_ = {src_}
+                dq_i = deque([src_])
+                while dq_i:
+                    ui_ = dq_i.popleft()
+                    for vi_ in neigh_fn(ui_, sp_step):
+                        if vi_ not in rem_all_phase_dns and vi_ not in r_ and (ui_, vi_) not in rem_lift_pairs:
+                            r_.add(vi_)
+                            dq_i.append(vi_)
+                island_reach_cache[src_] = r_
+                return r_
+
+            def _credit_chain(start_st):
+                seen_c = set()
+                cur_ = start_st
+                while cur_ is not None and cur_ not in seen_c:
+                    seen_c.add(cur_)
+                    wn_, wcr_ = cur_
+                    if wcr_ == 1:
+                        tw_ = best_tau.get((wn_, 1))
+                        if tw_ is not None:
+                            for m_, mode_, ed_ in node_doors.get(wn_, ()):
+                                if _door_z_at(wn_, tw_, m_, mode_, ed_) is not None:
+                                    crossed_mids.add(m_)
+                    cur_ = parent_t.get(cur_)
+
+            for v_land, us_ in cross_sources.items():
+                for u_ in us_:
+                    # Find the off-bridge entry node for this contiguous bridge run; ignore landings
+                    # already reachable statically from that entry (e.g. stepping back onto an island or its pit).
+                    cur_ = (u_, 1)
+                    seen_r = set()
+                    entry_0 = None
+                    while cur_ is not None and cur_ not in seen_r:
+                        seen_r.add(cur_)
+                        if cur_[1] == 0:
+                            entry_0 = cur_[0]
+                            break
+                        cur_ = parent_t.get(cur_)
+                    if entry_0 is not None and entry_0 not in start_side:
+                        if v_land in _static_reach_from(entry_0):
+                            continue
+                    _credit_chain((u_, 1))
+            for bs_ in board_sources:
+                _credit_chain(bs_)
+
+            return boardable_mids, cross_landings, crossed_mids
 
         def _simulate_sp(skill_bit, ignore_keys=(), ignore_sources=(), serverflags=0,
                          start_node=None, start_drop=None):
@@ -4237,14 +4299,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     m_: ('kill', {dn_ for dn_ in kd_nodes if any(op_[0] == m_ and op_ in active_door_phases for op_ in door_node_owners[dn_])}, 0.0)
                                     for m_ in kd_
                                 }
-                                _bm, cross_l = _eval_door_timing(
+                                _bm, _cl, crossed_m = _eval_door_timing(
                                     rem_map, _seed_taus_from_pre(kentries, pre_, neigh_cur),
                                     [(tb_, kd_d) for _, tb_, kd_d in kentries],
                                     pre_, neigh_cur, fired_targets, active_lift_adj, closed_raw=closed_raw,
                                     uncond_teles=a_uncond_teles, gated_teles=a_gated_teles,
                                 )
-                                if cross_l:
-                                    continue
+                                if crossed_m:
+                                    unreached_kd = {op_ for op_ in unreached_kd if op_[0] not in crossed_m}
+                                    lost_ = {dn_ for dn_ in lost_ if not any(op_[0] in crossed_m for op_ in door_node_owners[dn_])}
+                                    if not unreached_kd and not lost_:
+                                        continue
                             gone_ |= unreached_kd
                             # Past a killtarget trigger touched on the door, the floor is gone: drop all
                             # post-trigger bridge cells and add one-way running jumps (288u at g=800,
@@ -4365,16 +4430,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             if not unreached_m:
                                 continue
                             rem_map = {m_: ('retract', init_dns_by_m[m_], 0.0) for m_ in unreached_m}
-                            boardable_m, cross_l = _eval_door_timing(
+                            boardable_m, _cl, crossed_m = _eval_door_timing(
                                 rem_map, _seed_taus_from_pre(pre_e, pre_, neigh_cur),
                                 [(tb_, td_) for _, tb_, td_ in pre_e],
                                 pre_, neigh_cur, fired_targets, active_lift_adj, closed_raw=closed_raw,
                                 uncond_teles=a_uncond_teles, gated_teles=a_gated_teles,
                             )
-                            if cross_l:
-                                continue
                             for m_ in unreached_m:
-                                if m_ not in boardable_m:
+                                if m_ not in boardable_m and m_ not in crossed_m:
                                     gone_.add((m_, 'init'))
 
                 if gone_ or recut_:
@@ -5474,7 +5537,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         else:
                             rem_map[m_g] = (mode_g, set(p_dns), del_g)
                     if rem_map and b_seeds:
-                        boardable_m, timing_cross = _eval_door_timing(
+                        boardable_m, timing_cross, _cm = _eval_door_timing(
                             rem_map, [(s_, 0.0) for s_ in b_seeds], (), st_cur['r_fwd'],
                             st_cur['neigh'], st_cur['fired'], st_cur['active_lift_adj'],
                             closed_raw=st_cur['closed_raw'], new_neigh=new_neigh,

@@ -1515,7 +1515,10 @@ door((320, -64, 704, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False
                 _build_sp_json(two_br + f"trigger_once((-320, -128, -280, 128), 0, 128, {kind}='br', delay=1.6)\n"),
                 quiet=True, mode='sp',
             )
-            self.assertTrue(bool(res_bad['sp_problems']), (kind, 'd=1.6', res_bad['sp_problems']))
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
+                            (kind, 'd=1.6', res_bad['sp_problems']))
+            self.assertFalse(any('return-trip stranding' in p for p in res_bad['sp_problems']),
+                             (kind, 'd=1.6', res_bad['sp_problems']))
 
         # 2) Short-hop landing off a retracting first bridge onto a static island continues to time a second bridge
         hop_two = """
@@ -1540,7 +1543,10 @@ trigger_relay(-240, 0, 64, targetname='both', target='br1', delay=0)
             _build_sp_json(hop_two + "trigger_relay(-240, 32, 64, targetname='both', killtarget='br2', delay=2.0)\n"),
             quiet=True, mode='sp',
         )
-        self.assertTrue(bool(res_hop_bad['sp_problems']), res_hop_bad['sp_problems'])
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_hop_bad['sp_problems']),
+                        res_hop_bad['sp_problems'])
+        self.assertFalse(any('return-trip stranding' in p for p in res_hop_bad['sp_problems']),
+                         res_hop_bad['sp_problems'])
 
     def test_sp_items_and_triggers_across_removed_bridge_are_not_kept(self):
         hub = """
@@ -4640,7 +4646,10 @@ class TestVprofileSpVerification(unittest.TestCase):
                     if expect_ok:
                         self.assertEqual(probs, [], (kind, dly_, probs))
                     else:
-                        self.assertTrue(bool(probs), (kind, dly_, probs))
+                        self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs),
+                                        (kind, dly_, probs))
+                        self.assertFalse(any('return-trip stranding' in pr for pr in probs),
+                                         (kind, dly_, probs))
 
             # 2) Short-hop landing off a retracting first bridge onto a static island continues to time a second bridge
             hbr1 = dict(classname='func_door', box=(320.0, 192.0, 240.0, 704.0, 320.0, 256.0),
@@ -4664,7 +4673,10 @@ class TestVprofileSpVerification(unittest.TestCase):
                 if expect_ok:
                     self.assertEqual(probs, [], ('hop', dly_, probs))
                 else:
-                    self.assertTrue(bool(probs), ('hop', dly_, probs))
+                    self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs),
+                                    ('hop', dly_, probs))
+                    self.assertFalse(any('return-trip stranding' in pr for pr in probs),
+                                     ('hop', dly_, probs))
 
     def test_bsp_sp_items_and_triggers_across_removed_bridge_are_not_kept(self):
         room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
