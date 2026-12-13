@@ -1,6 +1,7 @@
 """Self-contained unit and CLI regressions for tests/run_parallel.py."""
 
 import ctypes
+import importlib.util
 import io
 import os
 import pathlib
@@ -17,7 +18,9 @@ from unittest import mock
 
 TESTS_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
+QMAP_DIR = REPO_ROOT / 'qmap'
 RUNNER = TESTS_DIR / 'run_parallel.py'
+HAS_NUMBA = importlib.util.find_spec('numba') is not None
 
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
@@ -475,6 +478,25 @@ class TestRunParallelCli(unittest.TestCase):
             if saved is None:
                 sys.modules.pop('vprofile', None)
             else:
+                sys.modules['vprofile'] = saved
+
+    @unittest.skipUnless(HAS_NUMBA, 'numba required for real vprofile warmup test')
+    def test_warm_numba_cache_succeeds_with_real_vprofile(self):
+        old_path = list(sys.path)
+        had_vprofile = 'vprofile' in sys.modules
+        saved = sys.modules.get('vprofile')
+        try:
+            if str(QMAP_DIR) not in sys.path:
+                sys.path.insert(0, str(QMAP_DIR))
+            import vprofile  # noqa: F401
+            buf = io.StringIO()
+            self.assertTrue(run_parallel.warm_numba_cache(stream=buf), buf.getvalue())
+            self.assertEqual(buf.getvalue(), '')
+        finally:
+            sys.path[:] = old_path
+            if not had_vprofile:
+                sys.modules.pop('vprofile', None)
+            elif saved is not None:
                 sys.modules['vprofile'] = saved
 
     def test_killed_parent_terminates_workers(self):
