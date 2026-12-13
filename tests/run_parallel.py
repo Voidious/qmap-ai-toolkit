@@ -677,7 +677,12 @@ def run_parallel(args, stream=None):
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
-    return run_parallel(args)
+    try:
+        return run_parallel(args)
+    except KeyboardInterrupt:
+        sys.stderr.write('\nInterrupted\n')
+        sys.stderr.flush()
+        return 130
 
 
 if __name__ == '__main__':

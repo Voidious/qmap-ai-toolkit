@@ -1,5 +1,6 @@
 """Self-contained unit and CLI regressions for tests/run_parallel.py."""
 
+import contextlib
 import ctypes
 import importlib.util
 import io
@@ -555,7 +556,13 @@ class TestRunParallelCli(unittest.TestCase):
                             proc.send_signal(sig)
                             proc.wait(timeout=5)
                             elapsed = time.monotonic() - t0
-                            self.assertNotEqual(proc.returncode, 0)
+                            stderr = proc.stderr.read().decode('utf-8', errors='replace')
+                            if sig == signal.SIGINT:
+                                self.assertEqual(proc.returncode, 130, stderr)
+                                self.assertIn('Interrupted', stderr)
+                                self.assertNotIn('Traceback', stderr)
+                            else:
+                                self.assertNotEqual(proc.returncode, 0)
                             self.assertLess(elapsed, 5.0)
                             self.assertTrue(
                                 _wait_for_pids_dead(worker_pids, timeout=5.0),
@@ -585,14 +592,16 @@ class TestRunParallelCli(unittest.TestCase):
                     worker_pids = _wait_for_worker_pids(pid_dir, expected=2)
                     raise KeyboardInterrupt()
 
-                args = run_parallel.build_parser().parse_args(
-                    ['-s', str(root), '-j', '2', '--no-warmup']
-                )
                 old_path = list(sys.path)
+                stderr_buf = io.StringIO()
                 try:
                     with mock.patch.object(run_parallel, 'as_completed', side_effect=_interrupt_once_started):
-                        with self.assertRaises(KeyboardInterrupt):
-                            run_parallel.run_parallel(args, stream=io.StringIO())
+                        with contextlib.redirect_stderr(stderr_buf):
+                            rc = run_parallel.main(['-s', str(root), '-j', '2', '--no-warmup'])
+                    stderr = stderr_buf.getvalue()
+                    self.assertEqual(rc, 130, stderr)
+                    self.assertIn('Interrupted', stderr)
+                    self.assertNotIn('Traceback', stderr)
                     self.assertTrue(
                         _wait_for_pids_dead(worker_pids, timeout=5.0),
                         f'Worker PIDs stayed alive after KeyboardInterrupt: {worker_pids}',
