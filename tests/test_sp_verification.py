@@ -1036,7 +1036,7 @@ carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
 player_start(-448, 0, 0)
 trigger_once((-384, -64, -320, 64), 0, 128, target='gate')
 trigger_once((-320, -64, -256, 64), 0, 128, killtarget='br')
-door((-224, -64, -192, 64), 0, 128, angle=-1, targetname='gate', wait=-1, sym=False)
+door((-224, -64, -192, 64), 0, 128, angle=-1, targetname='gate', wait=-1, dont_link=True, sym=False)
 door((-192, -64, 192, 64), -16, 0, angle=90, targetname='br', wait=-1, sym=False)
 trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
 """
@@ -1311,6 +1311,242 @@ trigger_changelevel((400, -64, 480, 64), 256, 356, next_map='e1m2')
         )
         self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_fast['sp_problems']),
                         res_fast['sp_problems'])
+
+    def test_sp_unified_timing_short_delay_below_floor_lift_slow_bridge_and_ferry(self):
+        # 1) Short-delay killtarget/target triggers (direct, relay, chained) vs long-enough delays
+        br_base = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+"""
+        for nm, extra in (
+            ('kill_0.1', "trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br', delay=0.1)\n"),
+            ('kill_0.5', "trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br', delay=0.5)\n"),
+            ('target_0.5', "trigger_once((-320, -128, -280, 128), 0, 128, target='br', delay=0.5)\n"),
+            ('relay_0.2', "trigger_once((-320, -128, -280, 128), 0, 128, target='r_br')\n"
+                          "trigger_relay(-300, 0, 64, targetname='r_br', killtarget='br', delay=0.2)\n"),
+            ('chain_0.4', "trigger_once((-320, -128, -280, 128), 0, 128, target='r_br', delay=0.2)\n"
+                          "trigger_relay(-300, 0, 64, targetname='r_br', killtarget='br', delay=0.2)\n"),
+        ):
+            res = check.check_map(_build_sp_json(br_base + extra), quiet=True, mode='sp')
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res['sp_problems']),
+                            (nm, res['sp_problems']))
+
+        for nm, extra in (
+            ('kill_2.0', "trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br', delay=2.0)\n"),
+            ('target_2.0', "trigger_once((-320, -128, -280, 128), 0, 128, target='br', delay=2.0)\n"),
+            ('chain_2.0', "trigger_once((-320, -128, -280, 128), 0, 128, target='r_br', delay=1.0)\n"
+                          "trigger_relay(-300, 0, 64, targetname='r_br', killtarget='br', delay=1.0)\n"),
+        ):
+            res = check.check_map(_build_sp_json(br_base + extra), quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [], (nm, res['sp_problems']))
+
+        # Delayed bridge trigger allowing one-way crossing but stranding return trip -> softlock
+        br_ret = """
+carve((-640, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+carve((-640, 128, -512, 160), 0, 128, 'blue', sym=False)
+carve((-640, 160, -512, 448), 0, 192, 'red', sym=False)
+player_start(-576, 0, 0)
+door((-640, 128, -512, 160), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((-620, 360, -540, 420), 0, 100, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+key('silver', 440, 0, 0)
+trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br', delay=2.0)
+"""
+        res_ret = check.check_map(_build_sp_json(br_ret), quiet=True, mode='sp')
+        self.assertTrue(any('return-trip stranding' in p for p in res_ret['sp_problems']), res_ret['sp_problems'])
+
+        # 2) Below-floor wait=-1 rising lift (top starts 120u below approach floor at 100 u/s -> +1.2s window)
+        sub_lift = """
+carve((-768, -128, 0, 128), 0, 512, 'blue', sym=False)
+carve((0, -64, 128, 64), -240, 512, 'blue', sym=False)
+carve((128, -128, 512, 128), 256, 512, 'red', sym=False)
+player_start(-704, 0, 0)
+trigger_changelevel((400, -64, 480, 64), 256, 356, next_map='e1m2')
+door((0, -64, 128, 64), -504, -120, angle=-1, lip=8, wait=-1, speed=100, targetname='lf', sym=False)
+"""
+        for nm, trig in (
+            ('below_200', "trigger_once((-220, -128, -200, 128), 0, 72, target='lf')\n"),
+            ('below_400', "trigger_once((-420, -128, -400, 128), 0, 72, target='lf')\n"),
+            ('below_600_d1', "trigger_once((-620, -128, -600, 128), 0, 72, target='lf', delay=1.0)\n"),
+        ):
+            res = check.check_map(_build_sp_json(sub_lift + trig), quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [], (nm, res['sp_problems']))
+        res_sub_far = check.check_map(
+            _build_sp_json(sub_lift + "trigger_once((-620, -128, -600, 128), 0, 72, target='lf')\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_sub_far['sp_problems']),
+                        res_sub_far['sp_problems'])
+
+        # 3) Slow-retracting horizontal bridges (speed=30): longitudinal (angle=180) & sideways (angle=90)
+        slow_long = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, speed=30, sym=False)
+trigger_once((-320, -128, -280, 128), 0, 128, target='br')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(slow_long), quiet=True, mode='sp')['sp_problems'], [])
+
+        side_base = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -64, 192, 64), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+trigger_once((-320, -128, -280, 128), 0, 128, target='br')
+"""
+        res_side_ok = check.check_map(
+            _build_sp_json(side_base + "door((-192, -64, 192, 80), -16, 0, angle=90, targetname='br', wait=-1, speed=30, sym=False)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_side_ok['sp_problems'], [], res_side_ok['sp_problems'])
+        res_side_bad = check.check_map(
+            _build_sp_json(side_base + "door((-192, -64, 192, 80), -16, 0, angle=90, targetname='br', wait=-1, speed=100, sym=False)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_side_bad['sp_problems']),
+                        res_side_bad['sp_problems'])
+
+        # 4) func_door ferry platform triggered 20-40u ahead vs fast/far controls & return-trip stranding
+        ferry_base = """
+carve((-768, -128, 0, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 512, 128), -192, 256, 'blue', sym=False)
+carve((512, -128, 896, 128), 0, 256, 'red', sym=False)
+player_start(-704, 0, 0)
+trigger_changelevel((768, -64, 848, 64), 0, 128, next_map='e1m2')
+"""
+        ferry_100 = "door((0, -64, 256, 64), -16, 0, angle=0, lip=8, wait=-1, speed=100, targetname='fy', sym=False)\n"
+        ferry_400 = "door((0, -64, 256, 64), -16, 0, angle=0, lip=8, wait=-1, speed=400, targetname='fy', sym=False)\n"
+        for nm, fd, trig in (
+            ('ferry_20', ferry_100, "trigger_once((-40, -128, -20, 128), 0, 72, target='fy')\n"),
+            ('ferry_40', ferry_100, "trigger_once((-60, -128, -40, 128), 0, 72, target='fy')\n"),
+            ('ferry_600_d2', ferry_100, "trigger_once((-620, -128, -600, 128), 0, 72, target='fy', delay=2.0)\n"),
+        ):
+            res = check.check_map(_build_sp_json(ferry_base + fd + trig), quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [], (nm, res['sp_problems']))
+        for nm, fd, trig in (
+            ('ferry_fast_40', ferry_400, "trigger_once((-60, -128, -40, 128), 0, 72, target='fy')\n"),
+            ('ferry_far_600', ferry_100, "trigger_once((-620, -128, -600, 128), 0, 72, target='fy')\n"),
+        ):
+            res = check.check_map(_build_sp_json(ferry_base + fd + trig), quiet=True, mode='sp')
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res['sp_problems']),
+                            (nm, res['sp_problems']))
+
+        ferry_ret = """
+carve((-512, -128, 0, 128), 0, 256, 'blue', sym=False)
+carve((0, -128, 512, 128), -192, 256, 'blue', sym=False)
+carve((512, -128, 896, 128), 0, 256, 'red', sym=False)
+carve((-512, 128, -384, 160), 0, 128, 'blue', sym=False)
+carve((-512, 160, -384, 448), 0, 192, 'red', sym=False)
+player_start(-448, 0, 0)
+door((-512, 128, -384, 160), 0, 128, angle=-1, key='silver', sym=False)
+trigger_changelevel((-492, 360, -412, 420), 0, 100, next_map='e1m2')
+door((0, -64, 256, 64), -16, 0, angle=0, lip=8, wait=-1, speed=100, targetname='fy', sym=False)
+trigger_once((-60, -128, -40, 128), 0, 72, target='fy')
+key('silver', 700, 0, 0)
+"""
+        res_fret = check.check_map(_build_sp_json(ferry_ret), quiet=True, mode='sp')
+        self.assertTrue(any('return-trip stranding' in p for p in res_fret['sp_problems']), res_fret['sp_problems'])
+
+    def test_sp_delayed_bridge_trigger_before_button_opened_gate(self):
+        gated = """
+carve((-512, -128, -224, 128), 0, 256, 'blue', sym=False)
+carve((-224, -64, -192, 64), 0, 128, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+button((-512, -32, -504, 32), 32, 64, angle=180, target='gate', wait=-1, sym=False)
+door((-224, -64, -192, 64), 0, 128, angle=-1, targetname='gate', wait=-1, dont_link=True, sym=False)
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
+"""
+        # Long-enough delayed triggers before the button-opened gate -> press button, open gate, cross -> OK
+        for nm, extra in (
+            ('kill_5', "trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br', delay=5)\n"),
+            ('target_5', "trigger_once((-320, -128, -280, 128), 0, 128, target='br', delay=5)\n"),
+            ('relay_kill_5', "trigger_once((-320, -128, -280, 128), 0, 128, target='r_br')\n"
+                             "trigger_relay(-300, 0, 64, targetname='r_br', killtarget='br', delay=5)\n"),
+            ('relay_target_5', "trigger_once((-320, -128, -280, 128), 0, 128, target='r_br')\n"
+                               "trigger_relay(-300, 0, 64, targetname='r_br', target='br', delay=5)\n"),
+        ):
+            res = check.check_map(_build_sp_json(gated + extra), quiet=True, mode='sp')
+            self.assertEqual(res['sp_problems'], [], (nm, res['sp_problems']))
+
+        # Short-delay triggers before the button-opened gate -> too short to cross -> softlock
+        for nm, extra in (
+            ('kill_0.2', "trigger_once((-320, -128, -280, 128), 0, 128, killtarget='br', delay=0.2)\n"),
+            ('target_0.2', "trigger_once((-320, -128, -280, 128), 0, 128, target='br', delay=0.2)\n"),
+            ('relay_kill_0.2', "trigger_once((-320, -128, -280, 128), 0, 128, target='r_br')\n"
+                               "trigger_relay(-300, 0, 64, targetname='r_br', killtarget='br', delay=0.2)\n"),
+        ):
+            res = check.check_map(_build_sp_json(gated + extra), quiet=True, mode='sp')
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res['sp_problems']),
+                            (nm, res['sp_problems']))
+
+    def test_sp_multi_bridge_island_and_short_hop_timing(self):
+        # 1) One delayed trigger removes two bridges separated by a static island
+        two_br = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 320, 128), 0, 256, 'red', sym=False)
+carve((320, -128, 704, 128), -192, 256, 'blue', sym=False)
+carve((704, -128, 1152, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((1040, -64, 1120, 64), 0, 128, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+door((320, -64, 704, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
+"""
+        for kind in ('killtarget', 'target'):
+            res_ok = check.check_map(
+                _build_sp_json(two_br + f"trigger_once((-320, -128, -280, 128), 0, 128, {kind}='br', delay=5)\n"),
+                quiet=True, mode='sp',
+            )
+            self.assertEqual(res_ok['sp_problems'], [], (kind, 'd=5', res_ok['sp_problems']))
+            res_bad = check.check_map(
+                _build_sp_json(two_br + f"trigger_once((-320, -128, -280, 128), 0, 128, {kind}='br', delay=1.6)\n"),
+                quiet=True, mode='sp',
+            )
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_bad['sp_problems']),
+                            (kind, 'd=1.6', res_bad['sp_problems']))
+            self.assertFalse(any('return-trip stranding' in p for p in res_bad['sp_problems']),
+                             (kind, 'd=1.6', res_bad['sp_problems']))
+
+        # 2) Short-hop landing off a retracting first bridge onto a static island continues to time a second bridge
+        hop_two = """
+carve((-512, -128, -192, 128), 0, 256, 'blue', sym=False)
+carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
+carve((192, -128, 320, 128), 0, 256, 'red', sym=False)
+carve((320, -128, 704, 128), -192, 256, 'blue', sym=False)
+carve((704, -128, 1152, 128), 0, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+trigger_changelevel((1040, -64, 1120, 64), 0, 128, next_map='e1m2')
+door((-192, -64, 192, 64), -16, 0, angle=180, speed=60, targetname='br1', wait=-1, sym=False)
+door((320, -64, 704, 64), -16, 0, angle=180, targetname='br2', wait=-1, sym=False)
+trigger_once((-240, -128, -216, 128), 0, 128, target='both')
+trigger_relay(-240, 0, 64, targetname='both', target='br1', delay=0)
+"""
+        res_hop_ok = check.check_map(
+            _build_sp_json(hop_two + "trigger_relay(-240, 32, 64, targetname='both', killtarget='br2', delay=4.5)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_hop_ok['sp_problems'], [], res_hop_ok['sp_problems'])
+        res_hop_bad = check.check_map(
+            _build_sp_json(hop_two + "trigger_relay(-240, 32, 64, targetname='both', killtarget='br2', delay=2.0)\n"),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in res_hop_bad['sp_problems']),
+                        res_hop_bad['sp_problems'])
+        self.assertFalse(any('return-trip stranding' in p for p in res_hop_bad['sp_problems']),
+                         res_hop_bad['sp_problems'])
 
     def test_sp_items_and_triggers_across_removed_bridge_are_not_kept(self):
         hub = """
@@ -4203,6 +4439,244 @@ class TestVprofileSpVerification(unittest.TestCase):
                 _write_synthetic_sp_bsp(p, room=room, world_boxes=wl, submodels=[door_, ex, tb(x0_, x1_)], point_ents=[s0])
                 probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
                 self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (name, probs))
+
+    def test_bsp_sp_unified_timing_short_delay_below_floor_lift_slow_bridge_and_ferry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Short vs long delay (direct, relay, chained) on 400u bridge
+            room_br = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+            pit_br = [(0.0, 0.0, 0.0, 300.0, 512.0, 256.0), (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0)]
+            br_perm = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                           keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+            ex_br = dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'})
+            s0_br = {'classname': 'info_player_start', 'origin': '96 256 280'}
+            for nm, tkeys, extras, expect_ok in (
+                ('kill_0.1.bsp', {'killtarget': 'br', 'delay': '0.1'}, [], False),
+                ('kill_0.5.bsp', {'killtarget': 'br', 'delay': '0.5'}, [], False),
+                ('target_0.5.bsp', {'target': 'br', 'delay': '0.5'}, [], False),
+                ('relay_0.2.bsp', {'target': 'r_br'},
+                 [{'classname': 'trigger_relay', 'origin': '200 256 320',
+                   'targetname': 'r_br', 'killtarget': 'br', 'delay': '0.2'}], False),
+                ('chain_0.4.bsp', {'target': 'r_br', 'delay': '0.2'},
+                 [{'classname': 'trigger_relay', 'origin': '200 256 320',
+                   'targetname': 'r_br', 'killtarget': 'br', 'delay': '0.2'}], False),
+                ('kill_2.0.bsp', {'killtarget': 'br', 'delay': '2.0'}, [], True),
+                ('target_2.0.bsp', {'target': 'br', 'delay': '2.0'}, [], True),
+                ('chain_2.0.bsp', {'target': 'r_br', 'delay': '1.0'},
+                 [{'classname': 'trigger_relay', 'origin': '200 256 320',
+                   'targetname': 'r_br', 'killtarget': 'br', 'delay': '1.0'}], True),
+            ):
+                p = pathlib.Path(tmp) / nm
+                _write_synthetic_sp_bsp(
+                    p, room=room_br, world_boxes=pit_br,
+                    submodels=[br_perm, ex_br, dict(classname='trigger_once',
+                                                    box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                                    keys=tkeys)],
+                    point_ents=[s0_br, *extras],
+                )
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                if expect_ok:
+                    self.assertEqual(probs, [], (nm, probs))
+                else:
+                    self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (nm, probs))
+
+            # 2) Below-floor wait=-1 rising lift (top starts 120u below approach floor at 100 u/s)
+            room_lf = (0.0, 0.0, 0.0, 1408.0, 512.0, 768.0)
+            wl_lf = [
+                (0.0, 0.0, 0.0, 800.0, 512.0, 256.0),
+                (928.0, 0.0, 0.0, 1408.0, 512.0, 512.0),
+                (800.0, 0.0, 0.0, 928.0, 192.0, 768.0),
+                (800.0, 320.0, 0.0, 928.0, 512.0, 768.0),
+            ]
+            lf_sub = dict(classname='func_door', box=(800.0, 192.0, 0.0, 928.0, 320.0, 136.0),
+                          keys={'targetname': 'lf', 'wait': '-1', 'angle': '-1', 'lip': '-240', 'speed': '100'})
+            ex_lf = dict(classname='trigger_changelevel', box=(1260.0, 192.0, 512.0, 1340.0, 320.0, 612.0),
+                         keys={'map': 'e1m2'})
+            s0_lf = {'classname': 'info_player_start', 'origin': '64 256 280'}
+            for nm, x0_, x1_, dly_, expect_ok in (
+                ('sub_200.bsp', 580.0, 600.0, None, True),
+                ('sub_400.bsp', 380.0, 400.0, None, True),
+                ('sub_600.bsp', 180.0, 200.0, None, False),
+                ('sub_600_d1.bsp', 180.0, 200.0, '1.0', True),
+            ):
+                tk = {'target': 'lf'} if dly_ is None else {'target': 'lf', 'delay': dly_}
+                p = pathlib.Path(tmp) / nm
+                _write_synthetic_sp_bsp(
+                    p, room=room_lf, world_boxes=wl_lf,
+                    submodels=[lf_sub, ex_lf, dict(classname='trigger_once',
+                                                   box=(x0_, 0.0, 256.0, x1_, 512.0, 330.0), keys=tk)],
+                    point_ents=[s0_lf],
+                )
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                if expect_ok:
+                    self.assertEqual(probs, [], (nm, probs))
+                else:
+                    self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (nm, probs))
+
+            # 3) Slow-retracting horizontal bridges (speed=30): longitudinal & sideways vs fast sideways
+            br_slow_long = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                                keys={'targetname': 'br', 'wait': '-1', 'angle': '180', 'speed': '30'})
+            trig_br = dict(classname='trigger_once', box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                           keys={'target': 'br'})
+            p_sl = pathlib.Path(tmp) / 'slow_long.bsp'
+            _write_synthetic_sp_bsp(p_sl, room=room_br, world_boxes=pit_br,
+                                    submodels=[br_slow_long, ex_br, trig_br], point_ents=[s0_br])
+            self.assertEqual(vprofile.profile(str(p_sl), mode='sp', map_json=False)['_check']['sp_problems'], [])
+
+            pit_side = pit_br + [
+                (300.0, 0.0, 0.0, 700.0, 192.0, 512.0),
+                (300.0, 320.0, 0.0, 700.0, 512.0, 512.0),
+            ]
+            for nm, spd_, expect_ok in (('slow_side.bsp', '30', True), ('fast_side.bsp', '100', False)):
+                br_sd = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                             keys={'targetname': 'br', 'wait': '-1', 'angle': '90', 'speed': spd_})
+                p = pathlib.Path(tmp) / nm
+                _write_synthetic_sp_bsp(p, room=room_br, world_boxes=pit_side,
+                                        submodels=[br_sd, ex_br, trig_br], point_ents=[s0_br])
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                if expect_ok:
+                    self.assertEqual(probs, [], (nm, probs))
+                else:
+                    self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (nm, probs))
+
+            # 4) func_door ferry platform triggered 20-40u ahead vs fast/far controls
+            room_fy = (0.0, 0.0, 0.0, 1664.0, 512.0, 512.0)
+            wl_fy = [(0.0, 0.0, 0.0, 768.0, 512.0, 256.0), (1280.0, 0.0, 0.0, 1664.0, 512.0, 256.0)]
+            ex_fy = dict(classname='trigger_changelevel', box=(1500.0, 192.0, 256.0, 1580.0, 320.0, 360.0),
+                         keys={'map': 'e1m2'})
+            s0_fy = {'classname': 'info_player_start', 'origin': '64 256 280'}
+            for nm, spd_, x0_, x1_, dly_, expect_ok in (
+                ('ferry_20.bsp', '100', 728.0, 748.0, None, True),
+                ('ferry_40.bsp', '100', 708.0, 728.0, None, True),
+                ('ferry_fast_40.bsp', '400', 708.0, 728.0, None, False),
+                ('ferry_far_600.bsp', '100', 148.0, 168.0, None, False),
+                ('ferry_far_600_d2.bsp', '100', 148.0, 168.0, '2.0', True),
+            ):
+                fy = dict(classname='func_door', box=(768.0, 192.0, 240.0, 896.0, 320.0, 256.0),
+                          keys={'targetname': 'fy', 'wait': '-1', 'angle': '0', 'lip': '-256', 'speed': spd_})
+                tk = {'target': 'fy'} if dly_ is None else {'target': 'fy', 'delay': dly_}
+                p = pathlib.Path(tmp) / nm
+                _write_synthetic_sp_bsp(
+                    p, room=room_fy, world_boxes=wl_fy,
+                    submodels=[fy, ex_fy, dict(classname='trigger_once',
+                                               box=(x0_, 0.0, 256.0, x1_, 512.0, 330.0), keys=tk)],
+                    point_ents=[s0_fy],
+                )
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                if expect_ok:
+                    self.assertEqual(probs, [], (nm, probs))
+                else:
+                    self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (nm, probs))
+
+    def test_bsp_sp_delayed_bridge_trigger_before_button_opened_gate(self):
+        room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
+        w = [
+            (0.0, 0.0, 0.0, 300.0, 512.0, 256.0),
+            (700.0, 0.0, 0.0, 1024.0, 512.0, 256.0),
+            (268.0, 0.0, 256.0, 300.0, 192.0, 512.0),
+            (268.0, 320.0, 256.0, 300.0, 512.0, 512.0),
+            (268.0, 192.0, 384.0, 300.0, 320.0, 512.0),
+        ]
+        btn = dict(classname='func_button', box=(0.0, 224.0, 288.0, 16.0, 288.0, 320.0),
+                   keys={'angle': '180', 'target': 'gate', 'wait': '-1'})
+        gate = dict(classname='func_door', box=(268.0, 192.0, 256.0, 300.0, 320.0, 384.0),
+                    keys={'targetname': 'gate', 'wait': '-1', 'angle': '-1', 'spawnflags': '4'})
+        br = dict(classname='func_door', box=(300.0, 192.0, 240.0, 700.0, 320.0, 256.0),
+                  keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+        ex = dict(classname='trigger_changelevel', box=(900.0, 192.0, 256.0, 980.0, 320.0, 360.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '80 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            for nm, tkeys, extras, expect_ok in (
+                ('gated_kill_5.bsp', {'killtarget': 'br', 'delay': '5'}, [], True),
+                ('gated_target_5.bsp', {'target': 'br', 'delay': '5'}, [], True),
+                ('gated_relay_kill_5.bsp', {'target': 'r_br'},
+                 [{'classname': 'trigger_relay', 'origin': '200 256 320',
+                   'targetname': 'r_br', 'killtarget': 'br', 'delay': '5'}], True),
+                ('gated_relay_target_5.bsp', {'target': 'r_br'},
+                 [{'classname': 'trigger_relay', 'origin': '200 256 320',
+                   'targetname': 'r_br', 'target': 'br', 'delay': '5'}], True),
+                ('gated_kill_0.2.bsp', {'killtarget': 'br', 'delay': '0.2'}, [], False),
+                ('gated_target_0.2.bsp', {'target': 'br', 'delay': '0.2'}, [], False),
+                ('gated_relay_kill_0.2.bsp', {'target': 'r_br'},
+                 [{'classname': 'trigger_relay', 'origin': '200 256 320',
+                   'targetname': 'r_br', 'killtarget': 'br', 'delay': '0.2'}], False),
+            ):
+                p = pathlib.Path(tmp) / nm
+                _write_synthetic_sp_bsp(
+                    p, room=room, world_boxes=w,
+                    submodels=[btn, gate, br, ex, dict(classname='trigger_once',
+                                                       box=(180.0, 0.0, 256.0, 220.0, 512.0, 360.0),
+                                                       keys=tkeys)],
+                    point_ents=[s0, *extras],
+                )
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                if expect_ok:
+                    self.assertEqual(probs, [], (nm, probs))
+                else:
+                    self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs), (nm, probs))
+
+    def test_bsp_sp_multi_bridge_island_and_short_hop_timing(self):
+        room = (0.0, 0.0, 0.0, 1664.0, 512.0, 512.0)
+        w = [
+            (0.0, 0.0, 0.0, 320.0, 512.0, 256.0),
+            (704.0, 0.0, 0.0, 832.0, 512.0, 256.0),
+            (1216.0, 0.0, 0.0, 1664.0, 512.0, 256.0),
+        ]
+        ex = dict(classname='trigger_changelevel', box=(1536.0, 192.0, 256.0, 1616.0, 320.0, 360.0),
+                  keys={'map': 'e1m2'})
+        s0 = {'classname': 'info_player_start', 'origin': '64 256 280'}
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) One delayed trigger removes two bridges separated by a static island
+            br1 = dict(classname='func_door', box=(320.0, 192.0, 240.0, 704.0, 320.0, 256.0),
+                       keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+            br2 = dict(classname='func_door', box=(832.0, 192.0, 240.0, 1216.0, 320.0, 256.0),
+                       keys={'targetname': 'br', 'wait': '-1', 'angle': '180'})
+            for kind in ('killtarget', 'target'):
+                for dly_, expect_ok in (('5', True), ('1.6', False)):
+                    p = pathlib.Path(tmp) / f'two_{kind}_{dly_}.bsp'
+                    _write_synthetic_sp_bsp(
+                        p, room=room, world_boxes=w,
+                        submodels=[br1, br2, ex, dict(classname='trigger_once',
+                                                      box=(192.0, 0.0, 256.0, 232.0, 512.0, 360.0),
+                                                      keys={kind: 'br', 'delay': dly_})],
+                        point_ents=[s0],
+                    )
+                    probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                    if expect_ok:
+                        self.assertEqual(probs, [], (kind, dly_, probs))
+                    else:
+                        self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs),
+                                        (kind, dly_, probs))
+                        self.assertFalse(any('return-trip stranding' in pr for pr in probs),
+                                         (kind, dly_, probs))
+
+            # 2) Short-hop landing off a retracting first bridge onto a static island continues to time a second bridge
+            hbr1 = dict(classname='func_door', box=(320.0, 192.0, 240.0, 704.0, 320.0, 256.0),
+                        keys={'targetname': 'br1', 'wait': '-1', 'angle': '180', 'speed': '60'})
+            hbr2 = dict(classname='func_door', box=(832.0, 192.0, 240.0, 1216.0, 320.0, 256.0),
+                        keys={'targetname': 'br2', 'wait': '-1', 'angle': '180'})
+            htrig = dict(classname='trigger_once', box=(272.0, 0.0, 256.0, 296.0, 512.0, 360.0),
+                         keys={'target': 'both'})
+            r1 = {'classname': 'trigger_relay', 'origin': '280 256 320',
+                  'targetname': 'both', 'target': 'br1', 'delay': '0'}
+            for dly_, expect_ok in (('4.5', True), ('2.0', False)):
+                p = pathlib.Path(tmp) / f'hop_two_{dly_}.bsp'
+                r2 = {'classname': 'trigger_relay', 'origin': '280 288 320',
+                      'targetname': 'both', 'killtarget': 'br2', 'delay': dly_}
+                _write_synthetic_sp_bsp(
+                    p, room=room, world_boxes=w,
+                    submodels=[hbr1, hbr2, ex, htrig],
+                    point_ents=[s0, r1, r2],
+                )
+                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                if expect_ok:
+                    self.assertEqual(probs, [], ('hop', dly_, probs))
+                else:
+                    self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs),
+                                    ('hop', dly_, probs))
+                    self.assertFalse(any('return-trip stranding' in pr for pr in probs),
+                                     ('hop', dly_, probs))
 
     def test_bsp_sp_items_and_triggers_across_removed_bridge_are_not_kept(self):
         room = (0.0, 0.0, 0.0, 1024.0, 512.0, 512.0)
