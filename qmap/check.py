@@ -2893,6 +2893,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             _fn.tele_land = _tele_land
             _fn.cut_jump_adj = cut_jump_adj
             _fn.node_blocked = _node_blocked
+            _fn.active_door_nodes = active_door_nodes
             _fn.uncond_tele_map = u_tmap
             _fn.gated_tele_map = g_tmap
             return _fn
@@ -3029,7 +3030,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     dq_t.append(v_)
             return seen_ | entered_
 
-        def _trigger_fall_nodes(trr, tz0, tz1, reach_nodes, cur_neigh, closed_raw=(), plat_rides=(), allow_open_pit=False, hurt_boxes=()):
+        def _trigger_fall_nodes(
+            trr, tz0, tz1, reach_nodes, cur_neigh,
+            closed_raw=(), plat_rides=(), allow_open_pit=False, hurt_boxes=(),
+            allow_runoff_land=False, runoff_live_nodes=None, runoff_pairs_out=None,
+        ):
             """Return reachable nodes from which stepping/jumping/falling/riding touches a mid-air trigger box."""
             bx0_, by0_, bx1_, by1_ = float(trr[0]), float(trr[1]), float(trr[2]), float(trr[3])
             pmin = (bx0_ - 16.0, by0_ - 16.0, float(tz0) - HEAD)
@@ -3037,7 +3042,49 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             cut_j = getattr(cur_neigh, 'cut_jump_adj', None) or ()
             u_tmap_f = getattr(cur_neigh, 'uncond_tele_map', uncond_tele_map)
             g_tmap_f = getattr(cur_neigh, 'gated_tele_map', gated_tele_map)
-            fall_pad = max(144.0, sp_max_gap + 16.0)
+            active_dn_f = getattr(cur_neigh, 'active_door_nodes', ())
+            fall_pad = max(144.0, sp_max_gap + 16.0, (sp_open_pit_gap + 16.0) if (allow_open_pit or allow_runoff_land) else 0.0)
+            cx_b = 0.5 * (bx0_ + bx1_)
+            cy_b = 0.5 * (by0_ + by1_)
+
+            def _runoff_landing_grid(tx_, ty_, z_ent_, uz_, a_air_, b_air_):
+                ci_t_ = int((tx_ - XMIN) // C)
+                cj_t_ = int((ty_ - YMIN) // C)
+                if not (0 <= ci_t_ < NX and 0 <= cj_t_ < NY):
+                    return None
+                best_z = None
+                for z_d in sp_nodes_by_col.get((ci_t_, cj_t_), ()):
+                    if (ci_t_, cj_t_, z_d) in all_door_nodes:
+                        if (ci_t_, cj_t_, z_d) not in active_dn_f:
+                            continue
+                        if a_air_ < z_d <= z_ent_ + 1e-6:
+                            if best_z is None or z_d > best_z:
+                                best_z = z_d
+                if best_z is not None:
+                    v_land = (ci_t_, cj_t_, best_z)
+                elif a_air_ > BOT and (ci_t_, cj_t_, a_air_) in all_sp_nodes:
+                    v_land = (ci_t_, cj_t_, a_air_)
+                else:
+                    return None
+                z_land = float(v_land[2])
+                if z_land >= uz_ - 1e-6:
+                    return None
+                if cur_neigh.node_blocked(v_land):
+                    return None
+                if closed_raw and any(_seg_aabb_intersects((tx_, ty_, z_ent_ + 28.0), (tx_, ty_, z_land + 28.0), b0, b1) for b0, b1 in closed_raw):
+                    return None
+                if hurt_boxes and any(_seg_aabb_intersects((tx_, ty_, z_ent_), (tx_, ty_, z_land), b0, b1) for b0, b1 in hurt_boxes):
+                    return None
+                if any(k in ('lava', 'slime') and lz0 < z_ent_ + HEAD and lz1 > z_land for lz0, lz1, k in liq_cols.get((ci_t_, cj_t_), ())):
+                    return None
+                if sp_prisms:
+                    tbox_p = [(tx_ - 16.0, ty_ - 16.0), (tx_ + 16.0, ty_ - 16.0), (tx_ + 16.0, ty_ + 16.0), (tx_ - 16.0, ty_ + 16.0)]
+                    if any(pz0_ < z_ent_ + HEAD and pz1_ > z_land and poly_poly_dist(tbox_p, P) <= 1e-6 and poly_clip_area(tbox_p, P) > 1e-6 for P, pz0_, pz1_, _ in sp_prisms):
+                        return None
+                if runoff_live_nodes is not None and v_land not in runoff_live_nodes:
+                    return None
+                return v_land
+
             hits = set()
             for u_ in reach_nodes:
                 ux_ = XMIN + u_[0] * C + C / 2.0
@@ -3073,28 +3120,27 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                         break
                 if hit_e:
                     continue
-                # Open-pit fall-in (only for exit triggers suspended over lava/void with no bottom floor node)
-                if allow_open_pit and uz_ >= tz0 - HEAD:
-                    tx_ = min(max(ux_, bx0_ + 1.0), bx1_ - 1.0) if (bx1_ - bx0_) > 2.0 else 0.5 * (bx0_ + bx1_)
-                    ty_ = min(max(uy_, by0_ + 1.0), by1_ - 1.0) if (by1_ - by0_) > 2.0 else 0.5 * (by0_ + by1_)
-                    dist_h = math.hypot(tx_ - ux_, ty_ - uy_)
-                    z_ent = min(uz_, float(tz1) - 1.0)
-                    if not sp_custom_g:
-                        if dist_h <= sp_open_pit_gap:
-                            if (not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (tx_, ty_, uz_ + 28.0), b0, b1) for b0, b1 in closed_raw)
-                                                     or any(_seg_aabb_intersects((tx_, ty_, uz_ + 28.0), (tx_, ty_, z_ent + 28.0), b0, b1) for b0, b1 in closed_raw)))
-                                    and not (hurt_boxes and (any(_seg_aabb_intersects((ux_, uy_, uz_), (tx_, ty_, uz_), b0, b1) for b0, b1 in hurt_boxes)
-                                                             or any(_seg_aabb_intersects((tx_, ty_, uz_), (tx_, ty_, z_ent), b0, b1) for b0, b1 in hurt_boxes)))
-                                    and _los_clear(ux_, uy_, uz_ + 28.0, tx_, ty_, uz_ + 28.0)
-                                    and _los_clear(tx_, ty_, uz_ + 28.0, tx_, ty_, z_ent + 28.0)):
-                                hits.add(u_)
-                    else:
-                        top_u = next((b for a, b in AIR[u_[0]][u_[1]] if a == u_[2]), uz_ + HEAD)
-                        hr_u = max(0.0, float(top_u) - (uz_ + HEAD))
+                # Open-pit fall-in (exits over lava/void) or horizontal run-off drop with landing-floor validation
+                if (allow_open_pit or allow_runoff_land) and uz_ >= tz0 - HEAD:
+                    tx0_ = min(max(ux_, bx0_ + 1.0), bx1_ - 1.0) if (bx1_ - bx0_) > 2.0 else cx_b
+                    ty0_ = min(max(uy_, by0_ + 1.0), by1_ - 1.0) if (by1_ - by0_) > 2.0 else cy_b
+                    t_cands = [(tx0_, ty0_)]
+                    if not allow_open_pit and allow_runoff_land and (cx_b != tx0_ or cy_b != ty0_):
+                        t_cands.append((cx_b, cy_b))
+                    for tx_, ty_ in t_cands:
+                        dist_h = math.hypot(tx_ - ux_, ty_ - uy_)
+                        dist_eff = max(0.0, dist_h - 16.0) if (not allow_open_pit and allow_runoff_land) else dist_h
+                        if not sp_custom_g and dist_eff > sp_open_pit_gap:
+                            continue
+                        z_ent = min(uz_, float(tz1) - 1.0)
+                        v_land = None
                         ci_t = int((tx_ - XMIN) // C)
                         cj_t = int((ty_ - YMIN) // C)
-                        if 0 <= ci_t < NX and 0 <= cj_t < NY:
+                        if not allow_open_pit and allow_runoff_land:
+                            if not (0 <= ci_t < NX and 0 <= cj_t < NY):
+                                continue
                             best_ent = None
+                            best_span = None
                             for alo_, ahi_ in AIR[ci_t][cj_t]:
                                 if ahi_ - alo_ < HEAD:
                                     continue
@@ -3102,59 +3148,110 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 hi_f = min(float(ahi_) - HEAD, float(tz1) - 1.0, uz_)
                                 if lo_f <= hi_f + 1e-6 and (best_ent is None or hi_f > best_ent):
                                     best_ent = hi_f
-                            if best_ent is not None:
-                                z_ent = best_ent
-                        dz_pit = z_ent - uz_
-                        pit_lim = _sp_max_gap(sp_gravity, base_gap=128.0, dz=dz_pit, h_ceil=hr_u)
+                                    best_span = (alo_, ahi_)
+                            if best_ent is None:
+                                continue
+                            z_ent = best_ent
+                            v_land = _runoff_landing_grid(tx_, ty_, z_ent, uz_, best_span[0], best_span[1])
+                            if v_land is None:
+                                continue
+                        if not sp_custom_g:
+                            if dist_eff <= sp_open_pit_gap:
+                                clr_ok = (
+                                    not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (tx_, ty_, uz_ + 28.0), b0, b1) for b0, b1 in closed_raw)
+                                                         or any(_seg_aabb_intersects((tx_, ty_, uz_ + 28.0), (tx_, ty_, z_ent + 28.0), b0, b1) for b0, b1 in closed_raw)))
+                                    and not (hurt_boxes and (any(_seg_aabb_intersects((ux_, uy_, uz_), (tx_, ty_, uz_), b0, b1) for b0, b1 in hurt_boxes)
+                                                             or any(_seg_aabb_intersects((tx_, ty_, uz_), (tx_, ty_, z_ent), b0, b1) for b0, b1 in hurt_boxes)))
+                                    and _los_clear(ux_, uy_, uz_ + 28.0, tx_, ty_, uz_ + 28.0)
+                                    and _los_clear(tx_, ty_, uz_ + 28.0, tx_, ty_, z_ent + 28.0)
+                                )
+                                if clr_ok and not allow_open_pit and allow_runoff_land:
+                                    if dist_h > 1e-6:
+                                        nseg_h = max(2, int(math.ceil(dist_h / (C * 0.5))))
+                                        for seg_h in range(1, nseg_h + 1):
+                                            u_sh = seg_h / nseg_h
+                                            hx_ = ux_ + (tx_ - ux_) * u_sh
+                                            hy_ = uy_ + (ty_ - uy_) * u_sh
+                                            if not _clear_band(int((hx_ - XMIN) // C), int((hy_ - YMIN) // C), uz_ + 1e-6, uz_ + HEAD - 1e-6):
+                                                clr_ok = False
+                                                break
+                                    if clr_ok and not _clear_band(ci_t, cj_t, z_ent + 1e-6, uz_ + HEAD - 1e-6):
+                                        clr_ok = False
+                                if clr_ok:
+                                    hits.add(u_)
+                                    if v_land is not None and runoff_pairs_out is not None:
+                                        runoff_pairs_out.append((u_, v_land))
+                                    if allow_open_pit or runoff_pairs_out is None or runoff_live_nodes is not None:
+                                        break
+                        else:
+                            top_u = next((b for a, b in AIR[u_[0]][u_[1]] if a == u_[2]), uz_ + HEAD)
+                            hr_u = max(0.0, float(top_u) - (uz_ + HEAD))
+                            if allow_open_pit and 0 <= ci_t < NX and 0 <= cj_t < NY:
+                                best_ent = None
+                                for alo_, ahi_ in AIR[ci_t][cj_t]:
+                                    if ahi_ - alo_ < HEAD:
+                                        continue
+                                    lo_f = max(float(alo_), float(tz0) - HEAD + 1.0)
+                                    hi_f = min(float(ahi_) - HEAD, float(tz1) - 1.0, uz_)
+                                    if lo_f <= hi_f + 1e-6 and (best_ent is None or hi_f > best_ent):
+                                        best_ent = hi_f
+                                if best_ent is not None:
+                                    z_ent = best_ent
+                            dz_pit = z_ent - uz_
+                            pit_lim = _sp_max_gap(sp_gravity, base_gap=128.0, dz=dz_pit, h_ceil=hr_u)
 
-                        def _pit_arc_ok(walk_only=False):
-                            if dist_h < 1e-6:
-                                if not _clear_band(u_[0], u_[1], z_ent + 1e-6, uz_ + HEAD - 1e-6):
-                                    return False
-                                if closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (ux_, uy_, z_ent + 28.0), b0, b1) for b0, b1 in closed_raw):
-                                    return False
-                                if hurt_boxes and any(_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, z_ent), b0, b1) for b0, b1 in hurt_boxes):
-                                    return False
-                                return True
-                            d_edge = min(float(C) * 0.5, dist_h) if walk_only else 0.0
-                            rem_h = dist_h - d_edge
-                            nseg_p = max(4, int(math.ceil(dist_h / (C * 0.5))))
-                            qx0_, qy0_, qz0_, qf0_ = ux_, uy_, uz_ + 28.0, uz_
-                            for seg_ in range(1, nseg_p + 1):
-                                u_s = seg_ / nseg_p
-                                d_s = dist_h * u_s
-                                qx1_ = ux_ + (tx_ - ux_) * u_s
-                                qy1_ = uy_ + (ty_ - uy_) * u_s
-                                if seg_ == nseg_p:
-                                    zf1_ = z_ent
-                                elif walk_only:
-                                    if d_s <= d_edge + 1e-6 or rem_h <= 1e-6:
-                                        zf1_ = uz_
+                            def _pit_arc_ok(walk_only=False):
+                                if dist_h < 1e-6:
+                                    if not _clear_band(u_[0], u_[1], z_ent + 1e-6, uz_ + HEAD - 1e-6):
+                                        return False
+                                    if closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (ux_, uy_, z_ent + 28.0), b0, b1) for b0, b1 in closed_raw):
+                                        return False
+                                    if hurt_boxes and any(_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, z_ent), b0, b1) for b0, b1 in hurt_boxes):
+                                        return False
+                                    return True
+                                d_edge = min(float(C) * 0.5, dist_h) if walk_only else 0.0
+                                rem_h = dist_h - d_edge
+                                nseg_p = max(4, int(math.ceil(dist_h / (C * 0.5))))
+                                qx0_, qy0_, qz0_, qf0_ = ux_, uy_, uz_ + 28.0, uz_
+                                for seg_ in range(1, nseg_p + 1):
+                                    u_s = seg_ / nseg_p
+                                    d_s = dist_h * u_s
+                                    qx1_ = ux_ + (tx_ - ux_) * u_s
+                                    qy1_ = uy_ + (ty_ - uy_) * u_s
+                                    if seg_ == nseg_p:
+                                        zf1_ = z_ent
+                                    elif walk_only:
+                                        if d_s <= d_edge + 1e-6 or rem_h <= 1e-6:
+                                            zf1_ = uz_
+                                        else:
+                                            u_d = (d_s - d_edge) / rem_h
+                                            zf1_ = uz_ + dz_pit * u_d * u_d
                                     else:
-                                        u_d = (d_s - d_edge) / rem_h
-                                        zf1_ = uz_ + dz_pit * u_d * u_d
-                                else:
-                                    zf1_ = _jump_arc_z(uz_, z_ent, u_s, g=sp_gravity, h_ceil=hr_u)
-                                ci_ = int((qx1_ - XMIN) // C)
-                                cj_ = int((qy1_ - YMIN) // C)
-                                if not _clear_band(ci_, cj_, zf1_ + 1e-6, zf1_ + HEAD - 1e-6):
-                                    return False
-                                qz1_ = zf1_ + 28.0
-                                if closed_raw and any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw):
-                                    return False
-                                if hurt_boxes and any(_seg_aabb_intersects((qx0_, qy0_, qf0_), (qx1_, qy1_, zf1_), b0, b1) for b0, b1 in hurt_boxes):
-                                    return False
-                                qx0_, qy0_, qz0_, qf0_ = qx1_, qy1_, qz1_, zf1_
-                            return True
+                                        zf1_ = _jump_arc_z(uz_, z_ent, u_s, g=sp_gravity, h_ceil=hr_u)
+                                    ci_ = int((qx1_ - XMIN) // C)
+                                    cj_ = int((qy1_ - YMIN) // C)
+                                    if not _clear_band(ci_, cj_, zf1_ + 1e-6, zf1_ + HEAD - 1e-6):
+                                        return False
+                                    qz1_ = zf1_ + 28.0
+                                    if closed_raw and any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw):
+                                        return False
+                                    if hurt_boxes and any(_seg_aabb_intersects((qx0_, qy0_, qf0_), (qx1_, qy1_, zf1_), b0, b1) for b0, b1 in hurt_boxes):
+                                        return False
+                                    qx0_, qy0_, qz0_, qf0_ = qx1_, qy1_, qz1_, zf1_
+                                return True
 
-                        arc_hit = (dist_h <= pit_lim and _pit_arc_ok(walk_only=False))
-                        if not arc_hit and dz_pit < -1e-6:
-                            t_fall = math.sqrt(2.0 * (-dz_pit) / sp_gravity)
-                            walk_lim = min(1024.0, 128.0 * (t_fall / (2.0 * JUMP_SPEED / DEFAULT_SP_GRAVITY)))
-                            if dist_h <= walk_lim and _pit_arc_ok(walk_only=True):
-                                arc_hit = True
-                        if arc_hit:
-                            hits.add(u_)
+                            arc_hit = (dist_eff <= pit_lim and _pit_arc_ok(walk_only=False))
+                            if not arc_hit and dz_pit < -1e-6:
+                                t_fall = math.sqrt(2.0 * (-dz_pit) / sp_gravity)
+                                walk_lim = min(1024.0, 128.0 * (t_fall / (2.0 * JUMP_SPEED / DEFAULT_SP_GRAVITY)))
+                                if dist_eff <= walk_lim and _pit_arc_ok(walk_only=True):
+                                    arc_hit = True
+                            if arc_hit:
+                                hits.add(u_)
+                                if v_land is not None and runoff_pairs_out is not None:
+                                    runoff_pairs_out.append((u_, v_land))
+                                if allow_open_pit or runoff_pairs_out is None or runoff_live_nodes is not None:
+                                    break
             # Riding an active func_plat vertically through a mid-shaft trigger (even if a closed
             # door flush with the top of the shaft currently blocks stepping off onto dst_cells).
             for psrc, pmr, pz_low, pz_top in plat_rides:
@@ -3907,6 +4004,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             active_lift_adj = {}
             reached_door_phases = set()
             barred_phases = set()  # door floors removed before the player can reach them
+            barred_runoff_trigs = set()  # non-exit triggers whose run-off-only landings cannot reach the exit
+            runoff_only_trigs = {}  # tidx -> set of run-off landing nodes (only when fired solely via run-off)
             cut_floors = {}  # door phase -> nodes usable before a killtarget trigger touched on the door removes it
             cut_jumps = {}  # pre-trigger node -> {solid/surviving landing nodes} jumped to when the bridge vanishes
 
@@ -3916,7 +4015,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 for st_ in (unlocked_keys, fired_targets, killed_targets, imm_fired_targets, imm_killed_targets,
                             target_sources, target_reusable, open_doors,
                             activated_doors, player_activated_buttons, player_activated_triggers, reached_door_phases,
-                            kill_prune_sig, fire_prune_sig, *collected_keys.values(), *open_key_groups.values()):
+                            kill_prune_sig, fire_prune_sig, runoff_only_trigs,
+                            *collected_keys.values(), *open_key_groups.values()):
                     st_.clear()
 
             neigh_cur = _sp_neigh_fn([], fired_targets, a_plats, active_door_nodes, active_lift_adj, cut_jumps,
@@ -3924,7 +4024,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
             active_hurt_boxes = []
             blocked_tele_tidxs = set()
             blocked_tele_pairs = set()
-            for _iter in range(64 + 64 * len(a_doors)):
+            for _iter in range(64 + 64 * (len(a_doors) + len(a_btrigs))):
                 closed_boxes = []
                 closed_raw = []
                 # Active lethal trigger_hurt volumes block player movement/drops (like lava/slime),
@@ -4182,19 +4282,42 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                 for tidx, tcls, trr, tz0, tz1, ttname, ttgt, tktgt, notouch, thealth, reusable, _tsf, tcells, _tlab in a_btrigs:
                     remote_t = bool(ttname and ttname in fired_targets)
                     fired_t = remote_t
+                    via_runoff_only = False
+                    runoff_lands_t = None
                     if not fired_t and not notouch:
                         if tcells & reach_cur.keys():
                             fired_t = True
                         elif active_drops and any(_drop_hits_box(ds_, float(trr[0]), float(trr[1]), tz0, float(trr[2]), float(trr[3]), tz1) for ds_ in active_drops):
                             fired_t = True
-                        elif reach_cur and _trigger_fall_nodes(trr, tz0, tz1, reach_cur, neigh_cur, closed_raw=closed_raw, plat_rides=active_plat_rides, hurt_boxes=active_hurt_boxes):
-                            fired_t = True
-                        elif thealth > 0 and reach_cur:
-                            fired_t = _los_from_reach(
-                                reach_cur, 0.5 * (trr[0] + trr[2]), 0.5 * (trr[1] + trr[3]), 0.5 * (tz0 + tz1),
-                                closed_raw=closed_raw,
+                        elif reach_cur:
+                            rpairs_t = []
+                            fhits_t = _trigger_fall_nodes(
+                                trr, tz0, tz1, reach_cur, neigh_cur,
+                                closed_raw=closed_raw, plat_rides=active_plat_rides,
+                                hurt_boxes=active_hurt_boxes,
+                                allow_runoff_land=(tidx not in barred_runoff_trigs),
+                                runoff_pairs_out=rpairs_t,
                             )
+                            if fhits_t:
+                                fired_t = True
+                                runoff_u_t = {u_ for u_, _v in rpairs_t}
+                                if not (fhits_t - runoff_u_t):
+                                    if not (thealth > 0 and _los_from_reach(
+                                        reach_cur, 0.5 * (trr[0] + trr[2]), 0.5 * (trr[1] + trr[3]), 0.5 * (tz0 + tz1),
+                                        closed_raw=closed_raw,
+                                    )):
+                                        via_runoff_only = True
+                                        runoff_lands_t = {v_ for _u, v_ in rpairs_t}
+                            elif thealth > 0:
+                                fired_t = _los_from_reach(
+                                    reach_cur, 0.5 * (trr[0] + trr[2]), 0.5 * (trr[1] + trr[3]), 0.5 * (tz0 + tz1),
+                                    closed_raw=closed_raw,
+                                )
                     if fired_t:
+                        # Sticky for this pass: a later non-run-off activation may only exist because of
+                        # what this trigger itself unlocked (self/relay targetname, path behind its gate).
+                        if via_runoff_only and f'trig_{tidx}' not in ignore_sources:
+                            runoff_only_trigs.setdefault(tidx, set()).update(runoff_lands_t)
                         if not remote_t and not notouch and (ttgt or tktgt):
                             player_activated_triggers.add(tidx)
                         t_del = btrig_delay.get(tidx, 0.0)
@@ -4444,6 +4567,48 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                     _restart_without(gone_)
                     reach_cur = {}
                     continue
+                if a_exits and runoff_only_trigs:
+                    chk_plat_rides = [
+                        (psrc, *plat_ride_geo[pidx])
+                        for pidx, ptname, _psf, psrc, _pdst, _plab in a_plats
+                        if (not ptname or ptname in fired_targets) and psrc and pidx in plat_ride_geo
+                    ]
+                    chk_exits = set()
+                    for _tidx, _trr, _tz0, _tz1, _tsf, tcells, _tlab in a_exits:
+                        hit_ex = tcells & reach_cur.keys()
+                        if not hit_ex and eff_drops and sim_start is not None and any(_drop_hits_box(ds_, float(_trr[0]), float(_trr[1]), _tz0, float(_trr[2]), float(_trr[3]), _tz1) for ds_ in eff_drops):
+                            hit_ex = {sim_start}
+                        if not hit_ex and a_teles:
+                            for tidx_x, tn_t, sc_set, _edst, etdrops in a_teles:
+                                if (tidx_x not in blocked_tele_tidxs and etdrops
+                                        and (not tn_t or tn_t in fired_targets) and any(_drop_hits_box(ds_, float(_trr[0]), float(_trr[1]), _tz0, float(_trr[2]), float(_trr[3]), _tz1) for ds_ in etdrops)):
+                                    hit_ex = hit_ex | (sc_set & reach_cur.keys())
+                        if not hit_ex and reach_cur:
+                            hit_ex = _trigger_fall_nodes(_trr, _tz0, _tz1, reach_cur, neigh_cur, closed_raw=closed_raw, plat_rides=chk_plat_rides, allow_open_pit=True, hurt_boxes=active_hurt_boxes)
+                        chk_exits.update(hit_ex)
+                    if chk_exits:
+                        radj_chk = {}
+                        for n_ in reach_cur:
+                            for m_ in neigh_cur(n_, sp_step):
+                                if m_ in reach_cur:
+                                    radj_chk.setdefault(m_, []).append(n_)
+                        live_chk = set(chk_exits)
+                        dq_lc = deque(live_chk)
+                        while dq_lc:
+                            u_ = dq_lc.popleft()
+                            for prev_ in radj_chk.get(u_, ()):
+                                if prev_ not in live_chk:
+                                    live_chk.add(prev_)
+                                    dq_lc.append(prev_)
+                        bad_runoff = {tidx_ for tidx_, lset_ in runoff_only_trigs.items() if not (lset_ & live_chk)}
+                        if bad_runoff:
+                            barred_runoff_trigs.update(bad_runoff)
+                            barred_phases.clear()
+                            cut_floors.clear()
+                            cut_jumps.clear()
+                            _restart_without(())
+                            reach_cur = {}
+                            continue
                 break
 
             exit_reached = set()
@@ -5265,32 +5430,43 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 hit_t = True
                             elif active_drops_scc and any(_drop_hits_box(ds_, float(trr[0]), float(trr[1]), tz0, float(trr[2]), float(trr[3]), tz1) for ds_ in active_drops_scc):
                                 hit_t = True
-                            elif scc and _trigger_fall_nodes(trr, tz0, tz1, scc, neigh_w, closed_raw=closed_raw, plat_rides=active_plat_rides, hurt_boxes=active_hurt_boxes):
-                                # Only absorb fall-trigger eagerly when a jump-up or bidirectional edge within SCC hits it
-                                pmn_t = (float(trr[0]) - 16.0, float(trr[1]) - 16.0, float(tz0) - HEAD)
-                                pmx_t = (float(trr[2]) + 16.0, float(trr[3]) + 16.0, float(tz1))
-                                for u_ in scc:
-                                    ux_, uy_, uz_ = _pt(u_)
-                                    if pmn_t[0] <= ux_ <= pmx_t[0] and pmn_t[1] <= uy_ <= pmx_t[1] and (tz0 - HEAD - sp_jump_h) <= uz_ < tz1:
-                                        hit_t = True
-                                        break
-                                    for v_ in fwd_nontele.get(u_, ()):
-                                        if v_ not in scc:
-                                            continue
-                                        vx_, vy_, vz_ = _pt(v_)
-                                        if ((vz_ <= uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmn_t, pmx_t)
-                                                             or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmn_t, pmx_t)))
-                                                or (vz_ > uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, vz_), pmn_t, pmx_t)
-                                                                   or _seg_aabb_intersects((ux_, uy_, vz_), (vx_, vy_, vz_), pmn_t, pmx_t)))):
+                            elif scc:
+                                rpairs_s = []
+                                fhits_s = _trigger_fall_nodes(
+                                    trr, tz0, tz1, scc, neigh_w,
+                                    closed_raw=closed_raw, plat_rides=active_plat_rides,
+                                    hurt_boxes=active_hurt_boxes,
+                                    allow_runoff_land=True, runoff_live_nodes=scc,
+                                    runoff_pairs_out=rpairs_s,
+                                )
+                                if rpairs_s:
+                                    hit_t = True
+                                elif fhits_s:
+                                    # Only absorb fall-trigger eagerly when a jump-up or bidirectional edge within SCC hits it
+                                    pmn_t = (float(trr[0]) - 16.0, float(trr[1]) - 16.0, float(tz0) - HEAD)
+                                    pmx_t = (float(trr[2]) + 16.0, float(trr[3]) + 16.0, float(tz1))
+                                    for u_ in scc:
+                                        ux_, uy_, uz_ = _pt(u_)
+                                        if pmn_t[0] <= ux_ <= pmx_t[0] and pmn_t[1] <= uy_ <= pmx_t[1] and (tz0 - HEAD - sp_jump_h) <= uz_ < tz1:
                                             hit_t = True
                                             break
-                                    if hit_t:
-                                        break
-                            elif thealth > 0 and scc:
-                                hit_t = _los_from_reach(
-                                    scc, 0.5 * (trr[0] + trr[2]), 0.5 * (trr[1] + trr[3]), 0.5 * (tz0 + tz1),
-                                    closed_raw=closed_raw,
-                                )
+                                        for v_ in fwd_nontele.get(u_, ()):
+                                            if v_ not in scc:
+                                                continue
+                                            vx_, vy_, vz_ = _pt(v_)
+                                            if ((vz_ <= uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmn_t, pmx_t)
+                                                                 or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmn_t, pmx_t)))
+                                                    or (vz_ > uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, vz_), pmn_t, pmx_t)
+                                                                       or _seg_aabb_intersects((ux_, uy_, vz_), (vx_, vy_, vz_), pmn_t, pmx_t)))):
+                                                hit_t = True
+                                                break
+                                        if hit_t:
+                                            break
+                        if not hit_t and not notouch and thealth > 0 and scc:
+                            hit_t = _los_from_reach(
+                                scc, 0.5 * (trr[0] + trr[2]), 0.5 * (trr[1] + trr[3]), 0.5 * (tz0 + tz1),
+                                closed_raw=closed_raw,
+                            )
                         if hit_t:
                             if _apply_emit(f'trig_{tidx}', ttgt, tktgt, reusable, fired, killed, csources, creusable, allow_destr=False):
                                 progressed = True
@@ -5681,14 +5857,20 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 for pidx, ptname, _psf, psrc, _pdst, _plab in a_plats
                                 if (not ptname or ptname in st['fired']) and psrc and pidx in plat_ride_geo
                             ]
+                            rpairs_d = []
                             f_hits = _trigger_fall_nodes(
                                 trr_, tz0_, tz1_, r_fwd, st['neigh'], closed_raw=st['closed_raw'],
                                 plat_rides=plat_rides_s, hurt_boxes=st['active_hurt_boxes'],
+                                allow_runoff_land=True, runoff_pairs_out=rpairs_d,
                             )
                             if f_hits:
                                 hit_by_touch = True
-                                cands.extend(sorted(f_hits))
-                                board_s = f_hits
+                                runoff_u_d = {u_ for u_, _v in rpairs_d}
+                                direct_d = f_hits - runoff_u_d
+                                # Run-off activations leave the player on the landing floor, not the ledge.
+                                land_d = sorted(direct_d) + sorted({v_ for _u, v_ in rpairs_d})
+                                cands.extend(land_d)
+                                board_s = land_d
                         elif thealth_ > 0:
                             tx_, ty_, tz_ = 0.5 * (trr_[0] + trr_[2]), 0.5 * (trr_[1] + trr_[3]), 0.5 * (tz0_ + tz1_)
                             cands.extend(_los_nodes(r_fwd, tx_, ty_, tz_, closed_raw=st['closed_raw']))
@@ -5897,7 +6079,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                             if thealth > 0:
                                 interesting.update(_los_nodes(downstream, 0.5 * (trr[0] + trr[2]), 0.5 * (trr[1] + trr[3]), 0.5 * (tz0 + tz1), closed_raw=st['closed_raw']))
                             else:
-                                interesting.update(_trigger_fall_nodes(trr, tz0, tz1, downstream, st['neigh'], closed_raw=st['closed_raw'], hurt_boxes=st['active_hurt_boxes']))
+                                interesting.update(_trigger_fall_nodes(
+                                    trr, tz0, tz1, downstream, st['neigh'],
+                                    closed_raw=st['closed_raw'], hurt_boxes=st['active_hurt_boxes'],
+                                    allow_runoff_land=True,
+                                ))
                     for dr_ in a_doors:
                         midx, mcls, mr, mz0, mz1, _kr, _mtn, mhealth, _so, yes_shoot, _msf, mtgt, mktgt, _ml = dr_
                         gid = door_gid_by_midx[midx]
@@ -5955,6 +6141,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                     and (not tn_t or tn_t in st['fired'])
                                     and any(_drop_hits_box(ds_, float(trr[0]), float(trr[1]), tz0, float(trr[2]), float(trr[3]), tz1) for ds_ in etdrops)):
                                 land_vs.append(edst_x)
+                        rpairs_m = []
+                        _trigger_fall_nodes(
+                            trr, tz0, tz1, r_fwd, st['neigh'], closed_raw=st['closed_raw'],
+                            hurt_boxes=st['active_hurt_boxes'], allow_runoff_land=True,
+                            runoff_pairs_out=rpairs_m,
+                        )
+                        for _u_m, v_m in rpairs_m:
+                            if v_m not in scc:
+                                land_vs.append(v_m)
                         if land_vs:
                             nf = set(st['fired'])
                             nk = set(st['killed'])
@@ -6527,6 +6722,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 if (not p_[1] or p_[1] in sim_not['fired_targets']) and p_[3] and p_[0] in plat_ride_geo
                             ],
                             hurt_boxes=sim_not['active_hurt_boxes'],
+                            allow_runoff_land=True,
+                            runoff_live_nodes=live_full,
                         )
                     _check_drop_bypass(
                         sim_not, trig_cells, tlabel,
