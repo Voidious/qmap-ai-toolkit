@@ -162,9 +162,12 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    from a previous map. The human picks. **Draw each one in section (side-on) as well as in plan**:
    where the levels are, what looks down on what, which routes climb. A plan alone hides exactly
    the thing our maps were short of (section 3, *Design for height*).
-3. **Layout blockout** with the blockout textures. Deliver `.bsp`, `.map`, `.wad`, a top-down
-   **plan image**, **sections** and an **iso cutaway** (`section.py`, `iso.py`), **preview
-   renders**, a README. The human runs around in game and reports.
+3. **Layout blockout** with the blockout textures. Deliver `.bsp`, `.map`, `.wad` (for Quake 2
+   builds, deliver `textures/<texset>/*.png` instead of a `.wad` — copy `<name>.bsp` to
+   `baseq2/maps/` and `textures/<texset>/*.png` to `baseq2/textures/<texset>/`; `.wal_json` is
+   compile-time only), a top-down **plan image**, **sections** and an **iso cutaway**
+   (`section.py`, `iso.py`), **preview renders**, a README. The human runs around in game and
+   reports.
 4. **Layout fix rounds** — structural changes only. Re-run every check and read the height
    profile (`build.sh` prints it) each build. **Settle the layout before the visual pass**: signs,
    inlays, bands and lamps are anchored to the geometry, so a structural change after the visual

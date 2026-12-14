@@ -126,6 +126,11 @@ python3 plan.py mymap_b1.json plan.png "Q2 template demo"
 python3 views.py mymap_b1.bsp views.png --strict-cameras
 ```
 
+To install/playtest a Q2 build in Q2PRO or Yamagi Quake II, copy `mymap_b1.bsp` to
+`baseq2/maps/` and `textures/bktex/*.png` to `baseq2/textures/bktex/` (or
+`textures/<texset>/*.png` to `baseq2/textures/<texset>/`) — Q2 BSPs do not embed textures like Q1
+WADs, and `.wal_json` sidecars are compile-time only (not needed at runtime).
+
 Clean up the generated files under `template/` (`gen_map.py`, `textures/`, `*.map`, `*.bsp`,
 `*.json`, `*.log`, `*.prt`, `*.pts`, `*.png`) and `template/q2smoke/maps/` (`smoke.bsp`,
 `smoke.prt`, `smoke.pts`, `smoke.texinfo.json`, `smoke.content.json`, `*.log`) afterwards.

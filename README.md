@@ -330,6 +330,8 @@ python3 views.py mymap_b1.bsp views.png --strict-cameras
 GAME=q2 bash build.sh q2smoke/maps/smoke.map
 ```
 
+To playtest in Q2PRO or Yamagi Quake II, copy `mymap_b1.bsp` to `baseq2/maps/` and `textures/bktex/*.png` to `baseq2/textures/bktex/` (or `textures/<texset>/*.png` to `baseq2/textures/<texset>/`) — unlike Quake 1 WADs, Quake 2 BSPs load textures from disk (`.wal_json` sidecars are compile-time only and are not needed at runtime).
+
 See [`GUIDE.md` Section 1](GUIDE.md#1-whats-in-the-box) and [Section 13](GUIDE.md#13-example-notes) for the commands to rebuild each finished map in `examples/` byte-for-byte.
 
 ---
