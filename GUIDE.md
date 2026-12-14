@@ -22,29 +22,34 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 
 ```
 template/               START HERE for a new map
-  _core.py              settings (name, mode, worldtype, route format, symmetry, wall grammar, bounds, light scale), the grid,
+  _core.py              settings (name, mode, worldtype, route format, symmetry, wall grammar, Q2 texset/sky, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
                         aligned slipgates/lifts/doors, reset_zone/race_route, SP/episode spawns/monsters/
-                        keys/sigils/gates/secret_door/button/triggers, off-grid inlays, team halves), texture mapping
+                        keys/sigils/gates/secret_door/button/triggers, off-grid inlays, team halves), Q1/Q2 texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
-  _itemh.py, _items.py  item helper / your items
+  _itemh.py, _items.py  item helper / your items (supports Q1 and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
-                        ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes, runtime movers
+                        ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes (and GAME=q2 Valve 220 /
+                        MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns & centered items), runtime movers
                         (incl. func_door_secret, func_episodegate, func_bossgate), SP/episode entities & wiring
                         warnings, KTX race_route_start/marker chains, off-grid inlays, and 16-unit floor minlight skins
-  texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat)
-  build.sh              generator -> qbsp (BSP2=1 for -bsp2) -> vis -> light -> check.py -> vprofile.py (--mode race|sp)
-  plan.py, views.py     top-down plan image (with race route & SP overlays/legend); preview renders with brightness/contrast/shadow readouts
+  texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat; --game q2 for PNG + .wal_json)
+  build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--mode race|sp)
+  q2smoke/              standalone zero-asset one-room Quake 2 smoke harness (maps/smoke.map, PNG + .wal_json, gen_textures.py)
+  plan.py, views.py     top-down plan image (with race route, SP & Q2 liquid/item overlays/legend); preview renders with brightness/contrast/shadow readouts (ezQuake & --preset q2pro)
 qmap/                   shared tools - reuse or extend as needed
-  check.py              reachability (walk / jump / swim / teleport / push, 32u hull steps),
-                        liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures),
-                        one-way traps, blind pockets (with secret-alcove exemptions), floating structural solids,
+  games.py              stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats & QW/Q2 item tables
+  bsp.py                shared binary BSP reader for Q1 (BSP29, BSP2, BSP2-RMQ) and Q2 (IBSP:38, QBSP:38) with Numba-ready collision arrays
+  trace.py              Numba @njit collision tracer (BSPTracer, box_trace, point_contents, scan_floors) for Q2 brush planes and Q1 clipnodes/hull-0
+  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, Q2 56u jump & 66u headroom),
+                        liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures / Q2 .wal_json contents),
+                        Q1 & Q2 items/spawns/misc_teleporter, one-way traps, blind pockets (with secret-alcove exemptions), floating structural solids,
                         spawn sightlines, item placement, perches, stair walkability & diagonal-ramp continuity,
                         16-unit slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
                         runway/ledge clearances, ZONE_FLOOR & wiring warnings, hull-1/hull-2 monster clearance,
-                        --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
-                        reset-teleporter validation & QuakeWorld +/-4096 notes), and --mode sp [--gravity 800]
+                        and Q1-only --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
+                        reset-teleporter validation & QuakeWorld +/-4096 notes) & --mode sp [--gravity 800]
                         (directed player_start->trigger_changelevel progression, gravity-scaled jumps/gaps &
                         elevated spawn/teleporter drops, trigger_hurt hazards, lock-and-key/target-targetname/
                         counter/per-skill/pre-key-drop & mid-air run-off softlock validation, bounded multi-key &
@@ -55,24 +60,25 @@ qmap/                   shared tools - reuse or extend as needed
   routes.py             walking routes and times between flags (or any two points), per run
   sightlines.py         longest straight sightline per floor level
   contact.py            Clan Arena pacing proxy (compare against a map the group likes)
-  collide_cmp.py        audit visual-pass collision diffs (player + hull-0 voxel compare) and
+  collide_cmp.py        audit Q1 visual-pass collision diffs (player + hull-0 voxel compare) and
                         report excluded runtime movers, triggers, monsters, keys & teleport wiring
-  texcheck.py, TEXCHECK.md   texture course/seam/portal alignment, WAD/content/sky hazards,
+  texcheck.py, TEXCHECK.md   Q1 texture course/seam/portal alignment, WAD/content/sky hazards,
                         and compiled standable-floor lightmap lint
-  render.py, view_sheet.py, RENDERING.md   BSP previews with RGB lightmaps, ezQuake calibration,
-                        contrast/floor-shadow diagnostics, camera checks, and before/after sheets
-  texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers, palette quantising
+  render.py, view_sheet.py, RENDERING.md   BSP29/BSP2/BSP2rmq (.lit) & Q2 BSP38 (in-BSP RGB + PNG) previews with
+                        ezQuake & --preset q2pro calibration, contrast/floor-shadow diagnostics, camera checks & before/after sheets
+  q2tex.py              Quake 2 unquantized 24-bit RGB PNG + .wal_json sidecar writer, surface-role presets & animation chains
+  texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers (--game q1 palette-quantised; --game q2 24-bit PNG + .wal_json)
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
-  episode.py            multi-map SP episode scaffolding (init), trigger_changelevel chain & start.bsp
+  episode.py            multi-map Q1 SP episode scaffolding (init), trigger_changelevel chain & start.bsp
                         hub validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
-  vprofile.py           compiled BSP29/BSP2/BSP2rmq player-hull check (--check: connectivity, traps, narrow
-                        passages, blind pockets, item solid/slab-drop clearance, hull-1/hull-2 monster clearance,
+  vprofile.py           compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38 via trace.py) player-hull check (--check: connectivity, traps, narrow
+                        passages, blind pockets, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
                         plus JSON-backed push-pad landing, blocked-stair & diag_ramp continuity checks),
-                        --mode race directed course & reset-teleporter checks, --mode sp [--gravity 800] directed
+                        Q1-only --mode race directed course & reset-teleporter checks & --mode sp [--gravity 800] directed
                         progression/gravity-scaled jumps & drops/trigger_hurt/lock-and-key/counter/targeted-plat/
-                        per-skill/run-off/order-timing/wiring checks, func_plat lifts & water
-                        swim edges, opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets)
+                        per-skill/run-off/order-timing/wiring checks, water swim edges, Q1 func_plat lifts & opt-in --rj
+                        routing & high-ground counterability, verticality & travel-distance profile (--targets; pending Q2 benchmark notice on BSP38)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
   duelprofile.py, DUELPROFILE.md   compiled BSP29 duel spawn vulnerability (1,000u sound/LOS & RA/MH
@@ -103,14 +109,16 @@ demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py),
                         topology traffic (traffic.py), and reference CA / CTF scripts
 tests/                  checked-in unit & regression tests + parallel runner (run_parallel.py;
                         primitives, mechanics, rj/plat, render, texcheck, duel/combat/traffic/ctf/vprofile,
-                        race, sp, episode, collide_cmp, check, versioning)
+                        race, sp, episode, collide_cmp, check, games, bsp, trace, q2_build/q2tex/q2_writer_check/vprofile_q2, versioning)
 VERSION                 canonical SemVer version file
 LICENSE                 MIT License (covers the repository, except qmap/quake_palette.lmp)
 ```
 
-Requirements: Python 3 with numpy, pillow, scipy, matplotlib, numba; **ericw-tools** (qbsp, vis, light)
-built from source; a QuakeWorld client (`ezQuake`) for multiplayer/race maps, or a vanilla Quake 1
-single-player engine (`Ironwail`, `QuakeSpasm`, or `vkQuake`) for SP maps.
+Requirements: Python 3 with numpy, pillow, scipy, matplotlib, numba; **ericw-tools** (qbsp, vis, light;
+2.0 for Quake 2 `-q2bsp`) built from source; a QuakeWorld client (`ezQuake`) for Q1 multiplayer/race
+maps, a vanilla Quake 1 single-player engine (`Ironwail`, `QuakeSpasm`, or `vkQuake`) for Q1 SP maps,
+or `Q2PRO` / `Yamagi Quake II` for Quake 2 Milestone 1 builds (full Q2 design chapter and benchmarks
+are targeted for `5.0.0`).
 
 Verify the Python checks and test suite first (no `qbsp` required):
 

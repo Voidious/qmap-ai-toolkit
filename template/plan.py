@@ -17,7 +17,8 @@ from matplotlib.colors import BoundaryNorm, ListedColormap  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
-d = json.load(open(sys.argv[1]))
+with open(sys.argv[1]) as _fh:
+    d = json.load(_fh)
 out, title = sys.argv[2], sys.argv[3]
 SPLIT = int(sys.argv[4]) if len(sys.argv) > 4 else 120
 C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
@@ -159,13 +160,18 @@ for k, (ax, grid, name) in enumerate(panels):
         if (mz >= SPLIT) == upper or not two:
             mk = '^' if mon.get('hull', 1) >= 2 else 'v'
             ax.plot(mx, my, mk, ms=8 if mon.get('hull', 1) >= 2 else 6, mfc='#ff7a00', mec='black', mew=0.8, zorder=8)
+    Q2_POWERUPS = frozenset({
+        'item_quad', 'item_invulnerability', 'item_enviro', 'item_breather',
+        'item_silencer', 'item_power_screen', 'item_power_shield',
+    })
     labeled = []
     for cls, x, y, z, flags, lab in d['items']:
         if (z >= SPLIT) != upper:
             continue
-        kind = ('k' if cls.startswith(('item_key', 'item_sigil')) else 'q' if 'artifact' in cls
+        kind = ('k' if cls.startswith(('item_key', 'item_sigil'))
+                else 'q' if ('artifact' in cls or cls in Q2_POWERUPS)
                 else 'w' if cls.startswith('weapon') else 'a' if ('armor' in cls or 'flag' in cls)
-                else 'h' if (cls == 'item_health' and flags & 2) else 'm')
+                else 'h' if (cls == 'item_health_mega' or (cls == 'item_health' and flags & 2)) else 'm')
         c, mk = STY[kind]
         ax.plot(x, y, mk, ms=9 if kind != 'm' else 7, mfc=c, mec='black', mew=0.8, zorder=8)
         if kind != 'm' or lab != 'h':
@@ -209,9 +215,10 @@ for k, (ax, grid, name) in enumerate(panels):
 cnt = {h: int(np.sum(low == h) + np.sum(up == h)) for h in heights}
 main = sorted(h for h in heights if cnt[h] >= 0.03 * sum(cnt.values()))[:10]
 legend = [Patch(color=cmap(idx[h]), label=f'floor {h}') for h in main]
-is_sp = (d.get('mode') == 'sp' or d.get('player_start') is not None
+is_sp = (d.get('game') != 'q2' and (
+         d.get('mode') == 'sp' or d.get('player_start') is not None
          or d.get('player_start2') is not None
-         or bool(d.get('monsters')) or bool(d.get('coop_spawns')))
+         or bool(d.get('monsters')) or bool(d.get('coop_spawns'))))
 def _mk(color, marker, label, ms=7):
     return Line2D([], [], marker=marker, ls='None', mfc=color, mec='black', mew=0.8, ms=ms, label=label)
 

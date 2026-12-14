@@ -13,6 +13,7 @@
 - runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure and gate backing walls, and teleporter landings, exit runways and ledge-drop margins
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
 - single-player mode (`--mode sp [--gravity 800]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, bounded multi-key & one-way bridge order/timing search, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance checks
+- Quake 2 mode (`--game q2`, or auto-detected from generator JSON `game='q2'`): Q2 physics (`games.Q2.jump_height` 56u, 66u spawn/teleporter headroom for Q2's `+10u` placement offset), Q2 items/labels (`RL`, `RG`, `BA`, `CA`, `MH`, `QUAD`; no `LG`; rejects `weapon_blaster`, Q1-only items, and non-zero `spawnflags`), Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), `misc_teleporter` reachability/traps/exit checks, and `.wal_json`-backed liquid contents (`--mode race` and `--mode sp` are Quake 1 only)
 """
 import heapq
 import itertools
@@ -1584,6 +1585,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
     gname, gspec = resolve_game(d, game=game)
     is_q2 = (gname == 'q2')
+    if mode == 'race' and is_q2:
+        raise NotImplementedError(
+            'Race mode (--mode race) is not supported for Quake 2 '
+            '(QuakeWorld KTX /race only).'
+        )
     if mode == 'sp' and is_q2:
         raise NotImplementedError(
             'Single-player mode (--mode sp) is not supported for Quake 2 '

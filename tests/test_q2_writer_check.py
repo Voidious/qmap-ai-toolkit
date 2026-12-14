@@ -7,6 +7,7 @@ Run from the repository root:
     python3 -m unittest tests/test_q2_writer_check.py -v
 """
 import dataclasses
+import importlib.util
 import io
 import json
 import os
@@ -1232,6 +1233,100 @@ spawn(128, -128, 0, 180, 's2', sym=False)
             self.assertIn('--mode sp', proc.stderr)
             self.assertIn('Quake 2', proc.stderr)
             self.assertNotIn('Traceback', proc.stderr)
+
+    def test_q2_race_mode_refused_with_clear_message(self):
+        d = {
+            'game': 'q2',
+            'C': 16, 'XMIN': -128, 'YMIN': -128, 'NX': 16, 'NY': 16, 'BOT': -64, 'TOP': 256,
+            'cols': [[[[(-64), 0, None], [192, 256, None]] for _ in range(16)] for _ in range(16)],
+            'theme': [['room'] * 16 for _ in range(16)], 'feet': [], 'stairs': [],
+            'spawns': [(0, 0, 0, 0, 's1')], 'player_starts': [(0, 0, 0, 0)],
+            'team_spawns': [], 'perches': [], 'items': [], 'lights': [], 'labels': [],
+            'teleports': [], 'liquids': [], 'decals': [], 'ramps': [], 'prisms': [],
+            'movers': [], 'tele_fixtures': [], 'pushes': [],
+        }
+        with self.assertRaises(NotImplementedError) as ctx:
+            check.check_map(d, quiet=True, mode='race')
+        self.assertIn('--mode race', str(ctx.exception))
+        self.assertIn('Quake 2', str(ctx.exception))
+
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'q2_race.json'
+            jpath.write_text(json.dumps(d), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'check.py'), str(jpath), '--mode', 'race'],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 2, msg=f'stdout={proc.stdout!r}\nstderr={proc.stderr!r}')
+            self.assertIn('--mode race', proc.stderr)
+            self.assertIn('Quake 2', proc.stderr)
+            self.assertNotIn('Traceback', proc.stderr)
+
+    def test_q2_pick_spawns_mega_health_uses_full_item_radius(self):
+        import pick_spawns
+
+        nx, ny = 32, 32
+        cols = [[[[(-64), 0, None], [192, 256, None]] for _ in range(ny)] for _ in range(nx)]
+        d = {
+            'game': 'q2',
+            'C': 16, 'XMIN': -256, 'YMIN': -256, 'NX': nx, 'NY': ny, 'BOT': -64, 'TOP': 256,
+            'cols': cols, 'theme': [['room'] * ny for _ in range(nx)],
+            'feet': [], 'stairs': [],
+            'spawns': [(-192, -192, 0, 0, 's1')], 'player_starts': [(-192, -192, 0, 0)],
+            'team_spawns': [], 'perches': [],
+            'items': [('item_health_mega', 0, 0, 0, 0, 'MH')],
+            'lights': [], 'labels': [], 'teleports': [], 'liquids': [], 'decals': [],
+            'ramps': [], 'prisms': [], 'movers': [], 'tele_fixtures': [], 'pushes': [],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'q2_mh.json'
+            jpath.write_text(json.dumps(d), encoding='utf-8')
+            g = pick_spawns._load_check_env(jpath)
+        cand, _ = pick_spawns._build_candidates(g, item_radius=192)
+        self.assertTrue(cand)
+        for x, y, _z, _th, _node in cand:
+            self.assertGreaterEqual(
+                (x * x + y * y) ** 0.5, 192.0,
+                f'Candidate ({x}, {y}) violated 192u clearance around Q2 item_health_mega',
+            )
+
+    @unittest.skipUnless(
+        importlib.util.find_spec('matplotlib') is not None,
+        'matplotlib required for template/plan.py test',
+    )
+    def test_q2_plan_styles_mega_and_powerups_and_keeps_arena_legend(self):
+        d = {
+            'game': 'q2', 'mode': 'arena',
+            'C': 16, 'XMIN': -128, 'YMIN': -128, 'NX': 16, 'NY': 16, 'BOT': -64, 'TOP': 256,
+            'cols': [[[[(-64), 0, None], [192, 256, None]] for _ in range(16)] for _ in range(16)],
+            'theme': [['room'] * 16 for _ in range(16)], 'feet': [], 'stairs': [],
+            'spawns': [(-64, 0, 0, 0, 's1')], 'player_start': [-64, 0, 0, 0],
+            'player_starts': [(-64, 0, 0, 0)], 'team_spawns': [], 'perches': [],
+            'items': [
+                ('item_health_mega', 0, 0, 0, 0, 'MH'),
+                ('item_quad', 64, 0, 0, 0, 'QUAD'),
+            ],
+            'lights': [], 'labels': [], 'teleports': [], 'liquids': [], 'decals': [],
+            'ramps': [], 'prisms': [], 'movers': [], 'tele_fixtures': [], 'pushes': [],
+        }
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'q2_plan.json'
+            out_png = pathlib.Path(td) / 'plan.png'
+            jpath.write_text(json.dumps(d), encoding='utf-8')
+            old_argv = sys.argv
+            try:
+                sys.argv = ['plan.py', str(jpath), str(out_png), 'Q2 Plan']
+                ns = {'__name__': '__main__'}
+                exec((TEMPLATE_DIR / 'plan.py').read_text(encoding='utf-8'), ns)
+            finally:
+                sys.argv = old_argv
+            self.assertFalse(ns['is_sp'], 'Q2 arena map with player_start should not switch plan legend to SP')
+            by_lab = {lab: col for _x, _y, col, lab in ns['labeled']}
+            self.assertEqual(by_lab['MH'], ns['STY']['h'][0])
+            self.assertEqual(by_lab['QUAD'], ns['STY']['q'][0])
+            self.assertTrue(out_png.is_file() and out_png.stat().st_size > 0)
 
 
 if __name__ == '__main__':
