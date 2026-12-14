@@ -615,6 +615,7 @@ def run_parallel(args, stream=None):
         else:
             executor = ProcessPoolExecutor(
                 max_workers=workers,
+                mp_context=multiprocessing.get_context('spawn'),
                 initializer=_worker_init,
                 initargs=(import_root,),
             )

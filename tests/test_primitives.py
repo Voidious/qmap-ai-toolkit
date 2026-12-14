@@ -18,46 +18,20 @@ import unittest
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 QMAP_DIR = REPO_ROOT / 'qmap'
 TEMPLATE_DIR = REPO_ROOT / 'template'
-if str(QMAP_DIR) not in sys.path:
-    sys.path.insert(0, str(QMAP_DIR))
+TESTS_DIR = pathlib.Path(__file__).resolve().parent
+for _d in (str(QMAP_DIR), str(TESTS_DIR)):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
 import check  # noqa: E402
 import collide_cmp  # noqa: E402
 import texcheck  # noqa: E402
-
-
-def _load_template(sym='none', layout_src=None, items_src=None):
-    """Execute concatenated template (_core + layout + _itemh + items + _out) in an isolated dict."""
-    core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
-    core_src = core_src.replace("SYM = 'none'", f"SYM = '{sym}'", 1)
-    if layout_src is None:
-        layout_src = (TEMPLATE_DIR / '_layout.py').read_text(encoding='utf-8')
-    itemh_src = (TEMPLATE_DIR / '_itemh.py').read_text(encoding='utf-8')
-    if items_src is None:
-        items_src = (TEMPLATE_DIR / '_items.py').read_text(encoding='utf-8')
-    out_src = (TEMPLATE_DIR / '_out.py').read_text(encoding='utf-8')
-    ns = {'__name__': 'template_test_mod'}
-    combined = '\n'.join((core_src, layout_src, itemh_src, items_src, out_src))
-    exec(compile(combined, '<template>', 'exec'), ns)
-    return ns
-
-
-def _build_and_dump(ns, td, name='testmap'):
-    map_path = pathlib.Path(td) / f'{name}.map'
-    json_path = pathlib.Path(td) / f'{name}.json'
-    ns['write_map'](str(map_path))
-    ns['dump'](str(json_path))
-    return map_path, json_path, json.loads(json_path.read_text(encoding='utf-8'))
-
-
-def _parse_map_clean(map_path):
-    """Run collide_cmp.brushes() and assert zero degenerate/no-normal/mixed-contents warnings."""
-    err = io.StringIO()
-    with contextlib.redirect_stderr(err):
-        res = collide_cmp.brushes(str(map_path))
-    stderr = err.getvalue()
-    warnings = [ln for ln in stderr.splitlines() if ln.startswith('WARNING:')]
-    return res, warnings, stderr
+from _helpers import (  # noqa: E402, F401
+    _build_and_dump,
+    _dump_template_data,
+    _load_template,
+    _parse_map_clean,
+)
 
 
 class TestSlopedAndVaultedCeilings(unittest.TestCase):
@@ -336,11 +310,10 @@ cylinder(160, 0, 40, 0, 256, sides=8, kind='pillar', sym=False)
 spawn(-128, 0, 0, 0, 's1', sym=False)
 spawn(0, 128, 0, 270, 's2', sym=False)
 """
-        ns = _load_template('none', layout_src=layout, items_src='')
-        with tempfile.TemporaryDirectory() as td:
-            _, _, data = _build_and_dump(ns, td)
-            chk = check.check_map(data, quiet=True)
-            self.assertTrue(chk['prism_separation'], 'expected close pillar inside rotunda to be flagged')
+        ns = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+        data = _dump_template_data(ns)
+        chk = check.check_map(data, quiet=True)
+        self.assertTrue(chk['prism_separation'], 'expected close pillar inside rotunda to be flagged')
 
     def test_curved_wall_and_rotunda_symmetry(self):
         layout = """
@@ -393,11 +366,10 @@ fill((-64, 32, 0, 96), 0, 128, 'crate', sym=False)
 spawn(-256, -256, 0, 45, 'lo', sym=False)
 spawn(256, -256, 96, 135, 'hi', sym=False)
 """
-        ns = _load_template('none', layout_src=layout, items_src='')
-        with tempfile.TemporaryDirectory() as td:
-            _, _, data = _build_and_dump(ns, td)
-            chk = check.check_map(data, quiet=True)
-            self.assertTrue(any('diag_ramp foot' in s for s in chk['stair_feet']), chk['stair_feet'])
+        ns = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+        data = _dump_template_data(ns)
+        chk = check.check_map(data, quiet=True)
+        self.assertTrue(any('diag_ramp foot' in s for s in chk['stair_feet']), chk['stair_feet'])
 
     def test_diag_ramp_rejects_steeper_than_45_deg(self):
         bad = """
@@ -420,14 +392,13 @@ spawn(-224, 224, 160, 315, 'lo', sym=False)
 spawn(320, -320, 192, 135, 'hi', sym=False)
 """
         # 1. Default (no apron, gap_ok=False): head gap flagged in check.py
-        ns_gap = _load_template('none', layout_src=base_layout.format(extra=''), items_src='')
-        with tempfile.TemporaryDirectory() as td:
-            _, _, data = _build_and_dump(ns_gap, td)
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                chk = check.check_map(data, quiet=False)
-            self.assertTrue(any('diag_ramp head' in s and 'gap/drop' in s for s in chk['diag_ramps']), chk['diag_ramps'])
-            self.assertIn('DIAG RAMP CONTINUITY', buf.getvalue())
+        ns_gap = _load_template('none', layout_src=base_layout.format(extra=''), items_src='', bounds='auto')
+        data = _dump_template_data(ns_gap)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            chk = check.check_map(data, quiet=False)
+        self.assertTrue(any('diag_ramp head' in s and 'gap/drop' in s for s in chk['diag_ramps']), chk['diag_ramps'])
+        self.assertIn('DIAG RAMP CONTINUITY', buf.getvalue())
 
         # 2. apron='head': emits flush triangular bridge prism, passes check.py & map parser cleanly
         ns_apron = _load_template('none', layout_src=base_layout.format(extra=", apron='head'"), items_src='')
@@ -459,31 +430,28 @@ diag_ramp(-96, 96, 256, -256, 112, 160, 192, thick=16, sym=False, apron='head')
 spawn(-224, 224, 160, 315, 'lo', sym=False)
 spawn(448, -448, 192, 135, 'hi', sym=False)
 """
-        ns_slit = _load_template('none', layout_src=slit_layout, items_src='')
-        with tempfile.TemporaryDirectory() as td:
-            _, _, data = _build_and_dump(ns_slit, td)
-            chk = check.check_map(data, quiet=True)
-            self.assertTrue(
-                any('diag_ramp head' in s and 'neither apron leg meets floor' in s for s in chk['diag_ramps']),
-                chk['diag_ramps'],
-            )
+        ns_slit = _load_template('none', layout_src=slit_layout, items_src='', bounds='auto')
+        data = _dump_template_data(ns_slit)
+        chk = check.check_map(data, quiet=True)
+        self.assertTrue(
+            any('diag_ramp head' in s and 'neither apron leg meets floor' in s for s in chk['diag_ramps']),
+            chk['diag_ramps'],
+        )
 
         # 3. gap_ok=True: opts out of gap failure while solid blocks are still flagged
-        ns_ok = _load_template('none', layout_src=base_layout.format(extra=', gap_ok=True'), items_src='')
-        with tempfile.TemporaryDirectory() as td:
-            _, _, data = _build_and_dump(ns_ok, td)
-            self.assertTrue(data['diag_ramps'][0][9])
-            chk = check.check_map(data, quiet=True)
-            self.assertEqual(chk['diag_ramps'], [], chk['diag_ramps'])
-            self.assertEqual(chk['stair_feet'], [], chk['stair_feet'])
+        ns_ok = _load_template('none', layout_src=base_layout.format(extra=', gap_ok=True'), items_src='', bounds='auto')
+        data = _dump_template_data(ns_ok)
+        self.assertTrue(data['diag_ramps'][0][9])
+        chk = check.check_map(data, quiet=True)
+        self.assertEqual(chk['diag_ramps'], [], chk['diag_ramps'])
+        self.assertEqual(chk['stair_feet'], [], chk['stair_feet'])
 
         blocked_layout = base_layout.format(extra=', gap_ok=True') + "\nfill((-128, 96, -96, 160), 160, 288, 'crate', sym=False)\n"
-        ns_blk = _load_template('none', layout_src=blocked_layout, items_src='')
-        with tempfile.TemporaryDirectory() as td:
-            _, _, data = _build_and_dump(ns_blk, td)
-            chk = check.check_map(data, quiet=True)
-            self.assertTrue(any('diag_ramp foot' in s and 'blocked' in s for s in chk['stair_feet']), chk['stair_feet'])
-            self.assertTrue(any('diag_ramp foot' in s and 'blocked' in s for s in chk['diag_ramps']), chk['diag_ramps'])
+        ns_blk = _load_template('none', layout_src=blocked_layout, items_src='', bounds='auto')
+        data = _dump_template_data(ns_blk)
+        chk = check.check_map(data, quiet=True)
+        self.assertTrue(any('diag_ramp foot' in s and 'blocked' in s for s in chk['stair_feet']), chk['stair_feet'])
+        self.assertTrue(any('diag_ramp foot' in s and 'blocked' in s for s in chk['diag_ramps']), chk['diag_ramps'])
 
     def test_diag_ramp_foot_gap_apron_both_30deg_and_symmetry(self):
         # 1. Foot & head gaps on an elevated 30-deg ramp are flagged; apron='both' / True joins
@@ -496,12 +464,11 @@ diag_ramp(-128, -64, 128, 84, 96, 96, 160, thick=16, sym=False{extra})
 spawn(-320, -256, 96, 30, 'lo', sym=False)
 spawn(320, 256, 160, 210, 'hi', sym=False)
 """
-        ns_bad = _load_template('none', layout_src=layout_foot_gap.format(extra=''), items_src='')
-        with tempfile.TemporaryDirectory() as td:
-            _, _, data = _build_and_dump(ns_bad, td)
-            chk = check.check_map(data, quiet=True)
-            self.assertTrue(any('diag_ramp foot' in s and 'gap/drop' in s for s in chk['stair_feet']), chk['stair_feet'])
-            self.assertTrue(any('diag_ramp head' in s and 'gap/drop' in s for s in chk['diag_ramps']), chk['diag_ramps'])
+        ns_bad = _load_template('none', layout_src=layout_foot_gap.format(extra=''), items_src='', bounds='auto')
+        data = _dump_template_data(ns_bad)
+        chk = check.check_map(data, quiet=True)
+        self.assertTrue(any('diag_ramp foot' in s and 'gap/drop' in s for s in chk['stair_feet']), chk['stair_feet'])
+        self.assertTrue(any('diag_ramp head' in s and 'gap/drop' in s for s in chk['diag_ramps']), chk['diag_ramps'])
 
         for apron_arg in ("apron='both'", 'apron=True'):
             ns_fix = _load_template('none', layout_src=layout_foot_gap.format(extra=f', {apron_arg}'), items_src='')
@@ -1014,12 +981,14 @@ def _collar_cells(ns):
     return out
 
 
-def _skin_at(ns, i, j, f):
+def _skin_at(ns, i, j, f, bs=None):
     """Whether cell (i, j) with floor top f is covered by a merged FLOOR_SKIN brush and by the
     floor body brush ending at f - FLOOR_SKIN (the skin must be split off, not added on top)."""
     x0, y0 = ns['XMIN'] + i * ns['C'], ns['YMIN'] + j * ns['C']
     skin = body = False
-    for x1, y1, z1, x2, y2, z2, _m, sk in ns['brushes']():
+    if bs is None:
+        bs = ns['brushes']()
+    for x1, y1, z1, x2, y2, z2, _m, sk in bs:
         if x1 <= x0 and x2 >= x0 + ns['C'] and y1 <= y0 and y2 >= y0 + ns['C']:
             if sk and z1 == f - ns['FLOOR_SKIN'] and z2 == f:
                 skin = True
@@ -1061,16 +1030,15 @@ spawn(-64, 64, 0, 315, 's2', sym=False)
         return by_src
 
     def test_collar_floor_cells_receive_minlight_skin(self):
-        ns = _load_template('none', layout_src=self.LAYOUT, items_src='')
-        with tempfile.TemporaryDirectory() as td:
-            _build_and_dump(ns, td)
+        ns = _load_template('none', layout_src=self.LAYOUT, items_src='', bounds='auto')
         cells = _collar_cells(ns)
         self.assertTrue(cells)
         by_src = self._collars_by_source(ns)
         for src, n in by_src.items():
             self.assertGreater(n, 0, f'no collar floor cells found around {src}')
+        bs = ns['brushes']()
         for i, j, f in cells:
-            skin, body = _skin_at(ns, i, j, f)
+            skin, body = _skin_at(ns, i, j, f, bs=bs)
             self.assertTrue(skin, f'cell ({i}, {j}) floor {f} has no FLOOR_MINLIGHT skin brush')
             self.assertTrue(body, f'cell ({i}, {j}) floor {f} lost its floor body brush below the skin')
 

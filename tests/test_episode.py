@@ -42,8 +42,13 @@ for _d in (str(QMAP_DIR), str(TESTS_DIR)):
 import check  # noqa: E402
 import collide_cmp  # noqa: E402
 import episode  # noqa: E402
-from test_primitives import _build_and_dump  # noqa: E402
-from test_sp_primitives import _entities_by_class, _load_sp_template, _parse_map_clean  # noqa: E402
+from _helpers import (  # noqa: E402
+    _build_and_dump,
+    _dump_template_data,
+    _entities_by_class,
+    _load_sp_template,
+    _parse_map_clean,
+)
 from test_sp_verification import _write_synthetic_sp_bsp  # noqa: E402
 
 HAS_NUMBA = importlib.util.find_spec('numba') is not None
@@ -169,13 +174,11 @@ trigger_once((-192, -64, -128, 64), 0, 128, target='bad_use')
 trigger_setskill((64, -64, 128, 64), 0, 128, 'easy', targetname='ok_kill')
 trigger_once((0, -64, 64, 64), 0, 128, killtarget='ok_kill')
 """
-        with tempfile.TemporaryDirectory() as td:
-            ns = _load_sp_template(layout_src=layout)
-            with contextlib.redirect_stderr(io.StringIO()):
-                _, _, data = _build_and_dump(ns, td)
-            self.assertEqual(len(data['wiring_warnings']), 1)
-            self.assertIn('bad_use', data['wiring_warnings'][0])
-            self.assertIn('.use handler', data['wiring_warnings'][0])
+        ns = _load_sp_template(layout_src=layout, bounds='auto')
+        data = _dump_template_data(ns)
+        self.assertEqual(len(data['wiring_warnings']), 1)
+        self.assertIn('bad_use', data['wiring_warnings'][0])
+        self.assertIn('.use handler', data['wiring_warnings'][0])
 
 
 class TestHubVerification(unittest.TestCase):
@@ -188,13 +191,12 @@ player_start2(416, 0, 0, 180)
 episode_gate((-384, 176, -320, 224), 0, 128, episode=1, tex='bk_trim')
 trigger_changelevel((64, -64, 128, 64), 0, 128, 'ep1m1')
 """
-        with tempfile.TemporaryDirectory() as td:
-            ns = _load_sp_template(layout_src=layout)
-            _, _, data = _build_and_dump(ns, td)
-            res = check.check_map(data, quiet=True, mode='sp')
-            self.assertTrue(any('player_start2' in p and 'cannot reach trigger_changelevel' in p for p in res['sp_problems']))
-            mech = check.check_mechanics(data)
-            self.assertTrue(any('func_episodegate' in m and 'gate brush' in m for m in mech))
+        ns = _load_sp_template(layout_src=layout, bounds='auto')
+        data = _dump_template_data(ns)
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertTrue(any('player_start2' in p and 'cannot reach trigger_changelevel' in p for p in res['sp_problems']))
+        mech = check.check_mechanics(data)
+        self.assertTrue(any('func_episodegate' in m and 'gate brush' in m for m in mech))
 
     def test_check_sp_skill_alcove_not_blind_pocket_and_start2_monster_overlap(self):
         layout = """
@@ -206,12 +208,11 @@ trigger_setskill((-64, 416, 64, 496), 0, 128, 'nightmare')
 monster('monster_knight', 0, 0, 0)
 trigger_changelevel((256, -64, 336, 64), 0, 128, 'ep1m1')
 """
-        with tempfile.TemporaryDirectory() as td:
-            ns = _load_sp_template(layout_src=layout)
-            _, _, data = _build_and_dump(ns, td)
-            res = check.check_map(data, quiet=True, mode='sp')
-            self.assertEqual(res['sp_problems'], [])
-            self.assertTrue(any('overlaps player_start2' in p for p in res['monster_problems']))
+        ns = _load_sp_template(layout_src=layout, bounds='auto')
+        data = _dump_template_data(ns)
+        res = check.check_map(data, quiet=True, mode='sp')
+        self.assertEqual(res['sp_problems'], [])
+        self.assertTrue(any('overlaps player_start2' in p for p in res['monster_problems']))
 
     @unittest.skipUnless(HAS_NUMBA, 'numba not installed')
     def test_vprofile_sp_validates_start2_and_trigger_setskill(self):
@@ -230,7 +231,7 @@ trigger_changelevel((256, -64, 336, 64), 0, 128, 'ep1m1')
                     {'classname': 'info_player_start2', 'origin': '288 256 24', 'angle': '0'},
                 ],
             )
-            res = vprofile.profile(str(bsp_ok), mode='sp', map_json=False)
+            res = vprofile.profile(str(bsp_ok), mode='sp', map_json=False, check_only=True)
             chk = res['_check']
             self.assertEqual(chk['sp_problems'], [])
             self.assertEqual(chk['sp_wiring_warnings'], [])
@@ -249,7 +250,7 @@ trigger_changelevel((256, -64, 336, 64), 0, 128, 'ep1m1')
                     {'classname': 'info_player_start2', 'origin': '576 256 24', 'angle': '180'},
                 ],
             )
-            res2 = vprofile.profile(str(bsp_bad), mode='sp', map_json=False)
+            res2 = vprofile.profile(str(bsp_bad), mode='sp', map_json=False, check_only=True)
             chk2 = res2['_check']
             self.assertTrue(any('info_player_start2' in p and 'cannot reach trigger_changelevel' in p for p in chk2['sp_problems']))
 
@@ -319,33 +320,30 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
             "episode_gate((384, 224, 400, 352), 0, 160, episode=4, tex='bk_trim')",
             "episode_gate((384, 224, 400, 352), 0, 160, episode=(1, 4), tex='bk_trim')",
         )
-        with tempfile.TemporaryDirectory() as td:
-            for name, src in (
-                ('boss_trap', layout_boss_trap),
-                ('ep1_trap', layout_ep1_trap),
-                ('ep2_trap', layout_2ep_all_gated_trap),
-                ('ep2_ok', layout_2ep_ok),
-                ('ep4_ok', layout_4ep_ok),
-                ('ep4_bad', layout_4ep_broken_end),
-                ('ep4_3rune_trap', layout_4ep_3rune_trap),
-            ):
-                sub = pathlib.Path(td) / name
-                sub.mkdir()
-                ns = _load_sp_template(layout_src=src)
-                _, _, data = _build_and_dump(ns, sub)
-                res = check.check_map(data, quiet=True, mode='sp')
-                if name == 'boss_trap':
-                    self.assertTrue(any('unreachable from player_start' in p and 'func_bossgate' in p for p in res['sp_problems']), res['sp_problems'])
-                elif name == 'ep1_trap':
-                    self.assertTrue(any('E1 rune' in p and 'func_episodegate' in p for p in res['sp_problems']), res['sp_problems'])
-                elif name == 'ep2_trap':
-                    self.assertTrue(any('E1+E2 runes' in p and 'func_episodegate' in p for p in res['sp_problems']), res['sp_problems'])
-                elif name in ('ep2_ok', 'ep4_ok'):
-                    self.assertEqual(res['sp_problems'], [], f'{name}: {res["sp_problems"]}')
-                elif name == 'ep4_bad':
-                    self.assertTrue(any('all 4 runes' in p and 'func_bossgate' in p for p in res['sp_problems']), res['sp_problems'])
-                elif name == 'ep4_3rune_trap':
-                    self.assertTrue(any('E1+E2+E3 runes' in p and 'func_episodegate' in p for p in res['sp_problems']), res['sp_problems'])
+        for name, src in (
+            ('boss_trap', layout_boss_trap),
+            ('ep1_trap', layout_ep1_trap),
+            ('ep2_trap', layout_2ep_all_gated_trap),
+            ('ep2_ok', layout_2ep_ok),
+            ('ep4_ok', layout_4ep_ok),
+            ('ep4_bad', layout_4ep_broken_end),
+            ('ep4_3rune_trap', layout_4ep_3rune_trap),
+        ):
+            ns = _load_sp_template(layout_src=src, bounds='auto')
+            data = _dump_template_data(ns)
+            res = check.check_map(data, quiet=True, mode='sp')
+            if name == 'boss_trap':
+                self.assertTrue(any('unreachable from player_start' in p and 'func_bossgate' in p for p in res['sp_problems']), res['sp_problems'])
+            elif name == 'ep1_trap':
+                self.assertTrue(any('E1 rune' in p and 'func_episodegate' in p for p in res['sp_problems']), res['sp_problems'])
+            elif name == 'ep2_trap':
+                self.assertTrue(any('E1+E2 runes' in p and 'func_episodegate' in p for p in res['sp_problems']), res['sp_problems'])
+            elif name in ('ep2_ok', 'ep4_ok'):
+                self.assertEqual(res['sp_problems'], [], f'{name}: {res["sp_problems"]}')
+            elif name == 'ep4_bad':
+                self.assertTrue(any('all 4 runes' in p and 'func_bossgate' in p for p in res['sp_problems']), res['sp_problems'])
+            elif name == 'ep4_3rune_trap':
+                self.assertTrue(any('E1+E2+E3 runes' in p and 'func_episodegate' in p for p in res['sp_problems']), res['sp_problems'])
 
     @unittest.skipUnless(HAS_NUMBA, 'numba not installed')
     def test_vprofile_sp_models_bossgate_and_episodegate_reachability(self):
@@ -377,7 +375,7 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
                     {'classname': 'info_player_start2', 'origin': '288 256 24', 'angle': '0'},
                 ],
             )
-            chk_boss = vprofile.profile(str(bsp_boss), mode='sp', map_json=False)['_check']
+            chk_boss = vprofile.profile(str(bsp_boss), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('unreachable from info_player_start' in p and 'func_bossgate' in p for p in chk_boss['sp_problems']), chk_boss['sp_problems'])
 
             # 2. func_episodegate(1) across sole portal traps info_player_start2 on E1 return
@@ -395,7 +393,7 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
                     {'classname': 'info_player_start2', 'origin': '288 256 24', 'angle': '0'},
                 ],
             )
-            chk_ep1 = vprofile.profile(str(bsp_ep1), mode='sp', map_json=False)['_check']
+            chk_ep1 = vprofile.profile(str(bsp_ep1), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('E1 rune' in p and 'func_episodegate' in p for p in chk_ep1['sp_problems']), chk_ep1['sp_problems'])
 
             # 3. Broken 2-episode hub: every portal is gated (E1 & E2), softlocking once serverflags=3
@@ -415,7 +413,7 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
                     {'classname': 'info_player_start2', 'origin': '288 256 24', 'angle': '0'},
                 ],
             )
-            chk_2ep_trap = vprofile.profile(str(bsp_2ep_trap), mode='sp', map_json=False)['_check']
+            chk_2ep_trap = vprofile.profile(str(bsp_2ep_trap), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('E1+E2 runes' in p and 'func_episodegate' in p for p in chk_2ep_trap['sp_problems']), chk_2ep_trap['sp_problems'])
 
             # 4. Valid 2-episode hub: E1 & E2 gated plus an ungated replay portal stays open at serverflags=3
@@ -436,7 +434,7 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
                     {'classname': 'info_player_start2', 'origin': '288 256 24', 'angle': '0'},
                 ],
             )
-            chk_2ep_ok = vprofile.profile(str(bsp_2ep_ok), mode='sp', map_json=False)['_check']
+            chk_2ep_ok = vprofile.profile(str(bsp_2ep_ok), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_2ep_ok['sp_problems'], [], chk_2ep_ok['sp_problems'])
 
             # 5-7. 4-episode hub with func_bossgate: valid, broken all-4-runes finale, and 3-rune subset trap
@@ -478,7 +476,7 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
                 submodels=submodels_4ep_base + [end_portal],
                 point_ents=spawns_4ep,
             )
-            chk_4ep_ok = vprofile.profile(str(bsp_4ep_ok), mode='sp', map_json=False)['_check']
+            chk_4ep_ok = vprofile.profile(str(bsp_4ep_ok), mode='sp', map_json=False, check_only=True)['_check']
             self.assertEqual(chk_4ep_ok['sp_problems'], [], chk_4ep_ok['sp_problems'])
 
             # 6. Broken 4-episode hub: func_bossgate opens at 4 runes, but has no exit behind it
@@ -490,7 +488,7 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
                 submodels=submodels_4ep_base,
                 point_ents=spawns_4ep,
             )
-            chk_4ep_bad = vprofile.profile(str(bsp_4ep_bad), mode='sp', map_json=False)['_check']
+            chk_4ep_bad = vprofile.profile(str(bsp_4ep_bad), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('all 4 runes' in p and 'func_bossgate' in p for p in chk_4ep_bad['sp_problems']), chk_4ep_bad['sp_problems'])
 
             # 7. Broken 4-episode hub: E4 portal checks E1 too (spawnflags=9), softlocking at E1+E2+E3 (serverflags=7)
@@ -506,7 +504,7 @@ trigger_changelevel((-64, 432, 64, 496), 0, 128, 'end')
                 submodels=submodels_4ep_3rune_trap,
                 point_ents=spawns_4ep,
             )
-            chk_4ep_3rune = vprofile.profile(str(bsp_4ep_3rune), mode='sp', map_json=False)['_check']
+            chk_4ep_3rune = vprofile.profile(str(bsp_4ep_3rune), mode='sp', map_json=False, check_only=True)['_check']
             self.assertTrue(any('E1+E2+E3 runes' in p and 'func_episodegate' in p for p in chk_4ep_3rune['sp_problems']), chk_4ep_3rune['sp_problems'])
 
 

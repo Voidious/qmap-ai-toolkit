@@ -290,6 +290,9 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   `unittest` runner (grouping classes with custom `setUpClass`/`tearDownClass` or modules with
   `setUpModule`/`tearDownModule`, Numba cache warmup, and per-worker thread caps) and its
   self-contained sharding, merge, traceback, exit-code, and CLI regression tests.
+- `tests/_helpers.py` -- shared lightweight template loader/builder helpers (cached compiled
+  template code objects, in-memory JSON builder with optional tight grid bounds, and
+  `collide_cmp`-only `.map` helpers decoupled from `texcheck`/`render`/`PIL`).
 
 Keep all tests self-contained: no `ericw-tools`/`qbsp` binaries, no external `.bsp` or `.mvd`
 files, and no network access. Build synthetic grids (`MiniGrid`), synthetic `.map` inputs, or

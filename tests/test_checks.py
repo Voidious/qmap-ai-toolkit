@@ -2680,5 +2680,96 @@ class TestVprofileWaterSwim(unittest.TestCase):
             self.assertTrue(res['walk']['connected'])
 
 
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofileOverlookAndCheckOnly(unittest.TestCase):
+    def test_overlook_sight_batch_matches_reference_los_and_check_only_parity(self):
+        import numpy as np
+
+        # Multi-level synthetic BSP29: upper west ledge (z=128), upper east ledge (z=128),
+        # central partition baffle (z=0..96) creating mixed visible/occluded sightlines,
+        # lower pit floor (z=0), spawns, and key items.
+        solids = [
+            (0, 0, 0, 160, 320, 128),
+            (384, 0, 0, 512, 160, 128),
+            (224, 96, 0, 272, 224, 96),
+        ]
+        spawns = [(80, 80, 152), (320, 64, 24)]
+        extra_ents = [
+            {'classname': 'item_armorInv', 'origin': '448 80 136'},
+            {'classname': 'weapon_rocketlauncher', 'origin': '80 240 136'},
+            {'classname': 'info_player_start', 'origin': '80 80 152'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            bsp = pathlib.Path(td) / 'multi_level.bsp'
+            _write_boxes_room_bsp(
+                bsp,
+                bounds=(0, 0, 0, 512, 320, 288),
+                solid_boxes=solids,
+                spawns=spawns,
+                extra_ents=extra_ents,
+            )
+            G = vprofile.build_floor_graph(str(bsp))
+            B, nodes, F, R, cxy, root0 = G['bsp'], G['nodes'], G['F'], G['R'], G['cxy'], G['root0']
+            reach = np.nonzero(R)[0]
+            rng = np.random.default_rng(1)
+            smp = reach if len(reach) <= 900 else rng.choice(reach, 900, replace=False)
+            P = np.array(
+                [(cxy(nodes[n][0], nodes[n][1])[0], cxy(nodes[n][0], nodes[n][1])[1], F[n]) for n in smp],
+                dtype=np.float64,
+            ).reshape(-1, 3)
+
+            over_nb, vis_all_nb, vis_x_nb = vprofile._overlook_sight_batch(
+                root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P
+            )
+            over_py = np.zeros(len(smp), bool)
+            vis_all_py = vis_x_py = 0
+            for a in range(len(smp)):
+                d = np.hypot(P[:, 0] - P[a, 0], P[:, 1] - P[a, 1])
+                for b in np.nonzero((d <= 1200) & (d > 0))[0]:
+                    if vprofile._los(
+                        root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                        P[a, 0], P[a, 1], P[a, 2] + vprofile.EYE,
+                        P[b, 0], P[b, 1], P[b, 2] + vprofile.BODY,
+                    ):
+                        vis_all_py += 1
+                        dz = P[b, 2] - P[a, 2]
+                        if abs(dz) >= 64:
+                            vis_x_py += 1
+                        if dz <= -64:
+                            over_py[a] = True
+
+            self.assertTrue(np.array_equal(over_nb, over_py))
+            self.assertEqual(int(vis_all_nb), vis_all_py)
+            self.assertEqual(int(vis_x_nb), vis_x_py)
+            self.assertGreater(vis_x_py, 0)
+
+            for kwargs in (
+                dict(mode='arena', rj=False),
+                dict(mode='arena', rj=True),
+                dict(mode='race', rj=False),
+                dict(mode='sp', map_json=False),
+            ):
+                with self.subTest(**kwargs):
+                    full = vprofile.profile(str(bsp), check_only=False, **kwargs)
+                    fast = vprofile.profile(str(bsp), check_only=True, **kwargs)
+                    self.assertEqual(fast['_check'], full['_check'])
+                    for k in (
+                        'map', 'bsp_format', 'spawns', 'floor_area_k', 'footprint_k',
+                        'stacking', 'stacked_share', 'height_span', 'height_full',
+                        'eff_levels', 'dominant_level', 'stair_runs', 'drop_sites',
+                        'jump_sites', 'teleporters', 'pads', 'plats',
+                    ):
+                        self.assertEqual(fast[k], full[k], k)
+                    self.assertIsNotNone(full['overlook_share'])
+                    self.assertIsNotNone(full['cross_level_sight'])
+                    self.assertIsNotNone(full['travel_median'])
+                    self.assertIsNone(fast['overlook_share'])
+                    self.assertIsNone(fast['cross_level_sight'])
+                    self.assertIsNone(fast['travel_median'])
+                    self.assertIsNone(fast['travel_p90'])
+                    self.assertNotIn('rj_routing', fast)
+                    self.assertNotIn('high_ground_counterability', fast)
+
+
 if __name__ == '__main__':
     unittest.main()
