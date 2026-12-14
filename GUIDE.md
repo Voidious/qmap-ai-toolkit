@@ -25,14 +25,14 @@ template/               START HERE for a new map
   _core.py              settings (name, mode, worldtype, route format, symmetry, wall grammar, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
-                        aligned slipgates/lifts/doors, reset_zone/race_route, SP spawns/monsters/keys/
-                        secret_door/button/triggers, off-grid inlays, team halves), texture mapping
+                        aligned slipgates/lifts/doors, reset_zone/race_route, SP/episode spawns/monsters/
+                        keys/sigils/gates/secret_door/button/triggers, off-grid inlays, team halves), texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
                         ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes, runtime movers
-                        (incl. func_door_secret), SP entities & wiring warnings, KTX race_route_start/marker chains,
-                        off-grid inlays, and 16-unit floor minlight skins
+                        (incl. func_door_secret, func_episodegate, func_bossgate), SP/episode entities & wiring
+                        warnings, KTX race_route_start/marker chains, off-grid inlays, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat)
   build.sh              generator -> qbsp (BSP2=1 for -bsp2) -> vis -> light -> check.py -> vprofile.py (--mode race|sp)
   plan.py, views.py     top-down plan image (with race route & SP overlays/legend); preview renders with brightness/contrast/shadow readouts
@@ -44,9 +44,11 @@ qmap/                   shared tools - reuse or extend as needed
                         16-unit slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
                         runway/ledge clearances, ZONE_FLOOR & wiring warnings, hull-1/hull-2 monster clearance,
                         --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
-                        reset-teleporter validation & QuakeWorld +/-4096 notes), and --mode sp (directed
-                        player_start->trigger_changelevel progression, lock-and-key/target-targetname/counter/
-                        per-skill/pre-key-drop softlock validation & secret-alcove exemptions)
+                        reset-teleporter validation & QuakeWorld +/-4096 notes), and --mode sp [--gravity 800]
+                        (directed player_start->trigger_changelevel progression, gravity-scaled jumps/gaps &
+                        elevated spawn/teleporter drops, trigger_hurt hazards, lock-and-key/target-targetname/
+                        counter/per-skill/pre-key-drop & mid-air run-off softlock validation, bounded multi-key &
+                        one-way bridge order/timing search, and secret-alcove exemptions)
   pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
                         with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
@@ -67,8 +69,9 @@ qmap/                   shared tools - reuse or extend as needed
   vprofile.py           compiled BSP29/BSP2/BSP2rmq player-hull check (--check: connectivity, traps, narrow
                         passages, blind pockets, item solid/slab-drop clearance, hull-1/hull-2 monster clearance,
                         plus JSON-backed push-pad landing, blocked-stair & diag_ramp continuity checks),
-                        --mode race directed course & reset-teleporter checks, --mode sp directed progression/
-                        lock-and-key/counter/targeted-plat/per-skill/wiring checks, func_plat lifts & water
+                        --mode race directed course & reset-teleporter checks, --mode sp [--gravity 800] directed
+                        progression/gravity-scaled jumps & drops/trigger_hurt/lock-and-key/counter/targeted-plat/
+                        per-skill/run-off/order-timing/wiring checks, func_plat lifts & water
                         swim edges, opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
@@ -98,8 +101,9 @@ gallery/                plan + preview sheet of the nine maps, GALLERY.md; profi
                         item-placement survey; traffic/: MVD occupancy correlation evidence
 demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), occupancy vs.
                         topology traffic (traffic.py), and reference CA / CTF scripts
-tests/                  checked-in unit & regression tests (primitives, mechanics, rj/plat, render,
-                        texcheck, duel/combat/traffic/ctf/vprofile, race, collide_cmp, check, versioning)
+tests/                  checked-in unit & regression tests + parallel runner (run_parallel.py;
+                        primitives, mechanics, rj/plat, render, texcheck, duel/combat/traffic/ctf/vprofile,
+                        race, sp, episode, collide_cmp, check, versioning)
 VERSION                 canonical SemVer version file
 LICENSE                 MIT License (covers the repository, except qmap/quake_palette.lmp)
 ```
@@ -111,7 +115,7 @@ single-player engine (`Ironwail`, `QuakeSpasm`, or `vkQuake`) for SP maps.
 Verify the Python checks and test suite first (no `qbsp` required):
 
 ```
-python3 -m unittest discover -s tests
+python3 tests/run_parallel.py          # fast parallel runner (or: python3 -m unittest discover -s tests)
 ```
 
 Prove your full compile pipeline by rebuilding an example (each generates textures, compiles the BSP,
@@ -1055,8 +1059,10 @@ clearance, and secret-alcove blind-pocket exemptions.
     cracks), and buttons unmistakable visual identity.
 * **SP verification workflow (`--mode sp`):**
   - `build.sh` runs `check.py <map>.json --mode sp` and `vprofile.py <map>.bsp --check --mode sp`
-    automatically when `MODE = 'sp'`. Confirm zero problems across progression, co-op starts,
-    lock-and-key/counter/targeted-plat/pre-key-drop softlocks (all 3 skills), standalone BSP wiring
+    automatically when `MODE = 'sp'` (pass `--gravity <val>` manually for custom low-gravity maps
+    other than `e1m8`). Confirm zero problems across progression, co-op starts, `trigger_hurt`
+    hazards, lock-and-key/counter/targeted-plat/pre-key-drop/mid-air run-off softlocks and
+    multi-key / removable-bridge order & timing checks (all 3 skills), standalone BSP wiring
     warnings, hull-1/hull-2 monster clearance, traps, narrow passages, blind pockets, and items.
   - On visual passes, run `collide_cmp.py old.map new.map` as usual — it audits static world
     hulls/liquids and prints an explicit `RUNTIME` inventory covering SP movers, `func_door_secret`,
@@ -1412,8 +1418,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   separation, passage width, blind pockets) was built because a real playtest caught something
   earlier checks missed.
 * **Promote proven wins cleanly.** Once an extension or check proves useful, fold it back into
-  `template/` or `qmap/`, add unit/regression tests in `tests/` (`python3 -m unittest discover -s
-  tests`), keep `examples/` reproducible, and distill any general lesson or gotcha into this guide.
+  `template/` or `qmap/`, add unit/regression tests in `tests/` (`python3 tests/run_parallel.py`
+  or `python3 -m unittest discover -s tests`), keep `examples/` reproducible, and distill any
+  general lesson or gotcha into this guide.
 
 ---
 
