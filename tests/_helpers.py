@@ -111,7 +111,8 @@ def _load_template(sym='none', layout_src=None, items_src=None, *,
         else compile(items_src, '<template/_items.py>', 'exec')
     )
     if bounds == 'auto':
-        inferred = _infer_tight_bounds(layout_src, items_src or '')
+        eff_items_src = _read_template_src('_items.py') if items_src is None else items_src
+        inferred = _infer_tight_bounds(layout_src, eff_items_src)
         if inferred is not None:
             try:
                 return _exec_template(

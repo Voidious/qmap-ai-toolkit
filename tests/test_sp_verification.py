@@ -38,7 +38,7 @@ for _d in (str(QMAP_DIR), str(TESTS_DIR)):
 
 import check  # noqa: E402
 import collide_cmp  # noqa: E402
-from _helpers import _build_and_dump, _dump_template_data, _load_sp_template  # noqa: E402
+from _helpers import _build_and_dump, _dump_template_data, _load_sp_template, _load_template  # noqa: E402
 
 HAS_NUMBA = importlib.util.find_spec('numba') is not None
 if HAS_NUMBA:
@@ -6755,7 +6755,11 @@ trigger_changelevel((far - 128, -64, far - 64, 64), 0, 128, next_map='e1m2')
         self.assertEqual(dyn_data['NX'], 192)
         self.assertEqual(check.check_map(dyn_data, mode='sp', quiet=True)['sp_problems'], [])
 
-        # 3. Importing test_sp_verification stays decoupled from texcheck / render / PIL
+        # 3. bounds='auto' with items_src=None accounts for default template/_items.py coords
+        ns_default_items = _load_template(layout_src=layout, items_src=None, mode='sp', bounds='auto')
+        self.assertEqual(ns_default_items['NX'], 192)
+
+        # 4. Importing test_sp_verification stays decoupled from texcheck / render / PIL
         proc = subprocess.run(
             [
                 sys.executable, '-c',
