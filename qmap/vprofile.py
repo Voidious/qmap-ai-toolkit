@@ -6615,11 +6615,10 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                                     closed_raw=closed_raw,
                                 )
                     if fired_t:
-                        if via_runoff_only:
-                            if f'trig_{eidx}' not in ignore_sources:
-                                runoff_only_trigs[eidx] = runoff_lands_t
-                        else:
-                            runoff_only_trigs.pop(eidx, None)
+                        # Sticky for this pass: a later non-run-off activation may only exist because of
+                        # what this trigger itself unlocked (self/relay targetname, path behind its gate).
+                        if via_runoff_only and f'trig_{eidx}' not in ignore_sources:
+                            runoff_only_trigs.setdefault(eidx, set()).update(runoff_lands_t)
                         if not remote_t and not notouch and (tg or kt):
                             player_activated_triggers.add(eidx)
                         t_del = btrig_delay.get(eidx, 0.0)

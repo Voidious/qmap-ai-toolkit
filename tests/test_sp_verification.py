@@ -3081,6 +3081,16 @@ trigger_once((96, -128, 160, 128), 0, 96, target='gate')
             check.check_map(_build_sp_json(deadpit + ret_tele), quiet=True, mode='sp')['sp_problems'],
             [],
         )
+        #        dead-pit trigger that re-fires itself once its own target opens (self targetname, or a relay
+        #        behind the gate pointing back at it) must not bootstrap past the dead-pit check.
+        for nm, extra in (
+            ('self_tn', "trigger_once((96, -128, 160, 128), 0, 96, target='gate', targetname='gate')\n"),
+            ('relay_back', "trigger_once((96, -128, 160, 128), 0, 96, target='gate', targetname='tt')\n"
+                           "trigger_relay(-256, 64, 300, targetname='gate', target='tt')\n"),
+        ):
+            dp_boot = deadpit.replace("trigger_once((96, -128, 160, 128), 0, 96, target='gate')\n", extra)
+            probs_boot = check.check_map(_build_sp_json(dp_boot), quiet=True, mode='sp')['sp_problems']
+            self.assertTrue(any('exit trigger_changelevel is unreachable' in p for p in probs_boot), (nm, probs_boot))
 
         # 6) Combined with multi-key order search (_sp_order_search): return path passes cleanly,
         #    no return path reports accurate one-way drop bypass (not false ordered stranding).
@@ -6929,6 +6939,22 @@ class TestVprofileSpVerification(unittest.TestCase):
                 point_ents=base_ents + [{'classname': 'info_teleport_destination', 'origin': '224 128 408', 'targetname': 'ret'}],
             )
             self.assertEqual(vprofile.profile(str(p_dp_ret), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            #        dead-pit trigger re-fired by its own target (self targetname / relay back) -> still softlock
+            for nm, t_keys, x_ents in (
+                ('self_tn', {'target': 'gate', 'targetname': 'gate'}, []),
+                ('relay_back', {'target': 'gate', 'targetname': 'tt'},
+                 [{'classname': 'trigger_relay', 'origin': '224 32 424', 'targetname': 'gate', 'target': 'tt'}]),
+            ):
+                p_boot = pathlib.Path(tmp) / f'deadpit_{nm}.bsp'
+                _write_synthetic_sp_bsp(
+                    p_boot, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 576.0), world_boxes=dp_world,
+                    submodels=dp_subs[:2] + [
+                        dict(classname='trigger_once', box=(480.0, 0.0, 128.0, 544.0, 256.0, 224.0), keys=t_keys),
+                    ],
+                    point_ents=base_ents + x_ents,
+                )
+                probs_boot = vprofile.profile(str(p_boot), mode='sp', map_json=False)['_check']['sp_problems']
+                self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_boot), (nm, probs_boot))
 
             # 7) Combined with multi-key order search (_sp_order_search_bsp): return path passes cleanly,
             #    no return path reports accurate one-way drop bypass (not false ordered stranding).
