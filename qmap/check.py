@@ -1584,6 +1584,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
     gname, gspec = resolve_game(d, game=game)
     is_q2 = (gname == 'q2')
+    if mode == 'sp' and is_q2:
+        raise NotImplementedError(
+            'Single-player mode (--mode sp) is not supported for Quake 2 '
+            '(Quake 1 single-player only).'
+        )
     step_h = gspec.step_height if gspec is not None else STEP
     head_h = int(gspec.standing_height) if gspec is not None else HEAD
     jump_h = int(gspec.jump_height) if (is_q2 and gspec is not None) else 40
@@ -7831,8 +7836,12 @@ def main(argv=None):
     with open(args[0]) as fh:
         d = json.load(fh)
     map_name = os.path.splitext(os.path.basename(args[0]))[0]
-    return check_map(d, min_prism_sep=min_prism_sep, game=game, mode=mode, race_max_gap=race_max_gap,
-                     gravity=gravity, map_name=map_name)
+    try:
+        return check_map(d, min_prism_sep=min_prism_sep, game=game, mode=mode, race_max_gap=race_max_gap,
+                         gravity=gravity, map_name=map_name)
+    except NotImplementedError as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        sys.exit(2)
 
 
 if globals().get('__name__') in ('__main__', None):

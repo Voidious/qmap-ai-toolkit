@@ -747,6 +747,16 @@ class TestBSPReader(unittest.TestCase):
                 self.assertIn(bad_ver_path.name, str(ctx.exception))
                 self.assertIn('30', str(ctx.exception))
 
+            import episode
+            for target_path, expected_label in ((q2_path, 'IBSP:38'), (qbsp_path, 'QBSP:38')):
+                with self.subTest(loader='episode.read_bsp_entities', target=expected_label):
+                    with self.assertRaises(ValueError) as ctx:
+                        episode.read_bsp_entities(target_path)
+                    self.assertNotIsInstance(ctx.exception, AssertionError)
+                    msg = str(ctx.exception)
+                    self.assertIn(target_path.name, msg)
+                    self.assertIn(expected_label, msg)
+
             for target_path, expected_label in ((q2_path, 'IBSP:38'), (bsp2_path, 'BSP2')):
                 for loader_name, fn in bsp29_only_loaders:
                     with self.subTest(loader=loader_name, target=expected_label):

@@ -12,6 +12,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1201,6 +1202,36 @@ spawn(128, -128, 0, 180, 's2', sym=False)
         self.assertEqual(res_default_swim['problems'], [])
         res_custom_swim = check.check_map(d_swim, quiet=True, game=custom_head)
         self.assertTrue(any('from s1 cannot walk to' in p for p in res_custom_swim['problems']))
+
+    def test_q2_sp_mode_refused_with_clear_message(self):
+        d = {
+            'game': 'q2',
+            'C': 16, 'XMIN': -128, 'YMIN': -128, 'NX': 16, 'NY': 16, 'BOT': -64, 'TOP': 256,
+            'cols': [[[[(-64), 0, None], [192, 256, None]] for _ in range(16)] for _ in range(16)],
+            'theme': [['room'] * 16 for _ in range(16)], 'feet': [], 'stairs': [],
+            'spawns': [(0, 0, 0, 0, 's1')], 'player_starts': [(0, 0, 0, 0)],
+            'team_spawns': [], 'perches': [], 'items': [], 'lights': [], 'labels': [],
+            'teleports': [], 'liquids': [], 'decals': [], 'ramps': [], 'prisms': [],
+            'movers': [], 'tele_fixtures': [], 'pushes': [],
+        }
+        with self.assertRaises(NotImplementedError) as ctx:
+            check.check_map(d, quiet=True, mode='sp')
+        self.assertIn('--mode sp', str(ctx.exception))
+        self.assertIn('Quake 2', str(ctx.exception))
+
+        with tempfile.TemporaryDirectory() as td:
+            jpath = pathlib.Path(td) / 'q2_sp.json'
+            jpath.write_text(json.dumps(d), encoding='utf-8')
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'check.py'), str(jpath), '--mode', 'sp'],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 2, msg=f'stdout={proc.stdout!r}\nstderr={proc.stderr!r}')
+            self.assertIn('--mode sp', proc.stderr)
+            self.assertIn('Quake 2', proc.stderr)
+            self.assertNotIn('Traceback', proc.stderr)
 
 
 if __name__ == '__main__':

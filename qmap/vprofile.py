@@ -2292,6 +2292,11 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             'Race mode (--mode race / exclusive_tele) is not supported on Quake 2 BSP38 '
             '(KTX /race is Quake 1 / QuakeWorld only).'
         )
+    if (gated_tele or allow_spawn_drop) and B.is_q2:
+        raise NotImplementedError(
+            'Single-player mode (--mode sp / gated_tele / allow_spawn_drop) is not supported on Quake 2 BSP38 '
+            '(Quake 1 single-player only).'
+        )
     game = B.game
     step = game.step_height
     jump = game.jump_height
@@ -3800,6 +3805,8 @@ def _check_monsters_solid(B, roots, roots2, roots0):
       - boss monsters (monster_boss, monster_oldone): hull-2 solid clearance (exempt from lava/floor).
       - same-skill monster-vs-monster overlaps and monster-vs-start overlaps.
     """
+    if getattr(B, 'is_q2', False) or roots2 is None:
+        return [], 0
     issues = []
     root0 = int(roots0[0])
     active = []  # (idx, cl, ox, oy, base_z, half_xy, ent_h, smask)
@@ -4536,6 +4543,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         raise NotImplementedError(
             'Race mode (--mode race) is not supported on Quake 2 BSP38 '
             '(KTX /race is Quake 1 / QuakeWorld only).'
+        )
+    if mode == 'sp' and B0.is_q2:
+        raise NotImplementedError(
+            'Single-player mode (--mode sp) is not supported on Quake 2 BSP38 '
+            '(Quake 1 single-player only).'
         )
     if rj and B0.is_q2:
         raise NotImplementedError(
