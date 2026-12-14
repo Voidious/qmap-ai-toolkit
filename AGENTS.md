@@ -25,6 +25,9 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
     `TestDuelProfile` tests in `tests/test_duelprofile.py`,
     `TestCombatProfile` tests in `tests/test_combatprofile.py`,
     `TestVprofile*` (and the `vprofile` BSP2 test) in `tests/test_race.py`,
+    `TestVprofileSpVerification` in `tests/test_sp_verification.py`,
+    the `vprofile` hub tests in `tests/test_episode.py`,
+    `test_warm_numba_cache_succeeds_with_real_vprofile` in `tests/test_run_parallel.py`,
     `tests/test_rj_plat.py`, and traffic tests in
     `tests/test_trafficprofile.py` are skipped rather than failing. Traffic analysis also
     needs SciPy, and PNG tests require Matplotlib (the full toolkit environment).
@@ -66,10 +69,11 @@ Use a two-tier test workflow from the repository root:
   ```
 
 `tests/run_parallel.py` supports `-j N` (defaults to `min(os.cpu_count() or 1, 8)`), `-p PATTERN`,
-`-k PATTERN` (repeatable substring/glob filter matching `unittest -k`), `--durations N`, `-v`, and
-`--shuffle`. It warms the `qmap/vprofile.py` Numba cache once in the parent process before spawning
-workers and caps per-worker native/JIT threads (`OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`,
-`MKL_NUM_THREADS=1`, `NUMBA_NUM_THREADS=1`).
+`-k PATTERN` (repeatable substring/glob filter matching `unittest -k`), `-s DIR`, `-t DIR`,
+`--durations N`, `-v`, `--shuffle`, `--seed N`, and `--no-warmup`. It warms the `qmap/vprofile.py`
+Numba cache once in the parent process before spawning workers and caps per-worker native/JIT
+threads (`OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`,
+`NUMBA_NUM_THREADS=1`).
 
 A change isn't done until the full `tests/` suite passes. Check the test output for skipped
 `numba` tests whenever your change touches `qmap/vprofile.py`, `qmap/ctfprofile.py`,
@@ -254,7 +258,8 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   docstring coverage), `gallery/profiles/large_refs.json` invariants, and `numba`-gated
   `vprofile.py` checks (synthetic clipnode passage width, real-hull blind pockets, water swim-out
   edges, push-pad landing, blocked-stair & `diag_ramp` continuity checks, compiled-BSP item
-  hull-1/hull-0 clearance, slab drop-through & corner-origin accuracy, `--targets --ref duel|large`).
+  hull-1/hull-0 clearance, slab drop-through & corner-origin accuracy, batch overlook kernel &
+  `check_only` parity, `--targets --ref duel|large`).
 - `tests/test_combatprofile.py` -- `gallery/profiles/combat_refs.json` schema, classic-only
   invariant, and `REFERENCE_*` min..max parity, plus `numba`-gated `combatprofile.py` checks
   (shared `vprofile.build_floor_graph()` parity + teleporters/push pads, exact hull-0 raycasting +
@@ -281,15 +286,15 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   comment/brushDef/quoting hardening).
 - `tests/test_race.py` -- `template/` race primitives (`race_route` quote/newline validation & sanitization, `reset_zone`, `RACE_ROUTE_FORMAT` `'bsp'|'route'|'both'` & stale `.route` warning, in-BSP `race_route_start`/`race_route_marker` emission without `race_route_start_pitch`), `check.py --mode race` (clustered spawns, clear-pit `--race-max-gap` momentum gaps, directed start->checkpoint->finish reachability, zero-cost teleporter hops, exclusive teleporter exits, lava/slime & elevated resets, first-trigger precedence on gap jumps/drops/overhanging portals/curtain resets/ceiling triggers, relaxed one-way drops vs. unprotected pit traps, blind-pocket POI exclusion, QuakeWorld `±4096` network-coord warning), synthetic BSP29 / BSP2 / BSP2rmq parsing in `vprofile.py`, `render.py`, and `texcheck.py`, and `numba`-gated `vprofile.py --check --mode race` tests (BSP entity & `.route` file loading, directed traps, momentum gaps, exclusive exits & first-trigger precedence across gap jumps/drops/`--rj` arcs, single/multi-brush overhanging portals, and blind-pocket POIs).
 - `tests/test_sp_primitives.py` -- `template/` Quake 1 single-player entities and generator primitives (`WORLDTYPE` 0/1/2, explicit `player_start()` & `coop_spawn()`, `monster()` hull-1/hull-2 catalog + `ambush` + zombie `crucified` guard + skill spawnflags `256`/`512`/`1024`/`2048` & `skills=`, `key()` & `item()` `item_key1`/`item_key2`/`item_sigil` `z + 32` origins + 6-tuple `itemcheck.py` compatibility + `ITEM_META`, locked `door()` flags `16`/`8` + generic wiring/flags, standalone `button()`, `plat()`/`teleporter()` targetname wiring, `secret_door()` two-stage deltas & mirror symmetry, 7 trigger primitives `trigger_once`/`trigger_multiple`/`trigger_relay`/`trigger_counter`/`trigger_secret`/`trigger_hurt`/`trigger_changelevel`, `plan.py` SP rendering, and `wiring_warnings()`).
-- `tests/test_sp_verification.py` -- `check.py --mode sp`, `numba`-gated `vprofile.py --check --mode sp` (synthetic BSP29 with real hull-2 `64x64x88` clipnodes), and `collide_cmp.py` expanded SP runtime inventory: directed start->`trigger_changelevel` progression, intentional one-way drops vs. dead pits, lock-and-key / targeted door / targeted `func_plat` / `trigger_counter` / per-skill / pre-key-drop softlocks, bounded event-order / state search for multi-key wrong-order & one-key-per-color pickup stranding and one-way bridge return-trip stranding (`killtarget` and `wait < 0` `target`, unified `320 u/s` delay + door-motion timing for delayed/gated bridges, below-floor rising lifts, slow-retracting bridges & `func_door` ferries, plus best-effort `avoidable bridge removal` notes), hull-1/hull-2 monster clearance + liquids + crucified skip + same-skill overlaps, secret-alcove blind-pocket exemptions (`trigger_secret` & `func_door_secret`), and standalone BSP wiring lint.
+- `tests/test_sp_verification.py` -- `check.py --mode sp`, `numba`-gated `vprofile.py --check --mode sp` (synthetic BSP29 with real hull-2 `64x64x88` clipnodes), and `collide_cmp.py` expanded SP runtime inventory: directed start->`trigger_changelevel` progression, intentional one-way drops vs. dead pits, elevated / low-gravity / water-drop SP spawn & `info_teleport_destination` drops (`--gravity`, `e1m8` default `100`, gravity-scaled jump height / ceiling-clipped arcs / gap reach), lethal vs. non-lethal `trigger_hurt` hazards (`killtarget`, skill flags, `±2u` vertical touch margin), lock-and-key / targeted door / targeted `func_plat` / `trigger_counter` / per-skill / pre-key-drop softlocks (including horizontal run-off drop trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation), bounded event-order / state search for multi-key wrong-order & one-key-per-color pickup stranding and one-way bridge return-trip stranding (`killtarget` and `wait < 0` `target`, unified `320 u/s` delay + door-motion timing for delayed/gated bridges, below-floor rising lifts, slow-retracting bridges & `func_door` ferries, plus best-effort `avoidable bridge removal` notes), hull-1/hull-2 monster clearance + liquids + crucified skip + same-skill overlaps (permitting disjoint-skill item/monster swaps), secret-alcove blind-pocket exemptions (`trigger_secret` & `func_door_secret`), standalone BSP wiring lint, and `_helpers` JSON parity / `bounds='auto'` fallback.
 - `tests/test_episode.py` -- hub & episode primitives (`player_start2`, `sigil`, `trigger_setskill`, `episode_gate`, `boss_gate`, optional `WAD` override), `check.py --mode sp` & `numba`-gated `vprofile.py --check --mode sp` hub checks, `episode.py init` scaffolding, `episode.py check` chain/hub/sigil/pistol-start validation across JSON and synthetic BSP29/BSP2/BSP2rmq, and `episode.py package` (`-game <mod>/maps/` and Quake 1 `PACK` `pak0.pak` round-trip & path guards).
 - `tests/test_version.py` -- `VERSION` SemVer format, `CHANGES.md` heading alignment, absence of
   hardcoded version numbers or `qmap-toolkit` in doc titles and `template/` banners, and
   `README.md` local link/anchor validation.
 - `tests/run_parallel.py` & `tests/test_run_parallel.py` -- stdlib-only method-level parallel
-  `unittest` runner (grouping classes with custom `setUpClass`/`tearDownClass` or modules with
-  `setUpModule`/`tearDownModule`, Numba cache warmup, and per-worker thread caps) and its
-  self-contained sharding, merge, traceback, exit-code, and CLI regression tests.
+  `unittest` runner (`spawn` workers, grouping classes with custom `setUpClass`/`tearDownClass` or
+  modules with `setUpModule`/`tearDownModule`, Numba cache warmup, and per-worker thread caps) and
+  its self-contained sharding, merge, traceback, exit-code, and CLI regression tests.
 - `tests/_helpers.py` -- shared lightweight template loader/builder helpers (cached compiled
   template code objects, in-memory JSON builder with optional tight grid bounds, and
   `collide_cmp`-only `.map` helpers decoupled from `texcheck`/`render`/`PIL`).
