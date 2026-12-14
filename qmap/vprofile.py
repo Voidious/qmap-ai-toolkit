@@ -2,8 +2,8 @@
 from its collision geometry alone, so any map can be measured the same way - ours and the classics.
 
     python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large] [--check] [--min-passage 64]
-                        [--mode arena|race] [--race-max-gap 256] [--route-file map.route]
-                        [--map-json map.json]
+                        [--mode arena|race|sp] [--race-max-gap 256] [--route-file map.route]
+                        [--gravity 800] [--map-json map.json]
                         [--rj] [--rj-max-z 240] [--rj-max-horiz 192] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0]
                         [--json out.json] [--png-dir figs/]
 
@@ -67,20 +67,154 @@ HULL_TOP = _GAME.standing_box.maxs[2]     # 32.0u from standing player origin to
 HULL_HALF = _GAME.standing_box.width / 2.0  # 16.0u player half-width
 HEAD = _GAME.standing_height              # 56.0u standing player height
 WALK_SPEED = _GAME.max_speed
+JUMP_SPEED = 270.0             # vanilla Quake 1 SV_Jump upward velocity (u/s)
 GRAVITY = _GAME.gravity
+E1M8_GRAVITY = 100.0
+SP_FALL_DAMAGE_SPEED = 650.0   # vanilla Quake 1 client.qc 5 HP fall-damage threshold (dry floor)
+SP_DROP_NOTE_MIN = 64.0        # report SP drop notes at/above 64u (or water drop >= 32u, or fall damage > 0)
 MAX_VELOCITY = _GAME.max_velocity
 PUSH_DEFAULT_SPEED = _GAME.push_default_speed
 
 
-def _jump_arc_z(f0, f1, u):
-    """Player feet Z along a QuakeWorld jump arc (v0=270, g=800) from f0 to f1 at fraction u in [0, 1]."""
+def _sp_jump_height(g=GRAVITY):
+    """Max vertical jump climb (units) at sv_gravity=g (exact JUMP=44 at g=800)."""
+    g = float(g)
+    if abs(g - GRAVITY) < 1e-6:
+        return float(JUMP)
+    if g < GRAVITY:
+        margin = (JUMP_SPEED * JUMP_SPEED) / (2.0 * GRAVITY) - float(JUMP)
+        return max(0.0, (JUMP_SPEED * JUMP_SPEED) / (2.0 * g) - margin)
+    return float(JUMP) * (GRAVITY / g)
+
+
+def _sp_jump_air_time(dz, g=GRAVITY, h_ceil=None):
+    """Total air time (s) for a Quake 1 jump (v0=270, sv_gravity=g) to delta-z `dz`,
+    modeling Quake's ceiling-clipped upward velocity when headroom `h_ceil` < peak climb."""
+    g = float(g)
+    h_peak = (JUMP_SPEED * JUMP_SPEED) / (2.0 * g)
+    if h_ceil is not None and h_ceil < h_peak:
+        if h_ceil < 0.0 or dz > h_ceil + 1e-6:
+            return 0.0
+        disc_up = JUMP_SPEED * JUMP_SPEED - 2.0 * g * h_ceil
+        t_up = (JUMP_SPEED - math.sqrt(disc_up if disc_up > 0.0 else 0.0)) / g
+        t_dn = math.sqrt(max(0.0, 2.0 * (h_ceil - dz) / g))
+        return t_up + t_dn
+    if dz > h_peak + 1e-6:
+        return 0.0
+    disc = JUMP_SPEED * JUMP_SPEED - 2.0 * g * dz
+    return (JUMP_SPEED + math.sqrt(disc if disc > 0.0 else 0.0)) / g
+
+
+def _sp_max_gap(g=GRAVITY, base_gap=128.0, dz=0.0, h_ceil=None, cap=1024.0):
+    """Gravity-scaled horizontal running-gap reach (exact `base_gap` at g=800, dz=0)."""
+    g = float(g)
+    if abs(g - GRAVITY) < 1e-6 and dz == 0.0 and h_ceil is None:
+        return float(base_gap)
+    t_ref = 2.0 * JUMP_SPEED / GRAVITY
+    t_air = _sp_jump_air_time(dz, g=g, h_ceil=h_ceil)
+    if t_air <= 0.0:
+        return 0.0
+    return min(float(cap), float(base_gap) * (t_air / t_ref))
+
+
+def _jump_arc_z(f0, f1, u, g=GRAVITY, h_ceil=None):
+    """Player feet Z along a Quake 1 jump arc (v0=270, sv_gravity=g) from f0 to f1 at fraction u in [0, 1].
+    When `h_ceil` is below peak climb, models Quake's ceiling-clipped upward velocity."""
+    g = float(g)
     dz = f1 - f0
-    disc = 270.0 * 270.0 - 1600.0 * dz
-    t_tot = (270.0 + math.sqrt(disc if disc > 0.0 else 0.0)) / 800.0
+    h_peak = (JUMP_SPEED * JUMP_SPEED) / (2.0 * g)
+    if h_ceil is not None and h_ceil < h_peak:
+        hc = max(0.0, float(h_ceil))
+        disc_up = JUMP_SPEED * JUMP_SPEED - 2.0 * g * hc
+        t_up = (JUMP_SPEED - math.sqrt(disc_up if disc_up > 0.0 else 0.0)) / g
+        t_dn = math.sqrt(max(0.0, 2.0 * max(0.0, hc - dz) / g))
+        t_tot = t_up + t_dn
+        t = u * t_tot
+        if t <= t_up:
+            return f0 + JUMP_SPEED * t - 0.5 * g * t * t
+        dt = t - t_up
+        return f0 + hc - 0.5 * g * dt * dt
+    disc = JUMP_SPEED * JUMP_SPEED - 2.0 * g * dz
+    t_tot = (JUMP_SPEED + math.sqrt(disc if disc > 0.0 else 0.0)) / g
     t = u * t_tot
-    return f0 + 270.0 * t - 400.0 * t * t
+    return f0 + JUMP_SPEED * t - 0.5 * g * t * t
 DEFAULT_MIN_PASSAGE = 64.0
-VALID_MODES = ('arena', 'race')
+VALID_MODES = ('arena', 'race', 'sp')
+# Vanilla Quake 1 monster catalog: classname -> (bsp_hull, half_xy, hull_height, ent_height, move_type)
+# BSP hull-1 clipnodes are 32x32x56 (-16..16, -24..32); hull-2 clipnodes are 64x64x88 (-32..32, -24..64).
+# SV_HullForEntity selects hull 2 whenever size[0] > 32 (including monster_dog at 64x64x64).
+MONSTER_SPECS = {
+    'monster_army':        (1, 16, 56, 64,  'walk'),
+    'monster_dog':         (2, 32, 88, 64,  'walk'),
+    'monster_ogre':        (2, 32, 88, 88,  'walk'),
+    'monster_knight':      (1, 16, 56, 64,  'walk'),
+    'monster_hell_knight': (1, 16, 56, 64,  'walk'),
+    'monster_enforcer':    (1, 16, 56, 64,  'walk'),
+    'monster_demon1':      (2, 32, 88, 88,  'walk'),
+    'monster_wizard':      (1, 16, 56, 64,  'fly'),
+    'monster_zombie':      (1, 16, 56, 64,  'walk'),
+    'monster_tarbaby':     (1, 16, 56, 64,  'walk'),
+    'monster_shalrath':    (2, 32, 88, 88,  'walk'),
+    'monster_shambler':    (2, 32, 88, 88,  'walk'),
+    'monster_fish':        (1, 16, 56, 48,  'swim'),
+    'monster_boss':        (2, 32, 88, 280, 'boss'),
+    'monster_oldone':      (2, 32, 88, 280, 'boss'),
+}
+SP_SKILL_BITS = (('easy', 256), ('normal', 512), ('hard', 1024))
+SP_NO_USE_CLASSES = frozenset({'trigger_hurt', 'trigger_changelevel', 'trigger_setskill'})
+SP_TRIGGER_HURT_DEFAULT_DMG = 5.0   # vanilla QuakeC triggers.qc: if (!self.dmg) self.dmg = 5
+SP_TRIGGER_HURT_LETHAL_DMG = 100.0  # lethal on one touch for an unarmored 100 HP Quake 1 player
+SP_TRIGGER_HURT_Z_PAD = 2.0         # Quake SV_LinkEdict expands player & trigger absbox by 1u each on Z
+
+
+def _parse_trigger_hurt_dmg(val):
+    """Parse trigger_hurt `dmg` matching vanilla QuakeC triggers.qc (`if (!self.dmg) self.dmg = 5`)."""
+    if val is None or (isinstance(val, str) and not val.strip()):
+        return SP_TRIGGER_HURT_DEFAULT_DMG
+    try:
+        d = float(val)
+    except (TypeError, ValueError):
+        return SP_TRIGGER_HURT_DEFAULT_DMG
+    if not math.isfinite(d) or d == 0.0:
+        return SP_TRIGGER_HURT_DEFAULT_DMG
+    return d
+
+
+def _hull_swept_hits_hurt(x, y, z_floor_lo, z_floor_hi, hurt_boxes):
+    """Return matching `dmg` (or None) if hull-1 swept vertically over floor-z [z_floor_lo, z_floor_hi]
+    touches any `(box, dmg)` trigger_hurt AABB (including Quake's +/-2u vertical SV_LinkEdict touch margin)."""
+    zpad = SP_TRIGGER_HURT_Z_PAD + 1e-3
+    for hbox, hdmg in hurt_boxes:
+        if (hbox[0] + 1e-3 < x + 16.0 and x - 16.0 < hbox[3] - 1e-3
+                and hbox[1] + 1e-3 < y + 16.0 and y - 16.0 < hbox[4] - 1e-3
+                and hbox[2] - zpad < z_floor_hi + 56.0 and z_floor_lo < hbox[5] + zpad):
+            return hdmg
+    return None
+
+
+def _seg_aabb_intersects(p0, p1, bmin, bmax):
+    """True when 3D segment p0->p1 intersects the open interior of AABB [bmin, bmax]."""
+    t0, t1 = 0.0, 1.0
+    for k in range(3):
+        a, b = p0[k], p1[k]
+        lo, hi = bmin[k], bmax[k]
+        d = b - a
+        if abs(d) < 1e-12:
+            if not (lo < a < hi):
+                return False
+        else:
+            inv = 1.0 / d
+            u0 = (lo - a) * inv
+            u1 = (hi - a) * inv
+            if u0 > u1:
+                u0, u1 = u1, u0
+            if u0 > t0:
+                t0 = u0
+            if u1 < t1:
+                t1 = u1
+            if t0 >= t1 - 1e-9:
+                return False
+    return t0 < t1 - 1e-9
 DEFAULT_RACE_MAX_GAP = 256.0       # horizontal bhop/pre-strafe gap allowance in --mode race
 RACE_BHOP_SPEED = 550.0            # reference bhop pace for race segment time estimates
 KTX_MAX_ROUTES = 20
@@ -505,6 +639,44 @@ def _los(root, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
 
 
 @njit(cache=True)
+def _overlook_sight_batch(root, nplane, nchild, lcont, pn, pd, P, eye_h=46.0, body_h=32.0):
+    """Batch sampled overlook & cross-level sight LOS sweep over sampled floor coords P (M x 3)."""
+    m = P.shape[0]
+    over = np.zeros(m, np.bool_)
+    vis_all = 0
+    vis_x = 0
+    for a in range(m):
+        ax = P[a, 0]
+        ay = P[a, 1]
+        az = P[a, 2]
+        aez = az + eye_h
+        for b in range(m):
+            if b == a:
+                continue
+            dx = P[b, 0] - ax
+            dy = P[b, 1] - ay
+            d = math.hypot(dx, dy)
+            if d <= 0.0 or d > 1200.0:
+                continue
+            if _los(root, nplane, nchild, lcont, pn, pd, ax, ay, aez, P[b, 0], P[b, 1], P[b, 2] + body_h):
+                vis_all += 1
+                dz = P[b, 2] - az
+                if abs(dz) >= 64.0:
+                    vis_x += 1
+                if dz <= -64.0:
+                    over[a] = True
+    return over, vis_all, vis_x
+
+
+_RJ_TAG_OFFSETS = tuple(
+    (di, dj)
+    for di in range(-12, 13)
+    for dj in range(-12, 13)
+    if di * di + dj * dj <= 144
+)
+
+
+@njit(cache=True)
 def _los_tree_exact(root, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
     """Exact iterative hull-0 BSP visibility test for segment a -> b (False on solid -2 or sky -6)."""
     MAXD = 128
@@ -876,6 +1048,47 @@ def _climb_headroom1(roots, cplane, cchild, pn, pd, x, y, z0, max_climb):
         if code == 2 and frac < best_frac:
             best_frac = frac
     return best_frac * max_climb
+
+
+@njit(cache=True)
+def _sp_gap_arc_clear(roots, cplane, cchild, pn, pd, x, y, f, lx, ly, lf, g_eff, h_ceil, nseg):
+    """Verify hull-1 clearance along a gravity-scaled, ceiling-clipped Quake 1 jump arc."""
+    z_start = f + 24.5
+    z_end = (lf + 24.5) if not _solid1(roots, cplane, cchild, pn, pd, lx, ly, lf + 24.5) else (lf + 24.0)
+    dz = lf - f
+    h_peak = (270.0 * 270.0) / (2.0 * g_eff)
+    clipped = h_ceil < h_peak
+    if clipped:
+        hc = h_ceil if h_ceil > 0.0 else 0.0
+        disc_up = 270.0 * 270.0 - 2.0 * g_eff * hc
+        t_up = (270.0 - math.sqrt(disc_up if disc_up > 0.0 else 0.0)) / g_eff
+        rem = hc - dz
+        t_dn = math.sqrt(2.0 * (rem if rem > 0.0 else 0.0) / g_eff)
+        t_tot = t_up + t_dn
+    else:
+        disc = 270.0 * 270.0 - 2.0 * g_eff * dz
+        t_tot = (270.0 + math.sqrt(disc if disc > 0.0 else 0.0)) / g_eff
+        t_up = t_tot
+        hc = h_peak
+    qx0, qy0, qz0 = x, y, z_start
+    for seg in range(1, nseg + 1):
+        u_s = seg / nseg
+        qx1 = x + (lx - x) * u_s
+        qy1 = y + (ly - y) * u_s
+        if seg == nseg:
+            qz1 = z_end
+        else:
+            t = u_s * t_tot
+            if clipped and t > t_up:
+                dt = t - t_up
+                zf = f + hc - 0.5 * g_eff * dt * dt
+            else:
+                zf = f + 270.0 * t - 0.5 * g_eff * t * t
+            qz1 = zf + 24.5
+        if not _trace_clear1(roots, cplane, cchild, pn, pd, qx0, qy0, qz0, qx1, qy1, qz1):
+            return False
+        qx0, qy0, qz0 = qx1, qy1, qz1
+    return True
 
 
 @njit(cache=True)
@@ -1590,9 +1803,10 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512, extra_poi_nodes=
                     if abs(nx - x) <= 24 and abs(ny - y) <= 24 and abs(nodes[n][2] - z) <= 32:
                         pois.add(n)
 
+    spawn_classes = set(game.spawn_classes) | ({'info_player_start2'} if not getattr(B, 'is_q2', False) else set())
     for e in B.ents:
         cl = e.get('classname', '')
-        if cl in game.spawn_classes:
+        if cl in spawn_classes:
             o = origin(e)
             mark_near(o[0], o[1], o[2] - hull_z)
         elif _is_item_classname(cl, game):
@@ -1604,6 +1818,18 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512, extra_poi_nodes=
                 if not drop.startsolid and drop.fraction < 1.0:
                     iz += drop.endpos[2] - float(o[2])
             mark_near(ox, oy, iz - hull_z)
+        elif cl == 'trigger_secret':
+            mi = model_index(e)
+            if mi is not None and 0 < mi < len(B.models):
+                orig = origin(e)
+                bmn, bmx = B.model_bounds[mi]
+                bx0, by0, bz0 = float(bmn[0] + orig[0]), float(bmn[1] + orig[1]), float(bmn[2] + orig[2])
+                bx1, by1, bz1 = float(bmx[0] + orig[0]), float(bmx[1] + orig[1]), float(bmx[2] + orig[2])
+                for n in reach_set:
+                    nx_, ny_ = x0 + nodes[n][0] * C + 8, y0 + nodes[n][1] * C + 8
+                    nf_ = nodes[n][2]
+                    if bx0 - 16 <= nx_ <= bx1 + 16 and by0 - 16 <= ny_ <= by1 + 16 and bz0 - 56 < nf_ < bz1:
+                        pois.add(n)
 
     def build_strips(axis):
         by_pos = defaultdict(list)
@@ -1823,7 +2049,231 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC, *,
     return added
 
 
-def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
+def _resolve_sp_gravity(path=None, name=None, gravity=None):
+    """Resolve effective vanilla Quake 1 sv_gravity (u/s^2) for SP drop analysis.
+
+    Priority: explicit override (--gravity) > vanilla world.qc `e1m8` (100) > default 800.
+    Vanilla progs ignore worldspawn `gravity`/`sv_gravity` keys, so mod gravity requires --gravity.
+    """
+    if gravity is not None:
+        g = float(gravity)
+        if not math.isfinite(g) or g <= 0.0:
+            raise ValueError(f'gravity must be finite and > 0, got {gravity!r}')
+        return g, 'override'
+    stems = []
+    if path is not None:
+        stems.append(os.path.splitext(os.path.basename(str(path)))[0].strip().lower())
+    if name:
+        stems.append(str(name).strip().lower())
+    if 'e1m8' in stems:
+        return E1M8_GRAVITY, 'e1m8 default'
+    return GRAVITY, 'default'
+
+
+def _format_sp_drop_note(label, pt_str, drop, land_z, in_water, gravity):
+    """Format an informational SP note describing an elevated spawn's vertical drop."""
+    v_impact = math.sqrt(2.0 * gravity * max(0.0, drop))
+    if in_water:
+        return f'{label} at {pt_str} drops {drop:g}u into water onto floor z={land_z:g} (0 fall damage)'
+    if v_impact <= SP_FALL_DAMAGE_SPEED:
+        return (
+            f'{label} at {pt_str} drops {drop:g}u onto floor z={land_z:g} '
+            f'(~{v_impact:.0f} u/s at sv_gravity={gravity:g}; 0 fall damage)'
+        )
+    return (
+        f'{label} at {pt_str} drops {drop:g}u onto dry floor z={land_z:g} '
+        f'(~{v_impact:.0f} u/s at sv_gravity={gravity:g}; 5 HP Quake 1 fall damage — '
+        f'water or lower sv_gravity avoids damage)'
+    )
+
+
+def _hull_overlaps_box(x, y, zo, box):
+    """True when hull-1 player box at origin (x, y, zo) strictly overlaps AABB `box`."""
+    return (
+        box[0] + 1e-3 < x + 16.0 and x - 16.0 < box[3] - 1e-3
+        and box[1] + 1e-3 < y + 16.0 and y - 16.0 < box[4] - 1e-3
+        and box[2] + 1e-3 < zo + 32.0 and zo - 24.0 < box[5] - 1e-3
+    )
+
+
+def _resolve_bsp_spawn_drop(
+    x_, y_, z_, *,
+    roots, B, root0, m0, x0, y0,
+    colof_, nid_, node_xyz_, N_static,
+    node_near_fn,
+    door_node_owners=None,
+    init_door_boxes=(),
+    init_only=True,
+    lethal_hurt_boxes=(),
+):
+    """Resolve an SP spawn at entity origin (x_, y_, z_) to a walkable floor node.
+
+    Standing spawns (within 16u of floor) use the fast path after rejecting spawns deeply
+    clipped inside solid/doors, lava/slime, or lethal trigger_hurt volumes. Elevated mid-air
+    spawns trace straight down in hull-1 through unobstructed air to the first static floor or
+    initial func_door top, rejecting void/clipped/lava/slime/lethal trigger_hurt drops without
+    tunneling through solid slabs.
+    """
+    def _is_blocked_at(zt):
+        if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, zt):
+            return True
+        if init_only and init_door_boxes and any(_hull_overlaps_box(x_, y_, zt, b) for b in init_door_boxes):
+            return True
+        return False
+
+    # Vanilla NQ SV_CheckStuck (WinQuake sv_phys.c:783-792) lifts a slightly sunk player up to 17u
+    # (`for (z=0 ; z<18 ; z++)`, e.g. spawns straddling a 16u step edge or resting low on an
+    # initial func_door top). Treat a spawn as clipped only when hull-1 is solid or overlaps an
+    # initial door box at z_ and every step from z_+1 through z_+17.
+    z_clear = None
+    for dz_u in range(0, 18):
+        zt = float(z_) + dz_u
+        if not _is_blocked_at(zt):
+            z_clear = zt
+            break
+
+    n_near = node_near_fn(x_, y_, z_)
+    if n_near is not None:
+        nf = float(node_xyz_[n_near][2])
+        drop_near = (z_ - 24.0) - nf
+        if drop_near <= 16.0:
+            if z_clear is None:
+                return None, dict(kind='clipped', drop=0.0, landing_z=None, in_water=False)
+            if _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_clear - 20.0) in (-4, -5):
+                return None, dict(kind='hazard', drop=0.0, landing_z=None, in_water=False)
+            if lethal_hurt_boxes:
+                hdmg_ = _hull_swept_hits_hurt(x_, y_, min(z_clear - 24.0, nf), z_clear - 24.0, lethal_hurt_boxes)
+                if hdmg_ is not None:
+                    return None, dict(kind='hurt', drop=0.0, landing_z=None, in_water=False, dmg=hdmg_)
+            return n_near, dict(kind='floor', drop=max(0.0, drop_near), landing_z=nf, in_water=False)
+
+    # Elevated spawn: spawn origin (or SV_CheckStuck-lifted origin) must be in clear hull-1 air
+    if z_clear is None:
+        return None, dict(kind='clipped', drop=0.0, landing_z=None, in_water=False)
+    c_orig = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_clear)
+    c_feet = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_clear - 20.0)
+    if c_orig in (-4, -5) or c_feet in (-4, -5):
+        return None, dict(kind='hazard', drop=0.0, landing_z=None, in_water=False)
+    if lethal_hurt_boxes:
+        hdmg_s = _hull_swept_hits_hurt(x_, y_, z_clear - 24.0, z_clear - 24.0, lethal_hurt_boxes)
+        if hdmg_s is not None:
+            return None, dict(kind='hurt', drop=0.0, landing_z=None, in_water=False, dmg=hdmg_s)
+
+    z_door_top = None
+    if init_only and init_door_boxes:
+        for b in init_door_boxes:
+            if (b[0] + 1e-3 < x_ + 16.0 and x_ - 16.0 < b[3] - 1e-3
+                    and b[1] + 1e-3 < y_ + 16.0 and y_ - 16.0 < b[4] - 1e-3
+                    and b[5] <= z_clear - 24.0 + 1.0):
+                if z_door_top is None or b[5] > z_door_top:
+                    z_door_top = float(b[5])
+
+    z_min = float(m0['mn'][2]) - 8.0
+    z_prev = float(z_clear)
+    z_cur = z_prev - 4.0
+    hit_solid = False
+    z_land_origin = None
+    hit_hazard = False
+
+    while z_cur >= z_min - 4.0:
+        if z_door_top is not None and (z_cur - 24.0) <= z_door_top:
+            z_door_orig = z_door_top + 24.0
+            if not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, z_door_orig):
+                z_land_origin = z_door_orig
+                hit_solid = True
+                break
+        if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, z_cur):
+            lo_s, hi_e = z_cur, z_prev
+            for _ in range(6):
+                mid_z = 0.5 * (lo_s + hi_e)
+                if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, mid_z):
+                    lo_s = mid_z
+                else:
+                    hi_e = mid_z
+            z_land_origin = hi_e
+            hit_solid = True
+            break
+        lc_ = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_cur - 20.0)
+        if lc_ in (-4, -5):
+            hit_hazard = True
+        z_prev = z_cur
+        z_cur -= 4.0
+
+    if not hit_solid:
+        if lethal_hurt_boxes:
+            hdmg_v = _hull_swept_hits_hurt(x_, y_, z_min - 24.0, z_clear - 24.0, lethal_hurt_boxes)
+            if hdmg_v is not None:
+                return None, dict(kind='hurt', drop=max(0.0, (z_ - 24.0) - (z_min - 24.0)), landing_z=None, in_water=False, dmg=hdmg_v)
+        return None, dict(kind='void', drop=0.0, landing_z=None, in_water=False)
+
+    z_land_floor = z_land_origin - 24.0
+    lc_f4 = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_land_floor + 4.0)
+    lc_f24 = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x_, y_, z_land_floor + 24.0)
+    if hit_hazard or lc_f4 in (-4, -5) or lc_f24 in (-4, -5):
+        return None, dict(
+            kind='hazard',
+            drop=max(0.0, (z_ - 24.0) - z_land_floor),
+            landing_z=z_land_floor,
+            in_water=False,
+        )
+    if lethal_hurt_boxes:
+        hdmg_d = _hull_swept_hits_hurt(x_, y_, z_land_floor, z_clear - 24.0, lethal_hurt_boxes)
+        if hdmg_d is not None:
+            return None, dict(
+                kind='hurt',
+                drop=max(0.0, (z_ - 24.0) - z_land_floor),
+                landing_z=z_land_floor,
+                in_water=False,
+                dmg=hdmg_d,
+            )
+    # Quake 1 client.qc only cancels fall damage when water is present at landing (not mid-air above)
+    in_water = (lc_f4 == -3 or lc_f24 == -3)
+
+    gi0_, gj0_ = int((x_ - x0) // C), int((y_ - y0) // C)
+    best_n = None
+    best_key = None
+    for di_, dj_ in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
+        fls_ = colof_.get((gi0_ + di_, gj0_ + dj_))
+        if not fls_:
+            continue
+        for k_, nf_ in enumerate(fls_):
+            n_ = nid_[(gi0_ + di_, gj0_ + dj_, k_)]
+            if (init_only and door_node_owners is not None and n_ >= N_static
+                    and not any(ph_ == 'init' for _, ph_ in door_node_owners.get(n_, ()))):
+                continue
+            dz_ = abs(float(nf_) - z_land_floor)
+            if dz_ > STEP:
+                continue
+            nx_, ny_, _ = node_xyz_[n_]
+            zh_ = max(z_land_floor, float(nf_)) + 24.5
+            if _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, zh_):
+                zh_ = max(z_land_floor, float(nf_)) + 24.0
+            if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, x_, y_, zh_, nx_, ny_, zh_):
+                continue
+            ckey = (dz_ > 2.0, math.hypot(nx_ - x_, ny_ - y_), dz_)
+            if best_key is None or ckey < best_key:
+                best_key = ckey
+                best_n = n_
+
+    if best_n is None:
+        return None, dict(
+            kind='no_floor',
+            drop=max(0.0, (z_ - 24.0) - z_land_floor),
+            landing_z=z_land_floor,
+            in_water=in_water,
+        )
+    land_z = float(node_xyz_[best_n][2])
+    drop_dist = max(0.0, (z_ - 24.0) - land_z)
+    return best_n, dict(
+        kind='drop' if drop_dist > 1e-6 else 'floor',
+        drop=drop_dist,
+        landing_z=land_z,
+        in_water=in_water,
+    )
+
+
+def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_tele=False,
+                      allow_spawn_drop=False, gravity=None):
     """Build the 16-unit player-hull walkable floor graph and spawn reachability from BSP29/BSP2/BSP2rmq or BSP38.
 
     Shared by profile() and downstream BSP analyzers (combatprofile.py, etc.) so movement rules
@@ -1831,6 +2281,10 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
     When max_gap > 128 (e.g. --mode race), adds 'momentum_gap' edges up to max_gap units.
     When exclusive_tele is True (race mode), floor inside a trigger_teleport has only its teleport
     edge(s) as outgoing transitions so players cannot walk or jump across a reset zone.
+    When gated_tele is True (sp mode), trigger_teleport entities with a targetname are deferred to
+    `gated_teles` rather than added unconditionally to `adj`.
+    When `gravity` differs from 800 (SP low/high gravity), scales jump height, ceiling-clipped
+    arcs, horizontal gap reach, and trigger_push physics while keeping g=800 behavior unchanged.
     """
     B = bsp_or_path if isinstance(bsp_or_path, BSP) else BSP(str(bsp_or_path))
     if exclusive_tele and B.is_q2:
@@ -1847,7 +2301,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
     hull_half = sbox.width / 2.0
     head = game.standing_height
     walk_speed = game.max_speed
-    gravity = game.gravity
+    g_eff = float(gravity) if gravity is not None else float(game.gravity)
     max_velocity = game.max_velocity
     push_default_speed = game.push_default_speed
     m0 = B.models[0]
@@ -1859,6 +2313,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
         col = B.col
         tr = B.tracer
         roots = tr.headnodes
+        roots2 = None
         roots0 = tr.headnodes
         root0 = int(roots[0])
         xy_ofs = trace.Q2_SCAN_XY_OFFSET
@@ -1898,14 +2353,17 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
         )
     else:
         roots = [int(m0['h'][1])]
+        roots2 = [int(m0['h'][2])]
         roots0 = [int(m0['h'][0])]
         for e in B.ents:
             if e.get('classname') == 'func_wall':
                 mi = model_index(e)
                 if mi and mi < len(B.models):
                     roots.append(int(B.models[mi]['h'][1]))
+                    roots2.append(int(B.models[mi]['h'][2]))
                     roots0.append(int(B.models[mi]['h'][0]))
         roots = np.array(roots, np.int64)
+        roots2 = np.array(roots2, np.int64)
         roots0 = np.array(roots0, np.int64)
         xy_ofs = 0.0
         S1 = lambda x, y, z: _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x, y, z)
@@ -1965,14 +2423,31 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
     adj = defaultdict(list)                # n -> [(m, cost, kind)]
     drops, jumps, graded = set(), set(), set()
     D8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+    custom_g = (not B.is_q2) and abs(g_eff - float(game.gravity)) > 1e-6
+    jump_h = _sp_jump_height(g_eff) if custom_g else float(jump)
     max_gap_f = float(max_gap)
     race_gap_mode = exclusive_tele or max_gap_f > 128.0
     if race_gap_mode:
         # Hull-1 floor overhangs each 16u-aligned pit edge by 8u (16u total), so a pit of clear
         # width W has center-to-center distance h_dist = W - C, i.e. (s + 1) * C == W.
         max_s = max(0, int(math.floor(max_gap_f / C)) - 1)
+    elif custom_g:
+        sp_drop_lo = min(512.0, 64.0 * (GRAVITY / g_eff)) if g_eff < GRAVITY else 64.0
+        sp_rise_hi = max(8.0, jump_h) if g_eff < GRAVITY else min(8.0, jump_h)
+        sp_gap_max_any = _sp_max_gap(g_eff, base_gap=max_gap_f, dz=-sp_drop_lo)
+        max_s = max(0, int(math.floor(sp_gap_max_any / C)))
     else:
         max_s = 8
+    node_headroom = None
+    hr_gap_cache = {}
+    hr_cap = max(jump_h, float(JUMP)) + 8.0
+    if custom_g and N > 0:
+        node_headroom = np.empty(N, np.float64)
+        for _n_hr, (_ih, _jh, _fh) in enumerate(nodes):
+            _xh, _yh = cxy(_ih, _jh)
+            node_headroom[_n_hr] = _climb_headroom1(
+                roots, B.cplane, B.cchild, B.pn, B.pd, _xh, _yh, _fh + 24.5, hr_cap
+            )
     # Pre-index trigger_teleport volumes and nodes for race mode so gap jumps check mid-air trigger
     # clearance and can take off slightly before a rim trigger without altering arena-mode behavior.
     race_tele_vols = []
@@ -2023,10 +2498,20 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                     adj[n].append((m, h, 'walk'))
                     if 2 <= abs(dz):
                         graded.add(n)
-                elif step < dz <= jump and not S1(x, y, f + hull_z + dz + 4) and not S1(nx_, ny_, g + hull_z):
-                    m = nid[(i + di, j + dj, k)]
-                    adj[n].append((m, h + 32, 'jump'))
-                    jumps.add(n)
+                elif step < dz <= jump_h:
+                    if not custom_g:
+                        can_jump_up = (not S1(x, y, f + hull_z + dz + 4) and not S1(nx_, ny_, g + hull_z))
+                    else:
+                        zh_j = (g + hull_z + 0.5) if not S1(nx_, ny_, g + hull_z + 0.5) else (g + hull_z)
+                        can_jump_up = (
+                            node_headroom[n] >= (zh_j - (f + hull_z + 0.5))
+                            and not S1(nx_, ny_, g + hull_z)
+                            and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, x, y, zh_j, nx_, ny_, zh_j)
+                        )
+                    if can_jump_up:
+                        m = nid[(i + di, j + dj, k)]
+                        adj[n].append((m, h + 32, 'jump'))
+                        jumps.add(n)
             # drop: walk off the edge at our height, fall to the first floor below
             if not S1(nx_, ny_, f + hull_z + 1):
                 m = floor_at(i + di, j + dj, f)
@@ -2034,8 +2519,77 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                     adj[n].append((m, h, 'drop'))
                     if F[m] < f - 40:
                         drops.add(n)
-        # running gap jumps (2..8 cells <= 128u in arena mode; up to max_gap clear pit width in race mode)
+        # running gap jumps (2..8 cells <= 128u in arena mode; up to max_gap clear pit width in race mode;
+        # gravity-scaled with ceiling-clipped parabolic arc clearance in custom-gravity SP mode)
         if exclusive_tele and n in race_tele_nodes:
+            continue
+        if custom_g and not race_gap_mode:
+            if max_s >= 2 and node_headroom[n] >= 0.0:
+                h_ceil_takeoff = float(node_headroom[n])
+                z_key_n = int(round(f / 8.0))
+                for di, dj in D8:
+                    step_h = C * math.hypot(di, dj)
+                    # Interior flat-floor fast path: walk covers plain adjacent floor at t=1
+                    mm1 = floor_at(i + di, j + dj, f + STEP)
+                    if mm1 is not None and F[mm1] > f - 24.0:
+                        continue
+                    h_ceil_min = h_ceil_takeoff
+                    # Only the first column past takeoff (within the player hull's own reach at
+                    # takeoff) can clip the initial upward jump; downstream low ceilings are
+                    # checked by the parabolic arc trace rather than lowering the jump height.
+                    pi1, pj1 = i + di, j + dj
+                    ck_1 = (pi1, pj1, z_key_n)
+                    hr_1 = hr_gap_cache.get(ck_1)
+                    if hr_1 is None:
+                        px_1, py_1 = cxy(pi1, pj1)
+                        if not S1(px_1, py_1, f + 24.5):
+                            hr_1 = float(_climb_headroom1(
+                                roots, B.cplane, B.cchild, B.pn, B.pd,
+                                px_1, py_1, f + 24.5, hr_cap,
+                            ))
+                        else:
+                            hr_1 = -1.0
+                        hr_gap_cache[ck_1] = hr_1
+                    if hr_1 >= 0.0 and hr_1 < h_ceil_min:
+                        h_ceil_min = hr_1
+                    max_h_dir = _sp_max_gap(g_eff, base_gap=max_gap_f, dz=-sp_drop_lo, h_ceil=h_ceil_min)
+                    seen_land_bands = set()
+                    for s in range(2, max_s + 1):
+                        h_dist = step_h * s
+                        if h_dist > max_h_dir + 1e-6:
+                            break
+                        if s > 2:
+                            pi, pj = i + di * (s - 1), j + dj * (s - 1)
+                            mm_p = floor_at(pi, pj, f + STEP)
+                            if mm_p is not None and F[mm_p] > f - 24.0:
+                                break
+                        ti, tj = i + di * s, j + dj * s
+                        tfl = colof.get((ti, tj))
+                        if not tfl:
+                            continue
+                        lx, ly = cxy(ti, tj)
+                        landed_level = False
+                        for k_t, lf in enumerate(tfl):
+                            if lf < f - sp_drop_lo or lf > f + sp_rise_hi:
+                                continue
+                            lband = int(round(lf / 16.0))
+                            if lband in seen_land_bands:
+                                continue
+                            h_reach = _sp_max_gap(g_eff, base_gap=max_gap_f, dz=(lf - f), h_ceil=h_ceil_min)
+                            if h_dist > h_reach + 1e-6:
+                                continue
+                            nseg = max(4, min(10, s))
+                            if _sp_gap_arc_clear(
+                                roots, B.cplane, B.cchild, B.pn, B.pd,
+                                x, y, f, lx, ly, lf, g_eff, h_ceil_min, nseg,
+                            ):
+                                m = nid[(ti, tj, k_t)]
+                                adj[n].append((m, h_dist + 16, 'gap'))
+                                seen_land_bands.add(lband)
+                                if lf > f - 24.0:
+                                    landed_level = True
+                        if landed_level:
+                            break
             continue
         for di, dj in D8:
             step_h = C * math.hypot(di, dj)
@@ -2166,6 +2720,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
     tele = 0
     tele_nodes = set()
     tele_vols = []
+    gated_teles = []
     dest_classes = game.teleporter_dests + (game.ctf_teleporter_dests if B.is_q2 else ())
     trig_classes = game.teleporter_triggers + (game.ctf_teleporter_triggers if B.is_q2 else ())
     dest = {
@@ -2173,6 +2728,10 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
         for e in B.ents
         if e.get('classname') in dest_classes and e.get('targetname')
     }
+    node_xyz_bg = (
+        [(cxy(i_, j_)[0], cxy(i_, j_)[1], float(f_)) for i_, j_, f_ in nodes]
+        if allow_spawn_drop else None
+    )
     for e in B.ents:
         cl = e.get('classname', '')
         if cl not in trig_classes:
@@ -2198,14 +2757,41 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
             t_mx = (float(to[0] + tb.maxs[0]), float(to[1] + tb.maxs[1]), float(to[2] + tb.maxs[2]))
         else:
             continue
-        tele += 1
-        d = node_near(o[0], o[1], o[2])
-        if d is None and B.is_q2:
-            dspec = game.entities.get(dest_cl)
-            dz_ofs = dspec.dest_z_offset if dspec is not None else 0.0
-            if dz_ofs:
-                d = node_near(o[0], o[1], o[2] + dz_ofs)
+        tname = (e.get('targetname') or '').strip()
+        if not (gated_tele and tname):
+            tele += 1
+        # QuakeC info_teleport_destination adds +27u to origin.z at spawn; apply in SP mode
+        # (gated_tele) without disturbing saved arena/duel/CTF reference baselines.
+        if allow_spawn_drop:
+            z_eff_t = float(o[2]) + (27.0 if dest_cl == 'info_teleport_destination' else 0.0)
+            d, _tinfo = _resolve_bsp_spawn_drop(
+                o[0], o[1], z_eff_t,
+                roots=roots, B=B, root0=root0, m0=m0, x0=x0, y0=y0,
+                colof_=colof, nid_=nid, node_xyz_=node_xyz_bg, N_static=N,
+                node_near_fn=node_near, init_only=False,
+            )
+        elif gated_tele and dest_cl == 'info_teleport_destination':
+            d = node_near(o[0], o[1], o[2] + 27.0)
+            if d is None:
+                d = node_near(o[0], o[1], o[2])
+        else:
+            d = node_near(o[0], o[1], o[2])
+            if d is None and B.is_q2:
+                dspec = game.entities.get(dest_cl)
+                dz_ofs = dspec.dest_z_offset if dspec is not None else 0.0
+                if dz_ofs:
+                    d = node_near(o[0], o[1], o[2] + dz_ofs)
         if d is None:
+            continue
+        if gated_tele and tname:
+            src_g = [
+                n for n, (i, j, f) in enumerate(nodes)
+                if (t_mn[0] - hull_half <= cxy(i, j)[0] <= t_mx[0] + hull_half
+                    and t_mn[1] - hull_half <= cxy(i, j)[1] <= t_mx[1] + hull_half
+                    and t_mn[2] - head <= f <= t_mx[2])
+            ]
+            sf_t = int(float(e.get('spawnflags', 0) or 0))
+            gated_teles.append((tname, sf_t, src_g, d))
             continue
         tele_vols.append(({'mn': t_mn, 'mx': t_mx}, d))
         for n, (i, j, f) in enumerate(nodes):
@@ -2329,7 +2915,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
             pv = in_push(pos)
             if pv is not None:
                 v = pv.copy()
-            v[2] -= gravity * 0.01
+            v[2] -= g_eff * 0.01
             nxt = pos + v * 0.01
             if S1(*nxt):
                 if v[2] < 0 and in_push(nxt) is None:
@@ -2411,13 +2997,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
             if speed <= 0:
                 speed = 150.0
             targetname = (e.get('targetname') or '').strip()
-            if targetname:
-                # In QuakeWorld plats.qc, a func_plat with targetname starts at the top
-                # and waits to be triggered rather than spawning a free bottom lift trigger.
-                plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
-                                       travel=round(travel, 1), speed=speed, src=0, dst=0,
-                                       blocked=False, triggered=True, targetname=targetname))
-                continue
+            is_triggered = bool(targetname)
+            sf_p = int(float(e.get('spawnflags', 0) or 0))
             cx, cy = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
             rider_cands = [(cx, cy)]
             for px in (bx0 + 16.0, bx1 - 16.0, bx0, bx1, bx0 - 8.0, bx1 + 8.0):
@@ -2431,9 +3012,13 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                 if _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, px, py, z_low + hull_z + 0.5, px, py, z_top + hull_z + 0.5)
             ]
             if not clear_cols:
-                plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
-                                       travel=round(travel, 1), speed=speed, src=0, dst=0,
-                                       blocked=True, triggered=False))
+                spec_b = dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
+                              travel=round(travel, 1), speed=speed, src=0, dst=0,
+                              blocked=True, triggered=is_triggered, spawnflags=sf_p)
+                if is_triggered:
+                    spec_b['targetname'] = targetname
+                    spec_b['gated_edges'] = []
+                plat_specs.append(spec_b)
                 continue
 
             def _plat_box_nodes(pad_xy):
@@ -2485,16 +3070,32 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
                 if dst:
                     break
 
-            if src and dst:
-                ride_cost = travel * (walk_speed / speed)
-                for s_n, sx, sy in src:
-                    for d_n, dx_, dy_ in dst:
-                        if s_n != d_n:
-                            adj[s_n].append((d_n, math.hypot(dx_ - sx, dy_ - sy) + ride_cost, 'plat'))
-                plats += 1
-            plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
-                                   travel=round(travel, 1), speed=speed,
-                                   src=len(src), dst=len(dst), blocked=False, triggered=False))
+            ride_cost = travel * (walk_speed / speed)
+            src_ids = [s_n for s_n, _, _ in src]
+            dst_ids = [d_n for d_n, _, _ in dst]
+            if is_triggered:
+                # In Quake plats.qc, a func_plat with targetname starts raised and disabled until
+                # triggered; keep it out of the unconditional graph and expose gated edges for SP mode.
+                gated_e = [
+                    (s_n, d_n, math.hypot(dx_ - sx, dy_ - sy) + ride_cost)
+                    for s_n, sx, sy in src for d_n, dx_, dy_ in dst if s_n != d_n
+                ]
+                plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
+                                       travel=round(travel, 1), speed=speed, src=0, dst=0,
+                                       blocked=False, triggered=True, targetname=targetname,
+                                       spawnflags=sf_p, gated_edges=gated_e,
+                                       src_nodes=src_ids, dst_nodes=dst_ids, clear_cols=list(clear_cols)))
+            else:
+                if src and dst:
+                    for s_n, sx, sy in src:
+                        for d_n, dx_, dy_ in dst:
+                            if s_n != d_n:
+                                adj[s_n].append((d_n, math.hypot(dx_ - sx, dy_ - sy) + ride_cost, 'plat'))
+                    plats += 1
+                plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
+                                       travel=round(travel, 1), speed=speed,
+                                       src=len(src), dst=len(dst), blocked=False, triggered=False,
+                                       spawnflags=sf_p, src_nodes=src_ids, dst_nodes=dst_ids, clear_cols=list(clear_cols)))
     # water swim-up edges (Q1 CONTENTS_WATER == -3 / Q2 CONTENTS_WATER bit)
     swim_edges = _add_water_swim_edges(
         adj, nodes, x0, y0, colof, nid, S1, LC,
@@ -2505,10 +3106,21 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
             adj[n] = [edge for edge in adj[n] if edge[2] == 'tele']
     # spawns
     spn = []
+    static_xyz = [(cxy(nodes[n_][0], nodes[n_][1])[0], cxy(nodes[n_][0], nodes[n_][1])[1], float(nodes[n_][2]))
+                  for n_ in range(N)] if allow_spawn_drop else None
+    spawn_classes = set(game.spawn_classes) | ({'info_player_start2'} if not B.is_q2 else set())
     for e in B.ents:
-        if e.get('classname') in game.spawn_classes:
+        if e.get('classname') in spawn_classes:
             o = origin(e)
-            n = node_near(o[0], o[1], o[2])
+            if allow_spawn_drop:
+                n, _ = _resolve_bsp_spawn_drop(
+                    o[0], o[1], o[2],
+                    roots=roots, B=B, root0=root0, m0=m0, x0=x0, y0=y0,
+                    colof_=colof, nid_=nid, node_xyz_=static_xyz, N_static=N,
+                    node_near_fn=node_near, init_only=True,
+                )
+            else:
+                n = node_near(o[0], o[1], o[2])
             if n is not None:
                 spn.append(n)
 
@@ -2532,12 +3144,13 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False):
     R = bfs()
     return dict(
         bsp=B, game=game, tracer=B.tracer,
-        roots=roots, roots0=roots0, root0=root0, S1=S1, S0=S0, LC=LC, xy_ofs=xy_ofs,
+        roots=roots, roots2=roots2, roots0=roots0, root0=root0, S1=S1, S0=S0, LC=LC, xy_ofs=xy_ofs,
         x0=x0, y0=y0, nx=nx, ny=ny,
         nodes=nodes, nid=nid, colof=colof, N=N, F=F,
         cxy=cxy, floor_at=floor_at, node_near=node_near,
         adj=adj, drops=drops, jumps=jumps, graded=graded,
-        tele=tele, tele_nodes=tele_nodes, tele_vols=tele_vols, exclusive_tele=exclusive_tele,
+        tele=tele, tele_nodes=tele_nodes, tele_vols=tele_vols, gated_teles=gated_teles,
+        exclusive_tele=exclusive_tele,
         pads=pads, pad_specs=pad_specs,
         plats=plats, plat_specs=plat_specs, plats_unsupported=plats_unsupported,
         swim_edges=swim_edges,
@@ -3175,6 +3788,244 @@ def _check_items_solid(B, roots, roots0):
     return issues, notes
 
 
+def _check_monsters_solid(B, roots, roots2, roots0):
+    """Test every monster_* entity against compiled BSP hull-1 (32x32x56) or hull-2 (64x64x88)
+    clipnode trees, matching Quake 1 SV_HullForEntity and walkmonster_start_go().
+
+    Skips crucified zombies (spawnflags & 1). Checks:
+      - walk monsters: droptofloor from (oz + 1u) down 256u in hull-1 or hull-2 (allsolid,
+        no floor within 256u, slab drop-through, lava/slime at resting feet).
+      - fly monsters (monster_wizard): hull-1 solid clearance and not in lava/slime.
+      - swim monsters (monster_fish): hull-1 solid clearance and inside CONTENTS_WATER (-3).
+      - boss monsters (monster_boss, monster_oldone): hull-2 solid clearance (exempt from lava/floor).
+      - same-skill monster-vs-monster overlaps and monster-vs-start overlaps.
+    """
+    issues = []
+    root0 = int(roots0[0])
+    active = []  # (idx, cl, ox, oy, base_z, half_xy, ent_h, smask)
+
+    # Solid brush movers (func_door, func_plat, func_train, etc.) provide floor support for
+    # walk monsters in QuakeC droptofloor(), even though they are excluded from static `roots`.
+    path_corners = {
+        (e.get('targetname') or '').strip(): origin(e)
+        for e in B.ents
+        if e.get('classname') == 'path_corner' and (e.get('targetname') or '').strip()
+    }
+    mover_floor_boxes = []  # (x0, y0, z0, x1, y1, z1)
+    for e in B.ents:
+        mcl = e.get('classname', '')
+        if mcl not in ('func_door', 'func_door_secret', 'func_plat', 'func_train', 'func_bossgate', 'func_episodegate'):
+            continue
+        mi = model_index(e)
+        if mi is None or mi <= 0 or mi >= len(B.models):
+            continue
+        bmn, bmx = B.model_bounds[mi]
+        mo = origin(e)
+        bx0_, by0_, bz0_ = float(bmn[0] + mo[0]), float(bmn[1] + mo[1]), float(bmn[2] + mo[2])
+        bx1_, by1_, bz1_ = float(bmx[0] + mo[0]), float(bmx[1] + mo[1]), float(bmx[2] + mo[2])
+        mover_floor_boxes.append((bx0_, by0_, bz0_, bx1_, by1_, bz1_))
+        if mcl == 'func_train':
+            pt = path_corners.get((e.get('target') or '').strip())
+            if pt is not None:
+                # QuakeC func_train_find: setorigin(self, targ.origin - self.mins)
+                tx0, ty0, tz0 = float(pt[0]), float(pt[1]), float(pt[2])
+                mover_floor_boxes.append((tx0, ty0, tz0, tx0 + (bx1_ - bx0_), ty0 + (by1_ - by0_), tz0 + (bz1_ - bz0_)))
+        elif mcl == 'func_plat':
+            ht_ = float(e.get('height', 0) or 0)
+            travel_ = ht_ if ht_ > 0 else max(0.0, (bz1_ - bz0_) - 8.0)
+            if travel_ > 0:
+                mover_floor_boxes.append((bx0_, by0_, bz0_ - travel_, bx1_, by1_, bz1_ - travel_))
+        elif mcl == 'func_door' and (int(float(e.get('spawnflags', 0) or 0)) & 1):
+            ang_ = float(e.get('angle', 0) or 0)
+            lip_ = float(e.get('lip', 8) or 8) or 8.0
+            if ang_ == -1:
+                vx_, vy_, vz_ = 0.0, 0.0, 1.0
+            elif ang_ == -2:
+                vx_, vy_, vz_ = 0.0, 0.0, -1.0
+            else:
+                rad_ = math.radians(ang_)
+                vx_, vy_, vz_ = math.cos(rad_), math.sin(rad_), 0.0
+            travel_ = abs(vx_) * (bx1_ - bx0_) + abs(vy_) * (by1_ - by0_) + abs(vz_) * (bz1_ - bz0_) - lip_
+            if travel_ > 0:
+                mover_floor_boxes.append((bx0_ + vx_ * travel_, by0_ + vy_ * travel_, bz0_ + vz_ * travel_,
+                                          bx1_ + vx_ * travel_, by1_ + vy_ * travel_, bz1_ + vz_ * travel_))
+
+    for idx, e in enumerate(B.ents):
+        cl = e.get('classname', '')
+        if not cl.startswith('monster_'):
+            continue
+        sf = int(float(e.get('spawnflags', 0) or 0))
+        if cl == 'monster_zombie' and (sf & 1):
+            continue  # SPAWN_CRUCIFIED: decorative static entity
+        hull, half_xy, hull_h, ent_h, mtype = MONSTER_SPECS.get(cl, (1, 16, 56, 64, 'walk'))
+        m_roots = roots2 if hull == 2 else roots
+        o = origin(e)
+        ox, oy, oz = float(o[0]), float(o[1]), float(o[2])
+        base_z = oz - 24.0
+        smask = (0 if (sf & 256) else 1) | (0 if (sf & 512) else 2) | (0 if (sf & 1024) else 4)
+        active.append((idx, cl, ox, oy, base_z, half_xy, ent_h, smask))
+
+        reasons = []
+        hull_solid = False
+        no_floor = False
+        dropped_through = False
+        floor_z = None
+
+        if mtype == 'walk':
+            mover_floor_z = None
+            for mb in mover_floor_boxes:
+                if (ox - half_xy < mb[3] + 1e-6 and ox + half_xy > mb[0] - 1e-6
+                        and oy - half_xy < mb[4] + 1e-6 and oy + half_xy > mb[1] - 1e-6
+                        and base_z - 256.0 <= mb[5] <= base_z + 1.5):
+                    if mover_floor_z is None or mb[5] > mover_floor_z:
+                        mover_floor_z = mb[5]
+            drop_code, hit_z = _droptofloor1(
+                m_roots, B.cplane, B.cchild, B.pn, B.pd, ox, oy, oz + 1.0, 256.0
+            )
+            if drop_code == 1:
+                hull_solid = True
+                reasons.append(f'stuck in hull-{hull} solid ({2 * half_xy}x{2 * half_xy}x{hull_h}, droptofloor allsolid)')
+            elif drop_code == 0 and mover_floor_z is None:
+                no_floor = True
+                reasons.append(f'no solid hull-{hull} floor within 256u (droptofloor fails)')
+            elif drop_code < 0:
+                reasons.append('droptofloor trace exceeded clipnode depth limit')
+            else:
+                on_mover = False
+                if drop_code == 0:
+                    floor_z = mover_floor_z
+                    on_mover = True
+                else:
+                    floor_z = hit_z - 24.0
+                    if mover_floor_z is not None and mover_floor_z > floor_z:
+                        floor_z = mover_floor_z
+                        on_mover = True
+                if not on_mover and floor_z < base_z - 0.5 and not _los_multi_exact(
+                    roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                    ox, oy, base_z + 2.0, ox, oy, floor_z + 2.0,
+                ):
+                    dropped_through = True
+                    reasons.append(
+                        f'drops through solid slab (authored z={base_z:g} -> landed z={floor_z:g})'
+                    )
+                cont = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, ox, oy, floor_z + 4.0)
+                if cont in (-4, -5):
+                    reasons.append('spawns in lava/slime')
+        elif mtype == 'fly':
+            if _solid1(m_roots, B.cplane, B.cchild, B.pn, B.pd, ox, oy, oz):
+                hull_solid = True
+                reasons.append(f'stuck in hull-{hull} solid ({2 * half_xy}x{2 * half_xy}x{hull_h})')
+            cont = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, ox, oy, oz)
+            if cont in (-4, -5):
+                reasons.append('spawns in lava/slime')
+        elif mtype == 'swim':
+            if _solid1(m_roots, B.cplane, B.cchild, B.pn, B.pd, ox, oy, oz):
+                hull_solid = True
+                reasons.append(f'stuck in hull-{hull} solid ({2 * half_xy}x{2 * half_xy}x{hull_h})')
+            cont = _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, ox, oy, oz)
+            if cont != -3:
+                reasons.append('swim monster not in water')
+        else:  # boss
+            if _solid1(m_roots, B.cplane, B.cchild, B.pn, B.pd, ox, oy, oz):
+                hull_solid = True
+                reasons.append(f'stuck in hull-{hull} solid ({2 * half_xy}x{2 * half_xy}x{hull_h})')
+
+        if reasons:
+            issues.append(dict(
+                classname=cl,
+                origin=(int(round(ox)), int(round(oy)), int(round(oz))),
+                hull=hull,
+                hull_solid=hull_solid,
+                no_floor=no_floor,
+                dropped_through=dropped_through,
+                floor_z=None if floor_z is None else round(float(floor_z), 1),
+                reasons=reasons,
+            ))
+
+    # Same-skill monster-vs-monster overlaps
+    for a_i in range(len(active)):
+        idx1, cl1, x1, y1, z1, hxy1, eh1, sm1 = active[a_i]
+        for b_i in range(a_i + 1, len(active)):
+            idx2, cl2, x2, y2, z2, hxy2, eh2, sm2 = active[b_i]
+            if not (sm1 & sm2):
+                continue
+            if (abs(x1 - x2) < hxy1 + hxy2 - 1e-6 and abs(y1 - y2) < hxy1 + hxy2 - 1e-6
+                    and z1 < z2 + eh2 - 1e-6 and z2 < z1 + eh1 - 1e-6):
+                issues.append(dict(
+                    classname=cl1,
+                    origin=(int(round(x1)), int(round(y1)), int(round(z1 + 24.0))),
+                    hull=MONSTER_SPECS.get(cl1, (1,))[0],
+                    hull_solid=False, no_floor=False, dropped_through=False, floor_z=None,
+                    reasons=[f'overlaps {cl2} at ({int(round(x2))}, {int(round(y2))}, {int(round(z2 + 24.0))}) on shared skill'],
+                ))
+
+    # Monster-vs-start overlaps
+    for e in B.ents:
+        scl = e.get('classname', '')
+        if scl not in ('info_player_start', 'info_player_start2', 'info_player_coop'):
+            continue
+        so = origin(e)
+        sx, sy, sz = float(so[0]), float(so[1]), float(so[2]) - 24.0
+        for idx1, cl1, x1, y1, z1, hxy1, eh1, sm1 in active:
+            if sm1 == 0:
+                continue
+            if (abs(x1 - sx) < hxy1 + 16.0 - 1e-6 and abs(y1 - sy) < hxy1 + 16.0 - 1e-6
+                    and z1 < sz + 56.0 - 1e-6 and sz < z1 + eh1 - 1e-6):
+                issues.append(dict(
+                    classname=cl1,
+                    origin=(int(round(x1)), int(round(y1)), int(round(z1 + 24.0))),
+                    hull=MONSTER_SPECS.get(cl1, (1,))[0],
+                    hull_solid=False, no_floor=False, dropped_through=False, floor_z=None,
+                    reasons=[f'overlaps {scl} at ({int(round(sx))}, {int(round(sy))}, {int(round(sz + 24.0))})'],
+                ))
+
+    return issues, len(active)
+
+
+def _check_bsp_sp_wiring(B):
+    """Standalone BSP entity target/targetname lint matching template/_core.py wiring_warnings()."""
+    warns = []
+    defined = defaultdict(list)     # targetname -> [classname, ...]
+    targeted_by = defaultdict(list) # target -> [classname, ...]
+    killed_by = defaultdict(list)   # killtarget -> [classname, ...]
+    for eidx, e in enumerate(B.ents):
+        cl = e.get('classname', '')
+        tn = (e.get('targetname') or '').strip()
+        tg = (e.get('target') or '').strip()
+        kt = (e.get('killtarget') or '').strip()
+        if tn:
+            defined[tn].append(cl)
+        if tg:
+            targeted_by[tg].append(cl)
+        if kt:
+            killed_by[kt].append(cl)
+        if tg and kt:
+            warns.append(
+                f"{cl} #{eidx} sets both target={tg!r} and killtarget={kt!r} "
+                f"(vanilla QuakeC SUB_UseTargets returns after killtarget, so target never fires)"
+            )
+        if cl == 'monster_boss' and not tn:
+            warns.append('monster_boss has no targetname (boss_awake only runs when triggered)')
+
+    for tg, srcs in sorted(targeted_by.items()):
+        if tg not in defined:
+            warns.append(f"dangling target {tg!r} (referenced by {', '.join(sorted(set(srcs)))})")
+        else:
+            recips = defined[tg]
+            if all(r in SP_NO_USE_CLASSES or r.startswith(('item_', 'weapon_')) for r in recips):
+                warns.append(
+                    f"target {tg!r} only hits entity with no .use handler ({', '.join(sorted(set(recips)))}; use killtarget= to remove)"
+                )
+    for kt, srcs in sorted(killed_by.items()):
+        if kt not in defined:
+            warns.append(f"dangling killtarget {kt!r} (referenced by {', '.join(sorted(set(srcs)))})")
+    all_refs = set(targeted_by.keys()) | set(killed_by.keys())
+    for tn, recips in sorted(defined.items()):
+        if tn not in all_refs:
+            warns.append(f"unreferenced targetname {tn!r} on {', '.join(sorted(set(recips)))}")
+    return warns
+
+
 def _load_map_json(bsp_path, map_json=None):
     """Load companion generator JSON dict, if available.
 
@@ -3670,7 +4521,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             rj=False, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_HORIZ,
             rj_time_cost=DEFAULT_RJ_TIME_COST, rj_health_cost=DEFAULT_RJ_HEALTH_COST,
             rj_health_weight=DEFAULT_RJ_HEALTH_WEIGHT, map_json=None,
-            mode='arena', race_max_gap=DEFAULT_RACE_MAX_GAP, route_file=None):
+            mode='arena', race_max_gap=DEFAULT_RACE_MAX_GAP, route_file=None,
+            gravity=None, check_only=False):
+    # check_only=True is for callers that only read res['_check'] (and cheap summary fields):
+    # overlook/sight/item-route/travel metrics are returned as None and rj_routing /
+    # high_ground_counterability are omitted, so size/targets/PNG helpers require check_only=False.
     if mode not in VALID_MODES:
         raise ValueError(f'unknown --mode {mode!r} (expected one of {VALID_MODES})')
     race_max_gap = float(race_max_gap)
@@ -3686,10 +4541,17 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         raise NotImplementedError(
             'Rocket-jump routing (--rj) is not supported on Quake 2 BSP38 yet (planned for Q2-12).'
         )
+    name = name or os.path.splitext(os.path.basename(str(getattr(path, 'path', path))))[0]
+    sp_gravity, _sp_gravity_source = _resolve_sp_gravity(
+        path=(None if isinstance(path, BSP) else path), name=name, gravity=gravity,
+    )
     G = build_floor_graph(
         B0,
         max_gap=(race_max_gap if mode == 'race' else 128.0),
         exclusive_tele=(mode == 'race'),
+        gated_tele=(mode == 'sp'),
+        allow_spawn_drop=(mode == 'sp'),
+        gravity=(sp_gravity if mode == 'sp' else None),
     )
     B = G['bsp']
     game = B.game
@@ -3701,8 +4563,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     player_w = sbox.width
     eye = float(game.eye_height)
     body = float(game.body_height)
-    name = name or os.path.splitext(os.path.basename(path))[0]
-    roots, roots0, root0 = G['roots'], G['roots0'], G['root0']
+    roots, roots2, roots0, root0 = G['roots'], G['roots2'], G['roots0'], G['root0']
     x0, y0, nx, ny = G['x0'], G['y0'], G['nx'], G['ny']
     nodes, nid, colof, N, F = G['nodes'], G['nid'], G['colof'], G['N'], G['F']
     cxy, node_near = G['cxy'], G['node_near']
@@ -3753,19 +4614,20 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         )
         RR = rj_bundle['R_rj']
     else:
+        f_max = float(F.max()) if N else -1e9
+
         def _rj_tag(n):              # legacy skill-floor tag when --rj is off
             i, j, f = nodes[n]
+            if f + jump >= f_max:
+                return ()
             out = []
-            for di in range(-12, 13):
-                for dj in range(-12, 13):
-                    if di * di + dj * dj > 144:
-                        continue
-                    fl = colof.get((i + di, j + dj))
-                    if not fl:
-                        continue
-                    for k, g in enumerate(fl):
-                        if jump < g - f <= RJ:
-                            out.append(nid[(i + di, j + dj, k)])
+            for di, dj in _RJ_TAG_OFFSETS:
+                fl = colof.get((i + di, j + dj))
+                if not fl:
+                    continue
+                for k, g in enumerate(fl):
+                    if jump < g - f <= RJ:
+                        out.append(nid[(i + di, j + dj, k)])
             return out
         RR = bfs(_rj_tag)
         if mode == 'race' and race_extra_seeds:
@@ -3788,10 +4650,15 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     for n in range(N):
         for m in fwd[n]:
             rev[m].append(n)
-    spawn_ents = [e for e in B.ents if e.get('classname') in game.spawn_classes]
+    spawn_classes = set(game.spawn_classes) | ({'info_player_start2'} if not B.is_q2 else set())
+    spawn_ents = [e for e in B.ents if e.get('classname') in spawn_classes]
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
     items_clipped, items_notes = _check_items_solid(B, roots, roots0)
+    if B.is_q2:
+        monsters_clipped, monsters_checked = [], 0
+    else:
+        monsters_clipped, monsters_checked = _check_monsters_solid(B, roots, roots2, roots0)
     json_pushes = map_data.get('pushes') if (map_data and isinstance(map_data.get('pushes'), list)) else None
     json_stairs = map_data.get('stairs') if (map_data and isinstance(map_data.get('stairs'), list)) else None
     json_diag_ramps = map_data.get('diag_ramps') if (map_data and isinstance(map_data.get('diag_ramps'), list)) else None
@@ -3808,6 +4675,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         race_routes=[],
         race_problems=[],
         race_teleporter_issues=[],
+        sp_problems=[],
+        sp_notes=[],
+        sp_gravity=sp_gravity,
+        sp_spawn_drops=[],
+        sp_wiring_warnings=[],
+        sp_exits=0,
+        monsters_clipped=monsters_clipped,
+        monsters_checked=monsters_checked,
         items_unreached=[],
         items_clipped=items_clipped,
         items_notes=items_notes,
@@ -3824,6 +4699,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     if B.is_q2:
         chk['plats_unsupported'] = G['plats_unsupported']
     extra_poi_nodes = set()
+    adj_pockets = adj
     if mode == 'race':
         adj_walk = {n: [(m, c, k) for m, c, k in adj[n] if k != 'momentum_gap'] for n in range(N)}
         adj_rj_check = rj_bundle['adjacency_rj'] if rj_bundle is not None else None
@@ -4017,8 +4893,5013 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             tele_idx += 1
 
         back = live
-    if reach_of or (mode == 'race' and np.any(R)):
-        if mode != 'race':
+    elif mode == 'sp':
+        chk['sp_wiring_warnings'] = _check_bsp_sp_wiring(B)
+        start_ents = [e for e in B.ents if e.get('classname') == 'info_player_start']
+        start2_ents = [e for e in B.ents if e.get('classname') == 'info_player_start2']
+        coop_ents = [e for e in B.ents if e.get('classname') == 'info_player_coop']
+
+        N_static = N
+        sp_floor_nodes = list(nodes)
+        node_xyz = [(cxy(nodes[n][0], nodes[n][1])[0], cxy(nodes[n][0], nodes[n][1])[1], float(nodes[n][2]))
+                    for n in range(N_static)]
+        sp_colof = {k: list(v) for k, v in colof.items()}
+        sp_nid = dict(nid)
+        sp_custom_g = abs(sp_gravity - GRAVITY) > 1e-6
+        sp_jump_h = _sp_jump_height(sp_gravity) if sp_custom_g else float(JUMP)
+        sp_max_gap = _sp_max_gap(sp_gravity, base_gap=128.0) if sp_custom_g else 128.0
+        sp_cut_jump_r = min(1024.0, 288.0 * (GRAVITY / sp_gravity)) if sp_custom_g else 288.0
+        sp_retract_hop = min(256.0, 64.0 * (GRAVITY / sp_gravity)) if sp_custom_g else 64.0
+        sp_door_rise_hi = max(8.0, sp_jump_h) if (sp_custom_g and sp_gravity < GRAVITY) else (min(8.0, sp_jump_h) if sp_custom_g else 8.0)
+        sp_door_drop_lo = min(512.0, 64.0 * (GRAVITY / sp_gravity)) if (sp_custom_g and sp_gravity < GRAVITY) else 64.0
+
+        def _bsp_submodel_box(ent):
+            mi = model_index(ent)
+            if mi is None or mi <= 0 or mi >= len(B.models):
+                return None
+            orig = origin(ent)
+            bmn, bmx = B.model_bounds[mi]
+            return (
+                float(bmn[0] + orig[0]), float(bmn[1] + orig[1]), float(bmn[2] + orig[2]),
+                float(bmx[0] + orig[0]), float(bmx[1] + orig[1]), float(bmx[2] + orig[2]),
+            )
+
+        def _bsp_door_delta(box_, ent_):
+            ang_ = float(ent_.get('angle', 0) or 0)
+            lip_ = float(ent_.get('lip', 8) or 8)
+            if lip_ == 0:
+                lip_ = 8.0
+            if ang_ == -1:
+                vx_, vy_, vz_ = 0.0, 0.0, 1.0
+            elif ang_ == -2:
+                vx_, vy_, vz_ = 0.0, 0.0, -1.0
+            else:
+                rad_ = math.radians(ang_)
+                vx_, vy_, vz_ = math.cos(rad_), math.sin(rad_), 0.0
+            sx_, sy_, sz_ = box_[3] - box_[0], box_[4] - box_[1], box_[5] - box_[2]
+            travel_ = abs(vx_) * sx_ + abs(vy_) * sy_ + abs(vz_) * sz_ - lip_
+            if travel_ <= 0:
+                return (0.0, 0.0, 0.0)
+            return (vx_ * travel_, vy_ * travel_, vz_ * travel_)
+
+        # First pass over func_door submodels: materialize real walkable floor nodes on door tops
+        # (both initial and activated positions) so buttons, items, triggers, lifts, and multi-door
+        # bridges/staircases connect to them directly.
+        door_node_owners = {}   # node_id (>= N_static) -> [(eidx, 'init'|'act')]
+        door_lift_edges = {}    # eidx -> [(u, v), ...] ride edges gated on eidx activation
+        door_motion = {}        # eidx -> (pos_init, pos_act, speed, mv_dx, mv_dy, mv_dz, t_move)
+        init_door_boxes = []
+
+        def _bsp_door_top_nodes(box_, eidx_, phase_):
+            bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
+            if (bx1_ - bx0_) < 16.0 or (by1_ - by0_) < 16.0:
+                return []
+            z_top_ = float(bz1_)
+            i0_ = max(0, int(math.floor((bx0_ - 12.0 - x0) / C)))
+            i1_ = min(nx, int(math.ceil((bx1_ + 12.0 - x0) / C)))
+            j0_ = max(0, int(math.floor((by0_ - 12.0 - y0) / C)))
+            j1_ = min(ny, int(math.ceil((by1_ + 12.0 - y0) / C)))
+            out_list = []
+            for gi_ in range(i0_, i1_):
+                cx_ = x0 + gi_ * C + 8.0
+                if not (bx0_ - 12.0 <= cx_ <= bx1_ + 12.0):
+                    continue
+                for gj_ in range(j0_, j1_):
+                    cy_ = y0 + gj_ * C + 8.0
+                    if not (by0_ - 12.0 <= cy_ <= by1_ + 12.0):
+                        continue
+                    if (_solid1(roots, B.cplane, B.cchild, B.pn, B.pd, cx_, cy_, z_top_ + 25.0)
+                            or _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, cx_, cy_, z_top_ + 4.0) in (-4, -5)):
+                        continue
+                    # Reuse an existing node in this column at the same height if one exists
+                    existing = None
+                    fls_ = sp_colof.get((gi_, gj_))
+                    if fls_:
+                        for k_, nf_ in enumerate(fls_):
+                            if abs(nf_ - z_top_) <= 2.0:
+                                existing = sp_nid[(gi_, gj_, k_)]
+                                break
+                    if existing is not None:
+                        if existing >= N_static:
+                            door_node_owners[existing].append((eidx_, phase_))
+                        out_list.append((gi_, gj_, existing))
+                    else:
+                        new_id = len(sp_floor_nodes)
+                        sp_floor_nodes.append((gi_, gj_, z_top_))
+                        node_xyz.append((cx_, cy_, z_top_))
+                        col_l = sp_colof.setdefault((gi_, gj_), [])
+                        sp_nid[(gi_, gj_, len(col_l))] = new_id
+                        col_l.append(z_top_)
+                        door_node_owners[new_id] = [(eidx_, phase_)]
+                        out_list.append((gi_, gj_, new_id))
+            return out_list
+
+        for eidx, e in enumerate(B.ents):
+            if e.get('classname', '') != 'func_door':
+                continue
+            box = _bsp_submodel_box(e)
+            if box is None:
+                continue
+            sf = int(float(e.get('spawnflags', 0) or 0))
+            start_open_ = bool(sf & 1)
+            bx0, by0, bz0, bx1, by1, bz1 = box
+            ddx, ddy, ddz = _bsp_door_delta(box, e)
+            box_moved = (bx0 + ddx, by0 + ddy, bz0 + ddz, bx1 + ddx, by1 + ddy, bz1 + ddz)
+            pos_init, pos_act = (box_moved, box) if start_open_ else (box, box_moved)
+            dspd = float(e.get('speed', 100) or 100)
+            if dspd <= 0:
+                dspd = 100.0
+            mv_dx = pos_act[0] - pos_init[0]
+            mv_dy = pos_act[1] - pos_init[1]
+            mv_dz = pos_act[2] - pos_init[2]
+            mv_dist = math.sqrt(mv_dx * mv_dx + mv_dy * mv_dy + mv_dz * mv_dz)
+            door_motion[eidx] = (pos_init, pos_act, dspd, mv_dx, mv_dy, mv_dz, (mv_dist / dspd) if mv_dist > 1e-6 else 0.0)
+            init_door_boxes.append(pos_init)
+            init_list = _bsp_door_top_nodes(pos_init, eidx, 'init')
+            act_list = _bsp_door_top_nodes(pos_act, eidx, 'act') if (ddx or ddy or ddz) else []
+            if (ddx or ddy or ddz) and init_list and act_list:
+                move_dx = pos_act[0] - pos_init[0]
+                move_dy = pos_act[1] - pos_init[1]
+                dgi = int(round(move_dx / C))
+                dgj = int(round(move_dy / C))
+                act_by_col = {(gi_, gj_): nid_ for gi_, gj_, nid_ in act_list}
+                dwait = float(e.get('wait', 3) if e.get('wait') is not None else 3)
+                ledges = []
+                for gi_, gj_, u_ in init_list:
+                    ucx_, ucy_, _ = node_xyz[u_]
+                    if not (pos_init[0] <= ucx_ <= pos_init[3] and pos_init[1] <= ucy_ <= pos_init[4]):
+                        continue
+                    v_ = act_by_col.get((gi_ + dgi, gj_ + dgj))
+                    if v_ is not None and v_ != u_:
+                        ledges.append((u_, v_))
+                        if dwait >= 0:
+                            ledges.append((v_, u_))
+                if ledges:
+                    door_lift_edges[eidx] = ledges
+
+        N_sp = len(sp_floor_nodes)
+        door_base_adj = defaultdict(list)
+        door_teles = []  # (src nodes, door-floor dest node) of untargeted teleporters
+        for u_ in range(N_static, N_sp):
+            ui_, uj_, uf_ = sp_floor_nodes[u_]
+            ux_, uy_, _ = node_xyz[u_]
+            for di_, dj_ in D8:
+                ni_, nj_ = ui_ + di_, uj_ + dj_
+                fls_ = sp_colof.get((ni_, nj_))
+                if not fls_:
+                    continue
+                nx_, ny_ = x0 + ni_ * C + 8.0, y0 + nj_ * C + 8.0
+                h_ = C * math.hypot(di_, dj_)
+                for k_, nf_ in enumerate(fls_):
+                    v_ = sp_nid[(ni_, nj_, k_)]
+                    # u_ (door) -> v_ (static or door)
+                    dz_ = nf_ - uf_
+                    if -STEP <= dz_ <= STEP:
+                        zh_ = max(uf_, nf_) + 25.0
+                        if (not (di_ and dj_ and (_solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, uy_, zh_)
+                                                  or _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, ny_, zh_)))
+                                and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_)
+                                and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, zh_)
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_, nx_, ny_, zh_)):
+                            door_base_adj[u_].append((v_, h_, 'walk'))
+                    elif STEP < dz_ <= sp_jump_h:
+                        zh_j = (nf_ + 25.0) if not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 25.0) else (nf_ + 24.0)
+                        if not sp_custom_g:
+                            j_ok_ = (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.0 + dz_ + 4.0)
+                                     and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 24.0)
+                                     and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, nf_ + 25.0, nx_, ny_, nf_ + 25.0))
+                        else:
+                            j_ok_ = (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 24.0)
+                                     and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.5, ux_, uy_, zh_j)
+                                     and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_j, nx_, ny_, zh_j))
+                        if j_ok_:
+                            door_base_adj[u_].append((v_, h_ + 32.0, 'jump'))
+                    elif dz_ < -STEP:
+                        if (_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 25.0, nx_, ny_, uf_ + 25.0)
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, uf_ + 25.0, nx_, ny_, nf_ + 25.0)):
+                            door_base_adj[u_].append((v_, h_, 'drop'))
+                    # v_ (static) -> u_ (door); door->door is handled when v_ is visited
+                    if v_ < N_static:
+                        dz2_ = uf_ - nf_
+                        if -STEP <= dz2_ <= STEP:
+                            zh_ = max(nf_, uf_) + 25.0
+                            if (not (di_ and dj_ and (_solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, ny_, zh_)
+                                                      or _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, uy_, zh_)))
+                                    and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, zh_)
+                                    and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_)
+                                    and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, zh_, ux_, uy_, zh_)):
+                                door_base_adj[v_].append((u_, h_, 'walk'))
+                        elif STEP < dz2_ <= sp_jump_h:
+                            zh_j2 = (uf_ + 25.0) if not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 25.0) else (uf_ + 24.0)
+                            if not sp_custom_g:
+                                j_ok2_ = (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 24.0 + dz2_ + 4.0)
+                                          and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.0)
+                                          and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, uf_ + 25.0, ux_, uy_, uf_ + 25.0))
+                            else:
+                                j_ok2_ = (not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.0)
+                                          and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 24.5, nx_, ny_, zh_j2)
+                                          and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, zh_j2, ux_, uy_, zh_j2))
+                            if j_ok2_:
+                                door_base_adj[v_].append((u_, h_ + 32.0, 'jump'))
+                        elif dz2_ < -STEP:
+                            if (_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx_, ny_, nf_ + 25.0, ux_, uy_, nf_ + 25.0)
+                                    and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, nf_ + 25.0, ux_, uy_, uf_ + 25.0)):
+                                door_base_adj[v_].append((u_, h_, 'drop'))
+            # 2-cell cardinal lip-hop across small 16u gaps between door and ledge/door
+            for di_, dj_ in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                ni2_, nj2_ = ui_ + 2 * di_, uj_ + 2 * dj_
+                fls2_ = sp_colof.get((ni2_, nj2_))
+                if not fls2_:
+                    continue
+                nx2_, ny2_ = x0 + ni2_ * C + 8.0, y0 + nj2_ * C + 8.0
+                for k_, nf_ in enumerate(fls2_):
+                    v_ = sp_nid[(ni2_, nj2_, k_)]
+                    if uf_ - sp_door_drop_lo <= nf_ <= uf_ + sp_door_rise_hi:
+                        zh_ = max(uf_, nf_) + 25.0
+                        if ((nf_ <= uf_ + STEP or _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uf_ + 24.5, ux_, uy_, zh_))
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_, nx2_, ny2_, zh_)
+                                and (nf_ >= uf_ - STEP or _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx2_, ny2_, zh_, nx2_, ny2_, nf_ + 25.0))):
+                            door_base_adj[u_].append((v_, 32.0 + 16.0, 'gap'))
+                    if v_ < N_static and uf_ <= nf_ + sp_door_rise_hi:
+                        zh_ = max(nf_, uf_) + 25.0
+                        if ((uf_ <= nf_ + STEP or _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx2_, ny2_, nf_ + 24.5, nx2_, ny2_, zh_))
+                                and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, nx2_, ny2_, zh_, ux_, uy_, zh_)
+                                and (uf_ >= nf_ - STEP or _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, zh_, ux_, uy_, uf_ + 25.0))):
+                            door_base_adj[v_].append((u_, 32.0 + 16.0, 'drop' if uf_ < nf_ - sp_door_drop_lo else 'gap'))
+
+        def _sp_edges_of(u_):
+            if u_ < N_static:
+                for e_ in adj[u_]:
+                    yield e_
+            db_ = door_base_adj.get(u_)
+            if db_:
+                for e_ in db_:
+                    yield e_
+
+        def _sp_node_near(x_, y_, z_, init_only=False):
+            gi0_, gj0_ = int((x_ - x0) // C), int((y_ - y0) // C)
+            for di_, dj_ in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
+                fls_ = sp_colof.get((gi0_ + di_, gj0_ + dj_))
+                if not fls_:
+                    continue
+                best_k = None
+                best_f = -1e18
+                for k_, nf_ in enumerate(fls_):
+                    n_ = sp_nid[(gi0_ + di_, gj0_ + dj_, k_)]
+                    if init_only and n_ >= N_static and not any(ph_ == 'init' for _, ph_ in door_node_owners.get(n_, ())):
+                        continue
+                    if nf_ <= z_ - 24.0 + 12.0 + 0.5 and nf_ > best_f:
+                        best_f = nf_
+                        best_k = k_
+                if best_k is not None and (z_ - 24.0 - best_f) < 96.0:
+                    return sp_nid[(gi0_ + di_, gj0_ + dj_, best_k)]
+            return None
+
+        m0_sp = B.models[0]
+
+        # Parse trigger_hurt submodels before resolving SP spawns and teleporter destinations
+        # (dmg defaults to 5 per vanilla QuakeC triggers.qc; dmg >= 100 is single-touch lethal;
+        # DM-only trigger_hurt with 256|512|1024 all set never spawns in SP).
+        hurt_defs = []  # (eidx, box, dmg, tname, sf, lethal)
+        for heidx_, he_ in enumerate(B.ents):
+            if he_.get('classname', '') != 'trigger_hurt':
+                continue
+            hbox_ = _bsp_submodel_box(he_)
+            if hbox_ is None:
+                continue
+            hsf_ = int(float(he_.get('spawnflags', 0) or 0))
+            if (hsf_ & 1792) == 1792:
+                continue
+            hdmg_ = _parse_trigger_hurt_dmg(he_.get('dmg'))
+            if hdmg_ <= 0.0:
+                continue
+            htn_ = (he_.get('targetname') or '').strip()
+            hurt_defs.append((heidx_, hbox_, hdmg_, htn_, hsf_, hdmg_ >= SP_TRIGGER_HURT_LETHAL_DMG))
+
+        sp_uncond_spawn_hurts = [
+            (hb_, hdmg_) for _he, hb_, hdmg_, _htn, hsf_, hleth_ in hurt_defs
+            if hleth_ and (hsf_ & 1792) == 0
+        ]
+        sp_uncond_tele_hurts = [
+            (hb_, hdmg_) for _he, hb_, hdmg_, htn_, hsf_, hleth_ in hurt_defs
+            if hleth_ and not htn_ and (hsf_ & 1792) == 0
+        ]
+
+        def _sp_resolve_spawn(x_, y_, z_, *, init_only=True, lethal_hurt_boxes=None):
+            if lethal_hurt_boxes is None:
+                lethal_hurt_boxes = sp_uncond_spawn_hurts
+            return _resolve_bsp_spawn_drop(
+                x_, y_, z_,
+                roots=roots, B=B, root0=root0, m0=m0_sp, x0=x0, y0=y0,
+                colof_=sp_colof, nid_=sp_nid, node_xyz_=node_xyz, N_static=N_static,
+                node_near_fn=lambda px_, py_, pz_: _sp_node_near(px_, py_, pz_, init_only=init_only),
+                door_node_owners=door_node_owners,
+                init_door_boxes=init_door_boxes,
+                init_only=init_only,
+                lethal_hurt_boxes=lethal_hurt_boxes,
+            )
+
+        def _sp_spawn_fail_msg(label, orig, info):
+            pt_str = f'({orig[0]:g}, {orig[1]:g}, {orig[2]:g})'
+            kind = info.get('kind')
+            if kind == 'clipped':
+                return f'{label} at {pt_str} is not standing on walkable floor (clipped inside solid/void)'
+            if kind == 'hazard':
+                return f'{label} at {pt_str} is not standing on walkable floor (in/drops into lava/slime)'
+            if kind == 'hurt':
+                dmg_s = f', dmg={info["dmg"]:g}' if info.get('dmg') is not None else ''
+                return f'{label} at {pt_str} is not standing on walkable floor (in/drops into lethal trigger_hurt{dmg_s})'
+            if kind == 'void':
+                return f'{label} at {pt_str} is not standing on walkable floor (drops into void)'
+            return f'{label} at {pt_str} is not standing on walkable floor'
+
+        def _record_sp_drop(label, orig, info):
+            if info.get('kind') != 'drop':
+                return
+            drop = float(info.get('drop', 0.0))
+            in_water = bool(info.get('in_water', False))
+            land_z = float(info.get('landing_z', 0.0))
+            v_impact = math.sqrt(2.0 * sp_gravity * max(0.0, drop))
+            fall_dmg = 0 if (in_water or v_impact <= SP_FALL_DAMAGE_SPEED) else 5
+            chk['sp_spawn_drops'].append(dict(
+                label=label,
+                origin=(float(orig[0]), float(orig[1]), float(orig[2])),
+                landing_z=round(land_z, 1),
+                drop=round(drop, 1),
+                in_water=in_water,
+                gravity=sp_gravity,
+                impact_speed=round(v_impact, 1),
+                fall_damage=fall_dmg,
+            ))
+            if drop >= SP_DROP_NOTE_MIN or (in_water and drop >= 32.0) or fall_dmg > 0:
+                pt_str = f'({orig[0]:g}, {orig[1]:g}, {orig[2]:g})'
+                chk['sp_notes'].append(_format_sp_drop_note(label, pt_str, drop, land_z, in_water, sp_gravity))
+
+        # Resolve info_player_start / info_player_coop / info_player_start2 against static + initial
+        # door-top floors, supporting unobstructed vertical drops (e.g. e1m8 low-gravity / water drops)
+        # while still rejecting clipped, void, lava/slime, or lethal trigger_hurt spawns.
+        chk['spawns_off_floor'] = []
+        spn = []
+        for e_sp in spawn_ents:
+            o_sp = origin(e_sp)
+            n_sp, _info_sp = _sp_resolve_spawn(o_sp[0], o_sp[1], o_sp[2], init_only=True)
+            if n_sp is None:
+                chk['spawns_off_floor'].append(tuple(int(v) for v in o_sp))
+            elif n_sp < N_static:
+                spn.append(n_sp)
+
+        def _spawn_drop_seg(orig, info):
+            if info.get('kind') == 'drop' and info.get('landing_z') is not None:
+                z_hi_ = float(orig[2]) - 24.0
+                z_lo_ = float(info['landing_z'])
+                if z_hi_ > z_lo_ + 1e-6:
+                    return (float(orig[0]), float(orig[1]), z_hi_, z_lo_)
+            return None
+
+        sp_start_node = None
+        sp_start_drop = None
+        if not start_ents:
+            chk['sp_problems'].append('no info_player_start entity found')
+            for e_ in spawn_ents:
+                o_ = origin(e_)
+                n_, n_info = _sp_resolve_spawn(o_[0], o_[1], o_[2], init_only=True)
+                if n_ is not None:
+                    sp_start_node = n_
+                    sp_start_drop = _spawn_drop_seg(o_, n_info)
+                    break
+        else:
+            so = origin(start_ents[0])
+            sp_start_node, s_info = _sp_resolve_spawn(so[0], so[1], so[2], init_only=True)
+            if sp_start_node is None:
+                chk['sp_problems'].append(_sp_spawn_fail_msg('info_player_start', so, s_info))
+            else:
+                _record_sp_drop('info_player_start', so, s_info)
+                sp_start_drop = _spawn_drop_seg(so, s_info)
+                extra_poi_nodes.add(sp_start_node)
+
+        coop_nodes = []
+        for cidx, ce in enumerate(coop_ents):
+            co = origin(ce)
+            cn, c_info = _sp_resolve_spawn(co[0], co[1], co[2], init_only=True)
+            if cn is None:
+                chk['sp_problems'].append(_sp_spawn_fail_msg(f'info_player_coop #{cidx}', co, c_info))
+            else:
+                _record_sp_drop(f'info_player_coop #{cidx}', co, c_info)
+                coop_nodes.append((cidx, tuple(int(round(v)) for v in co), cn, _spawn_drop_seg(co, c_info)))
+                extra_poi_nodes.add(cn)
+
+        start2_nodes = []
+        for s2idx, s2e in enumerate(start2_ents):
+            s2o = origin(s2e)
+            s2n, s2_info = _sp_resolve_spawn(s2o[0], s2o[1], s2o[2], init_only=True)
+            if s2n is None:
+                chk['sp_problems'].append(_sp_spawn_fail_msg(f'info_player_start2 #{s2idx}', s2o, s2_info))
+            else:
+                _record_sp_drop(f'info_player_start2 #{s2idx}', s2o, s2_info)
+                start2_nodes.append((s2idx, tuple(int(round(v)) for v in s2o), s2n, _spawn_drop_seg(s2o, s2_info)))
+                extra_poi_nodes.add(s2n)
+
+        def _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0):
+            bx0, by0, bz0, bx1, by1, bz1 = box
+            out_n = set()
+            i0_ = max(0, int(math.floor((bx0 - pad_xy - x0) / C)))
+            i1_ = min(nx, int(math.ceil((bx1 + pad_xy - x0) / C)) + 1)
+            j0_ = max(0, int(math.floor((by0 - pad_xy - y0) / C)))
+            j1_ = min(ny, int(math.ceil((by1 + pad_xy - y0) / C)) + 1)
+            for gi_ in range(i0_, i1_):
+                for gj_ in range(j0_, j1_):
+                    fls_ = sp_colof.get((gi_, gj_))
+                    if not fls_:
+                        continue
+                    for k_ in range(len(fls_)):
+                        n_ = sp_nid[(gi_, gj_, k_)]
+                        nx_, ny_, nf_ = node_xyz[n_]
+                        if (bx0 - pad_xy <= nx_ <= bx1 + pad_xy and by0 - pad_xy <= ny_ <= by1 + pad_xy
+                                and bz0 - pad_z_lo < nf_ < bz1 + pad_z_hi):
+                            out_n.add(n_)
+            return out_n
+
+        plat_spec_sets = [
+            (set(ps_.get('src_nodes', ())), set(ps_.get('dst_nodes', ())),
+             float(ps_['z_low']), float(ps_['z_top']), ps_.get('clear_cols', ()))
+            for ps_ in G['plat_specs']
+            if not ps_.get('blocked') and ps_.get('clear_cols')
+        ]
+
+        def _drop_hits_pbox(drop_seg, pmn, pmx):
+            sx_, sy_, z_hi_, z_lo_ = drop_seg
+            return _seg_aabb_intersects((sx_, sy_, z_hi_), (sx_, sy_, z_lo_), pmn, pmx)
+
+        def _drop_hits_box(drop_seg, box_):
+            bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
+            return _drop_hits_pbox(
+                drop_seg,
+                (bx0_ - 16.0, by0_ - 16.0, bz0_ - 56.0),
+                (bx1_ + 16.0, by1_ + 16.0, bz1_),
+            )
+
+        def _bsp_reach_without_touching(boxes, graph_, enter=(), start_n=None, start_drop=None, tele_drop_edges=None):
+            """Mask of nodes reachable from start_n (default info_player_start) without touching any trigger volume in `boxes`
+            (`enter` nodes also count when the trigger is first touched on them)."""
+            st_n = sp_start_node if start_n is None else start_n
+            pboxes = [
+                ((b0[0] - 16.0, b0[1] - 16.0, b0[2] - 56.0), (b1[0] + 16.0, b1[1] + 16.0, b1[2]))
+                for b0, b1 in boxes
+            ]
+            in_tbox = lambda p: any(
+                pmn[0] < p[0] < pmx[0] and pmn[1] < p[1] < pmx[1] and pmn[2] < p[2] < pmx[2]
+                for pmn, pmx in pboxes
+            )
+            seg_hits = lambda p0, p1: any(_seg_aabb_intersects(p0, p1, pmn, pmx) for pmn, pmx in pboxes)
+            c_n, c_e, x_a = graph_
+            seen_ = np.zeros(N_sp, bool)
+            if st_n is None or not pboxes:
+                return seen_
+            if start_drop is not None:
+                s_drops = [start_drop] if (isinstance(start_drop, tuple) and len(start_drop) == 4 and not isinstance(start_drop[0], tuple)) else start_drop
+                if any(_drop_hits_pbox(ds_, pmn, pmx) for ds_ in s_drops for pmn, pmx in pboxes):
+                    return seen_
+            if in_tbox(node_xyz[st_n]):
+                seen_[st_n] = st_n in enter
+                return seen_
+
+            def _touches(pu, pv):
+                z_hi = max(pu[2], pv[2])
+                pu2, pm = (pu[0], pu[1], z_hi), (pv[0], pv[1], z_hi)
+                return ((pv[2] > pu[2] and seg_hits(pu, pu2))
+                        or seg_hits(pu2, pm)
+                        or (pv[2] < pu[2] and seg_hits(pm, pv)))
+
+            def _ride_touches(u_, v_, pu, pv):
+                # The rider travels inside the plat shaft along clear_cols rather than vertically at pu.
+                for s_set, d_set, zl_, zt_, ccols in plat_spec_sets:
+                    if u_ in s_set and v_ in d_set:
+                        for rx_, ry_ in ccols:
+                            if (not _touches(pu, (rx_, ry_, zl_))
+                                    and not seg_hits((rx_, ry_, zl_), (rx_, ry_, zt_))
+                                    and not _touches((rx_, ry_, zt_), pv)):
+                                return False
+                return True
+
+            seen_[st_n] = True
+            dq_t = deque([st_n])
+            while dq_t:
+                u_ = dq_t.popleft()
+                pu = node_xyz[u_]
+                edges_u = [(v_, k_) for v_, _, k_ in _sp_edges_of(u_) if v_ not in c_n and (u_, v_) not in c_e]
+                ex_u = x_a.get(u_)
+                if ex_u:
+                    edges_u.extend((v_, k_) for v_, _, k_ in ex_u if v_ not in c_n)
+                for v_, k_ in edges_u:
+                    if seen_[v_]:
+                        continue
+                    pv = node_xyz[v_]
+                    if k_ == 'tele' and tele_drop_edges:
+                        td_segs = tele_drop_edges.get((u_, v_))
+                        if td_segs and any(_drop_hits_pbox(ds_, pmn, pmx) for ds_ in td_segs for pmn, pmx in pboxes):
+                            continue
+                    if in_tbox(pv):
+                        if v_ in enter:
+                            seen_[v_] = True  # counted, not expanded
+                        continue
+                    if k_ != 'tele' and (_ride_touches(u_, v_, pu, pv) if k_ == 'plat' else _touches(pu, pv)):
+                        continue
+                    seen_[v_] = True
+                    dq_t.append(v_)
+            return seen_
+
+        def _bsp_trigger_fall_nodes(
+            box_, reach_mask, cur_graph_,
+            closed_raw=(), plat_rides=(), allow_open_pit=False, hurt_boxes=(),
+            allow_runoff_land=False, active_door_nodes=None, runoff_live_mask=None, runoff_pairs_out=None,
+        ):
+            """Return reachable node indices from which stepping/jumping/falling/riding touches a mid-air trigger."""
+            bx0_, by0_, bz0_, bx1_, by1_, bz1_ = box_
+            pmin = (bx0_ - 16.0, by0_ - 16.0, bz0_ - 56.0)
+            pmax = (bx1_ + 16.0, by1_ + 16.0, bz1_)
+            c_nodes_, c_edges_, x_adj_ = cur_graph_
+            fall_pad = max(144.0, sp_max_gap + 16.0)
+            cx_b = 0.5 * (bx0_ + bx1_)
+            cy_b = 0.5 * (by0_ + by1_)
+
+            def _runoff_landing_bsp(tx_, ty_, z_enter_f_, uz_):
+                gi_t_ = int((tx_ - x0) // C)
+                gj_t_ = int((ty_ - y0) // C)
+                col_cands = [(gi_t_, gj_t_)]
+                if not sp_colof.get((gi_t_, gj_t_)):
+                    for di_c, dj_c in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        ni_c, nj_c = gi_t_ + di_c, gj_t_ + dj_c
+                        if sp_colof.get((ni_c, nj_c)):
+                            nx_c, ny_c = cxy(ni_c, nj_c)
+                            if (abs(nx_c - tx_) <= 12.0 and abs(ny_c - ty_) <= 12.0
+                                    and bx0_ - 16.0 <= nx_c <= bx1_ + 16.0
+                                    and by0_ - 16.0 <= ny_c <= by1_ + 16.0):
+                                col_cands.append((ni_c, nj_c))
+                for cg_i, cg_j in col_cands:
+                    fls_ = sp_colof.get((cg_i, cg_j))
+                    if not fls_:
+                        continue
+                    below_ = sorted(
+                        ((float(nf_), sp_nid[(cg_i, cg_j, k_)]) for k_, nf_ in enumerate(fls_) if float(nf_) <= z_enter_f_ + 1.0),
+                        reverse=True,
+                    )
+                    v_land = None
+                    nf_l = None
+                    for nf_c, n_c in below_:
+                        if n_c in door_node_owners:
+                            if active_door_nodes is not None:
+                                if n_c not in active_door_nodes:
+                                    continue
+                            elif n_c in c_nodes_:
+                                continue
+                        v_land = n_c
+                        nf_l = nf_c
+                        break
+                    if v_land is None or nf_l >= uz_ - 1e-6 or v_land in c_nodes_:
+                        continue
+                    if runoff_live_mask is not None and not runoff_live_mask[v_land]:
+                        continue
+                    lx_, ly_, _ = node_xyz[v_land]
+                    z_ent_c = z_enter_f_ + 24.5
+                    z_lnd_c = nf_l + 24.5
+                    if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, z_ent_c, tx_, ty_, z_lnd_c):
+                        continue
+                    if (abs(lx_ - tx_) > 1e-3 or abs(ly_ - ty_) > 1e-3) and not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, z_lnd_c, lx_, ly_, z_lnd_c):
+                        continue
+                    if closed_raw and any(_seg_aabb_intersects((tx_, ty_, z_ent_c), (tx_, ty_, z_lnd_c), b0, b1) for b0, b1 in closed_raw):
+                        continue
+                    if hurt_boxes and any(_seg_aabb_intersects((tx_, ty_, z_enter_f_), (tx_, ty_, nf_l), b0, b1) for b0, b1 in hurt_boxes):
+                        continue
+                    haz_l = False
+                    zs_l = z_enter_f_ + 4.0
+                    while zs_l > nf_l + 4.0:
+                        if _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, tx_, ty_, zs_l) in (-4, -5):
+                            haz_l = True
+                            break
+                        zs_l -= 16.0
+                    if (haz_l
+                            or _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, tx_, ty_, nf_l + 4.0) in (-4, -5)
+                            or _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, tx_, ty_, nf_l + 24.0) in (-4, -5)):
+                        continue
+                    return v_land
+                return None
+
+            hits = []
+            for n_ in np.nonzero(reach_mask)[0]:
+                u_ = int(n_)
+                ux_, uy_, uz_ = node_xyz[u_]
+                if u_ not in x_adj_ and not (bx0_ - fall_pad <= ux_ <= bx1_ + fall_pad and by0_ - fall_pad <= uy_ <= by1_ + fall_pad):
+                    continue
+                # Jump-up touch directly beneath trigger
+                if pmin[0] <= ux_ <= pmax[0] and pmin[1] <= uy_ <= pmax[1] and (bz0_ - 56.0 - sp_jump_h) <= uz_ < bz1_:
+                    z_up = min(bz0_ - 31.5, uz_ + 24.0 + sp_jump_h)
+                    if (z_up >= uz_ + 24.0
+                            and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, uz_ + 24.5, ux_, uy_, z_up)):
+                        if (not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 24.5), (ux_, uy_, z_up), b0, b1) for b0, b1 in closed_raw))
+                                and not (hurt_boxes and any(_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, z_up - 24.0), b0, b1) for b0, b1 in hurt_boxes))):
+                            hits.append(u_)
+                            continue
+                # Swept drop / gap / upward lift edge from u_ passing through trigger box
+                hit_e = False
+                for v_, _, k_e in _sp_edges_of(u_):
+                    if k_e in ('tele', 'plat') or v_ in c_nodes_ or (u_, v_) in c_edges_:
+                        continue
+                    vx_, vy_, vz_ = node_xyz[v_]
+                    if ((vz_ <= uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
+                                         or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmin, pmax)))
+                            or (vz_ > uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, vz_), pmin, pmax)
+                                               or _seg_aabb_intersects((ux_, uy_, vz_), (vx_, vy_, vz_), pmin, pmax)))):
+                        hits.append(u_)
+                        hit_e = True
+                        break
+                if not hit_e and u_ in x_adj_:
+                    for v_, _, k_e in x_adj_[u_]:
+                        if k_e in ('tele', 'plat') or v_ in c_nodes_:
+                            continue
+                        vx_, vy_, vz_ = node_xyz[v_]
+                        if ((vz_ <= uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmin, pmax)
+                                             or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmin, pmax)))
+                                or (vz_ > uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, vz_), pmin, pmax)
+                                                   or _seg_aabb_intersects((ux_, uy_, vz_), (vx_, vy_, vz_), pmin, pmax)))):
+                            hits.append(u_)
+                            hit_e = True
+                            break
+                if hit_e:
+                    continue
+                # Open-pit fall-in (exits over lava/void) or horizontal run-off drop with landing-floor validation
+                if (allow_open_pit or allow_runoff_land) and uz_ >= bz0_ - 56.0:
+                    tx0_ = min(max(ux_, bx0_ + 1.0), bx1_ - 1.0) if (bx1_ - bx0_) > 2.0 else cx_b
+                    ty0_ = min(max(uy_, by0_ + 1.0), by1_ - 1.0) if (by1_ - by0_) > 2.0 else cy_b
+                    t_cands = [(tx0_, ty0_)]
+                    if not allow_open_pit and allow_runoff_land and (cx_b != tx0_ or cy_b != ty0_):
+                        t_cands.append((cx_b, cy_b))
+                    u_hit_r = False
+                    for tx_, ty_ in t_cands:
+                        dist_h = math.hypot(tx_ - ux_, ty_ - uy_)
+                        if not sp_custom_g and dist_h > sp_max_gap:
+                            continue
+                        z_start = uz_ + 24.5
+                        z_enter_f = min(uz_, float(bz1_) - 1.0)
+                        if not allow_open_pit and allow_runoff_land and _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, z_enter_f + 24.5):
+                            for z_try in (min(uz_, float(bz1_) - 56.0), min(uz_, float(bz0_)), min(uz_, float(bz0_) - 24.0), min(uz_, float(bz0_) - 55.0)):
+                                if z_try >= float(bz0_) - 55.5 and not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, z_try + 24.5):
+                                    z_enter_f = z_try
+                                    break
+                        z_enter = min(z_start, z_enter_f + 24.5)
+                        v_land = None
+                        if not allow_open_pit and allow_runoff_land:
+                            v_land = _runoff_landing_bsp(tx_, ty_, z_enter_f, uz_)
+                            if v_land is None:
+                                continue
+                        if not sp_custom_g:
+                            if dist_h <= sp_max_gap:
+                                if (not (closed_raw and (any(_seg_aabb_intersects((ux_, uy_, z_start), (tx_, ty_, z_start), b0, b1) for b0, b1 in closed_raw)
+                                                         or any(_seg_aabb_intersects((tx_, ty_, z_start), (tx_, ty_, z_enter), b0, b1) for b0, b1 in closed_raw)))
+                                        and not (hurt_boxes and (any(_seg_aabb_intersects((ux_, uy_, uz_), (tx_, ty_, uz_), b0, b1) for b0, b1 in hurt_boxes)
+                                                                 or any(_seg_aabb_intersects((tx_, ty_, uz_), (tx_, ty_, z_enter_f), b0, b1) for b0, b1 in hurt_boxes)))
+                                        and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_start, tx_, ty_, z_start)
+                                        and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, z_start, tx_, ty_, z_enter)):
+                                    if not u_hit_r:
+                                        hits.append(u_)
+                                        u_hit_r = True
+                                    if v_land is not None and runoff_pairs_out is not None:
+                                        runoff_pairs_out.append((u_, v_land))
+                                    if allow_open_pit or runoff_pairs_out is None or runoff_live_mask is not None:
+                                        break
+                        else:
+                            hr_u = float(_climb_headroom1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_start, sp_jump_h + 8.0))
+                            if hr_u >= 0.0:
+                                # First step (16u) toward the trigger sits within takeoff hull reach and
+                                # can clip the initial upward jump; downstream ceilings are checked by the arc.
+                                if dist_h > 16.0:
+                                    ux1_ = ux_ + (tx_ - ux_) * (16.0 / dist_h)
+                                    uy1_ = uy_ + (ty_ - uy_) * (16.0 / dist_h)
+                                    if not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, ux1_, uy1_, z_start):
+                                        hr1_ = float(_climb_headroom1(roots, B.cplane, B.cchild, B.pn, B.pd, ux1_, uy1_, z_start, sp_jump_h + 8.0))
+                                        if 0.0 <= hr1_ < hr_u:
+                                            hr_u = hr1_
+                                lf_ent = z_enter_f
+                                if allow_open_pit and _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, tx_, ty_, lf_ent + 24.5) and float(bz0_) < lf_ent:
+                                    lf_ent = float(bz0_)
+                                dz_pit = lf_ent - uz_
+                                pit_lim = _sp_max_gap(sp_gravity, base_gap=128.0, dz=dz_pit, h_ceil=hr_u)
+                                arc_hit = False
+                                if dist_h < 1e-6:
+                                    z_ent_c = lf_ent + 24.5
+                                    if (not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, z_start), (ux_, uy_, z_ent_c), b0, b1) for b0, b1 in closed_raw))
+                                            and not (hurt_boxes and any(_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, lf_ent), b0, b1) for b0, b1 in hurt_boxes))
+                                            and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, ux_, uy_, z_start, ux_, uy_, z_ent_c)):
+                                        arc_hit = True
+                                else:
+                                    nseg_p = max(4, min(16, int(math.ceil(dist_h / 16.0))))
+                                    if dist_h <= pit_lim and _sp_gap_arc_clear(
+                                        roots, B.cplane, B.cchild, B.pn, B.pd,
+                                        ux_, uy_, uz_, tx_, ty_, lf_ent, sp_gravity, hr_u, nseg_p,
+                                    ):
+                                        if not closed_raw and not hurt_boxes:
+                                            arc_hit = True
+                                        else:
+                                            qx0_, qy0_, qz0_, qf0_ = ux_, uy_, z_start, uz_
+                                            clr_d = True
+                                            for seg_ in range(1, nseg_p + 1):
+                                                u_s = seg_ / nseg_p
+                                                qx1_ = ux_ + (tx_ - ux_) * u_s
+                                                qy1_ = uy_ + (ty_ - uy_) * u_s
+                                                qf1_ = lf_ent if seg_ == nseg_p else _jump_arc_z(uz_, lf_ent, u_s, g=sp_gravity, h_ceil=hr_u)
+                                                qz1_ = qf1_ + 24.5
+                                                if ((closed_raw and any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw))
+                                                        or (hurt_boxes and any(_seg_aabb_intersects((qx0_, qy0_, qf0_), (qx1_, qy1_, qf1_), b0, b1) for b0, b1 in hurt_boxes))):
+                                                    clr_d = False
+                                                    break
+                                                qx0_, qy0_, qz0_, qf0_ = qx1_, qy1_, qz1_, qf1_
+                                            arc_hit = clr_d
+                                    if not arc_hit and dz_pit < -1e-6:
+                                        # Walk-off drop (no jump, v0_z=0) into a strictly lower pit trigger
+                                        t_fall = math.sqrt(2.0 * (-dz_pit) / sp_gravity)
+                                        walk_lim = min(1024.0, 128.0 * (t_fall / (2.0 * JUMP_SPEED / GRAVITY)))
+                                        if dist_h <= walk_lim:
+                                            d_edge = min(16.0, dist_h)
+                                            rem_h = dist_h - d_edge
+                                            qx0_, qy0_, qz0_, qf0_ = ux_, uy_, z_start, uz_
+                                            clr_w = True
+                                            for seg_ in range(1, nseg_p + 1):
+                                                u_s = seg_ / nseg_p
+                                                d_s = dist_h * u_s
+                                                qx1_ = ux_ + (tx_ - ux_) * u_s
+                                                qy1_ = uy_ + (ty_ - uy_) * u_s
+                                                if seg_ == nseg_p:
+                                                    zf1_ = lf_ent
+                                                elif d_s <= d_edge + 1e-6 or rem_h <= 1e-6:
+                                                    zf1_ = uz_
+                                                else:
+                                                    u_d = (d_s - d_edge) / rem_h
+                                                    zf1_ = uz_ + dz_pit * u_d * u_d
+                                                qz1_ = zf1_ + 24.5
+                                                if ((closed_raw and any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw))
+                                                        or (hurt_boxes and any(_seg_aabb_intersects((qx0_, qy0_, qf0_), (qx1_, qy1_, zf1_), b0, b1) for b0, b1 in hurt_boxes))
+                                                        or not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, qx0_, qy0_, qz0_, qx1_, qy1_, qz1_)):
+                                                    clr_w = False
+                                                    break
+                                                qx0_, qy0_, qz0_, qf0_ = qx1_, qy1_, qz1_, zf1_
+                                            arc_hit = clr_w
+                                if arc_hit:
+                                    if not u_hit_r:
+                                        hits.append(u_)
+                                        u_hit_r = True
+                                    if v_land is not None and runoff_pairs_out is not None:
+                                        runoff_pairs_out.append((u_, v_land))
+                                    if allow_open_pit or runoff_pairs_out is None or runoff_live_mask is not None:
+                                        break
+            # Riding an active func_plat vertically through a mid-shaft trigger (even when a closed
+            # door flush with the top of the shaft currently blocks stepping off onto top dst nodes).
+            for ps_ in plat_rides:
+                pz_lo = float(ps_['z_low'])
+                pz_hi = float(ps_['z_top'])
+                if not (pz_lo <= pmax[2] and pz_hi >= pmin[2]):
+                    continue
+                r_sn = [sn for sn in ps_.get('src_nodes', ()) if reach_mask[sn]]
+                if not r_sn:
+                    continue
+                z_hit_ = max(pz_lo, min(pz_hi, bz0_))
+                for rx_, ry_ in ps_.get('clear_cols', ()):
+                    if pmin[0] < rx_ < pmax[0] and pmin[1] < ry_ < pmax[1]:
+                        if (not (closed_raw and any(_seg_aabb_intersects((rx_, ry_, pz_lo + 24.5), (rx_, ry_, z_hit_ + 24.5), b0, b1) for b0, b1 in closed_raw))
+                                and not (hurt_boxes and any(_seg_aabb_intersects((rx_, ry_, pz_lo), (rx_, ry_, z_hit_), b0, b1) for b0, b1 in hurt_boxes))):
+                            hits.extend(r_sn)
+                            break
+            return hits
+
+        def _bsp_los_from_reach(reach_mask, tx, ty, tz, closed_raw=()):
+            r_ids = np.nonzero(reach_mask)[0]
+            if not len(r_ids):
+                return False
+            cands = []
+            max_r2 = 2048.0 * 2048.0
+            for n in r_ids:
+                rx, ry, rf = node_xyz[int(n)]
+                rez = rf + EYE
+                d2 = (rx - tx) ** 2 + (ry - ty) ** 2 + (rez - tz) ** 2
+                if d2 <= max_r2:
+                    cands.append((d2, rx, ry, rez))
+            if not cands:
+                return False
+            cands.sort()
+            tested = list(cands[:16])
+            if len(cands) > 16:
+                buckets = {}
+                for item in cands[16:]:
+                    d2, rx, ry, rez = item
+                    ang_s = int(((math.atan2(ry - ty, rx - tx) + math.pi) / (2.0 * math.pi)) * 16.0) & 15
+                    dband = min(7, int(math.sqrt(d2) // 256.0))
+                    key = (ang_s, dband)
+                    pair = buckets.get(key)
+                    if pair is None:
+                        buckets[key] = [item, item]
+                    else:
+                        if rez < pair[0][3] or (rez == pair[0][3] and d2 > pair[0][0]):
+                            pair[0] = item
+                        if rez > pair[1][3] or (rez == pair[1][3] and d2 > pair[1][0]):
+                            pair[1] = item
+                for lo_c, hi_c in buckets.values():
+                    tested.append(lo_c)
+                    if hi_c is not lo_c:
+                        tested.append(hi_c)
+            for _d2, rx, ry, rez in tested:
+                if closed_raw and any(_seg_aabb_intersects((rx, ry, rez), (tx, ty, tz), bmin, bmax) for bmin, bmax in closed_raw):
+                    continue
+                if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx, ry, rez, tx, ty, tz):
+                    return True
+            return False
+
+        def _bsp_button_touch_nodes(box_, stance_, reach_mask, closed_raw=()):
+            """Return reachable nodes that can touch `box_` (standing stance, plus ceiling-checked
+            gravity-scaled jump-up touch when `sp_jump_h > JUMP`)."""
+            bcx_ = 0.5 * (box_[0] + box_[3])
+            bcy_ = 0.5 * (box_[1] + box_[4])
+            bcz_ = 0.5 * (box_[2] + box_[5])
+            hits_ = []
+            for n_ in stance_:
+                if not reach_mask[n_]:
+                    continue
+                rx_, ry_, rf_ = node_xyz[n_]
+                pz_ = rf_ + 32.0
+                if closed_raw and any(_seg_aabb_intersects((rx_, ry_, pz_), (bcx_, bcy_, bcz_), bmin, bmax) for bmin, bmax in closed_raw):
+                    continue
+                if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx_, ry_, pz_, bcx_, bcy_, bcz_):
+                    hits_.append(n_)
+            if sp_jump_h > float(JUMP) + 1e-6:
+                jcands = _box_nodes(box_, pad_xy=48.0, pad_z_lo=56.0 + sp_jump_h, pad_z_hi=32.0) - stance_
+                for n_ in jcands:
+                    if not reach_mask[n_]:
+                        continue
+                    rx_, ry_, rf_ = node_xyz[n_]
+                    z_up = min(float(box_[2]) - 31.5, rf_ + 24.0 + sp_jump_h)
+                    if z_up < rf_ + 24.0:
+                        continue
+                    if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, rx_, ry_, rf_ + 24.5, rx_, ry_, z_up):
+                        continue
+                    if closed_raw and any(_seg_aabb_intersects((rx_, ry_, rf_ + 24.5), (rx_, ry_, z_up), bmin, bmax) for bmin, bmax in closed_raw):
+                        continue
+                    pz_j = z_up + 8.0
+                    if closed_raw and any(_seg_aabb_intersects((rx_, ry_, pz_j), (bcx_, bcy_, bcz_), bmin, bmax) for bmin, bmax in closed_raw):
+                        continue
+                    if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx_, ry_, pz_j, bcx_, bcy_, bcz_):
+                        hits_.append(n_)
+            return hits_
+
+        door_defs = []
+        door_stay_open = set()  # func_door eidx with wait < 0 and not DOOR_TOGGLE (permanently leave init)
+        door_delay = {}
+        button_defs = []
+        button_delay = {}
+        secret_door_boxes = []
+        episode_gate_defs = []  # (eidx, box, ep_bits, tn, sf, lbl)
+        boss_gate_defs = []     # (eidx, box, tn, sf, lbl)
+        exit_triggers = []
+        brush_triggers = []
+        relay_triggers = []
+        btrig_delay = {}
+        relay_delay = {}
+        counter_delay = {}
+        counter_triggers = []
+        key_items = []
+        wired_items = []
+        wired_monsters = []
+        monster_teles = []  # (tname, sf, box, dst_node, (ox, oy, oz), tcells)
+        triggered_plats = [ps for ps in G['plat_specs'] if ps.get('triggered')]
+        untriggered_plats = [
+            ps for ps in G['plat_specs']
+            if not ps.get('blocked') and not ps.get('triggered') and ps.get('clear_cols')
+        ]
+        gated_teles = []
+        tele_defs = []    # (eidx, tname, sf, box, tcells_sorted, dn_t, dest_drop_t)
+        rejected_teles = []  # (eidx, target, tname, sf, box, tcells_sorted, dest_orig, fail_kind)
+        shaft_teles = []  # (eidx, tname, sf, box, dst_node, dest_drop) for all trigger_teleport volumes (incl. mid-air)
+        sp_tele_dest = {
+            e.get('targetname'): (origin(e), e.get('classname'))
+            for e in B.ents
+            if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
+        }
+
+        def _sp_resolve_tele_dest(to_, dcls_t_):
+            """Resolve an SP teleporter destination (preserving +27u QuakeC offset), falling back to
+            unobstructed vertical drop-to-floor resolution while rejecting clipped/hazard/hurt/void targets.
+            Returns (dest_node_or_None, drop_seg_or_None, fail_kind_or_None)."""
+            z_eff_ = float(to_[2]) + (27.0 if dcls_t_ == 'info_teleport_destination' else 0.0)
+            n_near_ = _sp_node_near(to_[0], to_[1], z_eff_, init_only=False)
+            if n_near_ is not None and ((z_eff_ - 24.0) - float(node_xyz[n_near_][2])) <= 16.0:
+                z_clr_ = None
+                for dz_u in range(0, 18):
+                    zt_ = z_eff_ + dz_u
+                    if not _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, to_[0], to_[1], zt_):
+                        z_clr_ = zt_
+                        break
+                if z_clr_ is None:
+                    return None, None, 'clipped'
+                if _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, to_[0], to_[1], z_clr_ - 20.0) in (-4, -5):
+                    return None, None, 'hazard'
+                if (sp_uncond_tele_hurts
+                        and _hull_swept_hits_hurt(
+                            to_[0], to_[1],
+                            min(z_clr_ - 24.0, float(node_xyz[n_near_][2])),
+                            z_clr_ - 24.0,
+                            sp_uncond_tele_hurts,
+                        ) is not None):
+                    return None, None, 'hurt'
+                return n_near_, None, None
+            dn_, tinfo_ = _sp_resolve_spawn(
+                to_[0], to_[1], z_eff_, init_only=True, lethal_hurt_boxes=sp_uncond_tele_hurts,
+            )
+            if dn_ is None:
+                return None, None, (tinfo_.get('kind') or 'off_floor')
+            return dn_, _spawn_drop_seg((to_[0], to_[1], z_eff_), tinfo_), None
+
+        for eidx, e in enumerate(B.ents):
+            cl = e.get('classname', '')
+            sf = int(float(e.get('spawnflags', 0) or 0))
+            tn = (e.get('targetname') or '').strip()
+            tg = (e.get('target') or '').strip()
+            kt = (e.get('killtarget') or '').strip()
+            hlth = float(e.get('health', 0) or 0)
+            if cl in ('func_door', 'func_door_secret'):
+                box = _bsp_submodel_box(e)
+                if box is None:
+                    continue
+                bx0, by0, bz0, bx1, by1, bz1 = box
+                lbl = f'{cl} #{eidx} at ({bx0:g},{by0:g})..({bx1:g},{by1:g}) z={bz0:g}..{bz1:g}'
+                ddel_ = max(0.0, float(e.get('delay', 0) or 0))
+                if ddel_ > 0.0:
+                    door_delay[eidx] = ddel_
+                if cl == 'func_door':
+                    key_req = 'silver' if (sf & 16) else ('gold' if (sf & 8) else None)
+                    start_open_ = bool(sf & 1)
+                    wait_d = float(e.get('wait', 3) if e.get('wait') is not None else 3)
+                    if wait_d < 0 and not (sf & 32):
+                        door_stay_open.add(eidx)
+                    door_defs.append((eidx, cl, box, key_req, tn, hlth, start_open_, False, sf, tg, kt, lbl))
+                else:
+                    door_defs.append((eidx, cl, box, None, tn, hlth, False, bool(sf & 16), sf, tg, kt, lbl))
+                    secret_door_boxes.append(((bx0 - 15.5, by0 - 15.5, bz0 - 55.5), (bx1 + 15.5, by1 + 15.5, bz1 - 0.5)))
+            elif cl == 'func_button':
+                box = _bsp_submodel_box(e)
+                if box is None:
+                    continue
+                wait = float(e.get('wait', 1) if e.get('wait') is not None else 1)
+                bdel_ = max(0.0, float(e.get('delay', 0) or 0))
+                if bdel_ > 0.0:
+                    button_delay[eidx] = bdel_
+                stance = _box_nodes(box, pad_xy=48.0, pad_z_lo=64.0, pad_z_hi=32.0)
+                extra_poi_nodes.update(stance)
+                button_defs.append((eidx, box, tn, tg, kt, hlth, wait, sf, stance))
+            elif cl == 'func_episodegate':
+                box = _bsp_submodel_box(e)
+                if box is None:
+                    continue
+                bx0, by0, bz0, bx1, by1, bz1 = box
+                lbl = f'{cl} #{eidx} at ({bx0:g},{by0:g})..({bx1:g},{by1:g}) z={bz0:g}..{bz1:g}'
+                episode_gate_defs.append((eidx, box, sf & 15, tn, sf, lbl))
+            elif cl == 'func_bossgate':
+                box = _bsp_submodel_box(e)
+                if box is None:
+                    continue
+                bx0, by0, bz0, bx1, by1, bz1 = box
+                lbl = f'{cl} #{eidx} at ({bx0:g},{by0:g})..({bx1:g},{by1:g}) z={bz0:g}..{bz1:g}'
+                boss_gate_defs.append((eidx, box, tn, sf, lbl))
+                extra_poi_nodes.update(_box_nodes(box, pad_xy=32.0, pad_z_lo=56.0, pad_z_hi=0.0))
+            elif cl == 'trigger_changelevel':
+                box = _bsp_submodel_box(e)
+                if box is None:
+                    continue
+                ecells = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0)
+                extra_poi_nodes.update(ecells)
+                exit_triggers.append((eidx, box, sf, ecells))
+            elif cl == 'trigger_setskill':
+                box = _bsp_submodel_box(e)
+                if box is None:
+                    continue
+                scells = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0)
+                extra_poi_nodes.update(scells)
+            elif cl in ('trigger_once', 'trigger_multiple', 'trigger_secret'):
+                box = _bsp_submodel_box(e)
+                if box is None:
+                    continue
+                tcells = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.0, pad_z_hi=0.0)
+                if cl == 'trigger_secret':
+                    extra_poi_nodes.update(tcells)
+                wait = float(e.get('wait', 0.2) if e.get('wait') is not None else 0.2)
+                reusable = (cl == 'trigger_multiple' and wait >= 0)
+                tdel_ = max(0.0, float(e.get('delay', 0) or 0))
+                if tdel_ > 0.0:
+                    btrig_delay[eidx] = tdel_
+                brush_triggers.append((eidx, cl, box, tn, tg, kt, bool(sf & 1), hlth, reusable, sf, tcells))
+            elif cl == 'trigger_relay':
+                rdel_ = max(0.0, float(e.get('delay', 0) or 0))
+                if rdel_ > 0.0:
+                    relay_delay[eidx] = rdel_
+                relay_triggers.append((eidx, tn, tg, kt, sf))
+            elif cl == 'trigger_counter':
+                cdel_ = max(0.0, float(e.get('delay', 0) or 0))
+                if cdel_ > 0.0:
+                    counter_delay[eidx] = cdel_
+                cnt = int(float(e.get('count', 2) or 2))
+                if cnt <= 0:
+                    cnt = 2
+                counter_triggers.append((eidx, tn, tg, kt, cnt, sf, f'trigger_counter #{eidx}'))
+            elif cl in ('item_key1', 'item_key2') or (cl.startswith(('item_', 'weapon_')) and (tg or kt)):
+                o = origin(e)
+                cx_, cy_ = _item_center_xy(cl, o)
+                ni = _sp_node_near(cx_, cy_, _item_hull1_z(cl, o))
+                icells = {ni} if ni is not None else set()
+                if cl == 'item_key1':
+                    key_items.append((eidx, 'silver', sf, icells, tg, kt))
+                elif cl == 'item_key2':
+                    key_items.append((eidx, 'gold', sf, icells, tg, kt))
+                else:
+                    wired_items.append((eidx, sf, icells, tg, kt))
+            elif cl == 'trigger_teleport':
+                box = _bsp_submodel_box(e)
+                dinfo_t = sp_tele_dest.get(tg)
+                if box is not None and dinfo_t is not None:
+                    to, dcls_t = dinfo_t
+                    z_eff_t = float(to[2]) + (27.0 if dcls_t == 'info_teleport_destination' else 0.0)
+                    dn_t, dest_drop_t, fail_kind_t = _sp_resolve_tele_dest(to, dcls_t)
+                    tcells_t = _box_nodes(box, pad_xy=16.0, pad_z_lo=56.01, pad_z_hi=0.01)
+                    tcells_sorted = sorted(tcells_t)
+                    shaft_teles.append((eidx, tn, sf, box, dn_t, dest_drop_t))
+                    tele_defs.append((eidx, tn, sf, box, tcells_sorted, dn_t, dest_drop_t, (float(to[0]), float(to[1]), float(to[2])), tg))
+                    if dn_t is None:
+                        rejected_teles.append((eidx, tg, tn, sf, box, tcells_sorted, (float(to[0]), float(to[1]), float(to[2])), fail_kind_t))
+                    if (sf & 1) == 0:  # not PLAYER_ONLY: monsters can teleport in from closets
+                        monster_teles.append((tn, sf, box, dn_t, (float(to[0]), float(to[1]), z_eff_t), tcells_t))
+                    if dn_t is not None and tcells_t:
+                        if tn:
+                            gated_teles.append((tn, sf, tcells_sorted, dn_t))
+                        elif dn_t >= N_static:
+                            for s_t in tcells_t:
+                                door_base_adj[s_t].append((dn_t, 0.0, 'tele'))
+                            door_teles.append((tcells_sorted, dn_t))
+                        else:
+                            for s_t in tcells_t:
+                                if s_t >= N_static:
+                                    door_base_adj[s_t].append((dn_t, 0.0, 'tele'))
+            elif cl.startswith('monster_') and (tg or kt):
+                if cl == 'monster_zombie' and (sf & 1):
+                    continue
+                o = origin(e)
+                mn = _sp_node_near(o[0], o[1], o[2])
+                wired_monsters.append((eidx, cl, float(o[0]), float(o[1]), float(o[2]), tn, tg, kt, sf, mn))
+
+        chk['sp_exits'] = len(exit_triggers)
+        if not exit_triggers:
+            chk['sp_problems'].append('no trigger_changelevel exit found')
+
+        def _bsp_has_skill_flags():
+            sfs = ([x[2] for x in key_items] + [x[1] for x in wired_items]
+                   + [x[8] for x in wired_monsters] + [x[8] for x in door_defs]
+                   + [x[7] for x in button_defs] + [int(p.get('spawnflags', 0) or 0) for p in triggered_plats]
+                   + [x[4] for x in episode_gate_defs] + [x[3] for x in boss_gate_defs]
+                   + [x[1] for x in gated_teles] + [x[9] for x in brush_triggers]
+                   + [x[4] for x in relay_triggers] + [x[5] for x in counter_triggers]
+                   + [x[2] for x in exit_triggers] + [x[4] for x in hurt_defs])
+            return any((sf & 1792) != 0 for sf in sfs)
+
+        _long_sp_edges = []
+        if sp_max_gap > 128.0:
+            for u_l in range(N_sp):
+                pu_l = node_xyz[u_l]
+                for v_l, _, k_l in _sp_edges_of(u_l):
+                    if k_l == 'tele':
+                        continue
+                    pv_l = node_xyz[v_l]
+                    if abs(pv_l[0] - pu_l[0]) > 144.0 or abs(pv_l[1] - pu_l[1]) > 144.0:
+                        _long_sp_edges.append((
+                            u_l, v_l,
+                            min(pu_l[0], pv_l[0]), min(pu_l[1], pv_l[1]), min(pu_l[2], pv_l[2]),
+                            max(pu_l[0], pv_l[0]), max(pu_l[1], pv_l[1]), max(pu_l[2], pv_l[2]),
+                        ))
+
+        _box_blk_cache = {}
+        def _box_blocked(bmin, bmax):
+            key = (bmin, bmax)
+            hit = _box_blk_cache.get(key)
+            if hit is not None:
+                return hit
+            bnodes = set()
+            bedges = set()
+            i0_ = max(0, int(math.floor((bmin[0] - x0) / C)))
+            i1_ = min(nx, int(math.ceil((bmax[0] - x0) / C)) + 1)
+            j0_ = max(0, int(math.floor((bmin[1] - y0) / C)))
+            j1_ = min(ny, int(math.ceil((bmax[1] - y0) / C)) + 1)
+            for gi_ in range(i0_, i1_):
+                for gj_ in range(j0_, j1_):
+                    fls_ = sp_colof.get((gi_, gj_))
+                    if not fls_:
+                        continue
+                    for k_ in range(len(fls_)):
+                        n_ = sp_nid[(gi_, gj_, k_)]
+                        nx_, ny_, nf_v = node_xyz[n_]
+                        if bmin[0] < nx_ < bmax[0] and bmin[1] < ny_ < bmax[1] and bmin[2] < nf_v < bmax[2]:
+                            bnodes.add(n_)
+            # Normal edges originating near the box (within 144u) + any longer low-grav gap edges
+            ei0_ = max(0, int(math.floor((bmin[0] - 144.0 - x0) / C)))
+            ei1_ = min(nx, int(math.ceil((bmax[0] + 144.0 - x0) / C)) + 1)
+            ej0_ = max(0, int(math.floor((bmin[1] - 144.0 - y0) / C)))
+            ej1_ = min(ny, int(math.ceil((bmax[1] + 144.0 - y0) / C)) + 1)
+            for gi_ in range(ei0_, ei1_):
+                for gj_ in range(ej0_, ej1_):
+                    fls_ = sp_colof.get((gi_, gj_))
+                    if not fls_:
+                        continue
+                    for k_ in range(len(fls_)):
+                        u_ = sp_nid[(gi_, gj_, k_)]
+                        if u_ in bnodes:
+                            continue
+                        pu_ = node_xyz[u_]
+                        for v_, _, k_e in _sp_edges_of(u_):
+                            if v_ in bnodes or k_e == 'tele':
+                                continue
+                            pv_ = node_xyz[v_]
+                            z_hi = pu_[2] if pu_[2] >= pv_[2] else pv_[2]
+                            pu_h = (pu_[0], pu_[1], z_hi)
+                            pv_h = (pv_[0], pv_[1], z_hi)
+                            if ((pv_[2] > pu_[2] and _seg_aabb_intersects(pu_, pu_h, bmin, bmax))
+                                    or _seg_aabb_intersects(pu_h, pv_h, bmin, bmax)
+                                    or (pv_[2] < pu_[2] and _seg_aabb_intersects(pv_h, pv_, bmin, bmax))):
+                                bedges.add((u_, v_))
+            for u_, v_, ex0, ey0, ez0, ex1, ey1, ez1 in _long_sp_edges:
+                if u_ in bnodes or v_ in bnodes or (u_, v_) in bedges:
+                    continue
+                if ex1 < bmin[0] or ex0 > bmax[0] or ey1 < bmin[1] or ey0 > bmax[1] or ez1 < bmin[2] or ez0 > bmax[2]:
+                    continue
+                pu_ = node_xyz[u_]
+                pv_ = node_xyz[v_]
+                z_hi = pu_[2] if pu_[2] >= pv_[2] else pv_[2]
+                pu_h = (pu_[0], pu_[1], z_hi)
+                pv_h = (pv_[0], pv_[1], z_hi)
+                if ((pv_[2] > pu_[2] and _seg_aabb_intersects(pu_, pu_h, bmin, bmax))
+                        or _seg_aabb_intersects(pu_h, pv_h, bmin, bmax)
+                        or (pv_[2] < pu_[2] and _seg_aabb_intersects(pv_h, pv_, bmin, bmax))):
+                    bedges.add((u_, v_))
+            res_b = (bnodes, bedges)
+            _box_blk_cache[key] = res_b
+            return res_b
+
+        def _build_sp_graph(closed_boxes, fired_targets, active_plats, active_gteles, active_door_nodes=None, active_lift_adj=None, cut_jump_adj=None, tele_redirects=None, hurt_boxes=(), blocked_tele_pairs=None):
+            closed_nodes = set()
+            closed_edges = set()
+            if active_door_nodes is None:
+                active_door_nodes = ()
+            for dn_ in door_node_owners:
+                if dn_ not in active_door_nodes:
+                    closed_nodes.add(dn_)
+            for bmin, bmax in closed_boxes:
+                bn_, be_ = _box_blocked(bmin, bmax)
+                closed_nodes.update(bn_)
+                closed_edges.update(be_)
+            if blocked_tele_pairs:
+                closed_edges.update(blocked_tele_pairs)
+            if hurt_boxes and untriggered_plats:
+                for ps in untriggered_plats:
+                    zl_p, zt_p = float(ps['z_low']), float(ps['z_top'])
+                    if all(
+                        any(_seg_aabb_intersects((rx_p, ry_p, zl_p), (rx_p, ry_p, zt_p), b0, b1) for b0, b1 in hurt_boxes)
+                        for rx_p, ry_p in ps['clear_cols']
+                    ):
+                        for u_p in ps.get('src_nodes', ()):
+                            for v_p in ps.get('dst_nodes', ()):
+                                if u_p != v_p:
+                                    closed_edges.add((u_p, v_p))
+            extra_adj = defaultdict(list)
+            for ps in active_plats:
+                ptn = ps.get('targetname') or ''
+                if ptn and ptn not in fired_targets:
+                    continue
+                if hurt_boxes and ps.get('clear_cols'):
+                    zl_p, zt_p = float(ps['z_low']), float(ps['z_top'])
+                    if all(
+                        any(_seg_aabb_intersects((rx_p, ry_p, zl_p), (rx_p, ry_p, zt_p), b0, b1) for b0, b1 in hurt_boxes)
+                        for rx_p, ry_p in ps['clear_cols']
+                    ):
+                        continue
+                for u, v, cost in (ps.get('gated_edges') or ()):
+                    if u not in closed_nodes and v not in closed_nodes:
+                        extra_adj[u].append((v, cost, 'plat'))
+            def _tele_land(dst_):
+                """Where a teleport to dst_ ends up: the floor below when the door floor at dst_ is gone (or None)."""
+                if dst_ is None:
+                    return None
+                if dst_ not in door_node_owners or dst_ in active_door_nodes:
+                    return None if dst_ in closed_nodes else dst_
+                gi_, gj_, dz_ = sp_floor_nodes[dst_]
+                dx_, dy_, _ = node_xyz[dst_]
+                fls_ = sp_colof.get((gi_, gj_))
+                if not fls_:
+                    return None
+                below_ = [
+                    (nf_, sp_nid[(gi_, gj_, k_)])
+                    for k_, nf_ in enumerate(fls_)
+                    if nf_ < dz_
+                    and not (sp_nid[(gi_, gj_, k_)] in door_node_owners and sp_nid[(gi_, gj_, k_)] not in active_door_nodes)
+                ]
+                if not below_:
+                    return None
+                z_, n_ = max(below_)
+                if (n_ in closed_nodes
+                        or not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, dx_, dy_, dz_ + 24.5, dx_, dy_, z_ + 24.5)
+                        or any(_seg_aabb_intersects((dx_, dy_, dz_), (dx_, dy_, z_), b0, b1) for b0, b1 in closed_boxes)):
+                    return None
+                return n_
+
+            if tele_redirects:
+                for (u_r, old_d), new_d in tele_redirects.items():
+                    closed_edges.add((u_r, old_d))
+                    if u_r not in closed_nodes and (not blocked_tele_pairs or (u_r, new_d) not in blocked_tele_pairs):
+                        land_r = _tele_land(new_d)
+                        if land_r is not None:
+                            extra_adj[u_r].append((land_r, 0.0, 'tele'))
+            for src_d, dst_d in door_teles:
+                if dst_d not in active_door_nodes:
+                    land_ = _tele_land(dst_d)
+                    if land_ is not None:
+                        for u in src_d:
+                            if (u not in closed_nodes
+                                    and (not tele_redirects or (u, dst_d) not in tele_redirects)
+                                    and (not blocked_tele_pairs or (u, dst_d) not in blocked_tele_pairs)):
+                                extra_adj[u].append((land_, 0.0, 'tele'))
+            for tname, _tsf, src_g, dst_g in active_gteles:
+                dst_g_raw = dst_g
+                dst_g = _tele_land(dst_g) if tname in fired_targets else None
+                if dst_g is not None:
+                    for u in src_g:
+                        if u not in closed_nodes and (not blocked_tele_pairs or (u, dst_g_raw) not in blocked_tele_pairs):
+                            extra_adj[u].append((dst_g, 0.0, 'tele'))
+            if active_lift_adj:
+                for u_, vlist_ in active_lift_adj.items():
+                    if u_ in closed_nodes:
+                        continue
+                    for v_ in vlist_:
+                        if v_ not in closed_nodes:
+                            extra_adj[u_].append((v_, 16.0, 'door_lift'))
+            if cut_jump_adj:
+                for u_, vlist_ in cut_jump_adj.items():
+                    if u_ in closed_nodes:
+                        continue
+                    pu_ = node_xyz[u_]
+                    for v_ in vlist_:
+                        if v_ in closed_nodes:
+                            continue
+                        if closed_boxes:
+                            pv_ = node_xyz[v_]
+                            z_hi = pu_[2] if pu_[2] >= pv_[2] else pv_[2]
+                            pu_h = (pu_[0], pu_[1], z_hi)
+                            pv_h = (pv_[0], pv_[1], z_hi)
+                            if any(
+                                (pv_[2] > pu_[2] and _seg_aabb_intersects(pu_, pu_h, b0, b1))
+                                or _seg_aabb_intersects(pu_h, pv_h, b0, b1)
+                                or (pv_[2] < pu_[2] and _seg_aabb_intersects(pv_h, pv_, b0, b1))
+                                for b0, b1 in closed_boxes
+                            ):
+                                continue
+                        extra_adj[u_].append((v_, 16.0, 'cut_jump'))
+            return closed_nodes, closed_edges, extra_adj
+
+        def _bfs_sp(start_n, sp_graph):
+            closed_nodes, closed_edges, extra_adj = sp_graph
+            seen = np.zeros(N_sp, bool)
+            if start_n is None or start_n in closed_nodes:
+                return seen
+            seen[start_n] = True
+            dq = deque([start_n])
+            while dq:
+                u = dq.popleft()
+                for v, _, _ in _sp_edges_of(u):
+                    if not seen[v] and v not in closed_nodes and (u, v) not in closed_edges:
+                        seen[v] = True
+                        dq.append(v)
+                ex_u = extra_adj.get(u)
+                if ex_u:
+                    for v, _, _ in ex_u:
+                        if not seen[v] and v not in closed_nodes:
+                            seen[v] = True
+                            dq.append(v)
+            return seen
+
+        def _resolve_drop_shaft_tele(drop_seg, base_node, active_on_fn, seen_teles=None):
+            """Follow an elevated drop through any chained active untargeted trigger_teleport(s) in the shaft.
+            Returns (final_landing_node, list_of_traversed_drop_segments)."""
+            segs = []
+            visited = set() if seen_teles is None else set(seen_teles)
+            cur_drop = drop_seg
+            cur_node = base_node
+            while cur_drop is not None:
+                sx_, sy_, z_hi_, z_lo_ = cur_drop
+                best_z = None
+                best_hit = None
+                for teidx_t, tn_t, sf_t, box_t, dst_t, ddrop_t in shaft_teles:
+                    if tn_t or not active_on_fn(sf_t):
+                        continue
+                    if _drop_hits_box(cur_drop, box_t):
+                        z_hit = max(z_lo_, min(z_hi_, float(box_t[5])))
+                        if best_z is None or z_hit > best_z:
+                            best_z = z_hit
+                            best_hit = (teidx_t, dst_t, ddrop_t)
+                if best_hit is None:
+                    segs.append(cur_drop)
+                    return cur_node, segs
+                teidx_h, dst_h, ddrop_h = best_hit
+                if z_hi_ > best_z + 1e-6:
+                    segs.append((sx_, sy_, z_hi_, best_z))
+                if teidx_h in visited:
+                    return None, segs
+                visited.add(teidx_h)
+                cur_node = dst_h
+                cur_drop = ddrop_h
+            return cur_node, segs
+
+        def _pt_rect_dist_xy_bsp(px_, py_, rx0_, ry0_, rx1_, ry1_):
+            cx_ = rx0_ if px_ < rx0_ else (rx1_ if px_ > rx1_ else px_)
+            cy_ = ry0_ if py_ < ry0_ else (ry1_ if py_ > ry1_ else py_)
+            return math.hypot(px_ - cx_, py_ - cy_), cx_, cy_
+
+        def _bsp_door_box_at(eidx_d, tau_eff):
+            pi_, pa_, _spd, mvx_, mvy_, mvz_, tm_ = door_motion[eidx_d]
+            if tau_eff <= 0.0:
+                return pi_
+            if tm_ <= 1e-9 or tau_eff >= tm_:
+                return pa_
+            a_ = tau_eff / tm_
+            return (pi_[0] + a_ * mvx_, pi_[1] + a_ * mvy_, pi_[2] + a_ * mvz_,
+                    pi_[3] + a_ * mvx_, pi_[4] + a_ * mvy_, pi_[5] + a_ * mvz_)
+
+        def _bsp_eval_door_timing(removed_doors, seed_taus, trig_delay_boxes, pre_nodes, graph_,
+                                  closed_raw=(), new_graph=None):
+            """Unified delay/distance/motion timing check (320 u/s) for removed or wait<0 BSP doors.
+
+            `removed_doors`: {eidx: (mode, dns_set, extra_delay)} where mode is 'kill' or 'retract'.
+            Returns `(boardable_eids, cross_landings, crossed_eids)`.
+            """
+            if not removed_doors or not seed_taus:
+                return set(), set(), set()
+            all_rem_dns = set()
+            node_doors = {}
+            for e_, (mode_, dns_, ed_) in removed_doors.items():
+                all_rem_dns.update(dns_)
+                for dn_ in dns_:
+                    node_doors.setdefault(dn_, []).append((e_, mode_, ed_))
+            if not all_rem_dns:
+                return set(), set(), set()
+
+            c_n, c_e, x_a = graph_
+            nc_n = new_graph[0] if new_graph is not None else ()
+
+            # Start-side nodes reachable without using any phase (init or act) or ride edge of removed doors
+            rem_all_phase_dns = {
+                dn_ for dn_, owners_ in door_node_owners.items()
+                if any(op_[0] in removed_doors for op_ in owners_)
+            } | all_rem_dns
+            rem_lift_pairs = {
+                (lu_, lv_) for e_ in removed_doors for lu_, lv_ in door_lift_edges.get(e_, ())
+            }
+            start_side = set()
+            dq_ss = deque()
+            if pre_nodes is not None:
+                pre_iter = (int(n_) for n_ in np.nonzero(pre_nodes)[0]) if isinstance(pre_nodes, np.ndarray) else pre_nodes
+                for pn_ in pre_iter:
+                    if pn_ not in rem_all_phase_dns and pn_ not in c_n and pn_ not in start_side:
+                        start_side.add(pn_)
+                        dq_ss.append(pn_)
+            for s_, _t in seed_taus:
+                if s_ is not None and s_ not in rem_all_phase_dns and s_ not in c_n and s_ not in start_side:
+                    start_side.add(s_)
+                    dq_ss.append(s_)
+            while dq_ss:
+                u_ = dq_ss.popleft()
+                for v_, _, _ke in _sp_edges_of(u_):
+                    if v_ not in rem_all_phase_dns and v_ not in c_n and (u_, v_) not in c_e and v_ not in start_side and (u_, v_) not in rem_lift_pairs:
+                        start_side.add(v_)
+                        dq_ss.append(v_)
+                ex_u = x_a.get(u_)
+                if ex_u:
+                    for v_, _, _ke in ex_u:
+                        if v_ not in rem_all_phase_dns and v_ not in c_n and v_ not in start_side and (u_, v_) not in rem_lift_pairs:
+                            start_side.add(v_)
+                            dq_ss.append(v_)
+
+            has_new_ride_dest = {
+                e_: (
+                    mode_ == 'retract' and e_ in door_lift_edges and e_ in door_motion
+                    and any(
+                        (e_, 'act') in door_node_owners.get(lv_, ())
+                        and lv_ not in all_rem_dns and lv_ not in start_side
+                        for _lu, lv_ in door_lift_edges[e_]
+                    )
+                )
+                for e_, (mode_, _dns, _ed) in removed_doors.items()
+            }
+            tau_limit = max(
+                (ed_ + (min(30.0, door_motion[e_][6]) if (mode_ == 'retract' and e_ in door_motion) else 0.0))
+                for e_, (mode_, _dns, ed_) in removed_doors.items()
+            )
+            pad_tboxes = [
+                (((b0[0] - 16.0, b0[1] - 16.0, b0[2] - 56.0),
+                  (b1[0] + 16.0, b1[1] + 16.0, b1[2])), float(d_b))
+                for (b0, b1), d_b in (trig_delay_boxes or ())
+            ]
+
+            def _clamp_trig_tau(n_, tau_):
+                if not pad_tboxes:
+                    return tau_
+                px_, py_, pz_ = node_xyz[n_]
+                for (b0, b1), d_b in pad_tboxes:
+                    if b0[0] < px_ < b1[0] and b0[1] < py_ < b1[1] and b0[2] < pz_ < b1[2]:
+                        if -d_b > tau_:
+                            tau_ = -d_b
+                return tau_
+
+            def _door_z_at(dn_, tau_, e_, mode_, ed_):
+                vx_, vy_, vz_ = node_xyz[dn_]
+                te_ = tau_ - ed_
+                if mode_ == 'kill':
+                    return vz_ if te_ <= 1e-9 else None
+                if e_ not in door_motion:
+                    return vz_ if te_ <= 1e-9 else None
+                tm_ = door_motion[e_][6]
+                if te_ >= tm_ - 1e-9 and (e_, 'act') not in door_node_owners.get(dn_, ()):
+                    return None
+                bx0, by0, _bz0, bx1, by1, bz1 = _bsp_door_box_at(e_, te_)
+                pxy_ = 12.0 if te_ <= 1e-9 else 0.0
+                if not (bx0 - pxy_ <= vx_ <= bx1 + pxy_ and by0 - pxy_ <= vy_ <= by1 + pxy_):
+                    return None
+                return bz1
+
+            def _support_z(dn_, tau_, uz_prev=None):
+                best_z = None
+                for e_, mode_, ed_ in node_doors.get(dn_, ()):
+                    zt_ = _door_z_at(dn_, tau_, e_, mode_, ed_)
+                    if zt_ is None:
+                        continue
+                    if uz_prev is not None and zt_ > uz_prev + sp_jump_h:
+                        continue
+                    if best_z is None or zt_ > best_z:
+                        best_z = zt_
+                return best_z
+
+            def _jclear_t(a_, b_):
+                return (
+                    not (closed_raw and any(_seg_aabb_intersects(a_, b_, b0, b1) for b0, b1 in closed_raw))
+                    and _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                                         a_[0], a_[1], a_[2], b_[0], b_[1], b_[2])
+                )
+
+            def _can_board_moving_door(e_, u_, tau_board):
+                pi_, pa_, _spd, mvx_, mvy_, mvz_, _tm = door_motion[e_]
+                ux_, uy_, uz_ = node_xyz[u_]
+                if abs(mvx_) <= 1e-6 and abs(mvy_) <= 1e-6:
+                    bx_ = _bsp_door_box_at(e_, tau_board)
+                    return bx_[5] <= uz_ + sp_jump_h
+                d0_xy, _, _ = _pt_rect_dist_xy_bsp(ux_, uy_, pi_[0], pi_[1], pi_[3], pi_[4])
+                v_j = math.sqrt(2.0 * sp_gravity * sp_jump_h) if sp_jump_h > 0.0 else 0.0
+                drop_e = max(0.0, uz_ - min(pi_[5], pa_[5]))
+                dt_max = (
+                    min(2.0, (v_j + math.sqrt(v_j * v_j + 2.0 * sp_gravity * drop_e)) / sp_gravity)
+                    if sp_gravity > 0.0 else 0.0
+                )
+                for k_ in range(9):
+                    dt_ = 0.0 if k_ == 0 else (dt_max * k_ / 8.0)
+                    bx0, by0, _bz0, bx1, by1, bz1 = _bsp_door_box_at(e_, tau_board + dt_)
+                    if k_ == 0:
+                        if bz1 > uz_ + sp_jump_h:
+                            continue
+                    else:
+                        z_arc = uz_ + v_j * dt_ - 0.5 * sp_gravity * dt_ * dt_
+                        if bz1 > z_arc:
+                            continue
+                    dh_, px_, py_ = _pt_rect_dist_xy_bsp(ux_, uy_, bx0, by0, bx1, by1)
+                    if dh_ > d0_xy + 24.0 + 320.0 * dt_:
+                        continue
+                    if dh_ > d0_xy + 8.0:
+                        zm_ = max(uz_, bz1) + 32.0
+                        if not _jclear_t((ux_, uy_, zm_), (px_, py_, zm_)):
+                            continue
+                        px_in = min(bx1 - 16.0, max(bx0 + 16.0, px_)) if (bx1 - bx0) >= 32.0 else 0.5 * (bx0 + bx1)
+                        py_in = min(by1 - 16.0, max(by0 + 16.0, py_)) if (by1 - by0) >= 32.0 else 0.5 * (by0 + by1)
+                        if (_solid1(roots, B.cplane, B.cchild, B.pn, B.pd, px_, py_, bz1 + 25.0)
+                                and _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, px_in, py_in, bz1 + 25.0)):
+                            continue
+                    return True
+                return False
+
+            boardable_eids = set()
+            cross_landings = set()
+            cross_sources = {}
+            board_sources = []
+            best_tau = {}
+            parent_t = {}
+            pq_t = []
+            h_hop_cc = sp_retract_hop + 16.0
+            tried_away_hop = set()
+
+            seed_map = {}
+            for s_, t0_ in seed_taus:
+                if s_ is None or s_ in c_n:
+                    continue
+                tc_ = _clamp_trig_tau(s_, float(t0_))
+                if s_ not in seed_map or tc_ < seed_map[s_]:
+                    seed_map[s_] = tc_
+            for s_, t0_ in seed_map.items():
+                if s_ in all_rem_dns:
+                    for e_, mode_, ed_ in node_doors.get(s_, ()):
+                        if has_new_ride_dest.get(e_) and _support_z(s_, t0_) is not None:
+                            boardable_eids.add(e_)
+                    if _support_z(s_, t0_) is not None and t0_ <= tau_limit:
+                        best_tau[(s_, 1)] = t0_
+                        heapq.heappush(pq_t, (t0_, s_, 1))
+                else:
+                    if t0_ <= tau_limit:
+                        best_tau[(s_, 0)] = t0_
+                        heapq.heappush(pq_t, (t0_, s_, 0))
+
+            hop_land = None
+            while pq_t:
+                while pq_t:
+                    tau_u, u_, cr_ = heapq.heappop(pq_t)
+                    if tau_u > best_tau.get((u_, cr_), 1e18) + 1e-9 or tau_u > tau_limit:
+                        continue
+                    ux_, uy_, uz_ = node_xyz[u_]
+                    z_u_eff = _support_z(u_, tau_u) if cr_ == 1 else uz_
+                    if cr_ == 1 and z_u_eff is None:
+                        continue
+                    nbs_t = [
+                        v_ for v_, _, k_e in _sp_edges_of(u_)
+                        if k_e not in ('tele', 'plat', 'door_lift', 'cut_jump') and v_ not in c_n and (u_, v_) not in c_e
+                    ]
+                    ex_u = x_a.get(u_)
+                    if ex_u:
+                        nbs_t.extend(
+                            v_ for v_, _, k_e in ex_u
+                            if k_e not in ('tele', 'plat', 'door_lift', 'cut_jump') and v_ not in c_n
+                        )
+                    for v_ in nbs_t:
+                        vx_, vy_, vz_ = node_xyz[v_]
+                        tau_v = tau_u + math.hypot(vx_ - ux_, vy_ - uy_) / 320.0
+                        if v_ in all_rem_dns:
+                            if cr_ == 0:
+                                for e_, mode_, ed_ in node_doors.get(v_, ()):
+                                    if has_new_ride_dest.get(e_) and e_ not in boardable_eids:
+                                        if _can_board_moving_door(e_, u_, tau_v - 24.0 / 320.0 - ed_):
+                                            boardable_eids.add(e_)
+                                            board_sources.append((u_, 0))
+                            if tau_v <= tau_limit and _support_z(v_, tau_v, uz_prev=z_u_eff) is not None:
+                                if tau_v < best_tau.get((v_, 1), 1e18) - 1e-9:
+                                    best_tau[(v_, 1)] = tau_v
+                                    parent_t[(v_, 1)] = (u_, cr_)
+                                    heapq.heappush(pq_t, (tau_v, v_, 1))
+                            elif cr_ == 0:
+                                for e_, mode_, ed_ in node_doors.get(v_, ()):
+                                    if mode_ != 'retract' or (u_, e_) in tried_away_hop or e_ not in door_motion:
+                                        continue
+                                    tried_away_hop.add((u_, e_))
+                                    for w_ in removed_doors[e_][1]:
+                                        wx_, wy_, wz_ = node_xyz[w_]
+                                        dh_w = math.hypot(wx_ - ux_, wy_ - uy_)
+                                        if dh_w > h_hop_cc + max(0.0, uz_ - wz_):
+                                            continue
+                                        tau_w = tau_u + dh_w / 320.0
+                                        if tau_w > tau_limit:
+                                            continue
+                                        zw_ = _support_z(w_, tau_w, uz_prev=uz_)
+                                        if zw_ is not None and _jclear_t((ux_, uy_, max(uz_, zw_) + 32.0), (wx_, wy_, max(uz_, zw_) + 32.0)):
+                                            if tau_w < best_tau.get((w_, 1), 1e18) - 1e-9:
+                                                best_tau[(w_, 1)] = tau_w
+                                                parent_t[(w_, 1)] = (u_, 0)
+                                                heapq.heappush(pq_t, (tau_w, w_, 1))
+                        else:
+                            if cr_ == 0:
+                                tau_v = _clamp_trig_tau(v_, tau_v)
+                                if tau_v <= tau_limit and tau_v < best_tau.get((v_, 0), 1e18) - 1e-9:
+                                    best_tau[(v_, 0)] = tau_v
+                                    parent_t[(v_, 0)] = (u_, 0)
+                                    heapq.heappush(pq_t, (tau_v, v_, 0))
+                            else:
+                                if (z_u_eff >= vz_ - sp_jump_h and v_ not in start_side
+                                        and (v_, 0) not in best_tau and v_ not in nc_n):
+                                    cross_landings.add(v_)
+                                    cross_sources.setdefault(v_, []).append(u_)
+                                    # Keep running across intermediate static islands to time later removed segments
+                                    tau_v = _clamp_trig_tau(v_, tau_v)
+                                    if tau_v <= tau_limit and tau_v < best_tau.get((v_, 0), 1e18) - 1e-9:
+                                        best_tau[(v_, 0)] = tau_v
+                                        parent_t[(v_, 0)] = (u_, 1)
+                                        heapq.heappush(pq_t, (tau_v, v_, 0))
+
+                reached_br = [
+                    (u_, tau_u, node_xyz[u_], _support_z(u_, tau_u))
+                    for (u_, cr_), tau_u in best_tau.items()
+                    if cr_ == 1 and u_ in all_rem_dns
+                ]
+                reached_br = [(u_, tau_u, q_, zq_) for u_, tau_u, q_, zq_ in reached_br if zq_ is not None]
+                if not reached_br:
+                    break
+                if hop_land is None:
+                    hop_land = set()
+                    for l_ in all_rem_dns:
+                        for v_, _, k_e in _sp_edges_of(l_):
+                            if (k_e not in ('tele', 'plat', 'door_lift', 'cut_jump')
+                                    and v_ not in c_n and (l_, v_) not in c_e
+                                    and v_ not in all_rem_dns and v_ not in start_side
+                                    and v_ not in nc_n):
+                                hop_land.add(v_)
+                        ex_l = x_a.get(l_)
+                        if ex_l:
+                            for v_, _, k_e in ex_l:
+                                if (k_e not in ('tele', 'plat', 'door_lift', 'cut_jump')
+                                        and v_ not in c_n and v_ not in all_rem_dns
+                                        and v_ not in start_side and v_ not in nc_n):
+                                    hop_land.add(v_)
+                land_ = {vn_ for vn_ in hop_land if vn_ not in cross_landings and (vn_, 0) not in best_tau}
+                if not land_:
+                    break
+                for vn_ in land_:
+                    p_ = node_xyz[vn_]
+                    p32 = (p_[0], p_[1], p_[2] + 32.0)
+                    cands_ = []
+                    for un_, _tu, q_, zq_ in reached_br:
+                        if zq_ >= p_[2] - sp_jump_h:
+                            dh_ = math.hypot(q_[0] - p_[0], q_[1] - p_[1])
+                            if dh_ <= h_hop_cc + max(0.0, zq_ - p_[2]):
+                                cands_.append((_tu + dh_ / 320.0, dh_, un_, q_, zq_))
+                    cands_.sort()
+                    for tau_h, _dh, un_, q_, zq_ in cands_:
+                        q32 = (q_[0], q_[1], zq_ + 32.0)
+                        if _jclear_t(q32, p32) or (
+                            zq_ > p_[2]
+                            and _jclear_t(q32, (p_[0], p_[1], zq_ + 32.0))
+                            and _jclear_t((p_[0], p_[1], zq_ + 32.0), p32)
+                        ):
+                            cross_landings.add(vn_)
+                            cross_sources.setdefault(vn_, []).append(un_)
+                            tau_v = _clamp_trig_tau(vn_, tau_h)
+                            if tau_v <= tau_limit and tau_v < best_tau.get((vn_, 0), 1e18) - 1e-9:
+                                best_tau[(vn_, 0)] = tau_v
+                                parent_t[(vn_, 0)] = (un_, 1)
+                                heapq.heappush(pq_t, (tau_v, vn_, 0))
+                            break
+
+            crossed_eids = set()
+            island_reach_cache = {}
+            def _static_reach_from(src_):
+                r_ = island_reach_cache.get(src_)
+                if r_ is not None:
+                    return r_
+                r_ = {src_}
+                dq_i = deque([src_])
+                while dq_i:
+                    ui_ = dq_i.popleft()
+                    for vi_, _, _ke in _sp_edges_of(ui_):
+                        if (vi_ not in rem_all_phase_dns and vi_ not in c_n
+                                and (ui_, vi_) not in c_e and vi_ not in r_ and (ui_, vi_) not in rem_lift_pairs):
+                            r_.add(vi_)
+                            dq_i.append(vi_)
+                    ex_i = x_a.get(ui_)
+                    if ex_i:
+                        for vi_, _, _ke in ex_i:
+                            if (vi_ not in rem_all_phase_dns and vi_ not in c_n
+                                    and vi_ not in r_ and (ui_, vi_) not in rem_lift_pairs):
+                                r_.add(vi_)
+                                dq_i.append(vi_)
+                island_reach_cache[src_] = r_
+                return r_
+
+            def _credit_chain(start_st):
+                seen_c = set()
+                cur_ = start_st
+                while cur_ is not None and cur_ not in seen_c:
+                    seen_c.add(cur_)
+                    wn_, wcr_ = cur_
+                    if wcr_ == 1:
+                        tw_ = best_tau.get((wn_, 1))
+                        if tw_ is not None:
+                            for e_, mode_, ed_ in node_doors.get(wn_, ()):
+                                if _door_z_at(wn_, tw_, e_, mode_, ed_) is not None:
+                                    crossed_eids.add(e_)
+                    cur_ = parent_t.get(cur_)
+
+            for v_land, us_ in cross_sources.items():
+                for u_ in us_:
+                    # Find the off-bridge entry node for this contiguous bridge run; ignore landings
+                    # already reachable statically from that entry (e.g. stepping back onto an island or its pit).
+                    cur_ = (u_, 1)
+                    seen_r = set()
+                    entry_0 = None
+                    while cur_ is not None and cur_ not in seen_r:
+                        seen_r.add(cur_)
+                        if cur_[1] == 0:
+                            entry_0 = cur_[0]
+                            break
+                        cur_ = parent_t.get(cur_)
+                    if entry_0 is not None and entry_0 not in start_side:
+                        if v_land in _static_reach_from(entry_0):
+                            continue
+                    _credit_chain((u_, 1))
+            for bs_ in board_sources:
+                _credit_chain(bs_)
+
+            return boardable_eids, cross_landings, crossed_eids
+
+        def _simulate_sp_bsp(skill_bit, ignore_keys=(), ignore_sources=(), serverflags=0,
+                             start_node=None, start_drop=None):
+            active_on = lambda sf: skill_bit == 0 or (sf & skill_bit) == 0
+            base_start = sp_start_node if start_node is None else start_node
+            base_drop = sp_start_drop if start_node is None else start_drop
+            sim_start, eff_drops = _resolve_drop_shaft_tele(base_drop, base_start, active_on)
+            a_hurts = [h for h in hurt_defs if active_on(h[4])]
+            start_hurt_hit = None
+            if sim_start is not None:
+                # Reject starts hitting any active lethal trigger_hurt at t=0 (skill-specific
+                # hurts, or targetname-d hurts on a drop-shaft teleporter landing/drop; at t=0
+                # nothing has been killtargeted yet).
+                init_lethal_h = [(he_, hb_, hdmg_) for he_, hb_, hdmg_, _htn, _hsf, hleth_ in a_hurts if hleth_]
+                if init_lethal_h:
+                    sx_0, sy_0, sf_0 = node_xyz[sim_start]
+                    for he_, hb_, hdmg_ in init_lethal_h:
+                        if (_hull_swept_hits_hurt(sx_0, sy_0, sf_0, sf_0, [(hb_, hdmg_)]) is not None
+                                or (eff_drops and any(_drop_hits_box(ds_, hb_) for ds_ in eff_drops))):
+                            start_hurt_hit = (he_, hdmg_)
+                            sim_start = None
+                            eff_drops = []
+                            break
+            a_keys = [k for k in key_items if active_on(k[2])]
+            a_witems = [w for w in wired_items if active_on(w[1])]
+            a_wmons = [m for m in wired_monsters if active_on(m[8])]
+            a_doors = [dr for dr in door_defs if active_on(dr[8])]
+            a_buttons = [b for b in button_defs if active_on(b[7])]
+            a_plats = [p for p in triggered_plats if active_on(int(p.get('spawnflags', 0) or 0))]
+            a_egates = [eg for eg in episode_gate_defs if active_on(eg[4])]
+            a_bgates = [bg for bg in boss_gate_defs if active_on(bg[3])]
+            a_gteles = []
+            tele_redirects = {}
+            a_teles = []  # (eidx, tn, tcells, eff_dst, eff_t_drops)
+            tele_drop_edges = {}
+            for teidx_, tn_t, sf_t, _tbox, tcells_t, dn_t, ddrop_t, (tx_t, ty_t, _tz_t), _tg_t in tele_defs:
+                if not active_on(sf_t):
+                    continue
+                eff_dst_t, eff_tdrops_t = _resolve_drop_shaft_tele(ddrop_t, dn_t, active_on, seen_teles={teidx_})
+                if tcells_t:
+                    a_teles.append((teidx_, tn_t, tcells_t, eff_dst_t, eff_tdrops_t))
+                    if tn_t:
+                        if eff_dst_t is not None:
+                            a_gteles.append((tn_t, sf_t, tcells_t, eff_dst_t))
+                    else:
+                        if dn_t is not None and eff_dst_t != dn_t:
+                            for s_t in tcells_t:
+                                tele_redirects[(s_t, dn_t)] = eff_dst_t
+                        # Suppress any raw static adj 'tele' edge from build_floor_graph that bypassed
+                        # an initial func_door trapdoor/bridge (or door clip) under this destination.
+                        if dn_t is None or dn_t >= N_static:
+                            for s_t in tcells_t:
+                                if s_t < N_static:
+                                    for old_d, _, k_e in adj[s_t]:
+                                        if k_e == 'tele' and old_d != eff_dst_t:
+                                            ox_d, oy_d, _ = node_xyz[old_d]
+                                            if abs(ox_d - tx_t) <= 32.0 and abs(oy_d - ty_t) <= 32.0:
+                                                tele_redirects[(s_t, old_d)] = eff_dst_t
+                    if eff_dst_t is not None and eff_tdrops_t:
+                        for s_t in tcells_t:
+                            tele_drop_edges[(s_t, eff_dst_t)] = eff_tdrops_t
+            a_btrigs = [t for t in brush_triggers if active_on(t[9])]
+            a_relays = [r for r in relay_triggers if active_on(r[4])]
+            a_counters = [c for c in counter_triggers if active_on(c[5])]
+            a_exits = [ex for ex in exit_triggers if active_on(ex[2])]
+
+            unlocked_keys = set()
+            collected_keys = {'silver': set(), 'gold': set()}
+            fired_targets = set()
+            killed_targets = set()
+            imm_fired_targets = set()
+            imm_killed_targets = set()
+            target_sources = {}
+            target_reusable = {}
+            open_doors = set()
+            activated_doors = set()
+            open_key_groups = {'silver': set(), 'gold': set()}
+            player_activated_buttons = set()
+            player_activated_triggers = set()
+
+            relay_by_tname = defaultdict(list)
+            for reidx_, rtn_, rtg_, rkt_, _rsf in a_relays:
+                if rtn_:
+                    relay_by_tname[rtn_].append((rtg_, rkt_, relay_delay.get(reidx_, 0.0)))
+
+            def _trigger_effects_timed_bsp(base_delay, tgt_, ktgt_):
+                fires_d, kills_d = {}, {}
+                pq_e = []
+                if ktgt_:
+                    kills_d[ktgt_] = base_delay
+                if tgt_:
+                    fires_d[tgt_] = base_delay
+                    heapq.heappush(pq_e, (base_delay, tgt_))
+                while pq_e:
+                    d_cur, cur_t = heapq.heappop(pq_e)
+                    if d_cur > fires_d.get(cur_t, 1e18) + 1e-9:
+                        continue
+                    for rtg_, rkt_, rdel_ in relay_by_tname.get(cur_t, ()):
+                        dn_ = d_cur + rdel_
+                        if rkt_ and dn_ < kills_d.get(rkt_, 1e18) - 1e-9:
+                            kills_d[rkt_] = dn_
+                        if rtg_ and dn_ < fires_d.get(rtg_, 1e18) - 1e-9:
+                            fires_d[rtg_] = dn_
+                            heapq.heappush(pq_e, (dn_, rtg_))
+                return fires_d, kills_d
+
+            kill_trigger_boxes = defaultdict(list)
+            fire_trigger_boxes = defaultdict(list)
+            for eidx_, _cl, box_, _tn, tg_, kt_, notouch_, hlth_, _reus, _sf, _tc in a_btrigs:
+                if notouch_ or hlth_ > 0 or f'trig_{eidx_}' in ignore_sources:
+                    continue
+                fmap, kmap = _trigger_effects_timed_bsp(btrig_delay.get(eidx_, 0.0), tg_, kt_)
+                if kmap or fmap:
+                    tbox_ = (box_[:3], box_[3:])
+                    for kn_, kd_ in kmap.items():
+                        kill_trigger_boxes[kn_].append((eidx_, tbox_, kd_))
+                    for fn_, fd_ in fmap.items():
+                        fire_trigger_boxes[fn_].append((eidx_, tbox_, fd_))
+            kill_prune_sig = {}
+            fire_prune_sig = {}
+
+            # Group linked func_door brushes (QuakeC LinkDoors: touching AABBs, neither DOOR_DONT_LINK=4)
+            n_ad = len(a_doors)
+            d_parent = list(range(n_ad))
+            def _dfind_bsp(x_):
+                while d_parent[x_] != x_:
+                    d_parent[x_] = d_parent[d_parent[x_]]
+                    x_ = d_parent[x_]
+                return x_
+            for i_ in range(n_ad):
+                if a_doors[i_][1] != 'func_door' or (a_doors[i_][8] & 4):
+                    continue
+                b1 = a_doors[i_][2]
+                for j_ in range(i_ + 1, n_ad):
+                    if a_doors[j_][1] != 'func_door' or (a_doors[j_][8] & 4):
+                        continue
+                    b2 = a_doors[j_][2]
+                    if (b1[0] <= b2[3] + 1e-6 and b2[0] <= b1[3] + 1e-6
+                            and b1[1] <= b2[4] + 1e-6 and b2[1] <= b1[4] + 1e-6
+                            and b1[2] <= b2[5] + 1e-6 and b2[2] <= b1[5] + 1e-6):
+                        ri_, rj_ = _dfind_bsp(i_), _dfind_bsp(j_)
+                        if ri_ != rj_:
+                            d_parent[rj_] = ri_
+            door_groups = {}
+            for i_, dr_ in enumerate(a_doors):
+                door_groups.setdefault(_dfind_bsp(i_), []).append(dr_)
+            door_gid_by_eidx = {}
+            group_key_req = {}
+            group_tnames = {}
+            group_touch_nodes = {}
+            group_block_boxes = {}
+            for gid, members in door_groups.items():
+                gkey = None
+                gtn = set()
+                tnodes = set()
+                bboxes = []
+                for dr_ in members:
+                    door_gid_by_eidx[dr_[0]] = gid
+                    if dr_[3] is not None and gkey is None:
+                        gkey = dr_[3]
+                    if dr_[4]:
+                        gtn.add(dr_[4])
+                    bx_ = dr_[2]
+                    tnodes.update(_box_nodes(bx_, pad_xy=32.0, pad_z_lo=56.0, pad_z_hi=0.0))
+                    bboxes.append(((bx_[0] - 15.5, bx_[1] - 15.5, bx_[2] - 55.5),
+                                   (bx_[3] + 15.5, bx_[4] + 15.5, bx_[5] - 0.5)))
+                group_key_req[gid] = gkey
+                group_tnames[gid] = gtn
+                group_touch_nodes[gid] = tnodes
+                group_block_boxes[gid] = bboxes
+
+            def _emit_target(src_id, tgt, ktgt, reusable=False, delay=0.0):
+                if src_id in ignore_sources:
+                    return False
+                changed = False
+                if tgt:
+                    if tgt not in fired_targets:
+                        fired_targets.add(tgt)
+                        changed = True
+                    if delay <= 0.0 and tgt not in imm_fired_targets:
+                        imm_fired_targets.add(tgt)
+                        changed = True
+                    s = target_sources.setdefault(tgt, set())
+                    if src_id not in s:
+                        s.add(src_id)
+                        changed = True
+                    if reusable and not target_reusable.get(tgt):
+                        target_reusable[tgt] = True
+                        changed = True
+                if ktgt:
+                    if ktgt not in killed_targets:
+                        killed_targets.add(ktgt)
+                        changed = True
+                    if delay <= 0.0 and ktgt not in imm_killed_targets:
+                        imm_killed_targets.add(ktgt)
+                        changed = True
+                return changed
+
+            def _min_key_crossings_bsp(kkind, cur_reach, cur_graph_):
+                """0-1 BFS: minimum number of already-open kkind-key door groups crossed from start."""
+                og_boxes = [(og, group_block_boxes[og]) for og in open_key_groups[kkind]]
+                if not og_boxes or sim_start is None or not cur_reach[sim_start]:
+                    return {int(n_): 0 for n_ in np.nonzero(cur_reach)[0]}
+                c_nodes_, c_edges_, x_adj_ = cur_graph_
+                def _node_groups(n_):
+                    nx_, ny_, nf_ = node_xyz[n_]
+                    out_g = ()
+                    for og, bbs in og_boxes:
+                        if any(b0[0] < nx_ < b1[0] and b0[1] < ny_ < b1[1] and b0[2] < nf_ < b1[2] for b0, b1 in bbs):
+                            out_g = out_g + (og,)
+                    return out_g
+                ng_cache = {}
+                dist_k = {sim_start: 0}
+                dq_01 = deque([sim_start])
+                while dq_01:
+                    u_ = dq_01.popleft()
+                    du = dist_k[u_]
+                    gu = ng_cache.get(u_)
+                    if gu is None:
+                        gu = _node_groups(u_)
+                        ng_cache[u_] = gu
+                    pu = node_xyz[u_]
+                    nbs_ = [v_ for v_, _, _ in _sp_edges_of(u_) if v_ not in c_nodes_ and (u_, v_) not in c_edges_]
+                    if u_ in x_adj_:
+                        nbs_.extend(v_ for v_, _, _ in x_adj_[u_] if v_ not in c_nodes_)
+                    for v_ in nbs_:
+                        if not cur_reach[v_]:
+                            continue
+                        gv = ng_cache.get(v_)
+                        if gv is None:
+                            gv = _node_groups(v_)
+                            ng_cache[v_] = gv
+                        pv = node_xyz[v_]
+                        w = 0
+                        for og, bbs in og_boxes:
+                            if og in gu:
+                                continue
+                            if og in gv or any(_seg_aabb_intersects(pu, pv, b0, b1) for b0, b1 in bbs):
+                                w = 1
+                                break
+                        nd = du + w
+                        if nd < dist_k.get(v_, 10 ** 9):
+                            dist_k[v_] = nd
+                            if w == 0:
+                                dq_01.appendleft(v_)
+                            else:
+                                dq_01.append(v_)
+                return dist_k
+
+            def _bsp_seed_taus_from_pre(entries_, pre_mask, graph_):
+                """Boundary nodes entering `entries_` from `pre_mask`, each seeded with -delay."""
+                c_n, c_e, x_a = graph_
+                pad_e = [
+                    (((b0[0] - 16.0, b0[1] - 16.0, b0[2] - 56.0),
+                      (b1[0] + 16.0, b1[1] + 16.0, b1[2])), float(d_e))
+                    for _ei, (b0, b1), d_e in entries_
+                ]
+                def _entry_delay(u_, v_):
+                    pv_ = node_xyz[v_]
+                    pu_ = node_xyz[u_] if u_ is not None else None
+                    hit_d = []
+                    for (b0, b1), d_e in pad_e:
+                        if ((b0[0] < pv_[0] < b1[0] and b0[1] < pv_[1] < b1[1] and b0[2] < pv_[2] < b1[2])
+                                or (pu_ is not None and _seg_aabb_intersects(pu_, pv_, b0, b1))):
+                            hit_d.append(d_e)
+                    return min(hit_d) if hit_d else min(d_e for _, d_e in pad_e)
+                out_s = []
+                pre_ids = np.nonzero(pre_mask)[0]
+                if len(pre_ids):
+                    for n_ in pre_ids:
+                        u_ = int(n_)
+                        for v_, _, _ in _sp_edges_of(u_):
+                            if v_ not in c_n and (u_, v_) not in c_e and not pre_mask[v_]:
+                                out_s.append((v_, -_entry_delay(u_, v_)))
+                        ex_u = x_a.get(u_)
+                        if ex_u:
+                            for v_, _, _ in ex_u:
+                                if v_ not in c_n and not pre_mask[v_]:
+                                    out_s.append((v_, -_entry_delay(u_, v_)))
+                elif sim_start is not None and sim_start not in c_n:
+                    out_s.append((sim_start, -_entry_delay(None, sim_start)))
+                return out_s
+
+            reach_cur = np.zeros(N_sp, bool)
+            active_door_nodes = set()
+            active_lift_adj = {}
+            reached_door_phases = set()
+            barred_phases = set()  # door floors removed before the player can reach them
+            barred_runoff_trigs = set()  # non-exit triggers whose run-off-only landings cannot reach the exit
+            runoff_only_trigs = {}  # eidx -> set of run-off landing nodes (only when fired solely via run-off)
+            cut_floors = {}  # door phase -> nodes usable before a killtarget trigger touched on the door removes it
+            cut_jumps = {}  # pre-trigger node -> {solid/surviving landing nodes} jumped to when the bridge vanishes
+
+            def _restart_without(phases_):
+                """Forget everything gained by crossing door floors that were gone before they could be reached."""
+                barred_phases.update(phases_)
+                for st_ in (unlocked_keys, fired_targets, killed_targets, imm_fired_targets, imm_killed_targets,
+                            target_sources, target_reusable, open_doors,
+                            activated_doors, player_activated_buttons, player_activated_triggers, reached_door_phases,
+                            kill_prune_sig, fire_prune_sig, runoff_only_trigs,
+                            *collected_keys.values(), *open_key_groups.values()):
+                    st_.clear()
+
+            cur_graph = (set(), set(), {})
+            active_hurt_boxes = []
+            blocked_tele_eidxs = set()
+            blocked_tele_pairs = set()
+            for _iter in range(64 + 64 * (len(a_doors) + len(a_btrigs))):
+                closed_boxes = []
+                closed_raw = []
+                # Active lethal trigger_hurt volumes block player movement/drops (like lava/slime),
+                # but are NOT added to closed_raw because trigger brushes do not block weapon LOS.
+                # Widen Z by SP_TRIGGER_HURT_Z_PAD (2u) for Quake's SV_LinkEdict +/-1u absbox growth
+                # on player + trigger so flush/<=2u-gap floor & overhead hurts trigger touch, while
+                # keeping X/Y at +/-15.5 so walkway cells beside a pit stay open.
+                hurt_zpad = SP_TRIGGER_HURT_Z_PAD + 1e-3
+                active_hurt_boxes = [
+                    ((hb_[0] - 15.5, hb_[1] - 15.5, hb_[2] - (56.0 + hurt_zpad)),
+                     (hb_[3] + 15.5, hb_[4] + 15.5, hb_[5] + hurt_zpad))
+                    for _he, hb_, _hdmg, htn_, _hsf, hleth_ in a_hurts
+                    if hleth_ and not (htn_ and htn_ in killed_targets)
+                ]
+                if active_hurt_boxes:
+                    closed_boxes.extend(active_hurt_boxes)
+                # QuakeC hub gates: func_bossgate is solid whenever (serverflags & 15) != 15;
+                # func_episodegate is solid whenever (serverflags & ep_bits) != 0.
+                if (serverflags & 15) != 15:
+                    for _beidx, bbox, btn, _bsf, _blbl in a_bgates:
+                        if btn and btn in killed_targets:
+                            continue
+                        closed_boxes.append(((bbox[0] - 15.5, bbox[1] - 15.5, bbox[2] - 55.5),
+                                             (bbox[3] + 15.5, bbox[4] + 15.5, bbox[5] - 0.5)))
+                        closed_raw.append(((bbox[0], bbox[1], bbox[2]), (bbox[3], bbox[4], bbox[5])))
+                for _eeidx, ebox, ep_bits, etn, _esf, _elbl in a_egates:
+                    if ep_bits and (serverflags & ep_bits) != 0:
+                        if etn and etn in killed_targets:
+                            continue
+                        closed_boxes.append(((ebox[0] - 15.5, ebox[1] - 15.5, ebox[2] - 55.5),
+                                             (ebox[3] + 15.5, ebox[4] + 15.5, ebox[5] - 0.5)))
+                        closed_raw.append(((ebox[0], ebox[1], ebox[2]), (ebox[3], ebox[4], ebox[5])))
+                nonfree_key_groups = {'silver': set(), 'gold': set()}
+                for gid, gkey in group_key_req.items():
+                    if gkey is None:
+                        continue
+                    members = door_groups[gid]
+                    if (group_tnames[gid] & fired_targets) or any(m[6] or (m[4] and m[4] in killed_targets) for m in members):
+                        continue
+                    nonfree_key_groups[gkey].add(gid)
+                prev_open_cnt = len(open_doors)
+                prev_act_cnt = len(activated_doors)
+                cross_cost_cache = {}
+                for dr in a_doors:
+                    eidx, cl, box, key_req, tn, hlth, start_open, yes_shoot, _sf, _tg, _kt, _lbl = dr
+                    gid = door_gid_by_eidx[eidx]
+                    gkey = group_key_req[gid]
+                    gtn = group_tnames[gid]
+                    is_open = (eidx in open_doors) or start_open
+                    is_act = (eidx in activated_doors)
+                    if not is_open:
+                        if gkey is not None:
+                            members = door_groups[gid]
+                            # QuakeC door_use() opens a key door without checking/consuming a key
+                            # whenever its targetname is fired.
+                            trig_open = bool(gtn & fired_targets)
+                            free_open = trig_open or any(m[6] or (m[4] and m[4] in killed_targets) for m in members)
+                            if free_open:
+                                is_open = True
+                                if trig_open:
+                                    is_act = True
+                            elif gid in open_key_groups[gkey]:
+                                is_open = True
+                                is_act = True
+                            elif collected_keys[gkey]:
+                                n_keys_have = len(collected_keys[gkey])
+                                if n_keys_have >= len(nonfree_key_groups[gkey]):
+                                    is_open = True
+                                    is_act = True
+                                    open_key_groups[gkey].add(gid)
+                                elif np.any(reach_cur):
+                                    tcells = [n_ for n_ in group_touch_nodes[gid] if reach_cur[n_]]
+                                    if tcells:
+                                        if gkey not in cross_cost_cache:
+                                            cross_cost_cache[gkey] = _min_key_crossings_bsp(gkey, reach_cur, cur_graph)
+                                        cc = cross_cost_cache[gkey]
+                                        min_prev = min((cc.get(n_, 10 ** 9) for n_ in tcells), default=10 ** 9)
+                                        if min_prev + 1 <= n_keys_have:
+                                            is_open = True
+                                            is_act = True
+                                            open_key_groups[gkey].add(gid)
+                        elif cl == 'func_door':
+                            # QuakeC LinkDoors propagates targetname to the linked door master,
+                            # so naming one half locks all touching halves without DOOR_DONT_LINK.
+                            if not gtn or (gtn & fired_targets) or (tn and tn in killed_targets):
+                                is_open = True
+                                is_act = not (tn and tn in killed_targets)
+                            elif hlth > 0 and np.any(reach_cur) and _bsp_los_from_reach(
+                                reach_cur, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
+                            ):
+                                is_open = True
+                                is_act = True
+                        elif cl == 'func_door_secret':
+                            if not tn or yes_shoot or tn in fired_targets or tn in killed_targets:
+                                is_open = True
+                                is_act = not (tn and tn in killed_targets)
+                    elif start_open and not is_act and cl == 'func_door':
+                        if tn and tn in killed_targets:
+                            is_act = False
+                        elif not gtn or (gtn & fired_targets):
+                            is_act = True
+                        elif hlth > 0 and np.any(reach_cur) and _bsp_los_from_reach(
+                            reach_cur, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
+                        ):
+                            is_act = True
+                        elif gkey is not None and gkey in unlocked_keys:
+                            is_act = True
+                    if is_open:
+                        open_doors.add(eidx)
+                        if cl == 'func_door' and not (tn and tn in killed_targets):
+                            for m_ in door_groups[gid]:
+                                open_doors.add(m_[0])
+                    else:
+                        closed_boxes.append(((box[0] - 15.5, box[1] - 15.5, box[2] - 55.5),
+                                             (box[3] + 15.5, box[4] + 15.5, box[5] - 0.5)))
+                        closed_raw.append(((box[0], box[1], box[2]), (box[3], box[4], box[5])))
+                    if is_act:
+                        activated_doors.add(eidx)
+                        if cl == 'func_door':
+                            for m_ in door_groups[gid]:
+                                if not (m_[4] and m_[4] in killed_targets):
+                                    activated_doors.add(m_[0])
+
+                active_door_phases = set()
+                active_lift_adj = {}
+                for dr in a_doors:
+                    eidx = dr[0]
+                    tn = dr[4]
+                    if tn and tn in killed_targets:
+                        defer_k = (
+                            tn not in imm_killed_targets
+                            and any(ei_ in player_activated_triggers and kd_ > 0.0
+                                    for ei_, _, kd_ in kill_trigger_boxes.get(tn, ()))
+                        )
+                        if (eidx, 'init') in reached_door_phases or defer_k:
+                            active_door_phases.add((eidx, 'init'))
+                        if (eidx, 'act') in reached_door_phases or (defer_k and eidx in activated_doors):
+                            active_door_phases.add((eidx, 'act'))
+                        continue
+                    gtn_ = group_tnames[door_gid_by_eidx[eidx]]
+                    if eidx in door_stay_open and gtn_ and (gtn_ & fired_targets):
+                        defer_f = (
+                            not (gtn_ & imm_fired_targets)
+                            and any(ei_ in player_activated_triggers and fd_ > 0.0
+                                    for fn_ in (gtn_ & fired_targets)
+                                    for ei_, _, fd_ in fire_trigger_boxes.get(fn_, ()))
+                        )
+                        if (eidx, 'init') in reached_door_phases or defer_f:
+                            active_door_phases.add((eidx, 'init'))
+                    else:
+                        active_door_phases.add((eidx, 'init'))
+                    if eidx in activated_doors:
+                        active_door_phases.add((eidx, 'act'))
+                active_door_phases -= barred_phases
+                for dr in a_doors:
+                    eidx = dr[0]
+                    if eidx in activated_doors and (eidx, 'init') in active_door_phases:
+                        for lu_, lv_ in door_lift_edges.get(eidx, ()):
+                            active_lift_adj.setdefault(lu_, []).append(lv_)
+                active_door_nodes = {
+                    dn_ for dn_, owners_ in door_node_owners.items()
+                    if any(op_ in active_door_phases and (op_ not in cut_floors or dn_ in cut_floors[op_]) for op_ in owners_)
+                }
+
+                blocked_tele_pairs = set()
+                blocked_tele_eidxs = set()
+                if active_hurt_boxes:
+                    for teidx_b, _tn_b, tcells_b, edst_b, etdrops_b in a_teles:
+                        if edst_b is None:
+                            continue
+                        ex_b, ey_b, ef_b = node_xyz[edst_b]
+                        dst_hit_h = any(
+                            b0[0] < ex_b < b1[0] and b0[1] < ey_b < b1[1] and b0[2] < ef_b < b1[2]
+                            for b0, b1 in active_hurt_boxes
+                        )
+                        drop_hit_h = bool(
+                            etdrops_b and any(
+                                _drop_hits_pbox(ds_, b0, b1)
+                                for ds_ in etdrops_b for b0, b1 in active_hurt_boxes
+                            )
+                        )
+                        if dst_hit_h or drop_hit_h:
+                            blocked_tele_eidxs.add(teidx_b)
+                            for s_b in tcells_b:
+                                blocked_tele_pairs.add((s_b, edst_b))
+
+                cur_graph = _build_sp_graph(
+                    closed_boxes, fired_targets, a_plats, a_gteles,
+                    active_door_nodes, active_lift_adj, cut_jumps,
+                    tele_redirects=tele_redirects,
+                    hurt_boxes=active_hurt_boxes,
+                    blocked_tele_pairs=blocked_tele_pairs,
+                )
+                new_reach = _bfs_sp(sim_start, cur_graph)
+                progressed = (int(new_reach.sum()) != int(reach_cur.sum())
+                              or len(open_doors) != prev_open_cnt
+                              or len(activated_doors) != prev_act_cnt)
+                reach_cur = new_reach
+                for dn_ in active_door_nodes:
+                    if reach_cur[dn_]:
+                        for op_ in door_node_owners[dn_]:
+                            if op_ in active_door_phases:
+                                reached_door_phases.add(op_)
+
+                for eidx, kkind, _sf, icells, tg, kt in a_keys:
+                    if any(reach_cur[n] for n in icells):
+                        if kkind not in ignore_keys and eidx not in collected_keys[kkind]:
+                            collected_keys[kkind].add(eidx)
+                            unlocked_keys.add(kkind)
+                            progressed = True
+                        if _emit_target(f'item_{eidx}', tg, kt):
+                            progressed = True
+                for eidx, _sf, icells, tg, kt in a_witems:
+                    if any(reach_cur[n] for n in icells):
+                        if _emit_target(f'item_{eidx}', tg, kt):
+                            progressed = True
+
+                for eidx, box, tn, tg, kt, hlth, wait, _sf, stance in a_buttons:
+                    bcx, bcy, bcz = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
+                    remote_btn = bool(tn and tn in fired_targets)
+                    reachable_btn = remote_btn
+                    if not reachable_btn:
+                        reachable_btn = bool(_bsp_button_touch_nodes(box, stance, reach_cur, closed_raw=closed_raw))
+                    if not reachable_btn and hlth > 0 and np.any(reach_cur):
+                        reachable_btn = _bsp_los_from_reach(reach_cur, bcx, bcy, bcz, closed_raw=closed_raw)
+                    if reachable_btn:
+                        if not remote_btn and (tg or kt):
+                            player_activated_buttons.add(eidx)
+                        b_del = button_delay.get(eidx, 0.0)
+                        if remote_btn and tn not in imm_fired_targets:
+                            b_del += 1.0
+                        if _emit_target(f'btn_{eidx}', tg, kt, reusable=(wait >= 0), delay=b_del):
+                            progressed = True
+
+                active_plat_rides = [
+                    ps for ps in G['plat_specs']
+                    if (not ps.get('blocked')
+                        and active_on(int(ps.get('spawnflags', 0) or 0))
+                        and (not ps.get('triggered') or ps.get('targetname') in fired_targets))
+                ]
+                active_tele_drops = [
+                    ds_ for teidx_a, tn_t, tcells_t, _edst, etdrops in a_teles
+                    if (teidx_a not in blocked_tele_eidxs and etdrops
+                        and (not tn_t or tn_t in fired_targets) and any(reach_cur[n_] for n_ in tcells_t))
+                    for ds_ in etdrops
+                ]
+                active_drops = eff_drops + active_tele_drops if active_tele_drops else eff_drops
+                for eidx, cl, box, tn, tg, kt, notouch, hlth, reusable, _sf, tcells in a_btrigs:
+                    remote_t = bool(tn and tn in fired_targets)
+                    fired_t = remote_t
+                    via_runoff_only = False
+                    runoff_lands_t = None
+                    if not fired_t and not notouch:
+                        if any(reach_cur[n] for n in tcells):
+                            fired_t = True
+                        elif active_drops and any(_drop_hits_box(ds_, box) for ds_ in active_drops):
+                            fired_t = True
+                        elif np.any(reach_cur):
+                            rpairs_t = []
+                            fhits_t = _bsp_trigger_fall_nodes(
+                                box, reach_cur, cur_graph,
+                                closed_raw=closed_raw, plat_rides=active_plat_rides,
+                                hurt_boxes=active_hurt_boxes,
+                                allow_runoff_land=(eidx not in barred_runoff_trigs),
+                                active_door_nodes=active_door_nodes,
+                                runoff_pairs_out=rpairs_t,
+                            )
+                            if fhits_t:
+                                fired_t = True
+                                runoff_u_t = {u_ for u_, _v in rpairs_t}
+                                if not (set(fhits_t) - runoff_u_t):
+                                    if not (hlth > 0 and _bsp_los_from_reach(
+                                        reach_cur, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5]),
+                                        closed_raw=closed_raw,
+                                    )):
+                                        via_runoff_only = True
+                                        runoff_lands_t = {v_ for _u, v_ in rpairs_t}
+                            elif hlth > 0:
+                                fired_t = _bsp_los_from_reach(
+                                    reach_cur, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5]),
+                                    closed_raw=closed_raw,
+                                )
+                    if fired_t:
+                        # Sticky for this pass: a later non-run-off activation may only exist because of
+                        # what this trigger itself unlocked (self/relay targetname, path behind its gate).
+                        if via_runoff_only and f'trig_{eidx}' not in ignore_sources:
+                            runoff_only_trigs.setdefault(eidx, set()).update(runoff_lands_t)
+                        if not remote_t and not notouch and (tg or kt):
+                            player_activated_triggers.add(eidx)
+                        t_del = btrig_delay.get(eidx, 0.0)
+                        if remote_t and tn not in imm_fired_targets:
+                            t_del += 1.0
+                        if _emit_target(f'trig_{eidx}', tg, kt, reusable=reusable, delay=t_del):
+                            progressed = True
+
+                for dr in a_doors:
+                    eidx, cl, box, key_req, tn, _hlth, start_open, _ys, _sf, tg, kt, _lbl = dr
+                    if not (tg or kt):
+                        continue
+                    if eidx in open_doors:
+                        near_d = _box_nodes(box, pad_xy=32.0, pad_z_lo=56.0, pad_z_hi=0.0)
+                        if any(reach_cur[n] for n in near_d) or (tn and tn in fired_targets):
+                            d_del = door_delay.get(eidx, 0.0)
+                            if not any(reach_cur[n] for n in near_d) and tn not in imm_fired_targets:
+                                d_del += 1.0
+                            if _emit_target(f'door_{eidx}', tg, kt, delay=d_del):
+                                progressed = True
+
+                for eidx, cl, mx, my, mz, tn, tg, kt, _sf, mn in a_wmons:
+                    if cl == 'monster_boss' and tn and tn not in fired_targets:
+                        continue
+                    killable = bool(mn is not None and reach_cur[mn])
+                    if not killable and np.any(reach_cur):
+                        killable = _bsp_los_from_reach(reach_cur, mx, my, mz + 8.0, closed_raw=closed_raw)
+                    if not killable and monster_teles and np.any(reach_cur):
+                        mspec_ = MONSTER_SPECS.get(cl)
+                        m_hxy = float(mspec_[1]) if mspec_ else 16.0
+                        m_eh = float(mspec_[3]) if mspec_ else 64.0
+                        closet_walk = None
+                        for tname_m, tsf_m, tbox_m, dst_m, (tox_m, toy_m, toz_m), tcells_m in monster_teles:
+                            if not active_on(tsf_m):
+                                continue
+                            if tname_m and tname_m not in fired_targets:
+                                continue
+                            can_enter = (tbox_m[0] - m_hxy <= mx <= tbox_m[3] + m_hxy
+                                         and tbox_m[1] - m_hxy <= my <= tbox_m[4] + m_hxy
+                                         and tbox_m[2] - m_eh <= (mz - 24.0) <= tbox_m[5])
+                            if not can_enter and mn is not None and mn < N_static and tcells_m:
+                                if closet_walk is None:
+                                    closet_walk = bfs1(mn, fwd)
+                                can_enter = any(n_ < N_static and closet_walk[n_] for n_ in tcells_m)
+                            if not can_enter:
+                                continue
+                            if ((dst_m is not None and reach_cur[dst_m])
+                                    or _bsp_los_from_reach(reach_cur, tox_m, toy_m, toz_m + 8.0, closed_raw=closed_raw)):
+                                killable = True
+                                break
+                    if killable and _emit_target(f'mon_{eidx}', tg, kt):
+                        progressed = True
+
+                for eidx, tn, tg, kt, _sf in a_relays:
+                    if tn and tn in fired_targets:
+                        r_del = relay_delay.get(eidx, 0.0) + (0.0 if tn in imm_fired_targets else 1.0)
+                        if _emit_target(f'relay_{eidx}', tg, kt, reusable=bool(target_reusable.get(tn)), delay=r_del):
+                            progressed = True
+                for eidx, tn, tg, kt, cnt, _sf, _lbl in a_counters:
+                    if not tn:
+                        continue
+                    srcs = target_sources.get(tn, set())
+                    if target_reusable.get(tn) or len(srcs) >= cnt:
+                        c_del = counter_delay.get(eidx, 0.0) + (0.0 if tn in imm_fired_targets else 1.0)
+                        if _emit_target(f'counter_{eidx}', tg, kt, delay=c_del):
+                            progressed = True
+
+                if progressed:
+                    continue  # judge removed door floors only once every other route is open
+
+                # A door floor only outlives its killtarget if reachable without touching the killer trigger(s),
+                # or crossable within the trigger/relay delay before removal.
+                gone_ = set()
+                recut_ = False
+                if killed_targets and reached_door_phases:
+                    for kt_name in killed_targets:
+                        kentries = [
+                            (eidx_, tbox_, kd_) for eidx_, tbox_, kd_ in kill_trigger_boxes.get(kt_name, ())
+                            if eidx_ in player_activated_triggers
+                        ]
+                        if not kentries:
+                            continue
+                        ksig = frozenset((eidx_, kd_) for eidx_, _, kd_ in kentries)
+                        if kill_prune_sig.get(kt_name) == ksig:
+                            continue
+                        kill_prune_sig[kt_name] = ksig
+                        kd_ = {dr[0] for dr in a_doors if dr[4] == kt_name} & {m_ for m_, _ph in reached_door_phases}
+                        if kd_:
+                            kd_nodes = {dn_ for dn_ in active_door_nodes if any(op_[0] in kd_ for op_ in door_node_owners[dn_])}
+                            pre_ = _bsp_reach_without_touching([tb_ for _, tb_, _ in kentries], cur_graph, enter=kd_nodes, start_n=sim_start, start_drop=eff_drops, tele_drop_edges=tele_drop_edges)
+                            keep_ = {op_ for dn_ in active_door_nodes if pre_[dn_] for op_ in door_node_owners[dn_]}
+                            lost_ = {dn_ for dn_ in kd_nodes if not pre_[dn_]}
+                            unreached_kd = {op_ for op_ in reached_door_phases if op_[0] in kd_ and op_ not in keep_}
+                            if (unreached_kd or lost_) and any(kd_d > 0.0 for _, _, kd_d in kentries):
+                                rem_map = {
+                                    e_: ('kill', {dn_ for dn_ in kd_nodes if any(op_[0] == e_ and op_ in active_door_phases for op_ in door_node_owners[dn_])}, 0.0)
+                                    for e_ in kd_
+                                }
+                                _bm, _cl, crossed_e = _bsp_eval_door_timing(
+                                    rem_map, _bsp_seed_taus_from_pre(kentries, pre_, cur_graph),
+                                    [(tb_, kd_d) for _, tb_, kd_d in kentries],
+                                    pre_, cur_graph, closed_raw=closed_raw,
+                                )
+                                if crossed_e:
+                                    unreached_kd = {op_ for op_ in unreached_kd if op_[0] not in crossed_e}
+                                    lost_ = {dn_ for dn_ in lost_ if not any(op_[0] in crossed_e for op_ in door_node_owners[dn_])}
+                                    if not unreached_kd and not lost_:
+                                        continue
+                            gone_ |= unreached_kd
+                            # Past a killtarget trigger touched on the door, the floor is gone: drop all
+                            # post-trigger bridge cells and add one-way running jumps (288u at g=800,
+                            # gravity-scaled, more when dropping) from unobstructed pre-trigger nodes.
+                            if lost_ and keep_:
+                                c_n_, c_e_, x_a_ = cur_graph
+                                land_ = set()
+                                for l_ in lost_:
+                                    for v_, _, k_e in _sp_edges_of(l_):
+                                        if (k_e not in ('tele', 'plat', 'door_lift', 'cut_jump')
+                                                and v_ not in c_n_ and (l_, v_) not in c_e_
+                                                and v_ not in kd_nodes and not pre_[v_]):
+                                            land_.add(v_)
+                                    ex_l = x_a_.get(l_)
+                                    if ex_l:
+                                        for v_, _, k_e in ex_l:
+                                            if (k_e not in ('tele', 'plat', 'door_lift', 'cut_jump')
+                                                    and v_ not in c_n_ and v_ not in kd_nodes and not pre_[v_]):
+                                                land_.add(v_)
+                                if land_:
+                                    _in_kbox = lambda p_: any(
+                                        b0[0] - 16.0 < p_[0] < b1[0] + 16.0 and b0[1] - 16.0 < p_[1] < b1[1] + 16.0
+                                        and b0[2] - 56.0 < p_[2] < b1[2] for _, (b0, b1), _ in kentries
+                                    )
+                                    _jclear = lambda a_, b_: (
+                                        not (closed_raw and any(_seg_aabb_intersects(a_, b_, b0, b1) for b0, b1 in closed_raw))
+                                        and _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                                                             a_[0], a_[1], a_[2], b_[0], b_[1], b_[2])
+                                    )
+                                    land_pts = [(vn_, node_xyz[vn_]) for vn_ in land_]
+                                    lx0 = min(p_[0] for _, p_ in land_pts)
+                                    lx1 = max(p_[0] for _, p_ in land_pts)
+                                    ly0 = min(p_[1] for _, p_ in land_pts)
+                                    ly1 = max(p_[1] for _, p_ in land_pts)
+                                    lz0 = min(p_[2] for _, p_ in land_pts)
+                                    free_ = []
+                                    for n_raw in np.nonzero(pre_)[0]:
+                                        n_ = int(n_raw)
+                                        q_ = node_xyz[n_]
+                                        if n_ in kd_nodes and _in_kbox(q_):
+                                            continue
+                                        if q_[2] < lz0 - sp_jump_h:
+                                            continue
+                                        max_r = sp_cut_jump_r + max(0.0, q_[2] - lz0)
+                                        if lx0 - max_r <= q_[0] <= lx1 + max_r and ly0 - max_r <= q_[1] <= ly1 + max_r:
+                                            free_.append((n_, q_))
+                                    for vn_, p_ in land_pts:
+                                        p32 = (p_[0], p_[1], p_[2] + 32.0)
+                                        cands_ = []
+                                        for un_, q_ in free_:
+                                            if q_[2] >= p_[2] - sp_jump_h:
+                                                dh = math.hypot(q_[0] - p_[0], q_[1] - p_[1])
+                                                if dh <= sp_cut_jump_r + max(0.0, q_[2] - p_[2]):
+                                                    cands_.append((dh, un_, q_))
+                                        cands_.sort()
+                                        for _dh, un_, q_ in cands_:
+                                            q32 = (q_[0], q_[1], q_[2] + 32.0)
+                                            if _jclear(q32, p32) or (
+                                                q_[2] > p_[2]
+                                                and _jclear(q32, (p_[0], p_[1], q_[2] + 32.0))
+                                                and _jclear((p_[0], p_[1], q_[2] + 32.0), p32)
+                                            ):
+                                                jset_ = cut_jumps.setdefault(un_, set())
+                                                if vn_ not in jset_:
+                                                    jset_.add(vn_)
+                                                    recut_ = True
+                                                break
+                            for op_ in {op_ for dn_ in lost_ for op_ in door_node_owners[dn_]} & keep_:
+                                if op_[0] in kd_:
+                                    cur_op_nodes = {dn_ for dn_ in kd_nodes if op_ in door_node_owners[dn_]}
+                                    new_cut = (cut_floors[op_] if op_ in cut_floors else cur_op_nodes) - lost_
+                                    if op_ not in cut_floors or new_cut != cut_floors[op_]:
+                                        cut_floors[op_] = new_cut
+                                        recut_ = True
+
+                # A wait<0 (non-toggle) door's init floor only outlives its target if reachable before
+                # touching the firing trigger(s), or crossable/boardable under unified delay + motion timing.
+                if fired_targets and reached_door_phases and door_stay_open:
+                    for fn_name in fired_targets:
+                        fentries = [
+                            (eidx_, tbox_, fd_) for eidx_, tbox_, fd_ in fire_trigger_boxes.get(fn_name, ())
+                            if eidx_ in player_activated_triggers
+                        ]
+                        if not fentries:
+                            continue
+                        fsig = frozenset((eidx_, fd_) for eidx_, _, fd_ in fentries)
+                        if fire_prune_sig.get(fn_name) == fsig:
+                            continue
+                        fire_prune_sig[fn_name] = fsig
+                        fd_ = {
+                            dr[0] for dr in a_doors
+                            if dr[0] in door_stay_open and fn_name in group_tnames[door_gid_by_eidx[dr[0]]]
+                        } & {m_ for m_, ph_ in reached_door_phases if ph_ == 'init'}
+                        if not fd_:
+                            continue
+                        init_dns_by_e = {
+                            e_: {dn_ for dn_ in active_door_nodes if (e_, 'init') in door_node_owners[dn_]}
+                            for e_ in fd_
+                        }
+                        groups_by_pre = {}
+                        for eidx_f in fd_:
+                            idns = init_dns_by_e[eidx_f]
+                            pre_e = tuple(
+                                (ei_, tb_, td_) for ei_, tb_, td_ in fentries
+                                if not any(
+                                    tb_[0][0] - 16.0 < node_xyz[dn_][0] < tb_[1][0] + 16.0
+                                    and tb_[0][1] - 16.0 < node_xyz[dn_][1] < tb_[1][1] + 16.0
+                                    and tb_[0][2] - 56.0 < node_xyz[dn_][2] < tb_[1][2]
+                                    for dn_ in idns
+                                )
+                            )
+                            if pre_e:
+                                groups_by_pre.setdefault(pre_e, []).append(eidx_f)
+                        for pre_e, elist in groups_by_pre.items():
+                            pre_ = _bsp_reach_without_touching([tb_ for _, tb_, _ in pre_e], cur_graph, start_n=sim_start, start_drop=eff_drops, tele_drop_edges=tele_drop_edges)
+                            unreached_e = [e_ for e_ in elist if not any(pre_[dn_] for dn_ in init_dns_by_e[e_])]
+                            if not unreached_e:
+                                continue
+                            rem_map = {e_: ('retract', init_dns_by_e[e_], 0.0) for e_ in unreached_e}
+                            boardable_e, _cl, crossed_e = _bsp_eval_door_timing(
+                                rem_map, _bsp_seed_taus_from_pre(pre_e, pre_, cur_graph),
+                                [(tb_, td_) for _, tb_, td_ in pre_e],
+                                pre_, cur_graph, closed_raw=closed_raw,
+                            )
+                            for e_ in unreached_e:
+                                if e_ not in boardable_e and e_ not in crossed_e:
+                                    gone_.add((e_, 'init'))
+
+                if gone_ or recut_:
+                    _restart_without(gone_)
+                    reach_cur = np.zeros(N_sp, bool)
+                    continue
+                if a_exits and runoff_only_trigs:
+                    chk_plat_rides = [
+                        ps for ps in G['plat_specs']
+                        if (not ps.get('blocked')
+                            and active_on(int(ps.get('spawnflags', 0) or 0))
+                            and (not ps.get('triggered') or ps.get('targetname') in fired_targets))
+                    ]
+                    chk_exits = set()
+                    for _eidx, _box, _sf, ecells in a_exits:
+                        hit_ex = [n for n in ecells if reach_cur[n]]
+                        if not hit_ex and eff_drops and sim_start is not None and any(_drop_hits_box(ds_, _box) for ds_ in eff_drops):
+                            hit_ex = [sim_start]
+                        if not hit_ex and a_teles:
+                            for teidx_x, tn_t, tcells_t, _edst, etdrops in a_teles:
+                                if (teidx_x not in blocked_tele_eidxs and etdrops
+                                        and (not tn_t or tn_t in fired_targets) and any(_drop_hits_box(ds_, _box) for ds_ in etdrops)):
+                                    r_ts = [n_ for n_ in tcells_t if reach_cur[n_]]
+                                    if r_ts:
+                                        hit_ex.extend(r_ts)
+                        if not hit_ex and np.any(reach_cur):
+                            hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=chk_plat_rides, allow_open_pit=True, hurt_boxes=active_hurt_boxes)
+                        chk_exits.update(hit_ex)
+                    if chk_exits:
+                        rev_chk = defaultdict(list)
+                        c_nodes_ck, c_edges_ck, x_adj_ck = cur_graph
+                        for u_ in np.nonzero(reach_cur)[0]:
+                            iu = int(u_)
+                            for v_, _, _ in _sp_edges_of(iu):
+                                if reach_cur[v_] and v_ not in c_nodes_ck and (iu, v_) not in c_edges_ck:
+                                    rev_chk[v_].append(iu)
+                            ex_u = x_adj_ck.get(iu)
+                            if ex_u:
+                                for v_, _, _ in ex_u:
+                                    if reach_cur[v_] and v_ not in c_nodes_ck:
+                                        rev_chk[v_].append(iu)
+                        live_chk = np.zeros(N_sp, bool)
+                        dq_lc = deque(chk_exits)
+                        for gn_ in chk_exits:
+                            live_chk[gn_] = True
+                        while dq_lc:
+                            u_ = dq_lc.popleft()
+                            for prev_ in rev_chk.get(u_, ()):
+                                if not live_chk[prev_]:
+                                    live_chk[prev_] = True
+                                    dq_lc.append(prev_)
+                        bad_runoff = {eidx_ for eidx_, lset_ in runoff_only_trigs.items() if not any(live_chk[v_] for v_ in lset_)}
+                        if bad_runoff:
+                            barred_runoff_trigs.update(bad_runoff)
+                            barred_phases.clear()
+                            cut_floors.clear()
+                            cut_jumps.clear()
+                            _restart_without(())
+                            reach_cur = np.zeros(N_sp, bool)
+                            continue
+                break
+
+            exit_reached = set()
+            final_plat_rides = [
+                ps for ps in G['plat_specs']
+                if (not ps.get('blocked')
+                    and active_on(int(ps.get('spawnflags', 0) or 0))
+                    and (not ps.get('triggered') or ps.get('targetname') in fired_targets))
+            ]
+            for _eidx, _box, _sf, ecells in a_exits:
+                hit_ex = [n for n in ecells if reach_cur[n]]
+                if not hit_ex and eff_drops and sim_start is not None and any(_drop_hits_box(ds_, _box) for ds_ in eff_drops):
+                    hit_ex = [sim_start]
+                if not hit_ex and a_teles:
+                    for teidx_x, tn_t, tcells_t, _edst, etdrops in a_teles:
+                        if (teidx_x not in blocked_tele_eidxs and etdrops
+                                and (not tn_t or tn_t in fired_targets) and any(_drop_hits_box(ds_, _box) for ds_ in etdrops)):
+                            r_ts = [n_ for n_ in tcells_t if reach_cur[n_]]
+                            if r_ts:
+                                hit_ex.extend(r_ts)
+                if not hit_ex and np.any(reach_cur):
+                    hit_ex = _bsp_trigger_fall_nodes(_box, reach_cur, cur_graph, closed_raw=closed_raw, plat_rides=final_plat_rides, allow_open_pit=True, hurt_boxes=active_hurt_boxes)
+                exit_reached.update(hit_ex)
+
+            final_key_groups = {'silver': set(), 'gold': set()}
+            for gid, gkey in group_key_req.items():
+                if gkey is None:
+                    continue
+                members = door_groups[gid]
+                if (group_tnames[gid] & fired_targets) or any(m[6] or (m[4] and m[4] in killed_targets) for m in members):
+                    continue
+                final_key_groups[gkey].add(gid)
+
+            return dict(
+                reach=reach_cur, graph=cur_graph, closed_boxes=closed_boxes,
+                closed_raw=closed_raw, sim_start=sim_start, eff_drops=eff_drops,
+                tele_redirects=tele_redirects, tele_drop_edges=tele_drop_edges,
+                active_door_nodes=active_door_nodes, active_lift_adj=active_lift_adj,
+                unlocked_keys=unlocked_keys, collected_keys=collected_keys,
+                key_door_groups=final_key_groups, open_key_groups=open_key_groups,
+                door_groups=door_groups, group_touch_nodes=group_touch_nodes,
+                reached_door_phases=reached_door_phases,
+                door_gid_by_eidx=door_gid_by_eidx,
+                group_key_req=group_key_req, group_tnames=group_tnames, fired_targets=fired_targets,
+                killed_targets=killed_targets, target_sources=target_sources,
+                target_reusable=target_reusable, open_doors=open_doors,
+                exit_reached=exit_reached,
+                player_activated_buttons=player_activated_buttons,
+                player_activated_triggers=player_activated_triggers,
+                a_keys=a_keys, a_witems=a_witems, a_wmons=a_wmons,
+                a_doors=a_doors, a_buttons=a_buttons,
+                a_btrigs=a_btrigs, a_relays=a_relays, a_plats=a_plats,
+                a_gteles=a_gteles, a_teles=a_teles,
+                a_egates=a_egates, a_bgates=a_bgates,
+                a_counters=a_counters, a_exits=a_exits, plat_rides=final_plat_rides,
+                a_hurts=a_hurts, active_hurt_boxes=active_hurt_boxes,
+                start_hurt_hit=start_hurt_hit, blocked_tele_eidxs=blocked_tele_eidxs,
+                blocked_tele_pairs=blocked_tele_pairs,
+                serverflags=serverflags,
+            )
+
+        def _sp_order_search_bsp(sim, skill_bit, max_states=256, preserve_bridge_floors=()):
+            """Bounded event-order / state search on compiled BSP SP graph for:
+            1) Multi-key wrong-order stranding (2+ same-color key doors where an optional/early
+               door consumes a key needed to reach the exit).
+            2) Return-trip stranding after an irreversible one-way bridge removal (killtarget or
+               wait<0 target) that tracks player location and permanently removes door phases.
+            Returns None when neither condition applies, else a dict with search verdicts.
+            """
+            sim_start = sim['sim_start']
+            if sim_start is None or not sim['a_exits'] or not sim['exit_reached']:
+                return None
+
+            a_keys = sim['a_keys']
+            a_witems = sim['a_witems']
+            a_wmons = sim['a_wmons']
+            a_doors = sim['a_doors']
+            a_buttons = sim['a_buttons']
+            a_btrigs = sim['a_btrigs']
+            a_relays = sim['a_relays']
+            a_plats = sim['a_plats']
+            a_gteles = sim['a_gteles']
+            a_teles = sim['a_teles']
+            a_egates = sim['a_egates']
+            a_bgates = sim['a_bgates']
+            a_counters = sim['a_counters']
+            a_exits = sim['a_exits']
+            a_hurts = sim['a_hurts']
+            tele_redirects = sim['tele_redirects']
+            tele_drop_edges = sim['tele_drop_edges']
+            eff_drops = sim['eff_drops']
+            serverflags = sim['serverflags']
+            door_groups = sim['door_groups']
+            door_gid_by_eidx = sim['door_gid_by_eidx']
+            group_key_req = sim['group_key_req']
+            group_tnames = sim['group_tnames']
+            group_touch_nodes = sim['group_touch_nodes']
+            reached_phases = sim['reached_door_phases']
+            active_on = lambda sf: skill_bit == 0 or (sf & skill_bit) == 0
+
+            relays_by_tname = defaultdict(list)
+            for reidx_, rtn_, rtg_, rkt_, _rsf in a_relays:
+                if rtn_:
+                    relays_by_tname[rtn_].append((rtg_, rkt_, relay_delay.get(reidx_, 0.0)))
+            counter_by_tname = defaultdict(list)
+            counter_tnames = set()
+            for c_ in a_counters:
+                if c_[1]:
+                    counter_by_tname[c_[1]].append(c_)
+                    counter_tnames.add(c_[1])
+            btn_by_tname = defaultdict(list)
+            for b_ in a_buttons:
+                if b_[2] and (b_[3] or b_[4]):
+                    btn_by_tname[b_[2]].append((b_[0], b_[3], b_[4], b_[6] >= 0))
+            btrig_by_tname = defaultdict(list)
+            for t_ in a_btrigs:
+                if t_[3] and (t_[4] or t_[5]):
+                    btrig_by_tname[t_[3]].append((t_[0], t_[4], t_[5], t_[8]))
+            door_by_tname = defaultdict(list)
+            for dr_ in a_doors:
+                if dr_[9] or dr_[10]:
+                    for tn_d in group_tnames[door_gid_by_eidx[dr_[0]]]:
+                        door_by_tname[tn_d].append((dr_[0], dr_[9], dr_[10]))
+
+            def _trans_effects_timed(base_delay, tgt_, ktgt_):
+                fires_d, kills_d = {}, {}
+                pq_e = []
+                if ktgt_:
+                    kills_d[ktgt_] = base_delay
+                if tgt_:
+                    fires_d[tgt_] = base_delay
+                    heapq.heappush(pq_e, (base_delay, tgt_))
+                while pq_e:
+                    d_cur, cur_t = heapq.heappop(pq_e)
+                    if d_cur > fires_d.get(cur_t, 1e18) + 1e-9:
+                        continue
+                    for rtg_, rkt_, rdel_ in relays_by_tname.get(cur_t, ()):
+                        dn_ = d_cur + rdel_
+                        if rkt_ and dn_ < kills_d.get(rkt_, 1e18) - 1e-9:
+                            kills_d[rkt_] = dn_
+                        if rtg_ and dn_ < fires_d.get(rtg_, 1e18) - 1e-9:
+                            fires_d[rtg_] = dn_
+                            heapq.heappush(pq_e, (dn_, rtg_))
+                    for ci_, _ctn, ctg_, ckt_, _ccnt, _csf, _clab in counter_by_tname.get(cur_t, ()):
+                        dn_ = d_cur + counter_delay.get(ci_, 0.0)
+                        if ckt_ and dn_ < kills_d.get(ckt_, 1e18) - 1e-9:
+                            kills_d[ckt_] = dn_
+                        if ctg_ and dn_ < fires_d.get(ctg_, 1e18) - 1e-9:
+                            fires_d[ctg_] = dn_
+                            heapq.heappush(pq_e, (dn_, ctg_))
+                    for bi_, btg_, bkt_, _breus in btn_by_tname.get(cur_t, ()):
+                        dn_ = d_cur + button_delay.get(bi_, 0.0)
+                        if bkt_ and dn_ < kills_d.get(bkt_, 1e18) - 1e-9:
+                            kills_d[bkt_] = dn_
+                        if btg_ and dn_ < fires_d.get(btg_, 1e18) - 1e-9:
+                            fires_d[btg_] = dn_
+                            heapq.heappush(pq_e, (dn_, btg_))
+                    for ti_, ttg_, tkt_, _treus in btrig_by_tname.get(cur_t, ()):
+                        dn_ = d_cur + btrig_delay.get(ti_, 0.0)
+                        if tkt_ and dn_ < kills_d.get(tkt_, 1e18) - 1e-9:
+                            kills_d[tkt_] = dn_
+                        if ttg_ and dn_ < fires_d.get(ttg_, 1e18) - 1e-9:
+                            fires_d[ttg_] = dn_
+                            heapq.heappush(pq_e, (dn_, ttg_))
+                    for di_, dtg_, dkt_ in door_by_tname.get(cur_t, ()):
+                        dn_ = d_cur + door_delay.get(di_, 0.0)
+                        if dkt_ and dn_ < kills_d.get(dkt_, 1e18) - 1e-9:
+                            kills_d[dkt_] = dn_
+                        if dtg_ and dn_ < fires_d.get(dtg_, 1e18) - 1e-9:
+                            fires_d[dtg_] = dn_
+                            heapq.heappush(pq_e, (dn_, dtg_))
+                return fires_d, kills_d
+
+            imm_fired_all = set()
+            imm_killed_all = set()
+            for eidx_, _cl, _box, _tn, tg_, kt_, _nt, _hl, _reus, _sf, _tc in a_btrigs:
+                if tg_ or kt_:
+                    f_, k_ = _trans_effects_timed(btrig_delay.get(eidx_, 0.0), tg_, kt_)
+                    imm_fired_all |= f_.keys()
+                    imm_killed_all |= k_.keys()
+            for be_, _bx, _btn, btg_, bkt_, *_ in a_buttons:
+                if btg_ or bkt_:
+                    f_, k_ = _trans_effects_timed(button_delay.get(be_, 0.0), btg_, bkt_)
+                    imm_fired_all |= f_.keys()
+                    imm_killed_all |= k_.keys()
+            for _ke, _kk, _ksf, _kc, ktg_, kkt_ in a_keys:
+                if ktg_ or kkt_:
+                    f_, k_ = _trans_effects_timed(0.0, ktg_, kkt_)
+                    imm_fired_all |= f_.keys()
+                    imm_killed_all |= k_.keys()
+            for _we, _wsf, _wc, wtg_, wkt_ in a_witems:
+                if wtg_ or wkt_:
+                    f_, k_ = _trans_effects_timed(0.0, wtg_, wkt_)
+                    imm_fired_all |= f_.keys()
+                    imm_killed_all |= k_.keys()
+            for dr_ in a_doors:
+                if dr_[9] or dr_[10]:
+                    f_, k_ = _trans_effects_timed(door_delay.get(dr_[0], 0.0), dr_[9], dr_[10])
+                    imm_fired_all |= f_.keys()
+                    imm_killed_all |= k_.keys()
+            for _me, _mcl, _mx, _my, _mz, _mtn, mtg_, mkt_, _msf, _mn in a_wmons:
+                if mtg_ or mkt_:
+                    f_, k_ = _trans_effects_timed(0.0, mtg_, mkt_)
+                    imm_fired_all |= f_.keys()
+                    imm_killed_all |= k_.keys()
+
+            preserve_set = set(preserve_bridge_floors)
+            removable_doors = set()
+            removable_kill_tnames = set()
+            removable_retract_tnames = set()
+            door_by_eidx = {dr_[0]: dr_ for dr_ in a_doors}
+            for dr_ in a_doors:
+                eidx_ = dr_[0]
+                if eidx_ in preserve_set:
+                    continue
+                tn_ = dr_[4]
+                gid_ = door_gid_by_eidx[eidx_]
+                gtn_ = group_tnames[gid_]
+                has_init_r = (eidx_, 'init') in reached_phases
+                has_act_r = (eidx_, 'act') in reached_phases
+                is_rem = False
+                if (has_init_r or has_act_r) and tn_ and tn_ in imm_killed_all:
+                    is_rem = True
+                    removable_kill_tnames.add(tn_)
+                if has_init_r and eidx_ in door_stay_open and gtn_ and (gtn_ & imm_fired_all):
+                    is_rem = True
+                    removable_retract_tnames.update(gtn_ & imm_fired_all)
+                if has_init_r and eidx_ in door_stay_open and group_key_req[gid_] is not None:
+                    is_rem = True
+                if is_rem:
+                    removable_doors.add(eidx_)
+
+            rel_fire_tnames = set(counter_tnames) | set(removable_retract_tnames)
+            for gid_, gtn_ in group_tnames.items():
+                rel_fire_tnames |= gtn_
+            for ps_ in a_plats:
+                if ps_.get('targetname'):
+                    rel_fire_tnames.add(ps_['targetname'])
+            for _te, tn_t, *_ in a_teles:
+                if tn_t:
+                    rel_fire_tnames.add(tn_t)
+            for b_ in a_buttons:
+                if b_[2]:
+                    rel_fire_tnames.add(b_[2])
+            for t_ in a_btrigs:
+                if t_[3]:
+                    rel_fire_tnames.add(t_[3])
+            for r_ in a_relays:
+                if r_[1]:
+                    rel_fire_tnames.add(r_[1])
+            for m_ in a_wmons:
+                if m_[5]:
+                    rel_fire_tnames.add(m_[5])
+            for m_t in monster_teles:
+                if m_t[0]:
+                    rel_fire_tnames.add(m_t[0])
+            rel_kill_tnames = set(removable_kill_tnames)
+            for dr_ in a_doors:
+                if dr_[4]:
+                    rel_kill_tnames.add(dr_[4])
+            for h_ in a_hurts:
+                if h_[3]:
+                    rel_kill_tnames.add(h_[3])
+            for eg_ in a_egates:
+                if eg_[3]:
+                    rel_kill_tnames.add(eg_[3])
+            for bg_ in a_bgates:
+                if bg_[2]:
+                    rel_kill_tnames.add(bg_[2])
+
+            def _key_rel_sig(itgt_, iktgt_):
+                return (
+                    itgt_ if (itgt_ and itgt_ in rel_fire_tnames) else '',
+                    iktgt_ if (iktgt_ and iktgt_ in rel_kill_tnames) else '',
+                )
+
+            multi_sig_cols = {
+                kk_ for kk_ in ('silver', 'gold')
+                if len({
+                    _key_rel_sig(k_[4], k_[5]) for k_ in a_keys
+                    if k_[1] == kk_ and k_[0] in sim['collected_keys'][kk_]
+                }) >= 2
+            }
+            # With removable bridges, identically wired keys are not interchangeable: where a key
+            # lies decides whether it can still be fetched after a bridge is gone.
+            loc_cols = {
+                kk_ for kk_ in ('silver', 'gold')
+                if removable_doors and len(sim['collected_keys'][kk_]) >= 2
+            }
+            multi_sig_cols |= loc_cols
+            has_multi_key = any(
+                len(sim['key_door_groups'][kk]) >= 2 and len(sim['collected_keys'][kk]) >= 1
+                for kk in ('silver', 'gold')
+            ) or bool(multi_sig_cols)
+
+            if not has_multi_key and not removable_doors and not preserve_set:
+                return None
+
+            def _destr_targets(tgt_, ktgt_, base_delay=0.0):
+                if not removable_doors or not (tgt_ or ktgt_):
+                    return frozenset(), frozenset()
+                f_, k_ = _trans_effects_timed(base_delay, tgt_, ktgt_)
+                return frozenset(f_.keys() & removable_retract_tnames), frozenset(k_.keys() & removable_kill_tnames)
+
+            destr_btrigs = {}
+            destr_buttons = {}
+            destr_keys = {}
+            destr_witems = {}
+            destr_doors = {}
+            destr_wmons = {}
+            btrig_by_eidx = {t_[0]: t_ for t_ in a_btrigs}
+            key_by_eidx = {k_[0]: k_ for k_ in a_keys}
+            wmon_by_eidx = {m_[0]: m_ for m_ in a_wmons}
+            for t_ in a_btrigs:
+                eidx_, _cl, box_, _tn, tg_, kt_, _nt, _hl, _reus, _sf, _tc = t_
+                rf_, rk_ = _destr_targets(tg_, kt_, btrig_delay.get(eidx_, 0.0))
+                if rf_ or rk_:
+                    destr_btrigs[eidx_] = (rf_, rk_, (box_[:3], box_[3:]))
+            for b_ in a_buttons:
+                rf_, rk_ = _destr_targets(b_[3], b_[4], button_delay.get(b_[0], 0.0))
+                if rf_ or rk_:
+                    destr_buttons[b_[0]] = (rf_, rk_)
+            for k_ in a_keys:
+                rf_, rk_ = _destr_targets(k_[4], k_[5])
+                if rf_ or rk_:
+                    destr_keys[k_[0]] = (rf_, rk_)
+            for w_ in a_witems:
+                rf_, rk_ = _destr_targets(w_[3], w_[4])
+                if rf_ or rk_:
+                    destr_witems[w_[0]] = (rf_, rk_)
+            for dr_ in a_doors:
+                rf_, rk_ = _destr_targets(dr_[9], dr_[10], door_delay.get(dr_[0], 0.0))
+                if rf_ or rk_:
+                    destr_doors[dr_[0]] = (rf_, rk_)
+            for m_ in a_wmons:
+                rf_, rk_ = _destr_targets(m_[6], m_[7])
+                if rf_ or rk_:
+                    destr_wmons[m_[0]] = (rf_, rk_)
+
+            key_color = {k_[0]: k_[1] for k_ in a_keys}
+            door_phase_nodes = defaultdict(set)
+            for dn_, owners_ in door_node_owners.items():
+                for op_ in owners_:
+                    door_phase_nodes[op_].add(dn_)
+
+            def _still_destructive(rf_, rk_, fired_, killed_):
+                return any(t_ not in fired_ for t_ in rf_) or any(t_ not in killed_ for t_ in rk_)
+
+            def _mask_of(node_set):
+                m_ = np.zeros(N_sp, bool)
+                for n_ in node_set:
+                    m_[n_] = True
+                return m_
+
+            def _bsp_los_nodes(node_set, tx_, ty_, tz_, closed_raw=()):
+                hits_ = []
+                for n_ in node_set:
+                    rx_, ry_, rf_ = node_xyz[n_]
+                    rez_ = rf_ + EYE
+                    if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (rez_ - tz_) ** 2 > 2048.0 * 2048.0:
+                        continue
+                    if closed_raw and any(_seg_aabb_intersects((rx_, ry_, rez_), (tx_, ty_, tz_), b0, b1) for b0, b1 in closed_raw):
+                        continue
+                    if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx_, ry_, rez_, tx_, ty_, tz_):
+                        hits_.append(n_)
+                return hits_
+
+            def _drop_from_vanished_door(dst_, closed_nodes_, closed_boxes_, active_door_nodes_):
+                if dst_ is None:
+                    return None
+                if dst_ not in door_node_owners or dst_ in active_door_nodes_:
+                    return None if dst_ in closed_nodes_ else dst_
+                gi_, gj_, dz_ = sp_floor_nodes[dst_]
+                dx_, dy_, _ = node_xyz[dst_]
+                fls_ = sp_colof.get((gi_, gj_))
+                if not fls_:
+                    return None
+                below_ = [
+                    (nf_, sp_nid[(gi_, gj_, k_)])
+                    for k_, nf_ in enumerate(fls_)
+                    if nf_ < dz_
+                    and not (sp_nid[(gi_, gj_, k_)] in door_node_owners and sp_nid[(gi_, gj_, k_)] not in active_door_nodes_)
+                ]
+                if not below_:
+                    return None
+                z_, n_ = max(below_)
+                if (n_ in closed_nodes_
+                        or not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, dx_, dy_, dz_ + 24.5, dx_, dy_, z_ + 24.5)
+                        or any(_seg_aabb_intersects((dx_, dy_, dz_), (dx_, dy_, z_), b0, b1) for b0, b1 in closed_boxes_)):
+                    return None
+                return n_
+
+            def _apply_emit(src_id, tgt_, ktgt_, reusable_, fired_, killed_, csources_, creusable_, allow_destr=True):
+                if not allow_destr:
+                    if tgt_ and tgt_ in removable_retract_tnames and tgt_ not in fired_:
+                        tgt_ = ''
+                    if ktgt_ and ktgt_ in removable_kill_tnames and ktgt_ not in killed_:
+                        ktgt_ = ''
+                changed_ = False
+                if tgt_:
+                    if tgt_ in rel_fire_tnames and tgt_ not in fired_:
+                        fired_.add(tgt_)
+                        changed_ = True
+                    if tgt_ in counter_tnames:
+                        s_ = csources_.setdefault(tgt_, set())
+                        if src_id not in s_:
+                            s_.add(src_id)
+                            changed_ = True
+                        if reusable_ and tgt_ not in creusable_:
+                            creusable_.add(tgt_)
+                            changed_ = True
+                if ktgt_ and ktgt_ in rel_kill_tnames and ktgt_ not in killed_:
+                    killed_.add(ktgt_)
+                    changed_ = True
+                if not changed_:
+                    return False
+
+                def _prop_one(s_id, eff_tg, eff_kt, reus_p):
+                    did_ = False
+                    if not allow_destr and ((eff_tg in removable_retract_tnames and eff_tg not in fired_)
+                                            or (eff_kt in removable_kill_tnames and eff_kt not in killed_)):
+                        return False
+                    if eff_tg:
+                        if eff_tg in rel_fire_tnames and eff_tg not in fired_:
+                            fired_.add(eff_tg)
+                            did_ = True
+                        if eff_tg in counter_tnames:
+                            s_ = csources_.setdefault(eff_tg, set())
+                            if s_id not in s_:
+                                s_.add(s_id)
+                                did_ = True
+                            if reus_p and eff_tg not in creusable_:
+                                creusable_.add(eff_tg)
+                                did_ = True
+                    if eff_kt and eff_kt in rel_kill_tnames and eff_kt not in killed_:
+                        killed_.add(eff_kt)
+                        did_ = True
+                    return did_
+
+                prog_ = True
+                while prog_:
+                    prog_ = False
+                    for reidx_, rtn_, rtg_, rkt_, _rsf in a_relays:
+                        if rtn_ and rtn_ in fired_:
+                            if _prop_one(f'relay_{reidx_}', rtg_, rkt_, rtn_ in creusable_):
+                                prog_ = True
+                    for ceidx_, ctn_, ctg_, ckt_, ccnt_, _csf, _clab in a_counters:
+                        if ctn_ and (ctn_ in creusable_ or len(csources_.get(ctn_, ())) >= ccnt_):
+                            if _prop_one(f'counter_{ceidx_}', ctg_, ckt_, False):
+                                prog_ = True
+                    for btn_t, b_list in btn_by_tname.items():
+                        if btn_t in fired_:
+                            for bi_, btg_, bkt_, breus_ in b_list:
+                                if _prop_one(f'btn_{bi_}', btg_, bkt_, breus_):
+                                    prog_ = True
+                    for bt_t, t_list in btrig_by_tname.items():
+                        if bt_t in fired_:
+                            for ti_, ttg_, tkt_, treus_ in t_list:
+                                if _prop_one(f'trig_{ti_}', ttg_, tkt_, treus_):
+                                    prog_ = True
+                    for dr_t, d_list in door_by_tname.items():
+                        if dr_t in fired_:
+                            for di_, dtg_, dkt_ in d_list:
+                                if _prop_one(f'door_{di_}', dtg_, dkt_, False):
+                                    prog_ = True
+                return True
+
+            def _build_world_graph(fired_, killed_, key_spent_, shoot_open_doors_, fired_destr_trigs_):
+                closed_boxes = []
+                closed_raw = []
+                hurt_zpad = SP_TRIGGER_HURT_Z_PAD + 1e-3
+                active_hurt_boxes = [
+                    ((hb_[0] - 15.5, hb_[1] - 15.5, hb_[2] - (56.0 + hurt_zpad)),
+                     (hb_[3] + 15.5, hb_[4] + 15.5, hb_[5] + hurt_zpad))
+                    for _he, hb_, _hdmg, htn_, _hsf, hleth_ in a_hurts
+                    if hleth_ and not (htn_ and htn_ in killed_)
+                ]
+                if active_hurt_boxes:
+                    closed_boxes.extend(active_hurt_boxes)
+                if (serverflags & 15) != 15:
+                    for _beidx, bbox, btn, _bsf, _blbl in a_bgates:
+                        if btn and btn in killed_:
+                            continue
+                        closed_boxes.append(((bbox[0] - 15.5, bbox[1] - 15.5, bbox[2] - 55.5),
+                                             (bbox[3] + 15.5, bbox[4] + 15.5, bbox[5] - 0.5)))
+                        closed_raw.append(((bbox[0], bbox[1], bbox[2]), (bbox[3], bbox[4], bbox[5])))
+                for _eeidx, ebox, ep_bits, etn, _esf, _elbl in a_egates:
+                    if ep_bits and (serverflags & ep_bits) != 0:
+                        if etn and etn in killed_:
+                            continue
+                        closed_boxes.append(((ebox[0] - 15.5, ebox[1] - 15.5, ebox[2] - 55.5),
+                                             (ebox[3] + 15.5, ebox[4] + 15.5, ebox[5] - 0.5)))
+                        closed_raw.append(((ebox[0], ebox[1], ebox[2]), (ebox[3], ebox[4], ebox[5])))
+
+                open_doors = set()
+                activated_doors = set()
+                for dr_ in a_doors:
+                    eidx, cl, box, key_req, tn, hlth, start_open, yes_shoot, _sf, _tg, _kt, _lbl = dr_
+                    gid = door_gid_by_eidx[eidx]
+                    gkey = group_key_req[gid]
+                    gtn = group_tnames[gid]
+                    members = door_groups[gid]
+                    is_killed = bool(tn and tn in killed_)
+                    d_destr = (eidx in destr_doors and _still_destructive(*destr_doors[eidx], fired_, killed_))
+                    is_open = start_open
+                    is_act = False
+                    if not is_open:
+                        if gkey is not None:
+                            trig_open = bool(gtn & fired_)
+                            free_open = trig_open or any(m_[6] or (m_[4] and m_[4] in killed_) for m_ in members)
+                            if free_open:
+                                is_open = True
+                                if trig_open:
+                                    is_act = True
+                            elif gid in key_spent_:
+                                is_open = True
+                                is_act = True
+                        elif cl == 'func_door':
+                            if is_killed:
+                                is_open = True
+                                is_act = False
+                            elif (gtn & fired_) or (not gtn and not d_destr) or (eidx in shoot_open_doors_):
+                                is_open = True
+                                is_act = True
+                        elif cl == 'func_door_secret':
+                            if is_killed:
+                                is_open = True
+                                is_act = False
+                            elif (tn and tn in fired_) or ((not tn or yes_shoot) and not d_destr) or (eidx in shoot_open_doors_):
+                                is_open = True
+                                is_act = True
+                    elif start_open and cl == 'func_door':
+                        if is_killed:
+                            is_act = False
+                        elif gkey is not None:
+                            if (gtn & fired_) or (gid in key_spent_):
+                                is_act = True
+                        elif (gtn & fired_) or (not gtn and not d_destr) or (eidx in shoot_open_doors_):
+                            is_act = True
+                    if is_open:
+                        open_doors.add(eidx)
+                        if cl == 'func_door' and not is_killed:
+                            for m_ in members:
+                                open_doors.add(m_[0])
+                    if is_act:
+                        activated_doors.add(eidx)
+                        if cl == 'func_door':
+                            for m_ in members:
+                                if not (m_[4] and m_[4] in killed_):
+                                    activated_doors.add(m_[0])
+                for dr_ in a_doors:
+                    eidx, box = dr_[0], dr_[2]
+                    if eidx not in open_doors:
+                        closed_boxes.append(((box[0] - 15.5, box[1] - 15.5, box[2] - 55.5),
+                                             (box[3] + 15.5, box[4] + 15.5, box[5] - 0.5)))
+                        closed_raw.append(((box[0], box[1], box[2]), (box[3], box[4], box[5])))
+
+                # Strictly non-monotone door floor phases: removed doors STAY removed!
+                # Untargeted wait<0 doors (not gtn, no key) stay active like _simulate_sp_bsp.
+                active_door_phases = set()
+                active_lift_adj = {}
+                for dr_ in a_doors:
+                    eidx = dr_[0]
+                    tn = dr_[4]
+                    if eidx in preserve_set:
+                        active_door_phases.add((eidx, 'init'))
+                        if eidx in activated_doors or ((eidx, 'act') in reached_phases and tn and tn in killed_):
+                            active_door_phases.add((eidx, 'act'))
+                            for lu_, lv_ in door_lift_edges.get(eidx, ()):
+                                active_lift_adj.setdefault(lu_, []).append(lv_)
+                        continue
+                    if tn and tn in killed_:
+                        continue
+                    gid = door_gid_by_eidx[eidx]
+                    gtn_ = group_tnames[gid]
+                    stayed_gone = (
+                        eidx in door_stay_open
+                        and (bool(gtn_ & fired_) or (group_key_req[gid] is not None and gid in key_spent_))
+                    )
+                    if not stayed_gone:
+                        active_door_phases.add((eidx, 'init'))
+                    if eidx in activated_doors:
+                        active_door_phases.add((eidx, 'act'))
+                        if not stayed_gone:
+                            for lu_, lv_ in door_lift_edges.get(eidx, ()):
+                                active_lift_adj.setdefault(lu_, []).append(lv_)
+
+                active_door_nodes = {
+                    dn_ for dn_, owners_ in door_node_owners.items()
+                    if any(op_ in active_door_phases for op_ in owners_)
+                }
+
+                blocked_tele_pairs = set()
+                blocked_tele_eidxs = set()
+                if active_hurt_boxes:
+                    for teidx_b, _tn_b, tcells_b, edst_b, etdrops_b in a_teles:
+                        if edst_b is None:
+                            continue
+                        ex_b, ey_b, ef_b = node_xyz[edst_b]
+                        dst_hit_h = any(
+                            b0[0] < ex_b < b1[0] and b0[1] < ey_b < b1[1] and b0[2] < ef_b < b1[2]
+                            for b0, b1 in active_hurt_boxes
+                        )
+                        drop_hit_h = bool(
+                            etdrops_b and any(
+                                _drop_hits_pbox(ds_, b0, b1)
+                                for ds_ in etdrops_b for b0, b1 in active_hurt_boxes
+                            )
+                        )
+                        if dst_hit_h or drop_hit_h:
+                            blocked_tele_eidxs.add(teidx_b)
+                            for s_b in tcells_b:
+                                blocked_tele_pairs.add((s_b, edst_b))
+
+                graph_w = _build_sp_graph(
+                    closed_boxes, fired_, a_plats, a_gteles,
+                    active_door_nodes, active_lift_adj, {},
+                    tele_redirects=tele_redirects,
+                    hurt_boxes=active_hurt_boxes,
+                    blocked_tele_pairs=blocked_tele_pairs,
+                )
+
+                avoid_tboxes = []
+                for eidx_, (rf_, rk_, tbox_) in destr_btrigs.items():
+                    if eidx_ in fired_destr_trigs_:
+                        continue
+                    t_ent = btrig_by_eidx[eidx_]
+                    if t_ent[6] or t_ent[7] > 0:  # notouch or shootable
+                        continue
+                    if _still_destructive(rf_, rk_, fired_, killed_):
+                        pmin_ = (tbox_[0][0] - 16.0, tbox_[0][1] - 16.0, tbox_[0][2] - 56.0)
+                        pmax_ = (tbox_[1][0] + 16.0, tbox_[1][1] + 16.0, tbox_[1][2])
+                        avoid_tboxes.append((eidx_, pmin_, pmax_))
+
+                return (graph_w, closed_boxes, closed_raw, active_hurt_boxes, active_door_phases,
+                        active_door_nodes, active_lift_adj, open_doors, activated_doors,
+                        blocked_tele_eidxs, avoid_tboxes)
+
+            def _safe_bfs_and_scc(start_n, graph_w, fired_, avoid_tboxes, start_drops=()):
+                c_n, c_e, x_a = graph_w
+                touched_ = {}
+                if start_n is None or start_n in c_n:
+                    return set(), set(), {}, {}, touched_
+                if start_drops and avoid_tboxes:
+                    hit_s = [
+                        eidx_ for eidx_, pmn, pmx in avoid_tboxes
+                        if any(_drop_hits_pbox(ds_, pmn, pmx) for ds_ in start_drops)
+                    ]
+                    if hit_s:
+                        for eidx_ in hit_s:
+                            touched_.setdefault(eidx_, []).append(('drop', start_n, start_n))
+                        return set(), set(), {}, {}, touched_
+                ps_ = node_xyz[start_n]
+                if avoid_tboxes:
+                    hit_in = [
+                        eidx_ for eidx_, pmn, pmx in avoid_tboxes
+                        if pmn[0] < ps_[0] < pmx[0] and pmn[1] < ps_[1] < pmx[1] and pmn[2] < ps_[2] < pmx[2]
+                    ]
+                    if hit_in:
+                        for eidx_ in hit_in:
+                            touched_.setdefault(eidx_, []).append(('inside', start_n, start_n))
+                        return set(), set(), {}, {}, touched_
+
+                active_plat_sets = [
+                    (set(ps_.get('src_nodes', ())), set(ps_.get('dst_nodes', ())),
+                     float(ps_['z_low']), float(ps_['z_top']), ps_.get('clear_cols', ()))
+                    for ps_ in G['plat_specs']
+                    if (not ps_.get('blocked') and ps_.get('clear_cols')
+                        and active_on(int(ps_.get('spawnflags', 0) or 0))
+                        and (not ps_.get('triggered') or ps_.get('targetname') in fired_))
+                ] if avoid_tboxes else ()
+
+                def _edge_hits_box(pu, pv, pmn, pmx):
+                    z_hi = max(pu[2], pv[2])
+                    pu2, pm = (pu[0], pu[1], z_hi), (pv[0], pv[1], z_hi)
+                    return ((pv[2] > pu[2] and _seg_aabb_intersects(pu, pu2, pmn, pmx))
+                            or _seg_aabb_intersects(pu2, pm, pmn, pmx)
+                            or (pv[2] < pu[2] and _seg_aabb_intersects(pm, pv, pmn, pmx)))
+
+                seen_ = {start_n}
+                fwd_adj = {}
+                fwd_nontele = {}
+                dq_ = deque([start_n])
+                while dq_:
+                    u_ = dq_.popleft()
+                    pu = node_xyz[u_]
+                    edges_u = [(v_, k_) for v_, _, k_ in _sp_edges_of(u_) if v_ not in c_n and (u_, v_) not in c_e]
+                    ex_u = x_a.get(u_)
+                    if ex_u:
+                        edges_u.extend((v_, k_) for v_, _, k_ in ex_u if v_ not in c_n)
+                    out_u = []
+                    out_nt = []
+                    for v_, k_e in edges_u:
+                        if avoid_tboxes:
+                            pv = node_xyz[v_]
+                            hit_ts = []
+                            if k_e == 'tele' and tele_drop_edges:
+                                td_segs = tele_drop_edges.get((u_, v_))
+                                if td_segs:
+                                    for eidx_, pmn, pmx in avoid_tboxes:
+                                        if any(_drop_hits_pbox(ds_, pmn, pmx) for ds_ in td_segs):
+                                            hit_ts.append(eidx_)
+                            for eidx_, pmn, pmx in avoid_tboxes:
+                                if pmn[0] < pv[0] < pmx[0] and pmn[1] < pv[1] < pmx[1] and pmn[2] < pv[2] < pmx[2]:
+                                    hit_ts.append(eidx_)
+                            if not hit_ts and k_e != 'tele':
+                                if k_e == 'plat':
+                                    for eidx_, pmn, pmx in avoid_tboxes:
+                                        clear_any = False
+                                        for s_set, d_set, zl_, zt_, ccols in active_plat_sets:
+                                            if u_ in s_set and v_ in d_set:
+                                                for rx_, ry_ in ccols:
+                                                    if (not _edge_hits_box(pu, (rx_, ry_, zl_), pmn, pmx)
+                                                            and not _seg_aabb_intersects((rx_, ry_, zl_), (rx_, ry_, zt_), pmn, pmx)
+                                                            and not _edge_hits_box((rx_, ry_, zt_), pv, pmn, pmx)):
+                                                        clear_any = True
+                                                        break
+                                            if clear_any:
+                                                break
+                                        if not clear_any:
+                                            hit_ts.append(eidx_)
+                                else:
+                                    for eidx_, pmn, pmx in avoid_tboxes:
+                                        if _edge_hits_box(pu, pv, pmn, pmx):
+                                            hit_ts.append(eidx_)
+                            if hit_ts:
+                                k_hit = 'tele' if k_e == 'tele' else 'edge'
+                                for eidx_ in hit_ts:
+                                    touched_.setdefault(eidx_, []).append((k_hit, u_, v_))
+                                continue
+                        out_u.append(v_)
+                        if k_e != 'tele':
+                            out_nt.append(v_)
+                        if v_ not in seen_:
+                            seen_.add(v_)
+                            dq_.append(v_)
+                    if out_u:
+                        fwd_adj[u_] = out_u
+                    if out_nt:
+                        fwd_nontele[u_] = out_nt
+
+                rev_adj = defaultdict(list)
+                for u_, vlist_ in fwd_adj.items():
+                    for v_ in vlist_:
+                        rev_adj[v_].append(u_)
+                scc_ = {start_n}
+                dq_r = deque([start_n])
+                while dq_r:
+                    u_ = dq_r.popleft()
+                    for p_ in rev_adj.get(u_, ()):
+                        if p_ not in scc_:
+                            scc_.add(p_)
+                            dq_r.append(p_)
+                return seen_, scc_, fwd_adj, fwd_nontele, touched_
+
+            def _held(coll_, spent_, kk_):
+                return (sum(1 for ki_ in coll_ if key_color.get(ki_) == kk_)
+                        - sum(1 for g_ in spent_ if group_key_req.get(g_) == kk_))
+
+            a_keys_ord = sorted(a_keys, key=lambda k_: (0 if (k_[4] or k_[5]) else 1))
+
+            def _pick_choices(coll_, spent_, scc_, fired_, killed_):
+                # {color: {(rel_tgt, rel_ktgt, is_destr, loc_id): eidx}} when holding no key of a multi-signature color
+                out_ = {}
+                if not scc_ or not multi_sig_cols:
+                    return out_
+                for kk_ in multi_sig_cols:
+                    if _held(coll_, spent_, kk_) > 0:
+                        continue
+                    sig_ = {}
+                    for eidx_, kkind_, _sf_, icells_, itgt_, iktgt_ in a_keys:
+                        if kkind_ != kk_ or eidx_ in coll_ or not any(n_ in scc_ for n_ in icells_):
+                            continue
+                        dk_ = eidx_ in destr_keys and _still_destructive(*destr_keys[eidx_], fired_, killed_)
+                        rtg_, rkt_ = _key_rel_sig(itgt_, iktgt_)
+                        sig_.setdefault((rtg_, rkt_, dk_, eidx_ if kk_ in loc_cols else -1), eidx_)
+                    if sig_:
+                        out_[kk_] = sig_
+                return out_
+
+            def _close_state(pos_n, collected_, key_spent_, fired_, killed_, csources_, creusable_,
+                             shoot_open_, fired_destr_trigs_, is_init=False):
+                collected = set(collected_)
+                fired = set(fired_)
+                killed = set(killed_)
+                csources = {k_: set(v_) for k_, v_ in csources_.items()}
+                creusable = set(creusable_)
+                shoot_open = set(shoot_open_)
+                fired_destr_trigs = set(fired_destr_trigs_)
+                start_drops = eff_drops if is_init else ()
+                keys_ok = False
+
+                for _it in range(64 + 16 * len(a_doors)):
+                    (graph_w, closed_boxes, closed_raw, active_hurt_boxes, active_door_phases,
+                     active_door_nodes, active_lift_adj, open_doors, activated_doors,
+                     blocked_tele_eidxs, avoid_tboxes) = _build_world_graph(
+                        fired, killed, key_spent_, shoot_open, fired_destr_trigs,
+                    )
+                    r_fwd, scc, fwd_adj, fwd_nontele, touched_destr = _safe_bfs_and_scc(
+                        pos_n, graph_w, fired, avoid_tboxes, start_drops=start_drops,
+                    )
+                    scc_mask = _mask_of(scc)
+                    progressed = False
+                    amb_cols = _pick_choices(collected, key_spent_, scc, fired, killed)
+                    for eidx, kkind, _sf, icells, tg, kt in a_keys_ord:
+                        if eidx in destr_keys and _still_destructive(*destr_keys[eidx], fired, killed):
+                            continue
+                        if any(n_ in scc for n_ in icells):
+                            if eidx not in collected:
+                                if not keys_ok or _held(collected, key_spent_, kkind) > 0 or kkind in amb_cols:
+                                    continue
+                                collected.add(eidx)
+                                progressed = True
+                            if _apply_emit(f'item_{eidx}', tg, kt, False, fired, killed, csources, creusable, allow_destr=False):
+                                progressed = True
+                    for eidx, _sf, icells, tg, kt in a_witems:
+                        if eidx in destr_witems and _still_destructive(*destr_witems[eidx], fired, killed):
+                            continue
+                        if any(n_ in scc for n_ in icells):
+                            if _apply_emit(f'item_{eidx}', tg, kt, False, fired, killed, csources, creusable, allow_destr=False):
+                                progressed = True
+                    for eidx, box, tn, tg, kt, hlth, wait, _sf, stance in a_buttons:
+                        if eidx in destr_buttons and _still_destructive(*destr_buttons[eidx], fired, killed):
+                            continue
+                        bcx, bcy, bcz = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
+                        hit_b = bool(tn and tn in fired)
+                        if not hit_b and scc:
+                            hit_b = bool(_bsp_button_touch_nodes(box, stance, scc_mask, closed_raw=closed_raw))
+                        if not hit_b and hlth > 0 and scc:
+                            hit_b = _bsp_los_from_reach(scc_mask, bcx, bcy, bcz, closed_raw=closed_raw)
+                        if hit_b:
+                            if _apply_emit(f'btn_{eidx}', tg, kt, wait >= 0, fired, killed, csources, creusable, allow_destr=False):
+                                progressed = True
+                    active_plat_rides = [
+                        ps for ps in G['plat_specs']
+                        if (not ps.get('blocked')
+                            and active_on(int(ps.get('spawnflags', 0) or 0))
+                            and (not ps.get('triggered') or ps.get('targetname') in fired))
+                    ]
+                    active_tele_drops_scc = [
+                        ds_ for teidx_a, tn_t, tcells_t, edst_a, etdrops in a_teles
+                        if (teidx_a not in blocked_tele_eidxs and etdrops
+                            and (not tn_t or tn_t in fired)
+                            and any(n_ in scc for n_ in tcells_t) and (edst_a in scc))
+                        for ds_ in etdrops
+                    ]
+                    active_drops_scc = (list(start_drops) + active_tele_drops_scc) if (start_drops and r_fwd) else active_tele_drops_scc
+                    for eidx, _cl, box, tn, tg, kt, notouch, hlth, reusable, _sf, tcells in a_btrigs:
+                        if eidx in destr_btrigs and _still_destructive(*destr_btrigs[eidx][:2], fired, killed):
+                            continue
+                        hit_t = bool(tn and tn in fired)
+                        if not hit_t and not notouch:
+                            if any(n_ in scc for n_ in tcells):
+                                hit_t = True
+                            elif active_drops_scc and any(_drop_hits_box(ds_, box) for ds_ in active_drops_scc):
+                                hit_t = True
+                            elif scc:
+                                rpairs_s = []
+                                fhits_s = _bsp_trigger_fall_nodes(
+                                    box, scc_mask, graph_w,
+                                    closed_raw=closed_raw, plat_rides=active_plat_rides,
+                                    hurt_boxes=active_hurt_boxes,
+                                    allow_runoff_land=True, active_door_nodes=active_door_nodes,
+                                    runoff_live_mask=scc_mask, runoff_pairs_out=rpairs_s,
+                                )
+                                if rpairs_s:
+                                    hit_t = True
+                                elif fhits_s:
+                                    pmn_t = (box[0] - 16.0, box[1] - 16.0, box[2] - 56.0)
+                                    pmx_t = (box[3] + 16.0, box[4] + 16.0, box[5])
+                                    for u_ in scc:
+                                        ux_, uy_, uz_ = node_xyz[u_]
+                                        if pmn_t[0] <= ux_ <= pmx_t[0] and pmn_t[1] <= uy_ <= pmx_t[1] and (box[2] - 56.0 - sp_jump_h) <= uz_ < box[5]:
+                                            hit_t = True
+                                            break
+                                        for v_ in fwd_nontele.get(u_, ()):
+                                            if v_ not in scc:
+                                                continue
+                                            vx_, vy_, vz_ = node_xyz[v_]
+                                            if ((vz_ <= uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmn_t, pmx_t)
+                                                                 or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmn_t, pmx_t)))
+                                                    or (vz_ > uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, vz_), pmn_t, pmx_t)
+                                                                       or _seg_aabb_intersects((ux_, uy_, vz_), (vx_, vy_, vz_), pmn_t, pmx_t)))):
+                                                hit_t = True
+                                                break
+                                        if hit_t:
+                                            break
+                        if not hit_t and not notouch and hlth > 0 and scc:
+                            hit_t = _bsp_los_from_reach(
+                                scc_mask, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5]),
+                                closed_raw=closed_raw,
+                            )
+                        if hit_t:
+                            if _apply_emit(f'trig_{eidx}', tg, kt, reusable, fired, killed, csources, creusable, allow_destr=False):
+                                progressed = True
+                    for dr_ in a_doors:
+                        eidx, cl, box, key_req, tn, hlth, start_open, _ys, _sf, tg, kt, _lbl = dr_
+                        d_destr = (eidx in destr_doors and _still_destructive(*destr_doors[eidx], fired, killed))
+                        if d_destr:
+                            continue
+                        gid = door_gid_by_eidx[eidx]
+                        if (eidx not in open_doors or (start_open and eidx not in activated_doors)) and group_key_req[gid] is None and cl == 'func_door' and hlth > 0 and eidx not in shoot_open and scc:
+                            if _bsp_los_from_reach(scc_mask, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5]), closed_raw=closed_raw):
+                                shoot_open.add(eidx)
+                                progressed = True
+                        if (tg or kt) and eidx in open_doors:
+                            near_d = _box_nodes(box, pad_xy=32.0, pad_z_lo=56.0, pad_z_hi=0.0)
+                            if (near_d & scc) or (tn and tn in fired):
+                                if _apply_emit(f'door_{eidx}', tg, kt, False, fired, killed, csources, creusable, allow_destr=False):
+                                    progressed = True
+                    for eidx, cl, mx, my, mz, tn, tg, kt, _sf, mn in a_wmons:
+                        if eidx in destr_wmons and _still_destructive(*destr_wmons[eidx], fired, killed):
+                            continue
+                        if cl == 'monster_boss' and tn and tn not in fired:
+                            continue
+                        killable = bool(mn is not None and mn in scc)
+                        if not killable and scc:
+                            killable = _bsp_los_from_reach(scc_mask, mx, my, mz + 8.0, closed_raw=closed_raw)
+                        if not killable and monster_teles and scc:
+                            mspec_ = MONSTER_SPECS.get(cl)
+                            m_hxy = float(mspec_[1]) if mspec_ else 16.0
+                            m_eh = float(mspec_[3]) if mspec_ else 64.0
+                            closet_walk = None
+                            for tname_m, tsf_m, tbox_m, dst_m, (tox_m, toy_m, toz_m), tcells_m in monster_teles:
+                                if not active_on(tsf_m) or (tname_m and tname_m not in fired):
+                                    continue
+                                can_enter = (tbox_m[0] - m_hxy <= mx <= tbox_m[3] + m_hxy
+                                             and tbox_m[1] - m_hxy <= my <= tbox_m[4] + m_hxy
+                                             and tbox_m[2] - m_eh <= (mz - 24.0) <= tbox_m[5])
+                                if not can_enter and mn is not None and mn < N_static and tcells_m:
+                                    if closet_walk is None:
+                                        closet_walk = bfs1(mn, fwd)
+                                    can_enter = any(n_ < N_static and closet_walk[n_] for n_ in tcells_m)
+                                if not can_enter:
+                                    continue
+                                if ((dst_m is not None and dst_m in scc)
+                                        or _bsp_los_from_reach(scc_mask, tox_m, toy_m, toz_m + 8.0, closed_raw=closed_raw)):
+                                    killable = True
+                                    break
+                        if killable and _apply_emit(f'mon_{eidx}', tg, kt, False, fired, killed, csources, creusable, allow_destr=False):
+                            progressed = True
+                    if not progressed:
+                        if keys_ok:
+                            break
+                        keys_ok = True
+                        continue
+                    keys_ok = False
+
+                r_fwd_mask = _mask_of(r_fwd)
+                exit_hit = False
+                if r_fwd:
+                    plat_rides_f = [
+                        ps for ps in G['plat_specs']
+                        if (not ps.get('blocked')
+                            and active_on(int(ps.get('spawnflags', 0) or 0))
+                            and (not ps.get('triggered') or ps.get('targetname') in fired))
+                    ]
+                    for _eidx, _box, _sf, ecells in a_exits:
+                        if any(n_ in r_fwd for n_ in ecells):
+                            exit_hit = True
+                            break
+                        if start_drops and any(_drop_hits_box(ds_, _box) for ds_ in start_drops):
+                            exit_hit = True
+                            break
+                        for teidx_x, tn_t, tcells_t, _edst, etdrops in a_teles:
+                            if (teidx_x not in blocked_tele_eidxs and etdrops
+                                    and (not tn_t or tn_t in fired)
+                                    and any(n_ in r_fwd for n_ in tcells_t)
+                                    and any(_drop_hits_box(ds_, _box) for ds_ in etdrops)):
+                                exit_hit = True
+                                break
+                        if exit_hit:
+                            break
+                        if _bsp_trigger_fall_nodes(_box, r_fwd_mask, graph_w, closed_raw=closed_raw, plat_rides=plat_rides_f, allow_open_pit=True, hurt_boxes=active_hurt_boxes):
+                            exit_hit = True
+                            break
+
+                pos_rep = min(scc) if scc else pos_n
+                c_key = tuple(
+                    (c_[0], True if (c_[1] in creusable or len(csources.get(c_[1], ())) >= c_[4])
+                     else frozenset(csources.get(c_[1], ())))
+                    for c_ in a_counters if c_[1]
+                )
+                state_key = (
+                    pos_rep,
+                    frozenset(collected),
+                    frozenset(key_spent_),
+                    frozenset(fired),
+                    frozenset(killed),
+                    c_key,
+                    frozenset(shoot_open),
+                    frozenset(fired_destr_trigs),
+                )
+                return dict(
+                    key=state_key, pos=pos_rep,
+                    collected=frozenset(collected), key_spent=frozenset(key_spent_),
+                    fired=frozenset(fired), killed=frozenset(killed),
+                    csources={k_: frozenset(v_) for k_, v_ in csources.items()},
+                    creusable=frozenset(creusable), shoot_open=frozenset(shoot_open),
+                    fired_destr_trigs=frozenset(fired_destr_trigs),
+                    graph=graph_w, closed_boxes=closed_boxes, closed_raw=closed_raw,
+                    active_hurt_boxes=active_hurt_boxes,
+                    active_door_phases=active_door_phases, active_door_nodes=active_door_nodes,
+                    active_lift_adj=active_lift_adj, open_doors=open_doors, activated_doors=activated_doors,
+                    blocked_tele_eidxs=blocked_tele_eidxs, avoid_tboxes=avoid_tboxes,
+                    r_fwd=r_fwd, r_fwd_mask=r_fwd_mask, scc=scc, scc_mask=scc_mask,
+                    fwd_adj=fwd_adj, fwd_nontele=fwd_nontele, touched_destr=touched_destr,
+                    reached_exit=exit_hit,
+                )
+
+            def _cut_jump_landings_bsp(pre_r_fwd, pre_graph, rem_nodes, tbox_, new_graph, new_closed_raw):
+                lost_ = {dn_ for dn_ in rem_nodes if dn_ not in pre_r_fwd}
+                if not lost_:
+                    return []
+                c_n_, c_e_, x_a_ = pre_graph
+                nc_n_, _, _ = new_graph
+                land_ = set()
+                for l_ in lost_:
+                    for v_, _, k_e in _sp_edges_of(l_):
+                        if (k_e not in ('tele', 'plat', 'door_lift', 'cut_jump')
+                                and v_ not in c_n_ and (l_, v_) not in c_e_
+                                and v_ not in rem_nodes and v_ not in pre_r_fwd
+                                and v_ not in nc_n_):
+                            land_.add(v_)
+                    ex_l = x_a_.get(l_)
+                    if ex_l:
+                        for v_, _, k_e in ex_l:
+                            if (k_e not in ('tele', 'plat', 'door_lift', 'cut_jump')
+                                    and v_ not in c_n_ and v_ not in rem_nodes and v_ not in pre_r_fwd
+                                    and v_ not in nc_n_):
+                                land_.add(v_)
+                if not land_:
+                    return []
+                b0t, b1t = tbox_
+                _in_tb = lambda p_: (
+                    b0t[0] - 16.0 < p_[0] < b1t[0] + 16.0
+                    and b0t[1] - 16.0 < p_[1] < b1t[1] + 16.0
+                    and b0t[2] - 56.0 < p_[2] < b1t[2]
+                )
+                _jclr = lambda a_, b_: (
+                    not (new_closed_raw and any(_seg_aabb_intersects(a_, b_, b0, b1) for b0, b1 in new_closed_raw))
+                    and _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                                         a_[0], a_[1], a_[2], b_[0], b_[1], b_[2])
+                )
+                land_pts = [(vn_, node_xyz[vn_]) for vn_ in land_]
+                lx0 = min(p_[0] for _, p_ in land_pts)
+                lx1 = max(p_[0] for _, p_ in land_pts)
+                ly0 = min(p_[1] for _, p_ in land_pts)
+                ly1 = max(p_[1] for _, p_ in land_pts)
+                lz0 = min(p_[2] for _, p_ in land_pts)
+                free_ = []
+                for n_ in pre_r_fwd:
+                    q_ = node_xyz[n_]
+                    if n_ in rem_nodes and _in_tb(q_):
+                        continue
+                    if q_[2] < lz0 - sp_jump_h:
+                        continue
+                    max_r = sp_cut_jump_r + max(0.0, q_[2] - lz0)
+                    if lx0 - max_r <= q_[0] <= lx1 + max_r and ly0 - max_r <= q_[1] <= ly1 + max_r:
+                        free_.append((n_, q_))
+                out_l = []
+                for vn_, p_ in land_pts:
+                    p32 = (p_[0], p_[1], p_[2] + 32.0)
+                    cands_ = []
+                    for un_, q_ in free_:
+                        if q_[2] >= p_[2] - sp_jump_h:
+                            dh = math.hypot(q_[0] - p_[0], q_[1] - p_[1])
+                            if dh <= sp_cut_jump_r + max(0.0, q_[2] - p_[2]):
+                                cands_.append((dh, un_, q_))
+                    cands_.sort()
+                    for _dh, _un, q_ in cands_:
+                        q32 = (q_[0], q_[1], q_[2] + 32.0)
+                        if _jclr(q32, p32) or (
+                            q_[2] > p_[2]
+                            and _jclr(q32, (p_[0], p_[1], q_[2] + 32.0))
+                            and _jclr((p_[0], p_[1], q_[2] + 32.0), p32)
+                        ):
+                            out_l.append(vn_)
+                            break
+                return out_l
+
+            s0 = _close_state(sim_start, (), (), (), (), {}, (), (), (), is_init=True)
+            states = {s0['key']: s0}
+            edges = defaultdict(list)
+            rev_edges = defaultdict(set)
+            truncated = set()
+            removed_bridge_eids = set()
+            dq_s = deque([s0['key']])
+
+            def _emit_post_states(st_cur, edge_kind, edge_meta, cand_nodes, new_collected, new_key_spent,
+                                  new_fired, new_killed, new_csources, new_creusable, new_shoot_open,
+                                  new_fired_destr, extra_landings=(), board_seeds=None, action_delays=None):
+                (new_graph, new_closed_boxes, _cr, _hb, new_phases, new_adn, _ala, _od, _ad, _bt, _av) = _build_world_graph(
+                    new_fired, new_killed, new_key_spent, new_shoot_open, new_fired_destr,
+                )
+                nc_n = new_graph[0]
+                newly_gone_phases = st_cur['active_door_phases'] - new_phases
+                for e_g, _ph_g in newly_gone_phases:
+                    if e_g in removable_doors:
+                        removed_bridge_eids.add(e_g)
+
+                lift_landings = []
+                timing_cross = set()
+                if newly_gone_phases:
+                    b_seeds = [s_ for s_ in (cand_nodes if board_seeds is None else board_seeds) if s_ is not None]
+                    f_d, k_d = action_delays if action_delays is not None else ({}, {})
+                    rem_map = {}
+                    for e_g, ph_g in newly_gone_phases:
+                        dr_g = door_by_eidx.get(e_g)
+                        tn_g = dr_g[4] if dr_g else ''
+                        gtn_g = group_tnames[door_gid_by_eidx[e_g]] if e_g in door_gid_by_eidx else ()
+                        kd_g = k_d.get(tn_g) if (tn_g and k_d) else None
+                        fd_g = (
+                            min((f_d[tn_] for tn_ in gtn_g if tn_ in f_d), default=None)
+                            if (e_g in door_stay_open and f_d) else None
+                        )
+                        if edge_kind == 'key_door' and e_g in door_stay_open and door_gid_by_eidx.get(e_g) == edge_meta[1]:
+                            fd_g = 0.0 if fd_g is None else min(fd_g, 0.0)
+                        if kd_g is not None and (fd_g is None or kd_g <= fd_g):
+                            mode_g, del_g = 'kill', kd_g
+                        elif fd_g is not None and ph_g == 'init':
+                            mode_g, del_g = 'retract', fd_g
+                        elif ph_g == 'init' and e_g in door_stay_open and not (tn_g and tn_g in new_killed):
+                            mode_g, del_g = 'retract', 0.0
+                        else:
+                            mode_g, del_g = 'kill', 0.0
+                        if ph_g != 'init' and mode_g != 'kill':
+                            continue
+                        p_dns = door_phase_nodes.get((e_g, ph_g), set()) & st_cur['active_door_nodes']
+                        if not p_dns:
+                            continue
+                        if e_g in rem_map:
+                            prev_m, prev_dns, prev_d = rem_map[e_g]
+                            rem_map[e_g] = (prev_m, prev_dns | p_dns, min(prev_d, del_g))
+                        else:
+                            rem_map[e_g] = (mode_g, set(p_dns), del_g)
+                    if rem_map and b_seeds:
+                        boardable_e, timing_cross, _ce = _bsp_eval_door_timing(
+                            rem_map, [(s_, 0.0) for s_ in b_seeds], (), st_cur['r_fwd'],
+                            st_cur['graph'], closed_raw=st_cur['closed_raw'], new_graph=new_graph,
+                        )
+                        for e_b in boardable_e:
+                            for _lu, lv_ in door_lift_edges.get(e_b, ()):
+                                lift_landings.append(lv_)
+
+                resolved = []
+                for cn_ in cand_nodes:
+                    if cn_ is None:
+                        continue
+                    if cn_ not in nc_n:
+                        resolved.append(cn_)
+                    else:
+                        dl_ = _drop_from_vanished_door(cn_, nc_n, new_closed_boxes, new_adn)
+                        if dl_ is not None:
+                            resolved.append(dl_)
+                for el_ in extra_landings:
+                    if el_ is not None and el_ not in nc_n:
+                        resolved.append(el_)
+                for cl_ in timing_cross:
+                    if cl_ is not None and cl_ not in nc_n:
+                        resolved.append(cl_)
+                for ll_ in lift_landings:
+                    if ll_ is not None and ll_ not in nc_n:
+                        resolved.append(ll_)
+
+                covered = set()
+                for rn_ in resolved:
+                    if rn_ in covered:
+                        continue
+                    if len(states) >= max_states:
+                        truncated.add(st_cur['key'])
+                        return
+                    ns_ = _close_state(
+                        rn_, new_collected, new_key_spent, new_fired, new_killed,
+                        new_csources, new_creusable, new_shoot_open, new_fired_destr,
+                    )
+                    covered.add(rn_)
+                    covered.update(ns_['scc'])
+                    nk_ = ns_['key']
+                    if nk_ not in states:
+                        states[nk_] = ns_
+                        dq_s.append(nk_)
+                    edges[st_cur['key']].append((edge_kind, edge_meta, nk_))
+                    rev_edges[nk_].add(st_cur['key'])
+
+            while dq_s:
+                if len(states) >= max_states:
+                    truncated.update(dq_s)
+                    dq_s.clear()
+                    break
+                cur_k = dq_s.popleft()
+                st = states[cur_k]
+
+                r_fwd = st['r_fwd']
+                r_fwd_mask = st['r_fwd_mask']
+                scc = st['scc']
+                scc_mask = st['scc_mask']
+
+                # 1) Key-consuming door openings within SCC (CDEFG-119; downstream doors are reached via move_oneway)
+                if scc:
+                    for gid, gkey in group_key_req.items():
+                        if gkey is None or gid in st['key_spent']:
+                            continue
+                        members = door_groups[gid]
+                        if any(m_[0] in st['open_doors'] for m_ in members):
+                            continue
+                        if _held(st['collected'], st['key_spent'], gkey) <= 0:
+                            continue
+                        t_hit = group_touch_nodes[gid] & scc
+                        if not t_hit:
+                            continue
+                        nf = set(st['fired'])
+                        nk = set(st['killed'])
+                        ncs = {k_: set(v_) for k_, v_ in st['csources'].items()}
+                        ncr = set(st['creusable'])
+                        nks = set(st['key_spent']) | {gid}
+                        kd_fd, kd_kd = {}, {}
+                        for m_ in members:
+                            if m_[9] or m_[10]:
+                                _apply_emit(f'door_{m_[0]}', m_[9], m_[10], False, nf, nk, ncs, ncr, allow_destr=True)
+                                fm_, km_ = _trans_effects_timed(door_delay.get(m_[0], 0.0), m_[9], m_[10])
+                                for k__, v__ in fm_.items():
+                                    if v__ < kd_fd.get(k__, 1e18):
+                                        kd_fd[k__] = v__
+                                for k__, v__ in km_.items():
+                                    if v__ < kd_kd.get(k__, 1e18):
+                                        kd_kd[k__] = v__
+                        opens_rem_bridge = any(
+                            (m_[0] in removable_doors and m_[0] in door_stay_open)
+                            for m_ in members
+                        ) or bool((nf - set(st['fired'])) & removable_retract_tnames) or bool((nk - set(st['killed'])) & removable_kill_tnames)
+                        cands = sorted(t_hit) if opens_rem_bridge else [st['pos']]
+                        _emit_post_states(
+                            st, 'key_door', (gkey, gid), cands,
+                            st['collected'], nks, nf, nk, ncs, ncr, st['shoot_open'], st['fired_destr_trigs'],
+                            board_seeds=t_hit, action_delays=(kd_fd, kd_kd),
+                        )
+
+                if st['reached_exit']:
+                    continue
+
+                # 1b) Which same-color key to pick up (one held key per color blocks other pickups)
+                for kk_p, sig_p in _pick_choices(st['collected'], st['key_spent'], scc, st['fired'], st['killed']).items():
+                    for (_rtg, _rkt, pdk_, _ploc), peidx in sig_p.items():
+                        if pdk_:
+                            continue  # destructive keys handled in 2c
+                        ptg_, pkt_ = key_by_eidx[peidx][4], key_by_eidx[peidx][5]
+                        nf = set(st['fired'])
+                        nk = set(st['killed'])
+                        ncs = {k_: set(v_) for k_, v_ in st['csources'].items()}
+                        ncr = set(st['creusable'])
+                        _apply_emit(f'item_{peidx}', ptg_, pkt_, False, nf, nk, ncs, ncr, allow_destr=False)
+                        _emit_post_states(
+                            st, 'key_pick', (kk_p, peidx), [st['pos']],
+                            st['collected'] | {peidx}, st['key_spent'], nf, nk, ncs, ncr, st['shoot_open'], st['fired_destr_trigs'],
+                        )
+
+                # 2) Destructive bridge-removing events (CDEFG-121)
+                for eidx_, (rf_, rk_, tbox_) in destr_btrigs.items():
+                    if eidx_ in st['fired_destr_trigs'] or not _still_destructive(rf_, rk_, st['fired'], st['killed']):
+                        continue
+                    t_ent = btrig_by_eidx[eidx_]
+                    _ei, _cl, box_, tn_, tg_, kt_, notouch_, hlth_, reus_, _sf, _tc = t_ent
+                    touches = st['touched_destr'].get(eidx_, ())
+                    cands = []
+                    hit_by_touch = False
+                    board_s = None
+                    if tn_ and tn_ in st['fired']:
+                        cands.append(st['pos'])
+                        board_s = [st['pos']]
+                    if touches:
+                        hit_by_touch = True
+                        board_s = [v_t for _k, _u, v_t in touches]
+                    if not hit_by_touch and not notouch_ and r_fwd:
+                        if hlth_ <= 0:
+                            plat_rides_s = [
+                                ps for ps in G['plat_specs']
+                                if (not ps.get('blocked')
+                                    and active_on(int(ps.get('spawnflags', 0) or 0))
+                                    and (not ps.get('triggered') or ps.get('targetname') in st['fired']))
+                            ]
+                            rpairs_d = []
+                            f_hits = _bsp_trigger_fall_nodes(
+                                box_, r_fwd_mask, st['graph'], closed_raw=st['closed_raw'],
+                                plat_rides=plat_rides_s, hurt_boxes=st['active_hurt_boxes'],
+                                allow_runoff_land=True, active_door_nodes=st['active_door_nodes'],
+                                runoff_pairs_out=rpairs_d,
+                            )
+                            if f_hits:
+                                hit_by_touch = True
+                                runoff_u_d = {u_ for u_, _v in rpairs_d}
+                                direct_d = set(f_hits) - runoff_u_d
+                                # Run-off activations leave the player on the landing floor, not the ledge.
+                                land_d = sorted(direct_d) + sorted({v_ for _u, v_ in rpairs_d})
+                                cands.extend(land_d)
+                                board_s = land_d
+                        elif hlth_ > 0:
+                            tx_, ty_, tz_ = 0.5 * (box_[0] + box_[3]), 0.5 * (box_[1] + box_[4]), 0.5 * (box_[2] + box_[5])
+                            cands.extend(_bsp_los_nodes(r_fwd, tx_, ty_, tz_, closed_raw=st['closed_raw']))
+                    if not touches and not cands:
+                        continue
+                    nf = set(st['fired'])
+                    nk = set(st['killed'])
+                    ncs = {k_: set(v_) for k_, v_ in st['csources'].items()}
+                    ncr = set(st['creusable'])
+                    nfd = set(st['fired_destr_trigs']) | {eidx_}
+                    _apply_emit(f'trig_{eidx_}', tg_, kt_, reus_, nf, nk, ncs, ncr, allow_destr=True)
+                    (new_graph, _ncb, new_closed_raw, _hb, new_phases, _adn, _ala, _od, _ad, _bt, _av) = _build_world_graph(
+                        nf, nk, st['key_spent'], st['shoot_open'], nfd,
+                    )
+                    nc_n = new_graph[0]
+                    newly_gone = st['active_door_phases'] - new_phases
+                    extra_l = []
+                    if newly_gone and hit_by_touch:
+                        rem_nodes = set()
+                        for op_ in newly_gone:
+                            rem_nodes.update(door_phase_nodes.get(op_, ()))
+                        if rem_nodes:
+                            extra_l.extend(_cut_jump_landings_bsp(
+                                r_fwd, st['graph'], rem_nodes, tbox_, new_graph, new_closed_raw,
+                            ))
+                    if touches:
+                        cands = list(cands) + [v_t for _k, _u, v_t in touches]
+                        if not any(v_t not in nc_n for _k, _u, v_t in touches):
+                            for kind_t, u_t, _vt in touches:
+                                if kind_t == 'edge' and u_t not in nc_n:
+                                    cands.append(u_t)
+                    _emit_post_states(
+                        st, 'destr_trig', eidx_, cands,
+                        st['collected'], st['key_spent'], nf, nk, ncs, ncr, st['shoot_open'], nfd,
+                        extra_landings=extra_l, board_seeds=board_s,
+                        action_delays=_trans_effects_timed(btrig_delay.get(eidx_, 0.0), tg_, kt_),
+                    )
+
+                if r_fwd:
+                    for eidx, box, tn, tg, kt, hlth, wait, _sf, stance in a_buttons:
+                        if eidx not in destr_buttons or not _still_destructive(*destr_buttons[eidx], st['fired'], st['killed']):
+                            continue
+                        bcx, bcy, bcz = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
+                        cands = []
+                        if tn and tn in st['fired']:
+                            cands.append(st['pos'])
+                        else:
+                            t_b = _bsp_button_touch_nodes(box, stance, r_fwd_mask, closed_raw=st['closed_raw'])
+                            if t_b:
+                                cands.extend(sorted(set(t_b)))
+                            if hlth > 0:
+                                cands.extend(_bsp_los_nodes(r_fwd, bcx, bcy, bcz, closed_raw=st['closed_raw']))
+                        if not cands:
+                            continue
+                        nf = set(st['fired'])
+                        nk = set(st['killed'])
+                        ncs = {k_: set(v_) for k_, v_ in st['csources'].items()}
+                        ncr = set(st['creusable'])
+                        if not _apply_emit(f'btn_{eidx}', tg, kt, wait >= 0, nf, nk, ncs, ncr, allow_destr=True):
+                            continue
+                        _emit_post_states(
+                            st, 'destr_btn', eidx, cands,
+                            st['collected'], st['key_spent'], nf, nk, ncs, ncr, st['shoot_open'], st['fired_destr_trigs'],
+                            action_delays=_trans_effects_timed(button_delay.get(eidx, 0.0), tg, kt),
+                        )
+
+                    for eidx, kkind, _sf, icells, tg, kt in a_keys:
+                        if eidx in st['collected'] or eidx not in destr_keys or not _still_destructive(*destr_keys[eidx], st['fired'], st['killed']):
+                            continue
+                        if _held(st['collected'], st['key_spent'], kkind) > 0:
+                            continue
+                        hit_k = [n_ for n_ in icells if n_ in r_fwd]
+                        if not hit_k:
+                            continue
+                        nf = set(st['fired'])
+                        nk = set(st['killed'])
+                        ncs = {k_: set(v_) for k_, v_ in st['csources'].items()}
+                        ncr = set(st['creusable'])
+                        nc = set(st['collected']) | {eidx}
+                        _apply_emit(f'item_{eidx}', tg, kt, False, nf, nk, ncs, ncr, allow_destr=True)
+                        _emit_post_states(
+                            st, 'destr_key', eidx, sorted(set(hit_k)),
+                            nc, st['key_spent'], nf, nk, ncs, ncr, st['shoot_open'], st['fired_destr_trigs'],
+                            action_delays=_trans_effects_timed(0.0, tg, kt),
+                        )
+                    for eidx, _sf, icells, tg, kt in a_witems:
+                        if eidx not in destr_witems or not _still_destructive(*destr_witems[eidx], st['fired'], st['killed']):
+                            continue
+                        hit_w = [n_ for n_ in icells if n_ in r_fwd]
+                        if not hit_w:
+                            continue
+                        nf = set(st['fired'])
+                        nk = set(st['killed'])
+                        ncs = {k_: set(v_) for k_, v_ in st['csources'].items()}
+                        ncr = set(st['creusable'])
+                        if not _apply_emit(f'item_{eidx}', tg, kt, False, nf, nk, ncs, ncr, allow_destr=True):
+                            continue
+                        _emit_post_states(
+                            st, 'destr_item', eidx, sorted(set(hit_w)),
+                            st['collected'], st['key_spent'], nf, nk, ncs, ncr, st['shoot_open'], st['fired_destr_trigs'],
+                            action_delays=_trans_effects_timed(0.0, tg, kt),
+                        )
+
+                    for dr_ in a_doors:
+                        eidx, cl, box, key_req, tn, hlth, start_open, yes_shoot, _sf, tg, kt, _lbl = dr_
+                        if eidx not in destr_doors or not _still_destructive(*destr_doors[eidx], st['fired'], st['killed']):
+                            continue
+                        gid = door_gid_by_eidx[eidx]
+                        if group_key_req[gid] is not None:
+                            continue
+                        gtn = group_tnames[gid]
+                        remote_open = bool(gtn & st['fired'])
+                        can_open = (not gtn) or remote_open or yes_shoot
+                        cands = []
+                        if remote_open:
+                            cands.append(st['pos'])
+                        near_d = _box_nodes(box, pad_xy=32.0, pad_z_lo=56.0, pad_z_hi=0.0) & r_fwd
+                        if can_open and near_d:
+                            cands.extend(sorted(near_d))
+                        if hlth > 0 or (cl == 'func_door_secret' and yes_shoot):
+                            dcx, dcy, dcz = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
+                            cands.extend(_bsp_los_nodes(r_fwd, dcx, dcy, dcz, closed_raw=st['closed_raw']))
+                        if not cands:
+                            continue
+                        nf = set(st['fired'])
+                        nk = set(st['killed'])
+                        ncs = {k_: set(v_) for k_, v_ in st['csources'].items()}
+                        ncr = set(st['creusable'])
+                        nso = set(st['shoot_open']) | {eidx}
+                        if not _apply_emit(f'door_{eidx}', tg, kt, False, nf, nk, ncs, ncr, allow_destr=True):
+                            continue
+                        _emit_post_states(
+                            st, 'destr_door', eidx, cands,
+                            st['collected'], st['key_spent'], nf, nk, ncs, ncr, nso, st['fired_destr_trigs'],
+                            action_delays=_trans_effects_timed(door_delay.get(eidx, 0.0), tg, kt),
+                        )
+
+                    for eidx, cl, mx, my, mz, tn, tg, kt, _sf, mn in a_wmons:
+                        if eidx not in destr_wmons or not _still_destructive(*destr_wmons[eidx], st['fired'], st['killed']):
+                            continue
+                        if cl == 'monster_boss' and tn and tn not in st['fired']:
+                            continue
+                        cands = []
+                        if mn is not None and mn in r_fwd:
+                            cands.append(mn)
+                        cands.extend(_bsp_los_nodes(r_fwd, mx, my, mz + 8.0, closed_raw=st['closed_raw']))
+                        if monster_teles:
+                            mspec_ = MONSTER_SPECS.get(cl)
+                            m_hxy = float(mspec_[1]) if mspec_ else 16.0
+                            m_eh = float(mspec_[3]) if mspec_ else 64.0
+                            closet_walk = None
+                            for tname_m, tsf_m, tbox_m, dst_m, (tox_m, toy_m, toz_m), tcells_m in monster_teles:
+                                if not active_on(tsf_m) or (tname_m and tname_m not in st['fired']):
+                                    continue
+                                can_enter = (tbox_m[0] - m_hxy <= mx <= tbox_m[3] + m_hxy
+                                             and tbox_m[1] - m_hxy <= my <= tbox_m[4] + m_hxy
+                                             and tbox_m[2] - m_eh <= (mz - 24.0) <= tbox_m[5])
+                                if not can_enter and mn is not None and mn < N_static and tcells_m:
+                                    if closet_walk is None:
+                                        closet_walk = bfs1(mn, fwd)
+                                    can_enter = any(n_ < N_static and closet_walk[n_] for n_ in tcells_m)
+                                if not can_enter:
+                                    continue
+                                if dst_m is not None and dst_m in r_fwd:
+                                    cands.append(dst_m)
+                                cands.extend(_bsp_los_nodes(r_fwd, tox_m, toy_m, toz_m + 8.0, closed_raw=st['closed_raw']))
+                        if not cands:
+                            continue
+                        nf = set(st['fired'])
+                        nk = set(st['killed'])
+                        ncs = {k_: set(v_) for k_, v_ in st['csources'].items()}
+                        ncr = set(st['creusable'])
+                        if not _apply_emit(f'mon_{eidx}', tg, kt, False, nf, nk, ncs, ncr, allow_destr=True):
+                            continue
+                        _emit_post_states(
+                            st, 'destr_mon', eidx, cands,
+                            st['collected'], st['key_spent'], nf, nk, ncs, ncr, st['shoot_open'], st['fired_destr_trigs'],
+                            action_delays=_trans_effects_timed(0.0, tg, kt),
+                        )
+
+                # 3) One-way movement into downstream SCCs with objectives
+                downstream = r_fwd - scc
+                if downstream:
+                    down_mask = _mask_of(downstream)
+                    interesting = set()
+                    for eidx, _kk, _sf, icells, _tg, _kt in a_keys:
+                        if eidx not in st['collected']:
+                            interesting.update(n_ for n_ in icells if n_ in downstream)
+                    for eidx, _sf, icells, tg, kt in a_witems:
+                        if (tg and tg in rel_fire_tnames and tg not in st['fired']) or (kt and kt in rel_kill_tnames and kt not in st['killed']) or (tg in counter_tnames):
+                            interesting.update(n_ for n_ in icells if n_ in downstream)
+                    for eidx, box, _tn, tg, kt, hlth, _w, _sf, stance in a_buttons:
+                        if (tg and tg in rel_fire_tnames and tg not in st['fired']) or (kt and kt in rel_kill_tnames and kt not in st['killed']) or (tg in counter_tnames):
+                            interesting.update(_bsp_button_touch_nodes(box, stance, down_mask, closed_raw=st['closed_raw']))
+                            if hlth > 0:
+                                interesting.update(_bsp_los_nodes(downstream, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5]), closed_raw=st['closed_raw']))
+                    for eidx, _cl, box, _tn, tg, kt, notouch, hlth, _reus, _sf, tcells in a_btrigs:
+                        if notouch:
+                            continue
+                        if (tg and tg in rel_fire_tnames and tg not in st['fired']) or (kt and kt in rel_kill_tnames and kt not in st['killed']) or (tg in counter_tnames):
+                            interesting.update(n_ for n_ in tcells if n_ in downstream)
+                            if hlth > 0:
+                                interesting.update(_bsp_los_nodes(downstream, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5]), closed_raw=st['closed_raw']))
+                            else:
+                                interesting.update(_bsp_trigger_fall_nodes(
+                                    box, down_mask, st['graph'], closed_raw=st['closed_raw'],
+                                    hurt_boxes=st['active_hurt_boxes'],
+                                    allow_runoff_land=True, active_door_nodes=st['active_door_nodes'],
+                                ))
+                    for dr_ in a_doors:
+                        eidx, _cl, box, _kr, _tn, hlth, _so, _ys, _sf, tg, kt, _lbl = dr_
+                        gid = door_gid_by_eidx[eidx]
+                        if group_key_req[gid] is not None and gid not in st['key_spent']:
+                            interesting.update(group_touch_nodes[gid] & downstream)
+                        elif eidx not in st['open_doors'] and hlth > 0:
+                            interesting.update(_bsp_los_nodes(downstream, 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5]), closed_raw=st['closed_raw']))
+                        if (tg and tg in rel_fire_tnames and tg not in st['fired']) or (kt and kt in rel_kill_tnames and kt not in st['killed']) or (tg in counter_tnames):
+                            interesting.update(_box_nodes(box, pad_xy=32.0, pad_z_lo=56.0, pad_z_hi=0.0) & downstream)
+                    for eidx, cl, mx, my, mz, tn, tg, kt, _sf, mn in a_wmons:
+                        if cl == 'monster_boss' and tn and tn not in st['fired']:
+                            continue
+                        if (tg and tg in rel_fire_tnames and tg not in st['fired']) or (kt and kt in rel_kill_tnames and kt not in st['killed']) or (tg in counter_tnames):
+                            if mn is not None and mn in downstream:
+                                interesting.add(mn)
+                            interesting.update(_bsp_los_nodes(downstream, mx, my, mz + 8.0, closed_raw=st['closed_raw']))
+                    for _eidx, touches in st['touched_destr'].items():
+                        for _kt, u_t, _vt in touches:
+                            if u_t in downstream:
+                                interesting.add(u_t)
+                    if interesting:
+                        _emit_post_states(
+                            st, 'move_oneway', None, sorted(interesting),
+                            st['collected'], st['key_spent'], st['fired'], st['killed'],
+                            st['csources'], st['creusable'], st['shoot_open'], st['fired_destr_trigs'],
+                        )
+                    for eidx, _cl, box, _tn, tg, kt, notouch, hlth, reus, _sf, _tc in a_btrigs:
+                        if notouch or hlth > 0:
+                            continue
+                        if eidx in destr_btrigs and _still_destructive(*destr_btrigs[eidx][:2], st['fired'], st['killed']):
+                            continue
+                        if not ((tg and tg in rel_fire_tnames and tg not in st['fired'])
+                                or (kt and kt in rel_kill_tnames and kt not in st['killed'])
+                                or (tg in counter_tnames)):
+                            continue
+                        pmn_t = (box[0] - 16.0, box[1] - 16.0, box[2] - 56.0)
+                        pmx_t = (box[3] + 16.0, box[4] + 16.0, box[5])
+                        land_vs = []
+                        for u_, vlist_ in st['fwd_nontele'].items():
+                            ux_, uy_, uz_ = node_xyz[u_]
+                            for v_ in vlist_:
+                                if v_ not in downstream:
+                                    continue
+                                vx_, vy_, vz_ = node_xyz[v_]
+                                if ((vz_ <= uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (vx_, vy_, uz_), pmn_t, pmx_t)
+                                                     or _seg_aabb_intersects((vx_, vy_, uz_), (vx_, vy_, vz_), pmn_t, pmx_t)))
+                                        or (vz_ > uz_ and (_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, vz_), pmn_t, pmx_t)
+                                                           or _seg_aabb_intersects((ux_, uy_, vz_), (vx_, vy_, vz_), pmn_t, pmx_t)))):
+                                    land_vs.append(v_)
+                        for teidx_x, tn_t, tcells_t, edst_x, etdrops in a_teles:
+                            if (teidx_x not in st['blocked_tele_eidxs'] and etdrops
+                                    and edst_x in downstream and any(n_ in r_fwd for n_ in tcells_t)
+                                    and (not tn_t or tn_t in st['fired'])
+                                    and any(_drop_hits_box(ds_, box) for ds_ in etdrops)):
+                                land_vs.append(edst_x)
+                        rpairs_m = []
+                        _bsp_trigger_fall_nodes(
+                            box, r_fwd_mask, st['graph'], closed_raw=st['closed_raw'],
+                            hurt_boxes=st['active_hurt_boxes'],
+                            allow_runoff_land=True, active_door_nodes=st['active_door_nodes'],
+                            runoff_pairs_out=rpairs_m,
+                        )
+                        for _u_m, v_m in rpairs_m:
+                            if v_m not in scc:
+                                land_vs.append(v_m)
+                        if land_vs:
+                            nf = set(st['fired'])
+                            nk = set(st['killed'])
+                            ncs = {k_: set(v_) for k_, v_ in st['csources'].items()}
+                            ncr = set(st['creusable'])
+                            _apply_emit(f'trig_{eidx}', tg, kt, reus, nf, nk, ncs, ncr, allow_destr=False)
+                            _emit_post_states(
+                                st, 'move_fall_trig', eidx, land_vs,
+                                st['collected'], st['key_spent'], nf, nk, ncs, ncr, st['shoot_open'], st['fired_destr_trigs'],
+                            )
+
+            def_win = {k_ for k_, st_ in states.items() if st_['reached_exit']}
+            dq_w = deque(def_win)
+            while dq_w:
+                u_k = dq_w.popleft()
+                for p_k in rev_edges.get(u_k, ()):
+                    if p_k not in def_win:
+                        def_win.add(p_k)
+                        dq_w.append(p_k)
+
+            may_win = set(def_win) | set(truncated) | {k_ for k_ in dq_s}
+            dq_m = deque(may_win)
+            while dq_m:
+                u_k = dq_m.popleft()
+                for p_k in rev_edges.get(u_k, ()):
+                    if p_k not in may_win:
+                        may_win.add(p_k)
+                        dq_m.append(p_k)
+
+            s0_k = s0['key']
+            exit_unreachable = (s0_k not in may_win)
+            wrong_order_doors = []
+            seen_wo = set()
+            wrong_pick_keys = []
+            seen_wp = set()
+            has_unresolved_key_branch = False
+            avoidable_bridge_removals = []
+            seen_abr = set()
+            if s0_k in def_win:
+                for src_k, elist in edges.items():
+                    if src_k not in def_win:
+                        continue
+                    destr_by_act = {}
+                    for ekind, emeta, dst_k in elist:
+                        if ekind == 'key_door':
+                            if dst_k not in may_win:
+                                gkey, gid = emeta
+                                if len(sim['key_door_groups'][gkey]) >= 2 and (gkey, gid) not in seen_wo:
+                                    seen_wo.add((gkey, gid))
+                                    dlab = door_groups[gid][0][11]
+                                    wrong_order_doors.append((gkey, gid, dlab))
+                            elif dst_k not in def_win:
+                                has_unresolved_key_branch = True
+                        elif ekind == 'key_pick':
+                            if dst_k not in may_win:
+                                if emeta not in seen_wp:
+                                    seen_wp.add(emeta)
+                                    kcls_p = 'item_key1' if emeta[0] == 'silver' else 'item_key2'
+                                    wrong_pick_keys.append((emeta[0], f'{kcls_p} #{emeta[1]}'))
+                            elif dst_k not in def_win:
+                                has_unresolved_key_branch = True
+                        elif ekind.startswith('destr_'):
+                            destr_by_act.setdefault((ekind, emeta), []).append(dst_k)
+                    src_phases = states[src_k]['active_door_phases']
+                    for (ekind, emeta), dsts_d in destr_by_act.items():
+                        if (ekind, emeta) in seen_abr or not all(d_ not in may_win for d_ in dsts_d):
+                            continue
+                        gone_e = set()
+                        for d_ in dsts_d:
+                            for e_g, _ph_g in (src_phases - states[d_]['active_door_phases']):
+                                if e_g in removable_doors and e_g in door_by_eidx:
+                                    gone_e.add(e_g)
+                        if not gone_e:
+                            continue
+                        seen_abr.add((ekind, emeta))
+                        if ekind == 'destr_trig' and emeta in btrig_by_eidx:
+                            s_lab = f'{btrig_by_eidx[emeta][1]} #{emeta}'
+                        elif ekind == 'destr_btn':
+                            s_lab = f'func_button #{emeta}'
+                        elif ekind == 'destr_key' and emeta in key_by_eidx:
+                            s_lab = f'{key_by_eidx[emeta][1]} key #{emeta}'
+                        elif ekind == 'destr_item':
+                            s_lab = f'item #{emeta}'
+                        elif ekind == 'destr_door' and emeta in door_by_eidx:
+                            s_lab = door_by_eidx[emeta][11]
+                        elif ekind == 'destr_mon' and emeta in wmon_by_eidx:
+                            s_lab = f'{wmon_by_eidx[emeta][1]} #{emeta}'
+                        else:
+                            s_lab = f'{ekind} #{emeta}'
+                        blabs_d = [door_by_eidx[e_][11] for e_ in sorted(gone_e)]
+                        avoidable_bridge_removals.append((s_lab, blabs_d))
+
+            rem_ids = tuple(e_ for e_ in sorted(removed_bridge_eids) if e_ in door_by_eidx)
+            bridge_labels = [door_by_eidx[e_][11] for e_ in rem_ids]
+            return dict(
+                exit_unreachable=exit_unreachable,
+                wrong_order_doors=wrong_order_doors,
+                wrong_pick_keys=wrong_pick_keys,
+                avoidable_bridge_removals=avoidable_bridge_removals,
+                has_removable_bridges=bool(rem_ids),
+                removed_bridge_ids=rem_ids,
+                bridge_labels=bridge_labels,
+                capped=((s0_k not in def_win and s0_k in may_win) or has_unresolved_key_branch),
+                searched_keys=has_multi_key,
+                truncated=bool(truncated),
+            )
+
+        skills_to_test = SP_SKILL_BITS if _bsp_has_skill_flags() else (('all', 0),)
+        skill_issue_map = {}
+        skill_note_map = {}
+        skill_sig_cache = {}
+        primary_sim = None
+        primary_sbit = 0
+        for sname, sbit in skills_to_test:
+            active_on_s = lambda sf: sbit == 0 or (sf & sbit) == 0
+            sig = (
+                tuple(k[0] for k in key_items if active_on_s(k[2])),
+                tuple(w[0] for w in wired_items if active_on_s(w[1])),
+                tuple(m[0] for m in wired_monsters if active_on_s(m[8])),
+                tuple(dr[0] for dr in door_defs if active_on_s(dr[8])),
+                tuple(b[0] for b in button_defs if active_on_s(b[7])),
+                tuple(p['model'] for p in triggered_plats if active_on_s(int(p.get('spawnflags', 0) or 0))),
+                tuple(eg[0] for eg in episode_gate_defs if active_on_s(eg[4])),
+                tuple(bg[0] for bg in boss_gate_defs if active_on_s(bg[3])),
+                tuple(td[0] for td in tele_defs if active_on_s(td[2])),
+                tuple(t[0] for t in brush_triggers if active_on_s(t[9])),
+                tuple(r[0] for r in relay_triggers if active_on_s(r[4])),
+                tuple(c[0] for c in counter_triggers if active_on_s(c[5])),
+                tuple(ex[0] for ex in exit_triggers if active_on_s(ex[2])),
+                tuple(h[0] for h in hurt_defs if active_on_s(h[4])),
+            )
+            if sig in skill_sig_cache:
+                sim, msgs, nmsgs = skill_sig_cache[sig]
+                if primary_sim is None or sname == 'normal':
+                    primary_sim = sim
+                    primary_sbit = sbit
+                for msg in msgs:
+                    skill_issue_map.setdefault(msg, []).append(sname)
+                for nmsg in nmsgs:
+                    skill_note_map.setdefault(nmsg, []).append(sname)
+                continue
+            sim = _simulate_sp_bsp(sbit)
+            if primary_sim is None or sname == 'normal':
+                primary_sim = sim
+                primary_sbit = sbit
+            msgs = []
+            nmsgs = []
+            exit_ok = bool(sim['a_exits'] and sim['exit_reached'])
+            sim_no_key = {}
+            def _get_sim_nok(kk):
+                if kk not in sim_no_key:
+                    sim_no_key[kk] = _simulate_sp_bsp(sbit, ignore_keys=(kk,))
+                return sim_no_key[kk]
+            key_deficit_optional = {}
+            for kkind, kcls in (('silver', 'item_key1'), ('gold', 'item_key2')):
+                n_groups = len(sim['key_door_groups'][kkind])
+                n_rkeys = len(sim['collected_keys'][kkind])
+                n_opened_k = len(sim['open_key_groups'][kkind])
+                if n_groups > 0 and n_rkeys > 0 and n_groups > n_rkeys:
+                    opt_k = bool(exit_ok and (n_opened_k <= n_rkeys or _get_sim_nok(kkind)['exit_reached']))
+                    key_deficit_optional[kkind] = opt_k
+                    if opt_k:
+                        nmsgs.append(
+                            f'unreachable optional: {n_groups} {kkind}-locked door(s) require {n_groups} {kcls}, '
+                            f'but only {n_rkeys} reachable (keys are consumed on use)'
+                        )
+                    else:
+                        msgs.append(
+                            f'softlock: {n_groups} {kkind}-locked door(s) require {n_groups} {kcls}, '
+                            f'but only {n_rkeys} reachable (keys are consumed on use)'
+                        )
+            reported_key_gids = set()
+            reported_tname_gids = set()
+            for dr in sim['a_doors']:
+                eidx, cl, box, key_req, tn, _hlth, _so, _ys, _sf, _tg, _kt, lbl = dr
+                if eidx in sim['open_doors']:
+                    continue
+                gid = sim['door_gid_by_eidx'].get(eidx)
+                gkey = sim['group_key_req'].get(gid) if gid is not None else key_req
+                gtn = sim['group_tnames'].get(gid) if gid is not None else ({tn} if tn else set())
+                target_list = nmsgs if exit_ok else msgs
+                pfx = 'unreachable optional: ' if exit_ok else 'softlock: '
+                if gkey is not None:
+                    if gid in reported_key_gids:
+                        continue
+                    reported_key_gids.add(gid)
+                    has_key_ent = any(k[1] == gkey for k in sim['a_keys'])
+                    n_rkeys = len(sim['collected_keys'][gkey])
+                    n_groups = len(sim['key_door_groups'][gkey])
+                    kcls = 'item_key1' if gkey == 'silver' else 'item_key2'
+                    if not has_key_ent:
+                        target_list.append(f'{pfx}{gkey}-locked {lbl} cannot be opened (no {kcls} active)')
+                    elif n_rkeys > 0 and n_groups > n_rkeys:
+                        if key_deficit_optional.get(gkey, False):
+                            nmsgs.append(
+                                f'unreachable optional: {gkey}-locked {lbl} cannot be opened '
+                                f'(all {n_rkeys} reachable {kcls} consumed by earlier door(s))'
+                            )
+                        else:
+                            msgs.append(
+                                f'softlock: {gkey}-locked {lbl} cannot be opened '
+                                f'(all {n_rkeys} reachable {kcls} consumed by earlier door(s))'
+                            )
+                    else:
+                        target_list.append(f'{pfx}{gkey}-locked {lbl} cannot be opened ({kcls} unreachable without opening it)')
+                elif gtn:
+                    if gid in reported_tname_gids:
+                        continue
+                    reported_tname_gids.add(gid)
+                    tn_show = tn or sorted(gtn)[0]
+                    target_list.append(f"{pfx}targeted {lbl} (targetname={tn_show!r}) never unlocked from info_player_start")
+            for ps in sim['a_plats']:
+                ptn = ps.get('targetname') or ''
+                if ptn and ptn not in sim['fired_targets']:
+                    if exit_ok:
+                        nmsgs.append(f"unreachable optional: targeted func_plat *{ps['model']} (targetname={ptn!r}) never triggered")
+                    else:
+                        msgs.append(f"softlock: targeted func_plat *{ps['model']} (targetname={ptn!r}) never triggered")
+            for eidx, tn, tg, kt, cnt, _sf, lbl in sim['a_counters']:
+                if not tn:
+                    continue
+                got = len(sim['target_sources'].get(tn, ()))
+                if not sim['target_reusable'].get(tn) and got < cnt:
+                    if exit_ok:
+                        nmsgs.append(f"unreachable optional: {lbl} (targetname={tn!r}) only receives {got}/{cnt} reachable activation(s)")
+                    else:
+                        msgs.append(f"softlock: {lbl} (targetname={tn!r}) only receives {got}/{cnt} reachable activation(s)")
+            if sim.get('start_hurt_hit') is not None:
+                he_s, hdmg_s = sim['start_hurt_hit']
+                msgs.append(f'info_player_start is in/drops into lethal trigger_hurt #{he_s} (dmg={hdmg_s:g})')
+            if (rejected_teles or sim.get('blocked_tele_eidxs')) and sp_start_node is not None:
+                _tele_reason_map = {
+                    'clipped': 'clipped inside solid/void',
+                    'hazard': 'in/drops into lava/slime',
+                    'hurt': 'in/drops into lethal trigger_hurt',
+                    'void': 'drops into void',
+                }
+                _dyn_hurt_teles = [
+                    (teidx_, tg_t, tn_t, sf_t, tbox_t, tcells_t, torig_t, 'hurt')
+                    for teidx_, tn_t, sf_t, tbox_t, tcells_t, _dn_t, _ddrop_t, torig_t, tg_t in tele_defs
+                    if teidx_ in sim.get('blocked_tele_eidxs', ())
+                ]
+                for eidx_t, tg_t, tn_t, sf_t, box_t, tcells_t, orig_t, fk_t in list(rejected_teles) + _dyn_hurt_teles:
+                    if not active_on_s(sf_t) or (sf_t & 1792) == 1792:
+                        continue
+                    if tn_t and tn_t not in sim['fired_targets']:
+                        continue
+                    trig_hit = any(sim['reach'][u_] for u_ in tcells_t)
+                    if not trig_hit and sim['eff_drops'] and any(_drop_hits_box(ds_, box_t) for ds_ in sim['eff_drops']):
+                        trig_hit = True
+                    if not trig_hit and sim['a_teles']:
+                        for teidx_o, tn_o, tcells_o, _edst, etdrops in sim['a_teles']:
+                            if (teidx_o not in sim.get('blocked_tele_eidxs', ()) and etdrops
+                                    and (not tn_o or tn_o in sim['fired_targets'])
+                                    and any(_drop_hits_box(ds_, box_t) for ds_ in etdrops)
+                                    and any(sim['reach'][u_] for u_ in tcells_o)):
+                                trig_hit = True
+                                break
+                    if not trig_hit and np.any(sim['reach']):
+                        if _bsp_trigger_fall_nodes(
+                            box_t, sim['reach'], sim['graph'],
+                            closed_raw=sim['closed_raw'], plat_rides=sim['plat_rides'],
+                            allow_open_pit=False, hurt_boxes=sim['active_hurt_boxes'],
+                        ):
+                            trig_hit = True
+                    if trig_hit:
+                        reason_t = _tele_reason_map.get(fk_t, 'not on walkable floor')
+                        pt_t = f'({orig_t[0]:g}, {orig_t[1]:g}, {orig_t[2]:g})'
+                        # Lava/slime and lethal trigger_hurt destinations kill rather than softlock
+                        # (allowing deliberate death-teleporter traps when the exit is reachable
+                        # another way), while clipped/void destinations permanently softlock.
+                        target_t = nmsgs if fk_t in ('hazard', 'hurt') else msgs
+                        target_t.append(
+                            f'trigger_teleport #{eidx_t} (target={tg_t!r}): destination at {pt_t} has no walkable floor ({reason_t})'
+                        )
+            for he_, hb_, hdmg_, htn_, _hsf, hleth_ in sim['a_hurts']:
+                if hleth_ or (htn_ and htn_ in sim['killed_targets']):
+                    continue
+                hzpad_ = SP_TRIGGER_HURT_Z_PAD + 1e-3
+                hcells_ = _box_nodes(hb_, pad_xy=15.5, pad_z_lo=56.0 + hzpad_, pad_z_hi=hzpad_)
+                h_hit = any(sim['reach'][u_] for u_ in hcells_)
+                hb_zpad_ = (hb_[0], hb_[1], hb_[2] - hzpad_, hb_[3], hb_[4], hb_[5] + hzpad_)
+                if not h_hit and sim['eff_drops'] and any(_drop_hits_box(ds_, hb_zpad_) for ds_ in sim['eff_drops']):
+                    h_hit = True
+                if not h_hit and sim['a_teles']:
+                    for teidx_o, tn_o, tcells_o, _edst, etdrops in sim['a_teles']:
+                        if (teidx_o not in sim.get('blocked_tele_eidxs', ()) and etdrops
+                                and (not tn_o or tn_o in sim['fired_targets'])
+                                and any(_drop_hits_box(ds_, hb_zpad_) for ds_ in etdrops)
+                                and any(sim['reach'][u_] for u_ in tcells_o)):
+                            h_hit = True
+                            break
+                if not h_hit and np.any(sim['reach']):
+                    if _bsp_trigger_fall_nodes(
+                        hb_zpad_, sim['reach'], sim['graph'],
+                        closed_raw=sim['closed_raw'], plat_rides=sim['plat_rides'],
+                        allow_open_pit=False, hurt_boxes=sim['active_hurt_boxes'],
+                    ):
+                        h_hit = True
+                if h_hit:
+                    nmsgs.append(f'trigger_hurt #{he_} (dmg={hdmg_:g}): non-lethal damage volume on reachable path')
+            if sim['a_exits'] and sp_start_node is not None and not sim['exit_reached']:
+                if sim['a_bgates']:
+                    msgs.append('exit trigger_changelevel is unreachable from info_player_start (func_bossgate is solid at serverflags=0)')
+                else:
+                    msgs.append('exit trigger_changelevel is unreachable from info_player_start')
+            # Bounded event-order / state search for multi-key wrong-order stranding (CDEFG-119)
+            # and return-trip stranding after irreversible one-way bridge removal (CDEFG-121).
+            order_exit_stranded = False
+            if sim['a_exits'] and sim['exit_reached'] and sp_start_node is not None:
+                order_res = _sp_order_search_bsp(sim, sbit)
+                if order_res is not None:
+                    if order_res['exit_unreachable']:
+                        order_exit_stranded = True
+                        rem_eids = order_res['removed_bridge_ids']
+                        causal_labels = []
+                        if rem_eids:
+                            cf_all = _sp_order_search_bsp(sim, sbit, preserve_bridge_floors=rem_eids)
+                            if cf_all is not None and not cf_all['exit_unreachable']:
+                                if len(rem_eids) == 1:
+                                    causal_labels = list(order_res['bridge_labels'])
+                                elif len(rem_eids) <= 4:
+                                    for e_cf, lab_cf in zip(rem_eids, order_res['bridge_labels']):
+                                        cf_one = _sp_order_search_bsp(sim, sbit, preserve_bridge_floors=(e_cf,))
+                                        if cf_one is not None and not cf_one['exit_unreachable']:
+                                            causal_labels.append(lab_cf)
+                                    if not causal_labels:
+                                        causal_labels = list(order_res['bridge_labels'])
+                                else:
+                                    causal_labels = list(order_res['bridge_labels'])
+                        if causal_labels:
+                            bdesc = ', '.join(causal_labels[:3])
+                            msgs.append(
+                                f'softlock: return-trip stranding after one-way bridge removal ({bdesc}): '
+                                f'exit trigger_changelevel is unreachable once bridge is removed'
+                            )
+                        else:
+                            msgs.append(
+                                'softlock: ordered progression stranding: '
+                                'exit trigger_changelevel is unreachable under valid key/transition order'
+                            )
+                    else:
+                        if not order_res['capped'] and not order_res.get('truncated') and order_res.get('searched_keys'):
+                            wo_cols = {g_ for g_, _gi, _dl in order_res['wrong_order_doors']} | {g_ for g_, _kl in order_res['wrong_pick_keys']}
+                            for kk_d in ('silver', 'gold'):
+                                if kk_d in wo_cols or key_deficit_optional.get(kk_d, True):
+                                    continue
+                                for i_m, m_ in enumerate(msgs):
+                                    if m_.startswith('softlock: ') and 'consumed' in m_ and (f'{kk_d}-locked' in m_):
+                                        nmsgs.append('unreachable optional: ' + m_[len('softlock: '):])
+                                        msgs[i_m] = None
+                                msgs[:] = [m_ for m_ in msgs if m_ is not None]
+                        for gkey_w, _gid_w, dlab_w in order_res['wrong_order_doors']:
+                            if len(sim['collected_keys'][gkey_w]) >= 2 or key_deficit_optional.get(gkey_w, True):
+                                msgs.append(
+                                    f'softlock: wrong-order {gkey_w}-key stranding: '
+                                    f'opening {dlab_w} consumes a {gkey_w} key needed to reach trigger_changelevel'
+                                )
+                        for gkey_p, klab_p in order_res['wrong_pick_keys']:
+                            msgs.append(
+                                f'softlock: wrong-order {gkey_p}-key stranding: '
+                                f'picking up {klab_p} first leaves the {gkey_p} key needed to reach '
+                                f'trigger_changelevel on the floor (one key per color)'
+                            )
+                        for src_lab_a, blabs_a in order_res.get('avoidable_bridge_removals', ()):
+                            bdesc_a = ', '.join(blabs_a[:3])
+                            nmsgs.append(
+                                f'avoidable bridge removal: triggering {src_lab_a} removes {bdesc_a} '
+                                f'and strands exit trigger_changelevel'
+                            )
+                    if order_res['capped']:
+                        nmsgs.append('order search state cap reached before exhausting all key/bridge transitions')
+            if sim['a_exits'] and sim['exit_reached'] and not order_exit_stranded and sp_start_node is not None:
+                # Only blame an objective for stranding nodes that can actually reach the exit
+                # once everything is unlocked (dead pits are reported separately under TRAPS).
+                rev_full = defaultdict(list)
+                c_nodes_f, c_edges_f, x_adj_f = sim['graph']
+                for u_ in np.nonzero(sim['reach'])[0]:
+                    iu = int(u_)
+                    for v_, _, _ in _sp_edges_of(iu):
+                        if sim['reach'][v_] and v_ not in c_nodes_f and (iu, v_) not in c_edges_f:
+                            rev_full[v_].append(iu)
+                    ex_u = x_adj_f.get(iu)
+                    if ex_u:
+                        for v_, _, _ in ex_u:
+                            if sim['reach'][v_] and v_ not in c_nodes_f:
+                                rev_full[v_].append(iu)
+                live_full = np.zeros(N_sp, bool)
+                dq_lf = deque(sim['exit_reached'])
+                for gn in sim['exit_reached']:
+                    live_full[gn] = True
+                while dq_lf:
+                    u_ = dq_lf.popleft()
+                    for prev_ in rev_full.get(u_, ()):
+                        if not live_full[prev_]:
+                            live_full[prev_] = True
+                            dq_lf.append(prev_)
+
+                def _check_drop_bypass_bsp(sim_wo, goal_nodes, obj_desc, shoot_pt=None, touch_box=None):
+                    goals = list(goal_nodes)
+                    if shoot_pt is not None and not goals:
+                        tx_, ty_, tz_ = shoot_pt
+                        for n_ in np.nonzero(sim_wo['reach'])[0]:
+                            in_ = int(n_)
+                            rx_, ry_, rf_ = node_xyz[in_]
+                            rez_ = rf_ + EYE
+                            if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (rez_ - tz_) ** 2 <= 2048.0 * 2048.0:
+                                if (not sim_wo['closed_raw'] or not any(
+                                        _seg_aabb_intersects((rx_, ry_, rez_), (tx_, ty_, tz_), bmin, bmax)
+                                        for bmin, bmax in sim_wo['closed_raw'])):
+                                    if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx_, ry_, rez_, tx_, ty_, tz_):
+                                        goals.append(in_)
+                    if not goals:
+                        return
+                    rev_wo = defaultdict(list)
+                    c_nodes_wo, c_edges_wo, x_adj_wo = sim_wo['graph']
+                    for u_ in np.nonzero(sim_wo['reach'])[0]:
+                        iu = int(u_)
+                        for v_, _, _ in _sp_edges_of(iu):
+                            if sim_wo['reach'][v_] and v_ not in c_nodes_wo and (iu, v_) not in c_edges_wo:
+                                rev_wo[v_].append(iu)
+                        ex_u = x_adj_wo.get(iu)
+                        if ex_u:
+                            for v_, _, _ in ex_u:
+                                if sim_wo['reach'][v_] and v_ not in c_nodes_wo:
+                                    rev_wo[v_].append(iu)
+                    can_reach = np.zeros(N_sp, bool)
+                    dq_k = deque(goals)
+                    for gn in goals:
+                        can_reach[gn] = True
+                    while dq_k:
+                        u_ = dq_k.popleft()
+                        for prev_ in rev_wo.get(u_, ()):
+                            if not can_reach[prev_]:
+                                can_reach[prev_] = True
+                                dq_k.append(prev_)
+                    stranded_mask = sim_wo['reach'] & live_full & ~can_reach
+                    stranded = np.nonzero(stranded_mask)[0]
+                    if len(stranded) and shoot_pt is not None:
+                        tx_, ty_, tz_ = shoot_pt
+                        if _bsp_los_from_reach(stranded_mask, tx_, ty_, tz_, closed_raw=sim_wo['closed_raw']):
+                            extra = []
+                            for n_ in stranded:
+                                in_ = int(n_)
+                                rx_, ry_, rf_ = node_xyz[in_]
+                                rez_ = rf_ + EYE
+                                if (rx_ - tx_) ** 2 + (ry_ - ty_) ** 2 + (rez_ - tz_) ** 2 <= 2048.0 * 2048.0:
+                                    if (not sim_wo['closed_raw'] or not any(
+                                            _seg_aabb_intersects((rx_, ry_, rez_), (tx_, ty_, tz_), bmin, bmax)
+                                            for bmin, bmax in sim_wo['closed_raw'])):
+                                        if _los_multi_exact(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, rx_, ry_, rez_, tx_, ty_, tz_):
+                                            extra.append(in_)
+                            if extra:
+                                for in_ in extra:
+                                    if not can_reach[in_]:
+                                        can_reach[in_] = True
+                                        dq_k.append(in_)
+                                while dq_k:
+                                    u_ = dq_k.popleft()
+                                    for prev_ in rev_wo.get(u_, ()):
+                                        if not can_reach[prev_]:
+                                            can_reach[prev_] = True
+                                            dq_k.append(prev_)
+                                stranded = np.nonzero(sim_wo['reach'] & live_full & ~can_reach)[0]
+                    if len(stranded) and touch_box is not None:
+                        # Only nodes reachable from info_player_start WITHOUT touching the trigger can be
+                        # stranded by skipping it (unavoidable full-corridor / drop-shaft triggers pass).
+                        seen_ = _bsp_reach_without_touching(
+                            [touch_box], sim_wo['graph'],
+                            start_n=sim_wo['sim_start'], start_drop=sim_wo['eff_drops'],
+                            tele_drop_edges=sim_wo.get('tele_drop_edges'),
+                        )
+                        stranded = np.array([n_ for n_ in stranded if seen_[int(n_)]], dtype=stranded.dtype)
+                    if len(stranded):
+                        sx_ = [node_xyz[int(n)][0] for n in stranded]
+                        sy_ = [node_xyz[int(n)][1] for n in stranded]
+                        sz_ = [round(node_xyz[int(n)][2]) for n in stranded]
+                        msgs.append(
+                            f'softlock: one-way drop bypasses required {obj_desc} '
+                            f'(floor z={min(sz_)}..{max(sz_)}, near ({round(sum(sx_)/len(sx_))}, {round(sum(sy_)/len(sy_))}))'
+                        )
+
+                for kkind in ('silver', 'gold'):
+                    if kkind not in sim['unlocked_keys']:
+                        continue
+                    sim_nok = _get_sim_nok(kkind)
+                    if sim_nok['exit_reached']:
+                        continue
+                    key_nodes_nok = [n for k in sim_nok['a_keys'] if k[1] == kkind for n in k[3] if sim_nok['reach'][n]]
+                    _check_drop_bypass_bsp(sim_nok, key_nodes_nok, f'{kkind} key')
+
+                # Precompute targetnames that can transitively affect any door, plat, or gated teleporter
+                gating_targets = set()
+                for dr_ in sim['a_doors']:
+                    if dr_[4]:
+                        gating_targets.add(dr_[4])
+                for ps_ in sim['a_plats']:
+                    if ps_.get('targetname'):
+                        gating_targets.add(ps_['targetname'])
+                for gt_ in sim['a_gteles']:
+                    if gt_[0]:
+                        gating_targets.add(gt_[0])
+                for _he, _hb, _hdmg, htn_, _hsf, hleth_ in sim['a_hurts']:
+                    if hleth_ and htn_:
+                        gating_targets.add(htn_)
+                rev_tlink = defaultdict(set)
+                for _e, _bx, tn_, tg_, kt_, *_ in sim['a_buttons']:
+                    if tn_:
+                        if tg_:
+                            rev_tlink[tg_].add(tn_)
+                        if kt_:
+                            rev_tlink[kt_].add(tn_)
+                for _e, _cl, _bx, tn_, tg_, kt_, *_ in sim['a_btrigs']:
+                    if tn_:
+                        if tg_:
+                            rev_tlink[tg_].add(tn_)
+                        if kt_:
+                            rev_tlink[kt_].add(tn_)
+                for _e, tn_, tg_, kt_, _sf in relay_triggers:
+                    if tn_:
+                        if tg_:
+                            rev_tlink[tg_].add(tn_)
+                        if kt_:
+                            rev_tlink[kt_].add(tn_)
+                for _e, tn_, tg_, kt_, _cnt, _sf, _lb in sim['a_counters']:
+                    if tn_:
+                        if tg_:
+                            rev_tlink[tg_].add(tn_)
+                        if kt_:
+                            rev_tlink[kt_].add(tn_)
+                dq_gt = deque(gating_targets)
+                while dq_gt:
+                    gt_cur = dq_gt.popleft()
+                    for prev_tn in rev_tlink.get(gt_cur, ()):
+                        if prev_tn not in gating_targets:
+                            gating_targets.add(prev_tn)
+                            dq_gt.append(prev_tn)
+
+                for eidx, box, tn, tg, kt, hlth, _wait, _sf, stance in sim['a_buttons']:
+                    if eidx not in sim['player_activated_buttons']:
+                        continue
+                    if tg not in gating_targets and kt not in gating_targets:
+                        continue
+                    sim_nob = _simulate_sp_bsp(sbit, ignore_sources=(f'btn_{eidx}',))
+                    if sim_nob['exit_reached']:
+                        continue
+                    bcx_, bcy_, bcz_ = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
+                    btn_nodes = _bsp_button_touch_nodes(box, stance, sim_nob['reach'], closed_raw=sim_nob['closed_raw'])
+                    _check_drop_bypass_bsp(
+                        sim_nob, btn_nodes, f'func_button #{eidx}',
+                        shoot_pt=(bcx_, bcy_, bcz_) if hlth > 0 else None,
+                    )
+
+                for eidx, cl, box, tn, tg, kt, notouch, hlth, _reus, _sf, tcells in sim['a_btrigs']:
+                    if eidx not in sim['player_activated_triggers']:
+                        continue
+                    if tg not in gating_targets and kt not in gating_targets:
+                        continue
+                    sim_not = _simulate_sp_bsp(sbit, ignore_sources=(f'trig_{eidx}',))
+                    if sim_not['exit_reached']:
+                        continue
+                    tcx_, tcy_, tcz_ = 0.5 * (box[0] + box[3]), 0.5 * (box[1] + box[4]), 0.5 * (box[2] + box[5])
+                    trig_nodes = [n_ for n_ in tcells if sim_not['reach'][n_]]
+                    if not trig_nodes and sim_not['eff_drops'] and sim_not['sim_start'] is not None and any(_drop_hits_box(ds_, box) for ds_ in sim_not['eff_drops']):
+                        trig_nodes = [sim_not['sim_start']]
+                    if not trig_nodes and sim_not.get('a_teles'):
+                        for teidx_t, tn_t, tcells_t, _edst, etdrops in sim_not['a_teles']:
+                            if (teidx_t not in sim_not.get('blocked_tele_eidxs', ()) and etdrops
+                                    and (not tn_t or tn_t in sim_not['fired_targets'])
+                                    and any(_drop_hits_box(ds_, box) for ds_ in etdrops)):
+                                trig_nodes.extend(n_ for n_ in tcells_t if sim_not['reach'][n_])
+                    if not trig_nodes and np.any(sim_not['reach']):
+                        trig_nodes = _bsp_trigger_fall_nodes(
+                            box, sim_not['reach'], sim_not['graph'], closed_raw=sim_not['closed_raw'],
+                            plat_rides=[
+                                ps for ps in G['plat_specs']
+                                if (not ps.get('blocked')
+                                    and (sbit == 0 or (int(ps.get('spawnflags', 0) or 0) & sbit) == 0)
+                                    and (not ps.get('triggered') or ps.get('targetname') in sim_not['fired_targets']))
+                            ],
+                            hurt_boxes=sim_not['active_hurt_boxes'],
+                            allow_runoff_land=True,
+                            active_door_nodes=sim_not['active_door_nodes'],
+                            runoff_live_mask=live_full,
+                        )
+                    _check_drop_bypass_bsp(
+                        sim_not, trig_nodes, f'{cl} #{eidx}',
+                        shoot_pt=(tcx_, tcy_, tcz_) if hlth > 0 else None,
+                        touch_box=((box[0], box[1], box[2]), (box[3], box[4], box[5])) if hlth <= 0 else None,
+                    )
+            skill_sig_cache[sig] = (sim, msgs, nmsgs)
+            for msg in msgs:
+                skill_issue_map.setdefault(msg, []).append(sname)
+            for nmsg in nmsgs:
+                skill_note_map.setdefault(nmsg, []).append(sname)
+
+        all_skill_names = [s[0] for s in skills_to_test]
+        for msg, snames in skill_issue_map.items():
+            if snames == all_skill_names:
+                chk['sp_problems'].append(msg)
+            else:
+                chk['sp_problems'].append(f"[{'/'.join(snames)}] {msg}")
+        for nmsg, snames in skill_note_map.items():
+            if snames == all_skill_names:
+                chk['sp_notes'].append(nmsg)
+            else:
+                chk['sp_notes'].append(f"[{'/'.join(snames)}] {nmsg}")
+
+        R_sp = primary_sim['reach']
+        R = R_sp[:N_static]
+        G['R'] = R
+        p_cnodes, p_cedges, p_xadj = primary_sim['graph']
+        adj_pockets = defaultdict(list)
+        for u_ in np.nonzero(R)[0]:
+            iu = int(u_)
+            for v_, cost_, kind_ in adj[iu]:
+                if v_ not in p_cnodes and (iu, v_) not in p_cedges:
+                    adj_pockets[iu].append((v_, cost_, kind_))
+            if iu in p_xadj:
+                for v_, cost_, kind_ in p_xadj[iu]:
+                    if v_ < N_static and v_ not in p_cnodes:
+                        adj_pockets[iu].append((v_, cost_, kind_))
+        # Project reachable door-top components onto static boundary edges for _bsp_pockets
+        if N_sp > N_static:
+            seen_dt = set()
+            for u_ in range(N_static, N_sp):
+                if not R_sp[u_] or u_ in seen_dt:
+                    continue
+                comp_dt = []
+                dq_dt = deque([u_])
+                seen_dt.add(u_)
+                while dq_dt:
+                    c_ = dq_dt.popleft()
+                    comp_dt.append(c_)
+                    for v_, _, _ in door_base_adj.get(c_, ()):
+                        if v_ >= N_static and R_sp[v_] and v_ not in seen_dt and v_ not in p_cnodes and (c_, v_) not in p_cedges:
+                            seen_dt.add(v_)
+                            dq_dt.append(v_)
+                    for v_, _, _ in p_xadj.get(c_, ()):
+                        if v_ >= N_static and R_sp[v_] and v_ not in seen_dt and v_ not in p_cnodes:
+                            seen_dt.add(v_)
+                            dq_dt.append(v_)
+                st_exits = set()
+                st_entries = set()
+                comp_set = set(comp_dt)
+                for c_ in comp_dt:
+                    for v_, _, _ in door_base_adj.get(c_, ()):
+                        if v_ < N_static and R_sp[v_] and v_ not in p_cnodes and (c_, v_) not in p_cedges:
+                            st_exits.add(v_)
+                    for v_, _, _ in p_xadj.get(c_, ()):
+                        if v_ < N_static and R_sp[v_] and v_ not in p_cnodes:
+                            st_exits.add(v_)
+                for v_ in st_exits:
+                    for w_, _, _ in door_base_adj.get(v_, ()):
+                        if w_ in comp_set and w_ not in p_cnodes and (v_, w_) not in p_cedges:
+                            st_entries.add(v_)
+                            break
+                if st_entries and st_exits:
+                    rep_ex = next(iter(st_exits))
+                    rep_en = next(iter(st_entries))
+                    for v_ in st_entries:
+                        if v_ != rep_ex:
+                            adj_pockets[v_].append((rep_ex, 16.0, 'door_surf'))
+                    for v_ in st_exits:
+                        if rep_en != v_:
+                            adj_pockets[rep_en].append((v_, 16.0, 'door_surf'))
+
+        rr_sp_full = R_sp
+        if rj_bundle is None:
+            # Recompute legacy RJ-reach mask on the door-gated SP graph so items behind a
+            # softlocked door are flagged unreachable rather than falsely tagged "needs RJ".
+            rr_sp = R_sp.copy()
+            dq_rr = deque(int(n_) for n_ in np.nonzero(R_sp)[0])
+            while dq_rr:
+                u_ = dq_rr.popleft()
+                for v_, _, _ in _sp_edges_of(u_):
+                    if not rr_sp[v_] and v_ not in p_cnodes and (u_, v_) not in p_cedges:
+                        rr_sp[v_] = True
+                        dq_rr.append(v_)
+                if u_ in p_xadj:
+                    for v_, _, _ in p_xadj[u_]:
+                        if not rr_sp[v_] and v_ not in p_cnodes:
+                            rr_sp[v_] = True
+                            dq_rr.append(v_)
+                if u_ < N_static:
+                    for v_ in _rj_tag(u_):
+                        if not rr_sp[v_] and v_ not in p_cnodes:
+                            if not (primary_sim['closed_boxes'] and any(
+                                _seg_aabb_intersects(node_xyz[u_], node_xyz[v_], bmin, bmax)
+                                for bmin, bmax in primary_sim['closed_boxes']
+                            )):
+                                rr_sp[v_] = True
+                                dq_rr.append(v_)
+            rr_sp_full = rr_sp
+            RR = rr_sp[:N_static]
+        sp_live_goals = set(primary_sim['exit_reached'])
+        sp_eff_start = primary_sim['sim_start']
+        _primary_active_on = lambda sf_: primary_sbit == 0 or (sf_ & primary_sbit) == 0
+
+        p_hurt_boxes = primary_sim.get('active_hurt_boxes') or ()
+        if coop_nodes and np.any(R_sp):
+            for cidx, cpt, cnode, cdrop in coop_nodes:
+                c_eff, c_drops = _resolve_drop_shaft_tele(cdrop, cnode, _primary_active_on)
+                if c_eff is not None and p_hurt_boxes and c_drops and any(_drop_hits_pbox(ds_, b0, b1) for ds_ in c_drops for b0, b1 in p_hurt_boxes):
+                    c_eff = None
+                if c_eff is None:
+                    chk['sp_problems'].append(f'info_player_coop #{cidx} at {cpt} cannot reach trigger_changelevel')
+                elif sp_live_goals:
+                    creach = _bfs_sp(c_eff, primary_sim['graph'])
+                    if not any(creach[g] for g in sp_live_goals):
+                        chk['sp_problems'].append(f'info_player_coop #{cidx} at {cpt} cannot reach trigger_changelevel')
+                elif not R_sp[c_eff]:
+                    chk['sp_problems'].append(f'info_player_coop #{cidx} at {cpt} is cut off from info_player_start')
+        s2_base_ok = {}
+        if start2_nodes and np.any(R_sp):
+            for s2idx, s2pt, s2node, s2drop in start2_nodes:
+                s2_eff, s2_drops = _resolve_drop_shaft_tele(s2drop, s2node, _primary_active_on)
+                if s2_eff is not None and p_hurt_boxes and s2_drops and any(_drop_hits_pbox(ds_, b0, b1) for ds_ in s2_drops for b0, b1 in p_hurt_boxes):
+                    s2_eff = None
+                if s2_eff is None:
+                    s2_base_ok[s2idx] = False
+                    chk['sp_problems'].append(f'info_player_start2 #{s2idx} at {s2pt} cannot reach trigger_changelevel')
+                elif sp_live_goals:
+                    s2reach = _bfs_sp(s2_eff, primary_sim['graph'])
+                    if not any(s2reach[g] for g in sp_live_goals):
+                        s2_base_ok[s2idx] = False
+                        chk['sp_problems'].append(f'info_player_start2 #{s2idx} at {s2pt} cannot reach trigger_changelevel')
+                    else:
+                        s2_base_ok[s2idx] = True
+                elif not R_sp[s2_eff]:
+                    s2_base_ok[s2idx] = False
+                    chk['sp_problems'].append(f'info_player_start2 #{s2idx} at {s2pt} is cut off from info_player_start')
+                else:
+                    s2_base_ok[s2idx] = True
+
+        # Hub return-state checks for func_episodegate / func_bossgate:
+        # SelectSpawnPoint uses info_player_start2 whenever serverflags != 0 (falling back to
+        # info_player_start if no info_player_start2 exists). Verify returning with each gated
+        # episode rune still leaves an exit reachable, and verify returning once all gated runes
+        # accumulate in serverflags (since func_episodegate only closes as runes are added).
+        # When all 4 episode bits are gated alongside a func_bossgate, also check each 3-rune
+        # subset (func_bossgate stays solid for serverflags != 15) before checking serverflags=15.
+        if (episode_gate_defs or boss_gate_defs) and exit_triggers:
+            if start2_nodes:
+                ret_entries = [
+                    (f'info_player_start2 #{s2idx} at {s2pt}', s2node, s2drop)
+                    for s2idx, s2pt, s2node, s2drop in start2_nodes
+                    if s2_base_ok.get(s2idx, True)
+                ]
+            elif sp_start_node is not None:
+                ret_entries = [('info_player_start', sp_start_node, sp_start_drop)]
+            else:
+                ret_entries = []
+            ep_bits_used = [
+                (b, lab) for b, lab in ((1, 'E1'), (2, 'E2'), (4, 'E3'), (8, 'E4'))
+                if any((eg[2] & b) != 0 for eg in episode_gate_defs)
+            ]
+            all_ep_mask = 0
+            for ep_b, _ in ep_bits_used:
+                all_ep_mask |= ep_b
+            for ret_label, ret_node, ret_drop in ret_entries:
+                single_ep_failed = False
+                for ep_b, ep_lab in ep_bits_used:
+                    sim_ep = _simulate_sp_bsp(primary_sbit, serverflags=ep_b, start_node=ret_node, start_drop=ret_drop)
+                    if sim_ep['a_exits'] and not sim_ep['exit_reached']:
+                        single_ep_failed = True
+                        chk['sp_problems'].append(
+                            f'{ret_label} cannot reach trigger_changelevel with {ep_lab} rune held '
+                            f'(blocked by func_episodegate)'
+                        )
+                if len(ep_bits_used) > 1 and not single_ep_failed:
+                    if all_ep_mask == 15 and boss_gate_defs:
+                        for omit_b, _ in ep_bits_used:
+                            mask3 = 15 ^ omit_b
+                            labs3 = '+'.join(lab for b, lab in ep_bits_used if b != omit_b)
+                            sim_3 = _simulate_sp_bsp(primary_sbit, serverflags=mask3, start_node=ret_node, start_drop=ret_drop)
+                            if sim_3['a_exits'] and not sim_3['exit_reached']:
+                                chk['sp_problems'].append(
+                                    f'{ret_label} cannot reach trigger_changelevel with {labs3} runes held '
+                                    f'(blocked by func_episodegate/func_bossgate)'
+                                )
+                    else:
+                        all_ep_lab = '+'.join(lab for _, lab in ep_bits_used)
+                        blocker = 'func_episodegate/func_bossgate' if boss_gate_defs else 'func_episodegate'
+                        sim_all = _simulate_sp_bsp(primary_sbit, serverflags=all_ep_mask, start_node=ret_node, start_drop=ret_drop)
+                        if sim_all['a_exits'] and not sim_all['exit_reached']:
+                            chk['sp_problems'].append(
+                                f'{ret_label} cannot reach trigger_changelevel with {all_ep_lab} runes held '
+                                f'(blocked by {blocker})'
+                            )
+                if boss_gate_defs:
+                    sim_boss = _simulate_sp_bsp(primary_sbit, serverflags=15, start_node=ret_node, start_drop=ret_drop)
+                    if sim_boss['a_exits'] and not sim_boss['exit_reached']:
+                        chk['sp_problems'].append(
+                            f'{ret_label} cannot reach trigger_changelevel with all 4 runes held '
+                            f'(func_episodegate closed, func_bossgate open)'
+                        )
+
+        if secret_door_boxes and sp_eff_start is not None and np.any(R_sp):
+            ns_graph = _build_sp_graph(
+                list(secret_door_boxes) + list(p_hurt_boxes),
+                primary_sim['fired_targets'], primary_sim['a_plats'], primary_sim['a_gteles'],
+                primary_sim.get('active_door_nodes'), primary_sim.get('active_lift_adj'),
+                tele_redirects=primary_sim.get('tele_redirects'),
+                hurt_boxes=p_hurt_boxes,
+                blocked_tele_pairs=primary_sim.get('blocked_tele_pairs'),
+            )
+            r_no_sec = _bfs_sp(sp_eff_start, ns_graph)
+            for n in np.nonzero(R_sp[:N_static] & ~r_no_sec[:N_static])[0]:
+                extra_poi_nodes.add(int(n))
+        extra_poi_nodes = {n for n in extra_poi_nodes if n < N_static}
+
+        rev_sp = defaultdict(list)
+        for u_ in np.nonzero(R_sp)[0]:
+            iu = int(u_)
+            for v_, _, _ in _sp_edges_of(iu):
+                if R_sp[v_] and v_ not in p_cnodes and (iu, v_) not in p_cedges:
+                    rev_sp[v_].append(iu)
+            if iu in p_xadj:
+                for v_, _, _ in p_xadj[iu]:
+                    if R_sp[v_] and v_ not in p_cnodes:
+                        rev_sp[v_].append(iu)
+        live_sp = np.zeros(N_sp, bool)
+        live_seeds_sp = list(sp_live_goals) if sp_live_goals else ([sp_eff_start] if (sp_eff_start is not None and R_sp[sp_eff_start]) else [])
+        dq_sp = deque(live_seeds_sp)
+        for g_ in live_seeds_sp:
+            live_sp[g_] = True
+        while dq_sp:
+            u_ = dq_sp.popleft()
+            for prev_ in rev_sp.get(u_, ()):
+                if not live_sp[prev_]:
+                    live_sp[prev_] = True
+                    dq_sp.append(prev_)
+        back = live_sp[:N_static]
+    if reach_of or (mode in ('race', 'sp') and np.any(R)):
+        if mode not in ('race', 'sp'):
             back_of = {n: bfs1(n, rev) for n in reach_of}  # every spot from which that spawn can be reached
             main = max(reach_of, key=lambda n: (reach_of[n] & back_of[n]).sum())   # spawn in the biggest two-way area
             back = back_of[main]
@@ -4062,9 +9943,14 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                     drop = _q2_item_drop_trace(B, cx, cy, float(o[2]))
                     if not drop.startsolid and drop.fraction < 1.0:
                         iz += drop.endpos[2] - float(o[2])
-                n = node_near(cx, cy, iz)
-                if n is None or not R[n]:
-                    chk['items_unreached'].append((cl, tuple(int(v) for v in o), n is not None and bool(RR[n])))
+                if mode == 'sp':
+                    n = _sp_node_near(cx, cy, iz)
+                    if n is None or not R_sp[n]:
+                        chk['items_unreached'].append((cl, tuple(int(v) for v in o), n is not None and bool(rr_sp_full[n])))
+                else:
+                    n = node_near(cx, cy, iz)
+                    if n is None or not R[n]:
+                        chk['items_unreached'].append((cl, tuple(int(v) for v in o), n is not None and bool(RR[n])))
 
         # Passage width on real player hull: flag reachable spots where lateral clearance
         # (spare = player-box clearance) < min_passage - player_w (with 0.5u tolerance).
@@ -4130,7 +10016,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             chk['narrow_passages'].sort(key=lambda c_: (c_['spare'], c_['x'], c_['y'], c_['z']))
 
         # Blind pockets on real player hull (catches angled/prism-sealed dead-end halls too)
-        chk['pockets'] = _bsp_pockets(B, nodes, R, adj, x0, y0, extra_poi_nodes=extra_poi_nodes)
+        chk['pockets'] = _bsp_pockets(B, nodes, R, adj_pockets, x0, y0, extra_poi_nodes=extra_poi_nodes)
 
     # --- metrics on reachable floor
     reach = np.nonzero(R)[0]
@@ -4139,7 +10025,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     for n in reach:
         i, j, f = nodes[n]
         colsR[(i, j)].append(f)
-    foot = len(colsR) * C * C
+    foot = max(len(colsR) * C * C, 1)
     stacked = sum(1 for fl in colsR.values() if max(fl) - min(fl) >= 64) * C * C
     FR = F[reach]
     if len(FR):
@@ -4164,42 +10050,38 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             if min(abs(n[0]), abs(n[1])) > 0.02:
                 ang += a
     # overlooks and cross-level sight (sampled)
-    rng = np.random.default_rng(1)
-    smp = reach if len(reach) <= 900 else rng.choice(reach, 900, replace=False)
-    P = np.array(
-        [(cxy(nodes[n][0], nodes[n][1])[0], cxy(nodes[n][0], nodes[n][1])[1], F[n]) for n in smp],
-        dtype=np.float64,
-    ).reshape(-1, 3)
-    if B.is_q2:
-        if len(P):
-            col = B.col
-            tr = B.tracer
-            over, vis_all, vis_x = _overlooks_q2_numba(
-                tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
-                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
-                col.brush_firstside, col.brush_numsides, col.brush_contents,
-                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
-                col.plane_normals, col.plane_dists, col.plane_types,
-                P, eye, body, 1200.0, 64.0, np.int32(trace.MASK_SOLID),
-            )
-            vis_all, vis_x = int(vis_all), int(vis_x)
-        else:
-            over = np.zeros(0, bool)
-            vis_all = vis_x = 0
+    if check_only:
+        overlook_share = None
+        cross_level_sight = None
     else:
-        over = np.zeros(len(smp), bool)
-        vis_all = vis_x = 0
-        for a in range(len(smp)):
-            d = np.hypot(P[:, 0] - P[a, 0], P[:, 1] - P[a, 1])
-            cand = np.nonzero((d <= 1200) & (d > 0))[0]
-            for b in cand:
-                if _los(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P[a, 0], P[a, 1], P[a, 2] + eye, P[b, 0], P[b, 1], P[b, 2] + body):
-                    vis_all += 1
-                    dz = P[b, 2] - P[a, 2]
-                    if abs(dz) >= 64:
-                        vis_x += 1
-                    if dz <= -64:
-                        over[a] = True
+        rng = np.random.default_rng(1)
+        smp = reach if len(reach) <= 900 else rng.choice(reach, 900, replace=False)
+        P = np.array(
+            [(cxy(nodes[n][0], nodes[n][1])[0], cxy(nodes[n][0], nodes[n][1])[1], F[n]) for n in smp],
+            dtype=np.float64,
+        ).reshape(-1, 3)
+        if B.is_q2:
+            if len(P):
+                col = B.col
+                tr = B.tracer
+                over, vis_all, vis_x = _overlooks_q2_numba(
+                    tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                    col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                    col.brush_firstside, col.brush_numsides, col.brush_contents,
+                    col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                    col.plane_normals, col.plane_dists, col.plane_types,
+                    P, eye, body, 1200.0, 64.0, np.int32(trace.MASK_SOLID),
+                )
+                vis_all, vis_x = int(vis_all), int(vis_x)
+            else:
+                over = np.zeros(0, bool)
+                vis_all = vis_x = 0
+        else:
+            over, vis_all, vis_x = _overlook_sight_batch(
+                root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P, eye, body,
+            )
+        overlook_share = round(float(over.mean()), 2) if len(over) else 0.0
+        cross_level_sight = round(vis_x / vis_all, 2) if vis_all else 0
     # vertical link sites: connected groups of cells
     def groups(cells):
         cells = {(nodes[n][0], nodes[n][1]) for n in cells if R[n]}
@@ -4253,37 +10135,47 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 keys.append((lab, n))
     def dijk(s):
         return _dijkstra(adj, s)
-    vchg = hlen = 0.0
-    lvl_pairs = pairs = 0
-    for a in range(len(keys)):
-        dist, prev = dijk(keys[a][1])
-        for b in range(a + 1, len(keys)):
-            t = keys[b][1]
-            if t not in dist:
-                continue
-            path = [t]
-            while path[-1] != keys[a][1]:
-                path.append(prev[path[-1]])
-            hs = F[path]
-            vchg += np.abs(np.diff(hs)).sum()
-            hlen += dist[t]
-            pairs += 1
-            if hs.max() - hs.min() >= 64:
-                lvl_pairs += 1
-    # v3.3: SIZE as players feel it - walking distance between random spots on reachable floor
-    # (floor area alone overrates vertical maps: stacked floor adds area, not distance)
-    rs = np.random.default_rng(7)
-    smp_t = rs.choice(reach, min(60, len(reach)), replace=False) if len(reach) else []
-    dd = []
-    walk_pairs_map = {}
-    for a_ in smp_t:
-        dist_, _ = dijk(int(a_))
-        for b_ in smp_t:
-            if int(b_) != int(a_) and int(b_) in dist_:
-                dd.append(dist_[int(b_)])
-                walk_pairs_map[(int(a_), int(b_))] = dist_[int(b_)]
-    travel_med = float(np.median(dd)) if dd else 0.0
-    travel_p90 = float(np.percentile(dd, 90)) if dd else 0.0
+    if check_only:
+        route_vert_per_1000 = None
+        route_level_pairs = None
+        smp_t = []
+        walk_pairs_map = {}
+        travel_med = None
+        travel_p90 = None
+    else:
+        vchg = hlen = 0.0
+        lvl_pairs = pairs = 0
+        for a in range(len(keys)):
+            dist, prev = dijk(keys[a][1])
+            for b in range(a + 1, len(keys)):
+                t = keys[b][1]
+                if t not in dist:
+                    continue
+                path = [t]
+                while path[-1] != keys[a][1]:
+                    path.append(prev[path[-1]])
+                hs = F[path]
+                vchg += np.abs(np.diff(hs)).sum()
+                hlen += dist[t]
+                pairs += 1
+                if hs.max() - hs.min() >= 64:
+                    lvl_pairs += 1
+        route_vert_per_1000 = round(1000 * vchg / hlen) if hlen else 0
+        route_level_pairs = round(lvl_pairs / pairs, 2) if pairs else 0
+        # v3.3: SIZE as players feel it - walking distance between random spots on reachable floor
+        # (floor area alone overrates vertical maps: stacked floor adds area, not distance)
+        rs = np.random.default_rng(7)
+        smp_t = rs.choice(reach, min(60, len(reach)), replace=False) if len(reach) else []
+        dd = []
+        walk_pairs_map = {}
+        for a_ in smp_t:
+            dist_, _ = dijk(int(a_))
+            for b_ in smp_t:
+                if int(b_) != int(a_) and int(b_) in dist_:
+                    dd.append(dist_[int(b_)])
+                    walk_pairs_map[(int(a_), int(b_))] = dist_[int(b_)]
+        travel_med = float(np.median(dd)) if dd else 0.0
+        travel_p90 = float(np.percentile(dd, 90)) if dd else 0.0
     item_h = np.array([F[n] for _, n in keys]) if keys else np.zeros(1)
     if len(FR):
         span = float(np.percentile(FR, 95) - np.percentile(FR, 5))
@@ -4303,17 +10195,18 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         eff_levels=round(eff_levels, 2), dominant_level=dom_share,
         graded_share=round(float(np.mean([n in graded for n in reach])), 2) if len(reach) else 0.0,
         sloped_floor_faces=round(sl / fa, 2) if fa else 0, angled_walls=round(ang / wa, 2) if wa else 0,
-        overlook_share=round(float(over.mean()), 2) if len(over) else 0.0, cross_level_sight=round(vis_x / vis_all, 2) if vis_all else 0,
+        overlook_share=overlook_share, cross_level_sight=cross_level_sight,
         stair_runs=runs, drop_sites=groups(drops), jump_sites=groups(jumps), teleporters=tele, pads=pads, plats=plats,
-        route_vert_per_1000=round(1000 * vchg / hlen) if hlen else 0, route_level_pairs=round(lvl_pairs / pairs, 2) if pairs else 0,
+        route_vert_per_1000=route_vert_per_1000, route_level_pairs=route_level_pairs,
         item_height_spread=round(float(np.std(item_h)) / span, 2) if span else 0, key_items=len(keys),
         skill_floor_share=round(float((RR & ~R).sum() / max(1, RR.sum())), 3),
         unreached_share=round(float((~RR).sum() / N), 3) if N else 0.0,
-        travel_median=round(travel_med), travel_p90=round(travel_p90),
+        travel_median=round(travel_med) if travel_med is not None else None,
+        travel_p90=round(travel_p90) if travel_p90 is not None else None,
     )
     if B.is_q2:
         res['game'] = game.name
-    if rj_bundle is not None:
+    if rj_bundle is not None and not check_only:
         adj_rj = rj_bundle['adjacency_rj']
         dijk_rj = lambda s: _dijkstra(adj_rj, s)
         rj_vchg = rj_hlen = 0.0
@@ -4481,6 +10374,8 @@ def check_report(res):
     if mode == 'race':
         mg = c.get('race_max_gap', DEFAULT_RACE_MAX_GAP)
         print(f"player-hull race check of {res['map']} ({bsp_fmt}, {dims} player, max gap {mg:g}u):")
+    elif mode == 'sp':
+        print(f"player-hull single-player check of {res['map']} ({bsp_fmt}, {dims} player + 64x64x88 hull-2 monsters):")
     else:
         print(f"player-hull check of {res['map']} (real collision, {dims} player, no rocket jumps):")
     for o in c['spawns_off_floor']:
@@ -4508,14 +10403,28 @@ def check_report(res):
         for rt_err in c.get('race_teleporter_issues', []):
             bad = True
             print(f'   RACE TELEPORTER: {rt_err}')
+    elif mode == 'sp':
+        for sp_err in c.get('sp_problems', []):
+            bad = True
+            print(f'   SP PROGRESSION: {sp_err}')
+        for sp_note in c.get('sp_notes', []):
+            print(f'   note: {sp_note}')
+        for w_err in c.get('sp_wiring_warnings', []):
+            print(f'   WIRING: {w_err}')
     else:
         for o in c['spawn_pairs_cut']:
             bad = True
             print(f'   SPAWN {o} is cut off: it cannot reach the main area, or the main area cannot reach it')
+    for m_err in c.get('monsters_clipped', []):
+        bad = True
+        detail = '; '.join(m_err['reasons'])
+        print(f"   MONSTER {m_err['classname']} (hull-{m_err['hull']}) at {m_err['origin']}: {detail}")
     for area, x, y, zlo, zhi in c['trapped']:
         bad = True
         if mode == 'race' and c.get('race_routes'):
             print(f'   TRAP: {area} sq units of floor near ({x}, {y}) at z {zlo}..{zhi}: no path to course finish or reset teleporter')
+        elif mode == 'sp' and c.get('sp_exits'):
+            print(f'   TRAP: {area} sq units of floor near ({x}, {y}) at z {zlo}..{zhi}: no path to trigger_changelevel exit')
         else:
             print(f'   TRAP: {area} sq units of floor near ({x}, {y}) at z {zlo}..{zhi}: you can get in but not back out')
     for np_ in c.get('narrow_passages', []):
@@ -4587,9 +10496,13 @@ def check_report(res):
             extras.append('stairs walkable')
         if c.get('diag_ramps_checked'):
             extras.append('diag ramps continuous')
+        if c.get('monsters_checked'):
+            extras.append(f"{c['monsters_checked']} monster(s) clear")
         suffix = ('; ' + '; '.join(extras)) if extras else ''
         if mode == 'race':
             print(f'   race course checks clear; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
+        elif mode == 'sp':
+            print(f'   SP progression & lock-and-key checks clear; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
         else:
             print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
 
@@ -4686,6 +10599,7 @@ if __name__ == '__main__':
     mode = args[args.index('--mode') + 1] if '--mode' in args else 'arena'
     race_max_gap = float(args[args.index('--race-max-gap') + 1]) if '--race-max-gap' in args else DEFAULT_RACE_MAX_GAP
     route_file = args[args.index('--route-file') + 1] if '--route-file' in args else None
+    gravity = float(args[args.index('--gravity') + 1]) if '--gravity' in args else None
     use_rj = '--rj' in args
     rj_max_z = float(args[args.index('--rj-max-z') + 1]) if '--rj-max-z' in args else DEFAULT_RJ_MAX_Z
     rj_max_horiz = float(args[args.index('--rj-max-horiz') + 1]) if '--rj-max-horiz' in args else DEFAULT_RJ_MAX_HORIZ
@@ -4711,6 +10625,7 @@ if __name__ == '__main__':
                 rj_time_cost=rj_time_cost,
                 rj_health_cost=rj_health_cost, rj_health_weight=rj_health_weight,
                 map_json=mj, mode=mode, race_max_gap=race_max_gap, route_file=route_file,
+                gravity=gravity,
             )
         except NotImplementedError as exc:
             print(f'error: {exc}', file=sys.stderr)

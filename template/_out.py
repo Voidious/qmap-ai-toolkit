@@ -185,6 +185,80 @@ def zone_floor_warnings():
     return out
 
 
+def wiring_warnings():
+    """Return warnings for dangling target/killtarget references, unreferenced targetnames,
+    or target= links whose recipients have no .use handler in vanilla QuakeC."""
+    defined = set()
+    defined_usable = set()
+    referenced = set()
+    refs_by_ent = []
+    defs_by_ent = []
+    out = []
+    no_use_classes = {'trigger_hurt', 'trigger_changelevel', 'trigger_setskill'}
+
+    def record(label, cls, keys):
+        tname = keys.get('targetname')
+        if tname:
+            defined.add(tname)
+            if cls not in no_use_classes and not cls.startswith(('item_', 'weapon_')):
+                defined_usable.add(tname)
+            defs_by_ent.append((label, tname))
+        for field in ('target', 'killtarget'):
+            tgt = keys.get(field)
+            if tgt:
+                referenced.add(tgt)
+                refs_by_ent.append((label, field, tgt))
+        if keys.get('target') and keys.get('killtarget'):
+            out.append(
+                f"warning: {label} sets both target={keys['target']!r} and killtarget={keys['killtarget']!r} "
+                f"(vanilla QuakeC SUB_UseTargets returns after killtarget, so target never fires)"
+            )
+
+    for idx, mover in enumerate(MOVERS if 'MOVERS' in globals() else ()):
+        record(f"{mover['classname']} #{idx}", mover['classname'], mover.get('keys', {}))
+    for idx, trig in enumerate(TRIGGERS if 'TRIGGERS' in globals() else ()):
+        record(f"{trig['classname']} #{idx}", trig['classname'], trig.get('keys', {}))
+    for idx, mon in enumerate(MONSTERS if 'MONSTERS' in globals() else ()):
+        mkeys = mon.get('keys', {})
+        record(f"{mon['classname']} #{idx}", mon['classname'], mkeys)
+        if mon['classname'] == 'monster_boss' and not mkeys.get('targetname'):
+            out.append(
+                f"warning: monster_boss #{idx} has no targetname (boss_awake only runs when triggered in vanilla Quake)"
+            )
+    item_meta = ITEM_META if 'ITEM_META' in globals() else {}
+    item_list = items if 'items' in globals() else ()
+    for idx, meta in item_meta.items():
+        i_idx = int(idx)
+        cls = item_list[i_idx][0] if 0 <= i_idx < len(item_list) else 'item'
+        record(f"{cls} #{i_idx}", cls, meta)
+    tele_meta = TELE_META if 'TELE_META' in globals() else {}
+    for n in range(len(teleports if 'teleports' in globals() else ())):
+        defined.add(f'tele{n}')
+        defined_usable.add(f'tele{n}')
+        referenced.add(f'tele{n}')
+        meta = tele_meta.get(n) or tele_meta.get(str(n)) or {}
+        if meta.get('targetname'):
+            record(f'trigger_teleport #{n}', 'trigger_teleport', meta)
+    for ridx, rt in enumerate(RACE_ROUTES if 'RACE_ROUTES' in globals() else ()):
+        for k in range(1, len(rt.get('nodes', ()))):
+            defined.add(f'race_r{ridx}_n{k}')
+            defined_usable.add(f'race_r{ridx}_n{k}')
+            referenced.add(f'race_r{ridx}_n{k}')
+
+    for label, field, tgt in refs_by_ent:
+        if tgt not in defined:
+            out.append(f"warning: {label} has dangling {field}={tgt!r} (no entity defines targetname={tgt!r})")
+        elif field == 'target' and tgt not in defined_usable:
+            out.append(
+                f"warning: {label} fires target={tgt!r}, but no targetname={tgt!r} entity has a .use handler "
+                f"in vanilla Quake (use killtarget= to remove it)"
+            )
+    for label, tname in defs_by_ent:
+        if tname not in referenced:
+            out.append(f"warning: {label} defines unreferenced targetname={tname!r} (no entity targets it)")
+    return out
+
+
 def wall_grammar(th):
     """Resolved wall-grammar dict for theme th (ZONE_GRAMMAR[th] overrides WALL_GRAMMAR)."""
     spec = ZONE_GRAMMAR.get(th, WALL_GRAMMAR)
@@ -431,11 +505,13 @@ def _q2_mist_override_suffix(tex_map_name, mist=False):
     return suf
 
 
-def _q2_init_search_paths(path):
+def _q2_init_search_paths(path=None):
     """Populate `_Q2_TEX_SEARCH_PATHS` from `Q2_PATH`, `path`'s directory/parent, and cwd."""
     global _Q2_TEX_SEARCH_PATHS
-    map_dir = os.path.dirname(os.path.abspath(path))
-    search = [map_dir, os.path.dirname(map_dir)]
+    search = []
+    if path is not None:
+        map_dir = os.path.dirname(os.path.abspath(path))
+        search.extend((map_dir, os.path.dirname(map_dir)))
     if os.environ.get('Q2_PATH'):
         search.insert(0, os.path.abspath(os.environ['Q2_PATH']))
     cwd = os.getcwd()
@@ -1726,6 +1802,13 @@ def torches(rib_boxes=()):
     return out
 
 
+def _validated_worldtype():
+    wt = WORLDTYPE if 'WORLDTYPE' in globals() else 2
+    if isinstance(wt, bool) or not isinstance(wt, int) or wt not in (0, 1, 2):
+        raise ValueError(f'WORLDTYPE must be 0 (medieval), 1 (runic), or 2 (base), got {wt!r}')
+    return wt
+
+
 def write_map(path):
     global _Q2_TEX_SEARCH_PATHS
     q2 = _is_q2_mode()
@@ -1752,11 +1835,15 @@ def write_map(path):
         parts.append(ent({'classname': 'func_group', '_minlight': q2_floor_ml},
                          '\n'.join([brush_text(*b[:7]) for b in bs if b[7]] + EXTRA['skin'])))
     else:
+        worldtype = _validated_worldtype()
+        wad_val = WAD if ('WAD' in globals() and WAD is not None) else f'{NAME}.wad'
+        if not isinstance(wad_val, str) or not wad_val.strip() or any(ch in wad_val for ch in ('"', '\n', '\r')):
+            raise ValueError(f'WAD must be a non-empty string without quotes/newlines, got {wad_val!r}')
         world = {
             'classname': 'worldspawn',
             'message': TITLE,
-            'wad': f'{NAME}.wad',
-            'worldtype': '2',
+            'wad': wad_val,
+            'worldtype': str(worldtype),
             'sounds': '0',
             '_bounce': '0',
             '_dirt': '1',
@@ -1913,11 +2000,24 @@ def write_map(path):
             meta = tele_meta.get(n) or tele_meta.get(str(n)) or {}
             height = meta.get('height') or next((fixture['height'] for fixture in TELE_FIXTURES if fixture['index'] == n), 72)
             tkv = {'classname': 'trigger_teleport', 'target': f'tele{n}'}
+            if meta.get('targetname'):
+                tkv['targetname'] = meta['targetname']
+            if meta.get('spawnflags'):
+                tkv['spawnflags'] = int(meta['spawnflags'])
             if meta.get('race_flags'):
                 tkv['race_flags'] = int(meta['race_flags'])
             parts.append(ent(tkv, box(r[0], r[1], z, r[2], r[3], z + height, EDGE_TEX)))
             parts.append(ent({'classname': 'info_teleport_destination', 'targetname': f'tele{n}',
                               'origin': f'{dx} {dy} {dz + 32}', 'angle': ang}))
+    for trig in (TRIGGERS if 'TRIGGERS' in globals() else ()):
+        tkv = dict(classname=trig['classname'], **trig['keys'])
+        if 'rect' in trig:
+            r = trig['rect']
+            parts.append(ent(tkv, box(r[0], r[1], trig['z0'], r[2], r[3], trig['z1'], EDGE_TEX)))
+        else:
+            ox, oy, oz = trig['origin']
+            tkv['origin'] = f'{ox} {oy} {oz}'
+            parts.append(ent(tkv))
     # KTX /race embedded route entities (ignored quietly when server is not in /race mode).
     # Note: KTX g_spawn.c maps race_route_start_pitch to FOFS(race_route_start_yaw), so omit
     # race_route_start_pitch here (use RACE_ROUTE_FORMAT = 'route' when start pitch is needed).
@@ -2011,7 +2111,16 @@ def write_map(path):
             parts.append(ent({'classname': cls, 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
     for n, (x, y, z, ang, lab) in enumerate(spawns):
         parts.append(ent({'classname': 'info_player_deathmatch', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
-    for cls, x, y, z, flags, lab in items:
+    for x, y, z, ang in (coop_spawns if 'coop_spawns' in globals() else ()):
+        parts.append(ent({'classname': 'info_player_coop', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
+    for mon in (MONSTERS if 'MONSTERS' in globals() else ()):
+        mkv = {'classname': mon['classname'], 'origin': f"{mon['x']} {mon['y']} {mon['z'] + 24}", 'angle': mon['angle']}
+        if mon.get('spawnflags'):
+            mkv['spawnflags'] = mon['spawnflags']
+        mkv.update(mon.get('keys', {}))
+        parts.append(ent(mkv))
+    item_meta = ITEM_META if 'ITEM_META' in globals() else {}
+    for idx, (cls, x, y, z, flags, lab) in enumerate(items):
         if q2:
             # Q2 pickups use a centred -15..15 box that rests at floor + 15 after droptofloor(),
             # but must be written at floor + 16 (matching Q2 .def -16..16 boxes) because an entity
@@ -2022,24 +2131,36 @@ def write_map(path):
         else:
             if cls in CORNER:
                 ox, oy, oz = x - 16, y - 16, z + 8
-            elif cls.startswith(('item_artifact_', 'item_key', 'item_sigil')):
+            elif cls.startswith(('item_artifact', 'item_key', 'item_sigil')):
                 ox, oy, oz = x, y, z + 32
             else:
                 ox, oy, oz = x, y, z + 8
             kv = {'classname': cls, 'origin': f'{ox} {oy} {oz}'}
             if flags:
                 kv['spawnflags'] = flags
+        imeta = item_meta.get(idx) or item_meta.get(str(idx))
+        if imeta:
+            kv.update(imeta)
         parts.append(ent(kv))
-    if q2:
+    if 'PLAYER_START' in globals() and PLAYER_START is not None:
+        x, y, z, ang = PLAYER_START[:4]
+    elif q2:
         x, y, z, ang, _ = (spawns or team_spawns or [(0, 0, 0, 0, '')])[0]
-        parts.append(ent({'classname': 'info_player_start', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
-        parts.append(ent({'classname': 'info_player_intermission', 'origin': INTERMISSION[0], 'angles': INTERMISSION[1]}))
     else:
         x, y, z, ang, _ = (spawns or [(0, 0, 0, 0, '')])[0]
-        parts.append(ent({'classname': 'info_player_start', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
+    parts.append(ent({'classname': 'info_player_start', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
+    if not q2 and 'PLAYER_START2' in globals() and PLAYER_START2 is not None:
+        x2, y2, z2, ang2 = PLAYER_START2[:4]
+        parts.append(ent({'classname': 'info_player_start2', 'origin': f'{x2} {y2} {z2 + 24}', 'angle': ang2}))
+    if q2:
+        parts.append(ent({'classname': 'info_player_intermission', 'origin': INTERMISSION[0], 'angles': INTERMISSION[1]}))
+    else:
         parts.append(ent({'classname': 'info_intermission', 'origin': INTERMISSION[0], 'mangle': INTERMISSION[1]}))
-    open(path, 'w').write(''.join(parts))
+    with open(path, 'w') as fh:
+        fh.write(''.join(parts))
     for msg in zone_floor_warnings():
+        print(msg, file=sys.stderr)
+    for msg in wiring_warnings():
         print(msg, file=sys.stderr)
     return len(bs)
 
@@ -2076,7 +2197,7 @@ def write_route(path):
     return len(routes)
 
 
-def dump(path):
+def dump_data(path=None):
     pgroups = [PRISM_META[k].get('group') if 'PRISM_META' in globals() and k < len(PRISM_META) else None
                for k in range(len(PRISMS))]
     q2 = _is_q2_mode()
@@ -2084,10 +2205,22 @@ def dump(path):
         _q2_init_search_paths(path)
         q2_liquids = [(r, z0, z1, map_tex(t)) for r, z0, z1, t in liquids]
     tele_meta = {str(k): v for k, v in (TELE_META.items() if 'TELE_META' in globals() else ())}
+    item_meta = {str(k): v for k, v in (ITEM_META.items() if 'ITEM_META' in globals() else ())}
+    pstart = list(PLAYER_START) if ('PLAYER_START' in globals() and PLAYER_START is not None) else None
+    pstart2 = list(PLAYER_START2) if ('PLAYER_START2' in globals() and PLAYER_START2 is not None) else None
     payload = {'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                'mode': MODE if 'MODE' in globals() else 'arena',
+               'worldtype': _validated_worldtype(),
                'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
-               'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [], 'spawns': spawns, 'team_spawns': team_spawns, 'perches': perches, 'items': items, 'lights': lights, 'labels': labels,
+               'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [],
+               'spawns': spawns, 'team_spawns': team_spawns,
+               'player_start': pstart,
+               'player_start2': pstart2,
+               'coop_spawns': coop_spawns if 'coop_spawns' in globals() else [],
+               'perches': perches, 'items': items, 'item_meta': item_meta,
+               'monsters': MONSTERS if 'MONSTERS' in globals() else [],
+               'triggers': TRIGGERS if 'TRIGGERS' in globals() else [],
+               'lights': lights, 'labels': labels,
                'teleports': teleports, 'tele_meta': tele_meta,
                'race_routes': RACE_ROUTES if 'RACE_ROUTES' in globals() else [],
                'liquids': q2_liquids if q2 else liquids,
@@ -2101,17 +2234,25 @@ def dump(path):
                'wall_grammar': WALL_GRAMMAR,
                'zone_grammar': ZONE_GRAMMAR,
                'zone_floor_warnings': zone_floor_warnings(),
+               'wiring_warnings': wiring_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}
     if q2:
-        sx, sy, sz, sang, _ = (spawns or team_spawns or [(0, 0, 0, 0, '')])[0]
+        if pstart is not None:
+            sx, sy, sz, sang = pstart[:4]
+        else:
+            sx, sy, sz, sang, _ = (spawns or team_spawns or [(0, 0, 0, 0, '')])[0]
         payload['game'] = 'q2'
         payload['player_starts'] = [(sx, sy, sz, sang)]
         payload['liquid_contents'] = {
             tm: _q2_tex_contents(tm)
             for tm in sorted({entry[3] for entry in q2_liquids})
         }
+    return payload
+
+
+def dump(path):
     with open(path, 'w') as fh:
-        json.dump(payload, fh)
+        json.dump(dump_data(path), fh)
 
 
 if __name__ == '__main__':
@@ -2139,4 +2280,10 @@ if __name__ == '__main__':
         rt_note = f', {n_route_file} race route(s) in {NAME}.map + {NAME}.route (install only one on KTX)'
     else:
         rt_note = ''
-    print(f'{n} brushes, {len(lights)} lights, {len(spawns)} spawns, {len(items)} items{rt_note}')
+    sp_parts = []
+    if 'MONSTERS' in globals() and MONSTERS:
+        sp_parts.append(f'{len(MONSTERS)} monsters')
+    if 'TRIGGERS' in globals() and TRIGGERS:
+        sp_parts.append(f'{len(TRIGGERS)} triggers')
+    sp_note = (', ' + ', '.join(sp_parts)) if sp_parts else ''
+    print(f'{n} brushes, {len(lights)} lights, {len(spawns)} spawns, {len(items)} items{sp_note}{rt_note}')

@@ -6,9 +6,10 @@ and general convex brushes (ramps, prisms, chamfers, veneers) via half-space pla
 on stderr what it ignored, so a brush flavour the rules below do not know about is named rather than
 silently dropped.
 
-Runtime plats, doors, buttons and teleport wiring are inventoried separately. Changed source
-declarations are reported, but exit codes still describe only static world hulls. An identical
-static result never certifies mover activation, timing, swept hulls or whole-map equivalence.
+Runtime movers, triggers, monsters, keys and teleport/path wiring are inventoried separately.
+Changed source declarations are reported, but exit codes still describe only static world hulls.
+An identical static result never certifies mover activation, timing, swept hulls or whole-map
+equivalence.
 
 Classes compared (each independently, so retexturing a brush across classes always reports a
 difference):
@@ -530,17 +531,29 @@ def brushes(path):
     return out
 
 
+RUNTIME_ENTITY_CLASSES = frozenset({
+    'func_plat', 'func_door', 'func_door_secret', 'func_button',
+    'func_train', 'func_wall', 'func_bossgate', 'func_episodegate',
+    'info_teleport_destination', 'path_corner',
+    'item_key1', 'item_key2', 'item_sigil',
+})
+RUNTIME_ENTITY_PREFIXES = ('trigger_', 'monster_')
+
+
+def _is_runtime_entity(classname):
+    return classname in RUNTIME_ENTITY_CLASSES or classname.startswith(RUNTIME_ENTITY_PREFIXES)
+
+
 def runtime_entities(path):
     """Declarative runtime inventory, not a simulation or world-hull collision result.
     Geometry ignores ordinary retexturing but preserves qbsp content class. Entity keys retain
-    target wiring, timing, sound and activation.
+    target wiring, timing, sound, skill spawnflags, and activation.
     """
     records = Counter()
-    classes = {'func_plat', 'func_door', 'func_button', 'trigger_teleport', 'info_teleport_destination'}
     with open(path) as source:
         for blocks, classname, properties in entities(source.read(), with_keys=True):
             classname = (classname or '').lower()
-            if classname not in classes:
+            if not _is_runtime_entity(classname):
                 continue
             geometry = []
             for block in blocks:

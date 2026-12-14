@@ -94,6 +94,13 @@ else
             echo "SKIP: check.py (no $N.json alongside explicit .map)"
         fi
         [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --mode race
+    elif [ "$MODE" = "sp" ]; then
+        if [ -z "$MAP_ARG" ] || [ -f "$N.json" ]; then
+            python3 "$QMAP/check.py" "$N.json" --mode sp
+        else
+            echo "SKIP: check.py (no $N.json alongside explicit .map)"
+        fi
+        [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --mode sp
     else
         if [ -z "$MAP_ARG" ] || [ -f "$N.json" ]; then
             python3 "$QMAP/check.py" "$N.json"

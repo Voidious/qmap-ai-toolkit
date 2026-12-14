@@ -22,27 +22,33 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 
 ```
 template/               START HERE for a new map
-  _core.py              settings (name, mode, route format, symmetry, wall grammar, bounds, light scale), the grid,
+  _core.py              settings (name, mode, worldtype, route format, symmetry, wall grammar, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
-                        aligned slipgates/lifts/doors, reset_zone/race_route, off-grid inlays, team halves), texture mapping
+                        aligned slipgates/lifts/doors, reset_zone/race_route, SP/episode spawns/monsters/
+                        keys/sigils/gates/secret_door/button/triggers, off-grid inlays, team halves), texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
-                        ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes, runtime movers,
-                        KTX race_route_start/marker chains, off-grid inlays, and 16-unit floor minlight skins
+                        ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes, runtime movers
+                        (incl. func_door_secret, func_episodegate, func_bossgate), SP/episode entities & wiring
+                        warnings, KTX race_route_start/marker chains, off-grid inlays, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat)
-  build.sh              generator -> qbsp (BSP2=1 for -bsp2) -> vis -> light -> check.py -> vprofile.py (--mode race when MODE=race)
-  plan.py, views.py     top-down plan image (with race route overlay); preview renders with brightness/contrast/shadow readouts
+  build.sh              generator -> qbsp (BSP2=1 for -bsp2) -> vis -> light -> check.py -> vprofile.py (--mode race|sp)
+  plan.py, views.py     top-down plan image (with race route & SP overlays/legend); preview renders with brightness/contrast/shadow readouts
 qmap/                   shared tools - reuse or extend as needed
   check.py              reachability (walk / jump / swim / teleport / push, 32u hull steps),
                         liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures),
-                        one-way traps, blind pockets, floating structural solids, spawn sightlines,
-                        item placement, perches, stair walkability & diagonal-ramp continuity, 16-unit
-                        slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
-                        runway/ledge clearances, ZONE_FLOOR notes, plus --mode race (directed start->finish
-                        route checks, momentum gaps, relaxed one-way traps, reset-teleporter validation &
-                        QuakeWorld +/-4096 network-coord notes)
+                        one-way traps, blind pockets (with secret-alcove exemptions), floating structural solids,
+                        spawn sightlines, item placement, perches, stair walkability & diagonal-ramp continuity,
+                        16-unit slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
+                        runway/ledge clearances, ZONE_FLOOR & wiring warnings, hull-1/hull-2 monster clearance,
+                        --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
+                        reset-teleporter validation & QuakeWorld +/-4096 notes), and --mode sp [--gravity 800]
+                        (directed player_start->trigger_changelevel progression, gravity-scaled jumps/gaps &
+                        elevated spawn/teleporter drops, trigger_hurt hazards, lock-and-key/target-targetname/
+                        counter/per-skill/pre-key-drop & mid-air run-off softlock validation, bounded multi-key &
+                        one-way bridge order/timing search, and secret-alcove exemptions)
   pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
                         with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
@@ -50,7 +56,7 @@ qmap/                   shared tools - reuse or extend as needed
   sightlines.py         longest straight sightline per floor level
   contact.py            Clan Arena pacing proxy (compare against a map the group likes)
   collide_cmp.py        audit visual-pass collision diffs (player + hull-0 voxel compare) and
-                        report excluded runtime movers/teleport wiring
+                        report excluded runtime movers, triggers, monsters, keys & teleport wiring
   texcheck.py, TEXCHECK.md   texture course/seam/portal alignment, WAD/content/sky hazards,
                         and compiled standable-floor lightmap lint
   render.py, view_sheet.py, RENDERING.md   BSP previews with RGB lightmaps, ezQuake calibration,
@@ -58,11 +64,15 @@ qmap/                   shared tools - reuse or extend as needed
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers, palette quantising
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
+  episode.py            multi-map SP episode scaffolding (init), trigger_changelevel chain & start.bsp
+                        hub validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
   vprofile.py           compiled BSP29/BSP2/BSP2rmq player-hull check (--check: connectivity, traps, narrow
-                        passages, blind pockets, item solid/slab-drop clearance, plus JSON-backed
-                        push-pad landing, blocked-stair & diag_ramp continuity checks), --mode race
-                        directed course & reset-teleporter checks, func_plat lifts & water swim edges,
-                        opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets)
+                        passages, blind pockets, item solid/slab-drop clearance, hull-1/hull-2 monster clearance,
+                        plus JSON-backed push-pad landing, blocked-stair & diag_ramp continuity checks),
+                        --mode race directed course & reset-teleporter checks, --mode sp [--gravity 800] directed
+                        progression/gravity-scaled jumps & drops/trigger_hurt/lock-and-key/counter/targeted-plat/
+                        per-skill/run-off/order-timing/wiring checks, func_plat lifts & water
+                        swim edges, opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
   duelprofile.py, DUELPROFILE.md   compiled BSP29 duel spawn vulnerability (1,000u sound/LOS & RA/MH
@@ -91,19 +101,21 @@ gallery/                plan + preview sheet of the nine maps, GALLERY.md; profi
                         item-placement survey; traffic/: MVD occupancy correlation evidence
 demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), occupancy vs.
                         topology traffic (traffic.py), and reference CA / CTF scripts
-tests/                  checked-in unit & regression tests (primitives, mechanics, rj/plat, render,
-                        texcheck, duel/combat/traffic/ctf/vprofile, race, collide_cmp, check, versioning)
+tests/                  checked-in unit & regression tests + parallel runner (run_parallel.py;
+                        primitives, mechanics, rj/plat, render, texcheck, duel/combat/traffic/ctf/vprofile,
+                        race, sp, episode, collide_cmp, check, versioning)
 VERSION                 canonical SemVer version file
 LICENSE                 MIT License (covers the repository, except qmap/quake_palette.lmp)
 ```
 
 Requirements: Python 3 with numpy, pillow, scipy, matplotlib, numba; **ericw-tools** (qbsp, vis, light)
-built from source; a QuakeWorld client (ezQuake) for the human to test in.
+built from source; a QuakeWorld client (`ezQuake`) for multiplayer/race maps, or a vanilla Quake 1
+single-player engine (`Ironwail`, `QuakeSpasm`, or `vkQuake`) for SP maps.
 
 Verify the Python checks and test suite first (no `qbsp` required):
 
 ```
-python3 -m unittest discover -s tests
+python3 tests/run_parallel.py          # fast parallel runner (or: python3 -m unittest discover -s tests)
 ```
 
 Prove your full compile pipeline by rebuilding an example (each generates textures, compiles the BSP,
@@ -124,14 +136,16 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
 
 ## 2. Working with the human (the process that worked)
 
-1. **Spec.** Mode (CA / FFA / TDM / CTF / duel / race), player count (target and soft max), favourite and
+1. **Spec.** Mode (CA / FFA / TDM / CTF / duel / race / SP), player count (target and soft max; or
+   target play length, episode/worldtype vibe, and difficulty curve for SP), favourite and
    disliked maps, symmetric or not — plus any layout ideas, sketches, theme, or gimmick the human
    already has in mind. Keep the kickoff brief instead of interrogating the human with a long
    questionnaire before sketching, and mention briefly that if they'd rather co-design hands-on
    (bringing their own sketch, room ideas, or pacing) instead of picking from pitched concepts, you
    can adapt the loop to their lead while keeping the same checks, renders, and `_bN` build
-   hygiene. Size the map for its mode and player count by **travel distance**, not floor area
-   (section 3, *Sizing a map*).
+   hygiene. Size arena maps for their mode and player count by **travel distance**, not floor area
+   (section 3, *Sizing a map*), and size SP maps by encounter count and progression arc (section 3,
+   *Single-player map design & vanilla Quake 1 workflow*).
 2. **Concept.** Before any blockout, draw **three** *structurally different* overall shapes as
    equally viable options on a one-page sketch (see section 3), with rough route lengths and each
    option's distinct feel and trade-offs — **do not** mark one as "Recommended" or "(Default)"
@@ -901,6 +915,259 @@ arena traps or spawn sightlines.
     `texcheck.py` all read BSP29, BSP2, and BSP2rmq natively (`itemprofile.py`, `duelprofile.py`,
     and `trafficprofile.py` still require BSP29).
 
+### Single-player map design & vanilla Quake 1 workflow
+
+Single-player (SP) maps are **authored progression experiences** (`info_player_start` →
+`trigger_changelevel`), not symmetrical respawn arenas. Set `MODE = 'sp'`, `SYM = 'none'`, and
+`WORLDTYPE` (`0` medieval, `1` runic, `2` base — controls key models and pickup sounds in vanilla
+Quake 1) in `template/_core.py`. `build.sh` automatically switches `check.py` and
+`vprofile.py --check` to `--mode sp`, validating directed progression across all three skills
+(`Easy`, `Normal`, `Hard`), lock-and-key softlocks, target/targetname wiring, hull-1/hull-2 monster
+clearance, and secret-alcove blind-pocket exemptions.
+
+* **Target engine & playtesting (`Ironwail` / `QuakeSpasm` / `vkQuake`):**
+  - Vanilla Quake 1 SP maps target a **Quake 1 SP source port** (`Ironwail`, `QuakeSpasm`, or
+    `vkQuake`) rather than QuakeWorld (`ezQuake`/`mvdsv`). Place `<map>.bsp` and `<map>.lit` in
+    `id1/maps/`, then test all three difficulties from the console:
+    `skill 0; map <name>` (Easy), `skill 1; map <name>` (Normal), `skill 2; map <name>` (Hard),
+    and optionally `skill 3` (Nightmare).
+  - Place one explicit `player_start(x, y, z, angle)` (`info_player_start`) and 3 nearby
+    `coop_spawn()` spots (`info_player_coop`, spaced `>= 48u` apart) so the level also supports
+    4-player co-op cleanly.
+  - Keep small-to-medium SP maps inside **`±4096` coordinates** (the vanilla Quake protocol 15
+    coordinate limit — coordinates beyond `±4096` require an extended protocol such as
+    `sv_protocol 999` in `Ironwail`/`QuakeSpasm`) and within **BSP29** limits for universal
+    vanilla/limit-removing engine support. Pass `BSP2=1 bash build.sh` (`qbsp -bsp2`) when a
+    larger or more detailed SP map exceeds BSP29 clipnode/face limits (`-bsp2` lifts geometry/hull
+    index limits, not the protocol-15 coordinate cap; `Ironwail`, `QuakeSpasm`, and `vkQuake` all
+    load BSP2 natively, as do `vprofile.py`, `render.py`, and `texcheck.py`).
+* **Spatial pacing, visual teases & looping interconnect:**
+  - **Avoid linear corridor-box-corridor chains.** Classic Episode 1 maps (`e1m1`–`e1m3`) stay
+    memorable through **hub-and-loop geometry**: tease the locked Silver/Gold gate or an upper
+    gallery right from the opening courtyard, send the player climbing through a side wing for the
+    key, and **loop them back over an upper balcony or shortcut** that drops directly back beside
+    the locked gate.
+  - **Use intentional one-way drops deliberately:** dropping `64–128u` into a lower wing commits
+    the player to a new combat chapter without backtracking — just ensure every prerequisite key
+    or switch in the upper wing is already cleared before the drop (`check.py --mode sp` and
+    `vprofile.py --check --mode sp` catch pre-key one-way drop softlocks automatically).
+  - **Vary encounter beats & match geometry to monsters:** alternate tight skirmishes, vertical
+    exploration, ambush spikes, puzzle breathers, and a climax arena. Design arenas around
+    specific monster mechanics:
+    - **Hull-2 monsters (`64×64×88`: Ogre, Fiend, Shambler, Vore; Dog has a `64×64×64` bbox, but
+      clips as hull 2 `64×64×88` like the others)** need wide doorways (`>= 96–128u`), roomy
+      closets (`>= 128×128×128`), and `>= 96u` ceiling headroom on ledges or under barrel
+      vaults/gables (`z_spring - ledge_z >= 96`) so they don't spawn `allsolid` or wedge in doors.
+    - **Shamblers** fire hitscan lightning: always provide sturdy columns or masonry piers for
+      line-of-sight cover, and remember they take **50% damage from explosives** (supply SNG/LG/SSG
+      before a Shambler fight, not just rockets).
+    - **Zombies** revive unless gibbed by explosives (or lava/telefrag): always give the player a
+      Grenade Launcher or Rocket Launcher (plus rockets) before or inside a live Zombie encounter
+      (crucified wall-decor zombies use `monster('monster_zombie', ..., crucified=True)`).
+    - **Rotfish (`monster_fish`)** must spawn completely inside `*water*` (`-24..+24` Z around
+      `origin_z = z + 24`); **Scrags (`monster_wizard`)** shine in tall vaulted halls or open sky
+      courts where they can swoop across elevations.
+* **Monster closets & ambush scripting (two vanilla Quake 1 patterns):**
+  - **Pattern A — Door-reveal closet:** Carve a sealed room behind a wall (`>= 128×128×128` for
+    hull-2 monsters) closed by a fast `door(..., targetname='...', wait=-1, speed=200..300)` fired
+    by `key(..., target=...)`, `button()`, or `trigger_once()`. Vanilla Quake has no sound-based
+    waking: monsters wake on direct sight (`visible()` + range/facing, with nearby gunfire lifting
+    only the facing test), by seeing another monster that just woke (`sight_entity`), or on taking
+    damage (`T_Damage`). A closed closet door already blocks `visible()`; `ambush=True` disables
+    the `sight_entity` relay so monsters wait for direct player line-of-sight (or damage) instead
+    of chain-waking from each other once exposed. Put a small health or ammo box inside the closet
+    so exploring it feels rewarding and opened closets never trip `BLIND POCKETS`.
+  - **Pattern B — Teleport monster closet:** Place monsters in an isolated room outside player
+    reach inside targeted `teleporter(..., targetname='...')` brushes (`teleport_use` activates for
+    a `0.2 s` pulse with `force_retouch = 2`, warping stationary monsters straight into the arena —
+    ideal for repopulating a hub on the return trip). **Give each monster its own `teleporter()`
+    pad and its own destination:** a single pulse teleports every monster touching the same pad,
+    and a teleported monster does not acquire an enemy or move off its destination until it sees
+    the player, so staggering two arrivals onto one destination can still telefrag the first
+    monster (use `trigger_relay(..., delay=...)` only as optional wave pacing on top of separate
+    pads and destinations). Note that isolated teleport closets intentionally appear in
+    `check.py`'s `unreached floor cells` count (expected, like pillar tops; `vprofile.py --mode
+    sp` ignores unreachable sealed rooms).
+* **Locks, switches, lifts & secrets:**
+  - **Key-locked doors:** `door(..., key='silver'|'gold', wait=-1)` cannot also set `targetname=`,
+    `button=`, or `health > 0` (in QuakeC, `door_use`/`door_killed` bypasses key checks; `door()`
+    rejects those combinations).
+  - **Targeted `func_plat`:** passing `targetname=` to `plat()` makes the lift start **raised and
+    disabled**, lowering into active service once triggered — great behind a multi-switch
+    `trigger_counter(count=2)` puzzle (mix a touch `button()` and a shootable `button(..., health=1)`
+    with clean firing LOS).
+  - **Secrets:** pair a subtly telegraphed `secret_door()` (e.g., cracked/weathered masonry,
+    `open_once=True`; untargeted = shootable, targeted = trigger-only unless `yes_shoot=True`) or a
+    hidden underwater/side alcove with a `trigger_secret()` brush (`sounds=1`) and a bonus reward
+    (`YA`, `MH`, `Quad`, extra ammo) that is **never required** for main-path progression or ammo
+    survival. Both `check.py --mode sp` and `vprofile.py --check --mode sp` automatically exempt
+    `trigger_secret` alcoves and spaces gated behind `func_door_secret` from `BLIND POCKETS`.
+* **Skill scaling (`Easy` / `Normal` / `Hard`):**
+  - Use `skills=('normal', 'hard')`, `skills=('hard',)`, or `not_easy`/`not_normal`/`not_hard`
+    (Quake spawnflags `256`/`512`/`1024`) on `monster()`, `item()`, `key()`, and triggers.
+  - **Scale encounter texture, not just raw headcount:** swap a Knight on Easy for a Fiend on
+    Normal/Hard (`skills=('easy',)` vs `skills=('normal', 'hard')` at the same spot), upgrade a
+    climax Hell Knight to a Shambler on Normal (+ flanking Scrags on Hard), and tighten armor
+    upgrades on Hard (`YA` on Easy/Normal swapped for `GA` on Hard). Both `check_monsters()` and
+    `check.py --mode sp`'s item overlap check allow co-located disjoint-skill swaps while flagging
+    same-skill overlaps.
+  - Never drop a required `trigger_counter` input on Easy or Hard — both SP verifiers simulate
+    progression independently on all three skill levels.
+* **Ammo & health budgeting (compute it per skill — never eyeball):**
+  - Vanilla Quake 1 reference values (from id1 QuakeC):
+
+    | Monster | HP | Hull | Drop / Note | Weapon / Pickup | Qty | Nominal dmg / unit |
+    |---|---:|---|---|---|---:|---:|
+    | Grunt (`monster_army`) | 30 | 1 | drops 5 shells | Start (Shotgun) | 25 shells | ~24–28 / shell |
+    | Rottweiler (`monster_dog`) | 25 | 2 | `64×64×64` bbox (clips as hull 2) | `weapon_supershotgun` | +5 shells | 28 / shell (56/shot) |
+    | Rotfish (`monster_fish`) | 25 | 1 | must be in `*water*` | `weapon_nailgun` / `SNG` | +30 nails | 9 / nail |
+    | Zombie (`monster_zombie`) | 60 | 1 | needs explosive gib | `weapon_grenadelauncher` / `RL` | +5 rockets | ~100–120 / rocket |
+    | Knight (`monster_knight`) | 75 | 1 | melee rush | `weapon_lightning` | +15 cells | 30 / cell |
+    | Enforcer (`monster_enforcer`) | 80 | 1 | drops 5 cells | `item_shells` (small / big) | 20 / 40 | |
+    | Scrag (`monster_wizard`) | 80 | 1 | flying (`fly`) | `item_spikes` (small / big) | 25 / 50 | |
+    | Spawn (`monster_tarbaby`) | 80 | 1 | explodes on death | `item_rockets` (small / big) | 5 / 10 | |
+    | Ogre (`monster_ogre`) | 200 | 2 | drops 2 rockets | `item_cells` (small / big) | 6 / 12 | |
+    | Hell Knight (`monster_hell_knight`) | 250 | 1 | fan of fireballs | `item_health` (rot / norm / MH) | 15 / 25 / 100 | |
+    | Fiend (`monster_demon1`) | 300 | 2 | wide leap | `item_armor1` / `2` / `Inv` | 100 / 150 / 200 | 30% / 60% / 80% |
+    | Vore (`monster_shalrath`) | 400 | 2 | homing pod | | | |
+    | Shambler (`monster_shambler`) | 600 | 2 | **50% explosive resist** | | | |
+
+  - **Target non-secret nominal damage ratio:** budget placed non-secret ammo (pistol-start 25
+    shells plus non-secret weapon/ammo pickups whose ammo type has a weapon on the map — ignore
+    unusable placed ammo such as nail boxes with no NG/SNG or cells with no LG, and **exclude**
+    secret caches and monster drops; usable drops such as Grunt shells and Ogre rockets add roughly
+    `+0.3×–0.7×` cushion on top, while unusable drops like Enforcer cells without an LG do not
+    count) to roughly **`2.5×–3.5×` total monster HP on Normal** and **`1.8×–2.5×` on Hard**
+    (calibrated to classic id1 pistol-start pacing; covers ~55–65% real accuracy, shotgun spread,
+    splash waste, zombie gibs, and Shambler explosive resistance without drowning Hard in surplus).
+    Easy naturally sits higher (roughly `3.5×–5.0×` as a rule of thumb, though classic id1 spreads
+    wider) because fewer or weaker monsters are placed with skill spawnflags (vanilla Quake skill
+    never changes an individual monster's HP or damage).
+  - **Health & armor pacing:** supply enough non-secret healing and armor to absorb ~2–3 real
+    mistakes per encounter wing (on a compact 15–22 monster map, ~150–250 ordinary HP + 2–3 armors
+    on the main path, with `YA`/`MH` upgrades tucked into secrets).
+* **SP lighting & visual telegraphing:**
+  - Render SP previews with `render.py`'s defaults (`--gamma 1 --contrast 1`); the `lm`/floor stats
+    are gamma-independent either way. Competitive multiplayer's bright `FLOOR_MINLIGHT = 30`
+    washes out SP mood; drop `FLOOR_MINLIGHT` to **`14–20`** (e.g., `16`) and confirm in
+    `views.py` that `floor min lm05` stays readable with `lm<4 = 0.0%` while `lm range` stays
+    high (roughly `> 100` as a starting target).
+  - **Use lighting and bespoke textures as silent navigation cues:** contrast color temperatures
+    across wings (warm amber entry → cool moonlit courtyard → damp teal cistern → molten orange
+    furnace → silver-blue sanctum), spotlight key pedestals, switches, locked gates, and the exit
+    slipgate, and give locked doors (silver/gold trim), shootable secret panels (subtle masonry
+    cracks), and buttons unmistakable visual identity.
+* **SP verification workflow (`--mode sp`):**
+  - `build.sh` runs `check.py <map>.json --mode sp` and `vprofile.py <map>.bsp --check --mode sp`
+    automatically when `MODE = 'sp'` (pass `--gravity <val>` manually for custom low-gravity maps
+    other than `e1m8`). Confirm zero problems across progression, co-op starts, `trigger_hurt`
+    hazards, lock-and-key/counter/targeted-plat/pre-key-drop/mid-air run-off softlocks and
+    multi-key / removable-bridge order & timing checks (all 3 skills), standalone BSP wiring
+    warnings, hull-1/hull-2 monster clearance, traps, narrow passages, blind pockets, and items.
+  - On visual passes, run `collide_cmp.py old.map new.map` as usual — it audits static world
+    hulls/liquids and prints an explicit `RUNTIME` inventory covering SP movers, `func_door_secret`,
+    triggers, monsters, and keys.
+
+### Multi-map episodes & hub campaigns
+
+Chaining multiple SP maps into a Quake 1 episode introduces three constraints beyond standalone SP
+maps: **stable map filenames**, **start-hub scripting**, and **carry-over vs. pistol-start
+balance**.
+
+* **Multi-map project layout & stable map names (`qmap/episode.py`):**
+  - Unlike QuakeWorld multiplayer (where every build bumps `_bN` because QW clients cache maps by
+    filename), `trigger_changelevel` hardcodes its destination map stem (`"map" "ep1m2"`, no
+    `.bsp` suffix) inside the compiled BSP. Episode maps therefore keep **stable names** (`start`,
+    `ep1m1`, `ep1m2`, ...), while releases are versioned at the packaged mod folder or archive level.
+  - Scaffold a new multi-map project with:
+    ```bash
+    python3 qmap/episode.py init my_episode --mod my_episode --maps ep1m1 ep1m2 --hub --worldtype 0
+    ```
+    This creates an `episode.json` manifest, one `template/`-based directory per map (plus an
+    optional `start/` hub with skill corridors and `player_start2()`), and a
+    multi-map `build_episode.sh` that compiles each map, runs per-map `check.py --mode sp` and
+    `vprofile.py --check --mode sp`, validates the whole episode chain, and stages the mod output.
+  - Each map can build its own `<NAME>.wad` or share one episode WAD by setting `WAD = '../episode.wad'`
+    in `_core.py` (`--shared-wad` on `init`). Because `qbsp` embeds used textures directly into each
+    `.bsp`, `.wad` files are compile-time only and are never shipped in `<mod>/maps/` or `pak0.pak`.
+* **Packaging & launching (`-game <mod>/maps/` or `pak0.pak`):**
+  - Stage loose mod files (`dist/<mod>/maps/*.bsp` + `.lit`):
+    ```bash
+    python3 qmap/episode.py package episode.json --out dist --format dir
+    ```
+  - Or pack a standard Quake 1 `PACK` archive (`dist/<mod>/pak0.pak`):
+    ```bash
+    python3 qmap/episode.py package episode.json --out dist --format pak
+    ```
+    In Quake 1 (`COM_AddGameDirectory`), `pakN.pak` archives take precedence over loose files in
+    `<mod>/maps/`, so a stale `pak0.pak` will shadow freshly built loose `.bsp`s. `episode.py
+    package` avoids mixed outputs automatically — staging `dir` removes any existing `<mod>/pak0.pak`,
+    and staging `pak` removes loose `<mod>/maps/*.bsp|.lit`.
+  - Copy `<mod>/` next to `id1/` and launch in `Ironwail` / `QuakeSpasm` / `vkQuake`:
+    - With a `start.bsp` hub: `ironwail -game <mod>` (New Game automatically loads `start.bsp`).
+    - Hubless linear chain: `ironwail -game <mod> +map ep1m1`. (Avoid dropping a bare custom
+      `quake.rc` just to auto-start a map: in Quake 1, a mod's `quake.rc` completely replaces
+      `id1/quake.rc`, which skips `default.cfg`/`config.cfg`/`autoexec.cfg` unless you re-include
+      them.)
+* **Start hub (`start.bsp`) primitives & chain validation:**
+  - `player_start2(x, y, z, angle)` (`info_player_start2`): hub return spawn used automatically by
+    vanilla QuakeC (`SelectSpawnPoint`) whenever `serverflags != 0` (returning after collecting a
+    rune), skipping the initial skill-selection hall. Both `check.py --mode sp` and
+    `vprofile.py --check --mode sp` verify its placement and reachability.
+  - `trigger_setskill(rect, z0, z1, skill)`: sets the `skill` cvar on touch via `message` (`'0'`
+    Easy, `'1'` Normal, `'2'` Hard, `'3'` Nightmare). Repeatable; has no `.use` handler and never
+    fires targets; skill corridors are exempt from `BLIND POCKETS`.
+  - `sigil(episode, x, y, z)` (`item_sigil`): awards episode rune `1`..`4` (spawnflags `1`/`2`/`4`/`8`),
+    setting the matching `serverflags` bit on pickup.
+  - `episode_gate(rect, z0, z1, episode)` (`func_episodegate`): starts **open/absent** when
+    `!(serverflags & bits)` and turns **solid** once that episode's rune is held to seal completed
+    episode portals. Because runes accumulate in `serverflags`, **at least one exit must remain
+    open once every rune the hub gates is held** — either leave an ungated portal (e.g., for replay
+    or a finale) or gate all 4 episodes and open a `func_bossgate` finale at `serverflags == 15`.
+    Sealing every portal in a 1–3 episode hub softlocks returning players once all its runes are
+    collected.
+  - `boss_gate(rect, z0, z1)` (`func_bossgate`): starts **solid** and disappears only when **all
+    four runes** are held (`(serverflags & 15) == 15` is hardcoded in vanilla QuakeC — do not gate
+    a 1-episode finale behind `func_bossgate`). Both `check.py --mode sp` and
+    `vprofile.py --check --mode sp` model `func_bossgate` (solid on fresh `serverflags == 0`, open
+    at `serverflags == 15`) and `func_episodegate` (single-rune, combined-runes, and 3-rune
+    pre-finale hub return states) in SP reachability.
+  - Run `python3 qmap/episode.py check episode.json --source bsp` (or `--source json` before
+    compiling) to verify every `trigger_changelevel` target resolves to a built map (or explicit
+    `external_maps`), catch orphan/unreachable maps, dead ends (use `terminal_maps` or
+    `monster_oldone` for intentional finales), invalid `trigger_setskill` messages, missing
+    `info_player_start2`, and `item_sigil` vs. `func_episodegate`/`func_bossgate` mismatches.
+* **Cross-map weapon/ammo/armor carry-over vs. pistol-start fallback:**
+  - **What vanilla Quake 1 carries over (`SetChangeParms` / `DecodeLevelParms`):** across normal
+    `trigger_changelevel` transitions, the player keeps all owned **weapons**, all four **ammo
+    pools** (with shells topped up to at least `25`), **armor value & type** (`GA`/`YA`/`RA`), and
+    **`serverflags`** (runes). **Health** is clamped to **`[50, 100]`** (Megahealth over-100 does
+    not carry over, and severely wounded players recover to 50 HP). **Keys** and **powerups** never
+    carry over.
+  - **When inventory resets to pistol-start (`100 HP`, `25 shells`, Shotgun + Axe, `0 armor`):**
+    (1) entering **`maps/start.bsp` with `serverflags != 0`** (returning after collecting a rune —
+    if you have no runes yet, `DecodeLevelParms()` keeps your carried inventory) calls
+    `SetNewParms()` while keeping `serverflags`, and (2) players start or warp directly to a map
+    via `map ep1m2` (a common way to test or replay individual maps). Note that in vanilla SP,
+    dying and respawning (`restart`) reloads the map with the inventory you **entered** that level
+    with rather than forcing pistol-start.
+  - **Design for both continuous carry-over and pistol-start survival:**
+    - **Pace new weapon introductions across the episode** (e.g., Map 1 introduces `SSG` + `NG`;
+      Map 2 introduces `GL`/`SNG`; Map 3 introduces `RL`/`LG`) while placing early fallback pickups on
+      Map 2+ so a pistol-starter recovers an `SSG`/`NG` within the opening encounter.
+    - **Never depend purely on carry-over for hard monster counters:** every map with live
+      `monster_zombie` must supply a local `GL`/`RL` (or lava/telefrag) before or in that encounter,
+      and every map with a `monster_shambler` must supply a local non-explosive counter (`SSG`/`SNG`/`LG`).
+      `episode.py check` prints pistol-start notes whenever a map omits these local counters or puts
+      heavy monsters on a map with zero local weapons.
+    - **Avoid over-feeding carry-over players:** on Map 2+, aim toward the lower edge of the single-map
+      ammo band (roughly `2.0×–2.5×` Normal / `1.6×–2.0×` Hard non-secret placed ammo, assuming early
+      weapons carry modest ammo rather than giant back-to-back caches), and place the first armor
+      upgrade after the opening skirmish rather than right at spawn so pistol-starters earn protection
+      quickly without giving already-armored carry-over players a free stack.
+    - **Playtest both paths in-engine:** play Map 2+ continuously from Map 1 (`carry-over`) and
+      directly from console via `skill 1; map ep1m2` / `skill 2; map ep1m2` (`pistol-start`).
+
 ---
 
 ## 4. Generator architecture (`template/`)
@@ -920,7 +1187,17 @@ arena traps or spawn sightlines.
   to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
   takes it only when the rect covers it wholly), `oculus` (ceiling becomes sky;
   texture only), `strip_ramp` /
-  `strip_ramp_pos` (light strips that follow stairs), `label` (plan text).
+  `strip_ramp_pos` (light strips that follow stairs), `label` (plan text), plus **SP primitives**:
+  `WORLDTYPE` (`0` medieval / `1` runic / `2` base), optional `WAD` override (for shared episode
+  WADs), `player_start`, `player_start2` (`info_player_start2` hub return), `coop_spawn`, `monster`
+  (all 15 vanilla Q1 monsters with `ambush`, `crucified` on zombies, skill flags `256`/`512`/`1024`/`2048`
+  or `skills=`, and target/killtarget wiring), `key('silver'|'gold', ...)`, `sigil(1..4, ...)`
+  (`item_sigil`), `button` (standalone `func_button`), `secret_door` (two-stage `func_door_secret`),
+  `episode_gate` (`func_episodegate`), `boss_gate` (`func_bossgate`), key-locked/wired `door()`,
+  `plat(..., targetname=...)`, `teleporter(..., targetname=...)`, and 8 trigger primitives
+  (`trigger_once`, `trigger_multiple`, `trigger_relay`, `trigger_counter`, `trigger_secret`,
+  `trigger_hurt`, `trigger_changelevel`, `trigger_setskill`), with automatic `wiring_warnings()` on
+  stderr and JSON.
 * **Themes**: every carved space has a theme. By default, the first carve of a theme sets its main
   floor (`ZONE_FLOOR`) and light-strip height (`STRIPE_Z`, default floor + 144). Pass `primary=True`
   on the main room's `carve()` if a smaller stairwell or ramp bay of the same theme is carved first
@@ -1141,8 +1418,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   separation, passage width, blind pockets) was built because a real playtest caught something
   earlier checks missed.
 * **Promote proven wins cleanly.** Once an extension or check proves useful, fold it back into
-  `template/` or `qmap/`, add unit/regression tests in `tests/` (`python3 -m unittest discover -s
-  tests`), keep `examples/` reproducible, and distill any general lesson or gotcha into this guide.
+  `template/` or `qmap/`, add unit/regression tests in `tests/` (`python3 tests/run_parallel.py`
+  or `python3 -m unittest discover -s tests`), keep `examples/` reproducible, and distill any
+  general lesson or gotcha into this guide.
 
 ---
 
@@ -1208,6 +1486,50 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   KTX `/race` workflow*; note that `itemprofile.py`, `duelprofile.py`, and `trafficprofile.py`
   currently require BSP29, while `vprofile.py`, `render.py`, and `texcheck.py` read BSP2/BSP2rmq
   natively).
+* **Single-player mode (`--mode sp [--gravity 800]`)**: for vanilla Quake 1 single-player maps (`MODE = 'sp'` in
+  `_core.py`), `check.py map.json --mode sp` and `vprofile.py map.bsp --check --mode sp` validate
+  directed `info_player_start` → `trigger_changelevel` progression independently across Easy,
+  Normal, and Hard, co-op spawn reachability, elevated mid-air / low-gravity / water-drop SP spawns
+  and elevated `info_teleport_destination` drops (using `--gravity` when supplied, vanilla
+  `world.qc`'s `e1m8` `sv_gravity 100`, or default `800`; scaling SP vertical jump climb
+  `v0^2 / (2g)`, ceiling-clipped jump arcs, horizontal gap reach, and vertical button/trigger jump
+  bounds by `sv_gravity`, preserving QuakeC's `+27u` Z offset and drop-shaft triggers/teleporters,
+  and emitting fall-height/water notes while still rejecting clipped, void, lava/slime, and lethal
+  `trigger_hurt` drops), `trigger_hurt` hazard modeling (`dmg` defaults to `5` per vanilla QuakeC
+  `triggers.qc`; `dmg >= 100` — lethal for a 100 HP player with no armor — excludes floor
+  nodes/transitions/drops using Quake's ±2u vertical touch margin and supports
+  `killtarget` removal & skill flags without blocking weapon LOS, while non-lethal `dmg < 100`
+  remains traversable and emits an SP note when reachable),
+  lock-and-key / target-targetname / `trigger_counter`
+  / targeted `func_plat` / pre-key one-way drop softlocks (including horizontal run-off drop
+  trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation so
+  deep drops with return paths pass while triggers over lava/void or dead pits stay flagged),
+  bounded event-order / state search
+  detecting multi-key wrong-order stranding (when an optional or out-of-order same-color key door
+  consumes a key needed to reach the exit, or when picking up the wrong key of the same color
+  first — whether differently wired or separated across a removable bridge — blocks the needed key
+  under QuakeC's one-key-per-color inventory rule) and
+  return-trip stranding after irreversible one-way bridge removal (`func_door` removed via
+  `killtarget` or `wait < 0` `target` on the far side when the exit requires crossing back;
+  crossing and boarding windows are evaluated with a unified `320 u/s` delay + door-motion
+  timing check combining trigger/relay `delay`, door `speed` and travel geometry — covering
+  short- vs. long-delay bridges, deferred delayed removals behind button-opened gates, below-floor
+  `wait < 0` rising lifts, slow-retracting horizontal bridges, and `func_door` ferry platforms;
+  avoidable removal triggers that still leave a valid route emit a best-effort advisory note under
+  SP notes when detected from an explored pre-exit state, since non-destructive SCC progress is
+  collapsed eagerly and expansion stops once the exit is reached), standalone BSP wiring warnings,
+  **hull-1 (`32×32×56`) and hull-2 (`64×64×88`) monster clearance** (including compiled `m['h'][2]`
+  clipnodes, `droptofloor`, `monster_fish` in water, crucified zombie skip, and same-skill
+  overlaps while permitting disjoint-skill monster and item swaps), intentional one-way drops vs.
+  dead pits (`TRAP`), and secret-alcove blind-pocket exemptions (`trigger_secret` and
+  `func_door_secret`). See section 3, *Single-player map design & vanilla Quake 1 workflow*.
+* **Episode chain, hub & packaging (`qmap/episode.py`)**: for multi-map SP episodes, run
+  `python3 qmap/episode.py check episode.json --source bsp` (or `--source json` pre-compile) to
+  verify every `trigger_changelevel` resolves to a built map, catch orphan maps and dead ends,
+  validate `start.bsp` hub entities (`info_player_start2`, `trigger_setskill`, `func_episodegate`,
+  `func_bossgate`, `item_sigil`), and surface pistol-start fallback notes; package with
+  `python3 qmap/episode.py package episode.json --out dist --format dir|pak`. See section 3,
+  *Multi-map episodes & hub campaigns*.
 * **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
   units and seconds at 320 u/s (real carriers in our demos) and 460 u/s (a solo hook run).
 * **CTF route independence & hook/walk travel** (`ctfprofile.py map.bsp --png-dir figs/`): on
@@ -1325,7 +1647,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **Size textures to the object**, **anchor them to the object** on both axes: boxes and columns
   from their own corner and top (a column built from several brushes uses the whole column's
   corner); plates and medallions from their own rect (`inlay`, `stand`); wall stone from the
-  room's common course origin (`ZONE_FLOOR + 32`), above and below strips.
+  room's common course origin (`ZONE_FLOOR + 32`), above and below strips. When carving sunken
+  trenches or lift pits inside a room, reuse the parent room's `primary=True` theme (or align
+  `ZONE_FLOOR % 128`) so `texcheck.py` doesn't report wall-course mismatches between sub-themes
+  sharing a stone texture.
   **Floor patterns: centre them on the room** (`FLOOR_OFFSET`) — a pattern starting at one
   wall leaves a stray band along the other, and a pattern cut across a platform reads as an
   error; give platforms their own fitted texture.
@@ -1413,6 +1738,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   beneath grated bridges, and inside lava-fall recesses so nearby geometry picks up real molten
   underglow. Give deep underwater tunnels subtle cool-tinted fill lights so submerged navigation
   stays legible without washing out the room above.
+* **SP maps (`Ironwail` / `QuakeSpasm` / `vkQuake`):** render SP previews with `render.py`'s
+  defaults (`--gamma 1 --contrast 1`; the `lm`/floor stats are gamma-independent either way).
+  Lower `FLOOR_MINLIGHT` to `14–20` (instead of multiplayer's `30`) so dark stone alcoves keep
+  dramatic Quake 1 contrast while `views.py`'s `floor min lm05` stays clear of `[SHADOW-FLOOR]`,
+  and use warm/cool room transitions and spotlights to guide players toward keys, switches, locked
+  gates, and exits.
 * **Sky** is a texture on a ceiling; in CTF the **grapple sticks to sky**, so keep sky out of
   reach or accept it as an anchor.
 
@@ -1691,6 +2022,41 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     arch crown so it cannot straddle a doorway, low wall, or open corner). `check.py`
     (`check_mechanics()`) verifies `tele_recess()` enclosure walls and `tele_gate()` backing walls on
     every build.
+37. **Hull-2 monsters (`64×64×88`: Ogre, Fiend, Shambler, Vore; Dog has a `64×64×64` bbox, but clips as hull 2 like the others) need `>= 96u` headroom and wider doorways/closets:**
+    a ledge or closet that clears a `32×32×56` player can still trap a hull-2 monster `allsolid`
+    under a low barrel vault (`z_spring - ledge_z < 96`) or wedge it in a `64u` doorway. Keep
+    headroom `>= 96u` above every hull-2 monster floor (including under vaulted/gabled eaves), make
+    monster-closet doorways `>= 96–128u` wide and closets `>= 128×128×128`, and verify with
+    `check.py --mode sp` and `vprofile.py --check --mode sp` (which trace real compiled `m['h'][2]`
+    clipnodes).
+38. **Teleport monster closets need one pad and one destination per monster to avoid telefragging:**
+    in vanilla QuakeC, a targeted `trigger_teleport` activates for a `0.2 s` pulse (`force_retouch
+    = 2`), warping every stationary monster touching that pad immediately — and a teleported
+    monster does not get an enemy or walk off its destination until it sees the player. Sharing a
+    pad warps both on one pulse, and even a delayed arrival (`trigger_relay(..., delay=...)`) onto
+    a shared destination can still telefrag a monster still standing there. Give each monster its
+    own `teleporter()` pad + `info_teleport_destination` (using `trigger_relay` only for optional
+    wave pacing on top). Sealed teleport closets also appear in `check.py`'s `unreached floor
+    cells` count by design.
+39. **Vanilla QuakeC SP entity flag traps (locked doors, secret doors, zombie ambush, targeted plats):**
+    a key-locked `func_door` (`key='silver'|'gold'`) must not also have `targetname`, `button`, or
+    `health > 0` (`door_use`/`door_killed` bypasses key checks); an untargeted `func_door_secret`
+    is always shootable while a targeted one ignores gunfire unless `yes_shoot=True` (flag `16`);
+    `monster_zombie` uses bit `1` for `crucified=True` and bit `2` for `ambush=True` (handled by
+    `monster()`); and `func_plat` with a `targetname` starts **raised and disabled** until
+    triggered.
+40. **Vanilla Quake 1 episode & hub traps (`func_episodegate`, `func_bossgate`, `start.bsp` reset):**
+    `func_episodegate` starts **open/absent** and turns solid *after* its episode rune is collected
+    (blocking re-entry — never seal every hub portal without leaving an ungated exit or a 4-rune
+    `func_bossgate` finale, because runes accumulate in `serverflags`), whereas `func_bossgate`
+    starts **solid** and opens only when **all four**
+    runes are held (`(serverflags & 15) == 15` is hardcoded in vanilla QuakeC — never gate a
+    1-episode finale behind `func_bossgate`). Returning to `maps/start.bsp` **with at least one rune
+    (`serverflags != 0`)** triggers `DecodeLevelParms()` → `SetNewParms()`, resetting weapons, ammo,
+    health, and armor to pistol-start while keeping `serverflags` (with `serverflags == 0`,
+    inventory carries over), and normal `trigger_changelevel` transitions clamp
+    health to `[50, 100]` (stripping Megahealth overheal) and drop keys/powerups. Always keep
+    episode BSP filenames stable (no `_bN` renames) and verify links with `qmap/episode.py check`.
 
 ---
 
@@ -1722,7 +2088,11 @@ textures; don't redraw known emblems, logos or characters. Release maps with the
 
 ## 12. Starting a new map
 
-1. Copy `template/` to a new folder. Set `NAME`, `TITLE`, `SYM`, bounds in `_core.py`.
+1. Copy `template/` to a new folder (or for a multi-map SP episode, scaffold with
+   `python3 qmap/episode.py init <dir> --mod <mod> --maps ep1m1 ep1m2 [--hub]` so every map keeps
+   stable filenames and shares `episode.json` + `build_episode.sh`). Set `NAME`, `TITLE`, `MODE`
+   (`'arena'` / `'race'` / `'sp'`), `WORLDTYPE` (for SP: `0` medieval / `1` runic / `2` base),
+   `SYM`, and bounds in `_core.py`.
 2. Do the **concept step** (section 3) — plan *and* section for each candidate (or for the
    human's own concept if co-designing hands-on), with where the items sit in height — and align
    before building.
@@ -1738,10 +2108,13 @@ textures; don't redraw known emblems, logos or characters. Release maps with the
    python3 views.py mymap_b1.bsp views.png        # edit CAMS in views.py first
    ```
    `build.sh` does not generate the `.wad`, so run `makewad.py` first (`views.py` needs the `.wad`
-   in the working directory). `build.sh` ends with `check.py` and `vprofile.py --check --targets`;
-   read both every build.
-5. Solve spawns (`pick_spawns.py` or `pick_spawns_sym.py`), measure routes and sightlines, fix,
-   rebuild, deliver with the plan, sections, views, README.
+   in the working directory). `build.sh` ends with `check.py` and `vprofile.py` (automatically
+   passing `--mode race` when `MODE = 'race'`, `--mode sp` when `MODE = 'sp'`, or `--check --targets`
+   in arena mode); read both every build.
+5. For multiplayer maps, solve spawns (`pick_spawns.py` or `pick_spawns_sym.py`), measure routes
+   and sightlines, fix, rebuild, and deliver with the plan, sections, views, and README. For SP
+   maps, audit per-skill monster HP vs. non-secret ammo/health across Easy/Normal/Hard and verify
+   all progression/monster/wiring checks are clear before moving to the visual pass.
 6. Visual pass: write `texgen_<style>.py` (borrow techniques from the examples' generators),
    replace `textures()` / `fixture_tex()` / `light_color()` in `_core.py`, and add any bounded
    decorative architecture (plinths, frames, columns, wall reliefs, overhead beams — see section
