@@ -1848,41 +1848,45 @@ def write_route(path):
     return len(routes)
 
 
-def dump(path):
+def dump_data():
     pgroups = [PRISM_META[k].get('group') if 'PRISM_META' in globals() and k < len(PRISM_META) else None
                for k in range(len(PRISMS))]
     tele_meta = {str(k): v for k, v in (TELE_META.items() if 'TELE_META' in globals() else ())}
     item_meta = {str(k): v for k, v in (ITEM_META.items() if 'ITEM_META' in globals() else ())}
     pstart = list(PLAYER_START) if ('PLAYER_START' in globals() and PLAYER_START is not None) else None
     pstart2 = list(PLAYER_START2) if ('PLAYER_START2' in globals() and PLAYER_START2 is not None) else None
+    return {'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
+            'mode': MODE if 'MODE' in globals() else 'arena',
+            'worldtype': _validated_worldtype(),
+            'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
+            'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [],
+            'spawns': spawns, 'team_spawns': team_spawns,
+            'player_start': pstart,
+            'player_start2': pstart2,
+            'coop_spawns': coop_spawns if 'coop_spawns' in globals() else [],
+            'perches': perches, 'items': items, 'item_meta': item_meta,
+            'monsters': MONSTERS if 'MONSTERS' in globals() else [],
+            'triggers': TRIGGERS if 'TRIGGERS' in globals() else [],
+            'lights': lights, 'labels': labels,
+            'teleports': teleports, 'tele_meta': tele_meta,
+            'race_routes': RACE_ROUTES if 'RACE_ROUTES' in globals() else [],
+            'liquids': liquids, 'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
+            'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
+            'prism_groups': pgroups,
+            'sloped_ceils': SLOPED_CEILS if 'SLOPED_CEILS' in globals() else [],
+            'trusses': TRUSSES if 'TRUSSES' in globals() else [],
+            'buttresses': BUTTRESSES if 'BUTTRESSES' in globals() else [],
+            'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
+            'wall_grammar': WALL_GRAMMAR,
+            'zone_grammar': ZONE_GRAMMAR,
+            'zone_floor_warnings': zone_floor_warnings(),
+            'wiring_warnings': wiring_warnings(),
+            'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}
+
+
+def dump(path):
     with open(path, 'w') as fh:
-        json.dump({'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
-                   'mode': MODE if 'MODE' in globals() else 'arena',
-                   'worldtype': _validated_worldtype(),
-                   'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
-                   'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [],
-                   'spawns': spawns, 'team_spawns': team_spawns,
-                   'player_start': pstart,
-                   'player_start2': pstart2,
-                   'coop_spawns': coop_spawns if 'coop_spawns' in globals() else [],
-                   'perches': perches, 'items': items, 'item_meta': item_meta,
-                   'monsters': MONSTERS if 'MONSTERS' in globals() else [],
-                   'triggers': TRIGGERS if 'TRIGGERS' in globals() else [],
-                   'lights': lights, 'labels': labels,
-                   'teleports': teleports, 'tele_meta': tele_meta,
-                   'race_routes': RACE_ROUTES if 'RACE_ROUTES' in globals() else [],
-                   'liquids': liquids, 'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
-                   'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
-                   'prism_groups': pgroups,
-                   'sloped_ceils': SLOPED_CEILS if 'SLOPED_CEILS' in globals() else [],
-                   'trusses': TRUSSES if 'TRUSSES' in globals() else [],
-                   'buttresses': BUTTRESSES if 'BUTTRESSES' in globals() else [],
-                   'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
-                   'wall_grammar': WALL_GRAMMAR,
-                   'zone_grammar': ZONE_GRAMMAR,
-                   'zone_floor_warnings': zone_floor_warnings(),
-                   'wiring_warnings': wiring_warnings(),
-                   'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}, fh)
+        json.dump(dump_data(), fh)
 
 
 if __name__ == '__main__':

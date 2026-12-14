@@ -33,30 +33,14 @@ for _d in (str(QMAP_DIR), str(TESTS_DIR)):
 import check  # noqa: E402
 import collide_cmp  # noqa: E402
 import itemcheck  # noqa: E402
-from test_primitives import _build_and_dump, _load_template, _parse_map_clean  # noqa: E402
-
-
-def _load_sp_template(*, sym='none', worldtype=None, mode='sp', layout_src='', items_src=''):
-    """Execute concatenated template with optional WORLDTYPE/MODE/SYM overrides."""
-    core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
-    core_src = core_src.replace("SYM = 'none'", f"SYM = '{sym}'", 1)
-    core_src = core_src.replace("MODE = 'arena'", f"MODE = '{mode}'", 1)
-    if worldtype is not None:
-        core_src = core_src.replace("WORLDTYPE = 2", f"WORLDTYPE = {worldtype!r}", 1)
-    itemh_src = (TEMPLATE_DIR / '_itemh.py').read_text(encoding='utf-8')
-    out_src = (TEMPLATE_DIR / '_out.py').read_text(encoding='utf-8')
-    ns = {'__name__': 'template_sp_test_mod'}
-    combined = '\n'.join((core_src, layout_src, itemh_src, items_src, out_src))
-    exec(compile(combined, '<template>', 'exec'), ns)
-    return ns
-
-
-def _entities_by_class(map_path):
-    """Return dict classname -> list of (brushes, keys) parsed from a .map file."""
-    out = {}
-    for brushes, cls, keys in collide_cmp.entities(pathlib.Path(map_path).read_text(encoding='utf-8'), with_keys=True):
-        out.setdefault(cls, []).append((brushes, keys))
-    return out
+from _helpers import (  # noqa: E402, F401
+    _build_and_dump,
+    _dump_template_data,
+    _entities_by_class,
+    _load_sp_template,
+    _load_template,
+    _parse_map_clean,
+)
 
 
 class TestWorldtypeAndSpawns(unittest.TestCase):
@@ -406,31 +390,30 @@ carve((0, -64, 16, 64), 0, 128, 'hall', door=True, sym=False)
 carve((16, -64, 192, 64), 0, 192, 'alcove', sym=False)
 secret_door((0, -64, 16, 64), 0, 128, angle=90, first_left=True, sym=False)
 """
-        with tempfile.TemporaryDirectory() as td:
-            ns = _load_sp_template(layout_src=layout)
-            _, _, data = _build_and_dump(ns, td)
-            self.assertEqual(check.check_mechanics(data), [])
-            # Never-occupied corner (0..16, 64..192) is NOT blocked in FIXTURE_EXCLUSIONS
-            self.assertFalse(ns['fixture_blocked']((0, 80, 16, 112), 0, 128))
-            # Leg 1 (-16..16, -64..64) and Leg 2 (-16..0, -64..192) ARE blocked
-            self.assertTrue(ns['fixture_blocked']((-16, -16, 0, 16), 0, 128))
-            self.assertTrue(ns['fixture_blocked']((-16, 96, 0, 128), 0, 128))
+        ns = _load_sp_template(layout_src=layout, bounds='auto')
+        data = _dump_template_data(ns)
+        self.assertEqual(check.check_mechanics(data), [])
+        # Never-occupied corner (0..16, 64..192) is NOT blocked in FIXTURE_EXCLUSIONS
+        self.assertFalse(ns['fixture_blocked']((0, 80, 16, 112), 0, 128))
+        # Leg 1 (-16..16, -64..64) and Leg 2 (-16..0, -64..192) ARE blocked
+        self.assertTrue(ns['fixture_blocked']((-16, -16, 0, 16), 0, 128))
+        self.assertTrue(ns['fixture_blocked']((-16, 96, 0, 128), 0, 128))
 
-            # Buried closed brush is flagged
-            bad_closed = json.loads(json.dumps(data))
-            bad_closed['movers'][0]['rect'] = [0, 64, 16, 192]
-            self.assertTrue(any('closed brush' in f for f in check.check_mechanics(bad_closed)))
+        # Buried closed brush is flagged
+        bad_closed = json.loads(json.dumps(data))
+        bad_closed['movers'][0]['rect'] = [0, 64, 16, 192]
+        self.assertTrue(any('closed brush' in f for f in check.check_mechanics(bad_closed)))
 
-            # Out-of-bounds second leg is flagged
-            bad_oob = json.loads(json.dumps(data))
-            bad_oob['movers'][0]['delta2'] = [0, 4096, 0]
-            self.assertTrue(any('leaves map bounds' in f for f in check.check_mechanics(bad_oob)))
+        # Out-of-bounds second leg is flagged
+        bad_oob = json.loads(json.dumps(data))
+        bad_oob['movers'][0]['delta2'] = [0, 4096, 0]
+        self.assertTrue(any('leaves map bounds' in f for f in check.check_mechanics(bad_oob)))
 
-            # Insufficient passage clearance is flagged
-            bad_clear = json.loads(json.dumps(data))
-            bad_clear['movers'][0]['delta'] = [-16, 16, 0]
-            bad_clear['movers'][0]['delta2'] = [0, 16, 0]
-            self.assertTrue(any('player-sized passage' in f for f in check.check_mechanics(bad_clear)))
+        # Insufficient passage clearance is flagged
+        bad_clear = json.loads(json.dumps(data))
+        bad_clear['movers'][0]['delta'] = [-16, 16, 0]
+        bad_clear['movers'][0]['delta2'] = [0, 16, 0]
+        self.assertTrue(any('player-sized passage' in f for f in check.check_mechanics(bad_clear)))
 
         # Solid-wall retraction (no carved pocket for leg 2) + mover in never-occupied corner
         layout_solid = """
@@ -441,14 +424,13 @@ carve((0, 96, 16, 160), 0, 128, 'other', sym=False)
 secret_door((0, -64, 16, 64), 0, 128, angle=90, first_left=True, sym=False)
 door((0, 96, 16, 160), 0, 128, angle=-1, sym=False)
 """
-        with tempfile.TemporaryDirectory() as td:
-            ns2 = _load_sp_template(layout_src=layout_solid)
-            _, _, data2 = _build_and_dump(ns2, td)
-            # Second door sits in never-occupied corner (0..16, 96..160): no false overlap!
-            self.assertEqual(check.check_mechanics(data2), [])
-            # Moving that door into Leg 2 (-16..0, 96..160) triggers real overlap
-            data2['movers'][1]['rect'] = [-16, 96, 0, 160]
-            self.assertTrue(any('swept mover volumes overlap' in f for f in check.check_mechanics(data2)))
+        ns2 = _load_sp_template(layout_src=layout_solid, bounds='auto')
+        data2 = _dump_template_data(ns2)
+        # Second door sits in never-occupied corner (0..16, 96..160): no false overlap!
+        self.assertEqual(check.check_mechanics(data2), [])
+        # Moving that door into Leg 2 (-16..0, 96..160) triggers real overlap
+        data2['movers'][1]['rect'] = [-16, 96, 0, 160]
+        self.assertTrue(any('swept mover volumes overlap' in f for f in check.check_mechanics(data2)))
 
     def test_all_seven_triggers_and_end_to_end_sp_wiring(self):
         layout = """
