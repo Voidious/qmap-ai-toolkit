@@ -69,10 +69,11 @@ Use a two-tier test workflow from the repository root:
   ```
 
 `tests/run_parallel.py` supports `-j N` (defaults to `min(os.cpu_count() or 1, 8)`), `-p PATTERN`,
-`-k PATTERN` (repeatable substring/glob filter matching `unittest -k`), `--durations N`, `-v`, and
-`--shuffle`. It warms the `qmap/vprofile.py` Numba cache once in the parent process before spawning
-workers and caps per-worker native/JIT threads (`OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`,
-`MKL_NUM_THREADS=1`, `NUMBA_NUM_THREADS=1`).
+`-k PATTERN` (repeatable substring/glob filter matching `unittest -k`), `-s DIR`, `-t DIR`,
+`--durations N`, `-v`, `--shuffle`, `--seed N`, and `--no-warmup`. It warms the `qmap/vprofile.py`
+Numba cache once in the parent process before spawning workers and caps per-worker native/JIT
+threads (`OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`,
+`NUMBA_NUM_THREADS=1`).
 
 A change isn't done until the full `tests/` suite passes. Check the test output for skipped
 `numba` tests whenever your change touches `qmap/vprofile.py`, `qmap/ctfprofile.py`,
