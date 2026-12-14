@@ -6803,7 +6803,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     ],
                     point_ents=base_ents,
                 )
-                probs = vprofile.profile(str(p), mode='sp', map_json=False)['_check']['sp_problems']
+                probs = vprofile.profile(str(p), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 self.assertTrue(any('one-way drop bypasses required trigger_once' in pr for pr in probs), (label, probs))
                 self.assertFalse(any('never unlocked' in pr or 'exit trigger_changelevel is unreachable' in pr for pr in probs), (label, probs))
 
@@ -6817,7 +6817,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     ],
                     point_ents=base_ents + [ret_tele_ent],
                 )
-                self.assertEqual(vprofile.profile(str(p_ret), mode='sp', map_json=False)['_check']['sp_problems'], [], label)
+                self.assertEqual(vprofile.profile(str(p_ret), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [], label)
 
             # 3) Mid-air trigger with func_plat return on a 192u drop (> drop_lo=64) -> passes cleanly!
             p_plat = pathlib.Path(tmp) / 'plat_ret.bsp'
@@ -6836,7 +6836,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=[{'classname': 'info_player_start', 'origin': '128 128 216'}],
             )
-            self.assertEqual(vprofile.profile(str(p_plat), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_plat), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 4) Full-width drop-room trigger (control) -> unavoidable, no softlock
             p_full = pathlib.Path(tmp) / 'full_noret.bsp'
@@ -6847,7 +6847,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=base_ents,
             )
-            self.assertEqual(vprofile.profile(str(p_full), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_full), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             # 5) 200u out (x=456..520): unreachable at g=800, reachable at low gravity g=200
             p_far = pathlib.Path(tmp) / 'far_ret.bsp'
@@ -6859,10 +6859,10 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=base_ents + [ret_tele_ent],
             )
-            probs_far_800 = vprofile.profile(str(p_far), mode='sp', map_json=False, gravity=800.0)['_check']['sp_problems']
+            probs_far_800 = vprofile.profile(str(p_far), mode='sp', map_json=False, gravity=800.0, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_far_800), probs_far_800)
             self.assertEqual(
-                vprofile.profile(str(p_far), mode='sp', map_json=False, gravity=200.0)['_check']['sp_problems'],
+                vprofile.profile(str(p_far), mode='sp', map_json=False, gravity=200.0, check_only=True)['_check']['sp_problems'],
                 [],
             )
 
@@ -6877,7 +6877,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=base_ents,
             )
-            probs_lava = vprofile.profile(str(p_lava), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_lava = vprofile.profile(str(p_lava), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_lava), probs_lava)
 
             #    (b) lethal trigger_hurt directly beneath trigger
@@ -6890,7 +6890,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=base_ents,
             )
-            probs_hurt = vprofile.profile(str(p_hurt), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_hurt = vprofile.profile(str(p_hurt), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_hurt), probs_hurt)
 
             #    (c) beam blocking horizontal run-off
@@ -6904,7 +6904,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=base_ents + [ret_tele_ent],
             )
-            probs_beam = vprofile.profile(str(p_beam), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_beam = vprofile.profile(str(p_beam), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_beam), probs_beam)
 
             #    (d) sealed dead pit (gate + exit on upper ledge, no way back up) -> softlock;
@@ -6927,7 +6927,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 p_dp, room=(0.0, 0.0, 0.0, 1024.0, 256.0, 576.0), world_boxes=dp_world,
                 submodels=dp_subs, point_ents=base_ents,
             )
-            probs_dp = vprofile.profile(str(p_dp), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_dp = vprofile.profile(str(p_dp), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_dp), probs_dp)
 
             p_dp_ret = pathlib.Path(tmp) / 'deadpit_ret.bsp'
@@ -6938,7 +6938,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                 ],
                 point_ents=base_ents + [{'classname': 'info_teleport_destination', 'origin': '224 128 408', 'targetname': 'ret'}],
             )
-            self.assertEqual(vprofile.profile(str(p_dp_ret), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_dp_ret), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
             #        dead-pit trigger re-fired by its own target (self targetname / relay back) -> still softlock
             for nm, t_keys, x_ents in (
                 ('self_tn', {'target': 'gate', 'targetname': 'gate'}, []),
@@ -6953,7 +6953,7 @@ class TestVprofileSpVerification(unittest.TestCase):
                     ],
                     point_ents=base_ents + x_ents,
                 )
-                probs_boot = vprofile.profile(str(p_boot), mode='sp', map_json=False)['_check']['sp_problems']
+                probs_boot = vprofile.profile(str(p_boot), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
                 self.assertTrue(any('exit trigger_changelevel is unreachable' in pr for pr in probs_boot), (nm, probs_boot))
 
             # 7) Combined with multi-key order search (_sp_order_search_bsp): return path passes cleanly,
@@ -6994,14 +6994,14 @@ class TestVprofileSpVerification(unittest.TestCase):
                 p_mk_ret, room=(0.0, 0.0, 0.0, 1280.0, 448.0, 576.0), world_boxes=mk_world,
                 submodels=mk_subs + [ret_tele_sub], point_ents=mk_ents + [ret_tele_ent],
             )
-            self.assertEqual(vprofile.profile(str(p_mk_ret), mode='sp', map_json=False)['_check']['sp_problems'], [])
+            self.assertEqual(vprofile.profile(str(p_mk_ret), mode='sp', map_json=False, check_only=True)['_check']['sp_problems'], [])
 
             p_mk_noret = pathlib.Path(tmp) / 'mk_noret.bsp'
             _write_synthetic_sp_bsp(
                 p_mk_noret, room=(0.0, 0.0, 0.0, 1280.0, 448.0, 576.0), world_boxes=mk_world,
                 submodels=mk_subs, point_ents=mk_ents,
             )
-            probs_mk_noret = vprofile.profile(str(p_mk_noret), mode='sp', map_json=False)['_check']['sp_problems']
+            probs_mk_noret = vprofile.profile(str(p_mk_noret), mode='sp', map_json=False, check_only=True)['_check']['sp_problems']
             self.assertTrue(any('one-way drop bypasses required trigger_once' in pr for pr in probs_mk_noret), probs_mk_noret)
             self.assertFalse(any('ordered progression stranding' in pr for pr in probs_mk_noret), probs_mk_noret)
 
