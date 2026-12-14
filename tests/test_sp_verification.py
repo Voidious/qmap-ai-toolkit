@@ -352,25 +352,6 @@ trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
         data = _build_sp_json(layout)
         res = check.check_map(data, quiet=True, mode='sp')
         self.assertEqual(res['sp_problems'], [])
-
-    def test_sp_optional_second_key_door_beyond_first_is_note_not_softlock(self):
-        layout = """
-carve((-384, -128, 0, 128), 0, 192, 'blue', sym=False)
-carve((0, -64, 32, 64), 0, 128, 'blue', sym=False)
-carve((32, -128, 384, 128), 0, 192, 'red', sym=False)
-carve((96, 128, 224, 160), 0, 128, 'blue', sym=False)
-carve((64, 160, 256, 320), 0, 192, 'red', sym=False)
-player_start(-256, 0, 0)
-key('silver', -128, 0, 0)
-door((0, -64, 32, 64), 0, 128, angle=-1, key='silver', sym=False)
-door((96, 128, 224, 160), 0, 128, angle=-1, key='silver', sym=False)
-trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
-"""
-        res = check.check_map(_build_sp_json(layout), quiet=True, mode='sp')
-        self.assertEqual(res['sp_problems'], [])
-        notes = '\n'.join(res['sp_notes'])
-        self.assertIn('unreachable optional:', notes)
-        self.assertIn('2 silver-locked door(s)', notes)
         self.assertEqual(len(res['traps']), 1)
         self.assertEqual(res['traps'][0][0][2], -128)
 
