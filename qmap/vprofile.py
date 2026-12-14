@@ -3969,6 +3969,9 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             rj_health_weight=DEFAULT_RJ_HEALTH_WEIGHT, map_json=None,
             mode='arena', race_max_gap=DEFAULT_RACE_MAX_GAP, route_file=None,
             gravity=None, check_only=False):
+    # check_only=True is for callers that only read res['_check'] (and cheap summary fields):
+    # overlook/sight/item-route/travel metrics are returned as None and rj_routing /
+    # high_ground_counterability are omitted, so size/targets/PNG helpers require check_only=False.
     if mode not in VALID_MODES:
         raise ValueError(f'unknown --mode {mode!r} (expected one of {VALID_MODES})')
     race_max_gap = float(race_max_gap)
