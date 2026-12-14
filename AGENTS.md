@@ -25,6 +25,9 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
     `TestDuelProfile` tests in `tests/test_duelprofile.py`,
     `TestCombatProfile` tests in `tests/test_combatprofile.py`,
     `TestVprofile*` (and the `vprofile` BSP2 test) in `tests/test_race.py`,
+    `TestVprofileSpVerification` in `tests/test_sp_verification.py`,
+    the `vprofile` hub tests in `tests/test_episode.py`,
+    `test_warm_numba_cache_succeeds_with_real_vprofile` in `tests/test_run_parallel.py`,
     `tests/test_rj_plat.py`, and traffic tests in
     `tests/test_trafficprofile.py` are skipped rather than failing. Traffic analysis also
     needs SciPy, and PNG tests require Matplotlib (the full toolkit environment).
@@ -35,16 +38,42 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
   to the build directory containing `qbsp/qbsp`, `vis/vis`, and `light/light`, plus `bash`. On
   Windows, run `build.sh` (and `numba`-dependent checks if `numba` is installed in WSL) from
   WSL/Linux.
-- **Optional playtest tools**: a QuakeWorld client (such as `ezQuake`) for visual inspection and
-  screenshots, and `mvdsv` for capturing `edicts` dumps for `qmap/itemcheck.py`.
+- **Optional playtest tools**: a QuakeWorld client (such as `ezQuake`) for multiplayer/race visual
+  inspection and screenshots, `mvdsv` for capturing `edicts` dumps for `qmap/itemcheck.py`, or a
+  vanilla Quake 1 SP engine (`Ironwail`, `QuakeSpasm`, `vkQuake`) for single-player playtesting.
 
 ## Build / test / verify
 
-Run the full regression suite from the repository root:
+Use a two-tier test workflow from the repository root:
 
-```bash
-python3 -m unittest discover -s tests -v
-```
+- **Iterate** (fast feedback on targeted test(s) while editing):
+
+  ```bash
+  python3 tests/run_parallel.py -k <name>
+  # combine with -p to avoid importing unrelated modules (e.g. focused SP checks):
+  python3 tests/run_parallel.py -p 'test_sp*.py' -k trigger_hurt
+  # or run a single test class/method directly:
+  python3 -m unittest tests.test_sp_verification.TestCheckSpVerification.test_sp_trigger_hurt_progression_killtarget_skills_and_nonlethal -v
+  ```
+
+- **Done / hand-off** (full regression suite across workers):
+
+  ```bash
+  python3 tests/run_parallel.py
+  ```
+
+- **Serial CI / fallback** (plain stdlib `unittest`):
+
+  ```bash
+  python3 -m unittest discover -s tests -v
+  ```
+
+`tests/run_parallel.py` supports `-j N` (defaults to `min(os.cpu_count() or 1, 8)`), `-p PATTERN`,
+`-k PATTERN` (repeatable substring/glob filter matching `unittest -k`), `-s DIR`, `-t DIR`,
+`--durations N`, `-v`, `--shuffle`, `--seed N`, and `--no-warmup`. It warms the `qmap/vprofile.py`
+Numba cache once in the parent process before spawning workers and caps per-worker native/JIT
+threads (`OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`,
+`NUMBA_NUM_THREADS=1`).
 
 A change isn't done until the full `tests/` suite passes. Check the test output for skipped
 `numba` tests whenever your change touches `qmap/vprofile.py`, `qmap/ctfprofile.py`,
@@ -93,6 +122,8 @@ surrounding file and keep diffs clean and scoped.
 - **CLI exit-code vs stdout conventions**:
   - `qmap/collide_cmp.py` signals results via exit codes (`0` identical, `1` collision/contents
     differ, `2` under-resolved or voxel-budget refusal).
+  - `qmap/episode.py` exits `0` when clean and `1` on hard chain/hub validation, packaging, or
+    input errors (so `build_episode.sh` stops before staging a broken mod or `.pak`).
   - `qmap/check.py` and `qmap/vprofile.py --check` print diagnostics (`PROBLEMS`, `TRAPS`,
     `BLIND POCKETS`, narrow passages) to stdout and exit `0` so `template/build.sh` (which runs
     with `set -e`) completes both checks in one run. Don't silently change these exit-code
@@ -148,26 +179,27 @@ surrounding file and keep diffs clean and scoped.
 
 | File | Responsibility |
 | --- | --- |
-| `_core.py` | Per-map settings (`NAME`, `TITLE`, `MODE`, `RACE_ROUTE_FORMAT`, `SYM`, `WALL_GRAMMAR`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `diag_ramp`, `prism`, `chamfer`, `diag_wall`, `sloped_ceil`, `gable_ceil`, `barrel_vault`, `arch_door`, `truss`, `buttress`, `curved_wall`, `rotunda`, `cylinder`, `teleporter`, `tele_gate`, `tele_recess`, `reset_zone`, `race_route`, `plat`, `door`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), lamp-aware ceiling helpers, and texture mapping. |
+| `_core.py` | Per-map settings (`NAME`, `WAD`, `TITLE`, `MODE`, `WORLDTYPE`, `RACE_ROUTE_FORMAT`, `SYM`, `WALL_GRAMMAR`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `diag_ramp`, `prism`, `chamfer`, `diag_wall`, `sloped_ceil`, `gable_ceil`, `barrel_vault`, `arch_door`, `truss`, `buttress`, `curved_wall`, `rotunda`, `cylinder`, `teleporter`, `tele_gate`, `tele_recess`, `reset_zone`, `race_route`, `plat`, `door`, `button`, `secret_door`, `episode_gate`, `boss_gate`, `player_start`, `player_start2`, `coop_spawn`, `monster`, `key`, `sigil`, `trigger_once`, `trigger_multiple`, `trigger_relay`, `trigger_counter`, `trigger_secret`, `trigger_hurt`, `trigger_changelevel`, `trigger_setskill`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), lamp-aware ceiling helpers, and texture mapping. |
 | `_layout.py` | Demo room layout exercising axial and non-box primitives across all symmetry modes (replaced per map). |
 | `_itemh.py`, `_items.py` | Pickup placement helper and item list. |
-| `_out.py` | `.map` + `.json` (+ opt-in KTX `.route`) writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`, `fortress`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers and aligned non-solid slipgate fixtures, KTX `race_route_start`/`race_route_marker` chains, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
+| `_out.py` | `.map` + `.json` (+ opt-in KTX `.route`) writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`, `fortress`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers (including `func_door_secret`, `func_episodegate`, `func_bossgate`) and aligned non-solid slipgate fixtures, SP/episode entities (`worldtype`, explicit `info_player_start`, `info_player_start2`, `info_player_coop`, Quake 1 monsters, keys & sigils with `z + 32` origin, brush & point triggers incl. `trigger_setskill`, target/targetname wiring warnings), KTX `race_route_start`/`race_route_marker` chains, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
 | `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks. |
-| `build.sh` | Concatenates `_core.._out` -> `gen_map.py` -> `qbsp` (`BSP2=1` for `-bsp2`) -> `vis` -> `light` -> `check.py` -> `vprofile.py` (`--mode race` when `MODE=race`, else `--check --targets`; plus optional `TEXCHECK=1` `texcheck.py` lint). |
-| `plan.py`, `views.py` | Top-down multi-level floor plan (with race route overlay) and software-rendered preview sheet with ezQuake brightness, dynamic-range, and floor-shadow diagnostics. |
+| `build.sh` | Concatenates `_core.._out` -> `gen_map.py` -> `qbsp` (`BSP2=1` for `-bsp2`) -> `vis` -> `light` -> `check.py` -> `vprofile.py` (`--mode race` when `MODE=race`, `--mode sp` when `MODE=sp`, else `--check --targets`; plus optional `TEXCHECK=1` `texcheck.py` lint). |
+| `plan.py`, `views.py` | Top-down multi-level floor plan (with race route & SP overlays/legend) and software-rendered preview sheet with ezQuake brightness, dynamic-range, and floor-shadow diagnostics. |
 
 ### `qmap/` -- shared verification, analytics, rendering & texture tools
 
 | Module | Responsibility |
 | --- | --- |
-| `check.py` | Grid-level checks on generator JSON: reachability (32-wide hull-footprint steps, water swim-out edges, lava/slime exclusion), submerged spawns & misnamed liquid texture warnings, one-way traps, blind pockets, floating structural solids, spawn sightlines, item margins and prism footprint clearance, perches, stair feet & blocked stairs, `diag_ramp` head/foot continuity, 16-unit slots, prism separation (`--min-prism-sep`), conservative runtime-mechanics, `tele_recess` enclosure / `tele_gate` backing-wall & teleporter exit runway/ledge-drop diagnostics, `ZONE_FLOOR` warning echoes, and `--mode race` (directed start->finish route checks, `--race-max-gap` clear-pit momentum gaps, relaxed one-way traps, exclusive reset-teleporter & first-trigger clearance checks, and QuakeWorld `±4096` network-coord notices). |
-| `vprofile.py` | Compiled BSP29/BSP2/BSP2rmq player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets, item hull-1/hull-0 solid clearance, slab drop-through & floor support, unreachable items, plus companion-JSON push-pad landing, blocked-stair & `diag_ramp` continuity checks), `--mode race` (in-BSP `race_route_start`/`.route`/JSON route & reset-teleporter validation, `--race-max-gap`), `func_plat` lift-climb & water swim-out modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
+| `check.py` | Grid-level checks on generator JSON: reachability (32-wide hull-footprint steps, water swim-out edges, lava/slime exclusion), submerged spawns & misnamed liquid texture warnings, one-way traps, blind pockets (with secret-alcove exemptions), floating structural solids, spawn sightlines, item margins and prism footprint clearance, perches, stair feet & blocked stairs, `diag_ramp` head/foot continuity, 16-unit slots, prism separation (`--min-prism-sep`), conservative runtime-mechanics, `tele_recess` enclosure / `tele_gate` backing-wall & teleporter exit runway/ledge-drop diagnostics, `ZONE_FLOOR` & wiring warning echoes, hull-1/hull-2 monster clearance, `--mode race` (directed start->finish route checks, `--race-max-gap` clear-pit momentum gaps, relaxed one-way traps, exclusive reset-teleporter & first-trigger clearance checks, and QuakeWorld `±4096` network-coord notices), and `--mode sp [--gravity 800]` (directed `player_start`->`trigger_changelevel` progression, gravity-scaled SP jump height/ceiling-clipped arcs/gap reach/vertical touch bounds, elevated / low-gravity / water-drop SP spawn & teleporter destination drop resolution with fall-height awareness, lethal vs. non-lethal `trigger_hurt` hazard modeling with `killtarget` & skill flags, lock-and-key / target-targetname / `trigger_counter` / per-skill / pre-key-drop softlock validation (including horizontal run-off drop trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation), bounded event-order / state search for multi-key wrong-order & one-key-per-color pickup stranding and irreversible one-way bridge return-trip stranding (with unified `320 u/s` delay + door-motion timing across delayed/gated bridges, below-floor rising lifts, slow-retracting bridges & `func_door` ferries, plus best-effort `avoidable bridge removal` notes), relaxed one-way drops with dead-pit traps, and secret-alcove blind-pocket exemptions). |
+| `vprofile.py` | Compiled BSP29/BSP2/BSP2rmq player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets with secret-alcove exemptions, item hull-1/hull-0 solid clearance, hull-1 `32x32x56` & hull-2 `64x64x88` monster clearance via `m['h'][2]` clipnodes, slab drop-through & floor support, unreachable items, plus companion-JSON push-pad landing, blocked-stair & `diag_ramp` continuity checks), `--mode race` (in-BSP `race_route_start`/`.route`/JSON route & reset-teleporter validation, `--race-max-gap`), `--mode sp [--gravity 800]` (directed `info_player_start`->`trigger_changelevel` progression, gravity-scaled SP jump height/ceiling-clipped arcs/gap reach/vertical touch bounds, elevated / low-gravity / water-drop SP spawn & `info_teleport_destination` drop resolution with fall-height awareness, lethal vs. non-lethal `trigger_hurt` hazard modeling with `killtarget` & skill flags, lock-and-key / target-targetname / `trigger_counter` / targeted `func_plat` / skill-flag / pre-key-drop softlock validation (including horizontal run-off drop trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation), bounded event-order / state search for multi-key wrong-order & one-key-per-color pickup stranding and irreversible one-way bridge return-trip stranding (with unified `320 u/s` delay + door-motion timing across delayed/gated bridges, below-floor rising lifts, slow-retracting bridges & `func_door` ferries, plus best-effort `avoidable bridge removal` notes), and standalone BSP wiring lint), `func_plat` lift-climb & water swim-out modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
 | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag routes, LOS-separated midfield lanes, single-vantage choke detection, flag exits/sightlines, and two-panel PNG plots (`numba` required). |
 | `duelprofile.py`, `DUELPROFILE.md` | Compiled BSP29 duel spawn vulnerability (`1,000u` sound/LOS, `RA`/`MH` interception & time-to-LOS), per-spawn walk recovery & weapon-race margin, and `YA ↔ MH` comeback loop vs. `RA`'s dominant overlook, calibrated to 5 duel classics + `dm4` negative control in `gallery/profiles/duel_refs.json` (`numba` required). |
 | `combatprofile.py`, `COMBATPROFILE.md` | Compiled BSP29 3D exposure, overlook asymmetry (kill boxes & oppressive perches), and disengage / time-to-cover analyzer calibrated against 15 classic QW maps, with floor-sliced PNG heatmaps and `--diff` mode (`numba` required). |
 | `trafficprofile.py`, `TRAFFICPROFILE.md` | Directed demand-weighted shortest-path betweenness, predicted dead wings and overloaded-choke candidates, floor-sliced PNGs and build diffs; human-demo correlation evidence in `gallery/traffic/`. |
-| `collide_cmp.py` | Dual-hull (`solid` player hull + hull-0 `proj`/`sky`/`water`/`slime`/`lava`) static-world voxel comparator auditing visual-pass collision diffs (proving zero change on texture-only builds or verifying only declared decorative edits); separately inventories excluded runtime movers/teleport wiring. |
+| `collide_cmp.py` | Dual-hull (`solid` player hull + hull-0 `proj`/`sky`/`water`/`slime`/`lava`) static-world voxel comparator auditing visual-pass collision diffs (proving zero change on texture-only builds or verifying only declared decorative edits); separately inventories excluded runtime movers, triggers, monsters, keys, and teleport/path wiring. |
 | `texcheck.py`, `TEXCHECK.md` | Source (`.map`) and compiled BSP29/BSP2/BSP2rmq texture alignment and visual hazards: courses, seams, portals, WADs, illusionary contents, sky overlaps, and dark standable floors; opt-in `TEXCHECK=1` build integration. |
+| `episode.py` | Multi-map Quake 1 SP episode scaffolding (`init` with `episode.json` & `build_episode.sh`), `trigger_changelevel` chain & `start.bsp` hub validation (`check` on JSON/BSP29/BSP2/MAP, incl. `info_player_start2`, `trigger_setskill`, `func_episodegate`, `func_bossgate`, `item_sigil`, and pistol-start notes), and `-game <mod>/maps/` or Quake 1 `PACK` (`pak0.pak`) packaging (`package`, `inspect-pak`). |
 | `pick_spawns.py`, `pick_spawns_sym.py` | Spawn solvers finding mutually invisible dry-floor spots: maximum set (`--mode max`, asymmetric or `rotate`/`mirror`) or duel-scored 5–7 spawn sets (`--mode duel`) balancing fast weapon/armor recovery, zone/height spread, and soft RA/MH pressure. |
 | `routes.py`, `flagtime.py` | 8-way Dijkstra walking routes and timings on `check.py`'s floor graph. |
 | `sightlines.py` | Longest straight eye-level sightlines per floor level along X and Y. |
@@ -226,7 +258,8 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   docstring coverage), `gallery/profiles/large_refs.json` invariants, and `numba`-gated
   `vprofile.py` checks (synthetic clipnode passage width, real-hull blind pockets, water swim-out
   edges, push-pad landing, blocked-stair & `diag_ramp` continuity checks, compiled-BSP item
-  hull-1/hull-0 clearance, slab drop-through & corner-origin accuracy, `--targets --ref duel|large`).
+  hull-1/hull-0 clearance, slab drop-through & corner-origin accuracy, batch overlook kernel &
+  `check_only` parity, `--targets --ref duel|large`).
 - `tests/test_combatprofile.py` -- `gallery/profiles/combat_refs.json` schema, classic-only
   invariant, and `REFERENCE_*` min..max parity, plus `numba`-gated `combatprofile.py` checks
   (shared `vprofile.build_floor_graph()` parity + teleporters/push pads, exact hull-0 raycasting +
@@ -252,9 +285,19 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   player-hull CLI scenarios, ROI merging/overlap masking against brute force, `.map` parser
   comment/brushDef/quoting hardening).
 - `tests/test_race.py` -- `template/` race primitives (`race_route` quote/newline validation & sanitization, `reset_zone`, `RACE_ROUTE_FORMAT` `'bsp'|'route'|'both'` & stale `.route` warning, in-BSP `race_route_start`/`race_route_marker` emission without `race_route_start_pitch`), `check.py --mode race` (clustered spawns, clear-pit `--race-max-gap` momentum gaps, directed start->checkpoint->finish reachability, zero-cost teleporter hops, exclusive teleporter exits, lava/slime & elevated resets, first-trigger precedence on gap jumps/drops/overhanging portals/curtain resets/ceiling triggers, relaxed one-way drops vs. unprotected pit traps, blind-pocket POI exclusion, QuakeWorld `±4096` network-coord warning), synthetic BSP29 / BSP2 / BSP2rmq parsing in `vprofile.py`, `render.py`, and `texcheck.py`, and `numba`-gated `vprofile.py --check --mode race` tests (BSP entity & `.route` file loading, directed traps, momentum gaps, exclusive exits & first-trigger precedence across gap jumps/drops/`--rj` arcs, single/multi-brush overhanging portals, and blind-pocket POIs).
+- `tests/test_sp_primitives.py` -- `template/` Quake 1 single-player entities and generator primitives (`WORLDTYPE` 0/1/2, explicit `player_start()` & `coop_spawn()`, `monster()` hull-1/hull-2 catalog + `ambush` + zombie `crucified` guard + skill spawnflags `256`/`512`/`1024`/`2048` & `skills=`, `key()` & `item()` `item_key1`/`item_key2`/`item_sigil` `z + 32` origins + 6-tuple `itemcheck.py` compatibility + `ITEM_META`, locked `door()` flags `16`/`8` + generic wiring/flags, standalone `button()`, `plat()`/`teleporter()` targetname wiring, `secret_door()` two-stage deltas & mirror symmetry, 7 trigger primitives `trigger_once`/`trigger_multiple`/`trigger_relay`/`trigger_counter`/`trigger_secret`/`trigger_hurt`/`trigger_changelevel`, `plan.py` SP rendering, and `wiring_warnings()`).
+- `tests/test_sp_verification.py` -- `check.py --mode sp`, `numba`-gated `vprofile.py --check --mode sp` (synthetic BSP29 with real hull-2 `64x64x88` clipnodes), and `collide_cmp.py` expanded SP runtime inventory: directed start->`trigger_changelevel` progression, intentional one-way drops vs. dead pits, elevated / low-gravity / water-drop SP spawn & `info_teleport_destination` drops (`--gravity`, `e1m8` default `100`, gravity-scaled jump height / ceiling-clipped arcs / gap reach), lethal vs. non-lethal `trigger_hurt` hazards (`killtarget`, skill flags, `±2u` vertical touch margin), lock-and-key / targeted door / targeted `func_plat` / `trigger_counter` / per-skill / pre-key-drop softlocks (including horizontal run-off drop trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation), bounded event-order / state search for multi-key wrong-order & one-key-per-color pickup stranding and one-way bridge return-trip stranding (`killtarget` and `wait < 0` `target`, unified `320 u/s` delay + door-motion timing for delayed/gated bridges, below-floor rising lifts, slow-retracting bridges & `func_door` ferries, plus best-effort `avoidable bridge removal` notes), hull-1/hull-2 monster clearance + liquids + crucified skip + same-skill overlaps (permitting disjoint-skill item/monster swaps), secret-alcove blind-pocket exemptions (`trigger_secret` & `func_door_secret`), standalone BSP wiring lint, and `_helpers` JSON parity / `bounds='auto'` fallback.
+- `tests/test_episode.py` -- hub & episode primitives (`player_start2`, `sigil`, `trigger_setskill`, `episode_gate`, `boss_gate`, optional `WAD` override), `check.py --mode sp` & `numba`-gated `vprofile.py --check --mode sp` hub checks, `episode.py init` scaffolding, `episode.py check` chain/hub/sigil/pistol-start validation across JSON and synthetic BSP29/BSP2/BSP2rmq, and `episode.py package` (`-game <mod>/maps/` and Quake 1 `PACK` `pak0.pak` round-trip & path guards).
 - `tests/test_version.py` -- `VERSION` SemVer format, `CHANGES.md` heading alignment, absence of
   hardcoded version numbers or `qmap-toolkit` in doc titles and `template/` banners, and
   `README.md` local link/anchor validation.
+- `tests/run_parallel.py` & `tests/test_run_parallel.py` -- stdlib-only method-level parallel
+  `unittest` runner (`spawn` workers, grouping classes with custom `setUpClass`/`tearDownClass` or
+  modules with `setUpModule`/`tearDownModule`, Numba cache warmup, and per-worker thread caps) and
+  its self-contained sharding, merge, traceback, exit-code, and CLI regression tests.
+- `tests/_helpers.py` -- shared lightweight template loader/builder helpers (cached compiled
+  template code objects, in-memory JSON builder with optional tight grid bounds, and
+  `collide_cmp`-only `.map` helpers decoupled from `texcheck`/`render`/`PIL`).
 
 Keep all tests self-contained: no `ericw-tools`/`qbsp` binaries, no external `.bsp` or `.mvd`
 files, and no network access. Build synthetic grids (`MiniGrid`), synthetic `.map` inputs, or

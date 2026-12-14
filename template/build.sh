@@ -20,6 +20,9 @@ grep -hiE "warn|error" qbsp.log vis.log light.log | grep -v "texture skip" | gre
 if [ "$MODE" = "race" ]; then
     python3 $QMAP/check.py $N.json --mode race
     [ "${VPROFILE:-1}" = "0" ] || python3 $QMAP/vprofile.py $N.bsp --check --mode race
+elif [ "$MODE" = "sp" ]; then
+    python3 $QMAP/check.py $N.json --mode sp
+    [ "${VPROFILE:-1}" = "0" ] || python3 $QMAP/vprofile.py $N.bsp --check --mode sp
 else
     python3 $QMAP/check.py $N.json
     # v3: player-hull check (connectivity and traps on the real collision) + how vertical is it, each

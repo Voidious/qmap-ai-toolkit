@@ -1057,7 +1057,7 @@ class TestVprofileRaceMode(unittest.TestCase):
             for fmt in ('bsp29', 'bsp2'):
                 p = pathlib.Path(td) / f'race_{fmt}.bsp'
                 _write_synthetic_bsp(p, bsp_format=fmt, **spec)
-                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
                 self.assertEqual(res['bsp_format'], fmt)
                 chk = res['_check']
                 self.assertEqual(chk['mode'], 'race')
@@ -1076,7 +1076,7 @@ class TestVprofileRaceMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td) / 'race_notrap.bsp'
             _write_synthetic_bsp(p, bsp_format='bsp29', **spec)
-            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
             chk = res['_check']
             self.assertEqual(chk['race_problems'], [])
             self.assertEqual(len(chk['trapped']), 1)
@@ -1091,7 +1091,7 @@ class TestVprofileRaceMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td) / 'race_broken.bsp'
             _write_synthetic_bsp(p, bsp_format='bsp29', **spec)
-            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
             chk = res['_check']
             self.assertTrue(any('cp1->finish' in m for m in chk['race_problems']))
             self.assertTrue(any('missing destination' in m for m in chk['race_teleporter_issues']))
@@ -1101,9 +1101,9 @@ class TestVprofileRaceMode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td) / 'race_rj.bsp'
             _write_synthetic_bsp(p, bsp_format='bsp29', **spec)
-            res_no_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=False)
+            res_no_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=False, check_only=True)
             self.assertEqual(res_no_rj['_check']['race_routes'][0]['segments'][1]['via'], 'unreached')
-            res_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=True)
+            res_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=True, check_only=True)
             self.assertEqual(res_rj['_check']['race_routes'][0]['segments'][1]['via'], 'rj')
             self.assertEqual(res_rj['_check']['race_problems'], [])
 
@@ -1130,13 +1130,13 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='1024 128 24', targetname='fin'),
                 ],
             )
-            res_no_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=False)
+            res_no_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=False, check_only=True)
             self.assertEqual(res_no_rj['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
             self.assertTrue(
                 any('source trigger is unreachable' in m for m in res_no_rj['_check']['race_teleporter_issues'])
             )
 
-            res_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=True)
+            res_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=True, check_only=True)
             chk_rj = res_rj['_check']
             self.assertEqual(chk_rj['race_routes'][0]['segments'][0]['via'], 'rj')
             self.assertEqual(chk_rj['race_problems'], [])
@@ -1161,7 +1161,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                 'race_route_add_end\n',
                 encoding='utf-8',
             )
-            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
             chk = res['_check']
             self.assertEqual(len(chk['race_routes']), 1)
             self.assertEqual(chk['race_routes'][0]['name'], 'External KTX')
@@ -1200,12 +1200,12 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='1216 128 88', targetname='fin'),
                 ],
             )
-            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
             chk = res['_check']
             self.assertEqual(chk['race_routes'][0]['segments'][0]['via'], 'unreached')
             self.assertTrue(any('start->finish' in m for m in chk['race_problems']))
             # Even with --rj, touching the reset zone teleports you before you can RJ out
-            res_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=True)
+            res_rj = vprofile.profile(str(p), mode='race', race_max_gap=256.0, rj=True, check_only=True)
             self.assertEqual(res_rj['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
 
     def test_reset_zone_over_lava_and_elevated_over_dry_pit_in_vprofile(self):
@@ -1218,7 +1218,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                 lava_boxes=[(384.0, 0.0, 0.0, 576.0, 256.0, 32.0)],
                 **spec,
             )
-            res_lava = vprofile.profile(str(p_lava), mode='race', race_max_gap=256.0)
+            res_lava = vprofile.profile(str(p_lava), mode='race', race_max_gap=256.0, check_only=True)
             chk_lava = res_lava['_check']
             self.assertEqual(chk_lava['race_problems'], [])
             self.assertEqual(chk_lava['race_teleporter_issues'], [])
@@ -1234,7 +1234,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                 race_flags=1,
             )]
             _write_synthetic_bsp(p_elev, bsp_format='bsp29', **spec_elev)
-            res_elev = vprofile.profile(str(p_elev), mode='race', race_max_gap=256.0)
+            res_elev = vprofile.profile(str(p_elev), mode='race', race_max_gap=256.0, check_only=True)
             chk_elev = res_elev['_check']
             self.assertEqual(chk_elev['race_problems'], [])
             self.assertEqual(chk_elev['race_teleporter_issues'], [])
@@ -1262,7 +1262,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='832 128 200', targetname='fin'),
                 ],
             )
-            res_high = vprofile.profile(str(p_high), mode='race', race_max_gap=256.0)
+            res_high = vprofile.profile(str(p_high), mode='race', race_max_gap=256.0, check_only=True)
             chk_high = res_high['_check']
             self.assertEqual(chk_high['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
             self.assertEqual(chk_high['race_problems'], [])
@@ -1280,7 +1280,7 @@ class TestVprofileRaceMode(unittest.TestCase):
             # Remove embedded route so finish room behind wall is not seeded by route nodes
             spec_sealed['extra_ents'] = []
             _write_synthetic_bsp(p_sealed, bsp_format='bsp29', **spec_sealed)
-            res_sealed = vprofile.profile(str(p_sealed), mode='race', race_max_gap=256.0)
+            res_sealed = vprofile.profile(str(p_sealed), mode='race', race_max_gap=256.0, check_only=True)
             self.assertTrue(
                 any('source trigger is unreachable' in m for m in res_sealed['_check']['race_teleporter_issues'])
             )
@@ -1307,7 +1307,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='832 128 88', targetname='fin'),
                 ],
             )
-            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0)
+            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0, check_only=True)
             self.assertEqual(res_ok['_check']['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
             self.assertEqual(res_ok['_check']['race_problems'], [])
             self.assertEqual(res_ok['_check']['trapped'], [])
@@ -1333,7 +1333,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                         dict(classname='race_route_marker', origin=f'{384 + pit_w + 192} 128 88', targetname='fin'),
                     ],
                 )
-                res_far = vprofile.profile(str(p_far), mode='race', race_max_gap=256.0)
+                res_far = vprofile.profile(str(p_far), mode='race', race_max_gap=256.0, check_only=True)
                 self.assertEqual(
                     res_far['_check']['race_routes'][0]['segments'][0]['via'],
                     'unreached',
@@ -1362,10 +1362,10 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='768 128 88', targetname='fin'),
                 ],
             )
-            res_mid = vprofile.profile(str(p_mid), mode='race', race_max_gap=256.0)
+            res_mid = vprofile.profile(str(p_mid), mode='race', race_max_gap=256.0, check_only=True)
             self.assertEqual(res_mid['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
             # --rj must also refuse rocket jumps flying through the floor-to-ceiling reset trigger
-            res_mid_rj = vprofile.profile(str(p_mid), mode='race', race_max_gap=256.0, rj=True)
+            res_mid_rj = vprofile.profile(str(p_mid), mode='race', race_max_gap=256.0, rj=True, check_only=True)
             self.assertEqual(res_mid_rj['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
             self.assertTrue(any('start->finish' in m for m in res_mid_rj['_check']['race_problems']))
 
@@ -1389,7 +1389,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='768 128 88', targetname='fin'),
                 ],
             )
-            res_tall = vprofile.profile(str(p_tall), mode='race', race_max_gap=256.0)
+            res_tall = vprofile.profile(str(p_tall), mode='race', race_max_gap=256.0, check_only=True)
             self.assertEqual(res_tall['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
 
     def test_slightly_raised_reset_trigger_over_128u_pit_is_jumpable_in_vprofile(self):
@@ -1414,7 +1414,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='704 128 88', targetname='fin'),
                 ],
             )
-            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0)
+            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0, check_only=True)
             chk_ok = res_ok['_check']
             self.assertEqual(chk_ok['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
             self.assertEqual(chk_ok['race_problems'], [])
@@ -1440,7 +1440,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='704 128 88', targetname='fin'),
                 ],
             )
-            res_hi = vprofile.profile(str(p_hi), mode='race', race_max_gap=256.0)
+            res_hi = vprofile.profile(str(p_hi), mode='race', race_max_gap=256.0, check_only=True)
             self.assertEqual(res_hi['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
 
             # Negative control: 16u lip under a 72u ceiling (z=136 -> headroom 72u above deck 64) blocks clearing it
@@ -1463,7 +1463,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='704 128 88', targetname='fin'),
                 ],
             )
-            res_lc = vprofile.profile(str(p_lowceil), mode='race', race_max_gap=256.0)
+            res_lc = vprofile.profile(str(p_lowceil), mode='race', race_max_gap=256.0, check_only=True)
             self.assertEqual(res_lc['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
 
     def test_gap_jump_can_land_directly_in_portal_teleporter(self):
@@ -1499,7 +1499,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='1152 128 88', targetname='fin'),
                 ],
             )
-            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
             chk = res['_check']
             self.assertEqual(chk['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
             self.assertEqual(chk['race_problems'], [])
@@ -1537,7 +1537,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                         dict(classname='race_route_marker', origin='1152 128 88', targetname='fin'),
                     ],
                 )
-                res_ov = vprofile.profile(str(p_ov), mode='race', race_max_gap=256.0)
+                res_ov = vprofile.profile(str(p_ov), mode='race', race_max_gap=256.0, check_only=True)
                 chk_ov = res_ov['_check']
                 # A 64u overhang reduces the 192u pit's open gap to 128u, within vprofile's
                 # normal walk-jump ('gap') reach; 16u/32u overhangs still require a momentum gap.
@@ -1593,7 +1593,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                         dict(classname='race_route_marker', origin='1152 128 88', targetname='fin'),
                     ],
                 )
-                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
                 self.assertEqual(
                     res['_check']['race_routes'][0]['segments'][0]['via'],
                     'unreached',
@@ -1634,7 +1634,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='1088 128 88', targetname='fin'),
                 ],
             )
-            res_blk = vprofile.profile(str(p_blk), mode='race', race_max_gap=256.0, rj=True)
+            res_blk = vprofile.profile(str(p_blk), mode='race', race_max_gap=256.0, rj=True, check_only=True)
             self.assertEqual(res_blk['_check']['race_routes'][0]['segments'][0]['via'], 'unreached')
 
             # Positive control: low pit reset (z=0..48) leaves the RJ arc into the high portal clear
@@ -1667,7 +1667,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='1088 128 88', targetname='fin'),
                 ],
             )
-            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0, rj=True)
+            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0, rj=True, check_only=True)
             chk_ok = res_ok['_check']
             self.assertEqual(chk_ok['race_routes'][0]['segments'][0]['via'], 'rj')
             self.assertEqual(chk_ok['race_problems'], [])
@@ -1709,7 +1709,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                         dict(classname='race_route_marker', origin='768 128 88', targetname='fin'),
                     ],
                 )
-                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
                 chk = res['_check']
                 self.assertEqual(
                     chk['race_routes'][0]['segments'][0]['via'],
@@ -1740,7 +1740,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='704 128 88', targetname='fin'),
                 ],
             )
-            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
             chk = res['_check']
             self.assertEqual(chk['race_routes'][0]['segments'][0]['via'], 'walk')
             self.assertEqual(chk['race_problems'], [])
@@ -1785,7 +1785,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                         dict(classname='race_route_marker', origin='1088 128 216', targetname='fin'),
                     ],
                 )
-                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
                 self.assertEqual(
                     res['_check']['race_routes'][0]['segments'][0]['via'],
                     'unreached',
@@ -1813,7 +1813,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='1088 128 216', targetname='fin'),
                 ],
             )
-            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0)
+            res_ok = vprofile.profile(str(p_ok), mode='race', race_max_gap=256.0, check_only=True)
             chk_ok = res_ok['_check']
             self.assertEqual(chk_ok['race_routes'][0]['segments'][0]['via'], 'walk')
             self.assertEqual(chk_ok['race_problems'], [])
@@ -1855,7 +1855,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='1152 128 152', targetname='fin'),
                 ],
             )
-            res_ov = vprofile.profile(str(p_ov), mode='race', race_max_gap=256.0)
+            res_ov = vprofile.profile(str(p_ov), mode='race', race_max_gap=256.0, check_only=True)
             chk_ov = res_ov['_check']
             self.assertEqual(chk_ov['race_routes'][0]['segments'][0]['via'], 'momentum-gap')
             self.assertEqual(chk_ov['trapped'], [])
@@ -1897,7 +1897,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                         dict(classname='race_route_marker', origin='1152 128 152', targetname='fin'),
                     ],
                 )
-                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+                res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
                 via = res['_check']['race_routes'][0]['segments'][0]['via']
                 if blocked:
                     self.assertEqual(via, 'unreached', label)
@@ -1943,7 +1943,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='1152 128 88', targetname='fin'),
                 ],
             )
-            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0)
+            res = vprofile.profile(str(p), mode='race', race_max_gap=256.0, check_only=True)
             chk = res['_check']
             self.assertIn(chk['race_routes'][0]['segments'][0]['via'], ('walk', 'momentum-gap'))
             self.assertEqual(chk['race_problems'], [])
@@ -1986,7 +1986,7 @@ class TestVprofileRaceMode(unittest.TestCase):
                     dict(classname='race_route_marker', origin='1088 128 88', targetname='fin'),
                 ],
             )
-            res_rj = vprofile.profile(str(p_rj), mode='race', race_max_gap=256.0, rj=True)
+            res_rj = vprofile.profile(str(p_rj), mode='race', race_max_gap=256.0, rj=True, check_only=True)
             chk_rj = res_rj['_check']
             self.assertEqual(chk_rj['race_routes'][0]['segments'][0]['via'], 'rj')
             self.assertEqual(chk_rj['race_problems'], [])
