@@ -99,8 +99,10 @@ def _load_template(sym='none', layout_src=None, items_src=None, *,
 
     Compiled code objects for _core.py, _itemh.py, and _out.py are cached per process.
     Pass bounds=(xmin, xmax, ymin, ymax) or bounds='auto' to use a tighter grid than the
-    default 3072x3072 (-1536..1536) extent; bounds='auto' falls back to the full grid if a
-    layout computes coordinates outside the inferred bucket.
+    default 3072x3072 (-1536..1536) extent; bounds='auto' falls back to the full grid on
+    AssertionError (covering cells()/carve() outside the inferred bucket), but does not
+    catch entities placed at computed coordinates outside the bucket while carves stay
+    inside — pass explicit bounds or bounds=None for such layouts.
     """
     layout_code = (
         _static_code('_layout.py') if layout_src is None
