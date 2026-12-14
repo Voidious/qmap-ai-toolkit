@@ -5868,9 +5868,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, mode='arena',
                                 hit_by_touch = True
                                 runoff_u_d = {u_ for u_, _v in rpairs_d}
                                 direct_d = f_hits - runoff_u_d
-                                cands.extend(sorted(direct_d))
-                                cands.extend(sorted({v_ for _u, v_ in rpairs_d}))
-                                board_s = f_hits
+                                # Run-off activations leave the player on the landing floor, not the ledge.
+                                land_d = sorted(direct_d) + sorted({v_ for _u, v_ in rpairs_d})
+                                cands.extend(land_d)
+                                board_s = land_d
                         elif thealth_ > 0:
                             tx_, ty_, tz_ = 0.5 * (trr_[0] + trr_[2]), 0.5 * (trr_[1] + trr_[3]), 0.5 * (tz0_ + tz1_)
                             cands.extend(_los_nodes(r_fwd, tx_, ty_, tz_, closed_raw=st['closed_raw']))

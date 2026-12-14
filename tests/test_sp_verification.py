@@ -3107,6 +3107,27 @@ trigger_once((96, -128, 160, 128), 0, 96, target='gate')
         self.assertTrue(any('one-way drop bypasses required trigger_once' in p for p in probs_mk_noret), probs_mk_noret)
         self.assertFalse(any('ordered progression stranding' in p for p in probs_mk_noret), probs_mk_noret)
 
+        # 7) Order-search door timing seeds from the run-off landing, not the upper-ledge launch node:
+        #    mid-air trigger raises the only lift to the exit deck (delay=1.2s) back on the upper ledge;
+        #    after landing below, the player cannot get back to the lift in time -> same return-trip
+        #    stranding as a floor trigger at the same XY on the lower floor.
+        lift_deck = """
+carve((-896, -128, -512, 128), 448, 640, 'red', sym=False)
+carve((-512, -64, -384, 64), 192, 640, 'blue', sym=False)
+carve((-384, -128, 0, 128), 192, 640, 'blue', sym=False)
+carve((0, -128, 896, 128), -192, 640, 'blue', sym=False)
+player_start(-320, 0, 192)
+trigger_changelevel((-800, -64, -720, 64), 448, 548, next_map='e1m2')
+door((-512, -64, -384, 64), -56, 200, angle=-1, lip=8, wait=-1, speed=100, targetname='lf', sym=False)
+teleporter((832, -64, 896, 64), -192, -260, 0, 192, 180, sym=False)
+"""
+        for nm, z0, z1 in (('floor', -192, -96), ('midair', -64, 32)):
+            probs_ld = check.check_map(
+                _build_sp_json(lift_deck + f"trigger_once((128, -128, 192, 128), {z0}, {z1}, target='lf', delay=1.2)\n"),
+                quiet=True, mode='sp',
+            )['sp_problems']
+            self.assertTrue(any('return-trip stranding' in p for p in probs_ld), (nm, probs_ld))
+
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
 class TestVprofileSpVerification(unittest.TestCase):
