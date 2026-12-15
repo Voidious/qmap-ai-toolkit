@@ -284,7 +284,8 @@ door((384, -64, 512, -48), -16, 112,
 
     def test_vertical_door_clearance_handles_both_travel_directions(self):
         for angle in (-1, -2):
-            for height in (48, 128):
+            for height in (48, 64, 128):
+                # Default lip=8: height=64 retracts by exact 56u (solid in qbsp hull 1) -> flagged.
                 with self.subTest(angle=angle, height=height), tempfile.TemporaryDirectory() as temporary:
                     layout = f"""
 carve((-256,-256,256,256),-128,384,'room',sym=False)
@@ -293,9 +294,39 @@ door((-64,0,64,16),0,{height},angle={angle},sym=False)
                     template = _load_template(layout_src=layout, items_src='', bounds='auto')
                     data = _dump_template_data(template)
                     findings = check.check_mechanics(data)
-                    self.assertEqual(any('player-sized passage' in finding for finding in findings), height == 48)
+                    self.assertEqual(any('player-sized passage' in finding for finding in findings), height in (48, 64))
                     if height == 128:
                         self.assertEqual(findings, [])
+
+    def test_mechanics_rejects_exact_56u_headroom_and_accepts_57u(self):
+        for ceil_z, expect_ok in ((56, False), (57, True)):
+            with self.subTest(ceil_z=ceil_z):
+                layout = f"""
+carve((-256, -256, 256, 256), 0, {ceil_z}, 'room', sym=False)
+teleporter((-192, -64, -128, 64), 0, 64, 0, 0, 0, sym=False)
+"""
+                template = _load_template(layout_src=layout, items_src='', bounds='auto')
+                data = _dump_template_data(template)
+                findings = check.check_mechanics(data)
+                if expect_ok:
+                    self.assertEqual(findings, [], findings)
+                else:
+                    self.assertTrue(
+                        any('destination lacks supported' in f for f in findings),
+                        f'exact 56u headroom must fail teleporter destination stance: {findings}',
+                    )
+
+        # func_plat rider shaft: exact 56u above raised top (z=128 -> ceil=184) fails; 57u (185) passes.
+        for ceil_z, expect_ok in ((184, False), (185, True)):
+            with self.subTest(plat_ceil=ceil_z):
+                layout = f"""
+carve((-256, -256, 256, 256), -16, {ceil_z}, 'room', sym=False)
+plat((0, -48, 96, 48), 0, 128, sym=False)
+"""
+                template = _load_template(layout_src=layout, items_src='', bounds='auto')
+                data = _dump_template_data(template)
+                findings = check.check_mechanics(data)
+                self.assertEqual(any('rider shaft' in f for f in findings), not expect_ok, findings)
 
     def test_horizontal_door_can_retract_into_a_solid_wall_without_a_pocket(self):
         for angle in (0, 180):

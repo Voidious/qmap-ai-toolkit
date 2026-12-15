@@ -2132,15 +2132,15 @@ def barrel_vault(r, axis, z_spring, z_crown, segs=6, top_z=None, tex=None, sym=T
 def arch_door(r, axis, z0, z1, th, arch_h=None, segs=6, trim=False, tex=None, sym=True):
     """Arched doorway over rect r from floor z0 to crown z1, arch spanning across `axis` ('x' or
     'y'; walk-through direction is perpendicular to axis). Carves the opening (door=True) and
-    fills the upper spandrels with solid convex vault wedges, keeping jamb spring height >= z0 + 56
-    so players never snag. trim=True adds thin non-solid (func_detail_illusionary) arch ring trim
-    on both doorway faces (v4.1 bounded decorative collision policy)."""
+    fills the upper spandrels with solid convex vault wedges, keeping jamb spring height > z0 + 56
+    so players never snag (exact 56u compiles solid in qbsp hull 1). trim=True adds thin non-solid
+    (func_detail_illusionary) arch ring trim on both doorway faces (v4.1 bounded decorative collision policy)."""
     span = (r[2] - r[0]) if axis == 'x' else (r[3] - r[1])
     if arch_h is None:
         arch_h = min(span // 2, max(16, (z1 - z0) - 80))
     z_spring = z1 - arch_h
-    assert arch_h > 0 and z_spring >= z0 + 56, (
-        f'arch_door {r}: spring height {z_spring} < z0 + 56 ({z0 + 56}); raise z1 or lower arch_h'
+    assert arch_h > 0 and z_spring > z0 + 56, (
+        f'arch_door {r}: spring height {z_spring} <= z0 + 56 ({z0 + 56}); raise z1 or lower arch_h'
     )
     carve(r, z0, z1, th, sym=sym, door=True, nocap=True, noarch=True)
     barrel_vault(r, axis, z_spring, z1, segs=segs, top_z=z1, tex=tex, sym=sym)

@@ -1391,7 +1391,8 @@ balance**.
   collision policy):
   - `arch_door(r, axis, z0, z1, th, arch_h=None, segs=6, trim=False)` — carves a `door=True`
     passage and fills the upper spandrels via `barrel_vault`, enforcing jamb spring height
-    `z_spring >= z0 + 56` so players never snag. `trim=True` adds thin non-solid
+    `z_spring > z0 + 56` (`≥ z0 + 64` on the 16-unit grid; exact `56u` compiles solid in `qbsp`
+    hull 1) so players never snag. `trim=True` adds thin non-solid
     (`func_detail_illusionary`) arch-ring trim proud of both doorway faces.
   - `truss(r, axis, z_bot, z_top=None, beam_h=16, knee=0, tie=True, solid=None)` — flat overhead
     beam or pitched king-post truss with optional diagonal knee braces. With `solid=None` (default),
@@ -1475,13 +1476,15 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   (pillars, cover blocks) must stay clear of every solid. Because an axis-aligned 32×32 player
   box loses effective width against angled facets, keep `≥ ~80u` radial clearance between
   concentric curved walls so `vprofile.py --check` (`--min-passage 64`) stays clear too.
-* **Stair feet, stair walkability & `diag_ramp` continuity**: the floor in front of every stair's
+* **Stair feet, stair/ramp walkability & `diag_ramp` continuity**: the floor in front of every stair's
   bottom step must be clear across its full width — catches stairs running into a pillar or a wall
   stub. `check.py` also enforces the 32-wide hull footprint on steps (3 grid cells clear to higher
-  floor + 56 behind a riser), walks each flight recorded in `stairs` foot → top step and back
-  (reporting `BLOCKED STAIRS` when a stair cannot be climbed or detours beyond `2 × (length + 64)`),
-  and checks every `diag_ramp`'s foot (`z0`) and head (`z1`) for continuous floor support and
-  headroom (reporting `DIAG RAMP CONTINUITY` on unintended jump-gaps unless `gap_ok=True`).
+  floor + `> 56` behind a riser), walks each flight recorded in `stairs` and each axial ramp recorded
+  in `ramps` foot → top and back (reporting `BLOCKED STAIRS` / `BLOCKED RAMPS` when a flight or ramp
+  cannot be climbed, has its stand-in overwritten by a later `carve()`, or detours beyond
+  `2 × (length + 64)`), and checks every `diag_ramp`'s foot (`z0`) and head (`z1`) for continuous
+  floor support and headroom (reporting `DIAG RAMP CONTINUITY` on unintended jump-gaps unless
+  `gap_ok=True`).
 * **16-unit slots**: gaps a player can see but not fit into (a notch between a stub and a step).
 * **Items**: clear floor margin (QW servers drop items whose box starts in solid), not on a step
   edge, not on a spawn. **Perches** must need the hook (not reachable with a plain jump).
@@ -1618,9 +1621,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   excluded from unreachable-item notes so slab-embedded items aren't misreported as perches),
   **push-pad landing accuracy** (comparing each simulated `trigger_push` landing against the
   destination in the companion JSON `pushes`, flagging misses more than `64` units away or on
-  another floor), **blocked stairs** (walking each flight recorded in companion JSON `stairs` from
-  foot to top step and back on the floor graph, reporting `BLOCKED STAIRS` when there is no walk
-  path or the path exceeds `2 × (stair length + 64)`), **`diag_ramp` head & foot walk-continuity**
+  another floor), **blocked stairs & axial ramps** (walking each flight in companion JSON `stairs`
+  and each axial ramp in `ramps` from foot to top and back on the floor graph, reporting
+  `BLOCKED STAIRS` / `BLOCKED RAMPS` when there is no walk path or the path exceeds
+  `2 × (length + 64)`), **`diag_ramp` head & foot walk-continuity**
   (verifying hull-0 floor support across the full walkable width at `z0` and `z1` plus walk-only
   foot ↔ head connectivity on companion JSON `diag_ramps`, so running-jump `'gap'` edges cannot
   silently mask an unintended corner drop unless `gap_ok=True`), and unreachable items on the compiled map's
@@ -1885,8 +1889,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     mouth (the grid saw 32), and a stair dropping into an 80-tall tunnel - standing on the edge of
     the second step, your body is already under the tunnel's ceiling and too tall for it, so you
     can't step down. The player-hull check (section 5) catches both; read it every build.
-    Stairs that run down under a ceiling need ceiling ≥ (second step's top + 56) at the edge, or
-    the tunnel's ceiling raised over the bottom steps.
+    Stairs that run down under a ceiling need ceiling > (second step's top + 56) at the edge
+    (≥ `+ 64` on the 16-unit grid; exact `56u` compiles solid in `qbsp` hull 1), or the tunnel's
+    ceiling raised over the bottom steps.
 24. **`trigger_teleport` brushes are invisible in-client** (`ca_saddle`): a bare `teleporter()`
     leaves players walking into unmarked wall patches. Pair each teleporter with a non-solid
     framed archway (`func_detail_illusionary`, locally anchored per face — not world-aligned
@@ -1994,7 +1999,7 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     maximum ridge/crown height (`top_z`) first, add `sloped_ceil` / `gable_ceil` / `barrel_vault`
     wedges and `truss` beams inside that carved air, and call `room_lamps()` *last*. Calling
     `room_lamps()` earlier lets lamps clip into sloped roofs or trusses; placing a hook `perch()`
-    under a gable eave with `< 56u` clearance above it (`z_eave - perch_z < 56`) leaves zero
+    under a gable eave with `≤ 56u` clearance above it (`z_eave - perch_z <= 56`) leaves zero
     standing room (`check.py` catches it via `'ceil_slope'` grid stand-ins). Also remember
     `info()`'s ramp early-return path in `_out.py` must suppress cornices under `'ceil_slope'`,
     otherwise a wall beside a ramp under a barrel vault grows a jagged stepped cornice.
