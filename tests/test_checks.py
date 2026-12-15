@@ -2562,6 +2562,88 @@ class TestCheckLiquids(unittest.TestCase):
                         f'32-wide shaft should not connect west->east: {res_sh["problems"]}',
                     )
 
+    def test_exact_56u_head_gap_rejected_and_waterjump_headroom_enforced(self):
+        # 1. Exact 56u vertical tunnel (0..56) compiles solid in qbsp hull 1 -> impassable,
+        #    while 57u (and 64u) connects cleanly.
+        for ceil_z, expect_ok in ((56, False), (57, True), (64, True)):
+            with self.subTest(tunnel_ceil=ceil_z):
+                g = MiniGrid(-384, 384, -192, 192, bot=-128, top=256)
+                g.carve((-320, -128, -64, 128), 0, 192)
+                g.carve((64, -128, 320, 128), 0, 192)
+                g.carve((-64, -64, 64, 64), 0, ceil_z)
+                g.spawn(-192, 0, 0, 'west')
+                g.spawn(192, 0, 0, 'east')
+                res = check.check_map(g.to_dict(), quiet=True)
+                if expect_ok:
+                    self.assertEqual(res['problems'], [], res['problems'])
+                else:
+                    self.assertTrue(
+                        any("from west cannot walk to: ['east']" in p for p in res['problems']),
+                        f'exact 56u tunnel must block walk: {res["problems"]}',
+                    )
+
+        # 2. tdm_canal_b1 repro: East dry ledge at -48 meeting West canal (-128..-64 water)
+        #    under a bridge underside at z_under:
+        #    - z_under = +8 (56u above -48): blocks BOTH east->west drop AND west->east swim.
+        #    - z_under = +9 (57u above -48): allows east->west drop, STILL blocks dry-lip
+        #      west->east waterjump (< 64u headroom for PM_CheckWaterJump).
+        #    - z_under = +16 (64u above -48): allows BOTH east->west drop AND west->east swim.
+        for z_under, expect_ew, expect_we in (
+            (8, False, False),
+            (9, True, False),
+            (16, True, True),
+        ):
+            with self.subTest(weir_underside=z_under):
+                g = MiniGrid(-384, 384, -192, 192, bot=-192, top=256)
+                g.carve((-320, -128, 0, 128), -128, 192)
+                g.carve((0, -128, 320, 128), -48, 192)
+                g.fill((-128, -128, 0, 128), z_under, 64)
+                g.liquid((-320, -128, 0, 128), -128, -64, '*water_bk')
+                g.spawn(-224, 0, -128, 'west')
+                g.spawn(192, 0, -48, 'east')
+                res = check.check_map(g.to_dict(), quiet=True)
+                env = res['env']
+                s_w = next(n for n in env['snodes'] if n[2] == -128)
+                s_e = next(n for n in env['snodes'] if n[2] == -48)
+                r_w = env['bfs'](s_w)
+                r_e = env['bfs'](s_e)
+                self.assertEqual(s_w in r_e, expect_ew, f'z_under={z_under} east->west')
+                self.assertEqual(s_e in r_w, expect_we, f'z_under={z_under} west->east')
+
+        # 3. Submerged swim-up ledge (ledge < water_top) uses strict > 56u clearance, NOT
+        #    extra dry-lip waterjump headroom: 56u fails, 57u passes.
+        for ceil_z, expect_ok in ((8, False), (9, True)):
+            with self.subTest(submerged_ceil=ceil_z):
+                g = MiniGrid(-384, 384, -192, 192, bot=-192, top=256)
+                g.carve((-320, -128, 0, 128), -128, 192)
+                g.carve((0, -128, 320, 128), -48, 192)
+                g.fill((-128, -128, 0, 128), ceil_z, 64)
+                g.liquid((-320, -128, 0, 128), -128, 0, '*water_bk')
+                g.spawn(-224, 0, -128, 'west')
+                g.spawn(192, 0, -48, 'east')
+                res = check.check_map(g.to_dict(), quiet=True)
+                env = res['env']
+                s_w = next(n for n in env['snodes'] if n[2] == -128)
+                s_e = next(n for n in env['snodes'] if n[2] == -48)
+                self.assertEqual(s_e in env['bfs'](s_w), expect_ok, f'ceil_z={ceil_z}')
+
+        # 4. stair_feet and diag_ramps ends reject exact 56u ceiling and pass at 57u.
+        for ceil_z, expect_ok in ((56, False), (57, True)):
+            with self.subTest(foot_ceil=ceil_z):
+                g = MiniGrid(-256, 256, -192, 192, bot=-128, top=256)
+                g.carve((-192, -128, 192, 128), 0, ceil_z)
+                g.spawn(-128, 0, 0, 's1')
+                d = g.to_dict()
+                d['feet'] = [[(-64, -32, -32, 32), 0]]
+                d['diag_ramps'] = [[0, 0, 64, 64, 64, 0, 0, False, None, False, None]]
+                res = check.check_map(d, quiet=True)
+                if expect_ok:
+                    self.assertEqual(res['stair_feet'], [], res['stair_feet'])
+                    self.assertEqual(res['diag_ramps'], [], res['diag_ramps'])
+                else:
+                    self.assertTrue(res['stair_feet'], 'exact 56u ceiling must fail stair_feet')
+                    self.assertTrue(res['diag_ramps'], 'exact 56u ceiling must fail diag_ramps')
+
     def test_pick_spawns_and_pick_spawns_sym_skip_lava_and_water(self):
         # Symmetric map with a central water pool and outer lava pits so plenty of dry ground remains
         g = MiniGrid(-768, 768, -512, 512, bot=-128, top=320)
@@ -2648,6 +2730,50 @@ class TestVprofileWaterSwim(unittest.TestCase):
             res_dry = vprofile.profile(str(bsp_dry))
             self.assertTrue(res_dry['_check']['trapped'], 'dry 64u pit should still report a trap')
             self.assertTrue(res_dry['_check']['spawn_pairs_cut'], 'dry 64u pit should cut west/east spawns')
+
+    def test_vprofile_waterjump_headroom_blocks_60u_dry_lip_and_allows_64u_and_submerged(self):
+        # Water pool x in [224, 416] floor z=-64, water [-64, 0], dry ledges at z=0 on west/east.
+        # Overhanging ceiling across pool + lips at z=ceil_z:
+        # - ceil_z=60 (60u above dry lip z=0, >56u hull 1 but <64u waterjump headroom) -> 0 swim edges
+        # - ceil_z=64 (64u above dry lip z=0) -> valid swim edges, 0 traps
+        shelves = [
+            (0, 0, -64, 224, 256, 0),
+            (416, 0, -64, 640, 256, 0),
+        ]
+        spawns = [(96, 128, 24), (544, 128, 24)]
+        with tempfile.TemporaryDirectory() as td:
+            for ceil_z, expect_swim in ((60, False), (64, True)):
+                with self.subTest(dry_lip_ceil=ceil_z):
+                    bsp_p = pathlib.Path(td) / f'wj_{ceil_z}.bsp'
+                    _write_boxes_room_bsp(
+                        bsp_p,
+                        bounds=(0, 0, -64, 640, 256, 256),
+                        solid_boxes=shelves + [(192, 0, ceil_z, 448, 256, 256)],
+                        liquid_boxes=[((224, 0, -64, 416, 256, 0), -3)],
+                        spawns=spawns,
+                    )
+                    G = vprofile.build_floor_graph(str(bsp_p))
+                    if expect_swim:
+                        self.assertGreater(G['swim_edges'], 0, '64u headroom should allow waterjump swim-out')
+                    else:
+                        self.assertEqual(G['swim_edges'], 0, '60u headroom (< 64u) must block dry-lip waterjump')
+
+            # Submerged ledge (z=-16 inside water [-64, 0]) under 60u headroom (ceil_z=44, 44-(-16)=60u)
+            # does NOT trigger PM_CheckWaterJump and must still get swim edges.
+            bsp_sub = pathlib.Path(td) / 'wj_submerged.bsp'
+            _write_boxes_room_bsp(
+                bsp_sub,
+                bounds=(0, 0, -64, 640, 256, 256),
+                solid_boxes=[
+                    (0, 0, -64, 224, 256, -16),
+                    (416, 0, -64, 640, 256, -16),
+                    (192, 0, 44, 448, 256, 256),
+                ],
+                liquid_boxes=[((0, 0, -64, 640, 256, 0), -3)],
+                spawns=[(96, 128, 8), (544, 128, 8)],
+            )
+            G_sub = vprofile.build_floor_graph(str(bsp_sub))
+            self.assertGreater(G_sub['swim_edges'], 0, 'submerged 60u swim-up should not require dry-lip waterjump extra')
 
     def test_ctfprofile_does_not_duplicate_vprofile_swim_edges(self):
         import ctfprofile

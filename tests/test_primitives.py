@@ -195,13 +195,21 @@ spawn(0, 0, -64, 0, 's1', sym=False)
 
 class TestArchesTrussesAndButtresses(unittest.TestCase):
     def test_arch_door_headroom_guard_and_illusionary_trim(self):
-        # Reject spring height below z0 + 56
-        bad_layout = """
+        # Reject spring height <= z0 + 56 (exact 56u compiles solid in qbsp hull 1)
+        for z1 in (96, 104):  # z_spring = 48 (< 56) and 56 (== 56)
+            bad_layout = f"""
 carve((-256, -256, 256, 256), 0, 256, 'a', sym=False)
-arch_door((256, -64, 384, 64), 'y', 0, 96, 'a', arch_h=48, sym=False)
+arch_door((256, -64, 384, 64), 'y', 0, {z1}, 'a', arch_h=48, sym=False)
 """
-        with self.assertRaises(AssertionError):
-            _load_template('none', layout_src=bad_layout, items_src='')
+            with self.subTest(z1=z1), self.assertRaises(AssertionError):
+                _load_template('none', layout_src=bad_layout, items_src='')
+
+        # Spring height strictly > z0 + 56 (e.g. z1=112, arch_h=48 -> z_spring=64) succeeds
+        ok_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'a', sym=False)
+arch_door((256, -64, 384, 64), 'y', 0, 112, 'a', arch_h=48, sym=False)
+"""
+        _load_template('none', layout_src=ok_layout, items_src='')
 
         # trim=True vs trim=False must have IDENTICAL collision (trim is func_detail_illusionary)
         base = """

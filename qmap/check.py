@@ -34,6 +34,7 @@ except ImportError:
 _GAME = _games.QW if _games is not None else None
 STEP = _GAME.step_height if _GAME is not None else 18
 HEAD = int(_GAME.standing_height) if _GAME is not None else 56
+WATERJUMP_HEADROOM_EXTRA = 8  # extra headroom above HEAD (64u total for 56u hull) for PM_CheckWaterJump dry-lip hops
 Q2_SPAWN_Z_OFFSET = 10     # Q2 PutClientInServer (+9+1) & misc_teleporter_dest (+10) place player 10u above floor
 ITEM_HALF = int(_GAME.pickup_box.width // 2) if _GAME is not None else 16
 KEY_ITEM_LABELS = _GAME.check_key_labels if _GAME is not None else frozenset({'RA', 'YA', 'MH', 'QUAD'})
@@ -471,7 +472,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
         for i in range(i0, i1):
             for j in range(j0, j1):
                 for a, b in AIR[i][j]:
-                    if a > BOT and b - a >= HEAD and z0 < a + HEAD and z1 > a + STEP:
+                    if a > BOT and b - a > HEAD and z0 < a + HEAD and z1 > a + STEP:
                         floors.add(a)
         if not floors:
             continue
@@ -1047,7 +1048,10 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             for vertical in range(math.floor((rect[1] - ymin) / cell), math.ceil((rect[3] - ymin) / cell)):
                 yield air[horizontal][vertical] if 0 <= horizontal < nx and 0 <= vertical < ny else []
 
-    def clear(rect, lower, upper):
+    def clear(rect, lower, upper, *, strict_top=False):
+        if strict_top:
+            return all(any(bottom <= lower + 0.01 and top > upper + 0.01 for bottom, top in gaps)
+                       for gaps in columns(rect))
         return all(any(bottom <= lower + 0.01 and top >= upper - 0.01 for bottom, top in gaps)
                    for gaps in columns(rect))
 
@@ -1067,11 +1071,12 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
 
     def stance(horizontal, vertical, floor, clearance=HEAD):
         rect = (horizontal - 16, vertical - 16, horizontal + 16, vertical + 16)
-        return all(any(abs(bottom - floor) < 0.01 and top >= floor + clearance for bottom, top in gaps)
+        return all(any(abs(bottom - floor) < 0.01 and top > floor + HEAD and top >= floor + clearance
+                       for bottom, top in gaps)
                    for gaps in columns(rect))
 
     def walkable_floor(gaps, z_ref):
-        floors = [bottom for bottom, top in gaps if bottom <= z_ref + STEP and top >= max(bottom, z_ref) + HEAD]
+        floors = [bottom for bottom, top in gaps if bottom <= z_ref + STEP and top > max(bottom, z_ref) + HEAD]
         return max(floors) if floors else None
 
     sweeps = []
@@ -1114,7 +1119,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             horizontal = (bounds[0] + bounds[2]) / 2 - normal[0] * offset
             vertical = (bounds[1] + bounds[3]) / 2 - normal[1] * offset
             candidates = [floor for gaps in columns((horizontal - 1, vertical - 1, horizontal + 1, vertical + 1))
-                          for floor, ceiling in gaps if floor <= upper and floor + HEAD >= lower and ceiling - floor >= HEAD]
+                          for floor, ceiling in gaps if floor <= upper and floor + HEAD >= lower and ceiling - floor > HEAD]
             if not any(stance(horizontal, vertical, floor) for floor in candidates):
                 findings.append(f'{name}: no clear standing activation space in front of button')
             continue
@@ -1131,13 +1136,13 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 findings.append(f'{name}: swept brush leaves map bounds')
         elif any(not clear(lr, lb, lt) for lr, lb, lt in legs):
             findings.append(f'{name}: swept brush intersects grid/architectural solid or leaves map bounds; carve its pit/storage pocket')
-        if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD):
+        if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD, strict_top=True):
             findings.append(f'{name}: rider shaft lacks 56-unit headroom through full lift travel')
         if mover['classname'] == 'func_door':
-            if (dz and abs(dz) < HEAD) or (not dz and max(abs(dx), abs(dy)) < 32):
+            if (dz and abs(dz) <= HEAD) or (not dz and max(abs(dx), abs(dy)) < 32):
                 findings.append(f'{name}: open door leaves less than player-sized passage clearance')
         elif mover['classname'] == 'func_door_secret':
-            if max(abs(dx), abs(dy)) < 32 and abs(dz) < HEAD:
+            if max(abs(dx), abs(dy)) < 32 and abs(dz) <= HEAD:
                 findings.append(f'{name}: open door leaves less than player-sized passage clearance')
     seen_overlaps = set()
     for first, second in itertools.combinations(sweeps, 2):
@@ -1712,7 +1717,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     for i in range(NX):
         for j in range(NY):
             for a, b in AIR[i][j]:
-                if a > BOT and b - a >= head_h:
+                if a > BOT and b - a > head_h:
                     if hazard_at(i, j, a):
                         continue
                     nodes.add((i, j, a))
@@ -1795,9 +1800,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             for j in range(int(math.floor((ty - 8 - YMIN) / C)), int(math.ceil((ty + 8 - YMIN) / C))):
                 TELEPORTS[(i, j, int(tz))] = dest
 
-    def _clear_band(p, q, zlo, zhi):
-        return (0 <= p < NX and 0 <= q < NY
-                and any(lo <= zlo and hi >= zhi for lo, hi in AIR[p][q]))
+    def _clear_band(p, q, zlo, zhi, *, strict_hi=True):
+        if not (0 <= p < NX and 0 <= q < NY):
+            return False
+        if strict_hi:
+            return any(lo <= zlo and hi > zhi for lo, hi in AIR[p][q])
+        return any(lo <= zlo and hi >= zhi for lo, hi in AIR[p][q])
 
     def _neighbours_walk(n, step=step_h, max_gap=None, check_tele=False, gravity=None):
         i, j, z = n
@@ -1813,7 +1821,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             for a, b in AIR[a2][b2]:
                 if a <= BOT or a > z + step:
                     continue
-                if b < max(a, z) + head_h or top_here < a + head_h:
+                if b <= max(a, z) + head_h or top_here <= a + head_h:
                     continue
                 if a > z:
                     # Step/jump up: 32-wide hull needs >32u clear behind the riser at [a, a + head_h]
@@ -1850,10 +1858,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             if not (0 <= p < NX and 0 <= q < NY):
                                 break
                             # Plain walkable floor at intermediate cell: walking covers it
-                            if any(z - 24 < lo <= z + step_h and hi >= z + head_h for lo, hi in AIR[mi][mj]):
+                            if any(z - 24 < lo <= z + step_h and hi > z + head_h for lo, hi in AIR[mi][mj]):
                                 break
                             span = next(
-                                ((lo, hi) for lo, hi in AIR[mi][mj] if hi >= z + head_h and lo <= z + rise_hi),
+                                ((lo, hi) for lo, hi in AIR[mi][mj] if hi > z + head_h and lo <= z + rise_hi),
                                 None,
                             )
                             if span is None:
@@ -1864,7 +1872,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                 break
                             land = [
                                 a for a, b in AIR[p][q]
-                                if z - drop_lo <= a <= z + rise_hi and b - a >= head_h and (p, q, a) in nodes
+                                if z - drop_lo <= a <= z + rise_hi and b - a > head_h and (p, q, a) in nodes
                             ]
                             for a in land:
                                 h_reach = _sp_max_gap(g_eff, base_gap=96.0, dz=(a - z), h_ceil=h_ceil_min)
@@ -1897,14 +1905,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     p, q = i + dist * di, j + dist * dj
                     if not (0 <= p < NX and 0 <= q < NY):
                         break
-                    land = [a for a, b in AIR[p][q] if z - drop_lo <= a <= z + rise_hi and b - a >= head_h and (p, q, a) in nodes]
+                    land = [a for a, b in AIR[p][q] if z - drop_lo <= a <= z + rise_hi and b - a > head_h and (p, q, a) in nodes]
                     mid_air = []
                     for k in range(1, dist):
                         mi, mj = i + k * di, j + k * dj
                         span = next(
                             (
                                 (lo, hi) for lo, hi in AIR[mi][mj]
-                                if hi >= z + head_h and (
+                                if hi > z + head_h and (
                                     lo <= z - 24
                                     or (
                                         check_tele and lo <= z and (
@@ -1998,13 +2006,25 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             for a, b in AIR[a2][b2]:
                 if a <= z + step_h or a > z_swim_max + 32:
                     continue
-                if b < a + head_h or top_here < a + head_h:
-                    continue
-                # Swim-out up onto a ledge: match _neighbours_walk's 32-wide hull rule
-                # (>32u clear behind the riser at [a, a + head_h]: 3 cells on the 16-grid).
-                if not (_clear_band(i - di, j - dj, a, a + head_h)
-                        and _clear_band(i - 2 * di, j - 2 * dj, a, a + head_h)):
-                    continue
+                if a >= w_top:
+                    # Climbing out of water onto a dry lip (at or above waterline) triggers
+                    # PM_CheckWaterJump (v_z = 225 u/s): require extra waterjump headroom
+                    # (>= head_h + WATERJUMP_HEADROOM_EXTRA, i.e. >= 64u for 56u hull).
+                    wj_head = head_h + WATERJUMP_HEADROOM_EXTRA
+                    if b < a + wj_head or top_here < a + wj_head:
+                        continue
+                    if not (_clear_band(i - di, j - dj, a, a + wj_head, strict_hi=False)
+                            and _clear_band(i - 2 * di, j - 2 * dj, a, a + wj_head, strict_hi=False)):
+                        continue
+                else:
+                    # Submerged swim-up onto an underwater ledge: strict > head_h hull clearance.
+                    if b <= a + head_h or top_here <= a + head_h:
+                        continue
+                    # Swim-out up onto a ledge: match _neighbours_walk's 32-wide hull rule
+                    # (>32u clear behind the riser at [a, a + head_h]: 3 cells on the 16-grid).
+                    if not (_clear_band(i - di, j - dj, a, a + head_h)
+                            and _clear_band(i - 2 * di, j - 2 * dj, a, a + head_h)):
+                        continue
                 if (a2, b2, a) in nodes:
                     yield (a2, b2, a)
 
@@ -3361,7 +3381,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     continue
                 # Jump-up touch directly beneath trigger
                 if pmin[0] <= ux_ <= pmax[0] and pmin[1] <= uy_ <= pmax[1] and (tz0 - HEAD - sp_jump_h) <= uz_ < tz1:
-                    if _clear_band(u_[0], u_[1], uz_, min(tz0 + 1.0, uz_ + HEAD + sp_jump_h)):
+                    if _clear_band(u_[0], u_[1], uz_, min(tz0 + 1.0, uz_ + HEAD + sp_jump_h), strict_hi=False):
                         z_up_f = min(float(tz0) - HEAD + 1.0, uz_ + sp_jump_h)
                         if (not (closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (ux_, uy_, min(tz0 + 1.0, uz_ + sp_jump_h + 28.0)), b0, b1) for b0, b1 in closed_raw))
                                 and not (hurt_boxes and any(_seg_aabb_intersects((ux_, uy_, uz_), (ux_, uy_, max(uz_, z_up_f)), b0, b1) for b0, b1 in hurt_boxes))):
@@ -3439,10 +3459,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                             u_sh = seg_h / nseg_h
                                             hx_ = ux_ + (tx_ - ux_) * u_sh
                                             hy_ = uy_ + (ty_ - uy_) * u_sh
-                                            if not _clear_band(int((hx_ - XMIN) // C), int((hy_ - YMIN) // C), uz_ + 1e-6, uz_ + HEAD - 1e-6):
+                                            if not _clear_band(int((hx_ - XMIN) // C), int((hy_ - YMIN) // C), uz_ + 1e-6, uz_ + HEAD):
                                                 clr_ok = False
                                                 break
-                                    if clr_ok and not _clear_band(ci_t, cj_t, z_ent + 1e-6, uz_ + HEAD - 1e-6):
+                                    if clr_ok and not _clear_band(ci_t, cj_t, z_ent + 1e-6, uz_ + HEAD):
                                         clr_ok = False
                                 if clr_ok:
                                     hits.add(u_)
@@ -3456,7 +3476,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             if allow_open_pit and 0 <= ci_t < NX and 0 <= cj_t < NY:
                                 best_ent = None
                                 for alo_, ahi_ in AIR[ci_t][cj_t]:
-                                    if ahi_ - alo_ < HEAD:
+                                    if ahi_ - alo_ <= HEAD:
                                         continue
                                     lo_f = max(float(alo_), float(tz0) - HEAD + 1.0)
                                     hi_f = min(float(ahi_) - HEAD, float(tz1) - 1.0, uz_)
@@ -3469,7 +3489,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
 
                             def _pit_arc_ok(walk_only=False):
                                 if dist_h < 1e-6:
-                                    if not _clear_band(u_[0], u_[1], z_ent + 1e-6, uz_ + HEAD - 1e-6):
+                                    if not _clear_band(u_[0], u_[1], z_ent + 1e-6, uz_ + HEAD):
                                         return False
                                     if closed_raw and any(_seg_aabb_intersects((ux_, uy_, uz_ + 28.0), (ux_, uy_, z_ent + 28.0), b0, b1) for b0, b1 in closed_raw):
                                         return False
@@ -3497,7 +3517,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                         zf1_ = _jump_arc_z(uz_, z_ent, u_s, g=sp_gravity, h_ceil=hr_u)
                                     ci_ = int((qx1_ - XMIN) // C)
                                     cj_ = int((qy1_ - YMIN) // C)
-                                    if not _clear_band(ci_, cj_, zf1_ + 1e-6, zf1_ + HEAD - 1e-6):
+                                    if not _clear_band(ci_, cj_, zf1_ + 1e-6, zf1_ + HEAD):
                                         return False
                                     qz1_ = zf1_ + 28.0
                                     if closed_raw and any(_seg_aabb_intersects((qx0_, qy0_, qz0_), (qx1_, qy1_, qz1_), b0, b1) for b0, b1 in closed_raw):
@@ -3606,7 +3626,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     z_top_j = min(float(mz0_) + 1.0, float(cz_) + HEAD + sp_jump_h)
                     if z_top_j < float(cz_) + HEAD:
                         continue
-                    if not _clear_band(ci_, cj_, cz_, z_top_j):
+                    if not _clear_band(ci_, cj_, cz_, z_top_j, strict_hi=False):
                         continue
                     pz_j = min(float(mz0_) - 24.0, float(cz_) + sp_jump_h + 32.0)
                     if closed_raw and any(_seg_aabb_intersects((px_, py_, float(cz_) + 28.0), (px_, py_, pz_j), bmin, bmax) for bmin, bmax in closed_raw):
@@ -7407,7 +7427,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         for rz in reach_by_col.get((ci, cj), ()):
                             if tz0 < rz + HEAD and tz1 > rz:
                                 return True
-                        air_spans = [(a, b) for a, b in AIR[ci][cj] if b - a >= HEAD and a < tz1 and b > tz0]
+                        air_spans = [(a, b) for a, b in AIR[ci][cj] if b - a > HEAD and a < tz1 and b > tz0]
                         if air_spans:
                             trig_cols.append((ci, cj, air_spans))
                 # Check fall/jump-in entry from reachable floor (covers lava/slime pits & elevated triggers).
@@ -7425,7 +7445,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                     continue
                                 top_u = next((ub for ua, ub in AIR[pi][pj] if ua == uz), None)
                                 for a, b in air_spans:
-                                    if a <= uz + 40 and b >= max(a, uz) + HEAD and tz0 < uz + 40 + HEAD and tz1 > a:
+                                    if a <= uz + 40 and b > max(a, uz) + HEAD and tz0 < uz + 40 + HEAD and tz1 > a:
                                         if tz0 < uz + HEAD or (top_u is not None and top_u > tz0 and b > tz0):
                                             return True
                 return False
@@ -7455,7 +7475,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for x in range(rect[0], rect[2], C):
             for y in range(rect[1], rect[3], C):
                 i, j = int((x - XMIN) // C), int((y - YMIN) // C)
-                if not (0 <= i < NX and 0 <= j < NY) or not any(a == z and b - a >= head_h for a, b in AIR[i][j]):
+                if not (0 <= i < NX and 0 <= j < NY) or not any(a == z and b - a > head_h for a, b in AIR[i][j]):
                     bad.append((x, y))
         return bad
 
@@ -7516,10 +7536,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     in_gap_band = (gap_t0 - 1e-6 <= t_c <= gap_t1 + 1e-6)
                     if in_gap_band:
                         gap_tot += 1
-                    if any(abs(a - ze) <= step_h and b - a >= head_h for a, b in AIR[i][j]):
+                    if any(abs(a - ze) <= step_h and b - a > head_h for a, b in AIR[i][j]):
                         continue
                     pt = (XMIN + i * C, YMIN + j * C)
-                    if any(a < ze - step_h and b >= ze + head_h for a, b in AIR[i][j]):
+                    if any(a < ze - step_h and b > ze + head_h for a, b in AIR[i][j]):
                         if not gap_ok and in_gap_band:
                             gap_c.append(pt)
                     else:
@@ -7541,10 +7561,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     in_gap_band = (gx0 - 1e-6 <= cx_ <= gx1 + 1e-6 and gy0 - 1e-6 <= cy_ <= gy1 + 1e-6)
                     if in_gap_band:
                         gap_tot += 1
-                    if any(abs(a - ze) <= step_h and b - a >= head_h for a, b in AIR[i][j]):
+                    if any(abs(a - ze) <= step_h and b - a > head_h for a, b in AIR[i][j]):
                         continue
                     pt = (XMIN + i * C, YMIN + j * C)
-                    if any(a < ze - step_h and b >= ze + head_h for a, b in AIR[i][j]):
+                    if any(a < ze - step_h and b > ze + head_h for a, b in AIR[i][j]):
                         if not gap_ok and in_gap_band:
                             gap_c.append(pt)
                     else:
@@ -7592,7 +7612,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     def wall_at(i, j, z):
         if not (0 <= i < NX and 0 <= j < NY):
             return True
-        return not any(a <= z + step_h and b >= z + head_h for a, b in AIR[i][j])
+        return not any(a <= z + step_h and b > z + head_h for a, b in AIR[i][j])
 
     slots = set()
     for (i, j, z) in nodes:
