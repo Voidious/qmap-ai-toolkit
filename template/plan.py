@@ -6,6 +6,7 @@ teleports / jump pads are arrows, perches are outlined.
 Usage: python3 plan.py map.json out.png "title" [SPLIT]     (SPLIT default 120)"""
 import json
 import math
+import os
 import sys
 
 import matplotlib
@@ -23,6 +24,50 @@ out, title = sys.argv[2], sys.argv[3]
 SPLIT = int(sys.argv[4]) if len(sys.argv) > 4 else 120
 C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
 cols = d['cols']
+
+
+def _load_games():
+    """Import `qmap/games.py` if reachable (stdlib-only)."""
+    try:
+        import games
+        return games
+    except ImportError:
+        pass
+    candidates = []
+    if os.environ.get('QMAP_CORE'):
+        candidates.append(os.environ['QMAP_CORE'])
+    if '__file__' in globals() and globals()['__file__']:
+        here = os.path.dirname(os.path.abspath(globals()['__file__']))
+        candidates.append(os.path.join(here, '..', 'qmap'))
+        candidates.append(os.path.join(here, 'qmap'))
+    for cand in candidates:
+        if os.path.isfile(os.path.join(cand, 'games.py')):
+            if cand not in sys.path:
+                sys.path.insert(0, cand)
+            try:
+                import games
+                return games
+            except ImportError:
+                pass
+    return None
+
+
+Q2_POWER_ARMORS = frozenset({'item_power_screen', 'item_power_shield'})
+_games = _load_games()
+if _games is not None:
+    Q2_POWERUPS = (
+        frozenset(
+            cls for cls, spec in {**_games.Q2.items, **_games.Q2.ctf_items}.items()
+            if spec.kind in ('powerup', 'tech')
+        ) - Q2_POWER_ARMORS
+        | {'item_adrenaline'}
+    )
+else:
+    Q2_POWERUPS = frozenset({
+        'item_quad', 'item_invulnerability', 'item_enviro', 'item_breather',
+        'item_silencer', 'item_adrenaline',
+        'item_tech1', 'item_tech2', 'item_tech3', 'item_tech4',
+    })
 
 
 def _liquid_color(entry, data):
@@ -160,17 +205,14 @@ for k, (ax, grid, name) in enumerate(panels):
         if (mz >= SPLIT) == upper or not two:
             mk = '^' if mon.get('hull', 1) >= 2 else 'v'
             ax.plot(mx, my, mk, ms=8 if mon.get('hull', 1) >= 2 else 6, mfc='#ff7a00', mec='black', mew=0.8, zorder=8)
-    Q2_POWERUPS = frozenset({
-        'item_quad', 'item_invulnerability', 'item_enviro', 'item_breather',
-        'item_silencer', 'item_power_screen', 'item_power_shield',
-    })
     labeled = []
     for cls, x, y, z, flags, lab in d['items']:
         if (z >= SPLIT) != upper:
             continue
         kind = ('k' if cls.startswith(('item_key', 'item_sigil'))
                 else 'q' if ('artifact' in cls or cls in Q2_POWERUPS)
-                else 'w' if cls.startswith('weapon') else 'a' if ('armor' in cls or 'flag' in cls)
+                else 'w' if cls.startswith('weapon')
+                else 'a' if ('armor' in cls or 'flag' in cls or cls in Q2_POWER_ARMORS)
                 else 'h' if (cls == 'item_health_mega' or (cls == 'item_health' and flags & 2)) else 'm')
         c, mk = STY[kind]
         ax.plot(x, y, mk, ms=9 if kind != 'm' else 7, mfc=c, mec='black', mew=0.8, zorder=8)

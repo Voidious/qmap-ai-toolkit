@@ -1307,6 +1307,9 @@ spawn(128, -128, 0, 180, 's2', sym=False)
             'items': [
                 ('item_health_mega', 0, 0, 0, 0, 'MH'),
                 ('item_quad', 64, 0, 0, 0, 'QUAD'),
+                ('item_adrenaline', 64, 64, 0, 0, 'ADREN'),
+                ('item_power_screen', -64, 64, 0, 0, 'PSCREEN'),
+                ('item_power_shield', 0, 64, 0, 0, 'PSHIELD'),
             ],
             'lights': [], 'labels': [], 'teleports': [], 'liquids': [], 'decals': [],
             'ramps': [], 'prisms': [], 'movers': [], 'tele_fixtures': [], 'pushes': [],
@@ -1326,6 +1329,10 @@ spawn(128, -128, 0, 180, 's2', sym=False)
             by_lab = {lab: col for _x, _y, col, lab in ns['labeled']}
             self.assertEqual(by_lab['MH'], ns['STY']['h'][0])
             self.assertEqual(by_lab['QUAD'], ns['STY']['q'][0])
+            self.assertEqual(by_lab['ADREN'], ns['STY']['q'][0])
+            self.assertEqual(by_lab['PSCREEN'], ns['STY']['a'][0])
+            self.assertEqual(by_lab['PSHIELD'], ns['STY']['a'][0])
+            self.assertIsNotNone(ns['_games'])
             self.assertTrue(out_png.is_file() and out_png.stat().st_size > 0)
 
 
