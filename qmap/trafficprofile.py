@@ -17,6 +17,7 @@ from numba import njit
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components, dijkstra
 
+import bsp as bspfile
 import itemprofile
 import vprofile
 
@@ -274,8 +275,7 @@ def sample_demands(families, maximum=256, seed=0):
 def prepare(path, max_nodes=150000):
     path = Path(path)
     encoded = path.read_bytes()
-    if len(encoded) < 124 or struct.unpack_from('<i', encoded)[0] != 29:
-        raise ValueError(f'{path}: only BSP29 is supported')
+    bspfile.require_version(encoded, allowed=(bspfile.FORMAT_BSP29,), path=path)
     navigation = vprofile.build_floor_graph(str(path))
     if len(navigation['nodes']) > max_nodes:
         raise ValueError(f'{path}: floor graph exceeds {max_nodes} node budget')

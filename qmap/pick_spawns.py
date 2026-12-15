@@ -95,7 +95,7 @@ def _build_candidates(g, item_radius, *, sort_candidates=False):
             continue
         x, y = XMIN + i * C, YMIN + j * C
         if any(
-            math.dist((x, y), it[1:3]) < (item_radius if it[0].startswith(('weapon', 'item_armor')) or it[4] & 2 else 96)
+            math.dist((x, y), it[1:3]) < (item_radius if it[0].startswith(('weapon', 'item_armor')) or it[0] == 'item_health_mega' or it[4] & 2 else 96)
             and abs(it[3] - z) < 64
             for it in items_
         ):

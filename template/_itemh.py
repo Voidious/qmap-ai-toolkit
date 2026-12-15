@@ -21,22 +21,56 @@ SHORT = {
 }
 
 
+Q2_SHORT = {
+    'weapon_shotgun': 'SG', 'weapon_supershotgun': 'SSG',
+    'weapon_machinegun': 'MG', 'weapon_chaingun': 'CG', 'weapon_grenadelauncher': 'GL',
+    'weapon_rocketlauncher': 'RL', 'weapon_hyperblaster': 'HB', 'weapon_railgun': 'RG',
+    'weapon_bfg': 'BFG',
+    'ammo_shells': 'shells', 'ammo_bullets': 'bullets', 'ammo_cells': 'cells',
+    'ammo_grenades': 'grenades', 'ammo_rockets': 'rockets', 'ammo_slugs': 'slugs',
+    'item_armor_jacket': 'JA', 'item_armor_combat': 'CA', 'item_armor_body': 'BA',
+    'item_armor_shard': 'SHARD',
+    'item_health_small': 'H2', 'item_health': 'H10', 'item_health_large': 'H25',
+    'item_health_mega': 'MH',
+    'item_quad': 'QUAD', 'item_invulnerability': 'INVULN', 'item_enviro': 'ENVIRO',
+    'item_breather': 'BREATHER', 'item_silencer': 'SILENCER',
+    'item_power_screen': 'PSCREEN', 'item_power_shield': 'PSHIELD',
+    'item_adrenaline': 'ADREN', 'item_bandolier': 'BANDO', 'item_pack': 'PACK',
+    'item_flag_team1': 'RED', 'item_flag_team2': 'BLUE',
+}
+
+
 def item(cls, x, y, z, flags=0, sym=True, target=None, targetname=None, killtarget=None,
          delay=None, message=None, not_easy=False, not_normal=False, not_hard=False,
          not_dm=False, skills=None):
+    import os
+    game_mode = (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower()
     total_flags = _skill_spawnflags(flags, not_easy=not_easy, not_normal=not_normal,
                                     not_hard=not_hard, not_dm=not_dm, skills=skills)
-    if cls == 'item_sigil' and (total_flags & 15) not in (1, 2, 4, 8):
-        raise ValueError(
-            f'item_sigil requires exactly one episode spawnflag (1=E1, 2=E2, 4=E3, 8=E4), got flags={flags!r}'
-        )
     meta = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
                         delay=delay, message=message)
-    lab = SHORT[cls]
-    if cls == 'item_health' and total_flags & 2:
-        lab = 'MH'
-    elif cls == 'item_health' and total_flags & 1:
-        lab = 'h15'
+    if game_mode == 'q2':
+        if cls == 'weapon_blaster':
+            raise ValueError(
+                'weapon_blaster cannot be placed in a Q2 map: it is always owned and has no '
+                'world_model (g_items.c:1158-1160), so placing it crashes q2proded with PF_setmodel: NULL'
+            )
+        if total_flags:
+            hint = ' (use item_health_small / item_health_large / item_health_mega)' if cls == 'item_health' else ''
+            raise ValueError(
+                f'Q2 SpawnItem() zeroes spawnflags on ordinary items: {cls!r} got flags={total_flags}{hint}'
+            )
+        lab = Q2_SHORT[cls]
+    else:
+        if cls == 'item_sigil' and (total_flags & 15) not in (1, 2, 4, 8):
+            raise ValueError(
+                f'item_sigil requires exactly one episode spawnflag (1=E1, 2=E2, 4=E3, 8=E4), got flags={flags!r}'
+            )
+        lab = SHORT[cls]
+        if cls == 'item_health' and total_flags & 2:
+            lab = 'MH'
+        elif cls == 'item_health' and total_flags & 1:
+            lab = 'h15'
     idx = len(items)
     items.append((cls, x, y, z, total_flags, lab))
     if meta:

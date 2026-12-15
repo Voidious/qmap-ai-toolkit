@@ -11,6 +11,7 @@ wall, a curved room, a new kind of fixture), extend it. Every map so far added s
 """
 import json
 import math
+import os
 import sys
 
 # =========================================================================
@@ -47,6 +48,20 @@ INTERMISSION = ('0 0 400', '30 45 0')       # origin, mangle
 ZONE_OF = {}                      # theme -> blockout zone 'z0'..'z7' (blue z0, red z7; others in carve order)
 BK_ZONES = ('z0', 'z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z7')
 GLASS_Z = {}                      # theme -> z of a 96-tall window band (optional)
+TEXSET = 'bktex'                  # Q2 only: texture directory relative to textures/ (e.g. bktex/bk_z0_wall)
+SKY = 'unit1_'                    # Q2 only: skybox prefix written to worldspawn "sky"
+
+
+def _is_q2_mode():
+    return (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower() == 'q2'
+
+
+def map_tex(name):
+    """Return the .map texture name for the active game: flat WAD name in Q1, `<TEXSET>/<name>` in Q2."""
+    if not _is_q2_mode():
+        return name
+    clean = name.lstrip('*')
+    return clean if '/' in clean else f'{TEXSET}/{clean}'
 
 
 def zone(th):
@@ -72,23 +87,25 @@ def textures(kind, th, role):
     if kind == 'wall':
         side = {'wall': f'bk_{z}_wall', 'wall_lo': f'bk_{z}_wall', 'base': 'bk_base', 'strp': f'bk_{z}_strp',
                 'trim': 'bk_trim', 'band': 'bk_trim', 'frame': f'bk_{z}_wall', 'glass': f'bk_{z}_wall'}[role]
-        return flr, ceil, side
-    return {
-        'ledge': (flr, ceil, f'bk_{z}_wall'),
-        'rail': ('bk_tread', ceil, 'bk_base'),
-        'stair': ('bk_tread', ceil, 'bk_riser'),
-        'flank': ('bk_tread', ceil, 'bk_riser'),
-        'bridge': ('bk_tread', ceil, 'bk_trim'),
-        'pillar': ('bk_pillar',) * 3,
-        'pbase': ('bk_pbase',) * 3,
-        'pcap': ('bk_pcap',) * 3,
-        'perch': ('bk_perch',) * 3,
-        'crate': ('bk_cratetop', 'bk_cratetop', 'bk_crate'),
-        'stand': ('bk_stand', ceil, 'bk_riser'),
-        'pad': ('bk_pad', ceil, 'bk_trim'),
-        'lamp': ('bk_lampbox', 'bk_light', 'bk_lampbox'),
-        'sky': ('sky_bk',) * 3,
-    }[kind]
+        trio = (flr, ceil, side)
+    else:
+        trio = {
+            'ledge': (flr, ceil, f'bk_{z}_wall'),
+            'rail': ('bk_tread', ceil, 'bk_base'),
+            'stair': ('bk_tread', ceil, 'bk_riser'),
+            'flank': ('bk_tread', ceil, 'bk_riser'),
+            'bridge': ('bk_tread', ceil, 'bk_trim'),
+            'pillar': ('bk_pillar',) * 3,
+            'pbase': ('bk_pbase',) * 3,
+            'pcap': ('bk_pcap',) * 3,
+            'perch': ('bk_perch',) * 3,
+            'crate': ('bk_cratetop', 'bk_cratetop', 'bk_crate'),
+            'stand': ('bk_stand', ceil, 'bk_riser'),
+            'pad': ('bk_pad', ceil, 'bk_trim'),
+            'lamp': ('bk_lampbox', 'bk_light', 'bk_lampbox'),
+            'sky': ('sky_bk',) * 3,
+        }[kind]
+    return tuple(map_tex(t) for t in trio)
 
 
 EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes
@@ -96,7 +113,7 @@ EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes
 
 def fixture_tex(th):
     """Wall lamp texture for a room of theme th."""
-    return 'bk_wlamp'
+    return map_tex('bk_wlamp')
 
 
 def light_color(th):
@@ -765,7 +782,9 @@ RACE_ROUTES = []   # list of KTX/standalone race route dicts added by race_route
 
 
 def liquid(r, z0, z1, tex='*water_bk', sym=True):
-    """Water / slime / lava volume (texture name decides: '*water..', '*slime..', '*lava..')."""
+    """Water / slime / lava volume.
+    In Q1, the texture name decides ('*water..', '*slime..', '*lava..').
+    In Q2, the texture's .wal_json contents (WATER/SLIME/LAVA) decides; map_tex() strips any leading '*'."""
     for rr in _both(r, sym):
         liquids.append((rr, z0, z1, tex))
 
@@ -896,14 +915,17 @@ def _mechanic_rect(rect, grid=16):
 
 
 def _solid_fixture_texture(tex):
-    assert isinstance(tex, str) and tex and not tex.startswith('*') and not tex.lower().startswith('sky'), tex
+    assert isinstance(tex, str) and tex and not tex.startswith('*') and not tex.rsplit('/', 1)[-1].lower().startswith('sky'), tex
 
 
 def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, frame, mat, sym):
     assert side in SIDE_ROT and height >= 96 and height % 16 == 0, (side, height)
     assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z, dx, dy, dz)), 'use 16-grid fixture coordinates'
     assert math.isfinite(ang), 'finite destination angle required'
-    assert isinstance(warp, str) and warp.startswith('*'), warp
+    if _is_q2_mode():
+        assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
+    else:
+        assert isinstance(warp, str) and warp.startswith('*'), warp
     for tex in (frame, mat):
         _solid_fixture_texture(tex)
     axis = 0 if side.endswith('x') else 1
@@ -1029,6 +1051,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
     Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
+    In Q2, sounds=1 is silent (0/2 play the standard door sound) and deathmatch doubles speed (default 100 -> 200).
     SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
     health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring."""
     rect = _mechanic_rect(rect)
@@ -1043,7 +1066,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     flags = _int_spawnflags(spawnflags)
     if start_open:
         flags |= DOOR_START_OPEN
-    use_dont_link = bool(button) if dont_link is None else bool(dont_link)
+    use_dont_link = (bool(button) and not _is_q2_mode()) if dont_link is None else bool(dont_link)
     if use_dont_link:
         flags |= DOOR_DONT_LINK
     if toggle:
@@ -1089,7 +1112,14 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
         copies.append((rot(rect), sym_ang(angle) if angle >= 0 else angle, twin, True))
     for bounds, facing, switch, is_copy in copies:
         direction = _mover_direction(facing)
-        keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds, spawnflags=flags)
+        if _is_q2_mode():
+            # In Q2, spawnflags 4 is DOOR_CRUSHER (not Q1's DOOR_DONT_LINK); targeted doors
+            # already omit the auto-spawned touch trigger (q2pro g_func.c:1138-1229).
+            keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds)
+            if flags:
+                keys['spawnflags'] = flags
+        else:
+            keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds, spawnflags=flags)
         keys.update(wiring)
         if health:
             keys['health'] = health

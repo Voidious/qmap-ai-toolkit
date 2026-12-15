@@ -796,6 +796,28 @@ class TestEpisodePackagingAndPak(unittest.TestCase):
             with self.assertRaises(ValueError):
                 episode.package_episode(bad_m, root / 'dist_id1', fmt='dir', run_check=False)
 
+    def test_rejects_q2_bsp38_and_q2_json_clearly(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            for magic in (b'IBSP', b'QBSP'):
+                p = root / f'q2_{magic.decode().lower()}.bsp'
+                p.write_bytes(magic + struct.pack('<I', 38) + b'\x00' * 16)
+                with self.assertRaises(ValueError) as ctx:
+                    episode.read_bsp_entities(p)
+                self.assertIn(f'{magic.decode()}:38', str(ctx.exception))
+                self.assertIn('Quake 2', str(ctx.exception))
+
+            q2_dir = root / 'q2m1'
+            q2_dir.mkdir()
+            (q2_dir / 'q2m1.json').write_text(json.dumps({'game': 'q2', 'triggers': [], 'movers': [], 'items': []}), encoding='utf-8')
+            (q2_dir / 'q2m1.bsp').write_bytes(b'IBSP' + struct.pack('<I', 38) + b'\x00' * 16)
+            mpath = root / 'episode.json'
+            mpath.write_text(json.dumps({'mod': 'q2test', 'maps': ['q2m1']}), encoding='utf-8')
+            rep_json = episode.check_episode(mpath, source='json')
+            self.assertTrue(any('Quake 2' in p and 'game=q2' in p for p in rep_json['problems']), rep_json['problems'])
+            rep_bsp = episode.check_episode(mpath, source='bsp')
+            self.assertTrue(any('IBSP:38' in p and 'Quake 2' in p for p in rep_bsp['problems']), rep_bsp['problems'])
+
 
 if __name__ == '__main__':
     unittest.main()

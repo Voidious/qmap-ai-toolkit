@@ -26,7 +26,10 @@ from test_checks import MiniGrid  # noqa: E402
 HAS_NUMBA = importlib.util.find_spec('numba') is not None
 HAS_MATPLOTLIB = importlib.util.find_spec('matplotlib') is not None
 if HAS_NUMBA:
+    import bsp  # noqa: E402
     import duelprofile  # noqa: E402
+    import vprofile  # noqa: E402
+    from test_bsp import build_synthetic_ibsp38  # noqa: E402
     from test_rj_plat import _write_synthetic_bsp  # noqa: E402
 
 
@@ -697,6 +700,44 @@ class TestDuelProfile(unittest.TestCase):
         self.assertIsNone(by_id['S1']['recovery_armor']['walk_s'])
         self.assertTrue(by_id['S1']['trapped_recovery'])
         self.assertEqual(rep['metrics']['trapped_recovery_count'], 1)
+
+    def test_duelprofile_rejects_q2_bsp38_with_unsupported_version_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            ibsp_path = pathlib.Path(td) / 'duel_q2.bsp'
+            ibsp_path.write_bytes(build_synthetic_ibsp38())
+            qbsp_path = pathlib.Path(td) / 'duel_qbsp.bsp'
+            qbsp_path.write_bytes(build_synthetic_ibsp38(qbism=True))
+
+            for target_path, expected_label in ((ibsp_path, 'IBSP:38'), (qbsp_path, 'QBSP:38')):
+                with self.subTest(target=expected_label):
+                    with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx_prep:
+                        duelprofile.prepare(target_path, rj=False)
+                    self.assertIn(target_path.name, str(ctx_prep.exception))
+                    self.assertIn(expected_label, str(ctx_prep.exception))
+
+                    with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx_prof:
+                        duelprofile.duel_profile(target_path, rj=False)
+                    self.assertIn(target_path.name, str(ctx_prof.exception))
+                    self.assertIn(expected_label, str(ctx_prof.exception))
+
+            # Defense in depth: analyze() also refuses a pre-loaded Q2 vprofile.BSP
+            q2_bsp = vprofile.BSP(str(ibsp_path))
+            with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx_an:
+                duelprofile.analyze({'bsp': q2_bsp})
+            self.assertIn(ibsp_path.name, str(ctx_an.exception))
+            self.assertIn('IBSP:38', str(ctx_an.exception))
+
+            # CLI exits 2 with clear file + version message on stderr
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'duelprofile.py'), str(ibsp_path), '--no-rj'],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(proc.returncode, 2, msg=f'stdout={proc.stdout!r}\nstderr={proc.stderr!r}')
+            self.assertIn(ibsp_path.name, proc.stderr)
+            self.assertIn('IBSP:38', proc.stderr)
+            self.assertNotIn('Traceback', proc.stderr)
 
 
 if __name__ == '__main__':

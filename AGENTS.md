@@ -19,8 +19,10 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
 - **Full toolkit** (`vprofile.py`, `ctfprofile.py`, `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, `texcheck.py`, `render.py`, `view_sheet.py`, `section.py`,
   `iso.py`, `makewad.py`, `texgen*.py`, `plan.py`, `views.py`, `demos/`): `numpy`, `pillow`,
   `scipy`, `matplotlib`, `numba`.
-  - `qmap/vprofile.py` (and `qmap/ctfprofile.py` / `qmap/duelprofile.py` / `qmap/combatprofile.py` / `qmap/itemprofile.py` / `qmap/trafficprofile.py`, which import it) requires
+  - `qmap/trace.py` and `qmap/vprofile.py` (and `qmap/ctfprofile.py` / `qmap/duelprofile.py` / `qmap/combatprofile.py` / `qmap/itemprofile.py` / `qmap/trafficprofile.py`, which import `vprofile`) require
     `numba`. Without `numba`, the `TestVprofile*` tests in `tests/test_checks.py`,
+    `tests/test_trace.py`, `tests/test_vprofile_q2.py`, the analyzer/kernel tests in `tests/test_games.py`,
+    the Numba collision-array & BSP29-analyzer sub-checks in `tests/test_bsp.py`,
     `TestCtfRouteIndependence` tests in `tests/test_ctfprofile.py`,
     `TestDuelProfile` tests in `tests/test_duelprofile.py`,
     `TestCombatProfile` tests in `tests/test_combatprofile.py`,
@@ -31,16 +33,22 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
     `tests/test_rj_plat.py`, and traffic tests in
     `tests/test_trafficprofile.py` are skipped rather than failing. Traffic analysis also
     needs SciPy, and PNG tests require Matplotlib (the full toolkit environment).
-    Run in a Python environment with `numba` installed whenever you touch `vprofile.py`,
+    Run in a Python environment with `numba` installed whenever you touch `trace.py`, `vprofile.py`,
     `ctfprofile.py`, `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, or `gallery/profiles/`.
 - **Map compilation** (only needed to smoke-test `template/build.sh` or rebuild `examples/`):
   [`ericw-tools`](https://github.com/ericwa/ericw-tools) built from source with `ERICW` pointing
-  to the build directory containing `qbsp/qbsp`, `vis/vis`, and `light/light`, plus `bash`. On
+  to the build directory containing `qbsp/qbsp`, `vis/vis`, and `light/light`, plus `bash`. For
+  Quake 2 builds (`GAME=q2`), `template/build.sh` uses `ERICW_Q2` when set and falls back to
+  `ERICW` otherwise, keeping Q1 and Q2 compiler lines separate while letting a single ericw-tools
+  2.0 checkout work unchanged; it passes `-q2bsp`, `-path`, and `-nodefaultpaths` (no `baseq2`
+  install needed) and uses a `0..1` `-minlight` scale (`Q2_MINLIGHT`, default `0.04`; in Q2 mode
+  `1.0` is roughly lightmap byte `128`, so `0.04` matches Q1's `5`). On
   Windows, run `build.sh` (and `numba`-dependent checks if `numba` is installed in WSL) from
   WSL/Linux.
 - **Optional playtest tools**: a QuakeWorld client (such as `ezQuake`) for multiplayer/race visual
-  inspection and screenshots, `mvdsv` for capturing `edicts` dumps for `qmap/itemcheck.py`, or a
-  vanilla Quake 1 SP engine (`Ironwail`, `QuakeSpasm`, `vkQuake`) for single-player playtesting.
+  inspection and screenshots, `mvdsv` for capturing `edicts` dumps for `qmap/itemcheck.py`, a
+  vanilla Quake 1 SP engine (`Ironwail`, `QuakeSpasm`, `vkQuake`) for single-player playtesting,
+  and Q2PRO / Yamagi Quake II for checking Q2 BSP38 builds.
 
 ## Build / test / verify
 
@@ -99,6 +107,35 @@ Clean up all generated files in `template/` afterwards (`gen_map.py`, `bktex/`, 
 `*.wad`, `*.map`, `*.bsp`, `*.json`, `*.log`, `*.prt`, `*.lit`, `*.vis`, `*.pts`, `*.png`) --
 there is no `.gitignore` filtering build outputs, so check `git status` before committing.
 
+To smoke-test the Q2 build pipeline (`IBSP` version 38, PNG textures + `.wal_json` sidecars, no
+`baseq2`):
+
+```bash
+export ERICW_Q2=/path/to/ericw-tools/build   # optional if ERICW already points to ericw-tools 2.0
+GAME=q2 bash template/build.sh template/q2smoke/maps/smoke.map
+```
+
+To smoke-test the full Q2 `template/` generator, checks, plan, and BSP38 RGB renders (24-bit RGB
+PNGs + `.wal_json` sidecars — no `fsq.py`, no `makewad.py`, no `wad_args.txt`):
+
+```bash
+cd template
+python3 texgen_blockout.py textures/bktex --game q2
+GAME=q2 bash build.sh
+python3 plan.py mymap_b1.json plan.png "Q2 template demo"
+python3 views.py mymap_b1.bsp views.png --strict-cameras
+```
+
+To install/playtest a Q2 build in Q2PRO or Yamagi Quake II, copy `mymap_b1.bsp` to
+`baseq2/maps/` and `textures/bktex/*.png` to `baseq2/textures/bktex/` (or
+`textures/<texset>/*.png` to `baseq2/textures/<texset>/`) — Q2 BSPs do not embed textures like Q1
+WADs, `.wal_json` sidecars are compile-time only (not needed at runtime), and Yamagi needs
+`r_retexturing 1` (the default) to load PNGs without `.wal` files.
+
+Clean up the generated files under `template/` (`gen_map.py`, `textures/`, `*.map`, `*.bsp`,
+`*.json`, `*.log`, `*.prt`, `*.pts`, `*.png`) and `template/q2smoke/maps/` (`smoke.bsp`,
+`smoke.prt`, `smoke.pts`, `smoke.texinfo.json`, `smoke.content.json`, `*.log`) afterwards.
+
 There is no configured formatter, linter, or pre-commit hook yet. Match the style of the
 surrounding file and keep diffs clean and scoped.
 
@@ -143,12 +180,19 @@ surrounding file and keep diffs clean and scoped.
   Keep the `if globals().get('__name__') in ('__main__', None):` block and
   `globals().update(_res['env'])` intact -- `test_exec_compat_for_contact_sightlines_and_routes`
   guards this.
-- **Zero third-party or id Software assets**: never commit third-party or id Software `.bsp`
-  files, `.wad` files, textures, or map sources. All textures are synthesized procedurally from
-  code and quantized to `qmap/quake_palette.lmp` (LibreQuake, BSD-3-Clause; keep
-  `qmap/quake_palette.LICENSE.txt`). Reference benchmarks in `gallery/profiles/`,
-  `gallery/items/`, and `gallery/traffic/` store aggregate measurement JSON/tables only -- never redistribute reference
-  BSPs.
+- **Zero third-party or id Software assets**: never commit third-party or id Software `.bsp`,
+  `.wad`, `.wal`, `.pak`, palette (`colormap.pcx`), texture, or map files. All textures are
+  synthesized procedurally from code:
+  - **Quake 1 / QuakeWorld**: quantized to `qmap/quake_palette.lmp` (LibreQuake, BSD-3-Clause;
+    keep `qmap/quake_palette.LICENSE.txt`) and packed into a WAD2 via `qmap/makewad.py`.
+  - **Quake 2**: written directly as unquantized 24-bit RGB `.png` files paired with `.wal_json`
+    sidecars under `textures/<set>/` (`qmap/q2tex.py`, `--game q2` / `GAME=q2`) — no palette
+    file, no `.wal`, no `.pak`, and no `baseq2` install (`fsq.py` and `makewad.py` are not
+    involved; `ericw-tools` compiles PNG + `.wal_json` with `-path <dir> -nodefaultpaths` and
+    Q2PRO / Yamagi load the `.png` directly when no `.wal` exists).
+
+  Reference benchmarks in `gallery/profiles/`, `gallery/items/`, and `gallery/traffic/` store
+  aggregate measurement JSON/tables only -- never redistribute reference BSPs.
 - **Keep `examples/` reproducible**: `examples/ca_lyceum`, `examples/ctf_circuit`,
   `examples/ctf_strata`, and `examples/ctf_bastion` are frozen reference snapshots that rebuild
   cleanly (with byte-identical `.map` output) from this repo. Do not edit `examples/` when
@@ -179,20 +223,24 @@ surrounding file and keep diffs clean and scoped.
 
 | File | Responsibility |
 | --- | --- |
-| `_core.py` | Per-map settings (`NAME`, `WAD`, `TITLE`, `MODE`, `WORLDTYPE`, `RACE_ROUTE_FORMAT`, `SYM`, `WALL_GRAMMAR`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `diag_ramp`, `prism`, `chamfer`, `diag_wall`, `sloped_ceil`, `gable_ceil`, `barrel_vault`, `arch_door`, `truss`, `buttress`, `curved_wall`, `rotunda`, `cylinder`, `teleporter`, `tele_gate`, `tele_recess`, `reset_zone`, `race_route`, `plat`, `door`, `button`, `secret_door`, `episode_gate`, `boss_gate`, `player_start`, `player_start2`, `coop_spawn`, `monster`, `key`, `sigil`, `trigger_once`, `trigger_multiple`, `trigger_relay`, `trigger_counter`, `trigger_secret`, `trigger_hurt`, `trigger_changelevel`, `trigger_setskill`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), lamp-aware ceiling helpers, and texture mapping. |
+| `_core.py` | Per-map settings (`NAME`, `WAD`, `TITLE`, `MODE`, `WORLDTYPE`, `RACE_ROUTE_FORMAT`, `SYM`, `WALL_GRAMMAR`, `TEXSET`, `SKY`, bounds, light scale), 16-unit multi-floor column grid, building primitives (`carve`, `fill`, `stairs`, `terrace`, `pyramid`, `ramp`, `diag_ramp`, `prism`, `chamfer`, `diag_wall`, `sloped_ceil`, `gable_ceil`, `barrel_vault`, `arch_door`, `truss`, `buttress`, `curved_wall`, `rotunda`, `cylinder`, `teleporter`, `tele_gate`, `tele_recess`, `reset_zone`, `race_route`, `plat`, `door`, `button`, `secret_door`, `episode_gate`, `boss_gate`, `player_start`, `player_start2`, `coop_spawn`, `monster`, `key`, `sigil`, `trigger_once`, `trigger_multiple`, `trigger_relay`, `trigger_counter`, `trigger_secret`, `trigger_hurt`, `trigger_changelevel`, `trigger_setskill`, `jumppad`, `liquid`, `panel`, `inlay`, `oculus`, `strip_ramp`, `split_halves`), lamp-aware ceiling helpers, and Q1/Q2 texture mapping (`map_tex()`). |
 | `_layout.py` | Demo room layout exercising axial and non-box primitives across all symmetry modes (replaced per map). |
-| `_itemh.py`, `_items.py` | Pickup placement helper and item list. |
-| `_out.py` | `.map` + `.json` (+ opt-in KTX `.route`) writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`, `fortress`) with vertical `func_detail_illusionary` ribs, Valve 220 axes on prisms/curved walls/rotundas/cylinders, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers (including `func_door_secret`, `func_episodegate`, `func_bossgate`) and aligned non-solid slipgate fixtures, SP/episode entities (`worldtype`, explicit `info_player_start`, `info_player_start2`, `info_player_coop`, Quake 1 monsters, keys & sigils with `z + 32` origin, brush & point triggers incl. `trigger_setskill`, target/targetname wiring warnings), KTX `race_route_start`/`race_route_marker` chains, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
-| `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks. |
-| `build.sh` | Concatenates `_core.._out` -> `gen_map.py` -> `qbsp` (`BSP2=1` for `-bsp2`) -> `vis` -> `light` -> `check.py` -> `vprofile.py` (`--mode race` when `MODE=race`, `--mode sp` when `MODE=sp`, else `--check --targets`; plus optional `TEXCHECK=1` `texcheck.py` lint). |
-| `plan.py`, `views.py` | Top-down multi-level floor plan (with race route & SP overlays/legend) and software-rendered preview sheet with ezQuake brightness, dynamic-range, and floor-shadow diagnostics. |
+| `_itemh.py`, `_items.py` | Pickup placement helper and item list (supports both Q1 items and centered Q2 multiplayer items under `GAME=q2`, `Q2_SHORT`, rejecting `weapon_blaster` and non-zero Q2 item `spawnflags`). |
+| `_out.py` | `.map` + `.json` (+ opt-in KTX `.route`) writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`, `fortress`) with vertical non-solid ribs, Valve 220 axes (and full Valve 220 + `.wal_json`-preserving `MIST\|DETAIL` overrides, Q2 worldspawn/lights/movers/teleporters/spawns/items under `GAME=q2`), sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers (including `func_door_secret`, `func_episodegate`, `func_bossgate`) and aligned non-solid slipgate fixtures, SP/episode entities (`worldtype`, explicit `info_player_start`, `info_player_start2`, `info_player_coop`, Quake 1 monsters, keys & sigils with `z + 32` origin, brush & point triggers incl. `trigger_setskill`, target/targetname wiring warnings), KTX `race_route_start`/`race_route_marker` chains, off-grid floor/ceiling inlays, and 16-unit floor minlight skins. |
+| `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks (`--game q1` WAD PNGs + `wad_args.txt`; `--game q2` 24-bit RGB PNGs + `.wal_json` sidecars covering walls, floors, sky, lights, `MIST`, liquids, `PLAYERCLIP`, and sidecar-linked animations). |
+| `build.sh` | Concatenates `_core.._out` -> `gen_map.py` (or compiles an explicit `.map` arg / `BUILD_MAP=`) -> `qbsp` (`BSP2=1` for `-bsp2`) -> `vis` -> `light` -> `check.py` -> `vprofile.py` (`--mode race` when `MODE=race`, `--mode sp` when `MODE=sp`, else `--check --targets`; plus optional `TEXCHECK=1` `texcheck.py` lint). Accepts `GAME=q1` (default) or `GAME=q2` (`ERICW_Q2` fallback to `ERICW`, `-q2bsp -path ... -nodefaultpaths`, `0..1` `-minlight`, runs `check.py --game q2` when JSON is present and `vprofile.py --check --targets`, skipping only `texcheck.py` until it supports Q2). |
+| `q2smoke/` | Hand-written one-room Q2 smoke harness (`maps/smoke.map`, procedural 24-bit PNGs + `.wal_json` sidecars under `textures/bktex/`, and `gen_textures.py` with zero id assets) covering `IBSP` v38 compile, `info_player_start` + `info_player_deathmatch`, `SURF_LIGHT`, `SURF_SKY`, non-solid `CONTENTS_MIST`, and 1:1 scale on a non-square 128x32 PNG. |
+| `plan.py`, `views.py` | Top-down multi-level floor plan (with race route, SP overlays/legend, and Q2 liquid/Mega/powerup styling) and software-rendered preview sheet with ezQuake & Q2PRO (`--preset q2pro`) brightness, dynamic-range, and floor-shadow diagnostics. |
 
 ### `qmap/` -- shared verification, analytics, rendering & texture tools
 
 | Module | Responsibility |
 | --- | --- |
-| `check.py` | Grid-level checks on generator JSON: reachability (32-wide hull-footprint steps, water swim-out edges, lava/slime exclusion), submerged spawns & misnamed liquid texture warnings, one-way traps, blind pockets (with secret-alcove exemptions), floating structural solids, spawn sightlines, item margins and prism footprint clearance, perches, stair feet & blocked stairs, `diag_ramp` head/foot continuity, 16-unit slots, prism separation (`--min-prism-sep`), conservative runtime-mechanics, `tele_recess` enclosure / `tele_gate` backing-wall & teleporter exit runway/ledge-drop diagnostics, `ZONE_FLOOR` & wiring warning echoes, hull-1/hull-2 monster clearance, `--mode race` (directed start->finish route checks, `--race-max-gap` clear-pit momentum gaps, relaxed one-way traps, exclusive reset-teleporter & first-trigger clearance checks, and QuakeWorld `±4096` network-coord notices), and `--mode sp [--gravity 800]` (directed `player_start`->`trigger_changelevel` progression, gravity-scaled SP jump height/ceiling-clipped arcs/gap reach/vertical touch bounds, elevated / low-gravity / water-drop SP spawn & teleporter destination drop resolution with fall-height awareness, lethal vs. non-lethal `trigger_hurt` hazard modeling with `killtarget` & skill flags, lock-and-key / target-targetname / `trigger_counter` / per-skill / pre-key-drop softlock validation (including horizontal run-off drop trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation), bounded event-order / state search for multi-key wrong-order & one-key-per-color pickup stranding and irreversible one-way bridge return-trip stranding (with unified `320 u/s` delay + door-motion timing across delayed/gated bridges, below-floor rising lifts, slow-retracting bridges & `func_door` ferries, plus best-effort `avoidable bridge removal` notes), relaxed one-way drops with dead-pit traps, and secret-alcove blind-pocket exemptions). |
-| `vprofile.py` | Compiled BSP29/BSP2/BSP2rmq player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets with secret-alcove exemptions, item hull-1/hull-0 solid clearance, hull-1 `32x32x56` & hull-2 `64x64x88` monster clearance via `m['h'][2]` clipnodes, slab drop-through & floor support, unreachable items, plus companion-JSON push-pad landing, blocked-stair & `diag_ramp` continuity checks), `--mode race` (in-BSP `race_route_start`/`.route`/JSON route & reset-teleporter validation, `--race-max-gap`), `--mode sp [--gravity 800]` (directed `info_player_start`->`trigger_changelevel` progression, gravity-scaled SP jump height/ceiling-clipped arcs/gap reach/vertical touch bounds, elevated / low-gravity / water-drop SP spawn & `info_teleport_destination` drop resolution with fall-height awareness, lethal vs. non-lethal `trigger_hurt` hazard modeling with `killtarget` & skill flags, lock-and-key / target-targetname / `trigger_counter` / targeted `func_plat` / skill-flag / pre-key-drop softlock validation (including horizontal run-off drop trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation), bounded event-order / state search for multi-key wrong-order & one-key-per-color pickup stranding and irreversible one-way bridge return-trip stranding (with unified `320 u/s` delay + door-motion timing across delayed/gated bridges, below-floor rising lifts, slow-retracting bridges & `func_door` ferries, plus best-effort `avoidable bridge removal` notes), and standalone BSP wiring lint), `func_plat` lift-climb & water swim-out modeling, `--rj` ceiling-checked rocket-jump routing & high-ground counterability, verticality benchmark (`--targets --ref duel\|large`), and travel-distance sizing (`numba` required). |
+| `games.py` | Stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats, full QW & Q2 multiplayer item/respawn tables, and spawn/teleporter/push entity metadata (`games.QW`, `games.Q2`, `get_game()`), with primary-source citations. |
+| `bsp.py` | Shared binary BSP reader for Quake 1 (`BSP29`, `BSP2`, `BSP2-RMQ`) and Quake 2 (`IBSP:38` with 4-byte `uint16` edges, `QBSP:38` Qbism with 8-byte `uint32` edges): version detection with file+version error messages, lump access by name, entity-text parser (`parse_entities`/`read_entities`), zero-copy NumPy structured views for geometry/models/clipnodes/brushes/brushsides/areas/areaportals, and flat C-contiguous Numba-ready collision arrays (`collision_arrays()`). Routed through by `vprofile.py`, `render.py`, `texcheck.py`, `itemprofile.py`, `ctfprofile.py`, `duelprofile.py`, `combatprofile.py`, and `trafficprofile.py`. |
+| `trace.py` | Shared Numba `@njit` collision tracer (`BSPTracer`, `box_trace`, `point_contents`, `box_solid`, `scan_floors`) over `qmap/bsp.py` flat collision arrays: Q2 (`IBSP:38`/`QBSP:38`) brush-plane box tracing (`CM_BoxTrace` / `CM_PointContents` / optional closed area portals / analytical column floor scan) with standing, ducked, and point presets from `qmap/games.py`, plus unified Q1 (`BSP29`/`BSP2`) clipnode and hull-0 tracing (`numba` required). |
+| `check.py` | Grid-level checks on generator JSON (`--game q1\|q2` or auto-detected from JSON): reachability (32-wide hull-footprint steps, Q2 `56u` jump height & `66u` spawn/teleporter-exit headroom, water swim-out edges, lava/slime exclusion), Q1 & Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), Q1 & Q2 items/labels (RL/RG/BA/CA/MH; no LG in Q2), Q2 `misc_teleporter` reachability & traps, submerged spawns & liquid texture / `.wal_json` warnings, one-way traps, blind pockets (with secret-alcove exemptions), floating structural solids, spawn sightlines, item margins and prism footprint clearance, perches, stair feet & blocked stairs, `diag_ramp` head/foot continuity, 16-unit slots, prism separation (`--min-prism-sep`), conservative runtime-mechanics, `tele_recess` enclosure / `tele_gate` backing-wall & teleporter exit runway/ledge-drop diagnostics, `ZONE_FLOOR` & wiring warning echoes, hull-1/hull-2 monster clearance, and Q1-only `--mode race` (directed start->finish route checks, `--race-max-gap` clear-pit momentum gaps, relaxed one-way traps, exclusive reset-teleporter & first-trigger clearance checks, and QuakeWorld `±4096` network-coord notices; refused on Q2) & `--mode sp [--gravity 800]` (directed `player_start`->`trigger_changelevel` progression, gravity-scaled SP jump height/ceiling-clipped arcs/gap reach/vertical touch bounds, elevated / low-gravity / water-drop SP spawn & teleporter destination drop resolution with fall-height awareness, lethal vs. non-lethal `trigger_hurt` hazard modeling with `killtarget` & skill flags, lock-and-key / target-targetname / `trigger_counter` / per-skill / pre-key-drop softlock validation (including horizontal run-off drop trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation), bounded event-order / state search for multi-key wrong-order & one-key-per-color pickup stranding and irreversible one-way bridge return-trip stranding (with unified `320 u/s` delay + door-motion timing across delayed/gated bridges, below-floor rising lifts, slow-retracting bridges & `func_door` ferries, plus best-effort `avoidable bridge removal` notes), relaxed one-way drops with dead-pit traps, and secret-alcove blind-pocket exemptions; refused on Q2). |
+| `vprofile.py` | Compiled BSP29/BSP2/BSP2rmq and Quake 2 BSP38 (`IBSP:38`/`QBSP:38`, via `qmap/trace.py`) player-hull check (`--check`: traps, narrow passages `--min-passage`, blind pockets with secret-alcove exemptions, item solid clearance — Q1 hull-1/hull-0 or Q2 centered `-15..15` pickup box — hull-1 `32x32x56` & hull-2 `64x64x88` monster clearance via `m['h'][2]` clipnodes, slab drop-through & floor support, unreachable items, plus companion-JSON push-pad landing, blocked-stair & `diag_ramp` continuity checks), `--mode race` (Q1 in-BSP `race_route_start`/`.route`/JSON route & reset-teleporter validation, `--race-max-gap`; refused on BSP38), `--mode sp [--gravity 800]` (Q1 directed `info_player_start`->`trigger_changelevel` progression, gravity-scaled SP jump height/ceiling-clipped arcs/gap reach/vertical touch bounds, elevated / low-gravity / water-drop SP spawn & `info_teleport_destination` drop resolution with fall-height awareness, lethal vs. non-lethal `trigger_hurt` hazard modeling with `killtarget` & skill flags, lock-and-key / target-targetname / `trigger_counter` / targeted `func_plat` / skill-flag / pre-key-drop softlock validation (including horizontal run-off drop trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation), bounded event-order / state search for multi-key wrong-order & one-key-per-color pickup stranding and irreversible one-way bridge return-trip stranding (with unified `320 u/s` delay + door-motion timing across delayed/gated bridges, below-floor rising lifts, slow-retracting bridges & `func_door` ferries, plus best-effort `avoidable bridge removal` notes), and standalone BSP wiring lint; refused on BSP38), water swim-out modeling, Q1 `func_plat` lift-climb & `--rj` ceiling-checked rocket-jump routing & high-ground counterability (refused on BSP38 until `5.0.0`), verticality benchmark (`--targets --ref duel\|large`; prints pending Q2 benchmark notice on BSP38), and travel-distance sizing (`numba` required). |
 | `ctfprofile.py` | Compiled BSP29 CTF route-independence diagnostic: walk (hook-off) and grapple (hook-on) flag routes, LOS-separated midfield lanes, single-vantage choke detection, flag exits/sightlines, and two-panel PNG plots (`numba` required). |
 | `duelprofile.py`, `DUELPROFILE.md` | Compiled BSP29 duel spawn vulnerability (`1,000u` sound/LOS, `RA`/`MH` interception & time-to-LOS), per-spawn walk recovery & weapon-race margin, and `YA ↔ MH` comeback loop vs. `RA`'s dominant overlook, calibrated to 5 duel classics + `dm4` negative control in `gallery/profiles/duel_refs.json` (`numba` required). |
 | `combatprofile.py`, `COMBATPROFILE.md` | Compiled BSP29 3D exposure, overlook asymmetry (kill boxes & oppressive perches), and disengage / time-to-cover analyzer calibrated against 15 classic QW maps, with floor-sliced PNG heatmaps and `--diff` mode (`numba` required). |
@@ -206,11 +254,12 @@ surrounding file and keep diffs clean and scoped.
 | `contact.py` | Clan Arena pacing proxy comparing spawn spread against a reference map. |
 | `itemprofile.py`, `ITEMS.md` | BSP29 pickup inventory, directed RL/LG/armor/MH route matrices and walk-time / major-resource transit & 1000u sound-range diagnostics (with `func_plat` lifts, water swim edges, and optional `--rj` shortcut deltas & RJ-only perch resolution), trio diagnostics, and non-destructive `--move` evaluation. |
 | `itemcheck.py` | Offline verification of generated pickup coordinates against a captured MVDSV `edicts` dump. |
-| `render.py`, `view_sheet.py`, `RENDERING.md` | BSP29/BSP2/BSP2rmq previews with companion RGB lightmaps, ezQuake lighting controls, camera checks, luminance contrast / floor-shadow diagnostics, and shared-camera before/after sheets. |
+| `render.py`, `view_sheet.py`, `RENDERING.md` | BSP29/BSP2/BSP2rmq (companion `.lit` RGB) and Quake 2 BSP38 (`IBSP:38`/`QBSP:38`, in-BSP RGB lightmaps, PNG textures, `SURF_SKY`) previews with ezQuake and `--preset q2pro` Q2PRO lighting controls, camera checks, luminance contrast / floor-shadow diagnostics, and shared-camera before/after sheets. |
 | `section.py`, `iso.py` | Vertical slice diagrams and multi-height isometric cutaways from generator JSON. |
 | `makewad.py` | Packs palette-quantized PNGs (including `_fbr` fullbrights) into a Quake WAD2 using `quake_palette.lmp`. |
 | `fsq.py` | 3x3-tiled serpentine Floyd-Steinberg error-diffusion quantizer over Quake palette subsets. |
-| `texgen.py`, `texgen_cistern.py`, `texgen_runic.py` | Reusable procedural texture generators and palette quantization helpers. |
+| `q2tex.py` | Quake 2 24-bit RGB PNG + `.wal_json` sidecar writer, surface-role presets (`solid_wall`, `floor`, `sky`, `light`, `mist`, `liquid`/`water`/`lava`/`slime`, `player_clip`), `textures/`-relative `.map` texture naming (`<set>/<name>`), and sidecar `"animation"` chain writer (no palette, no `.wal`, no `fsq.py`/`makewad.py`). |
+| `texgen.py`, `texgen_cistern.py`, `texgen_runic.py` | Reusable procedural texture generators (`--game q1` palette-quantized PNGs; `--game q2` unquantized 24-bit RGB PNGs + `.wal_json` sidecars) and palette quantization helpers. |
 | `strip_ill.py` | Legacy helper for stripping illusionary entities from `.map` files. |
 
 ### `demos/` -- QuakeWorld MVD analysis
@@ -249,9 +298,7 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 - `tests/test_texcheck.py` -- texture transforms, course/seam/portal phase (including anti-parallel
   back-to-back face exclusion), WAD/source parsing, `makewad.py` Pillow 14 deprecation silence,
   sky overlap, dark compiled floors/player clearance, CLI contracts, and template anchor consistency.
-- `tests/test_render.py` -- synthetic BSP29/.lit parsing, RGB normalization and lightmap
-  response, liquid UVs, fullbrights, camera solidity/near-plane intersections, lightmap contrast /
-  floor-shadow diagnostics & `render_refs.json` classic-envelope parity, and paired sheets.
+- `tests/test_render.py` -- synthetic BSP29/.lit and BSP38 (`IBSP:38`/`QBSP:38`) RGB lightmap & PNG texture parsing, decoded luxel colour assertions, up to 4 light styles, `SURF_SKY`/`SURF_NODRAW`/`SURF_WARP` handling, ezQuake and `--preset q2pro` response, liquid UVs, fullbrights, Q1/Q2 camera solidity/near-plane checks, lightmap contrast / floor-shadow diagnostics & `render_refs.json` classic-envelope parity, and Q1/Q2 before/after sheets.
 - `tests/test_checks.py` -- `check.py` (prism separation, item-vs-prism footprint clearance,
   blind pockets, floating structural solids, blocked stairs, liquid handling & misnamed lava/slime
   warnings, `pick_spawns*.py` dry-floor filtering, `exec()` globals compatibility,
@@ -288,6 +335,42 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 - `tests/test_sp_primitives.py` -- `template/` Quake 1 single-player entities and generator primitives (`WORLDTYPE` 0/1/2, explicit `player_start()` & `coop_spawn()`, `monster()` hull-1/hull-2 catalog + `ambush` + zombie `crucified` guard + skill spawnflags `256`/`512`/`1024`/`2048` & `skills=`, `key()` & `item()` `item_key1`/`item_key2`/`item_sigil` `z + 32` origins + 6-tuple `itemcheck.py` compatibility + `ITEM_META`, locked `door()` flags `16`/`8` + generic wiring/flags, standalone `button()`, `plat()`/`teleporter()` targetname wiring, `secret_door()` two-stage deltas & mirror symmetry, 7 trigger primitives `trigger_once`/`trigger_multiple`/`trigger_relay`/`trigger_counter`/`trigger_secret`/`trigger_hurt`/`trigger_changelevel`, `plan.py` SP rendering, and `wiring_warnings()`).
 - `tests/test_sp_verification.py` -- `check.py --mode sp`, `numba`-gated `vprofile.py --check --mode sp` (synthetic BSP29 with real hull-2 `64x64x88` clipnodes), and `collide_cmp.py` expanded SP runtime inventory: directed start->`trigger_changelevel` progression, intentional one-way drops vs. dead pits, elevated / low-gravity / water-drop SP spawn & `info_teleport_destination` drops (`--gravity`, `e1m8` default `100`, gravity-scaled jump height / ceiling-clipped arcs / gap reach), lethal vs. non-lethal `trigger_hurt` hazards (`killtarget`, skill flags, `±2u` vertical touch margin), lock-and-key / targeted door / targeted `func_plat` / `trigger_counter` / per-skill / pre-key-drop softlocks (including horizontal run-off drop trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation), bounded event-order / state search for multi-key wrong-order & one-key-per-color pickup stranding and one-way bridge return-trip stranding (`killtarget` and `wait < 0` `target`, unified `320 u/s` delay + door-motion timing for delayed/gated bridges, below-floor rising lifts, slow-retracting bridges & `func_door` ferries, plus best-effort `avoidable bridge removal` notes), hull-1/hull-2 monster clearance + liquids + crucified skip + same-skill overlaps (permitting disjoint-skill item/monster swaps), secret-alcove blind-pocket exemptions (`trigger_secret` & `func_door_secret`), standalone BSP wiring lint, and `_helpers` JSON parity / `bounds='auto'` fallback.
 - `tests/test_episode.py` -- hub & episode primitives (`player_start2`, `sigil`, `trigger_setskill`, `episode_gate`, `boss_gate`, optional `WAD` override), `check.py --mode sp` & `numba`-gated `vprofile.py --check --mode sp` hub checks, `episode.py init` scaffolding, `episode.py check` chain/hub/sigil/pistol-start validation across JSON and synthetic BSP29/BSP2/BSP2rmq, and `episode.py package` (`-game <mod>/maps/` and Quake 1 `PACK` `pak0.pak` round-trip & path guards).
+- `tests/test_games.py` -- `qmap/games.py` QW and Q2 physics, bounding boxes, weapon numbers,
+  all 33 placeable Q2 multiplayer items and respawn timers, spawn/teleporter/push entity tables, centered
+  Q2 item writing/analysis with no `CORNER` shift, analyzer constant parity (`vprofile`, `check`,
+  `combatprofile`, `itemprofile`), stdlib-only isolation, and `qmap/ITEMS.md` Q2 respawn table.
+- `tests/test_q2_build.py` -- `template/q2smoke/` fixture integrity (valid Q2 worldspawn/spawn/item
+  entities, `.wal_json` sidecars, deterministic procedural PNGs, pure `MIST` brush, 128x32
+  non-square PNG) and stubbed `template/build.sh` plumbing (`GAME=q2`, `ERICW_Q2`/`ERICW`
+  selection, `-q2bsp`/`-path`/`-nodefaultpaths`, `0..1` `-minlight` validation, clear Q2 skip
+  messages, and unchanged Q1 defaults).
+- `tests/test_q2tex.py` -- `qmap/q2tex.py` presets, `.wal_json` schema/validation, `textures/`-relative
+  `.map` naming, sidecar `"animation"` chains (rejecting Q1 `+0..+9` prefixes), unquantized 24-bit
+  RGB PNG output across `texgen_blockout.py` and `qmap/texgen*.py` in Q2 mode without touching
+  `quake_palette.lmp`/`fsq.py`/`makewad.py`, `template/_core.py` Q2 texture mapping, and
+  `AGENTS.md` zero-id-assets Q2 documentation.
+- `tests/test_q2_writer_check.py` -- `qmap/q2tex.py` `face_override_ints()` sidecar preservation,
+  Q2 `.map` writer (`template/_core.py`, `_items.py`, `_out.py`: Valve 220 faces omitting default
+  trailing ints, `MIST|DETAIL` decorative brushes replacing `func_*illusionary`, Q2 worldspawn/
+  lights/`func_group` `_minlight`/movers/`misc_teleporter`/`trigger_push`/`info_player_start`/
+  `info_player_intermission`/centered items across all `SYM` modes, unchanged Q1 output), and
+  `qmap/check.py` Q2 items/labels, spawns, teleporters, liquids, reachability, and trap checks.
+- `tests/test_bsp.py` -- synthetic in-memory `IBSP:38`, `QBSP:38`, `BSP29`, `BSP2`, and `BSP2-RMQ`
+  parsing (record sizes, lump counts, known values, 4-byte vs 8-byte edges, signed `brushsides`
+  `texinfo`), flat C-contiguous Numba-ready `Q2CollisionArrays`/`Q1CollisionArrays`, descriptive
+  file+version errors without bare `AssertionError`, and BSP loaders rejecting unsupported
+  versions cleanly.
+- `tests/test_trace.py` -- `numba`-gated synthetic `IBSP:38`/`QBSP:38` and `BSP29`/`BSP2` collision
+  worlds (flat floor, 18-unit step, 24-unit ledge, 48-unit low ceiling blocking standing vs allowing
+  ducked, 32-unit vs 34-unit doorway, water point contents and masks, Q2 area portals open/closed,
+  `MIST|DETAIL`/`PLAYERCLIP`/`SURF_SKY`/bevel `texinfo=-1`, 45-degree sloped ramp, `func_wall`
+  submodel origins, and `scan_floors` parity) verified against hand-computed trace values and Q1/Q2
+  agreement.
+- `tests/test_vprofile_q2.py` -- `numba`-gated synthetic `IBSP:38`/`QBSP:38` tests for
+  `vprofile.py` Q2 mode: standing box, `games.Q2` step/standing heights, traps, half-grid narrow
+  passages, blind pockets (with Q2 `ammo_*` POIs), centered `-15..15` pickup box `droptofloor`
+  checks and unreachable items, `misc_teleporter` point triggers, water swim-out edges, absence of
+  double-jump edges, pending Q2 benchmark `--targets` exit-0 notice, and `--rj` / `func_plat` / `--mode race` / `--mode sp` refusal.
 - `tests/test_version.py` -- `VERSION` SemVer format, `CHANGES.md` heading alignment, absence of
   hardcoded version numbers or `qmap-toolkit` in doc titles and `template/` banners, and
   `README.md` local link/anchor validation.

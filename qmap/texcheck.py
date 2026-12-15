@@ -17,6 +17,7 @@ import struct
 
 import numpy as np
 
+import bsp as bspfile
 import collide_cmp
 import render
 
@@ -255,33 +256,27 @@ def source_visibility(faces, brushes):
 
 
 def bsp_data(path):
-    data = Path(path).read_bytes()
-    is_bsp2 = len(data) >= 4 and data[:4] in (b'BSP2', b'2PSB')
-    if len(data) < 124 or (struct.unpack_from('<i', data)[0] != 29 and not is_bsp2):
-        raise ValueError(f'{path}: expected BSP29/BSP2')
-    for lump_index in range(15):
-        offset, length = struct.unpack_from('<ii', data, 4 + lump_index * 8)
-        if offset < 0 or length < 0 or offset + length > len(data):
-            raise ValueError(f'{path}: invalid BSP lump {lump_index}')
+    bspfile.require_version(
+        path,
+        allowed=(bspfile.FORMAT_BSP29, bspfile.FORMAT_BSP2, bspfile.FORMAT_BSP2RMQ),
+    )
     bsp = render.BSP(path)
     if not bsp.models:
         raise ValueError(f'{path}: missing BSP world model')
-    offset, length = struct.unpack_from('<ii', data, 4)
-    entity_text = data[offset:offset + length].decode('latin1').rstrip('\0')
+    raw = bsp.bsp
     bsp.solid_models = {0} if bsp.models else set()
-    for block in re.findall(r'\{([^}]*)\}', entity_text):
-        properties = dict(re.findall(r'"([^"]*)"\s*"([^"]*)"', block))
+    for properties in raw.entities:
         model = properties.get('model', '')
         if properties.get('classname', '').lower() == 'func_wall' and re.fullmatch(r'\*\d+', model):
             model_index = int(model[1:])
             if model_index >= len(bsp.models):
                 raise ValueError(f'{path}: invalid func_wall model {model}')
             bsp.solid_models.add(model_index)
-    offset, length = struct.unpack_from('<ii', data, 4 + 9 * 8)
-    cn_sz, cn_fmt = (12, '<i2i') if is_bsp2 else (8, '<i2h')
-    if length % cn_sz:
-        raise ValueError(f'{path}: invalid clipnode lump')
-    clipnodes = [struct.unpack_from(cn_fmt, data, cursor) for cursor in range(offset, offset + length, cn_sz)]
+    col = raw.q1_collision_arrays()
+    clipnodes = [
+        (int(p), int(c[0]), int(c[1]))
+        for p, c in zip(col.clipnode_planes, col.clipnode_children)
+    ]
     faces = []
     for model_index, model in enumerate(bsp.models):
         if model_index in bsp.hidden_models:

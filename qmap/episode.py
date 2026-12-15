@@ -68,6 +68,12 @@ def read_bsp_entities(path):
     if len(raw) < 12:
         raise ValueError(f'{path}: truncated BSP header ({len(raw)} bytes)')
     magic = raw[:4]
+    if magic in (b'IBSP', b'QBSP'):
+        ver = struct.unpack_from('<I', raw, 4)[0]
+        raise ValueError(
+            f'{path}: Quake 2 BSP ({magic.decode("ascii")}:{ver}) is not supported by episode.py '
+            f'(Quake 1 BSP29/BSP2/2PSB only)'
+        )
     if magic not in BSP_MAGICS:
         raise ValueError(f'{path}: unsupported BSP magic {magic!r} (expected BSP29/BSP2/2PSB)')
     ofs, length = struct.unpack_from('<II', raw, 4)
@@ -201,6 +207,11 @@ def _summarize_entities(name, ents, source_path, source_kind):
 
 def _summarize_json(name, data, source_path):
     """Build normalized episode-validation metadata from a generator .json dump."""
+    if isinstance(data, dict) and str(data.get('game') or '').strip().lower() == 'q2':
+        raise ValueError(
+            f'{source_path}: Quake 2 JSON (game=q2) is not supported by episode.py '
+            f'(Quake 1 single-player episodes only)'
+        )
     changelevels = []
     setskills = []
     episodegates = []

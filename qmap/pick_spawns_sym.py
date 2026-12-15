@@ -30,7 +30,7 @@ for (i, j, z) in reach:
              for di in (-2, -1, 0, 1) for dj in (-2, -1, 0, 1))
     if not ok: continue
     x, y = XMIN + i * C, YMIN + j * C
-    if any(math.dist((x, y), it[1:3]) < (int(os.environ.get('ITEMR', 192)) if it[0].startswith(('weapon', 'item_armor')) or it[4] & 2 else 96) and abs(it[3] - z) < 64 for it in items_): continue
+    if any(math.dist((x, y), it[1:3]) < (int(os.environ.get('ITEMR', 192)) if it[0].startswith(('weapon', 'item_armor')) or it[0] == 'item_health_mega' or it[4] & 2 else 96) and abs(it[3] - z) < 64 for it in items_): continue
     if any(math.dist((x, y), ((t[0][0] + t[0][2]) / 2, (t[0][1] + t[0][3]) / 2)) < 96 or math.dist((x, y), (t[2], t[3])) < 96 for t in d.get('teleports', []) + d.get('pushes', [])): continue
     th = theme[i][j] or 'passage'
     if 'flag' in th or not (HX0 < x < HX1): continue

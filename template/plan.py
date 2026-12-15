@@ -6,6 +6,7 @@ teleports / jump pads are arrows, perches are outlined.
 Usage: python3 plan.py map.json out.png "title" [SPLIT]     (SPLIT default 120)"""
 import json
 import math
+import os
 import sys
 
 import matplotlib
@@ -17,11 +18,84 @@ from matplotlib.colors import BoundaryNorm, ListedColormap  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Patch  # noqa: E402
 
-d = json.load(open(sys.argv[1]))
+with open(sys.argv[1]) as _fh:
+    d = json.load(_fh)
 out, title = sys.argv[2], sys.argv[3]
 SPLIT = int(sys.argv[4]) if len(sys.argv) > 4 else 120
 C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
 cols = d['cols']
+
+
+def _load_games():
+    """Import `qmap/games.py` if reachable (stdlib-only)."""
+    try:
+        import games
+        return games
+    except ImportError:
+        pass
+    candidates = []
+    if os.environ.get('QMAP_CORE'):
+        candidates.append(os.environ['QMAP_CORE'])
+    if '__file__' in globals() and globals()['__file__']:
+        here = os.path.dirname(os.path.abspath(globals()['__file__']))
+        candidates.append(os.path.join(here, '..', 'qmap'))
+        candidates.append(os.path.join(here, 'qmap'))
+    for cand in candidates:
+        if os.path.isfile(os.path.join(cand, 'games.py')):
+            if cand not in sys.path:
+                sys.path.insert(0, cand)
+            try:
+                import games
+                return games
+            except ImportError:
+                pass
+    return None
+
+
+Q2_POWER_ARMORS = frozenset({'item_power_screen', 'item_power_shield'})
+_games = _load_games()
+if _games is not None:
+    Q2_POWERUPS = (
+        frozenset(
+            cls for cls, spec in {**_games.Q2.items, **_games.Q2.ctf_items}.items()
+            if spec.kind in ('powerup', 'tech')
+        ) - Q2_POWER_ARMORS
+        | {'item_adrenaline'}
+    )
+else:
+    Q2_POWERUPS = frozenset({
+        'item_quad', 'item_invulnerability', 'item_enviro', 'item_breather',
+        'item_silencer', 'item_adrenaline',
+        'item_tech1', 'item_tech2', 'item_tech3', 'item_tech4',
+    })
+
+
+def _liquid_color(entry, data):
+    """Return fill colour for a liquid entry across Q1 (`*lava`/`*slime`) and Q2 (`.wal_json`/leaf)."""
+    tex = entry[3] or ''
+    lc_map = data.get('liquid_contents') if isinstance(data.get('liquid_contents'), dict) else {}
+    raw_c = entry[4] if len(entry) > 4 else lc_map.get(tex)
+    if raw_c is not None:
+        raw_list = [raw_c] if isinstance(raw_c, (str, int)) else list(raw_c)
+        mask = 0
+        tokens = set()
+        for c in raw_list:
+            if isinstance(c, int) and not isinstance(c, bool):
+                mask |= c
+            else:
+                s = str(c).strip().upper()
+                if s:
+                    tokens.add(s)
+        if 'LAVA' in tokens or (mask & (1 << 3)):
+            return '#d94f1e'
+        if 'SLIME' in tokens or (mask & (1 << 4)):
+            return '#58a832'
+        return '#2f8fc0'
+    tl = tex.lower()
+    if data.get('game') == 'q2' or '/' in tl:
+        leaf = tl.lstrip('*').rsplit('/', 1)[-1]
+        return '#d94f1e' if 'lava' in leaf else '#58a832' if 'slime' in leaf else '#2f8fc0'
+    return '#d94f1e' if tl.startswith('*lava') else '#58a832' if tl.startswith('*slime') else '#2f8fc0'
 
 
 def air(i, j):
@@ -70,11 +144,11 @@ for k, (ax, grid, name) in enumerate(panels):
                   interpolation='nearest')
     ax.imshow(to_idx(grid), origin='lower', extent=ext, cmap=cmap, vmin=-0.5, vmax=len(heights) - 0.5,
               interpolation='nearest')
-    for (r, z0, z1, t) in d.get('liquids', []):
+    for entry in d.get('liquids', []):
+        r, z0, z1 = entry[:3]
         if (not two) or ((z0 < SPLIT) if not upper else (z1 >= SPLIT)):
-            tl = (t or '').lower()
-            fc = '#d94f1e' if tl.startswith('*lava') else '#58a832' if tl.startswith('*slime') else '#2f8fc0'
-            ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1], fc=fc, ec='none', alpha=0.8))
+            ax.add_patch(plt.Rectangle((r[0], r[1]), r[2] - r[0], r[3] - r[1],
+                                       fc=_liquid_color(entry, d), ec='none', alpha=0.8))
     for kind_, t in [('t', t) for t in d.get('teleports', [])] + [('p', t) for t in d.get('pushes', [])]:
         r, z, dx, dy = t[0], t[1], t[2], t[3]
         if (z >= SPLIT) != upper:
@@ -135,9 +209,11 @@ for k, (ax, grid, name) in enumerate(panels):
     for cls, x, y, z, flags, lab in d['items']:
         if (z >= SPLIT) != upper:
             continue
-        kind = ('k' if cls.startswith(('item_key', 'item_sigil')) else 'q' if 'artifact' in cls
-                else 'w' if cls.startswith('weapon') else 'a' if ('armor' in cls or 'flag' in cls)
-                else 'h' if (cls == 'item_health' and flags & 2) else 'm')
+        kind = ('k' if cls.startswith(('item_key', 'item_sigil'))
+                else 'q' if ('artifact' in cls or cls in Q2_POWERUPS)
+                else 'w' if cls.startswith('weapon')
+                else 'a' if ('armor' in cls or 'flag' in cls or cls in Q2_POWER_ARMORS)
+                else 'h' if (cls == 'item_health_mega' or (cls == 'item_health' and flags & 2)) else 'm')
         c, mk = STY[kind]
         ax.plot(x, y, mk, ms=9 if kind != 'm' else 7, mfc=c, mec='black', mew=0.8, zorder=8)
         if kind != 'm' or lab != 'h':
@@ -181,9 +257,10 @@ for k, (ax, grid, name) in enumerate(panels):
 cnt = {h: int(np.sum(low == h) + np.sum(up == h)) for h in heights}
 main = sorted(h for h in heights if cnt[h] >= 0.03 * sum(cnt.values()))[:10]
 legend = [Patch(color=cmap(idx[h]), label=f'floor {h}') for h in main]
-is_sp = (d.get('mode') == 'sp' or d.get('player_start') is not None
+is_sp = (d.get('game') != 'q2' and (
+         d.get('mode') == 'sp' or d.get('player_start') is not None
          or d.get('player_start2') is not None
-         or bool(d.get('monsters')) or bool(d.get('coop_spawns')))
+         or bool(d.get('monsters')) or bool(d.get('coop_spawns'))))
 def _mk(color, marker, label, ms=7):
     return Line2D([], [], marker=marker, ls='None', mfc=color, mec='black', mew=0.8, ms=ms, label=label)
 

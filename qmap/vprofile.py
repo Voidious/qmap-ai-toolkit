@@ -1,5 +1,5 @@
-"""Verticality profile of a compiled Quake map (BSP29 / BSP2 / BSP2rmq), from its collision hulls alone, so any map can
-be measured the same way - ours and the classics.
+"""Verticality profile of a compiled Quake map (BSP29 / BSP2 / BSP2rmq or Quake 2 BSP38),
+from its collision geometry alone, so any map can be measured the same way - ours and the classics.
 
     python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large] [--check] [--min-passage 64]
                         [--mode arena|race|sp] [--race-max-gap 256] [--route-file map.route]
@@ -44,23 +44,36 @@ import heapq
 import json
 import math
 import os
-import re
-import struct
 import sys
 from collections import defaultdict, deque
 
 import numpy as np
 from numba import njit
 
+import bsp as bspfile
+import games
+import trace
+
+_GAME = games.QW
+
 C = 16                     # grid
-STEP, JUMP, RJ = 18, 44, 240
-EYE, BODY = 46, 32
-WALK_SPEED = 320.0
+STEP = _GAME.step_height
+JUMP = _GAME.jump_height
+RJ = 240
+EYE = int(_GAME.eye_height)
+BODY = int(_GAME.body_height)
+HULL_Z = -_GAME.standing_box.mins[2]      # 24.0u from feet to standing player origin
+HULL_TOP = _GAME.standing_box.maxs[2]     # 32.0u from standing player origin to head
+HULL_HALF = _GAME.standing_box.width / 2.0  # 16.0u player half-width
+HEAD = _GAME.standing_height              # 56.0u standing player height
+WALK_SPEED = _GAME.max_speed
 JUMP_SPEED = 270.0             # vanilla Quake 1 SV_Jump upward velocity (u/s)
-GRAVITY = 800.0
+GRAVITY = _GAME.gravity
 E1M8_GRAVITY = 100.0
 SP_FALL_DAMAGE_SPEED = 650.0   # vanilla Quake 1 client.qc 5 HP fall-damage threshold (dry floor)
 SP_DROP_NOTE_MIN = 64.0        # report SP drop notes at/above 64u (or water drop >= 32u, or fall damage > 0)
+MAX_VELOCITY = _GAME.max_velocity
+PUSH_DEFAULT_SPEED = _GAME.push_default_speed
 
 
 def _sp_jump_height(g=GRAVITY):
@@ -220,78 +233,102 @@ DEFAULT_RJ_TIME_COST = 0.25       # seconds of setup/recovery cadence
 DEFAULT_RJ_HEALTH_COST = 40.0     # typical unarmored self-damage HP (0 for CA)
 DEFAULT_RJ_HEALTH_WEIGHT = 4.0    # walk-equivalent distance units per HP spent
 
-# QuakeWorld items.qc bounding-box conventions (matches template/_itemh.py & _out.py CORNER):
-#   corner-origin [0..32] x [0..32] x [0..56]: health and the four ammo box classes
-#   center-origin [-16..16] x [-16..16] x [-24..32]: artifacts, keys, sigils
-#   center-origin [-16..16] x [-16..16] x [0..56]: armors, weapons, flags
-ITEM_CORNER_CLASSES = frozenset({
-    'item_health', 'item_shells', 'item_spikes', 'item_rockets', 'item_cells',
-})
-ITEM_CENTER_Z24_PREFIXES = ('item_artifact_', 'item_key', 'item_sigil')
+# Item bounding-box conventions from games.py (QW keeps CORNER; Q2 is always centered):
+ITEM_CORNER_CLASSES = _GAME.corner_origin_classes
+ITEM_CENTER_Z24_PREFIXES = _GAME.center_z24_prefixes
 
 
-def _item_center_xy(cl, o):
-    """Horizontal center (cx, cy) of a QuakeWorld item/weapon entity from its origin."""
-    off = 16.0 if cl in ITEM_CORNER_CLASSES else 0.0
-    return float(o[0]) + off, float(o[1]) + off
+def _item_center_xy(cl, o, game=_GAME):
+    """Horizontal center (cx, cy) of an item/weapon entity from its map origin."""
+    return game.item_center_xy(cl, o)
 
 
-def _item_hull1_z(cl, o):
-    """Player hull-1 test Z for an item's spawn origin (hull-1 clip_mins_z = -24)."""
-    return float(o[2]) if cl.startswith(ITEM_CENTER_Z24_PREFIXES) else float(o[2]) + 24.0
+def _item_hull1_z(cl, o, game=_GAME):
+    """Standing player-origin Z corresponding to an item's bottom plane."""
+    return game.item_hull1_z(cl, o[2])
+
+
+def _is_item_classname(cl, game=_GAME):
+    """True iff entity classname is a pickup item/weapon (including Q2 ammo_*)."""
+    if game.name == 'q2':
+        return cl.startswith(('item_', 'weapon_', 'ammo_'))
+    return cl.startswith(('item_', 'weapon_'))
 
 
 # ------------------------------------------------------------------ BSP
-BSP2_MAGIC = b'BSP2'       # standard BSP2 (ericw-tools qbsp -bsp2)
-BSP2RMQ_MAGIC = b'2PSB'    # RMQ BSP2 (ericw-tools qbsp -2psb)
+_VPROFILE_MODEL_DTYPE = np.dtype([
+    ('mn', '<f4', 3),
+    ('mx', '<f4', 3),
+    ('o', '<f4', 3),
+    ('h', '<i4', 4),
+    ('vl', '<i4'),
+    ('ff', '<i4'),
+    ('nf', '<i4'),
+])
+
+_VPROFILE_Q2_MODEL_DTYPE = np.dtype([
+    ('mn', '<f4', 3),
+    ('mx', '<f4', 3),
+    ('o', '<f4', 3),
+    ('headnode', '<i4'),
+    ('ff', '<i4'),
+    ('nf', '<i4'),
+])
+
+_Q2_NON_SOLID_FACE_FLAGS = (
+    trace.SURF_SKY
+    | trace.SURF_WARP
+    | trace.SURF_NODRAW
+    | trace.SURF_SKIP
+    | trace.SURF_HINT
+)
 
 
 class BSP:
     def __init__(self, path):
-        with open(path, 'rb') as fh:
-            d = fh.read()
-        magic = d[:4]
-        ver = struct.unpack_from('<i', d, 0)[0]
-        if ver == 29:
-            self.bsp_format = 'bsp29'
-            nd_dt = np.dtype([('p', '<i4'), ('c', '<i2', 2), ('mn', '<i2', 3), ('mx', '<i2', 3), ('f', '<u2'), ('nf', '<u2')])
-            cn_dt = np.dtype([('p', '<i4'), ('c', '<i2', 2)])
-            lf_dt = np.dtype([('c', '<i4'), ('v', '<i4'), ('mn', '<i2', 3), ('mx', '<i2', 3), ('ms', '<u2'), ('nm', '<u2'), ('a', 'u1', 4)])
-            fc_dt = np.dtype([('p', '<u2'), ('s', '<u2'), ('fe', '<i4'), ('ne', '<u2'), ('ti', '<u2'), ('st', 'u1', 4), ('lo', '<i4')])
-            ed_dt = np.dtype([('v', '<u2', 2)])
-        elif magic in (BSP2_MAGIC, BSP2RMQ_MAGIC):
-            self.bsp_format = 'bsp2' if magic == BSP2_MAGIC else 'bsp2rmq'
-            bb_t = '<f4' if magic == BSP2_MAGIC else '<i2'
-            nd_dt = np.dtype([('p', '<i4'), ('c', '<i4', 2), ('mn', bb_t, 3), ('mx', bb_t, 3), ('f', '<u4'), ('nf', '<u4')])
-            cn_dt = np.dtype([('p', '<i4'), ('c', '<i4', 2)])
-            lf_dt = np.dtype([('c', '<i4'), ('v', '<i4'), ('mn', bb_t, 3), ('mx', bb_t, 3), ('ms', '<u4'), ('nm', '<u4'), ('a', 'u1', 4)])
-            fc_dt = np.dtype([('p', '<i4'), ('s', '<i4'), ('fe', '<i4'), ('ne', '<i4'), ('ti', '<i4'), ('st', 'u1', 4), ('lo', '<i4')])
-            ed_dt = np.dtype([('v', '<u4', 2)])
+        raw = bspfile.read_bsp(
+            path,
+            allowed=(
+                bspfile.FORMAT_BSP29,
+                bspfile.FORMAT_BSP2,
+                bspfile.FORMAT_BSP2RMQ,
+                bspfile.FORMAT_IBSP38,
+                bspfile.FORMAT_QBSP38,
+            ),
+        )
+        self.bsp = raw
+        self.bsp_format = raw.format
+        self.is_q2 = raw.spec.is_q2
+        self.game = games.Q2 if self.is_q2 else games.QW
+        self.ents = raw.entities
+        col = raw.collision_arrays()
+        self.col = col
+        self.tracer = trace.BSPTracer(
+            col,
+            entities=raw.entities,
+            areas=raw.areas if self.is_q2 else None,
+            areaportals=raw.areaportals if self.is_q2 else None,
+            bsp_file=raw,
+        )
+        self.pn, self.pd = col.plane_normals, col.plane_dists
+        self.nplane, self.nchild = col.node_planes, col.node_children
+        self.lcont = col.leaf_contents
+        if self.is_q2:
+            self.cplane = None
+            self.cchild = None
+            md = raw.models.view(_VPROFILE_Q2_MODEL_DTYPE)
+            names = None
         else:
-            raise AssertionError(f'{path}: BSP version {ver} ({magic!r}), only BSP29/BSP2/BSP2rmq supported')
-        L = [struct.unpack_from('<ii', d, 4 + 8 * k) for k in range(15)]
-        lump = lambda k: d[L[k][0]:L[k][0] + L[k][1]]
-        self.ents = parse_ents(lump(0).decode('latin1'))
-        pl = np.frombuffer(lump(1), dtype=np.dtype([('n', '<f4', 3), ('d', '<f4'), ('t', '<i4')]))
-        self.pn, self.pd = pl['n'].astype(np.float64), pl['d'].astype(np.float64)
-        nd = np.frombuffer(lump(5), dtype=nd_dt)
-        self.nplane, self.nchild = nd['p'].astype(np.int64), nd['c'].astype(np.int64)
-        cn = np.frombuffer(lump(9), dtype=cn_dt)
-        self.cplane, self.cchild = cn['p'].astype(np.int64), cn['c'].astype(np.int64)
-        lf = np.frombuffer(lump(10), dtype=lf_dt)
-        self.lcont = lf['c'].astype(np.int64)
-        md = np.frombuffer(lump(14), dtype=np.dtype([('mn', '<f4', 3), ('mx', '<f4', 3), ('o', '<f4', 3), ('h', '<i4', 4), ('vl', '<i4'), ('ff', '<i4'), ('nf', '<i4')]))
+            self.cplane, self.cchild = col.clipnode_planes, col.clipnode_children
+            md = raw.models.view(_VPROFILE_MODEL_DTYPE)
+            names = [name.lower() for name in raw.miptex_names()]
         self.models = md
         # faces, for slope / angled-wall shares (world model only)
-        fc = np.frombuffer(lump(7), dtype=fc_dt)
-        ed = np.frombuffer(lump(12), dtype=ed_dt)['v']
-        se = np.frombuffer(lump(13), dtype='<i4')
-        vx = np.frombuffer(lump(3), dtype='<f4').reshape(-1, 3).astype(np.float64)
-        ti = np.frombuffer(lump(6), dtype=np.dtype([('v', '<f4', 8), ('m', '<i4'), ('f', '<i4')]))
-        mt = lump(2)
-        nmt = struct.unpack_from('<i', mt, 0)[0]
-        offs = struct.unpack_from(f'<{nmt}i', mt, 4)
-        names = [mt[o:o + 16].split(b'\0')[0].decode('latin1').lower() if o >= 0 else '' for o in offs]
+        fc = raw.faces
+        ed = raw.edges
+        se = raw.surfedges
+        vx = raw.vertices.astype(np.float64)
+        ti = raw.texinfo
         self.faces = []
         self.solid_faces = []
         self.model_bounds = []
@@ -301,7 +338,8 @@ class BSP:
                 pts = []
                 for k in range(m['ff'], m['ff'] + m['nf']):
                     f = fc[k]
-                    idx = [ed[e][0] if e >= 0 else ed[-e][1] for e in se[f['fe']:f['fe'] + f['ne']]]
+                    fe, ne = int(f['firstedge']), int(f['numedges'])
+                    idx = [ed[e][0] if e >= 0 else ed[-e][1] for e in se[fe:fe + ne]]
                     if idx:
                         pts.append(vx[idx])
                 if pts:
@@ -311,35 +349,50 @@ class BSP:
                     self.model_bounds.append((m['mn'].astype(np.float64), m['mx'].astype(np.float64)))
             else:
                 self.model_bounds.append((m['mn'].astype(np.float64), m['mx'].astype(np.float64)))
-        m0 = md[0]
-        wall_models = [(0, 'world')]
+        wall_models = [(0, 'world', np.zeros(3, np.float64))]
         for e in self.ents:
             if e.get('classname') == 'func_wall':
+                if self.is_q2:
+                    flags = trace._parse_spawnflags(e)
+                    if (flags & 7) and not (flags & 4):
+                        continue
                 mi = model_index(e)
                 if mi and mi < len(md):
-                    wall_models.append((mi, f'func_wall*{mi}'))
-        for mi, owner in wall_models:
+                    m_orig = origin(e) if self.is_q2 else np.zeros(3, np.float64)
+                    wall_models.append((mi, f'func_wall*{mi}', m_orig))
+        for mi, owner, m_orig in wall_models:
             m = md[mi]
             for k in range(m['ff'], m['ff'] + m['nf']):
                 f = fc[k]
-                sgn = -1.0 if f['s'] else 1.0
-                n = self.pn[f['p']] * sgn
-                d_pl = float(self.pd[f['p']]) * sgn
-                tex = names[ti[f['ti']]['m']] if ti[f['ti']]['m'] < len(names) else ''
-                idx = [ed[e][0] if e >= 0 else ed[-e][1] for e in se[f['fe']:f['fe'] + f['ne']]]
-                P = vx[idx]
-                if mi == 0:
+                sgn = -1.0 if f['side'] else 1.0
+                n = self.pn[f['planenum']] * sgn
+                d_pl = float(self.pd[f['planenum']]) * sgn + float(np.dot(n, m_orig))
+                ti_idx = int(f['texinfo'])
+                if self.is_q2:
+                    if 0 <= ti_idx < len(ti):
+                        tflags = int(ti[ti_idx]['flags'])
+                        tex = ti[ti_idx]['texture'].split(b'\x00', 1)[0].decode('ascii', errors='replace').lower()
+                    else:
+                        tflags = 0
+                        tex = ''
+                    if tflags & _Q2_NON_SOLID_FACE_FLAGS:
+                        continue
+                else:
+                    mt_idx = int(ti[ti_idx]['miptex'])
+                    tex = names[mt_idx] if 0 <= mt_idx < len(names) else ''
+                fe, ne = int(f['firstedge']), int(f['numedges'])
+                idx = [ed[e][0] if e >= 0 else ed[-e][1] for e in se[fe:fe + ne]]
+                if not idx:
+                    continue
+                P = vx[idx] + m_orig
+                if mi == 0 and len(P) >= 3:
                     a = 0.5 * np.linalg.norm(np.sum(np.cross(P - P[0], np.roll(P, -1, 0) - P[0]), 0))
                     self.faces.append((n, a, tex))
                 if abs(n[2]) < 0.7 and len(P) >= 3:
                     self.solid_faces.append((n, d_pl, P.min(0), P.max(0), tex, owner))
 
 
-def parse_ents(s):
-    out = []
-    for b in re.findall(r'\{([^}]*)\}', s):
-        out.append(dict(re.findall(r'"([^"]*)"\s*"([^"]*)"', b)))
-    return out
+parse_ents = bspfile.parse_entities
 
 
 def _tokenize_ktx_line(line):
@@ -586,7 +639,7 @@ def _los(root, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, bz):
 
 
 @njit(cache=True)
-def _overlook_sight_batch(root, nplane, nchild, lcont, pn, pd, P):
+def _overlook_sight_batch(root, nplane, nchild, lcont, pn, pd, P, eye_h=46.0, body_h=32.0):
     """Batch sampled overlook & cross-level sight LOS sweep over sampled floor coords P (M x 3)."""
     m = P.shape[0]
     over = np.zeros(m, np.bool_)
@@ -596,7 +649,7 @@ def _overlook_sight_batch(root, nplane, nchild, lcont, pn, pd, P):
         ax = P[a, 0]
         ay = P[a, 1]
         az = P[a, 2]
-        aez = az + EYE
+        aez = az + eye_h
         for b in range(m):
             if b == a:
                 continue
@@ -605,7 +658,7 @@ def _overlook_sight_batch(root, nplane, nchild, lcont, pn, pd, P):
             d = math.hypot(dx, dy)
             if d <= 0.0 or d > 1200.0:
                 continue
-            if _los(root, nplane, nchild, lcont, pn, pd, ax, ay, aez, P[b, 0], P[b, 1], P[b, 2] + BODY):
+            if _los(root, nplane, nchild, lcont, pn, pd, ax, ay, aez, P[b, 0], P[b, 1], P[b, 2] + body_h):
                 vis_all += 1
                 dz = P[b, 2] - az
                 if abs(dz) >= 64.0:
@@ -706,23 +759,23 @@ def _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, ax, ay, az, bx, by, 
 
 
 @njit(cache=True)
-def _filter_los_lower_nodes(roots0, nplane, nchild, lcont, pn, pd, low_pts, rep_pts, max_r2):
+def _filter_los_lower_nodes(roots0, nplane, nchild, lcont, pn, pd, low_pts, rep_pts, max_r2, eye, body):
     """Return mask of lower nodes with eye<->body hull-0 LOS to at least one platform representative."""
     M = len(low_pts)
     K = len(rep_pts)
     keep = np.zeros(M, np.bool_)
     for i in range(M):
         lx, ly, lz = low_pts[i, 0], low_pts[i, 1], low_pts[i, 2]
-        lez = lz + EYE
-        lbz = lz + BODY
+        lez = lz + eye
+        lbz = lz + body
         for j in range(K):
             px, py, pz = rep_pts[j, 0], rep_pts[j, 1], rep_pts[j, 2]
             dx = px - lx
             dy = py - ly
             if dx * dx + dy * dy > max_r2:
                 continue
-            if (_los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, lx, ly, lez, px, py, pz + BODY)
-                    or _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, px, py, pz + EYE, lx, ly, lbz)):
+            if (_los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, lx, ly, lez, px, py, pz + body)
+                    or _los_multi_exact(roots0, nplane, nchild, lcont, pn, pd, px, py, pz + eye, lx, ly, lbz)):
                 keep[i] = True
                 break
     return keep
@@ -1128,12 +1181,12 @@ def _seg_tele_status(x0, y0, z0, x1, y1, z1, tx, ty, tz, tele_mn, tele_mx, tele_
 
 
 @njit(cache=True)
-def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroom, tele_mn, tele_mx, tele_dst):
+def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroom, hull_z, gravity, tele_mn, tele_mx, tele_dst):
     """Check hull-1 ceiling & obstacle clearance for a rocket jump from (x1,y1,f1) to (x2,y2,f2).
     Tries Path A (steep vertical rise in takeoff column then clear ledge step-over) and falls back
-    to Path B (6-segment ballistic parabola under GRAVITY) for outward-arcing launches under lips."""
-    z_start = f1 + 24.5
-    z_end = f2 + 24.5
+    to Path B (6-segment ballistic parabola under gravity) for outward-arcing launches under lips."""
+    z_start = f1 + hull_z + 0.5
+    z_end = f2 + hull_z + 0.5
     z_apex = z_end + 4.0
     if headroom >= (z_apex - z_start):
         if (_trace_clear1(roots, cplane, cchild, pn, pd, x1, y1, z_apex, x2, y2, z_apex)
@@ -1152,10 +1205,10 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
     dz_dn = z_apex - z_end
     if dz_up <= 0.0:
         return False
-    t_up = math.sqrt(2.0 * dz_up / GRAVITY)
-    t_dn = math.sqrt(2.0 * dz_dn / GRAVITY)
+    t_up = math.sqrt(2.0 * dz_up / gravity)
+    t_dn = math.sqrt(2.0 * dz_dn / gravity)
     total_t = t_up + t_dn
-    vz0 = GRAVITY * t_up
+    vz0 = gravity * t_up
     px, py, pz = x1, y1, z_start
     nseg = 6
     entered_tele = False
@@ -1164,7 +1217,7 @@ def _rj_arc_clear(roots, cplane, cchild, pn, pd, x1, y1, f1, x2, y2, f2, headroo
         t = s * total_t
         qx = x1 + (x2 - x1) * s
         qy = y1 + (y2 - y1) * s
-        qz = z_start + vz0 * t - 0.5 * GRAVITY * t * t
+        qz = z_start + vz0 * t - 0.5 * gravity * t * t
         if not _trace_clear1(roots, cplane, cchild, pn, pd, px, py, pz, qx, qy, qz):
             return False
         if not entered_tele:
@@ -1182,20 +1235,21 @@ def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
                           node_i, node_j, node_f, x0, y0, nx, ny,
                           col_start, col_count, col_nodes,
                           rj_max_z, rj_max_horiz, rj_time_cost, rj_health_cost, rj_health_weight,
+                          hull_z, jump, gravity, walk_speed,
                           tele_mn, tele_mx, tele_dst):
     """Build hull-1 ceiling-checked rocket-jump climb edges, keeping the minimum-cost feasible
     landing per (16 angular sectors x 8 relative 32u height bands) around each launch node."""
     N = len(node_i)
     r_cells = int(math.ceil(rj_max_horiz / 16.0))
     max_h2 = rj_max_horiz * rj_max_horiz
-    fixed_penalty = rj_time_cost * WALK_SPEED + rj_health_cost * rj_health_weight
+    fixed_penalty = rj_time_cost * walk_speed + rj_health_cost * rj_health_weight
 
     # Precompute takeoff headroom once per node
     headroom = np.empty(N, np.float64)
     for u in range(N):
         ux = x0 + node_i[u] * 16.0 + 8.0
         uy = y0 + node_j[u] * 16.0 + 8.0
-        headroom[u] = _climb_headroom1(roots, cplane, cchild, pn, pd, ux, uy, node_f[u] + 24.5, rj_max_z + 16.0)
+        headroom[u] = _climb_headroom1(roots, cplane, cchild, pn, pd, ux, uy, node_f[u] + hull_z + 0.5, rj_max_z + 16.0)
 
     # Offsets sorted by squared distance ascending so closest feasible targets prune distant traces
     max_off = (2 * r_cells + 1) * (2 * r_cells + 1)
@@ -1264,20 +1318,20 @@ def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
             for k in range(start, start + cnt):
                 v = col_nodes[k]
                 dz = node_f[v] - uf
-                if dz <= JUMP or dz > rj_max_z:
+                if dz <= jump or dz > rj_max_z:
                     continue
-                band = int((dz - JUMP) / 32.0)
+                band = int((dz - jump) / 32.0)
                 if band < 0:
                     band = 0
                 elif band > 7:
                     band = 7
-                t_up = math.sqrt(2.0 * (dz + 4.0) / GRAVITY)
-                t_dn = math.sqrt(2.0 * 4.0 / GRAVITY)
-                flight = (t_up + t_dn) * WALK_SPEED
+                t_up = math.sqrt(2.0 * (dz + 4.0) / gravity)
+                t_dn = math.sqrt(2.0 * 4.0 / gravity)
+                flight = (t_up + t_dn) * walk_speed
                 cost = (horiz if horiz > flight else flight) + fixed_penalty
                 if cost >= best_cost[sec, band]:
                     continue
-                if _rj_arc_clear(roots, cplane, cchild, pn, pd, ux, uy, uf, vx, vy, node_f[v], hr, tele_mn, tele_mx, tele_dst):
+                if _rj_arc_clear(roots, cplane, cchild, pn, pd, ux, uy, uf, vx, vy, node_f[v], hr, hull_z, gravity, tele_mn, tele_mx, tele_dst):
                     best_cost[sec, band] = cost
                     best_node[sec, band] = v
                     any_found = True
@@ -1292,11 +1346,11 @@ def _build_rj_edges_numba(roots, cplane, cchild, pn, pd,
 
 
 @njit(cache=True)
-def _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, maxd):
+def _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, maxd, hull_z, step):
     """Trace horizontally along (dx, dy) in player hull 1 from floor f, stepping over
-    walkable steps <= STEP (18u) so stair treads do not read as walls."""
-    z_base = f + 25.0
-    z_step = f + 24.0 + STEP + 0.5
+    walkable steps <= step so stair treads do not read as walls."""
+    z_base = f + hull_z + 1.0
+    z_step = f + hull_z + step + 0.5
     cur_d = 0.0
     z_cur = z_base
     for _ in range(4):
@@ -1334,7 +1388,7 @@ def _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, maxd):
 
 
 @njit(cache=True)
-def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
+def _scan_passages_numba(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare, hull_z, step, hull_half):
     """Probe 8 opposing ray pairs per reachable player-hull node to find pinches where the
     32x32 player fits with < max_spare lateral clearance between two opposing vertical solids."""
     M = len(xs)
@@ -1363,7 +1417,7 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
         found = False
         for a in range(8):
             dx, dy = dirs[a, 0], dirs[a, 1]
-            hit1, d1, n1x, n1y, n1z, p1 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, max_spare)
+            hit1, d1, n1x, n1y, n1z, p1 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, dx, dy, max_spare, hull_z, step)
             if not hit1 or d1 >= max_spare:
                 continue
             if abs(n1z) >= 0.7:
@@ -1371,7 +1425,7 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
             c1 = -(n1x * dx + n1y * dy)
             if c1 < 0.5:
                 continue
-            hit2, d2, n2x, n2y, n2z, p2 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, -dx, -dy, max_spare - d1)
+            hit2, d2, n2x, n2y, n2z, p2 = _trace_wall1(roots, cplane, cchild, pn, pd, x, y, f, -dx, -dy, max_spare - d1, hull_z, step)
             if not hit2:
                 continue
             tot = d1 + d2
@@ -1384,8 +1438,8 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
                 continue
             if n1x * n2x + n1y * n2y > -0.5:
                 continue
-            e1 = 16.0 * (abs(n1x) + abs(n1y))
-            e2 = 16.0 * (abs(n2x) + abs(n2y))
+            e1 = hull_half * (abs(n1x) + abs(n1y))
+            e2 = hull_half * (abs(n2x) + abs(n2y))
             h1x = x + dx * d1 - n1x * e1
             h1y = y + dy * d1 - n1y * e1
             h2x = x - dx * d2 - n2x * e2
@@ -1408,6 +1462,276 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare):
             out_n1.append(best_n1)
             out_n2.append(best_n2)
     return out_idx, out_spare, out_phys, out_h1, out_h2, out_n1, out_n2
+
+
+def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare,
+                   hull_z=None, step=None, hull_half=None):
+    """Python wrapper forwarding live game-physics values into the cached numba kernel."""
+    return _scan_passages_numba(
+        roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare,
+        float(HULL_Z) if hull_z is None else float(hull_z),
+        float(STEP) if step is None else float(step),
+        float(HULL_HALF) if hull_half is None else float(hull_half),
+    )
+
+
+@njit(cache=True)
+def _overlooks_q2_numba(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    pts, eye, body, max_dist, dz_thresh, contentmask,
+):
+    """Compute overlook mask and cross-level sight counts on Q2 BSP38 using point traces."""
+    M = len(pts)
+    over = np.zeros(M, np.bool_)
+    vis_all = 0
+    vis_x = 0
+    max_d2 = max_dist * max_dist
+    single = len(headnodes) == 1
+    h0 = headnodes[0]
+    for a in range(M):
+        ax, ay, az = pts[a, 0], pts[a, 1], pts[a, 2]
+        aez = az + eye
+        for b in range(M):
+            if a == b:
+                continue
+            bx, by, bz = pts[b, 0], pts[b, 1], pts[b, 2]
+            dx = bx - ax
+            dy = by - ay
+            if dx * dx + dy * dy > max_d2:
+                continue
+            if single:
+                _, startsolid, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace(
+                    h0, node_planes, node_children,
+                    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                    brush_firstside, brush_numsides, brush_contents,
+                    brushside_planes, brushside_texinfo, texinfo_flags,
+                    plane_normals, plane_dists, plane_types,
+                    ax, ay, aez, bx, by, bz + body,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, contentmask,
+                )
+            else:
+                _, startsolid, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace_multi(
+                    headnodes, model_origins, node_planes, node_children,
+                    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                    brush_firstside, brush_numsides, brush_contents,
+                    brushside_planes, brushside_texinfo, texinfo_flags,
+                    plane_normals, plane_dists, plane_types,
+                    ax, ay, aez, bx, by, bz + body,
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, contentmask,
+                )
+            if not startsolid and frac >= 1.0:
+                vis_all += 1
+                dz = bz - az
+                if abs(dz) >= dz_thresh:
+                    vis_x += 1
+                if dz <= -dz_thresh:
+                    over[a] = True
+    return over, vis_all, vis_x
+
+
+@njit(cache=True)
+def _trace_wall_q2(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    x, y, f, dx, dy, maxd,
+    minx, miny, minz, maxx, maxy, maxz,
+    hull_z, step, contentmask,
+):
+    """Trace horizontally along (dx, dy) with the Q2 standing player box from floor f,
+    stepping over walkable steps <= step so stair treads do not read as walls."""
+    z_base = f + hull_z + 1.0
+    z_step = f + hull_z + step + 0.5
+    cur_d = 0.0
+    z_cur = z_base
+    single = len(headnodes) == 1
+    h0 = headnodes[0]
+    for _ in range(4):
+        if cur_d >= maxd:
+            return False, maxd, 0.0, 0.0, 0.0, -1
+        sx = x + dx * cur_d
+        sy = y + dy * cur_d
+        ex = x + dx * maxd
+        ey = y + dy * maxd
+        if single:
+            allsolid, startsolid, frac, _, _, _, nx, ny, nz, _, pidx, _, _ = trace.q2_box_trace(
+                h0, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                sx, sy, z_cur, ex, ey, z_cur,
+                minx, miny, minz, maxx, maxy, maxz, contentmask,
+            )
+        else:
+            allsolid, startsolid, frac, _, _, _, nx, ny, nz, _, pidx, _, _ = trace.q2_box_trace_multi(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                sx, sy, z_cur, ex, ey, z_cur,
+                minx, miny, minz, maxx, maxy, maxz, contentmask,
+            )
+        if allsolid or startsolid or pidx < 0 or frac >= 1.0:
+            return False, maxd, 0.0, 0.0, 0.0, -1
+        hit_d = cur_d + frac * (maxd - cur_d)
+        if z_cur == z_base:
+            px = x + dx * (hit_d + 1.0)
+            py = y + dy * (hit_d + 1.0)
+            if single:
+                blocked = trace.q2_box_solid(
+                    h0, node_planes, node_children,
+                    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                    brush_firstside, brush_numsides, brush_contents,
+                    brushside_planes, plane_normals, plane_dists, plane_types,
+                    px, py, z_step, minx, miny, minz, maxx, maxy, maxz, contentmask,
+                )
+            else:
+                blocked = trace.q2_box_solid_multi(
+                    headnodes, model_origins, node_planes, node_children,
+                    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                    brush_firstside, brush_numsides, brush_contents,
+                    brushside_planes, plane_normals, plane_dists, plane_types,
+                    px, py, z_step, minx, miny, minz, maxx, maxy, maxz, contentmask,
+                )
+            if not blocked:
+                cur_d = hit_d + 1.0
+                z_cur = z_step
+                continue
+        return True, hit_d, nx, ny, nz, int(pidx)
+    return False, maxd, 0.0, 0.0, 0.0, -1
+
+
+@njit(cache=True)
+def _scan_passages_q2_numba(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    xs, ys, fs, max_spare,
+    minx, miny, minz, maxx, maxy, maxz,
+    hull_z, step, hull_half, xy_ofs, contentmask,
+):
+    """Probe 8 opposing ray pairs per reachable Q2 floor node to find narrow passages."""
+    M = len(xs)
+    dirs = np.zeros((8, 2), np.float64)
+    for a in range(8):
+        ang = a * math.pi / 8.0
+        dirs[a, 0] = math.cos(ang)
+        dirs[a, 1] = math.sin(ang)
+
+    out_idx = []
+    out_spare = []
+    out_phys = []
+    out_h1 = []
+    out_h2 = []
+    out_n1 = []
+    out_n2 = []
+
+    for k in range(M):
+        x = xs[k] + xy_ofs
+        y = ys[k] + 0.5 * xy_ofs      # unequal offsets: a 45-degree ray never ties on both faces of a corner
+        f = fs[k]
+        best_s = 1e9
+        best_phys = 1e9
+        best_h1 = (0.0, 0.0)
+        best_h2 = (0.0, 0.0)
+        best_n1 = (0.0, 0.0)
+        best_n2 = (0.0, 0.0)
+        found = False
+        for a in range(8):
+            dx, dy = dirs[a, 0], dirs[a, 1]
+            hit1, d1, n1x, n1y, n1z, p1 = _trace_wall_q2(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                x, y, f, dx, dy, max_spare,
+                minx, miny, minz, maxx, maxy, maxz,
+                hull_z, step, contentmask,
+            )
+            if not hit1 or d1 >= max_spare:
+                continue
+            if abs(n1z) >= 0.7:
+                continue
+            c1 = -(n1x * dx + n1y * dy)
+            if c1 < 0.5:
+                continue
+            hit2, d2, n2x, n2y, n2z, p2 = _trace_wall_q2(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                x, y, f, -dx, -dy, max_spare - d1,
+                minx, miny, minz, maxx, maxy, maxz,
+                hull_z, step, contentmask,
+            )
+            if not hit2:
+                continue
+            tot = d1 + d2
+            if tot >= max_spare:
+                continue
+            if abs(n2z) >= 0.7:
+                continue
+            c2 = n2x * dx + n2y * dy
+            if c2 < 0.5:
+                continue
+            if n1x * n2x + n1y * n2y > -0.5:
+                continue
+            e1 = hull_half * (abs(n1x) + abs(n1y))
+            e2 = hull_half * (abs(n2x) + abs(n2y))
+            h1x = x + dx * d1 - n1x * e1
+            h1y = y + dy * d1 - n1y * e1
+            h2x = x - dx * d2 - n2x * e2
+            h2y = y - dy * d2 - n2y * e2
+            phys = tot + e1 / c1 + e2 / c2
+            if tot < best_s:
+                best_s = tot
+                best_phys = phys
+                best_h1 = (h1x, h1y)
+                best_h2 = (h2x, h2y)
+                best_n1 = (n1x, n1y)
+                best_n2 = (n2x, n2y)
+                found = True
+        if found:
+            out_idx.append(k)
+            out_spare.append(best_s)
+            out_phys.append(best_phys)
+            out_h1.append(best_h1)
+            out_h2.append(best_h2)
+            out_n1.append(best_n1)
+            out_n2.append(best_n2)
+    return out_idx, out_spare, out_phys, out_h1, out_h2, out_n1, out_n2
+
+
+def _scan_passages_q2(B, xs, ys, fs, max_spare, game=None):
+    """Python wrapper invoking the cached Q2 narrow-passage kernel with games.py dimensions."""
+    spec = B.game if game is None else game
+    sbox = spec.standing_box
+    col = B.col
+    tr = B.tracer
+    return _scan_passages_q2_numba(
+        tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+        col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+        col.brush_firstside, col.brush_numsides, col.brush_contents,
+        col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+        col.plane_normals, col.plane_dists, col.plane_types,
+        xs, ys, fs, float(max_spare),
+        float(sbox.mins[0]), float(sbox.mins[1]), float(sbox.mins[2]),
+        float(sbox.maxs[0]), float(sbox.maxs[1]), float(sbox.maxs[2]),
+        float(-sbox.mins[2]), float(spec.step_height), float(sbox.width / 2.0),
+        float(trace.Q2_SCAN_XY_OFFSET), np.int32(trace.MASK_PLAYERSOLID),
+    )
 
 
 def _format_normal(nx, ny):
@@ -1445,6 +1769,9 @@ def _identify_solid(B, hx, hy, hz, nx, ny):
 def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512, extra_poi_nodes=()):
     """Find blind pockets on the real player-hull graph: reachable floor with one way in/out,
     no item or spawn, whose geodesic depth from the opening exceeds its physical opening width."""
+    game = getattr(B, 'game', _GAME)
+    hull_z = -game.standing_box.mins[2]
+    player_w = int(game.standing_box.width)
     reach_set = set(int(n) for n in np.nonzero(R)[0])
     if len(reach_set) < 4:
         return []
@@ -1476,15 +1803,21 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512, extra_poi_nodes=
                     if abs(nx - x) <= 24 and abs(ny - y) <= 24 and abs(nodes[n][2] - z) <= 32:
                         pois.add(n)
 
+    spawn_classes = set(game.spawn_classes) | ({'info_player_start2'} if not getattr(B, 'is_q2', False) else set())
     for e in B.ents:
         cl = e.get('classname', '')
-        if cl in ('info_player_deathmatch', 'info_player_start', 'info_player_start2', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
+        if cl in spawn_classes:
             o = origin(e)
-            mark_near(o[0], o[1], o[2] - 24)
-        elif cl.startswith(('item_', 'weapon_')):
+            mark_near(o[0], o[1], o[2] - hull_z)
+        elif _is_item_classname(cl, game):
             o = origin(e)
-            ox, oy = _item_center_xy(cl, o)
-            mark_near(ox, oy, _item_hull1_z(cl, o) - 24.0)
+            ox, oy = _item_center_xy(cl, o, game)
+            iz = _item_hull1_z(cl, o, game)
+            if getattr(B, 'is_q2', False):
+                drop = _q2_item_drop_trace(B, ox, oy, float(o[2]))
+                if not drop.startsolid and drop.fraction < 1.0:
+                    iz += drop.endpos[2] - float(o[2])
+            mark_near(ox, oy, iz - hull_z)
         elif cl == 'trigger_secret':
             mi = model_index(e)
             if mi is not None and 0 < mi < len(B.models):
@@ -1521,7 +1854,7 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512, extra_poi_nodes=
                             st.append(v)
                 coords = [nodes[u][1] if axis == 'x' else nodes[u][0] for u in comp]
                 lo, hi = min(coords), max(coords)
-                if (hi - lo + 1) * C + BODY > max_opening:
+                if (hi - lo + 1) * C + player_w > max_opening:
                     continue
                 z_key = round(min(nodes[u][2] for u in comp) / 16)
                 runs[(lo, hi, z_key)].append((pos, comp))
@@ -1636,7 +1969,7 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512, extra_poi_nodes=
 
     pockets = []
     for axis, lo, hi, plist in build_strips('x') + build_strips('y'):
-        w_phys = (hi - lo + 1) * C + BODY
+        w_phys = (hi - lo + 1) * C + player_w
         _, mid_sl = plist[len(plist) // 2]
         if not test_cut(mid_sl):
             continue
@@ -1678,12 +2011,17 @@ def origin(e):
     return np.array([float(v) for v in e.get('origin', '0 0 0').split()])
 
 
-def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC):
+def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC, *,
+                          xy_ofs=0.0, is_water=None, step=None, hull_z=None):
     """Connect water-submerged floor nodes to adjacent ledges reachable by swimming up."""
+    if is_water is None:
+        is_water = lambda c: c == -3
+    step_h = STEP if step is None else step
+    hz = HULL_Z if hull_z is None else hull_z
     in_water = []
     for n, (i, j, f) in enumerate(nodes):
-        x, y = x0 + i * C + 8, y0 + j * C + 8
-        if LC(x, y, f + 8) == -3 or LC(x, y, f + 32) == -3:
+        x, y = x0 + i * C + 8 + xy_ofs, y0 + j * C + 8 + xy_ofs
+        if is_water(LC(x, y, f + 8)) or is_water(LC(x, y, f + 32)):
             in_water.append(n)
     if not in_water:
         return 0
@@ -1691,18 +2029,18 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC):
     D8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
     for n in in_water:
         i, j, f = nodes[n]
-        x, y = x0 + i * C + 8, y0 + j * C + 8
-        z_top = f + 8.0 if LC(x, y, f + 8) == -3 else f + 32.0
-        while z_top < f + 512.0 and LC(x, y, z_top) == -3 and not S1(x, y, z_top + 24.0):
+        x, y = x0 + i * C + 8 + xy_ofs, y0 + j * C + 8 + xy_ofs
+        z_top = f + 8.0 if is_water(LC(x, y, f + 8)) else f + 32.0
+        while z_top < f + 512.0 and is_water(LC(x, y, z_top)) and not S1(x, y, z_top + hz):
             z_top += 16.0
         for di, dj in D8:
             fl = colof.get((i + di, j + dj))
             if not fl:
                 continue
-            nx_, ny_ = x0 + (i + di) * C + 8, y0 + (j + dj) * C + 8
+            nx_, ny_ = x0 + (i + di) * C + 8 + xy_ofs, y0 + (j + dj) * C + 8 + xy_ofs
             for k, g in enumerate(fl):
-                if f + STEP < g <= z_top + 32.0 and not S1(x, y, g + 25.0) and not S1(nx_, ny_, g + 25.0):
-                    if di and dj and (S1(nx_, y, g + 25.0) or S1(x, ny_, g + 25.0)):
+                if f + step_h < g <= z_top + 32.0 and not S1(x, y, g + hz + 1.0) and not S1(nx_, ny_, g + hz + 1.0):
+                    if di and dj and (S1(nx_, y, g + hz + 1.0) or S1(x, ny_, g + hz + 1.0)):
                         continue
                     m = nid[(i + di, j + dj, k)]
                     cost = C * math.hypot(di, dj) + (g - f) * 1.2
@@ -1935,8 +2273,8 @@ def _resolve_bsp_spawn_drop(
 
 
 def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_tele=False,
-                      allow_spawn_drop=False, gravity=GRAVITY):
-    """Build the 16-unit player-hull walkable floor graph and spawn reachability from a BSP29/BSP2.
+                      allow_spawn_drop=False, gravity=None):
+    """Build the 16-unit player-hull walkable floor graph and spawn reachability from BSP29/BSP2/BSP2rmq or BSP38.
 
     Shared by profile() and downstream BSP analyzers (combatprofile.py, etc.) so movement rules
     (walk/step/jump/drop/gap/tele/pad/plat/swim) and reachable floor nodes stay identical across tools.
@@ -1949,34 +2287,106 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     arcs, horizontal gap reach, and trigger_push physics while keeping g=800 behavior unchanged.
     """
     B = bsp_or_path if isinstance(bsp_or_path, BSP) else BSP(str(bsp_or_path))
+    if exclusive_tele and B.is_q2:
+        raise NotImplementedError(
+            'Race mode (--mode race / exclusive_tele) is not supported on Quake 2 BSP38 '
+            '(KTX /race is Quake 1 / QuakeWorld only).'
+        )
+    if (gated_tele or allow_spawn_drop) and B.is_q2:
+        raise NotImplementedError(
+            'Single-player mode (--mode sp / gated_tele / allow_spawn_drop) is not supported on Quake 2 BSP38 '
+            '(Quake 1 single-player only).'
+        )
+    game = B.game
+    step = game.step_height
+    jump = game.jump_height
+    sbox = game.standing_box
+    hull_z = -sbox.mins[2]
+    hull_top = sbox.maxs[2]
+    hull_half = sbox.width / 2.0
+    head = game.standing_height
+    walk_speed = game.max_speed
+    g_eff = float(gravity) if gravity is not None else float(game.gravity)
+    max_velocity = game.max_velocity
+    push_default_speed = game.push_default_speed
     m0 = B.models[0]
-    roots = [int(m0['h'][1])]
-    roots2 = [int(m0['h'][2])]
-    roots0 = [int(m0['h'][0])]
-    for e in B.ents:
-        if e.get('classname') == 'func_wall':
-            mi = model_index(e)
-            if mi and mi < len(B.models):
-                roots.append(int(B.models[mi]['h'][1]))
-                roots2.append(int(B.models[mi]['h'][2]))
-                roots0.append(int(B.models[mi]['h'][0]))
-    roots = np.array(roots, np.int64)
-    roots2 = np.array(roots2, np.int64)
-    roots0 = np.array(roots0, np.int64)
-    S1 = lambda x, y, z: _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x, y, z)
-    root0 = int(m0['h'][0])
-    LC = lambda x, y, z: _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x, y, z)
     mn, mx = m0['mn'], m0['mx']
     x0, y0 = math.floor(mn[0] / C) * C, math.floor(mn[1] / C) * C
     nx, ny = int(math.ceil((mx[0] - x0) / C)), int(math.ceil((mx[1] - y0) / C))
-    raw = _scan(roots, B.cplane, B.cchild, B.pn, B.pd, float(x0), float(y0), nx, ny, float(mn[2]) - 8, float(mx[2]) + 40)
+
+    if B.is_q2:
+        col = B.col
+        tr = B.tracer
+        roots = tr.headnodes
+        roots2 = None
+        roots0 = tr.headnodes
+        root0 = int(roots[0])
+        xy_ofs = trace.Q2_SCAN_XY_OFFSET
+        q2_mask_player = np.int32(trace.MASK_PLAYERSOLID)
+        bminx, bminy, bminz = float(sbox.mins[0]), float(sbox.mins[1]), float(sbox.mins[2])
+        bmaxx, bmaxy, bmaxz = float(sbox.maxs[0]), float(sbox.maxs[1]), float(sbox.maxs[2])
+        if len(roots) == 1:
+            S1 = lambda x, y, z: bool(trace.q2_box_solid(
+                root0, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.plane_normals, col.plane_dists, col.plane_types,
+                x, y, z, bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, q2_mask_player,
+            ))
+            LC = lambda x, y, z: int(trace.q2_point_contents(
+                root0, col.node_planes, col.node_children, col.leaf_contents,
+                col.plane_normals, col.plane_dists, col.plane_types, x, y, z,
+            ))
+        else:
+            S1 = lambda x, y, z: bool(trace.q2_box_solid_multi(
+                roots, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.plane_normals, col.plane_dists, col.plane_types,
+                x, y, z, bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, q2_mask_player,
+            ))
+            LC = lambda x, y, z: int(trace.q2_point_contents_multi(
+                roots, tr.model_origins, col.node_planes, col.node_children, col.leaf_contents,
+                col.plane_normals, col.plane_dists, col.plane_types, x, y, z,
+            ))
+        S0 = lambda x, y, z: (LC(x, y, z) & trace.MASK_SOLID) != 0
+        is_water = lambda c: (c & trace.CONTENTS_WATER) != 0
+        is_hazard = lambda c: (c & (trace.CONTENTS_SLIME | trace.CONTENTS_LAVA)) != 0
+        raw = tr.scan_floors(
+            float(x0), float(y0), nx, ny, float(mn[2]) - 8.0, float(mx[2]) + 40.0,
+            box=sbox, mask=trace.MASK_PLAYERSOLID,
+        )
+    else:
+        roots = [int(m0['h'][1])]
+        roots2 = [int(m0['h'][2])]
+        roots0 = [int(m0['h'][0])]
+        for e in B.ents:
+            if e.get('classname') == 'func_wall':
+                mi = model_index(e)
+                if mi and mi < len(B.models):
+                    roots.append(int(B.models[mi]['h'][1]))
+                    roots2.append(int(B.models[mi]['h'][2]))
+                    roots0.append(int(B.models[mi]['h'][0]))
+        roots = np.array(roots, np.int64)
+        roots2 = np.array(roots2, np.int64)
+        roots0 = np.array(roots0, np.int64)
+        xy_ofs = 0.0
+        S1 = lambda x, y, z: _solid1(roots, B.cplane, B.cchild, B.pn, B.pd, x, y, z)
+        root0 = int(m0['h'][0])
+        LC = lambda x, y, z: _leaf(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x, y, z)
+        S0 = lambda x, y, z: _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x, y, z)
+        is_water = lambda c: c == -3
+        is_hazard = lambda c: c in (-4, -5)
+        raw = _scan(roots, B.cplane, B.cchild, B.pn, B.pd, float(x0), float(y0), nx, ny, float(mn[2]) - 8, float(mx[2]) + 40)
+
     cols = defaultdict(list)
+    feet_probe = hull_z - 4.0
     for i, j, oz in raw:
-        x, y = x0 + i * C + 8, y0 + j * C + 8
-        c = LC(x, y, oz - 20)                     # contents at the feet
-        if c in (-4, -5):                         # slime, lava: not floor
+        x, y = x0 + i * C + 8 + xy_ofs, y0 + j * C + 8 + xy_ofs
+        c = LC(x, y, oz - feet_probe)             # contents at the feet
+        if is_hazard(c):                          # slime, lava: not floor
             continue
-        cols[(i, j)].append(oz - 24.0)
+        cols[(i, j)].append(oz - hull_z)
     nodes = []
     nid = {}
     colof = {}
@@ -1992,6 +2402,9 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     def cxy(i, j):
         return x0 + i * C + 8, y0 + j * C + 8
 
+    def cxy_col(i, j):
+        return x0 + i * C + 8 + xy_ofs, y0 + j * C + 8 + xy_ofs
+
     def floor_at(i, j, zmax):
         """highest floor in column (i,j) at or below zmax (feet height)"""
         fl = colof.get((i, j))
@@ -2006,8 +2419,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     def node_near(x, y, z):
         i, j = int((x - x0) // C), int((y - y0) // C)
         for di, dj in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)):
-            n = floor_at(i + di, j + dj, z - 24 + 12)
-            if n is not None and z - 24 - F[n] < 96:
+            n = floor_at(i + di, j + dj, z - hull_z + 12)
+            if n is not None and z - hull_z - F[n] < 96:
                 return n
         return None
 
@@ -2015,9 +2428,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     adj = defaultdict(list)                # n -> [(m, cost, kind)]
     drops, jumps, graded = set(), set(), set()
     D8 = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
-    g_eff = float(gravity) if gravity is not None else GRAVITY
-    custom_g = abs(g_eff - GRAVITY) > 1e-6
-    jump_h = _sp_jump_height(g_eff) if custom_g else float(JUMP)
+    custom_g = (not B.is_q2) and abs(g_eff - float(game.gravity)) > 1e-6
+    jump_h = _sp_jump_height(g_eff) if custom_g else float(jump)
     max_gap_f = float(max_gap)
     race_gap_mode = exclusive_tele or max_gap_f > 128.0
     if race_gap_mode:
@@ -2069,36 +2481,36 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                         and _M['mn'][2] - 56 < _f < _M['mx'][2]):
                     race_tele_nodes.add(_n)
     for n, (i, j, f) in enumerate(nodes):
-        x, y = cxy(i, j)
+        x, y = cxy_col(i, j)
         for di, dj in D8:
             fl = colof.get((i + di, j + dj))
             if not fl:
                 continue
-            nx_, ny_ = cxy(i + di, j + dj)
+            nx_, ny_ = cxy_col(i + di, j + dj)
             h = C * math.hypot(di, dj)
             # walk / step up (stepped position must be clear)
             for k, g in enumerate(fl):
                 dz = g - f
-                if -STEP <= dz <= STEP:
-                    if di and dj and (S1(nx_, y, max(f, g) + 24 + 1) or S1(x, ny_, max(f, g) + 24 + 1)):
+                if -step <= dz <= step:
+                    if di and dj and (S1(nx_, y, max(f, g) + hull_z + 1) or S1(x, ny_, max(f, g) + hull_z + 1)):
                         continue
                     # v3.1: the whole move happens at the higher of the two heights (step up in place,
                     # or walk on at our height before dropping): a step down into a low tunnel is
                     # blocked while the body still rests on the step above (ctf concept C's trench)
-                    if S1(x, y, max(f, g) + 24 + 1) or S1(nx_, ny_, max(f, g) + 24 + 1):
+                    if S1(x, y, max(f, g) + hull_z + 1) or S1(nx_, ny_, max(f, g) + hull_z + 1):
                         continue
                     m = nid[(i + di, j + dj, k)]
                     adj[n].append((m, h, 'walk'))
                     if 2 <= abs(dz):
                         graded.add(n)
-                elif STEP < dz <= jump_h:
+                elif step < dz <= jump_h:
                     if not custom_g:
-                        can_jump_up = (not S1(x, y, f + 24 + dz + 4) and not S1(nx_, ny_, g + 24))
+                        can_jump_up = (not S1(x, y, f + hull_z + dz + 4) and not S1(nx_, ny_, g + hull_z))
                     else:
-                        zh_j = (g + 24.5) if not S1(nx_, ny_, g + 24.5) else (g + 24.0)
+                        zh_j = (g + hull_z + 0.5) if not S1(nx_, ny_, g + hull_z + 0.5) else (g + hull_z)
                         can_jump_up = (
-                            node_headroom[n] >= (zh_j - (f + 24.5))
-                            and not S1(nx_, ny_, g + 24.0)
+                            node_headroom[n] >= (zh_j - (f + hull_z + 0.5))
+                            and not S1(nx_, ny_, g + hull_z)
                             and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, x, y, zh_j, nx_, ny_, zh_j)
                         )
                     if can_jump_up:
@@ -2106,9 +2518,9 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                         adj[n].append((m, h + 32, 'jump'))
                         jumps.add(n)
             # drop: walk off the edge at our height, fall to the first floor below
-            if not S1(nx_, ny_, f + 24 + 1):
+            if not S1(nx_, ny_, f + hull_z + 1):
                 m = floor_at(i + di, j + dj, f)
-                if m is not None and F[m] < f - STEP:
+                if m is not None and F[m] < f - step:
                     adj[n].append((m, h, 'drop'))
                     if F[m] < f - 40:
                         drops.add(n)
@@ -2247,8 +2659,8 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 post_plain = 0
                 for t in range(1, s):
                     mi, mj = i + di * t, j + dj * t
-                    px, py = cxy(mi, mj)
-                    if S1(px, py, f + 24 + 24):
+                    px, py = cxy_col(mi, mj)
+                    if S1(px, py, f + hull_z + 24):
                         ok = False
                         hit_block = True
                         break
@@ -2314,65 +2726,89 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     tele_nodes = set()
     tele_vols = []
     gated_teles = []
+    dest_classes = game.teleporter_dests + (game.ctf_teleporter_dests if B.is_q2 else ())
+    trig_classes = game.teleporter_triggers + (game.ctf_teleporter_triggers if B.is_q2 else ())
     dest = {
-        e.get('targetname'): (origin(e), e.get('classname'))
+        e.get('targetname'): (origin(e), e.get('classname', ''))
         for e in B.ents
-        if e.get('classname') in ('info_teleport_destination', 'info_notnull', 'info_null') and e.get('targetname')
+        if e.get('classname') in dest_classes and e.get('targetname')
     }
     node_xyz_bg = (
         [(cxy(i_, j_)[0], cxy(i_, j_)[1], float(f_)) for i_, j_, f_ in nodes]
         if allow_spawn_drop else None
     )
     for e in B.ents:
-        if e.get('classname') != 'trigger_teleport' or model_index(e) is None:
+        cl = e.get('classname', '')
+        if cl not in trig_classes:
             continue
-        dinfo = dest.get(e.get('target'))
-        if dinfo is None:
+        dest_info = dest.get(e.get('target'))
+        if dest_info is None:
             continue
-        o, dcls = dinfo
+        o, dest_cl = dest_info
+        mi = model_index(e)
+        if mi is not None:
+            if mi < 0 or mi >= len(B.models):
+                continue
+            M = B.models[mi]
+            t_mn = (float(M['mn'][0]), float(M['mn'][1]), float(M['mn'][2]))
+            t_mx = (float(M['mx'][0]), float(M['mx'][1]), float(M['mx'][2]))
+        elif B.is_q2 and cl == 'misc_teleporter':
+            # Q2 misc_teleporter is a point entity that spawns its own touch trigger box
+            # (q2pro g_misc.c:1690-1691: trigger_bbox = (-8,-8,8)..(8,8,24) around origin)
+            spec = game.entities.get(cl)
+            tb = spec.trigger_bbox if (spec and spec.trigger_bbox is not None) else games.BBox((-8.0, -8.0, 8.0), (8.0, 8.0, 24.0))
+            to = origin(e)
+            t_mn = (float(to[0] + tb.mins[0]), float(to[1] + tb.mins[1]), float(to[2] + tb.mins[2]))
+            t_mx = (float(to[0] + tb.maxs[0]), float(to[1] + tb.maxs[1]), float(to[2] + tb.maxs[2]))
+        else:
+            continue
         tname = (e.get('targetname') or '').strip()
-        M = B.models[model_index(e)]
         if not (gated_tele and tname):
             tele += 1
         # QuakeC info_teleport_destination adds +27u to origin.z at spawn; apply in SP mode
         # (gated_tele) without disturbing saved arena/duel/CTF reference baselines.
         if allow_spawn_drop:
-            z_eff_t = float(o[2]) + (27.0 if dcls == 'info_teleport_destination' else 0.0)
+            z_eff_t = float(o[2]) + (27.0 if dest_cl == 'info_teleport_destination' else 0.0)
             d, _tinfo = _resolve_bsp_spawn_drop(
                 o[0], o[1], z_eff_t,
                 roots=roots, B=B, root0=root0, m0=m0, x0=x0, y0=y0,
                 colof_=colof, nid_=nid, node_xyz_=node_xyz_bg, N_static=N,
                 node_near_fn=node_near, init_only=False,
             )
-        elif gated_tele and dcls == 'info_teleport_destination':
+        elif gated_tele and dest_cl == 'info_teleport_destination':
             d = node_near(o[0], o[1], o[2] + 27.0)
             if d is None:
                 d = node_near(o[0], o[1], o[2])
         else:
             d = node_near(o[0], o[1], o[2])
+            if d is None and B.is_q2:
+                dspec = game.entities.get(dest_cl)
+                dz_ofs = dspec.dest_z_offset if dspec is not None else 0.0
+                if dz_ofs:
+                    d = node_near(o[0], o[1], o[2] + dz_ofs)
         if d is None:
             continue
         if gated_tele and tname:
             src_g = [
                 n for n, (i, j, f) in enumerate(nodes)
-                if (M['mn'][0] - 16 <= cxy(i, j)[0] <= M['mx'][0] + 16
-                    and M['mn'][1] - 16 <= cxy(i, j)[1] <= M['mx'][1] + 16
-                    and M['mn'][2] - 56 <= f <= M['mx'][2])
+                if (t_mn[0] - hull_half <= cxy(i, j)[0] <= t_mx[0] + hull_half
+                    and t_mn[1] - hull_half <= cxy(i, j)[1] <= t_mx[1] + hull_half
+                    and t_mn[2] - head <= f <= t_mx[2])
             ]
             sf_t = int(float(e.get('spawnflags', 0) or 0))
             gated_teles.append((tname, sf_t, src_g, d))
             continue
-        tele_vols.append((M, d))
+        tele_vols.append(({'mn': t_mn, 'mx': t_mx}, d))
         for n, (i, j, f) in enumerate(nodes):
             x, y = cxy(i, j)
             if exclusive_tele:
-                in_trig = (M['mn'][0] - 16 < x < M['mx'][0] + 16
-                           and M['mn'][1] - 16 < y < M['mx'][1] + 16
-                           and M['mn'][2] - 56 < f < M['mx'][2])
+                in_trig = (t_mn[0] - hull_half < x < t_mx[0] + hull_half
+                           and t_mn[1] - hull_half < y < t_mx[1] + hull_half
+                           and t_mn[2] - head < f < t_mx[2])
             else:
-                in_trig = (M['mn'][0] - 16 <= x <= M['mx'][0] + 16
-                           and M['mn'][1] - 16 <= y <= M['mx'][1] + 16
-                           and M['mn'][2] - 56 <= f <= M['mx'][2])
+                in_trig = (t_mn[0] - hull_half <= x <= t_mx[0] + hull_half
+                           and t_mn[1] - hull_half <= y <= t_mx[1] + hull_half
+                           and t_mn[2] - head <= f <= t_mx[2])
             if in_trig:
                 adj[n].append((d, 0, 'tele'))
                 if exclusive_tele:
@@ -2429,11 +2865,11 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     pads = 0
     PUSH = []
     for e in B.ents:
-        if e.get('classname') != 'trigger_push' or model_index(e) is None:
+        if e.get('classname') != game.push_trigger or model_index(e) is None:
             continue
         pads += 1
         M = B.models[model_index(e)]
-        sp_key = float(e.get('speed', 1000))
+        sp_key = float(e.get('speed', push_default_speed))
         sp = sp_key * 10
         if 'angles' in e:
             p, yw, _ = [float(v) for v in e['angles'].split()]
@@ -2441,13 +2877,13 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             a = float(e.get('angle', 0))
             p, yw = (-90, 0) if a == -1 else (90, 0) if a == -2 else (0, a)
         pr, yr = math.radians(-p), math.radians(yw)
-        PUSH.append((M, np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -2000, 2000), sp_key, (p, yw)))
+        PUSH.append((M, np.clip(np.array([math.cos(pr) * math.cos(yr), math.cos(pr) * math.sin(yr), math.sin(pr)]) * sp, -max_velocity, max_velocity), sp_key, (p, yw)))
 
     def in_push(pos):
         hit = None
         for M, v0, _sk, _ang in PUSH:
-            if (M['mn'][0] - 16 <= pos[0] <= M['mx'][0] + 16 and M['mn'][1] - 16 <= pos[1] <= M['mx'][1] + 16
-                    and M['mn'][2] - 32 <= pos[2] <= M['mx'][2] + 24):
+            if (M['mn'][0] - hull_half <= pos[0] <= M['mx'][0] + hull_half and M['mn'][1] - hull_half <= pos[1] <= M['mx'][1] + hull_half
+                    and M['mn'][2] - hull_top <= pos[2] <= M['mx'][2] + hull_z):
                 hit = v0
         return hit
 
@@ -2455,7 +2891,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     for M, v0, sp_key, ang in PUSH:
         cx, cy = (M['mn'][0] + M['mx'][0]) / 2, (M['mn'][1] + M['mx'][1]) / 2
         src = [n for n, (i, j, f) in enumerate(nodes) if M['mn'][0] - 8 <= cxy(i, j)[0] <= M['mx'][0] + 8
-               and M['mn'][1] - 8 <= cxy(i, j)[1] <= M['mx'][1] + 8 and M['mn'][2] - 56 <= f <= M['mx'][2]]
+               and M['mn'][1] - 8 <= cxy(i, j)[1] <= M['mx'][1] + 8 and M['mn'][2] - head <= f <= M['mx'][2]]
         if not src:
             pad_specs.append(dict(
                 mn=(float(M['mn'][0]), float(M['mn'][1]), float(M['mn'][2])),
@@ -2469,7 +2905,14 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 status='no_source_floor',
             ))
             continue
-        pos = np.array([cx, cy, min(F[s] for s in src) + 24 + 1], float)
+        pos = np.array([cx, cy, min(F[s] for s in src) + hull_z + 1], float)
+        if B.is_q2 and S1(*pos):
+            # Q2 counts a box flush with a wall as solid; the player rests 1/32 off it
+            for ox_, oy_ in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)):
+                if not S1(pos[0] + ox_ * xy_ofs, pos[1] + oy_ * xy_ofs, pos[2]):
+                    pos[0] += ox_ * xy_ofs
+                    pos[1] += oy_ * xy_ofs
+                    break
         v = v0.copy()
         land = None
         hit_solid = False
@@ -2517,136 +2960,152 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         ))
     # func_plat lifts: parse submodel bounds (authored raised) + height / bbox travel & speed,
     # verify hull-1 shaft clearance and boarding/landing access, and add upward 'plat' edges.
+    # On Q2 BSP38, func_plat lift edges are refused until 5.0.0.
     plats = 0
+    plats_unsupported = 0
     plat_specs = []
-    for e in B.ents:
-        if e.get('classname') != 'func_plat':
-            continue
-        mi = model_index(e)
-        if mi is None or mi <= 0 or mi >= len(B.models):
-            continue
-        orig = origin(e)
-        bmn, bmx = B.model_bounds[mi]
-        bx0, by0, bz0 = float(bmn[0] + orig[0]), float(bmn[1] + orig[1]), float(bmn[2] + orig[2])
-        bx1, by1, bz1 = float(bmx[0] + orig[0]), float(bmx[1] + orig[1]), float(bmx[2] + orig[2])
-        size_z = bz1 - bz0
-        try:
-            h_raw = float(e.get('height', 0) or 0)
-        except ValueError:
-            h_raw = 0.0
-        travel = h_raw if h_raw > 0 else (size_z - 8.0)
-        if travel <= STEP:
-            continue
-        z_top = bz1
-        z_low = z_top - travel
-        try:
-            speed = float(e.get('speed', 0) or 0)
-        except ValueError:
-            speed = 0.0
-        if speed <= 0:
-            speed = 150.0
-        targetname = (e.get('targetname') or '').strip()
-        is_triggered = bool(targetname)
-        sf_p = int(float(e.get('spawnflags', 0) or 0))
-        cx, cy = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
-        rider_cands = [(cx, cy)]
-        for px in (bx0 + 16.0, bx1 - 16.0, bx0, bx1, bx0 - 8.0, bx1 + 8.0):
-            if bx0 - 8.0 <= px <= bx1 + 8.0:
-                rider_cands.append((px, cy))
-        for py in (by0 + 16.0, by1 - 16.0, by0, by1, by0 - 8.0, by1 + 8.0):
-            if by0 - 8.0 <= py <= by1 + 8.0:
-                rider_cands.append((cx, py))
-        clear_cols = [
-            (px, py) for px, py in rider_cands
-            if _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, px, py, z_low + 24.5, px, py, z_top + 24.5)
-        ]
-        if not clear_cols:
-            spec_b = dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
-                          travel=round(travel, 1), speed=speed, src=0, dst=0,
-                          blocked=True, triggered=is_triggered, spawnflags=sf_p)
-            if is_triggered:
-                spec_b['targetname'] = targetname
-                spec_b['gated_edges'] = []
-            plat_specs.append(spec_b)
-            continue
-
-        def _plat_box_nodes(pad_xy):
-            i0 = max(0, int(math.floor((bx0 - pad_xy - x0) / C)))
-            i1 = min(nx - 1, int(math.ceil((bx1 + pad_xy - x0) / C)))
-            j0 = max(0, int(math.floor((by0 - pad_xy - y0) / C)))
-            j1 = min(ny - 1, int(math.ceil((by1 + pad_xy - y0) / C)))
-            out_n = []
-            for gi in range(i0, i1 + 1):
-                for gj in range(j0, j1 + 1):
-                    fl = colof.get((gi, gj))
-                    if not fl:
-                        continue
-                    px_, py_ = cxy(gi, gj)
-                    if bx0 - pad_xy <= px_ <= bx1 + pad_xy and by0 - pad_xy <= py_ <= by1 + pad_xy:
-                        for k, f in enumerate(fl):
-                            out_n.append((nid[(gi, gj, k)], px_, py_, f))
-            return out_n
-
-        src = []
-        pit_lo = z_low - max(size_z, 32.0) - 8.0
-        for n, sx, sy, f in _plat_box_nodes(36.0):
-            inside = (bx0 - 4.0 <= sx <= bx1 + 4.0 and by0 - 4.0 <= sy <= by1 + 4.0)
-            if inside:
-                if not (pit_lo <= f <= z_low + STEP):
-                    continue
-            else:
-                if not (z_low - STEP <= f <= z_low + STEP):
-                    continue
-            z_step = max(f, z_low) + 25.0
-            if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, sx, sy, f + 24.5, sx, sy, z_step):
+    if B.is_q2:
+        for e in B.ents:
+            if e.get('classname') != 'func_plat':
                 continue
-            if any(_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, sx, sy, z_step, rx, ry, z_step)
-                   for rx, ry in clear_cols):
-                src.append((n, sx, sy))
-
-        dst = []
-        for pad_xy in (36.0, 64.0):
-            for n, dx_, dy_, f in _plat_box_nodes(pad_xy):
-                if f < z_low + STEP + 1.0 or not (z_top - 40.0 <= f <= z_top + STEP):
-                    continue
-                z_exit = max(z_top, f) + 25.0
-                if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, dx_, dy_, z_exit, dx_, dy_, f + 24.5):
-                    continue
-                if any(_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, rx, ry, z_top + 24.5, rx, ry, z_exit)
-                       and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, rx, ry, z_exit, dx_, dy_, z_exit)
-                       for rx, ry in clear_cols):
-                    dst.append((n, dx_, dy_))
-            if dst:
-                break
-
-        ride_cost = travel * (WALK_SPEED / speed)
-        src_ids = [s_n for s_n, _, _ in src]
-        dst_ids = [d_n for d_n, _, _ in dst]
-        if is_triggered:
-            # In Quake plats.qc, a func_plat with targetname starts raised and disabled until
-            # triggered; keep it out of the unconditional graph and expose gated edges for SP mode.
-            gated_e = [
-                (s_n, d_n, math.hypot(dx_ - sx, dy_ - sy) + ride_cost)
-                for s_n, sx, sy in src for d_n, dx_, dy_ in dst if s_n != d_n
+            plats_unsupported += 1
+            plat_specs.append(dict(
+                model=model_index(e),
+                unsupported=True,
+                reason='func_plat lift edges are refused on BSP38 until 5.0.0',
+            ))
+    else:
+        for e in B.ents:
+            if e.get('classname') != 'func_plat':
+                continue
+            mi = model_index(e)
+            if mi is None or mi <= 0 or mi >= len(B.models):
+                continue
+            orig = origin(e)
+            bmn, bmx = B.model_bounds[mi]
+            bx0, by0, bz0 = float(bmn[0] + orig[0]), float(bmn[1] + orig[1]), float(bmn[2] + orig[2])
+            bx1, by1, bz1 = float(bmx[0] + orig[0]), float(bmx[1] + orig[1]), float(bmx[2] + orig[2])
+            size_z = bz1 - bz0
+            try:
+                h_raw = float(e.get('height', 0) or 0)
+            except ValueError:
+                h_raw = 0.0
+            travel = h_raw if h_raw > 0 else (size_z - 8.0)
+            if travel <= step:
+                continue
+            z_top = bz1
+            z_low = z_top - travel
+            try:
+                speed = float(e.get('speed', 0) or 0)
+            except ValueError:
+                speed = 0.0
+            if speed <= 0:
+                speed = 150.0
+            targetname = (e.get('targetname') or '').strip()
+            is_triggered = bool(targetname)
+            sf_p = int(float(e.get('spawnflags', 0) or 0))
+            cx, cy = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
+            rider_cands = [(cx, cy)]
+            for px in (bx0 + 16.0, bx1 - 16.0, bx0, bx1, bx0 - 8.0, bx1 + 8.0):
+                if bx0 - 8.0 <= px <= bx1 + 8.0:
+                    rider_cands.append((px, cy))
+            for py in (by0 + 16.0, by1 - 16.0, by0, by1, by0 - 8.0, by1 + 8.0):
+                if by0 - 8.0 <= py <= by1 + 8.0:
+                    rider_cands.append((cx, py))
+            clear_cols = [
+                (px, py) for px, py in rider_cands
+                if _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, px, py, z_low + hull_z + 0.5, px, py, z_top + hull_z + 0.5)
             ]
-            plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
-                                   travel=round(travel, 1), speed=speed, src=0, dst=0,
-                                   blocked=False, triggered=True, targetname=targetname,
-                                   spawnflags=sf_p, gated_edges=gated_e,
-                                   src_nodes=src_ids, dst_nodes=dst_ids, clear_cols=list(clear_cols)))
-        else:
-            if src and dst:
-                for s_n, sx, sy in src:
-                    for d_n, dx_, dy_ in dst:
-                        if s_n != d_n:
-                            adj[s_n].append((d_n, math.hypot(dx_ - sx, dy_ - sy) + ride_cost, 'plat'))
-                plats += 1
-            plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
-                                   travel=round(travel, 1), speed=speed,
-                                   src=len(src), dst=len(dst), blocked=False, triggered=False,
-                                   spawnflags=sf_p, src_nodes=src_ids, dst_nodes=dst_ids, clear_cols=list(clear_cols)))
-    # water swim-up edges (CONTENTS_WATER == -3)
-    swim_edges = _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC)
+            if not clear_cols:
+                spec_b = dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
+                              travel=round(travel, 1), speed=speed, src=0, dst=0,
+                              blocked=True, triggered=is_triggered, spawnflags=sf_p)
+                if is_triggered:
+                    spec_b['targetname'] = targetname
+                    spec_b['gated_edges'] = []
+                plat_specs.append(spec_b)
+                continue
+
+            def _plat_box_nodes(pad_xy):
+                i0 = max(0, int(math.floor((bx0 - pad_xy - x0) / C)))
+                i1 = min(nx - 1, int(math.ceil((bx1 + pad_xy - x0) / C)))
+                j0 = max(0, int(math.floor((by0 - pad_xy - y0) / C)))
+                j1 = min(ny - 1, int(math.ceil((by1 + pad_xy - y0) / C)))
+                out_n = []
+                for gi in range(i0, i1 + 1):
+                    for gj in range(j0, j1 + 1):
+                        fl = colof.get((gi, gj))
+                        if not fl:
+                            continue
+                        px_, py_ = cxy(gi, gj)
+                        if bx0 - pad_xy <= px_ <= bx1 + pad_xy and by0 - pad_xy <= py_ <= by1 + pad_xy:
+                            for k, f in enumerate(fl):
+                                out_n.append((nid[(gi, gj, k)], px_, py_, f))
+                return out_n
+
+            src = []
+            pit_lo = z_low - max(size_z, 32.0) - 8.0
+            for n, sx, sy, f in _plat_box_nodes(36.0):
+                inside = (bx0 - 4.0 <= sx <= bx1 + 4.0 and by0 - 4.0 <= sy <= by1 + 4.0)
+                if inside:
+                    if not (pit_lo <= f <= z_low + step):
+                        continue
+                else:
+                    if not (z_low - step <= f <= z_low + step):
+                        continue
+                z_step = max(f, z_low) + hull_z + 1.0
+                if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, sx, sy, f + hull_z + 0.5, sx, sy, z_step):
+                    continue
+                if any(_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, sx, sy, z_step, rx, ry, z_step)
+                       for rx, ry in clear_cols):
+                    src.append((n, sx, sy))
+
+            dst = []
+            for pad_xy in (36.0, 64.0):
+                for n, dx_, dy_, f in _plat_box_nodes(pad_xy):
+                    if f < z_low + step + 1.0 or not (z_top - 40.0 <= f <= z_top + step):
+                        continue
+                    z_exit = max(z_top, f) + hull_z + 1.0
+                    if not _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, dx_, dy_, z_exit, dx_, dy_, f + hull_z + 0.5):
+                        continue
+                    if any(_trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, rx, ry, z_top + hull_z + 0.5, rx, ry, z_exit)
+                           and _trace_clear1(roots, B.cplane, B.cchild, B.pn, B.pd, rx, ry, z_exit, dx_, dy_, z_exit)
+                           for rx, ry in clear_cols):
+                        dst.append((n, dx_, dy_))
+                if dst:
+                    break
+
+            ride_cost = travel * (walk_speed / speed)
+            src_ids = [s_n for s_n, _, _ in src]
+            dst_ids = [d_n for d_n, _, _ in dst]
+            if is_triggered:
+                # In Quake plats.qc, a func_plat with targetname starts raised and disabled until
+                # triggered; keep it out of the unconditional graph and expose gated edges for SP mode.
+                gated_e = [
+                    (s_n, d_n, math.hypot(dx_ - sx, dy_ - sy) + ride_cost)
+                    for s_n, sx, sy in src for d_n, dx_, dy_ in dst if s_n != d_n
+                ]
+                plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
+                                       travel=round(travel, 1), speed=speed, src=0, dst=0,
+                                       blocked=False, triggered=True, targetname=targetname,
+                                       spawnflags=sf_p, gated_edges=gated_e,
+                                       src_nodes=src_ids, dst_nodes=dst_ids, clear_cols=list(clear_cols)))
+            else:
+                if src and dst:
+                    for s_n, sx, sy in src:
+                        for d_n, dx_, dy_ in dst:
+                            if s_n != d_n:
+                                adj[s_n].append((d_n, math.hypot(dx_ - sx, dy_ - sy) + ride_cost, 'plat'))
+                    plats += 1
+                plat_specs.append(dict(model=mi, z_low=round(z_low, 1), z_top=round(z_top, 1),
+                                       travel=round(travel, 1), speed=speed,
+                                       src=len(src), dst=len(dst), blocked=False, triggered=False,
+                                       spawnflags=sf_p, src_nodes=src_ids, dst_nodes=dst_ids, clear_cols=list(clear_cols)))
+    # water swim-up edges (Q1 CONTENTS_WATER == -3 / Q2 CONTENTS_WATER bit)
+    swim_edges = _add_water_swim_edges(
+        adj, nodes, x0, y0, colof, nid, S1, LC,
+        xy_ofs=xy_ofs, is_water=is_water, step=step, hull_z=hull_z,
+    )
     if exclusive_tele and tele_nodes:
         for n in tele_nodes:
             adj[n] = [edge for edge in adj[n] if edge[2] == 'tele']
@@ -2654,8 +3113,9 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     spn = []
     static_xyz = [(cxy(nodes[n_][0], nodes[n_][1])[0], cxy(nodes[n_][0], nodes[n_][1])[1], float(nodes[n_][2]))
                   for n_ in range(N)] if allow_spawn_drop else None
+    spawn_classes = set(game.spawn_classes) | ({'info_player_start2'} if not B.is_q2 else set())
     for e in B.ents:
-        if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_start2', 'info_player_team1', 'info_player_team2', 'info_player_coop'):
+        if e.get('classname') in spawn_classes:
             o = origin(e)
             if allow_spawn_drop:
                 n, _ = _resolve_bsp_spawn_drop(
@@ -2688,14 +3148,16 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
 
     R = bfs()
     return dict(
-        bsp=B, roots=roots, roots2=roots2, roots0=roots0, root0=root0, S1=S1, LC=LC,
+        bsp=B, game=game, tracer=B.tracer,
+        roots=roots, roots2=roots2, roots0=roots0, root0=root0, S1=S1, S0=S0, LC=LC, xy_ofs=xy_ofs,
         x0=x0, y0=y0, nx=nx, ny=ny,
         nodes=nodes, nid=nid, colof=colof, N=N, F=F,
         cxy=cxy, floor_at=floor_at, node_near=node_near,
         adj=adj, drops=drops, jumps=jumps, graded=graded,
         tele=tele, tele_nodes=tele_nodes, tele_vols=tele_vols, gated_teles=gated_teles,
         exclusive_tele=exclusive_tele,
-        pads=pads, pad_specs=pad_specs, plats=plats, plat_specs=plat_specs,
+        pads=pads, pad_specs=pad_specs,
+        plats=plats, plat_specs=plat_specs, plats_unsupported=plats_unsupported,
         swim_edges=swim_edges,
         spn=spn, bfs=bfs, R=R, D8=D8,
     )
@@ -2751,6 +3213,10 @@ def build_rj_graph(G, *, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_
       R_rj: boolean reachability mask from spawns on adjacency_rj
       rj_config: dict of RJ parameters used
     """
+    if G['bsp'].is_q2:
+        raise NotImplementedError(
+            'Rocket-jump routing (--rj) is not supported on Quake 2 BSP38 yet (planned for 5.0.0).'
+        )
     if rj_max_z <= JUMP or rj_max_horiz <= 0 or rj_time_cost < 0 or rj_health_cost < 0 or rj_health_weight < 0:
         raise ValueError('invalid RJ routing parameters')
     B = G['bsp']
@@ -2812,6 +3278,7 @@ def build_rj_graph(G, *, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_
         col_start, col_count, col_nodes,
         float(rj_max_z), float(rj_max_horiz),
         float(rj_time_cost), float(rj_health_cost), float(rj_health_weight),
+        float(HULL_Z), float(JUMP), float(GRAVITY), float(WALK_SPEED),
         tele_mn, tele_mx, tele_dst,
     )
 
@@ -3029,7 +3496,7 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
         # Restrict lower ground to nodes with hull-0 eye<->body LOS to the platform
         keep = _filter_los_lower_nodes(
             G['roots0'], B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-            all_pts[cand_idx], rep_pts, max_los_r2,
+            all_pts[cand_idx], rep_pts, max_los_r2, float(EYE), float(BODY),
         )
         lower_nodes = reach_all[cand_idx[keep]]
         if len(lower_nodes) < min_lower_cells:
@@ -3126,10 +3593,96 @@ def analyze_high_ground_counterability(G, rj_bundle, *, min_height_above=64.0,
     )
 
 
-def _check_items_solid(B, roots, roots0):
-    """Test every item_* / weapon_* entity against compiled BSP hull-1 and hull-0 geometry.
+def _q2_item_drop_trace(B, cx, cy, oz):
+    """Trace a Q2 pickup box downward to its resting height under droptofloor + MOVETYPE_TOSS."""
+    end_z = min(oz - 128.0, float(B.models[0]['mn'][2]) - 64.0)
+    return B.tracer.box_trace(
+        (cx, cy, oz),
+        (cx, cy, end_z),
+        box=B.game.pickup_box,
+        mask=trace.MASK_SOLID,
+    )
 
-    Returns (issues, notes):
+
+def _check_items_solid_q2(B):
+    """Test every Q2 pickup entity against compiled BSP38 using the centered Q2 pickup box.
+
+    Matches q2pro `droptofloor()` (`src/game/g_items.c:866-885`) plus `MOVETYPE_TOSS`
+    settling: sweeps `game.pickup_box` (`-15..-15..-15` to `15..15..15`, centered with
+    zero corner shift) downward against `MASK_SOLID` to below world bounds. Starting in
+    solid (`startsolid`) causes Q2 to `G_FreeEdict` the item; items >128u above a floor
+    continue falling under `MOVETYPE_TOSS` and land normally.
+    """
+    game = B.game
+    pbox = game.pickup_box
+    tr_inst = B.tracer
+    half_probe = max(0.0, pbox.width / 2.0 - 1.0)
+    probe_offsets = (-half_probe, 0.0, half_probe) if half_probe > 0.0 else (0.0,)
+    issues = []
+    notes = []
+    for e in B.ents:
+        cl = e.get('classname', '')
+        if not _is_item_classname(cl, game):
+            continue
+        o = origin(e)
+        cx, cy = _item_center_xy(cl, o, game)
+        oz = float(o[2])
+        res = _q2_item_drop_trace(B, cx, cy, oz)
+        start_solid = bool(res.startsolid)
+        no_floor = (not start_solid) and (res.fraction >= 1.0)
+        floor_z = (res.endpos[2] + pbox.mins[2]) if (not start_solid and res.fraction < 1.0) else None
+        thin_floor = (
+            floor_z is not None
+            and not any(
+                (tr_inst.point_contents((cx + dx, cy + dy, floor_z - 2.0)) & trace.MASK_SOLID) != 0
+                for dx in probe_offsets
+                for dy in probe_offsets
+            )
+        )
+        if start_solid or no_floor:
+            reasons = []
+            if start_solid:
+                if res.allsolid:
+                    reasons.append('trapped in solid (Q2 pickup box droptofloor allsolid)')
+                else:
+                    reasons.append('clips solid (Q2 pickup box droptofloor startsolid)')
+            if no_floor:
+                reasons.append('no solid floor support underneath (droptofloor fails)')
+            if thin_floor:
+                reasons.append('rests on <1u solid support (edge or bevel)')
+            issues.append(dict(
+                classname=cl,
+                origin=tuple(int(round(v)) for v in o),
+                center=(round(cx, 1), round(cy, 1)),
+                hull1_solid=start_solid,
+                no_floor=no_floor,
+                dropped_through=False,
+                thin_floor=thin_floor,
+                hull0_hits=0,
+                floor_z=None if floor_z is None else round(float(floor_z), 1),
+                reasons=reasons,
+            ))
+        elif thin_floor:
+            notes.append(dict(
+                classname=cl,
+                origin=tuple(int(round(v)) for v in o),
+                center=(round(cx, 1), round(cy, 1)),
+                hull1_solid=False,
+                no_floor=False,
+                dropped_through=False,
+                thin_floor=True,
+                hull0_hits=0,
+                floor_z=round(float(floor_z), 1),
+                reasons=['rests on <1u solid support (edge or bevel)'],
+            ))
+    return issues, notes
+
+
+def _check_items_solid(B, roots, roots0):
+    """Test every item_* / weapon_* (and Q2 ammo_*) entity against compiled BSP geometry.
+
+    On Q2 BSP38, dispatches to `_check_items_solid_q2()` using the centered Q2 pickup box.
+    On Q1 BSP29, returns (issues, notes):
       issues (hard failures):
         1. Player hull-1 QuakeWorld PlaceItem() -> droptofloor() from (z_h1 + 6u) down 256u:
            allsolid across the drop -> droptofloor() fails and servers remove the item.
@@ -3145,6 +3698,8 @@ def _check_items_solid(B, roots, roots0):
           across +/-15u (resting on a <1u step/bevel edge or a hull-1-only clip brush).
         - droptofloor() clipnode trace exceeded MAXD depth limit (result unknown).
     """
+    if getattr(B, 'is_q2', False):
+        return _check_items_solid_q2(B)
     issues = []
     notes = []
     for e in B.ents:
@@ -3154,12 +3709,12 @@ def _check_items_solid(B, roots, roots0):
         o = origin(e)
         cx, cy = _item_center_xy(cl, o)
         z_h1 = _item_hull1_z(cl, o)
-        base_z = z_h1 - 24.0
+        base_z = z_h1 - HULL_Z
         drop_code, hit_z = _droptofloor1(
             roots, B.cplane, B.cchild, B.pn, B.pd, cx, cy, z_h1 + 6.0, 256.0
         )
         h1_solid = (drop_code == 1)
-        floor_z = (hit_z - 24.0) if drop_code == 2 else None
+        floor_z = (hit_z - HULL_Z) if drop_code == 2 else None
         no_floor = (drop_code == 0)
         drop_unknown = (drop_code < 0)
         dropped_through = (
@@ -3250,6 +3805,8 @@ def _check_monsters_solid(B, roots, roots2, roots0):
       - boss monsters (monster_boss, monster_oldone): hull-2 solid clearance (exempt from lava/floor).
       - same-skill monster-vs-monster overlaps and monster-vs-start overlaps.
     """
+    if getattr(B, 'is_q2', False) or roots2 is None:
+        return [], 0
     issues = []
     root0 = int(roots0[0])
     active = []  # (idx, cl, ox, oy, base_z, half_xy, ent_h, smask)
@@ -3662,12 +4219,19 @@ def _check_diag_ramps(G, json_diag_ramps):
     if not json_diag_ramps:
         return [], 0
     B = G['bsp']
+    game = getattr(B, 'game', _GAME)
+    step_f = float(game.step_height)
+    head_f = float(game.standing_height)
+    hull_half = float(game.standing_box.width / 2.0)
     roots0 = G['roots0']
+    S0 = G.get('S0')
+    if S0 is None:
+        S0 = lambda x, y, z: _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x, y, z)
     x0, y0, nx, ny = G['x0'], G['y0'], G['nx'], G['ny']
     colof, nid, cxy = G['colof'], G['nid'], G['cxy']
     walk_adj = [[(m, c) for m, c, k in G['adj'][u] if k == 'walk'] for u in range(G['N'])]
 
-    def _strip_nodes(ax0, ay0, fx, fy, lx, ly, hw, t0, t1, z_target, tol=float(STEP)):
+    def _strip_nodes(ax0, ay0, fx, fy, lx, ly, hw, t0, t1, z_target, tol=step_f):
         corners = [
             (ax0 + fx * t0 - lx * hw, ay0 + fy * t0 - ly * hw),
             (ax0 + fx * t1 - lx * hw, ay0 + fy * t1 - ly * hw),
@@ -3695,7 +4259,7 @@ def _check_diag_ramps(G, json_diag_ramps):
                             out.append(nid[(gi, gj, k)])
         return out
 
-    def _rect_nodes(rx0, ry0, rx1, ry1, z_target, tol=float(STEP)):
+    def _rect_nodes(rx0, ry0, rx1, ry1, z_target, tol=step_f):
         i0 = max(0, int(math.floor((rx0 - x0) / C)))
         i1 = min(nx - 1, int(math.ceil((rx1 - x0) / C)))
         j0 = max(0, int(math.floor((ry0 - y0) / C)))
@@ -3727,20 +4291,17 @@ def _check_diag_ramps(G, json_diag_ramps):
             ('y', cy_edge, sy, x_lo, x_hi),
         )
 
+    head_probes = (step_f + 2.0, 0.5 * (step_f + head_f), head_f - 2.0)
+    sup_probes = (2.0, 0.5 * (2.0 + step_f), step_f)
+
     def _sample_edge_support(pts, ze):
         gap_n = blk_n = 0
         for px, py in pts:
-            blocked = any(
-                _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, px, py, ze + dz)
-                for dz in (20.0, 38.0, 54.0)
-            )
+            blocked = any(S0(px, py, ze + dz) for dz in head_probes)
             if blocked:
                 blk_n += 1
                 continue
-            supported = any(
-                _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, px, py, ze - dz)
-                for dz in (2.0, 10.0, 18.0)
-            )
+            supported = any(S0(px, py, ze - dz) for dz in sup_probes)
             if not supported:
                 gap_n += 1
         return blk_n, gap_n
@@ -3764,7 +4325,7 @@ def _check_diag_ramps(G, json_diag_ramps):
         non_axial = abs(fx) > 1e-6 and abs(fy) > 1e-6
         apron_foot = apron in (True, 'foot', 'both') and non_axial
         apron_head = apron in (True, 'head', 'both') and non_axial
-        span = max(0.0, hw - 16.0)
+        span = max(0.0, hw - hull_half)
         n_s = max(3, int(round(2.0 * span / 16.0)) + 1) if span > 0.0 else 1
         us = [0.0] if n_s == 1 else [-span + 2.0 * span * k / (n_s - 1) for k in range(n_s)]
         reasons = []
@@ -3977,17 +4538,43 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     race_max_gap = float(race_max_gap)
     if not math.isfinite(race_max_gap) or race_max_gap < 0.0:
         raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
-    name = name or os.path.splitext(os.path.basename(path))[0]
-    sp_gravity, _sp_gravity_source = _resolve_sp_gravity(path=path, name=name, gravity=gravity)
+    B0 = path if isinstance(path, BSP) else BSP(str(path))
+    if mode == 'race' and B0.is_q2:
+        raise NotImplementedError(
+            'Race mode (--mode race) is not supported on Quake 2 BSP38 '
+            '(KTX /race is Quake 1 / QuakeWorld only).'
+        )
+    if mode == 'sp' and B0.is_q2:
+        raise NotImplementedError(
+            'Single-player mode (--mode sp) is not supported on Quake 2 BSP38 '
+            '(Quake 1 single-player only).'
+        )
+    if rj and B0.is_q2:
+        raise NotImplementedError(
+            'Rocket-jump routing (--rj) is not supported on Quake 2 BSP38 yet (planned for 5.0.0).'
+        )
+    name = name or os.path.splitext(os.path.basename(str(getattr(path, 'path', path))))[0]
+    sp_gravity, _sp_gravity_source = _resolve_sp_gravity(
+        path=(None if isinstance(path, BSP) else path), name=name, gravity=gravity,
+    )
     G = build_floor_graph(
-        path,
+        B0,
         max_gap=(race_max_gap if mode == 'race' else 128.0),
         exclusive_tele=(mode == 'race'),
         gated_tele=(mode == 'sp'),
         allow_spawn_drop=(mode == 'sp'),
-        gravity=(sp_gravity if mode == 'sp' else GRAVITY),
+        gravity=(sp_gravity if mode == 'sp' else None),
     )
     B = G['bsp']
+    game = B.game
+    step = game.step_height
+    jump = game.jump_height
+    sbox = game.standing_box
+    hull_z = -sbox.mins[2]
+    hull_half = sbox.width / 2.0
+    player_w = sbox.width
+    eye = float(game.eye_height)
+    body = float(game.body_height)
     roots, roots2, roots0, root0 = G['roots'], G['roots2'], G['roots0'], G['root0']
     x0, y0, nx, ny = G['x0'], G['y0'], G['nx'], G['ny']
     nodes, nid, colof, N, F = G['nodes'], G['nid'], G['colof'], G['N'], G['F']
@@ -4043,7 +4630,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
 
         def _rj_tag(n):              # legacy skill-floor tag when --rj is off
             i, j, f = nodes[n]
-            if f + JUMP >= f_max:
+            if f + jump >= f_max:
                 return ()
             out = []
             for di, dj in _RJ_TAG_OFFSETS:
@@ -4051,7 +4638,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 if not fl:
                     continue
                 for k, g in enumerate(fl):
-                    if JUMP < g - f <= RJ:
+                    if jump < g - f <= RJ:
                         out.append(nid[(i + di, j + dj, k)])
             return out
         RR = bfs(_rj_tag)
@@ -4075,15 +4662,19 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     for n in range(N):
         for m in fwd[n]:
             rev[m].append(n)
-    spawn_ents = [e for e in B.ents if e.get('classname') in ('info_player_deathmatch', 'info_player_start', 'info_player_start2', 'info_player_team1', 'info_player_team2', 'info_player_coop')]
+    spawn_classes = set(game.spawn_classes) | ({'info_player_start2'} if not B.is_q2 else set())
+    spawn_ents = [e for e in B.ents if e.get('classname') in spawn_classes]
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
     items_clipped, items_notes = _check_items_solid(B, roots, roots0)
-    monsters_clipped, monsters_checked = _check_monsters_solid(B, roots, roots2, roots0)
+    if B.is_q2:
+        monsters_clipped, monsters_checked = [], 0
+    else:
+        monsters_clipped, monsters_checked = _check_monsters_solid(B, roots, roots2, roots0)
     json_pushes = map_data.get('pushes') if (map_data and isinstance(map_data.get('pushes'), list)) else None
     json_stairs = map_data.get('stairs') if (map_data and isinstance(map_data.get('stairs'), list)) else None
     json_diag_ramps = map_data.get('diag_ramps') if (map_data and isinstance(map_data.get('diag_ramps'), list)) else None
-    pad_misses, pads_checked = _check_push_pads(G['pad_specs'], json_pushes)
+    pad_misses, pads_checked = _check_push_pads(G['pad_specs'], json_pushes, max_z=float(step))
     blocked_stairs, stairs_checked = _check_stairs(G, json_stairs)
     diag_ramp_issues, diag_ramps_checked = _check_diag_ramps(G, json_diag_ramps)
     chk = dict(
@@ -4117,6 +4708,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         pockets=[],
         min_passage=float(min_passage),
     )
+    if B.is_q2:
+        chk['plats_unsupported'] = G['plats_unsupported']
     extra_poi_nodes = set()
     adj_pockets = adj
     if mode == 'race':
@@ -9337,7 +9930,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 q = st.pop()
                 comp.append(q)
                 for di, dj in D8:
-                    for dz in range(-STEP, STEP + 1):
+                    for dz in range(-step, step + 1):
                         r = (q[0] + di, q[1] + dj, q[2] + dz)
                         if r in tset and r not in seen_t:
                             seen_t.add(r)
@@ -9352,31 +9945,42 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         }
         for e in B.ents:
             cl = e.get('classname', '')
-            if cl.startswith(('item_', 'weapon_')):
+            if _is_item_classname(cl, game):
                 o = origin(e)
                 if (cl, tuple(int(round(v)) for v in o)) in dropped_items:
                     continue
-                cx, cy = _item_center_xy(cl, o)
+                cx, cy = _item_center_xy(cl, o, game)
+                iz = _item_hull1_z(cl, o, game)
+                if B.is_q2:
+                    drop = _q2_item_drop_trace(B, cx, cy, float(o[2]))
+                    if not drop.startsolid and drop.fraction < 1.0:
+                        iz += drop.endpos[2] - float(o[2])
                 if mode == 'sp':
-                    n = _sp_node_near(cx, cy, _item_hull1_z(cl, o))
+                    n = _sp_node_near(cx, cy, iz)
                     if n is None or not R_sp[n]:
                         chk['items_unreached'].append((cl, tuple(int(v) for v in o), n is not None and bool(rr_sp_full[n])))
                 else:
-                    n = node_near(cx, cy, _item_hull1_z(cl, o))
+                    n = node_near(cx, cy, iz)
                     if n is None or not R[n]:
                         chk['items_unreached'].append((cl, tuple(int(v) for v in o), n is not None and bool(RR[n])))
 
         # Passage width on real player hull: flag reachable spots where lateral clearance
-        # (spare = hull-1 width) < min_passage - BODY (with 0.5u tolerance for clipnode epsilon).
-        max_spare = float(min_passage) - BODY - 0.5
+        # (spare = player-box clearance) < min_passage - player_w (with 0.5u tolerance).
+        max_spare = float(min_passage) - player_w - 0.5
         reach_ids = np.nonzero(R)[0]
         if max_spare > 0 and len(reach_ids):
             rxs = np.array([x0 + nodes[n][0] * C + 8 for n in reach_ids], np.float64)
             rys = np.array([y0 + nodes[n][1] * C + 8 for n in reach_ids], np.float64)
             rfs = np.array([nodes[n][2] for n in reach_ids], np.float64)
-            pidx, pspare, pphys, ph1, ph2, pn1, pn2 = _scan_passages(
-                roots, B.cplane, B.cchild, B.pn, B.pd, rxs, rys, rfs, max_spare
-            )
+            if B.is_q2:
+                pidx, pspare, pphys, ph1, ph2, pn1, pn2 = _scan_passages_q2(
+                    B, rxs, rys, rfs, max_spare, game=game,
+                )
+            else:
+                pidx, pspare, pphys, ph1, ph2, pn1, pn2 = _scan_passages(
+                    roots, B.cplane, B.cchild, B.pn, B.pd, rxs, rys, rfs, max_spare,
+                    hull_z, float(step), hull_half,
+                )
             cmap = {}
             for k in range(len(pidx)):
                 ri = pidx[k]
@@ -9411,11 +10015,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
                 sp, ph, px, py, pz, h1_, h2_, n1_, n2_ = min(
                     near_min, key=lambda c_: (math.hypot(c_[2] - cx_, c_[3] - cy_), c_[0])
                 )
-                s1 = _identify_solid(B, h1_[0], h1_[1], pz + 32.0, n1_[0], n1_[1])
-                s2 = _identify_solid(B, h2_[0], h2_[1], pz + 32.0, n2_[0], n2_[1])
+                s1 = _identify_solid(B, h1_[0], h1_[1], pz + body, n1_[0], n1_[1])
+                s2 = _identify_solid(B, h2_[0], h2_[1], pz + body, n2_[0], n2_[1])
                 chk['narrow_passages'].append(dict(
                     spare=round(sp, 1),
-                    effective_width=round(sp + BODY, 1),
+                    effective_width=round(sp + player_w, 1),
                     physical_width=round(ph, 1),
                     x=round(px), y=round(py), z=round(pz),
                     cells=len(comp),
@@ -9435,16 +10039,19 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         colsR[(i, j)].append(f)
     foot = max(len(colsR) * C * C, 1)
     stacked = sum(1 for fl in colsR.values() if max(fl) - min(fl) >= 64) * C * C
-    FR = F[reach] if len(reach) else np.zeros(1, np.float64)
-    lo = np.percentile(FR, 0)
-    bands = np.floor((FR - lo) / 64).astype(int)
-    p = np.bincount(bands) / len(FR)
-    p = p[p > 0]
-    eff_levels = float(np.exp(-(p * np.log(p)).sum()))
+    FR = F[reach]
+    if len(FR):
+        lo = np.percentile(FR, 0)
+        bands = np.floor((FR - lo) / 64).astype(int)
+        p = np.bincount(bands) / len(FR)
+        p = p[p > 0]
+        eff_levels = float(np.exp(-(p * np.log(p)).sum()))
+    else:
+        eff_levels = 0.0
     # faces
     wa = fa = sl = ang = 0.0
     for n, a, tex in B.faces:
-        if tex.startswith('sky') or tex.startswith('*') or tex.startswith('trigger') or tex == 'clip':
+        if tex.startswith('sky') or tex.startswith('*') or tex.startswith('trigger') or tex == 'clip' or tex.endswith('/clip'):
             continue
         if n[2] >= 0.7:
             fa += a
@@ -9465,7 +10072,26 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             [(cxy(nodes[n][0], nodes[n][1])[0], cxy(nodes[n][0], nodes[n][1])[1], F[n]) for n in smp],
             dtype=np.float64,
         ).reshape(-1, 3)
-        over, vis_all, vis_x = _overlook_sight_batch(root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P)
+        if B.is_q2:
+            if len(P):
+                col = B.col
+                tr = B.tracer
+                over, vis_all, vis_x = _overlooks_q2_numba(
+                    tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                    col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                    col.brush_firstside, col.brush_numsides, col.brush_contents,
+                    col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                    col.plane_normals, col.plane_dists, col.plane_types,
+                    P, eye, body, 1200.0, 64.0, np.int32(trace.MASK_SOLID),
+                )
+                vis_all, vis_x = int(vis_all), int(vis_x)
+            else:
+                over = np.zeros(0, bool)
+                vis_all = vis_x = 0
+        else:
+            over, vis_all, vis_x = _overlook_sight_batch(
+                root0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P, eye, body,
+            )
         overlook_share = round(float(over.mean()), 2) if len(over) else 0.0
         cross_level_sight = round(vis_x / vis_all, 2) if vis_all else 0
     # vertical link sites: connected groups of cells
@@ -9500,23 +10126,23 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             comp.append(gr[q])
             for di, dj in D8:
                 r = (q[0] + di, q[1] + dj)
-                if r in gr and r not in seen and abs(gr[r] - gr[q]) <= STEP:
+                if r in gr and r not in seen and abs(gr[r] - gr[q]) <= step:
                     seen.add(r)
                     st.append(r)
         if max(comp) - min(comp) >= 48:
             runs += 1
     # routes between the main items
-    ITEMS = {'item_armorInv': 'RA', 'item_armor2': 'YA', 'item_armor1': 'GA', 'item_artifact_super_damage': 'Quad',
-             'item_artifact_invulnerability': 'Pent', 'item_artifact_invisibility': 'Ring', 'weapon_rocketlauncher': 'RL',
-             'weapon_lightning': 'LG', 'weapon_grenadelauncher': 'GL', 'item_flag_team1': 'flag', 'item_flag_team2': 'flag'}
+    ITEMS = game.vprofile_item_labels
     keys = []
     for e in B.ents:
         cl = e.get('classname')
-        lab = ITEMS.get(cl) or ('MH' if cl == 'item_health' and int(e.get('spawnflags', 0)) & 2 else None)
+        lab = ITEMS.get(cl) or (
+            'MH' if game.spawnflags_on_items and cl == 'item_health' and int(e.get('spawnflags', 0)) & 2 else None
+        )
         if lab:
             o = origin(e)
-            cx, cy = _item_center_xy(cl, o)
-            n = node_near(cx, cy, _item_hull1_z(cl, o))
+            cx, cy = _item_center_xy(cl, o, game)
+            n = node_near(cx, cy, _item_hull1_z(cl, o, game))
             if n is not None and R[n]:
                 keys.append((lab, n))
     def dijk(s):
@@ -9563,26 +10189,35 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         travel_med = float(np.median(dd)) if dd else 0.0
         travel_p90 = float(np.percentile(dd, 90)) if dd else 0.0
     item_h = np.array([F[n] for _, n in keys]) if keys else np.zeros(1)
-    span = float(np.percentile(FR, 95) - np.percentile(FR, 5))
-    srt = np.sort(FR)                          # dominant level: most floor within any 48-unit height window
-    dom = max(np.searchsorted(srt, h + 48, 'right') - k for k, h in enumerate(srt[::max(1, len(srt) // 400)]) for k in [np.searchsorted(srt, h, 'left')])
+    if len(FR):
+        span = float(np.percentile(FR, 95) - np.percentile(FR, 5))
+        height_full = round(float(FR.max() - FR.min()))
+        srt = np.sort(FR)                      # dominant level: most floor within any 48-unit height window
+        dom = max(np.searchsorted(srt, h + 48, 'right') - k for k, h in enumerate(srt[::max(1, len(srt) // 400)]) for k in [np.searchsorted(srt, h, 'left')])
+        dom_share = round(dom / len(FR), 2)
+    else:
+        span = 0.0
+        height_full = 0
+        dom_share = 0.0
     res = dict(
         map=name, bsp_format=B.bsp_format, spawns=len(spn),
         floor_area_k=round(A / 1000), footprint_k=round(foot / 1000),
-        stacking=round(A / foot, 2), stacked_share=round(stacked / foot, 2),
-        height_span=round(span), height_full=round(float(FR.max() - FR.min())),
-        eff_levels=round(eff_levels, 2), dominant_level=round(dom / len(FR), 2),
-        graded_share=round(float(np.mean([n in graded for n in reach])), 2),
+        stacking=round(A / foot, 2) if foot else 0.0, stacked_share=round(stacked / foot, 2) if foot else 0.0,
+        height_span=round(span), height_full=height_full,
+        eff_levels=round(eff_levels, 2), dominant_level=dom_share,
+        graded_share=round(float(np.mean([n in graded for n in reach])), 2) if len(reach) else 0.0,
         sloped_floor_faces=round(sl / fa, 2) if fa else 0, angled_walls=round(ang / wa, 2) if wa else 0,
         overlook_share=overlook_share, cross_level_sight=cross_level_sight,
         stair_runs=runs, drop_sites=groups(drops), jump_sites=groups(jumps), teleporters=tele, pads=pads, plats=plats,
         route_vert_per_1000=route_vert_per_1000, route_level_pairs=route_level_pairs,
         item_height_spread=round(float(np.std(item_h)) / span, 2) if span else 0, key_items=len(keys),
         skill_floor_share=round(float((RR & ~R).sum() / max(1, RR.sum())), 3),
-        unreached_share=round(float((~RR).sum() / N), 3),
+        unreached_share=round(float((~RR).sum() / N), 3) if N else 0.0,
         travel_median=round(travel_med) if travel_med is not None else None,
         travel_p90=round(travel_p90) if travel_p90 is not None else None,
     )
+    if B.is_q2:
+        res['game'] = game.name
     if rj_bundle is not None and not check_only:
         adj_rj = rj_bundle['adjacency_rj']
         dijk_rj = lambda s: _dijkstra(adj_rj, s)
@@ -9714,13 +10349,17 @@ def size_line(res):
 def targets(res, ref='duel'):
     """Print each measure against the reference range: ok / LOW / HIGH.
     ref='duel' compares against the five compact QW classics; ref='large' compares against
-    the ten larger custom and 4v4 TDM classics."""
+    the ten larger custom and 4v4 TDM classics. On Quake 2 BSP38, reports that Q2 reference
+    targets are not available until 5.0.0."""
     if ref == 'large':
         table, label = REFERENCE_LARGE, 'ten larger QW classics'
     elif ref == 'duel':
         table, label = REFERENCE, 'five compact QW classics'
     else:
         raise ValueError(f"unknown --ref {ref!r} (expected 'duel' or 'large')")
+    if res.get('game') == 'q2':
+        print(f"verticality profile of {res['map']}: Quake 2 --targets benchmark is not available yet (planned for 5.0.0).")
+        return
     print(f"verticality profile of {res['map']} (reference range from {label}):")
     print(size_line(res))
     for k, (lo, hi, way, desc) in table.items():
@@ -9739,15 +10378,18 @@ def check_report(res):
     c = res['_check']
     bad = False
     mp = c.get('min_passage', DEFAULT_MIN_PASSAGE)
+    g = games.get_game(res.get('game', 'qw'))
+    sbox = g.standing_box
+    dims = f'{int(sbox.width)}x{int(sbox.depth)}x{int(sbox.height)}'
     mode = c.get('mode', 'arena')
     bsp_fmt = (c.get('bsp_format') or res.get('bsp_format') or 'bsp29').upper()
     if mode == 'race':
         mg = c.get('race_max_gap', DEFAULT_RACE_MAX_GAP)
-        print(f"player-hull race check of {res['map']} ({bsp_fmt}, 32x32x56 player, max gap {mg:g}u):")
+        print(f"player-hull race check of {res['map']} ({bsp_fmt}, {dims} player, max gap {mg:g}u):")
     elif mode == 'sp':
-        print(f"player-hull single-player check of {res['map']} ({bsp_fmt}, 32x32x56 player + 64x64x88 hull-2 monsters):")
+        print(f"player-hull single-player check of {res['map']} ({bsp_fmt}, {dims} player + 64x64x88 hull-2 monsters):")
     else:
-        print(f"player-hull check of {res['map']} (real collision, 32x32x56 player, no rocket jumps):")
+        print(f"player-hull check of {res['map']} (real collision, {dims} player, no rocket jumps):")
     for o in c['spawns_off_floor']:
         bad = True
         print(f'   SPAWN {o} is not standing on reachable floor')
@@ -9853,6 +10495,11 @@ def check_report(res):
     if rj:
         print(f'   note: {len(rj)} item(s) need the hook or a rocket jump (fine on perches): '
               + ', '.join(f"{cl.split('_', 1)[1]} {o}" for cl, o in rj[:6]) + (' ...' if len(rj) > 6 else ''))
+    n_plats_unsup = c.get('plats_unsupported', 0)
+    if n_plats_unsup:
+        noun = 'entity' if n_plats_unsup == 1 else 'entities'
+        print(f'   note: func_plat lift edges are refused on BSP38 until 5.0.0 '
+              f'({n_plats_unsup} func_plat {noun} skipped)')
     if not bad:
         extras = []
         if c.get('pads_checked'):
@@ -9983,21 +10630,32 @@ if __name__ == '__main__':
     allres = []
     for p in paths:
         nm = os.path.splitext(os.path.basename(p))[0]
-        r = profile(
-            p, nm, min_passage=mp, rj=use_rj,
-            rj_max_z=rj_max_z, rj_max_horiz=rj_max_horiz,
-            rj_time_cost=rj_time_cost,
-            rj_health_cost=rj_health_cost, rj_health_weight=rj_health_weight,
-            map_json=mj, mode=mode, race_max_gap=race_max_gap, route_file=route_file,
-            gravity=gravity,
-        )
+        try:
+            r = profile(
+                p, nm, min_passage=mp, rj=use_rj,
+                rj_max_z=rj_max_z, rj_max_horiz=rj_max_horiz,
+                rj_time_cost=rj_time_cost,
+                rj_health_cost=rj_health_cost, rj_health_weight=rj_health_weight,
+                map_json=mj, mode=mode, race_max_gap=race_max_gap, route_file=route_file,
+                gravity=gravity,
+            )
+        except NotImplementedError as exc:
+            print(f'error: {exc}', file=sys.stderr)
+            sys.exit(2)
         if pd_:
             os.makedirs(pd_, exist_ok=True)
             draw(r, os.path.join(pd_, nm + '.png'))
         r.pop('_draw')
+        chk_data = r.pop('_check')
         if '--check' in args:
+            r['_check'] = chk_data
             check_report(r)
-        r.pop('_check')
+            r.pop('_check')
+        elif chk_data.get('plats_unsupported'):
+            n_plats_unsup = chk_data['plats_unsupported']
+            noun = 'entity' if n_plats_unsup == 1 else 'entities'
+            print(f'note: func_plat lift edges are refused on BSP38 until 5.0.0 '
+                  f'({n_plats_unsup} func_plat {noun} skipped)', file=sys.stderr)
         if '--targets' in args:
             targets(r, ref=ref)
             if use_rj:
