@@ -2006,17 +2006,13 @@ spawn(448, 0, -128, 0, 's_lo', sym=False)
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileBlockedRamps(unittest.TestCase):
     def _build_ramp_bsp(self, path, *, overhang_end_x, with_detour=True):
-        # Lower floor z=-96 across x in [0, 192], axial ramp rising +x over x in [192, 352]
-        # (length 160u, 5 treads of 32u run x 16u rise -> z=-80..-16, so z=0 only starts outside
-        # the high edge at x>=352, exercising the outer 32u head landing strip). Low overhang at
-        # z=-32 leaves 64u over flat -96 floor (foot stays walkable) but clips the first rise
-        # (-80 + 56 = -24 > -32).
+        # Lower floor z=-96 across x in [0, 192], real sloped axial wedge ramp rising +x over
+        # x in [192, 352] (length 160u, rise 96u, slope 0.6 -> z=-96..0) into upper deck z=0 at
+        # x >= 352. Low overhang at z=-32 leaves 64u over flat -96 floor (foot stays walkable)
+        # but clips the player hull as soon as it steps onto the wedge mouth.
         ymax = 896 if with_detour else 256
-        boxes = []
-        for k in range(5):
-            h = -96 + 16 * (k + 1)
-            boxes.append((192 + 32 * k, 0, -96, 192 + 32 * (k + 1), 256, h))
-        boxes.append((352, 0, -96, 640, 256, 0))
+        boxes = [(352, 0, -96, 640, 256, 0)]
+        hulls = [_wedge_ramp_hulls(192, 0, 352, 256, -96, 0, axis='x', rev=False)]
         if overhang_end_x > 0:
             boxes.append((0, 0, -32, overhang_end_x, 256, 160))
         ramps_meta = [[[192, 0, 352, 256], 'x', 1, -96, 0, True]]
@@ -2025,14 +2021,13 @@ class TestVprofileBlockedRamps(unittest.TestCase):
             boxes.append((128, 256, -96, 512, 704, 160))
             boxes.append((512, 256, -96, 640, 896, 0))
             boxes.append((352, 704, -96, 512, 896, 0))
-            for k in range(5):
-                h = -96 + 16 * (k + 1)
-                boxes.append((192 + 32 * k, 704, -96, 192 + 32 * (k + 1), 896, h))
+            hulls.append(_wedge_ramp_hulls(192, 704, 352, 896, -96, 0, axis='x', rev=False))
             ramps_meta.append([[192, 704, 352, 896], 'x', 1, -96, 0, True])
         _write_boxes_room_bsp(
             path,
             bounds=(0, 0, -96, 640, ymax, 160),
             solid_boxes=boxes,
+            solid_hulls=hulls,
             spawns=[(64, 128, -72), (544, 128, 24)],
         )
         return ramps_meta
@@ -2110,6 +2105,50 @@ class TestVprofileBlockedRamps(unittest.TestCase):
                 spawns=[(64, 64, 24), (192, 192, 88)],
             )
             ramps_meta = [[[128, 0, 256, 128], 'x', 1, 0, 64, True]]
+            # Confirm no outer head landing exists past x=256 so the test strictly relies on
+            # the "top 32u inside the ramp" head-node lookup.
+            G = vprofile.build_floor_graph(str(bsp_p))
+            outer_head = [
+                n for n, (i, j, _) in enumerate(G['nodes'])
+                if G['cxy'](i, j)[0] > 256.0 and 0.0 <= G['cxy'](i, j)[1] <= 128.0
+            ]
+            self.assertEqual(outer_head, [])
+            res, out = self._run_check(bsp_p, map_json={'ramps': ramps_meta})
+            self.assertEqual(res['_check']['ramps_checked'], 1)
+            self.assertEqual(res['_check']['blocked_ramps'], [], res['_check']['blocked_ramps'])
+            self.assertIn('ramps walkable', out)
+
+    def test_side_entered_steep_wedge_exercises_foot_fallback_in_vprofile(self):
+        # Steep 45-degree sloped wedge ramp (+x, x in [32, 160], y in [0, 128], z=0->128) with
+        # its 32u foot landing strip (x in [0, 32]) flush against the solid west wall at x=0
+        # (entered sideways from y >= 128). In hull 1, the west wall expands to x=16, so the only
+        # valid centers in foot_rect sit at x=24 where the 32x32 hull overlaps the 45-deg wedge
+        # mouth by 8u (z = 8.0 > z0 + 4.0), exercising the z0..z0+STEP foot fallback.
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'steep_side_foot.bsp'
+            wedge = _wedge_ramp_hulls(32, 0, 160, 128, 0, 128, axis='x', rev=False)
+            _write_boxes_room_bsp(
+                bsp_p,
+                bounds=(0, 0, 0, 320, 256, 288),
+                solid_boxes=[(160, 0, 0, 320, 256, 128)],
+                solid_hulls=[wedge],
+                spawns=[(64, 192, 24), (240, 64, 152)],
+            )
+            G = vprofile.build_floor_graph(str(bsp_p))
+            foot_strict = []
+            foot_fallback = []
+            for n, (i, j, _) in enumerate(G['nodes']):
+                cx, cy = G['cxy'](i, j)
+                if 0.0 <= cx <= 32.0 and 0.0 <= cy <= 128.0:
+                    fz = float(G['F'][n])
+                    if -4.0 <= fz <= 4.0:
+                        foot_strict.append(fz)
+                    elif 4.0 < fz <= 18.0:
+                        foot_fallback.append(fz)
+            self.assertEqual(foot_strict, [], f'expected strict z0+-4 foot to be empty, got {foot_strict}')
+            self.assertTrue(foot_fallback, 'expected hull-overlap nodes in (z0+4, z0+STEP] inside foot_rect')
+
+            ramps_meta = [[[32, 0, 160, 128], 'x', 1, 0, 128, True]]
             res, out = self._run_check(bsp_p, map_json={'ramps': ramps_meta})
             self.assertEqual(res['_check']['ramps_checked'], 1)
             self.assertEqual(res['_check']['blocked_ramps'], [], res['_check']['blocked_ramps'])
