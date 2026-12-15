@@ -66,7 +66,7 @@ HULL_Z = -_GAME.standing_box.mins[2]      # 24.0u from feet to standing player o
 HULL_TOP = _GAME.standing_box.maxs[2]     # 32.0u from standing player origin to head
 HULL_HALF = _GAME.standing_box.width / 2.0  # 16.0u player half-width
 HEAD = _GAME.standing_height              # 56.0u standing player height
-WATERJUMP_HEADROOM_EXTRA = 8.0            # extra headroom above HEAD (64u total) for PM_CheckWaterJump dry-lip hops
+WATERJUMP_HEADROOM_EXTRA = 8.0            # conservative +8u headroom margin (>=64u for 56u hull) over dry swim-out lips
 WALK_SPEED = _GAME.max_speed
 JUMP_SPEED = 270.0             # vanilla Quake 1 SV_Jump upward velocity (u/s)
 GRAVITY = _GAME.gravity
@@ -2043,8 +2043,11 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC, *,
                 if f + step_h < g <= z_top + 32.0 and not S1(x, y, g + hz + 1.0) and not S1(nx_, ny_, g + hz + 1.0):
                     if di and dj and (S1(nx_, y, g + hz + 1.0) or S1(x, ny_, g + hz + 1.0)):
                         continue
-                    # Climbing out of water onto a dry lip (at or above waterline) triggers
-                    # PM_CheckWaterJump (v_z = 225 u/s): require >= 64u headroom (HEAD + 8u).
+                    # Climbing out of water onto a dry lip (at or above waterline) uses a
+                    # waterjump hop (v_z = 225 in NQ client.qc, 310 in QW pmove.c where
+                    # PM_FlyMove restores primal_velocity during waterjumptime, 350 in Q2
+                    # pmove.c). Require a conservative +8u safety margin (>= 64u headroom
+                    # for the 56u hull) to guard tight off-grid overhangs over dry lips.
                     if not is_water(LC(x, y, g + 1.0)):
                         wj_z = g + hz + WATERJUMP_HEADROOM_EXTRA - 0.5
                         if S1(x, y, wj_z) or S1(nx_, ny_, wj_z):

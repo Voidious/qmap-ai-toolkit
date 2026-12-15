@@ -34,7 +34,7 @@ except ImportError:
 _GAME = _games.QW if _games is not None else None
 STEP = _GAME.step_height if _GAME is not None else 18
 HEAD = int(_GAME.standing_height) if _GAME is not None else 56
-WATERJUMP_HEADROOM_EXTRA = 8  # extra headroom above HEAD (64u total for 56u hull) for PM_CheckWaterJump dry-lip hops
+WATERJUMP_HEADROOM_EXTRA = 8  # conservative +8u headroom margin (>=64u for 56u hull) over dry swim-out lips
 Q2_SPAWN_Z_OFFSET = 10     # Q2 PutClientInServer (+9+1) & misc_teleporter_dest (+10) place player 10u above floor
 ITEM_HALF = int(_GAME.pickup_box.width // 2) if _GAME is not None else 16
 KEY_ITEM_LABELS = _GAME.check_key_labels if _GAME is not None else frozenset({'RA', 'YA', 'MH', 'QUAD'})
@@ -2007,9 +2007,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 if a <= z + step_h or a > z_swim_max + 32:
                     continue
                 if a >= w_top:
-                    # Climbing out of water onto a dry lip (at or above waterline) triggers
-                    # PM_CheckWaterJump (v_z = 225 u/s): require extra waterjump headroom
-                    # (>= head_h + WATERJUMP_HEADROOM_EXTRA, i.e. >= 64u for 56u hull).
+                    # Climbing out of water onto a dry lip (at or above waterline) uses a
+                    # waterjump hop (v_z = 225 in NQ client.qc, 310 in QW pmove.c where
+                    # PM_FlyMove restores primal_velocity during waterjumptime, 350 in Q2
+                    # pmove.c). Keep a conservative +8u safety margin (>= head_h + 8, i.e.
+                    # >= 64u for the 56u hull; matches 16-grid >56u and guards off-grid lips).
                     wj_head = head_h + WATERJUMP_HEADROOM_EXTRA
                     if b < a + wj_head or top_here < a + wj_head:
                         continue
