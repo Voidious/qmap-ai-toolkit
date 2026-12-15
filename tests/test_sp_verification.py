@@ -1751,6 +1751,59 @@ trigger_changelevel((384, -64, 464, 64), 0, 128, next_map='e1m2')
         self.assertTrue(any('lacks floor/clearance' in p for p in res_clip['sp_problems']), res_clip['sp_problems'])
         self.assertEqual(res_clip['sp_spawn_drops'], [])
 
+        # Exact 56u clearance above an SP spawn (both floor-level fallthrough and mid-air drop)
+        # must be rejected as clipped; 57u passes.
+        for sz_sp, ceil_z, expect_ok in (
+            (0, 56, False),
+            (0, 57, True),
+            (128, 184, False),
+            (128, 185, True),
+        ):
+            with self.subTest(sp_spawn_sz=sz_sp, ceil_z=ceil_z):
+                layout_56 = f"""
+carve((-192, -128, 64, 128), 0, {ceil_z}, 'blue', sym=False)
+carve((64, -128, 320, 128), 0, 224, 'blue', sym=False)
+player_start(-128, 0, {sz_sp})
+trigger_changelevel((160, -64, 256, 64), 0, 128, next_map='e1m2')
+"""
+                res_56 = check.check_map(_build_sp_json(layout_56), quiet=True, mode='sp')
+                if expect_ok:
+                    self.assertEqual(res_56['sp_problems'], [], res_56['sp_problems'])
+                else:
+                    self.assertTrue(
+                        any('lacks floor/clearance' in p for p in res_56['sp_problems']),
+                        res_56['sp_problems'],
+                    )
+
+        # SP custom-gravity jump-arc mid-air: exact 56u mid-air slot (air_lo=20, air_hi=76 with
+        # lava floor so it must be jumped over, not walked on) and exact 56u ceiling pinch over
+        # a raised landing (land_z=24, air_hi=80) must both fail; 57u passes, and a valid
+        # ceiling-bonk jump over a deep pit (air_lo=-64, air_hi=80, land_z=0) still passes.
+        for mid_lo, mid_hi, land_z, expect_ok in (
+            (20, 76, 18, False),
+            (20, 77, 18, True),
+            (-64, 80, 24, False),
+            (-64, 81, 24, True),
+            (-64, 80, 0, True),
+        ):
+            with self.subTest(sp_jump_mid=(mid_lo, mid_hi), land_z=land_z):
+                layout_jp = f"""
+carve((-192, -128, 0, 128), 0, 192, 'blue', sym=False)
+carve((0, -128, 16, 128), {mid_lo}, {mid_hi}, 'blue', sym=False)
+liquid((0, -128, 16, 128), {mid_lo}, {mid_lo + 4}, '*lava_bk', sym=False)
+carve((16, -128, 320, 128), {land_z}, 192, 'red', sym=False)
+player_start(-128, 0, 0)
+trigger_changelevel((160, -64, 256, 64), {land_z}, {land_z + 128}, next_map='e1m2')
+"""
+                res_jp = check.check_map(_build_sp_json(layout_jp), quiet=True, mode='sp', gravity=100)
+                if expect_ok:
+                    self.assertEqual(res_jp['sp_problems'], [], res_jp['sp_problems'])
+                else:
+                    self.assertTrue(
+                        any('exit trigger_changelevel is unreachable' in p for p in res_jp['sp_problems']),
+                        res_jp['sp_problems'],
+                    )
+
         oob_void = """
 carve((-256, -128, 512, 128), 0, 256, 'blue', sym=False)
 player_start(2000, 2000, 128)

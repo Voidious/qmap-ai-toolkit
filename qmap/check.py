@@ -1861,20 +1861,25 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             if any(z - 24 < lo <= z + step_h and hi > z + head_h for lo, hi in AIR[mi][mj]):
                                 break
                             span = next(
-                                ((lo, hi) for lo, hi in AIR[mi][mj] if hi > z + head_h and lo <= z + rise_hi),
+                                (
+                                    (lo, hi) for lo, hi in AIR[mi][mj]
+                                    if hi > z + head_h and hi - lo > head_h and lo <= z + rise_hi
+                                ),
                                 None,
                             )
                             if span is None:
                                 break
                             mid_spans.append(span)
                             h_ceil_min = min(h_ceil_min, float(span[1]) - float(z + head_h))
-                            if h_ceil_min < 0.0:
+                            if h_ceil_min <= 0.0:
                                 break
                             land = [
                                 a for a, b in AIR[p][q]
                                 if z - drop_lo <= a <= z + rise_hi and b - a > head_h and (p, q, a) in nodes
                             ]
                             for a in land:
+                                if a > z and h_ceil_min <= (a - z) + 1e-6:
+                                    continue
                                 h_reach = _sp_max_gap(g_eff, base_gap=96.0, dz=(a - z), h_ceil=h_ceil_min)
                                 if dist * C > h_reach + 1e-6:
                                     continue
@@ -2608,7 +2613,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     if not (0 <= ci < NX and 0 <= cj < NY):
                         clipped = True
                         break
-                    span = next((s for s in AIR[ci][cj] if s[0] <= sz + 1e-6 and s[1] >= sz + HEAD - 1e-6), None)
+                    span = next((s for s in AIR[ci][cj] if s[0] <= sz + 1e-6 and s[1] > sz + HEAD + 1e-6), None)
                     if span is None:
                         clipped = True
                         break
