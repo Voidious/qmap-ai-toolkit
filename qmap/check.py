@@ -7741,13 +7741,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         ramps_checked += 1
         rev = sg < 0
         max_dist = 2 * (ramp_len + 64)
-        top_in = min(ramp_len, 32)
+        top_in = min(ramp_len, C)
         if axis == 'x':
             foot_rect = (x1r, y0r, x1r + 32, y1r) if rev else (x0r - 32, y0r, x0r, y1r)
-            head_rect = (x0r - 32, y0r, x0r + top_in, y1r) if rev else (x1r - top_in, y0r, x1r + 32, y1r)
+            outer_head_rect = (x0r - 32, y0r, x0r, y1r) if rev else (x1r, y0r, x1r + 32, y1r)
+            inner_head_rect = (x0r, y0r, x0r + top_in, y1r) if rev else (x1r - top_in, y0r, x1r, y1r)
         else:
             foot_rect = (x0r, y1r, x1r, y1r + 32) if rev else (x0r, y0r - 32, x1r, y0r)
-            head_rect = (x0r, y0r - 32, x1r, y0r + top_in) if rev else (x0r, y1r - top_in, x1r, y1r + 32)
+            outer_head_rect = (x0r, y0r - 32, x1r, y0r) if rev else (x0r, y1r, x1r, y1r + 32)
+            inner_head_rect = (x0r, y0r, x1r, y0r + top_in) if rev else (x0r, y1r - top_in, x1r, y1r)
         foot_nodes = [
             (int((x - XMIN) // C), int((y - YMIN) // C), z0)
             for x in range(foot_rect[0], foot_rect[2], C)
@@ -7756,10 +7758,26 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         ]
         head_nodes = [
             (int((x - XMIN) // C), int((y - YMIN) // C), z1)
-            for x in range(head_rect[0], head_rect[2], C)
-            for y in range(head_rect[1], head_rect[3], C)
+            for x in range(outer_head_rect[0], outer_head_rect[2], C)
+            for y in range(outer_head_rect[1], outer_head_rect[3], C)
             if (int((x - XMIN) // C), int((y - YMIN) // C), z1) in nodes
         ]
+        # The stepped grid stand-in inside a ramp stops one cell below z1
+        # (h = int(z0 + (z1 - z0) * (run - C) / run), at most step_h below z1 for <=45 deg),
+        # so accept walkable top-row stand-in nodes in [max(z0 + 1, z1 - step_h), z1]
+        # to support side-exit ramps whose high edge faces a wall or drop.
+        head_lo = max(z0 + 1, z1 - step_h)
+        for x in range(inner_head_rect[0], inner_head_rect[2], C):
+            i = int((x - XMIN) // C)
+            if not (0 <= i < NX):
+                continue
+            for y in range(inner_head_rect[1], inner_head_rect[3], C):
+                j = int((y - YMIN) // C)
+                if not (0 <= j < NY):
+                    continue
+                for a, _b in AIR[i][j]:
+                    if head_lo <= a <= z1 and (i, j, a) in nodes:
+                        head_nodes.append((i, j, a))
         up_dist = _stair_bfs_dist(foot_nodes, head_nodes)
         down_dist = _stair_bfs_dist(head_nodes, foot_nodes)
         reasons = []

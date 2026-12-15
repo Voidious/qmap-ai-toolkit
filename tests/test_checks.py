@@ -1681,6 +1681,36 @@ def _convex_poly_hulls(faces, bbox):
     return h0, h1
 
 
+def _wedge_ramp_hulls(x0, y0, x1, y1, z0, z1, *, axis='x', rev=False):
+    """Build exact (hull0_planes, hull1_planes) for an axial sloped wedge ramp over
+    `[x0, x1] x [y0, y1]` rising from `z0` at its low edge to `z1` at its high edge."""
+    faces = [
+        (-1.0, 0.0, 0.0, -float(x0)),
+        (1.0, 0.0, 0.0, float(x1)),
+        (0.0, -1.0, 0.0, -float(y0)),
+        (0.0, 1.0, 0.0, float(y1)),
+        (0.0, 0.0, -1.0, -float(z0)),
+    ]
+    dz = float(z1 - z0)
+    if axis == 'x':
+        dx = float(x1 - x0)
+        if not rev:
+            # z <= z0 + dz * (x - x0) / dx  <=>  -dz*x + dx*z <= dx*z0 - dz*x0
+            faces.append((-dz, 0.0, dx, dx * z0 - dz * x0))
+        else:
+            # z <= z0 + dz * (x1 - x) / dx  <=>  dz*x + dx*z <= dx*z0 + dz*x1
+            faces.append((dz, 0.0, dx, dx * z0 + dz * x1))
+    else:
+        dy = float(y1 - y0)
+        if not rev:
+            # z <= z0 + dz * (y - y0) / dy  <=>  -dz*y + dy*z <= dy*z0 - dz*y0
+            faces.append((0.0, -dz, dy, dy * z0 - dz * y0))
+        else:
+            # z <= z0 + dz * (y1 - y) / dy  <=>  dz*y + dy*z <= dy*z0 + dz*y1
+            faces.append((0.0, dz, dy, dy * z0 + dz * y1))
+    return _convex_poly_hulls(faces, (x0, y0, z0, x1, y1, z1))
+
+
 def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), solid_hulls=(), spawns=(),
                           liquid_boxes=(), extra_ents=()):
     """Write a self-contained BSP29 room `bounds=(bx0,by0,bz0,bx1,by1,bz1)` containing axis-aligned
@@ -1918,6 +1948,35 @@ spawn(0, -192, 0, 0, 'high', sym=False)
         self.assertEqual(len(res['blocked_ramps']), 1, res['blocked_ramps'])
         self.assertIn('no walkable floor at top (z=64)', res['blocked_ramps'][0])
 
+    def test_side_exit_ramps_pass_in_check_and_top_overhang_still_fails(self):
+        from _helpers import _dump_template_data, _load_template
+
+        # Side-exit ramp 1 (+y, z=128->160, len=128) whose high edge at y=448 runs into a solid wall
+        # (like ca_splitlock) and exits east onto a z=160 ledge; plus side-exit ramp 2
+        # (-x, z=128->256, len=256) in a separate bay whose high edge at x=128 faces a z=128 drop
+        # (like ca_cascade) and exits north onto a z=256 ledge. Both must pass check.py.
+        layout_ok = """
+carve((-384, 128, 448, 448), 128, 448, 'lo', sym=False)
+carve((-192, 320, 0, 448), 160, 448, 'mid', sym=False)
+ramp((-320, 320, -192, 448), 'y', 128, 160, sym=False)
+carve((128, 448, 384, 640), 256, 448, 'hi', sym=False)
+ramp((128, 288, 384, 448), 'x', 128, 256, rev=True, sym=False)
+spawn(-256, 224, 128, 0, 's_lo', sym=False)
+spawn(-96, 384, 160, 0, 's_mid', sym=False)
+spawn(256, 544, 256, 0, 's_hi', sym=False)
+"""
+        d_ok = _dump_template_data(_load_template('none', layout_src=layout_ok, items_src='', bounds='auto'))
+        res_ok = check.check_map(d_ok, quiet=True)
+        self.assertEqual(res_ok['blocked_ramps'], [], res_ok['blocked_ramps'])
+
+        # Negative control: a low ceiling clipping the top 16u row of the side-exit ramp
+        # (y=432..448, z=156 + 56 = 212) must still flag BLOCKED RAMPS.
+        layout_bad = layout_ok + "\nfill((-320, 432, -192, 448), 208, 384, None, sym=False)\n"
+        d_bad = _dump_template_data(_load_template('none', layout_src=layout_bad, items_src='', bounds='auto'))
+        res_bad = check.check_map(d_bad, quiet=True)
+        self.assertEqual(len(res_bad['blocked_ramps']), 1, res_bad['blocked_ramps'])
+        self.assertIn('(-320, 320)..(-192, 448)', res_bad['blocked_ramps'][0])
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileBlockedRamps(unittest.TestCase):
@@ -2009,6 +2068,27 @@ class TestVprofileBlockedRamps(unittest.TestCase):
             )
             self.assertIn('BLOCKED RAMPS (1):', proc.stdout)
             self.assertIn('no walkable floor at top', proc.stdout)
+
+    def test_side_exit_sloped_wedge_ramp_passes_in_vprofile(self):
+        # Side-exit sloped wedge ramp (+x, x in [128, 256], y in [0, 128], z=0->64):
+        # high edge at x=256 runs straight into the solid east wall (no outer head landing),
+        # and the player exits north (+y) onto a z=64 ledge at x in [128, 256], y in [128, 256].
+        # Directly exercises the "top 32u inside the ramp" head-node collection on a real wedge.
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'side_exit_wedge.bsp'
+            wedge = _wedge_ramp_hulls(128, 0, 256, 128, 0, 64, axis='x', rev=False)
+            _write_boxes_room_bsp(
+                bsp_p,
+                bounds=(0, 0, 0, 256, 256, 224),
+                solid_boxes=[(128, 128, 0, 256, 256, 64)],
+                solid_hulls=[wedge],
+                spawns=[(64, 64, 24), (192, 192, 88)],
+            )
+            ramps_meta = [[[128, 0, 256, 128], 'x', 1, 0, 64, True]]
+            res, out = self._run_check(bsp_p, map_json={'ramps': ramps_meta})
+            self.assertEqual(res['_check']['ramps_checked'], 1)
+            self.assertEqual(res['_check']['blocked_ramps'], [], res['_check']['blocked_ramps'])
+            self.assertIn('ramps walkable', out)
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
