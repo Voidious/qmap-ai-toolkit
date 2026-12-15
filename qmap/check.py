@@ -7771,18 +7771,23 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             for y in range(outer_head_rect[1], outer_head_rect[3], C)
             if (int((x - XMIN) // C), int((y - YMIN) // C), z1) in nodes
         ]
-        # Only fall back to the top 16u row inside the ramp when the immediately adjacent
-        # outer 16u strip has no floor at z1 (true side-exit ramps whose high edge meets a
-        # wall or drop). Checking adj_head_rect (16u) rather than all 32u avoids mistaking
-        # an unrelated room behind a 16u wall for an outer landing, while still catching low
-        # headers over a straight-through z1 landing. Measure inner top-row headroom against
-        # the real BSP crest z1 (b > z1 + head_h), not the lower stepped grid cell a.
+        # Only fall back to the top 16u row inside the ramp when there is no continuous
+        # 32u-deep z1 landing immediately past the high edge (true side-exit ramps whose
+        # high edge meets a wall, drop, or shallow 16u wall recess). Requiring z1 floor in
+        # both adj_head_rect (0..16u) and the next 16u row out (16..32u) avoids mistaking
+        # either an unrelated room behind a 16u wall or a shallow 16u low recess for an
+        # outer landing, while still catching low headers over a straight-through landing.
+        # Measure inner top-row headroom against the real BSP crest z1 (b > z1 + head_h),
+        # not the lower stepped grid cell a.
+        def _z1_floor(x, y):
+            i, j = int((x - XMIN) // C), int((y - YMIN) // C)
+            return 0 <= i < NX and 0 <= j < NY and any(a == z1 for a, _b in AIR[i][j])
+        _ox = (-C if rev else C) if axis == 'x' else 0
+        _oy = 0 if axis == 'x' else (-C if rev else C)
         outer_floor = any(
-            a == z1
+            _z1_floor(x, y) and _z1_floor(x + _ox, y + _oy)
             for x in range(adj_head_rect[0], adj_head_rect[2], C)
             for y in range(adj_head_rect[1], adj_head_rect[3], C)
-            if 0 <= int((x - XMIN) // C) < NX and 0 <= int((y - YMIN) // C) < NY
-            for a, _b in AIR[int((x - XMIN) // C)][int((y - YMIN) // C)]
         )
         if not outer_floor:
             head_lo = max(z0 + 1, z1 - step_h)

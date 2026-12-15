@@ -1969,6 +1969,18 @@ spawn(256, 544, 256, 0, 's_hi', sym=False)
         res_ok = check.check_map(d_ok, quiet=True)
         self.assertEqual(res_ok['blocked_ramps'], [], res_ok['blocked_ramps'])
 
+        # Side-exit ramp with a 16u-deep low floor-level recess (32u tall) in the wall behind
+        # its high edge, or with an unrelated z1 gallery behind a 16u wall, must still pass
+        # because neither forms a continuous 32u-deep z1 outer landing.
+        for label, extra in (
+            ('low_16u_recess', "\ncarve((-288, 448, -224, 464), 160, 192, 'recess', sym=False)\n"),
+            ('gallery_behind_16u_wall', "\ncarve((-320, 464, -192, 576), 160, 448, 'gallery', sym=False)\n"),
+        ):
+            with self.subTest(case=label):
+                d_extra = _dump_template_data(_load_template('none', layout_src=layout_ok + extra, items_src='', bounds='auto'))
+                res_extra = check.check_map(d_extra, quiet=True)
+                self.assertEqual(res_extra['blocked_ramps'], [], res_extra['blocked_ramps'])
+
         # Negative control: a low ceiling clipping the top 16u row of the side-exit ramp
         # at z = 216 (56u above real crest z1=160, even though the stepped stand-in cell is at
         # z=156 -> 60u > 56u!) must still flag BLOCKED RAMPS because headroom is checked vs z1.
@@ -1996,6 +2008,7 @@ spawn(0, -192, 0, 0, 'high', sym=False)
 """
         for label, header_y0, header_y1, expect_blocked in (
             ('clear', None, None, False),
+            ('header_outer_16u', -256, -240, True),
             ('header_outer_32u', -256, -224, True),
             ('header_outer_64u', -256, -192, True),
             ('header_inner_16u_and_outer', -272, -224, True),
