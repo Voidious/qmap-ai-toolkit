@@ -14,9 +14,9 @@ uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 
 in/out, no item/spawn, and depth > opening width), solid-trapped/wall-clipping items (hull-1
 droptofloor/solid + hull-0 box footprint & floor support), push-pad landing misses (comparing each
 simulated trigger_push landing against the destination in the companion JSON `pushes`, flagging misses
-> 64u away or on another floor), blocked stairs (walking each flight in companion JSON `stairs` from
-foot to top step and back, flagging no path or detours > 2x (length + 64)), diag_ramp head & foot
-walk-continuity (hull-0 edge support across full walkable width plus walk-only foot <-> head graph
+> 64u away or on another floor), blocked stairs and axial ramps (walking each flight in companion JSON
+`stairs` and `ramps` from foot to top and back, flagging no path or detours > 2x (length + 64)), diag_ramp
+head & foot walk-continuity (hull-0 edge support across full walkable width plus walk-only foot <-> head graph
 continuity on companion JSON `diag_ramps`, unless opted in with `gap_ok=True`), and unreachable items on
 the map's REAL player hull:
 the authority on connectivity (check.py's grid can't see angled brushes or a 32-wide body on a step edge).
@@ -4208,6 +4208,108 @@ def _check_stairs(G, json_stairs):
     return blocked, checked
 
 
+def _check_ramps(G, json_ramps):
+    """Walk each recorded axial ramp in generator JSON `ramps` from foot to head landing and back
+    on walk-only edges of the player-hull floor graph.
+
+    Returns (blocked, checked_count). A ramp is flagged when its foot or head landing has no
+    walkable player-hull floor at the expected height, when no walk path connects them in either
+    direction, or when the shortest walk exceeds 2 * (ramp_length + 64).
+    """
+    if not json_ramps:
+        return [], 0
+    x0, y0, nx, ny = G['x0'], G['y0'], G['nx'], G['ny']
+    colof, nid, cxy = G['colof'], G['nid'], G['cxy']
+    B = G['bsp']
+    game = getattr(B, 'game', _GAME)
+    step_f = float(game.step_height)
+    walk_adj = [[(m, c) for m, c, k in G['adj'][u] if k == 'walk'] for u in range(G['N'])]
+
+    def _rect_nodes_in_z(rx0, ry0, rx1, ry1, z_lo, z_hi):
+        i0 = max(0, int(math.floor((rx0 - x0) / C)))
+        i1 = min(nx - 1, int(math.ceil((rx1 - x0) / C)))
+        j0 = max(0, int(math.floor((ry0 - y0) / C)))
+        j1 = min(ny - 1, int(math.ceil((ry1 - y0) / C)))
+        out = []
+        for gi in range(i0, i1 + 1):
+            for gj in range(j0, j1 + 1):
+                fl = colof.get((gi, gj))
+                if not fl:
+                    continue
+                cx, cy = cxy(gi, gj)
+                if rx0 <= cx <= rx1 and ry0 <= cy <= ry1:
+                    for k, f in enumerate(fl):
+                        if z_lo <= f <= z_hi:
+                            out.append(nid[(gi, gj, k)])
+        return out
+
+    blocked = []
+    checked = 0
+    for entry in json_ramps:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 5:
+            continue
+        r = entry[0]
+        if not isinstance(r, (list, tuple)) or len(r) != 4:
+            continue
+        axis = entry[1]
+        if axis not in ('x', 'y'):
+            continue
+        sg = float(entry[2])
+        if sg == 0.0:
+            continue
+        x0r, y0r, x1r, y1r = map(float, r)
+        z0, z1 = float(entry[3]), float(entry[4])
+        ramp_len = (x1r - x0r) if axis == 'x' else (y1r - y0r)
+        if ramp_len <= 0.0 or z1 <= z0:
+            continue
+        checked += 1
+        rev = sg < 0.0
+        max_dist = 2.0 * (ramp_len + 64.0)
+        top_in = min(ramp_len, 32.0)
+        if axis == 'x':
+            foot_rect = (x1r, y0r, x1r + 32.0, y1r) if rev else (x0r - 32.0, y0r, x0r, y1r)
+            head_rect = (x0r - 32.0, y0r, x0r + top_in, y1r) if rev else (x1r - top_in, y0r, x1r + 32.0, y1r)
+        else:
+            foot_rect = (x0r, y1r, x1r, y1r + 32.0) if rev else (x0r, y0r - 32.0, x1r, y0r)
+            head_rect = (x0r, y0r - 32.0, x1r, y0r + top_in) if rev else (x0r, y1r - top_in, x1r, y1r + 32.0)
+        foot_nodes = _rect_nodes_in_z(*foot_rect, z0 - 4.0, z0 + 4.0)
+        if not foot_nodes:
+            # Side-entered steep ramp with a 32-deep foot against a wall: hull centers inside
+            # foot_rect may overlap the ramp mouth slightly (z0 .. z0 + STEP).
+            foot_nodes = _rect_nodes_in_z(*foot_rect, z0 - 4.0, min(z1, z0 + step_f))
+        head_nodes = _rect_nodes_in_z(*head_rect, z1 - 4.0, z1 + 4.0)
+        up_dist = _stair_walk_dist(walk_adj, foot_nodes, head_nodes)
+        down_dist = _stair_walk_dist(walk_adj, head_nodes, foot_nodes)
+        reasons = []
+        if not foot_nodes:
+            reasons.append(f'no walkable floor at foot (z={z0:g})')
+        if not head_nodes:
+            reasons.append(f'no walkable floor at top (z={z1:g})')
+        if foot_nodes and head_nodes:
+            if up_dist is None:
+                reasons.append('no walk path foot -> top')
+            elif up_dist > max_dist:
+                reasons.append(f'foot -> top {up_dist:.0f}u detour (limit {max_dist:g}u)')
+            if down_dist is None:
+                reasons.append('no walk path top -> foot')
+            elif down_dist > max_dist:
+                reasons.append(f'top -> foot {down_dist:.0f}u detour (limit {max_dist:g}u)')
+        if reasons:
+            blocked.append(dict(
+                rect=(round(x0r, 1) + 0.0, round(y0r, 1) + 0.0, round(x1r, 1) + 0.0, round(y1r, 1) + 0.0),
+                axis=axis,
+                dir=(-1 if rev else 1),
+                z_from=round(z0, 1) + 0.0,
+                z_to=round(z1, 1) + 0.0,
+                length=round(ramp_len, 1) + 0.0,
+                max_dist=round(max_dist, 1) + 0.0,
+                up_dist=None if up_dist is None else round(up_dist, 1) + 0.0,
+                down_dist=None if down_dist is None else round(down_dist, 1) + 0.0,
+                reason='; '.join(reasons),
+            ))
+    return blocked, checked
+
+
 def _check_diag_ramps(G, json_diag_ramps):
     """Verify continuous head & foot floor support and walk-only continuity for each `diag_ramp`
     recorded in companion JSON `diag_ramps`.
@@ -4682,9 +4784,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         monsters_clipped, monsters_checked = _check_monsters_solid(B, roots, roots2, roots0)
     json_pushes = map_data.get('pushes') if (map_data and isinstance(map_data.get('pushes'), list)) else None
     json_stairs = map_data.get('stairs') if (map_data and isinstance(map_data.get('stairs'), list)) else None
+    json_ramps = map_data.get('ramps') if (map_data and isinstance(map_data.get('ramps'), list)) else None
     json_diag_ramps = map_data.get('diag_ramps') if (map_data and isinstance(map_data.get('diag_ramps'), list)) else None
     pad_misses, pads_checked = _check_push_pads(G['pad_specs'], json_pushes, max_z=float(step))
     blocked_stairs, stairs_checked = _check_stairs(G, json_stairs)
+    blocked_ramps, ramps_checked = _check_ramps(G, json_ramps)
     diag_ramp_issues, diag_ramps_checked = _check_diag_ramps(G, json_diag_ramps)
     chk = dict(
         mode=mode,
@@ -4711,6 +4815,8 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         pads_checked=pads_checked,
         blocked_stairs=blocked_stairs,
         stairs_checked=stairs_checked,
+        blocked_ramps=blocked_ramps,
+        ramps_checked=ramps_checked,
         diag_ramp_issues=diag_ramp_issues,
         diag_ramps_checked=diag_ramps_checked,
         narrow_passages=[],
@@ -10488,6 +10594,15 @@ def check_report(res):
             dir_s = ('-' if st['rev'] else '+') + st['axis']
             print(f"     - ({r[0]:g}, {r[1]:g})..({r[2]:g}, {r[3]:g}) {dir_s} z={st['z_from']:g}->{st['z_to']:g} "
                   f"(len {st['length']:g}u, run {st['run']:g}u): {st['reason']}")
+    blocked_ramps = c.get('blocked_ramps', [])
+    if blocked_ramps:
+        bad = True
+        print(f'   BLOCKED RAMPS ({len(blocked_ramps)}):')
+        for rm in blocked_ramps:
+            r = rm['rect']
+            dir_s = ('+' if rm['dir'] > 0 else '-') + rm['axis']
+            print(f"     - ({r[0]:g}, {r[1]:g})..({r[2]:g}, {r[3]:g}) {dir_s} z={rm['z_from']:g}->{rm['z_to']:g} "
+                  f"(len {rm['length']:g}u): {rm['reason']}")
     diag_ramp_issues = c.get('diag_ramp_issues', [])
     if diag_ramp_issues:
         bad = True
@@ -10515,6 +10630,8 @@ def check_report(res):
             extras.append('push pads on target')
         if c.get('stairs_checked'):
             extras.append('stairs walkable')
+        if c.get('ramps_checked'):
+            extras.append('ramps walkable')
         if c.get('diag_ramps_checked'):
             extras.append('diag ramps continuous')
         if c.get('monsters_checked'):

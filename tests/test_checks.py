@@ -1855,6 +1855,162 @@ class TestCheckBlockedStairs(unittest.TestCase):
         self.assertEqual(res_ok['blocked_stairs'], [], res_ok['blocked_stairs'])
 
 
+class TestCheckBlockedRamps(unittest.TestCase):
+    def _build_vault_ramp_data(self, *, vault_x0):
+        """Reproduce fulcrum_b1: an axial ramp (+y, z=-96->0) opening out of a barrel-vaulted
+        underpass whose springline drops to z=-32 right at the ramp mouth (y=-416), while a
+        distant clear bypass ramp connects the same lower and upper levels so spawns stay linked.
+        Setting vault_x0=-320 clips the ramp mouth; pulling it back to vault_x0=-224 clears it."""
+        from _helpers import _dump_template_data, _load_template
+
+        layout = f"""
+# Lower underpass at z=-96..+32 across x in [-384, 384], y in [-544, -416]
+carve((-384, -544, 384, -416), -96, 32, 'underpass', sym=False)
+# Clipped main ramp bay (+y, z=-96 -> 0, len=160) at x in [-320, -224], y in [-416, -256]
+carve((-320, -416, -224, -256), -96, 160, 'underpass', sym=False)
+ramp((-320, -416, -224, -256), 'y', -96, 0, sym=False)
+# Upper gallery at z=0..160 connecting west vestibule to east bypass ramp head
+carve((-320, -256, 384, -128), 0, 160, 'gallery', sym=False)
+# Open bypass ramp (+y, z=-96 -> 0, len=160) on east side x in [224, 320], y in [-416, -256]
+carve((224, -416, 320, -256), -96, 160, 'bypass', sym=False)
+ramp((224, -416, 320, -256), 'y', -96, 0, sym=False)
+# Barrel vault in underpass: springline at z=-32 (64u above -96 floor -> passes stair_feet,
+# but blocks the 32x32x56 hull as soon as the player steps onto the slope at y=-416!).
+barrel_vault(({vault_x0}, -544, 160, -416), 'y', -32, 32, segs=6, sym=False)
+spawn(-352, -480, -96, 0, 'low', sym=False)
+spawn(0, -192, 0, 0, 'high', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+        return _dump_template_data(ns)
+
+    def test_barrel_vault_overhang_clips_ramp_mouth_flagged_in_check_and_clears_when_pulled_back(self):
+        # 1. Vault extends over the ramp mouth (x0=-320): spawns connect via east bypass ramp and
+        #    stair_feet still passes (64u > 56u over flat -96 floor), yet check.py flags BLOCKED RAMPS.
+        d_bad = self._build_vault_ramp_data(vault_x0=-320)
+        buf_b = io.StringIO()
+        with contextlib.redirect_stdout(buf_b):
+            res_b = check.check_map(d_bad, quiet=False)
+        self.assertEqual(res_b['problems'], [], res_b['problems'])
+        self.assertEqual(res_b['traps'], [], res_b['traps'])
+        self.assertEqual(res_b['stair_feet'], [], res_b['stair_feet'])
+        self.assertEqual(len(res_b['blocked_ramps']), 1, res_b['blocked_ramps'])
+        self.assertIn('(-320, -416)..(-224, -256)', res_b['blocked_ramps'][0])
+        self.assertIn('detour', res_b['blocked_ramps'][0])
+        self.assertIn('BLOCKED RAMPS: 1 of 2', buf_b.getvalue())
+
+        # 2. Pulling the barrel vault back east of the ramp mouth (x0=-224) clears both ramps.
+        d_ok = self._build_vault_ramp_data(vault_x0=-224)
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok):
+            res_ok = check.check_map(d_ok, quiet=False)
+        self.assertEqual(res_ok['problems'], [], res_ok['problems'])
+        self.assertEqual(res_ok['traps'], [], res_ok['traps'])
+        self.assertEqual(res_ok['blocked_ramps'], [], res_ok['blocked_ramps'])
+        self.assertIn('ramps: all 2 walkable', buf_ok.getvalue())
+
+    def test_ramp_missing_end_floor_flagged_in_check(self):
+        g = MiniGrid(-256, 256, -192, 192, bot=-128, top=256)
+        g.carve((-192, -128, 192, 128), 0, 192)
+        g.spawn(-128, 0, 0, 's1')
+        d = g.to_dict()
+        d['ramps'] = [[(-64, -32, 64, 32), 'x', 1, 0, 64, True]]
+        res = check.check_map(d, quiet=True)
+        self.assertEqual(len(res['blocked_ramps']), 1, res['blocked_ramps'])
+        self.assertIn('no walkable floor at top (z=64)', res['blocked_ramps'][0])
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofileBlockedRamps(unittest.TestCase):
+    def _build_ramp_bsp(self, path, *, overhang_end_x, with_detour=True):
+        # Lower floor z=-96 across x in [0, 192], axial ramp rising +x over x in [192, 352]
+        # (length 160u, 5 treads of 32u run x 16u rise -> z=-80..-16, so z=0 only starts outside
+        # the high edge at x>=352, exercising the outer 32u head landing strip). Low overhang at
+        # z=-32 leaves 64u over flat -96 floor (foot stays walkable) but clips the first rise
+        # (-80 + 56 = -24 > -32).
+        ymax = 896 if with_detour else 256
+        boxes = []
+        for k in range(5):
+            h = -96 + 16 * (k + 1)
+            boxes.append((192 + 32 * k, 0, -96, 192 + 32 * (k + 1), 256, h))
+        boxes.append((352, 0, -96, 640, 256, 0))
+        if overhang_end_x > 0:
+            boxes.append((0, 0, -32, overhang_end_x, 256, 160))
+        ramps_meta = [[[192, 0, 352, 256], 'x', 1, -96, 0, True]]
+        if with_detour:
+            # Divider wall between main ramp bay (y<=256) and distant open bypass ramp (y in [704, 896])
+            boxes.append((128, 256, -96, 512, 704, 160))
+            boxes.append((512, 256, -96, 640, 896, 0))
+            boxes.append((352, 704, -96, 512, 896, 0))
+            for k in range(5):
+                h = -96 + 16 * (k + 1)
+                boxes.append((192 + 32 * k, 704, -96, 192 + 32 * (k + 1), 896, h))
+            ramps_meta.append([[192, 704, 352, 896], 'x', 1, -96, 0, True])
+        _write_boxes_room_bsp(
+            path,
+            bounds=(0, 0, -96, 640, ymax, 160),
+            solid_boxes=boxes,
+            spawns=[(64, 128, -72), (544, 128, 24)],
+        )
+        return ramps_meta
+
+    def _run_check(self, bsp_path, map_json=None):
+        res = vprofile.profile(str(bsp_path), map_json=map_json, check_only=True)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            vprofile.check_report(res)
+        return res, buf.getvalue()
+
+    def test_dual_route_overhang_flags_blocked_ramp_and_clears_when_pulled_back(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Overhang flush at ramp mouth (x <= 192, z = -32): spawns stay connected via
+            #    the east/north bypass ramp (0 traps, 0 cut spawns), yet _check_ramps flags detour.
+            bsp_bad = pathlib.Path(td) / 'ramp_blocked.bsp'
+            ramps_bad = self._build_ramp_bsp(bsp_bad, overhang_end_x=192, with_detour=True)
+            res_bad, out_bad = self._run_check(bsp_bad, map_json={'ramps': ramps_bad})
+            self.assertEqual(res_bad['_check']['spawn_pairs_cut'], [])
+            self.assertEqual(res_bad['_check']['trapped'], [])
+            self.assertEqual(res_bad['_check']['ramps_checked'], 2)
+            blocked = res_bad['_check']['blocked_ramps']
+            self.assertEqual(len(blocked), 1, blocked)
+            self.assertEqual(blocked[0]['rect'], (192.0, 0.0, 352.0, 256.0))
+            self.assertIsNotNone(blocked[0]['up_dist'])
+            self.assertGreater(blocked[0]['up_dist'], blocked[0]['max_dist'])
+            self.assertIsNotNone(blocked[0]['down_dist'])
+            self.assertGreater(blocked[0]['down_dist'], blocked[0]['max_dist'])
+            self.assertIn('BLOCKED RAMPS (1):', out_bad)
+            self.assertIn('detour', out_bad)
+            self.assertNotIn('ramps walkable', out_bad)
+
+            # 2. Pulling overhang back clear of hull-1 mouth (x <= 144) makes both ramps pass.
+            bsp_ok = pathlib.Path(td) / 'ramp_clear.bsp'
+            ramps_ok = self._build_ramp_bsp(bsp_ok, overhang_end_x=144, with_detour=True)
+            res_ok, out_ok = self._run_check(bsp_ok, map_json={'ramps': ramps_ok})
+            self.assertEqual(res_ok['_check']['ramps_checked'], 2)
+            self.assertEqual(res_ok['_check']['blocked_ramps'], [], res_ok['_check']['blocked_ramps'])
+            self.assertIn('ramps walkable', out_ok)
+
+    def test_no_json_ramps_and_missing_end_cli(self):
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'ramp_clear.bsp'
+            self._build_ramp_bsp(bsp_p, overhang_end_x=144, with_detour=False)
+            res_none, out_none = self._run_check(bsp_p)
+            self.assertEqual(res_none['_check']['ramps_checked'], 0)
+            self.assertEqual(res_none['_check']['blocked_ramps'], [])
+            self.assertNotIn('ramps walkable', out_none)
+
+            bad_json = pathlib.Path(td) / 'bad_ramp.json'
+            bad_json.write_text(
+                json.dumps({'ramps': [[[192, 0, 352, 256], 'x', 1, -96, 96, True]]}),
+                encoding='utf-8',
+            )
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(bsp_p), '--check', '--map-json', str(bad_json)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn('BLOCKED RAMPS (1):', proc.stdout)
+            self.assertIn('no walkable floor at top', proc.stdout)
+
+
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileBlockedStairs(unittest.TestCase):
     def _build_stair_bsp(self, path, *, slab_end_x, with_detour=False):

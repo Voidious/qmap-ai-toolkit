@@ -8,7 +8,7 @@
 - one-way traps: reachable floor with no walk/jump route back to spawns
 - blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width
 - floating structural solids: mat=None or pillar components with an exposed air bottom neither grounded nor bridged to a wall
-- stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair walkability (hull-footprint step checks), and 16-unit player-blocking slots
+- stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair and axial ramp walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure and gate backing walls, and teleporter landings, exit runways and ledge-drop margins
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
@@ -7717,6 +7717,78 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 out('  - ' + st)
         else:
             out(f'stairs: all {stairs_checked} walkable')
+
+    # ---------------------------------------------------------------- recorded axial ramps walkability
+    blocked_ramps = []
+    ramps_checked = 0
+    for entry in d.get('ramps', []):
+        if not isinstance(entry, (list, tuple)) or len(entry) < 5:
+            continue
+        r = entry[0]
+        if not isinstance(r, (list, tuple)) or len(r) != 4:
+            continue
+        axis = entry[1]
+        if axis not in ('x', 'y'):
+            continue
+        sg = int(entry[2])
+        if sg == 0:
+            continue
+        x0r, y0r, x1r, y1r = map(int, r)
+        z0, z1 = int(entry[3]), int(entry[4])
+        ramp_len = (x1r - x0r) if axis == 'x' else (y1r - y0r)
+        if ramp_len <= 0 or z1 <= z0:
+            continue
+        ramps_checked += 1
+        rev = sg < 0
+        max_dist = 2 * (ramp_len + 64)
+        top_in = min(ramp_len, 32)
+        if axis == 'x':
+            foot_rect = (x1r, y0r, x1r + 32, y1r) if rev else (x0r - 32, y0r, x0r, y1r)
+            head_rect = (x0r - 32, y0r, x0r + top_in, y1r) if rev else (x1r - top_in, y0r, x1r + 32, y1r)
+        else:
+            foot_rect = (x0r, y1r, x1r, y1r + 32) if rev else (x0r, y0r - 32, x1r, y0r)
+            head_rect = (x0r, y0r - 32, x1r, y0r + top_in) if rev else (x0r, y1r - top_in, x1r, y1r + 32)
+        foot_nodes = [
+            (int((x - XMIN) // C), int((y - YMIN) // C), z0)
+            for x in range(foot_rect[0], foot_rect[2], C)
+            for y in range(foot_rect[1], foot_rect[3], C)
+            if (int((x - XMIN) // C), int((y - YMIN) // C), z0) in nodes
+        ]
+        head_nodes = [
+            (int((x - XMIN) // C), int((y - YMIN) // C), z1)
+            for x in range(head_rect[0], head_rect[2], C)
+            for y in range(head_rect[1], head_rect[3], C)
+            if (int((x - XMIN) // C), int((y - YMIN) // C), z1) in nodes
+        ]
+        up_dist = _stair_bfs_dist(foot_nodes, head_nodes)
+        down_dist = _stair_bfs_dist(head_nodes, foot_nodes)
+        reasons = []
+        if not foot_nodes:
+            reasons.append(f'no walkable floor at foot (z={z0})')
+        if not head_nodes:
+            reasons.append(f'no walkable floor at top (z={z1})')
+        if foot_nodes and head_nodes:
+            if up_dist is None:
+                reasons.append('no walk path foot -> top')
+            elif up_dist > max_dist:
+                reasons.append(f'foot -> top {up_dist}u detour (limit {max_dist}u)')
+            if down_dist is None:
+                reasons.append('no walk path top -> foot')
+            elif down_dist > max_dist:
+                reasons.append(f'top -> foot {down_dist}u detour (limit {max_dist}u)')
+        if reasons:
+            dir_s = ('+' if sg > 0 else '-') + axis
+            blocked_ramps.append(
+                f'ramp ({x0r}, {y0r})..({x1r}, {y1r}) {dir_s} z={z0}->{z1} '
+                f'(len {ramp_len}u): ' + '; '.join(reasons)
+            )
+    if ramps_checked:
+        if blocked_ramps:
+            out(f'BLOCKED RAMPS: {len(blocked_ramps)} of {ramps_checked} ramp(s) not walkable:')
+            for rm in blocked_ramps:
+                out('  - ' + rm)
+        else:
+            out(f'ramps: all {ramps_checked} walkable')
     if diag_ramps:
         if diag_ramp_bad:
             out(f'DIAG RAMP CONTINUITY: {len(diag_ramp_bad)} PROBLEM(s) across {len(diag_ramps)} diag_ramp(s):')
@@ -7814,6 +7886,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         traps=trap_groups,
         stair_feet=foot_bad,
         blocked_stairs=blocked_stairs,
+        blocked_ramps=blocked_ramps,
         diag_ramps=diag_ramp_bad,
         slots=sorted(slots),
         prism_separation=prism_bad,
