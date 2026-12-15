@@ -7752,10 +7752,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         if axis == 'x':
             foot_rect = (x1r, y0r, x1r + 32, y1r) if rev else (x0r - 32, y0r, x0r, y1r)
             outer_head_rect = (x0r - 32, y0r, x0r, y1r) if rev else (x1r, y0r, x1r + 32, y1r)
+            adj_head_rect = (x0r - C, y0r, x0r, y1r) if rev else (x1r, y0r, x1r + C, y1r)
             inner_head_rect = (x0r, y0r, x0r + top_in, y1r) if rev else (x1r - top_in, y0r, x1r, y1r)
         else:
             foot_rect = (x0r, y1r, x1r, y1r + 32) if rev else (x0r, y0r - 32, x1r, y0r)
             outer_head_rect = (x0r, y0r - 32, x1r, y0r) if rev else (x0r, y1r, x1r, y1r + 32)
+            adj_head_rect = (x0r, y0r - C, x1r, y0r) if rev else (x0r, y1r, x1r, y1r + C)
             inner_head_rect = (x0r, y0r, x1r, y0r + top_in) if rev else (x0r, y1r - top_in, x1r, y1r)
         foot_nodes = [
             (int((x - XMIN) // C), int((y - YMIN) // C), z0)
@@ -7769,22 +7771,32 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             for y in range(outer_head_rect[1], outer_head_rect[3], C)
             if (int((x - XMIN) // C), int((y - YMIN) // C), z1) in nodes
         ]
-        # The stepped grid stand-in inside a ramp stops one cell below z1
-        # (h = int(z0 + (z1 - z0) * (run - C) / run), at most step_h below z1 for <=45 deg),
-        # so accept walkable top-row stand-in nodes in [max(z0 + 1, z1 - step_h), z1]
-        # to support side-exit ramps whose high edge faces a wall or drop.
-        head_lo = max(z0 + 1, z1 - step_h)
-        for x in range(inner_head_rect[0], inner_head_rect[2], C):
-            i = int((x - XMIN) // C)
-            if not (0 <= i < NX):
-                continue
-            for y in range(inner_head_rect[1], inner_head_rect[3], C):
-                j = int((y - YMIN) // C)
-                if not (0 <= j < NY):
+        # Only fall back to the top 16u row inside the ramp when the immediately adjacent
+        # outer 16u strip has no floor at z1 (true side-exit ramps whose high edge meets a
+        # wall or drop). Checking adj_head_rect (16u) rather than all 32u avoids mistaking
+        # an unrelated room behind a 16u wall for an outer landing, while still catching low
+        # headers over a straight-through z1 landing. Measure inner top-row headroom against
+        # the real BSP crest z1 (b > z1 + head_h), not the lower stepped grid cell a.
+        outer_floor = any(
+            a == z1
+            for x in range(adj_head_rect[0], adj_head_rect[2], C)
+            for y in range(adj_head_rect[1], adj_head_rect[3], C)
+            if 0 <= int((x - XMIN) // C) < NX and 0 <= int((y - YMIN) // C) < NY
+            for a, _b in AIR[int((x - XMIN) // C)][int((y - YMIN) // C)]
+        )
+        if not outer_floor:
+            head_lo = max(z0 + 1, z1 - step_h)
+            for x in range(inner_head_rect[0], inner_head_rect[2], C):
+                i = int((x - XMIN) // C)
+                if not (0 <= i < NX):
                     continue
-                for a, _b in AIR[i][j]:
-                    if head_lo <= a <= z1 and (i, j, a) in nodes:
-                        head_nodes.append((i, j, a))
+                for y in range(inner_head_rect[1], inner_head_rect[3], C):
+                    j = int((y - YMIN) // C)
+                    if not (0 <= j < NY):
+                        continue
+                    for a, b in AIR[i][j]:
+                        if head_lo <= a <= z1 and b > z1 + head_h and (i, j, a) in nodes:
+                            head_nodes.append((i, j, a))
         expects_standin = ramp_len > C and int(z0 + (z1 - z0) * (ramp_len - C) / ramp_len) > z0
         has_ramp_standin = (not expects_standin) or any(
             m == 'ramp' and b > z0 and a < z1

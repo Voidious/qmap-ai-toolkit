@@ -1970,12 +1970,49 @@ spawn(256, 544, 256, 0, 's_hi', sym=False)
         self.assertEqual(res_ok['blocked_ramps'], [], res_ok['blocked_ramps'])
 
         # Negative control: a low ceiling clipping the top 16u row of the side-exit ramp
-        # (y=432..448, z=156 + 56 = 212) must still flag BLOCKED RAMPS.
-        layout_bad = layout_ok + "\nfill((-320, 432, -192, 448), 208, 384, None, sym=False)\n"
+        # at z = 216 (56u above real crest z1=160, even though the stepped stand-in cell is at
+        # z=156 -> 60u > 56u!) must still flag BLOCKED RAMPS because headroom is checked vs z1.
+        layout_bad = layout_ok + "\nfill((-320, 432, -192, 448), 216, 448, None, sym=False)\n"
         d_bad = _dump_template_data(_load_template('none', layout_src=layout_bad, items_src='', bounds='auto'))
         res_bad = check.check_map(d_bad, quiet=True)
         self.assertEqual(len(res_bad['blocked_ramps']), 1, res_bad['blocked_ramps'])
         self.assertIn('(-320, 320)..(-192, 448)', res_bad['blocked_ramps'][0])
+
+    def test_low_header_at_top_of_straight_through_ramp_flagged_in_check(self):
+        from _helpers import _dump_template_data, _load_template
+
+        # Straight-through ramp (+y, z=-96->0, len=160; top grid cell z=-9) with a bypass ramp
+        # so global connectivity stays clean. A low header at z=48 (48u above z1=0, yet 57u > 56u
+        # above the z=-9 grid stand-in cell) must be flagged in all top-overhang placements.
+        base_layout = """
+carve((-384, -544, 384, -416), -96, 160, 'lower', sym=False)
+carve((-320, -416, -224, -256), -96, 160, 'lower', sym=False)
+ramp((-320, -416, -224, -256), 'y', -96, 0, sym=False)
+carve((-320, -256, 384, -128), 0, 160, 'upper', sym=False)
+carve((224, -416, 320, -256), -96, 160, 'bypass', sym=False)
+ramp((224, -416, 320, -256), 'y', -96, 0, sym=False)
+spawn(-352, -480, -96, 0, 'low', sym=False)
+spawn(0, -192, 0, 0, 'high', sym=False)
+"""
+        for label, header_y0, header_y1, expect_blocked in (
+            ('clear', None, None, False),
+            ('header_outer_32u', -256, -224, True),
+            ('header_outer_64u', -256, -192, True),
+            ('header_inner_16u_and_outer', -272, -224, True),
+        ):
+            with self.subTest(case=label):
+                src = base_layout
+                if header_y0 is not None:
+                    src += f"\nfill((-320, {header_y0}, -224, {header_y1}), 48, 160, None, sym=False)\n"
+                d = _dump_template_data(_load_template('none', layout_src=src, items_src='', bounds='auto'))
+                res = check.check_map(d, quiet=True)
+                self.assertEqual(res['problems'], [], res['problems'])
+                self.assertEqual(res['traps'], [], res['traps'])
+                if expect_blocked:
+                    self.assertEqual(len(res['blocked_ramps']), 1, res['blocked_ramps'])
+                    self.assertIn('(-320, -416)..(-224, -256)', res['blocked_ramps'][0])
+                else:
+                    self.assertEqual(res['blocked_ramps'], [], res['blocked_ramps'])
 
     def test_carve_after_ramp_reports_overwritten_standin_not_detour(self):
         from _helpers import _dump_template_data, _load_template
