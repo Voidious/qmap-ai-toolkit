@@ -1999,7 +1999,7 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     maximum ridge/crown height (`top_z`) first, add `sloped_ceil` / `gable_ceil` / `barrel_vault`
     wedges and `truss` beams inside that carved air, and call `room_lamps()` *last*. Calling
     `room_lamps()` earlier lets lamps clip into sloped roofs or trusses; placing a hook `perch()`
-    under a gable eave with `< 56u` clearance above it (`z_eave - perch_z < 56`) leaves zero
+    under a gable eave with `≤ 56u` clearance above it (`z_eave - perch_z <= 56`) leaves zero
     standing room (`check.py` catches it via `'ceil_slope'` grid stand-ins). Also remember
     `info()`'s ramp early-return path in `_out.py` must suppress cornices under `'ceil_slope'`,
     otherwise a wall beside a ramp under a barrel vault grows a jagged stepped cornice.
