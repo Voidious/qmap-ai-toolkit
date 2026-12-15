@@ -429,23 +429,23 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertEqual(G['plats_unsupported'], 1)
             self.assertEqual(len(G['plat_specs']), 1)
             self.assertTrue(G['plat_specs'][0]['unsupported'])
-            self.assertIn('Q2-12', G['plat_specs'][0]['reason'])
+            self.assertIn('5.0.0', G['plat_specs'][0]['reason'])
             self.assertFalse(
                 any(kind == 'plat' for edges in G['adj'].values() for _, _, kind in edges),
-                'No func_plat lift edges may be built on BSP38 until Q2-12',
+                'No func_plat lift edges may be built on BSP38 until 5.0.0',
             )
 
             # 2. --rj refused via Python API
             with self.assertRaises(NotImplementedError) as ctx_g:
                 vprofile.build_rj_graph(G)
             self.assertIn('--rj', str(ctx_g.exception))
-            self.assertIn('Q2-12', str(ctx_g.exception))
+            self.assertIn('5.0.0', str(ctx_g.exception))
 
             with self.assertRaises(NotImplementedError) as ctx_p:
                 vprofile.profile(str(p), rj=True, map_json=False)
             self.assertIn('--rj', str(ctx_p.exception))
 
-            # 3. CLI: --check --targets exits 0, prints func_plat refusal note + Q2-11 targets note
+            # 3. CLI: --check --targets exits 0, prints func_plat refusal note + pending Q2 targets note
             proc_ct = subprocess.run(
                 [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--check', '--targets'],
                 capture_output=True,
@@ -454,10 +454,10 @@ class TestVprofileQ2(unittest.TestCase):
             )
             self.assertEqual(proc_ct.returncode, 0, msg=f'stdout={proc_ct.stdout!r}\nstderr={proc_ct.stderr!r}')
             self.assertIn('func_plat', proc_ct.stdout)
-            self.assertIn('Q2-12', proc_ct.stdout)
-            self.assertIn('Q2-11', proc_ct.stdout)
+            self.assertIn('until 5.0.0', proc_ct.stdout)
+            self.assertIn('planned for 5.0.0', proc_ct.stdout)
 
-            # 4. CLI: --targets alone exits 0 and explains Q2 benchmark is pending Q2-11
+            # 4. CLI: --targets alone exits 0 and explains Q2 benchmark is planned for 5.0.0
             proc_t = subprocess.run(
                 [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--targets'],
                 capture_output=True,
@@ -465,7 +465,7 @@ class TestVprofileQ2(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(proc_t.returncode, 0, msg=f'stdout={proc_t.stdout!r}\nstderr={proc_t.stderr!r}')
-            self.assertIn('Q2-11', proc_t.stdout)
+            self.assertIn('planned for 5.0.0', proc_t.stdout)
             self.assertIn('func_plat', proc_t.stderr)
 
             # 5. CLI: --rj exits non-zero with clear message on stderr
@@ -477,7 +477,7 @@ class TestVprofileQ2(unittest.TestCase):
             )
             self.assertNotEqual(proc_rj.returncode, 0)
             self.assertIn('--rj', proc_rj.stderr)
-            self.assertIn('Q2-12', proc_rj.stderr)
+            self.assertIn('5.0.0', proc_rj.stderr)
 
             # 6. CLI: plain JSON output stays valid JSON on stdout (notes go to stderr)
             proc_js = subprocess.run(
