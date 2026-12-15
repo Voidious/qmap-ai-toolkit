@@ -1977,6 +1977,31 @@ spawn(256, 544, 256, 0, 's_hi', sym=False)
         self.assertEqual(len(res_bad['blocked_ramps']), 1, res_bad['blocked_ramps'])
         self.assertIn('(-320, 320)..(-192, 448)', res_bad['blocked_ramps'][0])
 
+    def test_carve_after_ramp_reports_overwritten_standin_not_detour(self):
+        from _helpers import _dump_template_data, _load_template
+
+        # Reproduce ca_saddle: a later carve() over the ramp rect wipes its grid 'ramp' stand-in
+        # while both ends remain connected via a distant bypass ramp. check.py should diagnose
+        # the overwritten stand-in directly instead of reporting a misleading detour.
+        layout = """
+carve((-256, -320, 192, 320), -64, 128, 'upper', sym=False)
+carve((192, -320, 352, -192), -128, 128, 'under', sym=False)
+ramp((192, -320, 352, -192), 'x', -128, -64, rev=True, sym=False)
+# Overwrite the ramp's grid stand-in with a later carve (like ca_saddle _layout.py:94)
+carve((192, -384, 512, 320), -128, 192, 'pit', sym=False)
+# Valid bypass ramp far to the north so both ends stay walkable in the graph
+ramp((192, 192, 352, 320), 'x', -128, -64, rev=True, sym=False)
+spawn(0, 0, -64, 0, 's_hi', sym=False)
+spawn(448, 0, -128, 0, 's_lo', sym=False)
+"""
+        d = _dump_template_data(_load_template('none', layout_src=layout, items_src='', bounds='auto'))
+        res = check.check_map(d, quiet=True)
+        self.assertEqual(len(res['blocked_ramps']), 1, res['blocked_ramps'])
+        msg = res['blocked_ramps'][0]
+        self.assertIn('(192, -320)..(352, -192)', msg)
+        self.assertIn('ramp stand-in overwritten (carve after ramp?)', msg)
+        self.assertNotIn('detour', msg)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileBlockedRamps(unittest.TestCase):

@@ -7778,6 +7778,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 for a, _b in AIR[i][j]:
                     if head_lo <= a <= z1 and (i, j, a) in nodes:
                         head_nodes.append((i, j, a))
+        expects_standin = ramp_len > C and int(z0 + (z1 - z0) * (ramp_len - C) / ramp_len) > z0
+        has_ramp_standin = (not expects_standin) or any(
+            m == 'ramp' and b > z0 and a < z1
+            for x in range(x0r, x1r, C)
+            for y in range(y0r, y1r, C)
+            if 0 <= int((x - XMIN) // C) < NX and 0 <= int((y - YMIN) // C) < NY
+            for a, b, m in cols[int((x - XMIN) // C)][int((y - YMIN) // C)]
+        )
         up_dist = _stair_bfs_dist(foot_nodes, head_nodes)
         down_dist = _stair_bfs_dist(head_nodes, foot_nodes)
         reasons = []
@@ -7786,14 +7794,23 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         if not head_nodes:
             reasons.append(f'no walkable floor at top (z={z1})')
         if foot_nodes and head_nodes:
-            if up_dist is None:
-                reasons.append('no walk path foot -> top')
-            elif up_dist > max_dist:
-                reasons.append(f'foot -> top {up_dist}u detour (limit {max_dist}u)')
-            if down_dist is None:
-                reasons.append('no walk path top -> foot')
-            elif down_dist > max_dist:
-                reasons.append(f'top -> foot {down_dist}u detour (limit {max_dist}u)')
+            walk_bad = (
+                up_dist is None or up_dist > max_dist
+                or down_dist is None or down_dist > max_dist
+            )
+            if walk_bad and not has_ramp_standin:
+                reasons.append('ramp stand-in overwritten (carve after ramp?)')
+            else:
+                if up_dist is None:
+                    reasons.append('no walk path foot -> top')
+                elif up_dist > max_dist:
+                    reasons.append(f'foot -> top {up_dist}u detour (limit {max_dist}u)')
+                if down_dist is None:
+                    reasons.append('no walk path top -> foot')
+                elif down_dist > max_dist:
+                    reasons.append(f'top -> foot {down_dist}u detour (limit {max_dist}u)')
+        elif reasons and not has_ramp_standin:
+            reasons.append('ramp stand-in overwritten (carve after ramp?)')
         if reasons:
             dir_s = ('+' if sg > 0 else '-') + axis
             blocked_ramps.append(
