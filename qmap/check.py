@@ -1137,7 +1137,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
         elif any(not clear(lr, lb, lt) for lr, lb, lt in legs):
             findings.append(f'{name}: swept brush intersects grid/architectural solid or leaves map bounds; carve its pit/storage pocket')
         if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD, strict_top=True):
-            findings.append(f'{name}: rider shaft lacks 56-unit headroom through full lift travel')
+            findings.append(f'{name}: rider shaft lacks >56-unit headroom through full lift travel')
         if mover['classname'] == 'func_door':
             if (dz and abs(dz) <= HEAD) or (not dz and max(abs(dx), abs(dy)) < 32):
                 findings.append(f'{name}: open door leaves less than player-sized passage clearance')
@@ -1168,7 +1168,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
         position = list(fixture['center'])
         position[axis] = fixture['surface'] - sign * 24
         if not stance(*position, floor):
-            findings.append(f'teleporter #{index}: source threshold lacks supported 32x32 / 56-unit player clearance')
+            findings.append(f'teleporter #{index}: source threshold lacks supported 32x32 / >56-unit player clearance')
 
         left_sign = sign if axis == 0 else -sign
         right_sign = -left_sign
@@ -1328,7 +1328,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
     for index, entry in enumerate(d.get('misc_teleporters', [])):
         tx, ty, tz, dx, dy, dz, _angle = _parse_misc_teleporter(entry)
         if not stance(tx, ty, tz):
-            findings.append(f'misc_teleporter #{index}: source pad at {tx:g},{ty:g},{tz:g} lacks 32x32 / 56-unit player clearance')
+            findings.append(f'misc_teleporter #{index}: source pad at {tx:g},{ty:g},{tz:g} lacks 32x32 / >56-unit player clearance')
         if not stance(dx, dy, dz, clearance=exit_head):
             findings.append(f'misc_teleporter #{index}: destination lacks supported 32x32 / {exit_head}-unit player clearance')
         for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
