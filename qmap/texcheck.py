@@ -17,6 +17,7 @@ import struct
 
 import numpy as np
 
+import bsp as bspfile
 import collide_cmp
 import render
 
@@ -255,6 +256,10 @@ def source_visibility(faces, brushes):
 
 
 def bsp_data(path):
+    bspfile.require_version(
+        path,
+        allowed=(bspfile.FORMAT_BSP29, bspfile.FORMAT_BSP2, bspfile.FORMAT_BSP2RMQ),
+    )
     bsp = render.BSP(path)
     if not bsp.models:
         raise ValueError(f'{path}: missing BSP world model')

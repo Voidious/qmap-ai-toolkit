@@ -6,6 +6,7 @@ import struct
 import sys
 import tempfile
 import unittest
+import warnings
 
 import numpy as np
 
@@ -688,8 +689,11 @@ class TestBSPReader(unittest.TestCase):
                 self.assertEqual(tb.bsp_format, expected_fmt)
             for target_path, expected_label in ((q2_path, 'IBSP:38'), (qbsp_path, 'QBSP:38')):
                 with self.subTest(loader='texcheck.bsp_data', target=expected_label):
-                    with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
-                        texcheck.bsp_data(target_path)
+                    with warnings.catch_warnings(record=True) as caught:
+                        warnings.simplefilter('always')
+                        with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
+                            texcheck.bsp_data(target_path)
+                    self.assertEqual(caught, [], f'Unexpected warnings before format rejection: {caught}')
                     self.assertNotIsInstance(ctx.exception, AssertionError)
                     msg = str(ctx.exception)
                     self.assertIn(target_path.name, msg)

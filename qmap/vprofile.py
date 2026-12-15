@@ -2960,7 +2960,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         ))
     # func_plat lifts: parse submodel bounds (authored raised) + height / bbox travel & speed,
     # verify hull-1 shaft clearance and boarding/landing access, and add upward 'plat' edges.
-    # On Q2 BSP38, func_plat lift edges are refused until Q2-12 lands.
+    # On Q2 BSP38, func_plat lift edges are refused until 5.0.0.
     plats = 0
     plats_unsupported = 0
     plat_specs = []
@@ -2972,7 +2972,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             plat_specs.append(dict(
                 model=model_index(e),
                 unsupported=True,
-                reason='func_plat lift edges are refused on BSP38 until Q2-12 lands',
+                reason='func_plat lift edges are refused on BSP38 until 5.0.0',
             ))
     else:
         for e in B.ents:
@@ -3215,7 +3215,7 @@ def build_rj_graph(G, *, rj_max_z=DEFAULT_RJ_MAX_Z, rj_max_horiz=DEFAULT_RJ_MAX_
     """
     if G['bsp'].is_q2:
         raise NotImplementedError(
-            'Rocket-jump routing (--rj) is not supported on Quake 2 BSP38 yet (planned for Q2-12).'
+            'Rocket-jump routing (--rj) is not supported on Quake 2 BSP38 yet (planned for 5.0.0).'
         )
     if rj_max_z <= JUMP or rj_max_horiz <= 0 or rj_time_cost < 0 or rj_health_cost < 0 or rj_health_weight < 0:
         raise ValueError('invalid RJ routing parameters')
@@ -4551,7 +4551,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         )
     if rj and B0.is_q2:
         raise NotImplementedError(
-            'Rocket-jump routing (--rj) is not supported on Quake 2 BSP38 yet (planned for Q2-12).'
+            'Rocket-jump routing (--rj) is not supported on Quake 2 BSP38 yet (planned for 5.0.0).'
         )
     name = name or os.path.splitext(os.path.basename(str(getattr(path, 'path', path))))[0]
     sp_gravity, _sp_gravity_source = _resolve_sp_gravity(
@@ -10350,7 +10350,7 @@ def targets(res, ref='duel'):
     """Print each measure against the reference range: ok / LOW / HIGH.
     ref='duel' compares against the five compact QW classics; ref='large' compares against
     the ten larger custom and 4v4 TDM classics. On Quake 2 BSP38, reports that Q2 reference
-    targets are not available until Q2-11 lands."""
+    targets are not available until 5.0.0."""
     if ref == 'large':
         table, label = REFERENCE_LARGE, 'ten larger QW classics'
     elif ref == 'duel':
@@ -10358,7 +10358,7 @@ def targets(res, ref='duel'):
     else:
         raise ValueError(f"unknown --ref {ref!r} (expected 'duel' or 'large')")
     if res.get('game') == 'q2':
-        print(f"verticality profile of {res['map']}: Quake 2 --targets benchmark is not available yet (planned for Q2-11).")
+        print(f"verticality profile of {res['map']}: Quake 2 --targets benchmark is not available yet (planned for 5.0.0).")
         return
     print(f"verticality profile of {res['map']} (reference range from {label}):")
     print(size_line(res))
@@ -10498,7 +10498,7 @@ def check_report(res):
     n_plats_unsup = c.get('plats_unsupported', 0)
     if n_plats_unsup:
         noun = 'entity' if n_plats_unsup == 1 else 'entities'
-        print(f'   note: func_plat lift edges are refused on BSP38 until Q2-12 lands '
+        print(f'   note: func_plat lift edges are refused on BSP38 until 5.0.0 '
               f'({n_plats_unsup} func_plat {noun} skipped)')
     if not bad:
         extras = []
@@ -10654,7 +10654,7 @@ if __name__ == '__main__':
         elif chk_data.get('plats_unsupported'):
             n_plats_unsup = chk_data['plats_unsupported']
             noun = 'entity' if n_plats_unsup == 1 else 'entities'
-            print(f'note: func_plat lift edges are refused on BSP38 until Q2-12 lands '
+            print(f'note: func_plat lift edges are refused on BSP38 until 5.0.0 '
                   f'({n_plats_unsup} func_plat {noun} skipped)', file=sys.stderr)
         if '--targets' in args:
             targets(r, ref=ref)
