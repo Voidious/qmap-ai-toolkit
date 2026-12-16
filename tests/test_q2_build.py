@@ -249,7 +249,7 @@ class TestBuildShPlumbing(unittest.TestCase):
 
     def _run_build(self, work_dir, args, env_overrides):
         env = os.environ.copy()
-        for k in ('GAME', 'ERICW', 'ERICW_Q2', 'QMAP_CORE', 'MAP', 'BUILD_MAP', 'Q2_PATH', 'Q2_MINLIGHT', 'VPROFILE', 'VPROFILE_REF', 'REF', 'TEXCHECK'):
+        for k in ('GAME', 'MODE', 'ERICW', 'ERICW_Q2', 'QMAP_CORE', 'MAP', 'BUILD_MAP', 'Q2_PATH', 'Q2_MINLIGHT', 'VPROFILE', 'VPROFILE_REF', 'REF', 'TEXCHECK'):
             env.pop(k, None)
         # Ensure `python3` resolves to the current interpreter even under Windows Git Bash
         shim_dir = work_dir / '_bin'
@@ -615,18 +615,48 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             log_file.unlink()
 
-            # 4. Invalid VPROFILE_REF fails fast with a clear stderr message
-            res_bad = self._run_build(
-                root,
-                [],
-                {
-                    'ERICW': tools_q1.as_posix(),
-                    'QMAP_CORE': qmap_dir.as_posix(),
-                    'VPROFILE_REF': 'bogus',
-                },
-            )
-            self.assertNotEqual(res_bad.returncode, 0)
-            self.assertIn("Unsupported VPROFILE_REF='bogus'", res_bad.stderr)
+            # 4. Invalid VPROFILE_REF fails fast when --targets runs (Q1 arena and Q2), before qbsp
+            for label, extra_env in (
+                ('q1_arena', {'ERICW': tools_q1.as_posix()}),
+                ('q2', {'GAME': 'q2', 'ERICW_Q2': _tools_q2.as_posix()}),
+            ):
+                with self.subTest(case=label):
+                    res_bad = self._run_build(
+                        root,
+                        [],
+                        {
+                            **extra_env,
+                            'QMAP_CORE': qmap_dir.as_posix(),
+                            'VPROFILE_REF': 'bogus',
+                        },
+                    )
+                    self.assertNotEqual(res_bad.returncode, 0)
+                    self.assertIn("Unsupported VPROFILE_REF='bogus'", res_bad.stderr)
+                    self.assertFalse(log_file.exists(), f'{label} should fail before invoking qbsp')
+
+            # 5. Stray VPROFILE_REF does not fail builds where --targets does not run
+            for label, extra_env in (
+                ('vprofile_disabled', {'VPROFILE': '0'}),
+                ('mode_sp', {'MODE': 'sp'}),
+                ('mode_race', {'MODE': 'race'}),
+                ('q2_vprofile_disabled', {'GAME': 'q2', 'ERICW_Q2': _tools_q2.as_posix(), 'VPROFILE': '0'}),
+            ):
+                with self.subTest(case=label):
+                    res_skip = self._run_build(
+                        root,
+                        [],
+                        {
+                            'ERICW': tools_q1.as_posix(),
+                            'QMAP_CORE': qmap_dir.as_posix(),
+                            'VPROFILE_REF': 'bogus',
+                            **extra_env,
+                        },
+                    )
+                    self.assertEqual(
+                        res_skip.returncode, 0,
+                        msg=f'{label}: stdout={res_skip.stdout!r}\nstderr={res_skip.stderr!r}',
+                    )
+                    log_file.unlink()
 
     def test_q2_relative_q2_path_preserves_custom_wal_json_light_value(self):
         with tempfile.TemporaryDirectory() as tmp:

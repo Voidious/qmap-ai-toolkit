@@ -53,10 +53,12 @@ else
 fi
 MODE=${MODE:-${MODE_FILE:-arena}}
 VPROFILE_REF=${VPROFILE_REF:-${REF_FILE:-auto}}
-case "$VPROFILE_REF" in
-    auto|duel|large) ;;
-    *) echo "Unsupported VPROFILE_REF='$VPROFILE_REF' (expected auto, duel, or large)" >&2; exit 1 ;;
-esac
+if [ "${VPROFILE:-1}" != "0" ] && { [ "$GAME" = "q2" ] || { [ "$MODE" != "race" ] && [ "$MODE" != "sp" ]; }; }; then
+    case "$VPROFILE_REF" in
+        auto|duel|large) ;;
+        *) echo "Unsupported VPROFILE_REF='$VPROFILE_REF' (expected auto, duel, or large)" >&2; exit 1 ;;
+    esac
+fi
 
 rm -f "$N.pts"
 if [ "$GAME" = "q2" ]; then
