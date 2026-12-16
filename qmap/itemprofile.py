@@ -630,6 +630,8 @@ def main(argv=None):
         parser.error('--png requires a single map; use --png-dir for multiple maps')
     if (arguments.png or arguments.png_dir) and arguments.inventory_only:
         parser.error('--png and --png-dir require movement modeling')
+    if arguments.rj and arguments.inventory_only:
+        parser.error('--rj requires movement modeling')
     if (arguments.rj_max_z <= JUMP or arguments.rj_max_horiz <= 0 or arguments.rj_time_cost < 0
             or arguments.rj_health_cost < 0 or arguments.rj_health_weight < 0):
         parser.error('invalid --rj parameters')

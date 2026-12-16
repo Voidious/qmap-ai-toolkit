@@ -3354,13 +3354,19 @@ class TestProfileCliPngFlags(unittest.TestCase):
                         self.assertEqual(cm.exception.code, 2, msg=err.getvalue())
                         self.assertFalse(out_png.exists(), f'{name} created {out_png} on error')
 
-            # itemprofile --inventory-only + --png must also fail with exit code 2
-            err = io.StringIO()
-            with redirect_stderr(err):
-                with self.assertRaises(SystemExit) as cm:
-                    itemprofile.main([a, '--inventory-only', '--png', str(out_png)])
-            self.assertEqual(cm.exception.code, 2, msg=err.getvalue())
-            self.assertFalse(out_png.exists())
+            # itemprofile --inventory-only + --png and --rj must fail with exit code 2
+            for extra_args, expected_msg in (
+                (['--inventory-only', '--png', str(out_png)], '--png and --png-dir require movement modeling'),
+                (['--rj', '--inventory-only'], '--rj requires movement modeling'),
+            ):
+                with self.subTest(tool='itemprofile', extra_args=extra_args):
+                    err = io.StringIO()
+                    with redirect_stderr(err):
+                        with self.assertRaises(SystemExit) as cm:
+                            itemprofile.main([a, *extra_args])
+                    self.assertEqual(cm.exception.code, 2, msg=err.getvalue())
+                    self.assertIn(expected_msg, err.getvalue())
+                    self.assertFalse(out_png.exists())
 
     def test_vprofile_cli_png_writes_file_not_directory_and_png_dir_writes_stem_png(self):
         import importlib.util
