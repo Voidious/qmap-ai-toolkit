@@ -3699,6 +3699,10 @@ class TestVprofileVerticalOpenings(unittest.TestCase):
             _build_bsp(bsp_ok, soffit_z=24)
             res_ok = vprofile.profile(str(bsp_ok), check_only=True, map_json=False)
             self.assertEqual(res_ok['_check']['vertical_openings'], [], res_ok['_check']['vertical_openings'])
+            buf_ok = io.StringIO()
+            with contextlib.redirect_stdout(buf_ok):
+                vprofile.check_report(res_ok)
+            self.assertIn('no deceptive vertical openings', buf_ok.getvalue())
 
     def test_vprofile_flags_lintel_sloped_ceiling_and_exempts_windows_slits_lava(self):
         # Two rooms x in [-256, -32] and [32, 256] (y in [-128, 256], z in [0, 192]) separated by a

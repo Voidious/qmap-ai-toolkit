@@ -11228,12 +11228,13 @@ def check_report(res):
         if c.get('monsters_checked'):
             extras.append(f"{c['monsters_checked']} monster(s) clear")
         suffix = ('; ' + '; '.join(extras)) if extras else ''
+        vopen = '; no deceptive vertical openings' if g.ducked_box is None else ''
         if mode == 'race':
-            print(f'   race course checks clear; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
+            print(f'   race course checks clear; no traps; no narrow passages (< {mp:g}){vopen}; no blind pockets; every item reachable and clear of solid{suffix}')
         elif mode == 'sp':
-            print(f'   SP progression & lock-and-key checks clear; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
+            print(f'   SP progression & lock-and-key checks clear; no traps; no narrow passages (< {mp:g}){vopen}; no blind pockets; every item reachable and clear of solid{suffix}')
         else:
-            print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
+            print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}){vopen}; no blind pockets; every item reachable and clear of solid{suffix}')
 
 
 def rj_report(res):
