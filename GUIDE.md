@@ -1637,10 +1637,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   so it cannot see a gap narrower than 32 next to an angled brush, a tight pinch between two solids
   where a 32×32 body barely fits, or a ceiling that catches a player still half on the step above.
   Hook-only perches and thin-edge/clip item support are listed as notes, not errors.
-* **Height** (`vprofile.py map.bsp --targets`, run by `build.sh`): each measure against the five
-  classics' range — `ok`, `LOW`, `HIGH`, or `ok+` (past the range in the good direction). Works on
-  any BSP29, so you can profile a map the group names as a reference. `--json` and `--png-dir`
-  write the numbers and a height map.
+* **Height** (`vprofile.py map.bsp --targets [--ref duel|large|auto]`, run by `build.sh` with
+  `--ref "$VPROFILE_REF"`, defaulting to `_core.py`'s `REF` or `auto`): each measure against the
+  selected classic QW range (five compact duel classics or ten larger classics) — `ok`, `LOW`,
+  `HIGH`, or `ok+` (past the range in the good direction). Works on any BSP29, so you can profile
+  a map the group names as a reference. `--json` writes the numbers; `--png FILE` or `--png-dir DIR`
+  writes a height map.
 * **Look at it side-on** every layout round: `section.py map.json out.png y=0 x=1200` (slices;
   floor you can stand on in white, air coloured by height, items and spawns near the cut) and
   `iso.py map.json out.png cut=200 cut=470 view=sw` (an isometric cutaway, one panel per cut
@@ -2128,8 +2130,9 @@ textures; don't redraw known emblems, logos or characters. Release maps with the
    ```
    `build.sh` does not generate the `.wad`, so run `makewad.py` first (`views.py` needs the `.wad`
    in the working directory). `build.sh` ends with `check.py` and `vprofile.py` (automatically
-   passing `--mode race` when `MODE = 'race'`, `--mode sp` when `MODE = 'sp'`, or `--check --targets`
-   in arena mode); read both every build.
+   passing `--mode race` when `MODE = 'race'`, `--mode sp` when `MODE = 'sp'`, or
+   `--check --targets --ref "$VPROFILE_REF"` — defaulting to `_core.py`'s `REF` or `auto` — in
+   arena mode); read both every build.
 5. For multiplayer maps, solve spawns (`pick_spawns.py` or `pick_spawns_sym.py`), measure routes
    and sightlines, fix, rebuild, and deliver with the plan, sections, views, and README. For SP
    maps, audit per-skill monster HP vs. non-secret ammo/health across Easy/Normal/Hard and verify
