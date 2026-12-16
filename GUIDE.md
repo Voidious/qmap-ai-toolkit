@@ -1575,8 +1575,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation so
   deep drops with return paths pass while triggers over lava/void or dead pits stay flagged),
   lock-and-key / locked-door bypass integrity in `check.py --mode sp` (sealing each Silver, Gold,
-  or target-locked `func_door` group in turn and reporting hard `sp_problems` when Silver/Gold key
-  doors are bypassed and advisory `sp_notes` for targeted-door bypasses such as loopback shortcuts;
+  or target-locked `func_door` group in turn and reporting hard `sp_problems` when both opposite
+  sides of a Silver/Gold key door are reachable without unlocking it, and advisory `sp_notes` for
+  targeted-door bypasses or exit-only one-way-drop bypasses;
   opt out per-door via `door(..., allow_bypass=True)` or globally via `--allow-lock-bypass`),
   bounded event-order / state search
   detecting multi-key wrong-order stranding (when an optional or out-of-order same-color key door

@@ -8027,11 +8027,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         else:
                             detail = 'trigger_changelevel reachable while sealed'
                         byp_msg = f'lock bypass: {lock_desc} can be bypassed without unlocking it ({detail})'
-                        if gkey is not None:
+                        if gkey is not None and both_sides:
                             msgs.append(byp_msg)
                         else:
-                            # Targeted doors commonly serve as far-side loopback shortcuts, alternate-route
-                            # gates, or monster ambush closets, so surface bypasses as advisory sp_notes.
+                            # Targeted doors (loopback shortcuts, alternate-route gates, ambush closets)
+                            # and exit-only bypasses (indistinguishable in the graph from an optional
+                            # key room with a one-way drop back to the hub) surface as advisory sp_notes.
                             nmsgs.append(byp_msg)
             skill_sig_cache[sig] = (sim, msgs, nmsgs)
             for msg in msgs:

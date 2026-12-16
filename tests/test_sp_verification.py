@@ -3362,11 +3362,48 @@ carve((-192, 192, 192, 256), 128, 256, 'blue', sym=False)
 carve((128, 128, 192, 192), 0, 256, 'gold', sym=False)
 """
         res_de = check.check_map(_build_sp_json(drop_exit_base + drop_exit_leak), quiet=True, mode='sp')
+        self.assertEqual(res_de['sp_problems'], [], res_de['sp_problems'])
         self.assertTrue(
-            any('lock bypass: gold-locked func_door' in p and 'trigger_changelevel reachable while sealed' in p
-                for p in res_de['sp_problems']),
-            res_de['sp_problems'],
+            any('lock bypass: gold-locked func_door' in n and 'trigger_changelevel reachable while sealed' in n
+                for n in res_de['sp_notes']),
+            res_de['sp_notes'],
         )
+        #    Optional Silver-key balcony room with a one-way drop back into the hub (exit in hub):
+        #    must NOT block sp_problems (emits advisory sp_note, silenceable via allow_bypass=True).
+        opt_drop_back = """
+carve((-512, -192, 256, 128), 0, 320, 'blue', sym=False)
+carve((-512, 128, 256, 192), 128, 320, 'blue', sym=False)
+stairs(-448, -128, -384, 128, 'y', 0, 128, sym=False)
+carve((-64, 192, 64, 208), 128, 256, 'blue', sym=False)
+carve((-192, 208, 192, 448), 128, 320, 'red', sym=False)
+carve((128, 384, 192, 448), 0, 320, 'red', sym=False)
+carve((192, 384, 320, 448), 0, 128, 'red', sym=False)
+carve((256, -64, 320, 384), 0, 128, 'red', sym=False)
+player_start(-256, -128, 0)
+key('silver', -256, 0, 0)
+{sdoor}
+trigger_changelevel((0, -160, 96, -64), 0, 128, next_map='e1m2')
+"""
+        res_p2 = check.check_map(
+            _build_sp_json(opt_drop_back.format(
+                sdoor="door((-64, 192, 64, 208), 128, 256, angle=-1, key='silver', sym=False)"
+            )),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_p2['sp_problems'], [], res_p2['sp_problems'])
+        self.assertTrue(
+            any('lock bypass: silver-locked func_door' in n and 'trigger_changelevel reachable while sealed' in n
+                for n in res_p2['sp_notes']),
+            res_p2['sp_notes'],
+        )
+        res_p2_opt = check.check_map(
+            _build_sp_json(opt_drop_back.format(
+                sdoor="door((-64, 192, 64, 208), 128, 256, angle=-1, key='silver', allow_bypass=True, sym=False)"
+            )),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_p2_opt['sp_problems'], [])
+        self.assertFalse(any('lock bypass:' in n for n in res_p2_opt['sp_notes']), res_p2_opt['sp_notes'])
 
         # 6) Negative controls:
         #    (a) Parallel twin Silver Doors into one properly-sealed Silver Wing (2 Silver Keys) -> 0 problems
