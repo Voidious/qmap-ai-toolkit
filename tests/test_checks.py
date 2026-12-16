@@ -3074,7 +3074,7 @@ class TestTeamSymmetry(unittest.TestCase):
         self._paint_theme(d_split, (64, -64, 224, 64), 'red')
         self._paint_theme(d_split, (-224, -64, -64, 64), 'red_r')
         self.assertEqual(check.check_team_symmetry(d_split), [])
-        # Explicit team_pair still catches a real leak even when a *_r twin name exists
+        # Explicit team_pair still catches a real leak without duplicate split_halves findings
         d_split['team_pair'] = {'red': 'red_r', 'red_r': 'red'}
         d_split['room_themes'] = [
             {'rect': [-96, -32, -64, 32], 'z0': 0, 'z1': 160, 'th': 'red', 'door': True, 'cells': 8},
@@ -3082,6 +3082,46 @@ class TestTeamSymmetry(unittest.TestCase):
         leaks_sp = check.check_team_symmetry(d_split)
         self.assertEqual(len(leaks_sp), 1, leaks_sp)
         self.assertIn("theme 'red' (paired with 'red_r') leaked onto x < 0 half", leaks_sp[0])
+
+    def test_split_halves_twins_flag_post_split_and_wrong_half_placements(self):
+        # 1. Doorway (e.g. arch_door(..., 'red')) added after split_halves(['red']) -> 'red' on x < 0
+        d_door = self._base_grid('rotate')
+        self._paint_theme(d_door, (64, -64, 224, 64), 'red')
+        self._paint_theme(d_door, (-224, -64, -64, 64), 'red_r')
+        d_door['room_themes'] = [
+            {'rect': [-96, -32, -64, 32], 'z0': 0, 'z1': 160, 'th': 'red', 'door': True, 'cells': 8},
+        ]
+        leaks_door = check.check_team_symmetry(d_door)
+        self.assertEqual(len(leaks_door), 1, leaks_door)
+        self.assertIn("split_halves theme 'red' (twin 'red_r') on x < 0 half", leaks_door[0])
+        self.assertIn('doorway', leaks_door[0])
+
+        # 2. Plain room carve with 'red' after split_halves(['red']) onto x < 0
+        d_room = self._base_grid('rotate')
+        self._paint_theme(d_room, (64, -64, 224, 64), 'red')
+        self._paint_theme(d_room, (-224, -64, -64, 64), 'red_r')
+        self._paint_theme(d_room, (-128, -32, -96, 32), 'red')
+        leaks_room = check.check_team_symmetry(d_room)
+        self.assertEqual(len(leaks_room), 1, leaks_room)
+        self.assertIn("split_halves theme 'red' (twin 'red_r') on x < 0 half", leaks_room[0])
+
+        # 3. 'blue_flag' in split_halves() carved onto x < 0 after the split (e.g. ctf_lantern)
+        d_blue = self._base_grid('rotate')
+        self._paint_theme(d_blue, (64, -64, 224, 64), 'blue_flag')
+        self._paint_theme(d_blue, (-224, -64, -64, 64), 'blue_flag_r')
+        self._paint_theme(d_blue, (-128, -32, -96, 32), 'blue_flag')
+        leaks_blue = check.check_team_symmetry(d_blue)
+        self.assertEqual(len(leaks_blue), 1, leaks_blue)
+        self.assertIn("split_halves theme 'blue_flag' (twin 'blue_flag_r') on x < 0 half", leaks_blue[0])
+
+        # 4. Hand-placed 'red_r' on x >= 0 when 'red' also exists
+        d_hand = self._base_grid('rotate')
+        self._paint_theme(d_hand, (64, -64, 224, 64), 'red')
+        self._paint_theme(d_hand, (-224, -64, -64, 64), 'red_r')
+        self._paint_theme(d_hand, (64, -32, 96, 32), 'red_r')
+        leaks_hand = check.check_team_symmetry(d_hand)
+        self.assertEqual(len(leaks_hand), 1, leaks_hand)
+        self.assertIn("split_halves theme 'red_r' (twin 'red') on x >= 0 half", leaks_hand[0])
 
 
 class TestCheckLiquids(unittest.TestCase):

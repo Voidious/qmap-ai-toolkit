@@ -1184,17 +1184,16 @@ _RED_THEME_RE = re.compile(
 )
 
 
-def _classify_team_theme(th, all_themes_lower):
+def _classify_team_theme(th, all_themes_lower, split_twins=()):
     """Return 'blue', 'red', or None for a theme name, avoiding neutral words like 'redoubt' or 'wall_b'.
 
-    Themes that have a `split_halves()` twin (`<th_lower>_r` or `<th_lower>` for a `*_r` name)
-    return None: `split_halves()` already splits them across `x = 0` so the uncopied half is not
-    a cross-team leak (e.g. `'red'` on `x >= 0` with `'red_r'` on `x < 0`). Explicit `TEAM_PAIR`
-    entries are still checked separately.
+    Themes listed in `split_twins` (exact `split_halves()` `<theme>`/`<theme>_r` pairs) return None
+    here because their half placement (`<theme>` on `x >= 0`, `<theme>_r` on `x < 0`) is validated
+    directly by `check_team_symmetry()`.
     """
-    tl = th.lower()
-    if (tl + '_r') in all_themes_lower or (tl.endswith('_r') and tl[:-2] in all_themes_lower):
+    if th in split_twins:
         return None
+    tl = th.lower()
     if _BLUE_THEME_RE.match(tl) or tl.endswith('_blue'):
         return 'blue'
     if _RED_THEME_RE.match(tl) or tl.endswith('_red'):
@@ -1213,9 +1212,10 @@ def check_team_symmetry(d):
     `d['room_themes']` (catching `arch_door()` / `carve(..., door=True)` / `tele_recess()` leaks):
     1. Any theme paired in `d['team_pair']` (`TEAM_PAIR`) that leaks onto the opposite half or
        appears alongside its pair on the same half.
-    2. Any `blue*` theme on the Red half or `red*` theme on the Blue half (avoiding neutral
-       suffixes like `wall_b`, words like `redoubt`, and `split_halves()` `<theme>`/`<theme>_r`
-       twins).
+    2. Any `split_halves()` `<theme>`/`<theme>_r` twin pair where `<theme>` appears on `x < 0`
+       or `<theme>_r` appears on `x >= 0` (e.g. geometry carved after `split_halves()`).
+    3. Any unpaired `blue*` theme on the Red half or `red*` theme on the Blue half (avoiding
+       neutral suffixes like `wall_b` or words like `redoubt`).
     """
     sym = d.get('sym')
     team_pair = d.get('team_pair') or {}
@@ -1326,10 +1326,34 @@ def check_team_symmetry(d):
                 f"({describe(a, same)}; {describe(b, same)})"
             )
 
-    # 2. blue* / red* convention checks
     all_themes = sorted({th for th, _side in occ})
+    all_themes_set = set(all_themes)
+    split_twins = set()
+
+    # 2. split_halves() twin checks: split_halves() keeps `th` on x >= 0 and renames x < 0
+    #    cells to `th + '_r'`, so the opposite half means a carve/doorway after split_halves()
+    #    or a misplaced hand-authored *_r theme.
+    for th in all_themes:
+        twin = th + '_r'
+        if twin not in all_themes_set:
+            continue
+        split_twins.update((th, twin))
+        if tuple(sorted((th, twin))) in seen_pairs:
+            continue
+        if count(th, 'neg') > 0 and (th, 'neg') not in reported:
+            reported.add((th, 'neg'))
+            findings.append(
+                f"split_halves theme '{th}' (twin '{twin}') on x < 0 half at {describe(th, 'neg')}"
+            )
+        if count(twin, 'pos') > 0 and (twin, 'pos') not in reported:
+            reported.add((twin, 'pos'))
+            findings.append(
+                f"split_halves theme '{twin}' (twin '{th}') on x >= 0 half at {describe(twin, 'pos')}"
+            )
+
+    # 3. blue* / red* convention checks
     all_themes_lower = {th.lower() for th in all_themes}
-    colors = {th: _classify_team_theme(th, all_themes_lower) for th in all_themes}
+    colors = {th: _classify_team_theme(th, all_themes_lower, split_twins) for th in all_themes}
     blue_themes = [th for th, col in colors.items() if col == 'blue']
     red_themes = [th for th, col in colors.items() if col == 'red']
 
