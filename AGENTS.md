@@ -278,7 +278,7 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 - `tests/test_mechanics.py` -- symmetric aligned gate/recess fixtures (including sealed arch
   corners & full-depth inner bevel spandrels), `tele_recess` enclosure & `tele_gate` backing-wall
   (incl. arch crown) checks, `jumppad()` u/s scaling & destination auto-solver,
-  runtime plat/door/button entities and target wiring, teleporter exit runway/ledge-drop & source
+  runtime plat/door/button entities (including mover `side_tex` & Valve 220 `fit`) and target wiring, teleporter exit runway/ledge-drop & source
   clearance diagnostics, and explicit runtime collision inventory.
 - `tests/test_rj_plat.py` -- `numba`-gated synthetic BSP29 tests for `func_plat` lift-climb edges
   (explicit `height`, implicit `size_z - 8`, `speed` cost scaling, blocked-shaft rejection),
@@ -290,13 +290,13 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   `rotunda`, `cylinder` continuous Valve 220 UV wrap, `diag_ramp` with `apron=` & `tex=`), v4.1
   collision policy, grouped prism separation, `diag_ramp` head/foot continuity & bridge apron
   U-phase, gable/sloped wall course alignment, opt-in wall-grammar presets (`banded`, `ashlar`,
-  `ribbed`, `courtyard`, `fortress`), `ZONE_FLOOR` first-carve trap warnings & `carve(..., primary=True)`, `FLOOR_MINLIGHT` skin coverage on floor cells under `'diag'`
+  `ribbed`, `courtyard`, `fortress`), `point_light()` / per-light `_color` overrides, stacked `stairs(..., base=None)` warnings, `ZONE_FLOOR` first-carve trap warnings & `carve(..., primary=True)`, `FLOOR_MINLIGHT` skin coverage on floor cells under `'diag'`
   stand-ins (prisms, `cylinder`, `chamfer`, floor-reaching `buttress`), off-grid floor/ceiling
   inlays (brush splitting, sky exclusion, whole own-corner preservation), blockout liquid
   texture prefixes (`*water_bk`/`*lava_bk`), and full `template/`
   demo validation across `SYM='none'|'rotate'|'mirror'`.
 - `tests/test_texcheck.py` -- texture transforms, course/seam/portal phase (including anti-parallel
-  back-to-back face exclusion), WAD/source parsing, `makewad.py` Pillow 14 deprecation silence,
+  back-to-back face exclusion), `func_plat` & opt-in `--panel-texture` fractional panel tiling (`panel-tile-fraction`), WAD/source parsing, `makewad.py` Pillow 14 deprecation silence,
   sky overlap, vertical sky drop-curtains, dark compiled floors/player clearance, CLI contracts, and template anchor consistency.
 - `tests/test_render.py` -- synthetic BSP29/.lit and BSP38 (`IBSP:38`/`QBSP:38`) RGB lightmap & PNG texture parsing, decoded luxel colour assertions, up to 4 light styles, `SURF_SKY`/`SURF_NODRAW`/`SURF_WARP` handling, ezQuake and `--preset q2pro` response, liquid UVs, fullbrights, Q1/Q2 camera solidity/near-plane checks, lightmap contrast / floor-shadow diagnostics & `render_refs.json` classic-envelope parity, and Q1/Q2 before/after sheets.
 - `tests/test_checks.py` -- `check.py` (prism separation, item-vs-prism footprint clearance,
