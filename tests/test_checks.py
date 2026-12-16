@@ -3038,13 +3038,13 @@ class TestTeamSymmetry(unittest.TestCase):
         self.assertEqual(len(leaks_c), 1, leaks_c)
         self.assertIn('corridor_b', leaks_c[0])
 
-        # 4. Unpaired blue*/red* leak (author forgot carve_pair completely, leaving 'red' on Blue half)
+        # 4. Unpaired blue*/red* leak (author forgot carve_pair completely, leaving 'red_keep' on both halves)
         d_unpaired = self._base_grid('rotate')
-        self._paint_theme(d_unpaired, (64, -64, 224, 64), 'red')
-        self._paint_theme(d_unpaired, (-224, -64, -64, 64), 'red_r')
+        self._paint_theme(d_unpaired, (64, -64, 224, 64), 'red_keep')
+        self._paint_theme(d_unpaired, (-224, -64, -64, 64), 'red_keep')
         leaks_u = check.check_team_symmetry(d_unpaired)
         self.assertEqual(len(leaks_u), 1, leaks_u)
-        self.assertIn("red theme 'red' on blue half", leaks_u[0])
+        self.assertIn("red theme 'red_keep' on blue half", leaks_u[0])
 
     def test_neutral_variant_names_reversed_halves_and_asymmetric_maps_avoid_false_positives(self):
         # 1. Neutral variant names like 'wall_b', 'redoubt', 'mid_b' across both halves -> zero findings
@@ -3068,6 +3068,20 @@ class TestTeamSymmetry(unittest.TestCase):
         d_asym = self._base_grid('none')
         self._paint_theme(d_asym, (-224, -64, 224, 64), 'blue_flag')
         self.assertEqual(check.check_team_symmetry(d_asym), [])
+
+        # 4. split_halves() twin convention ('red' on x >= 0, 'red_r' on x < 0, e.g. ctf_knot) -> clean
+        d_split = self._base_grid('rotate')
+        self._paint_theme(d_split, (64, -64, 224, 64), 'red')
+        self._paint_theme(d_split, (-224, -64, -64, 64), 'red_r')
+        self.assertEqual(check.check_team_symmetry(d_split), [])
+        # Explicit team_pair still catches a real leak even when a *_r twin name exists
+        d_split['team_pair'] = {'red': 'red_r', 'red_r': 'red'}
+        d_split['room_themes'] = [
+            {'rect': [-96, -32, -64, 32], 'z0': 0, 'z1': 160, 'th': 'red', 'door': True, 'cells': 8},
+        ]
+        leaks_sp = check.check_team_symmetry(d_split)
+        self.assertEqual(len(leaks_sp), 1, leaks_sp)
+        self.assertIn("theme 'red' (paired with 'red_r') leaked onto x < 0 half", leaks_sp[0])
 
 
 class TestCheckLiquids(unittest.TestCase):

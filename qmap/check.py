@@ -1185,8 +1185,16 @@ _RED_THEME_RE = re.compile(
 
 
 def _classify_team_theme(th, all_themes_lower):
-    """Return 'blue', 'red', or None for a theme name, avoiding neutral words like 'redoubt' or 'wall_b'."""
+    """Return 'blue', 'red', or None for a theme name, avoiding neutral words like 'redoubt' or 'wall_b'.
+
+    Themes that have a `split_halves()` twin (`<th_lower>_r` or `<th_lower>` for a `*_r` name)
+    return None: `split_halves()` already splits them across `x = 0` so the uncopied half is not
+    a cross-team leak (e.g. `'red'` on `x >= 0` with `'red_r'` on `x < 0`). Explicit `TEAM_PAIR`
+    entries are still checked separately.
+    """
     tl = th.lower()
+    if (tl + '_r') in all_themes_lower or (tl.endswith('_r') and tl[:-2] in all_themes_lower):
+        return None
     if _BLUE_THEME_RE.match(tl) or tl.endswith('_blue'):
         return 'blue'
     if _RED_THEME_RE.match(tl) or tl.endswith('_red'):
@@ -1206,7 +1214,8 @@ def check_team_symmetry(d):
     1. Any theme paired in `d['team_pair']` (`TEAM_PAIR`) that leaks onto the opposite half or
        appears alongside its pair on the same half.
     2. Any `blue*` theme on the Red half or `red*` theme on the Blue half (avoiding neutral
-       suffixes like `wall_b` or words like `redoubt`).
+       suffixes like `wall_b`, words like `redoubt`, and `split_halves()` `<theme>`/`<theme>_r`
+       twins).
     """
     sym = d.get('sym')
     team_pair = d.get('team_pair') or {}
