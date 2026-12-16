@@ -108,13 +108,17 @@ and GUIDE Gotcha 25. Width and phase refer to the static unwarped projection.
 
 ### Panel and platform tiling
 
-`panel-tile-fraction` audits `func_plat` top faces by default (and any horizontal floor/ceiling
-inlays whose texture name matches repeatable `--panel-texture GLOB`) for fractional tiling where
-the connected coplanar UV span `(u_span, v_span)` is not an integer multiple of the texture's
-`(width, height)` period — catching bordered lift decks or medallions sliced mid-tile (e.g. a
-`128×96` lift using a `64×64` bordered deck at `2.0 × 1.5`). Plain worldspawn floors are not
-flagged unless selected via `--panel-texture`. Fix by sizing the platform to a tile multiple,
-passing `fit=True` (with `tex_px`) on `plat()`, or ignoring intentionally seamless decks via
+`panel-tile-fraction` is an advisory style lint (not a classic-calibrated pass/fail check —
+classic/id maps such as `e1m1`/`e1m3`/`e2m2` frequently slice `func_plat` tops or use
+multi-brush trim tops). It audits `func_plat` top faces by default (and any horizontal
+floor/ceiling inlays whose texture name matches repeatable `--panel-texture GLOB`) for fractional
+tiling where the connected coplanar UV span `(u_span, v_span)` is not an integer multiple of the
+texture's `(width, height)` period — catching bordered lift decks or medallions sliced mid-tile
+(e.g. a `128×96` lift using a `64×64` bordered deck at `2.0 × 1.5`). Only the UV span is checked,
+not the starting UV phase (template `plat()` and `inlay()` anchor locally at `(0, 0)`, and texture
+pixels are not inspected for borders). Plain worldspawn floors are not flagged unless selected via
+`--panel-texture`. Fix by sizing the platform to a tile multiple, passing `fit=True` (with
+`tex_px`) on `plat()`, or ignoring intentionally seamless decks via
 `--ignore panel-tile-fraction`.
 
 Sky overlap uses source polygons when available, so a decal that caused qbsp
