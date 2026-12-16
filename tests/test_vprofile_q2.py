@@ -112,6 +112,7 @@ class TestVprofileQ2(unittest.TestCase):
                     out = buf.getvalue()
                     self.assertIn('32x32x56 player', out)
                     self.assertIn('every spawn reaches every other; no traps; no narrow passages', out)
+                    self.assertNotIn('no deceptive vertical openings', out)
 
     def test_q2_player_box_step_height_and_minimum_standing_height(self):
         # Room x in [0, 320], y in [0, 192], z in [0, 128]:

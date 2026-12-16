@@ -2569,16 +2569,16 @@ class TestVprofileDiagRamps(unittest.TestCase):
                 (-fx, -fy, 0.0, -fx * ax1 - fy * ay1),
             ]
             apron_bbox = (min(p_a[0], p_b[0]), cy_a, z1 - thick, cx_a, max(p_a[1], p_b[1]), z1)
-            # Lower deck at z=160 (40u above z=120 floor -> jumpable back from any side, zero traps)
-            # and elevated upper deck slabs at z=[176, 192] (no lower walls -> zero narrow pinches).
-            boxes = [(-512.0, 64.0, 120.0, -64.0, 512.0, 160.0)]
+            # Lower deck at z=160 (16u above z=144 floor -> walkable back from any side, zero traps,
+            # and <=32u under the ramp/deck soffits so no deceptive 38..56u sub-hull gap is created).
+            boxes = [(-512.0, 64.0, 144.0, -64.0, 512.0, 160.0)]
             if deck_x is not None:
                 boxes.append((deck_x, -512.0, 176.0, 512.0, -192.0, 192.0))
             if deck_y is not None:
                 boxes.append((192.0, -512.0, 176.0, 512.0, deck_y, 192.0))
             _write_boxes_room_bsp(
                 path,
-                bounds=(-512, -512, 120, 512, 512, 320),
+                bounds=(-512, -512, 144, 512, 512, 320),
                 solid_boxes=boxes,
                 solid_hulls=[
                     _convex_poly_hulls(ramp_faces, ramp_bbox),
@@ -3124,6 +3124,101 @@ class TestTeamSymmetry(unittest.TestCase):
         self.assertIn("split_halves theme 'red_r' (twin 'red') on x >= 0 half", leaks_hand[0])
 
 
+class TestVerticalOpenings(unittest.TestCase):
+    def test_tdm_canal_water_overhang_pinch_and_raised_soffit_fix(self):
+        # Repro of tdm_canal_b1: East GL (-48) <-> Canal water (-128 bed, -64 surface) under +8
+        # Mid Weir soffit (160u wide, 56u clearance over -48 lip), plus open north bypass so
+        # connectivity and traps are completely clean.
+        def _build(soffit_z, inset_16=False):
+            g = MiniGrid(-256, 256, -128, 256, bot=-160, top=192)
+            # East GL floor at -48
+            g.carve((0, -80, 192, 80), -48, 128)
+            # Canal water basin: bed -128, water -128..-64, low soffit at soffit_z
+            if inset_16:
+                g.carve((-16, -80, 0, 80), -128, 128)
+                g.carve((-192, -80, -16, 80), -128, soffit_z)
+            else:
+                g.carve((-192, -80, 0, 80), -128, soffit_z)
+            g.liquid((-192, -80, 0, 80), -128, -64, '*water_bk')
+            # Open north bypass connecting East GL (-48) to Canal west dry dock (-48) + swim-out well
+            g.carve((-192, 80, -96, 144), -128, 128)
+            g.liquid((-192, 80, -96, 144), -128, -64, '*water_bk')
+            g.carve((-192, 144, 192, 208), -48, 128)
+            g.carve((96, 80, 192, 144), -48, 128)
+            g.spawn(128, 0, -48, 's_east')
+            g.spawn(-144, 176, -48, 's_west')
+            return g.to_dict()
+
+        buf_bad = io.StringIO()
+        with contextlib.redirect_stdout(buf_bad):
+            res_bad = check.check_map(_build(8), quiet=False)
+        self.assertEqual(res_bad['problems'], [], res_bad['problems'])
+        self.assertEqual(res_bad['traps'], [], res_bad['traps'])
+        vos = res_bad['vertical_openings']
+        self.assertEqual(len(vos), 1, vos)
+        self.assertEqual(vos[0]['kind'], 'overhang')
+        self.assertEqual(vos[0]['clearance'], 56)
+        self.assertEqual(vos[0]['span'], 160)
+        self.assertEqual((vos[0]['x0'], vos[0]['z0'], vos[0]['z1']), (0, -48, 8))
+        out_bad = buf_bad.getvalue()
+        self.assertIn('DECEPTIVE VERTICAL OPENINGS:', out_bad)
+        self.assertIn('raise headroom to >=64u or lower lintel/sill to <=36u', out_bad)
+
+        # 16u-inset overhang still pinches the 32u player hull
+        res_inset = check.check_map(_build(8, inset_16=True), quiet=True)
+        self.assertEqual(len(res_inset['vertical_openings']), 1, res_inset['vertical_openings'])
+        self.assertEqual(res_inset['vertical_openings'][0]['clearance'], 56)
+
+        # Raising Mid Weir soffit to +24 (72u over -48) clears the deceptive opening
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok):
+            res_ok = check.check_map(_build(24), quiet=False)
+        self.assertEqual(res_ok['vertical_openings'], [], res_ok['vertical_openings'])
+        self.assertIn('vertical openings (38..56u): none', buf_ok.getvalue())
+
+    def test_lintel_openings_and_non_deceptive_exemptions(self):
+        def _two_rooms_with_opening(open_y0, open_y1, z0, z1, *, lava_under=False):
+            g = MiniGrid(-256, 256, -128, 256, bot=-160, top=256)
+            g.carve((-192, -80, -32, 80), 0, 192)
+            g.carve((32, -80, 192, 80), 0, 192)
+            # Open north bypass so both rooms are mutually reachable
+            g.carve((-192, 128, 192, 208), 0, 192)
+            g.carve((-192, 80, -96, 128), 0, 192)
+            g.carve((96, 80, 192, 128), 0, 192)
+            # Candidate vertical opening through the central 64u wall [-32, 32]
+            g.carve((-32, open_y0, 32, open_y1), z0, z1)
+            if lava_under:
+                g.liquid((-32, open_y0, 32, open_y1), z0, z0 + 16, '*lava_bk')
+            g.spawn(-128, 0, 0, 's1')
+            g.spawn(128, 0, 0, 's2')
+            return g.to_dict()
+
+        # 1. 96u-wide, 48u-tall doorway lintel -> flagged
+        res_48 = check.check_map(_two_rooms_with_opening(-48, 48, 0, 48), quiet=True)
+        self.assertEqual(len(res_48['vertical_openings']), 1, res_48['vertical_openings'])
+        self.assertEqual(res_48['vertical_openings'][0]['kind'], 'lintel')
+        self.assertEqual(res_48['vertical_openings'][0]['clearance'], 48)
+        self.assertEqual(res_48['vertical_openings'][0]['span'], 96)
+
+        # 2. 32u sight/grenade window -> exempt
+        self.assertEqual(check.check_map(_two_rooms_with_opening(-48, 48, 0, 32), quiet=True)['vertical_openings'], [])
+        # 3. 64u passable opening -> exempt
+        self.assertEqual(check.check_map(_two_rooms_with_opening(-48, 48, 0, 64), quiet=True)['vertical_openings'], [])
+        # 4. Narrow 32u arrow slit (< 48u span) -> exempt
+        self.assertEqual(check.check_map(_two_rooms_with_opening(-16, 16, 0, 48), quiet=True)['vertical_openings'], [])
+        # 5. High clerestory window (z=96..144 above z=0 floor, > jump height) -> exempt
+        self.assertEqual(check.check_map(_two_rooms_with_opening(-48, 48, 96, 144), quiet=True)['vertical_openings'], [])
+        # 6. Lava-bottomed opening -> exempt
+        self.assertEqual(
+            check.check_map(_two_rooms_with_opening(-48, 48, 0, 48, lava_under=True), quiet=True)['vertical_openings'],
+            [],
+        )
+        # 7. Quake 2 (28u crouch box) skips Q1 sub-hull vertical-opening warnings
+        d_q2 = _two_rooms_with_opening(-48, 48, 0, 48)
+        d_q2['game'] = 'q2'
+        self.assertEqual(check.check_map(d_q2, game='q2', quiet=True)['vertical_openings'], [])
+
+
 class TestCheckLiquids(unittest.TestCase):
     def test_liquid_kind_matches_collide_cmp_and_check_exec_is_standalone(self):
         import collide_cmp
@@ -3547,6 +3642,419 @@ class TestVprofileWaterSwim(unittest.TestCase):
             self.assertGreater(g['swim_edges'], 0)
             self.assertEqual(res['swim_edges'], g['swim_edges'])
             self.assertTrue(res['walk']['connected'])
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
+class TestVprofileVerticalOpenings(unittest.TestCase):
+    def test_vprofile_flags_tdm_canal_overhang_and_clears_when_raised(self):
+        # Room x in [-256, 256], y in [-96, 256], z in [-128, 192]:
+        # - South half y in [-96, 64] (160u wide): East GL floor at z=-48 (x>=0), Canal water at
+        #   z=-128..-64 (x<0) under a Mid Weir soffit at z=soffit_z (x in [-128, 0]).
+        # - North half y in [64, 256]: open dry bypass at z=-48 (x in [-256, 256]) separated from
+        #   the south opening by a short pillar/wall only where needed so spawns connect freely.
+        def _build_bsp(path, soffit_z):
+            solid_boxes = [
+                # East GL floor slab (x in [0, 256], y in [-96, 256], z in [-128, -48])
+                (0, -96, -128, 256, 256, -48),
+                # West north bypass deck (x in [-256, 0], y in [128, 256], z in [-128, -48])
+                (-256, 128, -128, 0, 256, -48),
+                # Mid Weir soffit over Canal water (x in [-128, 0], y in [-96, 64], z in [soffit_z, 192])
+                (-128, -96, soffit_z, 0, 64, 192),
+            ]
+            liquid_boxes = [
+                # Canal water (x in [-256, 0], y in [-96, 128], z in [-128, -64])
+                ((-256, -96, -128, 0, 128, -64), -3),
+            ]
+            spawns = [(128, 0, -24), (-160, 192, -24)]
+            _write_boxes_room_bsp(
+                path,
+                bounds=(-256, -96, -128, 256, 256, 192),
+                solid_boxes=solid_boxes,
+                liquid_boxes=liquid_boxes,
+                spawns=spawns,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            bsp_bad = pathlib.Path(td) / 'canal_b1.bsp'
+            _build_bsp(bsp_bad, soffit_z=8)
+            res_bad = vprofile.profile(str(bsp_bad), check_only=True, map_json=False)
+            chk_bad = res_bad['_check']
+            self.assertEqual(chk_bad['spawn_pairs_cut'], [], chk_bad['spawn_pairs_cut'])
+            self.assertEqual(chk_bad['trapped'], [], chk_bad['trapped'])
+            vos = chk_bad['vertical_openings']
+            self.assertEqual(len(vos), 1, vos)
+            self.assertEqual(vos[0]['kind'], 'overhang')
+            self.assertAlmostEqual(vos[0]['clearance'], 56.0, delta=0.5)
+            self.assertEqual(vos[0]['span'], 160)
+            self.assertEqual(vos[0]['x0'], 0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                vprofile.check_report(res_bad)
+            rep = buf.getvalue()
+            self.assertIn('VERTICAL OPENING', rep)
+            self.assertIn('raise headroom to >=64u or lower lintel/sill to <=36u', rep)
+            self.assertNotIn('every spawn reaches every other', rep)
+
+            bsp_ok = pathlib.Path(td) / 'canal_b2.bsp'
+            _build_bsp(bsp_ok, soffit_z=24)
+            res_ok = vprofile.profile(str(bsp_ok), check_only=True, map_json=False)
+            self.assertEqual(res_ok['_check']['vertical_openings'], [], res_ok['_check']['vertical_openings'])
+            buf_ok = io.StringIO()
+            with contextlib.redirect_stdout(buf_ok):
+                vprofile.check_report(res_ok)
+            self.assertIn('no deceptive vertical openings', buf_ok.getvalue())
+
+    def test_vprofile_flags_lintel_sloped_ceiling_and_exempts_windows_slits_lava(self):
+        # Two rooms x in [-256, -32] and [32, 256] (y in [-128, 256], z in [0, 192]) separated by a
+        # 64u central wall x in [-32, 32] on y in [-128, 96], with an open north bypass y in [96, 256].
+        def _build_opening(path, open_y0, open_y1, z0, z1, *, sloped_ceil=False):
+            solid_boxes = [
+                # Wall south of opening
+                (-32, -128, 0, 32, open_y0, 192),
+                # Wall north of opening up to bypass
+                (-32, open_y1, 0, 32, 96, 192),
+            ]
+            if z0 > 0:
+                solid_boxes.append((-32, open_y0, 0, 32, open_y1, z0))
+            solid_hulls = []
+            if sloped_ceil:
+                # Sloped wedge across x in [-32, 32] dropping from z=z1+32 at x=-32 to z=z1 at x=+32:
+                # inside iff z >= z1 + (32 - x) / 2  <=>  -x - 2*z <= -(2*z1 + 32)
+                h0_wedge = [
+                    (-1.0, 0.0, 0.0, 32.0),         # x >= -32
+                    (1.0, 0.0, 0.0, 32.0),          # x <= 32
+                    (0.0, -1.0, 0.0, float(-open_y0)),  # y >= open_y0
+                    (0.0, 1.0, 0.0, float(open_y1)),    # y <= open_y1
+                    (0.0, 0.0, 1.0, 192.0),         # z <= 192
+                    (-1.0, 0.0, -2.0, -(2.0 * float(z1) + 32.0)),
+                ]
+                solid_hulls.append(_convex_poly_hulls(h0_wedge, (-32.0, float(open_y0), float(z1), 32.0, float(open_y1), 192.0)))
+            else:
+                solid_boxes.append((-32, open_y0, z1, 32, open_y1, 192))
+            _write_boxes_room_bsp(
+                path,
+                bounds=(-256, -128, 0, 256, 256, 192),
+                solid_boxes=solid_boxes,
+                solid_hulls=solid_hulls,
+                spawns=[(-144, 0, 24), (144, 0, 24)],
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. 64u-wide, 48u-tall doorway flanked by solid jambs -> flagged (tests jamb fallback!)
+            p_48 = pathlib.Path(td) / 'lintel_48.bsp'
+            _build_opening(p_48, -32, 32, 0, 48)
+            vos_48 = vprofile.profile(str(p_48), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_48), 1, vos_48)
+            self.assertEqual(vos_48[0]['kind'], 'lintel')
+            self.assertAlmostEqual(vos_48[0]['clearance'], 48.0, delta=0.5)
+            self.assertEqual(vos_48[0]['span'], 64)
+
+            # 2. 32u sight/grenade window -> clean
+            p_32 = pathlib.Path(td) / 'window_32.bsp'
+            _build_opening(p_32, -32, 32, 0, 32)
+            self.assertEqual(vprofile.profile(str(p_32), check_only=True, map_json=False)['_check']['vertical_openings'], [])
+
+            # 3. Narrow 32u arrow slit -> clean
+            p_slit = pathlib.Path(td) / 'slit_32w.bsp'
+            _build_opening(p_slit, -16, 16, 0, 48)
+            self.assertEqual(vprofile.profile(str(p_slit), check_only=True, map_json=False)['_check']['vertical_openings'], [])
+
+            # 4. High clerestory window (z=96..144 above z=0) -> clean
+            p_high = pathlib.Path(td) / 'high_win.bsp'
+            _build_opening(p_high, -48, 48, 96, 144)
+            self.assertEqual(vprofile.profile(str(p_high), check_only=True, map_json=False)['_check']['vertical_openings'], [])
+
+            # 5. Sloped ceiling dropping to 48u across 96u doorway -> flagged; raised to 64u -> clean
+            p_slope_bad = pathlib.Path(td) / 'slope_48.bsp'
+            _build_opening(p_slope_bad, -48, 48, 0, 48, sloped_ceil=True)
+            vos_sl = vprofile.profile(str(p_slope_bad), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_sl), 1, vos_sl)
+            self.assertEqual(vos_sl[0]['kind'], 'lintel')
+            self.assertLessEqual(vos_sl[0]['clearance'], 56.5)
+            self.assertGreaterEqual(vos_sl[0]['span'], 64)
+
+            p_slope_ok = pathlib.Path(td) / 'slope_64.bsp'
+            _build_opening(p_slope_ok, -48, 48, 0, 64, sloped_ceil=True)
+            self.assertEqual(vprofile.profile(str(p_slope_ok), check_only=True, map_json=False)['_check']['vertical_openings'], [])
+
+            # 6. 48u air gap over lava (-5) under a bridge (d1m3 repro) -> clean
+            p_lava = pathlib.Path(td) / 'lava_bridge.bsp'
+            _write_boxes_room_bsp(
+                p_lava,
+                bounds=(-256, -128, -128, 256, 128, 192),
+                solid_boxes=[
+                    (-256, -128, -128, -128, 128, 0),
+                    (128, -128, -128, 256, 128, 0),
+                    (-128, -128, -16, 128, 128, 0),
+                ],
+                liquid_boxes=[((-128, -128, -128, 128, 128, -64), -5)],
+                spawns=[(-192, 0, 24), (192, 0, 24)],
+            )
+            self.assertEqual(vprofile.profile(str(p_lava), check_only=True, map_json=False)['_check']['vertical_openings'], [])
+
+    def test_vprofile_flags_offgrid_and_thin_partition_openings(self):
+        # Thin and grid-line-straddling partitions (e.g. 16u wall at x[-8, 8], 8u wall at x[-4, 4]
+        # or x[0, 8], 4u wall at x[-2, 2], and Y-aligned y[-4, 4]) do not cover 16u cell centers;
+        # sub-cell hull-0 sampling must still flag 48u openings while keeping 64u openings clean.
+        bounds = (-256, -256, 0, 256, 256, 256)
+        with tempfile.TemporaryDirectory() as td:
+            for axis, w0, w1 in (('x', -8, 8), ('x', -4, 4), ('x', -2, 2), ('x', 0, 8), ('y', -4, 4)):
+                for z_top, expect in ((48, 1), (64, 0)):
+                    with self.subTest(axis=axis, wall=(w0, w1), z_top=z_top):
+                        if axis == 'x':
+                            boxes = [
+                                (w0, -256, 0, w1, -48, 256),
+                                (w0, 48, 0, w1, 160, 256),
+                                (w0, -48, z_top, w1, 48, 256),
+                            ]
+                            spawns = [(-128, 0, 24), (128, 0, 24)]
+                        else:
+                            boxes = [
+                                (-256, w0, 0, -48, w1, 256),
+                                (48, w0, 0, 160, w1, 256),
+                                (-48, w0, z_top, 48, w1, 256),
+                            ]
+                            spawns = [(0, -128, 24), (0, 128, 24)]
+                        p = pathlib.Path(td) / f'thin_{axis}_{w0}_{w1}_{z_top}.bsp'
+                        _write_boxes_room_bsp(p, bounds=bounds, solid_boxes=boxes, spawns=spawns)
+                        chk = vprofile.profile(str(p), check_only=True, map_json=False)['_check']
+                        self.assertEqual(chk['spawn_pairs_cut'], [], chk['spawn_pairs_cut'])
+                        vos = chk['vertical_openings']
+                        self.assertEqual(len(vos), expect, vos)
+                        if expect:
+                            self.assertEqual(vos[0]['kind'], 'lintel')
+                            self.assertAlmostEqual(vos[0]['clearance'], 48.0, delta=0.5)
+                            self.assertEqual(vos[0]['span'], 96)
+
+    def test_vprofile_exempts_freestanding_ramp_taper_but_flags_flat_slab_and_walled_slope(self):
+        bounds = (-256, -256, 0, 256, 256, 256)
+        spawns = [(-128, -160, 24), (128, 160, 24)]
+        # Shallow freestanding ramp (slope 0.25, underside rising z = 0.25*x + 56 from 8u to 104u)
+        ramp_faces = [
+            (-0.25, 0.0, 1.0, 72.0),
+            (0.25, 0.0, -1.0, -56.0),
+            (-1.0, 0.0, 0.0, 192.0),
+            (1.0, 0.0, 0.0, 192.0),
+            (0.0, -1.0, 0.0, 48.0),
+            (0.0, 1.0, 0.0, 48.0),
+        ]
+        ramp_hull = _convex_poly_hulls(ramp_faces, (-192.0, -48.0, 8.0, 192.0, 48.0, 120.0))
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Freestanding shallow ramp: its 38..56u taper opens smoothly into >56u -> exempt
+            p_ramp = pathlib.Path(td) / 'shallow_ramp.bsp'
+            _write_boxes_room_bsp(p_ramp, bounds=bounds, solid_hulls=[ramp_hull], spawns=spawns)
+            self.assertEqual(
+                vprofile.profile(str(p_ramp), check_only=True, map_json=False)['_check']['vertical_openings'],
+                [],
+            )
+
+            # 2. Same ramp capped by a solid wall at x >= 0 (never opens past 56u) -> still flagged
+            p_walled = pathlib.Path(td) / 'walled_ramp.bsp'
+            _write_boxes_room_bsp(
+                p_walled,
+                bounds=bounds,
+                solid_boxes=[(0, -48, 0, 192, 48, 256)],
+                solid_hulls=[ramp_hull],
+                spawns=spawns,
+            )
+            vos_w = vprofile.profile(str(p_walled), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_w), 1, vos_w)
+            self.assertEqual(vos_w[0]['kind'], 'lintel')
+            self.assertLessEqual(vos_w[0]['clearance'], 56.5)
+
+            # 3. Flat floating 48u slab over open floor -> still flagged; 64u slab -> clean
+            p_s48 = pathlib.Path(td) / 'slab48.bsp'
+            _write_boxes_room_bsp(p_s48, bounds=bounds, solid_boxes=[(-48, -64, 48, 48, 64, 64)], spawns=spawns)
+            vos_s48 = vprofile.profile(str(p_s48), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_s48), 1, vos_s48)
+            self.assertAlmostEqual(vos_s48[0]['clearance'], 48.0, delta=0.5)
+
+            p_s64 = pathlib.Path(td) / 'slab64.bsp'
+            _write_boxes_room_bsp(p_s64, bounds=bounds, solid_boxes=[(-48, -64, 64, 48, 64, 80)], spawns=spawns)
+            self.assertEqual(
+                vprofile.profile(str(p_s64), check_only=True, map_json=False)['_check']['vertical_openings'],
+                [],
+            )
+
+    def test_vprofile_trims_sloped_taper_tail_without_hiding_adjacent_flat_soffit(self):
+        # A 192u doorway with a 128u flat 48u soffit followed by a gentle 0.25 sloped tail (48 -> 64)
+        # must only trim the sloped tail and still flag the 128u flat soffit, while a full continuous
+        # slope (40 -> 88) and a freestanding stepped staircase underside (24 -> 40 -> 56 -> 72) remain exempt.
+        bounds = (-256, -256, 0, 256, 256, 256)
+        spawns = [(-128, 0, 24), (160, 0, 24)]
+        jambs = [(0, -256, 0, 32, -96, 256), (0, 96, 0, 32, 160, 256)]
+
+        def slope_lintel(y0, y1, z0, k):
+            faces = [
+                (0.0, k, -1.0, k * y0 - z0),
+                (0.0, 0.0, 1.0, 256.0),
+                (-1.0, 0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0, 32.0),
+                (0.0, -1.0, 0.0, -y0),
+                (0.0, 1.0, 0.0, y1),
+            ]
+            return _convex_poly_hulls(faces, (0.0, y0, z0, 32.0, y1, 256.0))
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Flat 128u @ 48u + gentle 0.25 slope tail (48 -> 64): trim tail, flag 128u flat part
+            p_flat_tail = pathlib.Path(td) / 'flat128_slope025.bsp'
+            _write_boxes_room_bsp(
+                p_flat_tail,
+                bounds=bounds,
+                solid_boxes=jambs + [(0, -96, 48, 32, 32, 256)],
+                solid_hulls=[slope_lintel(32.0, 96.0, 48.0, 0.25)],
+                spawns=spawns,
+            )
+            vos_b = vprofile.profile(str(p_flat_tail), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_b), 1, vos_b)
+            self.assertEqual(vos_b[0]['kind'], 'lintel')
+            self.assertAlmostEqual(vos_b[0]['clearance'], 48.0, delta=0.5)
+            self.assertEqual((vos_b[0]['y0'], vos_b[0]['y1'], vos_b[0]['span']), (-96, 32, 128))
+
+            # 2. Full continuous slope 40 -> 88 across the entire 192u opening -> exempt
+            p_full_slope = pathlib.Path(td) / 'full_slope_40_88.bsp'
+            _write_boxes_room_bsp(
+                p_full_slope,
+                bounds=bounds,
+                solid_boxes=jambs,
+                solid_hulls=[slope_lintel(-96.0, 96.0, 40.0, 0.25)],
+                spawns=spawns,
+            )
+            self.assertEqual(
+                vprofile.profile(str(p_full_slope), check_only=True, map_json=False)['_check']['vertical_openings'],
+                [],
+            )
+
+            # 3. Freestanding stepped staircase underside (32u treads rising 24 -> 40 -> 56 -> 72) -> exempt
+            stairs = [
+                (-32, -96, 24, 32, -64, 32),
+                (-32, -64, 40, 32, -32, 48),
+                (-32, -32, 56, 32, 0, 64),
+                (-32, 0, 72, 32, 32, 80),
+            ]
+            p_stairs = pathlib.Path(td) / 'floating_stairs.bsp'
+            _write_boxes_room_bsp(
+                p_stairs,
+                bounds=bounds,
+                solid_boxes=stairs,
+                spawns=[(-128, -128, 24), (128, 128, 24)],
+            )
+            self.assertEqual(
+                vprofile.profile(str(p_stairs), check_only=True, map_json=False)['_check']['vertical_openings'],
+                [],
+            )
+
+    def test_vprofile_flags_nearly_flat_tilted_soffits_and_shallow_risers(self):
+        # Taper trimming requires a real ramp/stair rise (~1:4 = 4u per 16u cell): nearly-flat
+        # tilted soffits (1:48, 1:16) and ultra-shallow 4u-riser/32u-tread steps must stay flagged,
+        # while 1:4 stairs (8u-riser/32u-tread) remain exempt and double-tapered flat soffits trim
+        # only their 1:4 shoulders.
+        bounds_wide = (-256, -512, 0, 256, 512, 256)
+        spawns = [(-128, 0, 24), (160, 0, 24)]
+        jambs_wide = [(0, -512, 0, 32, -320, 256), (0, 320, 0, 32, 416, 256)]
+        bounds_std = (-256, -256, 0, 256, 256, 256)
+        jambs_std = [(0, -256, 0, 32, -96, 256), (0, 96, 0, 32, 160, 256)]
+
+        def slope_lintel(y0, y1, z0, k):
+            faces = [
+                (0.0, k, -1.0, k * y0 - z0),
+                (0.0, 0.0, 1.0, 256.0),
+                (-1.0, 0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0, 32.0),
+                (0.0, -1.0, 0.0, -y0),
+                (0.0, 1.0, 0.0, y1),
+            ]
+            return _convex_poly_hulls(faces, (0.0, y0, min(z0, z0 + k * (y1 - y0)), 32.0, y1, 256.0))
+
+        def slope_lintel_down(y0, y1, z1, k):
+            faces = [
+                (0.0, -k, -1.0, -(z1 + k * y1)),
+                (0.0, 0.0, 1.0, 256.0),
+                (-1.0, 0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0, 32.0),
+                (0.0, -1.0, 0.0, -y0),
+                (0.0, 1.0, 0.0, y1),
+            ]
+            return _convex_poly_hulls(faces, (0.0, y0, z1, 32.0, y1, 256.0))
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Nearly-flat 1:48 soffit (48 -> 61.3 over 640u) -> flagged
+            p_h = pathlib.Path(td) / 'slope_1_48.bsp'
+            _write_boxes_room_bsp(
+                p_h,
+                bounds=bounds_wide,
+                solid_boxes=jambs_wide,
+                solid_hulls=[slope_lintel(-320.0, 320.0, 48.0, 1.0 / 48.0)],
+                spawns=spawns,
+            )
+            vos_h = vprofile.profile(str(p_h), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_h), 1, vos_h)
+            self.assertEqual(vos_h[0]['kind'], 'lintel')
+            self.assertGreaterEqual(vos_h[0]['span'], 384)
+            self.assertAlmostEqual(vos_h[0]['clearance'], 48.0, delta=0.5)
+
+            # 2. Shallow 1:16 soffit (40 -> 80 over 640u) -> flagged
+            p_g = pathlib.Path(td) / 'slope_1_16.bsp'
+            _write_boxes_room_bsp(
+                p_g,
+                bounds=bounds_wide,
+                solid_boxes=jambs_wide,
+                solid_hulls=[slope_lintel(-320.0, 320.0, 40.0, 1.0 / 16.0)],
+                spawns=spawns,
+            )
+            vos_g = vprofile.profile(str(p_g), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_g), 1, vos_g)
+            self.assertGreaterEqual(vos_g[0]['span'], 256)
+
+            # 3. Shallow 32u-tread 4u-riser steps (1:8 average: 44/48/52/56 -> 72) -> flagged
+            p_i = pathlib.Path(td) / 'treads_4u_risers.bsp'
+            _write_boxes_room_bsp(
+                p_i,
+                bounds=bounds_std,
+                solid_boxes=jambs_std + [
+                    (0, -96, 44, 32, -64, 256),
+                    (0, -64, 48, 32, -32, 256),
+                    (0, -32, 52, 32, 0, 256),
+                    (0, 0, 56, 32, 32, 256),
+                    (0, 32, 72, 32, 96, 256),
+                ],
+                spawns=spawns,
+            )
+            vos_i = vprofile.profile(str(p_i), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_i), 1, vos_i)
+            self.assertEqual(vos_i[0]['span'], 128)
+
+            # 4. Genuine 1:4 stairs (32u treads, 8u risers: 40/48/56 -> 72) -> exempt
+            p_i2 = pathlib.Path(td) / 'treads_8u_risers.bsp'
+            _write_boxes_room_bsp(
+                p_i2,
+                bounds=bounds_std,
+                solid_boxes=jambs_std + [
+                    (0, -96, 40, 32, -64, 256),
+                    (0, -64, 48, 32, -32, 256),
+                    (0, -32, 56, 32, 0, 256),
+                    (0, 0, 72, 32, 96, 256),
+                ],
+                spawns=spawns,
+            )
+            self.assertEqual(
+                vprofile.profile(str(p_i2), check_only=True, map_json=False)['_check']['vertical_openings'],
+                [],
+            )
+
+            # 5. Double-tapered soffit (0.25 slope + flat 64u @ 48u + 0.25 slope) -> exact 64u flat part
+            p_j = pathlib.Path(td) / 'slope_flat64_slope.bsp'
+            _write_boxes_room_bsp(
+                p_j,
+                bounds=bounds_std,
+                solid_boxes=jambs_std + [(0, -32, 48, 32, 32, 256)],
+                solid_hulls=[slope_lintel_down(-96.0, -32.0, 48.0, 0.25), slope_lintel(32.0, 96.0, 48.0, 0.25)],
+                spawns=spawns,
+            )
+            vos_j = vprofile.profile(str(p_j), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_j), 1, vos_j)
+            self.assertEqual((vos_j[0]['y0'], vos_j[0]['y1'], vos_j[0]['span']), (-32, 32, 64))
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')

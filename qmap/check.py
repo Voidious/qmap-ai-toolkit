@@ -38,6 +38,8 @@ except ImportError:
 _GAME = _games.QW if _games is not None else None
 STEP = _GAME.step_height if _GAME is not None else 18
 HEAD = int(_GAME.standing_height) if _GAME is not None else 56
+DECEPTIVE_VOPEN_MIN = 38      # sub-hull vertical opening lower bound (above <=32-36u sight/grenade windows)
+DECEPTIVE_VOPEN_MIN_SPAN = 48  # minimum horizontal opening width (>=3 grid cells) to flag as deceptive
 WATERJUMP_HEADROOM_EXTRA = 8  # conservative +8u headroom margin (>=64u for 56u hull) over dry swim-out lips
 Q2_SPAWN_Z_OFFSET = 10     # Q2 PutClientInServer (+9+1) & misc_teleporter_dest (+10) place player 10u above floor
 ITEM_HALF = int(_GAME.pickup_box.width // 2) if _GAME is not None else 16
@@ -1398,6 +1400,261 @@ def check_team_symmetry(d):
                             f"{half_label(leak)} at {describe(th, leak)})"
                         )
 
+    return findings
+
+
+def check_vertical_openings(d, AIR, reach, water_nodes, *, game=None,
+                            min_height=DECEPTIVE_VOPEN_MIN, min_span=DECEPTIVE_VOPEN_MIN_SPAN):
+    """Detect wide (>= min_span) sub-hull vertical openings in [min_height, standing_height]
+    that look passable in hull 0 / AIR but block hull 1 traversal between reachable floor/water zones.
+
+    Flags two patterns (skipped for games with crouching, e.g. Quake 2's 28u ducked box):
+    - `overhang`: step/ledge/water-lip to ceiling-overhang pinches where adjacent reachable columns
+      (or a 16u-inset overhang within the 32u hull footprint) leave [38..56u] vertical clearance
+      between the higher floor lip and the lower ceiling soffit.
+    - `lintel`: sub-hull AIR passages (`38 <= b - a <= 56`) spanning between reachable floor/water
+      zones on opposite sides where at least one side can reach the sill (<= jump or swim-out height).
+    """
+    gname, gspec = resolve_game(d, game=game)
+    if gspec is not None and gspec.ducked_box is not None:
+        return []
+    if gname == 'q2':
+        return []
+    if not reach:
+        return []
+
+    head_h = int(gspec.standing_height) if gspec is not None else HEAD
+    jump_h = int(gspec.jump_height) if gspec is not None else 44
+    C, XMIN, YMIN, NX, NY, BOT = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT'))
+
+    reach_by_col = {}
+    for i, j, z in reach:
+        reach_by_col.setdefault((i, j), []).append(z)
+
+    def _span_at(i, j, z):
+        for a, b in AIR[i][j]:
+            if a == z:
+                return (a, b)
+        return None
+
+    # 1. Step-lip-to-ceiling-overhang pinches (0u direct boundary and 16u-inset within 32u hull)
+    overhang_edges = {}
+    for (i, j), zsA in reach_by_col.items():
+        for zA in zsA:
+            spanA = _span_at(i, j, zA)
+            if spanA is None:
+                continue
+            aA, bA = spanA
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                i1, j1 = i + di, j + dj
+                if not (0 <= i1 < NX and 0 <= j1 < NY):
+                    continue
+                zs1 = reach_by_col.get((i1, j1))
+                if not zs1:
+                    continue
+                pinched_direct = False
+                has_lower_open = False
+                for zB in zs1:
+                    if zB >= zA:
+                        continue
+                    spanB = _span_at(i1, j1, zB)
+                    if spanB is None:
+                        continue
+                    _aB, bB = spanB
+                    hi = min(bA, bB)
+                    h = hi - aA
+                    if min_height <= h <= head_h:
+                        pinched_direct = True
+                        axis = 'x' if di else 'y'
+                        plane = (XMIN + (i + (1 if di > 0 else 0)) * C) if di else (YMIN + (j + (1 if dj > 0 else 0)) * C)
+                        sidx = j if di else i
+                        overhang_edges.setdefault((axis, plane, aA, hi), set()).add(sidx)
+                    elif hi > aA + head_h:
+                        has_lower_open = True
+                # 16u-inset overhang: 32u hull stays at zA across (i1, j1) into (i2, j2)
+                if not pinched_direct and has_lower_open:
+                    i2, j2 = i + 2 * di, j + 2 * dj
+                    if not (0 <= i2 < NX and 0 <= j2 < NY):
+                        continue
+                    for z2 in reach_by_col.get((i2, j2), ()):
+                        if z2 > zA:
+                            continue
+                        span2 = _span_at(i2, j2, z2)
+                        if span2 is None:
+                            continue
+                        _a2, b2 = span2
+                        hi2 = min(bA, b2)
+                        h2 = hi2 - aA
+                        if min_height <= h2 <= head_h:
+                            axis = 'x' if di else 'y'
+                            plane = (XMIN + (i1 + (1 if di > 0 else 0)) * C) if di else (YMIN + (j1 + (1 if dj > 0 else 0)) * C)
+                            sidx = j if di else i
+                            overhang_edges.setdefault((axis, plane, aA, hi2), set()).add(sidx)
+
+    findings = []
+    for (axis, plane, lo, hi), idxs in sorted(overhang_edges.items()):
+        sidxs = sorted(idxs)
+        r0 = rp = sidxs[0]
+        runs = []
+        for idx in sidxs[1:]:
+            if idx == rp + 1:
+                rp = idx
+            else:
+                runs.append((r0, rp))
+                r0 = rp = idx
+        runs.append((r0, rp))
+        orig = YMIN if axis == 'x' else XMIN
+        for r0, r1 in runs:
+            span_w = (r1 - r0 + 1) * C
+            if span_w < min_span:
+                continue
+            s0, s1 = orig + r0 * C, orig + (r1 + 1) * C
+            findings.append(dict(
+                kind='overhang',
+                axis=axis,
+                x0=plane if axis == 'x' else s0,
+                x1=plane if axis == 'x' else s1,
+                y0=s0 if axis == 'x' else plane,
+                y1=s1 if axis == 'x' else plane,
+                z0=lo,
+                z1=hi,
+                clearance=hi - lo,
+                span=span_w,
+            ))
+
+    # 2. Direct sub-hull lintel / soffit passages (min_height <= b - a <= head_h)
+    haz_cols = {}
+    for entry in d.get('liquids', ()):
+        if len(entry) < 4:
+            continue
+        lr, lz0, lz1, ltex = entry[:4]
+        if liquid_kind(ltex) not in ('lava', 'slime'):
+            continue
+        i0 = max(0, (lr[0] - XMIN) // C)
+        i1 = min(NX, (lr[2] - XMIN) // C)
+        j0 = max(0, (lr[1] - YMIN) // C)
+        j1 = min(NY, (lr[3] - YMIN) // C)
+        for ci in range(i0, i1):
+            for cj in range(j0, j1):
+                haz_cols.setdefault((ci, cj), []).append((lz0, lz1))
+
+    sub_cells = {}
+    for i in range(NX):
+        for j in range(NY):
+            haz = haz_cols.get((i, j))
+            for a, b in AIR[i][j]:
+                if a > BOT and min_height <= b - a <= head_h:
+                    if haz and any(lz0 <= a < lz1 for lz0, lz1 in haz):
+                        continue
+                    sub_cells.setdefault((a, b), set()).add((i, j))
+
+    def _side_access(ci, cj, a, b):
+        """Return (connects, climbable) for reachable floors/water in (ci, cj) into [a, b]."""
+        connects = False
+        climbable = False
+        for z in reach_by_col.get((ci, cj), ()):
+            sp = _span_at(ci, cj, z)
+            if sp is None:
+                continue
+            sa, sb = sp
+            if min(sb, b) - max(sa, a) < min_height:
+                continue
+            connects = True
+            wt = water_nodes.get((ci, cj, z))
+            if a <= z + jump_h or (wt is not None and a <= wt + 32):
+                climbable = True
+        return connects, climbable
+
+    lintel_findings = []
+    for (a, b), cellset in sorted(sub_cells.items()):
+        rem = set(cellset)
+        while rem:
+            seed = min(rem)
+            comp = set()
+            st = [seed]
+            rem.remove(seed)
+            while st:
+                ci, cj = st.pop()
+                comp.add((ci, cj))
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    nb = (ci + di, cj + dj)
+                    if nb in rem:
+                        rem.remove(nb)
+                        st.append(nb)
+            comp_hits = []
+            for axis in ('x', 'y'):
+                by_span = {}
+                for ci, cj in comp:
+                    by_span.setdefault(cj if axis == 'x' else ci, []).append(ci if axis == 'x' else cj)
+                good_rows = {}
+                for sidx, coords in by_span.items():
+                    coords.sort()
+                    c0 = cp = coords[0]
+                    cruns = []
+                    for c in coords[1:]:
+                        if c == cp + 1:
+                            cp = c
+                        else:
+                            cruns.append((c0, cp))
+                            c0 = cp = c
+                    cruns.append((c0, cp))
+                    for c0, c1 in cruns:
+                        if axis == 'x':
+                            cL, kL = _side_access(c0 - 1, sidx, a, b)
+                            cR, kR = _side_access(c1 + 1, sidx, a, b)
+                        else:
+                            cL, kL = _side_access(sidx, c0 - 1, a, b)
+                            cR, kR = _side_access(sidx, c1 + 1, a, b)
+                        if cL and cR and (kL or kR):
+                            good_rows[sidx] = (c0, c1)
+                            break
+                if not good_rows:
+                    continue
+                sidxs = sorted(good_rows)
+                r0 = rp = sidxs[0]
+                runs = []
+                for idx in sidxs[1:]:
+                    if idx == rp + 1:
+                        rp = idx
+                    else:
+                        runs.append((r0, rp))
+                        r0 = rp = idx
+                runs.append((r0, rp))
+                for r0, r1 in runs:
+                    span_w = (r1 - r0 + 1) * C
+                    if span_w < min_span:
+                        continue
+                    c0s = [good_rows[s][0] for s in range(r0, r1 + 1)]
+                    c1s = [good_rows[s][1] for s in range(r0, r1 + 1)]
+                    if axis == 'x':
+                        bx0, bx1 = XMIN + min(c0s) * C, XMIN + (max(c1s) + 1) * C
+                        by0, by1 = YMIN + r0 * C, YMIN + (r1 + 1) * C
+                    else:
+                        bx0, bx1 = XMIN + r0 * C, XMIN + (r1 + 1) * C
+                        by0, by1 = YMIN + min(c0s) * C, YMIN + (max(c1s) + 1) * C
+                    comp_hits.append(dict(
+                        kind='lintel',
+                        axis=axis,
+                        x0=bx0, x1=bx1, y0=by0, y1=by1,
+                        z0=a, z1=b,
+                        clearance=b - a,
+                        span=span_w,
+                    ))
+            # Avoid reporting the same opening twice along both axes (e.g. freestanding low block)
+            comp_hits.sort(key=lambda h: (-h['span'], h['axis'], h['x0'], h['y0']))
+            kept = []
+            for h in comp_hits:
+                if any(
+                    h['x0'] < o['x1'] and h['x1'] > o['x0']
+                    and h['y0'] < o['y1'] and h['y1'] > o['y0']
+                    for o in kept
+                ):
+                    continue
+                kept.append(h)
+            lintel_findings.extend(kept)
+
+    findings.extend(lintel_findings)
+    findings.sort(key=lambda h: (h['clearance'], h['x0'], h['y0'], h['z0'], h['kind']))
     return findings
 
 
@@ -8302,6 +8559,22 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             out(f'diag ramps: all {len(diag_ramps)} continuous (foot & head)')
     out('16-unit slots: ' + (f'{len(slots)} PROBLEM cells, e.g. {sorted(slots)[:6]}' if slots else 'none'))
 
+    # ---------------------------------------------------------------- deceptive sub-hull vertical openings
+    vertical_openings = check_vertical_openings(d, AIR, reach, water_nodes, game=gname)
+    if not is_q2:
+        if vertical_openings:
+            out(f'DECEPTIVE VERTICAL OPENINGS: {len(vertical_openings)} wide sub-hull opening(s) '
+                f'({DECEPTIVE_VOPEN_MIN}..{head_h}u, blocks hull 1):')
+            for vo in vertical_openings:
+                loc = (f"x={vo['x0']}, y {vo['y0']}..{vo['y1']}" if vo['x0'] == vo['x1'] else
+                       f"y={vo['y0']}, x {vo['x0']}..{vo['x1']}" if vo['y0'] == vo['y1'] else
+                       f"x {vo['x0']}..{vo['x1']}, y {vo['y0']}..{vo['y1']}")
+                out(f"  - {loc} ({vo['span']}u wide), z {vo['z0']}..{vo['z1']} "
+                    f"({vo['clearance']}u clear, {vo['kind']}) — "
+                    f"raise headroom to >=64u or lower lintel/sill to <=36u")
+        else:
+            out(f'vertical openings ({DECEPTIVE_VOPEN_MIN}..{head_h}u): none')
+
     # ---------------------------------------------------------------- prism separation
     prisms = d.get('prisms', [])
     prism_bad = check_prism_separation(d, AIR, min_sep=min_prism_sep)
@@ -8429,6 +8702,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         blocked_ramps=blocked_ramps,
         diag_ramps=diag_ramp_bad,
         slots=sorted(slots),
+        vertical_openings=vertical_openings,
         prism_separation=prism_bad,
         pockets=pockets,
         floating_solids=floating_solids,
