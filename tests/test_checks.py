@@ -3432,6 +3432,28 @@ class TestProfileCliPngFlags(unittest.TestCase):
             self.assertEqual(rc_auto, 0)
             self.assertIn('five compact QW classics, auto-selected --ref duel)', buf_auto.getvalue())
 
+    def test_vprofile_cli_accepts_interleaved_positional_maps(self):
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            bsp_a = td_p / 'map_a.bsp'
+            bsp_b = td_p / 'map_b.bsp'
+            for bsp_p in (bsp_a, bsp_b):
+                _write_boxes_room_bsp(
+                    bsp_p,
+                    bounds=(0.0, 0.0, 0.0, 256.0, 256.0, 192.0),
+                    spawns=[(128, 128, 24)],
+                )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = vprofile.main([str(bsp_a), '--check', str(bsp_b)])
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn('map_a', out)
+            self.assertIn('map_b', out)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -10781,7 +10781,7 @@ def main(argv=None):
     ap.add_argument('--json', dest='json_out', default=None, help='Write structured JSON report to path')
     ap.add_argument('--png', dest='png_out', default=None, help='Write height-map figure to explicit file path (single map)')
     ap.add_argument('--png-dir', dest='png_dir', default=None, help='Write per-map height-map figure(s) into directory')
-    args = ap.parse_args(argv)
+    args = ap.parse_intermixed_args(argv)
 
     if args.png_out and args.png_dir:
         ap.error('--png and --png-dir are mutually exclusive')
