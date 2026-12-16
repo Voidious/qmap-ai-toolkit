@@ -1262,8 +1262,10 @@ balance**.
     entry to center a single-slab deck texture at 1:1 scale on the top face, or `fit=True` (with
     `tex_px`, int or WAD `(width, height)` — note this is width-first, unlike `texgen`'s `(H, W)`
     array order; confirm the fit with `texcheck.py`) to Valve-220 stretch one tile across
-    non-multiple footprints (e.g. `128×96`). `texcheck.py` flags sliced `func_plat` decks (and
-    opt-in `--panel-texture` inlays) under `panel-tile-fraction`.
+    non-multiple footprints (e.g. `128×96`). `texcheck.py` flags non-multiple `func_plat` decks
+    (and opt-in `--panel-texture` inlays) under advisory `panel-tile-fraction`: 1:1 `center=`
+    keeps symmetric crops/slivers and is still reported — use `fit=True` for a clean single tile,
+    or `--ignore panel-tile-fraction` when symmetric 1:1 centering is intentional.
   - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, side_tex=None, fit=False, center=None, tex_px=64, world_u=False)`
     emits a **`func_door`**, touch-open by default. Narrow perimeter edges (thin sides +
     top/bottom on vertical doors, or 4 rim edges on horizontal bridges where `dz < min(dx, dy)`)
