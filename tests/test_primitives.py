@@ -1540,6 +1540,8 @@ spawn(256, 0, 0, 180, 's2', sym=False)
             dict(color=(-1, 0, 0)),
             dict(color=(1, 2)),
             dict(value=0),
+            dict(value=1),
+            dict(value=-1),
             dict(wait=0),
         ):
             kw = dict(x=0, y=0, z=64, value=200)

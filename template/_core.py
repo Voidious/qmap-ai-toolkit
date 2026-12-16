@@ -538,6 +538,10 @@ def point_light(x, y, z, value, wait='0.75', color=None, sym=True):
         raise ValueError(f'point_light wait must be a finite number > 0, got {wait!r}')
     norm_color = _normalize_light_color(color)
     scaled = round(value * LIGHT_SCALE)
+    if scaled == 0:
+        raise ValueError(
+            f'point_light value {value!r} rounds to 0 after LIGHT_SCALE={LIGHT_SCALE!r}'
+        )
     pts = [(x, y)]
     if symmetric(sym):
         sp = sym_pt(x, y)
