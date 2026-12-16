@@ -394,7 +394,7 @@ door((-64,0,64,16),0,128,sym=False)
             self.assertIn('EXCLUDED from static collision result', output.getvalue())
             second.write_text(first.read_text().replace('bk_base', 'bk_trim'))
             self.assertEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(second))
-            second.write_text(first.read_text().replace('bk_base', 'clip'))
+            second.write_text(first.read_text().replace('bk_base', 'clip').replace('bk_trim', 'clip'))
             self.assertNotEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(second))
             records = list(collide_cmp.entities('{ " classname " "func_plat" "speed" "100" "speed" "150" }', with_keys=True))
             self.assertEqual(records[0][2]['speed'], '150')
@@ -1174,10 +1174,11 @@ spawn(-384, 0, 0, 0, 's1', sym=False)
                 door_brushes = [b for b in brushes if b['classname'] == 'func_door']
                 self.assertEqual(len(plat_brushes), 2)
                 self.assertEqual(len(door_brushes), 2)
-                # First plat: fitted 128x96 deck with 64x64 tex_px -> exact 64x64 UV span; vertical sides get side_tex
+                # First plat: fitted 128x96 top deck with 64x64 tex_px -> exact 64x64 UV span;
+                # 4 vertical skirts + underside get side_tex
                 b_fit, b_tile = sorted(plat_brushes, key=lambda b: b['lower'][0])
                 for f in b_fit['faces']:
-                    if abs(f.normal[2]) > 0.9:
+                    if f.normal[2] > 0.9:
                         self.assertTrue(f.texture.endswith('cw_lift'), f.texture)
                         uv = f.uv(f.vertices)
                         self.assertAlmostEqual(float(uv[:, 0].max() - uv[:, 0].min()), 64.0, places=3)
@@ -1186,9 +1187,9 @@ spawn(-384, 0, 0, 0, 's1', sym=False)
                         self.assertAlmostEqual(float(uv[:, 1].min()), 0.0, places=3)
                     else:
                         self.assertTrue(f.texture.endswith('cw_trim'), f.texture)
-                # Second plat: unfitted 128x96 deck -> 128x96 UV span; vertical sides still get side_tex
+                # Second plat: unfitted 128x96 top deck -> 128x96 UV span; skirts + underside get side_tex
                 for f in b_tile['faces']:
-                    if abs(f.normal[2]) > 0.9:
+                    if f.normal[2] > 0.9:
                         self.assertTrue(f.texture.endswith('cw_lift'), f.texture)
                         uv = f.uv(f.vertices)
                         self.assertAlmostEqual(float(uv[:, 0].max() - uv[:, 0].min()), 128.0, places=3)
@@ -1210,6 +1211,219 @@ spawn(-384, 0, 0, 0, 's1', sym=False)
                         self.assertTrue(f.texture.endswith('cw_door'), f.texture)
                     else:
                         self.assertTrue(f.texture.endswith('cw_edge'), f.texture)
+
+    def test_mover_per_face_defaults_centering_and_world_u(self):
+        """Verify CDEFG-150 per-face mover defaults, centering, MOVER_TEX_CENTER, and world_u."""
+        layout = """
+EDGE_TEX = 'mv_trim'
+MOVER_TEX_CENTER['md_plat'] = (128, 128)
+MOVER_TEX_CENTER['bs_boss'] = 256
+carve((-512, -512, 512, 512), -32, 384, 'room', sym=False)
+# 1) func_button across all 4 angles (front activation face opposite angle gets tex, other 5 get EDGE_TEX)
+button((400, -176, 416, -112), 32, 96, angle=0, target='d1', tex='btn_a', sym=False)
+button((128, 304, 192, 320), 32, 96, angle=90, target='d1', tex='btn_b', center=64, sym=False)
+button((-416, -176, -400, -112), 32, 96, angle=180, target='d1', tex='btn_c', side_tex='btn_box', fit=True, tex_px=64, sym=False)
+button((128, -320, 192, -304), 32, 96, angle=270, target='d1', tex='btn_d', sym=False)
+# 2) func_plat: top deck centered via MOVER_TEX_CENTER (96x80 over 128x128), plus explicit center=False opt-out
+plat((240, 160, 336, 240), 0, 160, tex='md_plat', sym=False)
+plat((-336, 160, -240, 240), 0, 160, tex='md_plat', center=False, sym=False)
+# 3) Wide/monolithic doors, horizontal bridge door, episode_gate, boss_gate
+door((320, -80, 336, 80), 0, 128, targetname='d1', tex='md_door_gld', center=(256, 128), sym=False)
+door((-192, -288, 0, -176), 0, 16, angle=0, tex='bs_bridge', sym=False)
+episode_gate((-336, -80, -320, 80), 0, 144, episode=1, tex='bs_epgate', center=256, sym=False)
+boss_gate((-80, 320, 80, 336), 0, 144, tex='bs_boss', sym=False)
+# 4) secret_door (world_u=True default, all 6 faces tex) & wall-disguised door (world_u=True)
+secret_door((-448, 16, -432, 112), 0, 112, angle=90, tex='bs_wall', sym=False)
+secret_door((-448, 160, -432, 256), 0, 112, angle=90, tex='bs_panel', world_u=False, side_tex='mv_trim', sym=False)
+door((-208, 288, -112, 304), 0, 112, tex='bs_wall', world_u=True, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        for game_mode in ('q1', 'q2'):
+            with self.subTest(game=game_mode):
+                extra = "GAME = 'q2'\n" if game_mode == 'q2' else ''
+                ns = _load_template('none', layout_src=extra + layout, items_src='', bounds='auto')
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns, td, f'mover_cdefg150_{game_mode}')
+                    _faces, brushes, _ = texcheck.map_data(mp)
+
+                # 1) Buttons: only front activation face opposite angle gets tex; other 5 get EDGE_TEX / side_tex
+                btns = [b for b in brushes if b['classname'] == 'func_button']
+                self.assertEqual(len(btns), 4)
+                expected_btn = {
+                    'btn_a': ((-1, 0, 0), 'mv_trim'),
+                    'btn_b': ((0, -1, 0), 'mv_trim'),
+                    'btn_c': ((1, 0, 0), 'btn_box'),
+                    'btn_d': ((0, 1, 0), 'mv_trim'),
+                }
+                for b in btns:
+                    texs = [f.texture.rsplit('/', 1)[-1] for f in b['faces']]
+                    front_tex = next(t for t in texs if t in expected_btn)
+                    exp_n, exp_side = expected_btn[front_tex]
+                    for f in b['faces']:
+                        leaf = f.texture.rsplit('/', 1)[-1]
+                        dot = sum(a * c for a, c in zip(f.normal, exp_n))
+                        if dot > 0.9:
+                            self.assertEqual(leaf, front_tex)
+                            if front_tex in ('btn_b', 'btn_c'):
+                                uv = f.uv(f.vertices)
+                                self.assertAlmostEqual(float(uv[:, 0].mean()), 32.0, places=3)
+                                self.assertAlmostEqual(float(uv[:, 1].mean()), 32.0, places=3)
+                        else:
+                            self.assertEqual(leaf, exp_side)
+
+                # 2) Plats: top deck only gets md_plat; 4 skirts + bottom get mv_trim; center vs center=False
+                plats = sorted([b for b in brushes if b['classname'] == 'func_plat'], key=lambda b: b['lower'][0])
+                self.assertEqual(len(plats), 2)
+                p_optout, p_centered = plats
+                for f in p_centered['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if f.normal[2] > 0.9:
+                        self.assertEqual(leaf, 'md_plat')
+                        uv = f.uv(f.vertices)
+                        # 96x80 deck centered in 128x128 -> u in [16, 112], v in [24, 104], center (64, 64)
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 16.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].max()), 112.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), 24.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max()), 104.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+                for f in p_optout['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if f.normal[2] > 0.9:
+                        self.assertEqual(leaf, 'md_plat')
+                        uv = f.uv(f.vertices)
+                        # center=False opts out of MOVER_TEX_CENTER -> corner-anchored [0, 96] x [0, 80]
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 0.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), 0.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+
+                # 3) Wide/monolithic door, horizontal bridge door, episode_gate, boss_gate
+                doors = [b for b in brushes if b['classname'] == 'func_door']
+                self.assertEqual(len(doors), 3)
+                d_wide = next(b for b in doors if any(f.texture.endswith('md_door_gld') for f in b['faces']))
+                for f in d_wide['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if abs(f.normal[0]) > 0.9:
+                        self.assertEqual(leaf, 'md_door_gld')
+                        uv = f.uv(f.vertices)
+                        # 160x128 opening centered in 256x128 -> u in [48, 208], v in [0, 128]
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 48.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].max()), 208.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), 0.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max()), 128.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+
+                d_bridge = next(b for b in doors if any(f.texture.endswith('bs_bridge') for f in b['faces']))
+                for f in d_bridge['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    # Horizontal bridge (192x112x16): broad +/-Z gets bs_bridge, 4 thin rim edges get mv_trim
+                    self.assertEqual(leaf, 'bs_bridge' if abs(f.normal[2]) > 0.9 else 'mv_trim')
+
+                ep_gates = [b for b in brushes if b['classname'] == 'func_episodegate']
+                self.assertEqual(len(ep_gates), 1)
+                for f in ep_gates[0]['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if abs(f.normal[0]) > 0.9:
+                        self.assertEqual(leaf, 'bs_epgate')
+                        uv = f.uv(f.vertices)
+                        # 160x144 opening centered in 256x256 -> u in [48, 208], v in [56, 200]
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 48.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].max()), 208.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), 56.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max()), 200.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+
+                boss_gates = [b for b in brushes if b['classname'] == 'func_bossgate']
+                self.assertEqual(len(boss_gates), 1)
+                for f in boss_gates[0]['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if abs(f.normal[1]) > 0.9:
+                        self.assertEqual(leaf, 'bs_boss')
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].mean()), 128.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].mean()), 128.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+
+                # 4) secret_door (default world_u=True) and wall-disguised func_door (world_u=True)
+                secrets = [b for b in brushes if b['classname'] == 'func_door_secret']
+                self.assertEqual(len(secrets), 2)
+                s_wall = next(b for b in secrets if any(f.texture.endswith('bs_wall') for f in b['faces']))
+                for f in s_wall['faces']:
+                    self.assertTrue(f.texture.endswith('bs_wall'), f.texture)
+                    if abs(f.normal[0]) > 0.9:
+                        # y in [16, 112] -> world-aligned horizontal U = [16, 112] (not shifted to [0, 96]!)
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 16.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].max()), 112.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), 0.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max()), 112.0, places=3)
+
+                s_local = next(b for b in secrets if any(f.texture.endswith('bs_panel') for f in b['faces']))
+                for f in s_local['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if abs(f.normal[0]) > 0.9:
+                        self.assertEqual(leaf, 'bs_panel')
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 0.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+
+                d_wall = next(b for b in doors if any(f.texture.endswith('bs_wall') for f in b['faces']))
+                for f in d_wall['faces']:
+                    # wall-disguised door keeps bs_wall on all 6 faces and world-aligned horizontal U
+                    self.assertTrue(f.texture.endswith('bs_wall'), f.texture)
+                    if abs(f.normal[1]) > 0.9:
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].min()), -208.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].max()), -112.0, places=3)
+
+        # Validation guards: conflicting fit/center/world_u and invalid sizes / face_normal
+        ns_val = _load_template('none', layout_src='', items_src='', bounds='auto')
+        for bad_call in (
+            lambda: ns_val['plat']((-64, -64, 64, 64), 0, 128, fit=True, center=128, sym=False),
+            lambda: ns_val['door']((-64, 0, 64, 16), 0, 128, world_u=True, fit=True, sym=False),
+            lambda: ns_val['door']((-64, 0, 64, 16), 0, 128, world_u=True, center=128, sym=False),
+            lambda: ns_val['secret_door']((-64, 0, 64, 16), 0, 128, 0, world_u=True, fit=True, sym=False),
+            lambda: ns_val['button']((0, 0, 16, 32), 32, 64, 0, 't', center=0, sym=False),
+            lambda: ns_val['episode_gate']((-64, 0, 64, 16), 0, 128, 1, center=-64, sym=False),
+            lambda: ns_val['boss_gate']((-64, 0, 64, 16), 0, 128, center=(128, 0), sym=False),
+            lambda: ns_val['profile_brush']([(0, 0), (64, 0), (64, 64), (0, 64)], 'x', 0, 16, 'bk_base',
+                                            face_normal=(0, 0, 0)),
+        ):
+            with self.assertRaises(ValueError):
+                bad_call()
+        # secret_door(..., fit=True) and secret_door(..., center=128) cleanly auto-disable default world_u
+        ns_val['secret_door']((-64, 0, 64, 16), 0, 128, 0, fit=True, tex_px=128, sym=False)
+        ns_val['secret_door']((-64, 64, 64, 80), 0, 128, 0, center=128, sym=False)
+        self.assertEqual(ns_val['MOVERS'][-2]['world_u'], False)
+        self.assertEqual(ns_val['MOVERS'][-1]['world_u'], False)
+
+        # door(..., button={...}) forwards side_tex/center across symmetric copies with mirrored front normals
+        sym_layout = """
+carve((-512, -512, 512, 512), 0, 256, 'room', sym=False)
+door((128, -64, 144, 64), 0, 128, tex='d_face',
+     button={'rect': (240, -32, 256, 32), 'z0': 32, 'z1': 96, 'angle': 0,
+             'tex': 'b_face', 'side_tex': 'b_trim', 'center': 64}, sym=True)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        ns_sym = _load_template('rotate', layout_src=sym_layout, items_src='', bounds='auto')
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns_sym, td, 'mover_sym_btn')
+            _, sym_brushes, _ = texcheck.map_data(mp)
+        sym_btns = sorted([b for b in sym_brushes if b['classname'] == 'func_button'], key=lambda b: b['lower'][0])
+        self.assertEqual(len(sym_btns), 2)
+        # Rotated copy at x < 0 pushes -x (angle=180) -> front face normal (+1, 0, 0);
+        # original at x > 0 pushes +x (angle=0) -> front face normal (-1, 0, 0)
+        for btn, exp_nx in zip(sym_btns, (1.0, -1.0)):
+            for f in btn['faces']:
+                if f.normal[0] * exp_nx > 0.9:
+                    self.assertEqual(f.texture, 'b_face')
+                else:
+                    self.assertEqual(f.texture, 'b_trim')
 
 
 if __name__ == '__main__':

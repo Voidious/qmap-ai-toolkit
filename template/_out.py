@@ -573,13 +573,22 @@ def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1, mist=False):
 
 
 def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bounds=None, mist=False,
-                  side_tex=None, fit=False, tex_px=64, broad_axis='z'):
+                  side_tex=None, fit=False, tex_px=64, broad_axis='z',
+                  face_normal=None, center=False, world_u=False):
     """Convex CCW (across, Z) extrusion, with per-face local texture anchors by default.
-    Optional `side_tex` applies to non-broad faces (vertical lips when broad_axis='z', or narrow
-    edge/top/bottom faces when broad_axis is 'x'/'y'/'xy'). Optional `fit=True` stretches a single
-    tile of `tex` (WAD `(width, height)` `tex_px`) independently along U and V via Valve 220 axes
-    to cover the entire broad face (anisotropic scaling — unlike `fit_u`, which rounds to whole
-    tiles, or `panel()`, which scales uniformly)."""
+    Primary faces get `tex`; non-primary faces get `side_tex` when set:
+      - If `face_normal=(nx, ny, nz)` is set (e.g. `func_button` front face or `func_plat` top
+        deck `(0, 0, 1)`), only faces aligned with `face_normal` (dot >= 0.9) are primary.
+      - Otherwise `broad_axis` selects primary faces (`'z'` top/bottom, `'x'` ±X, `'y'` ±Y,
+        `'xy'` all vertical faces).
+    UV options on primary faces (mutually exclusive):
+      - `fit=True`: stretches a single tile of `tex` (WAD `(width, height)` `tex_px`) independently
+        along U and V via Valve 220 (anisotropic scaling — unlike `fit_u`, which rounds to whole
+        tiles, or `panel()`, which scales uniformly).
+      - `center=True` (uses `tex_px`) or `center=128`/`(w, h)`: centers a single tile at 1:1 scale
+        so `(w/2, h/2)` lands on the face midpoint.
+      - `world_u=True`: keeps horizontal U world-aligned (`xo=0`, vertical `yo=upper[2]`, and
+        `(0, 0)` on horizontal faces) so disguised wall doors match surrounding world walls."""
     def point(across, normal, height):
         return (across, normal, height) if axis == 'x' else (normal, across, height)
 
@@ -589,17 +598,41 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
     if texture_bounds is not None:
         lower, upper = texture_bounds
     if fit:
-        pw, ph = ((float(tex_px[0]), float(tex_px[1])) if isinstance(tex_px, (tuple, list))
-                  else (float(tex_px), float(tex_px)))
+        pw, ph = _normalize_fit_px(tex_px)
+    if center is False or center is None:
+        center_px = None
+    elif center is True:
+        center_px = _normalize_fit_px(tex_px)
+    else:
+        center_px = _normalize_fit_px(center)
+    if fit and center_px is not None:
+        raise ValueError('profile_brush cannot combine fit=True and center=...')
+    if world_u and fit:
+        raise ValueError('profile_brush cannot combine world_u=True and fit=True')
+    if world_u and center_px is not None:
+        raise ValueError('profile_brush cannot combine world_u=True and center=...')
+    fn_unit = None
+    if face_normal is not None:
+        fn_len = math.hypot(face_normal[0], face_normal[1], face_normal[2])
+        if fn_len <= 1e-6:
+            raise ValueError(f'face_normal must be non-zero, got {face_normal!r}')
+        fn_unit = (face_normal[0] / fn_len, face_normal[1] / fn_len, face_normal[2] / fn_len)
 
     def face(normal, position):
         is_z = abs(normal[2]) >= max(abs(normal[0]), abs(normal[1]))
         is_x = (not is_z) and abs(normal[0]) >= abs(normal[1])
-        broad = (is_z if broad_axis == 'z'
-                 else (is_x if broad_axis == 'x'
-                       else ((not is_z and not is_x) if broad_axis == 'y' else (not is_z))))
-        ftex = tex if (broad or side_tex is None) else side_tex
-        if fit and broad:
+        if fn_unit is not None:
+            nlen = math.hypot(normal[0], normal[1], normal[2])
+            primary = (
+                nlen > 1e-6
+                and (normal[0] * fn_unit[0] + normal[1] * fn_unit[1] + normal[2] * fn_unit[2]) / nlen >= 0.9
+            )
+        else:
+            primary = (is_z if broad_axis == 'z'
+                       else (is_x if broad_axis == 'x'
+                             else ((not is_z and not is_x) if broad_axis == 'y' else (not is_z))))
+        ftex = tex if (primary or side_tex is None) else side_tex
+        if fit and primary:
             if is_z:
                 su, sv = (upper[0] - lower[0]) / pw, (upper[1] - lower[1]) / ph
                 return vface(normal, position, ftex, (1, 0, 0), -lower[0] / su,
@@ -613,7 +646,20 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
                          (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
         if not local:
             return sface(normal, position, ftex, 0, 0, mist=mist)
-        if is_z:
+        if center_px is not None and primary:
+            cw, ch = center_px
+            if is_z:
+                offsets = (cw / 2.0 - (lower[0] + upper[0]) / 2.0 + 0.0,
+                           ch / 2.0 + (lower[1] + upper[1]) / 2.0 + 0.0)
+            elif is_x:
+                offsets = (cw / 2.0 - (lower[1] + upper[1]) / 2.0 + 0.0,
+                           ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0)
+            else:
+                offsets = (cw / 2.0 - (lower[0] + upper[0]) / 2.0 + 0.0,
+                           ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0)
+        elif world_u:
+            offsets = (0, 0) if is_z else (0, upper[2])
+        elif is_z:
             offsets = (-lower[0], upper[1])
         elif is_x:
             offsets = (-lower[1], upper[2])
@@ -1994,27 +2040,65 @@ def write_map(path):
             q2_mist_brushes.extend(fixture_frames)
         else:
             parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(fixture_frames)))
+    mover_tex_center = globals().get('MOVER_TEX_CENTER') or {}
     for mover in MOVERS:
         bounds = mover['rect']
         profile = [(bounds[0], mover['z0']), (bounds[2], mover['z0']),
                    (bounds[2], mover['z1']), (bounds[0], mover['z1'])]
         mkeys = dict(mover['keys'])
-        if q2 and mover['classname'] == 'func_door':
+        cls = mover['classname']
+        if q2 and cls == 'func_door':
             # Guard against Q1 DOOR_DONT_LINK=4 leaking as Q2 DOOR_CRUSHER=4 if GAME='q2' was set late
             if mkeys.get('spawnflags') == 4 and mkeys.get('targetname'):
                 mkeys.pop('spawnflags', None)
             elif mkeys.get('spawnflags') == 0:
                 mkeys.pop('spawnflags', None)
+        fit = bool(mover.get('fit', False))
+        raw_center = mover.get('center')
+        default_world = (cls == 'func_door_secret' and not fit and not bool(raw_center))
+        world_u = bool(mover.get('world_u', default_world))
+        if fit or world_u or raw_center is False:
+            center_px = False
+        elif raw_center is True:
+            center_px = _normalize_fit_px(mover.get('tex_px', 64))
+        elif raw_center is not None:
+            center_px = _normalize_fit_px(raw_center)
+        else:
+            tex_key = mover['tex']
+            c_ent = mover_tex_center.get(tex_key)
+            if c_ent is None and '/' in tex_key:
+                c_ent = mover_tex_center.get(tex_key.rsplit('/', 1)[-1])
+            center_px = _normalize_fit_px(c_ent) if c_ent is not None else False
+        face_normal = None
         broad_axis = 'z'
-        if mover['classname'] == 'func_door':
+        if cls == 'func_button':
+            try:
+                ang = int(mkeys.get('angle', 0))
+            except (TypeError, ValueError):
+                ang = None
+            face_normal = {0: (-1, 0, 0), 90: (0, -1, 0), 180: (1, 0, 0), 270: (0, 1, 0)}.get(ang)
+            broad_axis = 'xy'
+        elif cls == 'func_plat':
+            face_normal = (0, 0, 1)
+        else:
             dx, dy = bounds[2] - bounds[0], bounds[3] - bounds[1]
-            broad_axis = 'x' if dx < dy else ('y' if dy < dx else 'xy')
-        parts.append(ent(dict(classname=mover['classname'], **mkeys),
+            dz = mover['z1'] - mover['z0']
+            broad_axis = 'z' if (dz < dx and dz < dy) else ('x' if dx < dy else ('y' if dy < dx else 'xy'))
+        side_tex = mover.get('side_tex')
+        if side_tex is None:
+            if cls in ('func_button', 'func_plat'):
+                side_tex = EDGE_TEX
+            elif cls in ('func_door', 'func_episodegate', 'func_bossgate') and not world_u:
+                side_tex = EDGE_TEX
+        parts.append(ent(dict(classname=cls, **mkeys),
                          profile_brush(profile, 'x', bounds[1], bounds[3], mover['tex'],
-                                       side_tex=mover.get('side_tex'),
-                                       fit=bool(mover.get('fit', False)),
+                                       side_tex=side_tex,
+                                       fit=fit,
                                        tex_px=mover.get('tex_px', 64),
-                                       broad_axis=broad_axis)))
+                                       broad_axis=broad_axis,
+                                       face_normal=face_normal,
+                                       center=center_px,
+                                       world_u=world_u)))
     for (r, z, dx, dy, dz, speed, angles) in pushes:
         parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
                          box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
