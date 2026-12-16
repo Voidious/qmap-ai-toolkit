@@ -2197,6 +2197,39 @@ def write_route(path):
     return len(routes)
 
 
+def _dump_room_themes():
+    """Compact half-split spans of doorway and multi-storey themes in `rooms`."""
+    buckets = {}
+    for (i, j), entries in (rooms.items() if 'rooms' in globals() else ()):
+        side = 1 if XMIN + i * C + C / 2 >= 0 else -1
+        base_th = theme[i][j]
+        for z0, z1, th, is_door in entries:
+            if th and (is_door or th != base_th):
+                buckets.setdefault((th, z0, z1, bool(is_door), side), set()).add((i, j))
+    out = []
+    for (th, z0, z1, is_door, _side), cell_set in sorted(buckets.items()):
+        remaining = set(cell_set)
+        while remaining:
+            seed = min(remaining)
+            comp = [seed]
+            remaining.remove(seed)
+            stack = [seed]
+            while stack:
+                ci, cj = stack.pop()
+                for nb in ((ci + 1, cj), (ci - 1, cj), (ci, cj + 1), (ci, cj - 1)):
+                    if nb in remaining:
+                        remaining.remove(nb)
+                        comp.append(nb)
+                        stack.append(nb)
+            xs = [XMIN + ci * C for ci, _cj in comp]
+            ys = [YMIN + cj * C for _ci, cj in comp]
+            out.append(dict(
+                rect=[min(xs), min(ys), max(xs) + C, max(ys) + C],
+                z0=z0, z1=z1, th=th, door=is_door, cells=len(comp),
+            ))
+    return out
+
+
 def dump_data(path=None):
     pgroups = [PRISM_META[k].get('group') if 'PRISM_META' in globals() and k < len(PRISM_META) else None
                for k in range(len(PRISMS))]
@@ -2210,6 +2243,9 @@ def dump_data(path=None):
     pstart2 = list(PLAYER_START2) if ('PLAYER_START2' in globals() and PLAYER_START2 is not None) else None
     payload = {'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                'mode': MODE if 'MODE' in globals() else 'arena',
+               'sym': SYM if 'SYM' in globals() else 'none',
+               'team_pair': dict(TEAM_PAIR) if 'TEAM_PAIR' in globals() else {},
+               'room_themes': _dump_room_themes(),
                'worldtype': _validated_worldtype(),
                'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
                'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [],

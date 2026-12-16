@@ -2983,6 +2983,93 @@ class TestSkyCurtains(unittest.TestCase):
         self.assertFalse(bad_in[0]['adj_sky'])
 
 
+class TestTeamSymmetry(unittest.TestCase):
+    def _base_grid(self, sym='rotate'):
+        g = MiniGrid(-256, 256, -128, 128, bot=0, top=256)
+        g.carve((-224, -64, 224, 64), 0, 192)
+        g.spawn(160, 0, 0, 's_b')
+        g.spawn(-160, 0, 0, 's_r')
+        d = g.to_dict()
+        d['sym'] = sym
+        d['team_spawns'] = [(160, 0, 0, 180, 2), (-160, 0, 0, 0, 1)]
+        return d
+
+    def _paint_theme(self, d, rect, th):
+        C, XMIN, YMIN = d['C'], d['XMIN'], d['YMIN']
+        for i in range((rect[0] - XMIN) // C, (rect[2] - XMIN) // C):
+            for j in range((rect[1] - YMIN) // C, (rect[3] - YMIN) // C):
+                d['theme'][i][j] = th
+
+    def test_detects_team_pair_and_blue_red_doorway_and_room_leaks(self):
+        # 1. Clean paired blue_flag / red_flag bases + neutral mid pass cleanly
+        d = self._base_grid('rotate')
+        d['team_pair'] = {'blue_flag': 'red_flag', 'red_flag': 'blue_flag'}
+        self._paint_theme(d, (64, -64, 224, 64), 'blue_flag')
+        self._paint_theme(d, (-224, -64, -64, 64), 'red_flag')
+        self._paint_theme(d, (-64, -64, 64, 64), 'mid')
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok):
+            res_ok = check.check_map(d, quiet=False)
+        self.assertEqual(res_ok['team_symmetry'], [])
+        self.assertIn('team symmetry: clean', buf_ok.getvalue())
+
+        # 2. Doorway-only leak (ctf_lantern_b2: theme grid clean on x < 0, but arch_door
+        #    stamped 'blue_flag' into room_themes on the Red half) -> flagged!
+        d['room_themes'] = [
+            {'rect': [-96, -32, -64, 32], 'z0': 0, 'z1': 160, 'th': 'blue_flag', 'door': True, 'cells': 8},
+        ]
+        buf_bad = io.StringIO()
+        with contextlib.redirect_stdout(buf_bad):
+            res_bad = check.check_map(d, quiet=False)
+        self.assertEqual(len(res_bad['team_symmetry']), 1, res_bad['team_symmetry'])
+        self.assertIn('blue_flag', res_bad['team_symmetry'][0])
+        self.assertIn('doorway', res_bad['team_symmetry'][0])
+        self.assertIn('TEAM SYMMETRY: 1 cross-team theme leak(s):', buf_bad.getvalue())
+
+        # 3. Custom non-blue/red team_pair ('corridor_b' / 'corridor_r') leaked onto wrong half
+        d_custom = self._base_grid('mirror')
+        d_custom['team_pair'] = {'corridor_b': 'corridor_r', 'corridor_r': 'corridor_b'}
+        self._paint_theme(d_custom, (64, -64, 224, 64), 'corridor_b')
+        self._paint_theme(d_custom, (-224, -64, -64, 64), 'corridor_r')
+        d_custom['room_themes'] = [
+            {'rect': [-128, -32, -96, 32], 'z0': 0, 'z1': 160, 'th': 'corridor_b', 'door': True, 'cells': 8},
+        ]
+        leaks_c = check.check_team_symmetry(d_custom)
+        self.assertEqual(len(leaks_c), 1, leaks_c)
+        self.assertIn('corridor_b', leaks_c[0])
+
+        # 4. Unpaired blue*/red* leak (author forgot carve_pair completely, leaving 'red' on Blue half)
+        d_unpaired = self._base_grid('rotate')
+        self._paint_theme(d_unpaired, (64, -64, 224, 64), 'red')
+        self._paint_theme(d_unpaired, (-224, -64, -64, 64), 'red_r')
+        leaks_u = check.check_team_symmetry(d_unpaired)
+        self.assertEqual(len(leaks_u), 1, leaks_u)
+        self.assertIn("red theme 'red' on blue half", leaks_u[0])
+
+    def test_neutral_variant_names_reversed_halves_and_asymmetric_maps_avoid_false_positives(self):
+        # 1. Neutral variant names like 'wall_b', 'redoubt', 'mid_b' across both halves -> zero findings
+        d_neutral = self._base_grid('mirror')
+        self._paint_theme(d_neutral, (0, -64, 224, 64), 'wall_b')
+        self._paint_theme(d_neutral, (-224, -64, 0, 64), 'wall_b')
+        d_neutral['room_themes'] = [
+            {'rect': [-64, -32, -32, 32], 'z0': 0, 'z1': 160, 'th': 'redoubt', 'door': True, 'cells': 4},
+            {'rect': [32, -32, 64, 32], 'z0': 0, 'z1': 160, 'th': 'redoubt', 'door': True, 'cells': 4},
+        ]
+        self.assertEqual(check.check_team_symmetry(d_neutral), [])
+
+        # 2. Reversed team halves (Blue team 2 on x < 0, Red team 1 on x >= 0) -> clean when matching
+        d_rev = self._base_grid('rotate')
+        d_rev['team_spawns'] = [(-160, 0, 0, 0, 2), (160, 0, 0, 180, 1)]
+        self._paint_theme(d_rev, (-224, -64, -64, 64), 'blue_keep')
+        self._paint_theme(d_rev, (64, -64, 224, 64), 'red_keep')
+        self.assertEqual(check.check_team_symmetry(d_rev), [])
+
+        # 3. Asymmetric map (sym='none') with arbitrary theme placement -> skipped cleanly
+        d_asym = self._base_grid('none')
+        self._paint_theme(d_asym, (-224, -64, 224, 64), 'blue_flag')
+        self.assertEqual(check.check_team_symmetry(d_asym), [])
+
+
 class TestCheckLiquids(unittest.TestCase):
     def test_liquid_kind_matches_collide_cmp_and_check_exec_is_standalone(self):
         import collide_cmp
