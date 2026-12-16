@@ -1477,10 +1477,14 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   the alcove, or put a deliberate reward in it.
 * **Floating structural solids**: `check.py` (`check_floating_solids()`) warns (`FLOATING SOLIDS:`)
   when a structural solid component has an exposed air bottom face (`z0 > BOT`) and is neither
-  grounded nor bridged laterally to a wall — catching piers or columns accidentally undercut by an
-  adjacent `carve()`. Only `mat=None` and pillar parts (`pillar`/`pbase`/`pcap`) are checked (so
-  `bridge`, `perch`, `overhang`, and other non-structural mats are skipped); shallow (`< 64u`)
-  `mat=None` drops flush against a solid ceiling are allowed as decorative ceiling coffers.
+  grounded nor bridged laterally to a wall — catching undercut piers as well as completely
+  unanchored mid-air slabs. In arena and SP modes it checks `mat=None`, pillar parts
+  (`pillar`/`pbase`/`pcap`), and slab mats (`bridge`, `canopy`, `overhang`, `perch`; wall-bridged
+  or pier-supported slabs pass automatically via the 3D support pass). Use `mat='float'` (wired into
+  `template/_core.py:textures()`) to opt out an intentional mid-air void island in any mode, or
+  `--mode race` (which skips slab mats while still flagging unanchored `mat=None` and pillar parts).
+  Shallow (`< 64u`) `mat=None`, `canopy`, and `overhang` drops attached flush across their top to a
+  supported solid ceiling are allowed as decorative ceiling coffers.
 * **Prism separation**: distance from every `prism()` obstacle footprint to every other prism,
   `fill()` rect, and wall at walkable height (`check.py`, fails below 64; configurable via
   `--min-prism-sep N`). Walkable `'bridge'` slabs are skipped; wall-attached structural prisms
