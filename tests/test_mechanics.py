@@ -1355,12 +1355,12 @@ spawn(0, 0, 0, 0, 's1', sym=False)
                 for f in s_wall['faces']:
                     self.assertTrue(f.texture.endswith('bs_wall'), f.texture)
                     if abs(f.normal[0]) > 0.9:
-                        # y in [16, 112] -> world-aligned horizontal U = [16, 112] (not shifted to [0, 96]!)
+                        # y in [16, 112], ZONE_FLOOR['room'] = -32 -> wall_anchor = 0 -> V = -z + 0 in [-112, 0]
                         uv = f.uv(f.vertices)
                         self.assertAlmostEqual(float(uv[:, 0].min()), 16.0, places=3)
                         self.assertAlmostEqual(float(uv[:, 0].max()), 112.0, places=3)
-                        self.assertAlmostEqual(float(uv[:, 1].min()), 0.0, places=3)
-                        self.assertAlmostEqual(float(uv[:, 1].max()), 112.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), -112.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max()), 0.0, places=3)
 
                 s_local = next(b for b in secrets if any(f.texture.endswith('bs_panel') for f in b['faces']))
                 for f in s_local['faces']:
@@ -1381,8 +1381,49 @@ spawn(0, 0, 0, 0, 's1', sym=False)
                         self.assertAlmostEqual(float(uv[:, 0].min()), -208.0, places=3)
                         self.assertAlmostEqual(float(uv[:, 0].max()), -112.0, places=3)
 
+        # world_u V anchor matches surrounding world walls regardless of door height (z1=112 vs z1=128)
+        # and honours WALL_PERIOD, while direct profile_brush(..., world_u=True) falls back to lower[2] + 32.
+        for zone_floor, wall_period in ((0, 128), (0, 80), (-32, 128)):
+            flush_layout = f"""
+carve((-256, -256, 256, 256), {zone_floor}, {zone_floor + 256}, 'room', sym=False)
+secret_door((240, -128, 256, -32), {zone_floor}, {zone_floor + 112}, angle=90, tex='bk_z0_wall', sym=False)
+secret_door((240, 32, 256, 128), {zone_floor}, {zone_floor + 128}, angle=90, tex='bk_z0_wall', sym=False)
+door((-128, 240, -32, 256), {zone_floor}, {zone_floor + 112}, tex='bk_z0_wall', world_u=True, sym=False)
+spawn(0, 0, {zone_floor}, 0, 's1', sym=False)
+"""
+            with self.subTest(zone_floor=zone_floor, wall_period=wall_period):
+                ns_fl = _load_template('none', layout_src=flush_layout, items_src='', bounds='auto')
+                z_key = ns_fl['zone']('room')
+                wall_tex = ns_fl['textures']('wall', 'room', 'wall')[2]
+                ns_fl['WALL_PERIOD'][z_key] = wall_period
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns_fl, td, f'mover_flush_{zone_floor}_{wall_period}')
+                    all_faces, fl_brushes, _ = texcheck.map_data(mp)
+                expected_yo = (zone_floor + 32) % wall_period
+                # Find an ordinary world wall face on +X wall (normal -X) in the main wall band
+                wall_face = next(
+                    f for f in all_faces
+                    if fl_brushes[f.owner]['classname'] == 'worldspawn'
+                    and f.normal[0] < -0.9 and f.texture == wall_tex
+                    and float(f.vertices[:, 2].max()) - float(f.vertices[:, 2].min()) >= 64
+                )
+                self.assertAlmostEqual(float(wall_face.shifts[0]) % wall_period, 0.0, places=3)
+                self.assertAlmostEqual(float(wall_face.shifts[1]) % wall_period, float(expected_yo), places=3)
+                for cls in ('func_door_secret', 'func_door'):
+                    m_brushes = [b for b in fl_brushes if b['classname'] == cls]
+                    self.assertTrue(m_brushes, cls)
+                    for mb in m_brushes:
+                        for f in mb['faces']:
+                            if abs(f.normal[2]) < 0.5:
+                                self.assertAlmostEqual(float(f.shifts[0]), 0.0, places=3)
+                                self.assertAlmostEqual(float(f.shifts[1]) % wall_period,
+                                                       float(wall_face.shifts[1]) % wall_period, places=3)
         # Validation guards: conflicting fit/center/world_u and invalid sizes / face_normal
         ns_val = _load_template('none', layout_src='', items_src='', bounds='auto')
+        raw_pb = ns_val['profile_brush']([(0, 16), (64, 16), (64, 128), (0, 128)], 'x', 0, 16, 'bk_base',
+                                         world_u=True)
+        # Direct profile_brush(..., world_u=True) without world_v defaults to yo = lower[2] + 32 = 48
+        self.assertIn(' bk_base 0 48 0 1 1', raw_pb)
         for bad_call in (
             lambda: ns_val['plat']((-64, -64, 64, 64), 0, 128, fit=True, center=128, sym=False),
             lambda: ns_val['door']((-64, 0, 64, 16), 0, 128, world_u=True, fit=True, sym=False),

@@ -574,7 +574,7 @@ def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1, mist=False):
 
 def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bounds=None, mist=False,
                   side_tex=None, fit=False, tex_px=64, broad_axis='z',
-                  face_normal=None, center=False, world_u=False):
+                  face_normal=None, center=False, world_u=False, world_v=None):
     """Convex CCW (across, Z) extrusion, with per-face local texture anchors by default.
     Primary faces get `tex`; non-primary faces get `side_tex` when set:
       - If `face_normal=(nx, ny, nz)` is set (e.g. `func_button` front face or `func_plat` top
@@ -587,8 +587,10 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
         tiles, or `panel()`, which scales uniformly).
       - `center=True` (uses `tex_px`) or `center=128`/`(w, h)`: centers a single tile at 1:1 scale
         so `(w/2, h/2)` lands on the face midpoint.
-      - `world_u=True`: keeps horizontal U world-aligned (`xo=0`, vertical `yo=upper[2]`, and
-        `(0, 0)` on horizontal faces) so disguised wall doors match surrounding world walls."""
+      - `world_u=True`: keeps horizontal U world-aligned (`xo=0`) and vertical V anchored to
+        `world_v` (defaults to `lower[2] + 32`; `write_map()` passes
+        `wall_anchor(th) % WALL_PERIOD` so disguised wall doors match surrounding world masonry
+        in both U and V), with `(0, 0)` on horizontal faces."""
     def point(across, normal, height):
         return (across, normal, height) if axis == 'x' else (normal, across, height)
 
@@ -658,7 +660,7 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
                 offsets = (cw / 2.0 - (lower[0] + upper[0]) / 2.0 + 0.0,
                            ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0)
         elif world_u:
-            offsets = (0, 0) if is_z else (0, upper[2])
+            offsets = (0, 0) if is_z else (0, (lower[2] + 32) if world_v is None else world_v)
         elif is_z:
             offsets = (-lower[0], upper[1])
         elif is_x:
@@ -2041,6 +2043,7 @@ def write_map(path):
         else:
             parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(fixture_frames)))
     mover_tex_center = globals().get('MOVER_TEX_CENTER') or {}
+    mover_zmap = None
     for mover in MOVERS:
         bounds = mover['rect']
         profile = [(bounds[0], mover['z0']), (bounds[2], mover['z0']),
@@ -2090,6 +2093,16 @@ def write_map(path):
                 side_tex = EDGE_TEX
             elif cls in ('func_door', 'func_episodegate', 'func_bossgate') and not world_u:
                 side_tex = EDGE_TEX
+        world_v = None
+        if world_u:
+            if mover_zmap is None:
+                mover_zmap = resolve_themes()
+            mx, my = (bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0
+            pi = min(max(int((mx - XMIN) // C), 0), NX - 1)
+            pj = min(max(int((my - YMIN) // C), 0), NY - 1)
+            th_m = room_theme(pi, pj, (mover['z0'] + mover['z1']) / 2.0, mover_zmap)
+            per_m = WALL_PERIOD.get(zone(th_m), 128)
+            world_v = (wall_anchor(th_m) if th_m in ZONE_FLOOR else mover['z0'] + 32) % per_m
         parts.append(ent(dict(classname=cls, **mkeys),
                          profile_brush(profile, 'x', bounds[1], bounds[3], mover['tex'],
                                        side_tex=side_tex,
@@ -2098,7 +2111,8 @@ def write_map(path):
                                        broad_axis=broad_axis,
                                        face_normal=face_normal,
                                        center=center_px,
-                                       world_u=world_u)))
+                                       world_u=world_u,
+                                       world_v=world_v)))
     for (r, z, dx, dy, dz, speed, angles) in pushes:
         parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
                          box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))

@@ -1271,7 +1271,8 @@ balance**.
     `MOVER_TEX_CENTER[tex]` centers a single-slab door texture (e.g. `128×128`, `256×128`,
     `256×256`) on non-POT openings (`160×128`, `192×144`) at 1:1 scale, `fit=True` stretches one
     `tex` tile across broad faces using WAD `(width, height)` `tex_px`, and `world_u=True` keeps
-    world-aligned horizontal U (`xo=0`) and `tex` on all 6 faces for wall-disguised doors
+    world-aligned horizontal U (`xo=0`), wall-anchored vertical V (`wall_anchor(th) % WALL_PERIOD`,
+    fallback `z0 + 32`), and `tex` on all 6 faces for wall-disguised doors
     (`episode_gate()` and `boss_gate()` share the same `side_tex`/`center`/`fit`/`world_u`
     options; `secret_door()` defaults to `world_u=True` and `side_tex=None` so disguised walls
     stay flush with surrounding world masonry). Angles are cardinal yaw, `-1` up or `-2`

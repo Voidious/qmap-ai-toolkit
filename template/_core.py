@@ -1240,7 +1240,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     `side_tex=`). Pass `center=True`/`(w, h)` (or `MOVER_TEX_CENTER[tex]`) to center a single-slab
     texture at 1:1 scale on broad faces, `fit=True` (with WAD `(width, height)` `tex_px`) to
     anisotropically stretch one tile across broad faces, or `world_u=True` for wall-disguised doors
-    that keep world-aligned horizontal U (`xo=0`) and `tex` on all 6 faces."""
+    that keep world-aligned horizontal U (`xo=0`), wall-anchored vertical V, and `tex` on all 6 faces."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
@@ -1360,9 +1360,10 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
     yes_shoot=True (flag 16). no_shoot (flag 8) is decorative in vanilla QuakeC (ignored on
     untargeted doors, redundant on targeted doors without yes_shoot), retained for id-era parity.
     Spawnflags: open_once (1), first_left (2), first_down (4), no_shoot (8), yes_shoot (16).
-    Defaults to `world_u=True` (world-aligned horizontal U `xo=0`, vertical V anchored to `z1`,
-    and `tex` on all 6 faces) so disguised wall panels stay flush with surrounding world walls;
-    pass `world_u=False`, `center=`, `fit=True`, or `side_tex=` to override."""
+    Defaults to `world_u=True` (world-aligned horizontal U `xo=0`, vertical V anchored to
+    `wall_anchor(th) % WALL_PERIOD` with `z0 + 32` fallback, and `tex` on all 6 faces) so disguised
+    wall panels stay flush with surrounding world masonry; pass `world_u=False`, `center=`,
+    `fit=True`, or `side_tex=` to override."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
