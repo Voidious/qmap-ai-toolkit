@@ -1596,7 +1596,7 @@ carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
 carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
 player_start(-760, 0, 0)
 button((-800, -32, -792, 32), 32, 64, angle=180, target='g', wait=-1, sym=False)
-door((-496, 256, -464, 384), 0, 128, angle=-1, wait=-1, targetname='g', allow_bypass=True, sym=False)
+door((-496, 256, -464, 384), 0, 128, angle=-1, wait=-1, targetname='g', sym=False)
 door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
 trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
 """
@@ -3266,7 +3266,9 @@ trigger_changelevel((384, -64, 480, 64), 0, 128, next_map='e1m2')
         )
         self.assertFalse(any('gold-locked' in p for p in res_d1m3['sp_problems']), res_d1m3['sp_problems'])
 
-        # 3) Target-locked door bypass + twin doors sharing a targetname (intact vs leaked)
+        # 3) Target-locked door bypass + twin doors sharing a targetname (intact vs leaked),
+        #    plus far-side loopback shortcut & trigger_once alternate-route patterns:
+        #    targeted doors report advisory sp_notes (not hard sp_problems) and respect allow_bypass=True.
         twin_base = """
 carve((-384, -192, -128, 192), 0, 192, 'blue', sym=False)
 carve((-128, -160, -112, -64), 0, 128, 'blue', sym=False)
@@ -3278,16 +3280,47 @@ door((-128, -160, -112, -64), 0, 128, angle=-1, targetname='arena_gate', wait=-1
 door((-128, 64, -112, 160), 0, 128, angle=-1, targetname='arena_gate', wait=-1, dont_link=True, sym=False)
 trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
 """
-        # Intact twin doors sharing targetname='arena_gate' -> 0 problems (do not falsely bypass each other)
-        self.assertEqual(check.check_map(_build_sp_json(twin_base), quiet=True, mode='sp')['sp_problems'], [])
-        # Leak into arena around both twin doors -> caught
+        # Intact twin doors sharing targetname='arena_gate' -> 0 problems and 0 bypass notes
+        res_twin_ok = check.check_map(_build_sp_json(twin_base), quiet=True, mode='sp')
+        self.assertEqual(res_twin_ok['sp_problems'], [])
+        self.assertFalse(any('lock bypass:' in n for n in res_twin_ok['sp_notes']), res_twin_ok['sp_notes'])
+        # Leak into arena around both twin doors -> advisory sp_note, not a hard sp_problem
         twin_leak = "carve((-192, 192, 0, 256), 0, 128, 'blue', sym=False)\n"
         res_twin = check.check_map(_build_sp_json(twin_base + twin_leak), quiet=True, mode='sp')
+        self.assertEqual(res_twin['sp_problems'], [])
         self.assertTrue(
-            any("lock bypass: targeted func_door" in p and "targetname='arena_gate'" in p
-                for p in res_twin['sp_problems']),
-            res_twin['sp_problems'],
+            any("lock bypass: targeted func_door" in n and "targetname='arena_gate'" in n
+                for n in res_twin['sp_notes']),
+            res_twin['sp_notes'],
         )
+        # Far-side button loopback shortcut & trigger_once door with alternate corridor -> no sp_problems
+        loopback_base = """
+carve((-512, -128, -256, 128), 0, 192, 'blue', sym=False)
+carve((-256, -64, -240, 64), 0, 128, 'blue', sym=False)
+carve((-240, -128, 256, 128), 0, 192, 'red', sym=False)
+carve((-448, 128, -384, 384), 0, 128, 'blue', sym=False)
+carve((-448, 320, 64, 384), 0, 128, 'blue', sym=False)
+carve((0, 128, 64, 320), 0, 128, 'red', sym=False)
+player_start(-448, 0, 0)
+{door_line}
+{act_line}
+trigger_changelevel((160, -64, 240, 64), 0, 128, next_map='e1m2')
+"""
+        for label_l, act_l, tn_l in (
+            ('far_side_button', "button((-232, 80, -224, 112), 32, 64, angle=0, target='sc', wait=-1, sym=False)", 'sc'),
+            ('trigger_once_alt', "trigger_once((-352, -64, -320, 64), 0, 128, target='amb', sym=False)", 'amb'),
+        ):
+            d_ln = f"door((-256, -64, -240, 64), 0, 128, angle=-1, wait=-1, targetname={tn_l!r}, sym=False)"
+            res_lb = check.check_map(_build_sp_json(loopback_base.format(door_line=d_ln, act_line=act_l)), quiet=True, mode='sp')
+            self.assertEqual(res_lb['sp_problems'], [], (label_l, res_lb['sp_problems']))
+            self.assertTrue(
+                any("lock bypass: targeted func_door" in n and f"targetname={tn_l!r}" in n for n in res_lb['sp_notes']),
+                (label_l, res_lb['sp_notes']),
+            )
+            d_opt = f"door((-256, -64, -240, 64), 0, 128, angle=-1, wait=-1, targetname={tn_l!r}, allow_bypass=True, sym=False)"
+            res_lb_opt = check.check_map(_build_sp_json(loopback_base.format(door_line=d_opt, act_line=act_l)), quiet=True, mode='sp')
+            self.assertEqual(res_lb_opt['sp_problems'], [], label_l)
+            self.assertFalse(any('lock bypass:' in n for n in res_lb_opt['sp_notes']), (label_l, res_lb_opt['sp_notes']))
 
         # 4) Linked double door (no dont_link): intact passes; leaked reports once for the pair
         dbl_base = """
