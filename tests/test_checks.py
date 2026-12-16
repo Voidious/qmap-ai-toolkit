@@ -3788,6 +3788,40 @@ class TestVprofileVerticalOpenings(unittest.TestCase):
             )
             self.assertEqual(vprofile.profile(str(p_lava), check_only=True, map_json=False)['_check']['vertical_openings'], [])
 
+    def test_vprofile_flags_offgrid_and_thin_partition_openings(self):
+        # Thin and grid-line-straddling partitions (e.g. 16u wall at x[-8, 8], 8u wall at x[-4, 4]
+        # or x[0, 8], 4u wall at x[-2, 2], and Y-aligned y[-4, 4]) do not cover 16u cell centers;
+        # sub-cell hull-0 sampling must still flag 48u openings while keeping 64u openings clean.
+        bounds = (-256, -256, 0, 256, 256, 256)
+        with tempfile.TemporaryDirectory() as td:
+            for axis, w0, w1 in (('x', -8, 8), ('x', -4, 4), ('x', -2, 2), ('x', 0, 8), ('y', -4, 4)):
+                for z_top, expect in ((48, 1), (64, 0)):
+                    with self.subTest(axis=axis, wall=(w0, w1), z_top=z_top):
+                        if axis == 'x':
+                            boxes = [
+                                (w0, -256, 0, w1, -48, 256),
+                                (w0, 48, 0, w1, 160, 256),
+                                (w0, -48, z_top, w1, 48, 256),
+                            ]
+                            spawns = [(-128, 0, 24), (128, 0, 24)]
+                        else:
+                            boxes = [
+                                (-256, w0, 0, -48, w1, 256),
+                                (48, w0, 0, 160, w1, 256),
+                                (-48, w0, z_top, 48, w1, 256),
+                            ]
+                            spawns = [(0, -128, 24), (0, 128, 24)]
+                        p = pathlib.Path(td) / f'thin_{axis}_{w0}_{w1}_{z_top}.bsp'
+                        _write_boxes_room_bsp(p, bounds=bounds, solid_boxes=boxes, spawns=spawns)
+                        chk = vprofile.profile(str(p), check_only=True, map_json=False)['_check']
+                        self.assertEqual(chk['spawn_pairs_cut'], [], chk['spawn_pairs_cut'])
+                        vos = chk['vertical_openings']
+                        self.assertEqual(len(vos), expect, vos)
+                        if expect:
+                            self.assertEqual(vos[0]['kind'], 'lintel')
+                            self.assertAlmostEqual(vos[0]['clearance'], 48.0, delta=0.5)
+                            self.assertEqual(vos[0]['span'], 96)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileOverlookAndCheckOnly(unittest.TestCase):

@@ -1493,10 +1493,47 @@ def _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
 
 
 @njit(cache=True)
+def _hull0_blocked_cell(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
+    """True when hull-0 visual geometry blocks at the 16u cell center or any +/-6.5u axial sub-sample.
+    Sub-sampling catches thin (e.g. 4-16u) or grid-line-straddling walls that miss the cell center."""
+    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
+        return True
+    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x - 6.5, y, z):
+        return True
+    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x + 6.5, y, z):
+        return True
+    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y - 6.5, z):
+        return True
+    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y + 6.5, z):
+        return True
+    return False
+
+
+@njit(cache=True)
+def _hull0_cell_is_hazard(root0, nplane, nchild, lcont, pn, pd, x, y, z):
+    """True when any of the 5 sub-cell sample points rests in lava (-5) or slime (-4)."""
+    c = _leaf(root0, nplane, nchild, lcont, pn, pd, x, y, z)
+    if c == -4 or c == -5:
+        return True
+    c = _leaf(root0, nplane, nchild, lcont, pn, pd, x - 6.5, y, z)
+    if c == -4 or c == -5:
+        return True
+    c = _leaf(root0, nplane, nchild, lcont, pn, pd, x + 6.5, y, z)
+    if c == -4 or c == -5:
+        return True
+    c = _leaf(root0, nplane, nchild, lcont, pn, pd, x, y - 6.5, z)
+    if c == -4 or c == -5:
+        return True
+    c = _leaf(root0, nplane, nchild, lcont, pn, pd, x, y + 6.5, z)
+    return c == -4 or c == -5
+
+
+@njit(cache=True)
 def _scan_hull0_spans_numba(roots0, nplane, nchild, lcont, pn, pd, x0, y0, col_ij, zlo, zhi):
     """Scan hull-0 open vertical intervals (EMPTY/WATER) on requested 16u grid columns col_ij (M x 2).
-    Also flags intervals resting directly on lava (-5) or slime (-4) so hazard surfaces are not
-    treated as walkable sills."""
+    Uses a 5-point axial sub-cell stencil (center + +/-6.5u) so thin or grid-line-straddling walls
+    are captured, and flags intervals resting directly on lava (-5) or slime (-4) so hazard surfaces
+    are not treated as walkable sills."""
     M = col_ij.shape[0]
     K = int((zhi - zlo) / 4.0) + 2
     out_i = []
@@ -1514,12 +1551,12 @@ def _scan_hull0_spans_numba(roots0, nplane, nchild, lcont, pn, pd, x0, y0, col_i
         cur_a = 0.0
         for k in range(K):
             z = zlo + k * 4.0
-            s = _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, z)
+            s = _hull0_blocked_cell(roots0, nplane, nchild, lcont, pn, pd, x, y, z)
             if prev and not s:
                 a, b = z - 4.0, z
                 for _ in range(7):
                     m = 0.5 * (a + b)
-                    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, m):
+                    if _hull0_blocked_cell(roots0, nplane, nchild, lcont, pn, pd, x, y, m):
                         a = m
                     else:
                         b = m
@@ -1529,17 +1566,17 @@ def _scan_hull0_spans_numba(roots0, nplane, nchild, lcont, pn, pd, x0, y0, col_i
                 a, b = z - 4.0, z
                 for _ in range(7):
                     m = 0.5 * (a + b)
-                    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, m):
+                    if _hull0_blocked_cell(roots0, nplane, nchild, lcont, pn, pd, x, y, m):
                         b = m
                     else:
                         a = m
                 if a - cur_a >= 8.0:
-                    c_below = _leaf(roots0[0], nplane, nchild, lcont, pn, pd, x, y, cur_a - 1.0)
+                    is_haz = _hull0_cell_is_hazard(roots0[0], nplane, nchild, lcont, pn, pd, x, y, cur_a - 1.0)
                     out_i.append(i)
                     out_j.append(j)
                     out_a.append(cur_a)
                     out_b.append(a)
-                    out_haz.append(1 if (c_below == -4 or c_below == -5) else 0)
+                    out_haz.append(1 if is_haz else 0)
                 in_open = False
             prev = s
     return out_i, out_j, out_a, out_b, out_haz
