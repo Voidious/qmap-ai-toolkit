@@ -1083,6 +1083,11 @@ clearance, and secret-alcove blind-pocket exemptions.
     run-off softlocks, lock-and-key / locked-door bypass integrity, and multi-key / removable-bridge
     order & timing checks (all 3 skills), standalone BSP wiring
     warnings, hull-1/hull-2 monster clearance, traps, narrow passages, blind pockets, and items.
+    Also read `SP NOTES` for any `lock bypass:` lines: targeted-door bypasses (buttons/triggers)
+    and exit-only one-way-drop bypasses are reported as advisory notes rather than hard problems
+    so intentional shortcuts don't fail `build.sh`, meaning an accidental leak around a
+    button-opened door only surfaces there (mark verified intentional shortcut doors
+    `allow_bypass=True` to keep the notes clean).
   - On visual passes, run `collide_cmp.py old.map new.map` as usual — it audits static world
     hulls/liquids and prints an explicit `RUNTIME` inventory covering SP movers, `func_door_secret`,
     triggers, monsters, and keys.
@@ -1577,8 +1582,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   lock-and-key / locked-door bypass integrity in `check.py --mode sp` (sealing each Silver, Gold,
   or target-locked `func_door` group in turn and reporting hard `sp_problems` when both opposite
   sides of a Silver/Gold key door are reachable without unlocking it, and advisory `sp_notes` for
-  targeted-door bypasses or exit-only one-way-drop bypasses;
-  opt out per-door via `door(..., allow_bypass=True)` or globally via `--allow-lock-bypass`),
+  targeted-door bypasses or exit-only one-way-drop bypasses — read `SP NOTES` each build so real
+  leaks around button/trigger-opened doors aren't missed, and opt out intentional shortcuts per-door
+  via `door(..., allow_bypass=True)` or globally via `--allow-lock-bypass`),
   bounded event-order / state search
   detecting multi-key wrong-order stranding (when an optional or out-of-order same-color key door
   consumes a key needed to reach the exit, or when picking up the wrong key of the same color
