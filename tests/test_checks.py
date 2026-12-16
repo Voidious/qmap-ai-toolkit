@@ -3877,6 +3877,74 @@ class TestVprofileVerticalOpenings(unittest.TestCase):
                 [],
             )
 
+    def test_vprofile_trims_sloped_taper_tail_without_hiding_adjacent_flat_soffit(self):
+        # A 192u doorway with a 128u flat 48u soffit followed by a gentle 0.25 sloped tail (48 -> 64)
+        # must only trim the sloped tail and still flag the 128u flat soffit, while a full continuous
+        # slope (40 -> 88) and a freestanding stepped staircase underside (24 -> 40 -> 56 -> 72) remain exempt.
+        bounds = (-256, -256, 0, 256, 256, 256)
+        spawns = [(-128, 0, 24), (160, 0, 24)]
+        jambs = [(0, -256, 0, 32, -96, 256), (0, 96, 0, 32, 160, 256)]
+
+        def slope_lintel(y0, y1, z0, k):
+            faces = [
+                (0.0, k, -1.0, k * y0 - z0),
+                (0.0, 0.0, 1.0, 256.0),
+                (-1.0, 0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0, 32.0),
+                (0.0, -1.0, 0.0, -y0),
+                (0.0, 1.0, 0.0, y1),
+            ]
+            return _convex_poly_hulls(faces, (0.0, y0, z0, 32.0, y1, 256.0))
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Flat 128u @ 48u + gentle 0.25 slope tail (48 -> 64): trim tail, flag 128u flat part
+            p_flat_tail = pathlib.Path(td) / 'flat128_slope025.bsp'
+            _write_boxes_room_bsp(
+                p_flat_tail,
+                bounds=bounds,
+                solid_boxes=jambs + [(0, -96, 48, 32, 32, 256)],
+                solid_hulls=[slope_lintel(32.0, 96.0, 48.0, 0.25)],
+                spawns=spawns,
+            )
+            vos_b = vprofile.profile(str(p_flat_tail), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_b), 1, vos_b)
+            self.assertEqual(vos_b[0]['kind'], 'lintel')
+            self.assertAlmostEqual(vos_b[0]['clearance'], 48.0, delta=0.5)
+            self.assertEqual((vos_b[0]['y0'], vos_b[0]['y1'], vos_b[0]['span']), (-96, 32, 128))
+
+            # 2. Full continuous slope 40 -> 88 across the entire 192u opening -> exempt
+            p_full_slope = pathlib.Path(td) / 'full_slope_40_88.bsp'
+            _write_boxes_room_bsp(
+                p_full_slope,
+                bounds=bounds,
+                solid_boxes=jambs,
+                solid_hulls=[slope_lintel(-96.0, 96.0, 40.0, 0.25)],
+                spawns=spawns,
+            )
+            self.assertEqual(
+                vprofile.profile(str(p_full_slope), check_only=True, map_json=False)['_check']['vertical_openings'],
+                [],
+            )
+
+            # 3. Freestanding stepped staircase underside (32u treads rising 24 -> 40 -> 56 -> 72) -> exempt
+            stairs = [
+                (-32, -96, 24, 32, -64, 32),
+                (-32, -64, 40, 32, -32, 48),
+                (-32, -32, 56, 32, 0, 64),
+                (-32, 0, 72, 32, 32, 80),
+            ]
+            p_stairs = pathlib.Path(td) / 'floating_stairs.bsp'
+            _write_boxes_room_bsp(
+                p_stairs,
+                bounds=bounds,
+                solid_boxes=stairs,
+                spawns=[(-128, -128, 24), (128, 128, 24)],
+            )
+            self.assertEqual(
+                vprofile.profile(str(p_stairs), check_only=True, map_json=False)['_check']['vertical_openings'],
+                [],
+            )
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileOverlookAndCheckOnly(unittest.TestCase):

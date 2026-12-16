@@ -1852,13 +1852,13 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 sub_nodes[(i, j, s_k)] = (a, b)
                 sub_by_col[(i, j)].append((s_k, a, b))
 
-    def _tapers_to_passable_slope(axis, r0, r1, good_rows):
-        """True when a lintel run is the tapering low-clearance shoulder of a sloped underside
-        (e.g. a freestanding shallow ramp or open arch) whose clearance rises continuously along
-        the span axis into a >=32u-wide hull-1-passable (>head_h) passage right beside the run."""
-        clears = [good_rows[s][3] - good_rows[s][2] for s in range(r0, r1 + 1)]
-        if max(clears) - min(clears) < 3.0:
-            return False
+    def _trim_taper_ends(axis, r0, r1, good_rows):
+        """Trim any monotonic rising taper / stair-underside tail from either end of a lintel run
+        that opens smoothly into a >=32u-wide hull-1-passable (>head_h) passage, while preserving
+        any remaining flat >=min_span section (e.g. a wide flat soffit ending in a gentle slope)."""
+        clears = {s: good_rows[s][3] - good_rows[s][2] for s in range(r0, r1 + 1)}
+        if max(clears.values()) - min(clears.values()) < 3.0:
+            return r0, r1
 
         def _row_clear(s_idx, c0_e, c1_e, ref_lo, ref_hi):
             lo_r = -1e18
@@ -1879,29 +1879,60 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                     hi_r = sb
             return lo_r, hi_r, hi_r - lo_r
 
-        for end_s, other_s, step in ((r1, r0, 1), (r0, r1, -1)):
+        def _opens_smoothly(end_s, step):
             c0_e, c1_e, prev_lo, prev_hi = good_rows[end_s]
             prev_clear = prev_hi - prev_lo
-            other_clear = good_rows[other_s][3] - good_rows[other_s][2]
-            if prev_clear - other_clear < 3.0:
-                continue
             for k in range(1, 5):
                 s_cur = end_s + k * step
                 rc = _row_clear(s_cur, c0_e, c1_e, prev_lo, prev_hi)
                 if rc is None:
-                    break
+                    return False
                 cur_lo, cur_hi, cur_clear = rc
                 delta = cur_clear - prev_clear
                 if not (0.25 <= delta <= 24.0):
-                    break
+                    return False
                 if cur_clear > head_h + 0.15:
                     # Confirm at least 2 cells (32u player width) remain passable past the taper
                     rc2 = _row_clear(s_cur + step, c0_e, c1_e, cur_lo, cur_hi)
-                    if rc2 is not None and rc2[2] > head_h + 0.15:
-                        return True
-                    break
+                    return rc2 is not None and rc2[2] > head_h + 0.15
                 prev_lo, prev_hi, prev_clear = cur_lo, cur_hi, cur_clear
-        return False
+            return False
+
+        # A flat plateau >= min_span wide is a deceptive flat soffit, never a stair tread
+        max_tread_cells = max(1, int(min_span // C) - 1)
+
+        def _trim_from(end_s, other_s, step):
+            if not _opens_smoothly(end_s, step):
+                return 0
+            in_step = -step
+            cur = end_s
+            trimmed = 0
+            trimmed_rise = 0.0
+            while True:
+                c_cur = clears[cur]
+                q = cur
+                plat_len = 1
+                while q != other_s and abs(clears[q + in_step] - c_cur) < 0.25:
+                    q += in_step
+                    plat_len += 1
+                if plat_len > max_tread_cells:
+                    break
+                if q == other_s:
+                    if trimmed_rise >= 3.0:
+                        trimmed += plat_len
+                    break
+                nxt = q + in_step
+                drop = c_cur - clears[nxt]
+                if not (0.25 <= drop <= 24.0):
+                    break
+                trimmed += plat_len
+                trimmed_rise += drop
+                cur = nxt
+            return trimmed if trimmed_rise >= 3.0 else 0
+
+        trim_hi = _trim_from(r1, r0, 1)
+        trim_lo = _trim_from(r0, r1, -1)
+        return r0 + trim_lo, r1 - trim_hi
 
     rem = set(sub_nodes.keys())
     lintel_findings = []
@@ -1995,7 +2026,9 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 span_w = (r1 - r0 + 1) * C
                 if span_w < min_span:
                     continue
-                if _tapers_to_passable_slope(axis, r0, r1, good_rows):
+                r0, r1 = _trim_taper_ends(axis, r0, r1, good_rows)
+                span_w = (r1 - r0 + 1) * C
+                if r0 > r1 or span_w < min_span:
                     continue
                 c0s = [good_rows[s][0] for s in range(r0, r1 + 1)]
                 c1s = [good_rows[s][1] for s in range(r0, r1 + 1)]
