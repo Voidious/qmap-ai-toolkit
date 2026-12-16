@@ -1117,7 +1117,9 @@ def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread',
     Stock QW dwell is 3s. With `targetname`, Quake starts the plat raised and disabled until
     triggered, then lowers it (plats.qc:225-233); low_trigger=True sets PLAT_LOW_TRIGGER (1).
     Optional `side_tex` applies a separate texture to the four vertical platform lips; `fit=True`
-    scales `tex` (dimensions `tex_px`, int or (w, h) tuple) to fit the horizontal deck face."""
+    stretches a single tile of `tex` (WAD `(width, height)` `tex_px`) independently along U and V
+    to cover the whole horizontal deck (anisotropic scaling — unlike `prism(..., fit_u=True)` which
+    rounds to whole tiles, or `panel()` which scales uniformly)."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     if side_tex is not None:
@@ -1190,8 +1192,9 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     In Q2, sounds=1 is silent (0/2 play the standard door sound) and deathmatch doubles speed (default 100 -> 200).
     SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
     health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring.
-    Optional `side_tex` textures the narrow edge/end faces; `fit=True` scales `tex` (`tex_px`) across
-    the door's broad faces."""
+    Optional `side_tex` textures the narrow edge/end faces; `fit=True` stretches a single tile of
+    `tex` (WAD `(width, height)` `tex_px`) independently along U and V across the door's broad
+    faces (anisotropic scaling — unlike `prism(..., fit_u=True)` or `panel()`)."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     if side_tex is not None:

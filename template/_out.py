@@ -576,8 +576,10 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
                   side_tex=None, fit=False, tex_px=64, broad_axis='z'):
     """Convex CCW (across, Z) extrusion, with per-face local texture anchors by default.
     Optional `side_tex` applies to non-broad faces (vertical lips when broad_axis='z', or narrow
-    edge/top/bottom faces when broad_axis is 'x'/'y'/'xy'). Optional `fit=True` scales `tex`
-    (`tex_px`, int or (w, h) pair) via Valve 220 axes to fit the broad face(s) cleanly."""
+    edge/top/bottom faces when broad_axis is 'x'/'y'/'xy'). Optional `fit=True` stretches a single
+    tile of `tex` (WAD `(width, height)` `tex_px`) independently along U and V via Valve 220 axes
+    to cover the entire broad face (anisotropic scaling — unlike `fit_u`, which rounds to whole
+    tiles, or `panel()`, which scales uniformly)."""
     def point(across, normal, height):
         return (across, normal, height) if axis == 'x' else (normal, across, height)
 
