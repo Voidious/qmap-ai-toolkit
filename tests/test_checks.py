@@ -3945,6 +3945,117 @@ class TestVprofileVerticalOpenings(unittest.TestCase):
                 [],
             )
 
+    def test_vprofile_flags_nearly_flat_tilted_soffits_and_shallow_risers(self):
+        # Taper trimming requires a real ramp/stair rise (~1:4 = 4u per 16u cell): nearly-flat
+        # tilted soffits (1:48, 1:16) and ultra-shallow 4u-riser/32u-tread steps must stay flagged,
+        # while 1:4 stairs (8u-riser/32u-tread) remain exempt and double-tapered flat soffits trim
+        # only their 1:4 shoulders.
+        bounds_wide = (-256, -512, 0, 256, 512, 256)
+        spawns = [(-128, 0, 24), (160, 0, 24)]
+        jambs_wide = [(0, -512, 0, 32, -320, 256), (0, 320, 0, 32, 416, 256)]
+        bounds_std = (-256, -256, 0, 256, 256, 256)
+        jambs_std = [(0, -256, 0, 32, -96, 256), (0, 96, 0, 32, 160, 256)]
+
+        def slope_lintel(y0, y1, z0, k):
+            faces = [
+                (0.0, k, -1.0, k * y0 - z0),
+                (0.0, 0.0, 1.0, 256.0),
+                (-1.0, 0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0, 32.0),
+                (0.0, -1.0, 0.0, -y0),
+                (0.0, 1.0, 0.0, y1),
+            ]
+            return _convex_poly_hulls(faces, (0.0, y0, min(z0, z0 + k * (y1 - y0)), 32.0, y1, 256.0))
+
+        def slope_lintel_down(y0, y1, z1, k):
+            faces = [
+                (0.0, -k, -1.0, -(z1 + k * y1)),
+                (0.0, 0.0, 1.0, 256.0),
+                (-1.0, 0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0, 32.0),
+                (0.0, -1.0, 0.0, -y0),
+                (0.0, 1.0, 0.0, y1),
+            ]
+            return _convex_poly_hulls(faces, (0.0, y0, z1, 32.0, y1, 256.0))
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Nearly-flat 1:48 soffit (48 -> 61.3 over 640u) -> flagged
+            p_h = pathlib.Path(td) / 'slope_1_48.bsp'
+            _write_boxes_room_bsp(
+                p_h,
+                bounds=bounds_wide,
+                solid_boxes=jambs_wide,
+                solid_hulls=[slope_lintel(-320.0, 320.0, 48.0, 1.0 / 48.0)],
+                spawns=spawns,
+            )
+            vos_h = vprofile.profile(str(p_h), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_h), 1, vos_h)
+            self.assertEqual(vos_h[0]['kind'], 'lintel')
+            self.assertGreaterEqual(vos_h[0]['span'], 384)
+            self.assertAlmostEqual(vos_h[0]['clearance'], 48.0, delta=0.5)
+
+            # 2. Shallow 1:16 soffit (40 -> 80 over 640u) -> flagged
+            p_g = pathlib.Path(td) / 'slope_1_16.bsp'
+            _write_boxes_room_bsp(
+                p_g,
+                bounds=bounds_wide,
+                solid_boxes=jambs_wide,
+                solid_hulls=[slope_lintel(-320.0, 320.0, 40.0, 1.0 / 16.0)],
+                spawns=spawns,
+            )
+            vos_g = vprofile.profile(str(p_g), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_g), 1, vos_g)
+            self.assertGreaterEqual(vos_g[0]['span'], 256)
+
+            # 3. Shallow 32u-tread 4u-riser steps (1:8 average: 44/48/52/56 -> 72) -> flagged
+            p_i = pathlib.Path(td) / 'treads_4u_risers.bsp'
+            _write_boxes_room_bsp(
+                p_i,
+                bounds=bounds_std,
+                solid_boxes=jambs_std + [
+                    (0, -96, 44, 32, -64, 256),
+                    (0, -64, 48, 32, -32, 256),
+                    (0, -32, 52, 32, 0, 256),
+                    (0, 0, 56, 32, 32, 256),
+                    (0, 32, 72, 32, 96, 256),
+                ],
+                spawns=spawns,
+            )
+            vos_i = vprofile.profile(str(p_i), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_i), 1, vos_i)
+            self.assertEqual(vos_i[0]['span'], 128)
+
+            # 4. Genuine 1:4 stairs (32u treads, 8u risers: 40/48/56 -> 72) -> exempt
+            p_i2 = pathlib.Path(td) / 'treads_8u_risers.bsp'
+            _write_boxes_room_bsp(
+                p_i2,
+                bounds=bounds_std,
+                solid_boxes=jambs_std + [
+                    (0, -96, 40, 32, -64, 256),
+                    (0, -64, 48, 32, -32, 256),
+                    (0, -32, 56, 32, 0, 256),
+                    (0, 0, 72, 32, 96, 256),
+                ],
+                spawns=spawns,
+            )
+            self.assertEqual(
+                vprofile.profile(str(p_i2), check_only=True, map_json=False)['_check']['vertical_openings'],
+                [],
+            )
+
+            # 5. Double-tapered soffit (0.25 slope + flat 64u @ 48u + 0.25 slope) -> exact 64u flat part
+            p_j = pathlib.Path(td) / 'slope_flat64_slope.bsp'
+            _write_boxes_room_bsp(
+                p_j,
+                bounds=bounds_std,
+                solid_boxes=jambs_std + [(0, -32, 48, 32, 32, 256)],
+                solid_hulls=[slope_lintel_down(-96.0, -32.0, 48.0, 0.25), slope_lintel(32.0, 96.0, 48.0, 0.25)],
+                spawns=spawns,
+            )
+            vos_j = vprofile.profile(str(p_j), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_j), 1, vos_j)
+            self.assertEqual((vos_j[0]['y0'], vos_j[0]['y1'], vos_j[0]['span']), (-32, 32, 64))
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileOverlookAndCheckOnly(unittest.TestCase):

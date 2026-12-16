@@ -1906,6 +1906,10 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
 
         # A flat plateau >= min_span wide is a deceptive flat soffit, never a stair tread
         max_tread_cells = max(1, int(min_span // C) - 1)
+        # Require a real ramp/stair taper slope (~1:4 = 4u per 16u cell, with quantization
+        # slack) so nearly-flat tilted soffits (e.g. 1:8, 1:16, 1:48) stay flagged.
+        min_taper_rate = 3.75
+        min_step_rate = 2.5
 
         def _trim_from(end_s, other_s, step):
             if not _opens_smoothly(end_s, step):
@@ -1913,7 +1917,9 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
             in_step = -step
             cur = end_s
             trimmed = 0
-            trimmed_rise = 0.0
+            best_trimmed = 0
+            step_cells = 0
+            step_rise = 0.0
             while True:
                 c_cur = clears[cur]
                 q = cur
@@ -1924,17 +1930,37 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 if plat_len > max_tread_cells:
                     break
                 if q == other_s:
-                    if trimmed_rise >= 3.0:
-                        trimmed += plat_len
+                    if step_cells > 0 and step_rise >= 3.0 and step_rise >= min_taper_rate * step_cells:
+                        best_trimmed = trimmed + plat_len
                     break
                 nxt = q + in_step
                 drop = c_cur - clears[nxt]
                 if not (0.25 <= drop <= 24.0):
                     break
+                # If nxt begins a wide flat soffit (> max_tread_cells), cur..q is the final
+                # hinge cell/tread meeting that flat soffit; include it without letting its
+                # small sub-cell hinge offset dilute an already-validated taper rate.
+                nq = nxt
+                nplat = 1
+                c_nxt = clears[nxt]
+                while nq != other_s and abs(clears[nq + in_step] - c_nxt) < 0.25:
+                    nq += in_step
+                    nplat += 1
+                if nplat > max_tread_cells:
+                    if step_cells > 0 and step_rise >= 3.0 and step_rise >= min_taper_rate * step_cells:
+                        best_trimmed = trimmed + plat_len
+                    elif drop >= max(3.0, min_taper_rate * plat_len):
+                        best_trimmed = trimmed + plat_len
+                    break
+                if drop < min_step_rate * plat_len:
+                    break
                 trimmed += plat_len
-                trimmed_rise += drop
+                step_cells += plat_len
+                step_rise += drop
+                if step_rise >= 3.0 and step_rise >= min_taper_rate * step_cells:
+                    best_trimmed = trimmed
                 cur = nxt
-            return trimmed if trimmed_rise >= 3.0 else 0
+            return best_trimmed
 
         trim_hi = _trim_from(r1, r0, 1)
         trim_lo = _trim_from(r0, r1, -1)
