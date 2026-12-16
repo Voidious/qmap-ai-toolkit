@@ -604,13 +604,14 @@ def parse_move(value):
         raise argparse.ArgumentTypeError('use ID=x,y,floor, for example LG1=512,768,192') from error
 
 
-def main():
+def main(argv=None):
     source_hashes = {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
                      for name in ('itemprofile.py', 'vprofile.py', 'games.py')}
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('maps', type=Path, nargs='+')
     parser.add_argument('--inventory-only', action='store_true', help='skip movement and visibility modeling')
     parser.add_argument('--json', type=Path, help='write a schema-versioned report')
+    parser.add_argument('--png', type=Path, help='write location/matrix figure to file path (single map)')
     parser.add_argument('--png-dir', type=Path, help='write per-map location/matrix figures')
     parser.add_argument('--paths', action='store_true', help='include route coordinates in JSON')
     parser.add_argument('--move', type=parse_move, action='append', default=[], help='hypothetical pickup move; never edits a BSP')
@@ -620,13 +621,15 @@ def main():
     parser.add_argument('--rj-time-cost', type=float, default=DEFAULT_RJ_TIME_COST, help='extra RJ setup/recovery time penalty in seconds (default 0.25)')
     parser.add_argument('--rj-health-cost', type=float, default=DEFAULT_RJ_HEALTH_COST, help='self-damage HP per RJ (default 40; set 0 for CA)')
     parser.add_argument('--rj-health-weight', type=float, default=DEFAULT_RJ_HEALTH_WEIGHT, help='walk-equivalent distance units per HP spent (default 4.0)')
-    arguments = parser.parse_args()
+    arguments = parser.parse_args(argv)
     if arguments.move and (len(arguments.maps) != 1 or arguments.inventory_only):
         parser.error('--move requires one map and movement modeling')
-    if arguments.png_dir and arguments.inventory_only:
-        parser.error('--png-dir requires movement modeling')
-    if arguments.rj and arguments.inventory_only:
-        parser.error('--rj requires movement modeling')
+    if arguments.png and arguments.png_dir:
+        parser.error('--png and --png-dir are mutually exclusive')
+    if arguments.png and len(arguments.maps) != 1:
+        parser.error('--png requires a single map; use --png-dir for multiple maps')
+    if (arguments.png or arguments.png_dir) and arguments.inventory_only:
+        parser.error('--png and --png-dir require movement modeling')
     if (arguments.rj_max_z <= JUMP or arguments.rj_max_horiz <= 0 or arguments.rj_time_cost < 0
             or arguments.rj_health_cost < 0 or arguments.rj_health_weight < 0):
         parser.error('invalid --rj parameters')
@@ -648,7 +651,10 @@ def main():
         except (OSError, ValueError, AssertionError) as error:
             parser.error(str(error))
         print_report(report)
-        if arguments.png_dir:
+        if arguments.png:
+            arguments.png.parent.mkdir(parents=True, exist_ok=True)
+            draw(report, prepared, arguments.png)
+        elif arguments.png_dir:
             arguments.png_dir.mkdir(parents=True, exist_ok=True)
             draw(report, prepared, arguments.png_dir / (path.stem + '.items.png'))
         reports.append(report)

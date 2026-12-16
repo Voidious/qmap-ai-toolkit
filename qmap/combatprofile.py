@@ -1455,7 +1455,10 @@ def draw_diff(before, after, diff, out):
 
 # ------------------------------------------------------------------ CLI
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='3D BSP exposure, overlook asymmetry & disengage-time analyzer.')
+    ap = argparse.ArgumentParser(
+        description='3D BSP exposure, overlook asymmetry & disengage-time analyzer.',
+        allow_abbrev=False,
+    )
     ap.add_argument('maps', nargs='*', help='Compiled BSP29 map file(s)')
     ap.add_argument('--diff', nargs='+', metavar='BSP',
                     help='Compare two builds: --diff b1.bsp b2.bsp (or pass b1.bsp --diff b2.bsp)')
@@ -1482,6 +1485,8 @@ def main(argv=None):
 
     if args.slices <= 0:
         ap.error('--slices must be positive')
+    if args.png_out and args.png_dir:
+        ap.error('--png and --png-dir are mutually exclusive')
 
     common = dict(
         overlook_range=args.overlook_range,

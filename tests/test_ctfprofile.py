@@ -644,13 +644,29 @@ class TestCtfRouteIndependence(unittest.TestCase):
         self.assertIn('synth_ctf', report_txt)
         self.assertIn('single-vantage (256u grid)', report_txt)
 
-        # Exercise draw() PNG output if matplotlib is available, then verify JSON round-trip
+        # Exercise draw() and CLI --png / --png-dir PNG output if matplotlib is available
         if importlib.util.find_spec('matplotlib') is not None:
             with tempfile.TemporaryDirectory() as td:
-                out_png = pathlib.Path(td) / 'synth_ctf.ctf.png'
+                td_p = pathlib.Path(td)
+                out_png = td_p / 'synth_ctf.ctf.png'
                 ctfprofile.draw(res, str(out_png))
                 self.assertTrue(out_png.is_file())
                 self.assertGreater(out_png.stat().st_size, 1000)
+
+                cli_png = td_p / 'figs' / 'custom_ctf.png'
+                cli_dir = td_p / 'figs_dir'
+                with mock.patch.object(ctfprofile, 'ctf_profile', side_effect=lambda *a, **kw: dict(res)):
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        rc1 = ctfprofile.main(['synth_ctf.bsp', '--png', str(cli_png)])
+                        rc2 = ctfprofile.main(['synth_ctf.bsp', '--png-dir', str(cli_dir)])
+                self.assertEqual(rc1, 0)
+                self.assertEqual(rc2, 0)
+                self.assertTrue(cli_png.is_file(), f'--png must write a file, not a directory: {cli_png}')
+                self.assertEqual(cli_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+                dir_png = cli_dir / 'synth_ctf.ctf.png'
+                self.assertTrue(dir_png.is_file())
+                self.assertEqual(dir_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
 
         res.pop('_draw')
         payload = json.dumps(res)

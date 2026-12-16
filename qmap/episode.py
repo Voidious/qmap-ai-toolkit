@@ -1197,10 +1197,13 @@ def _cmd_inspect_pak(args):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='Quake 1 multi-map SP episode tools (qmap-ai-toolkit)')
+    ap = argparse.ArgumentParser(
+        description='Quake 1 multi-map SP episode tools (qmap-ai-toolkit)',
+        allow_abbrev=False,
+    )
     sub = ap.add_subparsers(dest='cmd', required=True)
 
-    p_init = sub.add_parser('init', help='Scaffold a multi-map episode directory from template/')
+    p_init = sub.add_parser('init', help='Scaffold a multi-map episode directory from template/', allow_abbrev=False)
     p_init.add_argument('dir', help='Target directory to create')
     p_init.add_argument('--mod', required=True, help='Lowercase -game <mod> folder name (not id1)')
     p_init.add_argument('--maps', nargs='+', required=True, help='Ordered stable map stems (e.g. ep1m1 ep1m2)')
@@ -1210,7 +1213,7 @@ def main(argv=None):
     p_init.add_argument('--shared-wad', action='store_true', help='Configure all maps to share ../episode.wad')
     p_init.set_defaults(func=_cmd_init)
 
-    p_chk = sub.add_parser('check', help='Validate episode changelevel chain, hub entities & pistol-start notes')
+    p_chk = sub.add_parser('check', help='Validate episode changelevel chain, hub entities & pistol-start notes', allow_abbrev=False)
     p_chk.add_argument('target', help='Path to episode.json or a directory of built maps')
     p_chk.add_argument('--source', choices=('auto', 'bsp', 'json', 'map'), default='auto',
                        help='Map artifact type to inspect (default: auto = bsp > json > map)')
@@ -1220,7 +1223,7 @@ def main(argv=None):
     p_chk.add_argument('--json', action='store_true', help='Emit machine-readable JSON report')
     p_chk.set_defaults(func=_cmd_check)
 
-    p_pkg = sub.add_parser('package', help='Stage -game <mod>/maps/ or <mod>/pak0.pak from compiled BSPs')
+    p_pkg = sub.add_parser('package', help='Stage -game <mod>/maps/ or <mod>/pak0.pak from compiled BSPs', allow_abbrev=False)
     p_pkg.add_argument('manifest', help='Path to episode.json')
     p_pkg.add_argument('--out', default='dist', help='Output parent directory (default: dist)')
     p_pkg.add_argument('--format', choices=('dir', 'pak'), default='dir',
@@ -1230,7 +1233,7 @@ def main(argv=None):
     p_pkg.add_argument('--no-check', action='store_true', help='Skip episode BSP chain validation before packaging')
     p_pkg.set_defaults(func=_cmd_package)
 
-    p_pak = sub.add_parser('inspect-pak', help='List entries inside a Quake 1 .pak archive')
+    p_pak = sub.add_parser('inspect-pak', help='List entries inside a Quake 1 .pak archive', allow_abbrev=False)
     p_pak.add_argument('pak', help='Path to .pak file')
     p_pak.set_defaults(func=_cmd_inspect_pak)
 

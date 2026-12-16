@@ -210,7 +210,7 @@ def make_sheet(bsp, out, cameras, *, before=None, fov=105, width=640, height=360
 
 
 def main(cameras, argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('bsp', help='current build')
     parser.add_argument('out', help='output sheet PNG')
     comparison = parser.add_mutually_exclusive_group()

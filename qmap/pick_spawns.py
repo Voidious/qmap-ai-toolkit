@@ -749,7 +749,7 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('json_path', help='generator JSON path')
     parser.add_argument('--mode', choices=('max', 'duel'), default='max',
                         help='max (default, maximize spawns) or duel (5-7 duel-scored spawns)')

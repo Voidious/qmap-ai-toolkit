@@ -748,7 +748,7 @@ def texture_contents(
 
 def parse_texgen_args(argv: Optional[Sequence[str]] = None, description: Optional[str] = None) -> argparse.Namespace:
     """Shared CLI parser for `texgen_blockout.py` and `qmap/texgen*.py`."""
-    parser = argparse.ArgumentParser(description=description)
+    parser = argparse.ArgumentParser(description=description, allow_abbrev=False)
     parser.add_argument(
         'outdir',
         help='Output directory (Q1: e.g. bktex; Q2: e.g. textures/bktex)',

@@ -897,7 +897,7 @@ def render_options(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('bsp')
     parser.add_argument('out')
     for name in ('x', 'y', 'z', 'yaw', 'pitch'):

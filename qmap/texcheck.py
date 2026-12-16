@@ -614,7 +614,7 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('input')
     parser.add_argument('--map', dest='map_path', help='corresponding source map (otherwise auto-discovered)')
     parser.add_argument('--bsp', dest='bsp_path', help='corresponding BSP29/BSP2/BSP2rmq (otherwise auto-discovered)')

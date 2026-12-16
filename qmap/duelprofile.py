@@ -1104,10 +1104,10 @@ def _strip_private(report):
     return {k: v for k, v in report.items() if not k.startswith('_')}
 
 
-def main():
+def main(argv=None):
     source_hashes = {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
                      for name in ('duelprofile.py', 'itemprofile.py', 'vprofile.py')}
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('maps', type=Path, nargs='+')
     parser.add_argument('--no-rj', action='store_true', help='disable RJ-augmented resolution/routing (walk+lifts only)')
     parser.add_argument('--rj-max-z', type=float, default=vprofile.DEFAULT_RJ_MAX_Z)
@@ -1118,8 +1118,10 @@ def main():
     parser.add_argument('--json', type=Path, help='write structured JSON report')
     parser.add_argument('--png', type=Path, help='write PNG figure (single map)')
     parser.add_argument('--png-dir', type=Path, help='write per-map PNG figures')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
+    if args.png and args.png_dir:
+        parser.error('--png and --png-dir are mutually exclusive')
     if args.png and len(args.maps) != 1:
         parser.error('--png requires a single map; use --png-dir for multiple maps')
     if (args.rj_max_z <= vprofile.JUMP or args.rj_max_horiz <= 0 or args.rj_time_cost < 0

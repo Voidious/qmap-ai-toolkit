@@ -3247,5 +3247,123 @@ class TestVprofileOverlookAndCheckOnly(unittest.TestCase):
                     self.assertNotIn('high_ground_counterability', fast)
 
 
+class TestCliAllowAbbrev(unittest.TestCase):
+    def test_all_qmap_argument_parsers_disable_allow_abbrev(self):
+        import ast
+
+        missing = []
+        found = 0
+        for p in sorted(QMAP_DIR.glob('*.py')):
+            tree = ast.parse(p.read_text(encoding='utf-8'), str(p))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = node.func
+                    name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else '')
+                    if name in ('ArgumentParser', 'add_parser'):
+                        found += 1
+                        kw = {k.arg: k.value for k in node.keywords}
+                        val = kw.get('allow_abbrev')
+                        if not (isinstance(val, ast.Constant) and val.value is False):
+                            missing.append(f'{p.name}:{node.lineno} {name}()')
+        self.assertGreaterEqual(found, 15)
+        self.assertEqual(missing, [], f'Parsers missing allow_abbrev=False: {missing}')
+
+    def test_non_numba_qmap_clis_reject_abbreviated_flags(self):
+        cases = (
+            ('episode.py', ['init', 'out', '--mod', 'ep1', '--maps', 'e1m1', '--shar']),
+            ('texcheck.py', ['dummy.map', '--rep', 'out.json']),
+            ('pick_spawns.py', ['dummy.json', '--mod', 'duel']),
+            ('itemcheck.py', ['g.json', 'd.txt', '--js', 'out.json']),
+        )
+        for script, argv in cases:
+            with self.subTest(script=script, argv=argv):
+                proc = subprocess.run(
+                    [sys.executable, str(QMAP_DIR / script), *argv],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(proc.returncode, 2, msg=f'stdout={proc.stdout!r}\nstderr={proc.stderr!r}')
+                self.assertIn('unrecognized arguments', proc.stderr)
+
+
+@unittest.skipUnless(HAS_NUMBA, 'profile tools require numba')
+class TestProfileCliPngFlags(unittest.TestCase):
+    def test_all_profile_tools_reject_abbreviated_conflicting_and_multi_bsp_png_flags(self):
+        import combatprofile
+        import ctfprofile
+        import duelprofile
+        import itemprofile
+        import trafficprofile
+        import io
+        from contextlib import redirect_stderr
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            a = str(td_p / 'a.bsp')
+            b = str(td_p / 'b.bsp')
+            out_png = td_p / 'figs' / 'out.png'
+            out_dir = str(td_p / 'figs_dir')
+
+            tools = (
+                ('vprofile', vprofile.main, ['--png-d', out_dir], ['--bogus-flag']),
+                ('ctfprofile', ctfprofile.main, ['--png-d', out_dir], ['--no-ho']),
+                ('itemprofile', itemprofile.main, ['--png-d', out_dir], ['--inv']),
+                ('combatprofile', combatprofile.main, ['--png-d', out_dir], ['--slic', '2']),
+                ('duelprofile', duelprofile.main, ['--png-d', out_dir], ['--no-r']),
+                ('trafficprofile', trafficprofile.main, ['--png-d', out_dir], ['--max-p', '16']),
+            )
+            for name, fn, abbrev_png, extra_abbrev in tools:
+                for label, argv in (
+                    ('abbrev_png_dir', [a, *abbrev_png]),
+                    ('extra_abbrev', [a, *extra_abbrev]),
+                    ('multi_bsp_png', [a, b, '--png', str(out_png)]),
+                    ('png_and_png_dir', [a, '--png', str(out_png), '--png-dir', out_dir]),
+                ):
+                    with self.subTest(tool=name, case=label):
+                        err = io.StringIO()
+                        with redirect_stderr(err):
+                            with self.assertRaises(SystemExit) as cm:
+                                fn(argv)
+                        self.assertEqual(cm.exception.code, 2, msg=err.getvalue())
+                        self.assertFalse(out_png.exists(), f'{name} created {out_png} on error')
+
+            # itemprofile --inventory-only + --png must also fail with exit code 2
+            err = io.StringIO()
+            with redirect_stderr(err):
+                with self.assertRaises(SystemExit) as cm:
+                    itemprofile.main([a, '--inventory-only', '--png', str(out_png)])
+            self.assertEqual(cm.exception.code, 2, msg=err.getvalue())
+            self.assertFalse(out_png.exists())
+
+    def test_vprofile_cli_png_writes_file_not_directory_and_png_dir_writes_stem_png(self):
+        import importlib.util
+        if importlib.util.find_spec('matplotlib') is None:
+            self.skipTest('matplotlib required for PNG output test')
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            bsp_p = td_p / 'mini_room.bsp'
+            _write_boxes_room_bsp(
+                bsp_p,
+                bounds=(0.0, 0.0, 0.0, 256.0, 256.0, 192.0),
+                spawns=[(128, 128, 24)],
+            )
+            out_png = td_p / 'figs' / 'custom_vprofile.png'
+            out_dir = td_p / 'dir_out'
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc1 = vprofile.main([str(bsp_p), '--check', '--png', str(out_png)])
+                rc2 = vprofile.main([str(bsp_p), '--check', '--png-dir', str(out_dir)])
+            self.assertEqual(rc1, 0)
+            self.assertEqual(rc2, 0)
+            self.assertTrue(out_png.is_file(), f'--png must write a file, not dir: {out_png}')
+            self.assertEqual(out_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+            dir_png = out_dir / 'mini_room.png'
+            self.assertTrue(dir_png.is_file())
+            self.assertEqual(dir_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+
+
 if __name__ == '__main__':
     unittest.main()

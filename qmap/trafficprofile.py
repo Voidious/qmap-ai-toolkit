@@ -431,7 +431,7 @@ def format_report(report):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('bsps', nargs='*')
     parser.add_argument('--diff', nargs=2, metavar=('BEFORE', 'AFTER'))
     parser.add_argument('--mode', choices=MODES, default='auto')
