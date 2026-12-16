@@ -1251,31 +1251,47 @@ balance**.
     `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
-  - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', side_tex=None, fit=False, tex_px=64)` emits a
+  - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', side_tex=None, fit=False, center=None, tex_px=64)` emits a
     **`func_plat` drawn at the upper stop**, with explicit `height=z_high-z_low`; it starts
     lowered and activates on entry. Carve its pit to `z_low-thickness` and the full shaft to
     at least `z_high+64`. Footprint must be >=64 in each direction. The stock implicit 8u
     platform lip is not a configurable `lip` key and is bypassed by this explicit height.
-    Pass `side_tex=` for separate vertical lip trim (so bordered deck art doesn't wrap onto the
-    16u edges), and `fit=True` (with `tex_px`, int or WAD `(width, height)` — note this is
-    width-first, unlike `texgen`'s `(H, W)` array order; confirm the fit with `texcheck.py`) to
-    Valve-220 stretch one tile across non-multiple footprints (e.g. `128×96`). `texcheck.py` flags
-    sliced `func_plat` decks (and opt-in `--panel-texture` inlays) under `panel-tile-fraction`.
-  - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, side_tex=None, fit=False, tex_px=64)`
-    emits a **`func_door`**, touch-open by default (`side_tex=` textures narrow edges/top/bottom;
-    `fit=True` stretches one `tex` tile across broad faces using WAD `(width, height)` `tex_px`). Angles are cardinal yaw, `-1` up or `-2`
+    Only the top deck (`+Z`) gets `tex`; the 4 vertical skirts and underside default to
+    `EDGE_TEX` (override with `side_tex=`, or pass `side_tex=tex` to wrap all 6 faces). Pass
+    `center=True` (using `tex_px`), `center=128`/`(w, h)`, or a map-wide `MOVER_TEX_CENTER[tex]`
+    entry to center a single-slab deck texture at 1:1 scale on the top face, or `fit=True` (with
+    `tex_px`, int or WAD `(width, height)` — note this is width-first, unlike `texgen`'s `(H, W)`
+    array order; confirm the fit with `texcheck.py`) to Valve-220 stretch one tile across
+    non-multiple footprints (e.g. `128×96`). `texcheck.py` flags non-multiple `func_plat` decks
+    (and opt-in `--panel-texture` inlays) under advisory `panel-tile-fraction`: 1:1 `center=`
+    keeps symmetric crops/slivers and is still reported — use `fit=True` for a clean single tile,
+    or `--ignore panel-tile-fraction` when symmetric 1:1 centering is intentional.
+  - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, side_tex=None, fit=False, center=None, tex_px=64, world_u=False)`
+    emits a **`func_door`**, touch-open by default. Narrow perimeter edges (thin sides +
+    top/bottom on vertical doors, or 4 rim edges on horizontal bridges where `2 * dz <= min(dx, dy)`)
+    default to `EDGE_TEX` when `world_u=False` (override with `side_tex=`); `center=` /
+    `MOVER_TEX_CENTER[tex]` centers a single-slab door texture (e.g. `128×128`, `256×128`,
+    `256×256`) on non-POT openings (`160×128`, `192×144`) at 1:1 scale, `fit=True` stretches one
+    `tex` tile across broad faces using WAD `(width, height)` `tex_px`, and `world_u=True` keeps
+    world-aligned horizontal U (`xo=0`), wall-anchored vertical V (`wall_anchor(th) % WALL_PERIOD`,
+    fallback `z0 + 32`), and `tex` on all 6 faces for wall-disguised doors
+    (`episode_gate()` and `boss_gate()` share the same `side_tex`/`center`/`fit`/`world_u`
+    options; `secret_door()` defaults to `world_u=True` and `side_tex=None` so disguised walls
+    stay flush with surrounding world masonry). Angles are cardinal yaw, `-1` up or `-2`
     down. Carve only its closed opening: the door may slide into a solid wall/lintel without
     an empty storage pocket. Keep its swept bounds inside the map envelope. `wait=-1`
     stays open; zero wait/lip are rejected because stock QW replaces zeros with defaults.
     Button-driven doors use `DOOR_DONT_LINK`; ordinary doors retain stock auto-linking and
     proximity activation (keep them physically separate if they should be independent).
     Reserve the `qmap_door_` target-name prefix.
-    A button dict specifies `rect`, `z0`, `z1`, `angle`; optional `health=0` means touch,
+    A button dict (and standalone `button()`) specifies `rect`, `z0`, `z1`, `angle`; optional `health=0` means touch,
     positive `health` means **shoot instead of touch**. Elevated/across-pit shoot buttons need
     an exposed activation face, not a touch stance; source checks do not prove firing LOS.
     Button defaults: speed 40, lip 4,
-    wait 1, sounds 2, tex `bk_wlamp`; `wait=-1` makes a one-shot button. It may retract into
-    its mounting wall. For example:
+    wait 1, sounds 2, tex `bk_wlamp`; `wait=-1` makes a one-shot button. Only the front activation
+    face (normal opposite `angle`) gets `tex`, while the 4 housing sides and back default to
+    `EDGE_TEX` (override with `side_tex=`; optional `center=`/`fit=`/`tex_px=` apply to the front
+    face). It may retract into its mounting wall. For example:
 
     ```python
     door((544, -400, 672, -384), 0, 128,

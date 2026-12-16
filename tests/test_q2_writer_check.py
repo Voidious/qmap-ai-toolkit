@@ -384,8 +384,11 @@ team_spawn(-128, -128, 0, 90, team=2, sym=False)
         self.assertNotEqual(door_props.get('spawnflags'), '4')
         btn_props, btn_brushes = by_cls['func_button'][0]
         self.assertEqual(btn_props['target'], door_props['targetname'])
-        # Button uses solid bk_wlamp (no trailing MIST override!)
-        self.assertTrue(all(f['texture'] == 'bktex/bk_wlamp' and f['extra'] == () for f in btn_brushes[0]))
+        # Button uses solid bk_wlamp on front activation face and EDGE_TEX (bk_trim) on housing sides/back (no MIST!)
+        self.assertTrue(all(f['extra'] == () for f in btn_brushes[0]))
+        btn_texs = [f['texture'] for f in btn_brushes[0]]
+        self.assertEqual(btn_texs.count('bktex/bk_wlamp'), 1, btn_texs)
+        self.assertEqual(btn_texs.count('bktex/bk_trim'), 5, btn_texs)
 
         # Q2 team_spawn emits info_player_team2 only (never KTX info_player_team2_deathmatch)
         self.assertIn('info_player_team2', by_cls)

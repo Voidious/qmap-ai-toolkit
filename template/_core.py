@@ -112,7 +112,8 @@ def textures(kind, th, role):
     return tuple(map_tex(t) for t in trio)
 
 
-EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes
+EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes, mover housings/skirts
+MOVER_TEX_CENTER = {}             # optional {tex: (w, h)} map-wide centering sizes for single-slab movers
 
 
 def fixture_tex(th):
@@ -1102,33 +1103,74 @@ def _mover_direction(angle):
 
 
 def _normalize_fit_px(tex_px):
-    """Validate and normalize fit texture dimensions to a positive (w, h) float pair."""
+    """Validate and normalize WAD texture dimensions to a positive (w, h) float pair."""
     if isinstance(tex_px, (tuple, list)):
-        assert (len(tex_px) == 2 and all(
+        if not (len(tex_px) == 2 and all(
             not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and v > 0
             for v in tex_px
-        )), 'tex_px must be a positive number or (w, h) pair'
+        )):
+            raise ValueError(f'tex_px must be a positive number or (w, h) pair, got {tex_px!r}')
         return (float(tex_px[0]), float(tex_px[1]))
-    assert (not isinstance(tex_px, bool) and isinstance(tex_px, (int, float))
-            and math.isfinite(tex_px) and tex_px > 0), 'tex_px must be a positive number or (w, h) pair'
+    if isinstance(tex_px, bool) or not isinstance(tex_px, (int, float)) or not math.isfinite(tex_px) or tex_px <= 0:
+        raise ValueError(f'tex_px must be a positive number or (w, h) pair, got {tex_px!r}')
     return (float(tex_px), float(tex_px))
 
 
+def _mover_tex_options(side_tex=None, fit=False, center=None, tex_px=64,
+                       world_u=None, default_world_u=False):
+    """Validate and pack optional mover face-texturing / UV parameters.
+    Keep precedence (explicit fit/world_u/center, and default_world_u auto-disabled by fit/center)
+    in sync with the MOVERS emission loop in _out.py:write_map() (which also resolves late
+    MOVER_TEX_CENTER entries)."""
+    if side_tex is not None:
+        _solid_fixture_texture(side_tex)
+    fit_flag = bool(fit)
+    fit_px = _normalize_fit_px(tex_px) if fit_flag else None
+    if center is None:
+        center_val = None
+    elif isinstance(center, bool):
+        center_val = _normalize_fit_px(tex_px) if center else False
+    else:
+        center_val = _normalize_fit_px(center)
+    if world_u is None:
+        world_flag = bool(default_world_u) and not fit_flag and not bool(center_val)
+    else:
+        world_flag = bool(world_u)
+    if fit_flag and center_val:
+        raise ValueError('mover cannot combine fit=True and center=...')
+    if world_flag and fit_flag:
+        raise ValueError('mover cannot combine world_u=True and fit=True')
+    if world_flag and center_val:
+        raise ValueError('mover cannot combine world_u=True and center=...')
+    opts = {}
+    if side_tex is not None:
+        opts['side_tex'] = side_tex
+    if fit_flag:
+        opts['fit'] = True
+        opts['tex_px'] = fit_px
+    if center_val is not None:
+        opts['center'] = center_val
+    if world_flag or default_world_u:
+        opts['world_u'] = world_flag
+    return opts
+
+
 def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', sym=True,
-         targetname=None, low_trigger=False, spawnflags=0, side_tex=None, fit=False, tex_px=64):
+         targetname=None, low_trigger=False, spawnflags=0, side_tex=None, fit=False,
+         center=None, tex_px=64):
     """Automatic func_plat, drawn raised, starting lowered when untargeted; explicit height gives
     exact floor travel. Carve its pit to z_low-thickness and shaft to at least z_high+64 first.
     Stock QW dwell is 3s. With `targetname`, Quake starts the plat raised and disabled until
     triggered, then lowers it (plats.qc:225-233); low_trigger=True sets PLAT_LOW_TRIGGER (1).
-    Optional `side_tex` applies a separate texture to the four vertical platform lips; `fit=True`
-    stretches a single tile of `tex` (WAD `(width, height)` `tex_px`) independently along U and V
-    to cover the whole horizontal deck (anisotropic scaling — unlike `prism(..., fit_u=True)` which
-    rounds to whole tiles, or `panel()` which scales uniformly)."""
+    Only the top deck (+Z) gets `tex`; the 4 vertical skirts and underside default to `EDGE_TEX`
+    (override with `side_tex=`, or pass `side_tex=tex` to wrap all 6 faces). `center=True` (using
+    WAD `(width, height)` `tex_px`), `center=128`/`(w, h)`, or `MOVER_TEX_CENTER[tex]` centers a
+    single-slab deck texture at 1:1 scale on the top face; `fit=True` stretches a single tile of
+    `tex` independently along U and V via Valve 220 (anisotropic scaling — unlike
+    `prism(..., fit_u=True)` which rounds to whole tiles, or `panel()` which scales uniformly)."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
-    if side_tex is not None:
-        _solid_fixture_texture(side_tex)
-    fit_px = _normalize_fit_px(tex_px) if fit else None
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
     assert all(math.isfinite(value) for value in (z_low, z_high, thickness, speed)), 'finite platform dimensions/speed required'
     assert z_low < z_high and thickness >= 8 and speed > 0 and sounds in (1, 2), 'invalid platform settings'
     assert min(rect[2] - rect[0], rect[3] - rect[1]) >= 64, 'platform must be at least 64 wide'
@@ -1139,12 +1181,7 @@ def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread',
         if pflags:
             pkeys['spawnflags'] = pflags
         mover_entry = dict(classname='func_plat', rect=bounds, z0=z_high - thickness, z1=z_high,
-                           delta=(0, 0, z_low - z_high), tex=tex, keys=pkeys)
-        if side_tex is not None:
-            mover_entry['side_tex'] = side_tex
-        if fit:
-            mover_entry['fit'] = True
-            mover_entry['tex_px'] = fit_px
+                           delta=(0, 0, z_low - z_high), tex=tex, keys=pkeys, **tex_opts)
         MOVERS.append(mover_entry)
         FIXTURE_EXCLUSIONS.append((bounds, z_low - thickness, z_high + 64))
 
@@ -1164,12 +1201,17 @@ def _validate_button_spec(rect, z0, z1, angle, health=0, speed=40, wait=1, lip=4
 
 
 def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sounds=2,
-           delay=None, message=None, targetname=None, killtarget=None, tex='bk_wlamp', sym=False):
+           delay=None, message=None, targetname=None, killtarget=None, tex='bk_wlamp', sym=False,
+           side_tex=None, fit=False, center=None, tex_px=64):
     """Standalone func_button firing `target` (a door, secret_door, plat, trigger_relay, trigger_counter, etc.).
-    Set health > 0 for a shootable switch; angle is the horizontal push direction (0/90/180/270)."""
+    Set health > 0 for a shootable switch; angle is the horizontal push direction (0/90/180/270).
+    Only the front activation face (opposite `angle`) gets `tex`; the 4 housing sides and back
+    default to `EDGE_TEX` (override with `side_tex=`). Optional `center=` (or `MOVER_TEX_CENTER`)
+    and `fit=True` (with WAD `(width, height)` `tex_px`) apply to the front activation face."""
     target = _check_ent_str(target, 'target', allow_whitespace=False)
     bounds, travel = _validate_button_spec(rect, z0, z1, angle, health=health, speed=speed,
                                            wait=wait, lip=lip, sounds=sounds, tex=tex)
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
     extra = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
                          delay=delay, message=message)
     copies = [(bounds, angle)]
@@ -1182,28 +1224,30 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sound
             keys['health'] = health
         MOVERS.append(dict(classname='func_button', rect=b_rect, z0=z0, z1=z1,
                            delta=tuple(component * travel for component in direction),
-                           tex=tex, keys=keys))
+                           tex=tex, keys=keys, **tex_opts))
         FIXTURE_EXCLUSIONS.append((b_rect, z0 - 16, z1 + 16))
 
 
 def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True,
          key=None, target=None, targetname=None, killtarget=None, delay=None, message=None,
          health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0,
-         side_tex=None, fit=False, tex_px=64):
+         side_tex=None, fit=False, center=None, tex_px=64, world_u=False):
     """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
     Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
     In Q2, sounds=1 is silent (0/2 play the standard door sound) and deathmatch doubles speed (default 100 -> 200).
     SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
     health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring.
-    Optional `side_tex` textures the narrow edge/end faces; `fit=True` stretches a single tile of
-    `tex` (WAD `(width, height)` `tex_px`) independently along U and V across the door's broad
-    faces (anisotropic scaling — unlike `prism(..., fit_u=True)` or `panel()`)."""
+    Narrow perimeter edges (thin sides + top/bottom on vertical doors, or 4 rim edges on horizontal
+    bridges where 2 * dz <= min(dx, dy)) default to `EDGE_TEX` when `world_u=False` (override with
+    `side_tex=`). Pass `center=True`/`(w, h)` (or `MOVER_TEX_CENTER[tex]`) to center a single-slab
+    texture at 1:1 scale on broad faces, `fit=True` (with WAD `(width, height)` `tex_px`) to
+    anisotropically stretch one tile across broad faces, or `world_u=True` for wall-disguised doors
+    that keep world-aligned horizontal U (`xo=0`), wall-anchored vertical V, and `tex` on all 6 faces."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
-    if side_tex is not None:
-        _solid_fixture_texture(side_tex)
-    fit_px = _normalize_fit_px(tex_px) if fit else None
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
+                                  world_u=world_u)
     direction = _mover_direction(angle)
     assert all(math.isfinite(value) for value in (z0, z1, speed, lip, wait, health)), 'finite door settings required'
     assert z1 > z0 and speed > 0 and lip > 0 and (wait > 0 or wait == -1) and sounds in range(5), 'invalid door settings'
@@ -1240,6 +1284,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     assert travel > 0, 'door lip must be smaller than its travel dimension'
     if button is not None:
         allowed_btn = {'rect', 'z0', 'z1', 'angle', 'health', 'speed', 'wait', 'lip', 'sounds', 'tex',
+                       'side_tex', 'fit', 'center', 'tex_px',
                        'message', 'delay', 'killtarget', 'targetname'}
         assert set(button) <= allowed_btn, 'unknown button setting'
         _, button_travel = _validate_button_spec(
@@ -1248,11 +1293,16 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
             wait=button.get('wait', 1), lip=button.get('lip', 4),
             sounds=button.get('sounds', 2), tex=button.get('tex', 'bk_wlamp'),
         )
+        btn_tex_opts = _mover_tex_options(
+            side_tex=button.get('side_tex'), fit=button.get('fit', False),
+            center=button.get('center'), tex_px=button.get('tex_px', 64),
+        )
         btn_wiring = _wiring_keys(
             targetname=button.get('targetname'), killtarget=button.get('killtarget'),
             delay=button.get('delay'), message=button.get('message'),
         )
     else:
+        btn_tex_opts = {}
         btn_wiring = {}
     copies = [(rect, angle, button, False)]
     if symmetric(sym):
@@ -1281,12 +1331,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
             keys['targetname'] = auto_target
         delta = tuple(component * travel for component in direction)
         mover_entry = dict(classname='func_door', rect=bounds, z0=z0, z1=z1,
-                           delta=delta, tex=tex, keys=keys)
-        if side_tex is not None:
-            mover_entry['side_tex'] = side_tex
-        if fit:
-            mover_entry['fit'] = True
-            mover_entry['tex_px'] = fit_px
+                           delta=delta, tex=tex, keys=keys, **tex_opts)
         MOVERS.append(mover_entry)
         swept = (min(bounds[0], bounds[0] + delta[0]), min(bounds[1], bounds[1] + delta[1]),
                  max(bounds[2], bounds[2] + delta[0]), max(bounds[3], bounds[3] + delta[1]))
@@ -1300,7 +1345,8 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
             if switch.get('health', 0):
                 switch_keys['health'] = switch['health']
             MOVERS.append(dict(classname='func_button', rect=switch_rect, z0=switch['z0'], z1=switch['z1'],
-                               delta=tuple(component * button_travel for component in direction), tex=switch.get('tex', 'bk_wlamp'), keys=switch_keys))
+                               delta=tuple(component * button_travel for component in direction),
+                               tex=switch.get('tex', 'bk_wlamp'), keys=switch_keys, **btn_tex_opts))
             FIXTURE_EXCLUSIONS.append((switch_rect, switch['z0'] - 16, switch['z1'] + 16))
 
 
@@ -1308,16 +1354,23 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
                 t_width=None, t_length=None, open_once=False, first_left=False,
                 first_down=False, no_shoot=False, yes_shoot=False, spawnflags=0,
                 target=None, targetname=None, killtarget=None, delay=None, message=None,
-                tex='bk_base', sym=False):
+                tex='bk_base', sym=False, side_tex=None, fit=False, center=None,
+                tex_px=64, world_u=None):
     """Two-stage Quake 1 func_door_secret: moves back/sideways (or down) by t_width, then slides
     along horizontal `angle` (0/90/180/270) by t_length (speed is hard-coded to 50 in vanilla
     QuakeC). Opens only when shot or triggered (touch only displays `message` via secret_touch).
     Untargeted doors are always shootable; setting `targetname` disables shooting unless
     yes_shoot=True (flag 16). no_shoot (flag 8) is decorative in vanilla QuakeC (ignored on
     untargeted doors, redundant on targeted doors without yes_shoot), retained for id-era parity.
-    Spawnflags: open_once (1), first_left (2), first_down (4), no_shoot (8), yes_shoot (16)."""
+    Spawnflags: open_once (1), first_left (2), first_down (4), no_shoot (8), yes_shoot (16).
+    Defaults to `world_u=True` (world-aligned horizontal U `xo=0`, vertical V anchored to
+    `wall_anchor(th) % WALL_PERIOD` with `z0 + 32` fallback, and `tex` on all 6 faces) so disguised
+    wall panels stay flush with surrounding world masonry; pass `world_u=False`, `center=`,
+    `fit=True`, or `side_tex=` to override."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
+                                  world_u=world_u, default_world_u=True)
     if isinstance(angle, bool) or angle not in (0, 90, 180, 270):
         raise ValueError(f'func_door_secret angle must be horizontal cardinal (0/90/180/270), got {angle!r}')
     if not all(math.isfinite(v) for v in (z0, z1, wait, dmg)):
@@ -1380,7 +1433,7 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
             keys['t_length'] = t_length
         keys.update(wiring)
         MOVERS.append(dict(classname='func_door_secret', rect=bounds, z0=z0, z1=z1,
-                           delta=delta, delta1=delta1, delta2=delta2, tex=tex, keys=keys))
+                           delta=delta, delta1=delta1, delta2=delta2, tex=tex, keys=keys, **tex_opts))
         mid = (bounds[0] + delta1[0], bounds[1] + delta1[1], bounds[2] + delta1[0], bounds[3] + delta1[1])
         mlo, mhi = z0 + delta1[2], z1 + delta1[2]
         leg1 = (min(bounds[0], mid[0]), min(bounds[1], mid[1]), max(bounds[2], mid[2]), max(bounds[3], mid[3]))
@@ -1391,12 +1444,17 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
 
 
 def episode_gate(rect, z0, z1, episode, tex='bk_base', targetname=None,
-                 spawnflags=0, not_dm=False, sym=False):
+                 spawnflags=0, not_dm=False, sym=False,
+                 side_tex=None, fit=False, center=None, tex_px=64, world_u=False):
     """Brush func_episodegate for start.bsp hubs: starts OPEN/absent when !(serverflags & bits),
     and appears SOLID once the player holds the matching episode rune(s) to block re-entry.
-    Pass episode=1..4 (or 'e1'..'e4'), or an iterable of episodes (e.g. (1, 2))."""
+    Pass episode=1..4 (or 'e1'..'e4'), or an iterable of episodes (e.g. (1, 2)).
+    Supports the same `side_tex` (defaults to `EDGE_TEX` when `world_u=False`), `center=` /
+    `MOVER_TEX_CENTER`, `fit=True` (with `tex_px`), and `world_u=True` options as `door()`."""
     bounds = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
+                                  world_u=world_u)
     if not (math.isfinite(z0) and math.isfinite(z1)) or z1 <= z0 or not (BOT <= z0 < z1 <= TOP):
         raise ValueError(f'episode_gate z bounds ({z0}, {z1}) must satisfy {BOT} <= z0 < z1 <= {TOP}')
     if isinstance(episode, (list, tuple, set)):
@@ -1416,16 +1474,21 @@ def episode_gate(rect, z0, z1, episode, tex='bk_base', targetname=None,
         keys = dict(spawnflags=flags)
         keys.update(wiring)
         MOVERS.append(dict(classname='func_episodegate', rect=rr, z0=z0, z1=z1,
-                           delta=(0, 0, 0), tex=tex, keys=keys))
+                           delta=(0, 0, 0), tex=tex, keys=keys, **tex_opts))
         FIXTURE_EXCLUSIONS.append((rr, z0, z1))
 
 
 def boss_gate(rect, z0, z1, tex='bk_base', targetname=None,
-              spawnflags=0, not_dm=False, sym=False):
+              spawnflags=0, not_dm=False, sym=False,
+              side_tex=None, fit=False, center=None, tex_px=64, world_u=False):
     """Brush func_bossgate for start.bsp hubs: starts SOLID blocking the finale portal until all
-    four episode runes are collected ((serverflags & 15) == 15 in vanilla QuakeC), then disappears."""
+    four episode runes are collected ((serverflags & 15) == 15 in vanilla QuakeC), then disappears.
+    Supports the same `side_tex` (defaults to `EDGE_TEX` when `world_u=False`), `center=` /
+    `MOVER_TEX_CENTER`, `fit=True` (with `tex_px`), and `world_u=True` options as `door()`."""
     bounds = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
+                                  world_u=world_u)
     if not (math.isfinite(z0) and math.isfinite(z1)) or z1 <= z0 or not (BOT <= z0 < z1 <= TOP):
         raise ValueError(f'boss_gate z bounds ({z0}, {z1}) must satisfy {BOT} <= z0 < z1 <= {TOP}')
     flags = _skill_spawnflags(spawnflags, not_dm=not_dm)
@@ -1440,7 +1503,7 @@ def boss_gate(rect, z0, z1, tex='bk_base', targetname=None,
         if flags:
             keys['spawnflags'] = flags
         MOVERS.append(dict(classname='func_bossgate', rect=rr, z0=z0, z1=z1,
-                           delta=(0, 0, 0), tex=tex, keys=keys))
+                           delta=(0, 0, 0), tex=tex, keys=keys, **tex_opts))
         FIXTURE_EXCLUSIONS.append((rr, z0, z1))
 
 
