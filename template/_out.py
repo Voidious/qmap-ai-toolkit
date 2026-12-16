@@ -2086,7 +2086,7 @@ def write_map(path):
         else:
             dx, dy = bounds[2] - bounds[0], bounds[3] - bounds[1]
             dz = mover['z1'] - mover['z0']
-            broad_axis = 'z' if (dz < dx and dz < dy) else ('x' if dx < dy else ('y' if dy < dx else 'xy'))
+            broad_axis = 'z' if (2 * dz <= dx and 2 * dz <= dy) else ('x' if dx < dy else ('y' if dy < dx else 'xy'))
         side_tex = mover.get('side_tex')
         if side_tex is None:
             if cls in ('func_button', 'func_plat'):

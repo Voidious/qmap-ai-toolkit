@@ -1236,7 +1236,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
     health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring.
     Narrow perimeter edges (thin sides + top/bottom on vertical doors, or 4 rim edges on horizontal
-    bridges where dz < min(dx, dy)) default to `EDGE_TEX` when `world_u=False` (override with
+    bridges where 2 * dz <= min(dx, dy)) default to `EDGE_TEX` when `world_u=False` (override with
     `side_tex=`). Pass `center=True`/`(w, h)` (or `MOVER_TEX_CENTER[tex]`) to center a single-slab
     texture at 1:1 scale on broad faces, `fit=True` (with WAD `(width, height)` `tex_px`) to
     anisotropically stretch one tile across broad faces, or `world_u=True` for wall-disguised doors

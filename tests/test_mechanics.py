@@ -1227,9 +1227,10 @@ button((128, -320, 192, -304), 32, 96, angle=270, target='d1', tex='btn_d', sym=
 # 2) func_plat: top deck centered via MOVER_TEX_CENTER (96x80 over 128x128), plus explicit center=False opt-out
 plat((240, 160, 336, 240), 0, 160, tex='md_plat', sym=False)
 plat((-336, 160, -240, 240), 0, 160, tex='md_plat', center=False, sym=False)
-# 3) Wide/monolithic doors, horizontal bridge door, episode_gate, boss_gate
+# 3) Wide/monolithic doors, horizontal bridge door, chunky low barricade door, episode_gate, boss_gate
 door((320, -80, 336, 80), 0, 128, targetname='d1', tex='md_door_gld', center=(256, 128), sym=False)
 door((-192, -288, 0, -176), 0, 16, angle=0, tex='bs_bridge', sym=False)
+door((-352, -400, -288, -272), 0, 48, angle=-2, tex='bs_barricade', sym=False)
 episode_gate((-336, -80, -320, 80), 0, 144, episode=1, tex='bs_epgate', center=256, sym=False)
 boss_gate((-80, 320, 80, 336), 0, 144, tex='bs_boss', sym=False)
 # 4) secret_door (world_u=True default, all 6 faces tex) & wall-disguised door (world_u=True)
@@ -1298,9 +1299,9 @@ spawn(0, 0, 0, 0, 's1', sym=False)
                     else:
                         self.assertEqual(leaf, 'mv_trim')
 
-                # 3) Wide/monolithic door, horizontal bridge door, episode_gate, boss_gate
+                # 3) Wide/monolithic door, horizontal bridge door, chunky low barricade door, episode_gate, boss_gate
                 doors = [b for b in brushes if b['classname'] == 'func_door']
-                self.assertEqual(len(doors), 3)
+                self.assertEqual(len(doors), 4)
                 d_wide = next(b for b in doors if any(f.texture.endswith('md_door_gld') for f in b['faces']))
                 for f in d_wide['faces']:
                     leaf = f.texture.rsplit('/', 1)[-1]
@@ -1320,6 +1321,12 @@ spawn(0, 0, 0, 0, 's1', sym=False)
                     leaf = f.texture.rsplit('/', 1)[-1]
                     # Horizontal bridge (192x112x16): broad +/-Z gets bs_bridge, 4 thin rim edges get mv_trim
                     self.assertEqual(leaf, 'bs_bridge' if abs(f.normal[2]) > 0.9 else 'mv_trim')
+
+                d_barricade = next(b for b in doors if any(f.texture.endswith('bs_barricade') for f in b['faces']))
+                for f in d_barricade['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    # Chunky low barricade (64x128x48, 2*dz > dx): keeps bs_barricade on visible 128x48 +/-X faces
+                    self.assertEqual(leaf, 'bs_barricade' if abs(f.normal[0]) > 0.9 else 'mv_trim')
 
                 ep_gates = [b for b in brushes if b['classname'] == 'func_episodegate']
                 self.assertEqual(len(ep_gates), 1)

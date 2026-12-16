@@ -1268,7 +1268,7 @@ balance**.
     or `--ignore panel-tile-fraction` when symmetric 1:1 centering is intentional.
   - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, side_tex=None, fit=False, center=None, tex_px=64, world_u=False)`
     emits a **`func_door`**, touch-open by default. Narrow perimeter edges (thin sides +
-    top/bottom on vertical doors, or 4 rim edges on horizontal bridges where `dz < min(dx, dy)`)
+    top/bottom on vertical doors, or 4 rim edges on horizontal bridges where `2 * dz <= min(dx, dy)`)
     default to `EDGE_TEX` when `world_u=False` (override with `side_tex=`); `center=` /
     `MOVER_TEX_CENTER[tex]` centers a single-slab door texture (e.g. `128×128`, `256×128`,
     `256×256`) on non-POT openings (`160×128`, `192×144`) at 1:1 scale, `fit=True` stretches one
