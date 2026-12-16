@@ -2925,6 +2925,64 @@ class TestArchBacking(unittest.TestCase):
         self.assertNotIn('ceiling contact', bad_t[1])
 
 
+class TestSkyCurtains(unittest.TestCase):
+    def test_ctf_lantern_b1_sky_curtain_lintel_and_parapet_cases(self):
+        # 1. ctf_lantern_b1 repro: sky=True shoulder (z1=416) directly borders taller indoor Crown Ramp
+        #    (z1=480, non-sky) AND taller outdoor ridge (z1=480, sky=True) -> both curtains caught.
+        g = MiniGrid(-256, 256, 0, 512, bot=0, top=512)
+        g.carve((-128, 128, 128, 256), 0, 416)            # shoulder (outdoor z1=416)
+        g.fill((-128, 128, 128, 256), 416, 512, 'sky')
+        g.carve((-128, 256, 128, 384), 0, 480)            # indoor Crown Ramp (z1=480, non-sky)
+        g.carve((128, 128, 224, 256), 0, 480)             # taller outdoor ridge (z1=480, sky)
+        g.fill((128, 128, 224, 256), 480, 512, 'sky')
+        g.spawn(0, 192, 0, 's1')
+        g.spawn(0, 320, 0, 's2')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = check.check_map(g.to_dict(), quiet=False)
+        curtains = res['sky_curtains']
+        self.assertEqual(len(curtains), 2, curtains)
+        by_axis = {c['axis']: c for c in curtains}
+        self.assertEqual(by_axis['y']['plane'], 256)
+        self.assertEqual(by_axis['y']['facing'], '+y')
+        self.assertEqual((by_axis['y']['z0'], by_axis['y']['z1']), (416, 480))
+        self.assertFalse(by_axis['y']['adj_sky'])
+        self.assertEqual(by_axis['x']['plane'], 128)
+        self.assertEqual(by_axis['x']['facing'], '+x')
+        self.assertTrue(by_axis['x']['adj_sky'])
+        self.assertIn('SKY CURTAINS: 2 vertical sky step(s)', buf.getvalue())
+
+        # 2. Separating shoulder from the taller rooms with a solid 16u lintel lip over z=416..480
+        #    (or matching ceiling height z=480) eliminates the curtains cleanly.
+        g_ok = MiniGrid(-256, 256, 0, 512, bot=0, top=512)
+        g_ok.carve((-128, 128, 128, 240), 0, 416)
+        g_ok.fill((-128, 128, 128, 240), 416, 512, 'sky')
+        g_ok.carve((-128, 240, 128, 256), 0, 416)         # 16u solid non-sky lintel over 416..512
+        g_ok.carve((-128, 256, 128, 384), 0, 480)
+        g_ok.spawn(0, 192, 0, 's1')
+        g_ok.spawn(0, 320, 0, 's2')
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok):
+            res_ok = check.check_map(g_ok.to_dict(), quiet=False)
+        self.assertEqual(res_ok['sky_curtains'], [], res_ok['sky_curtains'])
+        self.assertIn('sky curtains: none', buf_ok.getvalue())
+
+        # 3. Legitimate perimeter skybox wall sitting on top of a solid parapet (no air beneath
+        #    the sky segment) facing a sky-topped courtyard passes, while facing an indoor ceiling fails.
+        g_para = MiniGrid(-192, 192, -192, 192, bot=0, top=512)
+        g_para.carve((-128, 0, 128, 128), 0, 480)
+        g_para.fill((-128, 0, 128, 128), 480, 512, 'sky')  # sky courtyard
+        g_para.fill((-128, -32, 128, 0), 256, 512, 'sky')  # perimeter sky wall above solid parapet [0, 256]
+        self.assertEqual(check.check_sky_curtains(g_para.to_dict()), [])
+
+        g_para_in = MiniGrid(-192, 192, -192, 192, bot=0, top=512)
+        g_para_in.carve((-128, 0, 128, 128), 0, 480)       # indoor non-sky ceiling at z=480
+        g_para_in.fill((-128, -32, 128, 0), 256, 512, 'sky')
+        bad_in = check.check_sky_curtains(g_para_in.to_dict())
+        self.assertEqual(len(bad_in), 1, bad_in)
+        self.assertFalse(bad_in[0]['adj_sky'])
+
+
 class TestCheckLiquids(unittest.TestCase):
     def test_liquid_kind_matches_collide_cmp_and_check_exec_is_standalone(self):
         import collide_cmp

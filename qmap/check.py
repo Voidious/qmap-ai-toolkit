@@ -1100,6 +1100,79 @@ def check_arch_backing(d):
     return findings
 
 
+def check_sky_curtains(d):
+    """Detect vertical `sky` ceiling steps bordering taller adjacent air without a solid lintel lip.
+
+    In Quake/ezQuake, a `sky=True` carve marks the entire `[z1, TOP]` ceiling segment with
+    `mat='sky'`, so any vertical side face exposed to a taller adjacent room (`z1_adj > z1`)
+    becomes a `CONTENTS_SKY` drop-curtain that writes to the depth buffer and occludes ceilings
+    and upper walls behind it. Legitimate perimeter skybox walls sitting on top of solid
+    parapets (no air beneath the sky segment) facing a sky-topped courtyard are allowed.
+    """
+    C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
+    cols = d['cols']
+    air = build_air(cols, NX, NY, BOT, TOP)
+    edges = {}
+    for i in range(NX):
+        for j in range(NY):
+            sky_segs = [(a, b) for a, b, m in cols[i][j] if m == 'sky']
+            if not sky_segs:
+                continue
+            for a, b in sky_segs:
+                air_under = any(ac == a for _, ac in air[i][j])
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    ni, nj = i + di, j + dj
+                    if not (0 <= ni < NX and 0 <= nj < NY):
+                        continue
+                    for af, ac in air[ni][nj]:
+                        if af < b and ac > a:
+                            n_sky = any(sa == ac and sm == 'sky' for sa, _sb, sm in cols[ni][nj])
+                            if not air_under and n_sky:
+                                continue
+                            z_lo, z_hi = max(a, af), min(b, ac)
+                            if di != 0:
+                                axis = 'x'
+                                plane = XMIN + (i + (1 if di > 0 else 0)) * C
+                                facing = '+x' if di > 0 else '-x'
+                                span_idx = j
+                            else:
+                                axis = 'y'
+                                plane = YMIN + (j + (1 if dj > 0 else 0)) * C
+                                facing = '+y' if dj > 0 else '-y'
+                                span_idx = i
+                            key = (axis, plane, facing, z_lo, z_hi, ac, n_sky)
+                            edges.setdefault(key, set()).add(span_idx)
+    findings = []
+    for (axis, plane, facing, z_lo, z_hi, ac, n_sky), idx_set in sorted(edges.items()):
+        idxs = sorted(idx_set)
+        span_axis = 'y' if axis == 'x' else 'x'
+        origin = YMIN if axis == 'x' else XMIN
+        run_start = run_prev = idxs[0]
+        runs = []
+        for idx in idxs[1:]:
+            if idx == run_prev + 1:
+                run_prev = idx
+            else:
+                runs.append((run_start, run_prev))
+                run_start = run_prev = idx
+        runs.append((run_start, run_prev))
+        for r0, r1 in runs:
+            findings.append(dict(
+                axis=axis,
+                plane=plane,
+                facing=facing,
+                span_axis=span_axis,
+                span0=origin + r0 * C,
+                span1=origin + (r1 + 1) * C,
+                z0=z_lo,
+                z1=z_hi,
+                adj_ceil=ac,
+                adj_sky=n_sky,
+                cells=r1 - r0 + 1,
+            ))
+    return findings
+
+
 def _parse_misc_teleporter(entry):
     """Normalize a Q2 `misc_teleporters` entry into `(tx, ty, z, dx, dy, dz, angle)`."""
     if isinstance(entry, dict):
@@ -8047,6 +8120,22 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             out(f"trusses/buttresses: all {len(d.get('trusses', []))} truss(es), "
                 f"{len(d.get('buttresses', []))} buttress(es) backed")
 
+    # ---------------------------------------------------------------- vertical sky drop-curtains
+    sky_curtains = check_sky_curtains(d)
+    has_sky_cells = any(
+        m == 'sky'
+        for i in range(NX) for j in range(NY) for _a, _b, m in cols[i][j]
+    )
+    if sky_curtains:
+        out(f'SKY CURTAINS: {len(sky_curtains)} vertical sky step(s) bordering taller adjacent air:')
+        for sc in sky_curtains:
+            kind = f"taller sky ceiling z={sc['adj_ceil']}" if sc['adj_sky'] else f"indoor ceiling z={sc['adj_ceil']}"
+            out(f"  - {sc['axis']}={sc['plane']} (facing {sc['facing']}), "
+                f"{sc['span_axis']} {sc['span0']}..{sc['span1']}, "
+                f"z {sc['z0']}..{sc['z1']} ({sc['z1'] - sc['z0']}u tall, {kind})")
+    elif has_sky_cells:
+        out('sky curtains: none')
+
     # ---------------------------------------------------------------- monsters (hull-1 / hull-2 clearance)
     monster_problems = check_monsters(d, AIR, liq_cols)
     if d.get('monsters'):
@@ -8107,6 +8196,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         pockets=pockets,
         floating_solids=floating_solids,
         arch_backing=arch_backing_bad,
+        sky_curtains=sky_curtains,
         zone_floor_warnings=zf_warns,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,

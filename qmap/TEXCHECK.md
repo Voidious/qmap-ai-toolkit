@@ -41,6 +41,7 @@ the existing build/check exit-code conventions.
 | `missing-texture` | Source texture absent from the supplied WAD set, or a compiled face without embedded texture pixels. |
 | `illusionary-contents` | A `func_detail_illusionary` brush containing `*` or case-insensitive `sky*` faces, which can retain real hull-0 contents. |
 | `sky-overlap` | Positive-area overlap of an ordinary face with a same-facing sky polygon within the decal clearance. |
+| `sky-curtain` | Visible non-horizontal `sky*` face hanging below an adjacent room's ceiling (occluding taller indoor ceilings or structures behind it). |
 | `dark-floor` | Exactly black lightmap illumination at grid centers on standable upward-facing floor polygons. |
 
 ### Courses and seams
@@ -112,6 +113,13 @@ trigger brush entities are excluded from overlap candidates.
 The checker needs surviving sky geometry: if a generator replaced every trace
 of a sky surface with another texture, compiled/source geometry alone cannot
 recover that original intent. See GUIDE Gotchas 14 and 31.
+
+`sky-curtain` checks visible non-horizontal `sky*` faces (using compiled BSP faces
+when available, or source brush exposure otherwise) that sit below an adjacent
+room's ceiling — for example, when a lower `sky=True` room borders a taller indoor
+room or taller outdoor courtyard without a solid lintel wall between them. Legitimate
+perimeter skybox walls sitting on top of solid parapets up to a courtyard sky ceiling
+are allowed.
 
 ### WADs
 
