@@ -234,7 +234,9 @@ def carve(r, z0, z1, th, sky=False, sym=True, door=False, nocap=False, noarch=Fa
     default floor + 144; strip=10**6 for none), and optional wall grammar preset (grammar=).
     Pass primary=True on a theme's main room carve to explicitly pin ZONE_FLOOR (and any
     auto-defaulted STRIPE_Z / grammar) regardless of carve order. When `th` is paired via
-    carve_pair() / TEAM_PAIR, symmetric copies automatically substitute TEAM_PAIR[th]."""
+    carve_pair() / TEAM_PAIR, symmetric copies automatically substitute TEAM_PAIR[th] (keep
+    paired-theme rects on one side of x = 0; a rect overlapping rot(r) paints TEAM_PAIR[th]
+    over the shared cells)."""
     if door and primary:
         raise ValueError('carve(..., door=True, primary=True) is invalid: doorways do not set ZONE_FLOOR')
     if symmetric(sym) and th in TEAM_PAIR and TEAM_PAIR[th] != th:
