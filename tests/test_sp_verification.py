@@ -3550,6 +3550,187 @@ trigger_changelevel((160, 160, 224, 240), 160, 288, next_map='e1m2')
             res_pd_nok['sp_problems'],
         )
 
+    def test_sp_lock_bypass_monotone_fast_path_parity(self):
+        # Verify the monotone upper-bound BFS fast-path produces identical sp_problems and
+        # sp_notes to forcing the full sealed simulation across intact chains, real leaks,
+        # optional dead-end closets (not bk_ex_u), drop-back balconies, parallel same-key doors,
+        # shared-targetname twin doors, drop-into-exit triggers, and non-monotone bridges.
+        def _assert_parity(name, layout_code, expect_fast_skips=None, expect_exact_sims=None):
+            data = _build_sp_json(layout_code)
+            stats_fast = {}
+            res_fast = check.check_map(
+                data, quiet=True, mode='sp',
+                _lock_bypass_fast_path=True, _lock_bypass_stats=stats_fast,
+            )
+            stats_exact = {}
+            res_exact = check.check_map(
+                data, quiet=True, mode='sp',
+                _lock_bypass_fast_path=False, _lock_bypass_stats=stats_exact,
+            )
+            self.assertEqual(res_fast['sp_problems'], res_exact['sp_problems'], f'{name} sp_problems mismatch')
+            self.assertEqual(res_fast['sp_notes'], res_exact['sp_notes'], f'{name} sp_notes mismatch')
+            self.assertEqual(stats_exact.get('fast_skips', 0), 0, f'{name} exact run must not take fast-path')
+            if expect_fast_skips is not None:
+                lo, hi = expect_fast_skips
+                got = stats_fast.get('fast_skips', 0)
+                self.assertTrue(lo <= got <= hi, f'{name} fast_skips={got} not in [{lo}, {hi}] (stats={stats_fast})')
+            if expect_exact_sims is not None:
+                lo, hi = expect_exact_sims
+                got = stats_fast.get('exact_sims', 0)
+                self.assertTrue(lo <= got <= hi, f'{name} exact_sims={got} not in [{lo}, {hi}] (stats={stats_fast})')
+            return res_fast
+
+        # 1) Intact Silver -> Gold -> Exit chain: fast-path skips both doors (not ex_u)
+        intact_chain = """
+carve((-512, -128, -256, 128), 0, 192, 'blue', sym=False)
+carve((-256, -64, -240, 64), 0, 128, 'blue', sym=False)
+carve((-240, -128, 128, 128), 0, 192, 'red', sym=False)
+carve((128, -64, 144, 64), 0, 128, 'red', sym=False)
+carve((144, -128, 448, 128), 0, 192, 'gold', sym=False)
+player_start(-448, 0, 0)
+key('silver', -352, 0, 0)
+door((-256, -64, -240, 64), 0, 128, angle=-1, key='silver', sym=False)
+key('gold', -64, 0, 0)
+door((128, -64, 144, 64), 0, 128, angle=-1, key='gold', sym=False)
+trigger_changelevel((320, -64, 416, 64), 0, 128, next_map='e1m2')
+"""
+        res1 = _assert_parity('intact_chain', intact_chain, expect_fast_skips=(2, 2), expect_exact_sims=(0, 0))
+        self.assertEqual(res1['sp_problems'], [])
+
+        # 2) Intact Silver Door + Gold Door bypass: Silver skipped, Gold detected identically
+        gold_leak = intact_chain + "carve((64, 128, 224, 192), 0, 128, 'red', sym=False)\n"
+        res2 = _assert_parity('gold_leak', gold_leak, expect_fast_skips=(1, 1), expect_exact_sims=(1, 1))
+        self.assertEqual(len([p for p in res2['sp_problems'] if p.startswith('lock bypass:')]), 1)
+
+        # 3) Main Gold Door to Exit + optional dead-end Silver closet:
+        #    Silver closet has ex_u=True but back_u cannot reach exit (not bk_ex_u skip)
+        optional_closet = """
+carve((-384, -128, 128, 128), 0, 192, 'blue', sym=False)
+carve((128, -64, 144, 64), 0, 128, 'blue', sym=False)
+carve((144, -128, 384, 128), 0, 192, 'gold', sym=False)
+carve((-192, 128, -64, 144), 0, 128, 'blue', sym=False)
+carve((-256, 144, 0, 320), 0, 192, 'red', sym=False)
+player_start(-320, 0, 0)
+key('silver', -256, -64, 0)
+key('gold', -128, -64, 0)
+door((-192, 128, -64, 144), 0, 128, angle=-1, key='silver', sym=False)
+door((128, -64, 144, 64), 0, 128, angle=-1, key='gold', sym=False)
+trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
+"""
+        res3 = _assert_parity('optional_closet', optional_closet, expect_fast_skips=(2, 2), expect_exact_sims=(0, 0))
+        self.assertEqual(res3['sp_problems'], [])
+
+        # 4) Optional Silver-key balcony with one-way drop back into hub (bk_ex_u=True -> exact sim -> sp_note)
+        optional_drop_back = """
+carve((-384, -128, 256, 128), 0, 256, 'blue', sym=False)
+carve((-256, 128, -128, 256), 0, 256, 'blue', sym=False)
+stairs(-256, 128, -128, 256, 'y', 0, 64, sym=False)
+carve((-256, 256, -128, 384), 64, 256, 'blue', sym=False)
+carve((-128, 288, -112, 352), 64, 192, 'blue', sym=False)
+carve((-112, 256, 128, 384), 64, 256, 'red', sym=False)
+carve((0, 128, 128, 256), 64, 256, 'red', sym=False)
+player_start(-320, 0, 0)
+key('silver', -192, 0, 0)
+door((-128, 288, -112, 352), 64, 192, angle=-1, key='silver', sym=False)
+trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res4 = _assert_parity('optional_drop_back', optional_drop_back, expect_fast_skips=(0, 0), expect_exact_sims=(1, 1))
+        self.assertEqual(res4['sp_problems'], [])
+        self.assertTrue(any('lock bypass: silver-locked func_door' in n for n in res4['sp_notes']))
+
+        # 5) Parallel same-color Silver doors (has_other_same_k=True -> exact sim, no false positive)
+        parallel_silver = """
+carve((-384, -192, -128, 192), 0, 192, 'blue', sym=False)
+carve((-128, 64, -112, 160), 0, 128, 'blue', sym=False)
+carve((-128, -160, -112, -64), 0, 128, 'blue', sym=False)
+carve((-112, -192, 256, 192), 0, 192, 'red', sym=False)
+player_start(-320, 0, 0)
+key('silver', -256, 0, 0)
+door((-128, 64, -112, 160), 0, 128, angle=-1, key='silver', dont_link=True, sym=False)
+door((-128, -160, -112, -64), 0, 128, angle=-1, key='silver', dont_link=True, sym=False)
+trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res5 = _assert_parity('parallel_silver', parallel_silver, expect_fast_skips=(0, 0), expect_exact_sims=(2, 2))
+        self.assertEqual(res5['sp_problems'], [])
+
+        # 6) Shared-targetname twin dead-end closets (len(seal_mids) > len(members) branch in fast-path)
+        twin_closets = """
+carve((-384, -128, 256, 128), 0, 192, 'blue', sym=False)
+carve((-192, 128, -64, 144), 0, 128, 'blue', sym=False)
+carve((-256, 144, 0, 320), 0, 192, 'red', sym=False)
+carve((-192, -144, -64, -128), 0, 128, 'blue', sym=False)
+carve((-256, -320, 0, -144), 0, 192, 'red', sym=False)
+player_start(-320, 0, 0)
+button((-384, -32, -376, 32), 32, 64, angle=180, target='twins', wait=-1, sym=False)
+door((-192, 128, -64, 144), 0, 128, angle=-1, targetname='twins', wait=-1, sym=False)
+door((-192, -144, -64, -128), 0, 128, angle=-1, targetname='twins', wait=-1, sym=False)
+trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res6 = _assert_parity('twin_closets', twin_closets, expect_fast_skips=(2, 2), expect_exact_sims=(0, 0))
+        self.assertEqual(res6['sp_problems'], [])
+        self.assertEqual([n for n in res6['sp_notes'] if 'lock bypass:' in n], [])
+
+        # 7) One-way drop through a mid-air exit trigger in a pit behind a Gold Door (exercises _trigger_fall_nodes)
+        drop_exit = """
+carve((-384, -128, -128, 128), 128, 320, 'blue', sym=False)
+carve((-128, -64, -112, 64), 128, 256, 'blue', sym=False)
+carve((-112, -128, 64, 128), 128, 320, 'red', sym=False)
+carve((64, -128, 256, 128), 0, 320, 'gold', sym=False)
+carve((-256, 128, -192, 256), 128, 256, 'blue', sym=False)
+carve((-192, 192, 192, 256), 128, 256, 'blue', sym=False)
+carve((96, 128, 192, 192), 128, 256, 'blue', sym=False)
+player_start(-320, 0, 128)
+key('gold', -224, 0, 128)
+door((-128, -64, -112, 64), 128, 256, angle=-1, key='gold', sym=False)
+trigger_changelevel((96, -64, 192, 64), 64, 112, next_map='e1m2')
+"""
+        res7 = _assert_parity('drop_exit', drop_exit, expect_fast_skips=(0, 0), expect_exact_sims=(1, 1))
+        self.assertEqual(res7['sp_problems'], [])
+        self.assertTrue(
+            any('lock bypass: gold-locked func_door' in n and 'trigger_changelevel reachable while sealed' in n
+                for n in res7['sp_notes']),
+            res7['sp_notes'],
+        )
+
+        # 8) Non-monotone bridges: sim_monotone is False so fast-path must safely fall back to exact sim.
+        #    (a) killtarget-removed horizontal bridge + Gold Door
+        non_monotone_kill = """
+carve((-512, -128, -256, 128), 128, 320, 'blue', sym=False)
+carve((-256, -128, 0, 128), 0, 320, 'blue', sym=False)
+carve((0, -128, 256, 128), 128, 320, 'red', sym=False)
+carve((256, -64, 272, 64), 128, 256, 'red', sym=False)
+carve((272, -128, 512, 128), 128, 320, 'gold', sym=False)
+player_start(-448, 0, 128)
+door((-256, -64, 0, 64), 112, 128, angle=-2, targetname='drop_br', wait=-1, sym=False)
+trigger_once((32, -64, 96, 64), 128, 256, killtarget='drop_br', sym=False)
+key('gold', 160, 0, 128)
+door((256, -64, 272, 64), 128, 256, angle=-1, key='gold', sym=False)
+trigger_changelevel((384, -64, 480, 64), 128, 256, next_map='e1m2')
+"""
+        res8a = _assert_parity('non_monotone_kill', non_monotone_kill, expect_fast_skips=(0, 0), expect_exact_sims=(1, 1))
+        self.assertEqual(res8a['sp_problems'], [])
+
+        #    (b) wait=-1 rising bridge whose unreached init phase leaves active_door_phases (d1m3 pattern)
+        non_monotone_rise = """
+carve((-512, -128, -256, 128), 256, 448, 'blue', sym=False)
+carve((-256, -64, -240, 64), 256, 384, 'blue', sym=False)
+carve((-240, -128, -192, 128), 256, 448, 'blue', sym=False)
+carve((-192, -128, 0, 128), 128, 448, 'blue', sym=False)
+carve((0, -128, 256, 128), 256, 448, 'red', sym=False)
+carve((256, -64, 272, 64), 256, 384, 'red', sym=False)
+carve((272, -128, 512, 128), 256, 448, 'gold', sym=False)
+player_start(-448, 0, 256)
+key('silver', -384, 0, 256)
+button((-512, -32, -504, 32), 288, 320, angle=180, target='rise_br', wait=-1, sym=False)
+door((-256, -64, -240, 64), 256, 384, angle=-1, key='silver', sym=False)
+door((-192, -64, 0, 64), 16, 144, angle=-1, lip=16, targetname='rise_br', wait=-1, sym=False)
+key('gold', 160, 0, 256)
+door((256, -64, 272, 64), 256, 384, angle=-1, key='gold', sym=False)
+trigger_changelevel((384, -64, 480, 64), 256, 384, next_map='e1m2')
+"""
+        res8b = _assert_parity('non_monotone_rise', non_monotone_rise, expect_fast_skips=(0, 0), expect_exact_sims=(2, 3))
+        self.assertEqual(res8b['sp_problems'], [])
+
 
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')

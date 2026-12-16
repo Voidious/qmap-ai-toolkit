@@ -2285,7 +2285,7 @@ def _format_sp_drop_note(label, pt_str, drop, land_z, in_water, gravity):
 
 def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
               mode='arena', race_max_gap=DEFAULT_RACE_MAX_GAP, gravity=None, map_name=None,
-              allow_lock_bypass=False):
+              allow_lock_bypass=False, _lock_bypass_fast_path=True, _lock_bypass_stats=None):
     if mode not in VALID_MODES:
         raise ValueError(f'unknown mode {mode!r} (expected one of {VALID_MODES})')
     race_max_gap = float(race_max_gap)
@@ -7849,6 +7849,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         if not (seal_mids_k & sim['open_doors']):
                             sealed_sim_cache[seal_mids_k] = sim
                         else:
+                            if _lock_bypass_stats is not None:
+                                _lock_bypass_stats['exact_sims'] = _lock_bypass_stats.get('exact_sims', 0) + 1
                             sealed_sim_cache[seal_mids_k] = _simulate_sp(
                                 sbit, seal_doors=seal_mids_k,
                             )
@@ -8030,7 +8032,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     # Monotone fast-path: when sim is monotone, sealing seal_mids on sim's final
                     # movement graph gives an exact reachability superset of _simulate_sp(..., seal_doors).
                     # If one BFS already proves neither both_sides nor exit_bypass can hold, skip the full sim.
-                    if sim.get('sim_monotone') and (seal_mids & sim['open_doors']):
+                    if _lock_bypass_fast_path and sim.get('sim_monotone') and (seal_mids & sim['open_doors']):
                         r_u, neigh_u = _get_upper_reach(seal_mids)
                         both_u = any((neg_s & r_u.keys()) and (pos_s & r_u.keys()) for neg_s, pos_s in opp_pairs)
                         if not both_u:
@@ -8048,6 +8050,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                         ex_u = True
                                         break
                             if not ex_u:
+                                if _lock_bypass_stats is not None:
+                                    _lock_bypass_stats['fast_skips'] = _lock_bypass_stats.get('fast_skips', 0) + 1
                                 continue
                             has_other_same_k = bool(
                                 gkey is not None and (sim['open_key_groups'].get(gkey, set()) - {gid})
@@ -8063,6 +8067,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                         back_u.update(neg_s)
                                 back_u = [n_ for n_ in back_u if not neigh_u.node_blocked(n_)]
                                 if not back_u:
+                                    if _lock_bypass_stats is not None:
+                                        _lock_bypass_stats['fast_skips'] = _lock_bypass_stats.get('fast_skips', 0) + 1
                                     continue
                                 if len(seal_mids) == len(members):
                                     neigh_bk_u = neigh_u
@@ -8096,6 +8102,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                             bk_ex_u = True
                                             break
                                 if not bk_ex_u:
+                                    if _lock_bypass_stats is not None:
+                                        _lock_bypass_stats['fast_skips'] = _lock_bypass_stats.get('fast_skips', 0) + 1
                                     continue
                     sim_s = _get_sealed_sim(seal_mids)
                     r_s = sim_s['reach']
