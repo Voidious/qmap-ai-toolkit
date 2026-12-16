@@ -3822,6 +3822,57 @@ class TestVprofileVerticalOpenings(unittest.TestCase):
                             self.assertAlmostEqual(vos[0]['clearance'], 48.0, delta=0.5)
                             self.assertEqual(vos[0]['span'], 96)
 
+    def test_vprofile_exempts_freestanding_ramp_taper_but_flags_flat_slab_and_walled_slope(self):
+        bounds = (-256, -256, 0, 256, 256, 256)
+        spawns = [(-128, -160, 24), (128, 160, 24)]
+        # Shallow freestanding ramp (slope 0.25, underside rising z = 0.25*x + 56 from 8u to 104u)
+        ramp_faces = [
+            (-0.25, 0.0, 1.0, 72.0),
+            (0.25, 0.0, -1.0, -56.0),
+            (-1.0, 0.0, 0.0, 192.0),
+            (1.0, 0.0, 0.0, 192.0),
+            (0.0, -1.0, 0.0, 48.0),
+            (0.0, 1.0, 0.0, 48.0),
+        ]
+        ramp_hull = _convex_poly_hulls(ramp_faces, (-192.0, -48.0, 8.0, 192.0, 48.0, 120.0))
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Freestanding shallow ramp: its 38..56u taper opens smoothly into >56u -> exempt
+            p_ramp = pathlib.Path(td) / 'shallow_ramp.bsp'
+            _write_boxes_room_bsp(p_ramp, bounds=bounds, solid_hulls=[ramp_hull], spawns=spawns)
+            self.assertEqual(
+                vprofile.profile(str(p_ramp), check_only=True, map_json=False)['_check']['vertical_openings'],
+                [],
+            )
+
+            # 2. Same ramp capped by a solid wall at x >= 0 (never opens past 56u) -> still flagged
+            p_walled = pathlib.Path(td) / 'walled_ramp.bsp'
+            _write_boxes_room_bsp(
+                p_walled,
+                bounds=bounds,
+                solid_boxes=[(0, -48, 0, 192, 48, 256)],
+                solid_hulls=[ramp_hull],
+                spawns=spawns,
+            )
+            vos_w = vprofile.profile(str(p_walled), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_w), 1, vos_w)
+            self.assertEqual(vos_w[0]['kind'], 'lintel')
+            self.assertLessEqual(vos_w[0]['clearance'], 56.5)
+
+            # 3. Flat floating 48u slab over open floor -> still flagged; 64u slab -> clean
+            p_s48 = pathlib.Path(td) / 'slab48.bsp'
+            _write_boxes_room_bsp(p_s48, bounds=bounds, solid_boxes=[(-48, -64, 48, 48, 64, 64)], spawns=spawns)
+            vos_s48 = vprofile.profile(str(p_s48), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_s48), 1, vos_s48)
+            self.assertAlmostEqual(vos_s48[0]['clearance'], 48.0, delta=0.5)
+
+            p_s64 = pathlib.Path(td) / 'slab64.bsp'
+            _write_boxes_room_bsp(p_s64, bounds=bounds, solid_boxes=[(-48, -64, 64, 48, 64, 80)], spawns=spawns)
+            self.assertEqual(
+                vprofile.profile(str(p_s64), check_only=True, map_json=False)['_check']['vertical_openings'],
+                [],
+            )
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileOverlookAndCheckOnly(unittest.TestCase):

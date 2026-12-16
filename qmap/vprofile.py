@@ -1852,6 +1852,57 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 sub_nodes[(i, j, s_k)] = (a, b)
                 sub_by_col[(i, j)].append((s_k, a, b))
 
+    def _tapers_to_passable_slope(axis, r0, r1, good_rows):
+        """True when a lintel run is the tapering low-clearance shoulder of a sloped underside
+        (e.g. a freestanding shallow ramp or open arch) whose clearance rises continuously along
+        the span axis into a >=32u-wide hull-1-passable (>head_h) passage right beside the run."""
+        clears = [good_rows[s][3] - good_rows[s][2] for s in range(r0, r1 + 1)]
+        if max(clears) - min(clears) < 3.0:
+            return False
+
+        def _row_clear(s_idx, c0_e, c1_e, ref_lo, ref_hi):
+            lo_r = -1e18
+            hi_r = 1e18
+            for c in range(c0_e, c1_e + 1):
+                key_c = (c, s_idx) if axis == 'x' else (s_idx, c)
+                spans = H0.get(key_c)
+                if not spans:
+                    return None
+                ov = [(sa, sb) for sa, sb in spans
+                      if min(sb, ref_hi) - max(sa, ref_lo) >= 24.0 and abs(sa - ref_lo) <= 18.0]
+                if not ov:
+                    return None
+                sa, sb = max(ov, key=lambda sp: min(sp[1], ref_hi) - max(sp[0], ref_lo))
+                if sa > lo_r:
+                    lo_r = sa
+                if sb < hi_r:
+                    hi_r = sb
+            return lo_r, hi_r, hi_r - lo_r
+
+        for end_s, other_s, step in ((r1, r0, 1), (r0, r1, -1)):
+            c0_e, c1_e, prev_lo, prev_hi = good_rows[end_s]
+            prev_clear = prev_hi - prev_lo
+            other_clear = good_rows[other_s][3] - good_rows[other_s][2]
+            if prev_clear - other_clear < 3.0:
+                continue
+            for k in range(1, 5):
+                s_cur = end_s + k * step
+                rc = _row_clear(s_cur, c0_e, c1_e, prev_lo, prev_hi)
+                if rc is None:
+                    break
+                cur_lo, cur_hi, cur_clear = rc
+                delta = cur_clear - prev_clear
+                if not (0.25 <= delta <= 24.0):
+                    break
+                if cur_clear > head_h + 0.15:
+                    # Confirm at least 2 cells (32u player width) remain passable past the taper
+                    rc2 = _row_clear(s_cur + step, c0_e, c1_e, cur_lo, cur_hi)
+                    if rc2 is not None and rc2[2] > head_h + 0.15:
+                        return True
+                    break
+                prev_lo, prev_hi, prev_clear = cur_lo, cur_hi, cur_clear
+        return False
+
     rem = set(sub_nodes.keys())
     lintel_findings = []
     while rem:
@@ -1943,6 +1994,8 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
             for r0, r1 in runs:
                 span_w = (r1 - r0 + 1) * C
                 if span_w < min_span:
+                    continue
+                if _tapers_to_passable_slope(axis, r0, r1, good_rows):
                     continue
                 c0s = [good_rows[s][0] for s in range(r0, r1 + 1)]
                 c1s = [good_rows[s][1] for s in range(r0, r1 + 1)]
