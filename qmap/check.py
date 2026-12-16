@@ -3632,6 +3632,39 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         episode_gate_defs = []  # (idx, rect, z0, z1, ep_bits, tname, sf, label)
         boss_gate_defs = []     # (idx, rect, z0, z1, tname, sf, label)
 
+        def _plat_edge_clear_cells(mr_, z_plat_, cand_cells_):
+            """Filter plat boarding/disembarking cells to those with wall-free passage to/from the plat."""
+            rx0_, ry0_, rx1_, ry1_ = float(mr_[0]), float(mr_[1]), float(mr_[2]), float(mr_[3])
+            ix0_ = rx0_ + 1.0 if (rx1_ - rx0_) > 2.0 else 0.5 * (rx0_ + rx1_)
+            ix1_ = rx1_ - 1.0 if (rx1_ - rx0_) > 2.0 else ix0_
+            iy0_ = ry0_ + 1.0 if (ry1_ - ry0_) > 2.0 else 0.5 * (ry0_ + ry1_)
+            iy1_ = ry1_ - 1.0 if (ry1_ - ry0_) > 2.0 else iy0_
+            kept_ = set()
+            for n_ in cand_cells_:
+                cx_ = XMIN + n_[0] * C + C / 2.0
+                cy_ = YMIN + n_[1] * C + C / 2.0
+                if rx0_ <= cx_ <= rx1_ and ry0_ <= cy_ <= ry1_:
+                    kept_.add(n_)
+                    continue
+                px_ = ix0_ if cx_ < ix0_ else (ix1_ if cx_ > ix1_ else cx_)
+                py_ = iy0_ if cy_ < iy0_ else (iy1_ if cy_ > iy1_ else cy_)
+                z_hi_ = max(float(n_[2]), float(z_plat_))
+                dist_ = math.hypot(cx_ - px_, cy_ - py_)
+                steps_ = max(2, int(math.ceil(dist_ / 4.0)))
+                clear_ = True
+                for dz_ in (8.0, 28.0, HEAD - 4.0):
+                    zz_ = z_hi_ + dz_
+                    for t_ in range(0, steps_):
+                        f_ = t_ / steps_
+                        if solid_at(px_ + (cx_ - px_) * f_, py_ + (cy_ - py_) * f_, zz_):
+                            clear_ = False
+                            break
+                    if not clear_:
+                        break
+                if clear_:
+                    kept_.add(n_)
+            return kept_
+
         for midx, mv in enumerate(movers_in):
             mcls = mv.get('classname', '')
             mr = mv.get('rect')
@@ -3649,8 +3682,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 delta = mv.get('delta') or (0, 0, -float(mkeys.get('height', 0) or 0))
                 z_top = mz1
                 z_low = z_top + float(delta[2])
-                src_c = _rect_nodes(mr, z_low - 32.0, z_low + STEP + 1.0, pad_xy=32.0, pad_z_lo=0.0, pad_z_hi=0.0)
-                dst_c = _rect_nodes(mr, z_top - STEP - 1.0, z_top + STEP + 1.0, pad_xy=32.0, pad_z_lo=0.0, pad_z_hi=0.0)
+                src_c = _plat_edge_clear_cells(
+                    mr, z_low,
+                    _rect_nodes(mr, z_low - 32.0, z_low + STEP + 1.0, pad_xy=32.0, pad_z_lo=0.0, pad_z_hi=0.0),
+                )
+                dst_c = _plat_edge_clear_cells(
+                    mr, z_top,
+                    _rect_nodes(mr, z_top - STEP - 1.0, z_top + STEP + 1.0, pad_xy=32.0, pad_z_lo=0.0, pad_z_hi=0.0),
+                )
                 plat_defs.append((midx, mtname, msf, src_c, dst_c, mlabel))
                 plat_ride_geo[midx] = (mr, z_low, z_top)
             elif mcls == 'func_door':
@@ -3793,9 +3832,35 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     ):
                         continue
                 if psrc and pdst:
-                    dst_list = list(pdst)
-                    for sc in psrc:
-                        plat_adj.setdefault(sc, []).extend(dst_list)
+                    if closed_boxes and pidx in plat_ride_geo:
+                        (rx0, ry0, rx1, ry1), zl_, zt_ = plat_ride_geo[pidx]
+                        ix0_p = rx0 + 1.0 if (rx1 - rx0) > 2.0 else 0.5 * (rx0 + rx1)
+                        ix1_p = rx1 - 1.0 if (rx1 - rx0) > 2.0 else ix0_p
+                        iy0_p = ry0 + 1.0 if (ry1 - ry0) > 2.0 else 0.5 * (ry0 + ry1)
+                        iy1_p = ry1 - 1.0 if (ry1 - ry0) > 2.0 else iy0_p
+                        def _plat_step_blocked(n_, zp_):
+                            cx_ = XMIN + n_[0] * C + C / 2.0
+                            cy_ = YMIN + n_[1] * C + C / 2.0
+                            fz_ = float(n_[2])
+                            for bmin, bmax in closed_boxes:
+                                if bmin[0] < cx_ < bmax[0] and bmin[1] < cy_ < bmax[1] and bmin[2] < fz_ < bmax[2]:
+                                    return True
+                            if rx0 <= cx_ <= rx1 and ry0 <= cy_ <= ry1:
+                                return False
+                            px_ = ix0_p if cx_ < ix0_p else (ix1_p if cx_ > ix1_p else cx_)
+                            py_ = iy0_p if cy_ < iy0_p else (iy1_p if cy_ > iy1_p else cy_)
+                            z_hi_ = fz_ if fz_ >= zp_ else zp_
+                            p0_ = (px_, py_, z_hi_)
+                            p1_ = (cx_, cy_, z_hi_)
+                            return any(_seg_aabb_intersects(p0_, p1_, bmin, bmax) for bmin, bmax in closed_boxes)
+                        src_list = [sc for sc in psrc if not _plat_step_blocked(sc, zl_)]
+                        dst_list = [dc for dc in pdst if not _plat_step_blocked(dc, zt_)]
+                    else:
+                        src_list = psrc
+                        dst_list = list(pdst)
+                    if src_list and dst_list:
+                        for sc in src_list:
+                            plat_adj.setdefault(sc, []).extend(dst_list)
             if active_door_nodes is None:
                 active_door_nodes = ()
             if active_lift_adj is None:

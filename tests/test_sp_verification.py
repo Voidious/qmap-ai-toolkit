@@ -3470,6 +3470,66 @@ trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
             res_sk['sp_problems'],
         )
 
+    def test_sp_func_plat_respects_solid_walls_and_closed_doors(self):
+        # 1) Sealed exit room behind a 16u solid wall adjacent to a func_plat must remain unreachable
+        plat_wall_exit = """
+carve((-512, -128, 256, 64), 0, 320, 'blue', sym=False)
+player_start(-448, 0, 0)
+plat((128, -64, 256, 64), z_low=0, z_high=160, thickness=16, sym=False)
+carve((128, 80, 256, 256), 160, 304, 'red', sym=False)
+trigger_changelevel((160, 160, 224, 240), 160, 288, next_map='e1m2')
+"""
+        res_wall = check.check_map(_build_sp_json(plat_wall_exit), quiet=True, mode='sp')
+        self.assertTrue(
+            any('exit trigger_changelevel is unreachable' in p for p in res_wall['sp_problems']),
+            res_wall['sp_problems'],
+        )
+
+        # 2) Ambush closet behind a 16u solid wall next to a func_plat (sp_quench Forge Lift pattern):
+        #    plat must not clip across the wall into the closet and trigger a spurious lock bypass.
+        plat_closet = """
+carve((128, -128, 512, 64), 0, 320, 'blue', sym=False)
+carve((-128, -64, 128, 64), 160, 304, 'blue', sym=False)
+carve((-128, 64, 0, 256), 160, 304, 'blue', sym=False)
+carve((0, 112, 16, 224), 160, 288, 'red', sym=False)
+carve((16, 80, 256, 256), 160, 304, 'red', sym=False)
+player_start(448, 0, 0)
+plat((128, -64, 256, 64), z_low=0, z_high=160, thickness=16, sym=False)
+button((-128, 128, -120, 192), 192, 224, angle=180, target='amb_closet', wait=-1, sym=False)
+door((0, 112, 16, 224), 160, 288, angle=-1, wait=-1, targetname='amb_closet', sym=False)
+trigger_changelevel((-96, 160, -32, 240), 160, 288, next_map='e1m2')
+"""
+        res_cl = check.check_map(_build_sp_json(plat_closet), quiet=True, mode='sp')
+        self.assertEqual(res_cl['sp_problems'], [], res_cl['sp_problems'])
+        self.assertFalse(any('lock bypass:' in n for n in res_cl['sp_notes']), res_cl['sp_notes'])
+
+        # 3) Locked Silver Door flush against the top edge of a func_plat:
+        #    with Silver Key present -> clean pass (no false bypass through the door);
+        #    without Silver Key -> exit unreachable (plat cannot hop through the closed door).
+        plat_door = """
+carve((-512, -128, 256, 64), 0, 320, 'blue', sym=False)
+carve((128, 64, 256, 80), 160, 288, 'blue', sym=False)
+carve((128, 80, 256, 256), 160, 304, 'red', sym=False)
+player_start(-448, 0, 0)
+{key_line}
+plat((128, -64, 256, 64), z_low=0, z_high=160, thickness=16, sym=False)
+door((128, 64, 256, 80), 160, 288, angle=-1, key='silver', sym=False)
+trigger_changelevel((160, 160, 224, 240), 160, 288, next_map='e1m2')
+"""
+        res_pd_ok = check.check_map(
+            _build_sp_json(plat_door.format(key_line="key('silver', -320, 0, 0)")),
+            quiet=True, mode='sp',
+        )
+        self.assertEqual(res_pd_ok['sp_problems'], [], res_pd_ok['sp_problems'])
+        res_pd_nok = check.check_map(
+            _build_sp_json(plat_door.format(key_line="")),
+            quiet=True, mode='sp',
+        )
+        self.assertTrue(
+            any('exit trigger_changelevel is unreachable' in p for p in res_pd_nok['sp_problems']),
+            res_pd_nok['sp_problems'],
+        )
+
 
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
