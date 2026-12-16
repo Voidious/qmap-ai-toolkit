@@ -2807,6 +2807,110 @@ class TestFloatingSolids(unittest.TestCase):
         self.assertEqual((fs_mix[0]['z0'], fs_mix[0]['z1']), (192, 480))
 
 
+class TestArchBacking(unittest.TestCase):
+    def test_floating_truss_in_open_sky_and_doorway_buttress_truss_repros(self):
+        # 1. Reproduce tdm_canal_b2 floating truss above Lift L1 in open-sky parapet room
+        g_sky = MiniGrid(-1152, -768, -512, -256, bot=-64, top=448)
+        g_sky.carve((-1088, -448, -832, -320), 224, 416)
+        g_sky.fill((-1088, -448, -832, -320), 416, 448, 'sky')
+        d_sky = g_sky.to_dict()
+        d_sky['trusses'] = [
+            [[-1024, -416, -896, -384], 'x', 352, 384, 16, 0, True, None, False],
+        ]
+        bad_sky = check.check_arch_backing(d_sky)
+        self.assertEqual(len(bad_sky), 1, bad_sky)
+        self.assertIn('truss #0', bad_sky[0])
+        self.assertIn('-x, +x end', bad_sky[0])
+
+        # Even raised flush under 'sky' at z_top=416, sky is non-load-bearing -> still flagged
+        d_sky['trusses'] = [
+            [[-1024, -416, -896, -384], 'x', 400, 416, 16, 0, True, None, False],
+        ]
+        self.assertEqual(len(check.check_arch_backing(d_sky)), 1)
+
+        # 2. Reproduce tdm_canal_b2 North Munitions Hall doorway overlap:
+        #    buttress + knee truss at y=576 land inside the [0, 160] doorway opening (y=448..576, z=96..320)
+        g_door = MiniGrid(-128, 384, 384, 1088, bot=0, top=512)
+        g_door.carve((0, 576, 320, 1024), 96, 448)       # North Munitions Hall
+        g_door.carve((0, 448, 160, 576), 96, 320)        # North Gate stair opening (removes -y wall)
+        g_door.spawn(64, 704, 96, 's1')
+        g_door.spawn(256, 896, 96, 's2')
+        d_door = g_door.to_dict()
+        d_door['buttresses'] = [
+            [[96, 576, 120, 608], '-y', 160, 304, 8, 'top', None, False],
+        ]
+        d_door['trusses'] = [
+            [[96, 576, 120, 1024], 'y', 304, 416, 16, 32, True, None, True],
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = check.check_map(d_door, quiet=False)
+        self.assertEqual(len(res['arch_backing']), 2, res['arch_backing'])
+        self.assertTrue(any('buttress #0' in m and 'behind -y face' in m for m in res['arch_backing']), res['arch_backing'])
+        self.assertTrue(any('truss #0' in m and '-y end' in m for m in res['arch_backing']), res['arch_backing'])
+        self.assertIn('TRUSSES/BUTTRESSES: 2 PROBLEM(s):', buf.getvalue())
+
+        # Shifting both clear of the [0, 160] doorway into x=192..216 (backed by solid -y wall) passes
+        d_door['buttresses'] = [
+            [[192, 576, 216, 608], '-y', 160, 304, 8, 'top', None, False],
+        ]
+        d_door['trusses'] = [
+            [[192, 576, 216, 1024], 'y', 304, 416, 16, 32, True, None, True],
+        ]
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok):
+            res_ok = check.check_map(d_door, quiet=False)
+        self.assertEqual(res_ok['arch_backing'], [])
+        self.assertIn('trusses/buttresses: all 1 truss(es), 1 buttress(es) backed', buf_ok.getvalue())
+
+    def test_buttress_all_sides_parapet_overflow_and_truss_pillar_or_ceiling_contact(self):
+        # 1. Buttresses/corbels backed on all four sides pass; rising above a parapet wall is flagged
+        g = MiniGrid(-320, 320, -320, 320, bot=-64, top=320)
+        g.carve((-256, -256, 256, 256), 0, 256)
+        d = g.to_dict()
+        d['buttresses'] = [
+            [[-256, -32, -224, 32], '-x', 0, 192, 8, 'top', None, True],
+            [[224, -32, 256, 32], '+x', 128, 256, 0, 'bottom', None, True],
+            [[-32, -256, 32, -224], '-y', 0, 192, 8, 'top', None, True],
+            [[-32, 224, 32, 256], '+y', 128, 256, 0, 'bottom', None, True],
+        ]
+        self.assertEqual(check.check_arch_backing(d), [])
+
+        # Carve an adjacent open court behind +x wall above z=160 -> corbel 128..256 rises above parapet
+        g.carve((256, -64, 304, 64), 160, 256)
+        d_para = g.to_dict()
+        d_para['buttresses'] = [[[224, -32, 256, 32], '+x', 128, 256, 0, 'bottom', None, True]]
+        bad_para = check.check_arch_backing(d_para)
+        self.assertEqual(len(bad_para), 1, bad_para)
+        self.assertIn('behind +x face', bad_para[0])
+
+        # 2. Truss spanning between two interior pillars passes; knee=0 ceiling beam flush with solid
+        #    ceiling passes without wall ends, while knee>0 requires wall/pillar backing at both ends.
+        g2 = MiniGrid(-384, 384, -384, 384, bot=-64, top=320)
+        g2.carve((-320, -320, 320, 320), 0, 256)
+        g2.fill((-192, -32, -160, 32), 0, 256, 'pillar')
+        g2.fill((160, -32, 192, 32), 0, 256, 'pillar')
+        d2 = g2.to_dict()
+        d2['trusses'] = [
+            # Spans between the two pillars (-160..160) with knees -> backed at both ends
+            [[-160, -16, 160, 16], 'x', 192, 256, 16, 32, True, None, True],
+            # knee=0 ceiling beam floating away from walls but flush with solid ceiling z=256 -> passes
+            [[-128, 128, 128, 160], 'x', 240, 256, 16, 0, True, None, True],
+        ]
+        self.assertEqual(check.check_arch_backing(d2), [])
+
+        # Same ceiling beam dropped 16u below ceiling (z_top=240 < 256) -> floating, flagged!
+        d2['trusses'] = [
+            [[-128, 128, 128, 160], 'x', 224, 240, 16, 0, True, None, True],
+            # knee>0 flush with ceiling z=256 still requires wall/pillar end backing -> flagged!
+            [[-128, -160, 128, -128], 'x', 240, 256, 16, 16, True, None, True],
+        ]
+        bad_t = check.check_arch_backing(d2)
+        self.assertEqual(len(bad_t), 2, bad_t)
+        self.assertIn('ceiling contact at z_top', bad_t[0])
+        self.assertNotIn('ceiling contact', bad_t[1])
+
+
 class TestCheckLiquids(unittest.TestCase):
     def test_liquid_kind_matches_collide_cmp_and_check_exec_is_standalone(self):
         import collide_cmp

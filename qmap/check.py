@@ -10,7 +10,8 @@
 - floating structural solids: unsupported `mat=None`, pillar, or slab (`bridge`/`canopy`/`overhang`/`perch`, skipped in `--mode race`; opt out with `mat='float'`) components with an exposed air bottom neither grounded nor bridged to a wall
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair and axial ramp walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
-- runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure and gate backing walls, and teleporter landings, exit runways and ledge-drop margins
+- trusses & buttresses: solid non-sky wall/pillar backing behind buttress() faces and truss() span ends (or continuous ceiling contact for knee=0 ceiling beams)
+- runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure, gate backing walls, room-side outer frame and threshold mat clearance, and teleporter landings, exit runways and ledge-drop margins
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
 - single-player mode (`--mode sp [--gravity 800]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, bounded multi-key & one-way bridge order/timing search, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance checks
 - Quake 2 mode (`--game q2`, or auto-detected from generator JSON `game='q2'`): Q2 physics (`games.Q2.jump_height` 56u, 66u spawn/teleporter headroom for Q2's `+10u` placement offset), Q2 items/labels (`RL`, `RG`, `BA`, `CA`, `MH`, `QUAD`; no `LG`; rejects `weapon_blaster`, Q1-only items, and non-zero `spawnflags`), Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), `misc_teleporter` reachability/traps/exit checks, and `.wal_json`-backed liquid contents (`--mode race` and `--mode sp` are Quake 1 only)
@@ -1004,6 +1005,96 @@ def check_floating_solids(d, mode='arena'):
                 ))
 
     findings.sort(key=lambda r: (r['x0'], r['y0'], r['z0'], r['x1'], r['y1'], r['z1']))
+    return findings
+
+
+def check_arch_backing(d):
+    """Verify solid non-sky wall/pillar/ceiling backing for exported `trusses` and `buttresses`.
+
+    - Each `buttress` `(r, side, z0, z1, ...)` must have solid non-sky backing immediately behind
+      its mounting wall plane on `side` across `r`'s width over `[z0, z1]`, catching buttresses
+      and corbels that overlap doorways or rise above parapet walls.
+    - Each `truss` `(r, axis, z_bot, z_top, beam_h, knee, ...)` must have solid non-sky wall or
+      pillar backing at both span ends along `axis` over `[z_bot - max(0, knee), z_bot + beam_h]`,
+      or (when `knee == 0`) continuous solid non-sky ceiling contact directly above `z_top`.
+    """
+    trusses = d.get('trusses') or []
+    buttresses = d.get('buttresses') or []
+    if not trusses and not buttresses:
+        return []
+    cell = d['C']
+    xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
+    z_bot_map, z_top_map = d['BOT'], d['TOP']
+    cols = d['cols']
+    air = build_air(cols, nx, ny, z_bot_map, z_top_map)
+    findings = []
+
+    def is_solid(rect, lower, upper):
+        if lower < z_bot_map - 0.01 or upper > z_top_map + 0.01:
+            return False
+        gi0 = math.floor((rect[0] - xmin) / cell)
+        gi1 = math.ceil((rect[2] - xmin) / cell)
+        gj0 = math.floor((rect[1] - ymin) / cell)
+        gj1 = math.ceil((rect[3] - ymin) / cell)
+        if gi0 >= gi1 or gj0 >= gj1:
+            return False
+        for gi in range(gi0, gi1):
+            for gj in range(gj0, gj1):
+                if not (0 <= gi < nx and 0 <= gj < ny):
+                    return False
+                if any(bottom < upper - 0.01 and top_ > lower + 0.01 for bottom, top_ in air[gi][gj]):
+                    return False
+                if any(mat in NON_SUPPORT_MATS and bottom < upper - 0.01 and top_ > lower + 0.01
+                       for bottom, top_, mat in cols[gi][gj]):
+                    return False
+        return True
+
+    for idx, entry in enumerate(buttresses):
+        rr, side, z0, z1 = entry[:4]
+        x0, y0, x1, y1 = rr
+        if side == '-x':
+            backing_box = (x0 - 1, y0, x0, y1)
+        elif side == '+x':
+            backing_box = (x1, y0, x1 + 1, y1)
+        elif side == '-y':
+            backing_box = (x0, y0 - 1, x1, y0)
+        elif side == '+y':
+            backing_box = (x0, y1, x1, y1 + 1)
+        else:
+            findings.append(f'buttress #{idx} {tuple(rr)}: unknown side {side!r}')
+            continue
+        if not is_solid(backing_box, z0, z1):
+            findings.append(
+                f'buttress #{idx} {tuple(rr)} side={side} z={z0}..{z1}: '
+                f'lacks solid non-sky wall backing behind {side} face'
+            )
+
+    for idx, entry in enumerate(trusses):
+        rr, axis, z_bot, z_top, beam_h, knee = entry[:6]
+        x0, y0, x1, y1 = rr
+        z_end_lo = z_bot - max(0, knee)
+        z_end_hi = z_bot + beam_h
+        if axis == 'x':
+            lo_box, lo_label = (x0 - 1, y0, x0, y1), '-x'
+            hi_box, hi_label = (x1, y0, x1 + 1, y1), '+x'
+        elif axis == 'y':
+            lo_box, lo_label = (x0, y0 - 1, x1, y0), '-y'
+            hi_box, hi_label = (x0, y1, x1, y1 + 1), '+y'
+        else:
+            findings.append(f'truss #{idx} {tuple(rr)}: unknown axis {axis!r}')
+            continue
+        lo_ok = is_solid(lo_box, z_end_lo, z_end_hi)
+        hi_ok = is_solid(hi_box, z_end_lo, z_end_hi)
+        ceil_ok = (knee == 0) and is_solid(rr, z_top, z_top + 1)
+        if not (lo_ok and hi_ok) and not ceil_ok:
+            missing = [lbl for lbl, ok in ((lo_label, lo_ok), (hi_label, hi_ok)) if not ok]
+            ceil_hint = ' or continuous solid non-sky ceiling contact at z_top' if knee == 0 else ''
+            findings.append(
+                f'truss #{idx} {tuple(rr)} axis={axis} z={z_bot}..{z_top}: '
+                f'lacks solid non-sky wall/pillar backing at {", ".join(missing)} end '
+                f'(z={z_end_lo}..{z_end_hi}){ceil_hint}'
+            )
+
     return findings
 
 
@@ -7943,6 +8034,17 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             out(f"  - x {fs['x0']}..{fs['x1']}, y {fs['y0']}..{fs['y1']}, "
                 f"z {fs['z0']}..{fs['z1']} ({fs['cells']} cells, mat={mlabel})")
 
+    # ---------------------------------------------------------------- trusses & buttresses backing
+    arch_backing_bad = check_arch_backing(d)
+    if d.get('trusses') or d.get('buttresses'):
+        if arch_backing_bad:
+            out(f'TRUSSES/BUTTRESSES: {len(arch_backing_bad)} PROBLEM(s):')
+            for ab in arch_backing_bad:
+                out('  - ' + ab)
+        else:
+            out(f"trusses/buttresses: all {len(d.get('trusses', []))} truss(es), "
+                f"{len(d.get('buttresses', []))} buttress(es) backed")
+
     # ---------------------------------------------------------------- monsters (hull-1 / hull-2 clearance)
     monster_problems = check_monsters(d, AIR, liq_cols)
     if d.get('monsters'):
@@ -8002,6 +8104,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         prism_separation=prism_bad,
         pockets=pockets,
         floating_solids=floating_solids,
+        arch_backing=arch_backing_bad,
         zone_floor_warnings=zf_warns,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,

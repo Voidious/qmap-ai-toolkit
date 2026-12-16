@@ -1340,6 +1340,9 @@ class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
                     self.assertEqual(chk['slots'], [], f'SYM={sym} slots: {chk["slots"]}')
                     self.assertEqual(chk['prism_separation'], [], f'SYM={sym} prism_sep: {chk["prism_separation"]}')
                     self.assertEqual(chk['pockets'], [], f'SYM={sym} pockets: {chk["pockets"]}')
+                    self.assertEqual(chk['floating_solids'], [], f'SYM={sym} floating_solids: {chk["floating_solids"]}')
+                    self.assertEqual(chk['arch_backing'], [], f'SYM={sym} arch_backing: {chk["arch_backing"]}')
+                    self.assertEqual(chk['mechanics'], [], f'SYM={sym} mechanics: {chk["mechanics"]}')
                     # Source-level texcheck: zero illusionary content hazards and zero sky overlaps
                     report = texcheck.audit(mp, wad_paths=[])
                     bad_codes = [f for f in report['findings'] if f['code'] in ('illusionary-contents', 'sky-overlap')]
