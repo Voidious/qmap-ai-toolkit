@@ -3332,19 +3332,25 @@ class TestProfileCliPngFlags(unittest.TestCase):
             out_dir = str(td_p / 'figs_dir')
 
             tools = (
-                ('vprofile', vprofile.main, ['--png-d', out_dir], ['--targ']),
-                ('ctfprofile', ctfprofile.main, ['--png-d', out_dir], ['--no-ho']),
-                ('itemprofile', itemprofile.main, ['--png-d', out_dir], ['--inv']),
-                ('combatprofile', combatprofile.main, ['--png-d', out_dir], ['--slic', '2']),
-                ('duelprofile', duelprofile.main, ['--png-d', out_dir], ['--no-r']),
-                ('trafficprofile', trafficprofile.main, ['--png-d', out_dir], ['--max-p', '16']),
+                ('vprofile', vprofile.main, ['--png-d', out_dir], ['--targ'],
+                 '--png supports a single input map', 'mutually exclusive'),
+                ('ctfprofile', ctfprofile.main, ['--png-d', out_dir], ['--no-ho'],
+                 '--png supports a single input map', 'mutually exclusive'),
+                ('itemprofile', itemprofile.main, ['--png-d', out_dir], ['--inv'],
+                 '--png requires a single map', 'mutually exclusive'),
+                ('combatprofile', combatprofile.main, ['--png-d', out_dir], ['--slic', '2'],
+                 '--png supports a single input map', 'mutually exclusive'),
+                ('duelprofile', duelprofile.main, ['--png-d', out_dir], ['--no-r'],
+                 '--png requires a single map', 'mutually exclusive'),
+                ('trafficprofile', trafficprofile.main, ['--png-d', out_dir], ['--max-p', '16'],
+                 '--png requires one analysis', 'choose --png or --png-dir'),
             )
-            for name, fn, abbrev_png, extra_abbrev in tools:
+            for name, fn, abbrev_png, extra_abbrev, multi_err, excl_err in tools:
                 for label, argv, expected_err in (
                     ('abbrev_png_dir', [a, *abbrev_png], 'unrecognized arguments'),
                     ('extra_abbrev', [a, *extra_abbrev], 'unrecognized arguments'),
-                    ('multi_bsp_png', [a, b, '--png', str(out_png)], '--png'),
-                    ('png_and_png_dir', [a, '--png', str(out_png), '--png-dir', out_dir], '--png-dir'),
+                    ('multi_bsp_png', [a, b, '--png', str(out_png)], multi_err),
+                    ('png_and_png_dir', [a, '--png', str(out_png), '--png-dir', out_dir], excl_err),
                 ):
                     with self.subTest(tool=name, case=label):
                         err = io.StringIO()
@@ -3352,7 +3358,8 @@ class TestProfileCliPngFlags(unittest.TestCase):
                             with self.assertRaises(SystemExit) as cm:
                                 fn(argv)
                         self.assertEqual(cm.exception.code, 2, msg=err.getvalue())
-                        self.assertIn(expected_err, err.getvalue())
+                        err_lines = '\n'.join(ln for ln in err.getvalue().splitlines() if 'error:' in ln)
+                        self.assertIn(expected_err, err_lines, msg=err.getvalue())
                         self.assertFalse(out_png.exists(), f'{name} created {out_png} on error')
 
             # vprofile must also reject completely unknown flags (old manual argv loop ignored them)
