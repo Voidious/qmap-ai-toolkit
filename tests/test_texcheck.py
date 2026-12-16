@@ -497,6 +497,93 @@ class TestTemplateAnchors(unittest.TestCase):
         phases = {face.shifts[1] for face in faces if face.texture == texture}
         self.assertEqual(phases, {48})
 
+    def test_panel_tile_fraction_flags_sliced_func_plat_and_optin_inlays(self):
+        # Reproduce tdm_canal_b2: 128x96 func_plat with 64x64 cw_lift (2.0 x 1.5 fractional tiling)
+        # is flagged by default, clean once fitted (fit=True) or resized to 128x128, ignorable via
+        # --ignore panel-tile-fraction, and plain stone floors are not flooded unless selected via
+        # --panel-texture.
+        with tempfile.TemporaryDirectory() as temporary:
+            td = Path(temporary)
+            wad = td / 'canal.wad'
+            write_wad(wad, {
+                'cw_lift': (64, 64),
+                'cw_trim': (64, 64),
+                'cw_floor': (64, 64),
+                'cw_medallion': (128, 128),
+            })
+            # Map with 128x96 sliced lift, 128x128 integer lift, 160x128 plain stone floor,
+            # and 128x96 bordered inlay medallion.
+            bad_map = td / 'canal_bad.map'
+            bad_map.write_text(
+                entity_block(
+                    'worldspawn',
+                    brush_block(box_faces(0, 0, -16, 160, 128, 0, 'cw_floor')),
+                    brush_block(box_faces(256, 0, -32, 384, 96, -16, 'cw_floor')),
+                    brush_block(box_faces(256, 0, -16, 384, 96, 0, 'cw_medallion')),
+                    extra_epairs=f'"wad" "{wad.name}"\n',
+                )
+                + entity_block('func_plat', brush_block(box_faces(0, 0, 16, 128, 96, 32, 'cw_lift')))
+                + entity_block('func_plat', brush_block(box_faces(256, 128, 16, 384, 256, 32, 'cw_lift')))
+            )
+            rep = texcheck.audit(bad_map)
+            frac = [f for f in rep['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac), 1, frac)
+            self.assertEqual(frac[0]['surface'], 'func_plat')
+            self.assertEqual(frac[0]['u_tiles'], 2.0)
+            self.assertEqual(frac[0]['v_tiles'], 1.5)
+            # Plain cw_floor (2.5x2.0) and unselected cw_medallion are NOT flagged by default
+            self.assertEqual(rep['counts'].get('panel-tile-fraction'), 1)
+
+            # Opt-in --panel-texture '*medallion*' flags the sliced inlay without touching cw_floor
+            rep_inlay = texcheck.audit(bad_map, panel_textures=('*medallion*',))
+            frac2 = [f for f in rep_inlay['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac2), 2, frac2)
+            self.assertEqual({f['surface'] for f in frac2}, {'func_plat', 'inlay'})
+
+            # CLI: --strict fails on sliced func_plat, --ignore panel-tile-fraction passes cleanly
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc_strict = texcheck.main([str(bad_map), '--strict'])
+                rc_ignored = texcheck.main([str(bad_map), '--strict', '--ignore', 'panel-tile-fraction'])
+            self.assertEqual(rc_strict, 1)
+            self.assertEqual(rc_ignored, 0)
+
+            # Template plat(..., side_tex='cw_trim', fit=True, tex_px=64) eliminates the finding
+            environment = {'__name__': 'template_test'}
+            for name in ('_core.py', '_out.py'):
+                path = ROOT / 'template' / name
+                exec(compile(path.read_text(), str(path), 'exec'), environment)
+            environment['WAD'] = wad.name
+            environment['carve']((-256, -256, 256, 256), -32, 320, 'room', sym=False)
+            environment['plat']((-128, -96, 0, 0), 0, 192, tex='cw_lift', side_tex='cw_trim',
+                                fit=True, tex_px=64, sym=False)
+            environment['spawn'](-192, 0, 0, 0, 's1', sym=False)
+            fit_map = td / 'canal_fit.map'
+            environment['write_map'](str(fit_map))
+            rep_fit = texcheck.audit(fit_map, wad_paths=[str(wad)])
+            self.assertEqual([f for f in rep_fit['findings'] if f['code'] == 'panel-tile-fraction'], [])
+
+            # Compiled BSP func_plat submodel (*1) with fractional tiling (32x32 face, 64x64 texture -> 0.5x0.5)
+            bsp_path = td / 'plat.bsp'
+            floor_bsp(bsp_path, model_class='func_plat')
+            # floor_bsp uses a 16x16 texture over a 32x32 face (2.0x2.0 -> clean); verify clean first
+            rep_bsp_ok = texcheck.audit(bsp_path)
+            self.assertEqual([f for f in rep_bsp_ok['findings'] if f['code'] == 'panel-tile-fraction'], [])
+            # Scale vertex coordinates to 24x16 (1.5 x 1.0 of 16x16 texture) and re-audit compiled BSP
+            raw = bytearray(bsp_path.read_bytes())
+            v_off, v_len = struct.unpack_from('<ii', raw, 4 + 3 * 8)
+            verts = [struct.unpack_from('<3f', raw, v_off + o) for o in range(0, v_len, 12)]
+            for idx, (vx, vy, vz) in enumerate(verts):
+                struct.pack_into('<3f', raw, v_off + idx * 12, vx * 0.75, vy * 0.5, vz)
+            bsp_bad = td / 'plat_bad.bsp'
+            bsp_bad.write_bytes(bytes(raw))
+            rep_bsp_bad = texcheck.audit(bsp_bad)
+            frac_bsp = [f for f in rep_bsp_bad['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac_bsp), 1, frac_bsp)
+            self.assertEqual(frac_bsp[0]['surface'], 'func_plat')
+            self.assertAlmostEqual(frac_bsp[0]['u_tiles'], 1.5, places=3)
+            self.assertAlmostEqual(frac_bsp[0]['v_tiles'], 1.0, places=3)
+
 
 class TestMakewad(unittest.TestCase):
     def test_to_indices_and_miptex_avoid_pillow_getdata_deprecation_warning(self):

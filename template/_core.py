@@ -1097,14 +1097,32 @@ def _mover_direction(angle):
     return (round(math.cos(math.radians(angle))), round(math.sin(math.radians(angle))), 0)
 
 
+def _normalize_fit_px(tex_px):
+    """Validate and normalize fit texture dimensions to a positive (w, h) float pair."""
+    if isinstance(tex_px, (tuple, list)):
+        assert (len(tex_px) == 2 and all(
+            not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and v > 0
+            for v in tex_px
+        )), 'tex_px must be a positive number or (w, h) pair'
+        return (float(tex_px[0]), float(tex_px[1]))
+    assert (not isinstance(tex_px, bool) and isinstance(tex_px, (int, float))
+            and math.isfinite(tex_px) and tex_px > 0), 'tex_px must be a positive number or (w, h) pair'
+    return (float(tex_px), float(tex_px))
+
+
 def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', sym=True,
-         targetname=None, low_trigger=False, spawnflags=0):
+         targetname=None, low_trigger=False, spawnflags=0, side_tex=None, fit=False, tex_px=64):
     """Automatic func_plat, drawn raised, starting lowered when untargeted; explicit height gives
     exact floor travel. Carve its pit to z_low-thickness and shaft to at least z_high+64 first.
     Stock QW dwell is 3s. With `targetname`, Quake starts the plat raised and disabled until
-    triggered, then lowers it (plats.qc:225-233); low_trigger=True sets PLAT_LOW_TRIGGER (1)."""
+    triggered, then lowers it (plats.qc:225-233); low_trigger=True sets PLAT_LOW_TRIGGER (1).
+    Optional `side_tex` applies a separate texture to the four vertical platform lips; `fit=True`
+    scales `tex` (dimensions `tex_px`, int or (w, h) tuple) to fit the horizontal deck face."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
+    if side_tex is not None:
+        _solid_fixture_texture(side_tex)
+    fit_px = _normalize_fit_px(tex_px) if fit else None
     assert all(math.isfinite(value) for value in (z_low, z_high, thickness, speed)), 'finite platform dimensions/speed required'
     assert z_low < z_high and thickness >= 8 and speed > 0 and sounds in (1, 2), 'invalid platform settings'
     assert min(rect[2] - rect[0], rect[3] - rect[1]) >= 64, 'platform must be at least 64 wide'
@@ -1114,8 +1132,14 @@ def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread',
         pkeys = dict(height=z_high - z_low, speed=speed, sounds=sounds, **extra)
         if pflags:
             pkeys['spawnflags'] = pflags
-        MOVERS.append(dict(classname='func_plat', rect=bounds, z0=z_high - thickness, z1=z_high,
-                           delta=(0, 0, z_low - z_high), tex=tex, keys=pkeys))
+        mover_entry = dict(classname='func_plat', rect=bounds, z0=z_high - thickness, z1=z_high,
+                           delta=(0, 0, z_low - z_high), tex=tex, keys=pkeys)
+        if side_tex is not None:
+            mover_entry['side_tex'] = side_tex
+        if fit:
+            mover_entry['fit'] = True
+            mover_entry['tex_px'] = fit_px
+        MOVERS.append(mover_entry)
         FIXTURE_EXCLUSIONS.append((bounds, z_low - thickness, z_high + 64))
 
 
@@ -1158,15 +1182,21 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sound
 
 def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True,
          key=None, target=None, targetname=None, killtarget=None, delay=None, message=None,
-         health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0):
+         health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0,
+         side_tex=None, fit=False, tex_px=64):
     """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
     Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
     In Q2, sounds=1 is silent (0/2 play the standard door sound) and deathmatch doubles speed (default 100 -> 200).
     SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
-    health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring."""
+    health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring.
+    Optional `side_tex` textures the narrow edge/end faces; `fit=True` scales `tex` (`tex_px`) across
+    the door's broad faces."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
+    if side_tex is not None:
+        _solid_fixture_texture(side_tex)
+    fit_px = _normalize_fit_px(tex_px) if fit else None
     direction = _mover_direction(angle)
     assert all(math.isfinite(value) for value in (z0, z1, speed, lip, wait, health)), 'finite door settings required'
     assert z1 > z0 and speed > 0 and lip > 0 and (wait > 0 or wait == -1) and sounds in range(5), 'invalid door settings'
@@ -1243,8 +1273,14 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
                 auto_target = f'qmap_door_{len(MOVERS)}'
             keys['targetname'] = auto_target
         delta = tuple(component * travel for component in direction)
-        MOVERS.append(dict(classname='func_door', rect=bounds, z0=z0, z1=z1,
-                           delta=delta, tex=tex, keys=keys))
+        mover_entry = dict(classname='func_door', rect=bounds, z0=z0, z1=z1,
+                           delta=delta, tex=tex, keys=keys)
+        if side_tex is not None:
+            mover_entry['side_tex'] = side_tex
+        if fit:
+            mover_entry['fit'] = True
+            mover_entry['tex_px'] = fit_px
+        MOVERS.append(mover_entry)
         swept = (min(bounds[0], bounds[0] + delta[0]), min(bounds[1], bounds[1] + delta[1]),
                  max(bounds[2], bounds[2] + delta[0]), max(bounds[3], bounds[3] + delta[1]))
         FIXTURE_EXCLUSIONS.append((swept, min(z0, z0 + delta[2]), max(z1, z1 + delta[2])))
