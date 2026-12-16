@@ -2758,40 +2758,54 @@ class TestFloatingSolids(unittest.TestCase):
         )
 
     def test_shallow_ceiling_coffer_allowed_while_deep_hang_midair_and_pillar_flagged(self):
-        # 1. Shallow (<64u) mat=None drops flush to a solid z=256 ceiling (both via fill() and via
-        #    a lower carve() leaving [224, TOP, None]) pass as decorative ceiling coffers.
-        g_ok = MiniGrid(-384, 384, -256, 256, bot=-64, top=320)
-        g_ok.carve((-320, -192, 320, 192), 0, 256)
-        g_ok.fill((-256, -64, -128, 64), 224, 256, None)     # 32u drop via fill() (Pass 1)
-        g_ok.fill((64, -64, 192, 64), -64, 320, None)        # full-height column, then undercut to 224
-        g_ok.carve((32, -96, 224, 96), 0, 224)               # 32u drop merged into ceiling (Pass 2)
+        # 1. Shallow (<64u) mat=None, canopy, and overhang drops flush to a solid z=256 ceiling
+        #    (both via fill() and via a lower carve() leaving [224, TOP, None]) pass as decorative
+        #    ceiling coffers.
+        g_ok = MiniGrid(-512, 512, -256, 256, bot=-64, top=320)
+        g_ok.carve((-448, -192, 448, 192), 0, 256)
+        g_ok.fill((-384, -64, -256, 64), 224, 256, None)     # 32u drop via fill() (Pass 1)
+        g_ok.fill((-192, -64, -64, 64), 224, 256, 'overhang')  # 32u flush overhang soffit (Pass 1)
+        g_ok.fill((0, -64, 128, 64), 224, 256, 'canopy')       # 32u flush canopy soffit (Pass 1)
+        g_ok.fill((192, -64, 320, 64), -64, 320, None)         # full-height column, then undercut to 224
+        g_ok.carve((160, -96, 352, 96), 0, 224)                # 32u drop merged into ceiling (Pass 2)
         self.assertEqual(check.check_floating_solids(g_ok.to_dict()), [])
 
-        # 2. Deep (>=64u) mat=None ceiling drop (both fill() and ceiling-merged carve()), a thin 32u
-        #    midair mat=None slab with air above it, a 32u mat=None slab under open 'sky', and a 32u
-        #    ceiling-hung pillar are ALL still flagged.
-        g_bad = MiniGrid(-512, 512, -256, 256, bot=-64, top=320)
-        g_bad.carve((-448, -192, 448, 192), 0, 256)
+        # 2. Deep (>=64u) ceiling drops (None/overhang/canopy), thin 32u midair or sky-topped
+        #    slabs, and 32u ceiling-hung pillar/bridge/perch blocks are ALL still flagged.
+        g_bad = MiniGrid(-640, 640, -384, 384, bot=-64, top=320)
+        g_bad.carve((-576, -320, 576, 320), 0, 256)
         # a) 64u deep ceiling drop via fill() (192..256)
-        g_bad.fill((-384, -32, -320, 32), 192, 256, None)
+        g_bad.fill((-512, -32, -448, 32), 192, 256, None)
         # b) 64u deep ceiling-merged undercut via carve() ([192, TOP, None])
-        g_bad.fill((-224, -32, -160, 32), -64, 320, None)
-        g_bad.carve((-256, -64, -128, 64), 0, 192)
+        g_bad.fill((-352, -32, -288, 32), -64, 320, None)
+        g_bad.carve((-384, -64, -256, 64), 0, 192)
         # c) 32u thin mat=None slab floating in midair (air above AND below: 160..192)
-        g_bad.fill((-64, -32, 0, 32), 160, 192, None)
+        g_bad.fill((-192, -32, -128, 32), 160, 192, None)
         # d) 32u mat=None slab under open 'sky' (224..256 under sky 256..320)
-        g_bad.fill((96, -32, 160, 32), 256, 320, 'sky')
-        g_bad.fill((96, -32, 160, 32), 224, 256, None)
+        g_bad.fill((-32, -32, 32, 32), 256, 320, 'sky')
+        g_bad.fill((-32, -32, 32, 32), 224, 256, None)
         # e) 32u shallow ceiling-hung 'pillar' (224..256)
-        g_bad.fill((256, -32, 320, 32), 224, 256, 'pillar')
+        g_bad.fill((128, -32, 192, 32), 224, 256, 'pillar')
+        # f) 64u deep ceiling-hung 'overhang' (192..256)
+        g_bad.fill((288, -32, 352, 32), 192, 256, 'overhang')
+        # g) 32u 'canopy' under open 'sky' (224..256 under sky 256..320)
+        g_bad.fill((448, -32, 512, 32), 256, 320, 'sky')
+        g_bad.fill((448, -32, 512, 32), 224, 256, 'canopy')
+        # h) 32u ceiling-hung 'bridge' and 'perch' (walkable slabs, not ceiling coffers)
+        g_bad.fill((-512, 160, -448, 224), 224, 256, 'bridge')
+        g_bad.fill((-352, 160, -288, 224), 224, 256, 'perch')
         fs = check.check_floating_solids(g_bad.to_dict())
-        self.assertEqual(len(fs), 5, fs)
-        self.assertEqual([(r['x0'], r['z0'], r['z1'], r['mats']) for r in fs], [
-            (-384, 192, 256, ['None']),
-            (-224, 192, 256, ['None']),
-            (-64, 160, 192, ['None']),
-            (96, 224, 256, ['None']),
-            (256, 224, 256, ['pillar']),
+        self.assertEqual(len(fs), 9, fs)
+        self.assertEqual([(r['x0'], r['y0'], r['z0'], r['z1'], r['mats']) for r in fs], [
+            (-512, -32, 192, 256, ['None']),
+            (-512, 160, 224, 256, ['bridge']),
+            (-352, -32, 192, 256, ['None']),
+            (-352, 160, 224, 256, ['perch']),
+            (-192, -32, 160, 192, ['None']),
+            (-32, -32, 224, 256, ['None']),
+            (128, -32, 224, 256, ['pillar']),
+            (288, -32, 192, 256, ['overhang']),
+            (448, -32, 224, 256, ['canopy']),
         ])
 
         # 3. Mixed-ceiling pier: hangs 288u below a 480 hall on three sides (west/north/south) and

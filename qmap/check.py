@@ -147,8 +147,9 @@ TELE_NEAR_MARGIN = 48      # minimum clearance from exit 32x32 bbox to an unbloc
 BASE_STRUCTURAL_MATS = frozenset({None, 'pillar', 'pbase', 'pcap'})
 SLAB_STRUCTURAL_MATS = frozenset({'bridge', 'canopy', 'overhang', 'perch'})
 STRUCTURAL_MATS = BASE_STRUCTURAL_MATS | SLAB_STRUCTURAL_MATS
+CEIL_COFFER_MATS = frozenset({'None', 'canopy', 'overhang'})  # shallow (<64u) flush ceiling drops
 NON_SUPPORT_MATS = frozenset({'sky', 'lamp'})   # non-load-bearing grid markers (open sky / ceiling lamp boxes)
-MIN_CEIL_HANG_DEPTH = 64                        # shallow (<64u) mat=None drops flush to a solid ceiling are decorative coffers
+MIN_CEIL_HANG_DEPTH = 64                        # shallow (<64u) flush ceiling drops are decorative coffers
 
 _Q2_EXCLUSIVE_ITEMS = frozenset({
     'weapon_shotgun', 'weapon_machinegun', 'weapon_chaingun', 'weapon_hyperblaster',
@@ -824,8 +825,9 @@ def check_floating_solids(d, mode='arena'):
     intentional mid-air slabs with `mat='float'` to opt out explicitly. Non-load-bearing markers
     (`sky`, `lamp`) do not provide support. Also catches ceiling-merged undercut piers
     (`[z0, TOP, None]` whose exposed bottom hangs in open air below the surrounding ceiling with
-    no lateral solid contact). Shallow (< 64u) `mat=None` drops attached flush to a supported
-    solid ceiling above are treated as decorative ceiling coffers rather than floating piers.
+    no lateral solid contact). Shallow (< 64u) `mat=None`, `canopy`, and `overhang` drops attached
+    flush to a supported solid ceiling above are treated as decorative ceiling coffers rather than
+    floating piers.
     """
     C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
     cols = d['cols']
@@ -917,10 +919,10 @@ def check_floating_solids(d, mode='arena'):
         z0 = min(a for _i, _j, a, _b, _m in comp)
         z1 = max(b for _i, _j, _a, b, _m in comp)
         mats = sorted({_mat_label(m) for _i, _j, _a, _b, m in comp})
-        # Shallow (<64u) mat=None drops attached flush across their top to a supported solid ceiling
-        # are decorative ceiling coffers, not floating piers (still flag midair/sky-topped slabs
-        # and any hanging pillar regardless of depth).
-        if mats == ['None'] and z1 - z0 < MIN_CEIL_HANG_DEPTH:
+        # Shallow (<64u) mat=None/canopy/overhang drops attached flush across their top to a
+        # supported solid ceiling are decorative ceiling coffers, not floating piers (still flag
+        # midair/sky-topped slabs and any hanging pillar/bridge/perch regardless of depth).
+        if set(mats) <= CEIL_COFFER_MATS and z1 - z0 < MIN_CEIL_HANG_DEPTH:
             col_top = {}
             for i, j, _a, b, _m in comp:
                 col_top[(i, j)] = max(col_top.get((i, j), b), b)
@@ -993,7 +995,7 @@ def check_floating_solids(d, mode='arena'):
             if not bridged:
                 z1 = max(ceil_neighbors) if ceil_neighbors else TOP
                 mats = sorted({_mat_label(cell_mats[p]) for p in comp_2d})
-                if mats == ['None'] and z1 - a < MIN_CEIL_HANG_DEPTH:
+                if set(mats) <= CEIL_COFFER_MATS and z1 - a < MIN_CEIL_HANG_DEPTH:
                     continue
                 xs = [XMIN + ci * C for ci, _cj in comp_2d]
                 ys = [YMIN + cj * C for _ci, cj in comp_2d]
