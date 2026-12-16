@@ -1241,8 +1241,10 @@ balance**.
     exit center — without hitting a wall/low ceiling or overhanging a `>= 48u` drop, accounting
     for QuakeWorld's `300 u/s` teleporter exit kick) and keep unblocked `>= 64u` drops at least
     `48u` clear of the 32×32 exit bbox — `check.py` (`check_mechanics()`) verifies enclosure/backing
-    walls on fixtures plus exit runway and drop margins on every `teleporter()`, `tele_gate()`, and
-    `tele_recess()`. Optional `height` (>=96, multiple of 16),
+    walls and room-side outer-frame (`96u × 8u/16u × height+16u`) & 64×64 threshold-mat clearance on
+    fixtures plus exit runway and drop margins on every `teleporter()`, `tele_gate()`, and
+    `tele_recess()`. Optional `height` (`>= 80`, multiple of 16 — use `80` in `96–112u` rooms so the
+    `height + 16` arch crown clears the ceiling/cornice),
     `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
@@ -1401,11 +1403,16 @@ balance**.
     (`func_detail_illusionary`) arch-ring trim proud of both doorway faces.
   - `truss(r, axis, z_bot, z_top=None, beam_h=16, knee=0, tie=True, solid=None)` — flat overhead
     beam or pitched king-post truss with optional diagonal knee braces. With `solid=None` (default),
-    trusses whose lowest underside sits `≥ 96u` above the floor compile as solid `worldspawn`
-    (real cast shadows and rocket collision), while lower beams drop to `func_detail_illusionary`.
+    trusses whose tie-beam underside (`z_bot`) sits `≥ 96u` above the floor underneath and (when
+    `knee > 0`) whose end knees (`z_bot - knee`) sit `≥ 96u` above the floor in the two end zones
+    compile as solid `worldspawn` (with conservative `'ceil_slope'` grid stand-ins for both tie
+    beam and knees), while lower beams drop to `func_detail_illusionary`. `check.py` verifies solid
+    non-sky wall/pillar backing at both span ends (or continuous ceiling contact at `z_top` when
+    `knee == 0`).
   - `buttress(r, side, z0, z1, top_depth=0, taper='top', solid=True)` — wall-mounted sloped
     buttress (`taper='top'`, wide at bottom) or overhead cantilevered corbel (`taper='bottom'`, wide
-    at top). Set `solid=False` along tight strafe lanes for snag-free non-solid ribs.
+    at top). Set `solid=False` along tight strafe lanes for snag-free non-solid ribs. `check.py`
+    verifies solid non-sky wall backing behind `side` over `[z0, z1]`.
 * **Team halves** (v3, Strata): `split_halves(themes)` at the end of the layout renames each
   listed theme to `<theme>_r` on the copy half (x < 0) and copies its heights, so `textures()`,
   `fixture_tex()` and `light_color()` can colour strips and lamps by team: `side_of(th)` gives
@@ -1470,10 +1477,14 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   the alcove, or put a deliberate reward in it.
 * **Floating structural solids**: `check.py` (`check_floating_solids()`) warns (`FLOATING SOLIDS:`)
   when a structural solid component has an exposed air bottom face (`z0 > BOT`) and is neither
-  grounded nor bridged laterally to a wall — catching piers or columns accidentally undercut by an
-  adjacent `carve()`. Only `mat=None` and pillar parts (`pillar`/`pbase`/`pcap`) are checked (so
-  `bridge`, `perch`, `overhang`, and other non-structural mats are skipped); shallow (`< 64u`)
-  `mat=None` drops flush against a solid ceiling are allowed as decorative ceiling coffers.
+  grounded nor bridged laterally to a wall — catching undercut piers as well as completely
+  unanchored mid-air slabs. In arena and SP modes it checks `mat=None`, pillar parts
+  (`pillar`/`pbase`/`pcap`), and slab mats (`bridge`, `canopy`, `overhang`, `perch`; wall-bridged
+  or pier-supported slabs pass automatically via the 3D support pass). Use `mat='float'` (wired into
+  `template/_core.py:textures()`) to opt out an intentional mid-air void island in any mode, or
+  `--mode race` (which skips slab mats while still flagging unanchored `mat=None` and pillar parts).
+  Shallow (`< 64u`) `mat=None`, `canopy`, and `overhang` drops attached flush across their top to a
+  supported solid ceiling are allowed as decorative ceiling coffers.
 * **Prism separation**: distance from every `prism()` obstacle footprint to every other prism,
   `fill()` rect, and wall at walkable height (`check.py`, fails below 64; configurable via
   `--min-prism-sep N`). Walkable `'bridge'` slabs are skipped; wall-attached structural prisms
@@ -2043,8 +2054,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     where a 64u pocket won't fit, use surface-mounted `tele_gate()` instead (which still needs
     `>= 16u` of solid wall backing across its 96u frame width and up to `height + 16u` behind the
     arch crown so it cannot straddle a doorway, low wall, or open corner). `check.py`
-    (`check_mechanics()`) verifies `tele_recess()` enclosure walls and `tele_gate()` backing walls on
-    every build.
+    (`check_mechanics()`) verifies `tele_recess()` enclosure walls, `tele_gate()` backing walls, and
+    room-side outer-frame / threshold-mat clearance on every build.
 37. **Hull-2 monsters (`64×64×88`: Ogre, Fiend, Shambler, Vore; Dog has a `64×64×64` bbox, but clips as hull 2 like the others) need `>= 96u` headroom and wider doorways/closets:**
     a ledge or closet that clears a `32×32×56` player can still trap a hull-2 monster `allsolid`
     under a low barrel vault (`z_spring - ledge_z < 96`) or wedge it in a `64u` doorway. Keep

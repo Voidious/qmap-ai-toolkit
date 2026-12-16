@@ -2695,55 +2695,117 @@ class TestFloatingSolids(unittest.TestCase):
         self.assertEqual(len(fs3), 1, fs3)
         self.assertEqual((fs3[0]['x0'], fs3[0]['x1'], fs3[0]['z0'], fs3[0]['z1']), (-64, 64, 96, 224))
 
-    def test_bridged_lintels_and_explicit_suspended_mats_pass(self):
+    def test_bridged_lintels_and_anchored_slabs_pass_while_unanchored_slabs_flag_with_optouts(self):
+        # 1. Anchored slabs (wall-bridged None/bridge/overhang/perch, pier-supported canopy) and
+        #    explicit mat='float' void islands pass in arena mode.
         g = MiniGrid(-384, 384, -384, 384, bot=-64, top=320)
         g.carve((-320, -320, 320, 320), 0, 256)
-        # 1. Wall-bridged mat=None header/lintel spanning across the room (touches walls at x=+-320)
+        # Wall-bridged mat=None header/lintel spanning across the room (touches walls at x=+-320)
         g.fill((-320, 192, 320, 256), 144, 256, None)
-        # 2. Pillar resting on a wall-bridged 'bridge' slab
+        # Pillar resting on a wall-bridged 'bridge' slab
         g.fill((-320, -256, 320, -192), 112, 128, 'bridge')
         g.fill((-32, -256, 32, -192), 128, 256, 'pillar')
-        # 3. Explicit floating 'bridge', 'perch', and 'overhang' slabs -> all excluded
-        g.fill((-256, -32, -192, 32), 96, 112, 'bridge')
-        g.fill((-32, -32, 32, 32), 128, 144, 'perch')
-        g.fill((192, -32, 256, 32), 96, 112, 'overhang')
+        # Wall-mounted 'perch' and 'overhang' touching room perimeter walls
+        g.fill((-320, -32, -256, 32), 128, 144, 'perch')
+        g.fill((256, -32, 320, 32), 96, 112, 'overhang')
+        # Pier-supported 'canopy' resting on a grounded pillar
+        g.fill((-32, -32, 32, 32), 0, 144, 'pillar')
+        g.fill((-64, -64, 64, 64), 144, 160, 'canopy')
+        # Explicit opt-out mat='float' hovering in mid-air -> passes
+        g.fill((96, -128, 160, -64), 112, 128, 'float')
         self.assertEqual(check.check_floating_solids(g.to_dict()), [])
 
+        # 2. Completely unanchored mid-air 'bridge', 'canopy', 'overhang', and 'perch' blocks
+        #    (including the tdm_canal Mid Weir bridge repro) are flagged in arena mode, while
+        #    mode='race' exempts slab mats (still flagging unanchored mat=None / pillar).
+        g_bad = MiniGrid(-512, 512, -384, 384, bot=-64, top=320)
+        g_bad.carve((-448, -320, 448, 320), 0, 256)
+        g_bad.fill((-384, -32, -320, 32), 96, 112, 'bridge')
+        g_bad.fill((-224, -32, -160, 32), 128, 144, 'perch')
+        g_bad.fill((-64, -32, 0, 32), 96, 112, 'overhang')
+        g_bad.fill((96, -32, 160, 32), 144, 160, 'canopy')
+        # tdm_canal Mid Weir repro: thick 'bridge' block stopping short of walls with sky above
+        g_bad.fill((208, -128, 336, 96), 256, 320, 'sky')
+        g_bad.fill((208, -128, 336, 96), 136, 240, 'bridge')
+        # Intentional opt-out mat='float' next to them must NOT be flagged
+        g_bad.fill((-384, 128, -320, 192), 96, 112, 'float')
+        # Unanchored mat=None must still be flagged in BOTH arena and race modes
+        g_bad.fill((208, 160, 272, 224), 96, 160, None)
+
+        d_bad = g_bad.to_dict()
+        fs_arena = check.check_floating_solids(d_bad)
+        self.assertEqual(
+            [(r['x0'], r['z0'], r['z1'], r['mats']) for r in fs_arena],
+            [
+                (-384, 96, 112, ['bridge']),
+                (-224, 128, 144, ['perch']),
+                (-64, 96, 112, ['overhang']),
+                (96, 144, 160, ['canopy']),
+                (208, 136, 240, ['bridge']),
+                (208, 96, 160, ['None']),
+            ],
+        )
+        fs_race = check.check_floating_solids(d_bad, mode='race')
+        self.assertEqual(
+            [(r['x0'], r['z0'], r['z1'], r['mats']) for r in fs_race],
+            [(208, 96, 160, ['None'])],
+        )
+        g_bad.spawn(-384, -256, 0, 's1')
+        res_race = check.check_map(g_bad.to_dict(), mode='race', quiet=True)
+        self.assertEqual(
+            [(r['x0'], r['z0'], r['z1'], r['mats']) for r in res_race['floating_solids']],
+            [(208, 96, 160, ['None'])],
+        )
+
     def test_shallow_ceiling_coffer_allowed_while_deep_hang_midair_and_pillar_flagged(self):
-        # 1. Shallow (<64u) mat=None drops flush to a solid z=256 ceiling (both via fill() and via
-        #    a lower carve() leaving [224, TOP, None]) pass as decorative ceiling coffers.
-        g_ok = MiniGrid(-384, 384, -256, 256, bot=-64, top=320)
-        g_ok.carve((-320, -192, 320, 192), 0, 256)
-        g_ok.fill((-256, -64, -128, 64), 224, 256, None)     # 32u drop via fill() (Pass 1)
-        g_ok.fill((64, -64, 192, 64), -64, 320, None)        # full-height column, then undercut to 224
-        g_ok.carve((32, -96, 224, 96), 0, 224)               # 32u drop merged into ceiling (Pass 2)
+        # 1. Shallow (<64u) mat=None, canopy, and overhang drops flush to a solid z=256 ceiling
+        #    (both via fill() and via a lower carve() leaving [224, TOP, None]) pass as decorative
+        #    ceiling coffers.
+        g_ok = MiniGrid(-512, 512, -256, 256, bot=-64, top=320)
+        g_ok.carve((-448, -192, 448, 192), 0, 256)
+        g_ok.fill((-384, -64, -256, 64), 224, 256, None)     # 32u drop via fill() (Pass 1)
+        g_ok.fill((-192, -64, -64, 64), 224, 256, 'overhang')  # 32u flush overhang soffit (Pass 1)
+        g_ok.fill((0, -64, 128, 64), 224, 256, 'canopy')       # 32u flush canopy soffit (Pass 1)
+        g_ok.fill((192, -64, 320, 64), -64, 320, None)         # full-height column, then undercut to 224
+        g_ok.carve((160, -96, 352, 96), 0, 224)                # 32u drop merged into ceiling (Pass 2)
         self.assertEqual(check.check_floating_solids(g_ok.to_dict()), [])
 
-        # 2. Deep (>=64u) mat=None ceiling drop (both fill() and ceiling-merged carve()), a thin 32u
-        #    midair mat=None slab with air above it, a 32u mat=None slab under open 'sky', and a 32u
-        #    ceiling-hung pillar are ALL still flagged.
-        g_bad = MiniGrid(-512, 512, -256, 256, bot=-64, top=320)
-        g_bad.carve((-448, -192, 448, 192), 0, 256)
+        # 2. Deep (>=64u) ceiling drops (None/overhang/canopy), thin 32u midair or sky-topped
+        #    slabs, and 32u ceiling-hung pillar/bridge/perch blocks are ALL still flagged.
+        g_bad = MiniGrid(-640, 640, -384, 384, bot=-64, top=320)
+        g_bad.carve((-576, -320, 576, 320), 0, 256)
         # a) 64u deep ceiling drop via fill() (192..256)
-        g_bad.fill((-384, -32, -320, 32), 192, 256, None)
+        g_bad.fill((-512, -32, -448, 32), 192, 256, None)
         # b) 64u deep ceiling-merged undercut via carve() ([192, TOP, None])
-        g_bad.fill((-224, -32, -160, 32), -64, 320, None)
-        g_bad.carve((-256, -64, -128, 64), 0, 192)
+        g_bad.fill((-352, -32, -288, 32), -64, 320, None)
+        g_bad.carve((-384, -64, -256, 64), 0, 192)
         # c) 32u thin mat=None slab floating in midair (air above AND below: 160..192)
-        g_bad.fill((-64, -32, 0, 32), 160, 192, None)
+        g_bad.fill((-192, -32, -128, 32), 160, 192, None)
         # d) 32u mat=None slab under open 'sky' (224..256 under sky 256..320)
-        g_bad.fill((96, -32, 160, 32), 256, 320, 'sky')
-        g_bad.fill((96, -32, 160, 32), 224, 256, None)
+        g_bad.fill((-32, -32, 32, 32), 256, 320, 'sky')
+        g_bad.fill((-32, -32, 32, 32), 224, 256, None)
         # e) 32u shallow ceiling-hung 'pillar' (224..256)
-        g_bad.fill((256, -32, 320, 32), 224, 256, 'pillar')
+        g_bad.fill((128, -32, 192, 32), 224, 256, 'pillar')
+        # f) 64u deep ceiling-hung 'overhang' (192..256)
+        g_bad.fill((288, -32, 352, 32), 192, 256, 'overhang')
+        # g) 32u 'canopy' under open 'sky' (224..256 under sky 256..320)
+        g_bad.fill((448, -32, 512, 32), 256, 320, 'sky')
+        g_bad.fill((448, -32, 512, 32), 224, 256, 'canopy')
+        # h) 32u ceiling-hung 'bridge' and 'perch' (walkable slabs, not ceiling coffers)
+        g_bad.fill((-512, 160, -448, 224), 224, 256, 'bridge')
+        g_bad.fill((-352, 160, -288, 224), 224, 256, 'perch')
         fs = check.check_floating_solids(g_bad.to_dict())
-        self.assertEqual(len(fs), 5, fs)
-        self.assertEqual([(r['x0'], r['z0'], r['z1'], r['mats']) for r in fs], [
-            (-384, 192, 256, ['None']),
-            (-224, 192, 256, ['None']),
-            (-64, 160, 192, ['None']),
-            (96, 224, 256, ['None']),
-            (256, 224, 256, ['pillar']),
+        self.assertEqual(len(fs), 9, fs)
+        self.assertEqual([(r['x0'], r['y0'], r['z0'], r['z1'], r['mats']) for r in fs], [
+            (-512, -32, 192, 256, ['None']),
+            (-512, 160, 224, 256, ['bridge']),
+            (-352, -32, 192, 256, ['None']),
+            (-352, 160, 224, 256, ['perch']),
+            (-192, -32, 160, 192, ['None']),
+            (-32, -32, 224, 256, ['None']),
+            (128, -32, 224, 256, ['pillar']),
+            (288, -32, 192, 256, ['overhang']),
+            (448, -32, 224, 256, ['canopy']),
         ])
 
         # 3. Mixed-ceiling pier: hangs 288u below a 480 hall on three sides (west/north/south) and
@@ -2757,6 +2819,110 @@ class TestFloatingSolids(unittest.TestCase):
         self.assertEqual(len(fs_mix), 1, fs_mix)
         self.assertEqual((fs_mix[0]['x0'], fs_mix[0]['y0'], fs_mix[0]['x1'], fs_mix[0]['y1']), (-64, -64, 64, 64))
         self.assertEqual((fs_mix[0]['z0'], fs_mix[0]['z1']), (192, 480))
+
+
+class TestArchBacking(unittest.TestCase):
+    def test_floating_truss_in_open_sky_and_doorway_buttress_truss_repros(self):
+        # 1. Reproduce tdm_canal_b2 floating truss above Lift L1 in open-sky parapet room
+        g_sky = MiniGrid(-1152, -768, -512, -256, bot=-64, top=448)
+        g_sky.carve((-1088, -448, -832, -320), 224, 416)
+        g_sky.fill((-1088, -448, -832, -320), 416, 448, 'sky')
+        d_sky = g_sky.to_dict()
+        d_sky['trusses'] = [
+            [[-1024, -416, -896, -384], 'x', 352, 384, 16, 0, True, None, False],
+        ]
+        bad_sky = check.check_arch_backing(d_sky)
+        self.assertEqual(len(bad_sky), 1, bad_sky)
+        self.assertIn('truss #0', bad_sky[0])
+        self.assertIn('-x, +x end', bad_sky[0])
+
+        # Even raised flush under 'sky' at z_top=416, sky is non-load-bearing -> still flagged
+        d_sky['trusses'] = [
+            [[-1024, -416, -896, -384], 'x', 400, 416, 16, 0, True, None, False],
+        ]
+        self.assertEqual(len(check.check_arch_backing(d_sky)), 1)
+
+        # 2. Reproduce tdm_canal_b2 North Munitions Hall doorway overlap:
+        #    buttress + knee truss at y=576 land inside the [0, 160] doorway opening (y=448..576, z=96..320)
+        g_door = MiniGrid(-128, 384, 384, 1088, bot=0, top=512)
+        g_door.carve((0, 576, 320, 1024), 96, 448)       # North Munitions Hall
+        g_door.carve((0, 448, 160, 576), 96, 320)        # North Gate stair opening (removes -y wall)
+        g_door.spawn(64, 704, 96, 's1')
+        g_door.spawn(256, 896, 96, 's2')
+        d_door = g_door.to_dict()
+        d_door['buttresses'] = [
+            [[96, 576, 120, 608], '-y', 160, 304, 8, 'top', None, False],
+        ]
+        d_door['trusses'] = [
+            [[96, 576, 120, 1024], 'y', 304, 416, 16, 32, True, None, True],
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = check.check_map(d_door, quiet=False)
+        self.assertEqual(len(res['arch_backing']), 2, res['arch_backing'])
+        self.assertTrue(any('buttress #0' in m and 'behind -y face' in m for m in res['arch_backing']), res['arch_backing'])
+        self.assertTrue(any('truss #0' in m and '-y end' in m for m in res['arch_backing']), res['arch_backing'])
+        self.assertIn('TRUSSES/BUTTRESSES: 2 PROBLEM(s):', buf.getvalue())
+
+        # Shifting both clear of the [0, 160] doorway into x=192..216 (backed by solid -y wall) passes
+        d_door['buttresses'] = [
+            [[192, 576, 216, 608], '-y', 160, 304, 8, 'top', None, False],
+        ]
+        d_door['trusses'] = [
+            [[192, 576, 216, 1024], 'y', 304, 416, 16, 32, True, None, True],
+        ]
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok):
+            res_ok = check.check_map(d_door, quiet=False)
+        self.assertEqual(res_ok['arch_backing'], [])
+        self.assertIn('trusses/buttresses: all 1 truss(es), 1 buttress(es) backed', buf_ok.getvalue())
+
+    def test_buttress_all_sides_parapet_overflow_and_truss_pillar_or_ceiling_contact(self):
+        # 1. Buttresses/corbels backed on all four sides pass; rising above a parapet wall is flagged
+        g = MiniGrid(-320, 320, -320, 320, bot=-64, top=320)
+        g.carve((-256, -256, 256, 256), 0, 256)
+        d = g.to_dict()
+        d['buttresses'] = [
+            [[-256, -32, -224, 32], '-x', 0, 192, 8, 'top', None, True],
+            [[224, -32, 256, 32], '+x', 128, 256, 0, 'bottom', None, True],
+            [[-32, -256, 32, -224], '-y', 0, 192, 8, 'top', None, True],
+            [[-32, 224, 32, 256], '+y', 128, 256, 0, 'bottom', None, True],
+        ]
+        self.assertEqual(check.check_arch_backing(d), [])
+
+        # Carve an adjacent open court behind +x wall above z=160 -> corbel 128..256 rises above parapet
+        g.carve((256, -64, 304, 64), 160, 256)
+        d_para = g.to_dict()
+        d_para['buttresses'] = [[[224, -32, 256, 32], '+x', 128, 256, 0, 'bottom', None, True]]
+        bad_para = check.check_arch_backing(d_para)
+        self.assertEqual(len(bad_para), 1, bad_para)
+        self.assertIn('behind +x face', bad_para[0])
+
+        # 2. Truss spanning between two interior pillars passes; knee=0 ceiling beam flush with solid
+        #    ceiling passes without wall ends, while knee>0 requires wall/pillar backing at both ends.
+        g2 = MiniGrid(-384, 384, -384, 384, bot=-64, top=320)
+        g2.carve((-320, -320, 320, 320), 0, 256)
+        g2.fill((-192, -32, -160, 32), 0, 256, 'pillar')
+        g2.fill((160, -32, 192, 32), 0, 256, 'pillar')
+        d2 = g2.to_dict()
+        d2['trusses'] = [
+            # Spans between the two pillars (-160..160) with knees -> backed at both ends
+            [[-160, -16, 160, 16], 'x', 192, 256, 16, 32, True, None, True],
+            # knee=0 ceiling beam floating away from walls but flush with solid ceiling z=256 -> passes
+            [[-128, 128, 128, 160], 'x', 240, 256, 16, 0, True, None, True],
+        ]
+        self.assertEqual(check.check_arch_backing(d2), [])
+
+        # Same ceiling beam dropped 16u below ceiling (z_top=240 < 256) -> floating, flagged!
+        d2['trusses'] = [
+            [[-128, 128, 128, 160], 'x', 224, 240, 16, 0, True, None, True],
+            # knee>0 flush with ceiling z=256 still requires wall/pillar end backing -> flagged!
+            [[-128, -160, 128, -128], 'x', 240, 256, 16, 16, True, None, True],
+        ]
+        bad_t = check.check_arch_backing(d2)
+        self.assertEqual(len(bad_t), 2, bad_t)
+        self.assertIn('ceiling contact at z_top', bad_t[0])
+        self.assertNotIn('ceiling contact', bad_t[1])
 
 
 class TestCheckLiquids(unittest.TestCase):
