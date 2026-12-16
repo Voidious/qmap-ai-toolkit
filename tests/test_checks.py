@@ -613,7 +613,8 @@ class TestVprofilePassageWidth(unittest.TestCase):
         self.assertEqual(pks, [], pks)
 
     def test_targets_supports_duel_and_large_reference_pools(self):
-        sample = json.loads((REPO_ROOT / 'gallery' / 'profiles' / 'large_refs.json').read_text(encoding='utf-8'))[0]
+        large_rows = json.loads((REPO_ROOT / 'gallery' / 'profiles' / 'large_refs.json').read_text(encoding='utf-8'))
+        sample = large_rows[0]
         import io
         import contextlib
         buf_duel = io.StringIO()
@@ -625,6 +626,33 @@ class TestVprofilePassageWidth(unittest.TestCase):
             vprofile.targets(sample, ref='large')
         self.assertIn('ten larger QW classics', buf_large.getvalue())
         self.assertNotIn('LOW', buf_large.getvalue())
+
+        # --ref auto selects 'duel' up to AUTO_REF_LARGE_TRAVEL (1160u) and 'large' above it
+        self.assertEqual(vprofile.resolve_ref({'travel_median': 900}, 'auto'), 'duel')
+        self.assertEqual(vprofile.resolve_ref({'travel_median': vprofile.AUTO_REF_LARGE_TRAVEL}, 'auto'), 'duel')
+        self.assertEqual(vprofile.resolve_ref({'travel_median': vprofile.AUTO_REF_LARGE_TRAVEL + 1}, 'auto'), 'large')
+        self.assertEqual(vprofile.resolve_ref({'travel_median': 2200}, 'duel'), 'duel')
+        self.assertEqual(vprofile.resolve_ref({'travel_median': 800}, 'large'), 'large')
+
+        large_dm = next(r for r in large_rows if r['map'] == 'dm3')
+        buf_auto_large = io.StringIO()
+        with contextlib.redirect_stdout(buf_auto_large):
+            vprofile.targets(large_dm, ref='auto')
+        self.assertIn('ten larger QW classics, auto-selected --ref large', buf_auto_large.getvalue())
+        self.assertNotIn('LOW', buf_auto_large.getvalue())
+
+        compact = dict(sample, travel_median=918)
+        buf_auto_duel = io.StringIO()
+        with contextlib.redirect_stdout(buf_auto_duel):
+            vprofile.targets(compact, ref='auto')
+        self.assertIn('five compact QW classics, auto-selected --ref duel', buf_auto_duel.getvalue())
+
+        # Q2 BSP38 still prints the pending 5.0.0 notice under ref='auto'
+        buf_q2 = io.StringIO()
+        with contextlib.redirect_stdout(buf_q2):
+            vprofile.targets({'map': 'q2_auto', 'game': 'q2', 'travel_median': 1800}, ref='auto')
+        self.assertIn('planned for 5.0.0', buf_q2.getvalue())
+
         with self.assertRaises(ValueError):
             vprofile.targets(sample, ref='unknown')
 
@@ -3245,6 +3273,193 @@ class TestVprofileOverlookAndCheckOnly(unittest.TestCase):
                     self.assertIsNone(fast['travel_p90'])
                     self.assertNotIn('rj_routing', fast)
                     self.assertNotIn('high_ground_counterability', fast)
+
+
+class TestCliAllowAbbrev(unittest.TestCase):
+    def test_all_qmap_argument_parsers_disable_allow_abbrev(self):
+        import ast
+
+        missing = []
+        found = 0
+        for p in sorted(QMAP_DIR.glob('*.py')):
+            tree = ast.parse(p.read_text(encoding='utf-8'), str(p))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = node.func
+                    name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else '')
+                    if name in ('ArgumentParser', 'add_parser'):
+                        found += 1
+                        kw = {k.arg: k.value for k in node.keywords}
+                        val = kw.get('allow_abbrev')
+                        if not (isinstance(val, ast.Constant) and val.value is False):
+                            missing.append(f'{p.name}:{node.lineno} {name}()')
+        self.assertGreaterEqual(found, 15)
+        self.assertEqual(missing, [], f'Parsers missing allow_abbrev=False: {missing}')
+
+    def test_non_numba_qmap_clis_reject_abbreviated_flags(self):
+        cases = (
+            ('episode.py', ['init', 'out', '--mod', 'ep1', '--maps', 'e1m1', '--shar']),
+            ('texcheck.py', ['dummy.map', '--rep', 'out.json']),
+            ('pick_spawns.py', ['dummy.json', '--mod', 'duel']),
+            ('itemcheck.py', ['g.json', 'd.txt', '--js', 'out.json']),
+        )
+        for script, argv in cases:
+            with self.subTest(script=script, argv=argv):
+                proc = subprocess.run(
+                    [sys.executable, str(QMAP_DIR / script), *argv],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(proc.returncode, 2, msg=f'stdout={proc.stdout!r}\nstderr={proc.stderr!r}')
+                self.assertIn('unrecognized arguments', proc.stderr)
+
+
+@unittest.skipUnless(HAS_NUMBA, 'profile tools require numba')
+class TestProfileCliPngFlags(unittest.TestCase):
+    def test_all_profile_tools_reject_abbreviated_conflicting_and_multi_bsp_png_flags(self):
+        import combatprofile
+        import ctfprofile
+        import duelprofile
+        import itemprofile
+        import trafficprofile
+        import io
+        from contextlib import redirect_stderr
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            a = str(td_p / 'a.bsp')
+            b = str(td_p / 'b.bsp')
+            out_png = td_p / 'figs' / 'out.png'
+            out_dir = str(td_p / 'figs_dir')
+
+            tools = (
+                ('vprofile', vprofile.main, ['--png-d', out_dir], ['--targ'],
+                 '--png supports a single input map', 'mutually exclusive'),
+                ('ctfprofile', ctfprofile.main, ['--png-d', out_dir], ['--no-ho'],
+                 '--png supports a single input map', 'mutually exclusive'),
+                ('itemprofile', itemprofile.main, ['--png-d', out_dir], ['--inv'],
+                 '--png requires a single map', 'mutually exclusive'),
+                ('combatprofile', combatprofile.main, ['--png-d', out_dir], ['--slic', '2'],
+                 '--png supports a single input map', 'mutually exclusive'),
+                ('duelprofile', duelprofile.main, ['--png-d', out_dir], ['--no-r'],
+                 '--png requires a single map', 'mutually exclusive'),
+                ('trafficprofile', trafficprofile.main, ['--png-d', out_dir], ['--max-p', '16'],
+                 '--png requires one analysis', 'choose --png or --png-dir'),
+            )
+            for name, fn, abbrev_png, extra_abbrev, multi_err, excl_err in tools:
+                for label, argv, expected_err in (
+                    ('abbrev_png_dir', [a, *abbrev_png], 'unrecognized arguments'),
+                    ('extra_abbrev', [a, *extra_abbrev], 'unrecognized arguments'),
+                    ('multi_bsp_png', [a, b, '--png', str(out_png)], multi_err),
+                    ('png_and_png_dir', [a, '--png', str(out_png), '--png-dir', out_dir], excl_err),
+                ):
+                    with self.subTest(tool=name, case=label):
+                        err = io.StringIO()
+                        with redirect_stderr(err):
+                            with self.assertRaises(SystemExit) as cm:
+                                fn(argv)
+                        self.assertEqual(cm.exception.code, 2, msg=err.getvalue())
+                        err_lines = '\n'.join(ln for ln in err.getvalue().splitlines() if 'error:' in ln)
+                        self.assertIn(expected_err, err_lines, msg=err.getvalue())
+                        self.assertFalse(out_png.exists(), f'{name} created {out_png} on error')
+
+            # vprofile must also reject completely unknown flags (old manual argv loop ignored them)
+            with self.subTest(tool='vprofile', case='unknown_flag'):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as cm:
+                        vprofile.main([a, '--bogus-flag'])
+                self.assertEqual(cm.exception.code, 2, msg=err.getvalue())
+                self.assertIn('unrecognized arguments', err.getvalue())
+
+            # itemprofile --inventory-only + --png and --rj must fail with exit code 2
+            for extra_args, expected_msg in (
+                (['--inventory-only', '--png', str(out_png)], '--png and --png-dir require movement modeling'),
+                (['--rj', '--inventory-only'], '--rj requires movement modeling'),
+            ):
+                with self.subTest(tool='itemprofile', extra_args=extra_args):
+                    err = io.StringIO()
+                    with redirect_stderr(err):
+                        with self.assertRaises(SystemExit) as cm:
+                            itemprofile.main([a, *extra_args])
+                    self.assertEqual(cm.exception.code, 2, msg=err.getvalue())
+                    self.assertIn(expected_msg, err.getvalue())
+                    self.assertFalse(out_png.exists())
+
+    def test_vprofile_cli_png_writes_file_not_directory_and_png_dir_writes_stem_png(self):
+        import importlib.util
+        if importlib.util.find_spec('matplotlib') is None:
+            self.skipTest('matplotlib required for PNG output test')
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            bsp_p = td_p / 'mini_room.bsp'
+            _write_boxes_room_bsp(
+                bsp_p,
+                bounds=(0.0, 0.0, 0.0, 256.0, 256.0, 192.0),
+                spawns=[(128, 128, 24)],
+            )
+            out_png = td_p / 'figs' / 'custom_vprofile.png'
+            out_dir = td_p / 'dir_out'
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc1 = vprofile.main([str(bsp_p), '--check', '--png', str(out_png)])
+                rc2 = vprofile.main([str(bsp_p), '--check', '--png-dir', str(out_dir)])
+            self.assertEqual(rc1, 0)
+            self.assertEqual(rc2, 0)
+            self.assertTrue(out_png.is_file(), f'--png must write a file, not dir: {out_png}')
+            self.assertEqual(out_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+            dir_png = out_dir / 'mini_room.png'
+            self.assertTrue(dir_png.is_file())
+            self.assertEqual(dir_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+
+    def test_vprofile_cli_ref_defaults_to_duel_and_supports_auto(self):
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'small_cli.bsp'
+            _write_boxes_room_bsp(
+                bsp_p,
+                bounds=(0.0, 0.0, 0.0, 256.0, 256.0, 192.0),
+                spawns=[(128, 128, 24)],
+            )
+            buf_def = io.StringIO()
+            with redirect_stdout(buf_def):
+                rc_def = vprofile.main([str(bsp_p), '--targets'])
+            self.assertEqual(rc_def, 0)
+            self.assertIn('five compact QW classics)', buf_def.getvalue())
+            self.assertNotIn('auto-selected', buf_def.getvalue())
+
+            buf_auto = io.StringIO()
+            with redirect_stdout(buf_auto):
+                rc_auto = vprofile.main([str(bsp_p), '--targets', '--ref', 'auto'])
+            self.assertEqual(rc_auto, 0)
+            self.assertIn('five compact QW classics, auto-selected --ref duel)', buf_auto.getvalue())
+
+    def test_vprofile_cli_accepts_interleaved_positional_maps(self):
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            bsp_a = td_p / 'map_a.bsp'
+            bsp_b = td_p / 'map_b.bsp'
+            for bsp_p in (bsp_a, bsp_b):
+                _write_boxes_room_bsp(
+                    bsp_p,
+                    bounds=(0.0, 0.0, 0.0, 256.0, 256.0, 192.0),
+                    spawns=[(128, 128, 24)],
+                )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = vprofile.main([str(bsp_a), '--check', str(bsp_b)])
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn('map_a', out)
+            self.assertIn('map_b', out)
 
 
 if __name__ == '__main__':

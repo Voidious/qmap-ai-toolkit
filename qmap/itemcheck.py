@@ -62,7 +62,7 @@ def audit(grid_path, dump_path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('grid', type=Path)
     parser.add_argument('dump', type=Path)
     parser.add_argument('--json', type=Path)

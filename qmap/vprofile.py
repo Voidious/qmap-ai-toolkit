@@ -1,14 +1,15 @@
 """Verticality profile of a compiled Quake map (BSP29 / BSP2 / BSP2rmq or Quake 2 BSP38),
 from its collision geometry alone, so any map can be measured the same way - ours and the classics.
 
-    python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large] [--check] [--min-passage 64]
+    python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large|auto] [--check] [--min-passage 64]
                         [--mode arena|race|sp] [--race-max-gap 256] [--route-file map.route]
                         [--gravity 800] [--map-json map.json]
                         [--rj] [--rj-max-z 240] [--rj-max-horiz 192] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0]
-                        [--json out.json] [--png-dir figs/]
+                        [--json out.json] [--png out.png | --png-dir figs/]
 
---targets prints each measure against the reference range of classic QW maps (--ref duel, the default,
-uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics);
+--targets prints each measure against the reference range of classic QW maps (--ref duel, the CLI default,
+uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics; --ref auto
+picks duel for travel_median <= 1160 or large for > 1160);
 --check reports cut-off spawns, one-way traps, narrow passages (where the player fits with less than
 --min-passage effective width, default 64 = 32 spare on axial walls), blind pockets (floor with one way
 in/out, no item/spawn, and depth > opening width), solid-trapped/wall-clipping items (hull-1
@@ -23,7 +24,7 @@ the authority on connectivity (check.py's grid can't see angled brushes or a 32-
 --rj builds an RJ-augmented graph (hull-1 ceiling-checked rocket jumps up to --rj-max-z with configurable
 time and health cost) alongside the walk+lift graph, reporting RJ travel/route deltas and high-ground
 counterability (walk-only vs. RJ-only counters and control-inversion speed).
-build.sh runs both on every build (VPROFILE=0 to skip). The figure (--png-dir) is a height map plus
+build.sh runs both on every build (VPROFILE=0 to skip). The figure (--png / --png-dir) is a height map plus
 floor area by height.
 
 What it measures (all on floor a player can stand on and reach from the spawns):
@@ -40,6 +41,7 @@ Movement model: walk/step 18, standing jump-up 44, running gap jumps up to 128, 
 push pads (simulated), func_plat lifts (height / bbox travel & speed), and optional --rj rocket jumps.
 Doors count as open; func_wall counts as solid.
 """
+import argparse
 import heapq
 import json
 import math
@@ -10458,27 +10460,43 @@ SIZE_BANDS = [   # (travel median up to, label)
 ]
 
 
+AUTO_REF_LARGE_TRAVEL = SIZE_BANDS[1][0]   # travel_median > 1160 -> 'large', <= 1160 -> 'duel'
+
+
 def size_line(res):
     label = next(l for t, l in SIZE_BANDS if res['travel_median'] <= t)
     return (f"   size: travel median {res['travel_median']}, 90% {res['travel_p90']} units "
             f"(floor {res['floor_area_k']}k sq units) -> {label}")
 
 
+def resolve_ref(res, ref='duel'):
+    """Resolve reference pool ('duel', 'large', or 'auto') for a profile result dict.
+    With ref='auto', selects 'large' when travel_median exceeds the compact duel/FFA
+    SIZE_BANDS threshold (1160u), else 'duel'."""
+    if ref == 'auto':
+        tm = res.get('travel_median')
+        return 'large' if (tm is not None and tm > AUTO_REF_LARGE_TRAVEL) else 'duel'
+    if ref in ('duel', 'large'):
+        return ref
+    raise ValueError(f"unknown --ref {ref!r} (expected 'duel', 'large', or 'auto')")
+
+
 def targets(res, ref='duel'):
     """Print each measure against the reference range: ok / LOW / HIGH.
     ref='duel' compares against the five compact QW classics; ref='large' compares against
-    the ten larger custom and 4v4 TDM classics. On Quake 2 BSP38, reports that Q2 reference
-    targets are not available until 5.0.0."""
-    if ref == 'large':
+    the ten larger custom and 4v4 TDM classics; ref='auto' selects 'duel' or 'large' from
+    travel_median (<= 1160 -> 'duel', > 1160 -> 'large'). On Quake 2 BSP38, reports that Q2
+    reference targets are not available until 5.0.0."""
+    resolved = resolve_ref(res, ref)
+    if resolved == 'large':
         table, label = REFERENCE_LARGE, 'ten larger QW classics'
-    elif ref == 'duel':
-        table, label = REFERENCE, 'five compact QW classics'
     else:
-        raise ValueError(f"unknown --ref {ref!r} (expected 'duel' or 'large')")
+        table, label = REFERENCE, 'five compact QW classics'
     if res.get('game') == 'q2':
         print(f"verticality profile of {res['map']}: Quake 2 --targets benchmark is not available yet (planned for 5.0.0).")
         return
-    print(f"verticality profile of {res['map']} (reference range from {label}):")
+    suffix = f', auto-selected --ref {resolved}' if ref == 'auto' else ''
+    print(f"verticality profile of {res['map']} (reference range from {label}{suffix}):")
     print(size_line(res))
     for k, (lo, hi, way, desc) in table.items():
         v = res[k]
@@ -10730,53 +10748,74 @@ def draw(res, out):
     plt.close(fig)
 
 
-if __name__ == '__main__':
-    args = sys.argv[1:]
-    js = args[args.index('--json') + 1] if '--json' in args else None
-    mj = args[args.index('--map-json') + 1] if '--map-json' in args else None
-    pd_ = args[args.index('--png-dir') + 1] if '--png-dir' in args else None
-    mp = float(args[args.index('--min-passage') + 1]) if '--min-passage' in args else DEFAULT_MIN_PASSAGE
-    ref = args[args.index('--ref') + 1] if '--ref' in args else 'duel'
-    mode = args[args.index('--mode') + 1] if '--mode' in args else 'arena'
-    race_max_gap = float(args[args.index('--race-max-gap') + 1]) if '--race-max-gap' in args else DEFAULT_RACE_MAX_GAP
-    route_file = args[args.index('--route-file') + 1] if '--route-file' in args else None
-    gravity = float(args[args.index('--gravity') + 1]) if '--gravity' in args else None
-    use_rj = '--rj' in args
-    rj_max_z = float(args[args.index('--rj-max-z') + 1]) if '--rj-max-z' in args else DEFAULT_RJ_MAX_Z
-    rj_max_horiz = float(args[args.index('--rj-max-horiz') + 1]) if '--rj-max-horiz' in args else DEFAULT_RJ_MAX_HORIZ
-    rj_time_cost = float(args[args.index('--rj-time-cost') + 1]) if '--rj-time-cost' in args else DEFAULT_RJ_TIME_COST
-    rj_health_cost = float(args[args.index('--rj-health-cost') + 1]) if '--rj-health-cost' in args else DEFAULT_RJ_HEALTH_COST
-    rj_health_weight = float(args[args.index('--rj-health-weight') + 1]) if '--rj-health-weight' in args else DEFAULT_RJ_HEALTH_WEIGHT
-    paths = [a for a in args if a.endswith('.bsp')]
-    if mj is not None and len(paths) > 1:
-        print('error: --map-json cannot be used with multiple .bsp files '
-              '(omit --map-json to auto-load each sibling <stem>.json)', file=sys.stderr)
-        sys.exit(2)
-    if route_file is not None and len(paths) > 1:
-        print('error: --route-file cannot be used with multiple .bsp files '
-              '(omit --route-file to auto-load each sibling <stem>.route)', file=sys.stderr)
-        sys.exit(2)
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description='Verticality profile and player-hull verification of compiled Quake BSPs.',
+        allow_abbrev=False,
+    )
+    ap.add_argument('maps', nargs='+', help='Compiled BSP map file(s) (BSP29/BSP2/BSP2rmq or Q2 BSP38)')
+    ap.add_argument('--check', action='store_true', help='Run player-hull connectivity, trap, passage, and item checks')
+    ap.add_argument('--targets', action='store_true', help='Compare verticality metrics against classic QW reference ranges')
+    ap.add_argument('--ref', choices=('duel', 'large', 'auto'), default='duel',
+                    help='Reference pool for --targets: duel (default), large, or auto (select from travel_median)')
+    ap.add_argument('--min-passage', type=float, default=DEFAULT_MIN_PASSAGE,
+                    help=f'Minimum effective passage width in units (default: {DEFAULT_MIN_PASSAGE})')
+    ap.add_argument('--mode', choices=('arena', 'race', 'sp'), default='arena',
+                    help='Verification mode: arena (default), race, or sp')
+    ap.add_argument('--race-max-gap', type=float, default=DEFAULT_RACE_MAX_GAP,
+                    help=f'Max clear-pit momentum gap in race mode (default: {DEFAULT_RACE_MAX_GAP})')
+    ap.add_argument('--route-file', default=None, help='Explicit .route file for --mode race (single map)')
+    ap.add_argument('--gravity', type=float, default=None, help='Override world gravity in --mode sp')
+    ap.add_argument('--map-json', default=None, help='Explicit companion generator JSON path (single map)')
+    ap.add_argument('--rj', action='store_true', help='Augment graph with hull-1 ceiling-checked rocket jumps')
+    ap.add_argument('--rj-max-z', type=float, default=DEFAULT_RJ_MAX_Z,
+                    help=f'Max vertical RJ climb in units (default: {DEFAULT_RJ_MAX_Z})')
+    ap.add_argument('--rj-max-horiz', type=float, default=DEFAULT_RJ_MAX_HORIZ,
+                    help=f'Max horizontal RJ reach in units (default: {DEFAULT_RJ_MAX_HORIZ})')
+    ap.add_argument('--rj-time-cost', type=float, default=DEFAULT_RJ_TIME_COST,
+                    help=f'Extra RJ setup/recovery time penalty in seconds (default: {DEFAULT_RJ_TIME_COST})')
+    ap.add_argument('--rj-health-cost', type=float, default=DEFAULT_RJ_HEALTH_COST,
+                    help=f'Self-damage HP per RJ (default: {DEFAULT_RJ_HEALTH_COST})')
+    ap.add_argument('--rj-health-weight', type=float, default=DEFAULT_RJ_HEALTH_WEIGHT,
+                    help=f'Walk-equivalent distance units per HP spent (default: {DEFAULT_RJ_HEALTH_WEIGHT})')
+    ap.add_argument('--json', dest='json_out', default=None, help='Write structured JSON report to path')
+    ap.add_argument('--png', dest='png_out', default=None, help='Write height-map figure to explicit file path (single map)')
+    ap.add_argument('--png-dir', dest='png_dir', default=None, help='Write per-map height-map figure(s) into directory')
+    args = ap.parse_intermixed_args(argv)
+
+    if args.png_out and args.png_dir:
+        ap.error('--png and --png-dir are mutually exclusive')
+    if args.png_out and len(args.maps) != 1:
+        ap.error('--png supports a single input map; use --png-dir for multiple maps')
+    if args.map_json is not None and len(args.maps) > 1:
+        ap.error('--map-json cannot be used with multiple .bsp files '
+                 '(omit --map-json to auto-load each sibling <stem>.json)')
+    if args.route_file is not None and len(args.maps) > 1:
+        ap.error('--route-file cannot be used with multiple .bsp files '
+                 '(omit --route-file to auto-load each sibling <stem>.route)')
+
     allres = []
-    for p in paths:
+    for p in args.maps:
         nm = os.path.splitext(os.path.basename(p))[0]
         try:
             r = profile(
-                p, nm, min_passage=mp, rj=use_rj,
-                rj_max_z=rj_max_z, rj_max_horiz=rj_max_horiz,
-                rj_time_cost=rj_time_cost,
-                rj_health_cost=rj_health_cost, rj_health_weight=rj_health_weight,
-                map_json=mj, mode=mode, race_max_gap=race_max_gap, route_file=route_file,
-                gravity=gravity,
+                p, nm, min_passage=args.min_passage, rj=args.rj,
+                rj_max_z=args.rj_max_z, rj_max_horiz=args.rj_max_horiz,
+                rj_time_cost=args.rj_time_cost,
+                rj_health_cost=args.rj_health_cost, rj_health_weight=args.rj_health_weight,
+                map_json=args.map_json, mode=args.mode, race_max_gap=args.race_max_gap,
+                route_file=args.route_file, gravity=args.gravity,
             )
         except NotImplementedError as exc:
             print(f'error: {exc}', file=sys.stderr)
-            sys.exit(2)
-        if pd_:
-            os.makedirs(pd_, exist_ok=True)
-            draw(r, os.path.join(pd_, nm + '.png'))
+            return 2
+        if args.png_out or args.png_dir:
+            out_png = args.png_out or os.path.join(args.png_dir, nm + '.png')
+            os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+            draw(r, out_png)
         r.pop('_draw')
         chk_data = r.pop('_check')
-        if '--check' in args:
+        if args.check:
             r['_check'] = chk_data
             check_report(r)
             r.pop('_check')
@@ -10785,14 +10824,20 @@ if __name__ == '__main__':
             noun = 'entity' if n_plats_unsup == 1 else 'entities'
             print(f'note: func_plat lift edges are refused on BSP38 until 5.0.0 '
                   f'({n_plats_unsup} func_plat {noun} skipped)', file=sys.stderr)
-        if '--targets' in args:
-            targets(r, ref=ref)
-            if use_rj:
+        if args.targets:
+            targets(r, ref=args.ref)
+            if args.rj:
                 rj_report(r)
-        elif use_rj and '--check' in args:
+        elif args.rj and args.check:
             rj_report(r)
         else:
             print(json.dumps(r))
         allres.append(r)
-    if js:
-        json.dump(allres, open(js, 'w'), indent=1)
+    if args.json_out:
+        with open(args.json_out, 'w', encoding='utf-8') as f:
+            json.dump(allres, f, indent=1)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

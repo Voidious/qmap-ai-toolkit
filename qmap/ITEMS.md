@@ -27,8 +27,8 @@ the BSP alone cannot establish consumption or respawn pressure.
 ## Relative placement
 
 ```bash
-python3 qmap/itemprofile.py /path/to/map.bsp --json placement.json --png-dir figures
-python3 qmap/itemprofile.py first.bsp second.bsp --json comparison.json
+python3 qmap/itemprofile.py /path/to/map.bsp --json placement.json --png placement.png
+python3 qmap/itemprofile.py first.bsp second.bsp --json comparison.json --png-dir figures
 ```
 
 Full mode uses the existing vprofile player-hull movement graph. The default

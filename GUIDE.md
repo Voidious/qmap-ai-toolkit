@@ -466,11 +466,16 @@ them. What counts is how often a route climbs or drops and what you see above an
 how many storeys there are. Its light wells (holes in the slab you can look through, drop down and
 hook back up) were the feature the group singled out.
 
-**Targets.** `build.sh` runs `vprofile.py --check --targets` (`VPROFILE=0` skips it) using the
-default `--ref duel` table — so its `LOW` / `HIGH` labels mean little on 8–12p CA, 4v4 TDM, or CTF
-maps (run `vprofile.py map.bsp --targets --ref large` to compare larger maps against the ten larger
-classics instead). Treat both reference tables as **diagnostics and comparisons, not release gates,
-proof of gameplay quality, or a 9/9 checklist** — report where a map sits, and never add token
+**Targets.** `build.sh` runs `vprofile.py --check --targets --ref "$VPROFILE_REF"` (`VPROFILE=0`
+skips it), defaulting `VPROFILE_REF` to `REF` in `_core.py` or `auto` — which picks `--ref duel`
+for compact maps (`travel_median <= 1160`) and `--ref large` for larger CA, 4v4 TDM, and CTF maps
+(`travel_median > 1160`). Note that `auto` chooses strictly by travel-distance size, not game mode,
+so compact CTF or Clan Arena maps with `travel_median <= 1160` select `duel` unless pinned. You can
+pin a pool per map via `REF = 'duel' | 'large' | 'auto'` in `_core.py`, override it on the command
+line via `VPROFILE_REF=large bash build.sh`, or invoke `vprofile.py map.bsp --targets --ref duel|large|auto`
+directly (direct CLI invocations still default to `--ref duel`). Treat both reference tables as
+**diagnostics and comparisons, not release gates, proof of gameplay quality, or a 9/9 checklist** —
+report where a map sits, and never add token
 teleporters or move good items solely to push a metric across a threshold. In particular, Clan Arena
 plays without item incentives, so item-route height cannot validate CA circulation on its own.
 
@@ -1634,10 +1639,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   so it cannot see a gap narrower than 32 next to an angled brush, a tight pinch between two solids
   where a 32×32 body barely fits, or a ceiling that catches a player still half on the step above.
   Hook-only perches and thin-edge/clip item support are listed as notes, not errors.
-* **Height** (`vprofile.py map.bsp --targets`, run by `build.sh`): each measure against the five
-  classics' range — `ok`, `LOW`, `HIGH`, or `ok+` (past the range in the good direction). Works on
-  any BSP29, so you can profile a map the group names as a reference. `--json` and `--png-dir`
-  write the numbers and a height map.
+* **Height** (`vprofile.py map.bsp --targets [--ref duel|large|auto]`, run by `build.sh` with
+  `--ref "$VPROFILE_REF"`, defaulting to `_core.py`'s `REF` or `auto`): each measure against the
+  selected classic QW range (five compact duel classics or ten larger classics) — `ok`, `LOW`,
+  `HIGH`, or `ok+` (past the range in the good direction). Works on any BSP29, so you can profile
+  a map the group names as a reference. `--json` writes the numbers; `--png FILE` or `--png-dir DIR`
+  writes a height map.
 * **Look at it side-on** every layout round: `section.py map.json out.png y=0 x=1200` (slices;
   floor you can stand on in white, air coloured by height, items and spawns near the cut) and
   `iso.py map.json out.png cut=200 cut=470 view=sw` (an isometric cutaway, one panel per cut
@@ -2125,8 +2132,9 @@ textures; don't redraw known emblems, logos or characters. Release maps with the
    ```
    `build.sh` does not generate the `.wad`, so run `makewad.py` first (`views.py` needs the `.wad`
    in the working directory). `build.sh` ends with `check.py` and `vprofile.py` (automatically
-   passing `--mode race` when `MODE = 'race'`, `--mode sp` when `MODE = 'sp'`, or `--check --targets`
-   in arena mode); read both every build.
+   passing `--mode race` when `MODE = 'race'`, `--mode sp` when `MODE = 'sp'`, or
+   `--check --targets --ref "$VPROFILE_REF"` — defaulting to `_core.py`'s `REF` or `auto` — in
+   arena mode); read both every build.
 5. For multiplayer maps, solve spawns (`pick_spawns.py` or `pick_spawns_sym.py`), measure routes
    and sightlines, fix, rebuild, and deliver with the plan, sections, views, and README. For SP
    maps, audit per-skill monster HP vs. non-secret ammo/health across Easy/Normal/Hard and verify
