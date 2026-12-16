@@ -68,6 +68,8 @@ HULL_Z = -_GAME.standing_box.mins[2]      # 24.0u from feet to standing player o
 HULL_TOP = _GAME.standing_box.maxs[2]     # 32.0u from standing player origin to head
 HULL_HALF = _GAME.standing_box.width / 2.0  # 16.0u player half-width
 HEAD = _GAME.standing_height              # 56.0u standing player height
+DECEPTIVE_VOPEN_MIN = 38.0                # sub-hull vertical opening lower bound (above <=32-36u sight windows)
+DECEPTIVE_VOPEN_MIN_SPAN = 48.0           # minimum horizontal opening width (>=3 grid cells) to flag as deceptive
 WATERJUMP_HEADROOM_EXTRA = 8.0            # conservative +8u headroom margin (>=64u for 56u hull) over dry swim-out lips
 WALK_SPEED = _GAME.max_speed
 JUMP_SPEED = 270.0             # vanilla Quake 1 SV_Jump upward velocity (u/s)
@@ -1476,6 +1478,470 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare,
         float(STEP) if step is None else float(step),
         float(HULL_HALF) if hull_half is None else float(hull_half),
     )
+
+
+@njit(cache=True)
+def _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
+    """True when hull-0 visual geometry blocks at (x, y, z) (world solid/sky/slime/lava or func_wall solid)."""
+    c0 = _leaf(roots0[0], nplane, nchild, lcont, pn, pd, x, y, z)
+    if c0 == -2 or c0 == -4 or c0 == -5 or c0 == -6:
+        return True
+    for k in range(1, len(roots0)):
+        if _leaf(roots0[k], nplane, nchild, lcont, pn, pd, x, y, z) == -2:
+            return True
+    return False
+
+
+@njit(cache=True)
+def _scan_hull0_spans_numba(roots0, nplane, nchild, lcont, pn, pd, x0, y0, col_ij, zlo, zhi):
+    """Scan hull-0 open vertical intervals (EMPTY/WATER) on requested 16u grid columns col_ij (M x 2).
+    Also flags intervals resting directly on lava (-5) or slime (-4) so hazard surfaces are not
+    treated as walkable sills."""
+    M = col_ij.shape[0]
+    K = int((zhi - zlo) / 4.0) + 2
+    out_i = []
+    out_j = []
+    out_a = []
+    out_b = []
+    out_haz = []
+    for idx in range(M):
+        i = col_ij[idx, 0]
+        j = col_ij[idx, 1]
+        x = x0 + i * 16.0 + 8.0
+        y = y0 + j * 16.0 + 8.0
+        prev = True
+        in_open = False
+        cur_a = 0.0
+        for k in range(K):
+            z = zlo + k * 4.0
+            s = _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, z)
+            if prev and not s:
+                a, b = z - 4.0, z
+                for _ in range(7):
+                    m = 0.5 * (a + b)
+                    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, m):
+                        a = m
+                    else:
+                        b = m
+                cur_a = b
+                in_open = True
+            elif not prev and s and in_open:
+                a, b = z - 4.0, z
+                for _ in range(7):
+                    m = 0.5 * (a + b)
+                    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, m):
+                        b = m
+                    else:
+                        a = m
+                if a - cur_a >= 8.0:
+                    c_below = _leaf(roots0[0], nplane, nchild, lcont, pn, pd, x, y, cur_a - 1.0)
+                    out_i.append(i)
+                    out_j.append(j)
+                    out_a.append(cur_a)
+                    out_b.append(a)
+                    out_haz.append(1 if (c_below == -4 or c_below == -5) else 0)
+                in_open = False
+            prev = s
+    return out_i, out_j, out_a, out_b, out_haz
+
+
+def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
+                            game=None, min_height=DECEPTIVE_VOPEN_MIN, min_span=DECEPTIVE_VOPEN_MIN_SPAN):
+    """Detect wide (>= min_span) sub-hull vertical openings in [min_height, standing_height]
+    where hull-0 visual geometry looks passable between reachable floor/water zones but hull 1 blocks.
+
+    Skipped for games with crouching (e.g. Quake 2's 28u ducked box).
+    """
+    if B.is_q2:
+        return []
+    g = games.QW if game is None else game
+    if g.ducked_box is not None:
+        return []
+    reach_ids = np.nonzero(R)[0]
+    if not len(reach_ids):
+        return []
+
+    head_h = float(g.standing_height)
+    hull_z = float(-g.standing_box.mins[2])
+    jump_h = float(g.jump_height)
+
+    reach_by_col = defaultdict(list)
+    water_top_by_node = {}
+    for n in reach_ids:
+        i, j, f = nodes[n]
+        f = float(f)
+        reach_by_col[(i, j)].append((int(n), f))
+        cx, cy = x0 + i * C + 8.0, y0 + j * C + 8.0
+        if LC(cx, cy, f + 8.0) == -3 or LC(cx, cy, f + 32.0) == -3:
+            zt = f + 8.0 if LC(cx, cy, f + 8.0) == -3 else f + 32.0
+            while zt < f + 512.0 and LC(cx, cy, zt) == -3 and not S1(cx, cy, zt + hull_z):
+                zt += 16.0
+            water_top_by_node[int(n)] = zt
+
+    # Dilate reachable columns by 8 cells so hull-0 covers adjacent overhangs, jambs, and lintels
+    mask = np.zeros((nx, ny), dtype=np.bool_)
+    for i, j in reach_by_col:
+        if 0 <= i < nx and 0 <= j < ny:
+            mask[i, j] = True
+    dil = mask.copy()
+    for _ in range(8):
+        nb = dil.copy()
+        nb[1:, :] |= dil[:-1, :]
+        nb[:-1, :] |= dil[1:, :]
+        nb[:, 1:] |= dil[:, :-1]
+        nb[:, :-1] |= dil[:, 1:]
+        dil = nb
+    ci_arr, cj_arr = np.nonzero(dil)
+    if not len(ci_arr):
+        return []
+    col_ij = np.column_stack((ci_arr, cj_arr)).astype(np.int64)
+    m0 = B.models[0]
+    zlo = float(m0['mn'][2]) - 8.0
+    zhi = float(m0['mx'][2]) + 16.0
+    oi, oj, oa, ob, ohaz = _scan_hull0_spans_numba(
+        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+        float(x0), float(y0), col_ij, zlo, zhi,
+    )
+    H0 = defaultdict(list)
+    H0_haz = set()
+    for k in range(len(oi)):
+        key_c = (int(oi[k]), int(oj[k]))
+        s_idx = len(H0[key_c])
+        H0[key_c].append((float(oa[k]), float(ob[k])))
+        if ohaz[k]:
+            H0_haz.add((key_c[0], key_c[1], s_idx))
+
+    def _find_reach_in_col(ci, cj, cur_a, cur_b, open_hi=None):
+        for n_id, f in reach_by_col.get((ci, cj), ()):
+            if cur_a - 4.0 <= f <= cur_b - 8.0:
+                if open_hi is not None and f > open_hi - min_height + 0.5:
+                    continue
+                return (n_id, ci, cj, f, cur_a, cur_b, water_top_by_node.get(n_id))
+        return None
+
+    def find_side_reach(i, j, a, b, di, dj, max_back=2, open_hi=None):
+        """Walk up to max_back cells along (di, dj) through open hull-0 space to find a reachable
+        hull-1 floor/water node serving (i, j) (checking +/-1 lateral neighbor at jamb walls)."""
+        cur_a, cur_b = a, b
+        lat_dirs = ((-dj, di), (dj, -di))
+        for step_k in range(0, max_back + 1):
+            ci, cj = i + step_k * di, j + step_k * dj
+            if step_k > 0:
+                spans = H0.get((ci, cj))
+                if not spans:
+                    break
+                ov = [(sa, sb) for sa, sb in spans if min(sb, cur_b) - max(sa, cur_a) >= min_height - 0.15]
+                if not ov:
+                    break
+                cur_a, cur_b = max(ov, key=lambda s: min(s[1], cur_b) - max(s[0], cur_a))
+            hit = _find_reach_in_col(ci, cj, cur_a, cur_b, open_hi=open_hi)
+            if hit is not None:
+                return hit
+            # At jamb-adjacent cells (8u from a side wall), hull-1 nodes sit 1 cell laterally inward
+            for ldi, ldj in lat_dirs:
+                li, lj = ci + ldi, cj + ldj
+                lspans = H0.get((li, lj))
+                if not lspans:
+                    continue
+                lov = [(sa, sb) for sa, sb in lspans if min(sb, cur_b) - max(sa, cur_a) >= min_height - 0.15]
+                if not lov:
+                    continue
+                la, lb = max(lov, key=lambda s: min(s[1], cur_b) - max(s[0], cur_a))
+                hit = _find_reach_in_col(li, lj, la, lb, open_hi=open_hi)
+                if hit is not None:
+                    return hit
+        return None
+
+    def hull1_blocks(iA, jA, iB, jB, z_lo):
+        ax, ay = x0 + iA * C + 8.0, y0 + jA * C + 8.0
+        bx, by = x0 + iB * C + 8.0, y0 + jB * C + 8.0
+        dist = math.hypot(bx - ax, by - ay)
+        steps = max(2, int(math.ceil(dist / 8.0)))
+        z_test = z_lo + hull_z + 0.5
+        for s in range(0, steps + 1):
+            t = s / steps
+            if S1(ax + (bx - ax) * t, ay + (by - ay) * t, z_test):
+                return True
+        return False
+
+    def short_hull1_connected(nA, nB, max_hops=3):
+        if nA == nB:
+            return True
+        seen = {nA}
+        frontier = [nA]
+        for _ in range(max_hops):
+            nxt = []
+            for u in frontier:
+                for v, _cost, kind in adj[u]:
+                    if kind in ('tele', 'pad', 'plat'):
+                        continue
+                    if v == nB:
+                        return True
+                    if v not in seen:
+                        seen.add(v)
+                        nxt.append(v)
+            frontier = nxt
+            if not frontier:
+                break
+        return False
+
+    def _side_can_reach_sill(f, wt, lo):
+        return (lo <= f + jump_h + 0.5) or (wt is not None and lo <= wt + 32.5)
+
+    # 1. Step-lip-to-ceiling-overhang pinches (direct boundary step_d=1 and 16u-inset step_d=2)
+    overhang_edges = defaultdict(dict)
+    for (i, j), spansA in H0.items():
+        for sA_idx, (aA, bA) in enumerate(spansA):
+            if bA - aA <= head_h + 0.5 or (i, j, sA_idx) in H0_haz:
+                continue
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                i1, j1 = i + di, j + dj
+                spans1 = H0.get((i1, j1))
+                if not spans1:
+                    continue
+                pinched_direct = False
+                open_mid = False
+                for sB_idx, (aB, bB) in enumerate(spans1):
+                    if bB - aB <= head_h + 0.5 or (i1, j1, sB_idx) in H0_haz:
+                        continue
+                    if aA <= aB + 0.5:
+                        continue  # visit each higher-floor -> lower-ceiling pair once from the higher side
+                    lo = aA
+                    hi = min(bA, bB)
+                    h = hi - lo
+                    if min_height - 0.15 <= h <= head_h + 0.15:
+                        pinched_direct = True
+                        sA = find_side_reach(i, j, aA, bA, -di, -dj, max_back=2, open_hi=hi)
+                        if not sA:
+                            continue
+                        sB = find_side_reach(i1, j1, aB, bB, di, dj, max_back=2, open_hi=hi)
+                        if not sB:
+                            continue
+                        nA, iA, jA, fA, _, _, wtA = sA
+                        nB, iB, jB, fB, _, _, wtB = sB
+                        if not (_side_can_reach_sill(fA, wtA, lo) or _side_can_reach_sill(fB, wtB, lo)):
+                            continue
+                        if not hull1_blocks(iA, jA, iB, jB, lo):
+                            continue
+                        if short_hull1_connected(nA, nB) or short_hull1_connected(nB, nA):
+                            continue
+                        axis = 'x' if di else 'y'
+                        plane = (x0 + (i + (1 if di > 0 else 0)) * C) if di else (y0 + (j + (1 if dj > 0 else 0)) * C)
+                        sidx = j if di else i
+                        key = (axis, plane, round(lo / 2.0) * 2.0, round(hi / 2.0) * 2.0)
+                        prev_lh = overhang_edges[key].get(sidx)
+                        if prev_lh is None or (hi - lo) < (prev_lh[1] - prev_lh[0]):
+                            overhang_edges[key][sidx] = (lo, hi)
+                    elif hi > aA + head_h + 0.5:
+                        open_mid = True
+                # 16u-inset overhang within the 32u player hull
+                if not pinched_direct and open_mid:
+                    i2, j2 = i + 2 * di, j + 2 * dj
+                    for s2_idx, (a2, b2) in enumerate(H0.get((i2, j2), ())):
+                        if b2 - a2 <= head_h + 0.5 or a2 > aA + 0.5 or (i2, j2, s2_idx) in H0_haz:
+                            continue
+                        lo = aA
+                        hi = min(bA, b2)
+                        h = hi - lo
+                        if not (min_height - 0.15 <= h <= head_h + 0.15):
+                            continue
+                        sA = find_side_reach(i, j, aA, bA, -di, -dj, max_back=2, open_hi=hi)
+                        if not sA:
+                            continue
+                        sB = find_side_reach(i2, j2, a2, b2, di, dj, max_back=2, open_hi=hi)
+                        if not sB:
+                            continue
+                        nA, iA, jA, fA, _, _, wtA = sA
+                        nB, iB, jB, fB, _, _, wtB = sB
+                        if not (_side_can_reach_sill(fA, wtA, lo) or _side_can_reach_sill(fB, wtB, lo)):
+                            continue
+                        if not hull1_blocks(iA, jA, iB, jB, lo):
+                            continue
+                        if short_hull1_connected(nA, nB) or short_hull1_connected(nB, nA):
+                            continue
+                        axis = 'x' if di else 'y'
+                        plane = (x0 + (i1 + (1 if di > 0 else 0)) * C) if di else (y0 + (j1 + (1 if dj > 0 else 0)) * C)
+                        sidx = j if di else i
+                        key = (axis, plane, round(lo / 2.0) * 2.0, round(hi / 2.0) * 2.0)
+                        prev_lh = overhang_edges[key].get(sidx)
+                        if prev_lh is None or (hi - lo) < (prev_lh[1] - prev_lh[0]):
+                            overhang_edges[key][sidx] = (lo, hi)
+
+    findings = []
+    for (axis, plane, _blo, _bhi), by_s in sorted(overhang_edges.items()):
+        sidxs = sorted(by_s)
+        r0 = rp = sidxs[0]
+        runs = []
+        for idx in sidxs[1:]:
+            if idx == rp + 1:
+                rp = idx
+            else:
+                runs.append((r0, rp))
+                r0 = rp = idx
+        runs.append((r0, rp))
+        orig = y0 if axis == 'x' else x0
+        for r0, r1 in runs:
+            span_w = (r1 - r0 + 1) * C
+            if span_w < min_span:
+                continue
+            los = [by_s[s][0] for s in range(r0, r1 + 1)]
+            his = [by_s[s][1] for s in range(r0, r1 + 1)]
+            z_lo, z_hi = max(los), min(his)
+            clear_h = z_hi - z_lo
+            if clear_h < min_height - 0.15 or clear_h > head_h + 0.15:
+                continue
+            s0, s1 = orig + r0 * C, orig + (r1 + 1) * C
+            findings.append(dict(
+                kind='overhang',
+                axis=axis,
+                x0=plane if axis == 'x' else s0,
+                x1=plane if axis == 'x' else s1,
+                y0=s0 if axis == 'x' else plane,
+                y1=s1 if axis == 'x' else plane,
+                z0=round(z_lo, 1),
+                z1=round(z_hi, 1),
+                clearance=round(clear_h, 1),
+                span=round(span_w),
+            ))
+
+    # 2. Direct sub-hull lintel / soffit / sloped-ceiling passages (38 <= b - a <= 56)
+    sub_nodes = {}
+    sub_by_col = defaultdict(list)
+    for (i, j), spans in H0.items():
+        for s_k, (a, b) in enumerate(spans):
+            if (i, j, s_k) in H0_haz:
+                continue
+            if min_height - 0.15 <= b - a <= head_h + 0.15:
+                sub_nodes[(i, j, s_k)] = (a, b)
+                sub_by_col[(i, j)].append((s_k, a, b))
+
+    rem = set(sub_nodes.keys())
+    lintel_findings = []
+    while rem:
+        seed = min(rem)
+        comp = {}
+        st = [seed]
+        rem.remove(seed)
+        while st:
+            ci, cj, ck = st.pop()
+            a1, b1 = sub_nodes[(ci, cj, ck)]
+            comp[(ci, cj, ck)] = (a1, b1)
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                for nk, a2, b2 in sub_by_col.get((ci + di, cj + dj), ()):
+                    nb = (ci + di, cj + dj, nk)
+                    if nb not in rem:
+                        continue
+                    if min(b1, b2) - max(a1, a2) >= 24.0 and abs(a1 - a2) <= 18.0:
+                        rem.remove(nb)
+                        st.append(nb)
+        # Collapse per-cell to tightest span in this component
+        cmap = {}
+        for (ci, cj, _ck), (a, b) in comp.items():
+            prev = cmap.get((ci, cj))
+            if prev is None or (b - a) < (prev[1] - prev[0]):
+                cmap[(ci, cj)] = (a, b)
+
+        comp_hits = []
+        for axis in ('x', 'y'):
+            by_span = defaultdict(list)
+            for ci, cj in cmap:
+                by_span[cj if axis == 'x' else ci].append(ci if axis == 'x' else cj)
+            good_rows = {}
+            for sidx, coords in by_span.items():
+                coords.sort()
+                c0 = cp = coords[0]
+                cruns = []
+                for c in coords[1:]:
+                    if c == cp + 1:
+                        cp = c
+                    else:
+                        cruns.append((c0, cp))
+                        c0 = cp = c
+                cruns.append((c0, cp))
+                for c0, c1 in cruns:
+                    if axis == 'x':
+                        run_spans = [cmap[(c, sidx)] for c in range(c0, c1 + 1)]
+                        a0, b0 = cmap[(c0, sidx)]
+                        a1, b1 = cmap[(c1, sidx)]
+                        lo = max(s[0] for s in run_spans)
+                        hi = min(s[1] for s in run_spans)
+                        if not (min_height - 0.15 <= hi - lo <= head_h + 0.15):
+                            continue
+                        sL = find_side_reach(c0 - 1, sidx, a0, b0, -1, 0, max_back=2, open_hi=hi)
+                        sR = find_side_reach(c1 + 1, sidx, a1, b1, 1, 0, max_back=2, open_hi=hi)
+                    else:
+                        run_spans = [cmap[(sidx, c)] for c in range(c0, c1 + 1)]
+                        a0, b0 = cmap[(sidx, c0)]
+                        a1, b1 = cmap[(sidx, c1)]
+                        lo = max(s[0] for s in run_spans)
+                        hi = min(s[1] for s in run_spans)
+                        if not (min_height - 0.15 <= hi - lo <= head_h + 0.15):
+                            continue
+                        sL = find_side_reach(sidx, c0 - 1, a0, b0, 0, -1, max_back=2, open_hi=hi)
+                        sR = find_side_reach(sidx, c1 + 1, a1, b1, 0, 1, max_back=2, open_hi=hi)
+                    if not sL or not sR:
+                        continue
+                    nL, iL, jL, fL, _, _, wtL = sL
+                    nR, iR, jR, fR, _, _, wtR = sR
+                    if not (_side_can_reach_sill(fL, wtL, lo) or _side_can_reach_sill(fR, wtR, lo)):
+                        continue
+                    if not hull1_blocks(iL, jL, iR, jR, lo):
+                        continue
+                    if short_hull1_connected(nL, nR) or short_hull1_connected(nR, nL):
+                        continue
+                    good_rows[sidx] = (c0, c1, lo, hi)
+                    break
+            if not good_rows:
+                continue
+            sidxs = sorted(good_rows)
+            r0 = rp = sidxs[0]
+            runs = []
+            for idx in sidxs[1:]:
+                if idx == rp + 1:
+                    rp = idx
+                else:
+                    runs.append((r0, rp))
+                    r0 = rp = idx
+            runs.append((r0, rp))
+            for r0, r1 in runs:
+                span_w = (r1 - r0 + 1) * C
+                if span_w < min_span:
+                    continue
+                c0s = [good_rows[s][0] for s in range(r0, r1 + 1)]
+                c1s = [good_rows[s][1] for s in range(r0, r1 + 1)]
+                los = [good_rows[s][2] for s in range(r0, r1 + 1)]
+                his = [good_rows[s][3] for s in range(r0, r1 + 1)]
+                z_lo, z_hi = max(los), min(his)
+                clear_h = min(his[k] - los[k] for k in range(len(los)))
+                if axis == 'x':
+                    bx0, bx1 = x0 + min(c0s) * C, x0 + (max(c1s) + 1) * C
+                    by0, by1 = y0 + r0 * C, y0 + (r1 + 1) * C
+                else:
+                    bx0, bx1 = x0 + r0 * C, x0 + (r1 + 1) * C
+                    by0, by1 = y0 + min(c0s) * C, y0 + (max(c1s) + 1) * C
+                comp_hits.append(dict(
+                    kind='lintel',
+                    axis=axis,
+                    x0=bx0, x1=bx1, y0=by0, y1=by1,
+                    z0=round(z_lo, 1), z1=round(z_hi, 1),
+                    clearance=round(clear_h, 1),
+                    span=round(span_w),
+                ))
+        comp_hits.sort(key=lambda h: (-h['span'], h['axis'], h['x0'], h['y0']))
+        kept = []
+        for h in comp_hits:
+            if any(
+                h['x0'] < o['x1'] and h['x1'] > o['x0']
+                and h['y0'] < o['y1'] and h['y1'] > o['y0']
+                for o in kept
+            ):
+                continue
+            kept.append(h)
+        lintel_findings.extend(kept)
+
+    findings.extend(lintel_findings)
+    findings.sort(key=lambda h: (h['clearance'], h['x0'], h['y0'], h['z0'], h['kind']))
+    return findings
 
 
 @njit(cache=True)
@@ -4825,6 +5291,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         diag_ramp_issues=diag_ramp_issues,
         diag_ramps_checked=diag_ramps_checked,
         narrow_passages=[],
+        vertical_openings=[],
         pockets=[],
         min_passage=float(min_passage),
     )
@@ -10150,6 +10617,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         # Blind pockets on real player hull (catches angled/prism-sealed dead-end halls too)
         chk['pockets'] = _bsp_pockets(B, nodes, R, adj_pockets, x0, y0, extra_poi_nodes=extra_poi_nodes)
 
+        # Deceptive sub-hull vertical openings (38..56u in hull 0, blocked in hull 1)
+        chk['vertical_openings'] = _scan_vertical_openings(
+            B, nodes, R, adj_pockets, x0, y0, nx, ny, roots0, G['S1'], G['LC'], game=game,
+        )
+
     # --- metrics on reachable floor
     reach = np.nonzero(R)[0]
     A = len(reach) * C * C
@@ -10580,6 +11052,14 @@ def check_report(res):
         print(f"   NARROW PASSAGE (< {mp:g}): {np_['effective_width']:g}u eff / {np_['physical_width']:g}u gap "
               f"({np_['spare']:g}u spare) at ({np_['x']}, {np_['y']}, {np_['z']}) "
               f"between {np_['solid1']} and {np_['solid2']}")
+    for vo in c.get('vertical_openings', []):
+        bad = True
+        loc = (f"x={vo['x0']:g}, y {vo['y0']:g}..{vo['y1']:g}" if vo['x0'] == vo['x1'] else
+               f"y={vo['y0']:g}, x {vo['x0']:g}..{vo['x1']:g}" if vo['y0'] == vo['y1'] else
+               f"x {vo['x0']:g}..{vo['x1']:g}, y {vo['y0']:g}..{vo['y1']:g}")
+        print(f"   VERTICAL OPENING ({vo['clearance']:g}u clear <= {int(sbox.height)}u hull): "
+              f"{loc} ({vo['span']:g}u wide, z {vo['z0']:g}..{vo['z1']:g}, {vo['kind']}) — "
+              f"raise headroom to >=64u or lower lintel/sill to <=36u")
     for pk in c.get('pockets', []):
         bad = True
         zr = f"{pk['zlo']}" if pk['zlo'] == pk['zhi'] else f"{pk['zlo']}..{pk['zhi']}"

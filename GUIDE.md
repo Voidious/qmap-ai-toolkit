@@ -1504,7 +1504,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `2 × (length + 64)`), and checks every `diag_ramp`'s foot (`z0`) and head (`z1`) for continuous
   floor support and headroom (reporting `DIAG RAMP CONTINUITY` on unintended jump-gaps unless
   `gap_ok=True`).
-* **16-unit slots**: gaps a player can see but not fit into (a notch between a stub and a step).
+* **16-unit slots & deceptive sub-hull vertical openings**: 16-unit horizontal gaps a player can
+  see but not fit into (a notch between a stub and a step), plus wide (`>= 48u`) vertical openings
+  in the deceptive `38..56u` band (`DECEPTIVE VERTICAL OPENINGS` in `check.py`, `VERTICAL OPENING`
+  in `vprofile.py --check`, including step/water-lip-to-soffit overhang pinches and sloped
+  ceilings) that look passable in hull 0 but block Quake 1 hull 1 — raise headroom to `>= 64u` if
+  passable, or pull the lintel/sill to `<= 36u` so it clearly reads as a sight/grenade window.
 * **Items**: clear floor margin (QW servers drop items whose box starts in solid), not on a step
   edge, not on a spawn. **Perches** must need the hook (not reachable with a plain jump).
 * **Race mode (`--mode race`)**: for directed movement courses (`MODE = 'race'` in `_core.py`),

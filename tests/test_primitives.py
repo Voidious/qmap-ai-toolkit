@@ -1344,6 +1344,7 @@ class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
                     self.assertEqual(chk['arch_backing'], [], f'SYM={sym} arch_backing: {chk["arch_backing"]}')
                     self.assertEqual(chk['sky_curtains'], [], f'SYM={sym} sky_curtains: {chk["sky_curtains"]}')
                     self.assertEqual(chk['team_symmetry'], [], f'SYM={sym} team_symmetry: {chk["team_symmetry"]}')
+                    self.assertEqual(chk['vertical_openings'], [], f'SYM={sym} vertical_openings: {chk["vertical_openings"]}')
                     self.assertEqual(chk['mechanics'], [], f'SYM={sym} mechanics: {chk["mechanics"]}')
                     # Source-level texcheck: zero illusionary content hazards, sky overlaps, or sky curtains
                     report = texcheck.audit(mp, wad_paths=[])
