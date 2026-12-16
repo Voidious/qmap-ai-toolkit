@@ -1495,9 +1495,9 @@ def _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
 @njit(cache=True)
 def _hull0_blocked_cell(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
     """True when hull-0 visual geometry blocks at the 16u cell center or any +/-6.5u axial sub-sample
-    (1.5, 8.0, and 14.5u inside each cell). Guarantees walls >6.5u thick (all >=8u and
-    grid-line-straddling partitions) at any offset; thinner 4-6u walls/grates strictly between
-    sample points (e.g. x[2,6]) can be missed."""
+    (1.5, 8.0, and 14.5u inside each cell). Guarantees walls >6.5u thick (all >=8u) at any offset
+    and >3u (>=4u on integer grids) grid-line-straddling partitions; thinner walls/grates strictly
+    between sample points (e.g. <=6u at x[2,6] or <=2u at x[-1,1]) can be missed."""
     if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
         return True
     if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x - 6.5, y, z):
@@ -1534,9 +1534,9 @@ def _hull0_cell_is_hazard(root0, nplane, nchild, lcont, pn, pd, x, y, z):
 def _scan_hull0_spans_numba(roots0, nplane, nchild, lcont, pn, pd, x0, y0, col_ij, zlo, zhi):
     """Scan hull-0 open vertical intervals (EMPTY/WATER) on requested 16u grid columns col_ij (M x 2).
     Uses a 5-point axial sub-cell stencil (center + +/-6.5u, guaranteeing walls >6.5u / >=8u thick
-    plus grid-line-straddling partitions; thinner 4-6u walls strictly between samples may be missed),
-    and flags intervals resting directly on lava (-5) or slime (-4) so hazard surfaces are not
-    treated as walkable sills."""
+    at any offset and >3u / >=4u grid-line-straddling partitions; thinner walls strictly between
+    samples may be missed), and flags intervals resting directly on lava (-5) or slime (-4) so
+    hazard surfaces are not treated as walkable sills."""
     M = col_ij.shape[0]
     K = int((zhi - zlo) / 4.0) + 2
     out_i = []
@@ -1591,9 +1591,10 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
     where hull-0 visual geometry looks passable between reachable floor/water zones but hull 1 blocks.
 
     Hull-0 sampling uses a 5-point axial sub-cell stencil (1.5 / 8.0 / 14.5u per 16u cell),
-    guaranteeing >=8u (>6.5u) walls at any offset and grid-line-straddling partitions; thinner
-    4-6u walls/grates sitting strictly between sample points may be missed. Skipped for games
-    with crouching (e.g. Quake 2's 28u ducked box).
+    guaranteeing >=8u (>6.5u) walls at any offset and >3u (>=4u) grid-line-straddling partitions;
+    thinner walls/grates sitting strictly between sample points (e.g. <=6u inside a cell or <=2u
+    centered on a grid line) may be missed. Skipped for games with crouching (e.g. Quake 2's 28u
+    ducked box).
     """
     if B.is_q2:
         return []
