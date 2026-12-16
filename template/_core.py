@@ -2175,29 +2175,60 @@ def truss(r, axis, z_bot, z_top=None, beam_h=16, knee=0, tie=True, tex=None, sol
     """Overhead ceiling beam or pitched king-post roof truss spanning across `axis` ('x' or 'y')
     over rect r (narrow side = beam thickness). When z_top > z_bot + beam_h, adds pitched rafters
     meeting at the apex (plus a king post when space allows); knee > 0 adds diagonal wall knee
-    braces. solid=None follows the v4.1 bounded decorative policy: solid (worldspawn) when lowest
-    underside is >= 96u above floor underneath, non-solid (func_detail_illusionary) otherwise."""
+    braces. solid=None follows the bounded decorative policy piecewise: solid (worldspawn) when
+    z_bot >= floor + 96 across the tie-beam span and (when knee > 0) z_bot - knee >= floor + 96
+    over the two end knee zones [u0, u0 + knee] and [u1 - knee, u1]; non-solid
+    (func_detail_illusionary) otherwise."""
+    assert axis in ('x', 'y'), f'truss {r}: axis must be "x" or "y", got {axis!r}'
     zt = (z_bot + beam_h) if z_top is None else z_top
     assert zt >= z_bot + beam_h and beam_h >= 4 and knee >= 0, (
         f'truss {r}: need z_top >= z_bot + beam_h ({z_bot + beam_h}), beam_h >= 4, knee >= 0'
     )
     for rr in _both(r, sym):
+        x0, y0, x1, y1 = rr
+        u0, u1 = (x0, x1) if axis == 'x' else (y0, y1)
         if solid is None:
-            fl = _floor_below_rect(rr, z_bot)
-            is_solid = (z_bot - knee) >= fl + 96
+            fl_span = _floor_below_rect(rr, z_bot)
+            is_solid = z_bot >= fl_span + 96
+            if is_solid and knee > 0:
+                if axis == 'x':
+                    k_lo = (x0, y0, min(x1, x0 + knee), y1)
+                    k_hi = (max(x0, x1 - knee), y0, x1, y1)
+                else:
+                    k_lo = (x0, y0, x1, min(y1, y0 + knee))
+                    k_hi = (x0, max(y0, y1 - knee), x1, y1)
+                fl_knee = max(_floor_below_rect(k_lo, z_bot), _floor_below_rect(k_hi, z_bot))
+                is_solid = (z_bot - knee) >= fl_knee + 96
         else:
             is_solid = bool(solid)
         TRUSSES.append((rr, axis, z_bot, zt, beam_h, knee, tie, tex, is_solid))
-        pipes.append((rr[0], rr[1], z_bot - knee, rr[2], rr[3], zt))
+        pipes.append((x0, y0, z_bot - knee, x1, y1, zt))
         if is_solid:
-            x0, y0, x1, y1 = rr
             i0 = max(0, int(math.floor((x0 - XMIN) / C)))
             i1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
             j0 = max(0, int(math.floor((y0 - YMIN) / C)))
             j1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
             for i in range(i0, i1):
+                cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+                if cx1 <= x0 + 1e-6 or cx0 >= x1 - 1e-6:
+                    continue
                 for j in range(j0, j1):
+                    cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+                    if cy1 <= y0 + 1e-6 or cy0 >= y1 - 1e-6:
+                        continue
                     _fill_air(i, j, int(z_bot), int(z_bot + beam_h), 'ceil_slope')
+                    if knee > 0:
+                        cu0, cu1 = (cx0, cx1) if axis == 'x' else (cy0, cy1)
+                        if cu1 > u0 + 1e-6:
+                            c_near = max(0.0, cu0 - u0)
+                            if c_near < knee - 1e-6:
+                                za = int(math.floor(z_bot - knee + c_near))
+                                _fill_air(i, j, za, int(z_bot), 'ceil_slope')
+                        if cu0 < u1 - 1e-6:
+                            c_near = max(0.0, u1 - cu1)
+                            if c_near < knee - 1e-6:
+                                za = int(math.floor(z_bot - knee + c_near))
+                                _fill_air(i, j, za, int(z_bot), 'ceil_slope')
 
 
 def buttress(r, side, z0, z1, top_depth=0, taper='top', tex=None, solid=True, sym=True):

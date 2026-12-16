@@ -259,6 +259,65 @@ spawn(-64, 64, 0, 315, 's2', sym=False)
             self.assertEqual(chk['problems'], [])
             self.assertEqual(chk['traps'], [])
 
+    def test_truss_piecewise_knee_solidity_and_solid_knee_standins(self):
+        # Reproduce tdm_canal_b2 NE Belfry: adding a 16u mid-span RA dais (z=256..272) beneath a
+        # z_bot=384, knee=32 overhead truss must NOT flip solid=None to False (span clearance
+        # 384 - 272 = 112 >= 96; end knee clearance 352 - 256 = 96 >= 96).
+        layout_mid = """
+carve((640, 480, 960, 960), 256, 448, 'belfry', sym=False)
+fill((736, 640, 832, 736), 256, 272, 'stand', sym=False)
+truss((768, 480, 800, 960), 'y', 384, 432, beam_h=24, knee=32, sym=False)
+"""
+        ns_mid = _load_template('none', layout_src=layout_mid, items_src='')
+        self.assertTrue(ns_mid['TRUSSES'][0][-1])
+
+        # Solid knee wedges must write conservative 'ceil_slope' stand-ins in cols at the two ends
+        # and only [z_bot, z_bot + beam_h] in the mid-span.
+        cols = ns_mid['cols']
+        C, XMIN, YMIN = ns_mid['C'], ns_mid['XMIN'], ns_mid['YMIN']
+        ci = int((768 - XMIN) // C)
+        def slope_spans(y_world):
+            cj = int((y_world - YMIN) // C)
+            return [(a, b) for a, b, m in cols[ci][cj] if m == 'ceil_slope']
+        self.assertIn((352, 384), slope_spans(480))   # low end cell 0: c_near=0 -> 352..384
+        self.assertIn((384, 408), slope_spans(480))
+        self.assertIn((368, 384), slope_spans(496))   # low end cell 1: c_near=16 -> 368..384
+        self.assertEqual(slope_spans(672), [(384, 408)])  # mid-span: tie beam only
+        self.assertIn((368, 384), slope_spans(928))   # high end cell 1: c_near=16 -> 368..384
+        self.assertIn((352, 384), slope_spans(944))   # high end cell 0: c_near=0 -> 352..384
+
+        # Same piecewise check along axis='x'
+        layout_x = """
+carve((480, 640, 960, 960), 256, 448, 'belfry', sym=False)
+fill((640, 736, 736, 832), 256, 272, 'stand', sym=False)
+truss((480, 768, 960, 800), 'x', 384, 432, beam_h=24, knee=32, sym=False)
+"""
+        ns_x = _load_template('none', layout_src=layout_x, items_src='')
+        self.assertTrue(ns_x['TRUSSES'][0][-1])
+
+        # A 16u plinth directly beneath either end knee reduces knee clearance to 352 - 272 = 80 < 96 -> non-solid
+        for label, plinth_rect in (
+            ('low_end', '(752, 480, 816, 512)'),
+            ('high_end', '(752, 928, 816, 960)'),
+        ):
+            layout_end = f"""
+carve((640, 480, 960, 960), 256, 448, 'belfry', sym=False)
+fill({plinth_rect}, 256, 272, 'stand', sym=False)
+truss((768, 480, 800, 960), 'y', 384, 432, beam_h=24, knee=32, sym=False)
+"""
+            with self.subTest(end=label):
+                ns_end = _load_template('none', layout_src=layout_end, items_src='')
+                self.assertFalse(ns_end['TRUSSES'][0][-1])
+
+        # A tall mid-span plinth where z_bot < fl_span + 96 (384 - 304 = 80 < 96) still flips to non-solid
+        layout_tall = """
+carve((640, 480, 960, 960), 256, 448, 'belfry', sym=False)
+fill((736, 640, 832, 736), 256, 304, 'stand', sym=False)
+truss((768, 480, 800, 960), 'y', 384, 432, beam_h=24, knee=32, sym=False)
+"""
+        ns_tall = _load_template('none', layout_src=layout_tall, items_src='')
+        self.assertFalse(ns_tall['TRUSSES'][0][-1])
+
 
 class TestCurvedWallsRotundasAndCylinders(unittest.TestCase):
     def test_cylinder_and_rotunda_continuous_uv_wrap(self):
