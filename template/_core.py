@@ -1118,7 +1118,10 @@ def _normalize_fit_px(tex_px):
 
 def _mover_tex_options(side_tex=None, fit=False, center=None, tex_px=64,
                        world_u=None, default_world_u=False):
-    """Validate and pack optional mover face-texturing / UV parameters."""
+    """Validate and pack optional mover face-texturing / UV parameters.
+    Keep precedence (explicit fit/world_u/center, and default_world_u auto-disabled by fit/center)
+    in sync with the MOVERS emission loop in _out.py:write_map() (which also resolves late
+    MOVER_TEX_CENTER entries)."""
     if side_tex is not None:
         _solid_fixture_texture(side_tex)
     fit_flag = bool(fit)

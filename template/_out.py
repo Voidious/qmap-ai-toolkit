@@ -2056,6 +2056,8 @@ def write_map(path):
                 mkeys.pop('spawnflags', None)
             elif mkeys.get('spawnflags') == 0:
                 mkeys.pop('spawnflags', None)
+        # Keep fit/world_u/center precedence in sync with _core.py:_mover_tex_options();
+        # re-derived here to support direct MOVERS entries and late MOVER_TEX_CENTER lookups.
         fit = bool(mover.get('fit', False))
         raw_center = mover.get('center')
         default_world = (cls == 'func_door_secret' and not fit and not bool(raw_center))
