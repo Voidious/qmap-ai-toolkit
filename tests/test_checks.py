@@ -3332,7 +3332,7 @@ class TestProfileCliPngFlags(unittest.TestCase):
             out_dir = str(td_p / 'figs_dir')
 
             tools = (
-                ('vprofile', vprofile.main, ['--png-d', out_dir], ['--bogus-flag']),
+                ('vprofile', vprofile.main, ['--png-d', out_dir], ['--targ']),
                 ('ctfprofile', ctfprofile.main, ['--png-d', out_dir], ['--no-ho']),
                 ('itemprofile', itemprofile.main, ['--png-d', out_dir], ['--inv']),
                 ('combatprofile', combatprofile.main, ['--png-d', out_dir], ['--slic', '2']),
@@ -3340,11 +3340,11 @@ class TestProfileCliPngFlags(unittest.TestCase):
                 ('trafficprofile', trafficprofile.main, ['--png-d', out_dir], ['--max-p', '16']),
             )
             for name, fn, abbrev_png, extra_abbrev in tools:
-                for label, argv in (
-                    ('abbrev_png_dir', [a, *abbrev_png]),
-                    ('extra_abbrev', [a, *extra_abbrev]),
-                    ('multi_bsp_png', [a, b, '--png', str(out_png)]),
-                    ('png_and_png_dir', [a, '--png', str(out_png), '--png-dir', out_dir]),
+                for label, argv, expected_err in (
+                    ('abbrev_png_dir', [a, *abbrev_png], 'unrecognized arguments'),
+                    ('extra_abbrev', [a, *extra_abbrev], 'unrecognized arguments'),
+                    ('multi_bsp_png', [a, b, '--png', str(out_png)], '--png'),
+                    ('png_and_png_dir', [a, '--png', str(out_png), '--png-dir', out_dir], '--png-dir'),
                 ):
                     with self.subTest(tool=name, case=label):
                         err = io.StringIO()
@@ -3352,7 +3352,17 @@ class TestProfileCliPngFlags(unittest.TestCase):
                             with self.assertRaises(SystemExit) as cm:
                                 fn(argv)
                         self.assertEqual(cm.exception.code, 2, msg=err.getvalue())
+                        self.assertIn(expected_err, err.getvalue())
                         self.assertFalse(out_png.exists(), f'{name} created {out_png} on error')
+
+            # vprofile must also reject completely unknown flags (old manual argv loop ignored them)
+            with self.subTest(tool='vprofile', case='unknown_flag'):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as cm:
+                        vprofile.main([a, '--bogus-flag'])
+                self.assertEqual(cm.exception.code, 2, msg=err.getvalue())
+                self.assertIn('unrecognized arguments', err.getvalue())
 
             # itemprofile --inventory-only + --png and --rj must fail with exit code 2
             for extra_args, expected_msg in (
