@@ -1477,6 +1477,72 @@ team_spawn(480, 0, 0, 180, team=2)
         self.assertIn('doorway', leaks[0])
         self.assertIn('x < 0', leaks[0])
 
+    def test_point_light_and_per_light_color_override(self):
+        layout = """
+LIGHT_SCALE = 0.5
+carve((-384, -256, 384, 256), 0, 256, 'under', sym=False)
+point_light(128, 64, 48, 300, wait='1.1', color='255 124 44')
+point_light(0, 0, 128, 240, color=(1, 0.45, 0.15), sym=True)
+point_light(192, -64, 96, 200, wait=0.5, sym=False)
+point_light(-192, 64, 96, 220, sym=False)
+lights.append((-64, -64, 64, 140, None, '210 228 232'))
+lights.append((64, -64, 64, 130, '0.9'))
+lights.append((64, 64, 64, 120))
+spawn(-256, 0, 0, 0, 's1', sym=False)
+spawn(256, 0, 0, 180, 's2', sym=False)
+"""
+        ns = _load_template('rotate', layout_src=layout, items_src='')
+        # 2 symmetric lava lights + 1 deduplicated center light + 2 sym=False + 3 manual = 8
+        self.assertEqual(len(ns['lights']), 8)
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns, td, 'point_light_rot')
+            _, _, props = texcheck.map_data(mp)
+        by_origin = {
+            p['origin']: p for p in props if p.get('classname') == 'light'
+        }
+        # Symmetric lava accent lights scaled by LIGHT_SCALE=0.5 with custom _color & wait
+        self.assertEqual(by_origin['128 64 48']['light'], '150')
+        self.assertEqual(by_origin['128 64 48']['_color'], '255 124 44')
+        self.assertEqual(by_origin['128 64 48']['wait'], '1.1')
+        self.assertEqual(by_origin['-128 -64 48']['light'], '150')
+        self.assertEqual(by_origin['-128 -64 48']['_color'], '255 124 44')
+        self.assertEqual(by_origin['-128 -64 48']['wait'], '1.1')
+        # Center (0, 0) deduplicated in rotate symmetry + tuple color normalized
+        center_lights = [p for p in props if p.get('classname') == 'light' and p.get('origin') == '0 0 128']
+        self.assertEqual(len(center_lights), 1)
+        self.assertEqual(center_lights[0]['light'], '120')
+        self.assertEqual(center_lights[0]['_color'], '1 0.45 0.15')
+        self.assertEqual(center_lights[0]['wait'], '0.75')
+        # Default theme color fallback when color omitted
+        default_col = ns['light_color']('under')
+        self.assertEqual(by_origin['192 -64 96']['_color'], default_col)
+        self.assertEqual(by_origin['192 -64 96']['wait'], '0.5')
+        self.assertEqual(by_origin['-192 64 96']['_color'], default_col)
+        self.assertEqual(by_origin['-192 64 96']['wait'], '0.75')
+        # Manual 6-tuple with wait=None, 5-tuple, and 4-tuple compatibility
+        self.assertEqual(by_origin['-64 -64 64']['_color'], '210 228 232')
+        self.assertEqual(by_origin['-64 -64 64']['wait'], '0.75')
+        self.assertEqual(by_origin['64 -64 64']['_color'], default_col)
+        self.assertEqual(by_origin['64 -64 64']['wait'], '0.9')
+        self.assertEqual(by_origin['64 64 64']['_color'], default_col)
+        self.assertEqual(by_origin['64 64 64']['wait'], '0.75')
+        # Mirror symmetry check
+        ns_m = _load_template('mirror', layout_src=layout, items_src='')
+        self.assertIn((-128, 64, 48, 150, '1.1', '255 124 44'), ns_m['lights'])
+        # Validation checks
+        for bad_kwargs in (
+            dict(color='255 124'),
+            dict(color='1 0.5 "bad"'),
+            dict(color=(-1, 0, 0)),
+            dict(color=(1, 2)),
+            dict(value=0),
+            dict(wait=0),
+        ):
+            kw = dict(x=0, y=0, z=64, value=200)
+            kw.update(bad_kwargs)
+            with self.assertRaises(ValueError):
+                ns['point_light'](**kw)
+
 
 if __name__ == '__main__':
     unittest.main()

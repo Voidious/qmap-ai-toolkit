@@ -1197,7 +1197,8 @@ balance**.
   high route" true for both teams; rotation gives each team the same view of its own base.
 * **Primitives**: `carve` (room; `door=True` for passages), `fill` (solid; `None` = structure,
   or a material), `stairs`, `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
-  (steps on several sides, corners wrap), `lamp`/`room_lamps`, `spawn`, `team_spawn`,
+  (steps on several sides, corners wrap), `lamp`/`room_lamps`/`point_light` (bare symmetry-aware
+  point lights with `LIGHT_SCALE` and optional per-light `color=` override), `spawn`, `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
   to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
@@ -1779,7 +1780,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   coloured lightmaps (not every client loads `.lit`).
 * **Lava and water basins need explicit lights**: `*lava*` renders fullbright in-engine and in
   `render.py`, but it does **not** cast bounce light onto surrounding stone or grates by itself —
-  place warm orange-amber `light` entities (`_color` around `1 0.45 0.15`) along lava channels,
+  place warm orange-amber `light` entities via `point_light(x, y, z, value, color='1 0.45 0.15')`
+  (or a 6-tuple `(x, y, z, value, wait, color)` in `lights`) along lava channels,
   beneath grated bridges, and inside lava-fall recesses so nearby geometry picks up real molten
   underglow. Give deep underwater tunnels subtle cool-tinted fill lights so submerged navigation
   stays legible without washing out the room above.

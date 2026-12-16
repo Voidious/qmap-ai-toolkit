@@ -2059,9 +2059,12 @@ def write_map(path):
     for L in lights:
         x, y, z, v = L[:4]
         i, j = min(max(int((x - XMIN) // C), 0), NX - 1), min(max(int((y - YMIN) // C), 0), NY - 1)
+        wait = str(L[4]) if len(L) > 4 and L[4] is not None else '0.75'
+        col = L[5] if len(L) > 5 and L[5] is not None else light_color(zmap[i][j] or 'room')
+        if not isinstance(col, str):
+            col = ' '.join(f'{c:g}' for c in col)
         parts.append(ent({'classname': 'light', 'origin': f'{x} {y} {z}', 'light': v,
-                          '_color': light_color(zmap[i][j] or 'room'),
-                          'wait': str(L[4]) if len(L) > 4 else '0.75'}))
+                          '_color': col, 'wait': wait}))
     # wall ribs (non-solid vertical pilasters for 'ribbed'/'fortress' grammars) & wall lamps
     rib_brushes, rib_boxes = wall_ribs()
     if rib_brushes:

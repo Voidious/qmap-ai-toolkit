@@ -349,7 +349,7 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
                 fill(rr, h - s - 16, h - s, 'flank', sym)          # b2: plinth look, not stair edges
 
 
-lights = []        # (x, y, z, value[, wait])
+lights = []        # (x, y, z, value[, wait[, color]])
 spawns = []        # (x, y, floor_z, angle, label)
 labels = []        # (x, y, text, z) for the plan
 
@@ -453,6 +453,57 @@ def room_lamps(r, ceil, step=256, value=380, sym=True):
                 placed += 1
     if not placed:
         print(f'note: room_lamps({r}, ceil={ceil}) placed 0 lamps (no non-sky ceiling spot found)', file=sys.stderr)
+
+
+def _normalize_light_color(color):
+    """Normalize an optional light _color override to a 3-component string (e.g. '255 124 44' or '1 0.45 0.15')."""
+    if color is None:
+        return None
+    if isinstance(color, str):
+        parts = color.split()
+        if len(parts) != 3:
+            raise ValueError(f'light color must have 3 RGB components, got {color!r}')
+        try:
+            vals = [float(p) for p in parts]
+        except ValueError as exc:
+            raise ValueError(f'light color components must be numbers, got {color!r}') from exc
+        if not all(math.isfinite(v) and v >= 0 for v in vals):
+            raise ValueError(f'light color components must be finite and >= 0, got {color!r}')
+        return ' '.join(parts)
+    if isinstance(color, (tuple, list)) and len(color) == 3:
+        if any(isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or c < 0 for c in color):
+            raise ValueError(f'light color components must be finite numbers >= 0, got {color!r}')
+        return ' '.join(f'{c:g}' for c in color)
+    raise ValueError(f'light color must be None, a 3-number string, or a 3-tuple/list, got {color!r}')
+
+
+def point_light(x, y, z, value, wait='0.75', color=None, sym=True):
+    """Place a bare point light entity (with optional per-light _color override), applying
+    LIGHT_SCALE and map symmetry. Use for focal accents, lava underglow, or skylight shafts
+    without recoloring the enclosing room theme."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        raise ValueError(f'point_light value must be finite and > 0, got {value!r}')
+    wait_str = '0.75' if wait is None else str(wait).strip()
+    try:
+        wait_val = float(wait_str)
+    except ValueError as exc:
+        raise ValueError(f'point_light wait must be a finite number > 0, got {wait!r}') from exc
+    if not math.isfinite(wait_val) or wait_val <= 0:
+        raise ValueError(f'point_light wait must be a finite number > 0, got {wait!r}')
+    norm_color = _normalize_light_color(color)
+    scaled = round(value * LIGHT_SCALE)
+    pts = [(x, y)]
+    if symmetric(sym):
+        sp = sym_pt(x, y)
+        if sp != (x, y):
+            pts.append(sp)
+    for px, py in pts:
+        if norm_color is not None:
+            lights.append((px, py, z, scaled, wait_str, norm_color))
+        elif wait_str != '0.75':
+            lights.append((px, py, z, scaled, wait_str))
+        else:
+            lights.append((px, py, z, scaled))
 
 
 def _lamp_spot(r, x, y, ceil, reach=160):
