@@ -185,6 +185,11 @@ def zone_floor_warnings():
     return out
 
 
+def stair_warnings():
+    """Return warnings recorded when stairs(..., base=None) filled solid through lower carved air."""
+    return list(STAIR_WARNINGS) if 'STAIR_WARNINGS' in globals() else []
+
+
 def wiring_warnings():
     """Return warnings for dangling target/killtarget references, unreferenced targetnames,
     or target= links whose recipients have no .use handler in vanilla QuakeC."""
@@ -567,8 +572,14 @@ def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1, mist=False):
             f' {tex} [ {U[0]:.6f} {U[1]:.6f} {U[2]:.6f} {uoff:.3f} ] [ {V[0]:.6f} {V[1]:.6f} {V[2]:.6f} {voff:.3f} ] 0 {su:.6f} {sv:.6f}')
 
 
-def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bounds=None, mist=False):
-    """Convex CCW (across, Z) extrusion, with per-face local texture anchors by default."""
+def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bounds=None, mist=False,
+                  side_tex=None, fit=False, tex_px=64, broad_axis='z'):
+    """Convex CCW (across, Z) extrusion, with per-face local texture anchors by default.
+    Optional `side_tex` applies to non-broad faces (vertical lips when broad_axis='z', or narrow
+    edge/top/bottom faces when broad_axis is 'x'/'y'/'xy'). Optional `fit=True` stretches a single
+    tile of `tex` (WAD `(width, height)` `tex_px`) independently along U and V via Valve 220 axes
+    to cover the entire broad face (anisotropic scaling — unlike `fit_u`, which rounds to whole
+    tiles, or `panel()`, which scales uniformly)."""
     def point(across, normal, height):
         return (across, normal, height) if axis == 'x' else (normal, across, height)
 
@@ -577,17 +588,38 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
     upper = [max(vertex[coordinate] for vertex in vertices) for coordinate in range(3)]
     if texture_bounds is not None:
         lower, upper = texture_bounds
+    if fit:
+        pw, ph = ((float(tex_px[0]), float(tex_px[1])) if isinstance(tex_px, (tuple, list))
+                  else (float(tex_px), float(tex_px)))
 
     def face(normal, position):
+        is_z = abs(normal[2]) >= max(abs(normal[0]), abs(normal[1]))
+        is_x = (not is_z) and abs(normal[0]) >= abs(normal[1])
+        broad = (is_z if broad_axis == 'z'
+                 else (is_x if broad_axis == 'x'
+                       else ((not is_z and not is_x) if broad_axis == 'y' else (not is_z))))
+        ftex = tex if (broad or side_tex is None) else side_tex
+        if fit and broad:
+            if is_z:
+                su, sv = (upper[0] - lower[0]) / pw, (upper[1] - lower[1]) / ph
+                return vface(normal, position, ftex, (1, 0, 0), -lower[0] / su,
+                             (0, -1, 0), upper[1] / sv, su=su, sv=sv, mist=mist)
+            if is_x:
+                su, sv = (upper[1] - lower[1]) / pw, (upper[2] - lower[2]) / ph
+                return vface(normal, position, ftex, (0, 1, 0), -lower[1] / su,
+                             (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
+            su, sv = (upper[0] - lower[0]) / pw, (upper[2] - lower[2]) / ph
+            return vface(normal, position, ftex, (1, 0, 0), -lower[0] / su,
+                         (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
         if not local:
-            return sface(normal, position, tex, 0, 0, mist=mist)
-        if abs(normal[2]) >= max(abs(normal[0]), abs(normal[1])):
+            return sface(normal, position, ftex, 0, 0, mist=mist)
+        if is_z:
             offsets = (-lower[0], upper[1])
-        elif abs(normal[0]) >= abs(normal[1]):
+        elif is_x:
             offsets = (-lower[1], upper[2])
         else:
             offsets = (-lower[0], upper[2])
-        return sface(normal, position, tex, *offsets, mist=mist)
+        return sface(normal, position, ftex, *offsets, mist=mist)
 
     faces = []
     for start, end in zip(points, points[1:] + points[:1]):
@@ -1973,8 +2005,16 @@ def write_map(path):
                 mkeys.pop('spawnflags', None)
             elif mkeys.get('spawnflags') == 0:
                 mkeys.pop('spawnflags', None)
+        broad_axis = 'z'
+        if mover['classname'] == 'func_door':
+            dx, dy = bounds[2] - bounds[0], bounds[3] - bounds[1]
+            broad_axis = 'x' if dx < dy else ('y' if dy < dx else 'xy')
         parts.append(ent(dict(classname=mover['classname'], **mkeys),
-                         profile_brush(profile, 'x', bounds[1], bounds[3], mover['tex'])))
+                         profile_brush(profile, 'x', bounds[1], bounds[3], mover['tex'],
+                                       side_tex=mover.get('side_tex'),
+                                       fit=bool(mover.get('fit', False)),
+                                       tex_px=mover.get('tex_px', 64),
+                                       broad_axis=broad_axis)))
     for (r, z, dx, dy, dz, speed, angles) in pushes:
         parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
                          box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
@@ -2059,9 +2099,12 @@ def write_map(path):
     for L in lights:
         x, y, z, v = L[:4]
         i, j = min(max(int((x - XMIN) // C), 0), NX - 1), min(max(int((y - YMIN) // C), 0), NY - 1)
+        wait = str(L[4]) if len(L) > 4 and L[4] is not None else '0.75'
+        col = L[5] if len(L) > 5 and L[5] is not None else light_color(zmap[i][j] or 'room')
+        if not isinstance(col, str):
+            col = ' '.join(f'{c:g}' for c in col)
         parts.append(ent({'classname': 'light', 'origin': f'{x} {y} {z}', 'light': v,
-                          '_color': light_color(zmap[i][j] or 'room'),
-                          'wait': str(L[4]) if len(L) > 4 else '0.75'}))
+                          '_color': col, 'wait': wait}))
     # wall ribs (non-solid vertical pilasters for 'ribbed'/'fortress' grammars) & wall lamps
     rib_brushes, rib_boxes = wall_ribs()
     if rib_brushes:
@@ -2161,6 +2204,8 @@ def write_map(path):
     for msg in zone_floor_warnings():
         print(msg, file=sys.stderr)
     for msg in wiring_warnings():
+        print(msg, file=sys.stderr)
+    for msg in stair_warnings():
         print(msg, file=sys.stderr)
     return len(bs)
 
@@ -2271,6 +2316,7 @@ def dump_data(path=None):
                'zone_grammar': ZONE_GRAMMAR,
                'zone_floor_warnings': zone_floor_warnings(),
                'wiring_warnings': wiring_warnings(),
+               'stair_warnings': stair_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}
     if q2:
         if pstart is not None:

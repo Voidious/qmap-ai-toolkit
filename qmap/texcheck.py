@@ -265,13 +265,18 @@ def bsp_data(path):
         raise ValueError(f'{path}: missing BSP world model')
     raw = bsp.bsp
     bsp.solid_models = {0} if bsp.models else set()
+    bsp.model_classnames = {0: 'worldspawn'} if bsp.models else {}
     for properties in raw.entities:
         model = properties.get('model', '')
-        if properties.get('classname', '').lower() == 'func_wall' and re.fullmatch(r'\*\d+', model):
+        cls = properties.get('classname', '').lower()
+        if re.fullmatch(r'\*\d+', model):
             model_index = int(model[1:])
-            if model_index >= len(bsp.models):
+            if cls == 'func_wall' and model_index >= len(bsp.models):
                 raise ValueError(f'{path}: invalid func_wall model {model}')
-            bsp.solid_models.add(model_index)
+            if model_index < len(bsp.models):
+                bsp.model_classnames[model_index] = cls
+                if cls == 'func_wall':
+                    bsp.solid_models.add(model_index)
     col = raw.q1_collision_arrays()
     clipnodes = [
         (int(p), int(c[0]), int(c[1]))
@@ -414,6 +419,66 @@ def portal_checks(faces, patterns=()):
             if phase_error(center - 32, 64) > 0.05:
                 findings.append(finding('portal-alignment', '64u portal center is not 32 modulo 64 in world U (texture shifts are ignored)',
                                         component, world_u_center=round(float(center), 4)))
+    return findings
+
+
+def panel_tile_checks(faces, *, owner_class=None, patterns=()):
+    """Detect non-integer texture tiling on func_plat top faces and opt-in --panel-texture inlays."""
+    groups = defaultdict(list)
+    for face in faces:
+        if not face.period:
+            continue
+        name = face.texture.lower()
+        if name in TOOLS or name.startswith('*') or name.startswith('sky'):
+            continue
+        is_plat_top = (owner_class is not None and owner_class(face) == 'func_plat'
+                       and face.normal[2] > 1 - EPSILON)
+        is_panel = (not is_plat_top and bool(patterns) and abs(face.normal[2]) > 1 - EPSILON
+                    and any(fnmatch.fnmatchcase(name, pattern.lower()) for pattern in patterns))
+        if not (is_plat_top or is_panel):
+            continue
+        kind = 'func_plat' if is_plat_top else 'inlay'
+        owner_key = face.owner if is_plat_top else None
+        key = (kind, owner_key, name, face.period, *np.round(face.normal, 3),
+               round(float(face.normal @ face.vertices[0]), 2), *np.round(face.axes.ravel(), 4))
+        groups[key].append(face)
+    findings = []
+    for (kind, _owner, _name, period, *_), group in groups.items():
+        remaining = set(range(len(group)))
+        index = SpatialIndex()
+        for face_index, face in enumerate(group):
+            index.add(face_index, face.vertices.min(0) - EPSILON, face.vertices.max(0) + EPSILON)
+        period_arr = np.asarray(period, dtype=float)
+        while remaining:
+            seed = remaining.pop()
+            component, pending = [group[seed]], [seed]
+            while pending:
+                face = group[pending.pop()]
+                for neighbour in index.query(face.vertices.min(0) - EPSILON, face.vertices.max(0) + EPSILON):
+                    if neighbour in remaining and np.all(phase_error(face.shifts - group[neighbour].shifts, period_arr) <= 0.05):
+                        remaining.remove(neighbour)
+                        component.append(group[neighbour])
+                        pending.append(neighbour)
+            uv = component[0].uv(np.vstack([face.vertices for face in component]))
+            u_span = float(np.ptp(uv[:, 0]))
+            v_span = float(np.ptp(uv[:, 1]))
+            if u_span <= 0.05 or v_span <= 0.05:
+                continue
+            pw, ph = period
+            if float(phase_error(u_span, pw)) > 0.05 or float(phase_error(v_span, ph)) > 0.05:
+                u_tiles, v_tiles = u_span / pw, v_span / ph
+                label = 'func_plat top' if kind == 'func_plat' else 'panel/inlay surface'
+                findings.append(finding(
+                    'panel-tile-fraction',
+                    f'{label} tiles {u_tiles:.2f}x{v_tiles:.2f} of {pw}x{ph}px texture (non-integer panel tiling)',
+                    component,
+                    surface=kind,
+                    u_span=round(u_span, 4),
+                    v_span=round(v_span, 4),
+                    period=[pw, ph],
+                    u_tiles=round(u_tiles, 4),
+                    v_tiles=round(v_tiles, 4),
+                ))
     return findings
 
 
@@ -720,7 +785,7 @@ def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=100000
 
 
 def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(), portal_textures=(),
-          band_gap=32, sky_gap=8, floor_step=16, dark_threshold=0, max_floor_cells=1000000, corner_u=False):
+          panel_textures=(), band_gap=32, sky_gap=8, floor_step=16, dark_threshold=0, max_floor_cells=1000000, corner_u=False):
     if not np.isfinite([band_gap, sky_gap, floor_step, dark_threshold]).all() or min(band_gap, sky_gap, dark_threshold) < 0 or dark_threshold > 255 or floor_step <= 0 or max_floor_cells <= 0:
         raise ValueError('require finite nonnegative gaps, 0 <= dark threshold <= 255, and positive floor step/budget')
     path = Path(path)
@@ -782,10 +847,22 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(
         checked = 0
         skipped.append('dark floors: no companion BSP')
     geometry = compiled_faces if bsp_path.is_file() else source_visibility(source_faces, brushes)
+    owner_class = ((lambda f: bsp.model_classnames.get(f.owner, '')) if bsp_path.is_file()
+                   else (lambda f: brushes[f.owner]['classname']))
     if any(face.period is None and face.texture.lower() not in TOOLS for face in geometry):
         skipped.append('wall alignment: faces with unknown texture periods')
+    if any(
+        face.period is None and face.texture.lower() not in TOOLS
+        and not face.texture.startswith('*') and not face.texture.lower().startswith('sky')
+        and ((owner_class(face) == 'func_plat' and face.normal[2] > 1 - EPSILON)
+             or (panel_textures and abs(face.normal[2]) > 1 - EPSILON
+                 and any(fnmatch.fnmatchcase(face.texture.lower(), p.lower()) for p in panel_textures)))
+        for face in geometry
+    ):
+        skipped.append('panel tile fraction: faces with unknown texture periods')
     findings.extend(alignment_checks(geometry, band_gap, wall_textures, corner_u=corner_u))
     findings.extend(portal_checks(geometry, portal_textures))
+    findings.extend(panel_tile_checks(geometry, owner_class=owner_class, patterns=panel_textures))
     sky_faces = [face for face in source_faces if not brushes[face.owner]['classname'].startswith('trigger')]
     if bsp_path.is_file():
         findings.extend(sky_checks(sky_faces if source_faces else compiled_faces, sky_gap,
@@ -798,7 +875,8 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(
             'coverage': {'geometry': 'compiled BSP faces' if bsp_path.is_file() else 'source faces with sampled exposure',
                          'faces': len(geometry), 'standable_floor_cells': checked, 'skipped': skipped},
             'settings': dict(band_gap=band_gap, sky_gap=sky_gap, floor_step=floor_step, dark_threshold=dark_threshold,
-                             max_floor_cells=max_floor_cells, wall_textures=list(wall_textures), portal_textures=list(portal_textures),
+                             max_floor_cells=max_floor_cells, wall_textures=list(wall_textures),
+                             portal_textures=list(portal_textures), panel_textures=list(panel_textures),
                              corner_u=corner_u)}
 
 
@@ -811,6 +889,7 @@ def main(argv=None):
     parser.add_argument('--wall-texture', action='append', default=[], help='audit only matching wall texture globs')
     parser.add_argument('--corner-u', action='store_true', help='also check U phase across independent corner projections')
     parser.add_argument('--portal-texture', action='append', default=[], help='portal texture globs (default: * names containing tele/portal)')
+    parser.add_argument('--panel-texture', action='append', default=[], help='horizontal inlay/panel texture globs to check for non-integer tiling (func_plat tops are always checked)')
     parser.add_argument('--band-gap', type=float, default=32, help='maximum intervening wall-band height')
     parser.add_argument('--sky-gap', type=float, default=8, help='maximum decal clearance from sky')
     parser.add_argument('--floor-step', type=float, default=16, help='floor sample grid spacing in world units')
@@ -824,6 +903,7 @@ def main(argv=None):
     try:
         report = audit(args.input, map_path=args.map_path, bsp_path=args.bsp_path, wad_paths=args.wad_paths,
                        wall_textures=args.wall_texture, portal_textures=args.portal_texture,
+                       panel_textures=args.panel_texture,
                        band_gap=args.band_gap, sky_gap=args.sky_gap, floor_step=args.floor_step,
                        dark_threshold=args.dark_threshold, max_floor_cells=args.max_floor_cells, corner_u=args.corner_u)
         report['ignored_codes'] = args.ignore

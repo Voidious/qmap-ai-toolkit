@@ -1153,6 +1153,64 @@ fill({jamb_only_box}, 0, 64, 'crate', sym=False)
                     self.assertTrue(any(f'{kind_fn} room-side outer frame' in f for f in f_jamb), f_jamb)
                     self.assertFalse(any(f'{kind_fn} room-side threshold mat' in f for f in f_jamb), f_jamb)
 
+    def test_plat_and_door_side_tex_and_fit_valve220_uvs(self):
+        import texcheck
+        layout = """
+carve((-512, -512, 512, 512), -32, 384, 'room', sym=False)
+plat((-128, -96, 0, 0), 0, 192, tex='cw_lift', side_tex='cw_trim', fit=True, tex_px=64, sym=False)
+plat((64, -96, 192, 0), 0, 192, tex='cw_lift', side_tex='cw_trim', sym=False)
+door((-128, 128, 0, 144), 0, 128, tex='cw_door', side_tex='cw_edge', fit=True, tex_px=(128, 128), sym=False)
+door((128, 64, 144, 192), 0, 128, tex='cw_door', side_tex='cw_edge', sym=False)
+spawn(-384, 0, 0, 0, 's1', sym=False)
+"""
+        for game_mode in ('q1', 'q2'):
+            with self.subTest(game=game_mode):
+                extra = "GAME = 'q2'\n" if game_mode == 'q2' else ''
+                ns = _load_template('none', layout_src=extra + layout, items_src='', bounds='auto')
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns, td, f'mover_tex_{game_mode}')
+                    faces, brushes, _ = texcheck.map_data(mp)
+                plat_brushes = [b for b in brushes if b['classname'] == 'func_plat']
+                door_brushes = [b for b in brushes if b['classname'] == 'func_door']
+                self.assertEqual(len(plat_brushes), 2)
+                self.assertEqual(len(door_brushes), 2)
+                # First plat: fitted 128x96 deck with 64x64 tex_px -> exact 64x64 UV span; vertical sides get side_tex
+                b_fit, b_tile = sorted(plat_brushes, key=lambda b: b['lower'][0])
+                for f in b_fit['faces']:
+                    if abs(f.normal[2]) > 0.9:
+                        self.assertTrue(f.texture.endswith('cw_lift'), f.texture)
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].max() - uv[:, 0].min()), 64.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max() - uv[:, 1].min()), 64.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 0.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), 0.0, places=3)
+                    else:
+                        self.assertTrue(f.texture.endswith('cw_trim'), f.texture)
+                # Second plat: unfitted 128x96 deck -> 128x96 UV span; vertical sides still get side_tex
+                for f in b_tile['faces']:
+                    if abs(f.normal[2]) > 0.9:
+                        self.assertTrue(f.texture.endswith('cw_lift'), f.texture)
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].max() - uv[:, 0].min()), 128.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max() - uv[:, 1].min()), 96.0, places=3)
+                    else:
+                        self.assertTrue(f.texture.endswith('cw_trim'), f.texture)
+                # Doors: broad faces get cw_door, narrow edges + top/bottom get cw_edge
+                d_y, d_x = sorted(door_brushes, key=lambda b: b['lower'][0])
+                for f in d_y['faces']:
+                    if abs(f.normal[1]) > 0.9:
+                        self.assertTrue(f.texture.endswith('cw_door'), f.texture)
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].max() - uv[:, 0].min()), 128.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max() - uv[:, 1].min()), 128.0, places=3)
+                    else:
+                        self.assertTrue(f.texture.endswith('cw_edge'), f.texture)
+                for f in d_x['faces']:
+                    if abs(f.normal[0]) > 0.9:
+                        self.assertTrue(f.texture.endswith('cw_door'), f.texture)
+                    else:
+                        self.assertTrue(f.texture.endswith('cw_edge'), f.texture)
+
 
 if __name__ == '__main__':
     unittest.main()

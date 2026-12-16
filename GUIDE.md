@@ -1196,8 +1196,11 @@ balance**.
   straddling the middle are written once with `sym=False`. Mirror keeps "the north route is the
   high route" true for both teams; rotation gives each team the same view of its own base.
 * **Primitives**: `carve` (room; `door=True` for passages), `fill` (solid; `None` = structure,
-  or a material), `stairs`, `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
-  (steps on several sides, corners wrap), `lamp`/`room_lamps`, `spawn`, `team_spawn`,
+  or a material), `stairs` (defaults `base=None` to fill down to `BOT`; pass `base=<upper_floor>`
+  on stacked upper levels — `write_map()` / `check.py` warn via `stair_warnings` if `base=None`
+  punches through lower carved air), `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
+  (steps on several sides, corners wrap), `lamp`/`room_lamps`/`point_light` (bare symmetry-aware
+  point lights with `LIGHT_SCALE` and optional per-light `color=` override), `spawn`, `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
   to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
@@ -1248,13 +1251,19 @@ balance**.
     `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
-  - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread')` emits a
+  - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', side_tex=None, fit=False, tex_px=64)` emits a
     **`func_plat` drawn at the upper stop**, with explicit `height=z_high-z_low`; it starts
     lowered and activates on entry. Carve its pit to `z_low-thickness` and the full shaft to
     at least `z_high+64`. Footprint must be >=64 in each direction. The stock implicit 8u
     platform lip is not a configurable `lip` key and is bypassed by this explicit height.
-  - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None)`
-    emits a **`func_door`**, touch-open by default. Angles are cardinal yaw, `-1` up or `-2`
+    Pass `side_tex=` for separate vertical lip trim (so bordered deck art doesn't wrap onto the
+    16u edges), and `fit=True` (with `tex_px`, int or WAD `(width, height)` — note this is
+    width-first, unlike `texgen`'s `(H, W)` array order; confirm the fit with `texcheck.py`) to
+    Valve-220 stretch one tile across non-multiple footprints (e.g. `128×96`). `texcheck.py` flags
+    sliced `func_plat` decks (and opt-in `--panel-texture` inlays) under `panel-tile-fraction`.
+  - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, side_tex=None, fit=False, tex_px=64)`
+    emits a **`func_door`**, touch-open by default (`side_tex=` textures narrow edges/top/bottom;
+    `fit=True` stretches one `tex` tile across broad faces using WAD `(width, height)` `tex_px`). Angles are cardinal yaw, `-1` up or `-2`
     down. Carve only its closed opening: the door may slide into a solid wall/lintel without
     an empty storage pocket. Keep its swept bounds inside the map envelope. `wait=-1`
     stays open; zero wait/lip are rejected because stock QW replaces zeros with defaults.
@@ -1779,7 +1788,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   coloured lightmaps (not every client loads `.lit`).
 * **Lava and water basins need explicit lights**: `*lava*` renders fullbright in-engine and in
   `render.py`, but it does **not** cast bounce light onto surrounding stone or grates by itself —
-  place warm orange-amber `light` entities (`_color` around `1 0.45 0.15`) along lava channels,
+  place warm orange-amber `light` entities via `point_light(x, y, z, value, color='1 0.45 0.15')`
+  (or a 6-tuple `(x, y, z, value, wait, color)` in `lights`) along lava channels,
   beneath grated bridges, and inside lava-fall recesses so nearby geometry picks up real molten
   underglow. Give deep underwater tunnels subtle cool-tinted fill lights so submerged navigation
   stays legible without washing out the room above.

@@ -37,6 +37,7 @@ the existing build/check exit-code conventions.
 | `wall-u-phase` | U coordinate disagreement modulo texture width along a coplanar seam or across a narrow band. |
 | `corner-u-phase` | Opt-in U phase comparison across independent non-coplanar projections (`--corner-u`). |
 | `portal-alignment` | A 64-unit-wide `*` portal whose projected world-U center is not 32 modulo 64. |
+| `panel-tile-fraction` | A `func_plat` top face (or opt-in `--panel-texture GLOB` horizontal inlay/panel) whose projected UV span is not an integer multiple of its texture period. |
 | `missing-wad` | A source WAD reference that cannot be resolved. |
 | `missing-texture` | Source texture absent from the supplied WAD set, or a compiled face without embedded texture pixels. |
 | `illusionary-contents` | A `func_detail_illusionary` brush containing `*` or case-insensitive `sky*` faces, which can retain real hull-0 contents. |
@@ -104,6 +105,21 @@ cannot repair a misplaced portal. For an ordinary X-projected portal, the
 condition is `(cx - 32) % 64 == 0`; rotated portals use their actual U axis.
 See [rendering and liquid projection](RENDERING.md#liquid-surfaces-and-preview-limits)
 and GUIDE Gotcha 25. Width and phase refer to the static unwarped projection.
+
+### Panel and platform tiling
+
+`panel-tile-fraction` is an advisory style lint (not a classic-calibrated pass/fail check —
+classic/id maps such as `e1m1`/`e1m3`/`e2m2` frequently slice `func_plat` tops or use
+multi-brush trim tops). It audits `func_plat` top faces by default (and any horizontal
+floor/ceiling inlays whose texture name matches repeatable `--panel-texture GLOB`) for fractional
+tiling where the connected coplanar UV span `(u_span, v_span)` is not an integer multiple of the
+texture's `(width, height)` period — catching bordered lift decks or medallions sliced mid-tile
+(e.g. a `128×96` lift using a `64×64` bordered deck at `2.0 × 1.5`). Only the UV span is checked,
+not the starting UV phase (template `plat()` and `inlay()` anchor locally at `(0, 0)`, and texture
+pixels are not inspected for borders). Plain worldspawn floors are not flagged unless selected via
+`--panel-texture`. Fix by sizing the platform to a tile multiple, passing `fit=True` (with
+`tex_px`) on `plat()`, or ignoring intentionally seamless decks via
+`--ignore panel-tile-fraction`.
 
 Sky overlap uses source polygons when available, so a decal that caused qbsp
 to hide the underlying sky face can still be found. `--sky-gap 8` controls the
