@@ -21,6 +21,7 @@ NAME = 'mymap_b1'                 # every build gets a new name in QW; SP episod
 WAD = None                        # optional WAD override (e.g. '../episode.wad'); default f'{NAME}.wad'
 TITLE = 'My Map (beta 1)'         # worldspawn message
 MODE = 'arena'                    # 'arena' (DM/CA/CTF/duel) | 'race' (directed start->finish course) | 'sp' (single-player)
+REF = 'auto'                      # vprofile --targets reference pool: 'auto' (by travel_median) | 'duel' | 'large'
 WORLDTYPE = 2                     # worldspawn worldtype: 0 medieval | 1 runic | 2 base (controls key models/sounds)
 RACE_ROUTE_FORMAT = 'bsp'         # 'bsp' (in-BSP entities only) | 'route' (<NAME>.route only, preserves start pitch)
                                   # | 'both' (emit both; never install both on the same KTX server)

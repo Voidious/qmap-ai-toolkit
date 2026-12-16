@@ -1,14 +1,15 @@
 """Verticality profile of a compiled Quake map (BSP29 / BSP2 / BSP2rmq or Quake 2 BSP38),
 from its collision geometry alone, so any map can be measured the same way - ours and the classics.
 
-    python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large] [--check] [--min-passage 64]
+    python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large|auto] [--check] [--min-passage 64]
                         [--mode arena|race|sp] [--race-max-gap 256] [--route-file map.route]
                         [--gravity 800] [--map-json map.json]
                         [--rj] [--rj-max-z 240] [--rj-max-horiz 192] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0]
                         [--json out.json] [--png out.png | --png-dir figs/]
 
---targets prints each measure against the reference range of classic QW maps (--ref duel, the default,
-uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics);
+--targets prints each measure against the reference range of classic QW maps (--ref duel, the CLI default,
+uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics; --ref auto
+picks duel for travel_median <= 1160 or large for > 1160);
 --check reports cut-off spawns, one-way traps, narrow passages (where the player fits with less than
 --min-passage effective width, default 64 = 32 spare on axial walls), blind pockets (floor with one way
 in/out, no item/spawn, and depth > opening width), solid-trapped/wall-clipping items (hull-1
@@ -10459,27 +10460,43 @@ SIZE_BANDS = [   # (travel median up to, label)
 ]
 
 
+AUTO_REF_LARGE_TRAVEL = SIZE_BANDS[1][0]   # travel_median > 1160 -> 'large', <= 1160 -> 'duel'
+
+
 def size_line(res):
     label = next(l for t, l in SIZE_BANDS if res['travel_median'] <= t)
     return (f"   size: travel median {res['travel_median']}, 90% {res['travel_p90']} units "
             f"(floor {res['floor_area_k']}k sq units) -> {label}")
 
 
+def resolve_ref(res, ref='duel'):
+    """Resolve reference pool ('duel', 'large', or 'auto') for a profile result dict.
+    With ref='auto', selects 'large' when travel_median exceeds the compact duel/FFA
+    SIZE_BANDS threshold (1160u), else 'duel'."""
+    if ref == 'auto':
+        tm = res.get('travel_median')
+        return 'large' if (tm is not None and tm > AUTO_REF_LARGE_TRAVEL) else 'duel'
+    if ref in ('duel', 'large'):
+        return ref
+    raise ValueError(f"unknown --ref {ref!r} (expected 'duel', 'large', or 'auto')")
+
+
 def targets(res, ref='duel'):
     """Print each measure against the reference range: ok / LOW / HIGH.
     ref='duel' compares against the five compact QW classics; ref='large' compares against
-    the ten larger custom and 4v4 TDM classics. On Quake 2 BSP38, reports that Q2 reference
-    targets are not available until 5.0.0."""
-    if ref == 'large':
+    the ten larger custom and 4v4 TDM classics; ref='auto' selects 'duel' or 'large' from
+    travel_median (<= 1160 -> 'duel', > 1160 -> 'large'). On Quake 2 BSP38, reports that Q2
+    reference targets are not available until 5.0.0."""
+    resolved = resolve_ref(res, ref)
+    if resolved == 'large':
         table, label = REFERENCE_LARGE, 'ten larger QW classics'
-    elif ref == 'duel':
-        table, label = REFERENCE, 'five compact QW classics'
     else:
-        raise ValueError(f"unknown --ref {ref!r} (expected 'duel' or 'large')")
+        table, label = REFERENCE, 'five compact QW classics'
     if res.get('game') == 'q2':
         print(f"verticality profile of {res['map']}: Quake 2 --targets benchmark is not available yet (planned for 5.0.0).")
         return
-    print(f"verticality profile of {res['map']} (reference range from {label}):")
+    suffix = f', auto-selected --ref {resolved}' if ref == 'auto' else ''
+    print(f"verticality profile of {res['map']} (reference range from {label}{suffix}):")
     print(size_line(res))
     for k, (lo, hi, way, desc) in table.items():
         v = res[k]
@@ -10739,8 +10756,8 @@ def main(argv=None):
     ap.add_argument('maps', nargs='+', help='Compiled BSP map file(s) (BSP29/BSP2/BSP2rmq or Q2 BSP38)')
     ap.add_argument('--check', action='store_true', help='Run player-hull connectivity, trap, passage, and item checks')
     ap.add_argument('--targets', action='store_true', help='Compare verticality metrics against classic QW reference ranges')
-    ap.add_argument('--ref', choices=('duel', 'large'), default='duel',
-                    help='Reference pool for --targets (default: duel)')
+    ap.add_argument('--ref', choices=('duel', 'large', 'auto'), default='duel',
+                    help='Reference pool for --targets: duel (default), large, or auto (select from travel_median)')
     ap.add_argument('--min-passage', type=float, default=DEFAULT_MIN_PASSAGE,
                     help=f'Minimum effective passage width in units (default: {DEFAULT_MIN_PASSAGE})')
     ap.add_argument('--mode', choices=('arena', 'race', 'sp'), default='arena',

@@ -613,7 +613,8 @@ class TestVprofilePassageWidth(unittest.TestCase):
         self.assertEqual(pks, [], pks)
 
     def test_targets_supports_duel_and_large_reference_pools(self):
-        sample = json.loads((REPO_ROOT / 'gallery' / 'profiles' / 'large_refs.json').read_text(encoding='utf-8'))[0]
+        large_rows = json.loads((REPO_ROOT / 'gallery' / 'profiles' / 'large_refs.json').read_text(encoding='utf-8'))
+        sample = large_rows[0]
         import io
         import contextlib
         buf_duel = io.StringIO()
@@ -625,6 +626,33 @@ class TestVprofilePassageWidth(unittest.TestCase):
             vprofile.targets(sample, ref='large')
         self.assertIn('ten larger QW classics', buf_large.getvalue())
         self.assertNotIn('LOW', buf_large.getvalue())
+
+        # --ref auto selects 'duel' up to AUTO_REF_LARGE_TRAVEL (1160u) and 'large' above it
+        self.assertEqual(vprofile.resolve_ref({'travel_median': 900}, 'auto'), 'duel')
+        self.assertEqual(vprofile.resolve_ref({'travel_median': vprofile.AUTO_REF_LARGE_TRAVEL}, 'auto'), 'duel')
+        self.assertEqual(vprofile.resolve_ref({'travel_median': vprofile.AUTO_REF_LARGE_TRAVEL + 1}, 'auto'), 'large')
+        self.assertEqual(vprofile.resolve_ref({'travel_median': 2200}, 'duel'), 'duel')
+        self.assertEqual(vprofile.resolve_ref({'travel_median': 800}, 'large'), 'large')
+
+        large_dm = next(r for r in large_rows if r['map'] == 'dm3')
+        buf_auto_large = io.StringIO()
+        with contextlib.redirect_stdout(buf_auto_large):
+            vprofile.targets(large_dm, ref='auto')
+        self.assertIn('ten larger QW classics, auto-selected --ref large', buf_auto_large.getvalue())
+        self.assertNotIn('LOW', buf_auto_large.getvalue())
+
+        compact = dict(sample, travel_median=918)
+        buf_auto_duel = io.StringIO()
+        with contextlib.redirect_stdout(buf_auto_duel):
+            vprofile.targets(compact, ref='auto')
+        self.assertIn('five compact QW classics, auto-selected --ref duel', buf_auto_duel.getvalue())
+
+        # Q2 BSP38 still prints the pending 5.0.0 notice under ref='auto'
+        buf_q2 = io.StringIO()
+        with contextlib.redirect_stdout(buf_q2):
+            vprofile.targets({'map': 'q2_auto', 'game': 'q2', 'travel_median': 1800}, ref='auto')
+        self.assertIn('planned for 5.0.0', buf_q2.getvalue())
+
         with self.assertRaises(ValueError):
             vprofile.targets(sample, ref='unknown')
 
@@ -3363,6 +3391,30 @@ class TestProfileCliPngFlags(unittest.TestCase):
             dir_png = out_dir / 'mini_room.png'
             self.assertTrue(dir_png.is_file())
             self.assertEqual(dir_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+
+    def test_vprofile_cli_ref_defaults_to_duel_and_supports_auto(self):
+        import io
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as td:
+            bsp_p = pathlib.Path(td) / 'small_cli.bsp'
+            _write_boxes_room_bsp(
+                bsp_p,
+                bounds=(0.0, 0.0, 0.0, 256.0, 256.0, 192.0),
+                spawns=[(128, 128, 24)],
+            )
+            buf_def = io.StringIO()
+            with redirect_stdout(buf_def):
+                rc_def = vprofile.main([str(bsp_p), '--targets'])
+            self.assertEqual(rc_def, 0)
+            self.assertIn('five compact QW classics)', buf_def.getvalue())
+            self.assertNotIn('auto-selected', buf_def.getvalue())
+
+            buf_auto = io.StringIO()
+            with redirect_stdout(buf_auto):
+                rc_auto = vprofile.main([str(bsp_p), '--targets', '--ref', 'auto'])
+            self.assertEqual(rc_auto, 0)
+            self.assertIn('five compact QW classics, auto-selected --ref duel)', buf_auto.getvalue())
 
 
 if __name__ == '__main__':

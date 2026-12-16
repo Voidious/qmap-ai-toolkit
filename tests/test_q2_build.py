@@ -249,7 +249,7 @@ class TestBuildShPlumbing(unittest.TestCase):
 
     def _run_build(self, work_dir, args, env_overrides):
         env = os.environ.copy()
-        for k in ('GAME', 'ERICW', 'ERICW_Q2', 'QMAP_CORE', 'MAP', 'BUILD_MAP', 'Q2_PATH', 'Q2_MINLIGHT', 'VPROFILE', 'TEXCHECK'):
+        for k in ('GAME', 'ERICW', 'ERICW_Q2', 'QMAP_CORE', 'MAP', 'BUILD_MAP', 'Q2_PATH', 'Q2_MINLIGHT', 'VPROFILE', 'VPROFILE_REF', 'REF', 'TEXCHECK'):
             env.pop(k, None)
         # Ensure `python3` resolves to the current interpreter even under Windows Git Bash
         shim_dir = work_dir / '_bin'
@@ -331,7 +331,7 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertGreater(minlight, 0.0)
             self.assertLessEqual(minlight, 1.0)
 
-            self.assertEqual(vp_call, ['qmap', 'vprofile.py', 'smoke.bsp', '--check', '--targets'])
+            self.assertEqual(vp_call, ['qmap', 'vprofile.py', 'smoke.bsp', '--check', '--targets', '--ref', 'auto'])
             self.assertIn('SKIP: check.py', res.stdout)
             self.assertNotIn('SKIP: vprofile.py', res.stdout)
             self.assertIn('SKIP: texcheck.py', res.stdout)
@@ -417,7 +417,7 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertEqual(vis_call[:2], ['q2tools', 'vis'])
             self.assertEqual(light_call[:2], ['q2tools', 'light'])
             self.assertEqual(check_call, ['qmap', 'check.py', 'demo_b1.json', '--game', 'q2'])
-            self.assertEqual(vp_call, ['qmap', 'vprofile.py', 'demo_b1.bsp', '--check', '--targets'])
+            self.assertEqual(vp_call, ['qmap', 'vprofile.py', 'demo_b1.bsp', '--check', '--targets', '--ref', 'auto'])
             self.assertNotIn('SKIP: vprofile.py', res.stdout)
 
     def test_q2_path_defaults_to_dot_when_textures_beside_map(self):
@@ -513,7 +513,7 @@ class TestBuildShPlumbing(unittest.TestCase):
             calls_ok = self._read_calls(log_file)
             self.assertEqual(len(calls_ok), 4)
             self.assertEqual(calls_ok[0][-1], 'smoke.map')
-            self.assertEqual(calls_ok[3], ['qmap', 'vprofile.py', 'smoke.bsp', '--check', '--targets'])
+            self.assertEqual(calls_ok[3], ['qmap', 'vprofile.py', 'smoke.bsp', '--check', '--targets', '--ref', 'auto'])
 
     def test_q1_default_unchanged_and_ignores_ericw_q2(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -548,7 +548,85 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertEqual(light_call[:2], ['q1tools', 'light'])
             self.assertEqual(light_call[light_call.index('-minlight') + 1], '5')
             self.assertEqual(check_call[:2], ['qmap', 'check.py'])
-            self.assertEqual(vp_call[:2], ['qmap', 'vprofile.py'])
+            self.assertEqual(vp_call, ['qmap', 'vprofile.py', 'demo_b1.bsp', '--check', '--targets', '--ref', 'auto'])
+
+    def test_vprofile_ref_defaults_to_auto_honors_core_ref_and_env_override(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, tools_q1, _tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
+            tpl = root / 'template'
+            for part in ('_layout.py', '_itemh.py', '_items.py'):
+                (tpl / part).write_text('', encoding='utf-8')
+            (tpl / '_out.py').write_text(
+                'import pathlib\n'
+                'pathlib.Path(NAME + ".map").write_text("{\\n}\\n", encoding="utf-8")\n'
+                'pathlib.Path(NAME + ".json").write_text("{}", encoding="utf-8")\n',
+                encoding='utf-8',
+            )
+
+            # 1. _core.py REF = 'large' is forwarded and unrelated REF env var is ignored
+            (tpl / '_core.py').write_text("NAME = 'demo_b1'\nREF = 'large'\n", encoding='utf-8')
+            res_core = self._run_build(
+                root,
+                [],
+                {
+                    'ERICW': tools_q1.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'REF': 'refs/heads/main',
+                },
+            )
+            self.assertEqual(res_core.returncode, 0, msg=f'stdout={res_core.stdout!r}\nstderr={res_core.stderr!r}')
+            self.assertEqual(
+                self._read_calls(log_file)[-1],
+                ['qmap', 'vprofile.py', 'demo_b1.bsp', '--check', '--targets', '--ref', 'large'],
+            )
+            log_file.unlink()
+
+            # 2. VPROFILE_REF env var overrides _core.py REF
+            res_env = self._run_build(
+                root,
+                [],
+                {
+                    'ERICW': tools_q1.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'VPROFILE_REF': 'duel',
+                },
+            )
+            self.assertEqual(res_env.returncode, 0, msg=f'stdout={res_env.stdout!r}\nstderr={res_env.stderr!r}')
+            self.assertEqual(
+                self._read_calls(log_file)[-1],
+                ['qmap', 'vprofile.py', 'demo_b1.bsp', '--check', '--targets', '--ref', 'duel'],
+            )
+            log_file.unlink()
+
+            # 3. Double-quoted REF in _core.py also works
+            (tpl / '_core.py').write_text('NAME = \'demo_b1\'\nREF = "duel"\n', encoding='utf-8')
+            res_dq = self._run_build(
+                root,
+                [],
+                {
+                    'ERICW': tools_q1.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                },
+            )
+            self.assertEqual(res_dq.returncode, 0, msg=f'stdout={res_dq.stdout!r}\nstderr={res_dq.stderr!r}')
+            self.assertEqual(
+                self._read_calls(log_file)[-1],
+                ['qmap', 'vprofile.py', 'demo_b1.bsp', '--check', '--targets', '--ref', 'duel'],
+            )
+            log_file.unlink()
+
+            # 4. Invalid VPROFILE_REF fails fast with a clear stderr message
+            res_bad = self._run_build(
+                root,
+                [],
+                {
+                    'ERICW': tools_q1.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'VPROFILE_REF': 'bogus',
+                },
+            )
+            self.assertNotEqual(res_bad.returncode, 0)
+            self.assertIn("Unsupported VPROFILE_REF='bogus'", res_bad.stderr)
 
     def test_q2_relative_q2_path_preserves_custom_wal_json_light_value(self):
         with tempfile.TemporaryDirectory() as tmp:

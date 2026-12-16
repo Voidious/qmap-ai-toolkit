@@ -466,11 +466,14 @@ them. What counts is how often a route climbs or drops and what you see above an
 how many storeys there are. Its light wells (holes in the slab you can look through, drop down and
 hook back up) were the feature the group singled out.
 
-**Targets.** `build.sh` runs `vprofile.py --check --targets` (`VPROFILE=0` skips it) using the
-default `--ref duel` table — so its `LOW` / `HIGH` labels mean little on 8–12p CA, 4v4 TDM, or CTF
-maps (run `vprofile.py map.bsp --targets --ref large` to compare larger maps against the ten larger
-classics instead). Treat both reference tables as **diagnostics and comparisons, not release gates,
-proof of gameplay quality, or a 9/9 checklist** — report where a map sits, and never add token
+**Targets.** `build.sh` runs `vprofile.py --check --targets --ref "$VPROFILE_REF"` (`VPROFILE=0`
+skips it), defaulting `VPROFILE_REF` to `REF` in `_core.py` or `auto` — which picks `--ref duel`
+for compact maps (`travel_median <= 1160`) and `--ref large` for larger CA, 4v4 TDM, and CTF maps
+(`travel_median > 1160`). You can pin a pool per map via `REF = 'duel' | 'large' | 'auto'` in
+`_core.py`, override it on the command line via `VPROFILE_REF=large bash build.sh`, or invoke
+`vprofile.py map.bsp --targets --ref duel|large|auto` directly (direct CLI invocations still
+default to `--ref duel`). Treat both reference tables as **diagnostics and comparisons, not release
+gates, proof of gameplay quality, or a 9/9 checklist** — report where a map sits, and never add token
 teleporters or move good items solely to push a metric across a threshold. In particular, Clan Arena
 plays without item incentives, so item-route height cannot validate CA circulation on its own.
 

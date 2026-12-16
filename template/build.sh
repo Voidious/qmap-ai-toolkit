@@ -28,6 +28,7 @@ fi
 QMAP=${QMAP_CORE:-$(cd "$SCRIPT_DIR/../qmap" && pwd)}
 MAP_ARG=${1:-${BUILD_MAP:-}}
 MODE_FILE=""
+REF_FILE=""
 
 if [ -n "$MAP_ARG" ]; then
     if [ -f "$MAP_ARG" ]; then
@@ -46,10 +47,16 @@ else
     MAP_DIR="$SCRIPT_DIR"
     N=$(sed -n "s/^NAME = '\([^']*\)'.*/\1/p" _core.py)
     MODE_FILE=$(sed -n "s/^MODE = '\([^']*\)'.*/\1/p" _core.py)
+    REF_FILE=$(sed -n "s/^REF = '\([^']*\)'.*/\1/p; s/^REF = \"\([^\"]*\)\".*/\1/p" _core.py | head -n 1)
     cat _core.py _layout.py _itemh.py _items.py _out.py > gen_map.py
     GAME="$GAME" python3 gen_map.py .
 fi
 MODE=${MODE:-${MODE_FILE:-arena}}
+VPROFILE_REF=${VPROFILE_REF:-${REF_FILE:-auto}}
+case "$VPROFILE_REF" in
+    auto|duel|large) ;;
+    *) echo "Unsupported VPROFILE_REF='$VPROFILE_REF' (expected auto, duel, or large)" >&2; exit 1 ;;
+esac
 
 rm -f "$N.pts"
 if [ "$GAME" = "q2" ]; then
@@ -75,7 +82,7 @@ if [ "$GAME" = "q2" ]; then
     else
         echo "SKIP: check.py (no $N.json alongside explicit .map)"
     fi
-    [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets
+    [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets --ref "$VPROFILE_REF"
     if [ "${TEXCHECK:-0}" = "1" ]; then
         echo "SKIP: texcheck.py does not support GAME=q2 yet"
     fi
@@ -107,9 +114,10 @@ else
         else
             echo "SKIP: check.py (no $N.json alongside explicit .map)"
         fi
-        # v3: player-hull check (connectivity and traps on the real collision) + how vertical is it, each
-        # measure against the range of five classic QW maps (VPROFILE=0 skips both)
-        [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets
+        # v3: player-hull check (connectivity and traps on the real collision) + how vertical is it,
+        # auto-selecting the duel or large classic QW reference pool from travel_median (override via
+        # VPROFILE_REF=duel|large|auto or REF in _core.py; VPROFILE=0 skips both)
+        [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets --ref "$VPROFILE_REF"
     fi
     if [ "${TEXCHECK:-0}" = "1" ]; then
         python3 "$QMAP/texcheck.py" "$N.map" --bsp "$N.bsp" --report "$N.texcheck.json"
