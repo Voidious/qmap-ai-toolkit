@@ -1257,12 +1257,13 @@ balance**.
     at least `z_high+64`. Footprint must be >=64 in each direction. The stock implicit 8u
     platform lip is not a configurable `lip` key and is bypassed by this explicit height.
     Pass `side_tex=` for separate vertical lip trim (so bordered deck art doesn't wrap onto the
-    16u edges), and `fit=True` (with `tex_px`, int or `(w, h)`) to Valve-220 scale a bordered deck
-    cleanly onto non-multiple footprints (e.g. `128×96`). `texcheck.py` flags sliced `func_plat`
-    decks (and opt-in `--panel-texture` inlays) under `panel-tile-fraction`.
+    16u edges), and `fit=True` (with `tex_px`, int or WAD `(width, height)` — note this is
+    width-first, unlike `texgen`'s `(H, W)` array order; confirm the fit with `texcheck.py`) to
+    Valve-220 stretch one tile across non-multiple footprints (e.g. `128×96`). `texcheck.py` flags
+    sliced `func_plat` decks (and opt-in `--panel-texture` inlays) under `panel-tile-fraction`.
   - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, side_tex=None, fit=False, tex_px=64)`
     emits a **`func_door`**, touch-open by default (`side_tex=` textures narrow edges/top/bottom;
-    `fit=True` scales `tex` across broad faces). Angles are cardinal yaw, `-1` up or `-2`
+    `fit=True` stretches one `tex` tile across broad faces using WAD `(width, height)` `tex_px`). Angles are cardinal yaw, `-1` up or `-2`
     down. Carve only its closed opening: the door may slide into a solid wall/lintel without
     an empty storage pocket. Keep its swept bounds inside the map envelope. `wait=-1`
     stays open; zero wait/lip are rejected because stock QW replaces zeros with defaults.
