@@ -588,9 +588,10 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
       - `center=True` (uses `tex_px`) or `center=128`/`(w, h)`: centers a single tile at 1:1 scale
         so `(w/2, h/2)` lands on the face midpoint.
       - `world_u=True`: keeps horizontal U world-aligned (`xo=0`) and vertical V anchored to
-        `world_v` (defaults to `lower[2] + 32`; `write_map()` passes
-        `wall_anchor(th) % WALL_PERIOD` so disguised wall doors match surrounding world masonry
-        in both U and V), with `(0, 0)` on horizontal faces."""
+        `world_v` (a numeric offset or `callable(normal) -> offset`; defaults to `lower[2] + 32`
+        when `None`; `write_map()` passes a per-face lookup of `wall_anchor(th) % WALL_PERIOD`
+        from the air outside each vertical face so disguised wall doors match surrounding world
+        masonry in both U and V), with `(0, 0)` on horizontal faces."""
     def point(across, normal, height):
         return (across, normal, height) if axis == 'x' else (normal, across, height)
 
@@ -660,7 +661,11 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
                 offsets = (cw / 2.0 - (lower[0] + upper[0]) / 2.0 + 0.0,
                            ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0)
         elif world_u:
-            offsets = (0, 0) if is_z else (0, (lower[2] + 32) if world_v is None else world_v)
+            if is_z:
+                offsets = (0, 0)
+            else:
+                v_off = world_v(normal) if callable(world_v) else world_v
+                offsets = (0, (lower[2] + 32) if v_off is None else v_off)
         elif is_z:
             offsets = (-lower[0], upper[1])
         elif is_x:
@@ -2099,12 +2104,35 @@ def write_map(path):
         if world_u:
             if mover_zmap is None:
                 mover_zmap = resolve_themes()
-            mx, my = (bounds[0] + bounds[2]) / 2.0, (bounds[1] + bounds[3]) / 2.0
+            x0, y0, x1, y1 = bounds
+            z0, z1 = mover['z0'], mover['z1']
+            mx, my, mz = (x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0
             pi = min(max(int((mx - XMIN) // C), 0), NX - 1)
             pj = min(max(int((my - YMIN) // C), 0), NY - 1)
-            th_m = room_theme(pi, pj, (mover['z0'] + mover['z1']) / 2.0, mover_zmap)
-            per_m = WALL_PERIOD.get(zone(th_m), 128)
-            world_v = (wall_anchor(th_m) if th_m in ZONE_FLOOR else mover['z0'] + 32) % per_m
+            th_fallback = room_theme(pi, pj, mz, mover_zmap)
+
+            def _theme_v(th):
+                per = WALL_PERIOD.get(zone(th), 128)
+                return (wall_anchor(th) if th in ZONE_FLOOR else z0 + 32) % per
+
+            def _face_world_v(normal):
+                nx, ny = normal[0], normal[1]
+                if abs(nx) >= abs(ny):
+                    sx, sy = (x1 + 1.0 if nx > 0 else x0 - 1.0), my
+                else:
+                    sx, sy = mx, (y1 + 1.0 if ny > 0 else y0 - 1.0)
+                p, q = int((sx - XMIN) // C), int((sy - YMIN) // C)
+                th = None
+                if 0 <= p < NX and 0 <= q < NY:
+                    spans = [(min(c, z1) - max(f, z0), f)
+                             for f, c in _air([(a, b, m) for a, b, m in cols[p][q] if m != 'ceil_slope'])
+                             if f < z1 and c > z0]
+                    if spans:
+                        _, f = max(spans)
+                        th = room_theme(p, q, f, mover_zmap)
+                return _theme_v(th if th is not None else th_fallback)
+
+            world_v = _face_world_v
         parts.append(ent(dict(classname=cls, **mkeys),
                          profile_brush(profile, 'x', bounds[1], bounds[3], mover['tex'],
                                        side_tex=side_tex,

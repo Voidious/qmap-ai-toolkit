@@ -1425,6 +1425,57 @@ spawn(0, 0, {zone_floor}, 0, 's1', sym=False)
                                 self.assertAlmostEqual(float(f.shifts[0]), 0.0, places=3)
                                 self.assertAlmostEqual(float(f.shifts[1]) % wall_period,
                                                        float(wall_face.shifts[1]) % wall_period, places=3)
+        # Per-face world_v: when a secret_door sits in a doorway carved with the hidden room's theme
+        # (different ZONE_FLOOR or WALL_PERIOD), each exposed vertical face anchors to the air it
+        # looks into (matching the room's world walls), not the doorway's own theme.
+        for case, hall_z, vault_z, door_th, hall_per, exp_hall_yo, exp_back_yo in (
+            ('stepped_vault_doorway', 0, -32, 'vault', 128, 32, 0),
+            ('hall_wall_period_80', 128, 128, 'vault', 80, 0, 32),
+            ('hall_themed_doorway', 0, -32, 'hall', 128, 32, 32),
+        ):
+            door_layout = f"""
+carve((-256, -128, 0, 128), {hall_z}, {hall_z + 256}, 'hall', sym=False)
+carve((32, -128, 256, 128), {vault_z}, {vault_z + 160}, 'vault', sym=False)
+carve((0, -64, 32, 64), {vault_z}, {hall_z + 128}, {door_th!r}, door=True, sym=False)
+secret_door((0, -64, 16, 64), {hall_z}, {hall_z + 128}, angle=90, tex='bk_z0_wall', sym=False)
+carve((-192, 160, -64, 288), {vault_z}, {vault_z + 160}, 'vault', sym=False)
+carve((-160, 128, -96, 160), {vault_z}, {hall_z + 128}, {door_th!r}, door=True, sym=False)
+secret_door((-160, 128, -96, 144), {hall_z}, {hall_z + 128}, angle=0, tex='bk_z0_wall', sym=False)
+spawn(-128, 0, {hall_z}, 0, 's1', sym=False)
+"""
+            with self.subTest(world_v_doorway=case):
+                ns_dv = _load_template('none', layout_src=door_layout, items_src='', bounds='auto')
+                hall_tex = ns_dv['textures']('wall', 'hall', 'wall')[2]
+                if hall_per != 128:
+                    ns_dv['WALL_PERIOD'][ns_dv['zone']('hall')] = hall_per
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns_dv, td, f'mover_doorway_{case}')
+                    all_faces, dv_brushes, _ = texcheck.map_data(mp)
+                hall_wall = next(
+                    f for f in all_faces
+                    if dv_brushes[f.owner]['classname'] == 'worldspawn'
+                    and f.normal[0] < -0.9 and f.texture == hall_tex
+                    and float(f.vertices[:, 2].max()) - float(f.vertices[:, 2].min()) >= 64
+                )
+                self.assertAlmostEqual(float(hall_wall.shifts[1]) % hall_per, float(exp_hall_yo), places=3)
+                sec_brushes = [b for b in dv_brushes if b['classname'] == 'func_door_secret']
+                self.assertEqual(len(sec_brushes), 2)
+                # East doorway door (normal -X faces hall, +X faces doorway interior)
+                x_door = next(b for b in sec_brushes if b['lower'][0] == 0)
+                f_hall_x = next(f for f in x_door['faces'] if f.normal[0] < -0.9)
+                f_back_x = next(f for f in x_door['faces'] if f.normal[0] > 0.9)
+                self.assertAlmostEqual(float(f_hall_x.shifts[0]), 0.0, places=3)
+                self.assertAlmostEqual(float(f_hall_x.shifts[1]) % hall_per,
+                                       float(hall_wall.shifts[1]) % hall_per, places=3)
+                self.assertAlmostEqual(float(f_back_x.shifts[1]) % 128, float(exp_back_yo), places=3)
+                # North doorway door (normal -Y faces hall, +Y faces doorway interior)
+                y_door = next(b for b in sec_brushes if b['lower'][1] == 128)
+                f_hall_y = next(f for f in y_door['faces'] if f.normal[1] < -0.9)
+                f_back_y = next(f for f in y_door['faces'] if f.normal[1] > 0.9)
+                self.assertAlmostEqual(float(f_hall_y.shifts[0]), 0.0, places=3)
+                self.assertAlmostEqual(float(f_hall_y.shifts[1]) % hall_per,
+                                       float(hall_wall.shifts[1]) % hall_per, places=3)
+                self.assertAlmostEqual(float(f_back_y.shifts[1]) % 128, float(exp_back_yo), places=3)
         # Validation guards: conflicting fit/center/world_u and invalid sizes / face_normal
         ns_val = _load_template('none', layout_src='', items_src='', bounds='auto')
         raw_pb = ns_val['profile_brush']([(0, 16), (64, 16), (64, 128), (0, 128)], 'x', 0, 16, 'bk_base',
