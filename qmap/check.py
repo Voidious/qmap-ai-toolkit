@@ -5712,9 +5712,37 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     continue
                 final_key_groups[gkey].add(gid)
 
+            floor_doors = (
+                {op_[0] for ow_ in door_node_owners.values() for op_ in ow_}
+                | set(door_lift_edges.keys())
+            )
+            init_floor_doors = (
+                {op_[0] for ow_ in door_node_owners.values() for op_ in ow_ if op_[1] == 'init'}
+                | set(door_lift_edges.keys())
+            )
+            sim_monotone = (
+                not barred_phases
+                and not cut_floors
+                and not cut_jumps
+                and not any(
+                    dr_[0] in floor_doors and dr_[6] and dr_[6] in killed_targets
+                    for dr_ in a_doors
+                )
+                and not any(
+                    dr_[0] in door_stay_open and dr_[0] in init_floor_doors
+                    and (dr_[0], 'init') not in active_door_phases
+                    for dr_ in a_doors
+                )
+                and not any(
+                    dr_[0] not in open_doors and group_key_req[door_gid_by_midx[dr_[0]]] is not None
+                    for dr_ in a_doors
+                )
+            )
+
             return dict(
                 reach=reach_cur, neigh=neigh_cur,
                 sim_start=sim_start, eff_drops=eff_drops,
+                sim_monotone=sim_monotone,
                 tele_drop_edges=tele_drop_edges, a_teles=a_teles,
                 a_uncond_teles=a_uncond_teles, a_gated_teles=a_gated_teles,
                 active_door_nodes=active_door_nodes, active_lift_adj=active_lift_adj,
@@ -7810,6 +7838,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             # reachable without unlocking it. Opt out via --allow-lock-bypass or per-door allow_bypass=True.
             if not allow_lock_bypass and sp_start_node is not None and sim['reach']:
                 sealed_sim_cache = {}
+                upper_reach_cache = {}
 
                 def _get_sealed_sim(seal_mids_k):
                     if seal_mids_k not in sealed_sim_cache:
@@ -7821,13 +7850,33 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             )
                     return sealed_sim_cache[seal_mids_k]
 
-                def _door_portal_sides(gid_, members_, bboxes_):
-                    gx0 = min(float(m_[2][0]) for m_ in members_)
-                    gy0 = min(float(m_[2][1]) for m_ in members_)
-                    gz0 = min(float(m_[3]) for m_ in members_)
-                    gx1 = max(float(m_[2][2]) for m_ in members_)
-                    gy1 = max(float(m_[2][3]) for m_ in members_)
-                    gz1 = max(float(m_[4]) for m_ in members_)
+                def _get_upper_reach(seal_mids_k):
+                    """Fast monotone upper bound on reachability with seal_mids_k closed."""
+                    if seal_mids_k not in upper_reach_cache:
+                        seal_gids_ = {sim['door_gid_by_midx'][m_id] for m_id in seal_mids_k}
+                        seal_boxes_ = [
+                            b_ for sg_ in seal_gids_
+                            for b_ in (sim['group_block_boxes'].get(sg_) or ())
+                        ]
+                        neigh_u_ = _sp_neigh_fn(
+                            list(sim['closed_boxes']) + seal_boxes_,
+                            sim['fired_targets'], sim['a_plats'],
+                            sim['active_door_nodes'], sim['active_lift_adj'],
+                            active_uncond_teles=sim['a_uncond_teles'],
+                            active_gated_teles=sim['a_gated_teles'],
+                            hurt_boxes=sim['active_hurt_boxes'],
+                            blocked_tele_pairs=sim['blocked_tele_pairs'],
+                        )
+                        r_u_ = (
+                            _bfs_multi([sim['sim_start']], neigh_u_, step=sp_step, valid_nodes=all_sp_nodes)
+                            if (sim['sim_start'] is not None and not neigh_u_.node_blocked(sim['sim_start']))
+                            else {}
+                        )
+                        upper_reach_cache[seal_mids_k] = (r_u_, neigh_u_)
+                    return upper_reach_cache[seal_mids_k]
+
+                def _door_portal_sides(members_, bboxes_, gbounds_):
+                    gx0, gy0, gz0, gx1, gy1, gz1 = gbounds_
                     bset_ = set(bboxes_)
                     if all(m_[0] in sim['open_doors'] for m_ in members_):
                         probe_closed = sim['closed_boxes']
@@ -7964,7 +8013,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     bboxes = sim['group_block_boxes'].get(gid) or []
                     if not bboxes:
                         continue
-                    opp_pairs = _door_portal_sides(gid, members, bboxes)
+                    opp_pairs = _door_portal_sides(members, bboxes, (gx0, gy0, gz0, gx1, gy1, gz1))
                     if not opp_pairs:
                         continue
                     if gtn:
@@ -7974,6 +8023,76 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         )
                     else:
                         seal_mids = frozenset(m_[0] for m_ in members)
+                    # Monotone fast-path: when sim is monotone, sealing seal_mids on sim's final
+                    # movement graph gives an exact reachability superset of _simulate_sp(..., seal_doors).
+                    # If one BFS already proves neither both_sides nor exit_bypass can hold, skip the full sim.
+                    if sim.get('sim_monotone') and (seal_mids & sim['open_doors']):
+                        r_u, neigh_u = _get_upper_reach(seal_mids)
+                        both_u = any((neg_s & r_u.keys()) and (pos_s & r_u.keys()) for neg_s, pos_s in opp_pairs)
+                        if not both_u:
+                            ex_u = bool(r_u.keys() & sim['exit_reached'])
+                            if not ex_u and sim['a_exits'] and r_u:
+                                for _tidx, _trr, _tz0, _tz1, _tsf, tcells, _tlab in sim['a_exits']:
+                                    if tcells & r_u.keys():
+                                        ex_u = True
+                                        break
+                                    if _trigger_fall_nodes(
+                                        _trr, _tz0, _tz1, r_u, neigh_u,
+                                        closed_raw=sim['closed_raw'], plat_rides=sim['plat_rides'],
+                                        allow_open_pit=True, hurt_boxes=sim['active_hurt_boxes'],
+                                    ):
+                                        ex_u = True
+                                        break
+                            if not ex_u:
+                                continue
+                            has_other_same_k = bool(
+                                gkey is not None and (sim['open_key_groups'].get(gkey, set()) - {gid})
+                            )
+                            if not has_other_same_k:
+                                back_u = set()
+                                for neg_s, pos_s in opp_pairs:
+                                    in_neg_u = bool(neg_s & r_u.keys())
+                                    in_pos_u = bool(pos_s & r_u.keys())
+                                    if in_neg_u and not in_pos_u:
+                                        back_u.update(pos_s)
+                                    elif in_pos_u and not in_neg_u:
+                                        back_u.update(neg_s)
+                                back_u = [n_ for n_ in back_u if not neigh_u.node_blocked(n_)]
+                                if not back_u:
+                                    continue
+                                if len(seal_mids) == len(members):
+                                    neigh_bk_u = neigh_u
+                                else:
+                                    neigh_bk_u = _sp_neigh_fn(
+                                        list(sim['closed_boxes']) + list(bboxes),
+                                        sim['fired_targets'], sim['a_plats'],
+                                        sim['active_door_nodes'], sim['active_lift_adj'],
+                                        active_uncond_teles=sim['a_uncond_teles'],
+                                        active_gated_teles=sim['a_gated_teles'],
+                                        hurt_boxes=sim['active_hurt_boxes'],
+                                        blocked_tele_pairs=sim['blocked_tele_pairs'],
+                                    )
+                                r_bk_u = _bfs_multi(back_u, neigh_bk_u, step=sp_step, valid_nodes=all_sp_nodes)
+                                bk_ex_u = bool(r_bk_u.keys() & sim['exit_reached'])
+                                if not bk_ex_u:
+                                    closed_raw_bk_u = list(sim['closed_raw']) + [
+                                        ((float(m_[2][0]), float(m_[2][1]), float(m_[3])),
+                                         (float(m_[2][2]), float(m_[2][3]), float(m_[4])))
+                                        for m_ in members
+                                    ]
+                                    for _tidx, _trr, _tz0, _tz1, _tsf, tcells, _tlab in sim['a_exits']:
+                                        if tcells & r_bk_u.keys():
+                                            bk_ex_u = True
+                                            break
+                                        if _trigger_fall_nodes(
+                                            _trr, _tz0, _tz1, r_bk_u, neigh_bk_u,
+                                            closed_raw=closed_raw_bk_u, plat_rides=sim['plat_rides'],
+                                            allow_open_pit=True, hurt_boxes=sim['active_hurt_boxes'],
+                                        ):
+                                            bk_ex_u = True
+                                            break
+                                if not bk_ex_u:
+                                    continue
                     sim_s = _get_sealed_sim(seal_mids)
                     r_s = sim_s['reach']
                     if not r_s:
