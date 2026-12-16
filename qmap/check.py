@@ -3632,22 +3632,30 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         episode_gate_defs = []  # (idx, rect, z0, z1, ep_bits, tname, sf, label)
         boss_gate_defs = []     # (idx, rect, z0, z1, tname, sf, label)
 
-        def _plat_edge_clear_cells(mr_, z_plat_, cand_cells_):
-            """Filter plat boarding/disembarking cells to those with wall-free passage to/from the plat."""
+        def _plat_edge_origin(mr_, cx_, cy_):
+            """Return clamped interior plat point (px, py) nearest to exterior (cx, cy), or None if inside."""
             rx0_, ry0_, rx1_, ry1_ = float(mr_[0]), float(mr_[1]), float(mr_[2]), float(mr_[3])
+            if rx0_ <= cx_ <= rx1_ and ry0_ <= cy_ <= ry1_:
+                return None
             ix0_ = rx0_ + 1.0 if (rx1_ - rx0_) > 2.0 else 0.5 * (rx0_ + rx1_)
             ix1_ = rx1_ - 1.0 if (rx1_ - rx0_) > 2.0 else ix0_
             iy0_ = ry0_ + 1.0 if (ry1_ - ry0_) > 2.0 else 0.5 * (ry0_ + ry1_)
             iy1_ = ry1_ - 1.0 if (ry1_ - ry0_) > 2.0 else iy0_
+            px_ = ix0_ if cx_ < ix0_ else (ix1_ if cx_ > ix1_ else cx_)
+            py_ = iy0_ if cy_ < iy0_ else (iy1_ if cy_ > iy1_ else cy_)
+            return px_, py_
+
+        def _plat_edge_clear_cells(mr_, z_plat_, cand_cells_):
+            """Filter plat boarding/disembarking cells to those with wall-free passage to/from the plat."""
             kept_ = set()
             for n_ in cand_cells_:
                 cx_ = XMIN + n_[0] * C + C / 2.0
                 cy_ = YMIN + n_[1] * C + C / 2.0
-                if rx0_ <= cx_ <= rx1_ and ry0_ <= cy_ <= ry1_:
+                pt_ = _plat_edge_origin(mr_, cx_, cy_)
+                if pt_ is None:
                     kept_.add(n_)
                     continue
-                px_ = ix0_ if cx_ < ix0_ else (ix1_ if cx_ > ix1_ else cx_)
-                py_ = iy0_ if cy_ < iy0_ else (iy1_ if cy_ > iy1_ else cy_)
+                px_, py_ = pt_
                 z_hi_ = max(float(n_[2]), float(z_plat_))
                 dist_ = math.hypot(cx_ - px_, cy_ - py_)
                 steps_ = max(2, int(math.ceil(dist_ / 4.0)))
@@ -3833,11 +3841,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         continue
                 if psrc and pdst:
                     if closed_boxes and pidx in plat_ride_geo:
-                        (rx0, ry0, rx1, ry1), zl_, zt_ = plat_ride_geo[pidx]
-                        ix0_p = rx0 + 1.0 if (rx1 - rx0) > 2.0 else 0.5 * (rx0 + rx1)
-                        ix1_p = rx1 - 1.0 if (rx1 - rx0) > 2.0 else ix0_p
-                        iy0_p = ry0 + 1.0 if (ry1 - ry0) > 2.0 else 0.5 * (ry0 + ry1)
-                        iy1_p = ry1 - 1.0 if (ry1 - ry0) > 2.0 else iy0_p
+                        mr_p, zl_, zt_ = plat_ride_geo[pidx]
                         def _plat_step_blocked(n_, zp_):
                             cx_ = XMIN + n_[0] * C + C / 2.0
                             cy_ = YMIN + n_[1] * C + C / 2.0
@@ -3845,10 +3849,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             for bmin, bmax in closed_boxes:
                                 if bmin[0] < cx_ < bmax[0] and bmin[1] < cy_ < bmax[1] and bmin[2] < fz_ < bmax[2]:
                                     return True
-                            if rx0 <= cx_ <= rx1 and ry0 <= cy_ <= ry1:
+                            pt_ = _plat_edge_origin(mr_p, cx_, cy_)
+                            if pt_ is None:
                                 return False
-                            px_ = ix0_p if cx_ < ix0_p else (ix1_p if cx_ > ix1_p else cx_)
-                            py_ = iy0_p if cy_ < iy0_p else (iy1_p if cy_ > iy1_p else cy_)
+                            px_, py_ = pt_
                             z_hi_ = fz_ if fz_ >= zp_ else zp_
                             p0_ = (px_, py_, z_hi_)
                             p1_ = (cx_, cy_, z_hi_)
