@@ -7,7 +7,7 @@
 - item floor margins, reachability, overlaps, and hook-only perches
 - one-way traps: reachable floor with no walk/jump route back to spawns
 - blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width
-- floating structural solids: mat=None or pillar components with an exposed air bottom neither grounded nor bridged to a wall
+- floating structural solids: unsupported `mat=None`, pillar, or slab (`bridge`/`canopy`/`overhang`/`perch`, skipped in `--mode race`; opt out with `mat='float'`) components with an exposed air bottom neither grounded nor bridged to a wall
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair and axial ramp walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure and gate backing walls, and teleporter landings, exit runways and ledge-drop margins
@@ -143,7 +143,9 @@ TELE_RUNWAY_DIST = 96      # forward exit center travel (112u front edge) clear 
 TELE_RUNWAY_DROP = 48      # floor drop depth flagged along the forward exit runway
 TELE_NEAR_DROP = 64        # drop depth flagged when unblocked within TELE_NEAR_MARGIN of exit bbox
 TELE_NEAR_MARGIN = 48      # minimum clearance from exit 32x32 bbox to an unblocked >=64u drop
-STRUCTURAL_MATS = frozenset({None, 'pillar', 'pbase', 'pcap'})
+BASE_STRUCTURAL_MATS = frozenset({None, 'pillar', 'pbase', 'pcap'})
+SLAB_STRUCTURAL_MATS = frozenset({'bridge', 'canopy', 'overhang', 'perch'})
+STRUCTURAL_MATS = BASE_STRUCTURAL_MATS | SLAB_STRUCTURAL_MATS
 NON_SUPPORT_MATS = frozenset({'sky', 'lamp'})   # non-load-bearing grid markers (open sky / ceiling lamp boxes)
 MIN_CEIL_HANG_DEPTH = 64                        # shallow (<64u) mat=None drops flush to a solid ceiling are decorative coffers
 
@@ -809,21 +811,24 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512, jump_step=40, extra_
     return kept
 
 
-def check_floating_solids(d):
-    """Detect unintended floating structural solid components (`mat=None` or `pillar`/`pbase`/`pcap`).
+def check_floating_solids(d, mode='arena'):
+    """Detect unintended floating structural solid components.
 
     A structural solid component is flagged when it has an exposed air bottom face (`z0 > BOT`)
     and is neither grounded (resting on `BOT` or on a supported solid below) nor laterally bridged
-    to a wall/grounded structure. Only `None` and pillar parts (`pillar`/`pbase`/`pcap`) are
-    checked, so `bridge`, `perch`, `overhang`, and other non-structural mats are skipped;
-    non-load-bearing markers (`sky`, `lamp`) do not provide support. Also catches ceiling-merged
-    undercut piers (`[z0, TOP, None]` whose exposed bottom hangs in open air below the surrounding
-    ceiling with no lateral solid contact). Shallow (< 64u) `mat=None` drops attached flush to a
-    supported solid ceiling above are treated as decorative ceiling coffers rather than floating
-    piers.
+    to a wall/grounded structure. Checks `mat=None`, pillar parts (`pillar`/`pbase`/`pcap`), and
+    slab mats (`bridge`/`canopy`/`overhang`/`perch`) in arena/SP modes — anchored/wall-bridged
+    slabs already pass via Pass 1 support BFS, while completely unanchored mid-air blocks are
+    flagged. Pass `mode='race'` to exempt slab mats for intentional race void-islands, or author
+    intentional mid-air slabs with `mat='float'` to opt out explicitly. Non-load-bearing markers
+    (`sky`, `lamp`) do not provide support. Also catches ceiling-merged undercut piers
+    (`[z0, TOP, None]` whose exposed bottom hangs in open air below the surrounding ceiling with
+    no lateral solid contact). Shallow (< 64u) `mat=None` drops attached flush to a supported
+    solid ceiling above are treated as decorative ceiling coffers rather than floating piers.
     """
     C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
     cols = d['cols']
+    checked_mats = BASE_STRUCTURAL_MATS if mode == 'race' else STRUCTURAL_MATS
 
     # Pass 1: 3D gravity + lateral-bridge support BFS over all load-bearing solid intervals.
     # Support propagates upward from BOT (b1 == a2 in same column) and sideways across 4-neighbors
@@ -880,7 +885,7 @@ def check_floating_solids(d):
     findings = []
 
     unsup_struct = {idx for idx, (_i, _j, _a, _b, m) in enumerate(intervals)
-                    if not supported[idx] and m in STRUCTURAL_MATS}
+                    if not supported[idx] and m in checked_mats}
     seen = set()
     for start in sorted(unsup_struct):
         if start in seen:
@@ -939,7 +944,7 @@ def check_floating_solids(d):
     # exposed bottom hangs in open air with zero lateral solid contact in [z0, z0 + C).
     ceil_hang = {}
     for idx, (i, j, a, b, m) in enumerate(intervals):
-        if not supported[idx] or m not in STRUCTURAL_MATS or a <= BOT or b < TOP:
+        if not supported[idx] or m not in checked_mats or a <= BOT or b < TOP:
             continue
         if any(bb == a and bm not in NON_SUPPORT_MATS for _ba, bb, bm in cols[i][j]):
             continue
@@ -7882,7 +7887,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 f"(depth {pk['depth']} > opening {pk['width']}, {pk['cells']} cells)")
 
     # ---------------------------------------------------------------- floating structural solids
-    floating_solids = check_floating_solids(d)
+    floating_solids = check_floating_solids(d, mode=mode)
     if not floating_solids:
         out('floating structural solids: none')
     else:

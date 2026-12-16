@@ -2695,19 +2695,67 @@ class TestFloatingSolids(unittest.TestCase):
         self.assertEqual(len(fs3), 1, fs3)
         self.assertEqual((fs3[0]['x0'], fs3[0]['x1'], fs3[0]['z0'], fs3[0]['z1']), (-64, 64, 96, 224))
 
-    def test_bridged_lintels_and_explicit_suspended_mats_pass(self):
+    def test_bridged_lintels_and_anchored_slabs_pass_while_unanchored_slabs_flag_with_optouts(self):
+        # 1. Anchored slabs (wall-bridged None/bridge/overhang/perch, pier-supported canopy) and
+        #    explicit mat='float' void islands pass in arena mode.
         g = MiniGrid(-384, 384, -384, 384, bot=-64, top=320)
         g.carve((-320, -320, 320, 320), 0, 256)
-        # 1. Wall-bridged mat=None header/lintel spanning across the room (touches walls at x=+-320)
+        # Wall-bridged mat=None header/lintel spanning across the room (touches walls at x=+-320)
         g.fill((-320, 192, 320, 256), 144, 256, None)
-        # 2. Pillar resting on a wall-bridged 'bridge' slab
+        # Pillar resting on a wall-bridged 'bridge' slab
         g.fill((-320, -256, 320, -192), 112, 128, 'bridge')
         g.fill((-32, -256, 32, -192), 128, 256, 'pillar')
-        # 3. Explicit floating 'bridge', 'perch', and 'overhang' slabs -> all excluded
-        g.fill((-256, -32, -192, 32), 96, 112, 'bridge')
-        g.fill((-32, -32, 32, 32), 128, 144, 'perch')
-        g.fill((192, -32, 256, 32), 96, 112, 'overhang')
+        # Wall-mounted 'perch' and 'overhang' touching room perimeter walls
+        g.fill((-320, -32, -256, 32), 128, 144, 'perch')
+        g.fill((256, -32, 320, 32), 96, 112, 'overhang')
+        # Pier-supported 'canopy' resting on a grounded pillar
+        g.fill((-32, -32, 32, 32), 0, 144, 'pillar')
+        g.fill((-64, -64, 64, 64), 144, 160, 'canopy')
+        # Explicit opt-out mat='float' hovering in mid-air -> passes
+        g.fill((96, -128, 160, -64), 112, 128, 'float')
         self.assertEqual(check.check_floating_solids(g.to_dict()), [])
+
+        # 2. Completely unanchored mid-air 'bridge', 'canopy', 'overhang', and 'perch' blocks
+        #    (including the tdm_canal Mid Weir bridge repro) are flagged in arena mode, while
+        #    mode='race' exempts slab mats (still flagging unanchored mat=None / pillar).
+        g_bad = MiniGrid(-512, 512, -384, 384, bot=-64, top=320)
+        g_bad.carve((-448, -320, 448, 320), 0, 256)
+        g_bad.fill((-384, -32, -320, 32), 96, 112, 'bridge')
+        g_bad.fill((-224, -32, -160, 32), 128, 144, 'perch')
+        g_bad.fill((-64, -32, 0, 32), 96, 112, 'overhang')
+        g_bad.fill((96, -32, 160, 32), 144, 160, 'canopy')
+        # tdm_canal Mid Weir repro: thick 'bridge' block stopping short of walls with sky above
+        g_bad.fill((208, -128, 336, 96), 256, 320, 'sky')
+        g_bad.fill((208, -128, 336, 96), 136, 240, 'bridge')
+        # Intentional opt-out mat='float' next to them must NOT be flagged
+        g_bad.fill((-384, 128, -320, 192), 96, 112, 'float')
+        # Unanchored mat=None must still be flagged in BOTH arena and race modes
+        g_bad.fill((208, 160, 272, 224), 96, 160, None)
+
+        d_bad = g_bad.to_dict()
+        fs_arena = check.check_floating_solids(d_bad)
+        self.assertEqual(
+            [(r['x0'], r['z0'], r['z1'], r['mats']) for r in fs_arena],
+            [
+                (-384, 96, 112, ['bridge']),
+                (-224, 128, 144, ['perch']),
+                (-64, 96, 112, ['overhang']),
+                (96, 144, 160, ['canopy']),
+                (208, 136, 240, ['bridge']),
+                (208, 96, 160, ['None']),
+            ],
+        )
+        fs_race = check.check_floating_solids(d_bad, mode='race')
+        self.assertEqual(
+            [(r['x0'], r['z0'], r['z1'], r['mats']) for r in fs_race],
+            [(208, 96, 160, ['None'])],
+        )
+        g_bad.spawn(-384, -256, 0, 's1')
+        res_race = check.check_map(g_bad.to_dict(), mode='race', quiet=True)
+        self.assertEqual(
+            [(r['x0'], r['z0'], r['z1'], r['mats']) for r in res_race['floating_solids']],
+            [(208, 96, 160, ['None'])],
+        )
 
     def test_shallow_ceiling_coffer_allowed_while_deep_hang_midair_and_pillar_flagged(self):
         # 1. Shallow (<64u) mat=None drops flush to a solid z=256 ceiling (both via fill() and via
