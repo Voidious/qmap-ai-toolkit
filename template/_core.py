@@ -526,9 +526,9 @@ def _normalize_light_color(color):
 def point_light(x, y, z, value, wait='0.75', color=None, sym=True):
     """Place a bare point light entity (with optional per-light _color override), applying
     LIGHT_SCALE and map symmetry. Use for focal accents, lava underglow, or skylight shafts
-    without recoloring the enclosing room theme."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-        raise ValueError(f'point_light value must be finite and > 0, got {value!r}')
+    without recoloring the enclosing room theme; negative values emit Quake dark/antilight."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value == 0:
+        raise ValueError(f'point_light value must be finite and non-zero, got {value!r}')
     wait_str = '0.75' if wait is None else str(wait).strip()
     try:
         wait_val = float(wait_str)
