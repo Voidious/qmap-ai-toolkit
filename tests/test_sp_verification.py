@@ -21,6 +21,7 @@ Run from the repository root:
 """
 import importlib.util
 import io
+import json
 import pathlib
 import struct
 import sys
@@ -1595,7 +1596,7 @@ carve((-192, -128, 192, 128), -192, 256, 'blue', sym=False)
 carve((192, -128, 640, 128), 0, 256, 'red', sym=False)
 player_start(-760, 0, 0)
 button((-800, -32, -792, 32), 32, 64, angle=180, target='g', wait=-1, sym=False)
-door((-496, 256, -464, 384), 0, 128, angle=-1, wait=-1, targetname='g', sym=False)
+door((-496, 256, -464, 384), 0, 128, angle=-1, wait=-1, targetname='g', allow_bypass=True, sym=False)
 door((-192, -64, 192, 64), -16, 0, angle=180, targetname='br', wait=-1, sym=False)
 trigger_changelevel((520, -64, 600, 64), 0, 128, next_map='e1m2')
 """
@@ -3171,6 +3172,234 @@ teleporter((832, -64, 896, 64), -192, -260, 0, 192, 180, sym=False)
                 quiet=True, mode='sp',
             )['sp_problems']
             self.assertTrue(any('return-trip stranding' in p for p in probs_ld), (nm, probs_ld))
+
+    def test_sp_lock_and_key_door_bypass_detection(self):
+        # 1) d1m2-style Gold Door bypass after an intact Silver Door: stair landing clips
+        #    EXIT_HALL so the player can walk around the Gold Door without the Gold Key.
+        d1m2_base = """
+carve((-512, -128, -256, 128), 0, 192, 'blue', sym=False)
+carve((-256, -64, -240, 64), 0, 128, 'blue', sym=False)
+carve((-240, -128, 128, 128), 0, 192, 'red', sym=False)
+carve((128, -64, 144, 64), 0, 128, 'red', sym=False)
+carve((144, -128, 448, 128), 0, 192, 'gold', sym=False)
+player_start(-448, 0, 0)
+key('silver', -352, 0, 0)
+door((-256, -64, -240, 64), 0, 128, angle=-1, key='silver', sym=False)
+key('gold', -64, 0, 0)
+{gold_door}
+trigger_changelevel((320, -64, 416, 64), 0, 128, next_map='e1m2')
+"""
+        gold_normal = "door((128, -64, 144, 64), 0, 128, angle=-1, key='gold', sym=False)"
+        gold_optout = "door((128, -64, 144, 64), 0, 128, angle=-1, key='gold', allow_bypass=True, sym=False)"
+        stair_clip = """
+carve((64, 128, 224, 192), 0, 128, 'red', sym=False)
+"""
+        # Intact progression -> 0 problems
+        self.assertEqual(
+            check.check_map(_build_sp_json(d1m2_base.format(gold_door=gold_normal)), quiet=True, mode='sp')['sp_problems'],
+            [],
+        )
+        # Clipped corner around Gold Door -> flags Gold Door (both sides + exit), NOT Silver Door
+        d1m2_leak_data = _build_sp_json(d1m2_base.format(gold_door=gold_normal) + stair_clip)
+        res_d1m2 = check.check_map(d1m2_leak_data, quiet=True, mode='sp')
+        self.assertTrue(
+            any('lock bypass: gold-locked func_door' in p and 'both sides and trigger_changelevel reachable' in p
+                for p in res_d1m2['sp_problems']),
+            res_d1m2['sp_problems'],
+        )
+        self.assertFalse(
+            any('silver-locked' in p for p in res_d1m2['sp_problems']),
+            res_d1m2['sp_problems'],
+        )
+        # Global opt-out via check_map(..., allow_lock_bypass=True) and CLI --allow-lock-bypass
+        self.assertEqual(
+            check.check_map(d1m2_leak_data, quiet=True, mode='sp', allow_lock_bypass=True)['sp_problems'],
+            [],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            jp = pathlib.Path(tmp) / 'd1m2_leak.json'
+            jp.write_text(json.dumps(d1m2_leak_data))
+            with io.StringIO() as buf, redirect_stdout(buf):
+                cli_bad = check.main([str(jp), '--mode', 'sp'])
+            self.assertTrue(any('lock bypass: gold-locked' in p for p in cli_bad['sp_problems']), cli_bad['sp_problems'])
+            with io.StringIO() as buf, redirect_stdout(buf):
+                cli_ok = check.main([str(jp), '--mode', 'sp', '--allow-lock-bypass'])
+            self.assertEqual(cli_ok['sp_problems'], [])
+        # Per-door opt-out via door(..., allow_bypass=True) and confirm metadata does not leak into .map
+        with tempfile.TemporaryDirectory() as tmp:
+            ns_opt = _load_sp_template(mode='sp', layout_src=d1m2_base.format(gold_door=gold_optout) + stair_clip, bounds='auto')
+            mp_opt = pathlib.Path(tmp) / 'opt.map'
+            ns_opt['write_map'](str(mp_opt))
+            d1m2_opt_data = _dump_template_data(ns_opt)
+            d1m2_opt_map = mp_opt.read_text()
+        self.assertEqual(
+            check.check_map(d1m2_opt_data, quiet=True, mode='sp')['sp_problems'],
+            [],
+        )
+        self.assertNotIn('allow_bypass', d1m2_opt_map)
+
+        # 2) d1m3-style Silver Door bypass via upper loft sharing an 80u edge into Foundry
+        #    while Gold Door still seals the exit room.
+        d1m3_base = """
+carve((-512, -128, -128, 128), 0, 256, 'blue', sym=False)
+carve((-128, -64, -112, 64), 0, 128, 'blue', sym=False)
+carve((-112, -128, 256, 128), 0, 256, 'red', sym=False)
+carve((256, -64, 272, 64), 0, 128, 'red', sym=False)
+carve((272, -128, 512, 128), 0, 192, 'gold', sym=False)
+carve((-384, 128, -128, 256), 0, 256, 'blue', sym=False)
+stairs(-384, 128, -192, 256, 'x', 0, 96, sym=False)
+carve((-192, 128, -112, 256), 96, 256, 'blue', sym=False)
+player_start(-448, 0, 0)
+key('silver', -320, 0, 0)
+door((-128, -64, -112, 64), 0, 128, angle=-1, key='silver', sym=False)
+key('gold', 64, 0, 0)
+door((256, -64, 272, 64), 0, 128, angle=-1, key='gold', sym=False)
+trigger_changelevel((384, -64, 480, 64), 0, 128, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(d1m3_base), quiet=True, mode='sp')['sp_problems'], [])
+        loft_leak = "carve((-112, 128, -32, 256), 96, 256, 'red', sym=False)\n"
+        res_d1m3 = check.check_map(_build_sp_json(d1m3_base + loft_leak), quiet=True, mode='sp')
+        self.assertTrue(
+            any('lock bypass: silver-locked func_door' in p and 'both sides' in p
+                for p in res_d1m3['sp_problems']),
+            res_d1m3['sp_problems'],
+        )
+        self.assertFalse(any('gold-locked' in p for p in res_d1m3['sp_problems']), res_d1m3['sp_problems'])
+
+        # 3) Target-locked door bypass + twin doors sharing a targetname (intact vs leaked)
+        twin_base = """
+carve((-384, -192, -128, 192), 0, 192, 'blue', sym=False)
+carve((-128, -160, -112, -64), 0, 128, 'blue', sym=False)
+carve((-128, 64, -112, 160), 0, 128, 'blue', sym=False)
+carve((-112, -192, 256, 192), 0, 192, 'red', sym=False)
+player_start(-320, 0, 0)
+button((-384, -32, -376, 32), 32, 64, angle=180, target='arena_gate', wait=-1, sym=False)
+door((-128, -160, -112, -64), 0, 128, angle=-1, targetname='arena_gate', wait=-1, dont_link=True, sym=False)
+door((-128, 64, -112, 160), 0, 128, angle=-1, targetname='arena_gate', wait=-1, dont_link=True, sym=False)
+trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        # Intact twin doors sharing targetname='arena_gate' -> 0 problems (do not falsely bypass each other)
+        self.assertEqual(check.check_map(_build_sp_json(twin_base), quiet=True, mode='sp')['sp_problems'], [])
+        # Leak into arena around both twin doors -> caught
+        twin_leak = "carve((-192, 192, 0, 256), 0, 128, 'blue', sym=False)\n"
+        res_twin = check.check_map(_build_sp_json(twin_base + twin_leak), quiet=True, mode='sp')
+        self.assertTrue(
+            any("lock bypass: targeted func_door" in p and "targetname='arena_gate'" in p
+                for p in res_twin['sp_problems']),
+            res_twin['sp_problems'],
+        )
+
+        # 4) Linked double door (no dont_link): intact passes; leaked reports once for the pair
+        dbl_base = """
+carve((-384, -128, -128, 128), 0, 192, 'blue', sym=False)
+carve((-128, -64, -112, 64), 0, 128, 'blue', sym=False)
+carve((-112, -128, 256, 128), 0, 192, 'red', sym=False)
+player_start(-320, 0, 0)
+key('silver', -256, 0, 0)
+door((-128, -64, -112, 0), 0, 128, angle=270, key='silver', sym=False)
+door((-128, 0, -112, 64), 0, 128, angle=90, key='silver', sym=False)
+trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(dbl_base), quiet=True, mode='sp')['sp_problems'], [])
+        res_dbl = check.check_map(
+            _build_sp_json(dbl_base + "carve((-192, 128, 0, 192), 0, 128, 'blue', sym=False)\n"),
+            quiet=True, mode='sp',
+        )
+        dbl_byp = [p for p in res_dbl['sp_problems'] if p.startswith('lock bypass:')]
+        self.assertEqual(len(dbl_byp), 1, res_dbl['sp_problems'])
+
+        # 5) Downstream exit bypass via one-way drop directly to trigger_changelevel (back face
+        #    of Gold Door sits on an unreachable high ledge at z=128, yet exit pit at z=0 is leaked).
+        drop_exit_base = """
+carve((-384, -128, -128, 128), 128, 320, 'blue', sym=False)
+carve((-128, -64, -112, 64), 128, 256, 'blue', sym=False)
+carve((-112, -128, 64, 128), 128, 320, 'red', sym=False)
+carve((64, -128, 320, 128), 0, 320, 'gold', sym=False)
+player_start(-320, 0, 128)
+key('gold', -224, 0, 128)
+door((-128, -64, -112, 64), 128, 256, angle=-1, key='gold', sym=False)
+trigger_changelevel((160, -64, 256, 64), 0, 128, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(drop_exit_base), quiet=True, mode='sp')['sp_problems'], [])
+        # Accidental one-way drop corridor from Start (z=128) into Exit Pit (z=0) without touching
+        # the High Ledge at z=128 behind the Gold Door (64u wall separates y=128..192).
+        drop_exit_leak = """
+carve((-256, 128, -192, 256), 128, 256, 'blue', sym=False)
+carve((-192, 192, 192, 256), 128, 256, 'blue', sym=False)
+carve((128, 128, 192, 192), 0, 256, 'gold', sym=False)
+"""
+        res_de = check.check_map(_build_sp_json(drop_exit_base + drop_exit_leak), quiet=True, mode='sp')
+        self.assertTrue(
+            any('lock bypass: gold-locked func_door' in p and 'trigger_changelevel reachable while sealed' in p
+                for p in res_de['sp_problems']),
+            res_de['sp_problems'],
+        )
+
+        # 6) Negative controls:
+        #    (a) Parallel twin Silver Doors into one properly-sealed Silver Wing (2 Silver Keys) -> 0 problems
+        par_silver = """
+carve((-384, -192, -128, 192), 0, 192, 'blue', sym=False)
+carve((-128, -160, -112, -64), 0, 128, 'blue', sym=False)
+carve((-128, 64, -112, 160), 0, 128, 'blue', sym=False)
+carve((-112, -192, 256, 192), 0, 192, 'red', sym=False)
+player_start(-320, 0, 0)
+key('silver', -256, -64, 0)
+key('silver', -256, 64, 0)
+door((-128, -160, -112, -64), 0, 128, angle=-1, key='silver', dont_link=True, sym=False)
+door((-128, 64, -112, 160), 0, 128, angle=-1, key='silver', dont_link=True, sym=False)
+trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(par_silver), quiet=True, mode='sp')['sp_problems'], [])
+        #    (b) Series Silver Doors (S1 -> S2 -> Exit): intact passes; leak around S2 catches S2 only
+        ser_silver = """
+carve((-512, -128, -256, 128), 0, 192, 'blue', sym=False)
+carve((-256, -64, -240, 64), 0, 128, 'blue', sym=False)
+carve((-240, -128, 128, 128), 0, 192, 'red', sym=False)
+carve((128, -64, 144, 64), 0, 128, 'red', sym=False)
+carve((144, -128, 448, 128), 0, 192, 'gold', sym=False)
+player_start(-448, 0, 0)
+key('silver', -352, 0, 0)
+door((-256, -64, -240, 64), 0, 128, angle=-1, key='silver', dont_link=True, sym=False)
+key('silver', -64, 0, 0)
+door((128, -64, 144, 64), 0, 128, angle=-1, key='silver', dont_link=True, sym=False)
+trigger_changelevel((320, -64, 416, 64), 0, 128, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(ser_silver), quiet=True, mode='sp')['sp_problems'], [])
+        res_ser = check.check_map(
+            _build_sp_json(ser_silver + "carve((64, 128, 224, 192), 0, 128, 'red', sym=False)\n"),
+            quiet=True, mode='sp',
+        )
+        ser_byp = [p for p in res_ser['sp_problems'] if p.startswith('lock bypass:')]
+        self.assertEqual(len(ser_byp), 1, res_ser['sp_problems'])
+        self.assertIn('(128,-64)..(144,64)', ser_byp[0])
+        #    (c) func_door_secret shortcut between two already-connected rooms -> 0 problems
+        sec_shortcut = """
+carve((-384, -128, 384, 128), 0, 192, 'blue', sym=False)
+carve((-384, 192, 384, 320), 0, 192, 'red', sym=False)
+carve((256, 128, 384, 192), 0, 192, 'red', sym=False)
+carve((-64, 128, 64, 192), 0, 128, 'blue', sym=False)
+player_start(-320, 0, 0)
+secret_door((-64, 128, 64, 192), 0, 128, angle=0, sym=False)
+trigger_changelevel((256, 208, 352, 304), 0, 128, next_map='e1m2')
+"""
+        self.assertEqual(check.check_map(_build_sp_json(sec_shortcut), quiet=True, mode='sp')['sp_problems'], [])
+        #    (d) Skill-specific locked door bypass -> tagged with active skills only
+        skill_byp = """
+carve((-384, -128, -128, 128), 0, 192, 'blue', sym=False)
+carve((-128, -64, -112, 64), 0, 128, 'blue', sym=False)
+carve((-112, -128, 256, 128), 0, 192, 'red', sym=False)
+carve((-192, 128, 0, 192), 0, 128, 'blue', sym=False)
+player_start(-320, 0, 0)
+key('silver', -256, 0, 0)
+door((-128, -64, -112, 64), 0, 128, angle=-1, key='silver', spawnflags=256, sym=False)
+trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res_sk = check.check_map(_build_sp_json(skill_byp), quiet=True, mode='sp')
+        self.assertTrue(
+            any(p.startswith('[normal/hard] lock bypass: silver-locked func_door') for p in res_sk['sp_problems']),
+            res_sk['sp_problems'],
+        )
+
 
 
 @unittest.skipUnless(HAS_NUMBA, 'vprofile.py requires numba')
