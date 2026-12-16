@@ -1508,8 +1508,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   see but not fit into (a notch between a stub and a step), plus wide (`>= 48u`) vertical openings
   in the deceptive `38..56u` band (`DECEPTIVE VERTICAL OPENINGS` in `check.py`, `VERTICAL OPENING`
   in `vprofile.py --check`, including step/water-lip-to-soffit overhang pinches and sloped
-  ceilings) that look passable in hull 0 but block Quake 1 hull 1 — raise headroom to `>= 64u` if
-  passable, or pull the lintel/sill to `<= 36u` so it clearly reads as a sight/grenade window.
+  ceilings; `vprofile.py`'s 5-point sub-cell hull-0 stencil guarantees `>= 8u` (`> 6.5u`) walls at
+  any offset and grid-line-straddling partitions, while thinner `4–6u` walls strictly between
+  samples may be missed) that look passable in hull 0 but block Quake 1 hull 1 — raise headroom to
+  `>= 64u` if passable, or pull the lintel/sill to `<= 36u` so it clearly reads as a sight/grenade
+  window.
 * **Items**: clear floor margin (QW servers drop items whose box starts in solid), not on a step
   edge, not on a spawn. **Perches** must need the hook (not reachable with a plain jump).
 * **Race mode (`--mode race`)**: for directed movement courses (`MODE = 'race'` in `_core.py`),
