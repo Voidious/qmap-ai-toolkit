@@ -923,7 +923,7 @@ def _solid_fixture_texture(tex):
 
 
 def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, frame, mat, sym):
-    assert side in SIDE_ROT and height >= 96 and height % 16 == 0, (side, height)
+    assert side in SIDE_ROT and height >= 80 and height % 16 == 0, (side, height)
     assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z, dx, dy, dz)), 'use 16-grid fixture coordinates'
     assert math.isfinite(ang), 'finite destination angle required'
     if _is_q2_mode():

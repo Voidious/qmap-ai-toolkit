@@ -1048,6 +1048,111 @@ tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', he
                     '(need >= 16u solid wall backing across 96u frame width; >= 16u solid backing behind arch crown (height + 16u))',
                 )
 
+    def test_tele_fixture_height_80_and_room_side_frame_and_mat_clearance(self):
+        # 1. height=80 is now accepted (for compact rooms), while <80 or non-16 multiples still fail
+        tpl = _load_template(layout_src="carve((-256, -256, 256, 256), -48, 64, 'undercroft', sym=False)\n",
+                             items_src='', bounds='auto')
+        for bad_h in (64, 72, 88):
+            with self.subTest(bad_height=bad_h):
+                with self.assertRaises(AssertionError):
+                    tpl['tele_recess'](256, 32, -48, 0, 0, -48, 180, side='+x', height=bad_h, sym=False)
+
+        # 2. Reproduce tdm_canal_b1 T3 (Keep Undercroft -48..+64, 112u tall):
+        #    height=112 pushes outer crown to +80 (inside ceiling slab) -> flagged;
+        #    height=80 puts outer crown at +48 (16u clear below ceiling) -> passes and compiles clean.
+        layout_low_bad = """
+carve((-256, -256, 256, 256), -48, 64, 'undercroft', sym=False)
+tele_recess(256, 32, -48, 0, 0, -48, 180, side='+x', height=112, sym=False)
+"""
+        d_low_bad = _dump_template_data(_load_template(layout_src=layout_low_bad, items_src='', bounds='auto'))
+        f_low_bad = check.check_mechanics(d_low_bad)
+        self.assertTrue(any('tele_recess room-side outer frame' in f and 'z=-48..80' in f for f in f_low_bad), f_low_bad)
+
+        for kind_fn in ('tele_recess', 'tele_gate'):
+            layout_h80 = f"""
+carve((-256, -256, 256, 256), -48, 64, 'undercroft', sym=False)
+{kind_fn}(256, 32, -48, 0, 0, -48, 180, side='+x', height=80, sym=False)
+"""
+            with self.subTest(height80=kind_fn):
+                ns_ok = _load_template(layout_src=layout_h80, items_src='', bounds='auto')
+                with tempfile.TemporaryDirectory() as td:
+                    src, _, d_ok = _build_and_dump(ns_ok, td)
+                    _, warns, _ = _parse_map_clean(src)
+                    self.assertEqual(warns, [])
+                    self.assertEqual(check.check_mechanics(d_ok), [])
+
+        # 3. Sloped ceiling dipping into the outer arch crown is caught; raising it clears, and an
+        #    unrelated sloped ceiling in a lower room below floor does not false-positive.
+        layout_slope_bad = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+sloped_ceil((128, -256, 256, 256), 'x', 112, 256, rev=True, sym=False)
+tele_recess(256, 32, 0, 0, 0, 0, 180, side='+x', height=112, sym=False)
+"""
+        d_sb = _dump_template_data(_load_template(layout_src=layout_slope_bad, items_src='', bounds='auto'))
+        f_sb = check.check_mechanics(d_sb)
+        self.assertTrue(any('room-side outer frame' in f and 'sloped ceiling' in f for f in f_sb), f_sb)
+
+        layout_slope_below_ok = """
+carve((-256, -256, 256, 256), 128, 320, 'upper', sym=False)
+carve((-256, -256, 256, 256), -128, 64, 'lower', sym=False)
+sloped_ceil((128, -256, 256, 256), 'x', 0, 64, rev=True, sym=False)
+tele_recess(256, 32, 128, 0, 0, 128, 180, side='+x', height=112, sym=False)
+"""
+        d_sbo = _dump_template_data(_load_template(layout_src=layout_slope_below_ok, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_sbo), [])
+
+        # 4. Reproduce tdm_canal_b2 T2: stairs encroaching 16u over the left jamb and threshold mat
+        #    (leaving central 32x32 stance clear) -> caught on BOTH outer frame and threshold mat
+        #    for both tele_recess and tele_gate across all 4 wall sides.
+        for kind_fn in ('tele_recess', 'tele_gate'):
+            for side in ('-x', '+x', '-y', '+y'):
+                axis = 0 if side.endswith('x') else 1
+                sign = -1 if side.startswith('-') else 1
+                wall = sign * 256
+                along = 32
+                center = [wall, along] if axis == 0 else [along, wall]
+
+                def rect_at(n0, n1, a0, a1):
+                    nl, nh = sorted((n0, n1))
+                    al, ah = sorted((a0, a1))
+                    return (nl, al, nh, ah) if axis == 0 else (al, nl, ah, nh)
+
+                # Encroaching step covers [wall, wall - sign*32] x [along - 48, along - 16] (16u into mat, 32u into frame)
+                step_box = rect_at(wall, wall - sign * 32, along - 48, along - 16)
+                # Outer-only plinth covers only [surface - sign*64, surface - sign*48] x [along - 32, along - 16]
+                surf = wall + sign * (16 if kind_fn == 'tele_recess' else -16)
+                outer_mat_box = rect_at(surf - sign * 64, surf - sign * 48, along - 32, along - 16)
+                # Side-jamb-only plinth covers [wall, wall - sign*16] x [along + 32, along + 48]
+                jamb_only_box = rect_at(wall, wall - sign * 16, along + 32, along + 48)
+
+                with self.subTest(kind=kind_fn, side=side):
+                    lay_both = f"""
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+fill({step_box}, 0, 16, 'stair', sym=False)
+{kind_fn}({center[0]}, {center[1]}, 0, 0, 0, 0, 0, side='{side}', height=112, sym=False)
+"""
+                    f_both = check.check_mechanics(_dump_template_data(_load_template(layout_src=lay_both, items_src='', bounds='auto')))
+                    self.assertTrue(any(f'{kind_fn} room-side outer frame' in f for f in f_both), f_both)
+                    self.assertTrue(any(f'{kind_fn} room-side threshold mat' in f for f in f_both), f_both)
+
+                    lay_mat = f"""
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+fill({outer_mat_box}, 0, 16, 'stand', sym=False)
+{kind_fn}({center[0]}, {center[1]}, 0, 0, 0, 0, 0, side='{side}', height=112, sym=False)
+"""
+                    f_mat = check.check_mechanics(_dump_template_data(_load_template(layout_src=lay_mat, items_src='', bounds='auto')))
+                    self.assertFalse(any(f'{kind_fn} room-side outer frame' in f for f in f_mat), f_mat)
+                    self.assertTrue(any(f'{kind_fn} room-side threshold mat' in f for f in f_mat), f_mat)
+
+                    lay_jamb = f"""
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+fill({jamb_only_box}, 0, 64, 'crate', sym=False)
+{kind_fn}({center[0]}, {center[1]}, 0, 0, 0, 0, 0, side='{side}', height=112, sym=False)
+"""
+                    f_jamb = check.check_mechanics(_dump_template_data(_load_template(layout_src=lay_jamb, items_src='', bounds='auto')))
+                    self.assertTrue(any(f'{kind_fn} room-side outer frame' in f for f in f_jamb), f_jamb)
+                    self.assertFalse(any(f'{kind_fn} room-side threshold mat' in f for f in f_jamb), f_jamb)
+
 
 if __name__ == '__main__':
     unittest.main()

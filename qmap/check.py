@@ -1025,9 +1025,11 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
     """Conservative swept-box, rider headroom, activation and teleporter enclosure/landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Doors/buttons may retract into solid world; platforms require a clear shaft and pit.
-    Teleporter fixtures verify 32 mod 64 UV phase, front standing clearance, sealed 1-cell solid
-    enclosure around tele_recess() pockets (back, left/right jambs, floor, ceiling), and solid
-    backing wall behind tele_gate() frames.
+    Teleporter fixtures verify 32 mod 64 UV phase, front standing clearance, room-side outer arch
+    frame clearance (96u x 8u/16u x height+16u against ceilings, walls, stairs, and sloped
+    ceilings), room-side 64x64 threshold mat flat-floor clearance, sealed 1-cell solid enclosure
+    around tele_recess() pockets (back, left/right jambs, floor, ceiling), and solid backing wall
+    behind tele_gate() frames.
     Teleporter exits verify 32x32/56 stance and spawn telefrag clearance; under QW they also check
     a 96u forward runway along `angle` (300 u/s QW exit kick) and >=48u margin to unblocked >=64u
     drops (Q2 `misc_teleporter_dest` clears velocity with a 160 ms hold).
@@ -1238,6 +1240,50 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                     f"teleporter #{index}: tele_gate backing wall breached on {', '.join(breaches)} "
                     f"(need {'; '.join(hints)})"
                 )
+
+        fixture_kind = 'tele_recess' if fixture.get('recess') else 'tele_gate'
+        frame_depth = 8 if fixture.get('recess') else 16
+        frame_box = fixture_rect(wall, wall - sign * frame_depth, across - 48, across + 48)
+        frame_top = floor + height + 16
+        frame_cols_ok = clear(frame_box, floor, frame_top)
+        frame_slope_hit = False
+        for sc in d.get('sloped_ceils', ()):
+            sr, s_axis, s_sg, s_zlo, s_zhi, s_topz = sc[:6]
+            ov_x0, ov_x1 = max(frame_box[0], sr[0]), min(frame_box[2], sr[2])
+            ov_y0, ov_y1 = max(frame_box[1], sr[1]), min(frame_box[3], sr[3])
+            if ov_x0 >= ov_x1 - 1e-6 or ov_y0 >= ov_y1 - 1e-6:
+                continue
+            su0, su1 = (sr[0], sr[2]) if s_axis == 'x' else (sr[1], sr[3])
+            ov_u0, ov_u1 = (ov_x0, ov_x1) if s_axis == 'x' else (ov_y0, ov_y1)
+            run = su1 - su0
+            if run <= 1e-6:
+                continue
+            if s_sg > 0:
+                z_min = s_zlo + (s_zhi - s_zlo) * (ov_u0 - su0) / run
+            else:
+                z_min = s_zlo + (s_zhi - s_zlo) * (su1 - ov_u1) / run
+            if s_topz > floor + 0.01 and z_min < frame_top - 0.01:
+                frame_slope_hit = True
+                break
+        if not frame_cols_ok or frame_slope_hit:
+            reason = ('clipped by sloped ceiling' if frame_slope_hit and frame_cols_ok else
+                      'obstructed by sloped ceiling/solid' if frame_slope_hit else
+                      'obstructed by ceiling, wall, or floor geometry')
+            findings.append(
+                f'teleporter #{index}: {fixture_kind} room-side outer frame {reason} '
+                f'(need clear 96u x {frame_depth}u volume at z={floor}..{frame_top})'
+            )
+
+        mat_box = fixture_rect(wall, fixture['surface'] - sign * 64, across - 32, across + 32)
+        mat_ok = all(
+            any(abs(bottom - floor) < 0.01 and top > floor + HEAD for bottom, top in gaps)
+            for gaps in columns(mat_box)
+        )
+        if not mat_ok:
+            findings.append(
+                f'teleporter #{index}: {fixture_kind} room-side threshold mat obstructed '
+                f'(need unobstructed flat floor at z={floor} with >{HEAD}u headroom across 64u threshold)'
+            )
 
     exit_head = HEAD + Q2_SPAWN_Z_OFFSET if is_q2 else HEAD
     for index, entry in enumerate(d.get('teleports', [])):
