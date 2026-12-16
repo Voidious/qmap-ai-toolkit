@@ -3321,6 +3321,26 @@ trigger_changelevel((160, -64, 240, 64), 0, 128, next_map='e1m2')
             res_lb_opt = check.check_map(_build_sp_json(loopback_base.format(door_line=d_opt, act_line=act_l)), quiet=True, mode='sp')
             self.assertEqual(res_lb_opt['sp_problems'], [], label_l)
             self.assertFalse(any('lock bypass:' in n for n in res_lb_opt['sp_notes']), (label_l, res_lb_opt['sp_notes']))
+        # Shared targetname on both a door and a func_plat: sealing the door must NOT suppress the
+        # plat, so a bypass that rides the shared-targetname plat around the sealed door is still caught.
+        shared_tn_bypass = """
+carve((-512, -128, -128, 128), 0, 256, 'blue', sym=False)
+carve((-128, -64, -112, 64), 0, 128, 'blue', sym=False)
+carve((-112, -128, 256, 128), 0, 256, 'red', sym=False)
+carve((-384, 128, -256, 256), 0, 256, 'blue', sym=False)
+carve((-256, 128, 64, 256), 128, 256, 'red', sym=False)
+player_start(-448, 0, 0)
+button((-512, -32, -504, 32), 32, 64, angle=180, target='shared_sw', wait=-1, sym=False)
+door((-128, -64, -112, 64), 0, 128, angle=-1, wait=-1, targetname='shared_sw', sym=False)
+plat((-384, 128, -256, 256), z_low=0, z_high=128, thickness=16, targetname='shared_sw', sym=False)
+trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res_stn = check.check_map(_build_sp_json(shared_tn_bypass), quiet=True, mode='sp')
+        self.assertEqual(res_stn['sp_problems'], [], res_stn['sp_problems'])
+        self.assertTrue(
+            any("lock bypass: targeted func_door" in n and "targetname='shared_sw'" in n for n in res_stn['sp_notes']),
+            res_stn['sp_notes'],
+        )
 
         # 4) Linked double door (no dont_link): intact passes; leaked reports once for the pair
         dbl_base = """

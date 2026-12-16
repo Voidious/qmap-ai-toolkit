@@ -4800,9 +4800,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return boardable_mids, cross_landings, crossed_mids
 
         def _simulate_sp(skill_bit, ignore_keys=(), ignore_sources=(), serverflags=0,
-                         start_node=None, start_drop=None, seal_doors=(), ignore_targets=()):
+                         start_node=None, start_drop=None, seal_doors=()):
             seal_door_set = set(seal_doors)
-            ignore_target_set = set(ignore_targets)
             active_on = lambda sf: skill_bit == 0 or (sf & skill_bit) == 0
             base_start = sp_start_node if start_node is None else start_node
             base_drop = sp_start_drop if start_node is None else start_drop
@@ -4964,10 +4963,6 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             def _emit_target(src_id, tgt, ktgt, reusable=False, delay=0.0):
                 if src_id in ignore_sources:
                     return False
-                if tgt in ignore_target_set:
-                    tgt = ''
-                if ktgt in ignore_target_set:
-                    ktgt = ''
                 changed = False
                 if tgt:
                     if tgt not in fired_targets:
@@ -5226,6 +5221,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 for dr in a_doors:
                     midx = dr[0]
                     mtname = dr[6]
+                    if midx in seal_door_set:
+                        active_door_phases.add((midx, 'init'))
+                        continue
                     if mtname and mtname in killed_targets:
                         defer_k = (
                             mtname not in imm_killed_targets
@@ -7813,17 +7811,15 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             if not allow_lock_bypass and sp_start_node is not None and sim['reach']:
                 sealed_sim_cache = {}
 
-                def _get_sealed_sim(seal_mids_k, ign_tgts_k):
-                    ck = (seal_mids_k, ign_tgts_k)
-                    if ck not in sealed_sim_cache:
-                        if (not (seal_mids_k & sim['open_doors'])
-                                and not (ign_tgts_k & (sim['fired_targets'] | sim['killed_targets']))):
-                            sealed_sim_cache[ck] = sim
+                def _get_sealed_sim(seal_mids_k):
+                    if seal_mids_k not in sealed_sim_cache:
+                        if not (seal_mids_k & sim['open_doors']):
+                            sealed_sim_cache[seal_mids_k] = sim
                         else:
-                            sealed_sim_cache[ck] = _simulate_sp(
-                                sbit, seal_doors=seal_mids_k, ignore_targets=ign_tgts_k,
+                            sealed_sim_cache[seal_mids_k] = _simulate_sp(
+                                sbit, seal_doors=seal_mids_k,
                             )
-                    return sealed_sim_cache[ck]
+                    return sealed_sim_cache[seal_mids_k]
 
                 def _door_portal_sides(gid_, members_, bboxes_):
                     gx0 = min(float(m_[2][0]) for m_ in members_)
@@ -7976,11 +7972,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             dr_[0] for dr_ in sim['a_doors']
                             if (sim['group_tnames'].get(sim['door_gid_by_midx'][dr_[0]]) or set()) & gtn
                         )
-                        ign_tgts = frozenset(gtn)
                     else:
                         seal_mids = frozenset(m_[0] for m_ in members)
-                        ign_tgts = frozenset()
-                    sim_s = _get_sealed_sim(seal_mids, ign_tgts)
+                    sim_s = _get_sealed_sim(seal_mids)
                     r_s = sim_s['reach']
                     if not r_s:
                         continue
