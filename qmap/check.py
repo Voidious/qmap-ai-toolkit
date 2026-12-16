@@ -8681,6 +8681,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for msg in wiring_warns:
             out('  - ' + msg)
 
+    stair_warns = list(d.get('stair_warnings') or [])
+    if stair_warns:
+        out(f'STAIR WARNINGS ({len(stair_warns)}):')
+        for msg in stair_warns:
+            out('  - ' + msg)
+
     return dict(
         game=gname,
         mode=mode,
@@ -8710,6 +8716,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         sky_curtains=sky_curtains,
         team_symmetry=team_sym_bad,
         zone_floor_warnings=zf_warns,
+        stair_warnings=stair_warns,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,
             cols=cols, AIR=AIR, solid_at=solid_at, nodes=nodes, water_nodes=water_nodes,

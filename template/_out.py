@@ -185,6 +185,11 @@ def zone_floor_warnings():
     return out
 
 
+def stair_warnings():
+    """Return warnings recorded when stairs(..., base=None) filled solid through lower carved air."""
+    return list(STAIR_WARNINGS) if 'STAIR_WARNINGS' in globals() else []
+
+
 def wiring_warnings():
     """Return warnings for dangling target/killtarget references, unreferenced targetnames,
     or target= links whose recipients have no .use handler in vanilla QuakeC."""
@@ -2165,6 +2170,8 @@ def write_map(path):
         print(msg, file=sys.stderr)
     for msg in wiring_warnings():
         print(msg, file=sys.stderr)
+    for msg in stair_warnings():
+        print(msg, file=sys.stderr)
     return len(bs)
 
 
@@ -2274,6 +2281,7 @@ def dump_data(path=None):
                'zone_grammar': ZONE_GRAMMAR,
                'zone_floor_warnings': zone_floor_warnings(),
                'wiring_warnings': wiring_warnings(),
+               'stair_warnings': stair_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}
     if q2:
         if pstart is not None:

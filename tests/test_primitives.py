@@ -1543,6 +1543,103 @@ spawn(256, 0, 0, 180, 's2', sym=False)
             with self.assertRaises(ValueError):
                 ns['point_light'](**kw)
 
+    def test_stairs_base_none_warns_when_punching_through_stacked_room(self):
+        # Exact ctf_lantern_b1 repro: stacked upper balcony [64..192] over lower undercroft [-128..0].
+        # Omitting base=64 fills down to BOT through [-128..0] and must warn on stderr, JSON, and check.py
+        # without silently clamping geometry.
+        base_rooms = """
+carve((-256, -256, 256, 256), -128, 0, 'under', sym=False)
+carve((-256, -256, 256, 256), 64, 192, 'balc', sym=False)
+spawn(-192, 0, 64, 0, 's1', sym=False)
+spawn(192, 0, -128, 180, 's2', sym=False)
+"""
+        ns_warn = _load_template(
+            'none',
+            layout_src=base_rooms + "\nstairs(0, -64, 64, 64, 'x', 64, 96, rev=True, sym=False)\n",
+            items_src='',
+        )
+        warns = ns_warn['stair_warnings']()
+        self.assertEqual(len(warns), 1, warns)
+        self.assertIn('base=None', warns[0])
+        self.assertIn('[-128..0]', warns[0])
+        self.assertIn('base=64', warns[0])
+        with tempfile.TemporaryDirectory() as td:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                _, _, data = _build_and_dump(ns_warn, td, 'stairs_punch')
+            self.assertIn('[-128..0]', err.getvalue())
+            self.assertEqual(data['stair_warnings'], warns)
+            chk_out = io.StringIO()
+            with contextlib.redirect_stdout(chk_out):
+                chk = check.check_map(data, quiet=False)
+            self.assertEqual(chk['stair_warnings'], warns)
+            self.assertIn('STAIR WARNINGS (1):', chk_out.getvalue())
+            # Geometry is warned, not silently clamped: lower air under the step was filled solid
+            ci = (16 - ns_warn['XMIN']) // ns_warn['C']
+            cj = (0 - ns_warn['YMIN']) // ns_warn['C']
+            self.assertFalse(any(b <= 0 for _, b in ns_warn['_col_air'](ns_warn['cols'][ci][cj])))
+
+        # Explicit base=64 silences warning and preserves the lower room intact
+        ns_ok = _load_template(
+            'none',
+            layout_src=base_rooms + "\nstairs(0, -64, 64, 64, 'x', 64, 96, rev=True, base=64, sym=False)\n",
+            items_src='',
+        )
+        self.assertEqual(ns_ok['stair_warnings'](), [])
+        ci = (16 - ns_ok['XMIN']) // ns_ok['C']
+        cj = (0 - ns_ok['YMIN']) // ns_ok['C']
+        self.assertIn((-128, 0), ns_ok['_col_air'](ns_ok['cols'][ci][cj]))
+
+        # Explicit base=BOT silences warning when punching down is intentional
+        ns_bot = _load_template(
+            'none',
+            layout_src=base_rooms + "\nstairs(0, -64, 64, 64, 'x', 64, 96, rev=True, base=BOT, sym=False)\n",
+            items_src='',
+        )
+        self.assertEqual(ns_bot['stair_warnings'](), [])
+
+        # Single tall room (ctf_strata style): stairs rising from a mezzanine inside [0..384] has no
+        # separate lower room below solid, so base=None must NOT warn.
+        tall_layout = """
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+stairs(0, -64, 128, 64, 'x', 128, 192, sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+"""
+        ns_tall = _load_template('none', layout_src=tall_layout, items_src='')
+        self.assertEqual(ns_tall['stair_warnings'](), [])
+
+        # Symmetric copy punch-through & flank punch-through are both detected
+        sym_layout = """
+carve((-256, -128, -64, 128), -128, 0, 'under', sym=False)
+carve((-256, -128, 256, 128), 64, 192, 'balc', sym=False)
+stairs(64, -64, 128, 64, 'x', 64, 96, sym=True)
+spawn(192, 0, 64, 180, 's1', sym=False)
+"""
+        ns_sym = _load_template('rotate', layout_src=sym_layout, items_src='')
+        self.assertEqual(len(ns_sym['stair_warnings']()), 1)
+        self.assertIn('[-128..0]', ns_sym['stair_warnings']()[0])
+
+        flank_layout = """
+carve((-64, 64, 192, 192), -128, 0, 'under', sym=False)
+carve((-256, -128, 256, 256), 64, 192, 'balc', sym=False)
+stairs(0, -64, 128, 64, 'x', 64, 128, flank='+y', sym=False)
+spawn(-192, 0, 64, 0, 's1', sym=False)
+"""
+        ns_flank = _load_template('none', layout_src=flank_layout, items_src='')
+        self.assertEqual(len(ns_flank['stair_warnings']()), 1)
+        self.assertIn('[-128..0]', ns_flank['stair_warnings']()[0])
+
+        # Legacy JSON without stair_warnings key stays silent and compatible
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_ok = _build_and_dump(ns_ok, td, 'stairs_legacy')
+        legacy = {k: v for k, v in data_ok.items() if k != 'stair_warnings'}
+        self.assertEqual(check.check_map(legacy, quiet=True)['stair_warnings'], [])
+
+        # Template demo across all symmetry modes emits zero stair warnings
+        for sym in ('none', 'rotate', 'mirror'):
+            ns_demo = _load_template(sym)
+            self.assertEqual(ns_demo['stair_warnings'](), [], sym)
+
 
 if __name__ == '__main__':
     unittest.main()

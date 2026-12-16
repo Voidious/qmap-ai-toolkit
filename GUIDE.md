@@ -1196,7 +1196,9 @@ balance**.
   straddling the middle are written once with `sym=False`. Mirror keeps "the north route is the
   high route" true for both teams; rotation gives each team the same view of its own base.
 * **Primitives**: `carve` (room; `door=True` for passages), `fill` (solid; `None` = structure,
-  or a material), `stairs`, `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
+  or a material), `stairs` (defaults `base=None` to fill down to `BOT`; pass `base=<upper_floor>`
+  on stacked upper levels — `write_map()` / `check.py` warn via `stair_warnings` if `base=None`
+  punches through lower carved air), `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
   (steps on several sides, corners wrap), `lamp`/`room_lamps`/`point_light` (bare symmetry-aware
   point lights with `LIGHT_SCALE` and optional per-light `color=` override), `spawn`, `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,

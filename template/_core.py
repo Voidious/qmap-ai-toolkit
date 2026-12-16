@@ -182,6 +182,18 @@ def _sym_axis_sign(axis, sg):
     return -sg if flip else sg
 
 
+def _col_air(col):
+    """Return sorted open (z_lo, z_hi) air intervals in column `col` within [BOT, TOP]."""
+    out, z = [], BOT
+    for a, b, _ in sorted(col):
+        if a > z:
+            out.append((z, a))
+        z = max(z, b)
+    if z < TOP:
+        out.append((z, TOP))
+    return out
+
+
 def _fill_air(i, j, z0, z1, mat):
     """Replace only AIR intervals in cols[i][j] within [z0, z1] with stand-in `mat`,
     preserving existing solid so floors/ceilings never leak to the void."""
@@ -315,11 +327,45 @@ def fill(r, z0, z1, mat, sym=True):
             cols[i][j] = col
 
 
+STAIR_WARNINGS = []  # warnings recorded when stairs(..., base=None) punches through lower carved air
+
+
 def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=False, flank=None):
-    """Steps of 16 rising along +axis ('x' or 'y') from z_from+16 to z_to (rev: rising along -axis)."""
+    """Steps of 16 rising along +axis ('x' or 'y') from z_from+16 to z_to (rev: rising along -axis).
+    Defaults to filling solid down to BOT (base=None); pass base=z_from on upper stacked floors
+    (or base=BOT explicitly if punching through a lower room is intentional)."""
     n = (z_to - z_from) // 16
     length = (x1 - x0) if axis == 'x' else (y1 - y0)
     assert length == n * run, (length, n, run)
+    if base is None:
+        check_rects = list(_both((x0, y0, x1, y1), sym))
+        if flank:
+            for k in range(n):
+                h = z_from + 16 * ((n - k) if rev else (k + 1))
+                r = ((x0 + run * k, y0, x0 + run * (k + 1), y1) if axis == 'x'
+                     else (x0, y0 + run * k, x1, y0 + run * (k + 1)))
+                for cc in range(1, (h - z_from) // 16):
+                    s = 16 * cc
+                    rr = {'-x': (r[0] - s, r[1], r[0] - s + 16, r[3]), '+x': (r[2] + s - 16, r[1], r[2] + s, r[3]),
+                          '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[flank]
+                    check_rects.extend(_both(rr, sym))
+        lower_spans = []
+        seen_cells = set()
+        for cr in check_rects:
+            for ci, cj in cells(cr):
+                if (ci, cj) in seen_cells:
+                    continue
+                seen_cells.add((ci, cj))
+                for a, b in _col_air(cols[ci][cj]):
+                    if b <= z_from:
+                        lower_spans.append((a, b))
+        if lower_spans:
+            lo = min(a for a, _ in lower_spans)
+            hi = max(b for _, b in lower_spans)
+            STAIR_WARNINGS.append(
+                f"warning: stairs({(x0, y0, x1, y1)}, axis={axis!r}, {z_from}->{z_to}) with base=None "
+                f"fills solid through lower carved air [{lo}..{hi}]; pass base={z_from} (or base=BOT if intentional)"
+            )
     lo = ('-' if not rev else '+') + axis
     ft = {'-x': (x0 - 32, y0, x0, y1), '+x': (x1, y0, x1 + 32, y1),
           '-y': (x0, y0 - 32, x1, y0), '+y': (x0, y1, x1, y1 + 32)}[lo]
