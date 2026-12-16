@@ -11,6 +11,8 @@
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair and axial ramp walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - trusses & buttresses: solid non-sky wall/pillar backing behind buttress() faces and truss() span ends (or continuous ceiling contact for knee=0 ceiling beams)
+- sky curtains: vertical `sky` ceiling steps bordering taller adjacent air without a solid lintel lip
+- team symmetry: cross-team theme leaks (`team_pair` / `blue*` vs `red*`) across room and doorway themes under `SYM in ('mirror', 'rotate')`
 - runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure, gate backing walls, room-side outer frame and threshold mat clearance, and teleporter landings, exit runways and ledge-drop margins
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
 - single-player mode (`--mode sp [--gravity 800]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, bounded multi-key & one-way bridge order/timing search, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance checks
@@ -21,6 +23,7 @@ import itertools
 import json
 import math
 import os
+import re
 import sys
 from collections import Counter, deque
 
@@ -1096,6 +1099,304 @@ def check_arch_backing(d):
                 f'lacks solid non-sky wall/pillar backing at {", ".join(missing)} end '
                 f'(z={z_end_lo}..{z_end_hi}){ceil_hint}'
             )
+
+    return findings
+
+
+def check_sky_curtains(d):
+    """Detect vertical `sky` ceiling steps bordering taller adjacent air without a solid lintel lip.
+
+    In Quake/ezQuake, a `sky=True` carve marks the entire `[z1, TOP]` ceiling segment with
+    `mat='sky'`, so any vertical side face exposed to a taller adjacent room (`z1_adj > z1`)
+    becomes a `CONTENTS_SKY` drop-curtain that writes to the depth buffer and occludes ceilings
+    and upper walls behind it. Legitimate perimeter skybox walls sitting on top of solid
+    parapets (no air beneath the sky segment) facing a sky-topped courtyard are allowed.
+    """
+    C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
+    cols = d['cols']
+    air = build_air(cols, NX, NY, BOT, TOP)
+    edges = {}
+    for i in range(NX):
+        for j in range(NY):
+            sky_segs = [(a, b) for a, b, m in cols[i][j] if m == 'sky']
+            if not sky_segs:
+                continue
+            for a, b in sky_segs:
+                air_under = any(ac == a for _, ac in air[i][j])
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    ni, nj = i + di, j + dj
+                    if not (0 <= ni < NX and 0 <= nj < NY):
+                        continue
+                    for af, ac in air[ni][nj]:
+                        if af < b and ac > a:
+                            n_sky = any(sa == ac and sm == 'sky' for sa, _sb, sm in cols[ni][nj])
+                            if not air_under and n_sky:
+                                continue
+                            z_lo, z_hi = max(a, af), min(b, ac)
+                            if di != 0:
+                                axis = 'x'
+                                plane = XMIN + (i + (1 if di > 0 else 0)) * C
+                                facing = '+x' if di > 0 else '-x'
+                                span_idx = j
+                            else:
+                                axis = 'y'
+                                plane = YMIN + (j + (1 if dj > 0 else 0)) * C
+                                facing = '+y' if dj > 0 else '-y'
+                                span_idx = i
+                            key = (axis, plane, facing, z_lo, z_hi, ac, n_sky)
+                            edges.setdefault(key, set()).add(span_idx)
+    findings = []
+    for (axis, plane, facing, z_lo, z_hi, ac, n_sky), idx_set in sorted(edges.items()):
+        idxs = sorted(idx_set)
+        span_axis = 'y' if axis == 'x' else 'x'
+        origin = YMIN if axis == 'x' else XMIN
+        run_start = run_prev = idxs[0]
+        runs = []
+        for idx in idxs[1:]:
+            if idx == run_prev + 1:
+                run_prev = idx
+            else:
+                runs.append((run_start, run_prev))
+                run_start = run_prev = idx
+        runs.append((run_start, run_prev))
+        for r0, r1 in runs:
+            findings.append(dict(
+                axis=axis,
+                plane=plane,
+                facing=facing,
+                span_axis=span_axis,
+                span0=origin + r0 * C,
+                span1=origin + (r1 + 1) * C,
+                z0=z_lo,
+                z1=z_hi,
+                adj_ceil=ac,
+                adj_sky=n_sky,
+                cells=r1 - r0 + 1,
+            ))
+    return findings
+
+
+_BLUE_THEME_RE = re.compile(
+    r'^blue(?:$|[_\-\d]|flag|base|keep|room|hall|court|wing|side|tower|deck|gate|yard|spawn|atrium|vault|lobby|entry|bridge)'
+)
+_RED_THEME_RE = re.compile(
+    r'^red(?:$|[_\-\d]|flag|base|keep|room|hall|court|wing|side|tower|deck|gate|yard|spawn|atrium|vault|lobby|entry|bridge)'
+)
+
+
+def _classify_team_theme(th, all_themes_lower, split_twins=()):
+    """Return 'blue', 'red', or None for a theme name, avoiding neutral words like 'redoubt' or 'wall_b'.
+
+    Themes listed in `split_twins` (exact `split_halves()` `<theme>`/`<theme>_r` pairs) return None
+    here because their half placement (`<theme>` on `x >= 0`, `<theme>_r` on `x < 0`) is validated
+    directly by `check_team_symmetry()`.
+    """
+    if th in split_twins:
+        return None
+    tl = th.lower()
+    if _BLUE_THEME_RE.match(tl) or tl.endswith('_blue'):
+        return 'blue'
+    if _RED_THEME_RE.match(tl) or tl.endswith('_red'):
+        return 'red'
+    if tl.startswith('blue') and ('red' + tl[4:]) in all_themes_lower:
+        return 'blue'
+    if tl.startswith('red') and ('blue' + tl[3:]) in all_themes_lower:
+        return 'red'
+    return None
+
+
+def check_team_symmetry(d):
+    """Detect cross-team theme leaks across `x = 0` under symmetric layouts (`mirror`/`rotate`).
+
+    Checks both non-door room themes (`d['theme']`) and doorway/multi-storey themes exported in
+    `d['room_themes']` (catching `arch_door()` / `carve(..., door=True)` / `tele_recess()` leaks):
+    1. Any theme paired in `d['team_pair']` (`TEAM_PAIR`) that leaks onto the opposite half or
+       appears alongside its pair on the same half.
+    2. Any `split_halves()` `<theme>`/`<theme>_r` twin pair where `<theme>` appears on `x < 0`
+       or `<theme>_r` appears on `x >= 0` (e.g. geometry carved after `split_halves()`).
+    3. Any unpaired `blue*` theme on the Red half or `red*` theme on the Blue half (avoiding
+       neutral suffixes like `wall_b` or words like `redoubt`).
+    """
+    sym = d.get('sym')
+    team_pair = d.get('team_pair') or {}
+    team_spawns = d.get('team_spawns') or []
+    t1_sides = {'pos' if ts[0] >= 0 else 'neg' for ts in team_spawns if len(ts) >= 5 and ts[4] == 1}
+    t2_sides = {'pos' if ts[0] >= 0 else 'neg' for ts in team_spawns if len(ts) >= 5 and ts[4] == 2}
+    spawns_split = (len(t1_sides) == 1 and len(t2_sides) == 1 and t1_sides != t2_sides)
+
+    if sym == 'none':
+        return []
+    if sym not in ('mirror', 'rotate') and not (team_pair or spawns_split):
+        return []
+
+    C, XMIN, YMIN, NX, NY = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY'))
+    theme_grid = d.get('theme') or []
+    room_themes = d.get('room_themes') or []
+
+    # occ[(th, side)] = {'room_boxes': [...], 'door_spans': [...], 'cells': int}
+    occ = {}
+
+    def _rec(th, side):
+        return occ.setdefault((th, side), {'room_xy': [], 'spans': [], 'cells': 0})
+
+    for i in range(min(NX, len(theme_grid))):
+        cx = XMIN + i * C + C / 2
+        side = 'pos' if cx >= 0 else 'neg'
+        row = theme_grid[i]
+        for j in range(min(NY, len(row))):
+            th = row[j]
+            if th:
+                rec = _rec(th, side)
+                rec['room_xy'].append((XMIN + i * C, YMIN + j * C))
+                rec['cells'] += 1
+
+    for sp in room_themes:
+        th = sp.get('th')
+        rect = sp.get('rect')
+        if not th or not rect:
+            continue
+        side = 'pos' if (rect[0] + rect[2]) / 2.0 >= 0 else 'neg'
+        rec = _rec(th, side)
+        rec['spans'].append(sp)
+        rec['cells'] += int(sp.get('cells', 1))
+
+    if not occ:
+        return []
+
+    def count(th, side):
+        return occ.get((th, side), {}).get('cells', 0)
+
+    def half_label(side):
+        return 'x >= 0' if side == 'pos' else 'x < 0'
+
+    def describe(th, side):
+        rec = occ[(th, side)]
+        xs, ys = [], []
+        for x, y in rec['room_xy']:
+            xs.extend((x, x + C))
+            ys.extend((y, y + C))
+        has_door = False
+        for sp in rec['spans']:
+            r = sp['rect']
+            xs.extend((r[0], r[2]))
+            ys.extend((r[1], r[3]))
+            if sp.get('door'):
+                has_door = True
+        kind = 'doorway ' if (has_door and not rec['room_xy']) else ('room/doorway ' if has_door else '')
+        return f"{kind}x {min(xs)}..{max(xs)}, y {min(ys)}..{max(ys)} ({rec['cells']} cells)"
+
+    findings = []
+    reported = set()
+
+    # 1. Explicit team_pair checks
+    seen_pairs = set()
+    for a, b in sorted(team_pair.items()):
+        if not a or not b or a == b:
+            continue
+        pair_key = tuple(sorted((a, b)))
+        if pair_key in seen_pairs:
+            continue
+        seen_pairs.add(pair_key)
+        a_pos, a_neg = count(a, 'pos'), count(a, 'neg')
+        b_pos, b_neg = count(b, 'pos'), count(b, 'neg')
+        for th_cur, th_other, c_pos, c_neg, o_pos, o_neg in (
+            (a, b, a_pos, a_neg, b_pos, b_neg),
+            (b, a, b_pos, b_neg, a_pos, a_neg),
+        ):
+            if c_pos > 0 and c_neg > 0:
+                if o_neg > o_pos:
+                    leak = 'neg'
+                elif o_pos > o_neg:
+                    leak = 'pos'
+                else:
+                    leak = 'neg' if c_pos >= c_neg else 'pos'
+                reported.add((th_cur, leak))
+                findings.append(
+                    f"theme '{th_cur}' (paired with '{th_other}') leaked onto {half_label(leak)} half "
+                    f"at {describe(th_cur, leak)}"
+                )
+        if (a_pos > 0 and a_neg == 0 and b_pos > 0 and b_neg == 0) or (
+            a_neg > 0 and a_pos == 0 and b_neg > 0 and b_pos == 0
+        ):
+            same = 'pos' if a_pos > 0 else 'neg'
+            reported.add((a, same))
+            reported.add((b, same))
+            findings.append(
+                f"paired themes '{a}' and '{b}' both appear exclusively on {half_label(same)} half "
+                f"({describe(a, same)}; {describe(b, same)})"
+            )
+
+    all_themes = sorted({th for th, _side in occ})
+    all_themes_set = set(all_themes)
+    split_twins = set()
+
+    # 2. split_halves() twin checks: split_halves() keeps `th` on x >= 0 and renames x < 0
+    #    cells to `th + '_r'`, so the opposite half means a carve/doorway after split_halves()
+    #    or a misplaced hand-authored *_r theme.
+    for th in all_themes:
+        twin = th + '_r'
+        if twin not in all_themes_set:
+            continue
+        split_twins.update((th, twin))
+        if tuple(sorted((th, twin))) in seen_pairs:
+            continue
+        if count(th, 'neg') > 0 and (th, 'neg') not in reported:
+            reported.add((th, 'neg'))
+            findings.append(
+                f"split_halves theme '{th}' (twin '{twin}') on x < 0 half at {describe(th, 'neg')}"
+            )
+        if count(twin, 'pos') > 0 and (twin, 'pos') not in reported:
+            reported.add((twin, 'pos'))
+            findings.append(
+                f"split_halves theme '{twin}' (twin '{th}') on x >= 0 half at {describe(twin, 'pos')}"
+            )
+
+    # 3. blue* / red* convention checks
+    all_themes_lower = {th.lower() for th in all_themes}
+    colors = {th: _classify_team_theme(th, all_themes_lower, split_twins) for th in all_themes}
+    blue_themes = [th for th, col in colors.items() if col == 'blue']
+    red_themes = [th for th, col in colors.items() if col == 'red']
+
+    if blue_themes or red_themes:
+        if spawns_split:
+            blue_half = next(iter(t2_sides))
+            red_half = next(iter(t1_sides))
+        elif blue_themes and red_themes:
+            b_pos_tot = sum(count(th, 'pos') for th in blue_themes)
+            b_neg_tot = sum(count(th, 'neg') for th in blue_themes)
+            r_pos_tot = sum(count(th, 'pos') for th in red_themes)
+            r_neg_tot = sum(count(th, 'neg') for th in red_themes)
+            if b_pos_tot + r_neg_tot >= b_neg_tot + r_pos_tot:
+                blue_half, red_half = 'pos', 'neg'
+            else:
+                blue_half, red_half = 'neg', 'pos'
+        else:
+            blue_half = red_half = None
+
+        if blue_half is not None and red_half is not None:
+            for th in blue_themes:
+                if count(th, red_half) > 0 and (th, red_half) not in reported:
+                    reported.add((th, red_half))
+                    findings.append(
+                        f"blue theme '{th}' on red half ({half_label(red_half)}) at {describe(th, red_half)}"
+                    )
+            for th in red_themes:
+                if count(th, blue_half) > 0 and (th, blue_half) not in reported:
+                    reported.add((th, blue_half))
+                    findings.append(
+                        f"red theme '{th}' on blue half ({half_label(blue_half)}) at {describe(th, blue_half)}"
+                    )
+        else:
+            for th in blue_themes + red_themes:
+                c_pos, c_neg = count(th, 'pos'), count(th, 'neg')
+                if c_pos > 0 and c_neg > 0:
+                    leak = 'neg' if c_pos >= c_neg else 'pos'
+                    if (th, leak) not in reported:
+                        reported.add((th, leak))
+                        findings.append(
+                            f"{colors[th]} theme '{th}' appears on both halves (leaked onto "
+                            f"{half_label(leak)} at {describe(th, leak)})"
+                        )
 
     return findings
 
@@ -8047,6 +8348,31 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             out(f"trusses/buttresses: all {len(d.get('trusses', []))} truss(es), "
                 f"{len(d.get('buttresses', []))} buttress(es) backed")
 
+    # ---------------------------------------------------------------- vertical sky drop-curtains
+    sky_curtains = check_sky_curtains(d)
+    has_sky_cells = any(
+        m == 'sky'
+        for i in range(NX) for j in range(NY) for _a, _b, m in cols[i][j]
+    )
+    if sky_curtains:
+        out(f'SKY CURTAINS: {len(sky_curtains)} vertical sky step(s) bordering taller adjacent air:')
+        for sc in sky_curtains:
+            kind = f"taller sky ceiling z={sc['adj_ceil']}" if sc['adj_sky'] else f"indoor ceiling z={sc['adj_ceil']}"
+            out(f"  - {sc['axis']}={sc['plane']} (facing {sc['facing']}), "
+                f"{sc['span_axis']} {sc['span0']}..{sc['span1']}, "
+                f"z {sc['z0']}..{sc['z1']} ({sc['z1'] - sc['z0']}u tall, {kind})")
+    elif has_sky_cells:
+        out('sky curtains: none')
+
+    # ---------------------------------------------------------------- cross-team symmetry themes
+    team_sym_bad = check_team_symmetry(d)
+    if team_sym_bad:
+        out(f'TEAM SYMMETRY: {len(team_sym_bad)} cross-team theme leak(s):')
+        for ts_msg in team_sym_bad:
+            out('  - ' + ts_msg)
+    elif d.get('team_pair') or (d.get('sym') in ('mirror', 'rotate') and d.get('team_spawns')):
+        out('team symmetry: clean (no cross-team theme leaks)')
+
     # ---------------------------------------------------------------- monsters (hull-1 / hull-2 clearance)
     monster_problems = check_monsters(d, AIR, liq_cols)
     if d.get('monsters'):
@@ -8107,6 +8433,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         pockets=pockets,
         floating_solids=floating_solids,
         arch_backing=arch_backing_bad,
+        sky_curtains=sky_curtains,
+        team_symmetry=team_sym_bad,
         zone_floor_warnings=zf_warns,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,

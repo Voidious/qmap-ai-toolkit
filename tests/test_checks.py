@@ -2925,6 +2925,205 @@ class TestArchBacking(unittest.TestCase):
         self.assertNotIn('ceiling contact', bad_t[1])
 
 
+class TestSkyCurtains(unittest.TestCase):
+    def test_ctf_lantern_b1_sky_curtain_lintel_and_parapet_cases(self):
+        # 1. ctf_lantern_b1 repro: sky=True shoulder (z1=416) directly borders taller indoor Crown Ramp
+        #    (z1=480, non-sky) AND taller outdoor ridge (z1=480, sky=True) -> both curtains caught.
+        g = MiniGrid(-256, 256, 0, 512, bot=0, top=512)
+        g.carve((-128, 128, 128, 256), 0, 416)            # shoulder (outdoor z1=416)
+        g.fill((-128, 128, 128, 256), 416, 512, 'sky')
+        g.carve((-128, 256, 128, 384), 0, 480)            # indoor Crown Ramp (z1=480, non-sky)
+        g.carve((128, 128, 224, 256), 0, 480)             # taller outdoor ridge (z1=480, sky)
+        g.fill((128, 128, 224, 256), 480, 512, 'sky')
+        g.spawn(0, 192, 0, 's1')
+        g.spawn(0, 320, 0, 's2')
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            res = check.check_map(g.to_dict(), quiet=False)
+        curtains = res['sky_curtains']
+        self.assertEqual(len(curtains), 2, curtains)
+        by_axis = {c['axis']: c for c in curtains}
+        self.assertEqual(by_axis['y']['plane'], 256)
+        self.assertEqual(by_axis['y']['facing'], '+y')
+        self.assertEqual((by_axis['y']['z0'], by_axis['y']['z1']), (416, 480))
+        self.assertFalse(by_axis['y']['adj_sky'])
+        self.assertEqual(by_axis['x']['plane'], 128)
+        self.assertEqual(by_axis['x']['facing'], '+x')
+        self.assertTrue(by_axis['x']['adj_sky'])
+        self.assertIn('SKY CURTAINS: 2 vertical sky step(s)', buf.getvalue())
+
+        # 2. Separating shoulder from the taller rooms with a solid 16u lintel lip over z=416..480
+        #    (or matching ceiling height z=480) eliminates the curtains cleanly.
+        g_ok = MiniGrid(-256, 256, 0, 512, bot=0, top=512)
+        g_ok.carve((-128, 128, 128, 240), 0, 416)
+        g_ok.fill((-128, 128, 128, 240), 416, 512, 'sky')
+        g_ok.carve((-128, 240, 128, 256), 0, 416)         # 16u solid non-sky lintel over 416..512
+        g_ok.carve((-128, 256, 128, 384), 0, 480)
+        g_ok.spawn(0, 192, 0, 's1')
+        g_ok.spawn(0, 320, 0, 's2')
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok):
+            res_ok = check.check_map(g_ok.to_dict(), quiet=False)
+        self.assertEqual(res_ok['sky_curtains'], [], res_ok['sky_curtains'])
+        self.assertIn('sky curtains: none', buf_ok.getvalue())
+
+        # 3. Legitimate perimeter skybox wall sitting on top of a solid parapet (no air beneath
+        #    the sky segment) facing a sky-topped courtyard passes, while facing an indoor ceiling fails.
+        g_para = MiniGrid(-192, 192, -192, 192, bot=0, top=512)
+        g_para.carve((-128, 0, 128, 128), 0, 480)
+        g_para.fill((-128, 0, 128, 128), 480, 512, 'sky')  # sky courtyard
+        g_para.fill((-128, -32, 128, 0), 256, 512, 'sky')  # perimeter sky wall above solid parapet [0, 256]
+        self.assertEqual(check.check_sky_curtains(g_para.to_dict()), [])
+
+        g_para_in = MiniGrid(-192, 192, -192, 192, bot=0, top=512)
+        g_para_in.carve((-128, 0, 128, 128), 0, 480)       # indoor non-sky ceiling at z=480
+        g_para_in.fill((-128, -32, 128, 0), 256, 512, 'sky')
+        bad_in = check.check_sky_curtains(g_para_in.to_dict())
+        self.assertEqual(len(bad_in), 1, bad_in)
+        self.assertFalse(bad_in[0]['adj_sky'])
+
+
+class TestTeamSymmetry(unittest.TestCase):
+    def _base_grid(self, sym='rotate'):
+        g = MiniGrid(-256, 256, -128, 128, bot=0, top=256)
+        g.carve((-224, -64, 224, 64), 0, 192)
+        g.spawn(160, 0, 0, 's_b')
+        g.spawn(-160, 0, 0, 's_r')
+        d = g.to_dict()
+        d['sym'] = sym
+        d['team_spawns'] = [(160, 0, 0, 180, 2), (-160, 0, 0, 0, 1)]
+        return d
+
+    def _paint_theme(self, d, rect, th):
+        C, XMIN, YMIN = d['C'], d['XMIN'], d['YMIN']
+        for i in range((rect[0] - XMIN) // C, (rect[2] - XMIN) // C):
+            for j in range((rect[1] - YMIN) // C, (rect[3] - YMIN) // C):
+                d['theme'][i][j] = th
+
+    def test_detects_team_pair_and_blue_red_doorway_and_room_leaks(self):
+        # 1. Clean paired blue_flag / red_flag bases + neutral mid pass cleanly
+        d = self._base_grid('rotate')
+        d['team_pair'] = {'blue_flag': 'red_flag', 'red_flag': 'blue_flag'}
+        self._paint_theme(d, (64, -64, 224, 64), 'blue_flag')
+        self._paint_theme(d, (-224, -64, -64, 64), 'red_flag')
+        self._paint_theme(d, (-64, -64, 64, 64), 'mid')
+        buf_ok = io.StringIO()
+        with contextlib.redirect_stdout(buf_ok):
+            res_ok = check.check_map(d, quiet=False)
+        self.assertEqual(res_ok['team_symmetry'], [])
+        self.assertIn('team symmetry: clean', buf_ok.getvalue())
+
+        # 2. Doorway-only leak (ctf_lantern_b2: theme grid clean on x < 0, but arch_door
+        #    stamped 'blue_flag' into room_themes on the Red half) -> flagged!
+        d['room_themes'] = [
+            {'rect': [-96, -32, -64, 32], 'z0': 0, 'z1': 160, 'th': 'blue_flag', 'door': True, 'cells': 8},
+        ]
+        buf_bad = io.StringIO()
+        with contextlib.redirect_stdout(buf_bad):
+            res_bad = check.check_map(d, quiet=False)
+        self.assertEqual(len(res_bad['team_symmetry']), 1, res_bad['team_symmetry'])
+        self.assertIn('blue_flag', res_bad['team_symmetry'][0])
+        self.assertIn('doorway', res_bad['team_symmetry'][0])
+        self.assertIn('TEAM SYMMETRY: 1 cross-team theme leak(s):', buf_bad.getvalue())
+
+        # 3. Custom non-blue/red team_pair ('corridor_b' / 'corridor_r') leaked onto wrong half
+        d_custom = self._base_grid('mirror')
+        d_custom['team_pair'] = {'corridor_b': 'corridor_r', 'corridor_r': 'corridor_b'}
+        self._paint_theme(d_custom, (64, -64, 224, 64), 'corridor_b')
+        self._paint_theme(d_custom, (-224, -64, -64, 64), 'corridor_r')
+        d_custom['room_themes'] = [
+            {'rect': [-128, -32, -96, 32], 'z0': 0, 'z1': 160, 'th': 'corridor_b', 'door': True, 'cells': 8},
+        ]
+        leaks_c = check.check_team_symmetry(d_custom)
+        self.assertEqual(len(leaks_c), 1, leaks_c)
+        self.assertIn('corridor_b', leaks_c[0])
+
+        # 4. Unpaired blue*/red* leak (author forgot carve_pair completely, leaving 'red_keep' on both halves)
+        d_unpaired = self._base_grid('rotate')
+        self._paint_theme(d_unpaired, (64, -64, 224, 64), 'red_keep')
+        self._paint_theme(d_unpaired, (-224, -64, -64, 64), 'red_keep')
+        leaks_u = check.check_team_symmetry(d_unpaired)
+        self.assertEqual(len(leaks_u), 1, leaks_u)
+        self.assertIn("red theme 'red_keep' on blue half", leaks_u[0])
+
+    def test_neutral_variant_names_reversed_halves_and_asymmetric_maps_avoid_false_positives(self):
+        # 1. Neutral variant names like 'wall_b', 'redoubt', 'mid_b' across both halves -> zero findings
+        d_neutral = self._base_grid('mirror')
+        self._paint_theme(d_neutral, (0, -64, 224, 64), 'wall_b')
+        self._paint_theme(d_neutral, (-224, -64, 0, 64), 'wall_b')
+        d_neutral['room_themes'] = [
+            {'rect': [-64, -32, -32, 32], 'z0': 0, 'z1': 160, 'th': 'redoubt', 'door': True, 'cells': 4},
+            {'rect': [32, -32, 64, 32], 'z0': 0, 'z1': 160, 'th': 'redoubt', 'door': True, 'cells': 4},
+        ]
+        self.assertEqual(check.check_team_symmetry(d_neutral), [])
+
+        # 2. Reversed team halves (Blue team 2 on x < 0, Red team 1 on x >= 0) -> clean when matching
+        d_rev = self._base_grid('rotate')
+        d_rev['team_spawns'] = [(-160, 0, 0, 0, 2), (160, 0, 0, 180, 1)]
+        self._paint_theme(d_rev, (-224, -64, -64, 64), 'blue_keep')
+        self._paint_theme(d_rev, (64, -64, 224, 64), 'red_keep')
+        self.assertEqual(check.check_team_symmetry(d_rev), [])
+
+        # 3. Asymmetric map (sym='none') with arbitrary theme placement -> skipped cleanly
+        d_asym = self._base_grid('none')
+        self._paint_theme(d_asym, (-224, -64, 224, 64), 'blue_flag')
+        self.assertEqual(check.check_team_symmetry(d_asym), [])
+
+        # 4. split_halves() twin convention ('red' on x >= 0, 'red_r' on x < 0, e.g. ctf_knot) -> clean
+        d_split = self._base_grid('rotate')
+        self._paint_theme(d_split, (64, -64, 224, 64), 'red')
+        self._paint_theme(d_split, (-224, -64, -64, 64), 'red_r')
+        self.assertEqual(check.check_team_symmetry(d_split), [])
+        # Explicit team_pair still catches a real leak without duplicate split_halves findings
+        d_split['team_pair'] = {'red': 'red_r', 'red_r': 'red'}
+        d_split['room_themes'] = [
+            {'rect': [-96, -32, -64, 32], 'z0': 0, 'z1': 160, 'th': 'red', 'door': True, 'cells': 8},
+        ]
+        leaks_sp = check.check_team_symmetry(d_split)
+        self.assertEqual(len(leaks_sp), 1, leaks_sp)
+        self.assertIn("theme 'red' (paired with 'red_r') leaked onto x < 0 half", leaks_sp[0])
+
+    def test_split_halves_twins_flag_post_split_and_wrong_half_placements(self):
+        # 1. Doorway (e.g. arch_door(..., 'red')) added after split_halves(['red']) -> 'red' on x < 0
+        d_door = self._base_grid('rotate')
+        self._paint_theme(d_door, (64, -64, 224, 64), 'red')
+        self._paint_theme(d_door, (-224, -64, -64, 64), 'red_r')
+        d_door['room_themes'] = [
+            {'rect': [-96, -32, -64, 32], 'z0': 0, 'z1': 160, 'th': 'red', 'door': True, 'cells': 8},
+        ]
+        leaks_door = check.check_team_symmetry(d_door)
+        self.assertEqual(len(leaks_door), 1, leaks_door)
+        self.assertIn("split_halves theme 'red' (twin 'red_r') on x < 0 half", leaks_door[0])
+        self.assertIn('doorway', leaks_door[0])
+
+        # 2. Plain room carve with 'red' after split_halves(['red']) onto x < 0
+        d_room = self._base_grid('rotate')
+        self._paint_theme(d_room, (64, -64, 224, 64), 'red')
+        self._paint_theme(d_room, (-224, -64, -64, 64), 'red_r')
+        self._paint_theme(d_room, (-128, -32, -96, 32), 'red')
+        leaks_room = check.check_team_symmetry(d_room)
+        self.assertEqual(len(leaks_room), 1, leaks_room)
+        self.assertIn("split_halves theme 'red' (twin 'red_r') on x < 0 half", leaks_room[0])
+
+        # 3. 'blue_flag' in split_halves() carved onto x < 0 after the split (e.g. ctf_lantern)
+        d_blue = self._base_grid('rotate')
+        self._paint_theme(d_blue, (64, -64, 224, 64), 'blue_flag')
+        self._paint_theme(d_blue, (-224, -64, -64, 64), 'blue_flag_r')
+        self._paint_theme(d_blue, (-128, -32, -96, 32), 'blue_flag')
+        leaks_blue = check.check_team_symmetry(d_blue)
+        self.assertEqual(len(leaks_blue), 1, leaks_blue)
+        self.assertIn("split_halves theme 'blue_flag' (twin 'blue_flag_r') on x < 0 half", leaks_blue[0])
+
+        # 4. Hand-placed 'red_r' on x >= 0 when 'red' also exists
+        d_hand = self._base_grid('rotate')
+        self._paint_theme(d_hand, (64, -64, 224, 64), 'red')
+        self._paint_theme(d_hand, (-224, -64, -64, 64), 'red_r')
+        self._paint_theme(d_hand, (64, -32, 96, 32), 'red_r')
+        leaks_hand = check.check_team_symmetry(d_hand)
+        self.assertEqual(len(leaks_hand), 1, leaks_hand)
+        self.assertIn("split_halves theme 'red_r' (twin 'red') on x >= 0 half", leaks_hand[0])
+
+
 class TestCheckLiquids(unittest.TestCase):
     def test_liquid_kind_matches_collide_cmp_and_check_exec_is_standalone(self):
         import collide_cmp

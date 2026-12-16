@@ -1413,10 +1413,7 @@ balance**.
     buttress (`taper='top'`, wide at bottom) or overhead cantilevered corbel (`taper='bottom'`, wide
     at top). Set `solid=False` along tight strafe lanes for snag-free non-solid ribs. `check.py`
     verifies solid non-sky wall backing behind `side` over `[z0, z1]`.
-* **Team halves** (v3, Strata): `split_halves(themes)` at the end of the layout renames each
-  listed theme to `<theme>_r` on the copy half (x < 0) and copies its heights, so `textures()`,
-  `fixture_tex()` and `light_color()` can colour strips and lamps by team: `side_of(th)` gives
-  `'b'` or `'r'`; `th[:-2]` is the material.
+* **Team halves** (v3, Strata): `carve_pair(r, z0, z1, th, th_copy)` carves opposing team themes on the two halves and records their bidirectional pairing in `TEAM_PAIR`, so subsequent symmetric `carve()` (including `door=True`), `arch_door()`, `tele_recess()`, and `rotunda()` calls automatically substitute the paired theme on the copy half instead of leaking team textures across `x = 0`. For shared neutral themes, `split_halves(themes)` at the end of the layout renames each listed theme to `<theme>_r` on the copy half (x < 0) and copies its heights, so `textures()`, `fixture_tex()` and `light_color()` can colour strips and lamps by team: `side_of(th)` gives `'b'` or `'r'`; `th[:-2]` is the material.
 * **More wall bands** (v3): `TRIM_Z[theme]` adds a string course `TRIM_H` tall (role `'band'`);
   `SPLIT_Z[theme]` gives walls below that height a second stone (role `'wall_lo'`), for tall
   rooms in layers. `SUN` holds the worldspawn sunlight keys for maps with sky. `room_lamps()`
@@ -1485,6 +1482,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `--mode race` (which skips slab mats while still flagging unanchored `mat=None` and pillar parts).
   Shallow (`< 64u`) `mat=None`, `canopy`, and `overhang` drops attached flush across their top to a
   supported solid ceiling are allowed as decorative ceiling coffers.
+* **Sky curtains & cross-team symmetry**: `check.py` warns (`SKY CURTAINS:`) when a `sky=True`
+  carve or `oculus()` borders taller adjacent air without a solid lintel lip (matched by
+  `texcheck.py`'s `sky-curtain` check on `.map` and compiled BSPs; legitimate perimeter skybox
+  walls sitting atop solid parapets up to a sky courtyard are allowed). Under `SYM` `'mirror'` or
+  `'rotate'`, `check.py` also warns (`TEAM SYMMETRY:`) when paired `TEAM_PAIR` or `blue*`/`red*`
+  room or doorway themes leak onto the opposite team's half.
 * **Prism separation**: distance from every `prism()` obstacle footprint to every other prism,
   `fill()` rect, and wall at walkable height (`check.py`, fails below 64; configurable via
   `--min-prism-sep N`). Walkable `'bridge'` slabs are skipped; wall-attached structural prisms

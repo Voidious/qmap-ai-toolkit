@@ -1342,10 +1342,15 @@ class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
                     self.assertEqual(chk['pockets'], [], f'SYM={sym} pockets: {chk["pockets"]}')
                     self.assertEqual(chk['floating_solids'], [], f'SYM={sym} floating_solids: {chk["floating_solids"]}')
                     self.assertEqual(chk['arch_backing'], [], f'SYM={sym} arch_backing: {chk["arch_backing"]}')
+                    self.assertEqual(chk['sky_curtains'], [], f'SYM={sym} sky_curtains: {chk["sky_curtains"]}')
+                    self.assertEqual(chk['team_symmetry'], [], f'SYM={sym} team_symmetry: {chk["team_symmetry"]}')
                     self.assertEqual(chk['mechanics'], [], f'SYM={sym} mechanics: {chk["mechanics"]}')
-                    # Source-level texcheck: zero illusionary content hazards and zero sky overlaps
+                    # Source-level texcheck: zero illusionary content hazards, sky overlaps, or sky curtains
                     report = texcheck.audit(mp, wad_paths=[])
-                    bad_codes = [f for f in report['findings'] if f['code'] in ('illusionary-contents', 'sky-overlap')]
+                    bad_codes = [
+                        f for f in report['findings']
+                        if f['code'] in ('illusionary-contents', 'sky-overlap', 'sky-curtain')
+                    ]
                     self.assertEqual(bad_codes, [], f'SYM={sym} hazards: {bad_codes}')
         # Symmetric modes must actually emit copied geometry for every new primitive family
         for sym in ('rotate', 'mirror'):
@@ -1416,6 +1421,60 @@ spawn(-192, 0, -64, 0, 's', sym=False)
         ns = _load_template('none', layout_src=layout, items_src='')
         self.assertEqual(ns['liquids'][0][3], '*water_bk')
         self.assertEqual(ns['liquids'][1][3], '*lava_bk')
+
+    def test_carve_pair_propagates_team_pair_to_arch_door_carve_tele_recess_and_rotunda(self):
+        # Reproduce ctf_lantern_b2: carve_pair() records TEAM_PAIR so subsequent symmetric
+        # arch_door(), carve(..., door=True/False), tele_recess(), and rotunda() calls
+        # automatically substitute 'red_flag' on the opposite half instead of leaking 'blue_flag'.
+        layout = """
+carve((-256, -256, 256, 256), 0, 256, 'mid', sym=False)
+carve_pair((320, -192, 640, 192), 0, 256, 'blue_flag', 'red_flag')
+arch_door((256, -64, 320, 64), 'y', 0, 160, 'blue_flag')
+carve((640, -64, 704, 64), 0, 160, 'blue_flag')
+tele_recess(480, 192, 0, 0, 0, 0, 0, side='+y', th='blue_flag', height=128)
+rotunda(480, -352, 96, 0, 256, 'blue_flag', sides=8)
+carve((416, -256, 544, -192), 0, 160, 'blue_flag', door=True)
+team_spawn(480, 0, 0, 180, team=2)
+split_halves(('mid',))
+"""
+        for sym in ('rotate', 'mirror'):
+            with self.subTest(sym=sym):
+                ns = _load_template(sym, layout_src=layout, items_src='')
+                self.assertEqual(ns['TEAM_PAIR'].get('blue_flag'), 'red_flag')
+                self.assertEqual(ns['TEAM_PAIR'].get('red_flag'), 'blue_flag')
+                with tempfile.TemporaryDirectory() as td:
+                    _, _, data = _build_and_dump(ns, td, f'teampair_{sym}')
+                self.assertEqual(data['sym'], sym)
+                self.assertEqual(data['team_pair'].get('blue_flag'), 'red_flag')
+                # Every doorway / room theme on x < 0 must be 'red_flag' (or 'mid_r'), never 'blue_flag'
+                for sp in data['room_themes']:
+                    cx = (sp['rect'][0] + sp['rect'][2]) / 2
+                    if cx < 0:
+                        self.assertNotEqual(sp['th'], 'blue_flag', f'SYM={sym} leaked span: {sp}')
+                    else:
+                        self.assertNotEqual(sp['th'], 'red_flag', f'SYM={sym} leaked span: {sp}')
+                # Verify Red arch_door, tele_recess, and rotunda actually got 'red_flag'
+                neg_door_ths = {sp['th'] for sp in data['room_themes']
+                                if sp['door'] and (sp['rect'][0] + sp['rect'][2]) / 2 < 0}
+                self.assertIn('red_flag', neg_door_ths)
+                self.assertEqual(check.check_team_symmetry(data), [])
+
+        # Control: if arch_door(..., 'blue_flag') is called BEFORE carve_pair (no TEAM_PAIR yet),
+        # the doorway leaks 'blue_flag' onto the Red half and check_team_symmetry() flags it!
+        leaky_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'mid', sym=False)
+arch_door((256, -64, 320, 64), 'y', 0, 160, 'blue_flag')
+carve_pair((320, -192, 640, 192), 0, 256, 'blue_flag', 'red_flag')
+team_spawn(480, 0, 0, 180, team=2)
+"""
+        ns_bad = _load_template('rotate', layout_src=leaky_layout, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_bad = _build_and_dump(ns_bad, td, 'teampair_leak')
+        leaks = check.check_team_symmetry(data_bad)
+        self.assertEqual(len(leaks), 1, leaks)
+        self.assertIn("'blue_flag'", leaks[0])
+        self.assertIn('doorway', leaks[0])
+        self.assertIn('x < 0', leaks[0])
 
 
 if __name__ == '__main__':

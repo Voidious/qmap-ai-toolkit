@@ -417,7 +417,191 @@ def portal_checks(faces, patterns=()):
     return findings
 
 
-def sky_checks(faces, gap=8):
+def sky_curtain_checks(faces, brushes=None):
+    """Detect visible non-horizontal sky* faces hanging below an adjacent room's ceiling.
+
+    In Quake/ezQuake, vertical CONTENTS_SKY faces write to the depth buffer and render
+    parallax sky, visually slicing off and occluding taller indoor ceilings or structures
+    behind them. Legitimate perimeter skybox walls rising from a solid parapet up to a
+    sky ceiling (no air/ceiling underside behind the sky brush) are allowed.
+    """
+    occluder_index = None
+    if brushes is not None:
+        occluder_index = SpatialIndex()
+        for brush_index, brush in enumerate(brushes):
+            if brush['occludes']:
+                occluder_index.add(brush_index, brush['lower'], brush['upper'])
+
+    def any_exposed(probes, ignore_owner):
+        if occluder_index is None or len(probes) == 0:
+            return True
+        candidates = [c for c in occluder_index.query(probes.min(0), probes.max(0)) if c != ignore_owner]
+        covered = np.zeros(len(probes), bool)
+        for candidate in candidates:
+            brush = brushes[candidate]
+            covered |= np.all(probes @ brush['normals'].T <= brush['distances'] + EPSILON, axis=1)
+        return not covered.all()
+
+    ceils = []
+    for face in faces:
+        if face.normal[2] >= -EPSILON:
+            continue
+        name = face.texture.lower()
+        if name in TOOLS or name.startswith('*'):
+            continue
+        if brushes is not None and not brushes[face.owner]['occludes']:
+            continue
+        ceils.append(face)
+    if not ceils:
+        return []
+
+    ceil_index = SpatialIndex()
+    for ceil_idx, ceil in enumerate(ceils):
+        lo, hi = ceil.vertices.min(0), ceil.vertices.max(0)
+        ceil_index.add(ceil_idx, np.array([lo[0] - 1.0, lo[1] - 1.0, 0.0]),
+                       np.array([hi[0] + 1.0, hi[1] + 1.0, 0.0]))
+
+    def clip_slab(vertices, origin, nh, tangent, f_lo, f_hi, t_lo, t_hi):
+        poly = vertices
+        d_nh = float(origin @ nh)
+        for n_vec, d_val in (
+            (nh, d_nh + f_lo),
+            (-nh, -(d_nh + f_hi)),
+            (tangent, t_lo),
+            (-tangent, -t_hi),
+        ):
+            poly = render.clip_polygon(poly, n_vec, d_val)
+            if len(poly) < 3:
+                return np.empty((0, 3))
+        return poly
+
+    findings = []
+    for sky in faces:
+        if not sky.texture.lower().startswith('sky') or abs(sky.normal[2]) >= 1 - EPSILON:
+            continue
+        if brushes is not None and not brushes[sky.owner]['occludes']:
+            continue
+        nh = np.array([sky.normal[0], sky.normal[1], 0.0], dtype=float)
+        nlen = float(np.linalg.norm(nh))
+        if nlen < EPSILON:
+            continue
+        nh /= nlen
+        tangent = np.array([-nh[1], nh[0], 0.0], dtype=float)
+        origin = sky.vertices[0]
+        s_t = sky.vertices @ tangent
+        s_t0, s_t1 = float(s_t.min()), float(s_t.max())
+        s_z0, s_z1 = float(sky.vertices[:, 2].min()), float(sky.vertices[:, 2].max())
+        if s_z1 - s_z0 <= EPSILON or s_t1 - s_t0 <= EPSILON:
+            continue
+
+        slo, shi = sky.vertices.min(0), sky.vertices.max(0)
+        nearby = ceil_index.query(np.array([slo[0] - 1.0, slo[1] - 1.0, 0.0]),
+                                  np.array([shi[0] + 1.0, shi[1] + 1.0, 0.0]))
+        best = None
+        for ceil_idx in nearby:
+            ceil = ceils[ceil_idx]
+            if brushes is not None and ceil.owner == sky.owner:
+                continue
+            front = (ceil.vertices - origin) @ nh
+            if front.min() > 1.0 + EPSILON or front.max() <= EPSILON:
+                continue
+            c_t = ceil.vertices @ tangent
+            ov0, ov1 = max(s_t0, float(c_t.min())), min(s_t1, float(c_t.max()))
+            if ov1 - ov0 <= EPSILON:
+                continue
+            edge_poly = clip_slab(ceil.vertices, origin, nh, tangent, -EPSILON, 1.0 + EPSILON, ov0 - EPSILON, ov1 + EPSILON)
+            if len(edge_poly) < 3 or polygon_area(edge_poly) <= EPSILON:
+                continue
+            z_edge = float(edge_poly[:, 2].max())
+            if z_edge <= s_z0 + 1.0:
+                continue
+            if brushes is None and z_edge < s_z1 - 1.0:
+                continue
+            z_band_hi = min(s_z1, z_edge)
+            if z_band_hi <= s_z0 + EPSILON:
+                continue
+
+            if brushes is not None:
+                # Verify the candidate ceiling face itself faces open air (not buried between solids).
+                ceil_center = edge_poly.mean(axis=0)
+                ceil_probes = np.vstack((ceil_center, (edge_poly + ceil_center) / 2)) + ceil.normal * 0.05
+                if not any_exposed(ceil_probes, ceil.owner):
+                    continue
+                # Verify the vertical sky curtain strip [s_z0, z_band_hi] x [ov0, ov1] faces open air.
+                sky_band = render.clip_polygon(sky.vertices, tangent, ov0)
+                sky_band = render.clip_polygon(sky_band, -tangent, -ov1)
+                sky_band = render.clip_polygon(sky_band, np.array([0.0, 0.0, -1.0]), -z_band_hi)
+                if len(sky_band) < 3 or polygon_area(sky_band) <= EPSILON:
+                    continue
+                n_lat = max(3, min(16, int(math.ceil((ov1 - ov0) / 16.0))))
+                ts = np.linspace(ov0, ov1, n_lat + 2)[1:-1]
+                zs = np.linspace(s_z0, z_band_hi, 5)[1:-1]
+                d_sky = float(sky.normal @ origin)
+                nz = float(sky.normal[2])
+                grid_pts = []
+                for z_val in zs:
+                    a_val = (d_sky - nz * z_val) / nlen
+                    for t_val in ts:
+                        pt = a_val * nh + t_val * tangent + np.array([0.0, 0.0, z_val])
+                        if inside_face(pt, sky):
+                            grid_pts.append(pt)
+                band_center = sky_band.mean(axis=0)
+                base_pts = np.vstack((band_center, (sky_band + band_center) / 2))
+                probes = (np.vstack((base_pts, np.array(grid_pts))) if grid_pts else base_pts) + sky.normal * 0.05
+                if not any_exposed(probes, sky.owner):
+                    continue
+
+            adj_sky = ceil.texture.lower().startswith('sky')
+            if adj_sky:
+                # A vertical sky face below a taller sky ceiling is a drop-curtain only if
+                # the lower sky brush hangs over air (unlike a perimeter skybox wall sitting
+                # on top of a solid parapet).
+                if brushes is not None:
+                    n_lat = max(3, min(16, int(math.ceil((ov1 - ov0) / 16.0))))
+                    ts = np.linspace(ov0, ov1, n_lat + 2)[1:-1]
+                    d_sky = float(sky.normal @ origin)
+                    a_bot = (d_sky - float(sky.normal[2]) * s_z0) / nlen
+                    under_probes = np.array([
+                        a_bot * nh + t_val * tangent + np.array([0.0, 0.0, s_z0 - 0.05]) - nh * 0.05
+                        for t_val in ts
+                    ])
+                    if not any_exposed(under_probes, sky.owner):
+                        continue
+                else:
+                    has_under = False
+                    for under_idx in nearby:
+                        under = ceils[under_idx]
+                        ufront = (under.vertices - origin) @ nh
+                        if ufront.max() > 1.0 + EPSILON or ufront.min() >= -EPSILON:
+                            continue
+                        upoly = clip_slab(under.vertices, origin, nh, tangent, -(1.0 + EPSILON), EPSILON, ov0 - EPSILON, ov1 + EPSILON)
+                        if len(upoly) >= 3 and polygon_area(upoly) > EPSILON:
+                            if float(upoly[:, 2].min()) - 1.0 <= s_z0 <= float(upoly[:, 2].max()) + 1.0:
+                                has_under = True
+                                break
+                    if not has_under:
+                        continue
+
+            rank = (1 if adj_sky else 0, z_edge)
+            if best is None or rank < best[0]:
+                best = (rank, ceil, z_edge, z_band_hi, adj_sky)
+
+        if best is not None:
+            _, best_ceil, z_edge, z_band_hi, adj_sky = best
+            curtain_h = z_band_hi - s_z0
+            kind = 'taller adjacent sky ceiling' if adj_sky else 'adjacent indoor ceiling'
+            findings.append(finding(
+                'sky-curtain',
+                f'vertical sky face hangs {curtain_h:g}u below {kind} (z={s_z0:g}..{z_edge:g})',
+                (sky, best_ceil),
+                curtain_z=[round(s_z0, 4), round(z_band_hi, 4)],
+                adjacent_ceiling_z=round(z_edge, 4),
+                adjacent_sky=adj_sky,
+            ))
+    return findings
+
+
+def sky_checks(faces, gap=8, *, curtain_faces=None, brushes=None):
     skies = [face for face in faces if face.texture.lower().startswith('sky')]
     index = SpatialIndex()
     for sky_index, sky in enumerate(skies):
@@ -444,6 +628,7 @@ def sky_checks(faces, gap=8):
                     break
             if polygon_area(polygon) > 0.1:
                 findings.append(finding('sky-overlap', 'ordinary surface overlaps sky within the decal clearance', (face, sky)))
+    findings.extend(sky_curtain_checks(faces if curtain_faces is None else curtain_faces, brushes=brushes))
     return findings
 
 
@@ -602,7 +787,11 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(
     findings.extend(alignment_checks(geometry, band_gap, wall_textures, corner_u=corner_u))
     findings.extend(portal_checks(geometry, portal_textures))
     sky_faces = [face for face in source_faces if not brushes[face.owner]['classname'].startswith('trigger')]
-    findings.extend(sky_checks(sky_faces if source_faces else compiled_faces, sky_gap))
+    if bsp_path.is_file():
+        findings.extend(sky_checks(sky_faces if source_faces else compiled_faces, sky_gap,
+                                   curtain_faces=compiled_faces))
+    else:
+        findings.extend(sky_checks(sky_faces, sky_gap, curtain_faces=sky_faces, brushes=brushes))
     return {'input': str(path), 'map': str(map_path) if map_path.is_file() else None,
             'bsp': str(bsp_path) if bsp_path.is_file() else None, 'wads': wads,
             'findings': findings, 'counts': dict(sorted(Counter(item['code'] for item in findings).items())),

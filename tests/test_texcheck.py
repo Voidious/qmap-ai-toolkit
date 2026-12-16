@@ -161,6 +161,49 @@ class TestAlignment(unittest.TestCase):
         decal.vertices[:, 2] -= 32
         self.assertEqual(texcheck.sky_checks([sky, decal]), [])
 
+    def test_sky_curtain_flags_hanging_vertical_sky_and_allows_parapet_skybox(self):
+        # Vertical sky face at y=128 facing +y over z=416..480 (ctf_lantern_b1 shoulder -> Crown Ramp)
+        vsky = texcheck.Face(
+            'vsky', 'sky1',
+            np.array([[0., 128., 416.], [128., 128., 416.], [128., 128., 480.], [0., 128., 480.]]),
+            np.array([0., 1., 0.]), np.array([[1., 0., 0.], [0., 0., -1.]]), np.zeros(2), (256, 128),
+        )
+        indoor_ceil = horizontal('indoor', 'stone', (0, 128, 128, 256), 480, normal=-1)
+        findings = texcheck.sky_checks([vsky, indoor_ceil])
+        self.assertEqual([f['code'] for f in findings], ['sky-curtain'])
+        self.assertFalse(findings[0]['adjacent_sky'])
+        self.assertEqual(findings[0]['curtain_z'], [416.0, 480.0])
+
+        # Adjacent taller outdoor sky ceiling: allowed when sitting on a solid parapet (no underside ceiling)
+        tall_sky_ceil = horizontal('tall_sky', 'sky1', (0, 128, 128, 256), 480, normal=-1)
+        self.assertEqual(texcheck.sky_checks([vsky, tall_sky_ceil]), [])
+
+        # Same taller sky ceiling WITH a lower sky ceiling underside on -y -> hanging drop-curtain, flagged!
+        low_sky_ceil = horizontal('low_sky', 'sky1', (0, 0, 128, 128), 416, normal=-1)
+        findings_sky = texcheck.sky_checks([vsky, tall_sky_ceil, low_sky_ceil])
+        self.assertEqual([f['code'] for f in findings_sky], ['sky-curtain'])
+        self.assertTrue(findings_sky[0]['adjacent_sky'])
+
+        # Same-height adjacent sky ceilings (z=416 next to z=416) -> no curtain
+        same_sky = horizontal('same_sky', 'sky1', (0, 128, 128, 256), 416, normal=-1)
+        self.assertEqual(texcheck.sky_checks([vsky, same_sky, low_sky_ceil]), [])
+
+        # Sloped indoor ceiling rising away from y=128 starting at z=416 -> meets vsky at z=416 (no curtain)
+        slope_away = texcheck.Face(
+            'slope_away', 'stone',
+            np.array([[0., 128., 416.], [128., 128., 416.], [128., 256., 480.], [0., 256., 480.]]),
+            np.array([0., 0.4472136, -0.8944272]), np.array([[1., 0., 0.], [0., 1., 0.]]), np.zeros(2), (128, 128),
+        )
+        self.assertEqual(texcheck.sky_checks([vsky, slope_away]), [])
+
+        # Sloped indoor gable perpendicular to y=128 reaching z=480 right at y=128 -> curtain flagged!
+        gable_perp = texcheck.Face(
+            'gable_perp', 'stone',
+            np.array([[0., 128., 416.], [128., 128., 480.], [128., 256., 480.], [0., 256., 416.]]),
+            np.array([0.4472136, 0., -0.8944272]), np.array([[1., 0., 0.], [0., 1., 0.]]), np.zeros(2), (128, 128),
+        )
+        self.assertEqual([f['code'] for f in texcheck.sky_checks([vsky, gable_perp])], ['sky-curtain'])
+
 
 class TestSourceAndWad(unittest.TestCase):
     def setUp(self):
@@ -263,6 +306,33 @@ class TestSourceAndWad(unittest.TestCase):
         self.assertNotIn('sky-overlap', texcheck.audit(self.path)['counts'])
         self.write_map(sky, entity_block('func_detail_illusionary', overlay))
         self.assertIn('sky-overlap', texcheck.audit(self.path)['counts'])
+
+    def test_source_map_sky_curtain_respects_tall_top_lintel_and_solid_parapet(self):
+        # 1. ctf_lantern_b1 repro in .map-only mode with tall TOP=1024:
+        #    sky brush [416, 1024] over y=0..128 borders indoor room ceiling [480, 1024] over y=128..256.
+        #    Even though 480..1024 is buried behind the indoor ceiling slab, the exposed 416..480 curtain is caught.
+        sky_slab = brush_block(box_faces(0, 0, 416, 128, 128, 1024, tex='sky1'))
+        indoor_ceil = brush_block(box_faces(0, 128, 480, 128, 256, 1024, tex='stone'))
+        self.write_map(sky_slab + '\n' + indoor_ceil)
+        rep = texcheck.audit(self.path)
+        self.assertEqual(rep['counts'].get('sky-curtain'), 1, rep['findings'])
+        curtain = next(f for f in rep['findings'] if f['code'] == 'sky-curtain')
+        self.assertEqual(curtain['curtain_z'], [416.0, 480.0])
+        self.assertFalse(curtain['adjacent_sky'])
+
+        # 2. Adding a solid 16u lintel lip between them over z=416..480 hides the vertical sky face -> clean!
+        lintel = brush_block(box_faces(0, 128, 416, 128, 144, 480, tex='stone'))
+        indoor_ceil_shifted = brush_block(box_faces(0, 144, 480, 128, 256, 1024, tex='stone'))
+        self.write_map(sky_slab + '\n' + lintel + '\n' + indoor_ceil_shifted)
+        self.assertNotIn('sky-curtain', texcheck.audit(self.path)['counts'])
+
+        # 3. Legitimate perimeter skybox wall sitting on top of a solid parapet [0, 416] bordering a
+        #    sky courtyard [480, 1024] (even with a buried solid wall sitting atop the parapet) -> clean!
+        parapet = brush_block(box_faces(0, 0, 0, 128, 128, 416, tex='stone'))
+        tall_sky = brush_block(box_faces(0, 128, 480, 128, 256, 1024, tex='sky1'))
+        buried_cap = brush_block(box_faces(0, 0, 1024, 128, 128, 1088, tex='stone'))
+        self.write_map(parapet + '\n' + sky_slab + '\n' + tall_sky + '\n' + buried_cap)
+        self.assertNotIn('sky-curtain', texcheck.audit(self.path)['counts'])
 
     def test_missing_explicit_input_and_corrupt_wad_are_errors(self):
         self.write_map(brush_block(box_faces(0, 0, 0, 64, 64, 64, tex='stone')))

@@ -222,6 +222,7 @@ EXPLICIT_STRIP = set()  # themes whose light-strip height was set explicitly via
 AUTO_STRIPE_Z = {}  # theme -> auto-defaulted STRIPE_Z written by carve() (updated if primary=True runs later)
 ZONE_CARVES = {}    # theme -> {z0: set of (i, j) cells} for non-door carves (first-carve trap check)
 ZONE_GRAMMAR = {}   # theme -> wall-grammar preset override ('banded'|'ashlar'|'ribbed'|'courtyard'|'fortress'|dict)
+TEAM_PAIR = {}      # theme -> symmetric opposite-half theme (recorded bidirectionally by carve_pair)
 NOCAP = set()       # (i, j, ceiling z): openings whose low ceiling gets no cornice (arcades)
 NOARCH = set()      # (i, j, bottom z): overhangs whose bottom edge gets no architrave lintel
 
@@ -232,9 +233,18 @@ def carve(r, z0, z1, th, sky=False, sym=True, door=False, nocap=False, noarch=Fa
     The first carve of a theme sets its main floor (ZONE_FLOOR), light-strip height (strip=,
     default floor + 144; strip=10**6 for none), and optional wall grammar preset (grammar=).
     Pass primary=True on a theme's main room carve to explicitly pin ZONE_FLOOR (and any
-    auto-defaulted STRIPE_Z / grammar) regardless of carve order."""
+    auto-defaulted STRIPE_Z / grammar) regardless of carve order. When `th` is paired via
+    carve_pair() / TEAM_PAIR, symmetric copies automatically substitute TEAM_PAIR[th] (keep
+    paired-theme rects on one side of x = 0; a rect overlapping rot(r) paints TEAM_PAIR[th]
+    over the shared cells)."""
     if door and primary:
         raise ValueError('carve(..., door=True, primary=True) is invalid: doorways do not set ZONE_FLOOR')
+    if symmetric(sym) and th in TEAM_PAIR and TEAM_PAIR[th] != th:
+        carve(r, z0, z1, th, sky=sky, sym=False, door=door, nocap=nocap, noarch=noarch,
+              strip=strip, grammar=grammar, primary=primary)
+        carve(rot(r), z0, z1, TEAM_PAIR[th], sky=sky, sym=False, door=door, nocap=nocap, noarch=noarch,
+              strip=strip, grammar=grammar, primary=primary)
+        return
     if not door:
         zone(th)
         if primary:
@@ -935,11 +945,11 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
     axis = 0 if side.endswith('x') else 1
     center = [int(cx), int(cy)]
     center[1 - axis] = 32 + 64 * math.floor((center[1 - axis] - 32) / 64 + 0.5)
-    copies = [(center, (dx, dy), ang, side)]
+    copies = [(center, (dx, dy), ang, side, th)]
     if symmetric(sym):
-        copies.append((sym_pt(*center), sym_pt(dx, dy), sym_ang(ang), SIDE_ROT[side]))
+        copies.append((sym_pt(*center), sym_pt(dx, dy), sym_ang(ang), SIDE_ROT[side], TEAM_PAIR.get(th, th)))
     placed = []
-    for point, destination, facing, wall_side in copies:
+    for point, destination, facing, wall_side, th_copy in copies:
         normal_axis = 0 if wall_side.endswith('x') else 1
         sign = -1 if wall_side.startswith('-') else 1
         along, wall = point[1 - normal_axis], point[normal_axis]
@@ -949,7 +959,7 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
 
         if recess:
             recess_rect = _mechanic_rect(rect_at(min(wall, wall + sign * 64), max(wall, wall + sign * 64)))
-            carve(recess_rect, z, z + height, th, door=True, nocap=True, noarch=True, sym=False)
+            carve(recess_rect, z, z + height, th_copy, door=True, nocap=True, noarch=True, sym=False)
         surface = wall + sign * (16 if recess else -16)
         trigger_back = surface + sign * 32 if recess else wall
         trigger = _mechanic_rect(rect_at(min(surface, trigger_back), max(surface, trigger_back)))
@@ -1765,7 +1775,12 @@ def team_spawn(x, y, z, angle, team=2, sym=True):
 
 
 def carve_pair(r, z0, z1, th, th_copy, **kw):
-    """carve() with a different theme on the symmetric copy (e.g. 'blue' here, 'red' there)."""
+    """carve() with a different theme on the symmetric copy (e.g. 'blue' here, 'red' there).
+    Records the bidirectional pairing in TEAM_PAIR so subsequent symmetric carve(), arch_door(),
+    tele_recess(), and rotunda() calls automatically substitute the paired theme on the copy half."""
+    if th != th_copy:
+        TEAM_PAIR[th] = th_copy
+        TEAM_PAIR[th_copy] = th
     carve(r, z0, z1, th, sym=False, **kw)
     if SYM != 'none':
         carve(rot(r), z0, z1, th_copy, sym=False, **kw)
@@ -2565,7 +2580,7 @@ def rotunda(cx, cy, radius, z0, z1, th, sides=12, angle0=None, openings=(), sky=
         sa0 = None if angle0 is None else (
             (angle0 + 180.0) % 360.0 if SYM == 'rotate' else (180.0 - angle0) % 360.0
         )
-        _emit_rotunda_one(scx, scy, radius, z0, z1, th, sides, sa0, s_ops, sky, strip, fit_u, u_period)
+        _emit_rotunda_one(scx, scy, radius, z0, z1, TEAM_PAIR.get(th, th), sides, sa0, s_ops, sky, strip, fit_u, u_period)
     return r_box
 
 
