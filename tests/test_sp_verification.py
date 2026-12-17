@@ -3555,7 +3555,7 @@ trigger_changelevel((160, 160, 224, 240), 160, 288, next_map='e1m2')
         # sp_notes to forcing the full sealed simulation across intact chains, real leaks,
         # optional dead-end closets (not bk_ex_u), drop-back balconies, parallel same-key doors,
         # shared-targetname twin doors, drop-into-exit triggers, and non-monotone bridges.
-        def _assert_parity(name, layout_code, expect_fast_skips=None, expect_exact_sims=None):
+        def _assert_parity(name, layout_code, expect_skips=None, expect_exact_sims=None):
             data = _build_sp_json(layout_code)
             stats_fast = {}
             res_fast = check.check_map(
@@ -3569,18 +3569,19 @@ trigger_changelevel((160, 160, 224, 240), 160, 288, next_map='e1m2')
             )
             self.assertEqual(res_fast['sp_problems'], res_exact['sp_problems'], f'{name} sp_problems mismatch')
             self.assertEqual(res_fast['sp_notes'], res_exact['sp_notes'], f'{name} sp_notes mismatch')
-            self.assertEqual(stats_exact.get('fast_skips', 0), 0, f'{name} exact run must not take fast-path')
-            if expect_fast_skips is not None:
-                lo, hi = expect_fast_skips
-                got = stats_fast.get('fast_skips', 0)
-                self.assertTrue(lo <= got <= hi, f'{name} fast_skips={got} not in [{lo}, {hi}] (stats={stats_fast})')
+            for sk_k in ('skip_ex', 'skip_back', 'skip_bk_ex'):
+                self.assertEqual(stats_exact.get(sk_k, 0), 0, f'{name} exact run must not take {sk_k}')
+            if expect_skips is not None:
+                got_skips = {k: stats_fast.get(k, 0) for k in ('skip_ex', 'skip_back', 'skip_bk_ex')}
+                want_skips = {k: expect_skips.get(k, 0) for k in ('skip_ex', 'skip_back', 'skip_bk_ex')}
+                self.assertEqual(got_skips, want_skips, f'{name} skip breakdown mismatch (stats={stats_fast})')
             if expect_exact_sims is not None:
                 lo, hi = expect_exact_sims
                 got = stats_fast.get('exact_sims', 0)
                 self.assertTrue(lo <= got <= hi, f'{name} exact_sims={got} not in [{lo}, {hi}] (stats={stats_fast})')
             return res_fast
 
-        # 1) Intact Silver -> Gold -> Exit chain: fast-path skips both doors (not ex_u)
+        # 1) Intact Silver -> Gold -> Exit chain: fast-path skips both doors via skip_ex
         intact_chain = """
 carve((-512, -128, -256, 128), 0, 192, 'blue', sym=False)
 carve((-256, -64, -240, 64), 0, 128, 'blue', sym=False)
@@ -3594,16 +3595,15 @@ key('gold', -64, 0, 0)
 door((128, -64, 144, 64), 0, 128, angle=-1, key='gold', sym=False)
 trigger_changelevel((320, -64, 416, 64), 0, 128, next_map='e1m2')
 """
-        res1 = _assert_parity('intact_chain', intact_chain, expect_fast_skips=(2, 2), expect_exact_sims=(0, 0))
+        res1 = _assert_parity('intact_chain', intact_chain, expect_skips={'skip_ex': 2}, expect_exact_sims=(0, 0))
         self.assertEqual(res1['sp_problems'], [])
 
-        # 2) Intact Silver Door + Gold Door bypass: Silver skipped, Gold detected identically
+        # 2) Intact Silver Door + Gold Door bypass: Silver skipped via skip_ex, Gold detected identically
         gold_leak = intact_chain + "carve((64, 128, 224, 192), 0, 128, 'red', sym=False)\n"
-        res2 = _assert_parity('gold_leak', gold_leak, expect_fast_skips=(1, 1), expect_exact_sims=(1, 1))
+        res2 = _assert_parity('gold_leak', gold_leak, expect_skips={'skip_ex': 1}, expect_exact_sims=(1, 1))
         self.assertEqual(len([p for p in res2['sp_problems'] if p.startswith('lock bypass:')]), 1)
 
-        # 3) Main Gold Door to Exit + optional dead-end Silver closet:
-        #    Silver closet has ex_u=True but back_u cannot reach exit (not bk_ex_u skip)
+        # 3) Main Gold Door to Exit (skip_ex) + optional dead-end Silver closet (skip_bk_ex)
         optional_closet = """
 carve((-384, -128, 128, 128), 0, 192, 'blue', sym=False)
 carve((128, -64, 144, 64), 0, 128, 'blue', sym=False)
@@ -3617,7 +3617,10 @@ door((-192, 128, -64, 144), 0, 128, angle=-1, key='silver', sym=False)
 door((128, -64, 144, 64), 0, 128, angle=-1, key='gold', sym=False)
 trigger_changelevel((256, -64, 352, 64), 0, 128, next_map='e1m2')
 """
-        res3 = _assert_parity('optional_closet', optional_closet, expect_fast_skips=(2, 2), expect_exact_sims=(0, 0))
+        res3 = _assert_parity(
+            'optional_closet', optional_closet,
+            expect_skips={'skip_ex': 1, 'skip_bk_ex': 1}, expect_exact_sims=(0, 0),
+        )
         self.assertEqual(res3['sp_problems'], [])
 
         # 4) Optional Silver-key balcony with one-way drop back into hub (bk_ex_u=True -> exact sim -> sp_note)
@@ -3634,7 +3637,7 @@ key('silver', -192, 0, 0)
 door((-128, 288, -112, 352), 64, 192, angle=-1, key='silver', sym=False)
 trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
 """
-        res4 = _assert_parity('optional_drop_back', optional_drop_back, expect_fast_skips=(0, 0), expect_exact_sims=(1, 1))
+        res4 = _assert_parity('optional_drop_back', optional_drop_back, expect_skips={}, expect_exact_sims=(1, 1))
         self.assertEqual(res4['sp_problems'], [])
         self.assertTrue(any('lock bypass: silver-locked func_door' in n for n in res4['sp_notes']))
 
@@ -3650,10 +3653,10 @@ door((-128, 64, -112, 160), 0, 128, angle=-1, key='silver', dont_link=True, sym=
 door((-128, -160, -112, -64), 0, 128, angle=-1, key='silver', dont_link=True, sym=False)
 trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
 """
-        res5 = _assert_parity('parallel_silver', parallel_silver, expect_fast_skips=(0, 0), expect_exact_sims=(2, 2))
+        res5 = _assert_parity('parallel_silver', parallel_silver, expect_skips={}, expect_exact_sims=(2, 2))
         self.assertEqual(res5['sp_problems'], [])
 
-        # 6) Shared-targetname twin dead-end closets (len(seal_mids) > len(members) branch in fast-path)
+        # 6) Shared-targetname twin dead-end closets (len(seal_mids) > len(members) -> two skip_bk_ex)
         twin_closets = """
 carve((-384, -128, 256, 128), 0, 192, 'blue', sym=False)
 carve((-192, 128, -64, 144), 0, 128, 'blue', sym=False)
@@ -3666,7 +3669,7 @@ door((-192, 128, -64, 144), 0, 128, angle=-1, targetname='twins', wait=-1, sym=F
 door((-192, -144, -64, -128), 0, 128, angle=-1, targetname='twins', wait=-1, sym=False)
 trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
 """
-        res6 = _assert_parity('twin_closets', twin_closets, expect_fast_skips=(2, 2), expect_exact_sims=(0, 0))
+        res6 = _assert_parity('twin_closets', twin_closets, expect_skips={'skip_bk_ex': 2}, expect_exact_sims=(0, 0))
         self.assertEqual(res6['sp_problems'], [])
         self.assertEqual([n for n in res6['sp_notes'] if 'lock bypass:' in n], [])
 
@@ -3684,7 +3687,7 @@ key('gold', -224, 0, 128)
 door((-128, -64, -112, 64), 128, 256, angle=-1, key='gold', sym=False)
 trigger_changelevel((96, -64, 192, 64), 64, 112, next_map='e1m2')
 """
-        res7 = _assert_parity('drop_exit', drop_exit, expect_fast_skips=(0, 0), expect_exact_sims=(1, 1))
+        res7 = _assert_parity('drop_exit', drop_exit, expect_skips={}, expect_exact_sims=(1, 1))
         self.assertEqual(res7['sp_problems'], [])
         self.assertTrue(
             any('lock bypass: gold-locked func_door' in n and 'trigger_changelevel reachable while sealed' in n
@@ -3707,7 +3710,7 @@ key('gold', 160, 0, 128)
 door((256, -64, 272, 64), 128, 256, angle=-1, key='gold', sym=False)
 trigger_changelevel((384, -64, 480, 64), 128, 256, next_map='e1m2')
 """
-        res8a = _assert_parity('non_monotone_kill', non_monotone_kill, expect_fast_skips=(0, 0), expect_exact_sims=(1, 1))
+        res8a = _assert_parity('non_monotone_kill', non_monotone_kill, expect_skips={}, expect_exact_sims=(1, 1))
         self.assertEqual(res8a['sp_problems'], [])
 
         #    (b) wait=-1 rising bridge whose unreached init phase leaves active_door_phases (d1m3 pattern)
@@ -3728,7 +3731,7 @@ key('gold', 160, 0, 256)
 door((256, -64, 272, 64), 256, 384, angle=-1, key='gold', sym=False)
 trigger_changelevel((384, -64, 480, 64), 256, 384, next_map='e1m2')
 """
-        res8b = _assert_parity('non_monotone_rise', non_monotone_rise, expect_fast_skips=(0, 0), expect_exact_sims=(2, 3))
+        res8b = _assert_parity('non_monotone_rise', non_monotone_rise, expect_skips={}, expect_exact_sims=(2, 3))
         self.assertEqual(res8b['sp_problems'], [])
 
 

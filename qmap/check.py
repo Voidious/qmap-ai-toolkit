@@ -8051,7 +8051,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                         break
                             if not ex_u:
                                 if _lock_bypass_stats is not None:
-                                    _lock_bypass_stats['fast_skips'] = _lock_bypass_stats.get('fast_skips', 0) + 1
+                                    _lock_bypass_stats['skip_ex'] = _lock_bypass_stats.get('skip_ex', 0) + 1
                                 continue
                             has_other_same_k = bool(
                                 gkey is not None and (sim['open_key_groups'].get(gkey, set()) - {gid})
@@ -8068,7 +8068,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                 back_u = [n_ for n_ in back_u if not neigh_u.node_blocked(n_)]
                                 if not back_u:
                                     if _lock_bypass_stats is not None:
-                                        _lock_bypass_stats['fast_skips'] = _lock_bypass_stats.get('fast_skips', 0) + 1
+                                        _lock_bypass_stats['skip_back'] = _lock_bypass_stats.get('skip_back', 0) + 1
                                     continue
                                 if len(seal_mids) == len(members):
                                     neigh_bk_u = neigh_u
@@ -8103,7 +8103,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                             break
                                 if not bk_ex_u:
                                     if _lock_bypass_stats is not None:
-                                        _lock_bypass_stats['fast_skips'] = _lock_bypass_stats.get('fast_skips', 0) + 1
+                                        _lock_bypass_stats['skip_bk_ex'] = _lock_bypass_stats.get('skip_bk_ex', 0) + 1
                                     continue
                     sim_s = _get_sealed_sim(seal_mids)
                     r_s = sim_s['reach']
