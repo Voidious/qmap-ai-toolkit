@@ -4227,6 +4227,308 @@ class TestVprofileVerticalOpenings(unittest.TestCase):
             self.assertEqual(len(vos_j), 1, vos_j)
             self.assertEqual((vos_j[0]['y0'], vos_j[0]['y1'], vos_j[0]['span']), (-32, 32, 64))
 
+    @staticmethod
+    def _rotated_ramp_hull(slope, angle_deg, *, half_w=48.0, half_l=192.0, z_center=56.0, thickness=16.0):
+        th = math.radians(angle_deg)
+        ca, sa = math.cos(th), math.sin(th)
+        faces = [
+            (-slope * ca, -slope * sa, 1.0, z_center + thickness),
+            (slope * ca, slope * sa, -1.0, -z_center),
+            (-ca, -sa, 0.0, half_l),
+            (ca, sa, 0.0, half_l),
+            (sa, -ca, 0.0, half_w),
+            (-sa, ca, 0.0, half_w),
+        ]
+        xs, ys, zs = [], [], []
+        for su in (-half_l, half_l):
+            for sv in (-half_w, half_w):
+                xs.append(su * ca - sv * sa)
+                ys.append(su * sa + sv * ca)
+                zs.append(slope * su + z_center)
+                zs.append(slope * su + z_center + thickness)
+        return _convex_poly_hulls(faces, (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs)))
+
+    @staticmethod
+    def _rotated_box_hull(angle_deg, u0, u1, v0, v1, z0, z1):
+        th = math.radians(angle_deg)
+        ca, sa = math.cos(th), math.sin(th)
+        faces = [
+            (-ca, -sa, 0.0, -u0),
+            (ca, sa, 0.0, u1),
+            (sa, -ca, 0.0, -v0),
+            (-sa, ca, 0.0, v1),
+            (0.0, 0.0, -1.0, -z0),
+            (0.0, 0.0, 1.0, z1),
+        ]
+        xs, ys = [], []
+        for su in (u0, u1):
+            for sv in (v0, v1):
+                xs.append(su * ca - sv * sa)
+                ys.append(su * sa + sv * ca)
+        return _convex_poly_hulls(faces, (min(xs), min(ys), float(z0), max(xs), max(ys), float(z1)))
+
+    @staticmethod
+    def _rotated_taper_wing_hull(angle_deg, u0, u1, v0, v1, z_at_u0, slope, thickness=16.0):
+        th = math.radians(angle_deg)
+        ca, sa = math.cos(th), math.sin(th)
+        faces = [
+            (-slope * ca, -slope * sa, 1.0, z_at_u0 + thickness - slope * u0),
+            (slope * ca, slope * sa, -1.0, slope * u0 - z_at_u0),
+            (-ca, -sa, 0.0, -u0),
+            (ca, sa, 0.0, u1),
+            (sa, -ca, 0.0, -v0),
+            (-sa, ca, 0.0, v1),
+        ]
+        xs, ys, zs = [], [], []
+        for su in (u0, u1):
+            for sv in (v0, v1):
+                xs.append(su * ca - sv * sa)
+                ys.append(su * sa + sv * ca)
+                zb = z_at_u0 + slope * (su - u0)
+                zs.append(zb)
+                zs.append(zb + thickness)
+        return _convex_poly_hulls(faces, (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs)))
+
+    @staticmethod
+    def _bevelled_slab_hull(angle_deg, flat_size, z_flat=48.0, slope=0.25, bevel_len=96.0, thickness=16.0):
+        th = math.radians(angle_deg)
+        ca, sa = math.cos(th), math.sin(th)
+        hf = flat_size / 2.0
+        outer = hf + bevel_len
+        z_top = z_flat + bevel_len * slope + thickness
+        faces = [
+            (0.0, 0.0, 1.0, z_top),
+            (0.0, 0.0, -1.0, -z_flat),
+            (slope * ca, slope * sa, -1.0, slope * hf - z_flat),
+            (-slope * ca, -slope * sa, -1.0, slope * hf - z_flat),
+            (-slope * sa, slope * ca, -1.0, slope * hf - z_flat),
+            (slope * sa, -slope * ca, -1.0, slope * hf - z_flat),
+            (-ca, -sa, 0.0, outer),
+            (ca, sa, 0.0, outer),
+            (sa, -ca, 0.0, outer),
+            (-sa, ca, 0.0, outer),
+        ]
+        xs, ys = [], []
+        for su in (-outer, outer):
+            for sv in (-outer, outer):
+                xs.append(su * ca - sv * sa)
+                ys.append(su * sa + sv * ca)
+        return _convex_poly_hulls(faces, (min(xs), min(ys), float(z_flat), max(xs), max(ys), float(z_top)))
+
+    def test_vprofile_exempts_freestanding_rotated_and_wide_diagonal_ramps(self):
+        # CDEFG-157: freestanding 1:2 / 1:3 / 1:4 ramps rotated off-axis (0..82.5 deg, incl. 27-33
+        # and 60 deg) and wide diagonal ramps (half_w >= 80u at 45 deg) must not produce false
+        # lintel findings when their 2D clearance gradient rises smoothly into >=32u-wide >56u space.
+        bounds = (-384, -384, 0, 384, 384, 256)
+        spawns = [(-300, -300, 24), (300, 300, 24)]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = pathlib.Path(td)
+            for sname, slope in (('1:2', 0.5), ('1:3', 1.0 / 3.0), ('1:4', 0.25)):
+                for ang in (0.0, 15.0, 27.0, 30.0, 33.0, 45.0, 60.0, 75.0, 82.5):
+                    with self.subTest(slope=sname, angle=ang, half_w=48.0):
+                        p = tdp / f'rot_{sname.replace(":", "_")}_{ang}.bsp'
+                        _write_boxes_room_bsp(
+                            p,
+                            bounds=bounds,
+                            solid_hulls=[self._rotated_ramp_hull(slope, ang, half_w=48.0)],
+                            spawns=spawns,
+                        )
+                        vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                        self.assertEqual(vos, [], vos)
+
+            for sname, slope, ang, hw in (
+                ('1:4', 0.25, 45.0, 80.0),
+                ('1:4', 0.25, 45.0, 128.0),
+                ('1:3', 1.0 / 3.0, 45.0, 80.0),
+                ('1:3', 1.0 / 3.0, 45.0, 128.0),
+                ('1:4', 0.25, 30.0, 80.0),
+            ):
+                with self.subTest(slope=sname, angle=ang, half_w=hw):
+                    p = tdp / f'wide_{sname.replace(":", "_")}_{ang}_{hw}.bsp'
+                    _write_boxes_room_bsp(
+                        p,
+                        bounds=bounds,
+                        solid_hulls=[self._rotated_ramp_hull(slope, ang, half_w=hw)],
+                        spawns=spawns,
+                    )
+                    vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                    self.assertEqual(vos, [], vos)
+
+    def test_vprofile_flags_rotated_negative_controls_walled_shallow_slab_and_hybrids(self):
+        # Negative controls for 2D ramp taper exemption: rotated walled ramps, rotated shallow
+        # 1:8 / 1:16 soffits, rotated flat 48u slabs, rotated flat+taper hybrids, crossing-sloped
+        # 1:4 doorways (open air on downhill lip), and flat-step ceilings must all remain flagged.
+        bounds = (-384, -384, 0, 384, 384, 256)
+        spawns = [(-300, -300, 24), (300, 300, 24)]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = pathlib.Path(td)
+
+            # 1. Rotated walled ramps (solid wall capping u >= 0, plus 16u < 32u slit before wall)
+            for ang, wall_u0 in ((15.0, 0.0), (75.0, 0.0), (0.0, 16.0)):
+                with self.subTest(case='walled_ramp', angle=ang, wall_u0=wall_u0):
+                    p = tdp / f'walled_{ang}_{wall_u0}.bsp'
+                    _write_boxes_room_bsp(
+                        p,
+                        bounds=bounds,
+                        solid_hulls=[
+                            self._rotated_ramp_hull(0.25, ang, half_w=48.0),
+                            self._rotated_box_hull(ang, wall_u0, 192.0, -48.0, 48.0, 0.0, 256.0),
+                        ],
+                        spawns=spawns,
+                    )
+                    vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                    self.assertTrue(vos, f'expected walled ramp ang={ang} u0={wall_u0} to be flagged')
+                    self.assertEqual(vos[0]['kind'], 'lintel')
+                    self.assertLessEqual(vos[0]['clearance'], 56.5)
+
+            # 2. Rotated shallow tilted soffits (1:8 and 1:16)
+            for sname, slope in (('1:8', 0.125), ('1:16', 0.0625)):
+                for ang in (30.0, 45.0, 60.0):
+                    with self.subTest(case='shallow_soffit', slope=sname, angle=ang):
+                        p = tdp / f'shallow_{sname.replace(":", "_")}_{ang}.bsp'
+                        _write_boxes_room_bsp(
+                            p,
+                            bounds=bounds,
+                            solid_hulls=[self._rotated_ramp_hull(slope, ang, half_w=48.0, half_l=256.0)],
+                            spawns=spawns,
+                        )
+                        vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                        self.assertTrue(vos, f'expected shallow {sname} ang={ang} to be flagged')
+                        self.assertEqual(vos[0]['kind'], 'lintel')
+
+            # 3. Rotated flat 48u floating slabs
+            for ang in (30.0, 45.0):
+                with self.subTest(case='flat_slab', angle=ang):
+                    p = tdp / f'slab_{ang}.bsp'
+                    _write_boxes_room_bsp(
+                        p,
+                        bounds=bounds,
+                        solid_hulls=[self._rotated_box_hull(ang, -48.0, 48.0, -64.0, 64.0, 48.0, 64.0)],
+                        spawns=spawns,
+                    )
+                    vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                    self.assertTrue(vos, f'expected flat slab ang={ang} to be flagged')
+                    self.assertAlmostEqual(vos[0]['clearance'], 48.0, delta=0.5)
+
+            # 4. Rotated flat (48u) + 1:4 taper hybrids -> flat portion remains flagged
+            for ang in (30.0, 45.0, 60.0):
+                with self.subTest(case='flat_plus_taper', angle=ang):
+                    th = math.radians(ang)
+                    ca, sa = math.cos(th), math.sin(th)
+                    flat_box = self._rotated_box_hull(ang, -128.0, 0.0, -48.0, 48.0, 48.0, 64.0)
+                    taper_faces = [
+                        (-0.25 * ca, -0.25 * sa, 1.0, 64.0),
+                        (0.25 * ca, 0.25 * sa, -1.0, -48.0),
+                        (-ca, -sa, 0.0, 0.0),
+                        (ca, sa, 0.0, 128.0),
+                        (sa, -ca, 0.0, 48.0),
+                        (-sa, ca, 0.0, 48.0),
+                    ]
+                    xs, ys, zs = [], [], []
+                    for su in (0.0, 128.0):
+                        for sv in (-48.0, 48.0):
+                            xs.append(su * ca - sv * sa)
+                            ys.append(su * sa + sv * ca)
+                            zs.append(48.0 + 0.25 * su)
+                            zs.append(64.0 + 0.25 * su)
+                    taper_hull = _convex_poly_hulls(
+                        taper_faces, (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+                    )
+                    p = tdp / f'flat_taper_{ang}.bsp'
+                    _write_boxes_room_bsp(
+                        p, bounds=bounds, solid_hulls=[flat_box, taper_hull], spawns=spawns
+                    )
+                    vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                    self.assertTrue(vos, f'expected rotated flat+taper ang={ang} to stay flagged')
+                    self.assertAlmostEqual(vos[0]['clearance'], 48.0, delta=0.5)
+
+            # 5. Crossing-sloped 1:4 doorway (44 -> 60 across 64u wall, open air on downhill side)
+            h0_cross = [
+                (-1.0, 0.0, 0.0, 32.0), (1.0, 0.0, 0.0, 32.0),
+                (0.0, -1.0, 0.0, 48.0), (0.0, 1.0, 0.0, 48.0),
+                (0.0, 0.0, 1.0, 192.0), (-0.25, 0.0, -1.0, -52.0),
+            ]
+            p_cross = tdp / 'cross_sloped_1_4.bsp'
+            _write_boxes_room_bsp(
+                p_cross,
+                bounds=(-256, -128, 0, 256, 256, 192),
+                solid_boxes=[(-32, -128, 0, 32, -48, 192), (-32, 48, 0, 32, 96, 192)],
+                solid_hulls=[_convex_poly_hulls(h0_cross, (-32.0, -48.0, 44.0, 32.0, 48.0, 192.0))],
+                spawns=[(-144, 0, 24), (144, 0, 24)],
+            )
+            vos_cross = vprofile.profile(str(p_cross), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_cross), 1, vos_cross)
+            self.assertLessEqual(vos_cross[0]['clearance'], 48.5)
+
+            # 6. Flat 48u soffit adjacent to a 64u flat ceiling step (not a ramp)
+            p_step = tdp / 'step_48_64.bsp'
+            _write_boxes_room_bsp(
+                p_step,
+                bounds=(-256, -256, 0, 256, 256, 256),
+                solid_boxes=[
+                    (0, -256, 0, 32, -96, 256),
+                    (0, 96, 0, 32, 160, 256),
+                    (0, -96, 48, 32, -48, 256),
+                    (0, -48, 64, 32, 96, 256),
+                ],
+                spawns=[(-128, 0, 24), (128, 0, 24)],
+            )
+            vos_step = vprofile.profile(str(p_step), check_only=True, map_json=False)['_check']['vertical_openings']
+            self.assertEqual(len(vos_step), 1, vos_step)
+            self.assertAlmostEqual(vos_step[0]['clearance'], 48.0, delta=0.5)
+            self.assertEqual(vos_step[0]['span'], 48)
+
+            # 7. Double-tapered soffits (taper / flat / taper, J-style) rotated off-axis and 2-sided squares
+            for ang in (0.0, 30.0, 45.0, 60.0, 135.0, 210.0):
+                with self.subTest(case='double_taper_j', angle=ang):
+                    p = tdp / f'double_taper_j_{ang}.bsp'
+                    _write_boxes_room_bsp(
+                        p,
+                        bounds=bounds,
+                        solid_hulls=[
+                            self._rotated_box_hull(ang, -32.0, 32.0, -48.0, 48.0, 48.0, 64.0),
+                            self._rotated_taper_wing_hull(ang, 32.0, 128.0, -48.0, 48.0, 48.0, 0.25),
+                            self._rotated_taper_wing_hull(ang, -128.0, -32.0, -48.0, 48.0, 72.0, -0.25),
+                        ],
+                        spawns=spawns,
+                    )
+                    vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                    self.assertTrue(vos, f'expected double-tapered J hybrid ang={ang} to stay flagged')
+                    self.assertAlmostEqual(vos[0]['clearance'], 48.0, delta=0.5)
+
+            for flat_sz in (64.0, 96.0, 128.0):
+                with self.subTest(case='two_sided_taper_square', size=flat_sz, angle=45.0):
+                    hf = flat_sz / 2.0
+                    p = tdp / f'two_sided_sq_{flat_sz}.bsp'
+                    _write_boxes_room_bsp(
+                        p,
+                        bounds=bounds,
+                        solid_hulls=[
+                            self._rotated_box_hull(45.0, -hf, hf, -hf, hf, 48.0, 64.0),
+                            self._rotated_taper_wing_hull(45.0, hf, hf + 96.0, -hf, hf, 48.0, 0.25),
+                            self._rotated_taper_wing_hull(45.0, -hf - 96.0, -hf, -hf, hf, 72.0, -0.25),
+                        ],
+                        spawns=spawns,
+                    )
+                    vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                    self.assertTrue(vos, f'expected 2-sided tapered square size={flat_sz} ang=45 to stay flagged')
+                    self.assertAlmostEqual(vos[0]['clearance'], 48.0, delta=0.5)
+
+            # 8. 4-sided bevelled floating slabs (flat 48u underside with 1:4 tapers on all 4 edges)
+            for flat_sz in (64.0, 96.0, 128.0):
+                for ang in (0.0, 30.0, 45.0):
+                    with self.subTest(case='four_sided_bevelled_slab', size=flat_sz, angle=ang):
+                        p = tdp / f'bevel_slab_{flat_sz}_{ang}.bsp'
+                        _write_boxes_room_bsp(
+                            p,
+                            bounds=bounds,
+                            solid_hulls=[self._bevelled_slab_hull(ang, flat_sz)],
+                            spawns=spawns,
+                        )
+                        vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                        self.assertTrue(vos, f'expected 4-sided bevelled slab size={flat_sz} ang={ang} to stay flagged')
+                        self.assertAlmostEqual(vos[0]['clearance'], 48.0, delta=0.5)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileOverlookAndCheckOnly(unittest.TestCase):
