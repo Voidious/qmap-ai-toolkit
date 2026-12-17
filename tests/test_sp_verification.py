@@ -3673,6 +3673,28 @@ trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
         self.assertEqual(res6['sp_problems'], [])
         self.assertEqual([n for n in res6['sp_notes'] if 'lock bypass:' in n], [])
 
+        # 6b) Nested shared-targetname airlock doors off a hub with the exit:
+        #     sealing the shared targetname isolates the inner door so r_u reaches neither side of it
+        #     (back_u is empty -> skip_back=1), while the outer door takes skip_bk_ex=1.
+        nested_airlock = """
+carve((-384, -128, 256, 128), 0, 192, 'blue', sym=False)
+carve((-192, 128, -64, 144), 0, 128, 'blue', sym=False)
+carve((-256, 144, 0, 256), 0, 192, 'red', sym=False)
+carve((-192, 256, -64, 272), 0, 128, 'red', sym=False)
+carve((-256, 272, 0, 384), 0, 192, 'gold', sym=False)
+player_start(-320, 0, 0)
+button((-384, -32, -376, 32), 32, 64, angle=180, target='airlock', wait=-1, sym=False)
+door((-192, 128, -64, 144), 0, 128, angle=-1, targetname='airlock', wait=-1, sym=False)
+door((-192, 256, -64, 272), 0, 128, angle=-1, targetname='airlock', wait=-1, sym=False)
+trigger_changelevel((128, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        res6b = _assert_parity(
+            'nested_airlock', nested_airlock,
+            expect_skips={'skip_bk_ex': 1, 'skip_back': 1}, expect_exact_sims=(0, 0),
+        )
+        self.assertEqual(res6b['sp_problems'], [])
+        self.assertEqual([n for n in res6b['sp_notes'] if 'lock bypass:' in n], [])
+
         # 7) One-way drop through a mid-air exit trigger in a pit behind a Gold Door (exercises _trigger_fall_nodes)
         drop_exit = """
 carve((-384, -128, -128, 128), 128, 320, 'blue', sym=False)
