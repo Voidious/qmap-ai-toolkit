@@ -1967,6 +1967,283 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
         trim_lo = _trim_from(r0, r1, -1)
         return r0 + trim_lo, r1 - trim_hi
 
+    def _filter_2d_taper_cells(cmap):
+        """Remove cells belonging to a smooth 2D under-ramp taper (|grad h| >= ~0.23, i.e. >= ~1:4
+        slope at any rotation angle) that rises smoothly along +grad into a >=32u-wide passable
+        (>head_h) region without side-stepping solid jamb walls or terminating on a sharp downhill
+        open-air lip (keeping flat slabs, walled ramps, shallow 1:8/1:16/1:48 soffits, crossing-
+        sloped doorways, and flat+taper plateaus flagged)."""
+        if len(cmap) < 3:
+            return cmap
+
+        def _match_span(ci, cj, ref_a, ref_b, floor_tol=18.0):
+            spans = H0.get((ci, cj))
+            if not spans:
+                return None
+            ref_h = ref_b - ref_a
+            best = None
+            best_key = None
+            for s_idx, (sa, sb) in enumerate(spans):
+                if (ci, cj, s_idx) in H0_haz:
+                    continue
+                if abs(sa - ref_a) > floor_tol:
+                    continue
+                ov = min(sb, ref_b) - max(sa, ref_a)
+                min_ov = min(24.0, max(8.0, 0.5 * min(sb - sa, ref_h)))
+                if ov < min_ov:
+                    continue
+                key = (ov, -abs(sb - ref_b))
+                if best_key is None or key > best_key:
+                    best_key = key
+                    best = (sa, sb)
+            return best
+
+        def _fit_grad(i0, j0, a0, b0):
+            pts = {(i0, j0): (a0, b0)}
+            q = [(i0, j0)]
+            while q:
+                ci, cj = q.pop(0)
+                pa, pb = pts[(ci, cj)]
+                ph = pb - pa
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    ni, nj = ci + di, cj + dj
+                    if (ni, nj) in pts or abs(ni - i0) > 1 or abs(nj - j0) > 1:
+                        continue
+                    sp = _match_span(ni, nj, pa, pb)
+                    if sp is None:
+                        continue
+                    nh = sp[1] - sp[0]
+                    if abs(nh - ph) > 24.0:
+                        continue
+                    pts[(ni, nj)] = sp
+                    q.append((ni, nj))
+            if len(pts) < 3:
+                return None
+            xs = [p[0] - i0 for p in pts]
+            ys = [p[1] - j0 for p in pts]
+            hs = [sp[1] - sp[0] for sp in pts.values()]
+            n = float(len(pts))
+            mx = sum(xs) / n
+            my = sum(ys) / n
+            mh = sum(hs) / n
+            sxx = sum((x - mx) ** 2 for x in xs)
+            syy = sum((y - my) ** 2 for y in ys)
+            sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+            sxh = sum((x - mx) * (h - mh) for x, h in zip(xs, hs))
+            syh = sum((y - my) * (h - mh) for y, h in zip(ys, hs))
+            det = sxx * syy - sxy * sxy
+            if det > 1e-6:
+                gx = (syy * sxh - sxy * syh) / det
+                gy = (sxx * syh - sxy * sxh) / det
+            else:
+                if sxx + syy < 1e-6:
+                    return None
+                if sxx >= syy:
+                    gx = sxh / sxx
+                    gy = 0.0
+                else:
+                    gx = 0.0
+                    gy = syh / syy
+            c_fit = mh - gx * mx - gy * my
+            max_res = max(abs(h - (c_fit + gx * x + gy * y)) for x, y, h in zip(xs, ys, hs))
+            return gx, gy, max_res
+
+        def _ray_origin(i0, j0, a0, b0, ux, uy):
+            # If (i0, j0) is a side-fringe cell with open air on one lateral side and smooth ramp
+            # on the other, nudge origin 0.4 cells inward toward the smooth interior (never across solid).
+            vx, vy = -uy, ux
+            h0 = b0 - a0
+
+            def _side_state(sgn):
+                ni, nj = int(round(i0 + sgn * vx)), int(round(j0 + sgn * vy))
+                sp = _match_span(ni, nj, a0, b0)
+                if sp is None:
+                    return 'solid'
+                dh = (sp[1] - sp[0]) - h0
+                if dh > 24.0:
+                    return 'open'
+                if abs(dh) <= 24.0:
+                    return 'smooth'
+                return 'other'
+
+            s_pos = _side_state(1.0)
+            s_neg = _side_state(-1.0)
+            if s_pos == 'smooth' and s_neg == 'open':
+                return i0 + 0.4 * vx, j0 + 0.4 * vy
+            if s_neg == 'smooth' and s_pos == 'open':
+                return i0 - 0.4 * vx, j0 - 0.4 * vy
+            return float(i0), float(j0)
+
+        def _check_uphill(ox, oy, a0, b0, ux, uy):
+            ds = 1.0 / max(abs(ux), abs(uy))
+            step_x, step_y = ux * ds, uy * ds
+            max_delta = 24.0 * ds
+            floor_tol = 18.0 * ds
+            cur_a, cur_b = a0, b0
+            cur_h = b0 - a0
+            for k in range(1, 10):
+                px, py = ox + k * step_x, oy + k * step_y
+                ri, rj = int(round(px)), int(round(py))
+                sp = _match_span(ri, rj, cur_a, cur_b, floor_tol=floor_tol)
+                if sp is None:
+                    return False  # solid wall/jamb directly ahead
+                h_r = sp[1] - sp[0]
+                delta = h_r - cur_h
+                chosen = None
+                if 0.25 <= delta <= max_delta:
+                    chosen = (sp[0], sp[1], h_r)
+                elif delta > max_delta:
+                    # Only when grazing off a diagonal ramp side edge into open air, check the
+                    # 2x2 cell quad around (px, py) for a smooth in-ramp continuation.
+                    fi, fj = math.floor(px), math.floor(py)
+                    best_d = None
+                    for ci in (fi, fi + 1):
+                        for cj in (fj, fj + 1):
+                            if ci == ri and cj == rj:
+                                continue
+                            sp2 = _match_span(ci, cj, cur_a, cur_b, floor_tol=floor_tol)
+                            if sp2 is None:
+                                continue
+                            h2 = sp2[1] - sp2[0]
+                            d2 = h2 - cur_h
+                            if 0.25 <= d2 <= max_delta:
+                                dist2 = (ci - px) ** 2 + (cj - py) ** 2
+                                if best_d is None or dist2 < best_d:
+                                    best_d = dist2
+                                    chosen = (sp2[0], sp2[1], h2)
+                if chosen is None:
+                    return False
+                cur_a, cur_b, cur_h = chosen
+                if cur_h > head_h + 0.15:
+                    # Confirm >= 32u (>= 2 cells along u) and >= 32u lateral width remain passable
+                    px2, py2 = ox + (k + 1) * step_x, oy + (k + 1) * step_y
+                    r2i, r2j = int(round(px2)), int(round(py2))
+                    sp2 = _match_span(r2i, r2j, cur_a, cur_b, floor_tol=floor_tol)
+                    if sp2 is None or (sp2[1] - sp2[0]) <= head_h + 0.15:
+                        return False
+                    vx, vy = -uy, ux
+                    lat_k = [
+                        _match_span(
+                            int(round(px + sgn * vx)),
+                            int(round(py + sgn * vy)),
+                            cur_a, cur_b, floor_tol=floor_tol,
+                        )
+                        for sgn in (1.0, -1.0)
+                    ]
+                    if all(spl is None for spl in lat_k):
+                        return False
+                    if any(spl is not None and (spl[1] - spl[0]) > head_h + 0.15 for spl in lat_k):
+                        return True
+                    for sgn in (1.0, -1.0):
+                        li, lj = int(round(px2 + sgn * vx)), int(round(py2 + sgn * vy))
+                        spl = _match_span(li, lj, sp2[0], sp2[1], floor_tol=floor_tol)
+                        if spl is not None and (spl[1] - spl[0]) > head_h + 0.15:
+                            return True
+                    return False
+            return False
+
+        def _check_downhill(ox, oy, a0, b0, ux, uy):
+            ds = 1.0 / max(abs(ux), abs(uy))
+            step_x, step_y = ux * ds, uy * ds
+            max_delta = 24.0 * ds
+            floor_tol = 18.0 * ds
+            cur_a, cur_b = a0, b0
+            cur_h = b0 - a0
+            for k in range(1, 10):
+                px, py = ox - k * step_x, oy - k * step_y
+                ri, rj = int(round(px)), int(round(py))
+                sp = _match_span(ri, rj, cur_a, cur_b, floor_tol=floor_tol)
+                if sp is None:
+                    return True  # meets solid wall/jamb/floor
+                h_r = sp[1] - sp[0]
+                if h_r < min_height - 0.15:
+                    return True  # continues smoothly below min_height under the ramp
+                if h_r > head_h + 0.15 or (h_r - cur_h) > max_delta:
+                    fi, fj = math.floor(px), math.floor(py)
+                    recovered = None
+                    for ci in (fi, fi + 1):
+                        for cj in (fj, fj + 1):
+                            if ci == ri and cj == rj:
+                                continue
+                            sp2 = _match_span(ci, cj, cur_a, cur_b, floor_tol=floor_tol)
+                            if sp2 is None:
+                                continue
+                            h2 = sp2[1] - sp2[0]
+                            if h2 <= cur_h + 0.25 and (cur_h - h2) <= max_delta:
+                                recovered = (sp2[0], sp2[1], h2)
+                                break
+                        if recovered is not None:
+                            break
+                    if recovered is None:
+                        return False  # sharp open-air cliff on downhill side (e.g. sloped doorway)
+                    cur_a, cur_b, cur_h = recovered
+                    if cur_h < min_height - 0.15:
+                        return True
+                    continue
+                if cur_h - h_r < 0.25 or (cur_h - h_r) > max_delta:
+                    return True  # transitions into a flat plateau (flat+taper hybrid)
+                cur_a, cur_b, cur_h = sp[0], sp[1], h_r
+            return False
+
+        min_grad = 0.23 * C  # ~3.68u per 16u cell (~1:4 slope)
+        taper_grads = {}
+        for (i0, j0), (a0, b0) in cmap.items():
+            fit = _fit_grad(i0, j0, a0, b0)
+            if fit is None:
+                continue
+            gx, gy, max_res = fit
+            gmag = math.hypot(gx, gy)
+            if gmag < min_grad or max_res > max(2.0, 0.45 * gmag):
+                continue
+            ux, uy = gx / gmag, gy / gmag
+            ox, oy = _ray_origin(i0, j0, a0, b0, ux, uy)
+            if _check_uphill(ox, oy, a0, b0, ux, uy) and _check_downhill(ox, oy, a0, b0, ux, uy):
+                taper_grads[(i0, j0)] = (gx, gy, gmag)
+
+        if not taper_grads:
+            return cmap
+
+        taper_cells = set(taper_grads)
+        # Single-cell side-fringe and slope-hinge recovery anchored strictly to validated taper cells
+        for (i0, j0), (a0, b0) in cmap.items():
+            if (i0, j0) in taper_cells:
+                continue
+            h0 = b0 - a0
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nb = (i0 - di, j0 - dj)
+                ginfo = taper_grads.get(nb)
+                if ginfo is None:
+                    continue
+                gx, gy, gmag = ginfo
+                ux, uy = gx / gmag, gy / gmag
+                proj = di * ux + dj * uy
+                nb_a, nb_b = cmap[nb]
+                nb_h = nb_b - nb_a
+                # 1. Open-air side-fringe cell laterally adjacent to a validated taper cell whose
+                #    5-point stencil clips the diagonal ramp side edge
+                if abs(proj) <= 0.85:
+                    far_sp = _match_span(i0 + di, j0 + dj, a0, b0)
+                    if (
+                        far_sp is not None
+                        and (far_sp[1] - far_sp[0]) > head_h + 0.15
+                        and (far_sp[1] - far_sp[0]) - h0 > 24.0
+                    ):
+                        h_exp = nb_h + gx * di + gy * dj
+                        if h_exp - 1.5 <= h0 <= h_exp + max(4.0, 0.55 * gmag):
+                            taper_cells.add((i0, j0))
+                            break
+                # 2. Slope-hinge cell directly downhill from a validated taper cell, rising into it
+                #    at the taper slope while sitting strictly above a flat plateau behind it
+                if proj < -0.5:
+                    step_rise = nb_h - h0
+                    if min_grad * (-proj) - 0.5 <= step_rise <= 24.0:
+                        back_sp = _match_span(i0 + di, j0 + dj, a0, b0)
+                        if back_sp is not None and (back_sp[1] - back_sp[0]) < h0 - 0.1:
+                            taper_cells.add((i0, j0))
+                            break
+
+        return {k: v for k, v in cmap.items() if k not in taper_cells}
+
     rem = set(sub_nodes.keys())
     lintel_findings = []
     while rem:
@@ -1992,6 +2269,10 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
             prev = cmap.get((ci, cj))
             if prev is None or (b - a) < (prev[1] - prev[0]):
                 cmap[(ci, cj)] = (a, b)
+
+        cmap = _filter_2d_taper_cells(cmap)
+        if not cmap:
+            continue
 
         comp_hits = []
         for axis in ('x', 'y'):
