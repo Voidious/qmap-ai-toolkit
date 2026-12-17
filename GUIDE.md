@@ -1429,9 +1429,11 @@ balance**.
     `lamp()` lowers the mount to a non-solid (`func_detail_illusionary`) pendant fixture + hanger
     stem tucked cleanly into the slope and puts the light entity 40u below the lowest roof corner.
     Truss dodging and the `≥ 96u` headroom filter are enforced by `room_lamps()` / `_lamp_spot()`,
-    not by direct `lamp()` calls (a direct `lamp()` under a `< 96u` eave still emits the pendant
-    and prints a stderr note), so prefer `room_lamps()` under sloped roofs or check
-    `ceil_height_at()` before calling `lamp()` directly.
+    not by direct `lamp()` calls (a direct `lamp()` under a `< 96u` eave or without a flush solid
+    non-sky ceiling at `z == ceil` still emits the fixture and prints a stderr note, and `check.py`
+    flags floating or open-sky `'lamp'` brushes under `FLOATING SOLIDS`), so prefer `room_lamps()`,
+    check `ceil_height_at()` before calling `lamp()` directly, or use `point_light()` for bare
+    lights in open air / sky shafts.
 * **Arched doorways, ceiling trusses & buttresses** (following section 5's bounded decorative
   collision policy):
   - `arch_door(r, axis, z0, z1, th, arch_h=None, segs=6, trim=False)` — carves a `door=True`
@@ -1519,7 +1521,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `template/_core.py:textures()`) to opt out an intentional mid-air void island in any mode, or
   `--mode race` (which skips slab mats while still flagging unanchored `mat=None` and pillar parts).
   Shallow (`< 64u`) `mat=None`, `canopy`, and `overhang` drops attached flush across their top to a
-  supported solid ceiling are allowed as decorative ceiling coffers.
+  supported solid ceiling are allowed as decorative ceiling coffers. Physical `'lamp'` ceiling
+  fixtures remain non-load-bearing for structural support and are checked separately in all modes
+  to verify every cell sits flush beneath a solid non-sky, non-lamp ceiling (flagging mid-air,
+  open-sky, and oculus-straddling lamp brushes as `FLOATING SOLIDS` with `mat=lamp`).
 * **Sky curtains & cross-team symmetry**: `check.py` warns (`SKY CURTAINS:`) when a `sky=True`
   carve or `oculus()` borders taller adjacent air without a solid lintel lip (matched by
   `texcheck.py`'s `sky-curtain` check on `.map` and compiled BSPs; legitimate perimeter skybox

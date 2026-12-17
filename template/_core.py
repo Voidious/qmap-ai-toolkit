@@ -464,8 +464,10 @@ def lamp(x, y, ceil, value=380, sym=True):
     """Ceiling lamp: flush fixture at z = ceil on flat ceilings, or a non-solid pendant fixture
     hung below sloped/vaulted roofs so lamps never clip into angled ceilings.
     Note: direct lamp() calls do not skip low eaves or dodge trusses — use room_lamps() for
-    automatic >= 96u headroom and truss-avoidance checks (a stderr note is emitted if a direct
-    sloped pendant has < 96u headroom)."""
+    automatic >= 96u headroom, truss-avoidance, and non-sky ceiling checks. Direct calls emit
+    stderr notes if a sloped pendant has < 96u headroom or if a flat lamp lacks a solid non-sky
+    ceiling flush at z == ceil (the call-time check only sees geometry carved before the call;
+    check.py is authoritative). Use point_light() for bare lights without a ceiling fixture."""
     pts = [(x, y)] + ([sym_pt(x, y)] if symmetric(sym) else [])
     for px, py in pts:
         z_box = ceil_height_at(px, py, ceil, half=16)
@@ -481,7 +483,23 @@ def lamp(x, y, ceil, value=380, sym=True):
             PENDANT_LAMPS.append((px, py, z_mount, max(z_mount, z_ctr)))
             lights.append((px, py, z_mount - 40, round(value * LIGHT_SCALE)))
         else:
-            fill((px - 16, py - 16, px + 16, py + 16), ceil - 8, ceil, 'lamp', sym=False)
+            r_lamp = (px - 16, py - 16, px + 16, py + 16)
+            has_sky = False
+            ceil_ok = True
+            for i, j in cells(r_lamp):
+                if any(a == ceil and m not in ('sky', 'lamp') for a, _b, m in cols[i][j]):
+                    continue
+                ceil_ok = False
+                if any(a == ceil and m == 'sky' for a, _b, m in cols[i][j]):
+                    has_sky = True
+            if not ceil_ok:
+                why = 'under open sky' if has_sky else 'floating below ceiling'
+                print(
+                    f'note: lamp({px}, {py}, ceil={ceil}) has no solid non-sky ceiling at z={ceil} '
+                    f'({why}; match the room ceiling or use point_light())',
+                    file=sys.stderr,
+                )
+            fill(r_lamp, ceil - 8, ceil, 'lamp', sym=False)
             lights.append((px, py, ceil - 40, round(value * LIGHT_SCALE)))
 
 
@@ -575,7 +593,7 @@ def _lamp_spot(r, x, y, ceil, reach=160):
                 i, j = (qx - XMIN) // C, (qy - YMIN) // C
                 # Require an actual non-sky solid ceiling right at z == ceil (rejects both flush
                 # and recessed sky oculi / taller openings).
-                if not any(a == ceil and m != 'sky' for a, b, m in cols[i][j]):
+                if not any(a == ceil and m not in ('sky', 'lamp') for a, b, m in cols[i][j]):
                     return False
                 # No solid (except sloped-ceiling stand-in above z_mount) in [z_mount - 48, z_mount]
                 for a, b, m in cols[i][j]:

@@ -7,7 +7,7 @@
 - item floor margins, reachability, overlaps, and hook-only perches
 - one-way traps: reachable floor with no walk/jump route back to spawns
 - blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width
-- floating structural solids: unsupported `mat=None`, pillar, or slab (`bridge`/`canopy`/`overhang`/`perch`, skipped in `--mode race`; opt out with `mat='float'`) components with an exposed air bottom neither grounded nor bridged to a wall
+- floating structural solids: unsupported `mat=None`, pillar, or slab (`bridge`/`canopy`/`overhang`/`perch`, skipped in `--mode race`; opt out with `mat='float'`) components with an exposed air bottom neither grounded nor bridged to a wall, plus physical `'lamp'` ceiling fixtures lacking a flush solid non-sky ceiling above every cell
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair and axial ramp walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - trusses & buttresses: solid non-sky wall/pillar backing behind buttress() faces and truss() span ends (or continuous ceiling contact for knee=0 ceiling beams)
@@ -832,7 +832,10 @@ def check_floating_solids(d, mode='arena'):
     (`[z0, TOP, None]` whose exposed bottom hangs in open air below the surrounding ceiling with
     no lateral solid contact). Shallow (< 64u) `mat=None`, `canopy`, and `overhang` drops attached
     flush to a supported solid ceiling above are treated as decorative ceiling coffers rather than
-    floating piers.
+    floating piers. Physical `'lamp'` fixtures remain non-load-bearing in Pass 1/2 and are checked
+    separately in Pass 3 to verify every `'lamp'` component sits flush beneath a solid non-sky,
+    non-lamp ceiling across its entire top footprint (catching floating, open-sky, and
+    oculus-straddling lamp brushes in all modes).
     """
     C, XMIN, YMIN, NX, NY, BOT, TOP = (d[k] for k in ('C', 'XMIN', 'YMIN', 'NX', 'NY', 'BOT', 'TOP'))
     cols = d['cols']
@@ -1010,6 +1013,62 @@ def check_floating_solids(d, mode='arena'):
                     cells=len(comp_2d),
                     mats=mats,
                 ))
+
+    # Pass 3: Physical 'lamp' ceiling fixtures are non-load-bearing (excluded from Pass 1/2
+    # support propagation), so verify separately that every 'lamp' component sits flush
+    # beneath a solid non-sky, non-lamp ceiling across its entire top footprint.
+    lamp_nodes = {}
+    lamp_intervals = []
+    for i in range(NX):
+        for j in range(NY):
+            lst = []
+            for a, b, m in cols[i][j]:
+                if m != 'lamp':
+                    continue
+                idx = len(lamp_intervals)
+                lamp_intervals.append((i, j, a, b))
+                lst.append((a, b, idx))
+            if lst:
+                lamp_nodes[(i, j)] = lst
+
+    seen_lamp = set()
+    for start in range(len(lamp_intervals)):
+        if start in seen_lamp:
+            continue
+        comp = []
+        q = deque([start])
+        seen_lamp.add(start)
+        while q:
+            u = q.popleft()
+            comp.append(lamp_intervals[u])
+            ui, uj, ua, ub = lamp_intervals[u]
+            for va, vb, v in lamp_nodes.get((ui, uj), ()):
+                if v not in seen_lamp and ua <= vb and va <= ub:
+                    seen_lamp.add(v)
+                    q.append(v)
+            for ni, nj in ((ui - 1, uj), (ui + 1, uj), (ui, uj - 1), (ui, uj + 1)):
+                for va, vb, v in lamp_nodes.get((ni, nj), ()):
+                    if v not in seen_lamp and ua < vb and va < ub:
+                        seen_lamp.add(v)
+                        q.append(v)
+        col_top = {}
+        for i, j, _a, b in comp:
+            col_top[(i, j)] = max(col_top.get((i, j), b), b)
+        flush_to_ceil = all(
+            any(va == top_b and vm not in NON_SUPPORT_MATS for va, _vb, vm in cols[i][j])
+            for (i, j), top_b in col_top.items()
+        )
+        if not flush_to_ceil:
+            fp = set(col_top)
+            xs = [XMIN + i * C for i, _j in fp]
+            ys = [YMIN + j * C for _i, j in fp]
+            findings.append(dict(
+                x0=min(xs), y0=min(ys), x1=max(xs) + C, y1=max(ys) + C,
+                z0=min(a for _i, _j, a, _b in comp),
+                z1=max(b for _i, _j, _a, b in comp),
+                cells=len(fp),
+                mats=['lamp'],
+            ))
 
     findings.sort(key=lambda r: (r['x0'], r['y0'], r['z0'], r['x1'], r['y1'], r['z1']))
     return findings

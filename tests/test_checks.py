@@ -2820,6 +2820,57 @@ class TestFloatingSolids(unittest.TestCase):
         self.assertEqual((fs_mix[0]['x0'], fs_mix[0]['y0'], fs_mix[0]['x1'], fs_mix[0]['y1']), (-64, -64, 64, 64))
         self.assertEqual((fs_mix[0]['z0'], fs_mix[0]['z1']), (192, 480))
 
+    def test_floating_and_open_sky_lamp_brushes_flagged_while_flush_lamps_pass(self):
+        # 1. Flush 'lamp' fixtures under solid non-sky ceilings (mat=None, wall-bridged bridge,
+        #    shallow ceiling coffer, and ceil_slope) pass cleanly.
+        g_ok = MiniGrid(-512, 512, -256, 256, bot=-64, top=320)
+        g_ok.carve((-448, -192, 448, 192), 0, 256)
+        g_ok.fill((-384, -16, -352, 16), 248, 256, 'lamp')             # flush under [256, TOP, None]
+        g_ok.fill((-448, 96, 448, 160), 144, 160, 'bridge')            # wall-bridged deck
+        g_ok.fill((-16, 112, 16, 144), 136, 144, 'lamp')               # flush under bridge
+        g_ok.fill((96, -64, 192, 64), 224, 256, None)                  # 32u decorative coffer
+        g_ok.fill((128, -16, 160, 16), 216, 224, 'lamp')               # flush under coffer
+        g_ok.fill((256, -64, 352, 64), 208, 256, 'ceil_slope')         # sloped ceiling stand-in
+        g_ok.fill((288, -16, 320, 16), 200, 208, 'lamp')               # flush under ceil_slope
+        self.assertEqual(check.check_floating_solids(g_ok.to_dict()), [])
+
+        # 2. Mid-air, open-sky, oculus-straddling, and below-slope-gap 'lamp' brushes are flagged
+        #    in BOTH arena/SP and race modes; 'lamp' also remains non-load-bearing (cannot support
+        #    a pillar sitting on top of it).
+        g_bad = MiniGrid(-512, 512, -256, 256, bot=-64, top=320)
+        g_bad.carve((-448, -192, 448, 192), 0, 256)
+        # a) Mid-air floating lamp (air above: 184..192 in z=256 room)
+        g_bad.fill((-384, -16, -352, 16), 184, 192, 'lamp')
+        # b) Open-sky lamp directly under [256, 320, 'sky']
+        g_bad.fill((-224, -64, -128, 64), 256, 320, 'sky')
+        g_bad.fill((-192, -16, -160, 16), 248, 256, 'lamp')
+        # c) Oculus-straddling lamp (west half under solid, east half under sky)
+        g_bad.fill((0, -64, 96, 64), 256, 320, 'sky')
+        g_bad.fill((-16, -16, 16, 16), 248, 256, 'lamp')
+        # d) Lamp floating below a ceil_slope (air gap 176..208)
+        g_bad.fill((160, -64, 256, 64), 208, 256, 'ceil_slope')
+        g_bad.fill((192, -16, 224, 16), 168, 176, 'lamp')
+        # e) Grounded floor -> 'lamp' -> 'pillar': 'lamp' remains non-load-bearing so ground
+        #    support does NOT propagate through 'lamp' to the pillar above it.
+        g_bad.fill((320, -16, 352, 16), 0, 8, 'lamp')
+        g_bad.fill((320, -16, 352, 16), 8, 128, 'pillar')
+
+        d_bad = g_bad.to_dict()
+        expected = [
+            (-384, -16, 184, 192, ['lamp']),
+            (-192, -16, 248, 256, ['lamp']),
+            (-16, -16, 248, 256, ['lamp']),
+            (192, -16, 168, 176, ['lamp']),
+            (320, -16, 8, 128, ['pillar']),
+        ]
+        for mode in ('arena', 'sp', 'race'):
+            fs = check.check_floating_solids(d_bad, mode=mode)
+            self.assertEqual(
+                [(r['x0'], r['y0'], r['z0'], r['z1'], r['mats']) for r in fs],
+                expected,
+                mode,
+            )
+
 
 class TestArchBacking(unittest.TestCase):
     def test_floating_truss_in_open_sky_and_doorway_buttress_truss_repros(self):
