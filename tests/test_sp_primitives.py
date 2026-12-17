@@ -277,7 +277,7 @@ item('item_health', 0, 128, 0, flags=2, sym=False, not_hard=True)
 carve((-512, -256, 512, 256), 0, 256, 'room', sym=False)
 player_start(-384, 0, 0, 0)
 door((-128, -64, -112, 64), 0, 128, angle=-1, key='silver', wait=-1,
-     message='Requires Silver Key', target='after_silver', sym=False)
+     message='Requires Silver Key', target='after_silver', not_dm=True, sym=False)
 door((128, -64, 144, 64), 0, 128, angle=-1, key='gold', wait=-1, sym=False)
 door((256, -64, 272, 64), 0, 128, angle=-1, targetname='btn_door',
      start_open=True, toggle=True, health=10, dmg=5, sym=False)
@@ -295,7 +295,7 @@ trigger_relay(0, 0, 64, targetname='after_silver', message='Silver gate opened')
             ents = _entities_by_class(mp)
             doors = [kv for _, kv in ents['func_door']]
             self.assertEqual(len(doors), 3)
-            self.assertEqual(int(doors[0]['spawnflags']), 16)
+            self.assertEqual(int(doors[0]['spawnflags']), 16 | 2048)
             self.assertEqual(doors[0]['message'], 'Requires Silver Key')
             self.assertEqual(doors[0]['target'], 'after_silver')
             self.assertEqual(int(doors[1]['spawnflags']), 8)
