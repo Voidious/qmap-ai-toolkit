@@ -427,6 +427,47 @@ monster('monster_army', 144, -128, 0)
         self.assertNotIn('monster_knight', mp)
         self.assertNotIn('monster_hell_knight', mp)
 
+    def test_crucified_zombie_wall_backing_checks(self):
+        # Valid placements: flush on wall (0u), 8u off wall (d1m3 fixed), 16u off wall (bbox flush),
+        # all 4 cardinal walls, and mounted on a 45-degree chamfer prism wall.
+        layout_ok = """
+carve((-256, -256, 256, 256), 0, 256, 'crypt', sym=False)
+chamfer((-256, -256, 256, 256), 'nw', 96, 0, 256, sym=False)
+player_start(0, 0, 0)
+trigger_changelevel((160, -48, 224, 48), 0, 128, next_map='e1m2')
+monster('monster_zombie', -256, -64, 48, angle=0, crucified=True)
+monster('monster_zombie', -248, 0, 48, angle=0, crucified=True)
+monster('monster_zombie', -240, 64, 48, angle=0, crucified=True)
+monster('monster_zombie', 248, 0, 48, angle=180, crucified=True)
+monster('monster_zombie', 0, -248, 48, angle=90, crucified=True)
+monster('monster_zombie', 0, 248, 48, angle=270, crucified=True)
+monster('monster_zombie', -200, 200, 48, angle=315, crucified=True)
+"""
+        res_ok = check.check_map(_build_sp_json(layout_ok), quiet=True, mode='sp')
+        self.assertEqual(res_ok['monster_problems'], [])
+
+        # Invalid placements: 32u off wall (d1m3 b1), 17u off wall (> 16u), wrong facing into wall,
+        # mid-room floating, and sky-backed wall.
+        layout_bad = """
+carve((-256, -256, 256, 256), 0, 256, 'crypt', sym=False)
+fill((-256, 64, -240, 128), 0, 256, 'sky', sym=False)
+player_start(0, 0, 0)
+trigger_changelevel((160, -48, 224, 48), 0, 128, next_map='e1m2')
+monster('monster_zombie', -224, -64, 48, angle=0, crucified=True)
+monster('monster_zombie', -239, 0, 48, angle=0, crucified=True)
+monster('monster_zombie', -248, -128, 48, angle=180, crucified=True)
+monster('monster_zombie', 0, 0, 48, angle=0, crucified=True)
+monster('monster_zombie', -232, 96, 48, angle=0, crucified=True)
+"""
+        res_bad = check.check_map(_build_sp_json(layout_bad), quiet=True, mode='sp')
+        mp = res_bad['monster_problems']
+        self.assertEqual(len(mp), 5, mp)
+        self.assertTrue(any('#0 (crucified)' in m and '32u away' in m for m in mp), mp)
+        self.assertTrue(any('#1 (crucified)' in m and '17u away' in m for m in mp), mp)
+        self.assertTrue(any('#2 (crucified)' in m and 'no solid non-sky wall' in m for m in mp), mp)
+        self.assertTrue(any('#3 (crucified)' in m and 'no solid non-sky wall' in m for m in mp), mp)
+        self.assertTrue(any('#4 (crucified)' in m and '24u away' in m for m in mp), mp)
+
     def test_arena_mode_fallback_seeds_player_start_when_spawns_empty(self):
         layout = """
 carve((-256, -256, 256, 256), 0, 192, 'blue', sym=False)

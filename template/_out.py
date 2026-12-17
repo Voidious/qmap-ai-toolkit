@@ -2437,6 +2437,7 @@ def dump_data(path=None):
                'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
                'prism_groups': pgroups,
                'sloped_ceils': SLOPED_CEILS if 'SLOPED_CEILS' in globals() else [],
+               'arch_trims': ARCH_TRIMS if 'ARCH_TRIMS' in globals() else [],
                'trusses': TRUSSES if 'TRUSSES' in globals() else [],
                'buttresses': BUTTRESSES if 'BUTTRESSES' in globals() else [],
                'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],

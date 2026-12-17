@@ -11,11 +11,13 @@
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair and axial ramp walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - trusses & buttresses: solid non-sky wall/pillar backing behind buttress() faces and truss() span ends (or continuous ceiling contact for knee=0 ceiling beams)
+- arch_door trims: verifies `arch_door(..., trim=True)` ring brushes (`z1 + 10`) do not protrude above walkable upper floors
+- panel decals: verifies `panel()` brushes (`decals`) stay clear of flat/sloped ceilings, grid solids, and prisms
 - sky curtains: vertical `sky` ceiling steps bordering taller adjacent air without a solid lintel lip
 - team symmetry: cross-team theme leaks (`team_pair` / `blue*` vs `red*`) across room and doorway themes under `SYM in ('mirror', 'rotate')`
-- runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure, gate backing walls, room-side outer frame and threshold mat clearance, and teleporter landings, exit runways and ledge-drop margins
+- runtime mechanics: conservative swept storage, rider headroom, button stances and full-footprint solid non-sky backing, teleporter recess enclosure, gate backing walls, room-side outer frame and threshold mat clearance, and teleporter landings, exit runways and ledge-drop margins
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
-- single-player mode (`--mode sp [--gravity 800] [--allow-lock-bypass]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, lock-and-key / locked-door bypass detection (opt out via `--allow-lock-bypass` or per-door `allow_bypass=True`), bounded multi-key & one-way bridge order/timing search, SP+DM `deathmatch > 0` item-overlap & `NOT_DEATHMATCH (2048)` key/key-door notes when `info_player_deathmatch` spawns are present, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance checks
+- single-player mode (`--mode sp [--gravity 800] [--allow-lock-bypass]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, lock-and-key / locked-door bypass detection (opt out via `--allow-lock-bypass` or per-door `allow_bypass=True`), bounded multi-key & one-way bridge order/timing search, SP+DM `deathmatch > 0` item-overlap & `NOT_DEATHMATCH (2048)` key/key-door notes when `info_player_deathmatch` spawns are present, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance & crucified zombie wall-backing checks
 - Quake 2 mode (`--game q2`, or auto-detected from generator JSON `game='q2'`): Q2 physics (`games.Q2.jump_height` 56u, 66u spawn/teleporter headroom for Q2's `+10u` placement offset), Q2 items/labels (`RL`, `RG`, `BA`, `CA`, `MH`, `QUAD`; no `LG`; rejects `weapon_blaster`, Q1-only items, and non-zero `spawnflags`), Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), `misc_teleporter` reachability/traps/exit checks, and `.wal_json`-backed liquid contents (`--mode race` and `--mode sp` are Quake 1 only)
 """
 import heapq
@@ -155,6 +157,7 @@ STRUCTURAL_MATS = BASE_STRUCTURAL_MATS | SLAB_STRUCTURAL_MATS
 CEIL_COFFER_MATS = frozenset({'None', 'canopy', 'overhang'})  # shallow (<64u) flush ceiling drops
 NON_SUPPORT_MATS = frozenset({'sky', 'lamp'})   # non-load-bearing grid markers (open sky / ceiling lamp boxes)
 MIN_CEIL_HANG_DEPTH = 64                        # shallow (<64u) flush ceiling drops are decorative coffers
+CRUCIFIED_WALL_MAX_DIST = 16                    # max distance behind a crucified zombie's back to solid wall
 
 _Q2_EXCLUSIVE_ITEMS = frozenset({
     'weapon_shotgun', 'weapon_machinegun', 'weapon_chaingun', 'weapon_hyperblaster',
@@ -1164,6 +1167,163 @@ def check_arch_backing(d):
     return findings
 
 
+def check_arch_trims(d, game=None):
+    """Detect `arch_door(..., trim=True)` ring brushes that protrude above walkable upper floors.
+
+    `ARCH_TRIMS` rings extend `width` (default 10u) above `z_crown` and `depth` (default 4u) out
+    from both doorway mouths; when a multi-level gallery or walkway floor sits at `z_spring <= fl
+    < z_trim_top` in a mouth footprint, the ring stubs poke through the upper floor.
+    """
+    arch_trims = d.get('arch_trims') or []
+    if not arch_trims:
+        return []
+    _gname, gspec = resolve_game(d, game=game)
+    head_h = int(gspec.standing_height)
+    cell = d['C']
+    xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
+    z_bot_map, z_top_map = d['BOT'], d['TOP']
+    cols = d['cols']
+    air = build_air(cols, nx, ny, z_bot_map, z_top_map)
+    findings = []
+
+    for idx, entry in enumerate(arch_trims):
+        rr, axis, z_spring, z_crown, segs, depth, width = entry[:7]
+        if segs <= 0 or axis not in ('x', 'y'):
+            continue
+        x0, y0, x1, y1 = rr
+        u0, u1 = (x0, x1) if axis == 'x' else (y0, y1)
+        v0, v1 = (y0, y1) if axis == 'x' else (x0, x1)
+        mid = (u0 + u1) / 2.0
+        half = (u1 - u0) / 2.0
+        h_arch = z_crown - z_spring
+        in_pts = [
+            (mid + half * math.cos(math.pi * (1.0 - k / segs)),
+             z_spring + h_arch * math.sin(math.pi * (1.0 - k / segs)))
+            for k in range(segs + 1)
+        ]
+        hits = {}  # floor_z -> max protrusion above floor_z
+        for va, vb in ((v0 - depth, v0), (v1, v1 + depth)):
+            for k in range(segs):
+                ua, za = in_pts[k]
+                ub, zb = in_pts[k + 1]
+                du, dz = ub - ua, zb - za
+                L = math.hypot(du, dz)
+                if L < 1e-3:
+                    continue
+                out_u, out_z = -dz / L, du / L
+                us = (ua, ub, ua + out_u * width, ub + out_u * width)
+                zs = (za, zb, za + out_z * width, zb + out_z * width)
+                ulo, uhi = min(us), max(us)
+                zhi = max(zs)
+                bx0, by0, bx1, by1 = (ulo, va, uhi, vb) if axis == 'x' else (va, ulo, vb, uhi)
+                gi0 = max(0, math.floor((bx0 - xmin + 1e-6) / cell))
+                gi1 = min(nx, math.ceil((bx1 - xmin - 1e-6) / cell))
+                gj0 = max(0, math.floor((by0 - ymin + 1e-6) / cell))
+                gj1 = min(ny, math.ceil((by1 - ymin - 1e-6) / cell))
+                for gi in range(gi0, gi1):
+                    for gj in range(gj0, gj1):
+                        for af, ac in air[gi][gj]:
+                            if ac - af > head_h and z_spring - 0.01 <= af < zhi - 0.01:
+                                if any(b == af and m not in NON_SUPPORT_MATS for _a, b, m in cols[gi][gj]):
+                                    prot = zhi - af
+                                    if prot > hits.get(af, 0.0):
+                                        hits[af] = prot
+        if hits:
+            desc = ', '.join(f'z={fl:g} (+{p:.1f}u)' for fl, p in sorted(hits.items()))
+            findings.append(
+                f'arch_trim #{idx} {tuple(rr)} axis={axis} z={z_spring:g}..{z_crown:g}+{width:g}: '
+                f'protrudes above walkable floor {desc} (lower arch z1 or use trim=False)'
+            )
+    return findings
+
+
+def check_panels(d):
+    """Detect `panel()` decals (`decals`) clipped by flat ceilings, sloped/vaulted ceilings, grid
+    solids, or prisms.
+
+    Skips coarse 16u `'ceil_slope'` and `'diag'` stand-ins in `cols` and tests exact `sloped_ceils`
+    planes and `prisms` polygons so panels mounted cleanly under sloped eaves or beside chamfers
+    do not false-positive.
+    """
+    decals = d.get('decals') or []
+    if not decals:
+        return []
+    cell = d['C']
+    xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
+    z_bot_map, z_top_map = d['BOT'], d['TOP']
+    cols = d['cols']
+    sloped_ceils = d.get('sloped_ceils') or []
+    prisms = d.get('prisms') or []
+    findings = []
+
+    for idx, dc in enumerate(decals):
+        x0, y0, z0, x1, y1, z1, tex = dc[:7]
+        x0, x1 = (float(min(x0, x1)), float(max(x0, x1)))
+        y0, y1 = (float(min(y0, y1)), float(max(y0, y1)))
+        z0, z1 = (float(min(z0, z1)), float(max(z0, z1)))
+        reasons = []
+
+        if z0 < z_bot_map - 0.01 or z1 > z_top_map + 0.01:
+            reasons.append('extends outside vertical map bounds')
+        gi0 = math.floor((x0 - xmin + 1e-6) / cell)
+        gi1 = math.ceil((x1 - xmin - 1e-6) / cell)
+        gj0 = math.floor((y0 - ymin + 1e-6) / cell)
+        gj1 = math.ceil((y1 - ymin - 1e-6) / cell)
+        oob = False
+        clip_mats = set()
+        for gi in range(gi0, gi1):
+            for gj in range(gj0, gj1):
+                if not (0 <= gi < nx and 0 <= gj < ny):
+                    oob = True
+                    continue
+                for a, b, m in cols[gi][gj]:
+                    if m in ('ceil_slope', 'diag'):
+                        continue
+                    if a < z1 - 0.01 and b > z0 + 0.01:
+                        clip_mats.add('solid' if m is None else str(m))
+        if oob:
+            reasons.append('extends outside map bounds')
+        if clip_mats:
+            reasons.append(f'intersects grid solid ({", ".join(sorted(clip_mats))})')
+
+        slope_z_min = None
+        for sc in sloped_ceils:
+            sr, s_axis, s_sg, s_zlo, s_zhi, s_topz = sc[:6]
+            ov_x0, ov_x1 = max(x0, sr[0]), min(x1, sr[2])
+            ov_y0, ov_y1 = max(y0, sr[1]), min(y1, sr[3])
+            if ov_x0 >= ov_x1 - 1e-6 or ov_y0 >= ov_y1 - 1e-6:
+                continue
+            su0, su1 = (sr[0], sr[2]) if s_axis == 'x' else (sr[1], sr[3])
+            ov_u0, ov_u1 = (ov_x0, ov_x1) if s_axis == 'x' else (ov_y0, ov_y1)
+            run = su1 - su0
+            if run <= 1e-6:
+                continue
+            if s_sg > 0:
+                z_min = s_zlo + (s_zhi - s_zlo) * (ov_u0 - su0) / run
+            else:
+                z_min = s_zlo + (s_zhi - s_zlo) * (su1 - ov_u1) / run
+            if s_topz > z0 + 0.01 and z_min < z1 - 0.01:
+                if slope_z_min is None or z_min < slope_z_min:
+                    slope_z_min = z_min
+        if slope_z_min is not None:
+            reasons.append(f'clipped by sloped ceiling (min ceil z={slope_z_min:g} < z1={z1:g})')
+
+        decal_box = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+        for pidx, (P, pz0, pz1, pkind) in enumerate(prisms):
+            if pz1 <= z0 + 0.01 or pz0 >= z1 - 0.01:
+                continue
+            if poly_clip_area(decal_box, P) > 1e-6:
+                reasons.append(f'clips prism #{pidx} ({pkind or "wall"}, z={pz0:g}..{pz1:g})')
+                break
+
+        if reasons:
+            findings.append(
+                f'panel #{idx} {tex!r} ({x0:g},{y0:g},{z0:g})..({x1:g},{y1:g},{z1:g}): '
+                + '; '.join(reasons)
+            )
+    return findings
+
+
 def check_sky_curtains(d):
     """Detect vertical `sky` ceiling steps bordering taller adjacent air without a solid lintel lip.
 
@@ -1732,9 +1892,11 @@ def _parse_misc_teleporter(entry):
 
 # ------------------------------------------------------------------ main check runner
 def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
-    """Conservative swept-box, rider headroom, activation and teleporter enclosure/landing/exit checks.
+    """Conservative swept-box, rider headroom, button backing/activation and teleporter enclosure/landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Doors/buttons may retract into solid world; platforms require a clear shaft and pit.
+    Buttons require full-footprint solid non-sky backing behind their push face as well as clear
+    activation (standing stance for touch buttons, exposed face for shootable buttons).
     Teleporter fixtures verify 32 mod 64 UV phase, front standing clearance, room-side outer arch
     frame clearance (96u x 8u/16u x height+16u against ceilings, walls, stairs, and sloped
     ceilings), room-side 64x64 threshold mat flat-floor clearance, sealed 1-cell solid enclosure
@@ -1775,13 +1937,19 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
     def is_solid(rect, lower, upper):
         if lower < z_bot - 0.01 or upper > z_top + 0.01:
             return False
-        for gi in range(math.floor((rect[0] - xmin) / cell), math.ceil((rect[2] - xmin) / cell)):
-            for gj in range(math.floor((rect[1] - ymin) / cell), math.ceil((rect[3] - ymin) / cell)):
+        gi0 = math.floor((rect[0] - xmin + 1e-6) / cell)
+        gi1 = math.ceil((rect[2] - xmin - 1e-6) / cell)
+        gj0 = math.floor((rect[1] - ymin + 1e-6) / cell)
+        gj1 = math.ceil((rect[3] - ymin - 1e-6) / cell)
+        if gi0 >= gi1 or gj0 >= gj1:
+            return False
+        for gi in range(gi0, gi1):
+            for gj in range(gj0, gj1):
                 if not (0 <= gi < nx and 0 <= gj < ny):
                     return False
                 if any(bottom < upper - 0.01 and top_ > lower + 0.01 for bottom, top_ in air[gi][gj]):
                     return False
-                if any(mat == 'sky' and bottom < upper - 0.01 and top_ > lower + 0.01
+                if any(mat in NON_SUPPORT_MATS and bottom < upper - 0.01 and top_ > lower + 0.01
                        for bottom, top_, mat in cols[gi][gj]):
                     return False
         return True
@@ -1824,11 +1992,21 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
         if mover['classname'] == 'func_button':
             angle = math.radians(mover['keys']['angle'])
             normal = (round(math.cos(angle)), round(math.sin(angle)))
+            axis = 0 if normal[0] else 1
+            step = normal[axis]
+            if abs(normal[0]) + abs(normal[1]) == 1:
+                back = list(bounds)
+                back_edge = bounds[axis + 2] if step > 0 else bounds[axis]
+                back[axis], back[axis + 2] = sorted((back_edge, back_edge + step))
+                if not is_solid(back, lower, upper):
+                    findings.append(
+                        f'{name}: back face lacks full solid non-sky backing behind '
+                        f'{"+" if step > 0 else "-"}{"xy"[axis]} face'
+                    )
             if mover['keys'].get('health', 0) > 0:
                 face = list(bounds)
-                axis = 0 if normal[0] else 1
-                edge = bounds[axis] if normal[axis] > 0 else bounds[axis + 2]
-                face[axis], face[axis + 2] = sorted((edge, edge - normal[axis]))
+                edge = bounds[axis] if step > 0 else bounds[axis + 2]
+                face[axis], face[axis + 2] = sorted((edge, edge - step))
                 if not clear(face, lower, upper):
                     findings.append(f'{name}: shootable activation face is buried in grid/architectural solid')
                 continue
@@ -2130,14 +2308,28 @@ def check_monsters(d, AIR, liq_cols):
 
     Checks hull-1 (32x32x56) and hull-2 (64x64x88, e.g. Shambler/Ogre/Fiend/Vore/Dog) world
     clearance, prism intersections, floor support (walk monsters), liquid rules (walk/fly out of
-    lava/slime; monster_fish inside *water*; monster_boss exempt from lava/floor), skips crucified
-    zombies (spawnflags & 1), and flags same-skill monster-vs-monster or start overlaps.
+    lava/slime; monster_fish inside *water*; monster_boss exempt from lava/floor), crucified
+    zombie wall backing (solid non-sky wall within 16u behind facing), and same-skill
+    monster-vs-monster or start overlaps.
     """
     monsters = d.get('monsters') or []
     if not monsters:
         return []
     C, XMIN, YMIN, NX, NY = d['C'], d['XMIN'], d['YMIN'], d['NX'], d['NY']
+    cols = d['cols']
     prisms = d.get('prisms') or []
+
+    def _point_in_solid(px, py, pz):
+        gi = math.floor((px - XMIN) / C)
+        gj = math.floor((py - YMIN) / C)
+        if 0 <= gi < NX and 0 <= gj < NY:
+            if any(a <= pz < b and m not in NON_SUPPORT_MATS and m not in ('diag', 'ceil_slope')
+                   for a, b, m in cols[gi][gj]):
+                return True
+        for P, pz0, pz1, _pkind in prisms:
+            if pz0 <= pz < pz1 and poly_pt_dist(P, px, py) <= 1e-6:
+                return True
+        return False
     mover_floor_boxes = []  # (x0, y0, z0, x1, y1, z1) solid movers that can support walk monsters
     for mv in (d.get('movers') or ()):
         mcls_ = mv.get('classname', '')
@@ -2161,6 +2353,29 @@ def check_monsters(d, AIR, liq_cols):
         x, y, z = float(mon['x']), float(mon['y']), float(mon['z'])
         sf = int(mon.get('spawnflags', 0) or 0)
         if cls == 'monster_zombie' and (sf & 1):
+            ang = float(mon.get('angle', 0) or 0)
+            rad = math.radians(ang)
+            bx, by = -math.cos(rad), -math.sin(rad)
+            z_probe = z + 24.0
+            wall_dist = None
+            for step in range(0, 65):
+                px = x + bx * (step + 1e-3)
+                py = y + by * (step + 1e-3)
+                if _point_in_solid(px, py, z_probe):
+                    wall_dist = step
+                    break
+            if wall_dist is None or wall_dist > CRUCIFIED_WALL_MAX_DIST:
+                c_label = f'{cls} #{idx} (crucified) at ({x:g},{y:g},{z:g})'
+                if wall_dist is None:
+                    probs.append(
+                        f'{c_label}: no solid non-sky wall behind back within '
+                        f'{CRUCIFIED_WALL_MAX_DIST}u (angle={ang:g})'
+                    )
+                else:
+                    probs.append(
+                        f'{c_label}: solid wall behind back is {wall_dist}u away '
+                        f'(> {CRUCIFIED_WALL_MAX_DIST}u, angle={ang:g})'
+                    )
             continue  # SPAWN_CRUCIFIED: wall-mounted static decoration
         spec = MONSTER_SPECS.get(cls)
         if spec is None:
@@ -9207,6 +9422,26 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             out(f"trusses/buttresses: all {len(d.get('trusses', []))} truss(es), "
                 f"{len(d.get('buttresses', []))} buttress(es) backed")
 
+    # ---------------------------------------------------------------- arch_door trim floor clearance
+    arch_trim_bad = check_arch_trims(d, game=gname)
+    if d.get('arch_trims'):
+        if arch_trim_bad:
+            out(f'ARCH TRIMS: {len(arch_trim_bad)} PROBLEM(s):')
+            for at in arch_trim_bad:
+                out('  - ' + at)
+        else:
+            out(f"arch trims: all {len(d['arch_trims'])} clear")
+
+    # ---------------------------------------------------------------- panel() decals clearance
+    panel_problems = check_panels(d)
+    if d.get('decals'):
+        if panel_problems:
+            out(f'PANELS: {len(panel_problems)} PROBLEM(s):')
+            for pm in panel_problems:
+                out('  - ' + pm)
+        else:
+            out(f"panels: all {len(d['decals'])} clear")
+
     # ---------------------------------------------------------------- vertical sky drop-curtains
     sky_curtains = check_sky_curtains(d)
     has_sky_cells = any(
@@ -9299,6 +9534,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         pockets=pockets,
         floating_solids=floating_solids,
         arch_backing=arch_backing_bad,
+        arch_trims=arch_trim_bad,
+        panel_problems=panel_problems,
         sky_curtains=sky_curtains,
         team_symmetry=team_sym_bad,
         zone_floor_warnings=zf_warns,
