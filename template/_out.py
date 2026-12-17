@@ -1220,6 +1220,8 @@ def detail_pieces():
             ]
             EXTRA['detail'].append('{\n' + '\n'.join(sfs) + '\n}')
 
+    # Keep ring segment geometry (mouth depth, radial width, outward normal) in sync with
+    # template/_core.py:_arch_trim_floor_protrusions() and qmap/check.py:check_arch_trims().
     for rr, axis, z_spring, z_crown, segs, depth, width, ttex in (ARCH_TRIMS if 'ARCH_TRIMS' in globals() else []):
         x0, y0, x1, y1 = rr
         u0, u1 = (x0, x1) if axis == 'x' else (y0, y1)

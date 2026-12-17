@@ -2379,7 +2379,8 @@ def barrel_vault(r, axis, z_spring, z_crown, segs=6, top_z=None, tex=None, sym=T
 
 def _arch_trim_floor_protrusions(rr, axis, z_spring, z_crown, segs, depth, width):
     """Return {floor_z: max_protrusion} for already-carved walkable floors that an arch trim ring
-    protrudes above (mirrors template/_out.py's ARCH_TRIMS geometry)."""
+    protrudes above (keep in sync with template/_out.py ARCH_TRIMS and qmap/check.py:check_arch_trims)."""
+    head_h = 58 if _is_q2_mode() else 56
     x0, y0, x1, y1 = rr
     u0, u1 = (x0, x1) if axis == 'x' else (y0, y1)
     v0, v1 = (y0, y1) if axis == 'x' else (x0, x1)
@@ -2423,7 +2424,7 @@ def _arch_trim_floor_protrusions(rr, axis, z_spring, z_crown, segs, depth, width
                     if cur < TOP:
                         air_spans.append((cur, TOP))
                     for af, ac in air_spans:
-                        if ac - af > 56 and z_spring - 0.01 <= af < zhi - 0.01:
+                        if ac - af > head_h and z_spring - 0.01 <= af < zhi - 0.01:
                             if any(b == af and m not in ('sky', 'lamp') for _a, b, m in cols[gi][gj]):
                                 prot = zhi - af
                                 if prot > hits.get(af, 0.0):

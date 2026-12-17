@@ -3050,6 +3050,25 @@ spawn(0, 0, 0, 0, 's1', sym=False)
         self.assertEqual(len(res_bad['arch_trims']), 1, res_bad['arch_trims'])
         self.assertIn('z=160 (+9.9u)', res_bad['arch_trims'][0])
 
+        # Verify emitted .map ARCH_TRIMS brush geometry stays in sync with check_arch_trims()
+        from _helpers import _build_and_dump, collide_cmp
+        with tempfile.TemporaryDirectory() as td:
+            mp_bad, _, _ = _build_and_dump(ns_bad, td, 'arch_trim_sync')
+            trim_boxes = [
+                (lo, hi)
+                for brushes, cls in collide_cmp.entities(mp_bad.read_text(encoding='utf-8'))
+                if cls == 'func_detail_illusionary'
+                for br in brushes
+                for lo, hi in [collide_cmp.parse_brush(br)[:2]]
+                if float(lo[0]) >= -262.0 and float(hi[0]) <= -234.0
+                and float(lo[1]) >= -76.0 and float(hi[1]) <= 76.0
+            ]
+        self.assertEqual(len(trim_boxes), 12)
+        emitted_max_z = max(float(hi[2]) for _lo, hi in trim_boxes)
+        self.assertAlmostEqual(emitted_max_z - 160.0, 9.9, delta=0.1)
+        self.assertAlmostEqual(min(float(lo[0]) for lo, _hi in trim_boxes), -260.0, places=2)
+        self.assertAlmostEqual(max(float(hi[0]) for _lo, hi in trim_boxes), -236.0, places=2)
+
         # 3. Call-order independence: gallery added AFTER arch_door(..., trim=True) gets no call-time
         #    note, but check.py is authoritative and still flags the protrusion.
         late_layout = """

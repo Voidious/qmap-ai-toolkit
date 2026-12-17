@@ -1186,6 +1186,8 @@ def check_arch_trims(d, game=None):
     air = build_air(cols, nx, ny, z_bot_map, z_top_map)
     findings = []
 
+    # Keep ring segment geometry in sync with template/_out.py ARCH_TRIMS and
+    # template/_core.py:_arch_trim_floor_protrusions().
     for idx, entry in enumerate(arch_trims):
         rr, axis, z_spring, z_crown, segs, depth, width = entry[:7]
         if segs <= 0 or axis not in ('x', 'y'):
