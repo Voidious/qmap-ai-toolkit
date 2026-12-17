@@ -1231,13 +1231,15 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sound
 def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True,
          key=None, target=None, targetname=None, killtarget=None, delay=None, message=None,
          health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0,
-         side_tex=None, fit=False, center=None, tex_px=64, world_u=False):
+         side_tex=None, fit=False, center=None, tex_px=64, world_u=False, allow_bypass=False):
     """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
     Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
     In Q2, sounds=1 is silent (0/2 play the standard door sound) and deathmatch doubles speed (default 100 -> 200).
     SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
-    health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring.
+    health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring, and
+    allow_bypass=True to opt an intentional one-way/speedrun shortcut door out of check.py --mode sp
+    lock-bypass detection (metadata only; not written to .map).
     Narrow perimeter edges (thin sides + top/bottom on vertical doors, or 4 rim edges on horizontal
     bridges where 2 * dz <= min(dx, dy)) default to `EDGE_TEX` when `world_u=False` (override with
     `side_tex=`). Pass `center=True`/`(w, h)` (or `MOVER_TEX_CENTER[tex]`) to center a single-slab
@@ -1332,6 +1334,8 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
         delta = tuple(component * travel for component in direction)
         mover_entry = dict(classname='func_door', rect=bounds, z0=z0, z1=z1,
                            delta=delta, tex=tex, keys=keys, **tex_opts)
+        if allow_bypass:
+            mover_entry['allow_bypass'] = True
         MOVERS.append(mover_entry)
         swept = (min(bounds[0], bounds[0] + delta[0]), min(bounds[1], bounds[1] + delta[1]),
                  max(bounds[2], bounds[2] + delta[0]), max(bounds[3], bounds[3] + delta[1]))
