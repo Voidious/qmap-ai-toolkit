@@ -464,9 +464,10 @@ def lamp(x, y, ceil, value=380, sym=True):
     """Ceiling lamp: flush fixture at z = ceil on flat ceilings, or a non-solid pendant fixture
     hung below sloped/vaulted roofs so lamps never clip into angled ceilings.
     Note: direct lamp() calls do not skip low eaves or dodge trusses — use room_lamps() for
-    automatic >= 96u headroom, truss-avoidance, and non-sky ceiling checks (stderr notes are
-    emitted if a direct sloped pendant has < 96u headroom or if a flat lamp lacks a solid non-sky
-    ceiling flush at z == ceil; use point_light() for bare lights without a ceiling fixture)."""
+    automatic >= 96u headroom, truss-avoidance, and non-sky ceiling checks. Direct calls emit
+    stderr notes if a sloped pendant has < 96u headroom or if a flat lamp lacks a solid non-sky
+    ceiling flush at z == ceil (the call-time check only sees geometry carved before the call;
+    check.py is authoritative). Use point_light() for bare lights without a ceiling fixture."""
     pts = [(x, y)] + ([sym_pt(x, y)] if symmetric(sym) else [])
     for px, py in pts:
         z_box = ceil_height_at(px, py, ceil, half=16)
