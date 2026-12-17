@@ -41,7 +41,8 @@ def horizontal(ident, texture, rect, height, normal=-1):
 
 
 def floor_bsp(path, *, lighting=bytes(9), ceiling=None, fullbright=False, model_class=None,
-              light_offset=0, styles=(0, 255, 255, 255), texture_flags=0):
+              light_offset=0, styles=(0, 255, 255, 255), texture_flags=0,
+              scales=(1.0, 1.0), shifts=(0.0, 0.0)):
     write_bsp(path, lighting=lighting, indices=[224 if fullbright else 16] * 256,
               light_offset=light_offset, styles=styles)
     data = Path(path).read_bytes()
@@ -50,7 +51,7 @@ def floor_bsp(path, *, lighting=bytes(9), ceiling=None, fullbright=False, model_
     lumps[1] = struct.pack('<4fi', 0, 0, 1, 0, 2) + struct.pack('<4fi', 0, 0, 1, 24, 2)
     vertices = [struct.unpack_from('<3f', lumps[3], offset) for offset in range(0, len(lumps[3]), 12)]
     lumps[3] = b''.join(struct.pack('<3f', point[1], point[2], point[0]) for point in vertices)
-    lumps[6] = struct.pack('<8fii', 1, 0, 0, 0, 0, -1, 0, 0, 0, texture_flags)
+    lumps[6] = struct.pack('<8fii', scales[0], 0, 0, shifts[0], 0, -scales[1], 0, shifts[1], 0, texture_flags)
     lumps[9] = struct.pack('<i2h', 1, -1, -2)
     if ceiling is not None:
         lumps[1] += struct.pack('<4fi', 0, 0, 1, ceiling - 32, 2)
@@ -372,6 +373,27 @@ class TestDarkFloors(unittest.TestCase):
         self.assertEqual(len(report['findings'][0]['cells']), 4)
         floor_bsp(self.path, lighting=bytes([64] * 9))
         self.assertEqual(texcheck.audit(self.path)['counts'], {})
+
+    def test_dark_floor_rounds_16u_lightmap_boundary_in_float32(self):
+        # Floor x,y in [-16, 16] with float32 scale=1/3 and shift=32/3 on S:
+        # At x=+16, float64 gives 16.000000476837158 (ceil(/16)=2 -> lw=3, 3x3=9 luxels),
+        # while float32 (matching light and engines) rounds to 16.0 (ceil=1 -> lw=2, 2x3=6 luxels).
+        scales, shifts = (1.0 / 3.0, 1.0), (32.0 / 3.0, 0.0)
+        # 1. Exact 2x3 lighting lump must not over-read into ValueError.
+        floor_bsp(self.path, lighting=bytes([64] * 6), scales=scales, shifts=shifts)
+        report = texcheck.audit(self.path)
+        self.assertEqual(report['coverage']['standable_floor_cells'], 4)
+        self.assertEqual(report['counts'], {})
+
+        # 2. With trailing lighting lump bytes (simulating subsequent faces), wrong 3x3 stride
+        #    would shift row 2's lit luxels into row 1 and hide the dark y=+8 strip.
+        padded_lighting = bytes([0, 0, 0, 0, 64, 64, 64, 64, 64])
+        floor_bsp(self.path, lighting=padded_lighting, scales=scales, shifts=shifts)
+        report = texcheck.audit(self.path)
+        self.assertEqual(report['coverage']['standable_floor_cells'], 4)
+        self.assertEqual(report['counts'], {'dark-floor': 1})
+        dark_cells = sorted(report['findings'][0]['cells'])
+        self.assertEqual(dark_cells, [[-8.0, 8.0, 0.0], [8.0, 8.0, 0.0]])
 
     def test_low_ceiling_fullbright_and_unlit_maps_do_not_report_dark_floor(self):
         floor_bsp(self.path, ceiling=40)
