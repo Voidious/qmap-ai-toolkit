@@ -1979,6 +1979,26 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
         if len(cmap) < 3:
             return set()
 
+        # Calibration constants for 2D ramp-plane fitting and fringe/hinge recovery:
+        # - SIDE_NUDGE: <0.5 cell lateral shift so k=0 stays on (i0, j0) while biasing fractional
+        #   ray steps inward away from an open-air diagonal ramp side edge (never across solid).
+        # - PLANE_RES_FLOOR / PLANE_RES_RATIO: max 3x3 planar-fit residual max(2.0, 0.45 * gmag);
+        #   absorbs BSP/grid quantization on rotated 1:2-1:4 ramps while rejecting vertical ceiling
+        #   steps (e.g. 48u->64u) and stepped staircase zigzags (left to _trim_taper_ends).
+        # - FRINGE_LAT_PROJ: |proj| <= 0.85 (~58 deg off-perpendicular) selects lateral edge
+        #   neighbors across off-axis angles while excluding purely uphill/downhill steps (~1.0).
+        # - FRINGE_HI_FLOOR / FRINGE_HI_RATIO: allows clipped diagonal edge cells to read up to
+        #   max(4.0, 0.55 * gmag) above the neighbor plane h_exp (and 1.5u below for quantization).
+        # - HINGE_DOWN_PROJ: proj < -0.5 (within 60 deg of -u) selects the bottom hinge cell
+        #   directly downhill from a validated taper cell without absorbing flat plateau cells.
+        SIDE_NUDGE = 0.4
+        PLANE_RES_FLOOR = 2.0
+        PLANE_RES_RATIO = 0.45
+        FRINGE_LAT_PROJ = 0.85
+        FRINGE_HI_FLOOR = 4.0
+        FRINGE_HI_RATIO = 0.55
+        HINGE_DOWN_PROJ = -0.5
+
         def _match_span(ci, cj, ref_a, ref_b, floor_tol=18.0):
             spans = H0.get((ci, cj))
             if not spans:
@@ -2072,10 +2092,31 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
             s_pos = _side_state(1.0)
             s_neg = _side_state(-1.0)
             if s_pos == 'smooth' and s_neg == 'open':
-                return i0 + 0.4 * vx, j0 + 0.4 * vy
+                return i0 + SIDE_NUDGE * vx, j0 + SIDE_NUDGE * vy
             if s_neg == 'smooth' and s_pos == 'open':
-                return i0 - 0.4 * vx, j0 - 0.4 * vy
+                return i0 - SIDE_NUDGE * vx, j0 - SIDE_NUDGE * vy
             return float(i0), float(j0)
+
+        def _recover_quad_cell(px, py, skip_i, skip_j, cur_a, cur_b, floor_tol, accept_h):
+            """When a ray step grazes a diagonal ramp side edge into open air, pick the nearest
+            cell in the 2x2 quad around (px, py) whose matched span satisfies accept_h."""
+            fi, fj = math.floor(px), math.floor(py)
+            best = None
+            best_d = None
+            for ci in (fi, fi + 1):
+                for cj in (fj, fj + 1):
+                    if ci == skip_i and cj == skip_j:
+                        continue
+                    sp2 = _match_span(ci, cj, cur_a, cur_b, floor_tol=floor_tol)
+                    if sp2 is None:
+                        continue
+                    h2 = sp2[1] - sp2[0]
+                    if accept_h(h2):
+                        dist2 = (ci - px) ** 2 + (cj - py) ** 2
+                        if best_d is None or dist2 < best_d:
+                            best_d = dist2
+                            best = (sp2[0], sp2[1], h2)
+            return best
 
         def _check_uphill(ox, oy, a0, b0, ux, uy):
             ds = 1.0 / max(abs(ux), abs(uy))
@@ -2096,24 +2137,10 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 if 0.25 <= delta <= max_delta:
                     chosen = (sp[0], sp[1], h_r)
                 elif delta > max_delta:
-                    # Only when grazing off a diagonal ramp side edge into open air, check the
-                    # 2x2 cell quad around (px, py) for a smooth in-ramp continuation.
-                    fi, fj = math.floor(px), math.floor(py)
-                    best_d = None
-                    for ci in (fi, fi + 1):
-                        for cj in (fj, fj + 1):
-                            if ci == ri and cj == rj:
-                                continue
-                            sp2 = _match_span(ci, cj, cur_a, cur_b, floor_tol=floor_tol)
-                            if sp2 is None:
-                                continue
-                            h2 = sp2[1] - sp2[0]
-                            d2 = h2 - cur_h
-                            if 0.25 <= d2 <= max_delta:
-                                dist2 = (ci - px) ** 2 + (cj - py) ** 2
-                                if best_d is None or dist2 < best_d:
-                                    best_d = dist2
-                                    chosen = (sp2[0], sp2[1], h2)
+                    chosen = _recover_quad_cell(
+                        px, py, ri, rj, cur_a, cur_b, floor_tol,
+                        lambda h2: 0.25 <= h2 - cur_h <= max_delta,
+                    )
                 if chosen is None:
                     return False
                 cur_a, cur_b, cur_h = chosen
@@ -2162,21 +2189,10 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 if h_r < min_height - 0.15:
                     return True  # continues smoothly below min_height under the ramp
                 if h_r > head_h + 0.15 or (h_r - cur_h) > max_delta:
-                    fi, fj = math.floor(px), math.floor(py)
-                    recovered = None
-                    for ci in (fi, fi + 1):
-                        for cj in (fj, fj + 1):
-                            if ci == ri and cj == rj:
-                                continue
-                            sp2 = _match_span(ci, cj, cur_a, cur_b, floor_tol=floor_tol)
-                            if sp2 is None:
-                                continue
-                            h2 = sp2[1] - sp2[0]
-                            if h2 <= cur_h + 0.25 and (cur_h - h2) <= max_delta:
-                                recovered = (sp2[0], sp2[1], h2)
-                                break
-                        if recovered is not None:
-                            break
+                    recovered = _recover_quad_cell(
+                        px, py, ri, rj, cur_a, cur_b, floor_tol,
+                        lambda h2: h2 <= cur_h + 0.25 and (cur_h - h2) <= max_delta,
+                    )
                     if recovered is None:
                         return False  # sharp open-air cliff on downhill side (e.g. sloped doorway)
                     cur_a, cur_b, cur_h = recovered
@@ -2195,7 +2211,7 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 continue
             gx, gy, max_res = fit
             gmag = math.hypot(gx, gy)
-            if gmag < min_taper_rate or max_res > max(2.0, 0.45 * gmag):
+            if gmag < min_taper_rate or max_res > max(PLANE_RES_FLOOR, PLANE_RES_RATIO * gmag):
                 continue
             ux, uy = gx / gmag, gy / gmag
             ox, oy = _ray_origin(i0, j0, a0, b0, ux, uy)
@@ -2223,7 +2239,7 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 nb_h = nb_b - nb_a
                 # 1. Open-air side-fringe cell laterally adjacent to a validated taper cell whose
                 #    5-point stencil clips the diagonal ramp side edge
-                if abs(proj) <= 0.85:
+                if abs(proj) <= FRINGE_LAT_PROJ:
                     far_sp = _match_span(i0 + di, j0 + dj, a0, b0)
                     if (
                         far_sp is not None
@@ -2231,12 +2247,12 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                         and (far_sp[1] - far_sp[0]) - h0 > 24.0
                     ):
                         h_exp = nb_h + gx * di + gy * dj
-                        if h_exp - 1.5 <= h0 <= h_exp + max(4.0, 0.55 * gmag):
+                        if h_exp - 1.5 <= h0 <= h_exp + max(FRINGE_HI_FLOOR, FRINGE_HI_RATIO * gmag):
                             taper_cells.add((i0, j0))
                             break
                 # 2. Slope-hinge cell directly downhill from a validated taper cell, rising into it
                 #    at the taper slope while sitting strictly above a flat plateau behind it
-                if proj < -0.5:
+                if proj < HINGE_DOWN_PROJ:
                     step_rise = nb_h - h0
                     if min_taper_rate * (-proj) - 0.5 <= step_rise <= 24.0:
                         back_sp = _match_span(i0 + di, j0 + dj, a0, b0)
