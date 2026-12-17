@@ -281,7 +281,7 @@ door((-128, -64, -112, 64), 0, 128, angle=-1, key='silver', wait=-1,
 door((128, -64, 144, 64), 0, 128, angle=-1, key='gold', wait=-1, sym=False)
 door((256, -64, 272, 64), 0, 128, angle=-1, targetname='btn_door',
      start_open=True, toggle=True, health=10, dmg=5, sym=False)
-button((-256, 128, -248, 160), 32, 64, angle=180, target='btn_door', health=1, message='Gate toggled')
+button((-512, 128, -504, 160), 32, 64, angle=180, target='btn_door', health=1, message='Gate toggled')
 trigger_relay(0, 0, 64, targetname='after_silver', message='Silver gate opened')
 """
         with tempfile.TemporaryDirectory() as td:
@@ -336,7 +336,7 @@ secret_door((128, -64, 144, 64), 0, 128, angle=90, open_once=True, first_left=Tr
 secret_door((-128, 224, -64, 240), 0, 128, angle=180, first_down=True,
             yes_shoot=True, t_width=16, t_length=64, sym=False)
 trigger_relay(0, 0, 64, targetname='sec_found', message='Secret opened!')
-button((256, -128, 264, -96), 32, 64, angle=0, target='sec1')
+button((504, -128, 512, -96), 32, 64, angle=0, target='sec1')
 """
         with tempfile.TemporaryDirectory() as td:
             ns = _load_sp_template(sym='mirror', layout_src=layout)

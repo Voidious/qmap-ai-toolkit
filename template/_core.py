@@ -819,7 +819,8 @@ def monster(cls, x, y, z, angle=0, ambush=False, spawnflags=0,
     """Place a vanilla Quake 1 monster at (x, y) with bbox bottom on floor z (origin at z + 24).
     ambush=True prevents waking on nearby gunfire: sets spawnflag 1 for most monsters, or
     spawnflag 2 for monster_zombie (where bit 1 is SPAWN_CRUCIFIED; ai.qc checks spawnflags & 3).
-    Pass crucified=True for a crucified monster_zombie (mutually exclusive with ambush=True).
+    Pass crucified=True for a crucified monster_zombie (mutually exclusive with ambush=True;
+    mount within 16u in front of a solid non-sky wall facing away from the wall).
     Skill spawnflags: 256 (not_easy), 512 (not_normal), 1024 (not_hard), 2048 (not_dm),
     or skills=('normal','hard')."""
     if cls not in MONSTER_DEFS:
@@ -1223,9 +1224,11 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sound
            side_tex=None, fit=False, center=None, tex_px=64):
     """Standalone func_button firing `target` (a door, secret_door, plat, trigger_relay, trigger_counter, etc.).
     Set health > 0 for a shootable switch; angle is the horizontal push direction (0/90/180/270).
-    Only the front activation face (opposite `angle`) gets `tex`; the 4 housing sides and back
-    default to `EDGE_TEX` (override with `side_tex=`). Optional `center=` (or `MOVER_TEX_CENTER`)
-    and `fit=True` (with WAD `(width, height)` `tex_px`) apply to the front activation face."""
+    Mount flush against solid non-sky geometry across the button's full back footprint (check.py
+    flags floating or overhanging buttons). Only the front activation face (opposite `angle`) gets
+    `tex`; the 4 housing sides and back default to `EDGE_TEX` (override with `side_tex=`). Optional
+    `center=` (or `MOVER_TEX_CENTER`) and `fit=True` (with WAD `(width, height)` `tex_px`) apply to
+    the front activation face."""
     target = _check_ent_str(target, 'target', allow_whitespace=False)
     bounds, travel = _validate_button_spec(rect, z0, z1, angle, health=health, speed=speed,
                                            wait=wait, lip=lip, sounds=sounds, tex=tex)
@@ -1730,9 +1733,10 @@ decals = []        # (x0, y0, z0, x1, y1, z1, texture, texture width px): non-so
 
 def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True):
     """Non-solid picture panel (emblem, banner, sign) - func_detail_illusionary, never collision.
-    r is a thin rect against a wall (4-8 thick); the picture goes on both broad faces, scaled so the
-    texture's width (tex_px pixels) spans the panel's width. tex_copy: the symmetric copy's picture
-    (e.g. the other team's banner)."""
+    r is a thin rect against a wall (4-8 thick) kept clear of flat/sloped ceilings and solid
+    brushes (checked by check.py); the picture goes on both broad faces, scaled so the texture's
+    width (tex_px pixels) spans the panel's width. tex_copy: the symmetric copy's picture (e.g.
+    the other team's banner)."""
     decals.append((*r[:2], z0, *r[2:], z1, tex, tex_px))
     if symmetric(sym):
         rr = rot(r)
@@ -2373,12 +2377,68 @@ def barrel_vault(r, axis, z_spring, z_crown, segs=6, top_z=None, tex=None, sym=T
         _emit_barrel_vault_one(rot(r), axis, z_spring, z_crown, segs, tz, tex)
 
 
+def _arch_trim_floor_protrusions(rr, axis, z_spring, z_crown, segs, depth, width):
+    """Return {floor_z: max_protrusion} for already-carved walkable floors that an arch trim ring
+    protrudes above (keep in sync with template/_out.py ARCH_TRIMS and qmap/check.py:check_arch_trims)."""
+    x0, y0, x1, y1 = rr
+    u0, u1 = (x0, x1) if axis == 'x' else (y0, y1)
+    v0, v1 = (y0, y1) if axis == 'x' else (x0, x1)
+    mid = (u0 + u1) / 2.0
+    half = (u1 - u0) / 2.0
+    h_arch = z_crown - z_spring
+    in_pts = [
+        (mid + half * math.cos(math.pi * (1.0 - k / segs)),
+         z_spring + h_arch * math.sin(math.pi * (1.0 - k / segs)))
+        for k in range(segs + 1)
+    ]
+    hits = {}
+    for va, vb in ((v0 - depth, v0), (v1, v1 + depth)):
+        for k in range(segs):
+            ua, za = in_pts[k]
+            ub, zb = in_pts[k + 1]
+            du, dz = ub - ua, zb - za
+            L = math.hypot(du, dz)
+            if L < 1e-3:
+                continue
+            out_u, out_z = -dz / L, du / L
+            us = (ua, ub, ua + out_u * width, ub + out_u * width)
+            zs = (za, zb, za + out_z * width, zb + out_z * width)
+            ulo, uhi = min(us), max(us)
+            zhi = max(zs)
+            bx0, by0, bx1, by1 = (ulo, va, uhi, vb) if axis == 'x' else (va, ulo, vb, uhi)
+            gi0 = max(0, math.floor((bx0 - XMIN + 1e-6) / C))
+            gi1 = min(NX, math.ceil((bx1 - XMIN - 1e-6) / C))
+            gj0 = max(0, math.floor((by0 - YMIN + 1e-6) / C))
+            gj1 = min(NY, math.ceil((by1 - YMIN - 1e-6) / C))
+            for gi in range(gi0, gi1):
+                for gj in range(gj0, gj1):
+                    segs_col = sorted((a, b) for a, b, _m in cols[gi][gj])
+                    cur = BOT
+                    air_spans = []
+                    for a, b in segs_col:
+                        if a > cur:
+                            air_spans.append((cur, a))
+                        if b > cur:
+                            cur = b
+                    if cur < TOP:
+                        air_spans.append((cur, TOP))
+                    for af, ac in air_spans:
+                        if ac - af > 56 and z_spring - 0.01 <= af < zhi - 0.01:
+                            if any(b == af and m not in ('sky', 'lamp') for _a, b, m in cols[gi][gj]):
+                                prot = zhi - af
+                                if prot > hits.get(af, 0.0):
+                                    hits[af] = prot
+    return hits
+
+
 def arch_door(r, axis, z0, z1, th, arch_h=None, segs=6, trim=False, tex=None, sym=True):
     """Arched doorway over rect r from floor z0 to crown z1, arch spanning across `axis` ('x' or
     'y'; walk-through direction is perpendicular to axis). Carves the opening (door=True) and
     fills the upper spandrels with solid convex vault wedges, keeping jamb spring height > z0 + 56
     so players never snag (exact 56u compiles solid in qbsp hull 1). trim=True adds thin non-solid
-    (func_detail_illusionary) arch ring trim on both doorway faces (v4.1 bounded decorative collision policy)."""
+    (func_detail_illusionary) arch ring trim extending 10u above z1 on both doorway faces (v4.1
+    bounded decorative collision policy); emits a stderr note if an already-carved walkable floor
+    above z_spring is protruded by the trim (check.py is authoritative regardless of call order)."""
     span = (r[2] - r[0]) if axis == 'x' else (r[3] - r[1])
     if arch_h is None:
         arch_h = min(span // 2, max(16, (z1 - z0) - 80))
@@ -2389,8 +2449,19 @@ def arch_door(r, axis, z0, z1, th, arch_h=None, segs=6, trim=False, tex=None, sy
     carve(r, z0, z1, th, sym=sym, door=True, nocap=True, noarch=True)
     barrel_vault(r, axis, z_spring, z1, segs=segs, top_z=z1, tex=tex, sym=sym)
     if trim:
+        trim_depth, trim_width = 4, 10
         for rr in _both(r, sym):
-            ARCH_TRIMS.append((rr, axis, z_spring, z1, segs, 4, 10, EDGE_TEX))
+            ARCH_TRIMS.append((rr, axis, z_spring, z1, segs, trim_depth, trim_width, EDGE_TEX))
+            protrusions = _arch_trim_floor_protrusions(rr, axis, z_spring, z1, segs, trim_depth, trim_width)
+            if protrusions:
+                peak_z = max(fl + p for fl, p in protrusions.items())
+                desc = ', '.join(f'z={fl:g} (+{p:.1f}u)' for fl, p in sorted(protrusions.items()))
+                print(
+                    f'note: arch_door({rr}, axis={axis!r}, z1={z1}, trim=True) ring reaches '
+                    f'z={peak_z:.1f} (up to {z1 + trim_width:g}) and protrudes above walkable floor '
+                    f'{desc} (lower z1 or pass trim=False)',
+                    file=sys.stderr,
+                )
             # Keep wall lamps clear of the arch trim mouths
             if axis == 'x':
                 pipes.append((rr[0] - 12, rr[1] - 4, z_spring, rr[2] + 12, rr[3] + 4, z1 + 12))

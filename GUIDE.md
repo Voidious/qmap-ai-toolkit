@@ -1440,7 +1440,9 @@ balance**.
     passage and fills the upper spandrels via `barrel_vault`, enforcing jamb spring height
     `z_spring > z0 + 56` (`≥ z0 + 64` on the 16-unit grid; exact `56u` compiles solid in `qbsp`
     hull 1) so players never snag. `trim=True` adds thin non-solid
-    (`func_detail_illusionary`) arch-ring trim proud of both doorway faces.
+    (`func_detail_illusionary`) arch-ring trim proud of both doorway faces (extending `10u` above
+    `z1`; emits a stderr note if an already-carved upper walkable floor is protruded, and
+    `check.py` authoritatively flags `ARCH TRIMS` protrusions regardless of call order).
   - `truss(r, axis, z_bot, z_top=None, beam_h=16, knee=0, tie=True, solid=None)` — flat overhead
     beam or pitched king-post truss with optional diagonal knee braces. With `solid=None` (default),
     trusses whose tie-beam underside (`z_bot`) sits `≥ 96u` above the floor underneath and (when
@@ -1464,8 +1466,8 @@ balance**.
   including `cylinder` and `'pillar'` prisms) get it too, so their sides aren't black.
 * The generator writes a **JSON** (grid, themes, spawns, team spawns, items, perches, stair feet,
   stairs, lights, labels, teleports, pushes, liquids, decals, ramps, prisms, prism groups, sloped
-  ceilings, trusses, buttresses, diagonal ramps) that the checker, solvers, route tools, and
-  plan/section/iso renderers read.
+  ceilings, arch trims, trusses, buttresses, diagonal ramps) that the checker, solvers, route tools,
+  and plan/section/iso renderers read.
 
 ### Extending the toolkit & evolving this guide
 
@@ -1525,6 +1527,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   fixtures remain non-load-bearing for structural support and are checked separately in all modes
   to verify every cell sits flush beneath a solid non-sky, non-lamp ceiling (flagging mid-air,
   open-sky, and oculus-straddling lamp brushes as `FLOATING SOLIDS` with `mat=lamp`).
+* **Fixture backing & placement (`check.py`)**: verifies full-footprint solid non-sky backing behind
+  every `func_button` push face (both touch and shootable, catching floating or overhanging switches
+  under `runtime mechanics`), checks `panel()` decals (`PANELS:`) against flat ceilings, exact
+  `sloped_ceils` planes, grid solids, and `prisms`, and flags `arch_door(..., trim=True)` rings
+  (`ARCH TRIMS:`) that protrude above walkable upper floors.
 * **Sky curtains & cross-team symmetry**: `check.py` warns (`SKY CURTAINS:`) when a `sky=True`
   carve or `oculus()` borders taller adjacent air without a solid lintel lip (matched by
   `texcheck.py`'s `sky-curtain` check on `.map` and compiled BSPs; legitimate perimeter skybox
@@ -1610,7 +1617,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   SP notes when detected from an explored pre-exit state, since non-destructive SCC progress is
   collapsed eagerly and expansion stops once the exit is reached), standalone BSP wiring warnings,
   **hull-1 (`32×32×56`) and hull-2 (`64×64×88`) monster clearance** (including compiled `m['h'][2]`
-  clipnodes, `droptofloor`, `monster_fish` in water, crucified zombie skip, and same-skill
+  clipnodes, `droptofloor`, `monster_fish` in water, crucified zombie solid-wall backing within
+  `16u` behind facing in `check.py`, and same-skill
   overlaps while permitting disjoint-skill monster and item swaps — plus a second `deathmatch > 0`
   item-overlap pass (`spawnflags & 2048`) and advisory key/sigil/key-door `2048` notes in
   `check.py --mode sp` whenever `info_player_deathmatch` spawns are present), intentional one-way drops vs.

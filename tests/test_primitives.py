@@ -1404,6 +1404,8 @@ class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
                     self.assertEqual(chk['pockets'], [], f'SYM={sym} pockets: {chk["pockets"]}')
                     self.assertEqual(chk['floating_solids'], [], f'SYM={sym} floating_solids: {chk["floating_solids"]}')
                     self.assertEqual(chk['arch_backing'], [], f'SYM={sym} arch_backing: {chk["arch_backing"]}')
+                    self.assertEqual(chk['arch_trims'], [], f'SYM={sym} arch_trims: {chk["arch_trims"]}')
+                    self.assertEqual(chk['panel_problems'], [], f'SYM={sym} panel_problems: {chk["panel_problems"]}')
                     self.assertEqual(chk['sky_curtains'], [], f'SYM={sym} sky_curtains: {chk["sky_curtains"]}')
                     self.assertEqual(chk['team_symmetry'], [], f'SYM={sym} team_symmetry: {chk["team_symmetry"]}')
                     self.assertEqual(chk['vertical_openings'], [], f'SYM={sym} vertical_openings: {chk["vertical_openings"]}')

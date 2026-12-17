@@ -2975,6 +2975,126 @@ class TestArchBacking(unittest.TestCase):
         self.assertIn('ceiling contact at z_top', bad_t[0])
         self.assertNotIn('ceiling contact', bad_t[1])
 
+    def test_check_panels_flags_sloped_ceil_flat_ceil_grid_solid_and_prism_clips(self):
+        from _helpers import _dump_template_data, _load_template
+        # 1. Valid panels: below flat ceiling, cleanly below a gable_ceil eave (despite coarse
+        #    'ceil_slope' grid stand-in), clear of a nearby chamfer prism (despite 'diag' stand-in),
+        #    and on an upper floor above a lower room's sloped ceiling -> 0 findings.
+        ok_layout = """
+carve((-256, -256, 256, 256), 0, 224, 'entry', sym=False)
+gable_ceil((-256, -256, 256, 256), 'y', 160, 224, sym=False)
+chamfer((-256, -256, 256, 256), 'ne', 64, 0, 224, sym=False)
+carve((-256, -256, 256, 256), 256, 384, 'loft', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+panel((-64, -256, 64, -252), 96, 144, 'sg_ok_eave', tex_px=128, sym=False)
+panel((252, -64, 256, 64), 96, 176, 'sg_ok_gable', tex_px=128, sym=False)
+panel((252, 128, 256, 188), 64, 144, 'sg_ok_near_chamfer', tex_px=128, sym=False)
+panel((-64, -256, 64, -252), 272, 336, 'sg_ok_loft', tex_px=128, sym=False)
+"""
+        ns_ok = _load_template('none', layout_src=ok_layout, items_src='', bounds='auto')
+        d_ok = _dump_template_data(ns_ok)
+        self.assertEqual(check.check_panels(d_ok), [])
+        self.assertEqual(check.check_map(d_ok, quiet=True)['panel_problems'], [])
+
+        # 2. Clipped panels: gable eave burial (start v1 NIGHTMARE plaque / tdm_bellwell pattern),
+        #    flat ceiling burial, and chamfer prism intersection (ca_cascade_b2 pattern).
+        bad_layout = """
+carve((-256, -256, 256, 256), 0, 224, 'entry', sym=False)
+gable_ceil((-256, -256, 256, 256), 'y', 160, 224, sym=False)
+chamfer((-256, -256, 256, 256), 'ne', 64, 0, 224, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+panel((-64, -256, 64, -252), 120, 176, 'sg_night', tex_px=128, sym=False)
+panel((-64, -256, 64, -252), 200, 240, 'sg_flat_clip', tex_px=128, sym=False)
+panel((252, 176, 256, 224), 64, 144, 'sg_prism_clip', tex_px=128, sym=False)
+"""
+        ns_bad = _load_template('none', layout_src=bad_layout, items_src='', bounds='auto')
+        d_bad = _dump_template_data(ns_bad)
+        res_bad = check.check_map(d_bad, quiet=True)
+        pp = res_bad['panel_problems']
+        self.assertEqual(len(pp), 3, pp)
+        self.assertTrue(any('sg_night' in m and 'clipped by sloped ceiling' in m for m in pp), pp)
+        self.assertTrue(any('sg_flat_clip' in m and 'intersects grid solid' in m for m in pp), pp)
+        self.assertTrue(any('sg_prism_clip' in m and 'clips prism' in m for m in pp), pp)
+
+    def test_arch_door_trim_upper_floor_protrusion_warned_and_flagged(self):
+        from _helpers import _dump_template_data, _load_template
+        # 1. arch_door(..., trim=True) with z1=144 (trim top 154 <= gallery floor 160) -> clean & silent.
+        ok_layout = """
+carve((-384, -256, -256, 256), 0, 256, 'wing', sym=False)
+carve((-240, -256, 256, 256), 0, 320, 'spire', sym=False)
+fill((-240, -192, -128, 192), 144, 160, 'bridge', sym=False)
+arch_door((-256, -64, -240, 64), 'y', 0, 144, 'spire', arch_h=24, trim=True, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        err_ok = io.StringIO()
+        with contextlib.redirect_stderr(err_ok):
+            ns_ok = _load_template('none', layout_src=ok_layout, items_src='', bounds='auto')
+        self.assertEqual(err_ok.getvalue(), '')
+        d_ok = _dump_template_data(ns_ok)
+        self.assertEqual(len(d_ok['arch_trims']), 1)
+        self.assertEqual(check.check_map(d_ok, quiet=True)['arch_trims'], [])
+
+        # 2. z1=160 (trim top 170 > gallery floor 160): warns on stderr at call time AND check.py flags it.
+        bad_layout = """
+carve((-384, -256, -256, 256), 0, 256, 'wing', sym=False)
+carve((-240, -256, 256, 256), 0, 320, 'spire', sym=False)
+fill((-240, -192, -128, 192), 144, 160, 'bridge', sym=False)
+arch_door((-256, -64, -240, 64), 'y', 0, 160, 'spire', arch_h=24, trim=True, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        err_bad = io.StringIO()
+        with contextlib.redirect_stderr(err_bad):
+            ns_bad = _load_template('none', layout_src=bad_layout, items_src='', bounds='auto')
+        self.assertIn('ring reaches z=169.9 (up to 170)', err_bad.getvalue())
+        self.assertIn('protrudes above walkable floor z=160 (+9.9u)', err_bad.getvalue())
+        res_bad = check.check_map(_dump_template_data(ns_bad), quiet=True)
+        self.assertEqual(len(res_bad['arch_trims']), 1, res_bad['arch_trims'])
+        self.assertIn('z=160 (+9.9u)', res_bad['arch_trims'][0])
+
+        # Verify emitted .map ARCH_TRIMS brush geometry stays in sync with check_arch_trims()
+        from _helpers import _build_and_dump, collide_cmp
+        with tempfile.TemporaryDirectory() as td:
+            mp_bad, _, _ = _build_and_dump(ns_bad, td, 'arch_trim_sync')
+            trim_boxes = [
+                (lo, hi)
+                for brushes, cls in collide_cmp.entities(mp_bad.read_text(encoding='utf-8'))
+                if cls == 'func_detail_illusionary'
+                for br in brushes
+                for lo, hi in [collide_cmp.parse_brush(br)[:2]]
+                if float(lo[0]) >= -262.0 and float(hi[0]) <= -234.0
+                and float(lo[1]) >= -76.0 and float(hi[1]) <= 76.0
+            ]
+        self.assertEqual(len(trim_boxes), 12)
+        emitted_max_z = max(float(hi[2]) for _lo, hi in trim_boxes)
+        self.assertAlmostEqual(emitted_max_z - 160.0, 9.9, delta=0.1)
+        self.assertAlmostEqual(min(float(lo[0]) for lo, _hi in trim_boxes), -260.0, places=2)
+        self.assertAlmostEqual(max(float(hi[0]) for _lo, hi in trim_boxes), -236.0, places=2)
+
+        # 3. Call-order independence: gallery added AFTER arch_door(..., trim=True) gets no call-time
+        #    note, but check.py is authoritative and still flags the protrusion.
+        late_layout = """
+carve((-384, -256, -256, 256), 0, 256, 'wing', sym=False)
+carve((-240, -256, 256, 256), 0, 320, 'spire', sym=False)
+arch_door((-256, -64, -240, 64), 'y', 0, 160, 'spire', arch_h=24, trim=True, sym=False)
+fill((-240, -192, -128, 192), 144, 160, 'bridge', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        err_late = io.StringIO()
+        with contextlib.redirect_stderr(err_late):
+            ns_late = _load_template('none', layout_src=late_layout, items_src='', bounds='auto')
+        self.assertEqual(err_late.getvalue(), '')
+        res_late = check.check_map(_dump_template_data(ns_late), quiet=True)
+        self.assertEqual(len(res_late['arch_trims']), 1, res_late['arch_trims'])
+        self.assertIn('z=160 (+9.9u)', res_late['arch_trims'][0])
+
+        # 4. trim=False under the same z1=160 opening emits no arch_trims and stays clean.
+        notrim_layout = bad_layout.replace('trim=True', 'trim=False')
+        err_nt = io.StringIO()
+        with contextlib.redirect_stderr(err_nt):
+            ns_nt = _load_template('none', layout_src=notrim_layout, items_src='', bounds='auto')
+        self.assertEqual(err_nt.getvalue(), '')
+        self.assertEqual(check.check_map(_dump_template_data(ns_nt), quiet=True)['arch_trims'], [])
+
 
 class TestSkyCurtains(unittest.TestCase):
     def test_ctf_lantern_b1_sky_curtain_lintel_and_parapet_cases(self):

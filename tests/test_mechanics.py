@@ -241,7 +241,7 @@ tele_gate(512,0,0,128,128,0,180,side='+x',sym=False)
 carve((-768, -384, 768, 384), -16, 384, 'room', sym=False)
 plat((128, -128, 224, -32), 0, 128)
 door((384, -64, 512, -48), -16, 112,
-     button={'rect': (384, 64, 392, 96), 'z0': 16, 'z1': 48, 'angle': 0, 'health': 1})
+     button={'rect': (760, 64, 768, 96), 'z0': 16, 'z1': 48, 'angle': 0, 'health': 1})
 """
         for symmetry in ('none', 'rotate', 'mirror'):
             with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as temporary:
@@ -351,11 +351,18 @@ spawn(0,128,0,270,sym=False)
                 self.assertTrue(any('closed brush' in finding for finding in check.check_mechanics(data)))
 
     def test_shoot_buttons_need_an_exposed_face_not_a_touch_stance(self):
+        back_fills = {
+            0: (160, 128, 176, 160),
+            90: (128, 160, 160, 176),
+            180: (112, 128, 128, 160),
+            270: (128, 112, 160, 128),
+        }
         for angle in (0, 90, 180, 270):
             with self.subTest(angle=angle), tempfile.TemporaryDirectory() as temporary:
                 layout = f"""
 carve((-512,-512,512,512),0,256,'room',sym=False)
 carve((64,64,256,256),-128,256,'room',sym=False)
+fill({back_fills[angle]},-128,160,'pillar',sym=False)
 door((-128,-128,0,-112),0,128,
      button={{'rect':(128,128,160,160),'z0':96,'z1':128,'angle':{angle},'health':1}},sym=False)
 """
@@ -468,7 +475,7 @@ door((384,-64,512,-48),-16,112,
 carve((-512,-512,512,512),-16,384,'room',sym=False)
 plat((128,-128,224,-32),0,128,sym=False)
 door((-128,-64,0,-48),0,128,
-     button={'rect':(320,64,328,96),'z0':32,'z1':64,'angle':0,'health':1},sym=False)
+     button={'rect':(504,64,512,96),'z0':32,'z1':64,'angle':0,'health':1},sym=False)
 """
         template = _load_template(layout_src=layout, items_src='', bounds='auto')
         data = _dump_template_data(template)
@@ -1523,6 +1530,45 @@ spawn(0, 0, 0, 0, 's1', sym=False)
                     self.assertEqual(f.texture, 'b_face')
                 else:
                     self.assertEqual(f.texture, 'b_trim')
+
+    def test_button_backing_flags_floating_overhanging_and_sky_backed_buttons(self):
+        # 1. Valid touch & shootable buttons flush against all 4 cardinal walls + solid pillar pass.
+        ok_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+fill((-64, -64, 0, 0), 0, 128, 'pillar', sym=False)
+door((-16, -256, 16, -240), 0, 128, targetname='d_ok', sym=False)
+button((240, -32, 256, 32), 32, 96, angle=0, target='d_ok', sym=False)
+button((-32, 240, 32, 256), 32, 96, angle=90, target='d_ok', health=1, sym=False)
+button((-256, -32, -240, 32), 32, 96, angle=180, target='d_ok', sym=False)
+button((64, -256, 128, -240), 32, 96, angle=270, target='d_ok', health=1, sym=False)
+button((0, -64, 16, 0), 32, 96, angle=180, target='d_ok', sym=False)
+"""
+        ns_ok = _load_template('none', layout_src=ok_layout, items_src='', bounds='auto')
+        self.assertEqual(check.check_mechanics(_dump_template_data(ns_ok)), [])
+
+        # 2. Floating touch button, floating shootable button, 16u overhanging button (d1m3 pattern),
+        #    parapet-overhanging button, and sky-backed button are all flagged.
+        bad_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+fill((-64, -128, -32, -64), 0, 128, 'pillar', sym=False)
+fill((64, 128, 96, 192), 0, 64, 'pillar', sym=False)
+fill((-256, 128, -240, 192), 0, 256, 'sky', sym=False)
+door((-16, -256, 16, -240), 0, 128, targetname='d_bad', sym=False)
+button((0, 0, 16, 64), 32, 96, angle=0, target='d_bad', sym=False)
+button((0, -160, 16, -96), 32, 96, angle=0, target='d_bad', health=1, sym=False)
+button((-32, -144, -16, -80), 32, 96, angle=180, target='d_bad', sym=False)
+button((96, 128, 112, 192), 32, 96, angle=180, target='d_bad', sym=False)
+button((-240, 128, -224, 192), 32, 96, angle=180, target='d_bad', sym=False)
+"""
+        ns_bad = _load_template('none', layout_src=bad_layout, items_src='', bounds='auto')
+        findings = check.check_mechanics(_dump_template_data(ns_bad))
+        backing_hits = [f for f in findings if 'back face lacks full solid non-sky backing' in f]
+        self.assertEqual(len(backing_hits), 5, findings)
+        self.assertTrue(any('func_button #1' in f and '+x face' in f for f in backing_hits), backing_hits)
+        self.assertTrue(any('func_button #2' in f and '+x face' in f for f in backing_hits), backing_hits)
+        self.assertTrue(any('func_button #3' in f and '-x face' in f for f in backing_hits), backing_hits)
+        self.assertTrue(any('func_button #4' in f and '-x face' in f for f in backing_hits), backing_hits)
+        self.assertTrue(any('func_button #5' in f and '-x face' in f for f in backing_hits), backing_hits)
 
 
 if __name__ == '__main__':
