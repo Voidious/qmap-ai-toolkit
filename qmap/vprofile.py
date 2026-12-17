@@ -1859,6 +1859,11 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 sub_nodes[(i, j, s_k)] = (a, b)
                 sub_by_col[(i, j)].append((s_k, a, b))
 
+    # Require a real ramp/stair taper slope (~1:4 = 4u per 16u cell, with quantization
+    # slack: 3.75u/cell = 1:4.27) so nearly-flat tilted soffits (e.g. 1:8, 1:16, 1:48)
+    # stay flagged. Shared by 1D _trim_taper_ends() and 2D _find_2d_taper_cells().
+    min_taper_rate = 3.75
+
     def _trim_taper_ends(axis, r0, r1, good_rows):
         """Trim any monotonic rising taper / stair-underside tail from either end of a lintel run
         that opens smoothly into a >=32u-wide hull-1-passable (>head_h) passage, while preserving
@@ -1907,9 +1912,6 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
 
         # A flat plateau >= min_span wide is a deceptive flat soffit, never a stair tread
         max_tread_cells = max(1, int(min_span // C) - 1)
-        # Require a real ramp/stair taper slope (~1:4 = 4u per 16u cell, with quantization
-        # slack) so nearly-flat tilted soffits (e.g. 1:8, 1:16, 1:48) stay flagged.
-        min_taper_rate = 3.75
         min_step_rate = 2.5
 
         def _trim_from(end_s, other_s, step):
@@ -1968,11 +1970,12 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
         return r0 + trim_lo, r1 - trim_hi
 
     def _find_2d_taper_cells(cmap):
-        """Return the set of cells belonging to a smooth 2D under-ramp taper (|grad h| >= ~0.23,
-        i.e. >= ~1:4 slope at any rotation angle) that rises smoothly along +grad into a >=32u-wide
-        passable (>head_h) region without side-stepping solid jamb walls or terminating on a sharp
-        downhill open-air lip (keeping flat slabs, walled ramps, shallow 1:8/1:16/1:48 soffits,
-        crossing-sloped doorways, and flat+taper plateaus flagged)."""
+        """Return the set of cells belonging to a smooth 2D under-ramp taper (|grad h| >=
+        min_taper_rate = 3.75u/cell, i.e. >= ~1:4 slope at any rotation angle) that rises
+        smoothly along +grad into a >=32u-wide passable (>head_h) region without side-stepping
+        solid jamb walls or terminating on a sharp downhill open-air lip (keeping flat slabs,
+        walled ramps, shallow 1:8/1:16/1:48 soffits, crossing-sloped doorways, and flat+taper
+        plateaus flagged)."""
         if len(cmap) < 3:
             return set()
 
@@ -2185,7 +2188,6 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 cur_a, cur_b, cur_h = sp[0], sp[1], h_r
             return False
 
-        min_grad = 0.23 * C  # ~3.68u per 16u cell (~1:4 slope)
         taper_grads = {}
         for (i0, j0), (a0, b0) in cmap.items():
             fit = _fit_grad(i0, j0, a0, b0)
@@ -2193,7 +2195,7 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 continue
             gx, gy, max_res = fit
             gmag = math.hypot(gx, gy)
-            if gmag < min_grad or max_res > max(2.0, 0.45 * gmag):
+            if gmag < min_taper_rate or max_res > max(2.0, 0.45 * gmag):
                 continue
             ux, uy = gx / gmag, gy / gmag
             ox, oy = _ray_origin(i0, j0, a0, b0, ux, uy)
@@ -2236,7 +2238,7 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 #    at the taper slope while sitting strictly above a flat plateau behind it
                 if proj < -0.5:
                     step_rise = nb_h - h0
-                    if min_grad * (-proj) - 0.5 <= step_rise <= 24.0:
+                    if min_taper_rate * (-proj) - 0.5 <= step_rise <= 24.0:
                         back_sp = _match_span(i0 + di, j0 + dj, a0, b0)
                         if back_sp is not None and (back_sp[1] - back_sp[0]) < h0 - 0.1:
                             taper_cells.add((i0, j0))
