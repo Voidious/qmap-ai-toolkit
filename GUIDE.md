@@ -1031,7 +1031,7 @@ clearance, and secret-alcove blind-pocket exemptions.
     vanilla Quake 1 / QW under `deathmatch > 0` ignores skill flags (`256`/`512`/`1024`) and
     filters only `2048` (`not_dm=True`), so set `not_dm=True` on at least one item in each
     co-located skill-swap pair (and on `item_key1`/`item_key2`/`item_sigil` and key-locked
-    `func_door`s via `spawnflags=2048`) — `check.py --mode sp` flags co-located pairs lacking
+    `func_door`s via `not_dm=True`) — `check.py --mode sp` flags co-located pairs lacking
     `2048` as `ITEM PROBLEMS` and notes keys/sigils/key-locked doors lacking `2048` in `SP NOTES`.
   - Never drop a required `trigger_counter` input on Easy or Hard — both SP verifiers simulate
     progression independently on all three skill levels.

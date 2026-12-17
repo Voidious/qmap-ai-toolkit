@@ -7840,7 +7840,7 @@ carve((-336, -128, -288, -112), 0, 128, 'side', sym=False)
 player_start(-288, 0, 0, 0)
 {dm_line}
 key('silver', -128, 0, 0{ndm_arg})
-door((0, -64, 16, 64), 0, 128, angle=-1, key='silver', sym=False{door_sf})
+door((0, -64, 16, 64), 0, 128, angle=-1, key='silver', sym=False{ndm_arg})
 key('gold', 96, 0, 0{ndm_arg})
 door((192, -64, 208, 64), 0, 128, angle=-1, key='gold', sym=False{door_sf})
 sigil(1, 256, 64, 0{ndm_arg})

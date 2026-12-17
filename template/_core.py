@@ -1231,13 +1231,13 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sound
 def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True,
          key=None, target=None, targetname=None, killtarget=None, delay=None, message=None,
          health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0,
-         side_tex=None, fit=False, center=None, tex_px=64, world_u=False, allow_bypass=False):
+         not_dm=False, side_tex=None, fit=False, center=None, tex_px=64, world_u=False, allow_bypass=False):
     """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
     Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
     In Q2, sounds=1 is silent (0/2 play the standard door sound) and deathmatch doubles speed (default 100 -> 200).
     SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
-    health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring, and
+    not_dm (2048), health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring, and
     allow_bypass=True to opt an intentional one-way/speedrun shortcut door out of check.py --mode sp
     lock-bypass detection (metadata only; not written to .map).
     Narrow perimeter edges (thin sides + top/bottom on vertical doors, or 4 rim edges on horizontal
@@ -1257,7 +1257,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     if dmg is not None:
         dmg = _num_val(dmg)
         assert dmg >= 0, 'door dmg must be >= 0'
-    flags = _int_spawnflags(spawnflags)
+    flags = _skill_spawnflags(spawnflags, not_dm=not_dm)
     if start_open:
         flags |= DOOR_START_OPEN
     use_dont_link = (bool(button) and not _is_q2_mode()) if dont_link is None else bool(dont_link)
