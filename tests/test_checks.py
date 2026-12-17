@@ -4267,6 +4267,54 @@ class TestVprofileVerticalOpenings(unittest.TestCase):
                 ys.append(su * sa + sv * ca)
         return _convex_poly_hulls(faces, (min(xs), min(ys), float(z0), max(xs), max(ys), float(z1)))
 
+    @staticmethod
+    def _rotated_taper_wing_hull(angle_deg, u0, u1, v0, v1, z_at_u0, slope, thickness=16.0):
+        th = math.radians(angle_deg)
+        ca, sa = math.cos(th), math.sin(th)
+        faces = [
+            (-slope * ca, -slope * sa, 1.0, z_at_u0 + thickness - slope * u0),
+            (slope * ca, slope * sa, -1.0, slope * u0 - z_at_u0),
+            (-ca, -sa, 0.0, -u0),
+            (ca, sa, 0.0, u1),
+            (sa, -ca, 0.0, -v0),
+            (-sa, ca, 0.0, v1),
+        ]
+        xs, ys, zs = [], [], []
+        for su in (u0, u1):
+            for sv in (v0, v1):
+                xs.append(su * ca - sv * sa)
+                ys.append(su * sa + sv * ca)
+                zb = z_at_u0 + slope * (su - u0)
+                zs.append(zb)
+                zs.append(zb + thickness)
+        return _convex_poly_hulls(faces, (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs)))
+
+    @staticmethod
+    def _bevelled_slab_hull(angle_deg, flat_size, z_flat=48.0, slope=0.25, bevel_len=96.0, thickness=16.0):
+        th = math.radians(angle_deg)
+        ca, sa = math.cos(th), math.sin(th)
+        hf = flat_size / 2.0
+        outer = hf + bevel_len
+        z_top = z_flat + bevel_len * slope + thickness
+        faces = [
+            (0.0, 0.0, 1.0, z_top),
+            (0.0, 0.0, -1.0, -z_flat),
+            (slope * ca, slope * sa, -1.0, slope * hf - z_flat),
+            (-slope * ca, -slope * sa, -1.0, slope * hf - z_flat),
+            (-slope * sa, slope * ca, -1.0, slope * hf - z_flat),
+            (slope * sa, -slope * ca, -1.0, slope * hf - z_flat),
+            (-ca, -sa, 0.0, outer),
+            (ca, sa, 0.0, outer),
+            (sa, -ca, 0.0, outer),
+            (-sa, ca, 0.0, outer),
+        ]
+        xs, ys = [], []
+        for su in (-outer, outer):
+            for sv in (-outer, outer):
+                xs.append(su * ca - sv * sa)
+                ys.append(su * sa + sv * ca)
+        return _convex_poly_hulls(faces, (min(xs), min(ys), float(z_flat), max(xs), max(ys), float(z_top)))
+
     def test_vprofile_exempts_freestanding_rotated_and_wide_diagonal_ramps(self):
         # CDEFG-157: freestanding 1:2 / 1:3 / 1:4 ramps rotated off-axis (0..82.5 deg, incl. 27-33
         # and 60 deg) and wide diagonal ramps (half_w >= 80u at 45 deg) must not produce false
@@ -4429,6 +4477,57 @@ class TestVprofileVerticalOpenings(unittest.TestCase):
             self.assertEqual(len(vos_step), 1, vos_step)
             self.assertAlmostEqual(vos_step[0]['clearance'], 48.0, delta=0.5)
             self.assertEqual(vos_step[0]['span'], 48)
+
+            # 7. Double-tapered soffits (taper / flat / taper, J-style) rotated off-axis and 2-sided squares
+            for ang in (0.0, 30.0, 45.0, 60.0, 135.0, 210.0):
+                with self.subTest(case='double_taper_j', angle=ang):
+                    p = tdp / f'double_taper_j_{ang}.bsp'
+                    _write_boxes_room_bsp(
+                        p,
+                        bounds=bounds,
+                        solid_hulls=[
+                            self._rotated_box_hull(ang, -32.0, 32.0, -48.0, 48.0, 48.0, 64.0),
+                            self._rotated_taper_wing_hull(ang, 32.0, 128.0, -48.0, 48.0, 48.0, 0.25),
+                            self._rotated_taper_wing_hull(ang, -128.0, -32.0, -48.0, 48.0, 72.0, -0.25),
+                        ],
+                        spawns=spawns,
+                    )
+                    vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                    self.assertTrue(vos, f'expected double-tapered J hybrid ang={ang} to stay flagged')
+                    self.assertAlmostEqual(vos[0]['clearance'], 48.0, delta=0.5)
+
+            for flat_sz in (64.0, 96.0, 128.0):
+                with self.subTest(case='two_sided_taper_square', size=flat_sz, angle=45.0):
+                    hf = flat_sz / 2.0
+                    p = tdp / f'two_sided_sq_{flat_sz}.bsp'
+                    _write_boxes_room_bsp(
+                        p,
+                        bounds=bounds,
+                        solid_hulls=[
+                            self._rotated_box_hull(45.0, -hf, hf, -hf, hf, 48.0, 64.0),
+                            self._rotated_taper_wing_hull(45.0, hf, hf + 96.0, -hf, hf, 48.0, 0.25),
+                            self._rotated_taper_wing_hull(45.0, -hf - 96.0, -hf, -hf, hf, 72.0, -0.25),
+                        ],
+                        spawns=spawns,
+                    )
+                    vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                    self.assertTrue(vos, f'expected 2-sided tapered square size={flat_sz} ang=45 to stay flagged')
+                    self.assertAlmostEqual(vos[0]['clearance'], 48.0, delta=0.5)
+
+            # 8. 4-sided bevelled floating slabs (flat 48u underside with 1:4 tapers on all 4 edges)
+            for flat_sz in (64.0, 96.0, 128.0):
+                for ang in (0.0, 30.0, 45.0):
+                    with self.subTest(case='four_sided_bevelled_slab', size=flat_sz, angle=ang):
+                        p = tdp / f'bevel_slab_{flat_sz}_{ang}.bsp'
+                        _write_boxes_room_bsp(
+                            p,
+                            bounds=bounds,
+                            solid_hulls=[self._bevelled_slab_hull(ang, flat_sz)],
+                            spawns=spawns,
+                        )
+                        vos = vprofile.profile(str(p), check_only=True, map_json=False)['_check']['vertical_openings']
+                        self.assertTrue(vos, f'expected 4-sided bevelled slab size={flat_sz} ang={ang} to stay flagged')
+                        self.assertAlmostEqual(vos[0]['clearance'], 48.0, delta=0.5)
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')

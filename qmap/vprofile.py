@@ -1967,14 +1967,14 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
         trim_lo = _trim_from(r0, r1, -1)
         return r0 + trim_lo, r1 - trim_hi
 
-    def _filter_2d_taper_cells(cmap):
-        """Remove cells belonging to a smooth 2D under-ramp taper (|grad h| >= ~0.23, i.e. >= ~1:4
-        slope at any rotation angle) that rises smoothly along +grad into a >=32u-wide passable
-        (>head_h) region without side-stepping solid jamb walls or terminating on a sharp downhill
-        open-air lip (keeping flat slabs, walled ramps, shallow 1:8/1:16/1:48 soffits, crossing-
-        sloped doorways, and flat+taper plateaus flagged)."""
+    def _find_2d_taper_cells(cmap):
+        """Return the set of cells belonging to a smooth 2D under-ramp taper (|grad h| >= ~0.23,
+        i.e. >= ~1:4 slope at any rotation angle) that rises smoothly along +grad into a >=32u-wide
+        passable (>head_h) region without side-stepping solid jamb walls or terminating on a sharp
+        downhill open-air lip (keeping flat slabs, walled ramps, shallow 1:8/1:16/1:48 soffits,
+        crossing-sloped doorways, and flat+taper plateaus flagged)."""
         if len(cmap) < 3:
-            return cmap
+            return set()
 
         def _match_span(ci, cj, ref_a, ref_b, floor_tol=18.0):
             spans = H0.get((ci, cj))
@@ -2201,7 +2201,7 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 taper_grads[(i0, j0)] = (gx, gy, gmag)
 
         if not taper_grads:
-            return cmap
+            return set()
 
         taper_cells = set(taper_grads)
         # Single-cell side-fringe and slope-hinge recovery anchored strictly to validated taper cells
@@ -2242,7 +2242,7 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                             taper_cells.add((i0, j0))
                             break
 
-        return {k: v for k, v in cmap.items() if k not in taper_cells}
+        return taper_cells
 
     rem = set(sub_nodes.keys())
     lintel_findings = []
@@ -2270,8 +2270,12 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
             if prev is None or (b - a) < (prev[1] - prev[0]):
                 cmap[(ci, cj)] = (a, b)
 
-        cmap = _filter_2d_taper_cells(cmap)
-        if not cmap:
+        # Keep 2D taper cells in row runs so find_side_reach still reaches past flanking
+        # tapers around flat soffits (e.g. double-tapered J-hybrids and 4-sided bevelled
+        # slabs), while excluding taper cells from row clearance/extent and dropping
+        # taper-only rows.
+        taper_cells = _find_2d_taper_cells(cmap)
+        if len(taper_cells) == len(cmap):
             continue
 
         comp_hits = []
@@ -2293,7 +2297,10 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                 cruns.append((c0, cp))
                 for c0, c1 in cruns:
                     if axis == 'x':
-                        run_spans = [cmap[(c, sidx)] for c in range(c0, c1 + 1)]
+                        keep = [c for c in range(c0, c1 + 1) if (c, sidx) not in taper_cells]
+                        if not keep:
+                            continue
+                        run_spans = [cmap[(c, sidx)] for c in keep]
                         a0, b0 = cmap[(c0, sidx)]
                         a1, b1 = cmap[(c1, sidx)]
                         lo = max(s[0] for s in run_spans)
@@ -2303,7 +2310,10 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                         sL = find_side_reach(c0 - 1, sidx, a0, b0, -1, 0, max_back=2, open_hi=hi)
                         sR = find_side_reach(c1 + 1, sidx, a1, b1, 1, 0, max_back=2, open_hi=hi)
                     else:
-                        run_spans = [cmap[(sidx, c)] for c in range(c0, c1 + 1)]
+                        keep = [c for c in range(c0, c1 + 1) if (sidx, c) not in taper_cells]
+                        if not keep:
+                            continue
+                        run_spans = [cmap[(sidx, c)] for c in keep]
                         a0, b0 = cmap[(sidx, c0)]
                         a1, b1 = cmap[(sidx, c1)]
                         lo = max(s[0] for s in run_spans)
@@ -2322,7 +2332,7 @@ def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
                         continue
                     if short_hull1_connected(nL, nR) or short_hull1_connected(nR, nL):
                         continue
-                    good_rows[sidx] = (c0, c1, lo, hi)
+                    good_rows[sidx] = (keep[0], keep[-1], lo, hi)
                     break
             if not good_rows:
                 continue
