@@ -15,7 +15,7 @@
 - team symmetry: cross-team theme leaks (`team_pair` / `blue*` vs `red*`) across room and doorway themes under `SYM in ('mirror', 'rotate')`
 - runtime mechanics: conservative swept storage, rider headroom, button stances, teleporter recess enclosure, gate backing walls, room-side outer frame and threshold mat clearance, and teleporter landings, exit runways and ledge-drop margins
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
-- single-player mode (`--mode sp [--gravity 800] [--allow-lock-bypass]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, lock-and-key / locked-door bypass detection (opt out via `--allow-lock-bypass` or per-door `allow_bypass=True`), bounded multi-key & one-way bridge order/timing search, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance checks
+- single-player mode (`--mode sp [--gravity 800] [--allow-lock-bypass]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, lock-and-key / locked-door bypass detection (opt out via `--allow-lock-bypass` or per-door `allow_bypass=True`), bounded multi-key & one-way bridge order/timing search, SP+DM `deathmatch > 0` item-overlap & `NOT_DEATHMATCH (2048)` key/key-door notes when `info_player_deathmatch` spawns are present, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance checks
 - Quake 2 mode (`--game q2`, or auto-detected from generator JSON `game='q2'`): Q2 physics (`games.Q2.jump_height` 56u, 66u spawn/teleporter headroom for Q2's `+10u` placement offset), Q2 items/labels (`RL`, `RG`, `BA`, `CA`, `MH`, `QUAD`; no `LG`; rejects `weapon_blaster`, Q1-only items, and non-zero `spawnflags`), Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), `misc_teleporter` reachability/traps/exit checks, and `.wal_json`-backed liquid contents (`--mode race` and `--mode sp` are Quake 1 only)
 """
 import heapq
@@ -8355,6 +8355,24 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 if cell not in r_no_secret:
                     sp_poi_cells.add(cell)
 
+        # On hybrid SP+DM maps (info_player_deathmatch spawns present), vanilla Quake 1 / QW under
+        # deathmatch > 0 ignores skill bits (256/512/1024) and filters only SPAWNFLAG_NOT_DEATHMATCH
+        # (2048). Warn in sp_notes if SP-only keys, sigils, or key-locked doors lack bit 2048.
+        if spawns:
+            for cls_k, xk, yk, zk, fk, lab_k in d.get('items', []):
+                if cls_k in ('item_key1', 'item_key2', 'item_sigil') and not (int(fk or 0) & 2048):
+                    lab_s = f' ({lab_k})' if lab_k and lab_k != cls_k else ''
+                    sp_notes.append(
+                        f'deathmatch: {cls_k}{lab_s} at ({xk},{yk},{zk}) lacks spawnflag 2048 '
+                        f'(NOT_DEATHMATCH) on SP+DM map'
+                    )
+            for _midx_d, mcls_d, _mr_d, _mz0_d, _mz1_d, key_req_d, _mtn_d, _mh_d, _so_d, _ys_d, msf_d, _mt_d, _mkt_d, mlab_d in door_defs:
+                if mcls_d == 'func_door' and key_req_d is not None and not (msf_d & 2048):
+                    sp_notes.append(
+                        f'deathmatch: {key_req_d}-locked {mlab_d} lacks spawnflag 2048 '
+                        f'(NOT_DEATHMATCH) on SP+DM map'
+                    )
+
         area = len(r0) * C * C
         _perch = lambda n: any(r[0] <= XMIN + n[0] * C < r[2] and r[1] <= YMIN + n[1] * C < r[3] and n[2] == pz
                                for r, pz in d.get('perches', []))
@@ -8511,14 +8529,23 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             elif any(c in jump for c in pc):
                 iprob.append(f'perch {r} @{pz}: reachable with a plain jump (not hook-only)')
         for a, b in itertools.combinations(resolved_items, 2):
+            if not (a[3] == b[3] and math.dist(a[1:3], b[1:3]) < 48):
+                continue
             if mode == 'sp':
                 sa, sb = int(a[4] or 0), int(b[4] or 0)
                 sma = (0 if (sa & 256) else 1) | (0 if (sa & 512) else 2) | (0 if (sa & 1024) else 4)
                 smb = (0 if (sb & 256) else 1) | (0 if (sb & 512) else 2) | (0 if (sb & 1024) else 4)
-                if not (sma & smb):
-                    continue
-            if a[3] == b[3] and math.dist(a[1:3], b[1:3]) < 48:
-                iprob.append(f'items overlap: {a[5]} {a[1:4]} / {b[5]} {b[1:4]}')
+                if sma & smb:
+                    iprob.append(f'items overlap: {a[5]} {a[1:4]} / {b[5]} {b[1:4]}')
+                elif spawns and not (sa & 2048) and not (sb & 2048):
+                    # Under Quake 1 / QW deathmatch > 0, ED_LoadFromFile ignores skill bits
+                    # (256/512/1024) and filters only SPAWNFLAG_NOT_DEATHMATCH (2048).
+                    iprob.append(
+                        f'items overlap in deathmatch (missing spawnflag 2048): '
+                        f'{a[5]} {a[1:4]} / {b[5]} {b[1:4]}'
+                    )
+                continue
+            iprob.append(f'items overlap: {a[5]} {a[1:4]} / {b[5]} {b[1:4]}')
         for it in resolved_items:
             for sp in spawns:
                 if abs(it[3] - sp[2]) < 48 and math.dist(it[1:3], sp[:2]) < 72:

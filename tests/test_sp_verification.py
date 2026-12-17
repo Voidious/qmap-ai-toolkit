@@ -7721,6 +7721,137 @@ item('item_armor1', 0, 0, 0, sym=False, skills=('normal', 'hard'))
             f'expected arena overlap warning, got {res_arena["item_problems"]}',
         )
 
+    def test_sp_dm_hybrid_item_overlap_enforces_not_deathmatch_2048(self):
+        dm_layout = """
+carve((-256, -128, 256, 128), 0, 160, 'blue', sym=False)
+player_start(-192, 0, 0)
+spawn(-128, 64, 0, 0, 'dm1', sym=False)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        pure_sp_layout = """
+carve((-256, -128, 256, 128), 0, 160, 'blue', sym=False)
+player_start(-192, 0, 0)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        # 1. Hybrid SP+DM map: disjoint-skill swaps lacking 2048 both spawn in deathmatch > 0
+        disjoint_no_2048 = """
+item('item_armor2', 0, 0, 0, sym=False, skills=('easy', 'normal'))
+item('item_armor1', 0, 0, 0, sym=False, skills=('hard',))
+item('item_shells', 64, 0, 0, flags=1, sym=False, skills=('easy', 'normal'))
+item('item_shells', 64, 0, 0, flags=0, sym=False, skills=('hard',))
+"""
+        res_dm_bad = check.check_map(_build_sp_json(dm_layout, disjoint_no_2048), mode='sp', quiet=True)
+        dm_ov = [p for p in res_dm_bad['item_problems'] if 'items overlap in deathmatch' in p]
+        self.assertEqual(len(dm_ov), 2, res_dm_bad['item_problems'])
+        self.assertTrue(any('YA' in p and 'GA' in p and '2048' in p for p in dm_ov), dm_ov)
+        self.assertTrue(any('(64, 0, 0)' in p and '2048' in p for p in dm_ov), dm_ov)
+
+        # Same disjoint-skill swaps pass cleanly on a pure SP map (no info_player_deathmatch)
+        res_pure = check.check_map(_build_sp_json(pure_sp_layout, disjoint_no_2048), mode='sp', quiet=True)
+        self.assertEqual(res_pure['item_problems'], [])
+
+        # 2. Setting not_dm=True (spawnflag 2048) on one item per pair resolves the DM overlap
+        one_2048 = """
+item('item_armor2', 0, 0, 0, sym=False, skills=('easy', 'normal'))
+item('item_armor1', 0, 0, 0, sym=False, skills=('hard',), not_dm=True)
+item('item_shells', 64, 0, 0, flags=1, sym=False, skills=('easy', 'normal'), not_dm=True)
+item('item_shells', 64, 0, 0, flags=0, sym=False, skills=('hard',))
+"""
+        res_one = check.check_map(_build_sp_json(dm_layout, one_2048), mode='sp', quiet=True)
+        self.assertEqual(res_one['item_problems'], [])
+
+        # 3. Setting not_dm=True on both items is also clean
+        both_2048 = """
+item('item_armor2', 0, 0, 0, sym=False, skills=('easy', 'normal'), not_dm=True)
+item('item_armor1', 0, 0, 0, sym=False, skills=('hard',), not_dm=True)
+"""
+        res_both = check.check_map(_build_sp_json(dm_layout, both_2048), mode='sp', quiet=True)
+        self.assertEqual(res_both['item_problems'], [])
+
+        # 4. SP-only (2048) + DM-only (1792 = 256|512|1024) at same spot is disjoint in both SP and DM
+        sp_dm_swap = """
+item('item_armor1', 0, 0, 0, sym=False, not_dm=True)
+item('item_armor2', 0, 0, 0, sym=False, not_easy=True, not_normal=True, not_hard=True)
+"""
+        res_swap = check.check_map(_build_sp_json(dm_layout, sp_dm_swap), mode='sp', quiet=True)
+        self.assertEqual(res_swap['item_problems'], [])
+
+        # 5. Two DM-only items (1792 + 1792) or all-skill (0) + DM-only (1792) overlap in deathmatch
+        dm_only_pair = """
+item('item_armor2', 0, 0, 0, sym=False, not_easy=True, not_normal=True, not_hard=True)
+item('item_armor1', 0, 0, 0, sym=False, not_easy=True, not_normal=True, not_hard=True)
+item('item_shells', 64, 0, 0, sym=False)
+item('item_rockets', 64, 0, 0, sym=False, not_easy=True, not_normal=True, not_hard=True)
+"""
+        res_dm_only = check.check_map(_build_sp_json(dm_layout, dm_only_pair), mode='sp', quiet=True)
+        dm_only_ov = [p for p in res_dm_only['item_problems'] if 'items overlap in deathmatch' in p]
+        self.assertEqual(len(dm_only_ov), 2, res_dm_only['item_problems'])
+
+        # 6. Shared-skill overlap on an SP+DM map is reported once (not duplicated for DM)
+        shared_dm = """
+item('item_armor2', 0, 0, 0, sym=False, skills=('easy', 'normal'))
+item('item_armor1', 0, 0, 0, sym=False, skills=('normal', 'hard'))
+"""
+        res_shared = check.check_map(_build_sp_json(dm_layout, shared_dm), mode='sp', quiet=True)
+        ov_msgs = [p for p in res_shared['item_problems'] if 'items overlap' in p]
+        self.assertEqual(len(ov_msgs), 1, res_shared['item_problems'])
+        self.assertNotIn('deathmatch', ov_msgs[0])
+
+    def test_sp_dm_hybrid_key_sigil_and_key_door_not_deathmatch_notes(self):
+        def _make_layout(*, with_dm_spawn, with_2048):
+            dm_line = "spawn(-288, 64, 0, 0, 'dm1', sym=False)" if with_dm_spawn else ""
+            ndm_arg = ", not_dm=True" if with_2048 else ""
+            door_sf = ", spawnflags=2048" if with_2048 else ""
+            return f"""
+carve((-384, -128, 0, 128), 0, 192, 'hub', sym=False)
+carve((0, -64, 16, 64), 0, 128, 'hub', sym=False)
+carve((16, -128, 192, 128), 0, 192, 'mid', sym=False)
+carve((192, -64, 208, 64), 0, 128, 'mid', sym=False)
+carve((208, -128, 384, 128), 0, 192, 'exit_rm', sym=False)
+carve((-384, -256, -256, -128), 0, 192, 'side', sym=False)
+carve((-336, -128, -288, -112), 0, 128, 'side', sym=False)
+player_start(-288, 0, 0, 0)
+{dm_line}
+key('silver', -128, 0, 0{ndm_arg})
+door((0, -64, 16, 64), 0, 128, angle=-1, key='silver', sym=False{door_sf})
+key('gold', 96, 0, 0{ndm_arg})
+door((192, -64, 208, 64), 0, 128, angle=-1, key='gold', sym=False{door_sf})
+sigil(1, 256, 64, 0{ndm_arg})
+# Regular unlocked door should never emit a deathmatch 2048 note
+door((-336, -128, -288, -112), 0, 128, angle=-1, sym=False)
+trigger_changelevel((304, -64, 368, 64), 0, 128, next_map='e1m2')
+"""
+
+        # Pure SP map (no info_player_deathmatch): no deathmatch notes
+        res_pure = check.check_map(
+            _build_sp_json(_make_layout(with_dm_spawn=False, with_2048=False)),
+            mode='sp', quiet=True,
+        )
+        self.assertEqual(res_pure['sp_problems'], [])
+        self.assertFalse(any(n.startswith('deathmatch:') for n in res_pure['sp_notes']), res_pure['sp_notes'])
+
+        # Hybrid SP+DM map lacking 2048: advisory sp_notes for both keys, sigil, and both key doors
+        res_warn = check.check_map(
+            _build_sp_json(_make_layout(with_dm_spawn=True, with_2048=False)),
+            mode='sp', quiet=True,
+        )
+        self.assertEqual(res_warn['sp_problems'], [])
+        dm_notes = [n for n in res_warn['sp_notes'] if n.startswith('deathmatch:')]
+        self.assertEqual(len(dm_notes), 5, dm_notes)
+        self.assertTrue(any('item_key1' in n and '2048' in n for n in dm_notes), dm_notes)
+        self.assertTrue(any('item_key2' in n and '2048' in n for n in dm_notes), dm_notes)
+        self.assertTrue(any('item_sigil' in n and '2048' in n for n in dm_notes), dm_notes)
+        self.assertTrue(any('silver-locked func_door' in n and '2048' in n for n in dm_notes), dm_notes)
+        self.assertTrue(any('gold-locked func_door' in n and '2048' in n for n in dm_notes), dm_notes)
+
+        # Hybrid SP+DM map with 2048 set on keys, sigil, and key-locked doors: clean
+        res_clean = check.check_map(
+            _build_sp_json(_make_layout(with_dm_spawn=True, with_2048=True)),
+            mode='sp', quiet=True,
+        )
+        self.assertEqual(res_clean['sp_problems'], [])
+        self.assertFalse(any(n.startswith('deathmatch:') for n in res_clean['sp_notes']), res_clean['sp_notes'])
+
     def test_sp_helpers_json_parity_bounds_fallback_and_lightweight_imports(self):
         import subprocess
 

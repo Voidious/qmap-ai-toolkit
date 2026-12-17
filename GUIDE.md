@@ -1027,7 +1027,12 @@ clearance, and secret-alcove blind-pocket exemptions.
     climax Hell Knight to a Shambler on Normal (+ flanking Scrags on Hard), and tighten armor
     upgrades on Hard (`YA` on Easy/Normal swapped for `GA` on Hard). Both `check_monsters()` and
     `check.py --mode sp`'s item overlap check allow co-located disjoint-skill swaps while flagging
-    same-skill overlaps.
+    same-skill overlaps. On hybrid SP+DM maps that also place `info_player_deathmatch` spawns,
+    vanilla Quake 1 / QW under `deathmatch > 0` ignores skill flags (`256`/`512`/`1024`) and
+    filters only `2048` (`not_dm=True`), so set `not_dm=True` on at least one item in each
+    co-located skill-swap pair (and on `item_key1`/`item_key2`/`item_sigil` and key-locked
+    `func_door`s via `spawnflags=2048`) — `check.py --mode sp` flags co-located pairs lacking
+    `2048` as `ITEM PROBLEMS` and notes keys/sigils/key-locked doors lacking `2048` in `SP NOTES`.
   - Never drop a required `trigger_counter` input on Easy or Hard — both SP verifiers simulate
     progression independently on all three skill levels.
 * **Ammo & health budgeting (compute it per skill — never eyeball):**
@@ -1601,7 +1606,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   collapsed eagerly and expansion stops once the exit is reached), standalone BSP wiring warnings,
   **hull-1 (`32×32×56`) and hull-2 (`64×64×88`) monster clearance** (including compiled `m['h'][2]`
   clipnodes, `droptofloor`, `monster_fish` in water, crucified zombie skip, and same-skill
-  overlaps while permitting disjoint-skill monster and item swaps), intentional one-way drops vs.
+  overlaps while permitting disjoint-skill monster and item swaps — plus a second `deathmatch > 0`
+  item-overlap pass (`spawnflags & 2048`) and advisory key/sigil/key-door `2048` notes in
+  `check.py --mode sp` whenever `info_player_deathmatch` spawns are present), intentional one-way drops vs.
   dead pits (`TRAP`), and secret-alcove blind-pocket exemptions (`trigger_secret` and
   `func_door_secret`). See section 3, *Single-player map design & vanilla Quake 1 workflow*.
 * **Episode chain, hub & packaging (`qmap/episode.py`)**: for multi-map SP episodes, run
