@@ -7797,6 +7797,33 @@ item('item_armor1', 0, 0, 0, sym=False, skills=('normal', 'hard'))
         self.assertEqual(len(ov_msgs), 1, res_shared['item_problems'])
         self.assertNotIn('deathmatch', ov_msgs[0])
 
+    def test_sp_dm_spawn_overlap_skips_not_deathmatch_items(self):
+        dm_layout = """
+carve((-256, -128, 256, 128), 0, 160, 'blue', sym=False)
+player_start(-192, -64, 0)
+spawn(0, 0, 0, 0, 'dm1', sym=False)
+trigger_changelevel((160, -64, 224, 64), 0, 128, next_map='e1m2')
+"""
+        # Items with not_dm=True (spawnflag 2048) never spawn under deathmatch > 0,
+        # so proximity to an info_player_deathmatch spawn must not flag in --mode sp.
+        not_dm_near_spawn = """
+key('silver', 32, 0, 0, not_dm=True)
+item('item_armor1', -32, 0, 0, sym=False, skills=('hard',), not_dm=True)
+"""
+        res_ok = check.check_map(_build_sp_json(dm_layout, not_dm_near_spawn), mode='sp', quiet=True)
+        self.assertEqual(res_ok['item_problems'], [])
+
+        # Items lacking bit 2048 (all-skill or DM-only 1792) still spawn in DM and must flag.
+        live_in_dm = """
+key('silver', 32, 0, 0)
+item('item_armor2', -32, 0, 0, sym=False, not_easy=True, not_normal=True, not_hard=True)
+"""
+        res_bad = check.check_map(_build_sp_json(dm_layout, live_in_dm), mode='sp', quiet=True)
+        spawn_hits = [p for p in res_bad['item_problems'] if 'sits on spawn dm1' in p]
+        self.assertEqual(len(spawn_hits), 2, res_bad['item_problems'])
+        self.assertTrue(any('SKEY' in p for p in spawn_hits), spawn_hits)
+        self.assertTrue(any('YA' in p for p in spawn_hits), spawn_hits)
+
     def test_sp_dm_hybrid_key_sigil_and_key_door_not_deathmatch_notes(self):
         def _make_layout(*, with_dm_spawn, with_2048):
             dm_line = "spawn(-288, 64, 0, 0, 'dm1', sym=False)" if with_dm_spawn else ""

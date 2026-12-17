@@ -8547,6 +8547,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 continue
             iprob.append(f'items overlap: {a[5]} {a[1:4]} / {b[5]} {b[1:4]}')
         for it in resolved_items:
+            if mode == 'sp' and int(it[4] or 0) & 2048:
+                continue
             for sp in spawns:
                 if abs(it[3] - sp[2]) < 48 and math.dist(it[1:3], sp[:2]) < 72:
                     iprob.append(f'{it[5]} at {it[1:4]} sits on spawn {sp[4]}')
