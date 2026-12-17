@@ -2450,15 +2450,17 @@ def arch_door(r, axis, z0, z1, th, arch_h=None, segs=6, trim=False, tex=None, sy
     carve(r, z0, z1, th, sym=sym, door=True, nocap=True, noarch=True)
     barrel_vault(r, axis, z_spring, z1, segs=segs, top_z=z1, tex=tex, sym=sym)
     if trim:
+        trim_depth, trim_width = 4, 10
         for rr in _both(r, sym):
-            ARCH_TRIMS.append((rr, axis, z_spring, z1, segs, 4, 10, EDGE_TEX))
-            protrusions = _arch_trim_floor_protrusions(rr, axis, z_spring, z1, segs, 4, 10)
+            ARCH_TRIMS.append((rr, axis, z_spring, z1, segs, trim_depth, trim_width, EDGE_TEX))
+            protrusions = _arch_trim_floor_protrusions(rr, axis, z_spring, z1, segs, trim_depth, trim_width)
             if protrusions:
+                peak_z = max(fl + p for fl, p in protrusions.items())
                 desc = ', '.join(f'z={fl:g} (+{p:.1f}u)' for fl, p in sorted(protrusions.items()))
                 print(
-                    f'note: arch_door({rr}, axis={axis!r}, z1={z1}, trim=True) ring extends to '
-                    f'z={z1 + 10} and protrudes above walkable floor {desc} '
-                    f'(lower z1 or pass trim=False)',
+                    f'note: arch_door({rr}, axis={axis!r}, z1={z1}, trim=True) ring reaches '
+                    f'z={peak_z:.1f} (up to {z1 + trim_width:g}) and protrudes above walkable floor '
+                    f'{desc} (lower z1 or pass trim=False)',
                     file=sys.stderr,
                 )
             # Keep wall lamps clear of the arch trim mouths
