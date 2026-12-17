@@ -142,6 +142,68 @@ lamp(0, 0, 128, value=300, sym=False)
         self.assertEqual(len(ns2['PENDANT_LAMPS']), 1)
         self.assertIn('headroom (< 96)', err2.getvalue())
 
+    def test_direct_lamp_warns_and_flags_when_floating_or_under_sky(self):
+        # 1. Valid flush direct lamp() under solid non-sky ceiling: silent and check.py clean.
+        layout_ok = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+lamp(0, 0, 256, value=360, sym=False)
+"""
+        err_ok = io.StringIO()
+        with contextlib.redirect_stderr(err_ok):
+            ns_ok = _load_template('none', layout_src=layout_ok, items_src='')
+        self.assertEqual(err_ok.getvalue(), '')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_ok = _build_and_dump(ns_ok, td, 'lamp_ok')
+        self.assertEqual(check.check_map(data_ok, quiet=True)['floating_solids'], [])
+
+        # 2. Direct lamp() floating below ceiling (ceil=192 in z=256 room) and under open sky /
+        #    oculus: emits stderr notes pointing to point_light() AND check.py flags both as
+        #    FLOATING SOLIDS with mat=['lamp'].
+        layout_bad = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+oculus((64, -64, 192, 64), 256, sym=False)
+spawn(-128, -128, 0, 0, 's1', sym=False)
+lamp(-128, 0, 192, value=320, sym=False)
+lamp(128, 0, 256, value=320, sym=False)
+lamp(64, 0, 256, value=320, sym=False)
+"""
+        err_bad = io.StringIO()
+        with contextlib.redirect_stderr(err_bad):
+            ns_bad = _load_template('none', layout_src=layout_bad, items_src='')
+        notes = err_bad.getvalue()
+        self.assertIn('floating below ceiling', notes)
+        self.assertIn('under open sky', notes)
+        self.assertIn('point_light()', notes)
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_bad = _build_and_dump(ns_bad, td, 'lamp_bad')
+        chk_bad = check.check_map(data_bad, quiet=True)
+        self.assertEqual(
+            [(r['x0'], r['y0'], r['z0'], r['z1'], r['mats']) for r in chk_bad['floating_solids']],
+            [
+                (-144, -16, 184, 192, ['lamp']),
+                (48, -16, 248, 256, ['lamp']),
+                (112, -16, 248, 256, ['lamp']),
+            ],
+        )
+
+        # 3. Replacing those mid-air / open-sky lights with point_light() emits zero 'lamp'
+        #    brushes, zero stderr notes, and zero floating_solids findings.
+        layout_pl = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+oculus((64, -64, 192, 64), 256, sym=False)
+spawn(-128, -128, 0, 0, 's1', sym=False)
+point_light(-128, 0, 152, 320, color='1 0.45 0.15', sym=False)
+point_light(128, 0, 216, 320, sym=False)
+"""
+        err_pl = io.StringIO()
+        with contextlib.redirect_stderr(err_pl):
+            ns_pl = _load_template('none', layout_src=layout_pl, items_src='')
+        self.assertEqual(err_pl.getvalue(), '')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_pl = _build_and_dump(ns_pl, td, 'lamp_pl')
+        self.assertEqual(check.check_map(data_pl, quiet=True)['floating_solids'], [])
+
     def test_gable_and_sloped_ceil_walls_do_not_leak_ceiling_texture_or_course_seams(self):
         from test_texcheck import write_wad
         layout = """
