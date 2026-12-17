@@ -158,6 +158,7 @@ CEIL_COFFER_MATS = frozenset({'None', 'canopy', 'overhang'})  # shallow (<64u) f
 NON_SUPPORT_MATS = frozenset({'sky', 'lamp'})   # non-load-bearing grid markers (open sky / ceiling lamp boxes)
 MIN_CEIL_HANG_DEPTH = 64                        # shallow (<64u) flush ceiling drops are decorative coffers
 CRUCIFIED_WALL_MAX_DIST = 16                    # max distance behind a crucified zombie's back to solid wall
+CRUCIFIED_WALL_MAX_EMBED = 4                    # max depth a crucified zombie origin may sit inside solid wall
 
 _Q2_EXCLUSIVE_ITEMS = frozenset({
     'weapon_shotgun', 'weapon_machinegun', 'weapon_chaingun', 'weapon_hyperblaster',
@@ -2378,6 +2379,16 @@ def check_monsters(d, AIR, liq_cols):
                         f'{c_label}: solid wall behind back is {wall_dist}u away '
                         f'(> {CRUCIFIED_WALL_MAX_DIST}u, angle={ang:g})'
                     )
+            elif wall_dist == 0 and _point_in_solid(
+                x - bx * (CRUCIFIED_WALL_MAX_EMBED + 1e-3),
+                y - by * (CRUCIFIED_WALL_MAX_EMBED + 1e-3),
+                z_probe,
+            ):
+                c_label = f'{cls} #{idx} (crucified) at ({x:g},{y:g},{z:g})'
+                probs.append(
+                    f'{c_label}: origin is buried inside solid geometry '
+                    f'(> {CRUCIFIED_WALL_MAX_EMBED}u deep, angle={ang:g})'
+                )
             continue  # SPAWN_CRUCIFIED: wall-mounted static decoration
         spec = MONSTER_SPECS.get(cls)
         if spec is None:

@@ -436,6 +436,7 @@ chamfer((-256, -256, 256, 256), 'nw', 96, 0, 256, sym=False)
 player_start(0, 0, 0)
 trigger_changelevel((160, -48, 224, 48), 0, 128, next_map='e1m2')
 monster('monster_zombie', -256, -64, 48, angle=0, crucified=True)
+monster('monster_zombie', -259, -128, 48, angle=0, crucified=True)
 monster('monster_zombie', -248, 0, 48, angle=0, crucified=True)
 monster('monster_zombie', -240, 64, 48, angle=0, crucified=True)
 monster('monster_zombie', 248, 0, 48, angle=180, crucified=True)
@@ -447,7 +448,7 @@ monster('monster_zombie', -200, 200, 48, angle=315, crucified=True)
         self.assertEqual(res_ok['monster_problems'], [])
 
         # Invalid placements: 32u off wall (d1m3 b1), 17u off wall (> 16u), wrong facing into wall,
-        # mid-room floating, and sky-backed wall.
+        # mid-room floating, sky-backed wall, and origin buried >4u deep inside solid wall.
         layout_bad = """
 carve((-256, -256, 256, 256), 0, 256, 'crypt', sym=False)
 fill((-256, 64, -240, 128), 0, 256, 'sky', sym=False)
@@ -458,15 +459,17 @@ monster('monster_zombie', -239, 0, 48, angle=0, crucified=True)
 monster('monster_zombie', -248, -128, 48, angle=180, crucified=True)
 monster('monster_zombie', 0, 0, 48, angle=0, crucified=True)
 monster('monster_zombie', -232, 96, 48, angle=0, crucified=True)
+monster('monster_zombie', -268, -64, 48, angle=0, crucified=True)
 """
         res_bad = check.check_map(_build_sp_json(layout_bad), quiet=True, mode='sp')
         mp = res_bad['monster_problems']
-        self.assertEqual(len(mp), 5, mp)
+        self.assertEqual(len(mp), 6, mp)
         self.assertTrue(any('#0 (crucified)' in m and '32u away' in m for m in mp), mp)
         self.assertTrue(any('#1 (crucified)' in m and '17u away' in m for m in mp), mp)
         self.assertTrue(any('#2 (crucified)' in m and 'no solid non-sky wall' in m for m in mp), mp)
         self.assertTrue(any('#3 (crucified)' in m and 'no solid non-sky wall' in m for m in mp), mp)
         self.assertTrue(any('#4 (crucified)' in m and '24u away' in m for m in mp), mp)
+        self.assertTrue(any('#5 (crucified)' in m and 'buried inside solid' in m for m in mp), mp)
 
     def test_arena_mode_fallback_seeds_player_start_when_spawns_empty(self):
         layout = """
