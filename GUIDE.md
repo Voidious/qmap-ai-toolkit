@@ -486,10 +486,12 @@ high-speed strafejumping and wall-hugging never snag.
     invisible cover, and don't clip away intentional jump spots or skill perches.
 * **Q1 vs. Q2, headroom & check behavior:**
   - `clip()` emits `'clip'` brushes into `worldspawn` in Q1 (solid in hulls 1 & 2, absent from
-    hull 0 — zero faces, zero vis splits, zero lightmaps, zero WAD entries) and `map_tex('bk_clip')`
-    into `worldspawn` in Q2 (inheriting on-disk `PLAYERCLIP` + `NODRAW` `.wal_json` when present,
-    or emitting explicit `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL` (`134283264`) and `SURF_NODRAW`
-    (`128`) so it still works when a custom Q2 `TEXSET` omits `bk_clip.wal_json`).
+    hull 0 — zero visible faces, zero vis splits, zero lightmaps; `qbsp` allocates a harmless
+    placeholder miptex when `clip` is not in the WAD, filtered by `build.sh`) and
+    `map_tex('bk_clip')` into `worldspawn` in Q2 (inheriting on-disk `PLAYERCLIP` + `NODRAW`
+    `.wal_json` when present, or emitting explicit `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL`
+    (`134283264`) and `SURF_NODRAW` (`128`) so it still works when a custom Q2 `TEXSET` omits
+    `bk_clip.wal_json`).
   - A clipped stair rises up to `16u` higher than the back of each underlying tread — ensure
     ceilings stay `> 56u` above the slope (`check.py` and `vprofile.py --check` both catch
     headroom pinches). Keep spawns and pickups clear of `clip()` volumes (Q1 `droptofloor` uses
