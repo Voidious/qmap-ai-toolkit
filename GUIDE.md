@@ -409,8 +409,8 @@ lifts, and shootable switches are a core multiplayer craft element across classi
 * **Classic prevalence:** `func_door` appears in **3 of 6 duel classics** (`dapak12`, `naked3`,
   `naked4`), **6 of 10 larger QW classics** in [`gallery/items/README.md`](gallery/items/README.md)
   (`skull`, `spinev2`, `ultrav`, `cmt4`, `cmt3`, `e1m2`), **3 of 6** id1 `dm1`–`dm6` maps (`dm1`,
-  `dm2`, `dm5`, plus `dm6`'s shootable `func_door_secret`; `dm3`/`dm4` also appear in the sets
-  above), and **9 of 10** Threewave CTF classics in
+  `dm2`, `dm5`; `dm6` has only a shootable `func_door_secret`, and `dm3`/`dm4` have none), and
+  **9 of 10** Threewave CTF classics in
   [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json) (all except `ctf1`, which
   uses six `func_door_secret`s — 10/10 with doors; counts from a local BSP entity audit, BSPs not
   redistributed). `func_button` appears in **3/6 duel**, **5/10 larger** (shootable `health > 0` in
