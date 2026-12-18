@@ -642,7 +642,7 @@ weapons plus RA or Megahealth (even on `RL + LG + YA`, only tiny slivers exist: 
 `ztndm3` and `4 / 256` on `naked4`). (On maps like `cmt4`, `schloss`, `bravado`, and `e1m2`, one
 or more endpoints are unresolved in the walk+jump+lift model and stay reported as unknown rather than 0.)
 
-**Minor-item spatial craft: corners, dead ends, health mix, and transit lanes.** In our group's TDM demos,
+**Minor-item spatial craft: corners, dead ends, health/ammo mix, and transit lanes.** In our group's TDM demos,
 spawn and mid-tier weapons (SG, SSG, SNG) account for ~36% of kills and combat distance shrinks
 ~80–100 units compared to CA (195–216u vs 291u) as teams fight over item pockets and recovery
 routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than uniform scatter:
@@ -672,6 +672,39 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
     and `item_health_large` (25 HP, `21/148` ≈ 14%) instead of defaulting to `item_health_large`
     everywhere (counts from an entity audit of stock `q2dm1`–`q2dm8` in retail `baseq2/pak1.pak`;
     BSPs not redistributed).
+* **Mix big (`flags=1`) and small (`flags=0`) Q1 ammo crates — don't default to small boxes everywhere.**
+  Bare `item('item_rockets', ...)` / `item_cells` / `item_spikes` / `item_shells` defaults to
+  `flags=0` (small box: `5` rockets / `6` cells / `25` nails / `20` shells; plan labels
+  `r`/`c`/`n`/`s`). Pass `flags=1` (`WEAPON_BIG2`) for a big crate (`10` rockets / `12` cells /
+  `50` nails / `40` shells; plan labels `r10`/`c12`/`n50`/`s40`):
+  - **Classic prevalence:** **5 of 6 duel classics** (`ztndm3` `7/13`, `dapak12` `9/15`, `naked3`
+    `7/14`, `naked4` `4/19`, `dm4` `5/15`; only `aerowalk` `0/12` is all-small) use big crates —
+    **32 of 88 crates (36.4% big; `27/73` = 37.0% across the five in `gallery/items/README.md`)**,
+    including `45.5%` (`10/22`) of cell crates and `30.8%` (`8/26`) of rocket crates. **8 of 10
+    larger QW classics** in [`gallery/items/README.md`](gallery/items/README.md) (`46/173`, **26.6%
+    big**; only `bravado` and `cmt4` use all-small), all **6 of 6** id1 `dm1`–`dm6` maps (`27/72`,
+    **37.5% big**; `dm3`/`dm4` also appear in the sets above), and **5 of 10** Threewave CTF classics in
+    [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json) (`ctf1`, `ctf2`, `ctf5`,
+    `ctf2m1`, `ctf2m4`; `61/291`, **21.0% big** from a local BSP entity audit; BSPs not
+    redistributed) mix both sizes.
+  - **Spatial & tactical trade-offs:** both crate sizes share the same `32×32×56` bounding box and
+    the same `weapons/lock4.wav` pickup sound — unlike `H15` vs. `H25`, size is readable by sight
+    (`items.qc` uses `b_*1.bsp` models for big crates vs. `b_*0.bsp` for small ones) rather than by
+    audio. Compared with placing two small boxes side by side, a single big crate packs `10`
+    rockets or `12` cells into one `32×32` spot with a single pickup cue — cleaner in
+    tight alcoves and higher-stakes at a contested resupply point (like `ztndm3`'s two `c12` crates
+    or `dapak12`'s three `r10` crates) — whereas two spaced small boxes split resupply along a
+    transit route. `itemprofile.py` prints per-ammo `(Nsm+Mbig)` crate splits beside `standard loose
+    ammo` and records `supply.loose_ammo_boxes` in JSON.
+  - **Reference target:** aim for roughly **20–40% big crates overall** (the classic sets average
+    `21–38%`, though individual maps range widely from `0%` to `60%` — e.g., `dapak12` at `9/15`
+    and `e2m2tdm` at `8/15`); cells are the type most often big in duel, id1, and CTF (`34–62%`),
+    whereas in the larger classics big crates are spread evenly across rockets, nails, and shells
+    (`~29%` each vs. `18%` cells). An all-small layout (`aerowalk`, `bravado`, `cmt4`) remains a
+    legitimate choice when you deliberately want supply spread across smaller steps.
+  - **Quake 2 (`GAME=q2`):** ammo boxes are single-size (`ammo_shells` 10, `ammo_bullets` 50,
+    `ammo_cells` 50, `ammo_grenades` 5, `ammo_rockets` 5, `ammo_slugs` 10) and `item()` rejects
+    non-zero `flags` in Q2 mode.
 * **Give dead ends and quiet corners a real commitment reward.** Tucking a paired health/ammo
   cache (`2×H15`, `H15 + H25`, `H15`/`H25 + rockets/cells`, `2×H25`, or `GA`) into a side alcove
   turns an otherwise dead corner into a meaningful risk-reward dip (and both `check.py` and
@@ -1103,10 +1136,10 @@ clearance, and secret-alcove blind-pocket exemptions.
     | Rotfish (`monster_fish`) | 25 | 1 | must be in `*water*` | `weapon_nailgun` / `SNG` | +30 nails | 9 / nail |
     | Zombie (`monster_zombie`) | 60 | 1 | needs explosive gib | `weapon_grenadelauncher` / `RL` | +5 rockets | ~100–120 / rocket |
     | Knight (`monster_knight`) | 75 | 1 | melee rush | `weapon_lightning` | +15 cells | 30 / cell |
-    | Enforcer (`monster_enforcer`) | 80 | 1 | drops 5 cells | `item_shells` (small / big) | 20 / 40 | |
-    | Scrag (`monster_wizard`) | 80 | 1 | flying (`fly`) | `item_spikes` (small / big) | 25 / 50 | |
-    | Spawn (`monster_tarbaby`) | 80 | 1 | explodes on death | `item_rockets` (small / big) | 5 / 10 | |
-    | Ogre (`monster_ogre`) | 200 | 2 | drops 2 rockets | `item_cells` (small / big) | 6 / 12 | |
+    | Enforcer (`monster_enforcer`) | 80 | 1 | drops 5 cells | `item_shells` (`flags=0` small / `1` big) | 20 / 40 | |
+    | Scrag (`monster_wizard`) | 80 | 1 | flying (`fly`) | `item_spikes` (`flags=0` small / `1` big) | 25 / 50 | |
+    | Spawn (`monster_tarbaby`) | 80 | 1 | explodes on death | `item_rockets` (`flags=0` small / `1` big) | 5 / 10 | |
+    | Ogre (`monster_ogre`) | 200 | 2 | drops 2 rockets | `item_cells` (`flags=0` small / `1` big) | 6 / 12 | |
     | Hell Knight (`monster_hell_knight`) | 250 | 1 | fan of fireballs | `item_health` (`flags=1` rot / `0` norm / `2` MH) | 15 / 25 / 100 | |
     | Fiend (`monster_demon1`) | 300 | 2 | wide leap | `item_armor1` / `2` / `Inv` | 100 / 150 / 200 | 30% / 60% / 80% |
     | Vore (`monster_shalrath`) | 400 | 2 | homing pod | | | |
