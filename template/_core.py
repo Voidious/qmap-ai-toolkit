@@ -1123,6 +1123,24 @@ def _resolve_q2_ambient_noise(kind):
     )
 
 
+def _point_in_open_air(x, y, z):
+    """Return True iff (x, y, z) lies strictly inside open air in every grid column it touches."""
+    fx = (x - XMIN) / C
+    fy = (y - YMIN) / C
+    rfx, rfy = round(fx), round(fy)
+    xs = (rfx - 1, rfx) if abs(fx - rfx) < 1e-9 else (math.floor(fx),)
+    ys = (rfy - 1, rfy) if abs(fy - rfy) < 1e-9 else (math.floor(fy),)
+    for i in xs:
+        if not (0 <= i < NX):
+            return False
+        for j in ys:
+            if not (0 <= j < NY):
+                return False
+            if not any(z_lo < z < z_hi for z_lo, z_hi in _col_air(cols[i][j])):
+                return False
+    return True
+
+
 def ambient(kind, x, y, z, sym=True, *,
             volume=None, attenuation=None, looped=None, reliable=False,
             spawnflags=None, targetname=None):
@@ -1141,6 +1159,10 @@ def ambient(kind, x, y, z, sym=True, *,
       `attenuation` in `(-1, 1, 2, 3)`, `reliable=True`) for triggered one-shot speakers.
 
     Symmetric copies deduplicate automatically when `(x, y)` sits on the symmetry center/axis.
+    In Q2 mode, emits a call-time stderr note if `(x, y, z)` (or its symmetric copy) sits in or on
+    solid geometry in `cols` (in-solid Q2 `target_speaker` entities have no BSP cluster and are
+    culled silent; call `ambient()` after carving and keep origins in open air, `16u+` off
+    floors/walls).
     """
     raw_kind = _check_ent_str(kind, 'ambient kind', allow_whitespace=False)
     nx, ny, nz = _num_val(x), _num_val(y), _num_val(z)
@@ -1265,6 +1287,13 @@ def ambient(kind, x, y, z, sym=True, *,
         if (spx, spy) != (nx, ny):
             pts.append((spx, spy))
     for px, py in pts:
+        if _is_q2_mode() and not _point_in_open_air(px, py, nz):
+            print(
+                f'note: ambient({kind!r}, {px}, {py}, {nz}) sits in/on solid geometry '
+                f'(in Q2, an in-solid target_speaker has no BSP cluster and is culled silent; '
+                f'keep origins in open air, 16u+ off floors/walls, and call ambient() after carving)',
+                file=sys.stderr,
+            )
         AMBIENTS.append(dict(classname=cls, origin=[px, py, nz], keys=dict(keys)))
 
 

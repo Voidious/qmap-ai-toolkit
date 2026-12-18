@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 QMAP_DIR = REPO_ROOT / 'qmap'
@@ -1513,6 +1513,50 @@ spawn(-128, 64, 0, 0, 's1', sym=False)
             with self.subTest(args=args, kwargs=kwargs):
                 with self.assertRaises(ValueError):
                     ns_q2['ambient'](*args, **kwargs)
+
+    def test_ambient_q2_in_solid_stderr_note(self):
+        core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+        ns_q2 = {'__name__': 'q2_amb_solid', 'GAME': 'q2', 'SYM': 'none'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q2)
+        ns_q2['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+        ns_q2['fill']((64, 64, 128, 128), 0, 256, 'pillar', sym=False)
+
+        # Open air produces no stderr note
+        err_ok = io.StringIO()
+        with redirect_stderr(err_ok):
+            ns_q2['ambient']('drip', 0, 0, 64, sym=False)
+            ns_q2['ambient']('drone', -128, 32, 128, sym=False)
+        self.assertEqual(err_ok.getvalue(), '')
+
+        # Floor plane, ceiling plane, wall plane, uncarved solid, and inside pillar each warn
+        for label, pt in (
+            ('floor', (0, 0, 0)),
+            ('below_floor', (0, 0, -16)),
+            ('ceiling', (0, 0, 256)),
+            ('wall_face', (256, 0, 64)),
+            ('solid_void', (300, 0, 64)),
+            ('pillar', (96, 96, 64)),
+        ):
+            with self.subTest(case=label, pt=pt):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    ns_q2['ambient']('drip', *pt, sym=False)
+                self.assertIn('sits in/on solid geometry', err.getvalue())
+
+        # Default template/_layout.py in Q2 emits zero ambient solid notes across all SYM modes
+        for sym in ('none', 'rotate', 'mirror'):
+            err_demo = io.StringIO()
+            with redirect_stderr(err_demo):
+                _run_template(game='q2', sym=sym)
+            self.assertNotIn('ambient(', err_demo.getvalue(), sym)
+
+        # Q1 ambient_* entities do not emit the Q2 in-solid culling note
+        ns_q1 = {'__name__': 'q1_amb_solid', 'GAME': 'q1', 'SYM': 'none'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q1)
+        err_q1 = io.StringIO()
+        with redirect_stderr(err_q1):
+            ns_q1['ambient']('drip', 0, 0, 0, sym=False)
+        self.assertEqual(err_q1.getvalue(), '')
 
 
 if __name__ == '__main__':
