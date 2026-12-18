@@ -58,6 +58,9 @@ def item(cls, x, y, z, flags=0, sym=True, target=None, targetname=None, killtarg
     `flags=0` for small boxes (20 shells / 25 nails / 5 rockets / 6 cells; plan
     labels `s`/`n`/`r`/`c`) and `flags=1` (`WEAPON_BIG2`) for big crates
     (40 shells / 50 nails / 10 rockets / 12 cells; plan labels `s40`/`n50`/`r10`/`c12`).
+    Q1 powerups (`flags=0`, 30 s active): `item_artifact_super_damage` (`QUAD`, 60 s),
+    `item_artifact_invulnerability` (`PENT`, 300 s), `item_artifact_invisibility`
+    (`RING`, 300 s), and `item_artifact_envirosuit` (`SUIT`, 60 s).
     Q2's `SpawnItem()` zeroes spawnflags on ordinary items, so `item()` rejects
     non-zero `flags` in Q2 mode; Q2 ammo boxes are single-size (`ammo_*`) and
     health uses distinct classnames (`item_health_small` 2 HP, `item_health`
