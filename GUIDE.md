@@ -691,7 +691,7 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
     the same `weapons/lock4.wav` pickup sound — unlike `H15` vs. `H25`, size is readable by sight
     (`items.qc` uses `b_*1.bsp` models for big crates vs. `b_*0.bsp` for small ones) rather than by
     audio. Compared with placing two small boxes side by side, a single big crate packs `10`
-    rockets or `12` cells into one `32×32` spot with a single `weapons/lock4.wav` cue — cleaner in
+    rockets or `12` cells into one `32×32` spot with a single pickup cue — cleaner in
     tight alcoves and higher-stakes at a contested resupply point (like `ztndm3`'s two `c12` crates
     or `dapak12`'s three `r10` crates) — whereas two spaced small boxes split resupply along a
     transit route. `itemprofile.py` prints per-ammo `(Nsm+Mbig)` crate splits beside `standard loose
