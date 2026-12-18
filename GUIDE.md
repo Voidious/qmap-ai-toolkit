@@ -26,7 +26,7 @@ template/               START HERE for a new map
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
                         aligned one-way & two-way slipgates/lifts/doors with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
-                        keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, off-grid inlays, team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
+                        keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays, team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items (supports Q1 and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
@@ -400,6 +400,35 @@ two-way teleporters deliberately to match each link's role:
   pulling a player out of a low pit or hazard basin onto an upper ledge, dropping an attacker onto
   a contested overlook with no free retreat, or preserving drop-versus-climb asymmetry (`ztndm3`,
   `dm2`, `dm3`, `skull`).
+
+**Ambient soundscapes (`ambient()` — Q1 `ambient_*` and Q2 `target_speaker`).** Positional ambient
+loops appear across classic Quake levels (roughly `36–40%` of classic Q1 TDM/CTF maps use
+`ambient_*` and `5/8` (`63%`) of stock Q2 DM maps use `target_speaker`, from local BSP entity
+audits; BSPs not redistributed), giving distinct wings quiet acoustic identity without touching
+gameplay geometry. Use `ambient(kind, x, y, z, sym=True, ...)` in `_layout.py`:
+* **Engine mapping & symmetry:** in Quake 1 (`GAME=q1`), `ambient()` emits the nine stock `misc.qc`
+  positional entities (`ambient_drip`, `ambient_drone`, `ambient_comp_hum`, `ambient_flouro_buzz`,
+  `ambient_light_buzz`, `ambient_suck_wind`, `ambient_swamp1`, `ambient_swamp2`, `ambient_thunder`;
+  short aliases like `'drip'`, `'drone'`, `'comp_hum'`, `'light_buzz'`, `'wind'` also work), each
+  looping locally with `ATTN_STATIC` rapid falloff. In Quake 2 (`GAME=q2`), it emits
+  `target_speaker` (`g_target.c`), mapping shared presets (`'drip'`, `'drone'`, `'comp_hum'`,
+  `'flouro_buzz'`, `'light_buzz'`, `'wind'`, `'water'`, `'fan'`, `'fire'`, `'machinery'`) or any
+  `sound/`-relative `.wav` path (`'world/amb10.wav'`). Q2 defaults to `spawnflags=1` (`looped-on`,
+  fixed `ATTN_STATIC` / volume `1.0` via `s.sound`, where identical nearby loops sum volume); pass
+  `looped='off'` (`spawnflags=2`) or `looped=False` with `targetname=` for toggleable or triggered
+  one-shot speakers (`volume`, `attenuation`, and `reliable=True` apply to one-shot speakers).
+  Symmetric copies deduplicate automatically on the center/axis.
+* **SP, CTF, and TDM — sparse room identity:** tie each emitter to a visible architectural source
+  — `drip` in a cistern or flooded undercroft, `drone` / `comp_hum` / `fan` in a machinery bay or
+  base generator room, `wind` in an exposed courtyard or shaft, `swamp1`/`swamp2`/`thunder` in
+  outdoor SP pockets. One emitter per distinct landmark or wing is enough; never blanket every hall
+  or stack duplicate Q2 loops on top of one another.
+* **Duel (1on1) — keep combat audio clean:** on tight duel maps, every pickup click, lift motor,
+  and jump inside the `1,000u` hearing radius is tactical information. Default to **no ambient
+  loops** in duel — or, at most, a single soft `ATTN_STATIC` cue (`drip` / `light_buzz`) tucked in
+  an outer corner well away from `RA`/`MH`/`YA` and main combat rooms. Avoid harsh or loud loops
+  (`flouro_buzz`, `suck_wind`, heavy machinery) right beside major armor/weapon contests in any MP
+  mode.
 
 ### Multiplayer doors & buttons (`func_door`, `func_button`)
 
@@ -1479,7 +1508,9 @@ balance**.
   prism, or axial clip ramp — Q1 `clip` in `worldspawn`, Q2 `PLAYERCLIP|DETAIL` + `NODRAW`,
   symmetry-aware), `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
   (steps on several sides, corners wrap), `lamp`/`room_lamps`/`point_light` (bare symmetry-aware
-  point lights with `LIGHT_SCALE` and optional per-light `color=` override), `spawn`, `team_spawn`,
+  point lights with `LIGHT_SCALE` and optional per-light `color=` override), `ambient` (positional
+  ambient soundscapes: Q1 `ambient_*` / Q2 `target_speaker` with symmetry & validation), `spawn`,
+  `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
   to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
