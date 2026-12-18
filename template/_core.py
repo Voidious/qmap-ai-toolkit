@@ -1076,7 +1076,7 @@ Q2_AMBIENT_SOUNDS = {
     'water': 'world/curnt2.wav',
     'stream': 'world/curnt2.wav',
     'fan': 'world/fan1.wav',
-    'fire': 'world/fire.wav',
+    'lava': 'world/lava1.wav',
     'machinery': 'world/amb9.wav',
 }
 _Q2_SPEAKER_FLAG_MASK = 1 | 2 | 4 | 256 | 512 | 1024 | 2048  # looped-on/off, reliable, skill/DM flags
@@ -1134,7 +1134,7 @@ def ambient(kind, x, y, z, sym=True, *,
       entities (`misc.qc`, hardcoded `ATTN_STATIC` local loops).
     - Quake 2 (`GAME=q2`): emits `target_speaker` (`g_target.c`), mapping shared short presets
       (`'drip'`, `'drone'`, `'comp_hum'`, `'flouro_buzz'`, `'light_buzz'`, `'wind'`, `'water'`,
-      `'fan'`, `'fire'`, `'machinery'`) or any explicit `sound/`-relative `.wav` path (e.g.
+      `'fan'`, `'lava'`, `'machinery'`) or any explicit `sound/`-relative `.wav` path (e.g.
       `'world/amb10.wav'`). Defaults to `spawnflags=1` (`looped-on`, fixed `ATTN_STATIC` / vol 1.0
       via `s.sound`). Pass `looped='off'` (`spawnflags=2`) with `targetname=` for toggleable
       loops, or `looped=False` with `targetname=` (and optional `volume` in `(0, 1]`,

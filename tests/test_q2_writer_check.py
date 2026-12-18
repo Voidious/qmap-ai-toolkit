@@ -1404,7 +1404,7 @@ ambient('light_buzz', -96, 64, 96, sym=False)
 ambient('wind', -128, 64, 96, sym=False)
 ambient('water', -160, 64, 96, sym=False)
 ambient('fan', -192, 64, 96, sym=False)
-ambient('fire', -224, 64, 96, sym=False)
+ambient('lava', -224, 64, 96, sym=False)
 ambient('machinery', -256, 64, 96, sym=False)
 ambient('world/amb10.wav', 192, -64, 96, sym=False, attenuation=3, volume=1.0)
 ambient('world/curnt1', 224, -64, 96, sym=False)
@@ -1435,7 +1435,7 @@ spawn(384, 64, 0, 180, 's2', sym=False)
         self.assertEqual(by_org['-128 64 96']['noise'], 'world/wind2.wav')
         self.assertEqual(by_org['-160 64 96']['noise'], 'world/curnt2.wav')
         self.assertEqual(by_org['-192 64 96']['noise'], 'world/fan1.wav')
-        self.assertEqual(by_org['-224 64 96']['noise'], 'world/fire.wav')
+        self.assertEqual(by_org['-224 64 96']['noise'], 'world/lava1.wav')
         self.assertEqual(by_org['-256 64 96']['noise'], 'world/amb9.wav')
         self.assertEqual(by_org['192 -64 96']['noise'], 'world/amb10.wav')
         self.assertEqual(by_org['192 -64 96']['attenuation'], '3')
@@ -1483,6 +1483,7 @@ spawn(-128, 64, 0, 0, 's1', sym=False)
             (('ambient_drip', 0, 0, 64), {}),
             (('swamp1', 0, 0, 64), {}),
             (('thunder', 0, 0, 64), {}),
+            (('fire', 0, 0, 64), {}),
             (('unknown_preset', 0, 0, 64), {}),
             (('sound/world/amb18.wav', 0, 0, 64), {}),
             (('/world/amb18.wav', 0, 0, 64), {}),

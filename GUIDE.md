@@ -412,7 +412,7 @@ gameplay geometry. Use `ambient(kind, x, y, z, sym=True, ...)` in `_layout.py`:
   short aliases like `'drip'`, `'drone'`, `'comp_hum'`, `'light_buzz'`, `'wind'` also work), each
   looping locally with `ATTN_STATIC` rapid falloff. In Quake 2 (`GAME=q2`), it emits
   `target_speaker` (`g_target.c`), mapping shared presets (`'drip'`, `'drone'`, `'comp_hum'`,
-  `'flouro_buzz'`, `'light_buzz'`, `'wind'`, `'water'`, `'fan'`, `'fire'`, `'machinery'`) or any
+  `'flouro_buzz'`, `'light_buzz'`, `'wind'`, `'water'`, `'fan'`, `'lava'`, `'machinery'`) or any
   `sound/`-relative `.wav` path (`'world/amb10.wav'`). Q2 defaults to `spawnflags=1` (`looped-on`,
   fixed `ATTN_STATIC` / volume `1.0` via `s.sound`, where identical nearby loops sum volume); pass
   `looped='off'` (`spawnflags=2`) or `looped=False` with `targetname=` for toggleable or triggered
