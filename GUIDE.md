@@ -771,9 +771,10 @@ and `RING` in their item summaries):
   split attention or contest two separate objectives; Pent also gives a trailing team a decisive
   counter to break an entrenched RA/RL hold
   or contest an enemy Quad, while still taking knockback (juggling, corner pins, water/lava knocks)
-  and armor wear. Note that Pent deflects incoming telefrags (`triggers.qc`: the incoming player
-  dies, and only Pent-vs-Pent kills both), so avoid funneling key rotations through a single
-  teleporter exit that a Pent holder can camp uncontested. Because Quad + Pent on one holder
+  and armor wear. Note that in QuakeWorld, Pent deflects incoming telefrags
+  (`QW/progs/triggers.qc`: the incoming player dies, and only Pent-vs-Pent kills both; NetQuake
+  id1 progs just block the telefrag), so avoid funneling key rotations through a single teleporter
+  exit that a Pent holder can camp uncontested. Because Quad + Pent on one holder
   removes Quad's self-splash risk and snowballs fights, **separate Quad and Pent cleanly** — place
   them in distinct wings, elevation tiers, or approach types (never the same room, shared
   sightline, or quick one-hop chain).
