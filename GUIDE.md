@@ -25,7 +25,7 @@ template/               START HERE for a new map
   _core.py              settings (name, mode, REF, worldtype, route format, symmetry, wall grammar, EDGE_TEX, MOVER_TEX_CENTER, Q2 texset/sky, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
-                        aligned slipgates/lifts/doors with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
+                        aligned one-way & two-way slipgates/lifts/doors with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
                         keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, off-grid inlays, team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items (supports Q1 and centered Q2 items under GAME=q2)
@@ -49,7 +49,7 @@ qmap/                   shared tools - reuse or extend as needed
                         arch_door trim protrusion, clipped panel() decals, sky curtains, cross-team symmetry leaks,
                         spawn sightlines, item placement, perches, stair & axial-ramp walkability, diagonal-ramp continuity,
                         16-unit slots, deceptive 38..56u sub-hull vertical openings, grouped prism separation (< 64),
-                        mover/button backing & teleporter enclosure/backing/frame-mat/runway/ledge clearances,
+                        mover/button backing & teleporter enclosure/backing/frame-mat/runway/ledge/loop clearances,
                         ZONE_FLOOR, stacked-room stair & wiring warnings, hull-1/hull-2 monster clearance & crucified zombie wall-backing,
                         and Q1-only --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
                         reset-teleporter validation & QuakeWorld +/-4096 notes) & --mode sp [--gravity 800] [--allow-lock-bypass]
@@ -360,6 +360,22 @@ exits away from spawn bodies and give arrivals room to accelerate. Do not silenc
 or stack competing noises until the useful cue becomes unreadable. Stock platform dwell is
 three seconds; changing a key named `wait` does not change that stock QW behavior.
 
+**One-way vs. two-way teleporters.** Don't default to one-way portals everywhere — mix one-way and
+two-way teleporters deliberately to match each link's role:
+* **Two-way teleporters** (paired portals where each exits directly in front of the other, facing
+  out into the room via `tele_pair()`) create fast, readable bidirectional shortcuts between
+  stacked tiers or distant wings without locking players into a one-way commitment. They also drive
+  classic pursuit, baiting, and re-entry mindgames (a player chased through a two-way gate can be
+  followed immediately or counter-ambushed on the return). Across our classic reference maps,
+  two-way teleporters are a core pattern — **5 of 6 duel classics** (`aerowalk`, `dapak12`,
+  `naked3`, `naked4`, `dm4`, accounting for **14 of 24** duel teleporter triggers; `naked3` and
+  `naked4` are 100% two-way) plus `spinev2` (2/2 pairs), `dm6` (1 pair), and `ctf2m1` (5 pairs)
+  rely on them.
+* **One-way teleporters** (`tele_recess()` / `tele_gate()`) excel for asymmetric commitments:
+  pulling a player out of a low pit or hazard basin onto an upper ledge, dropping an attacker onto
+  a contested overlook with no free retreat, or preserving drop-versus-climb asymmetry (`ztndm3`,
+  `dm2`, `dm3`, `skull`).
+
 **Pickup sound cues work the same way.** In stock QuakeWorld, item pickups (`ATTN_NORM` — armor
 clanks, health/MH pulses, weapon and ammo clicks) are broadcast to clients in the server's
 **Potentially Hearable Set (PHS)** — so sounds carry through walls within the PHS — and attenuate
@@ -535,8 +551,11 @@ and section rather than chasing height statistics in the abstract.
    tighter compartmentalized rooms when the concept calls for closer ambush pacing).
 4. **Links inside rooms, not only between them.** Ramps and broad stairs within a room; drops
    (one-way down, cheap and fun); jump-ups to ledges (≤ 44 standing, more with a run); pads.
-5. **Teleporters** as vertical links where the mode suits (2–5 in the compact classics, 2–7 in the
-   larger classics, 0–12 in the CTF set).
+5. **Teleporters** as vertical and cross-map links where the mode suits (2–5 in the compact
+   classics, 2–7 in the larger classics, 0–12 in the CTF set) — mixing **one-way** portals
+   (asymmetric vertical escapes / commitments) and **two-way** pairs (`tele_pair()`, fast
+   bidirectional links used in 5 of 6 duel classics plus `spinev2`, `dm6`, and `ctf2m1`; each
+   two-way pair counts as 2 `trigger_teleport` entities in `vprofile.py`).
 6. **Non-box architecture** breaks the procedural grid read when the architecture benefits from it:
    chamfered corners, diagonal walls, diagonal ramps, curved walls/rotundas, circular columns,
    arched doorways, sloped/gabled/vaulted ceilings, overhead trusses, and tapered buttresses.
@@ -1245,8 +1264,20 @@ balance**.
     beacon and 64-square exit mat. `side` points **into** the wall (`-x`, `+x`, `-y`, `+y`).
     `tele_recess(...)` has the same API and carves a sealed 64-deep recess to `z + height`
     with inner bevel spandrels running the full depth of the recess.
+    `tele_pair(a, b=None, recess=True, th='room', height=128, ...)` builds a **two-way** slipgate
+    linking portal `a` <-> portal `b` (recessed by default, or flush with `recess=False`). Each
+    endpoint is `(cx, cy, z, side)`, `(cx, cy, z, side, th)`, or a `dict` with required
+    `cx, cy, z, side` and optional per-end overrides (`th`, `recess`, `height`, `warp`, `frame`,
+    `mat`, `ang`, `exit_offset`). Pass `b=None` under `SYM='rotate'|'mirror'` to pair `a` with its
+    own symmetric twin across the map (and explicit self-symmetric `tele_pair(a, sym(a))` pairs
+    automatically emit once rather than duplicating overlapping portals). `tele_pair()` snaps both
+    centres to `32 mod 64` before placing each arrival cleanly in front of the partner portal
+    facing outward (`32u` from `surface` in Q1 for `16u` player-hull clearance matching the
+    classics; `48u` recessed / `80u` flush in Q2 so the 64×64 `misc_teleporter` and
+    `misc_teleporter_dest` pads abut with zero overlap) and omits duplicate exit inlays.
     The across-wall centre snaps to **32 mod 64**, and the return value lists the actual
-    centres. On X-facing walls that coordinate is Y, otherwise X. This aligns the curtain's
+    centres (or `(center_a, center_b)` pairs for `tele_pair()`). On X-facing walls that coordinate
+    is Y, otherwise X. This aligns the curtain's
     left edge to ezQuake's world-coordinate liquid UVs; texture shifts do not repair them.
     Leave `>= 80u` of solid wall depth behind `tele_recess()` (`64u` carved pocket + `>= 16u`
     solid backing), solid jambs out to `±48u` from the snapped `32 mod 64` centre (`>= 16u` past
@@ -1260,9 +1291,10 @@ balance**.
     exit center — without hitting a wall/low ceiling or overhanging a `>= 48u` drop, accounting
     for QuakeWorld's `300 u/s` teleporter exit kick) and keep unblocked `>= 64u` drops at least
     `48u` clear of the 32×32 exit bbox — `check.py` (`check_mechanics()`) verifies enclosure/backing
-    walls and room-side outer-frame (`96u × 8u/16u × height+16u`) & 64×64 threshold-mat clearance on
-    fixtures plus exit runway and drop margins on every `teleporter()`, `tele_gate()`, and
-    `tele_recess()`. Optional `height` (`>= 80`, multiple of 16 — use `80` in `96–112u` rooms so the
+    walls, room-side outer-frame (`96u × 8u/16u × height+16u`) & 64×64 threshold-mat clearance on
+    fixtures, non-overlap with active `trigger_teleport` brushes (or Q2 `misc_teleporter` triggers
+    and 64×64 pads, catching instant re-trigger loops), and exit runway / drop margins on every
+    `teleporter()`, `tele_gate()`, `tele_recess()`, and `tele_pair()`. Optional `height` (`>= 80`, multiple of 16 — use `80` in `96–112u` rooms so the
     `height + 16` arch crown clears the ceiling/cornice),
     `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
@@ -1458,7 +1490,7 @@ balance**.
     buttress (`taper='top'`, wide at bottom) or overhead cantilevered corbel (`taper='bottom'`, wide
     at top). Set `solid=False` along tight strafe lanes for snag-free non-solid ribs. `check.py`
     verifies solid non-sky wall backing behind `side` over `[z0, z1]`.
-* **Team halves** (v3, Strata): `carve_pair(r, z0, z1, th, th_copy)` carves opposing team themes on the two halves and records their bidirectional pairing in `TEAM_PAIR`, so subsequent symmetric `carve()` (including `door=True`), `arch_door()`, `tele_recess()`, and `rotunda()` calls automatically substitute the paired theme on the copy half instead of leaking team textures across `x = 0`. For shared neutral themes, `split_halves(themes)` at the end of the layout renames each listed theme to `<theme>_r` on the copy half (x < 0) and copies its heights, so `textures()`, `fixture_tex()` and `light_color()` can colour strips and lamps by team: `side_of(th)` gives `'b'` or `'r'`; `th[:-2]` is the material.
+* **Team halves** (v3, Strata): `carve_pair(r, z0, z1, th, th_copy)` carves opposing team themes on the two halves and records their bidirectional pairing in `TEAM_PAIR`, so subsequent symmetric `carve()` (including `door=True`), `arch_door()`, `tele_recess()`, `tele_pair()`, and `rotunda()` calls automatically substitute the paired theme on the copy half instead of leaking team textures across `x = 0`. For shared neutral themes, `split_halves(themes)` at the end of the layout renames each listed theme to `<theme>_r` on the copy half (x < 0) and copies its heights, so `textures()`, `fixture_tex()` and `light_color()` can colour strips and lamps by team: `side_of(th)` gives `'b'` or `'r'`; `th[:-2]` is the material.
 * **More wall bands** (v3): `TRIM_Z[theme]` adds a string course `TRIM_H` tall (role `'band'`);
   `SPLIT_Z[theme]` gives walls below that height a second stone (role `'wall_lo'`), for tall
   rooms in layers. `SUN` holds the worldspawn sunlight keys for maps with sky. `room_lamps()`
@@ -1994,8 +2026,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     pad. Exclude teleporter gates in `torches()` so wall lamps never clip behind the
     lintel. Aim every teleporter exit along a clear `>= 96u` runway (`112u` to the 32×32 hull's
     front edge from the exit center — no walls/low ceilings or overhanging `>= 48u` drops under
-    QW's `300 u/s` exit kick) and keep unblocked `>= 64u` drops `>= 48u` away from the exit bbox
-    (`check.py` flags violations in `runtime mechanics`).
+    QW's `300 u/s` exit kick) and keep unblocked `>= 64u` drops `>= 48u` away from the exit bbox.
+    For two-way teleporters, use `tele_pair()` (or keep hand-wired exits `>= 32u` in front of the
+    partner trigger face in Q1 and `>= 64u` center-to-center from `misc_teleporter` pads in Q2) so
+    arrivals never touch the return trigger and trigger an infinite teleport loop (`check.py` flags
+    violations in `runtime mechanics`).
 25. **ezQuake ignores `texinfo` translation offsets on `*` turbulent liquids** (`ca_saddle`):
     `render.py` now matches that world-coordinate projection, retaining the texture axes but
     ignoring shifts, with a 64-unit repeat. Earlier previews could falsely center a shifted

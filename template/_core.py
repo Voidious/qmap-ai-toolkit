@@ -1053,7 +1053,43 @@ def _solid_fixture_texture(tex):
     assert isinstance(tex, str) and tex and not tex.startswith('*') and not tex.rsplit('/', 1)[-1].lower().startswith('sky'), tex
 
 
-def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, frame, mat, sym):
+_TELE_OUT_ANG = {'-x': 0, '+x': 180, '-y': 90, '+y': 270}
+_TELE_END_KEYS = frozenset({
+    'cx', 'cy', 'z', 'side', 'th', 'recess', 'height', 'warp', 'frame', 'mat', 'ang', 'exit_offset',
+})
+
+
+def _snap_tele_center(cx, cy, side):
+    axis = 0 if side.endswith('x') else 1
+    center = [int(cx), int(cy)]
+    center[1 - axis] = 32 + 64 * math.floor((center[1 - axis] - 32) / 64 + 0.5)
+    return tuple(center)
+
+
+def _tele_exit_point(center, z, side, recess, exit_offset=None, ang=None):
+    """Return (dx, dy, dz, facing) in front of a slipgate portal, clear of its trigger/pad."""
+    normal_axis = 0 if side.endswith('x') else 1
+    sign = -1 if side.startswith('-') else 1
+    wall = center[normal_axis]
+    along = center[1 - normal_axis]
+    surface = wall + sign * (16 if recess else -16)
+    min_ofs = (48 if recess else 80) if _is_q2_mode() else 32
+    if exit_offset is None:
+        offset = min_ofs
+    else:
+        if isinstance(exit_offset, bool) or not isinstance(exit_offset, (int, float)) or not math.isfinite(exit_offset):
+            raise ValueError(f'exit_offset must be a finite multiple of 16, got {exit_offset!r}')
+        offset = int(exit_offset)
+        if offset != exit_offset or offset % 16 != 0 or offset < min_ofs:
+            raise ValueError(f'exit_offset must be a multiple of 16 >= {min_ofs}, got {exit_offset!r}')
+    exit_n = surface - sign * offset
+    dx, dy = (exit_n, along) if normal_axis == 0 else (along, exit_n)
+    facing = _TELE_OUT_ANG[side] if ang is None else ang
+    assert math.isfinite(facing), 'finite destination angle required'
+    return (dx, dy, z, facing)
+
+
+def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, frame, mat, sym, exit_mat=True):
     assert side in SIDE_ROT and height >= 80 and height % 16 == 0, (side, height)
     assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z, dx, dy, dz)), 'use 16-grid fixture coordinates'
     assert math.isfinite(ang), 'finite destination angle required'
@@ -1063,9 +1099,7 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
         assert isinstance(warp, str) and warp.startswith('*'), warp
     for tex in (frame, mat):
         _solid_fixture_texture(tex)
-    axis = 0 if side.endswith('x') else 1
-    center = [int(cx), int(cy)]
-    center[1 - axis] = 32 + 64 * math.floor((center[1 - axis] - 32) / 64 + 0.5)
+    center = list(_snap_tele_center(cx, cy, side))
     copies = [(center, (dx, dy), ang, side, th)]
     if symmetric(sym):
         copies.append((sym_pt(*center), sym_pt(dx, dy), sym_ang(ang), SIDE_ROT[side], TEAM_PAIR.get(th, th)))
@@ -1088,7 +1122,8 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
         teleporter(trigger, z, *destination, dz, facing, sym=False)
         threshold = rect_at(min(surface, surface - sign * 64), max(surface, surface - sign * 64))
         inlay(threshold, z, mat, sym=False)
-        inlay((destination[0] - 32, destination[1] - 32, destination[0] + 32, destination[1] + 32), dz, mat, sym=False)
+        if exit_mat:
+            inlay((destination[0] - 32, destination[1] - 32, destination[0] + 32, destination[1] + 32), dz, mat, sym=False)
         beacon = wall - sign * 24
         light_point = (beacon, along) if normal_axis == 0 else (along, beacon)
         lights.append((*light_point, z + height - 24, round(260 * LIGHT_SCALE)))
@@ -1112,6 +1147,107 @@ def tele_recess(cx, cy, z, dx, dy, dz, ang, side='-y', th='room', height=128,
                 warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True):
     """As tele_gate(), carving a sealed 64-deep recess into the named wall. No automatic exit carving."""
     return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, True, height, warp, frame, mat, sym)
+
+
+def _parse_tele_end(end, defaults):
+    if isinstance(end, dict):
+        unknown = set(end) - _TELE_END_KEYS
+        if unknown:
+            raise ValueError(f'unknown tele_pair endpoint key(s): {sorted(unknown)}')
+        for req in ('cx', 'cy', 'z', 'side'):
+            if req not in end:
+                raise ValueError(f'tele_pair endpoint dict missing required key {req!r}')
+        spec = dict(defaults)
+        spec.update(end)
+    elif isinstance(end, (tuple, list)) and len(end) in (4, 5):
+        spec = dict(defaults)
+        spec['cx'], spec['cy'], spec['z'], spec['side'] = end[:4]
+        if len(end) == 5:
+            spec['th'] = end[4]
+    else:
+        raise ValueError(
+            'tele_pair endpoint must be (cx, cy, z, side), (cx, cy, z, side, th), or a dict; '
+            f'got {end!r}'
+        )
+    assert spec['side'] in SIDE_ROT and spec['height'] >= 80 and spec['height'] % 16 == 0, (spec['side'], spec['height'])
+    assert all(math.isfinite(v) and v % 16 == 0 for v in (spec['cx'], spec['cy'], spec['z'])), 'use 16-grid fixture coordinates'
+    spec['center'] = _snap_tele_center(spec['cx'], spec['cy'], spec['side'])
+    spec['z'] = int(spec['z'])
+    spec['recess'] = bool(spec['recess'])
+    return spec
+
+
+def _sym_tele_end(spec):
+    out = dict(spec)
+    sx, sy = sym_pt(*spec['center'])
+    out['cx'], out['cy'] = sx, sy
+    out['center'] = (sx, sy)
+    out['side'] = SIDE_ROT[spec['side']]
+    out['th'] = TEAM_PAIR.get(spec['th'], spec['th'])
+    if spec.get('ang') is not None:
+        out['ang'] = sym_ang(spec['ang'])
+    return out
+
+
+def tele_pair(a, b=None, recess=True, th='room', height=128,
+              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True):
+    """Two-way slipgate linking portal `a` <-> portal `b` (recessed by default, or flush with recess=False).
+    Each endpoint is `(cx, cy, z, side)`, `(cx, cy, z, side, th)`, or a dict with required
+    `cx, cy, z, side` and optional per-end overrides (`th`, `recess`, `height`, `warp`, `frame`,
+    `mat`, `ang`, `exit_offset`). Pass `b=None` under `SYM='rotate'|'mirror'` to pair `a` with
+    its own symmetric twin across the map. Snaps both across-wall centres to 32 mod 64 before
+    placing each arrival cleanly in front of the partner portal (clear of its trigger/Q2 pad,
+    facing outward; optional per-end `ang` overrides the outward arrival angle at that portal)
+    without duplicating threshold mats. Returns a list of `(center_a, center_b)` pairs."""
+    defaults = dict(
+        th=th, recess=recess, height=height, warp=warp, frame=frame, mat=mat,
+        ang=None, exit_offset=None,
+    )
+    key_of = lambda s: (s['center'], s['z'], s['side'])
+    if b is None:
+        if not symmetric(sym):
+            raise ValueError("tele_pair(a, None) requires SYM != 'none' and sym=True")
+        spec_a = _parse_tele_end(a, defaults)
+        spec_b = _sym_tele_end(spec_a)
+        if key_of(spec_a) == key_of(spec_b):
+            raise ValueError('tele_pair(a, None) endpoint coincides with its own symmetric copy')
+        pairs = [(spec_a, spec_b)]
+    else:
+        spec_a = _parse_tele_end(a, defaults)
+        spec_b = _parse_tele_end(b, defaults)
+        if key_of(spec_a) == key_of(spec_b):
+            raise ValueError('tele_pair() endpoints cannot be the same portal')
+        pairs = [(spec_a, spec_b)]
+        if symmetric(sym):
+            sym_a, sym_b = _sym_tele_end(spec_a), _sym_tele_end(spec_b)
+            if key_of(sym_a) == key_of(spec_b) and key_of(sym_b) == key_of(spec_a):
+                pass  # self-symmetric pair across SYM: emit once rather than overlapping duplicates
+            elif {key_of(sym_a), key_of(sym_b)} & {key_of(spec_a), key_of(spec_b)}:
+                raise ValueError(
+                    'tele_pair() symmetric copy overlaps an original portal; pass sym=False or move off the symmetry axis'
+                )
+            else:
+                pairs.append((sym_a, sym_b))
+    placed = []
+    for pa, pb in pairs:
+        exit_b = _tele_exit_point(pb['center'], pb['z'], pb['side'], pb['recess'], pb.get('exit_offset'), pb.get('ang'))
+        exit_a = _tele_exit_point(pa['center'], pa['z'], pa['side'], pa['recess'], pa.get('exit_offset'), pa.get('ang'))
+        _tele_fixture(
+            pa['center'][0], pa['center'][1], pa['z'], *exit_b,
+            pa['side'], pa['th'], pa['recess'], pa['height'], pa['warp'], pa['frame'], pa['mat'],
+            sym=False, exit_mat=False,
+        )
+        _tele_fixture(
+            pb['center'][0], pb['center'][1], pb['z'], *exit_a,
+            pb['side'], pb['th'], pb['recess'], pb['height'], pb['warp'], pb['frame'], pb['mat'],
+            sym=False, exit_mat=False,
+        )
+        idx_a = TELE_FIXTURES[-2]['index']
+        idx_b = TELE_FIXTURES[-1]['index']
+        TELE_FIXTURES[-2]['pair'] = idx_b
+        TELE_FIXTURES[-1]['pair'] = idx_a
+        placed.append((pa['center'], pb['center']))
+    return placed
 
 
 def _mover_direction(angle):
@@ -2006,7 +2142,7 @@ def team_spawn(x, y, z, angle, team=2, sym=True):
 def carve_pair(r, z0, z1, th, th_copy, **kw):
     """carve() with a different theme on the symmetric copy (e.g. 'blue' here, 'red' there).
     Records the bidirectional pairing in TEAM_PAIR so subsequent symmetric carve(), arch_door(),
-    tele_recess(), and rotunda() calls automatically substitute the paired theme on the copy half."""
+    tele_recess(), tele_pair(), and rotunda() calls automatically substitute the paired theme on the copy half."""
     if th != th_copy:
         TEAM_PAIR[th] = th_copy
         TEAM_PAIR[th_copy] = th
