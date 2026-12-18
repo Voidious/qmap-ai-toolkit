@@ -367,8 +367,16 @@ linearly with 3D distance to silence at **`~1,000` units** (already faint by ~85
 between the picking-up player's origin and the listener's position rather than item centers).
 Item-to-item 3D distance is still a useful design proxy for acoustic tradeoffs:
 * Placing small health, ammo, or GA along common approach lanes creates a stealth versus resupply
-  choice — an out-of-control player must decide whether grabbing 25 HP or rockets is worth
-  broadcasting their wing.
+  choice — an out-of-control player must decide whether grabbing a 15- or 25-HP health pack or
+  rockets is worth broadcasting their wing.
+* **Use `H15` vs. `H25` for distinct pickup audio cues (especially in duels).** In stock Quake 1 /
+  QuakeWorld (`items.qc`), the three health tiers each play a **different sound**: 15-HP rotten
+  health (`item('item_health', ..., flags=1)`) plays `items/r_item1.wav`, 25-HP medkits (`flags=0`)
+  play `items/health1.wav`, and 100-HP Megahealth (`flags=2`) plays `items/r_item2.wav` (Quake 2
+  similarly separates `s_health.wav` / `n_health.wav` / `l_health.wav` / `m_health.wav`). Mixing
+  `H15` and `H25` across different wings or tiers gives opponents sharper positional reads inside
+  the `1,000u` hearing radius — hearing `r_item1.wav` vs. `health1.wav` pinpoints *which* health
+  pocket was just taken instead of flattening every heal to the same tone.
 * Spacing major resources comfortably inside versus near or beyond `1,000u` shapes who can hear
   whom without leaving post: in the five duel classics
   ([`gallery/items/README.md`](gallery/items/README.md)), `dapak12` puts `RA↔MH` beyond the clip
@@ -634,15 +642,34 @@ weapons plus RA or Megahealth (even on `RL + LG + YA`, only tiny slivers exist: 
 `ztndm3` and `4 / 256` on `naked4`). (On maps like `cmt4`, `schloss`, `bravado`, and `e1m2`, one
 or more endpoints are unresolved in the walk+jump+lift model and stay reported as unknown rather than 0.)
 
-**Minor-item spatial craft: corners, dead ends, and transit lanes.** In our group's TDM demos,
+**Minor-item spatial craft: corners, dead ends, health mix, and transit lanes.** In our group's TDM demos,
 spawn and mid-tier weapons (SG, SSG, SNG) account for ~36% of kills and combat distance shrinks
 ~80–100 units compared to CA (195–216u vs 291u) as teams fight over item pockets and recovery
 routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than uniform scatter:
+* **Mix 15-HP (`H15`) and 25-HP (`H25`) packs — don't default to 25-HP everywhere.** Because
+  bare `item('item_health', x, y, z)` defaults to `flags=0` (`25 HP`), it is easy to stamp out
+  25-HP packs everywhere, which collapses every health pickup to one sound and bloats total HP
+  (`2×H25` forces 50 HP per alcove). Pass `flags=1` (`item('item_health', x, y, z, flags=1)`) for
+  15-HP rotten packs (`items/r_item1.wav`) alongside 25-HP medkits (`flags=0`, `items/health1.wav`)
+  and Megahealth (`flags=2`, `items/r_item2.wav`):
+  - **Classic prevalence:** **5 of 6 duel classics** (`ztndm3` `9/4`, `dapak12` `7/2`, `dm4` `5/4`,
+    `naked4` `4/6`, `naked3` `3/7`; only `aerowalk` is `0/8`) use `H15` — **28 `H15` vs. 31 `H25`
+    (47.5% `H15`)** — and **10 of 12 TDM/FFA classics** (38% `H15`), plus all 6 id1 `dm1`–`dm6`
+    maps (44% `H15`), mix both, while classic CTF maps lean mostly `H25` (2/10 use `H15`).
+  - **Granular HP budgets + distinct audio:** pairing `2×H15` (30 HP), `H15 + H25` (40 HP), or
+    `3×H15` (45 HP) hallway runs lets a map stock 7–10 rewarding pockets while keeping total
+    ordinary HP tight (`155–235` HP in duel; `105–290` HP in mid-sized TDM/FFA), and separating
+    `H15` and `H25` by wing gives duelists distinct audio reads (`itemprofile.py` prints the exact
+    `NxH15 + MxH25` split next to `regular health`).
+  - **Quake 2 (`GAME=q2`):** health variants are distinct classnames rather than spawnflags —
+    mix `item_health` (10 HP, ~64% of non-mega packs across `q2dm1`–`q2dm8`), `item_health_small`
+    (2 HP stimpack, ~22%), and `item_health_large` (25 HP, ~14%) instead of defaulting to
+    `item_health_large` everywhere.
 * **Give dead ends and quiet corners a real commitment reward.** Tucking a paired health/ammo
-  cache (`2×H25`, `H25 + rockets/cells`, or `GA`) into a side alcove turns an otherwise dead
-  corner into a meaningful risk-reward dip (and both `check.py` and `vprofile.py --check` already
-  exempt item-holding alcoves from `BLIND POCKET` warnings). Do not answer every quiet corner with
-  another premium item or bundle every useful resource in one safe spot.
+  cache (`2×H15`, `H15 + H25`, `H15`/`H25 + rockets/cells`, `2×H25`, or `GA`) into a side alcove
+  turns an otherwise dead corner into a meaningful risk-reward dip (and both `check.py` and
+  `vprofile.py --check` already exempt item-holding alcoves from `BLIND POCKET` warnings). Do not
+  answer every quiet corner with another premium item or bundle every useful resource in one safe spot.
 * **Pace bare transit stretches without cluttering fight arenas.** Across the five duel classics
   (single-linkage 3D clustering at `≤ 128u` on pickup centers), **103 of 123 (~84%)** minor
   pickups live in **7–10 multi-item pockets per map** (2–5 items each, like `aerowalk`'s
@@ -684,8 +711,10 @@ Place*) as a negative control makes the failure modes concrete.
 
 * **Inventory & major-item timing baseline (`itemprofile.py --rj`):** stick close to the five-classic
   duel spec — **1 RA, 1–2 YA, 1–2 GA** (3–4 armors total), **1 MH**, **2 RLs, 1 LG**, mid-tier
-  combat guns (`GL`, `SSG`, `SNG`), and `~155–235` ordinary HP grouped into `7–10` compact minor
-  pockets (`gallery/items/README.md`). Target `0 / 256` common-eye samples on every `RL + LG + RA/MH`
+  combat guns (`GL`, `SSG`, `SNG`), and `~155–235` ordinary HP mixing `H15` (`flags=1`,
+  `items/r_item1.wav`) and `H25` (`flags=0`, `items/health1.wav`) across `7–10` compact minor
+  pockets (`gallery/items/README.md`; 5 of 6 duel classics use `H15`, ~48% of duel packs, for
+  distinct audio cues and tight HP budgets). Target `0 / 256` common-eye samples on every `RL + LG + RA/MH`
   trio, `~6.3–9.5 s` `RA ↔ YA` and `~8.6–12.0 s` 3-item `RA ↔ YA ↔ MH` cycles with `--rj`, and use
   **drop-versus-climb asymmetry** (fast drops from RA, slower or RJ-taxed climbs back up) so control
   is rewarding when uncontested yet always contestable on the return climb.
@@ -1071,7 +1100,7 @@ clearance, and secret-alcove blind-pocket exemptions.
     | Scrag (`monster_wizard`) | 80 | 1 | flying (`fly`) | `item_spikes` (small / big) | 25 / 50 | |
     | Spawn (`monster_tarbaby`) | 80 | 1 | explodes on death | `item_rockets` (small / big) | 5 / 10 | |
     | Ogre (`monster_ogre`) | 200 | 2 | drops 2 rockets | `item_cells` (small / big) | 6 / 12 | |
-    | Hell Knight (`monster_hell_knight`) | 250 | 1 | fan of fireballs | `item_health` (rot / norm / MH) | 15 / 25 / 100 | |
+    | Hell Knight (`monster_hell_knight`) | 250 | 1 | fan of fireballs | `item_health` (`flags=1` rot / `0` norm / `2` MH) | 15 / 25 / 100 | |
     | Fiend (`monster_demon1`) | 300 | 2 | wide leap | `item_armor1` / `2` / `Inv` | 100 / 150 / 200 | 30% / 60% / 80% |
     | Vore (`monster_shalrath`) | 400 | 2 | homing pod | | | |
     | Shambler (`monster_shambler`) | 600 | 2 | **50% explosive resist** | | | |

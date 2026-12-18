@@ -43,6 +43,15 @@ Q2_SHORT = {
 def item(cls, x, y, z, flags=0, sym=True, target=None, targetname=None, killtarget=None,
          delay=None, message=None, not_easy=False, not_normal=False, not_hard=False,
          not_dm=False, skills=None):
+    """Place an item centred at (x, y) on floor z.
+
+    Q1 `item_health` variants use `flags`: 0 = 25 HP medkit (`items/health1.wav`),
+    1 = 15 HP rotten health (`items/r_item1.wav`), 2 = 100 HP Megahealth
+    (`items/r_item2.wav`). Q1 ammo boxes use `flags=1` for big crates.
+    Q2 ignores spawnflags on ordinary items and uses distinct health classnames
+    (`item_health_small` 2 HP, `item_health` 10 HP, `item_health_large` 25 HP,
+    `item_health_mega` 100 HP).
+    """
     import os
     game_mode = (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower()
     total_flags = _skill_spawnflags(flags, not_easy=not_easy, not_normal=not_normal,
@@ -66,11 +75,15 @@ def item(cls, x, y, z, flags=0, sym=True, target=None, targetname=None, killtarg
             raise ValueError(
                 f'item_sigil requires exactly one episode spawnflag (1=E1, 2=E2, 4=E3, 8=E4), got flags={flags!r}'
             )
+        if cls == 'item_health' and (total_flags & 3) == 3:
+            raise ValueError(
+                f'item_health cannot set both flags=1 (15 HP rotten) and flags=2 (100 HP Mega), got flags={flags!r}'
+            )
         lab = SHORT[cls]
-        if cls == 'item_health' and total_flags & 2:
-            lab = 'MH'
-        elif cls == 'item_health' and total_flags & 1:
+        if cls == 'item_health' and total_flags & 1:
             lab = 'h15'
+        elif cls == 'item_health' and total_flags & 2:
+            lab = 'MH'
     idx = len(items)
     items.append((cls, x, y, z, total_flags, lab))
     if meta:
