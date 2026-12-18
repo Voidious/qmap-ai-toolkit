@@ -421,7 +421,8 @@ gameplay geometry. Use `ambient(kind, x, y, z, sym=True, ...)` in `_layout.py`:
   Symmetric copies deduplicate automatically on the center/axis. Keep origins in open air (`16u+`
   off floors, ceilings, and walls) and call `ambient()` after carving: in Quake 2, an in-solid
   `target_speaker` gets no BSP cluster and is culled silent by the server (`ambient()` prints a
-  call-time stderr note in Q2 mode when an origin touches solid).
+  call-time stderr note in Q2 mode when an origin touches grid solid; sloped/vaulted ceilings
+  aren't checked).
 * **SP, CTF, and TDM — sparse room identity:** tie each emitter to a visible architectural source
   — `drip` in a cistern or flooded undercroft, `drone` / `comp_hum` / `fan` in a machinery bay or
   base generator room, `wind` in an exposed courtyard or shaft, `swamp1`/`swamp2`/`thunder` in
