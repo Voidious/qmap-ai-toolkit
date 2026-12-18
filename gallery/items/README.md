@@ -32,11 +32,11 @@ armor/MH, and which approach/control position? Four of the five duel classics
 `H15`) also mix `H15` (`spawnflags & 1`, `items/r_item1.wav`) with `H25`
 (`items/health1.wav`) — using `2×H15` (30 HP), `H15+H25` (40 HP), and `3×H15`
 (45 HP) pockets to keep ordinary HP tight while giving different wings distinct
-audio cues. The same four duel classics (five of six including `dm4` at `5/15`,
-giving `32` big out of `88` crates = 36.4% big; `27/73` = 37.0% across the five
-above) also mix big ammo crates (`spawnflags & 1`: 10 rockets, 12 cells, 50
-nails, 40 shells) with small boxes (5 / 6 / 25 / 20) — concentrating supply
-into a single contestable crate where a compact alcove or hotspot calls for it.
+audio cues. Four of the five (all but `aerowalk`) also mix big ammo crates
+(`spawnflags & 1`: 10 rockets, 12 cells, 50 nails, 40 shells) with small boxes
+(5 / 6 / 25 / 20) — `27/73` crates big (37.0%), or `32/88` (36.4%) with `dm4`
+(`5/15`) — concentrating supply into a single contestable crate where a compact
+alcove or hotspot calls for it.
 
 ## Relative placement, not a minimum separation rule
 
