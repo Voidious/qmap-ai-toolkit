@@ -440,12 +440,15 @@ door((-64,0,64,16),0,128,button={'rect':(128,64,136,96),'z0':32,'z1':64,'angle':
                 self.assertTrue(buttons)
                 untargeted_doors = [m for m in doors if 'targetname' not in m['keys']]
                 targeted_doors = [m for m in doors if 'targetname' in m['keys']]
-                self.assertTrue(untargeted_doors)
-                self.assertTrue(targeted_doors)
+                expected_targeted = 1 if symmetry == 'none' else 2
+                self.assertEqual(len(untargeted_doors), 1)
+                self.assertEqual(len(targeted_doors), expected_targeted)
+                self.assertEqual(len(buttons), 2 * expected_targeted)
                 self.assertTrue(all(m['keys']['spawnflags'] == 0 for m in untargeted_doors))
                 self.assertTrue(all(m['keys']['spawnflags'] == 4 for m in targeted_doors))
-                self.assertEqual({m['keys']['targetname'] for m in targeted_doors},
-                                 {b['keys']['target'] for b in buttons})
+                door_targets = [m['keys']['targetname'] for m in targeted_doors]
+                self.assertEqual(len(set(door_targets)), expected_targeted)
+                self.assertEqual(set(door_targets), {b['keys']['target'] for b in buttons})
                 self.assertTrue(any(not b['keys'].get('health') for b in buttons))
                 self.assertTrue(any(b['keys'].get('health', 0) > 0 for b in buttons))
                 res = check.check_map(data, quiet=True)

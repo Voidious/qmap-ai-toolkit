@@ -1463,9 +1463,9 @@ balance**.
     front face). It may retract into its mounting wall. For example:
 
     ```python
-    door((-128, 432, 128, 448), 0, 128, speed=250, wait=2, sym=False, button=[
-        {'rect': (160, 376, 192, 384), 'z0': 32, 'z1': 64, 'angle': 90},                 # touch switch
-        {'rect': (-16, 512, 16, 520), 'z0': 160, 'z1': 192, 'angle': 270, 'health': 1},  # shootable switch
+    door((544, -400, 672, -384), 0, 128, speed=250, wait=2, button=[
+        {'rect': (544, -512, 552, -480), 'z0': 32, 'z1': 64, 'angle': 180},               # touch switch
+        {'rect': (592, -320, 624, -312), 'z0': 160, 'z1': 192, 'angle': 270, 'health': 1},  # shootable switch
     ])
     ```
 
