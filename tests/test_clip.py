@@ -379,6 +379,26 @@ spawn(-128, 128, 0, 0, 's2', sym=False)
         chk_clipped = check.check_map(ns_clipped['dump_data'](), quiet=True)
         self.assertEqual(chk_clipped['pockets'], [])
 
+    def test_vertical_openings_resolves_clip_raised_floor_spans(self):
+        # West room (z=0..128) meets east low-ceiling bay (z=0..64) across x=0 with a south bypass
+        # so both sides are reachable. A 16u clip shelf on the west side raises PLAYER_AIR to z=16
+        # (inside visual AIR 0..128), creating a 48u (64 - 16) overhang pinch at x=0.
+        layout = """
+carve((-256, -256, 0, 128), 0, 128, 'west', sym=False)
+carve((0, -256, 256, -128), 0, 128, 'bypass', sym=False)
+carve((0, -128, 256, 128), 0, 64, 'east', sym=False)
+clip((-64, -128, 0, 128), 0, 16, sym=False)
+spawn(-128, 0, 0, 0, 'w', sym=False)
+spawn(128, 0, 0, 180, 'e', sym=False)
+"""
+        ns = _load_template('none', layout_src=layout, items_src='')
+        chk = check.check_map(ns['dump_data'](), quiet=True)
+        self.assertTrue(
+            any(vo['kind'] == 'overhang' and vo['x0'] == 0 and vo['clearance'] == 48
+                for vo in chk['vertical_openings']),
+            chk['vertical_openings'],
+        )
+
     def test_default_template_demo_clips_in_all_sym_modes_q1_and_q2(self):
         for game in ('q1', 'q2'):
             for sym in ('none', 'rotate', 'mirror'):

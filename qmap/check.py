@@ -1794,6 +1794,9 @@ def check_vertical_openings(d, AIR, reach, water_nodes, *, game=None,
         for a, b in AIR[i][j]:
             if a == z:
                 return (a, b)
+        for a, b in AIR[i][j]:
+            if a < z < b:
+                return (z, b)
         return None
 
     # 1. Step-lip-to-ceiling-overhang pinches (0u direct boundary and 16u-inset within 32u hull)
