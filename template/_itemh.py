@@ -48,7 +48,8 @@ def item(cls, x, y, z, flags=0, sym=True, target=None, targetname=None, killtarg
     Q1 `item_health` variants use `flags`: 0 = 25 HP medkit (`items/health1.wav`),
     1 = 15 HP rotten health (`items/r_item1.wav`), 2 = 100 HP Megahealth
     (`items/r_item2.wav`). Q1 ammo boxes use `flags=1` for big crates.
-    Q2 ignores spawnflags on ordinary items and uses distinct health classnames
+    Q2's `SpawnItem()` zeroes spawnflags on ordinary items, so `item()` rejects
+    non-zero `flags` in Q2 mode; use distinct health classnames instead
     (`item_health_small` 2 HP, `item_health` 10 HP, `item_health_large` 25 HP,
     `item_health_mega` 100 HP).
     """
