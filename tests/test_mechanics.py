@@ -1,5 +1,6 @@
 """Self-contained generated-map mechanics, clearance and runtime audit regressions."""
 from contextlib import redirect_stdout
+import importlib.util
 import io
 import math
 from pathlib import Path
@@ -11,6 +12,8 @@ from _helpers import _build_and_dump, _dump_template_data, _load_template, _pars
 import check
 import collide_cmp
 import texcheck
+
+_HAS_NUMBA = importlib.util.find_spec('numba') is not None
 
 
 class TestMechanics(unittest.TestCase):
@@ -432,9 +435,28 @@ door((-64,0,64,16),0,128,button={'rect':(128,64,136,96),'z0':32,'z1':64,'angle':
                 self.assertTrue(data['movers'])
                 self.assertTrue(data['tele_fixtures'])
                 doors = [mover for mover in data['movers'] if mover['classname'] == 'func_door']
+                buttons = [mover for mover in data['movers'] if mover['classname'] == 'func_button']
                 self.assertTrue(doors)
-                self.assertTrue(all(mover['keys']['spawnflags'] == 0 and 'targetname' not in mover['keys'] for mover in doors))
-                self.assertEqual(check.check_map(data, quiet=True)['mechanics'], [])
+                self.assertTrue(buttons)
+                untargeted_doors = [m for m in doors if 'targetname' not in m['keys']]
+                targeted_doors = [m for m in doors if 'targetname' in m['keys']]
+                expected_targeted = 1 if symmetry == 'none' else 2
+                self.assertEqual(len(untargeted_doors), 1)
+                self.assertEqual(len(targeted_doors), expected_targeted)
+                self.assertEqual(len(buttons), 2 * expected_targeted)
+                self.assertTrue(all(m['keys']['spawnflags'] == 0 for m in untargeted_doors))
+                self.assertTrue(all(m['keys']['spawnflags'] == 4 for m in targeted_doors))
+                door_targets = [m['keys']['targetname'] for m in targeted_doors]
+                self.assertEqual(len(set(door_targets)), expected_targeted)
+                self.assertEqual(set(door_targets), {b['keys']['target'] for b in buttons})
+                self.assertTrue(any(not b['keys'].get('health') for b in buttons))
+                self.assertTrue(any(b['keys'].get('health', 0) > 0 for b in buttons))
+                res = check.check_map(data, quiet=True)
+                self.assertEqual(res['mechanics'], [])
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                self.assertEqual(res['pockets'], [])
+                self.assertEqual(res['wiring_warnings'], [])
                 for fixture in data['tele_fixtures']:
                     _rect, _floor, dx, dy, dz, _angle = data['teleports'][fixture['index']]
                     for spawn_x, spawn_y, spawn_z, *_rest in data['spawns'] + data['team_spawns']:
@@ -1726,6 +1748,144 @@ teleporter((128, -32, 192, 32), 128, -96, 0, 0, 0, sym=False)
         data_ok = _dump_template_data(_load_template('none', layout_src=layout_ok, items_src='', bounds='auto'))
         f_ok = check.check_mechanics(data_ok)
         self.assertFalse(any('trigger_teleport' in f for f in f_ok), f_ok)
+
+    def test_door_multi_button_list_independent_sym_targets_and_q2(self):
+        layout = """
+carve((-512, -256, 512, 256), 0, 256, 'room', sym=False)
+door((256, -64, 384, -48), 0, 128, speed=250, wait=2, button=[
+    {'rect': (504, -160, 512, -128), 'z0': 32, 'z1': 64, 'angle': 0},
+    {'rect': (504, 128, 512, 160), 'z0': 144, 'z1': 176, 'angle': 0, 'health': 1},
+])
+"""
+        for symmetry in ('none', 'rotate', 'mirror'):
+            with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as temporary:
+                tpl = _load_template(symmetry, layout_src=layout, items_src='', bounds='auto')
+                source, _, data = _build_and_dump(tpl, temporary)
+                self.assertEqual(check.check_mechanics(data), [])
+                self.assertEqual(data['wiring_warnings'], [])
+                ents = [e for e in collide_cmp.entities(source.read_text(), with_keys=True)
+                        if e[1] in ('func_door', 'func_button')]
+                doors = [k for _, c, k in ents if c == 'func_door']
+                btns = [k for _, c, k in ents if c == 'func_button']
+                n_doors = 1 if symmetry == 'none' else 2
+                self.assertEqual(len(doors), n_doors)
+                self.assertEqual(len(btns), 2 * n_doors)
+                door_targets = [d['targetname'] for d in doors]
+                self.assertEqual(len(set(door_targets)), n_doors)
+                for tn in door_targets:
+                    paired = [b for b in btns if b['target'] == tn]
+                    self.assertEqual(len(paired), 2)
+                    self.assertEqual(sum(1 for b in paired if int(b.get('health', 0)) > 0), 1)
+
+        # Q2 mode omits Q1 DOOR_DONT_LINK (4) on multi-button doors
+        tpl_q2 = _load_template('rotate', layout_src="GAME = 'q2'\n" + layout, items_src='', bounds='auto')
+        data_q2 = _dump_template_data(tpl_q2)
+        q2_doors = [m for m in data_q2['movers'] if m['classname'] == 'func_door']
+        self.assertEqual(len(q2_doors), 2)
+        self.assertTrue(all('spawnflags' not in m['keys'] for m in q2_doors), q2_doors)
+
+        # Empty button list is rejected cleanly without mutating MOVERS
+        tpl_bad = _load_template('none', layout_src="carve((-256,-256,256,256),0,256,'room',sym=False)\n", items_src='', bounds='auto')
+        with self.assertRaises(AssertionError):
+            tpl_bad['door']((0, 0, 128, 16), 0, 128, button=[], sym=False)
+        self.assertEqual(tpl_bad['MOVERS'], [])
+
+    def test_mp_touch_button_alcove_blind_pocket_exemption_and_controls(self):
+        # Main hall (-256..256, -256..256) with a 64u-wide, 192u-deep east switch alcove (256..448, -32..32)
+        # and a separate empty blind pocket just beyond the east backing wall (464..656, -32..32) entered
+        # from a south bypass corridor so the backing wall is only 16u thick (448..464).
+        base = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+carve((256, -32, 448, 32), 0, 128, 'alcove', sym=False)
+door((256, -32, 272, 32), 0, 128, speed=250, wait=2, targetname='gate', sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(0, 128, 0, 270, 's2', sym=False)
+"""
+        # 1. Control: empty dead-end alcove is flagged as a blind pocket (and MP door stays passable)
+        d_empty = _dump_template_data(_load_template('none', layout_src=base, items_src='', bounds='auto'))
+        res_empty = check.check_map(d_empty, quiet=True)
+        self.assertEqual(res_empty['problems'], [])
+        self.assertEqual(len(res_empty['pockets']), 1, res_empty['pockets'])
+
+        # 2. Touch func_button mounted inside alcove clears blind pocket with zero SP false positives
+        with_touch = base + "button((440, -16, 448, 16), 32, 64, 0, 'gate', sym=False)\n"
+        d_touch = _dump_template_data(_load_template('none', layout_src=with_touch, items_src='', bounds='auto'))
+        res_touch = check.check_map(d_touch, quiet=True)
+        self.assertEqual(res_touch['problems'], [])
+        self.assertEqual(res_touch['mechanics'], [])
+        self.assertEqual(res_touch['wiring_warnings'], [])
+        self.assertEqual(res_touch['pockets'], [], res_touch['pockets'])
+
+        # 3. Shootable func_button (health=1) does NOT exempt an empty dead-end alcove
+        with_shoot = base + "button((440, -16, 448, 16), 32, 64, 0, 'gate', health=1, sym=False)\n"
+        d_shoot = _dump_template_data(_load_template('none', layout_src=with_shoot, items_src='', bounds='auto'))
+        res_shoot = check.check_map(d_shoot, quiet=True)
+        self.assertEqual(len(res_shoot['pockets']), 1, res_shoot['pockets'])
+
+        # 4. Touch button mounted on the BACK side of a 16u wall (facing into main hall, not alcove)
+        # must NOT leak through the 16u wall to exempt an empty blind pocket behind it.
+        back_leak = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+carve((272, -32, 464, 32), 0, 128, 'pocket', sym=False)
+carve((272, -256, 336, -32), 0, 128, 'link', sym=False)
+carve((256, -256, 272, -192), 0, 128, 'entry', sym=False)
+door((256, -256, 272, -192), 0, 128, speed=250, wait=2, targetname='gate', sym=False)
+button((248, -16, 256, 16), 32, 64, 0, 'gate', sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(0, 128, 0, 270, 's2', sym=False)
+"""
+        d_back = _dump_template_data(_load_template('none', layout_src=back_leak, items_src='', bounds='auto'))
+        res_back = check.check_map(d_back, quiet=True)
+        self.assertEqual(len(res_back['pockets']), 1, res_back['pockets'])
+
+    @unittest.skipUnless(_HAS_NUMBA, 'numba not installed')
+    def test_vprofile_bsp_pockets_exempts_touch_button_front_only(self):
+        import numpy as np
+        import vprofile
+
+        # Main hall: i in 0..3 (x=0..64), j in 0..7 (y=0..128)
+        # Dead-end alcove: i in 4..11 (x=64..192), j in 2..3 (y=32..64) -> 32u wide, 128u deep
+        nodes = []
+        idx_map = {}
+        for i in range(4):
+            for j in range(8):
+                idx_map[(i, j)] = len(nodes)
+                nodes.append((i, j, 0.0))
+        for i in range(4, 12):
+            for j in (2, 3):
+                idx_map[(i, j)] = len(nodes)
+                nodes.append((i, j, 0.0))
+        R = np.ones(len(nodes), dtype=bool)
+        adj = {u: [] for u in range(len(nodes))}
+        for (i, j), u in idx_map.items():
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                v = idx_map.get((i + di, j + dj))
+                if v is not None:
+                    adj[u].append((v, 16.0, 'walk'))
+
+        class DummyBSP:
+            models = [None, {'h': [0]}]
+            model_bounds = [
+                (np.array([0.0, 0.0, 0.0]), np.array([192.0, 128.0, 128.0])),
+                (np.array([184.0, 32.0, 32.0]), np.array([192.0, 64.0, 64.0])),
+            ]
+            def __init__(self, ents):
+                self.ents = ents
+
+        # Control: no button -> 1 blind pocket
+        self.assertEqual(len(vprofile._bsp_pockets(DummyBSP([]), nodes, R, adj, 0.0, 0.0)), 1)
+
+        # Touch button at east wall (x=184..192, angle=0 pushes +x -> front faces -x into alcove) -> clears pocket
+        ent_touch = {'classname': 'func_button', 'model': '*1', 'angle': '0', 'target': 'gate'}
+        self.assertEqual(vprofile._bsp_pockets(DummyBSP([ent_touch]), nodes, R, adj, 0.0, 0.0), [])
+
+        # Shootable button (health=1) -> does NOT clear blind pocket
+        ent_shoot = {'classname': 'func_button', 'model': '*1', 'angle': '0', 'health': '1', 'target': 'gate'}
+        self.assertEqual(len(vprofile._bsp_pockets(DummyBSP([ent_shoot]), nodes, R, adj, 0.0, 0.0)), 1)
+
+        # Button facing AWAY from alcove (angle=180 pushes -x, front faces +x outside alcove) -> does NOT clear
+        ent_away = {'classname': 'func_button', 'model': '*1', 'angle': '180', 'target': 'gate'}
+        self.assertEqual(len(vprofile._bsp_pockets(DummyBSP([ent_away]), nodes, R, adj, 0.0, 0.0)), 1)
 
 
 if __name__ == '__main__':

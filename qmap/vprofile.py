@@ -2766,6 +2766,32 @@ def _bsp_pockets(B, nodes, R, adj_dir, x0, y0, max_opening=512, extra_poi_nodes=
                     nf_ = nodes[n][2]
                     if bx0 - 16 <= nx_ <= bx1 + 16 and by0 - 16 <= ny_ <= by1 + 16 and bz0 - 56 < nf_ < bz1:
                         pois.add(n)
+        elif cl == 'func_button':
+            if float(e.get('health', 0) or 0) > 0:
+                continue
+            mi = model_index(e)
+            if mi is not None and 0 < mi < len(B.models):
+                orig = origin(e)
+                bmn, bmx = B.model_bounds[mi]
+                bx0, by0, bz0 = float(bmn[0] + orig[0]), float(bmn[1] + orig[1]), float(bmn[2] + orig[2])
+                bx1, by1, bz1 = float(bmx[0] + orig[0]), float(bmx[1] + orig[1]), float(bmx[2] + orig[2])
+                ang = int(round(float(e.get('angle', 0) or 0))) % 360
+                if ang == 0:
+                    fx0, fy0, fx1, fy1 = bx0 - 32.0, by0 - 8.0, bx0, by1 + 8.0
+                elif ang == 180:
+                    fx0, fy0, fx1, fy1 = bx1, by0 - 8.0, bx1 + 32.0, by1 + 8.0
+                elif ang == 90:
+                    fx0, fy0, fx1, fy1 = bx0 - 8.0, by0 - 32.0, bx1 + 8.0, by0
+                elif ang == 270:
+                    fx0, fy0, fx1, fy1 = bx0 - 8.0, by1, bx1 + 8.0, by1 + 32.0
+                else:
+                    fx0, fy0, fx1, fy1 = bx0 - 24.0, by0 - 24.0, bx1 + 24.0, by1 + 24.0
+                standing_h = float(game.standing_height)
+                for n in reach_set:
+                    nx_, ny_ = x0 + nodes[n][0] * C + 8, y0 + nodes[n][1] * C + 8
+                    nf_ = nodes[n][2]
+                    if fx0 <= nx_ <= fx1 and fy0 <= ny_ <= fy1 and bz0 - standing_h <= nf_ <= bz1:
+                        pois.add(n)
 
     def build_strips(axis):
         by_pos = defaultdict(list)
