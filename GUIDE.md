@@ -35,7 +35,7 @@ template/               START HERE for a new map
                         (incl. func_door_secret, func_episodegate, func_bossgate), SP/episode entities & wiring
                         warnings, KTX race_route_start/marker chains, off-grid inlays, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat; --game q2 for PNG + .wal_json)
-  build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--mode race|sp; --ref "$VPROFILE_REF")
+  build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp)
   q2smoke/              standalone zero-asset one-room Quake 2 smoke harness (maps/smoke.map, PNG + .wal_json, gen_textures.py)
   plan.py, views.py     top-down plan image (with race route, SP & Q2 liquid/item overlays/legend); preview renders with brightness/contrast/shadow readouts (ezQuake & --preset q2pro)
 qmap/                   shared tools - reuse or extend as needed
