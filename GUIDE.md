@@ -433,10 +433,11 @@ lifts, and shootable switches are a core multiplayer craft element across classi
   - Stock `door()` defaults (`speed=100, wait=3`) are SP-paced. For Q1/QW DM and duel flow, raise
     `speed` to **`200–400`** and keep `wait` tight (**`2–4 s`** for shutters and lifts; **`5–8 s`**
     for retractable bridges or traps like `cmt3` and `dm2`).
-  - Pass a dict or list of dicts to `door(..., button=...)` (e.g., a touch switch on one side and a
-    shootable switch above the opposite lintel, as in `template/_layout.py`) so symmetric maps
-    (`SYM='rotate'`/`'mirror'`) give each half independent door/button targets; standalone
-    `button(..., sym=True)` shares one `target` across both halves.
+  - Use `door(..., button=...)` so symmetric maps (`SYM='rotate'`/`'mirror'`) give each half
+    independent door/button targets (standalone `button(..., sym=True)` shares one `target` across
+    both halves); pass a single button dict for one switch, or a list of dicts when a door needs
+    multiple switches (e.g., a touch switch on one side and a shootable switch above the opposite
+    lintel, as in `template/_layout.py`).
   - In Quake 2 (`GAME=q2`), `g_func.c` doubles `func_door` speed in deathmatch (default `100` →
     `200`), and `door()` automatically omits Q1's `DOOR_DONT_LINK` (`4`, which is `DOOR_CRUSHER` in
     Q2).
