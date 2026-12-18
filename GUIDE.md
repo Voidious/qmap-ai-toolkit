@@ -360,22 +360,6 @@ exits away from spawn bodies and give arrivals room to accelerate. Do not silenc
 or stack competing noises until the useful cue becomes unreadable. Stock platform dwell is
 three seconds; changing a key named `wait` does not change that stock QW behavior.
 
-**One-way vs. two-way teleporters.** Don't default to one-way portals everywhere — mix one-way and
-two-way teleporters deliberately to match each link's role:
-* **Two-way teleporters** (paired portals where each exits directly in front of the other, facing
-  out into the room via `tele_pair()`) create fast, readable bidirectional shortcuts between
-  stacked tiers or distant wings without locking players into a one-way commitment. They also drive
-  classic pursuit, baiting, and re-entry mindgames (a player chased through a two-way gate can be
-  followed immediately or counter-ambushed on the return). Across our classic reference maps,
-  two-way teleporters are a core pattern — **5 of 6 duel classics** (`aerowalk`, `dapak12`,
-  `naked3`, `naked4`, `dm4`, accounting for **14 of 24** duel teleporter triggers; `naked3` and
-  `naked4` are 100% two-way) plus `spinev2` (2/2 pairs), `dm6` (1 pair), and `ctf2m1` (5 pairs)
-  rely on them.
-* **One-way teleporters** (`tele_recess()` / `tele_gate()`) excel for asymmetric commitments:
-  pulling a player out of a low pit or hazard basin onto an upper ledge, dropping an attacker onto
-  a contested overlook with no free retreat, or preserving drop-versus-climb asymmetry (`ztndm3`,
-  `dm2`, `dm3`, `skull`).
-
 **Pickup sound cues work the same way.** In stock QuakeWorld, item pickups (`ATTN_NORM` — armor
 clanks, health/MH pulses, weapon and ammo clicks) are broadcast to clients in the server's
 **Potentially Hearable Set (PHS)** — so sounds carry through walls within the PHS — and attenuate
@@ -392,6 +376,22 @@ Item-to-item 3D distance is still a useful design proxy for acoustic tradeoffs:
   near the clip (`1,077u`) while `MH` sits well inside range of both (`721u` / `416u`), and
   `ztndm3` keeps all three inside `1,000u` (`453–841u`). Across all five maps, every minor pickup
   sits within `1,000u` of at least one major resource (farthest is `869u` on `aerowalk`).
+
+**One-way vs. two-way teleporters.** Don't default to one-way portals everywhere — mix one-way and
+two-way teleporters deliberately to match each link's role:
+* **Two-way teleporters** (paired portals where each exits directly in front of the other, facing
+  out into the room via `tele_pair()`) create fast, readable bidirectional shortcuts between
+  stacked tiers or distant wings without locking players into a one-way commitment. They also drive
+  classic pursuit, baiting, and re-entry mindgames (a player chased through a two-way gate can be
+  followed immediately or counter-ambushed on the return). Across our classic reference maps,
+  two-way teleporters are a core pattern — **5 of 6 duel classics** (`aerowalk`, `dapak12`,
+  `naked3`, `naked4`, `dm4`, accounting for **14 of 24** duel teleporter triggers; `naked3` and
+  `naked4` are 100% two-way) plus `spinev2` (2/2 pairs), `dm6` (1 pair), and `ctf2m1` (5 pairs)
+  rely on them.
+* **One-way teleporters** (`tele_recess()` / `tele_gate()`) excel for asymmetric commitments:
+  pulling a player out of a low pit or hazard basin onto an upper ledge, dropping an attacker onto
+  a contested overlook with no free retreat, or preserving drop-versus-climb asymmetry (`ztndm3`,
+  `dm2`, `dm3`, `skull`).
 
 ### Water and lava (rare and purposeful)
 
