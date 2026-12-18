@@ -11,7 +11,9 @@ from its collision geometry alone, so any map can be measured the same way - our
 uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics; --ref auto
 picks duel for travel_median <= 1160 or large for > 1160);
 --check reports cut-off spawns, one-way traps, narrow passages (where the player fits with less than
---min-passage effective width, default 64 = 32 spare on axial walls), blind pockets (floor with one way
+--min-passage effective width, default 64 = 32 spare on axial walls), deceptive sub-hull vertical
+openings (wide >= 48u gaps in the 38..56u band open in hull 0 but blocked in Q1 hull 1, exempting
+freestanding >= ~1:4 ramp tapers), blind pockets (floor with one way
 in/out, no item/spawn, and depth > opening width), solid-trapped/wall-clipping items (hull-1
 droptofloor/solid + hull-0 box footprint & floor support), push-pad landing misses (comparing each
 simulated trigger_push landing against the destination in the companion JSON `pushes`, flagging misses
