@@ -920,6 +920,7 @@ items = []         # (classname, x, y, floor_z, spawnflags, label); also populat
 ITEM_META = {}     # items list index -> optional wiring dict (do not reorder/filter `items` in place without remapping indices)
 MONSTERS = []      # list of dicts: classname, x, y, z, angle, hull, spawnflags, keys
 TRIGGERS = []      # list of dicts: classname, keys, plus rect/z0/z1 (brush) or origin (point)
+AMBIENTS = []      # list of dicts: classname, origin=[x, y, z], keys (Q1 ambient_* / Q2 target_speaker)
 
 # Vanilla Quake 1 (id1) monster catalog: classname -> (hull, mins, maxs, move_type)
 MONSTER_DEFS = {
@@ -1043,6 +1044,261 @@ liquids = []       # (rect, z0, z1, texture): lava etc., written as world brushe
 teleports = []     # (pad rect, pad top z, dest x, dest y, dest floor z, dest angle)
 TELE_META = {}     # teleports index -> optional dict(height=..., race_flags=..., kind=...)
 RACE_ROUTES = []   # list of KTX/standalone race route dicts added by race_route()
+
+
+# Stock Quake 1 / QuakeWorld positional ambient entities (id1/QW misc.qc; ATTN_STATIC).
+Q1_AMBIENT_CLASSES = {
+    'drip': 'ambient_drip',               # ambience/drip1.wav (vol 0.5)
+    'drone': 'ambient_drone',             # ambience/drone6.wav (vol 0.5)
+    'comp_hum': 'ambient_comp_hum',       # ambience/comp1.wav (vol 1.0)
+    'flouro_buzz': 'ambient_flouro_buzz', # ambience/buzz1.wav (vol 1.0; id spelling)
+    'fluoro_buzz': 'ambient_flouro_buzz', # spelling alias -> ambient_flouro_buzz
+    'light_buzz': 'ambient_light_buzz',   # ambience/fl_hum1.wav (vol 0.5)
+    'suck_wind': 'ambient_suck_wind',     # ambience/suck1.wav (vol 1.0)
+    'wind': 'ambient_suck_wind',          # short alias -> ambient_suck_wind
+    'swamp1': 'ambient_swamp1',           # ambience/swamp1.wav (vol 0.5)
+    'swamp2': 'ambient_swamp2',           # ambience/swamp2.wav (vol 0.5)
+    'thunder': 'ambient_thunder',         # ambience/thunder1.wav (vol 0.5)
+}
+_Q1_AMBIENT_CANONICAL = frozenset(Q1_AMBIENT_CLASSES.values())
+
+# Stock Quake 2 baseq2/sound/world/*.wav presets for target_speaker (g_target.c).
+# Direct relative sound paths (e.g. 'world/amb10.wav' or 'world/curnt1') are also accepted in Q2.
+Q2_AMBIENT_SOUNDS = {
+    'drip': 'world/drip_amb.wav',
+    'drone': 'world/amb18.wav',
+    'comp_hum': 'world/comp_hum1.wav',
+    'flouro_buzz': 'world/amb2.wav',
+    'fluoro_buzz': 'world/amb2.wav',
+    'light_buzz': 'world/amb7.wav',
+    'suck_wind': 'world/wind2.wav',
+    'wind': 'world/wind2.wav',
+    'water': 'world/water1.wav',
+    'stream': 'world/curnt2.wav',
+    'fan': 'world/fan1.wav',
+    'lava': 'world/lava1.wav',
+    'machinery': 'world/amb9.wav',
+}
+_Q2_SPEAKER_FLAG_MASK = 1 | 2 | 4 | 8 | 256 | 512 | 1024 | 2048 | 4096  # looped-on/off, reliable, rerelease no-stereo, skill/DM/coop flags
+
+
+def _resolve_q2_ambient_noise(kind):
+    low = kind.lower()
+    if low in Q2_AMBIENT_SOUNDS:
+        return Q2_AMBIENT_SOUNDS[low]
+    if low.startswith('ambient_'):
+        raise ValueError(
+            f"Q1 classname {kind!r} is not valid in Quake 2 (GAME=q2); use a short preset "
+            f"{sorted(Q2_AMBIENT_SOUNDS)} or a relative sound/ path like 'world/amb18.wav'"
+        )
+    if low in ('swamp1', 'swamp2', 'thunder'):
+        raise ValueError(
+            f"Q1 ambient preset {kind!r} has no stock Quake 2 baseq2/sound/world/ counterpart; "
+            f"use a Q2 preset {sorted(Q2_AMBIENT_SOUNDS)} or an explicit path like 'world/amb18.wav'"
+        )
+    if '/' in kind or low.endswith('.wav'):
+        parts = kind.split('/')
+        if '\\' in kind or any(not seg or seg in ('.', '..') for seg in parts):
+            raise ValueError(
+                f"Q2 target_speaker noise must be a clean relative path under sound/ "
+                f"(e.g. 'world/amb18.wav'), got {kind!r}"
+            )
+        if low.startswith('sound/'):
+            raise ValueError(
+                f"Q2 target_speaker noise is already relative to sound/ — omit the 'sound/' prefix "
+                f"(e.g. 'world/amb18.wav'), got {kind!r}"
+            )
+        base = parts[-1]
+        if base.lower() == '.wav':
+            raise ValueError(f'Q2 target_speaker noise has empty filename: {kind!r}')
+        if '.' in base and not kind.endswith('.wav'):
+            raise ValueError(
+                f'Q2 target_speaker noise must use a lowercase .wav suffix '
+                f'(SP_target_speaker checks case-sensitive ".wav" and appends .wav otherwise), got {kind!r}'
+            )
+        return kind if kind.endswith('.wav') else f'{kind}.wav'
+    raise ValueError(
+        f"unknown Quake 2 ambient kind {kind!r}; expected one of {sorted(Q2_AMBIENT_SOUNDS)} "
+        f"or a relative .wav path like 'world/amb18.wav'"
+    )
+
+
+def _point_in_open_air(x, y, z):
+    """Return True iff (x, y, z) lies strictly inside open air in every grid column it touches."""
+    fx = (x - XMIN) / C
+    fy = (y - YMIN) / C
+    rfx, rfy = round(fx), round(fy)
+    xs = (rfx - 1, rfx) if abs(fx - rfx) < 1e-9 else (math.floor(fx),)
+    ys = (rfy - 1, rfy) if abs(fy - rfy) < 1e-9 else (math.floor(fy),)
+    for i in xs:
+        if not (0 <= i < NX):
+            return False
+        for j in ys:
+            if not (0 <= j < NY):
+                return False
+            if not any(z_lo < z < z_hi for z_lo, z_hi in _col_air(cols[i][j])):
+                return False
+    return True
+
+
+def ambient(kind, x, y, z, sym=True, *,
+            volume=None, attenuation=None, looped=None, reliable=False,
+            spawnflags=None, targetname=None):
+    """Place a positional ambient sound entity at (x, y, z) with map symmetry.
+
+    - Quake 1 (`GAME=q1`, default): maps short aliases (`'drip'`, `'drone'`, `'comp_hum'`,
+      `'flouro_buzz'`, `'light_buzz'`, `'suck_wind'`/`'wind'`, `'swamp1'`, `'swamp2'`,
+      `'thunder'`) or canonical `ambient_*` classnames to vanilla QuakeC `ambient_*` point
+      entities (`misc.qc`, hardcoded `ATTN_STATIC` local loops).
+    - Quake 2 (`GAME=q2`): emits `target_speaker` (`g_target.c`), mapping shared short presets
+      (`'drip'`, `'drone'`, `'comp_hum'`, `'flouro_buzz'`, `'light_buzz'`, `'wind'`, `'water'`,
+      `'fan'`, `'lava'`, `'machinery'`) or any explicit `sound/`-relative `.wav` path (e.g.
+      `'world/amb10.wav'`). Defaults to `spawnflags=1` (`looped-on`; vanilla Q2 / Q2PRO play
+      looped `s.sound` at fixed volume 1.0 / `ATTN_STATIC` — Q2 rerelease honors `attenuation`,
+      though `ambient()` rejects non-`3` on loops). Pass `looped='off'` (`spawnflags=2`) with
+      `targetname=` for toggleable loops, or `looped=False` with `targetname=` (and optional
+      `volume` in `(0, 1]`, `attenuation` in `(-1, 1, 2, 3)`, `reliable=True`) for triggered
+      one-shot speakers.
+
+    Symmetric copies deduplicate automatically when `(x, y)` sits on the symmetry center/axis.
+    In Q2 mode, emits a call-time stderr note if `(x, y, z)` (or its symmetric copy) sits in or on
+    solid geometry in `cols` (in-solid Q2 `target_speaker` entities have no BSP cluster and are
+    culled silent; call `ambient()` after carving and keep origins in open air, `16u+` off
+    floors/walls).
+    """
+    raw_kind = _check_ent_str(kind, 'ambient kind', allow_whitespace=False)
+    nx, ny, nz = _num_val(x), _num_val(y), _num_val(z)
+    if not (XMIN < nx < XMAX and YMIN < ny < YMAX and BOT < nz < TOP):
+        raise ValueError(
+            f'ambient origin ({nx}, {ny}, {nz}) must be strictly inside map bounds '
+            f'({XMIN}..{XMAX}) x ({YMIN}..{YMAX}) x ({BOT}..{TOP})'
+        )
+    if not isinstance(reliable, bool):
+        raise ValueError(f'ambient reliable must be bool, got {reliable!r}')
+
+    if _is_q2_mode():
+        noise = _resolve_q2_ambient_noise(raw_kind)
+        if looped is None:
+            loop_bit = None
+        elif looped is True or (isinstance(looped, str) and looped.lower() == 'on'):
+            loop_bit = 1
+        elif isinstance(looped, str) and looped.lower() == 'off':
+            loop_bit = 2
+        elif looped is False:
+            loop_bit = 0
+        else:
+            raise ValueError(f"ambient looped must be True/'on', 'off', False, or None, got {looped!r}")
+
+        if spawnflags is not None:
+            flags = _int_spawnflags(spawnflags)
+            if flags & ~_Q2_SPEAKER_FLAG_MASK:
+                raise ValueError(
+                    f'unsupported Q2 target_speaker spawnflags {flags!r} '
+                    f'(valid bits: 1=looped-on, 2=looped-off, 4=reliable, 8=rerelease no-stereo, 256/512/1024/2048/4096=skill/DM/coop)'
+                )
+            if (flags & 3) == 3:
+                raise ValueError('Q2 target_speaker cannot set both looped-on (1) and looped-off (2)')
+            if loop_bit is not None and (flags & 3) != loop_bit:
+                raise ValueError(f'ambient spawnflags={flags!r} conflicts with looped={looped!r}')
+            if reliable and not (flags & 4):
+                raise ValueError(f'ambient spawnflags={flags!r} conflicts with reliable=True (requires bit 4)')
+        else:
+            flags = (1 if loop_bit is None else loop_bit) | (4 if reliable else 0)
+
+        if (flags & 4) and (flags & 3):
+            raise ValueError(
+                'Q2 target_speaker reliable flag (4) only applies to non-looped one-shot speakers (looped=False)'
+            )
+
+        tname = _check_ent_str(targetname, 'targetname', allow_whitespace=False) if targetname is not None else None
+        if not (flags & 1) and tname is None:
+            raise ValueError(
+                'non-auto-started Q2 target_speaker (looped=False or looped="off") requires targetname= '
+                'so it can be triggered'
+            )
+
+        keys = {'noise': noise}
+        if flags:
+            keys['spawnflags'] = flags
+
+        if volume is not None:
+            vol = _num_val(volume)
+            if not (0 < vol <= 1.0):
+                raise ValueError(
+                    f'Q2 target_speaker volume must be in (0, 1.0] (0 defaults to 1.0 in g_target.c), got {volume!r}'
+                )
+            if (flags & 3) and abs(float(vol) - 1.0) > 1e-6:
+                raise ValueError(
+                    f'Q2 looped target_speaker ignores non-1.0 volume (fixed volume 1.0 via s.sound '
+                    f'in vanilla Q2, Q2PRO, and rerelease); got volume={volume!r} '
+                    f'(use looped=False for triggered volume control)'
+                )
+            keys['volume'] = vol
+
+        if attenuation is not None:
+            if isinstance(attenuation, bool) or attenuation not in (-1, 1, 2, 3):
+                raise ValueError(
+                    f'Q2 target_speaker attenuation must be -1 (none), 1 (normal), 2 (idle), or 3 (ambient), '
+                    f'got {attenuation!r}'
+                )
+            atten = int(attenuation)
+            if (flags & 3) and atten != 3:
+                raise ValueError(
+                    f'Q2 looped target_speaker ignores non-3 attenuation in vanilla Q2 / Q2PRO '
+                    f'(fixed ATTN_STATIC via s.sound; Q2 rerelease honors loop_attenuation); '
+                    f'got attenuation={attenuation!r} (use looped=False for triggered attenuation control)'
+                )
+            keys['attenuation'] = atten
+
+        if tname is not None:
+            keys['targetname'] = tname
+        cls = 'target_speaker'
+    else:
+        low = raw_kind.lower()
+        if low in _Q1_AMBIENT_CANONICAL:
+            cls = low
+        elif low in Q1_AMBIENT_CLASSES:
+            cls = Q1_AMBIENT_CLASSES[low]
+        else:
+            raise ValueError(
+                f'unknown Quake 1 ambient kind {kind!r}; expected one of {sorted(_Q1_AMBIENT_CANONICAL)} '
+                f'or short aliases {sorted(Q1_AMBIENT_CLASSES)}'
+            )
+        bad_q2 = []
+        if volume is not None:
+            bad_q2.append('volume')
+        if attenuation is not None:
+            bad_q2.append('attenuation')
+        if looped is not None and looped is not True and not (isinstance(looped, str) and looped.lower() == 'on'):
+            bad_q2.append('looped')
+        if reliable:
+            bad_q2.append('reliable')
+        if spawnflags is not None:
+            bad_q2.append('spawnflags')
+        if targetname is not None:
+            bad_q2.append('targetname')
+        if bad_q2:
+            raise ValueError(
+                f"{', '.join(bad_q2)} only apply to Quake 2 target_speaker (GAME=q2); "
+                f'vanilla Quake 1 {cls} entities hardcode ATTN_STATIC loops with no targetname'
+            )
+        keys = {}
+
+    pts = [(nx, ny)]
+    if symmetric(sym):
+        sp = sym_pt(nx, ny)
+        spx, spy = _num_val(sp[0]), _num_val(sp[1])
+        if (spx, spy) != (nx, ny):
+            pts.append((spx, spy))
+    for px, py in pts:
+        if _is_q2_mode() and not _point_in_open_air(px, py, nz):
+            print(
+                f'note: ambient({kind!r}, {px}, {py}, {nz}) sits in/on solid geometry '
+                f'(in Q2, an in-solid target_speaker has no BSP cluster and is culled silent; '
+                f'keep origins in open air, 16u+ off floors/walls, and call ambient() after carving)',
+                file=sys.stderr,
+            )
+        AMBIENTS.append(dict(classname=cls, origin=[px, py, nz], keys=dict(keys)))
 
 
 def liquid(r, z0, z1, tex='*water_bk', sym=True):

@@ -11,7 +11,8 @@
 #   clip(rect_or_pts, z0, z1, axis=None, rev=False, z_base=None)               player-only movement-smoothing clip brush
 #   terrace(platform_rect, h, side, z0=0)  broad wall-to-wall steps down one side of a platform
 #   pyramid(block_rect, h, sides, z0=0)    steps down several sides; corners wrap
-#   lamp(x, y, ceiling, value) / room_lamps(rect, ceiling, step, value)
+#   lamp(x, y, ceiling, value) / room_lamps(rect, ceiling, step, value) / point_light(x, y, z, value, ...)
+#   ambient(kind, x, y, z, sym=True, ...)  positional ambient loop (Q1 ambient_* / Q2 target_speaker)
 #   spawn(x, y, floor, angle, label) / team_spawn(x, y, floor, angle, team)
 #   player_start(x, y, floor, angle) / coop_spawn(x, y, floor, angle)     SP / coop spawns (WORLDTYPE = 0|1|2)
 #   monster(cls, x, y, floor, angle, ambush=False, not_easy=..., skills=...)  Quake 1 monsters
@@ -95,6 +96,7 @@ barrel_vault((-384, 704, 384, 960), 'y', 144, 224, segs=6, sym=False)  # barrel 
 cylinder(192, 832, 40, -96, 224, sides=12, kind='pillar', sym=False)   # 12-sided circular column (continuous UV)
 room_lamps((-384, 704, 384, 1088), 224, step=256, value=420, sym=False)
 room_lamps((-512, 704, -384, 960), 160, step=256, value=340, sym=False)
+ambient('drip', 0, 832, 32, sym=False)                                  # subtle sunken-room water drip
 label(0, 900, 'LOW -96', -96), label(0, 1024, 'ledge 0', 0)
 
 # south rotunda, straddling x = 0: arched entry, 12-sided circular room, curved cover wall
@@ -119,6 +121,7 @@ door((544, -400, 672, -384), 0, 128, speed=250, wait=2, button=[
 tele_pair((1088, -672, 0, '+x', 'mechanics'), (1024, 160, 0, '+x', 'wing'))
 tele_gate(928, -448, 128, 640, -64, 0, 180, side='+y', th='mechanics')
 room_lamps((544, -768, 1088, -448), 384, step=256, value=480)
+ambient('drone', 864, -640, 128)                                        # low machinery hum in mechanics bay (+ copy)
 label(864, -704, 'MECHANICS 0 / 128')
 spawn(864, -704, 0, 90, 'mechanics')
 

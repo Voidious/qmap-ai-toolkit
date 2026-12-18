@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 QMAP_DIR = REPO_ROOT / 'qmap'
@@ -1392,6 +1392,175 @@ tele_pair((-512, 32, 0, '-x', 'west'), (512, 32, 0, '+x', 'east'), recess={reces
                     self.assertEqual(findings, [])
                 else:
                     self.assertTrue(any(expected_sub in f for f in findings), findings)
+
+    def test_ambient_q2_target_speaker_presets_paths_modes_and_validation(self):
+        layout = """
+carve((-512, -256, 512, 256), 0, 256, 'hall', sym=False)
+ambient('drip', 128, 64, 48)
+ambient('drone', 0, 0, 96, sym=True)
+ambient('comp_hum', 64, -64, 64, sym=False)
+ambient('fluoro_buzz', -64, 64, 96, sym=False)
+ambient('light_buzz', -96, 64, 96, sym=False)
+ambient('wind', -128, 64, 96, sym=False)
+ambient('water', -160, 64, 96, sym=False)
+ambient('stream', -288, 64, 96, sym=False)
+ambient('fan', -192, 64, 96, sym=False)
+ambient('lava', -224, 64, 96, sym=False)
+ambient('machinery', -256, 64, 96, sym=False)
+ambient('world/amb10.wav', 192, -64, 96, sym=False, attenuation=3, volume=1.0)
+ambient('world/curnt1', 224, -64, 96, sym=False)
+ambient('world/amb15.wav', 256, -64, 96, sym=False, looped='off', targetname='hum_toggle')
+ambient('world/airhiss1.wav', 288, -64, 96, sym=False, looped=False, volume=0.6, attenuation=2, reliable=True, targetname='steam_shot')
+ambient('world/amb18.wav', 320, -64, 96, sym=False, looped=False, attenuation=-1, targetname='global_cue')
+ambient('world/amb18.wav', 352, -64, 96, sym=False, spawnflags=1 | 8 | 4096)
+button((-512, -32, -504, 32), 32, 64, 0, target='hum_toggle', sym=False)
+button((-512, 64, -504, 128), 32, 64, 0, target='steam_shot', sym=False)
+button((-512, -128, -504, -64), 32, 64, 0, target='global_cue', sym=False)
+player_start(-384, 0, 0, 0)
+spawn(-384, 64, 0, 0, 's1', sym=False)
+spawn(384, 64, 0, 180, 's2', sym=False)
+"""
+        map_text, data = _run_template(layout_src=layout, items_src='', game='q2', sym='rotate')
+        entities = _parse_v220_entities(map_text)
+        speakers = [p for p, _ in entities if p.get('classname') == 'target_speaker']
+        # 2x drip(128,64)/(-128,-64) + 1x deduped drone(0,0) + 15x sym=False = 18
+        self.assertEqual(len(speakers), 18)
+        self.assertEqual(len(data['ambients']), 18)
+        self.assertEqual(data['wiring_warnings'], [])
+        by_org = {p['origin']: p for p in speakers}
+        self.assertEqual(by_org['128 64 48'], {'classname': 'target_speaker', 'origin': '128 64 48', 'noise': 'world/drip_amb.wav', 'spawnflags': '1'})
+        self.assertEqual(by_org['-128 -64 48'], {'classname': 'target_speaker', 'origin': '-128 -64 48', 'noise': 'world/drip_amb.wav', 'spawnflags': '1'})
+        self.assertEqual(by_org['0 0 96']['noise'], 'world/amb18.wav')
+        self.assertEqual(by_org['64 -64 64']['noise'], 'world/comp_hum1.wav')
+        self.assertEqual(by_org['-64 64 96']['noise'], 'world/amb2.wav')
+        self.assertEqual(by_org['-96 64 96']['noise'], 'world/amb7.wav')
+        self.assertEqual(by_org['-128 64 96']['noise'], 'world/wind2.wav')
+        self.assertEqual(by_org['-160 64 96']['noise'], 'world/water1.wav')
+        self.assertEqual(by_org['-288 64 96']['noise'], 'world/curnt2.wav')
+        self.assertEqual(by_org['-192 64 96']['noise'], 'world/fan1.wav')
+        self.assertEqual(by_org['-224 64 96']['noise'], 'world/lava1.wav')
+        self.assertEqual(by_org['-256 64 96']['noise'], 'world/amb9.wav')
+        self.assertEqual(by_org['192 -64 96']['noise'], 'world/amb10.wav')
+        self.assertEqual(by_org['192 -64 96']['attenuation'], '3')
+        self.assertEqual(by_org['192 -64 96']['volume'], '1')
+        self.assertEqual(by_org['224 -64 96']['noise'], 'world/curnt1.wav')
+        self.assertEqual(by_org['256 -64 96'], {'classname': 'target_speaker', 'origin': '256 -64 96', 'noise': 'world/amb15.wav', 'spawnflags': '2', 'targetname': 'hum_toggle'})
+        self.assertEqual(by_org['288 -64 96'], {'classname': 'target_speaker', 'origin': '288 -64 96', 'noise': 'world/airhiss1.wav', 'spawnflags': '4', 'volume': '0.6', 'attenuation': '2', 'targetname': 'steam_shot'})
+        self.assertEqual(by_org['320 -64 96'], {'classname': 'target_speaker', 'origin': '320 -64 96', 'noise': 'world/amb18.wav', 'attenuation': '-1', 'targetname': 'global_cue'})
+        self.assertEqual(by_org['352 -64 96'], {'classname': 'target_speaker', 'origin': '352 -64 96', 'noise': 'world/amb18.wav', 'spawnflags': str(1 | 8 | 4096)})
+
+        # Mirror symmetry deduplicates x == 0 points
+        mirror_layout = """
+carve((-384, -256, 384, 256), 0, 256, 'hall', sym=False)
+ambient('drip', 0, 128, 64, sym=True)
+ambient('fan', 128, 64, 64, sym=True)
+player_start(-256, 0, 0, 0)
+spawn(-256, 64, 0, 0, 's1', sym=False)
+"""
+        _, data_mir = _run_template(layout_src=mirror_layout, items_src='', game='q2', sym='mirror')
+        self.assertEqual(len(data_mir['ambients']), 3)
+        self.assertIn([-128, 64, 64], [a['origin'] for a in data_mir['ambients']])
+
+        # Unreferenced target_speaker targetname triggers wiring_warnings()
+        unwired_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+ambient('world/airhiss1.wav', 0, 0, 64, sym=False, looped=False, targetname='orphan_spk')
+player_start(-128, 0, 0, 0)
+spawn(-128, 64, 0, 0, 's1', sym=False)
+"""
+        _, data_unwired = _run_template(layout_src=unwired_layout, items_src='', game='q2')
+        self.assertTrue(any('orphan_spk' in w for w in data_unwired['wiring_warnings']), data_unwired['wiring_warnings'])
+
+        # Default template/_layout.py in Q2 emits target_speaker cleanly across all SYM modes
+        for sym, expected_n in (('none', 2), ('rotate', 3), ('mirror', 3)):
+            m_demo, d_demo = _run_template(game='q2', sym=sym)
+            demo_spks = [p for p, _ in _parse_v220_entities(m_demo) if p.get('classname') == 'target_speaker']
+            self.assertEqual(len(demo_spks), expected_n, sym)
+            self.assertEqual(len(d_demo['ambients']), expected_n, sym)
+            self.assertEqual({p['noise'] for p in demo_spks}, {'world/drip_amb.wav', 'world/amb18.wav'}, sym)
+
+        # Validation errors in Q2 mode
+        core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+        ns_q2 = {'__name__': 'q2_amb_val', 'GAME': 'q2'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q2)
+        for args, kwargs in (
+            (('ambient_drip', 0, 0, 64), {}),
+            (('swamp1', 0, 0, 64), {}),
+            (('thunder', 0, 0, 64), {}),
+            (('fire', 0, 0, 64), {}),
+            (('unknown_preset', 0, 0, 64), {}),
+            (('sound/world/amb18.wav', 0, 0, 64), {}),
+            (('/world/amb18.wav', 0, 0, 64), {}),
+            (('world\\amb18.wav', 0, 0, 64), {}),
+            (('world/../amb18.wav', 0, 0, 64), {}),
+            (('world//amb18.wav', 0, 0, 64), {}),
+            (('world/./amb18.wav', 0, 0, 64), {}),
+            (('world/amb18.WAV', 0, 0, 64), {}),
+            (('world/amb18.ogg', 0, 0, 64), {}),
+            (('world/', 0, 0, 64), {}),
+            (('.wav', 0, 0, 64), {}),
+            (('drip', 0, 0, 64), {'volume': 0}),
+            (('drip', 0, 0, 64), {'volume': 1.2}),
+            (('drip', 0, 0, 64), {'volume': 0.5}),                       # looped ignores non-1.0 volume
+            (('drip', 0, 0, 64), {'attenuation': 0}),
+            (('drip', 0, 0, 64), {'attenuation': 1}),                    # looped ignores non-3 attenuation
+            (('drip', 0, 0, 64), {'attenuation': True}),
+            (('drip', 0, 0, 64), {'reliable': True}),                    # reliable only for non-looped
+            (('drip', 0, 0, 64), {'looped': False}),                     # missing targetname
+            (('drip', 0, 0, 64), {'looped': 'off'}),                     # missing targetname
+            (('drip', 0, 0, 64), {'looped': 'maybe'}),
+            (('drip', 0, 0, 64), {'spawnflags': 3, 'targetname': 's1'}), # looped-on + looped-off
+            (('drip', 0, 0, 64), {'spawnflags': 16}),                    # invalid bit
+            (('drip', 0, 0, 64), {'spawnflags': 1, 'looped': False, 'targetname': 's1'}),
+            (('drip', 0, 0, 64), {'spawnflags': 0, 'reliable': True, 'targetname': 's1'}),
+        ):
+            with self.subTest(args=args, kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    ns_q2['ambient'](*args, **kwargs)
+
+    def test_ambient_q2_in_solid_stderr_note(self):
+        core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+        ns_q2 = {'__name__': 'q2_amb_solid', 'GAME': 'q2', 'SYM': 'none'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q2)
+        ns_q2['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+        ns_q2['fill']((64, 64, 128, 128), 0, 256, 'pillar', sym=False)
+
+        # Open air produces no stderr note
+        err_ok = io.StringIO()
+        with redirect_stderr(err_ok):
+            ns_q2['ambient']('drip', 0, 0, 64, sym=False)
+            ns_q2['ambient']('drone', -128, 32, 128, sym=False)
+        self.assertEqual(err_ok.getvalue(), '')
+
+        # Floor plane, ceiling plane, wall plane, uncarved solid, and inside pillar each warn
+        for label, pt in (
+            ('floor', (0, 0, 0)),
+            ('below_floor', (0, 0, -16)),
+            ('ceiling', (0, 0, 256)),
+            ('wall_face', (256, 0, 64)),
+            ('solid_void', (300, 0, 64)),
+            ('pillar', (96, 96, 64)),
+        ):
+            with self.subTest(case=label, pt=pt):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    ns_q2['ambient']('drip', *pt, sym=False)
+                self.assertIn('sits in/on solid geometry', err.getvalue())
+
+        # Default template/_layout.py in Q2 emits zero ambient solid notes across all SYM modes
+        for sym in ('none', 'rotate', 'mirror'):
+            err_demo = io.StringIO()
+            with redirect_stderr(err_demo):
+                _run_template(game='q2', sym=sym)
+            self.assertNotIn('ambient(', err_demo.getvalue(), sym)
+
+        # Q1 ambient_* entities do not emit the Q2 in-solid culling note
+        ns_q1 = {'__name__': 'q1_amb_solid', 'GAME': 'q1', 'SYM': 'none'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q1)
+        err_q1 = io.StringIO()
+        with redirect_stderr(err_q1):
+            ns_q1['ambient']('drip', 0, 0, 0, sym=False)
+        self.assertEqual(err_q1.getvalue(), '')
 
 
 if __name__ == '__main__':

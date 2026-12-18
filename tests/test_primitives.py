@@ -1710,6 +1710,85 @@ spawn(-192, 0, 64, 0, 's1', sym=False)
             ns_demo = _load_template(sym)
             self.assertEqual(ns_demo['stair_warnings'](), [], sym)
 
+    def test_ambient_q1_entities_symmetry_and_validation(self):
+        layout = """
+carve((-384, -256, 384, 256), 0, 256, 'hall', sym=False)
+ambient('drip', 128, 64, 48)
+ambient('ambient_drone', 0, 0, 96, sym=True)
+ambient('comp_hum', 64, -64, 64, sym=False)
+ambient('fluoro_buzz', -64, 64, 128, sym=False)
+ambient('ambient_flouro_buzz', -96, 64, 128, sym=False)
+ambient('light_buzz', -128, 64, 128, sym=False)
+ambient('wind', -160, 64, 128, sym=False)
+ambient('swamp1', -192, 64, 128, sym=False)
+ambient('swamp2', -224, 64, 128, sym=False)
+ambient('thunder', -256, 64, 128, sym=False)
+ambient('DRIP', 0, 128, 48, sym=True)
+spawn(-256, 0, 0, 0, 's1', sym=False)
+spawn(256, 0, 0, 180, 's2', sym=False)
+"""
+        ns_rot = _load_template('rotate', layout_src=layout, items_src='')
+        # 2x drip(128,64)/(-128,-64) + 1x deduped drone(0,0) + 8x sym=False + 2x DRIP(0,128)/(0,-128) = 13
+        self.assertEqual(len(ns_rot['AMBIENTS']), 13)
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, data = _build_and_dump(ns_rot, td, 'ambient_q1_rot')
+            _, _, props = texcheck.map_data(mp)
+        amb_props = [p for p in props if p.get('classname', '').startswith('ambient_')]
+        self.assertEqual(len(amb_props), 13)
+        self.assertEqual(len(data['ambients']), 13)
+        by_org = {p['origin']: p for p in amb_props}
+        self.assertEqual(by_org['128 64 48'], {'classname': 'ambient_drip', 'origin': '128 64 48'})
+        self.assertEqual(by_org['-128 -64 48'], {'classname': 'ambient_drip', 'origin': '-128 -64 48'})
+        self.assertEqual(by_org['0 0 96'], {'classname': 'ambient_drone', 'origin': '0 0 96'})
+        self.assertEqual(by_org['64 -64 64']['classname'], 'ambient_comp_hum')
+        self.assertEqual(by_org['-64 64 128']['classname'], 'ambient_flouro_buzz')
+        self.assertEqual(by_org['-96 64 128']['classname'], 'ambient_flouro_buzz')
+        self.assertEqual(by_org['-128 64 128']['classname'], 'ambient_light_buzz')
+        self.assertEqual(by_org['-160 64 128']['classname'], 'ambient_suck_wind')
+        self.assertEqual(by_org['-192 64 128']['classname'], 'ambient_swamp1')
+        self.assertEqual(by_org['-224 64 128']['classname'], 'ambient_swamp2')
+        self.assertEqual(by_org['-256 64 128']['classname'], 'ambient_thunder')
+        self.assertEqual(by_org['0 128 48']['classname'], 'ambient_drip')
+        self.assertEqual(by_org['0 -128 48']['classname'], 'ambient_drip')
+        self.assertEqual(ns_rot['wiring_warnings'](), [])
+
+        # Mirror symmetry deduplicates points on x == 0 (both (0, 0) and (0, 128))
+        ns_mir = _load_template('mirror', layout_src=layout, items_src='')
+        self.assertEqual(len(ns_mir['AMBIENTS']), 12)
+        mir_orgs = {(a['classname'], tuple(a['origin'])) for a in ns_mir['AMBIENTS']}
+        self.assertIn(('ambient_drip', (-128, 64, 48)), mir_orgs)
+        self.assertEqual(sum(1 for a in ns_mir['AMBIENTS'] if a['origin'] == [0, 128, 48]), 1)
+
+        # Default template/_layout.py emits demo ambient_drip & ambient_drone cleanly across all SYM modes
+        for sym, expected_n in (('none', 2), ('rotate', 3), ('mirror', 3)):
+            ns_demo = _load_template(sym)
+            self.assertEqual(len(ns_demo['AMBIENTS']), expected_n, sym)
+            classes = {a['classname'] for a in ns_demo['AMBIENTS']}
+            self.assertEqual(classes, {'ambient_drip', 'ambient_drone'}, sym)
+
+        # Validation checks (unknown kind, Q2 paths/options, invalid coords/bounds)
+        for args, kwargs in (
+            (('unknown_sound', 0, 0, 64), {}),
+            (('world/amb18.wav', 0, 0, 64), {}),
+            (('ambient_fluoro_buzz', 0, 0, 64), {}),
+            (('drip', 0, 0, 64), {'volume': 0.5}),
+            (('drip', 0, 0, 64), {'attenuation': 3}),
+            (('drip', 0, 0, 64), {'looped': False}),
+            (('drip', 0, 0, 64), {'looped': 'off'}),
+            (('drip', 0, 0, 64), {'reliable': True}),
+            (('drip', 0, 0, 64), {'spawnflags': 1}),
+            (('drip', 0, 0, 64), {'targetname': 's1'}),
+            (('drip', 1536, 0, 64), {}),
+            (('drip', 0, 0, -256), {}),
+            (('drip', True, 0, 64), {}),
+            (('drip', float('nan'), 0, 64), {}),
+            (('drip "bad"', 0, 0, 64), {}),
+            (('', 0, 0, 64), {}),
+        ):
+            with self.subTest(args=args, kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    ns_rot['ambient'](*args, **kwargs)
+
 
 if __name__ == '__main__':
     unittest.main()

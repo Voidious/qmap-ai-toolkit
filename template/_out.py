@@ -223,6 +223,8 @@ def wiring_warnings():
         record(f"{mover['classname']} #{idx}", mover['classname'], mover.get('keys', {}))
     for idx, trig in enumerate(TRIGGERS if 'TRIGGERS' in globals() else ()):
         record(f"{trig['classname']} #{idx}", trig['classname'], trig.get('keys', {}))
+    for idx, amb in enumerate(AMBIENTS if 'AMBIENTS' in globals() else ()):
+        record(f"{amb['classname']} #{idx}", amb['classname'], amb.get('keys', {}))
     for idx, mon in enumerate(MONSTERS if 'MONSTERS' in globals() else ()):
         mkeys = mon.get('keys', {})
         record(f"{mon['classname']} #{idx}", mon['classname'], mkeys)
@@ -2350,6 +2352,11 @@ def write_map(path):
             col = ' '.join(f'{c:g}' for c in col)
         parts.append(ent({'classname': 'light', 'origin': f'{x} {y} {z}', 'light': v,
                           '_color': col, 'wait': wait}))
+    for amb in (AMBIENTS if 'AMBIENTS' in globals() else ()):
+        ox, oy, oz = amb['origin']
+        akv = {'classname': amb['classname'], 'origin': f'{ox} {oy} {oz}'}
+        akv.update(amb.get('keys', {}))
+        parts.append(ent(akv))
     # wall ribs (non-solid vertical pilasters for 'ribbed'/'fortress' grammars) & wall lamps
     rib_brushes, rib_boxes = wall_ribs()
     if rib_brushes:
@@ -2546,6 +2553,7 @@ def dump_data(path=None):
                'perches': perches, 'items': items, 'item_meta': item_meta,
                'monsters': MONSTERS if 'MONSTERS' in globals() else [],
                'triggers': TRIGGERS if 'TRIGGERS' in globals() else [],
+               'ambients': AMBIENTS if 'AMBIENTS' in globals() else [],
                'lights': lights, 'labels': labels,
                'teleports': teleports, 'tele_meta': tele_meta,
                'race_routes': RACE_ROUTES if 'RACE_ROUTES' in globals() else [],
@@ -2614,5 +2622,7 @@ if __name__ == '__main__':
         sp_parts.append(f'{len(MONSTERS)} monsters')
     if 'TRIGGERS' in globals() and TRIGGERS:
         sp_parts.append(f'{len(TRIGGERS)} triggers')
+    if 'AMBIENTS' in globals() and AMBIENTS:
+        sp_parts.append(f'{len(AMBIENTS)} ambients')
     sp_note = (', ' + ', '.join(sp_parts)) if sp_parts else ''
     print(f'{n} brushes, {len(lights)} lights, {len(spawns)} spawns, {len(items)} items{sp_note}{rt_note}')
