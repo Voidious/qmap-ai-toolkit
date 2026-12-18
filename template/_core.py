@@ -1198,7 +1198,8 @@ def tele_pair(a, b=None, recess=True, th='room', height=128,
     its own symmetric twin across the map. Snaps both across-wall centres to 32 mod 64 before
     placing each arrival cleanly in front of the partner portal (clear of its trigger/Q2 pad,
     facing outward; optional per-end `ang` overrides the outward arrival angle at that portal)
-    without duplicating threshold mats. Returns a list of `(center_a, center_b)` pairs."""
+    and omits separate exit mats (the partner portal's threshold mat — and in Q2 the visible
+    `misc_teleporter_dest` pad — marks the arrival). Returns a list of `(center_a, center_b)` pairs."""
     defaults = dict(
         th=th, recess=recess, height=height, warp=warp, frame=frame, mat=mat,
         ang=None, exit_offset=None,
