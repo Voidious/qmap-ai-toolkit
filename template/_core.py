@@ -1154,10 +1154,11 @@ def ambient(kind, x, y, z, sym=True, *,
       (`'drip'`, `'drone'`, `'comp_hum'`, `'flouro_buzz'`, `'light_buzz'`, `'wind'`, `'water'`,
       `'fan'`, `'lava'`, `'machinery'`) or any explicit `sound/`-relative `.wav` path (e.g.
       `'world/amb10.wav'`). Defaults to `spawnflags=1` (`looped-on`; vanilla Q2 / Q2PRO play
-      looped `s.sound` at fixed volume 1.0 / `ATTN_STATIC`, though Q2 rerelease honors
-      `attenuation`). Pass `looped='off'` (`spawnflags=2`) with `targetname=` for toggleable
-      loops, or `looped=False` with `targetname=` (and optional `volume` in `(0, 1]`,
-      `attenuation` in `(-1, 1, 2, 3)`, `reliable=True`) for triggered one-shot speakers.
+      looped `s.sound` at fixed volume 1.0 / `ATTN_STATIC` — Q2 rerelease honors `attenuation`,
+      though `ambient()` still requires `3` on loops). Pass `looped='off'` (`spawnflags=2`) with
+      `targetname=` for toggleable loops, or `looped=False` with `targetname=` (and optional
+      `volume` in `(0, 1]`, `attenuation` in `(-1, 1, 2, 3)`, `reliable=True`) for triggered
+      one-shot speakers.
 
     Symmetric copies deduplicate automatically when `(x, y)` sits on the symmetry center/axis.
     In Q2 mode, emits a call-time stderr note if `(x, y, z)` (or its symmetric copy) sits in or on
