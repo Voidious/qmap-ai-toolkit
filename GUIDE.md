@@ -687,12 +687,15 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
     [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json) (`ctf1`, `ctf2`, `ctf5`,
     `ctf2m1`, `ctf2m4`; `61/291`, **21.0% big** from a local BSP entity audit; BSPs not
     redistributed) mix both sizes.
-  - **Spatial & tactical trade-offs:** a single big crate delivers `10` rockets or `12` cells in
-    one compact `32×32` footprint with one `weapons/lock4.wav` pickup cue — cleaner in tight alcoves
-    and higher-stakes at a contested resupply spot (like `ztndm3`'s two `c12` crates or `dapak12`'s
-    three `r10` crates) — whereas two spaced small boxes split resupply along a transit route.
-    `itemprofile.py` prints per-ammo `(Nsm+Mbig)` crate splits beside `standard loose ammo` and
-    records `supply.loose_ammo_boxes` in JSON.
+  - **Spatial & tactical trade-offs:** both crate sizes share the same `32×32×56` bounding box and
+    the same `weapons/lock4.wav` pickup sound — unlike `H15` vs. `H25`, size is readable by sight
+    (`items.qc` uses `b_*1.bsp` models for big crates vs. `b_*0.bsp` for small ones) rather than by
+    audio. Compared with placing two small boxes side by side, a single big crate packs `10`
+    rockets or `12` cells into one `32×32` spot with a single `weapons/lock4.wav` cue — cleaner in
+    tight alcoves and higher-stakes at a contested resupply point (like `ztndm3`'s two `c12` crates
+    or `dapak12`'s three `r10` crates) — whereas two spaced small boxes split resupply along a
+    transit route. `itemprofile.py` prints per-ammo `(Nsm+Mbig)` crate splits beside `standard loose
+    ammo` and records `supply.loose_ammo_boxes` in JSON.
   - **Quake 2 (`GAME=q2`):** ammo boxes are single-size (`ammo_shells` 10, `ammo_bullets` 50,
     `ammo_cells` 50, `ammo_grenades` 5, `ammo_rockets` 5, `ammo_slugs` 10) and `item()` rejects
     non-zero `flags` in Q2 mode.
