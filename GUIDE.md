@@ -656,8 +656,10 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
     `naked4` `4/6`, `naked3` `3/7`; only `aerowalk` is `0/8`) use `H15` — **28 `H15` vs. 31 `H25`
     (47.5% `H15`)** — and **8 of 10 larger QW classics** in
     [`gallery/items/README.md`](gallery/items/README.md) (`47 H15` vs. `80 H25`, 37.0% `H15`), plus
-    all 6 id1 `dm1`–`dm6` maps (`24 H15` vs. `31 H25`, 43.6% `H15`), mix both, while classic CTF
-    maps lean mostly `H25` (2/10 use `H15`).
+    all 6 id1 `dm1`–`dm6` maps (`24 H15` vs. `31 H25`, 43.6% `H15`), mix both, while the ten
+    Threewave CTF classics in [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json)
+    lean mostly `H25` (2/10 — `ctf1` `6/14`, `ctf2m1` `12/18`; `18 H15` vs. `190 H25` from a local
+    BSP entity audit, BSPs not redistributed).
   - **Granular HP budgets + distinct audio:** pairing `2×H15` (30 HP), `H15 + H25` (40 HP), or
     `3×H15` (45 HP) hallway runs lets a map stock 7–10 rewarding pockets while keeping total
     ordinary HP tight (`155–235` HP across the five duel classics; `105–310` HP across eight of the
@@ -666,9 +668,10 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
     distinct audio reads (`itemprofile.py` prints the exact `NxH15 + MxH25` split next to `regular
     health`).
   - **Quake 2 (`GAME=q2`):** health variants are distinct classnames rather than spawnflags —
-    mix `item_health` (10 HP, ~64% of non-mega packs across `q2dm1`–`q2dm8`), `item_health_small`
-    (2 HP stimpack, ~22%), and `item_health_large` (25 HP, ~14%) instead of defaulting to
-    `item_health_large` everywhere.
+    mix `item_health` (10 HP, `95/148` ≈ 64%), `item_health_small` (2 HP stimpack, `32/148` ≈ 22%),
+    and `item_health_large` (25 HP, `21/148` ≈ 14%) instead of defaulting to `item_health_large`
+    everywhere (counts from an entity audit of stock `q2dm1`–`q2dm8` in retail `baseq2/pak1.pak`;
+    BSPs not redistributed).
 * **Give dead ends and quiet corners a real commitment reward.** Tucking a paired health/ammo
   cache (`2×H15`, `H15 + H25`, `H15`/`H25 + rockets/cells`, `2×H25`, or `GA`) into a side alcove
   turns an otherwise dead corner into a meaningful risk-reward dip (and both `check.py` and
