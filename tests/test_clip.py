@@ -331,7 +331,10 @@ spawn(128, 0, 0, 180, 'clipped', sym=False)
 """
         ns_sp = _load_template('none', layout_src=layout_spawn, items_src='')
         chk_sp = check.check_map(ns_sp['dump_data'](), quiet=True)
-        self.assertTrue(len(chk_sp['problems']) > 0)
+        self.assertTrue(
+            any('spawn clipped at 128,0,0' in p for p in chk_sp['problems']),
+            chk_sp['problems'],
+        )
 
         # Item placed inside a clip box is flagged
         layout_item = """
@@ -343,7 +346,10 @@ spawn(-128, 64, 0, 0, 'ok2', sym=False)
         ns_it = _load_template('none', layout_src=layout_item,
                                items_src="item('item_health', 128, 0, 0, sym=False)\n")
         chk_it = check.check_map(ns_it['dump_data'](), quiet=True)
-        self.assertTrue(len(chk_it['item_problems']) > 0)
+        self.assertTrue(
+            any('at 128,0,0: no floor/clearance under item' in p for p in chk_it['item_problems']),
+            chk_it['item_problems'],
+        )
 
     def test_thin_4u_flush_clip_shim_preserves_48u_doorway(self):
         layout = """
