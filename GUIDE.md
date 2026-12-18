@@ -780,10 +780,9 @@ and `RING` in their item summaries):
 * **Ring of Shadows (`300 s`) — contested flank or mid-connector play:** works well in 4v4 TDM,
   larger FFA (`dm3`, `cmt3`, `schloss`), and CTF (`ctf3`, `ctf4`) when tucked into a **contested
   flank, mid connector, or risky dip** away from the Quad–Pent axis. Ring reduces the holder to
-  floating eyes for 30 s (still leaking ambient hum, weapon fire, pickup audio, water splashes, and
-  in CTF the carried flag), rewarding flank ambushes and base infiltration without overshadowing
-  Quad/Pent. Sharing Pent's 300 s clock makes it a distinct third long-timer contest point when
-  separated from both.
+  floating eyes for 30 s (still leaking ambient hum, weapon fire, pickup audio, and water
+  splashes), rewarding flank ambushes and base infiltration without overshadowing Quad/Pent. Sharing
+  Pent's 300 s clock makes it a distinct third long-timer contest point when separated from both.
 * **Biosuit (`60 s`) — water- and slime-heavy CTF/TDM routes only:** grants 30 s of underwater
   breathing, slime immunity, and reduced lava tick rate (`client.qc`). Include Biosuit only when the
   map offers a genuine submerged or hazard payoff — a deep underwater flank tunnel, a slime-trench
@@ -793,8 +792,9 @@ and `RING` in their item summaries):
     platforms, water dips, or multi-entry junctions rather than safe one-exit closets, and keep
     spawns out of immediate grab range or direct LOS of Quad, Pent, and Ring.
   - **CTF neutrality:** keep single powerups (`sym=False`) in **neutral, contested midfield** (or
-    symmetric outer flank pairs like `ctf4`'s two Rings) — never safely inside a base or flag room,
-    and avoid putting Quad and Pent on the same mid lane where one push scoops both.
+    use mirrored outer flank sets like `ctf4`'s two Rings and four Quads) — never safely inside a
+    base or flag room, and avoid putting Quad and Pent on the same mid lane where one push scoops
+    both.
   - **Duel & CA caveats:** KTX `/1on1` strips powerups and Clan Arena ignores items, so on
     dual-purpose duel/FFA/TDM maps keep any Quad (or optional Pent/Ring) off the core duel loop
     (see *Duel layout, control & spawn design* below) and never build a dead-end room whose sole
@@ -1059,9 +1059,9 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
   audit for Biosuit), **Quad appears on `9/10` (`90%`)**, **Pent on `2/10` (`20%`: `ctf3`,
   `ctf2m1`)**, **Ring on `2/10` (`20%`: `ctf3`, `ctf4`)**, and **Biosuit on `1/10` (`10%`: `ctf4`
   `2×`)**. Put single powerups (`sym=False`) in neutral midfield (or
-  use symmetric flank pairs like `ctf4`'s two Rings), separate Quad and Pent onto different lanes
-  or tiers, and add Biosuit when deep water or slime routes give it a real shortcut payoff (see
-  *Powerups beyond Quad* in *Item economy and relative placement* above).
+  use mirrored flank sets like `ctf4`'s two Rings and four Quads), separate Quad and Pent onto
+  different lanes or tiers, and add Biosuit when deep water or slime routes give it a real shortcut
+  payoff (see *Powerups beyond Quad* in *Item economy and relative placement* above).
 * **Diagnose every CTF blockout with `qmap/ctfprofile.py`.** Run
   `python3 qmap/ctfprofile.py map.bsp --png-dir figs/` to measure walk (hook-off) and grapple
   (hook-on) flag times, LOS-independent route counts and length ratios, sampled single-vantage
