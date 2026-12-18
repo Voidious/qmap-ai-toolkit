@@ -42,13 +42,13 @@ def horizontal(ident, texture, rect, height, normal=-1):
 
 def floor_bsp(path, *, lighting=bytes(9), ceiling=None, fullbright=False, model_class=None,
               light_offset=0, styles=(0, 255, 255, 255), texture_flags=0,
-              scales=(1.0, 1.0), shifts=(0.0, 0.0)):
+              scales=(1.0, 1.0), shifts=(0.0, 0.0), clip_height=0.0):
     write_bsp(path, lighting=lighting, indices=[224 if fullbright else 16] * 256,
               light_offset=light_offset, styles=styles)
     data = Path(path).read_bytes()
     lumps = [data[offset:offset + length] for offset, length in
              (struct.unpack_from('<ii', data, 4 + index * 8) for index in range(15))]
-    lumps[1] = struct.pack('<4fi', 0, 0, 1, 0, 2) + struct.pack('<4fi', 0, 0, 1, 24, 2)
+    lumps[1] = struct.pack('<4fi', 0, 0, 1, 0, 2) + struct.pack('<4fi', 0, 0, 1, 24 + clip_height, 2)
     vertices = [struct.unpack_from('<3f', lumps[3], offset) for offset in range(0, len(lumps[3]), 12)]
     lumps[3] = b''.join(struct.pack('<3f', point[1], point[2], point[0]) for point in vertices)
     lumps[6] = struct.pack('<8fii', scales[0], 0, 0, shifts[0], 0, -scales[1], 0, shifts[1], 0, texture_flags)
@@ -398,6 +398,15 @@ class TestDarkFloors(unittest.TestCase):
     def test_low_ceiling_fullbright_and_unlit_maps_do_not_report_dark_floor(self):
         floor_bsp(self.path, ceiling=40)
         self.assertEqual(texcheck.audit(self.path)['coverage']['standable_floor_cells'], 0)
+        # Hull-1-only clip ramp (<= 20u above visible tread) stays covered; full-height clip barrier is skipped
+        floor_bsp(self.path, clip_height=12.0)
+        rep_ramp = texcheck.audit(self.path)
+        self.assertEqual(rep_ramp['coverage']['standable_floor_cells'], 4)
+        self.assertEqual(rep_ramp['counts'], {'dark-floor': 1})
+        floor_bsp(self.path, clip_height=128.0)
+        rep_wall = texcheck.audit(self.path)
+        self.assertEqual(rep_wall['coverage']['standable_floor_cells'], 0)
+        self.assertEqual(rep_wall['counts'], {})
         floor_bsp(self.path, fullbright=True)
         self.assertEqual(texcheck.audit(self.path)['counts'], {})
         floor_bsp(self.path, lighting=b'')

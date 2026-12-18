@@ -719,6 +719,32 @@ def inside_face(point, face):
     return True
 
 
+def _cell_standable(bsp, clipnodes, models, point, lift):
+    origin = point + (0, 0, lift + 0.1)
+    below = origin - (0, 0, 0.2)
+    if (not any(hull_contents(bsp, clipnodes, origin, model) in (-2, -6) for model in models)
+            and any(hull_contents(bsp, clipnodes, below, model) == -2 for model in models)):
+        return True
+    # Clipped-stair fallback: an invisible hull-1-only clip ramp sitting <= 20u above a visible
+    # tread makes `origin` solid in hull 1 while hull 0 remains empty right above the tread and
+    # hull 1 opens onto the standable clip surface just above it. Full-height clip barriers and
+    # solid low ceilings/steps stay excluded.
+    if not hasattr(bsp, 'contents_at'):
+        return False
+    if any(bsp.contents_at(point + (0, 0, 1.0), model) in (-2, -6) for model in models):
+        return False
+    for extra in (4.0, 8.0, 12.0, 16.0, 20.0):
+        up = origin + (0, 0, extra)
+        if any(hull_contents(bsp, clipnodes, up, model) in (-2, -6) for model in models):
+            continue
+        if not any(hull_contents(bsp, clipnodes, up - (0, 0, 4.1), model) == -2 for model in models):
+            return False
+        if any(bsp.contents_at(point + (0, 0, extra + 1.0), model) in (-2, -6) for model in models):
+            return False
+        return True
+    return False
+
+
 def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=1000000):
     findings, checked, visited, attempted = [], 0, set(), 0
     if not clipnodes or not len(bsp.light):
@@ -752,11 +778,7 @@ def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=100000
             if key in visited or not inside_face(point, face):
                 continue
             lift = 24 + 16 * np.abs(face.normal[:2]).sum() / face.normal[2]
-            origin = point + (0, 0, lift + 0.1)
-            below = origin - (0, 0, 0.2)
-            if any(hull_contents(bsp, clipnodes, origin, model) in (-2, -6) for model in models):
-                continue
-            if not any(hull_contents(bsp, clipnodes, below, model) == -2 for model in models):
+            if not _cell_standable(bsp, clipnodes, models, point, lift):
                 continue
             visited.add(key)
             checked += 1
