@@ -748,13 +748,18 @@ weapons plus RA or Megahealth (even on `RL + LG + YA`, only tiny slivers exist: 
 or more endpoints are unresolved in the walk+jump+lift model and stay reported as unknown rather than 0.)
 
 **Powerups beyond Quad: Pent, Ring, and Biosuit (TDM, FFA, and CTF).** Do not default every
-multiplayer map to Quad alone. Classic Q1 TDM/FFA maps pair **Quad (`64%`)** with **Pentagram
-(`36%`)** and **Ring of Shadows (`29%`)** — among the ten larger QW classics in
-[`gallery/items/README.md`](gallery/items/README.md), `dm3`, `cmt3`, and `schloss` run all three
-while `cmt4` pairs Quad + Pent (`e2m2tdm`, `e1m2`, `bravado`, and `ultrav` run Quad alone).
-Threewave CTF classics ([`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json)) use
-**Quad (`90%`, 9/10)**, **Pent (`20%`: `ctf3`, `ctf2m1`)**, **Ring (`20%`: `ctf3`, `ctf4`)**, and
-**Biosuit (`10%`, 1/10)**. All four Q1 powerups (`item_artifact_super_damage` `QUAD`,
+multiplayer map to Quad alone. Across the ten larger QW classics in
+[`gallery/items/README.md`](gallery/items/README.md), **Quad appears on `8/10` (`80%`)**, **Pentagram
+on `4/10` (`40%`)**, and **Ring of Shadows on `3/10` (`30%`)** (`dm3`, `cmt3`, and `schloss` run
+all three; `cmt4` pairs Quad + Pent; `e2m2tdm`, `e1m2`, `bravado`, and `ultrav` run Quad alone;
+`skull` and `spinev2` carry none) — adding the four remaining id1 DM classics (`dm1` none, `dm2`
+Quad, `dm5` Pent, `dm6` Ring from a local BSP entity audit; BSPs not redistributed) gives **Quad
+`9/14` (`64%`)**, **Pent `5/14` (`36%`)**, and **Ring `4/14` (`29%`)**. Across the ten Threewave
+CTF classics in [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json), **Quad appears
+on `9/10` (`90%`)**, **Pent on `2/10` (`20%`: `ctf3`, `ctf2m1`)**, and **Ring on `2/10` (`20%`:
+`ctf3`, `ctf4`)**, plus **Biosuit on `1/10` (`10%`: `ctf4` with `2×` `item_artifact_envirosuit`,
+from a local BSP entity audit of the same ten maps since `ctf_refs.json` tracks Quad/Pent/Ring
+only; BSPs not redistributed)**. All four Q1 powerups (`item_artifact_super_damage` `QUAD`,
 `item_artifact_invulnerability` `PENT`, `item_artifact_invisibility` `RING`,
 `item_artifact_envirosuit` `SUIT`) last **30 s** and work out of the box in `template/_itemh.py`,
 `_out.py`, `plan.py`, and `check.py` (`itemprofile.py` and `ctfprofile.py` track `QUAD`, `PENT`,
@@ -1050,8 +1055,10 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
   and `ctf2m3` span `eff_levels 3.7–5.9`, `stacked_share 0.24–0.34`, and `route_vert_per_1000`
   `139–333` — with plenty of room for intentional trade-offs on individual measures.
 * **Place CTF powerups in contested neutral space — and consider Pent, Ring, or Biosuit beyond
-  Quad.** Classic Threewave CTF maps run Quad (`90%`), Pent (`20%`: `ctf3`, `ctf2m1`), Ring (`20%`:
-  `ctf3`, `ctf4`), and Biosuit (`10%`). Put single powerups (`sym=False`) in neutral midfield (or
+  Quad.** Across the ten Threewave CTF classics (`gallery/profiles/ctf_refs.json`, plus local BSP
+  audit for Biosuit), **Quad appears on `9/10` (`90%`)**, **Pent on `2/10` (`20%`: `ctf3`,
+  `ctf2m1`)**, **Ring on `2/10` (`20%`: `ctf3`, `ctf4`)**, and **Biosuit on `1/10` (`10%`: `ctf4`
+  `2×`)**. Put single powerups (`sym=False`) in neutral midfield (or
   use symmetric flank pairs like `ctf4`'s two Rings), separate Quad and Pent onto different lanes
   or tiers, and add Biosuit when deep water or slime routes give it a real shortcut payoff (see
   *Powerups beyond Quad* in *Item economy and relative placement* above).
