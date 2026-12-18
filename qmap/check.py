@@ -2109,6 +2109,61 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
         floors = [bottom for bottom, top in gaps if bottom <= z_ref + STEP and top > max(bottom, z_ref) + HEAD]
         return max(floors) if floors else None
 
+    liq_contents = d.get('liquid_contents') or {}
+
+    def slope_clips(box, z_lo, z_hi):
+        for sc in d.get('sloped_ceils', ()):
+            sr, s_axis, s_sg, s_zlo, s_zhi, s_topz = sc[:6]
+            ov_x0, ov_x1 = max(box[0], sr[0]), min(box[2], sr[2])
+            ov_y0, ov_y1 = max(box[1], sr[1]), min(box[3], sr[3])
+            if ov_x0 >= ov_x1 - 1e-6 or ov_y0 >= ov_y1 - 1e-6:
+                continue
+            su0, su1 = (sr[0], sr[2]) if s_axis == 'x' else (sr[1], sr[3])
+            ov_u0, ov_u1 = (ov_x0, ov_x1) if s_axis == 'x' else (ov_y0, ov_y1)
+            run = su1 - su0
+            if run <= 1e-6:
+                continue
+            if s_sg > 0:
+                z_min = s_zlo + (s_zhi - s_zlo) * (ov_u0 - su0) / run
+            else:
+                z_min = s_zlo + (s_zhi - s_zlo) * (su1 - ov_u1) / run
+            if s_topz > z_lo + 0.01 and z_min < z_hi - 0.01:
+                return True
+        return False
+
+    def prism_hits(rect, z_lo, z_hi):
+        prisms_in = d.get('prisms') or ()
+        if not prisms_in:
+            return False
+        pbox = [(rect[0], rect[1]), (rect[2], rect[1]), (rect[2], rect[3]), (rect[0], rect[3])]
+        for p_entry in prisms_in:
+            pts, pz0, pz1 = p_entry[0], p_entry[1], p_entry[2]
+            if pz0 + 1e-3 < z_hi and z_lo + 1e-3 < pz1:
+                if poly_clip_area(pbox, pts) > 1e-6:
+                    return True
+        return False
+
+    def hazard_overlap(rect, z_lo, z_hi):
+        for lentry in d.get('liquids', ()):
+            lr, lz0, lz1, ltex = lentry[:4]
+            lk = liquid_kind(ltex, game=gname, contents=liq_contents.get(ltex))
+            if lk not in ('lava', 'slime'):
+                continue
+            if (lr[0] + 1e-3 < rect[2] and rect[0] + 1e-3 < lr[2] and
+                    lr[1] + 1e-3 < rect[3] and rect[1] + 1e-3 < lr[3] and
+                    float(lz0) < z_hi - 1e-3 and float(lz1) > z_lo + 1e-3):
+                return True
+        return False
+
+    def water_at_point(px, py, pz):
+        for lentry in d.get('liquids', ()):
+            lr, lz0, lz1, ltex = lentry[:4]
+            lk = liquid_kind(ltex, game=gname, contents=liq_contents.get(ltex))
+            if (lk == 'water' and lr[0] <= px < lr[2] and lr[1] <= py < lr[3] and
+                    float(lz0) <= pz < float(lz1)):
+                return True
+        return False
+
     sweeps = []
     for index, mover in enumerate(d.get('movers', [])):
         bounds = mover['rect']
@@ -2197,6 +2252,56 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             findings.append(f'{name_a} / {name_b}: swept mover volumes overlap')
     for fixture in d.get('tele_fixtures', []):
         index = fixture['index']
+        if fixture.get('shape') == 'pit':
+            prect = tuple(fixture['rect'])
+            rim_z = fixture['z']
+            depth = fixture.get('depth', 0)
+            pit_floor = fixture.get('pit_floor', rim_z - depth)
+            pit_cols_ok = all(
+                any(abs(bottom - pit_floor) < 0.01 and top > rim_z + HEAD for bottom, top in gaps)
+                for gaps in columns(prect)
+            )
+            pit_blocked = (not pit_cols_ok or slope_clips(prect, pit_floor, rim_z + HEAD) or
+                           prism_hits(prect, pit_floor, rim_z + HEAD))
+            if pit_blocked:
+                findings.append(
+                    f'teleporter #{index}: tele_pit opening obstructed or missing floor '
+                    f'(need flat floor at z={pit_floor} with clear drop headroom above z={rim_z + HEAD})'
+                )
+            if depth > 0:
+                px0, py0, px1, py1 = prect
+                pit_checks = (
+                    ('bottom', prect, pit_floor - cell, pit_floor),
+                    ('-x wall', (px0 - cell, py0, px0, py1), pit_floor, rim_z),
+                    ('+x wall', (px1, py0, px1 + cell, py1), pit_floor, rim_z),
+                    ('-y wall', (px0, py0 - cell, px1, py0), pit_floor, rim_z),
+                    ('+y wall', (px0, py1, px1, py1 + cell), pit_floor, rim_z),
+                )
+                breaches = [label for label, box, z0, z1 in pit_checks if not is_solid(box, z0, z1)]
+                if breaches:
+                    findings.append(
+                        f"teleporter #{index}: tele_pit recessed enclosure breached on {', '.join(breaches)} "
+                        f"(need >= {cell}u solid seal around/below pit at z={pit_floor}..{rim_z})"
+                    )
+            if fixture.get('frame'):
+                px0, py0, px1, py1 = prect
+                collar_checks = (
+                    ('-x', (px0 - 16, py0 - 16, px0, py1 + 16)),
+                    ('+x', (px1, py0 - 16, px1 + 16, py1 + 16)),
+                    ('-y', (px0, py0 - 16, px1, py0)),
+                    ('+y', (px0, py1, px1, py1 + 16)),
+                )
+                blocked_rims = [
+                    lbl for lbl, cbox in collar_checks
+                    if not clear(cbox, rim_z, rim_z + 8) or slope_clips(cbox, rim_z, rim_z + 8)
+                ]
+                if blocked_rims:
+                    findings.append(
+                        f"teleporter #{index}: tele_pit rim collar obstructed on {', '.join(blocked_rims)} "
+                        f"(need clear 16u rim at z={rim_z}..{rim_z + 8}, or pass frame=None)"
+                    )
+            continue
+
         rect, floor, _dx, _dy, _dz, _angle = d['teleports'][index]
         axis = 0 if fixture['side'].endswith('x') else 1
         across = fixture['center'][1 - axis]
@@ -2279,25 +2384,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
         frame_box = fixture_rect(wall, wall - sign * frame_depth, across - 48, across + 48)
         frame_top = floor + height + 16
         frame_cols_ok = clear(frame_box, floor, frame_top)
-        frame_slope_hit = False
-        for sc in d.get('sloped_ceils', ()):
-            sr, s_axis, s_sg, s_zlo, s_zhi, s_topz = sc[:6]
-            ov_x0, ov_x1 = max(frame_box[0], sr[0]), min(frame_box[2], sr[2])
-            ov_y0, ov_y1 = max(frame_box[1], sr[1]), min(frame_box[3], sr[3])
-            if ov_x0 >= ov_x1 - 1e-6 or ov_y0 >= ov_y1 - 1e-6:
-                continue
-            su0, su1 = (sr[0], sr[2]) if s_axis == 'x' else (sr[1], sr[3])
-            ov_u0, ov_u1 = (ov_x0, ov_x1) if s_axis == 'x' else (ov_y0, ov_y1)
-            run = su1 - su0
-            if run <= 1e-6:
-                continue
-            if s_sg > 0:
-                z_min = s_zlo + (s_zhi - s_zlo) * (ov_u0 - su0) / run
-            else:
-                z_min = s_zlo + (s_zhi - s_zlo) * (su1 - ov_u1) / run
-            if s_topz > floor + 0.01 and z_min < frame_top - 0.01:
-                frame_slope_hit = True
-                break
+        frame_slope_hit = slope_clips(frame_box, floor, frame_top)
         if not frame_cols_ok or frame_slope_hit:
             reason = ('clipped by sloped ceiling' if frame_slope_hit and frame_cols_ok else
                       'obstructed by sloped ceiling/solid' if frame_slope_hit else
@@ -2330,7 +2417,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             continue  # gated SP trigger_teleport is inactive at rest
         if is_q2:
             fx = fixture_by_index.get(tidx)
-            if fx is not None and not fx.get('recess'):
+            if fx is not None and fx.get('shape', 'wall') == 'wall' and not fx.get('recess'):
                 n_axis = 0 if fx['side'].endswith('x') else 1
                 n_sign = -1 if fx['side'].startswith('-') else 1
                 pad_n = fx['center'][n_axis] - n_sign * 32
@@ -2377,8 +2464,116 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
 
     for index, entry in enumerate(d.get('teleports', [])):
         _rect, _floor, dx, dy, dz, angle = entry[:6]
+        tmeta = tele_meta_in.get(str(index)) or tele_meta_in.get(index) or {}
+        drop_in_flag = bool(tmeta.get('drop_in'))
         elevated_sp_ok = bool(sp_elevated_tele_ok and index in sp_elevated_tele_ok)
+        if is_q2 and drop_in_flag:
+            findings.append(
+                f'teleporter #{index}: elevated drop_in=True exit is not supported in Quake 2 '
+                f'(misc_teleporter_dest spawns a solid 64x64 dmspot pad)'
+            )
+            continue
         exit_clear = stance(dx, dy, dz, clearance=exit_head)
+        if drop_in_flag and not exit_clear and not elevated_sp_ok:
+            hull_rect = (dx - 16, dy - 16, dx + 16, dy + 16)
+            matched_spans = []
+            hull_ok = not slope_clips(hull_rect, dz, dz + HEAD) and not prism_hits(hull_rect, dz, dz + HEAD)
+            if hull_ok:
+                for gaps in columns(hull_rect):
+                    span = next((g for g in gaps if g[0] <= dz + 0.01 and g[1] > dz + HEAD + 0.01), None)
+                    if span is None:
+                        hull_ok = False
+                        break
+                    matched_spans.append(span)
+            if not hull_ok or not matched_spans:
+                findings.append(
+                    f'teleporter #{index}: elevated drop-in destination lacks clear 32x32 / '
+                    f'>{HEAD}-unit mid-air player clearance at z={dz:g}'
+                )
+                continue
+            land_z = max(bottom for bottom, _top in matched_spans)
+            if land_z <= z_bot + 0.01:
+                findings.append(
+                    f'teleporter #{index}: elevated drop-in destination drops into void '
+                    f'(no floor below z={dz:g})'
+                )
+                continue
+            drop_h = float(dz) - float(land_z)
+            if hazard_overlap(hull_rect, land_z, dz + HEAD):
+                findings.append(
+                    f'teleporter #{index}: elevated drop-in destination drops into lava/slime'
+                )
+            elif not water_at_point(dx, dy, land_z + 1.0) and drop_h > 224.0 + 0.01:
+                findings.append(
+                    f'teleporter #{index}: elevated drop-in exit drops {drop_h:g}u onto dry floor '
+                    f'(max 224u to avoid Q1 fall damage, or land in water)'
+                )
+            for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
+                for spawn_index, (spawn_x, spawn_y, spawn_z, *_rest) in enumerate(d.get(key, [])):
+                    if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
+                            land_z < spawn_z + HEAD and dz + HEAD > spawn_z):
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in drop column overlaps '
+                            f'{kind} #{spawn_index} standing player body (telefrag risk)'
+                        )
+            for tidx, trect, tz0, tz1 in q1_triggers:
+                if (dx - 16 <= trect[2] and dx + 16 >= trect[0] and
+                        dy - 16 <= trect[3] and dy + 16 >= trect[1] and
+                        land_z <= tz1 and dz + HEAD >= tz0):
+                    if tidx == index:
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in destination overlaps own '
+                            f'trigger_teleport (infinite teleport loop)'
+                        )
+                    else:
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in destination overlaps '
+                            f'teleporter #{tidx} trigger_teleport (instant re-trigger / loop risk)'
+                        )
+            # Trace forward QW 300 u/s exit kick along `angle` during the fall to catch
+            # kicks carrying the player over void, into lava/slime, or off a deeper >224u drop.
+            rad = math.radians(angle)
+            fx, fy = math.cos(rad), math.sin(rad)
+            drift = min(TELE_RUNWAY_DIST, int(round(300.0 * math.sqrt(max(0.0, 2.0 * drop_h / 800.0)))))
+            eps = 1e-3
+            for dist in range(8, drift + 1, 8):
+                px, py = dx + fx * dist, dy + fy * dist
+                t_s = dist / 300.0
+                z_arc = max(land_z, float(dz) - 0.5 * 800.0 * t_s * t_s)
+                fp = (px - 16 + eps, py - 16 + eps, px + 16 - eps, py + 16 - eps)
+                if slope_clips(fp, z_arc, z_arc + HEAD) or prism_hits(fp, z_arc, z_arc + HEAD):
+                    break
+                arc_spans = []
+                arc_clear = True
+                for gaps in columns(fp):
+                    span = next((g for g in gaps if g[0] <= z_arc + 0.01 and g[1] > z_arc + HEAD + 0.01), None)
+                    if span is None:
+                        arc_clear = False
+                        break
+                    arc_spans.append(span)
+                if not arc_clear or not arc_spans:
+                    break  # wall stops forward motion harmlessly above floor
+                f_arc = max(bottom for bottom, _top in arc_spans)
+                if f_arc <= z_bot + 0.01:
+                    findings.append(
+                        f'teleporter #{index}: elevated drop-in forward kick carries player over void '
+                        f'at {dist}u ahead along angle {angle:g}'
+                    )
+                    break
+                if hazard_overlap(fp, f_arc, z_arc + HEAD):
+                    findings.append(
+                        f'teleporter #{index}: elevated drop-in forward kick carries player into '
+                        f'lava/slime at {dist}u ahead along angle {angle:g}'
+                    )
+                    break
+                if not water_at_point(px, py, f_arc + 1.0) and (float(dz) - float(f_arc)) > 224.0 + 0.01:
+                    findings.append(
+                        f'teleporter #{index}: elevated drop-in forward kick drops {float(dz) - float(f_arc):g}u '
+                        f'onto dry floor at {dist}u ahead along angle {angle:g} (> 224u Q1 fall damage)'
+                    )
+                    break
+            continue
+
         if not exit_clear and not elevated_sp_ok:
             findings.append(f'teleporter #{index}: destination lacks supported 32x32 / {exit_head}-unit player clearance')
         for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
@@ -2952,7 +3147,41 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         return 72.0
 
     for tidx, (r, z, dx, dy, dz, ang) in enumerate(d.get('teleports', [])):
-        dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
+        tmeta = tele_meta_in.get(str(tidx)) or tele_meta_in.get(tidx) or {}
+        di, dj = int((dx - XMIN) // C), int((dy - YMIN) // C)
+        dest = (di, dj, dz)
+        if not is_q2 and tmeta.get('drop_in') and dest not in nodes:
+            ci0 = max(0, math.floor((dx - 16 - XMIN) / C))
+            ci1 = min(NX, math.ceil((dx + 16 - XMIN) / C))
+            cj0 = max(0, math.floor((dy - 16 - YMIN) / C))
+            cj1 = min(NY, math.ceil((dy + 16 - YMIN) / C))
+            fp_floors = []
+            fp_ok = (ci0 < ci1 and cj0 < cj1)
+            for ci in range(ci0, ci1):
+                for cj in range(cj0, cj1):
+                    span = next(
+                        (s for s in PLAYER_AIR[ci][cj] if s[0] <= dz + 0.01 and s[1] > dz + head_h + 0.01),
+                        None,
+                    )
+                    if span is None:
+                        fp_ok = False
+                        break
+                    fp_floors.append((ci, cj, span[0]))
+                if not fp_ok:
+                    break
+            if fp_ok and fp_floors:
+                land_z = max(a_lo for _ci, _cj, a_lo in fp_floors)
+                if land_z > BOT:
+                    if (di, dj, land_z) in nodes and not hazard_at(di, dj, land_z):
+                        dest = (di, dj, land_z)
+                    else:
+                        cand = next(
+                            ((ci, cj, land_z) for ci, cj, _a in fp_floors
+                             if (ci, cj, land_z) in nodes and not hazard_at(ci, cj, land_z)),
+                            None,
+                        )
+                        if cand is not None:
+                            dest = cand
         th = _tele_height(tidx)
         tz0, tz1 = float(z), float(z) + th
         TELE_VOLS.append((tidx, r, tz0, tz1, dest, (dx, dy, dz)))
@@ -2985,7 +3214,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         # Q2 tele_gate emits misc_teleporter flush in front of the wall (pad center at wall - sign * 32)
         tlist = d.get('teleports', [])
         for fixture in d.get('tele_fixtures', []):
-            if fixture.get('recess'):
+            if fixture.get('shape', 'wall') != 'wall' or fixture.get('recess'):
                 continue
             fidx = fixture.get('index')
             if fidx is None or not (0 <= fidx < len(tlist)):

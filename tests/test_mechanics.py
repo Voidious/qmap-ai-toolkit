@@ -1887,6 +1887,268 @@ spawn(0, 128, 0, 270, 's2', sym=False)
         ent_away = {'classname': 'func_button', 'model': '*1', 'angle': '180', 'target': 'gate'}
         self.assertEqual(len(vprofile._bsp_pockets(DummyBSP([ent_away]), nodes, R, adj, 0.0, 0.0)), 1)
 
+    def test_tele_pit_flush_and_recessed_geometry_uvs_reachability_and_checks(self):
+        # 1. Flush (depth=0), recessed (depth=32), deep non-jumpable (depth=64), and tight shaft (frame=None)
+        layout = """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 256, 'east', sym=False)
+carve((-64, -64, 0, 0), 0, 192, 'shaft', sym=False)
+carve((-128, -64, -64, 0), 0, 128, 'west', door=True, sym=False)
+spawn(-416, 0, 0, 0, 'sW', sym=False)
+spawn(416, 0, 0, 180, 'sE', sym=False)
+placed_flush = tele_pit((-320, -160, -256, -96), 0, 256, -128, 0, 0, depth=0, sym=False)
+placed_recess = tele_pit((-320, 96, -256, 160), 0, 256, 128, 0, 0, th='west', depth=32, sym=False)
+placed_deep = tele_pit((192, -32, 256, 32), 0, -256, 0, 0, 180, th='east', depth=64, sym=False)
+placed_shaft = tele_pit((-64, -64, 0, 0), 0, 320, 0, 0, 0, depth=0, frame=None, sym=False)
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            tpl = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+            self.assertEqual(tpl['placed_flush'], [(-320, -160, -256, -96)])
+            self.assertEqual(tpl['placed_recess'], [(-320, 96, -256, 160)])
+            self.assertEqual(tpl['placed_deep'], [(192, -32, 256, 32)])
+            self.assertEqual(tpl['placed_shaft'], [(-64, -64, 0, 0)])
+            self.assertEqual(len(tpl['TELE_FIXTURES']), 4)
+            self.assertTrue(all(fx['shape'] == 'pit' for fx in tpl['TELE_FIXTURES']))
+            self.assertEqual([fx['height'] for fx in tpl['TELE_FIXTURES']], [32, 24, 32, 32])
+            source, _, data = _build_and_dump(tpl, temporary)
+            _, warnings, _ = _parse_map_clean(source)
+            self.assertEqual(warnings, [])
+            res = check.check_map(data, quiet=True)
+            self.assertEqual(res['problems'], [])
+            self.assertEqual(res['traps'], [])
+            self.assertEqual(res['pockets'], [])
+            self.assertEqual(res['mechanics'], [])
+            self.assertEqual(res['wiring_warnings'], [])
+            report = texcheck.audit(source, wad_paths=[])
+            self.assertEqual(report['findings'], [])
+            # Verify 4 warp pads (func_illusionary) and 3*4 = 12 collar bars (func_detail_illusionary)
+            entities = list(collide_cmp.entities(source.read_text(), with_keys=True))
+            pads = [e for e in entities if e[1] == 'func_illusionary']
+            self.assertEqual(len(pads), 4)
+            collars = next(b for b, c, _k in entities if c == 'func_detail_illusionary')
+            self.assertEqual(len(collars), 12)
+
+        # 2. Failure modes caught by check_mechanics()
+        # 2a. Rim collar obstructed against wall (passes only with frame=None)
+        layout_collar = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+tele_pit((-256, -32, -192, 32), 0, 64, 0, 0, 0, depth=0, sym=False)
+"""
+        d_collar = _dump_template_data(_load_template('none', layout_src=layout_collar, items_src='', bounds='auto'))
+        f_collar = check.check_mechanics(d_collar)
+        self.assertTrue(any('tele_pit rim collar obstructed' in f and '-x' in f for f in f_collar), f_collar)
+
+        # 2b. Recessed pit bottom breached into lower room
+        layout_breach = """
+carve((-256, -256, 256, 256), 0, 256, 'upper', sym=False)
+carve((-256, -256, 256, 256), -160, -32, 'lower', sym=False)
+tele_pit((-32, -32, 32, 32), 0, 128, 0, 0, 0, depth=32, sym=False)
+"""
+        d_breach = _dump_template_data(_load_template('none', layout_src=layout_breach, items_src='', bounds='auto'))
+        f_breach = check.check_mechanics(d_breach)
+        self.assertTrue(any('tele_pit recessed enclosure breached on bottom' in f for f in f_breach), f_breach)
+
+        # 2c. Low ceiling / obstructed pit opening
+        layout_low = """
+carve((-256, -256, 256, 256), 0, 48, 'room', sym=False)
+tele_pit((-32, -32, 32, 32), 0, 128, 0, 0, 0, depth=0, sym=False)
+"""
+        d_low = _dump_template_data(_load_template('none', layout_src=layout_low, items_src='', bounds='auto'))
+        f_low = check.check_mechanics(d_low)
+        self.assertTrue(any('tele_pit opening obstructed' in f for f in f_low), f_low)
+
+    def test_tele_dest_shared_destinations_symmetry_and_wiring(self):
+        # 1. Multiple triggers (2 pits + 1 wall gate + 1 raw teleporter) share ONE info_teleport_destination
+        layout = """
+carve((-512, -384, 512, 384), 0, 256, 'hall', sym=False)
+carve((-384, -320, -256, -192), -64, 0, 'lava_pit', door=True, sym=False)
+carve((-384, 192, -256, 320), -64, 0, 'lava_pit', door=True, sym=False)
+liquid((-384, -320, -256, -192), -64, -32, '*lava1', sym=False)
+liquid((-384, 192, -256, 320), -64, -32, '*lava1', sym=False)
+spawn(0, 0, 0, 0, 's0', sym=False)
+esc = tele_dest('lava_esc', 256, 0, 0, 180, mat='bk_telemat', sym=False)
+tele_pit((-352, -288, -288, -224), -64, dest=esc, frame=None, sym=False)
+tele_pit((-352, 224, -288, 288), -64, dest='lava_esc', frame=None, sym=False)
+tele_gate(-512, 32, 0, side='-x', dest='lava_esc', sym=False)
+teleporter((-128, -32, -64, 32), 0, dest='lava_esc', sym=False)
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            tpl = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+            source, _, data = _build_and_dump(tpl, temporary)
+            _, warnings, _ = _parse_map_clean(source)
+            self.assertEqual(warnings, [])
+            entities = list(collide_cmp.entities(source.read_text(), with_keys=True))
+            trigs = [k for _, c, k in entities if c == 'trigger_teleport']
+            dests = [k for _, c, k in entities if c == 'info_teleport_destination']
+            self.assertEqual(len(trigs), 4)
+            self.assertTrue(all(t['target'] == 'lava_esc' for t in trigs))
+            self.assertEqual(len(dests), 1)
+            self.assertEqual(dests[0]['targetname'], 'lava_esc')
+            self.assertEqual(dests[0]['origin'], '256 0 32')
+            # 1 exit mat (from tele_dest) + 1 threshold mat (from tele_gate) = 2 decals (no duplicate exit mats)
+            self.assertEqual(len(tpl['FLOOR_DECALS']), 2)
+            res = check.check_map(data, quiet=True)
+            self.assertEqual(res['problems'], [])
+            self.assertEqual(res['mechanics'], [])
+            self.assertEqual(res['wiring_warnings'], [])
+
+        # 2. Symmetry: off-axis tele_dest registers _sym pair; center/sym=False deduplicates to single shared dest
+        for sym_mode in ('rotate', 'mirror'):
+            with self.subTest(sym=sym_mode), tempfile.TemporaryDirectory() as temporary:
+                layout_sym = """
+carve((-512, -384, 512, 384), 0, 256, 'hall', sym=False)
+carve_pair((128, -320, 448, 320), 0, 256, 'blue_bay', 'red_bay')
+spawn(256, 0, 0, 180, 'sB')
+tele_dest('bay_esc', 320, 128, 0, 180, mat='bk_telemat', sym=True)
+tele_dest('mid_esc', 0, 0, 0, 90, mat='bk_telemat', sym=True)
+tele_pit((256, -256, 320, -192), 0, th='blue_bay', depth=32, dest='bay_esc', sym=True)
+tele_pit((160, 192, 224, 256), 0, th='blue_bay', depth=0, dest='mid_esc', sym=True)
+"""
+                tpl = _load_template(sym_mode, layout_src=layout_sym, items_src='', bounds='auto')
+                source, _, data = _build_and_dump(tpl, temporary)
+                entities = list(collide_cmp.entities(source.read_text(), with_keys=True))
+                dests = {k['targetname']: k for _, c, k in entities if c == 'info_teleport_destination'}
+                trigs = [k['target'] for _, c, k in entities if c == 'trigger_teleport']
+                self.assertEqual(set(dests.keys()), {'bay_esc', 'bay_esc_sym', 'mid_esc'})
+                self.assertEqual(sorted(trigs), ['bay_esc', 'bay_esc_sym', 'mid_esc', 'mid_esc'])
+                res = check.check_map(data, quiet=True)
+                self.assertEqual(res['mechanics'], [])
+                self.assertEqual(res['team_symmetry'], [])
+                self.assertEqual(res['wiring_warnings'], [])
+
+        # 3. Unreferenced tele_dest produces a wiring warning
+        layout_unused = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+tele_dest('orphan_exit', 0, 0, 0, 0, sym=False)
+"""
+        d_unused = _dump_template_data(_load_template('none', layout_src=layout_unused, items_src='', bounds='auto'))
+        self.assertTrue(any('orphan_exit' in w for w in d_unused['wiring_warnings']), d_unused['wiring_warnings'])
+
+        # 4. Validation errors fail loudly
+        tpl_v = _load_template('none', layout_src="carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)\n", items_src='', bounds='auto')
+        tpl_v['tele_dest']('ok_dest', 0, 0, 0, 0, sym=False)
+        with self.assertRaises(ValueError):
+            tpl_v['tele_dest']('ok_dest', 64, 0, 0, 0, sym=False)  # duplicate
+        with self.assertRaises(ValueError):
+            tpl_v['tele_dest']('tele0', 64, 0, 0, 0, sym=False)    # reserved auto name
+        with self.assertRaises(ValueError):
+            tpl_v['tele_dest']('bad_mat', 64, 0, 128, 0, mat='bk_telemat', drop_in=True, sym=False)
+        with self.assertRaises(ValueError):
+            tpl_v['teleporter']((-64, -64, 0, 0), 0, dest='missing', sym=False)
+        with self.assertRaises(ValueError):
+            tpl_v['teleporter']((-64, -64, 0, 0), 0, 64, 0, 0, 0, dest='ok_dest', sym=False)
+        with self.assertRaises(ValueError):
+            tpl_v['tele_pit']((-32, -32, 0, 0), 0, dest='ok_dest', sym=False)  # < 64x64
+        with self.assertRaises(ValueError):
+            tpl_v['tele_pit']((-64, -64, 0, 0), 0, dest='ok_dest', depth=-16, sym=False)
+        with self.assertRaises(ValueError):
+            tpl_v['tele_pit']((-64, -64, 0, 0), 0, dest='ok_dest', depth=24, sym=False)
+
+    def test_elevated_drop_in_exits_clearance_reachability_and_failures(self):
+        # 1. Valid elevated drop-in exit (128u above dry floor) links two rooms cleanly with zero traps
+        layout_ok = """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 320, 'east', sym=False)
+spawn(-416, 0, 0, 0, 'sW', sym=False)
+spawn(448, 0, 0, 180, 'sE', sym=False)
+tele_dest('drop_east', 256, 0, 128, 0, drop_in=True, sym=False)
+tele_pit((-320, -32, -256, 32), 0, depth=32, dest='drop_east', sym=False)
+tele_recess(512, 32, 0, -256, 128, 96, 180, side='+x', th='east', drop_in=True, sym=False)
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            tpl = _load_template('none', layout_src=layout_ok, items_src='', bounds='auto')
+            source, _, data = _build_and_dump(tpl, temporary)
+            _, warnings, _ = _parse_map_clean(source)
+            self.assertEqual(warnings, [])
+            # Only 1 threshold mat (from tele_recess); zero mid-air exit mats
+            self.assertEqual(len(tpl['FLOOR_DECALS']), 1)
+            res = check.check_map(data, quiet=True)
+            self.assertEqual(res['problems'], [])
+            self.assertEqual(res['traps'], [])
+            self.assertEqual(res['mechanics'], [])
+            self.assertEqual(res['wiring_warnings'], [])
+
+        # 2. >224u drop INTO WATER passes cleanly; >224u drop onto DRY floor is flagged
+        for with_water, expect_err in ((True, False), (False, True)):
+            with self.subTest(water=with_water):
+                liq_line = "liquid((128, -256, 512, 256), 0, 64, '*water_bk', sym=False)\n" if with_water else ""
+                layout_fall = f"""
+carve((-512, -256, 512, 256), 0, 448, 'hall', sym=False)
+{liq_line}teleporter((-320, -32, -256, 32), 0, 256, 0, 256, 0, drop_in=True, sym=False)
+"""
+                d_fall = _dump_template_data(_load_template('none', layout_src=layout_fall, items_src='', bounds='auto'))
+                f_fall = check.check_mechanics(d_fall)
+                hit = [f for f in f_fall if 'fall damage' in f]
+                self.assertEqual(bool(hit), expect_err, f_fall)
+
+        # 3. Failure modes: clipped ceiling, lava drop, forward-kick into lava, trigger loop, spawn telefrag, non-drop_in midair
+        bad_cases = [
+            ('clipped_ceil', """
+carve((-512, -256, 512, 256), 0, 176, 'hall', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'mid-air player clearance'),
+            ('lava_under', """
+carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
+liquid((192, -64, 320, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'drops into lava/slime'),
+            ('kick_into_lava', """
+carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
+liquid((304, -64, 448, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'forward kick carries player into lava/slime'),
+            ('drop_onto_trigger', """
+carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
+teleporter((-320, -32, -256, 32), 0, -288, 0, 128, 0, drop_in=True, sym=False)
+""", 'overlaps own trigger_teleport'),
+            ('drop_onto_spawn', """
+carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
+spawn(256, 0, 0, 180, 's_land', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'telefrag risk'),
+            ('non_drop_in_midair', """
+carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=False, sym=False)
+""", 'lacks supported 32x32 / 56-unit player clearance'),
+        ]
+        for label, layout_bad, expected_sub in bad_cases:
+            with self.subTest(case=label):
+                d_bad = _dump_template_data(_load_template('none', layout_src=layout_bad, items_src='', bounds='auto'))
+                f_bad = check.check_mechanics(d_bad)
+                self.assertTrue(any(expected_sub in f for f in f_bad), f_bad)
+
+    @unittest.skipUnless(_HAS_NUMBA, 'numba required for vprofile BSP graph test')
+    def test_vprofile_arena_elevated_drop_in_teleporter_resolves_landing_floor(self):
+        import vprofile
+        from test_sp_verification import _write_synthetic_sp_bsp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'drop_in_arena.bsp'
+            # One room with a solid divider wall (x=256..320) splitting West & East;
+            # linked ONLY by two teleporters whose info_teleport_destination sits 160u above floor 0
+            # (beyond node_near's 96u tolerance) so arena vprofile must drop-resolve both exits.
+            _write_synthetic_sp_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 640.0, 256.0, 288.0),
+                world_boxes=[(256.0, 0.0, 0.0, 320.0, 256.0, 288.0)],
+                submodels=[
+                    dict(classname='trigger_teleport', box=(64.0, 96.0, 0.0, 128.0, 160.0, 48.0),
+                         keys={'target': 'to_east'}),
+                    dict(classname='trigger_teleport', box=(512.0, 96.0, 0.0, 576.0, 160.0, 48.0),
+                         keys={'target': 'to_west'}),
+                ],
+                point_ents=[
+                    {'classname': 'info_player_deathmatch', 'origin': '192 128 24'},
+                    {'classname': 'info_player_deathmatch', 'origin': '384 128 24'},
+                    {'classname': 'info_teleport_destination', 'origin': '416 128 160', 'targetname': 'to_east'},
+                    {'classname': 'info_teleport_destination', 'origin': '160 128 160', 'targetname': 'to_west'},
+                ],
+            )
+            res = vprofile.profile(str(p), mode='arena', map_json=False, check_only=True)
+            self.assertEqual(res['teleporters'], 2)
+            self.assertEqual(res['_check']['trapped'], [])
+            self.assertEqual(res['_check']['spawn_pairs_cut'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

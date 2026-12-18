@@ -412,7 +412,10 @@ def portal_checks(faces, patterns=()):
                         remaining.remove(neighbour)
                         component.append(group[neighbour])
                         pending.append(neighbour)
-            coordinates = np.vstack([face.vertices for face in component]) @ component[0].axes[0]
+            verts = np.vstack([face.vertices for face in component])
+            if np.ptp(verts[:, 2]) < 16 - 0.05:
+                continue  # thin vertical edge of a horizontal floor/pit warp pad, not a wall curtain
+            coordinates = verts @ component[0].axes[0]
             if abs(np.ptp(coordinates) - 64) > 0.05:
                 continue
             center = (coordinates.min() + coordinates.max()) / 2

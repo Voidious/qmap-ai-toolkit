@@ -3759,6 +3759,15 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 dz_ofs = dspec.dest_z_offset if dspec is not None else 0.0
                 if dz_ofs:
                     d = node_near(o[0], o[1], o[2] + dz_ofs)
+            elif d is None and not B.is_q2 and dest_cl == 'info_teleport_destination':
+                if node_xyz_bg is None:
+                    node_xyz_bg = [(cxy(i_, j_)[0], cxy(i_, j_)[1], float(f_)) for i_, j_, f_ in nodes]
+                d, _tinfo = _resolve_bsp_spawn_drop(
+                    o[0], o[1], float(o[2]) + 27.0,
+                    roots=roots, B=B, root0=root0, m0=m0, x0=x0, y0=y0,
+                    colof_=colof, nid_=nid, node_xyz_=node_xyz_bg, N_static=N,
+                    node_near_fn=node_near, init_only=False,
+                )
         if d is None:
             continue
         if gated_tele and tname:

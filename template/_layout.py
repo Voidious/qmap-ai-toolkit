@@ -19,7 +19,7 @@
 #   key('silver'|'gold', x, y, floor, ...) / door(..., key='silver'|'gold', target=..., targetname=...)
 #   button(rect, z0, z1, angle, target, ...) / secret_door(rect, z0, z1, angle, ...)
 #   trigger_once / trigger_multiple / trigger_relay / trigger_counter / trigger_secret / trigger_hurt / trigger_changelevel
-#   perch(rect, z) / teleporter(...) / tele_gate(...) / tele_recess(...) / tele_pair(...) / jumppad(...) / liquid(...) / panel(...) / inlay(...) / oculus(...)
+#   perch(rect, z) / teleporter(...) / tele_gate(...) / tele_recess(...) / tele_pair(...) / tele_pit(...) / tele_dest(...) / jumppad(...) / liquid(...) / panel(...) / inlay(...) / oculus(...)
 #   strip_ramp(...) / strip_ramp_pos(...)  light strips that follow stairs (see GUIDE section 6)
 #   ramp(rect, axis, z0, z1, rev=False, tex=None)  true slope; walls beside it get sloped bands
 #   diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, tex=None)  diagonal / non-axial ramp

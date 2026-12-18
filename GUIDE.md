@@ -396,10 +396,19 @@ two-way teleporters deliberately to match each link's role:
   `naked3`, `naked4`, `dm4`, accounting for **14 of 24** duel teleporter triggers; `naked3` and
   `naked4` are 100% two-way) plus `spinev2` (2/2 pairs), `dm6` (1 pair), and `ctf2m1` (5 pairs)
   rely on them.
-* **One-way teleporters** (`tele_recess()` / `tele_gate()`) excel for asymmetric commitments:
-  pulling a player out of a low pit or hazard basin onto an upper ledge, dropping an attacker onto
-  a contested overlook with no free retreat, or preserving drop-versus-climb asymmetry (`ztndm3`,
-  `dm2`, `dm3`, `skull`).
+* **One-way teleporters** (`tele_recess()` / `tele_gate()` / `tele_pit()`) excel for asymmetric
+  commitments: pulling a player out of a low pit or hazard basin onto an upper ledge, dropping an
+  attacker onto a contested overlook with no free retreat, or preserving drop-versus-climb
+  asymmetry (`ztndm3`, `dm2`, `dm3`, `skull`).
+* **Non-wall silhouettes, elevated drop-in exits & shared destinations:** vary teleporter
+  silhouettes beyond vertical wall arches where the space calls for it — use `tele_pit()` for
+  flush floor pads (`depth=0`) or recessed drop-in wells (`depth=16`/`32`/`48`, e.g., pit escapes
+  and subterranean slipgates; pass `frame=None` in tight shafts or lava trenches), pass
+  `drop_in=True` (Q1 only) on an exit to drop players from mid-air (`<= 224u` dry, or any height
+  into water) for vertical surprise and risk/reward, and register a shared `tele_dest(name, ...)`
+  when multiple triggers feed one arrival (e.g., two lava-escape pads sharing a single safe exit —
+  classic pattern in `3/30` reference maps, emitting one `info_teleport_destination` /
+  `misc_teleporter_dest` with zero duplicate-entity or wiring warnings).
 
 **Ambient soundscapes (`ambient()` — Q1 `ambient_*` and Q2 `target_speaker`).** Positional ambient
 loops appear across classic Quake levels (roughly `36–40%` of classic Q1 TDM/CTF maps use
@@ -1578,11 +1587,34 @@ balance**.
     walls, room-side outer-frame (`96u × 8u/16u × height+16u`) & 64×64 threshold-mat clearance on
     fixtures, non-overlap with active `trigger_teleport` brushes (or Q2 `misc_teleporter` triggers
     and 64×64 pads, catching instant re-trigger loops), and exit runway / drop margins on every
-    `teleporter()`, `tele_gate()`, `tele_recess()`, and `tele_pair()`. Optional `height` (`>= 80`, multiple of 16 — use `80` in `96–112u` rooms so the
+    `teleporter()`, `tele_gate()`, `tele_recess()`, `tele_pit()`, and `tele_pair()`. Optional `height` (`>= 80`, multiple of 16 — use `80` in `96–112u` rooms so the
     `height + 16` arch crown clears the ceiling/cornice),
-    `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
+    `warp`, `frame`, `mat`, `sym`, `dest`, `drop_in` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
+  - `tele_pit(rect, z, dx, dy, dz, ang, th='room', depth=0, height=None, warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False)`
+    builds a **floor or recessed pit** teleporter pad (`rect` on the 16-grid, `>= 64×64`; `64×64`
+    matches Q2's fixed `misc_teleporter` pad): horizontal `*bk_tele` warp pad, matched trigger
+    (sunk below the rim when `depth >= 32`), optional 16u non-solid rim collar (`frame=None` omits
+    the collar for tight wall-to-wall shafts or lava trenches), beacon light, and 64×64 exit mat
+    (omitted when `dest=` or `drop_in=True`). Pass `depth=16`/`32`/`48` to carve a sealed recessed
+    well `[z - depth, z]` (checked by `check.py` for opening headroom, solid pit walls/bottom, and
+    collar clearance).
+  - `tele_dest(name, dx, dy, dz, ang, *, mat=None, drop_in=False, sym=True)` registers a **shared
+    destination** (`info_teleport_destination` in Q1, `misc_teleporter_dest` in Q2) targeted by
+    passing `dest=name` to `teleporter()`, `tele_gate()`, `tele_recess()`, `tele_pit()`, or
+    `reset_zone()` (omitting inline `(dx, dy, dz, ang)`). Emits a single destination entity and at
+    most one exit mat (`mat=`) with clean `wiring_warnings()` across multiple triggers. Under
+    `SYM='rotate'|'mirror'` with `sym=True`, off-axis destinations register `f'{name}_sym'` while
+    on-axis/center destinations (or `sym=False`) deduplicate so symmetric triggers feed one shared
+    exit.
+  - **Elevated drop-in exits (`drop_in=True`, Quake 1 only):** pass `drop_in=True` on `tele_dest()`,
+    `teleporter()`, `tele_gate()`, `tele_recess()`, or `tele_pit()` to place a mid-air arrival
+    above a lower floor (rejected in Q2 where `misc_teleporter_dest` spawns a solid 64×64 dmspot
+    pad). `check.py` verifies `32×32×>56u` mid-air hull clearance, unobstructed drop onto a solid
+    non-hazard floor, `<= 224u` dry fall (or water landing) to avoid Q1 fall damage, non-overlap
+    with triggers/spawns along the drop shaft, and safe forward `300 u/s` QW exit kick, and
+    resolves reachability to the landing floor below (as does `vprofile.py`).
   - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', side_tex=None, fit=False, center=None, tex_px=64)` emits a
     **`func_plat` drawn at the upper stop**, with explicit `height=z_high-z_low`; it starts
     lowered and activates on entry. Carve its pit to `z_low-thickness` and the full shaft to

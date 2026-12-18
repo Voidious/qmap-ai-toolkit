@@ -1562,6 +1562,55 @@ spawn(-128, 64, 0, 0, 's1', sym=False)
             ns_q1['ambient']('drip', 0, 0, 0, sym=False)
         self.assertEqual(err_q1.getvalue(), '')
 
+    def test_q2_tele_pit_shared_tele_dest_and_drop_in_rejection(self):
+        # 1. Q2 tele_pit (flush & recessed) targeting ONE shared tele_dest emits 2 misc_teleporters
+        #    pointing at 1 misc_teleporter_dest (no duplicate 64x64 dmspot models) and passes check_map.
+        layout = """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 256, 'east', sym=False)
+player_start(-416, 0, 0, 0)
+spawn(-416, 64, 0, 0, 'sW', sym=False)
+spawn(416, 64, 0, 180, 'sE', sym=False)
+tele_dest('q2_east', 256, 0, 0, 0, mat='bk_telemat', sym=False)
+tele_pit((-320, -160, -256, -96), 0, depth=0, dest='q2_east', sym=False)
+tele_pit((-320, 96, -256, 160), 0, th='west', depth=32, dest='q2_east', sym=False)
+tele_pit((320, -32, 384, 32), 0, -256, 0, 0, 180, th='east', depth=32, sym=False)
+"""
+        map_text, data = _run_template(layout_src=layout, items_src='', game='q2')
+        entities = _parse_v220_entities(map_text)
+        teles = [p for p, _ in entities if p.get('classname') == 'misc_teleporter']
+        dests = [p for p, _ in entities if p.get('classname') == 'misc_teleporter_dest']
+        self.assertEqual(len(teles), 3)
+        self.assertEqual([t['target'] for t in teles].count('q2_east'), 2)
+        self.assertEqual(len(dests), 2)  # 1 shared 'q2_east' + 1 inline 'tele2'
+        self.assertEqual([d_['targetname'] for d_ in dests].count('q2_east'), 1)
+        res = check.check_map(data, quiet=True)
+        self.assertEqual(res['problems'], [])
+        self.assertEqual(res['traps'], [])
+        self.assertEqual(res['mechanics'], [])
+        self.assertEqual(res['wiring_warnings'], [])
+
+        # 2. Q2 rejects elevated drop_in=True at generator call time and in check_mechanics()
+        core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+        ns_q2 = {'__name__': 'q2_drop_in_err', 'GAME': 'q2', 'SYM': 'none'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q2)
+        ns_q2['carve']((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['tele_dest']('q2_air', 64, 0, 128, 0, drop_in=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['teleporter']((-128, -32, -64, 32), 0, 64, 0, 128, 0, drop_in=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['tele_pit']((-128, -32, -64, 32), 0, 64, 0, 128, 0, drop_in=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['tele_gate'](-256, 32, 0, 64, 0, 128, 0, side='-x', drop_in=True, sym=False)
+
+        d_q2_drop = _mini_q2_grid(
+            teleports=[((-192, -32, -128, 32), 0, 128, 0, 128, 180)],
+        )
+        d_q2_drop['tele_meta'] = {'0': {'drop_in': True}}
+        findings = check.check_mechanics(d_q2_drop, game='q2')
+        self.assertTrue(any('not supported in Quake 2' in f for f in findings), findings)
+
 
 if __name__ == '__main__':
     unittest.main()

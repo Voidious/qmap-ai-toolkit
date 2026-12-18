@@ -239,11 +239,20 @@ def wiring_warnings():
         cls = item_list[i_idx][0] if 0 <= i_idx < len(item_list) else 'item'
         record(f"{cls} #{i_idx}", cls, meta)
     tele_meta = TELE_META if 'TELE_META' in globals() else {}
+    tele_dests = TELE_DESTS if 'TELE_DESTS' in globals() else {}
+    dest_cls = 'misc_teleporter_dest' if _is_q2_mode() else 'info_teleport_destination'
+    trig_cls = 'misc_teleporter' if _is_q2_mode() else 'trigger_teleport'
+    for dname in tele_dests:
+        record(f'{dest_cls} {dname!r}', dest_cls, {'targetname': dname})
     for n in range(len(teleports if 'teleports' in globals() else ())):
-        defined.add(f'tele{n}')
-        defined_usable.add(f'tele{n}')
-        referenced.add(f'tele{n}')
         meta = tele_meta.get(n) or tele_meta.get(str(n)) or {}
+        shared_dest = meta.get('dest')
+        if shared_dest:
+            record(f'{trig_cls} #{n}', trig_cls, {'target': shared_dest})
+        else:
+            defined.add(f'tele{n}')
+            defined_usable.add(f'tele{n}')
+            referenced.add(f'tele{n}')
         if meta.get('targetname'):
             record(f'trigger_teleport #{n}', 'trigger_teleport', meta)
     for ridx, rt in enumerate(RACE_ROUTES if 'RACE_ROUTES' in globals() else ()):
@@ -2123,6 +2132,32 @@ def write_map(path):
             parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d) for d in decals)))
     fixture_frames = []
     for fixture in TELE_FIXTURES:
+        if fixture.get('shape') == 'pit':
+            x0, y0, x1, y1 = fixture['rect']
+            pit_floor = fixture['pit_floor']
+            rim_z = fixture['z']
+            pad = profile_brush(
+                [(x0, pit_floor), (x1, pit_floor), (x1, pit_floor + 4), (x0, pit_floor + 4)],
+                'x', y0, y1, fixture['warp'], local=False, mist=True,
+            )
+            if q2:
+                q2_mist_brushes.append(pad)
+            else:
+                parts.append(ent({'classname': 'func_illusionary'}, pad))
+            if fixture.get('frame'):
+                tbounds = ((x0 - 16, y0 - 16, rim_z), (x1 + 16, y1 + 16, rim_z + 8))
+                collar_rects = (
+                    (x0 - 16, y0 - 16, x0, y1 + 16),
+                    (x1, y0 - 16, x1 + 16, y1 + 16),
+                    (x0, y0 - 16, x1, y0),
+                    (x0, y1, x1, y1 + 16),
+                )
+                for cx0, cy0, cx1, cy1 in collar_rects:
+                    fixture_frames.append(profile_brush(
+                        [(cx0, rim_z), (cx1, rim_z), (cx1, rim_z + 8), (cx0, rim_z + 8)],
+                        'x', cy0, cy1, fixture['frame'], texture_bounds=tbounds, mist=True,
+                    ))
+            continue
         normal_axis = 0 if fixture['side'].endswith('x') else 1
         axis = 'y' if normal_axis == 0 else 'x'
         along = fixture['center'][1 - normal_axis]
@@ -2266,10 +2301,14 @@ def write_map(path):
         parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
                          box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
     tele_meta = TELE_META if 'TELE_META' in globals() else {}
+    tele_dests = TELE_DESTS if 'TELE_DESTS' in globals() else {}
     for n, (r, z, dx, dy, dz, ang) in enumerate(teleports):
+        meta = tele_meta.get(n) or tele_meta.get(str(n)) or {}
+        shared_dest = meta.get('dest')
+        target_name = shared_dest or f'tele{n}'
         if q2:
             fixture = next((fix for fix in TELE_FIXTURES if fix['index'] == n), None)
-            if fixture is not None and not fixture['recess']:
+            if fixture is not None and fixture.get('shape', 'wall') == 'wall' and not fixture.get('recess'):
                 # Flush gate against wall: place 64x64 misc_teleporter pad in front of wall so it never pokes through
                 normal_axis = 0 if fixture['side'].endswith('x') else 1
                 sign = -1 if fixture['side'].startswith('-') else 1
@@ -2279,14 +2318,14 @@ def write_map(path):
                 tx, ty = (pad_n, along) if normal_axis == 0 else (along, pad_n)
             else:
                 tx, ty = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
-            parts.append(ent({'classname': 'misc_teleporter', 'target': f'tele{n}',
+            parts.append(ent({'classname': 'misc_teleporter', 'target': target_name,
                               'origin': f'{tx:g} {ty:g} {z + 24:g}'}))
-            parts.append(ent({'classname': 'misc_teleporter_dest', 'targetname': f'tele{n}',
-                              'origin': f'{dx:g} {dy:g} {dz + 24:g}', 'angle': ang}))
+            if not shared_dest:
+                parts.append(ent({'classname': 'misc_teleporter_dest', 'targetname': target_name,
+                                  'origin': f'{dx:g} {dy:g} {dz + 24:g}', 'angle': ang}))
         else:
-            meta = tele_meta.get(n) or tele_meta.get(str(n)) or {}
             height = meta.get('height') or next((fixture['height'] for fixture in TELE_FIXTURES if fixture['index'] == n), 72)
-            tkv = {'classname': 'trigger_teleport', 'target': f'tele{n}'}
+            tkv = {'classname': 'trigger_teleport', 'target': target_name}
             if meta.get('targetname'):
                 tkv['targetname'] = meta['targetname']
             if meta.get('spawnflags'):
@@ -2294,8 +2333,16 @@ def write_map(path):
             if meta.get('race_flags'):
                 tkv['race_flags'] = int(meta['race_flags'])
             parts.append(ent(tkv, box(r[0], r[1], z, r[2], r[3], z + height, EDGE_TEX)))
-            parts.append(ent({'classname': 'info_teleport_destination', 'targetname': f'tele{n}',
-                              'origin': f'{dx} {dy} {dz + 32}', 'angle': ang}))
+            if not shared_dest:
+                parts.append(ent({'classname': 'info_teleport_destination', 'targetname': target_name,
+                                  'origin': f'{dx} {dy} {dz + 32}', 'angle': ang}))
+    for dname, dspec in tele_dests.items():
+        if q2:
+            parts.append(ent({'classname': 'misc_teleporter_dest', 'targetname': dname,
+                              'origin': f"{dspec['dx']:g} {dspec['dy']:g} {dspec['dz'] + 24:g}", 'angle': dspec['ang']}))
+        else:
+            parts.append(ent({'classname': 'info_teleport_destination', 'targetname': dname,
+                              'origin': f"{dspec['dx']} {dspec['dy']} {dspec['dz'] + 32}", 'angle': dspec['ang']}))
     for trig in (TRIGGERS if 'TRIGGERS' in globals() else ()):
         tkv = dict(classname=trig['classname'], **trig['keys'])
         if 'rect' in trig:
@@ -2556,6 +2603,7 @@ def dump_data(path=None):
                'ambients': AMBIENTS if 'AMBIENTS' in globals() else [],
                'lights': lights, 'labels': labels,
                'teleports': teleports, 'tele_meta': tele_meta,
+               'tele_dests': dict(TELE_DESTS) if 'TELE_DESTS' in globals() else {},
                'race_routes': RACE_ROUTES if 'RACE_ROUTES' in globals() else [],
                'liquids': q2_liquids if q2 else liquids,
                'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
