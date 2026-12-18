@@ -17,7 +17,7 @@
 #   key('silver'|'gold', x, y, floor, ...) / door(..., key='silver'|'gold', target=..., targetname=...)
 #   button(rect, z0, z1, angle, target, ...) / secret_door(rect, z0, z1, angle, ...)
 #   trigger_once / trigger_multiple / trigger_relay / trigger_counter / trigger_secret / trigger_hurt / trigger_changelevel
-#   perch(rect, z) / teleporter(...) / jumppad(...) / liquid(...) / panel(...) / inlay(...) / oculus(...)
+#   perch(rect, z) / teleporter(...) / tele_gate(...) / tele_recess(...) / tele_pair(...) / jumppad(...) / liquid(...) / panel(...) / inlay(...) / oculus(...)
 #   strip_ramp(...) / strip_ramp_pos(...)  light strips that follow stairs (see GUIDE section 6)
 #   ramp(rect, axis, z0, z1, rev=False, tex=None)  true slope; walls beside it get sloped bands
 #   diag_ramp(x0, y0, x1, y1, width, z0, z1, base=None, thick=None, tex=None)  diagonal / non-axial ramp
@@ -107,7 +107,7 @@ stairs(640, -704, 768, -448, 'y', 0, 128)
 carve((960, -640, 1056, -544), -16, 384, 'mechanics', door=True)
 plat((960, -640, 1056, -544), 0, 128)
 door((544, -400, 672, -384), 0, 128)
-tele_recess(1088, -672, 0, 0, 256, 0, 270, side='+x', th='mechanics')
+tele_pair((1088, -672, 0, '+x', 'mechanics'), (1024, 160, 0, '+x', 'wing'))
 tele_gate(928, -448, 128, 640, -64, 0, 180, side='+y', th='mechanics')
 room_lamps((544, -768, 1088, -448), 384, step=256, value=480)
 label(864, -704, 'MECHANICS 0 / 128')

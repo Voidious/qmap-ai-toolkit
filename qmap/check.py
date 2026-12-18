@@ -1906,9 +1906,10 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
     ceilings), room-side 64x64 threshold mat flat-floor clearance, sealed 1-cell solid enclosure
     around tele_recess() pockets (back, left/right jambs, floor, ceiling), and solid backing wall
     behind tele_gate() frames.
-    Teleporter exits verify 32x32/56 stance and spawn telefrag clearance; under QW they also check
-    a 96u forward runway along `angle` (300 u/s QW exit kick) and >=48u margin to unblocked >=64u
-    drops (Q2 `misc_teleporter_dest` clears velocity with a 160 ms hold).
+    Teleporter exits verify 32x32/56 stance, spawn telefrag clearance, and non-overlap with active
+    `trigger_teleport` brushes (or Q2 `misc_teleporter` triggers and 64x64 dmspot pads); under QW
+    they also check a 96u forward runway along `angle` (300 u/s QW exit kick) and >=48u margin to
+    unblocked >=64u drops (Q2 `misc_teleporter_dest` clears velocity with a 160 ms hold).
     """
     gname, _gspec = resolve_game(d, game=game)
     is_q2 = (gname == 'q2')
@@ -2178,6 +2179,62 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             )
 
     exit_head = HEAD + Q2_SPAWN_Z_OFFSET if is_q2 else HEAD
+    fixture_by_index = {fx['index']: fx for fx in d.get('tele_fixtures', []) if 'index' in fx}
+    tele_meta_in = d.get('tele_meta') or {}
+    q1_triggers = []
+    q2_pads = []
+    for tidx, entry in enumerate(d.get('teleports', [])):
+        trect, tfloor = entry[0], entry[1]
+        tmeta = tele_meta_in.get(str(tidx)) or tele_meta_in.get(tidx) or {}
+        if tmeta.get('targetname'):
+            continue  # gated SP trigger_teleport is inactive at rest
+        if is_q2:
+            fx = fixture_by_index.get(tidx)
+            if fx is not None and not fx.get('recess'):
+                n_axis = 0 if fx['side'].endswith('x') else 1
+                n_sign = -1 if fx['side'].startswith('-') else 1
+                pad_n = fx['center'][n_axis] - n_sign * 32
+                along_n = fx['center'][1 - n_axis]
+                tx, ty = (float(pad_n), float(along_n)) if n_axis == 0 else (float(along_n), float(pad_n))
+            else:
+                tx, ty = (trect[0] + trect[2]) / 2.0, (trect[1] + trect[3]) / 2.0
+            q2_pads.append(('teleporter', tidx, tx, ty, float(tfloor)))
+        else:
+            fx = fixture_by_index.get(tidx)
+            th = tmeta.get('height')
+            if th is None:
+                th = fx['height'] if (fx is not None and fx.get('height') is not None) else 72
+            q1_triggers.append((tidx, trect, float(tfloor), float(tfloor) + float(th)))
+    if is_q2:
+        for midx, entry in enumerate(d.get('misc_teleporters', [])):
+            mtx, mty, mtz, *_ = _parse_misc_teleporter(entry)
+            q2_pads.append(('misc_teleporter', midx, float(mtx), float(mty), float(mtz)))
+
+    def _check_q2_dest_pad_overlap(dest_kind, dest_index, dx, dy, dz):
+        for src_kind, src_idx, tx, ty, tz in q2_pads:
+            same = (src_kind == dest_kind and src_idx == dest_index)
+            if (abs(dx - tx) <= 24 and abs(dy - ty) <= 24 and
+                    dz + Q2_SPAWN_Z_OFFSET <= tz + 48 and dz + exit_head >= tz + 32):
+                if same:
+                    findings.append(
+                        f'{dest_kind} #{dest_index}: destination overlaps own misc_teleporter trigger (infinite teleport loop)'
+                    )
+                else:
+                    findings.append(
+                        f'{dest_kind} #{dest_index}: destination overlaps {src_kind} #{src_idx} '
+                        f'misc_teleporter trigger (instant re-trigger / loop risk)'
+                    )
+            elif abs(dx - tx) < 64 and abs(dy - ty) < 64 and abs(dz - tz) < 8:
+                if same:
+                    findings.append(
+                        f'{dest_kind} #{dest_index}: destination pad overlaps own misc_teleporter pad (64x64 dmspot collision)'
+                    )
+                else:
+                    findings.append(
+                        f'{dest_kind} #{dest_index}: destination pad overlaps {src_kind} #{src_idx} '
+                        f'misc_teleporter pad (64x64 dmspot collision)'
+                    )
+
     for index, entry in enumerate(d.get('teleports', [])):
         _rect, _floor, dx, dy, dz, angle = entry[:6]
         elevated_sp_ok = bool(sp_elevated_tele_ok and index in sp_elevated_tele_ok)
@@ -2189,6 +2246,23 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
                         dz < spawn_z + HEAD and dz + HEAD > spawn_z):
                     findings.append(f'teleporter #{index}: destination overlaps {kind} #{spawn_index} standing player body (telefrag risk)')
+        if not elevated_sp_ok:
+            if is_q2:
+                _check_q2_dest_pad_overlap('teleporter', index, dx, dy, dz)
+            else:
+                for tidx, trect, tz0, tz1 in q1_triggers:
+                    if (dx - 16 <= trect[2] and dx + 16 >= trect[0] and
+                            dy - 16 <= trect[3] and dy + 16 >= trect[1] and
+                            dz <= tz1 and dz + HEAD >= tz0):
+                        if tidx == index:
+                            findings.append(
+                                f'teleporter #{index}: destination overlaps own trigger_teleport (infinite teleport loop)'
+                            )
+                        else:
+                            findings.append(
+                                f'teleporter #{index}: destination overlaps teleporter #{tidx} '
+                                f'trigger_teleport (instant re-trigger / loop risk)'
+                            )
         if not exit_clear or elevated_sp_ok:
             continue
         if is_q2:
@@ -2279,6 +2353,8 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
                         dz < spawn_z + HEAD and dz + HEAD > spawn_z):
                     findings.append(f'misc_teleporter #{index}: destination overlaps {kind} #{spawn_index} standing player body (telefrag risk)')
+        if is_q2:
+            _check_q2_dest_pad_overlap('misc_teleporter', index, dx, dy, dz)
     return findings
 
 

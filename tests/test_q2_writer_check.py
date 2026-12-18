@@ -325,9 +325,10 @@ class TestQ2MapWriter(unittest.TestCase):
         self.assertTrue(tele_curtain_seen, 'Expected bktex/bk_tele curtain omitting trailing ints (native MIST)')
 
         # Teleporter wiring: every misc_teleporter targets a matching misc_teleporter_dest
+        # (demo has 1 two-way tele_pair + 1 one-way tele_gate = 3 misc_teleporters)
         teles = [p for p, _ in entities if p.get('classname') == 'misc_teleporter']
         dests = {p['targetname']: p for p, _ in entities if p.get('classname') == 'misc_teleporter_dest'}
-        self.assertEqual(len(teles), 2)
+        self.assertEqual(len(teles), 3)
         for tp in teles:
             self.assertIn(tp['target'], dests)
 
@@ -1337,6 +1338,52 @@ spawn(128, -128, 0, 180, 's2', sym=False)
             self.assertEqual(by_lab['PSHIELD'], ns['STY']['a'][0])
             self.assertIsNotNone(ns['_games'])
             self.assertTrue(out_png.is_file() and out_png.stat().st_size > 0)
+
+    def test_q2_tele_pair_pad_clearance_and_dest_overlap_checks(self):
+        # 1. Q2 tele_pair works cleanly for both recessed (recess=True) and flush (recess=False)
+        #    with abutting 64x64 dmspot pads (zero pad collision, zero trigger overlap, zero traps).
+        for recess in (True, False):
+            with self.subTest(recess=recess):
+                layout = f"""
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 256, 'east', sym=False)
+player_start(-320, 0, 0, 0)
+spawn(-320, 64, 0, 0, 'sW', sym=False)
+spawn(320, 64, 0, 180, 'sE', sym=False)
+tele_pair((-512, 32, 0, '-x', 'west'), (512, 32, 0, '+x', 'east'), recess={recess!r}, sym=False)
+"""
+                map_text, data = _run_template(layout_src=layout, items_src='', game='q2')
+                entities = _parse_v220_entities(map_text)
+                teles = [p for p, _ in entities if p.get('classname') == 'misc_teleporter']
+                dests = {p['targetname']: p for p, _ in entities if p.get('classname') == 'misc_teleporter_dest'}
+                self.assertEqual(len(teles), 2)
+                for tp in teles:
+                    self.assertIn(tp['target'], dests)
+                res = check.check_map(data, quiet=True)
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                self.assertEqual(res['mechanics'], [])
+
+        # 2. Q2 check_mechanics catches trigger overlap (<=24u XY) and 64x64 pad overlap (<64u XY),
+        #    while 64u center-to-center abutting pads pass cleanly.
+        for dx, expected_sub in (
+            (192, 'misc_teleporter trigger'),    # directly on top of partner trigger
+            (168, 'misc_teleporter trigger'),    # 24u away -> player edge touches +/-8u trigger
+            (144, '64x64 dmspot collision'),     # 48u away -> clears trigger, overlaps 64x64 pad
+            (128, None),                         # 64u away -> pads abut cleanly
+        ):
+            with self.subTest(q2_dx=dx):
+                d = _mini_q2_grid(
+                    misc_teleporters=[
+                        (-192, 128, 0, dx, 128, 0, 180),
+                        (192, 128, 0, -128, 128, 0, 0),
+                    ],
+                )
+                findings = check.check_mechanics(d, game='q2')
+                if expected_sub is None:
+                    self.assertEqual(findings, [])
+                else:
+                    self.assertTrue(any(expected_sub in f for f in findings), findings)
 
 
 if __name__ == '__main__':

@@ -1570,6 +1570,163 @@ button((-240, 128, -224, 192), 32, 96, angle=180, target='d_bad', sym=False)
         self.assertTrue(any('func_button #4' in f and '-x face' in f for f in backing_hits), backing_hits)
         self.assertTrue(any('func_button #5' in f and '-x face' in f for f in backing_hits), backing_hits)
 
+    def test_tele_pair_snaps_exits_avoids_duplicate_mats_and_handles_recess_gate_and_mixed(self):
+        # Two completely separate rooms connected ONLY by tele_pair() — proves bidirectional
+        # reachability (zero traps), pre-snap destination alignment, clean outward angles,
+        # no duplicate exit mats, reciprocal fixture pair links, and clean texcheck.
+        cases = [
+            ('recess', """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 64, 320, 'east', sym=False)
+spawn(-320, 0, 0, 0, 'sW', sym=False)
+spawn(320, 0, 64, 180, 'sE', sym=False)
+placed = tele_pair((-512, 16, 0, '-x', 'west'), (512, -16, 64, '+x', 'east'), sym=False)
+""", (-512, 32), (512, -32), (496, -32, 64, 180), (-496, 32, 0, 0)),
+            ('gate', """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 256, 'east', sym=False)
+spawn(-320, 0, 0, 0, 'sW', sym=False)
+spawn(320, 0, 0, 180, 'sE', sym=False)
+placed = tele_pair((-512, 32, 0, '-x', 'west'), (512, 32, 0, '+x', 'east'), recess=False, sym=False)
+""", (-512, 32), (512, 32), (464, 32, 0, 180), (-464, 32, 0, 0)),
+            ('mixed_dict', """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 112, 'east', sym=False)
+spawn(-320, 0, 0, 0, 'sW', sym=False)
+spawn(320, 0, 0, 180, 'sE', sym=False)
+placed = tele_pair(
+    dict(cx=-512, cy=32, z=0, side='-x', th='west', recess=True, height=128, exit_offset=48),
+    dict(cx=320, cy=256, z=0, side='+y', th='east', recess=False, height=80),
+    sym=False,
+)
+""", (-512, 32), (352, 256), (352, 208, 0, 270), (-480, 32, 0, 0)),
+        ]
+        for label, layout, exp_a, exp_b, exp_dest_a, exp_dest_b in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as temporary:
+                tpl = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+                self.assertEqual(tpl['placed'], [(exp_a, exp_b)])
+                self.assertEqual(len(tpl['TELE_FIXTURES']), 2)
+                self.assertEqual(tpl['TELE_FIXTURES'][0]['pair'], 1)
+                self.assertEqual(tpl['TELE_FIXTURES'][1]['pair'], 0)
+                # Only 2 threshold mats (no duplicate exit mats overlaid on partner thresholds)
+                self.assertEqual(len(tpl['FLOOR_DECALS']), 2)
+                source, _, data = _build_and_dump(tpl, temporary)
+                _, warnings, _ = _parse_map_clean(source)
+                self.assertEqual(warnings, [])
+                self.assertEqual(tuple(data['teleports'][0][2:6]), exp_dest_a)
+                self.assertEqual(tuple(data['teleports'][1][2:6]), exp_dest_b)
+                res = check.check_map(data, quiet=True)
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                self.assertEqual(res['mechanics'], [])
+                report = texcheck.audit(source, wad_paths=[])
+                self.assertEqual(report['findings'], [])
+
+    def test_tele_pair_symmetry_self_symmetric_team_pair_and_validation(self):
+        # 1. Intra-half pair duplicates cleanly across rotate/mirror and propagates TEAM_PAIR
+        for sym_mode in ('rotate', 'mirror'):
+            with self.subTest(kind='intra_half', sym=sym_mode):
+                layout = """
+carve_pair((128, -384, 512, 384), 0, 256, 'blue_bay', 'red_bay')
+spawn(320, 0, 0, 180, 'sB')
+placed = tele_pair((512, -160, 0, '+x', 'blue_bay'), (512, 160, 0, '+x', 'blue_bay'))
+"""
+                tpl = _load_template(sym_mode, layout_src=layout, items_src='', bounds='auto')
+                self.assertEqual(len(tpl['placed']), 2)
+                self.assertEqual(len(tpl['TELE_FIXTURES']), 4)
+                self.assertEqual(tpl['TELE_FIXTURES'][0]['pair'], 1)
+                self.assertEqual(tpl['TELE_FIXTURES'][1]['pair'], 0)
+                self.assertEqual(tpl['TELE_FIXTURES'][2]['pair'], 3)
+                self.assertEqual(tpl['TELE_FIXTURES'][3]['pair'], 2)
+                data = _dump_template_data(tpl)
+                res = check.check_map(data, quiet=True)
+                self.assertEqual(res['mechanics'], [])
+                self.assertEqual(res['team_symmetry'], [])
+                self.assertEqual(res['traps'], [])
+
+        # 2. Self-symmetric shorthand (b=None) and explicit self-symmetric (b=sym(a)) both emit
+        #    a single cross-half pair (2 portals, never 4 duplicates) with TEAM_PAIR substitution.
+        for sym_mode in ('rotate', 'mirror'):
+            partner = "(-512, -32, 0, '-x', 'red_bay')" if sym_mode == 'rotate' else "(-512, 32, 0, '-x', 'red_bay')"
+            for variant, call in (
+                ('shorthand_none', "tele_pair((512, 32, 0, '+x', 'blue_bay'), None)"),
+                ('explicit_self_sym', f"tele_pair((512, 32, 0, '+x', 'blue_bay'), {partner})"),
+            ):
+                with self.subTest(kind=variant, sym=sym_mode):
+                    layout = f"""
+carve_pair((128, -256, 512, 256), 0, 256, 'blue_bay', 'red_bay')
+spawn(320, 0, 0, 180, 'sB')
+placed = {call}
+"""
+                    tpl = _load_template(sym_mode, layout_src=layout, items_src='', bounds='auto')
+                    self.assertEqual(len(tpl['placed']), 1)
+                    self.assertEqual(len(tpl['TELE_FIXTURES']), 2)
+                    self.assertEqual(tpl['TELE_FIXTURES'][0]['pair'], 1)
+                    self.assertEqual(tpl['TELE_FIXTURES'][1]['pair'], 0)
+                    data = _dump_template_data(tpl)
+                    res = check.check_map(data, quiet=True)
+                    self.assertEqual(res['problems'], [])
+                    self.assertEqual(res['traps'], [])
+                    self.assertEqual(res['mechanics'], [])
+                    self.assertEqual(res['team_symmetry'], [])
+
+        # 3. Validation errors fail loudly
+        tpl_none = _load_template('none', layout_src="carve((-512, -256, 512, 256), 0, 256, 'room', sym=False)\n", items_src='', bounds='auto')
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair']((512, 32, 0, '+x'), None)  # SYM == 'none'
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair']((512, 32, 0, '+x'), (512, 16, 0, '+x'), sym=False)  # snaps to same portal
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair'](dict(cx=512, cy=32, z=0, side='+x', bogus=1), (-512, 32, 0, '-x'), sym=False)
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair'](dict(cx=512, cy=32, z=0), (-512, 32, 0, '-x'), sym=False)
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair'](dict(cx=512, cy=32, z=0, side='+x', exit_offset=16), (-512, 32, 0, '-x'), sym=False)
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair'](dict(cx=512, cy=32, z=0, side='+x', exit_offset=40), (-512, 32, 0, '-x'), sym=False)
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair']((512, 32, 0), (-512, 32, 0, '-x'), sym=False)  # 3-tuple missing side
+
+        tpl_rot = _load_template('rotate', layout_src="carve((-512, -256, 512, 256), 0, 256, 'room', sym=False)\n", items_src='', bounds='auto')
+        with self.assertRaises(ValueError):
+            tpl_rot['tele_pair']((512, 32, 0, '+x'), None, sym=False)  # b=None with sym=False
+
+    def test_check_mechanics_flags_teleporter_destination_trigger_overlap_and_allows_clear_and_gated(self):
+        # 1. Self-overlap -> infinite teleport loop
+        layout_self = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+teleporter((-192, -32, -128, 32), 0, -160, 0, 0, 0, sym=False)
+"""
+        data_self = _dump_template_data(_load_template('none', layout_src=layout_self, items_src='', bounds='auto'))
+        f_self = check.check_mechanics(data_self)
+        self.assertTrue(any('overlaps own trigger_teleport (infinite teleport loop)' in f for f in f_self), f_self)
+
+        # 2. Cross-teleporter overlap (inside AND flush-touching 0u gap) -> instant re-trigger / loop risk
+        for dx, should_flag in ((128, True), (112, True), (96, False)):
+            # Trigger #1 spans x=128..192; player bbox is [dx-16, dx+16].
+            # dx=128 -> inside; dx=112 -> edge at 128 (0u gap, triggers SV_TouchLinks); dx=96 -> 16u clear!
+            with self.subTest(dx=dx):
+                layout_cross = f"""
+carve((-384, -256, 384, 256), 0, 256, 'room', sym=False)
+teleporter((-192, -32, -128, 32), 0, {dx}, 0, 0, 180, sym=False)
+teleporter((128, -32, 192, 32), 0, -96, 0, 0, 0, sym=False)
+"""
+                data_cross = _dump_template_data(_load_template('none', layout_src=layout_cross, items_src='', bounds='auto'))
+                f_cross = check.check_mechanics(data_cross)
+                hit = [f for f in f_cross if 'overlaps teleporter #1 trigger_teleport' in f]
+                self.assertEqual(bool(hit), should_flag, f_cross)
+
+        # 3. Gated SP trigger_teleport (targetname set) and vertically separated trigger are ignored
+        layout_ok = """
+carve((-384, -256, 384, 256), 0, 256, 'room', sym=False)
+teleporter((-192, -32, -128, 32), 0, 160, 0, 0, 180, sym=False)
+teleporter((128, -32, 192, 32), 0, -96, 0, 0, 0, targetname='ambush', sym=False)
+teleporter((128, -32, 192, 32), 128, -96, 0, 0, 0, sym=False)
+"""
+        data_ok = _dump_template_data(_load_template('none', layout_src=layout_ok, items_src='', bounds='auto'))
+        f_ok = check.check_mechanics(data_ok)
+        self.assertFalse(any('trigger_teleport' in f for f in f_ok), f_ok)
+
 
 if __name__ == '__main__':
     unittest.main()
