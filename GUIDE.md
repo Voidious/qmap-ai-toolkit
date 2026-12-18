@@ -413,8 +413,9 @@ gameplay geometry. Use `ambient(kind, x, y, z, sym=True, ...)` in `_layout.py`:
   looping locally with `ATTN_STATIC` rapid falloff. In Quake 2 (`GAME=q2`), it emits
   `target_speaker` (`g_target.c`), mapping shared presets (`'drip'`, `'drone'`, `'comp_hum'`,
   `'flouro_buzz'`, `'light_buzz'`, `'wind'`, `'water'`, `'fan'`, `'lava'`, `'machinery'`) or any
-  `sound/`-relative `.wav` path (`'world/amb10.wav'`). Q2 defaults to `spawnflags=1` (`looped-on`,
-  fixed `ATTN_STATIC` / volume `1.0` via `s.sound`, where identical nearby loops sum volume); pass
+  `sound/`-relative `.wav` path (`'world/amb10.wav'`). Q2 defaults to `spawnflags=1` (`looped-on`;
+  vanilla Q2 / Q2PRO play looped `s.sound` at fixed `ATTN_STATIC` / volume `1.0` — Q2 rerelease
+  honors `attenuation` while volume stays `1.0` — and identical nearby loops sum volume); pass
   `looped='off'` (`spawnflags=2`) or `looped=False` with `targetname=` for toggleable or triggered
   one-shot speakers (`volume`, `attenuation`, and `reliable=True` apply to one-shot speakers).
   Symmetric copies deduplicate automatically on the center/axis. Keep origins in open air (`16u+`

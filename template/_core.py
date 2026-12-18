@@ -1153,8 +1153,9 @@ def ambient(kind, x, y, z, sym=True, *,
     - Quake 2 (`GAME=q2`): emits `target_speaker` (`g_target.c`), mapping shared short presets
       (`'drip'`, `'drone'`, `'comp_hum'`, `'flouro_buzz'`, `'light_buzz'`, `'wind'`, `'water'`,
       `'fan'`, `'lava'`, `'machinery'`) or any explicit `sound/`-relative `.wav` path (e.g.
-      `'world/amb10.wav'`). Defaults to `spawnflags=1` (`looped-on`, fixed `ATTN_STATIC` / vol 1.0
-      via `s.sound`). Pass `looped='off'` (`spawnflags=2`) with `targetname=` for toggleable
+      `'world/amb10.wav'`). Defaults to `spawnflags=1` (`looped-on`; vanilla Q2 / Q2PRO play
+      looped `s.sound` at fixed volume 1.0 / `ATTN_STATIC`, though Q2 rerelease honors
+      `attenuation`). Pass `looped='off'` (`spawnflags=2`) with `targetname=` for toggleable
       loops, or `looped=False` with `targetname=` (and optional `volume` in `(0, 1]`,
       `attenuation` in `(-1, 1, 2, 3)`, `reliable=True`) for triggered one-shot speakers.
 
@@ -1227,8 +1228,9 @@ def ambient(kind, x, y, z, sym=True, *,
                 )
             if (flags & 3) and abs(float(vol) - 1.0) > 1e-6:
                 raise ValueError(
-                    f'Q2 looped target_speaker always plays at fixed volume 1.0 / attenuation 3 (s.sound); '
-                    f'got volume={volume!r} (use looped=False for triggered volume control)'
+                    f'Q2 looped target_speaker ignores non-1.0 volume (fixed volume 1.0 via s.sound '
+                    f'in vanilla Q2, Q2PRO, and rerelease); got volume={volume!r} '
+                    f'(use looped=False for triggered volume control)'
                 )
             keys['volume'] = vol
 
@@ -1241,7 +1243,8 @@ def ambient(kind, x, y, z, sym=True, *,
             atten = int(attenuation)
             if (flags & 3) and atten != 3:
                 raise ValueError(
-                    f'Q2 looped target_speaker always plays at fixed attenuation 3 / volume 1.0 (s.sound); '
+                    f'Q2 looped target_speaker ignores non-3 attenuation in vanilla Q2 / Q2PRO '
+                    f'(fixed ATTN_STATIC via s.sound; Q2 rerelease honors loop_attenuation); '
                     f'got attenuation={attenuation!r} (use looped=False for triggered attenuation control)'
                 )
             keys['attenuation'] = atten
