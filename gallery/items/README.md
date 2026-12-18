@@ -8,7 +8,7 @@ The adjacent figures show locations and route matrices, not balance rankings.
 
 ## Inventory and supply
 
-| Map | RA / YA / GA | RL / LG | MH / Quad | H15 / H25 (HP) | Big / total ammo | Loose rockets / cells / nails / shells |
+| Map | RA / YA / GA | RL / LG | MH / Quad | H15 / H25 (HP) | Big / total crates | Loose rockets / cells / nails / shells |
 | --- | --- | --- | --- | ---: | ---: | --- |
 | aerowalk | 1 / 1 / 2 | 2 / 1 | 1 / 0 | 0 / 8 (200) | 0 / 12 | 20 / 24 / 100 / 0 |
 | ztndm3 | 1 / 1 / 2 | 2 / 1 | 1 / 1 | 9 / 4 (235) | 7 / 13 | 30 / 24 / 175 / 60 |
@@ -206,7 +206,7 @@ Running the same `qmap/itemprofile.py` pipeline on ten well-regarded larger QW m
 multi-player classics + four canonical 4v4 TDM classics; BSPs not redistributed) extends the
 embedded inventory and trio-control picture beyond compact duel maps:
 
-| Map | Travel med | RA / YA / GA | RL / LG / GL | MH / Quad / Pent / Ring | H15 / H25 (HP) | Big / total ammo | Loose R / C / N / S | Supported RL+LG+res trios | Max common-eye |
+| Map | Travel med | RA / YA / GA | RL / LG / GL | MH / Quad / Pent / Ring | H15 / H25 (HP) | Big / total crates | Loose R / C / N / S | Supported RL+LG+res trios | Max common-eye |
 |---|---:|---|---|---|---:|---:|---|---|---|
 | skull | 905 | 1 / 1 / 1 | 2 / 1 / 1 | 1 / 0 / 0 / 0 | 0 / 8 (200) | 1 / 8 | 25 / 12 / 0 / 40 | 8 / 8 | 0 / 256 |
 | bravado | 966 | 1 / 1 / 1 | 2 / 1 / 1 | 1 / 1 / 0 / 0 | 2 / 7 (205) | 0 / 11 | 15 / 24 / 75 / 20 | 0 / 8 *(2 unres)* | unknown |
