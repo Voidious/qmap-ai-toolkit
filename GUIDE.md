@@ -1275,7 +1275,8 @@ balance**.
     facing outward (`32u` from `surface` in Q1 for `16u` player-hull clearance matching the
     classics; `48u` recessed / `80u` flush in Q2 so the 64×64 `misc_teleporter` and
     `misc_teleporter_dest` pads abut with zero overlap) and omits separate exit mats (the partner
-    portal's threshold mat — and in Q2 the visible `misc_teleporter_dest` pad — marks the arrival).
+    portal's threshold mat marks the arrival at the default offsets, and Q2 also places a visible
+    `misc_teleporter_dest` pad).
     The across-wall centre snaps to **32 mod 64**, and the return value lists the actual
     centres (or `(center_a, center_b)` pairs for `tele_pair()`). On X-facing walls that coordinate
     is Y, otherwise X. This aligns the curtain's
