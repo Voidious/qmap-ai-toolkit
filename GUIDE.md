@@ -752,14 +752,15 @@ multiplayer map to Quad alone. Across the ten larger QW classics in
 [`gallery/items/README.md`](gallery/items/README.md), **Quad appears on `8/10` (`80%`)**, **Pentagram
 on `4/10` (`40%`)**, and **Ring of Shadows on `3/10` (`30%`)** (`dm3`, `cmt3`, and `schloss` run
 all three; `cmt4` pairs Quad + Pent; `e2m2tdm`, `e1m2`, `bravado`, and `ultrav` run Quad alone;
-`skull` and `spinev2` carry none) — adding the four remaining id1 DM classics (`dm1` none, `dm2`
-Quad, `dm5` Pent, `dm6` Ring from a local BSP entity audit; BSPs not redistributed) gives **Quad
-`9/14` (`64%`)**, **Pent `5/14` (`36%`)**, and **Ring `4/14` (`29%`)**. Across the ten Threewave
-CTF classics in [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json), **Quad appears
-on `9/10` (`90%`)**, **Pent on `2/10` (`20%`: `ctf3`, `ctf2m1`)**, and **Ring on `2/10` (`20%`:
-`ctf3`, `ctf4`)**, plus **Biosuit on `1/10` (`10%`: `ctf4` with `2×` `item_artifact_envirosuit`,
-from a local BSP entity audit of the same ten maps since `ctf_refs.json` tracks Quad/Pent/Ring
-only; BSPs not redistributed)**. All four Q1 powerups (`item_artifact_super_damage` `QUAD`,
+`skull` and `spinev2` carry none) — adding the four non-duel id1 DM maps (`dm4` sits in the duel
+set; `dm1` none, `dm2` Quad, `dm5` Pent, `dm6` Ring from a local BSP entity audit; BSPs not
+redistributed) gives **Quad `9/14` (`64%`)**, **Pent `5/14` (`36%`)**, and **Ring `4/14` (`29%`)**.
+Across the ten Threewave CTF classics in
+[`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json), **Quad appears on `9/10`
+(`90%`)**, **Pent on `2/10` (`20%`: `ctf3`, `ctf2m1`)**, and **Ring on `2/10` (`20%`: `ctf3`,
+`ctf4`)**, plus **Biosuit on `1/10` (`10%`: `ctf4` with `2×` `item_artifact_envirosuit`, from a
+local BSP entity audit of the same ten maps since `ctf_refs.json` tracks Quad/Pent/Ring only; BSPs
+not redistributed)**. All four Q1 powerups (`item_artifact_super_damage` `QUAD`,
 `item_artifact_invulnerability` `PENT`, `item_artifact_invisibility` `RING`,
 `item_artifact_envirosuit` `SUIT`) last **30 s** and work out of the box in `template/_itemh.py`,
 `_out.py`, `plan.py`, and `check.py` (`itemprofile.py` and `ctfprofile.py` track `QUAD`, `PENT`,
@@ -769,12 +770,11 @@ and `RING` in their item summaries):
   respawn clock starts at pickup (`items.qc`), Pent's 300 s cycle drifts independently of Quad's
   60 s clock as a rarer high-impact macro event, periodically overlapping and forcing teams to
   split attention or contest two separate objectives; Pent also gives a trailing team a decisive
-  counter to break an entrenched RA/RL hold
-  or contest an enemy Quad, while still taking knockback (juggling, corner pins, water/lava knocks)
-  and armor wear. Note that in QuakeWorld, Pent deflects incoming telefrags
-  (`QW/progs/triggers.qc`: the incoming player dies, and only Pent-vs-Pent kills both; NetQuake
-  id1 progs just block the telefrag), so avoid funneling key rotations through a single teleporter
-  exit that a Pent holder can camp uncontested. Because Quad + Pent on one holder
+  counter to break an entrenched RA/RL hold or contest an enemy Quad, while still taking knockback
+  (juggling, corner pins, water/lava knocks) and armor wear. Note that in QuakeWorld, Pent deflects
+  incoming telefrags (`QW/progs/triggers.qc`: the incoming player dies, and only Pent-vs-Pent kills
+  both; NetQuake id1 progs just block the telefrag), so avoid funneling key rotations through a
+  single teleporter exit that a Pent holder can camp uncontested. Because Quad + Pent on one holder
   removes Quad's self-splash risk and snowballs fights, **separate Quad and Pent cleanly** — place
   them in distinct wings, elevation tiers, or approach types (never the same room, shared
   sightline, or quick one-hop chain).
@@ -783,7 +783,8 @@ and `RING` in their item summaries):
   flank, mid connector, or risky dip** away from the Quad–Pent axis. Ring reduces the holder to
   floating eyes for 30 s (still leaking ambient hum, weapon fire, pickup audio, and water
   splashes), rewarding flank ambushes and base infiltration without overshadowing Quad/Pent. Sharing
-  Pent's 300 s clock makes it a distinct third long-timer contest point when separated from both.
+  Pent's 300 s respawn period makes it a distinct third long-timer contest point when separated from
+  both.
 * **Biosuit (`60 s`) — water- and slime-heavy CTF/TDM routes only:** grants 30 s of underwater
   breathing, slime immunity, and reduced lava tick rate (`client.qc`). Include Biosuit only when the
   map offers a genuine submerged or hazard payoff — a deep underwater flank tunnel, a slime-trench
