@@ -1073,7 +1073,7 @@ Q2_AMBIENT_SOUNDS = {
     'light_buzz': 'world/amb7.wav',
     'suck_wind': 'world/wind2.wav',
     'wind': 'world/wind2.wav',
-    'water': 'world/curnt2.wav',
+    'water': 'world/water1.wav',
     'stream': 'world/curnt2.wav',
     'fan': 'world/fan1.wav',
     'lava': 'world/lava1.wav',
