@@ -415,7 +415,7 @@ gameplay geometry. Use `ambient(kind, x, y, z, sym=True, ...)` in `_layout.py`:
   `'flouro_buzz'`, `'light_buzz'`, `'wind'`, `'water'`, `'fan'`, `'lava'`, `'machinery'`) or any
   `sound/`-relative `.wav` path (`'world/amb10.wav'`). Q2 defaults to `spawnflags=1` (`looped-on`;
   vanilla Q2 / Q2PRO play looped `s.sound` at fixed `ATTN_STATIC` / volume `1.0` — Q2 rerelease
-  honors `attenuation` while volume stays `1.0`, though `ambient()` still requires `3` on loops —
+  honors `attenuation` while volume stays `1.0`, though `ambient()` rejects non-`3` on loops —
   and identical nearby loops sum volume); pass
   `looped='off'` (`spawnflags=2`) or `looped=False` with `targetname=` for toggleable or triggered
   one-shot speakers (`volume`, `attenuation`, and `reliable=True` apply to one-shot speakers).

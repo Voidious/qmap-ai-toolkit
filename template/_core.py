@@ -1155,7 +1155,7 @@ def ambient(kind, x, y, z, sym=True, *,
       `'fan'`, `'lava'`, `'machinery'`) or any explicit `sound/`-relative `.wav` path (e.g.
       `'world/amb10.wav'`). Defaults to `spawnflags=1` (`looped-on`; vanilla Q2 / Q2PRO play
       looped `s.sound` at fixed volume 1.0 / `ATTN_STATIC` — Q2 rerelease honors `attenuation`,
-      though `ambient()` still requires `3` on loops). Pass `looped='off'` (`spawnflags=2`) with
+      though `ambient()` rejects non-`3` on loops). Pass `looped='off'` (`spawnflags=2`) with
       `targetname=` for toggleable loops, or `looped=False` with `targetname=` (and optional
       `volume` in `(0, 1]`, `attenuation` in `(-1, 1, 2, 3)`, `reliable=True`) for triggered
       one-shot speakers.
