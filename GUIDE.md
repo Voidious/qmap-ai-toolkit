@@ -764,9 +764,12 @@ and `RING` in their item summaries):
   Quad cycle coincides with Pent, forcing teams to split attention or contest two separate
   objectives; Pent also gives a trailing team a decisive counter to break an entrenched RA/RL hold
   or contest an enemy Quad, while still taking knockback (juggling, corner pins, water/lava knocks)
-  and armor wear (plus telefrags). Because Quad + Pent on one holder removes Quad's self-splash
-  risk and snowballs fights, **separate Quad and Pent cleanly** — place them in distinct wings,
-  elevation tiers, or approach types (never the same room, shared sightline, or quick one-hop chain).
+  and armor wear. Note that Pent deflects incoming telefrags (`triggers.qc`: the incoming player
+  dies, and only Pent-vs-Pent kills both), so avoid funneling key rotations through a single
+  teleporter exit that a Pent holder can camp uncontested. Because Quad + Pent on one holder
+  removes Quad's self-splash risk and snowballs fights, **separate Quad and Pent cleanly** — place
+  them in distinct wings, elevation tiers, or approach types (never the same room, shared
+  sightline, or quick one-hop chain).
 * **Ring of Shadows (`300 s`) — contested flank or mid-connector play:** works well in 4v4 TDM,
   larger FFA (`dm3`, `cmt3`, `schloss`), and CTF (`ctf3`, `ctf4`) when tucked into a **contested
   flank, mid connector, or risky dip** away from the Quad–Pent axis. Ring reduces the holder to
