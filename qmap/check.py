@@ -1794,9 +1794,6 @@ def check_vertical_openings(d, AIR, reach, water_nodes, *, game=None,
         for a, b in AIR[i][j]:
             if a == z:
                 return (a, b)
-        for a, b in AIR[i][j]:
-            if a < z < b:
-                return (z, b)
         return None
 
     # 1. Step-lip-to-ceiling-overhang pinches (0u direct boundary and 16u-inset within 32u hull)
@@ -9591,7 +9588,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     out('16-unit slots: ' + (f'{len(slots)} PROBLEM cells, e.g. {sorted(slots)[:6]}' if slots else 'none'))
 
     # ---------------------------------------------------------------- deceptive sub-hull vertical openings
-    vertical_openings = check_vertical_openings(d, AIR, reach, water_nodes, game=gname)
+    vertical_openings = check_vertical_openings(d, PLAYER_AIR, reach, water_nodes, game=gname)
     if not is_q2:
         if vertical_openings:
             out(f'DECEPTIVE VERTICAL OPENINGS: {len(vertical_openings)} wide sub-hull opening(s) '
