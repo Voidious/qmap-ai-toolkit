@@ -726,9 +726,10 @@ def _cell_standable(bsp, clipnodes, models, point, lift):
             and any(hull_contents(bsp, clipnodes, below, model) == -2 for model in models)):
         return True
     # Clipped-stair fallback: an invisible hull-1-only clip ramp sitting <= 20u above a visible
-    # tread makes `origin` solid in hull 1 while hull 0 remains empty right above the tread and
-    # hull 1 opens onto the standable clip surface just above it. Full-height clip barriers and
-    # solid low ceilings/steps stay excluded.
+    # tread makes `origin` solid in hull 1 while hull 0 remains empty across the player's ±16u
+    # horizontal footprint up to the clip surface, and hull 1 opens onto the standable clip plane
+    # just above it. Plain <= 20u visible steps/ledges, low ceilings, and full-height clip
+    # barriers stay excluded.
     if not hasattr(bsp, 'contents_at'):
         return False
     if any(bsp.contents_at(point + (0, 0, 1.0), model) in (-2, -6) for model in models):
@@ -741,6 +742,15 @@ def _cell_standable(bsp, clipnodes, models, point, lift):
             return False
         if any(bsp.contents_at(point + (0, 0, extra + 1.0), model) in (-2, -6) for model in models):
             return False
+        # Reject if visible (hull-0) solid enters the ±16u player footprint between the tread and
+        # the hull-1 floor height (e.g. an unclipped <= 20u stair riser or curb whose Minkowski-
+        # expanded hull-1 top sits at `up`).
+        z_probes = tuple(z for z in (2.0, 6.0, 10.0, 14.0, 18.0) if z < extra) + (extra - 0.5,)
+        for dz in z_probes:
+            for dx in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                for dy in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                    if any(bsp.contents_at(point + (dx, dy, dz), model) in (-2, -6) for model in models):
+                        return False
         return True
     return False
 

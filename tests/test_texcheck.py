@@ -42,7 +42,8 @@ def horizontal(ident, texture, rect, height, normal=-1):
 
 def floor_bsp(path, *, lighting=bytes(9), ceiling=None, fullbright=False, model_class=None,
               light_offset=0, styles=(0, 255, 255, 255), texture_flags=0,
-              scales=(1.0, 1.0), shifts=(0.0, 0.0), clip_height=0.0):
+              scales=(1.0, 1.0), shifts=(0.0, 0.0), clip_height=0.0,
+              step_x=None, step_height=16.0):
     write_bsp(path, lighting=lighting, indices=[224 if fullbright else 16] * 256,
               light_offset=light_offset, styles=styles)
     data = Path(path).read_bytes()
@@ -56,6 +57,25 @@ def floor_bsp(path, *, lighting=bytes(9), ceiling=None, fullbright=False, model_
     if ceiling is not None:
         lumps[1] += struct.pack('<4fi', 0, 0, 1, ceiling - 32, 2)
         lumps[9] = struct.pack('<i2h', 1, 1, -2) + struct.pack('<i2h', 2, -2, -1)
+    elif step_x is not None:
+        # Visible hull-0 step for x >= step_x, z < step_height, plus its Minkowski-expanded
+        # hull-1 solid (x >= step_x - 16, z < step_height + 24).
+        lumps[1] += (
+            struct.pack('<4fi', 1, 0, 0, step_x, 0)
+            + struct.pack('<4fi', 0, 0, 1, step_height, 2)
+            + struct.pack('<4fi', 1, 0, 0, step_x - 16, 0)
+            + struct.pack('<4fi', 0, 0, 1, step_height + 24, 2)
+        )
+        lumps[5] = (
+            struct.pack('<i2h6h2H', 0, 1, -1, -32, -32, -32, 32, 32, 32, 0, 1)
+            + struct.pack('<i2h6h2H', 2, 2, -2, -32, -32, -32, 32, 32, 32, 0, 0)
+            + struct.pack('<i2h6h2H', 3, -2, -1, -32, -32, -32, 32, 32, 32, 0, 0)
+        )
+        lumps[9] = (
+            struct.pack('<i2h', 1, 1, -2)
+            + struct.pack('<i2h', 4, 2, -1)
+            + struct.pack('<i2h', 5, -1, -2)
+        )
     model = list(struct.unpack('<9f7i', lumps[14]))
     model[10] = 0
     lumps[14] = struct.pack('<9f7i', *model)
@@ -407,6 +427,17 @@ class TestDarkFloors(unittest.TestCase):
         rep_wall = texcheck.audit(self.path)
         self.assertEqual(rep_wall['coverage']['standable_floor_cells'], 0)
         self.assertEqual(rep_wall['counts'], {})
+        # A plain unclipped 16u visible step at x >= 16 must NOT activate the clip fallback for
+        # the 2 cells at x=+8 (foot of the riser); only the 2 clear cells at x=-8 are standable,
+        # both with and without a 12u clip ramp over the tread.
+        floor_bsp(self.path, step_x=16.0, step_height=16.0, clip_height=0.0)
+        rep_step = texcheck.audit(self.path)
+        self.assertEqual(rep_step['coverage']['standable_floor_cells'], 2)
+        self.assertEqual(sorted(rep_step['findings'][0]['cells']), [[-8.0, -8.0, 0.0], [-8.0, 8.0, 0.0]])
+        floor_bsp(self.path, step_x=16.0, step_height=16.0, clip_height=12.0)
+        rep_step_clip = texcheck.audit(self.path)
+        self.assertEqual(rep_step_clip['coverage']['standable_floor_cells'], 2)
+        self.assertEqual(sorted(rep_step_clip['findings'][0]['cells']), [[-8.0, -8.0, 0.0], [-8.0, 8.0, 0.0]])
         floor_bsp(self.path, fullbright=True)
         self.assertEqual(texcheck.audit(self.path)['counts'], {})
         floor_bsp(self.path, lighting=b'')
