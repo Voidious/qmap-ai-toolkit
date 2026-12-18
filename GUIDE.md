@@ -22,11 +22,11 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 
 ```
 template/               START HERE for a new map
-  _core.py              settings (name, mode, REF, worldtype, route format, symmetry, wall grammar, EDGE_TEX, MOVER_TEX_CENTER, TEAM_PAIR, Q2 texset/sky, bounds, light scale), the grid,
+  _core.py              settings (name, mode, REF, worldtype, route format, symmetry, wall grammar, EDGE_TEX, MOVER_TEX_CENTER, Q2 texset/sky, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
                         aligned slipgates/lifts/doors with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
-                        keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, off-grid inlays, team halves), Q1/Q2 texture mapping
+                        keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, off-grid inlays, team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items (supports Q1 and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
