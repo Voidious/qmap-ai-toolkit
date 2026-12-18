@@ -453,6 +453,59 @@ lifts, and shootable switches are a core multiplayer craft element across classi
   `BLIND POCKETS`. Live door timing, blocking/crushing, and button-lift rides are not simulated in
   MP mode — verify them in-client.
 
+### Movement smoothing (`clip()`, `PLAYERCLIP`, clipped stairs)
+
+`CLIP` / `PLAYERCLIP` brushes are a quiet staple of classic Quake multiplayer craft — appearing in
+**5 of 6 duel classics (`83%`)** and **7 of 14 TDM/FFA classics (`50%`)** to turn stepped flights
+into smooth ramps and flush out solid trim, doorway reveals, pillars, and wall protrusions so
+high-speed strafejumping and wall-hugging never snag.
+
+* **What to clip:**
+  - *Stairs (`stairs(..., clip=True)`):* overlays an invisible player-clip ramp flush across the
+    step noses (`z_from + 16` → `z_to`, strictly inside the stair footprint so bottom landings stay
+    untouched). Players glide up and down as on a smooth slope while the visible steps — and
+    rocket/grenade bounce against them — stay intact. Uses a 16u 45° entry bevel from step 0 to
+    step 1's nose so players step cleanly onto the bottom tread without hitting Quake's 18u
+    `STEPSIZE` limit; requires `run >= 24` and `flank=None` (open-flank stairs need per-step side
+    walkability rather than an axial clip edge).
+  - *Solid wall protrusions, buttresses, pillars & recesses (`clip()`):* place a 45° triangular
+    clip bevel (`clip([(x0, y0), ...], z0, z1)`) beside protruding solid buttresses
+    (`buttress(..., solid=True)`) or square pillar corners on active strafe lanes (see `wing` in
+    `template/_layout.py`), and box shims (`clip((x0, y0, x1, y1), z0, z1)`) to flush out narrow
+    wall recesses, doorway reveals, or decorative `fill(..., 'ledge')` trim.
+  - *Unintentional high shelves:* extend trim/ledge clips all the way to the ceiling (`z1 = ceil`)
+    so rocket-jumping players cannot unexpectedly snag or perch on a 16u cornice lip.
+* **What not to clip:**
+  - *Already non-solid decorative primitives:* `arch_door(..., trim=True)`, `wall_ribs()`
+    (`'ribbed'` / `'fortress'` wall grammars), `panel()`, and `tele_gate()` / `tele_recess()` /
+    `tele_pair()` outer frames already compile to `func_detail_illusionary` (Q1) or
+    `CONTENTS_MIST | CONTENTS_DETAIL` (Q2) — they have zero player collision and never need clip
+    shims.
+  - *Cover, sightlines & intentional trick ledges:* `CLIP` / `PLAYERCLIP` blocks **players only**
+    — rockets, nails, hitscan, light, and visibility pass straight through. Never use `clip()` as
+    invisible cover, and don't clip away intentional jump spots or skill perches.
+* **Q1 vs. Q2, headroom & check behavior:**
+  - `clip()` emits `'clip'` brushes into `worldspawn` in Q1 (solid in hulls 1 & 2, absent from
+    hull 0 — zero visible faces, zero vis splits, zero lightmaps; `qbsp` allocates a harmless
+    placeholder miptex when `clip` is not in the WAD, filtered by `build.sh`) and
+    `map_tex('bk_clip')` into `worldspawn` in Q2 (inheriting on-disk `PLAYERCLIP` + `NODRAW`
+    `.wal_json` when present, or emitting explicit `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL`
+    (`134283264`) and `SURF_NODRAW` (`128`) so it still works when a custom Q2 `TEXSET` omits
+    `bk_clip.wal_json`).
+  - A clipped stair rises up to `16u` higher than the back of each underlying tread — ensure
+    ceilings stay `> 56u` above the slope (`vprofile.py --check` is authoritative near the `56u`
+    limit, since `check.py`'s coarse 16u low-edge ramp grid overstates headroom by up to one
+    cell's rise — `~8u` at `run=32`, `~10.7u` at `run=24`). Keep spawns and pickups clear of
+    `clip()` volumes (in Q1, `droptofloor` runs in hull 1 — items that *start inside* `clip` are
+    deleted as `allsolid`, while items placed above a clip drop onto the clip plane and float
+    visibly above the underlying tread; in Q2, `droptofloor` uses `MASK_SOLID`, but players still
+    cannot walk through `PLAYERCLIP` to collect an item).
+  - `check.py` subtracts `clips` (`>= 8u` cell overlap, plus sloped clip ramps) on its player
+    reachability graph while keeping `AIR` and `solid_at()` visual-only (so `clip()` never
+    falsely blocks sightlines or shootable-button LOS). `vprofile.py --check` tests exact compiled
+    player-hull collision (Q1 hull 1 / Q2 `MASK_PLAYERSOLID`), and `texcheck.py` skips `'clip'`
+    tool faces with zero spurious texture or dark-floor warnings.
+
 ### Water and lava (rare and purposeful)
 
 Water and lava should stay **rare and purposeful** — reach for them when they strengthen a clear
@@ -1354,7 +1407,10 @@ balance**.
 * **Primitives**: `carve` (room; `door=True` for passages), `fill` (solid; `None` = structure,
   or a material), `stairs` (defaults `base=None` to fill down to `BOT`; pass `base=<upper_floor>`
   on stacked upper levels — `write_map()` / `check.py` warn via `stair_warnings` if `base=None`
-  punches through lower carved air), `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
+  punches through lower carved air; pass `clip=True` to overlay a smooth player-clip ramp across
+  the step noses), `clip` (invisible player-only movement-smoothing box shim, CCW convex bevel
+  prism, or axial clip ramp — Q1 `clip` in `worldspawn`, Q2 `PLAYERCLIP|DETAIL` + `NODRAW`,
+  symmetry-aware), `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
   (steps on several sides, corners wrap), `lamp`/`room_lamps`/`point_light` (bare symmetry-aware
   point lights with `LIGHT_SCALE` and optional per-light `color=` override), `spawn`, `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
@@ -1627,7 +1683,7 @@ balance**.
   including `cylinder` and `'pillar'` prisms) get it too, so their sides aren't black.
 * The generator writes a **JSON** (grid, themes, spawns, team spawns, items, perches, stair feet,
   stairs, lights, labels, teleports, pushes, liquids, decals, ramps, prisms, prism groups, sloped
-  ceilings, arch trims, trusses, buttresses, diagonal ramps) that the checker, solvers, route tools,
+  ceilings, arch trims, trusses, buttresses, diagonal ramps, clips) that the checker, solvers, route tools,
   and plan/section/iso renderers read.
 
 ### Extending the toolkit & evolving this guide

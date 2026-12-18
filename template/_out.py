@@ -357,6 +357,8 @@ _Q2_BASEAXIS = (
 _Q2_TEX_SEARCH_PATHS = ()
 _Q2_OVERRIDE_CACHE = {}
 _Q2_FALLBACK_MIST_DETAIL = (1 << 6) | (1 << 27)
+_Q2_CLIP_CONTENTS = (1 << 16) | (1 << 27)  # CONTENTS_PLAYERCLIP | CONTENTS_DETAIL
+_Q2_CLIP_SURF = 1 << 7                     # SURF_NODRAW
 _Q2_FALLBACK_CONTENTS_BITS = {
     'SOLID': 1 << 0, 'WINDOW': 1 << 1, 'AUX': 1 << 2, 'LAVA': 1 << 3,
     'SLIME': 1 << 4, 'WATER': 1 << 5, 'MIST': 1 << 6, 'AREAPORTAL': 1 << 15,
@@ -557,6 +559,69 @@ def sface(n, p, tex, xo, yo, mist=False):
         return (' '.join('( %.3f %.3f %.3f )' % q for q in P) +
                 f' {t} [ {U[0]} {U[1]} {U[2]} {xo:g} ] [ {V[0]} {V[1]} {V[2]} {yo:g} ] 0 1 1{suf}')
     return ' '.join('( %.3f %.3f %.3f )' % q for q in P) + f' {tex} {xo:g} {yo:g} 0 1 1'
+
+
+def _q2_clip_override_suffix(tex_map_name):
+    """Return `''` when an on-disk `.wal_json` already gives `tex_map_name` pure `PLAYERCLIP` +
+    `NODRAW` (letting `qbsp` inherit the sidecar), and otherwise return explicit
+    ` ' <PLAYERCLIP|DETAIL> <NODRAW> 0'` so clip brushes stay invisible and player-only even
+    when a custom Q2 `TEXSET` omits `bk_clip.wal_json`."""
+    key = ('clip', tex_map_name)
+    if key in _Q2_OVERRIDE_CACHE:
+        return _Q2_OVERRIDE_CACHE[key]
+    q2tex = _load_q2tex()
+    meta = None
+    if q2tex is not None:
+        meta = q2tex.load_wal_json(tex_map_name, search_paths=_Q2_TEX_SEARCH_PATHS)
+    else:
+        rel = tex_map_name.replace('\\', '/').lstrip('/')
+        for root in _Q2_TEX_SEARCH_PATHS:
+            if not root:
+                continue
+            cand = os.path.join(root, 'textures', f'{rel}.wal_json')
+            if os.path.isfile(cand):
+                try:
+                    with open(cand, encoding='utf-8') as fh:
+                        loaded = json.load(fh)
+                    if isinstance(loaded, dict):
+                        meta = loaded
+                        break
+                except (OSError, ValueError):
+                    pass
+    suf = f' {_Q2_CLIP_CONTENTS} {_Q2_CLIP_SURF} 0'
+    if isinstance(meta, dict):
+        c_norm = _q2_normalize_fallback_contents(meta.get('contents'))
+        c_set = {c_norm} if isinstance(c_norm, str) else set(c_norm)
+        f_raw = meta.get('flags', ())
+        if isinstance(f_raw, int) and not isinstance(f_raw, bool):
+            f_mask = f_raw
+        else:
+            f_list = [f_raw] if isinstance(f_raw, str) else list(f_raw or ())
+            f_mask = 0
+            for fn in f_list:
+                if isinstance(fn, int) and not isinstance(fn, bool):
+                    f_mask |= fn
+                else:
+                    f_mask |= _Q2_FALLBACK_SURF_BITS.get(str(fn).strip().upper(), 0)
+        val = int(meta.get('value', 0) or 0)
+        if c_set <= {'PLAYERCLIP', 'DETAIL'} and 'PLAYERCLIP' in c_set and f_mask == _Q2_CLIP_SURF and val == 0:
+            suf = ''
+    _Q2_OVERRIDE_CACHE[key] = suf
+    return suf
+
+
+def _clip_face(n, p):
+    """Invisible player-only clip face: Q1 `clip` texture, or Q2 `bk_clip` (inheriting on-disk
+    `PLAYERCLIP` + `NODRAW` `.wal_json` when present, else emitting explicit
+    `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL` and `SURF_NODRAW`)."""
+    P = _plane_pts(n, p)
+    if _is_q2_mode():
+        t = map_tex('bk_clip')
+        U, V = _q2_axes(n)
+        suf = _q2_clip_override_suffix(t)
+        return (' '.join('( %.3f %.3f %.3f )' % q for q in P) +
+                f' {t} [ {U[0]} {U[1]} {U[2]} 0 ] [ {V[0]} {V[1]} {V[2]} 0 ] 0 1 1{suf}')
+    return ' '.join('( %.3f %.3f %.3f )' % q for q in P) + ' clip 0 0 0 1 1'
 
 
 def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1, mist=False):
@@ -1397,6 +1462,56 @@ def detail_pieces():
             if z_base < z0 - 0.01:
                 fs.append(vface((-fx, -fy, 0), (ax0, ay0, z0), side, (-lx, -ly, 0), 0, (0, 0, -1), side_anc, 1, 1))
         EXTRA['skin'].append('{\n' + '\n'.join(fs) + '\n}')
+
+    for cl in (CLIPS if 'CLIPS' in globals() else []):
+        ckind = cl.get('kind')
+        if ckind == 'box':
+            x0, y0, x1, y1 = cl['rect']
+            z0, z1 = cl['z0'], cl['z1']
+            fs = [
+                _clip_face((-1, 0, 0), (x0, y0, z0)),
+                _clip_face((1, 0, 0), (x1, y0, z0)),
+                _clip_face((0, -1, 0), (x0, y0, z0)),
+                _clip_face((0, 1, 0), (x0, y1, z0)),
+                _clip_face((0, 0, -1), (x0, y0, z0)),
+                _clip_face((0, 0, 1), (x0, y0, z1)),
+            ]
+            EXTRA['world'].append('{\n' + '\n'.join(fs) + '\n}')
+        elif ckind == 'prism':
+            pts = cl['points']
+            z0, z1 = cl['z0'], cl['z1']
+            fs = [
+                _clip_face((0, 0, -1), (pts[0][0], pts[0][1], z0)),
+                _clip_face((0, 0, 1), (pts[0][0], pts[0][1], z1)),
+            ]
+            n_pts = len(pts)
+            for k in range(n_pts):
+                ax, ay = pts[k]
+                bx, by = pts[(k + 1) % n_pts]
+                fs.append(_clip_face((by - ay, -(bx - ax), 0), (ax, ay, z0)))
+            EXTRA['world'].append('{\n' + '\n'.join(fs) + '\n}')
+        elif ckind == 'ramp':
+            x0, y0, x1, y1 = cl['rect']
+            axis, sg = cl['axis'], cl['sign']
+            z0, z1 = cl['z0'], cl['z1']
+            z_base = cl.get('z_base', z0)
+            rise = z1 - z0
+            run = (x1 - x0) if axis == 'x' else (y1 - y0)
+            h = (1, 0, 0) if axis == 'x' else (0, 1, 0)
+            lo_p = ((x0 if sg > 0 else x1), y0, z0) if axis == 'x' else (x0, (y0 if sg > 0 else y1), z0)
+            hi_p = ((x1 if sg > 0 else x0), y0, z_base) if axis == 'x' else (x0, (y1 if sg > 0 else y0), z_base)
+            lat = [((0, -1, 0), (x0, y0, z_base)), ((0, 1, 0), (x0, y1, z_base))] if axis == 'x' else \
+                  [((-1, 0, 0), (x0, y0, z_base)), ((1, 0, 0), (x1, y0, z_base))]
+            fs = [
+                _clip_face((-sg * rise * h[0], -sg * rise * h[1], run), lo_p),
+                _clip_face((sg * h[0], sg * h[1], 0), hi_p),
+                _clip_face((0, 0, -1), (x0, y0, z_base)),
+                _clip_face(*lat[0]),
+                _clip_face(*lat[1]),
+            ]
+            if z0 > z_base + 1e-6:
+                fs.append(_clip_face((-sg * h[0], -sg * h[1], 0), lo_p))
+            EXTRA['world'].append('{\n' + '\n'.join(fs) + '\n}')
 
 
 def _merge(cs, facemap):
@@ -2443,6 +2558,7 @@ def dump_data(path=None):
                'trusses': TRUSSES if 'TRUSSES' in globals() else [],
                'buttresses': BUTTRESSES if 'BUTTRESSES' in globals() else [],
                'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
+               'clips': CLIPS if 'CLIPS' in globals() else [],
                'wall_grammar': WALL_GRAMMAR,
                'zone_grammar': ZONE_GRAMMAR,
                'zone_floor_warnings': zone_floor_warnings(),

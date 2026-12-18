@@ -287,9 +287,11 @@ class TestQ2MapWriter(unittest.TestCase):
         # Every texture in the entire .map is valid textures/-relative Q2 name (no '*', no bare names)
         ordinary_face_count = 0
         mist_brush_count = 0
+        clip_brush_count = 0
         wlamp_override_seen = False
         pendant_light_override_seen = False
         tele_curtain_seen = False
+        playerclip_detail = q2tex.CONTENTS_BITS['PLAYERCLIP'] | q2tex.CONTENTS_BITS['DETAIL']
         for props, brushes in entities:
             for brush in brushes:
                 override_contents = set()
@@ -308,18 +310,24 @@ class TestQ2MapWriter(unittest.TestCase):
                         if tex == 'bktex/bk_light':
                             self.assertEqual((c_val, f_val, v_val), (q2tex.CONTENTS_MIST_DETAIL, 1, 300))
                             pendant_light_override_seen = True
+                        if tex == 'bktex/bk_clip':
+                            self.assertEqual((c_val, f_val, v_val), (playerclip_detail, q2tex.SURF_BITS['NODRAW'], 0))
                     else:
                         ordinary_face_count += 1
                         if tex == 'bktex/bk_tele':
                             tele_curtain_seen = True
-                # Never mix ordinary (no override) and MIST override faces on one brush
+                # Never mix ordinary (no override), MIST, and PLAYERCLIP faces on one brush
                 if override_contents:
-                    self.assertEqual(override_contents, {q2tex.CONTENTS_MIST_DETAIL})
-                    self.assertTrue(all(f['extra'] for f in brush), 'Mixed solid and MIST faces on one brush')
-                    mist_brush_count += 1
+                    self.assertIn(override_contents, ({q2tex.CONTENTS_MIST_DETAIL}, {playerclip_detail}))
+                    self.assertTrue(all(f['extra'] for f in brush), 'Mixed solid and override faces on one brush')
+                    if override_contents == {q2tex.CONTENTS_MIST_DETAIL}:
+                        mist_brush_count += 1
+                    else:
+                        clip_brush_count += 1
 
         self.assertGreater(ordinary_face_count, 1000)
         self.assertGreater(mist_brush_count, 20)
+        self.assertEqual(clip_brush_count, 5)
         self.assertTrue(wlamp_override_seen, 'Expected MIST|DETAIL wall lamp preserving on-disk bk_wlamp LIGHT/240')
         self.assertTrue(pendant_light_override_seen, 'Expected MIST|DETAIL pendant lamp preserving bk_light LIGHT/300')
         self.assertTrue(tele_curtain_seen, 'Expected bktex/bk_tele curtain omitting trailing ints (native MIST)')

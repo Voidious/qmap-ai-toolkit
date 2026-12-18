@@ -719,6 +719,42 @@ def inside_face(point, face):
     return True
 
 
+def _cell_standable(bsp, clipnodes, models, point, lift):
+    origin = point + (0, 0, lift + 0.1)
+    below = origin - (0, 0, 0.2)
+    if (not any(hull_contents(bsp, clipnodes, origin, model) in (-2, -6) for model in models)
+            and any(hull_contents(bsp, clipnodes, below, model) == -2 for model in models)):
+        return True
+    # Clipped-stair fallback: an invisible hull-1-only clip ramp sitting <= 20u above a visible
+    # tread makes `origin` solid in hull 1 while hull 0 remains empty across the player's ±16u
+    # horizontal footprint up to the clip surface, and hull 1 opens onto the standable clip plane
+    # just above it. Plain <= 20u visible steps/ledges, low ceilings, and full-height clip
+    # barriers stay excluded.
+    if not hasattr(bsp, 'contents_at'):
+        return False
+    if any(bsp.contents_at(point + (0, 0, 1.0), model) in (-2, -6) for model in models):
+        return False
+    for extra in (4.0, 8.0, 12.0, 16.0, 20.0):
+        up = origin + (0, 0, extra)
+        if any(hull_contents(bsp, clipnodes, up, model) in (-2, -6) for model in models):
+            continue
+        if not any(hull_contents(bsp, clipnodes, up - (0, 0, 4.1), model) == -2 for model in models):
+            return False
+        if any(bsp.contents_at(point + (0, 0, extra + 1.0), model) in (-2, -6) for model in models):
+            return False
+        # Reject if visible (hull-0) solid enters the ±16u player footprint between the tread and
+        # the hull-1 floor height (e.g. an unclipped <= 20u stair riser or curb whose Minkowski-
+        # expanded hull-1 top sits at `up`).
+        z_probes = tuple(z for z in (2.0, 6.0, 10.0, 14.0, 18.0) if z < extra) + (extra - 0.5,)
+        for dz in z_probes:
+            for dx in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                for dy in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                    if any(bsp.contents_at(point + (dx, dy, dz), model) in (-2, -6) for model in models):
+                        return False
+        return True
+    return False
+
+
 def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=1000000):
     findings, checked, visited, attempted = [], 0, set(), 0
     if not clipnodes or not len(bsp.light):
@@ -752,11 +788,7 @@ def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=100000
             if key in visited or not inside_face(point, face):
                 continue
             lift = 24 + 16 * np.abs(face.normal[:2]).sum() / face.normal[2]
-            origin = point + (0, 0, lift + 0.1)
-            below = origin - (0, 0, 0.2)
-            if any(hull_contents(bsp, clipnodes, origin, model) in (-2, -6) for model in models):
-                continue
-            if not any(hull_contents(bsp, clipnodes, below, model) == -2 for model in models):
+            if not _cell_standable(bsp, clipnodes, models, point, lift):
                 continue
             visited.add(key)
             checked += 1
