@@ -697,6 +697,35 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
             out_walk_wins,
         )
 
+    def test_itemprofile_cli_png_writes_file_not_directory_and_png_dir_writes_stem_png(self):
+        import importlib.util
+        if importlib.util.find_spec('matplotlib') is None:
+            self.skipTest('matplotlib required for PNG output test')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = pathlib.Path(tmp)
+            p = td / 'items_cli.bsp'
+            _write_synthetic_bsp(
+                p,
+                room=(0.0, 0.0, 0.0, 512.0, 256.0, 256.0),
+                spawns=[(96, 128, 24)],
+                items=[
+                    ('item_armorInv', 160, 128, 8),
+                    ('weapon_rocketlauncher', 384, 128, 8),
+                ],
+            )
+            out_png = td / 'figs' / 'custom_items.png'
+            out_dir = td / 'figs_dir'
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                itemprofile.main([str(p), '--png', str(out_png)])
+                itemprofile.main([str(p), '--png-dir', str(out_dir)])
+            self.assertTrue(out_png.is_file(), f'--png must write a file, not a directory: {out_png}')
+            self.assertEqual(out_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+            dir_png = out_dir / 'items_cli.items.png'
+            self.assertTrue(dir_png.is_file())
+            self.assertEqual(dir_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+
 
 if __name__ == '__main__':
     unittest.main()

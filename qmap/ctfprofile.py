@@ -6,7 +6,7 @@ single-vantage midfield chokes, heuristic flag-room exits, flag sightline exposu
 both hook-off (walk/jump/lift/tele/pad/swim) and hook-on (grapple swing/climb) flag routes on
 the compiled BSP29 collision hulls.
 
-    python3 ctfprofile.py map.bsp [more.bsp ...] [--json out.json] [--png-dir figs/] [--no-hook] [--vantage-grid 128]
+    python3 ctfprofile.py map.bsp [more.bsp ...] [--json out.json] [--png out.png | --png-dir figs/] [--no-hook] [--vantage-grid 128]
 
 Treats outputs as design diagnostics, not release gates. Movement model: walk/step 18,
 jump 44, running gaps up to 128, drops, standard func_plat lifts (untriggered), teleporters
@@ -1098,9 +1098,13 @@ def draw(res, out):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description='CTF layout and route-independence diagnostics on BSP29 maps.')
+    ap = argparse.ArgumentParser(
+        description='CTF layout and route-independence diagnostics on BSP29 maps.',
+        allow_abbrev=False,
+    )
     ap.add_argument('maps', nargs='+', help='Compiled BSP29 map file(s) containing item_flag_team1/2')
     ap.add_argument('--json', dest='json_out', help='Write structured JSON report to path')
+    ap.add_argument('--png', dest='png_out', help='Write route-independence diagnostic figure to explicit file path (single map)')
     ap.add_argument('--png-dir', dest='png_dir', help='Write route-independence diagnostic figures to directory')
     ap.add_argument('--no-hook', action='store_true', help='Skip grapple hook route simulation')
     ap.add_argument('--vantage-grid', type=float, default=128.0,
@@ -1108,6 +1112,10 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.vantage_grid <= 0:
         ap.error('--vantage-grid must be positive')
+    if args.png_out and args.png_dir:
+        ap.error('--png and --png-dir are mutually exclusive')
+    if args.png_out and len(args.maps) != 1:
+        ap.error('--png supports a single input map; use --png-dir for multiple maps')
 
     results = []
     skipped = 0
@@ -1118,9 +1126,10 @@ def main(argv=None):
             print(f'warning: skipping {exc}', file=sys.stderr)
             skipped += 1
             continue
-        if args.png_dir:
-            os.makedirs(args.png_dir, exist_ok=True)
-            draw(r, os.path.join(args.png_dir, r['map'] + '.ctf.png'))
+        if args.png_out or args.png_dir:
+            out_png = args.png_out or os.path.join(args.png_dir, r['map'] + '.ctf.png')
+            os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+            draw(r, out_png)
         r.pop('_draw')
         print(format_report(r))
         results.append(r)

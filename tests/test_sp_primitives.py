@@ -277,11 +277,11 @@ item('item_health', 0, 128, 0, flags=2, sym=False, not_hard=True)
 carve((-512, -256, 512, 256), 0, 256, 'room', sym=False)
 player_start(-384, 0, 0, 0)
 door((-128, -64, -112, 64), 0, 128, angle=-1, key='silver', wait=-1,
-     message='Requires Silver Key', target='after_silver', sym=False)
+     message='Requires Silver Key', target='after_silver', not_dm=True, sym=False)
 door((128, -64, 144, 64), 0, 128, angle=-1, key='gold', wait=-1, sym=False)
 door((256, -64, 272, 64), 0, 128, angle=-1, targetname='btn_door',
      start_open=True, toggle=True, health=10, dmg=5, sym=False)
-button((-256, 128, -248, 160), 32, 64, angle=180, target='btn_door', health=1, message='Gate toggled')
+button((-512, 128, -504, 160), 32, 64, angle=180, target='btn_door', health=1, message='Gate toggled')
 trigger_relay(0, 0, 64, targetname='after_silver', message='Silver gate opened')
 """
         with tempfile.TemporaryDirectory() as td:
@@ -295,7 +295,7 @@ trigger_relay(0, 0, 64, targetname='after_silver', message='Silver gate opened')
             ents = _entities_by_class(mp)
             doors = [kv for _, kv in ents['func_door']]
             self.assertEqual(len(doors), 3)
-            self.assertEqual(int(doors[0]['spawnflags']), 16)
+            self.assertEqual(int(doors[0]['spawnflags']), 16 | 2048)
             self.assertEqual(doors[0]['message'], 'Requires Silver Key')
             self.assertEqual(doors[0]['target'], 'after_silver')
             self.assertEqual(int(doors[1]['spawnflags']), 8)
@@ -336,7 +336,7 @@ secret_door((128, -64, 144, 64), 0, 128, angle=90, open_once=True, first_left=Tr
 secret_door((-128, 224, -64, 240), 0, 128, angle=180, first_down=True,
             yes_shoot=True, t_width=16, t_length=64, sym=False)
 trigger_relay(0, 0, 64, targetname='sec_found', message='Secret opened!')
-button((256, -128, 264, -96), 32, 64, angle=0, target='sec1')
+button((504, -128, 512, -96), 32, 64, angle=0, target='sec1')
 """
         with tempfile.TemporaryDirectory() as td:
             ns = _load_sp_template(sym='mirror', layout_src=layout)

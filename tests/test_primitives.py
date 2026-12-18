@@ -142,6 +142,68 @@ lamp(0, 0, 128, value=300, sym=False)
         self.assertEqual(len(ns2['PENDANT_LAMPS']), 1)
         self.assertIn('headroom (< 96)', err2.getvalue())
 
+    def test_direct_lamp_warns_and_flags_when_floating_or_under_sky(self):
+        # 1. Valid flush direct lamp() under solid non-sky ceiling: silent and check.py clean.
+        layout_ok = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+lamp(0, 0, 256, value=360, sym=False)
+"""
+        err_ok = io.StringIO()
+        with contextlib.redirect_stderr(err_ok):
+            ns_ok = _load_template('none', layout_src=layout_ok, items_src='')
+        self.assertEqual(err_ok.getvalue(), '')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_ok = _build_and_dump(ns_ok, td, 'lamp_ok')
+        self.assertEqual(check.check_map(data_ok, quiet=True)['floating_solids'], [])
+
+        # 2. Direct lamp() floating below ceiling (ceil=192 in z=256 room) and under open sky /
+        #    oculus: emits stderr notes pointing to point_light() AND check.py flags both as
+        #    FLOATING SOLIDS with mat=['lamp'].
+        layout_bad = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+oculus((64, -64, 192, 64), 256, sym=False)
+spawn(-128, -128, 0, 0, 's1', sym=False)
+lamp(-128, 0, 192, value=320, sym=False)
+lamp(128, 0, 256, value=320, sym=False)
+lamp(64, 0, 256, value=320, sym=False)
+"""
+        err_bad = io.StringIO()
+        with contextlib.redirect_stderr(err_bad):
+            ns_bad = _load_template('none', layout_src=layout_bad, items_src='')
+        notes = err_bad.getvalue()
+        self.assertIn('floating below ceiling', notes)
+        self.assertIn('under open sky', notes)
+        self.assertIn('point_light()', notes)
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_bad = _build_and_dump(ns_bad, td, 'lamp_bad')
+        chk_bad = check.check_map(data_bad, quiet=True)
+        self.assertEqual(
+            [(r['x0'], r['y0'], r['z0'], r['z1'], r['mats']) for r in chk_bad['floating_solids']],
+            [
+                (-144, -16, 184, 192, ['lamp']),
+                (48, -16, 248, 256, ['lamp']),
+                (112, -16, 248, 256, ['lamp']),
+            ],
+        )
+
+        # 3. Replacing those mid-air / open-sky lights with point_light() emits zero 'lamp'
+        #    brushes, zero stderr notes, and zero floating_solids findings.
+        layout_pl = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+oculus((64, -64, 192, 64), 256, sym=False)
+spawn(-128, -128, 0, 0, 's1', sym=False)
+point_light(-128, 0, 152, 320, color='1 0.45 0.15', sym=False)
+point_light(128, 0, 216, 320, sym=False)
+"""
+        err_pl = io.StringIO()
+        with contextlib.redirect_stderr(err_pl):
+            ns_pl = _load_template('none', layout_src=layout_pl, items_src='')
+        self.assertEqual(err_pl.getvalue(), '')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_pl = _build_and_dump(ns_pl, td, 'lamp_pl')
+        self.assertEqual(check.check_map(data_pl, quiet=True)['floating_solids'], [])
+
     def test_gable_and_sloped_ceil_walls_do_not_leak_ceiling_texture_or_course_seams(self):
         from test_texcheck import write_wad
         layout = """
@@ -195,13 +257,21 @@ spawn(0, 0, -64, 0, 's1', sym=False)
 
 class TestArchesTrussesAndButtresses(unittest.TestCase):
     def test_arch_door_headroom_guard_and_illusionary_trim(self):
-        # Reject spring height below z0 + 56
-        bad_layout = """
+        # Reject spring height <= z0 + 56 (exact 56u compiles solid in qbsp hull 1)
+        for z1 in (96, 104):  # z_spring = 48 (< 56) and 56 (== 56)
+            bad_layout = f"""
 carve((-256, -256, 256, 256), 0, 256, 'a', sym=False)
-arch_door((256, -64, 384, 64), 'y', 0, 96, 'a', arch_h=48, sym=False)
+arch_door((256, -64, 384, 64), 'y', 0, {z1}, 'a', arch_h=48, sym=False)
 """
-        with self.assertRaises(AssertionError):
-            _load_template('none', layout_src=bad_layout, items_src='')
+            with self.subTest(z1=z1), self.assertRaises(AssertionError):
+                _load_template('none', layout_src=bad_layout, items_src='')
+
+        # Spring height strictly > z0 + 56 (e.g. z1=112, arch_h=48 -> z_spring=64) succeeds
+        ok_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'a', sym=False)
+arch_door((256, -64, 384, 64), 'y', 0, 112, 'a', arch_h=48, sym=False)
+"""
+        _load_template('none', layout_src=ok_layout, items_src='')
 
         # trim=True vs trim=False must have IDENTICAL collision (trim is func_detail_illusionary)
         base = """
@@ -250,6 +320,65 @@ spawn(-64, 64, 0, 315, 's2', sym=False)
             chk = check.check_map(data, quiet=True)
             self.assertEqual(chk['problems'], [])
             self.assertEqual(chk['traps'], [])
+
+    def test_truss_piecewise_knee_solidity_and_solid_knee_standins(self):
+        # Reproduce tdm_canal_b2 NE Belfry: adding a 16u mid-span RA dais (z=256..272) beneath a
+        # z_bot=384, knee=32 overhead truss must NOT flip solid=None to False (span clearance
+        # 384 - 272 = 112 >= 96; end knee clearance 352 - 256 = 96 >= 96).
+        layout_mid = """
+carve((640, 480, 960, 960), 256, 448, 'belfry', sym=False)
+fill((736, 640, 832, 736), 256, 272, 'stand', sym=False)
+truss((768, 480, 800, 960), 'y', 384, 432, beam_h=24, knee=32, sym=False)
+"""
+        ns_mid = _load_template('none', layout_src=layout_mid, items_src='')
+        self.assertTrue(ns_mid['TRUSSES'][0][-1])
+
+        # Solid knee wedges must write conservative 'ceil_slope' stand-ins in cols at the two ends
+        # and only [z_bot, z_bot + beam_h] in the mid-span.
+        cols = ns_mid['cols']
+        C, XMIN, YMIN = ns_mid['C'], ns_mid['XMIN'], ns_mid['YMIN']
+        ci = int((768 - XMIN) // C)
+        def slope_spans(y_world):
+            cj = int((y_world - YMIN) // C)
+            return [(a, b) for a, b, m in cols[ci][cj] if m == 'ceil_slope']
+        self.assertIn((352, 384), slope_spans(480))   # low end cell 0: c_near=0 -> 352..384
+        self.assertIn((384, 408), slope_spans(480))
+        self.assertIn((368, 384), slope_spans(496))   # low end cell 1: c_near=16 -> 368..384
+        self.assertEqual(slope_spans(672), [(384, 408)])  # mid-span: tie beam only
+        self.assertIn((368, 384), slope_spans(928))   # high end cell 1: c_near=16 -> 368..384
+        self.assertIn((352, 384), slope_spans(944))   # high end cell 0: c_near=0 -> 352..384
+
+        # Same piecewise check along axis='x'
+        layout_x = """
+carve((480, 640, 960, 960), 256, 448, 'belfry', sym=False)
+fill((640, 736, 736, 832), 256, 272, 'stand', sym=False)
+truss((480, 768, 960, 800), 'x', 384, 432, beam_h=24, knee=32, sym=False)
+"""
+        ns_x = _load_template('none', layout_src=layout_x, items_src='')
+        self.assertTrue(ns_x['TRUSSES'][0][-1])
+
+        # A 16u plinth directly beneath either end knee reduces knee clearance to 352 - 272 = 80 < 96 -> non-solid
+        for label, plinth_rect in (
+            ('low_end', '(752, 480, 816, 512)'),
+            ('high_end', '(752, 928, 816, 960)'),
+        ):
+            layout_end = f"""
+carve((640, 480, 960, 960), 256, 448, 'belfry', sym=False)
+fill({plinth_rect}, 256, 272, 'stand', sym=False)
+truss((768, 480, 800, 960), 'y', 384, 432, beam_h=24, knee=32, sym=False)
+"""
+            with self.subTest(end=label):
+                ns_end = _load_template('none', layout_src=layout_end, items_src='')
+                self.assertFalse(ns_end['TRUSSES'][0][-1])
+
+        # A tall mid-span plinth where z_bot < fl_span + 96 (384 - 304 = 80 < 96) still flips to non-solid
+        layout_tall = """
+carve((640, 480, 960, 960), 256, 448, 'belfry', sym=False)
+fill((736, 640, 832, 736), 256, 304, 'stand', sym=False)
+truss((768, 480, 800, 960), 'y', 384, 432, beam_h=24, knee=32, sym=False)
+"""
+        ns_tall = _load_template('none', layout_src=layout_tall, items_src='')
+        self.assertFalse(ns_tall['TRUSSES'][0][-1])
 
 
 class TestCurvedWallsRotundasAndCylinders(unittest.TestCase):
@@ -1273,9 +1402,20 @@ class TestTemplateDemoAllSymmetryModes(unittest.TestCase):
                     self.assertEqual(chk['slots'], [], f'SYM={sym} slots: {chk["slots"]}')
                     self.assertEqual(chk['prism_separation'], [], f'SYM={sym} prism_sep: {chk["prism_separation"]}')
                     self.assertEqual(chk['pockets'], [], f'SYM={sym} pockets: {chk["pockets"]}')
-                    # Source-level texcheck: zero illusionary content hazards and zero sky overlaps
+                    self.assertEqual(chk['floating_solids'], [], f'SYM={sym} floating_solids: {chk["floating_solids"]}')
+                    self.assertEqual(chk['arch_backing'], [], f'SYM={sym} arch_backing: {chk["arch_backing"]}')
+                    self.assertEqual(chk['arch_trims'], [], f'SYM={sym} arch_trims: {chk["arch_trims"]}')
+                    self.assertEqual(chk['panel_problems'], [], f'SYM={sym} panel_problems: {chk["panel_problems"]}')
+                    self.assertEqual(chk['sky_curtains'], [], f'SYM={sym} sky_curtains: {chk["sky_curtains"]}')
+                    self.assertEqual(chk['team_symmetry'], [], f'SYM={sym} team_symmetry: {chk["team_symmetry"]}')
+                    self.assertEqual(chk['vertical_openings'], [], f'SYM={sym} vertical_openings: {chk["vertical_openings"]}')
+                    self.assertEqual(chk['mechanics'], [], f'SYM={sym} mechanics: {chk["mechanics"]}')
+                    # Source-level texcheck: zero illusionary content hazards, sky overlaps, or sky curtains
                     report = texcheck.audit(mp, wad_paths=[])
-                    bad_codes = [f for f in report['findings'] if f['code'] in ('illusionary-contents', 'sky-overlap')]
+                    bad_codes = [
+                        f for f in report['findings']
+                        if f['code'] in ('illusionary-contents', 'sky-overlap', 'sky-curtain')
+                    ]
                     self.assertEqual(bad_codes, [], f'SYM={sym} hazards: {bad_codes}')
         # Symmetric modes must actually emit copied geometry for every new primitive family
         for sym in ('rotate', 'mirror'):
@@ -1346,6 +1486,229 @@ spawn(-192, 0, -64, 0, 's', sym=False)
         ns = _load_template('none', layout_src=layout, items_src='')
         self.assertEqual(ns['liquids'][0][3], '*water_bk')
         self.assertEqual(ns['liquids'][1][3], '*lava_bk')
+
+    def test_carve_pair_propagates_team_pair_to_arch_door_carve_tele_recess_and_rotunda(self):
+        # Reproduce ctf_lantern_b2: carve_pair() records TEAM_PAIR so subsequent symmetric
+        # arch_door(), carve(..., door=True/False), tele_recess(), and rotunda() calls
+        # automatically substitute 'red_flag' on the opposite half instead of leaking 'blue_flag'.
+        layout = """
+carve((-256, -256, 256, 256), 0, 256, 'mid', sym=False)
+carve_pair((320, -192, 640, 192), 0, 256, 'blue_flag', 'red_flag')
+arch_door((256, -64, 320, 64), 'y', 0, 160, 'blue_flag')
+carve((640, -64, 704, 64), 0, 160, 'blue_flag')
+tele_recess(480, 192, 0, 0, 0, 0, 0, side='+y', th='blue_flag', height=128)
+rotunda(480, -352, 96, 0, 256, 'blue_flag', sides=8)
+carve((416, -256, 544, -192), 0, 160, 'blue_flag', door=True)
+team_spawn(480, 0, 0, 180, team=2)
+split_halves(('mid',))
+"""
+        for sym in ('rotate', 'mirror'):
+            with self.subTest(sym=sym):
+                ns = _load_template(sym, layout_src=layout, items_src='')
+                self.assertEqual(ns['TEAM_PAIR'].get('blue_flag'), 'red_flag')
+                self.assertEqual(ns['TEAM_PAIR'].get('red_flag'), 'blue_flag')
+                with tempfile.TemporaryDirectory() as td:
+                    _, _, data = _build_and_dump(ns, td, f'teampair_{sym}')
+                self.assertEqual(data['sym'], sym)
+                self.assertEqual(data['team_pair'].get('blue_flag'), 'red_flag')
+                # Every doorway / room theme on x < 0 must be 'red_flag' (or 'mid_r'), never 'blue_flag'
+                for sp in data['room_themes']:
+                    cx = (sp['rect'][0] + sp['rect'][2]) / 2
+                    if cx < 0:
+                        self.assertNotEqual(sp['th'], 'blue_flag', f'SYM={sym} leaked span: {sp}')
+                    else:
+                        self.assertNotEqual(sp['th'], 'red_flag', f'SYM={sym} leaked span: {sp}')
+                # Verify Red arch_door, tele_recess, and rotunda actually got 'red_flag'
+                neg_door_ths = {sp['th'] for sp in data['room_themes']
+                                if sp['door'] and (sp['rect'][0] + sp['rect'][2]) / 2 < 0}
+                self.assertIn('red_flag', neg_door_ths)
+                self.assertEqual(check.check_team_symmetry(data), [])
+
+        # Control: if arch_door(..., 'blue_flag') is called BEFORE carve_pair (no TEAM_PAIR yet),
+        # the doorway leaks 'blue_flag' onto the Red half and check_team_symmetry() flags it!
+        leaky_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'mid', sym=False)
+arch_door((256, -64, 320, 64), 'y', 0, 160, 'blue_flag')
+carve_pair((320, -192, 640, 192), 0, 256, 'blue_flag', 'red_flag')
+team_spawn(480, 0, 0, 180, team=2)
+"""
+        ns_bad = _load_template('rotate', layout_src=leaky_layout, items_src='')
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_bad = _build_and_dump(ns_bad, td, 'teampair_leak')
+        leaks = check.check_team_symmetry(data_bad)
+        self.assertEqual(len(leaks), 1, leaks)
+        self.assertIn("'blue_flag'", leaks[0])
+        self.assertIn('doorway', leaks[0])
+        self.assertIn('x < 0', leaks[0])
+
+    def test_point_light_and_per_light_color_override(self):
+        layout = """
+LIGHT_SCALE = 0.5
+carve((-384, -256, 384, 256), 0, 256, 'under', sym=False)
+point_light(128, 64, 48, 300, wait='1.1', color='255 124 44')
+point_light(0, 0, 128, 240, color=(1, 0.45, 0.15), sym=True)
+point_light(192, -64, 96, 200, wait=0.5, sym=False)
+point_light(-192, 64, 96, 220, sym=False)
+point_light(0, 128, 64, -120, sym=False)
+lights.append((-64, -64, 64, 140, None, '210 228 232'))
+lights.append((64, -64, 64, 130, '0.9'))
+lights.append((64, 64, 64, 120))
+spawn(-256, 0, 0, 0, 's1', sym=False)
+spawn(256, 0, 0, 180, 's2', sym=False)
+"""
+        ns = _load_template('rotate', layout_src=layout, items_src='')
+        # 2 symmetric lava lights + 1 deduplicated center light + 3 sym=False (incl. negative dark light) + 3 manual = 9
+        self.assertEqual(len(ns['lights']), 9)
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns, td, 'point_light_rot')
+            _, _, props = texcheck.map_data(mp)
+        by_origin = {
+            p['origin']: p for p in props if p.get('classname') == 'light'
+        }
+        # Symmetric lava accent lights scaled by LIGHT_SCALE=0.5 with custom _color & wait
+        self.assertEqual(by_origin['128 64 48']['light'], '150')
+        self.assertEqual(by_origin['128 64 48']['_color'], '255 124 44')
+        self.assertEqual(by_origin['128 64 48']['wait'], '1.1')
+        self.assertEqual(by_origin['-128 -64 48']['light'], '150')
+        self.assertEqual(by_origin['-128 -64 48']['_color'], '255 124 44')
+        self.assertEqual(by_origin['-128 -64 48']['wait'], '1.1')
+        # Center (0, 0) deduplicated in rotate symmetry + tuple color normalized
+        center_lights = [p for p in props if p.get('classname') == 'light' and p.get('origin') == '0 0 128']
+        self.assertEqual(len(center_lights), 1)
+        self.assertEqual(center_lights[0]['light'], '120')
+        self.assertEqual(center_lights[0]['_color'], '1 0.45 0.15')
+        self.assertEqual(center_lights[0]['wait'], '0.75')
+        # Default theme color fallback when color omitted (incl. negative Quake dark light)
+        default_col = ns['light_color']('under')
+        self.assertEqual(by_origin['192 -64 96']['_color'], default_col)
+        self.assertEqual(by_origin['192 -64 96']['wait'], '0.5')
+        self.assertEqual(by_origin['-192 64 96']['_color'], default_col)
+        self.assertEqual(by_origin['-192 64 96']['wait'], '0.75')
+        self.assertEqual(by_origin['0 128 64']['light'], '-60')
+        self.assertEqual(by_origin['0 128 64']['_color'], default_col)
+        self.assertEqual(by_origin['0 128 64']['wait'], '0.75')
+        # Manual 6-tuple with wait=None, 5-tuple, and 4-tuple compatibility
+        self.assertEqual(by_origin['-64 -64 64']['_color'], '210 228 232')
+        self.assertEqual(by_origin['-64 -64 64']['wait'], '0.75')
+        self.assertEqual(by_origin['64 -64 64']['_color'], default_col)
+        self.assertEqual(by_origin['64 -64 64']['wait'], '0.9')
+        self.assertEqual(by_origin['64 64 64']['_color'], default_col)
+        self.assertEqual(by_origin['64 64 64']['wait'], '0.75')
+        # Mirror symmetry check
+        ns_m = _load_template('mirror', layout_src=layout, items_src='')
+        self.assertIn((-128, 64, 48, 150, '1.1', '255 124 44'), ns_m['lights'])
+        # Validation checks
+        for bad_kwargs in (
+            dict(color='255 124'),
+            dict(color='1 0.5 "bad"'),
+            dict(color=(-1, 0, 0)),
+            dict(color=(1, 2)),
+            dict(value=0),
+            dict(value=1),
+            dict(value=-1),
+            dict(wait=0),
+        ):
+            kw = dict(x=0, y=0, z=64, value=200)
+            kw.update(bad_kwargs)
+            with self.assertRaises(ValueError):
+                ns['point_light'](**kw)
+
+    def test_stairs_base_none_warns_when_punching_through_stacked_room(self):
+        # Exact ctf_lantern_b1 repro: stacked upper balcony [64..192] over lower undercroft [-128..0].
+        # Omitting base=64 fills down to BOT through [-128..0] and must warn on stderr, JSON, and check.py
+        # without silently clamping geometry.
+        base_rooms = """
+carve((-256, -256, 256, 256), -128, 0, 'under', sym=False)
+carve((-256, -256, 256, 256), 64, 192, 'balc', sym=False)
+spawn(-192, 0, 64, 0, 's1', sym=False)
+spawn(192, 0, -128, 180, 's2', sym=False)
+"""
+        ns_warn = _load_template(
+            'none',
+            layout_src=base_rooms + "\nstairs(0, -64, 64, 64, 'x', 64, 96, rev=True, sym=False)\n",
+            items_src='',
+        )
+        warns = ns_warn['stair_warnings']()
+        self.assertEqual(len(warns), 1, warns)
+        self.assertIn('base=None', warns[0])
+        self.assertIn('[-128..0]', warns[0])
+        self.assertIn('base=64', warns[0])
+        with tempfile.TemporaryDirectory() as td:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                _, _, data = _build_and_dump(ns_warn, td, 'stairs_punch')
+            self.assertIn('[-128..0]', err.getvalue())
+            self.assertEqual(data['stair_warnings'], warns)
+            chk_out = io.StringIO()
+            with contextlib.redirect_stdout(chk_out):
+                chk = check.check_map(data, quiet=False)
+            self.assertEqual(chk['stair_warnings'], warns)
+            self.assertIn('STAIR WARNINGS (1):', chk_out.getvalue())
+            # Geometry is warned, not silently clamped: lower air under the step was filled solid
+            ci = (16 - ns_warn['XMIN']) // ns_warn['C']
+            cj = (0 - ns_warn['YMIN']) // ns_warn['C']
+            self.assertFalse(any(b <= 0 for _, b in ns_warn['_col_air'](ns_warn['cols'][ci][cj])))
+
+        # Explicit base=64 silences warning and preserves the lower room intact
+        ns_ok = _load_template(
+            'none',
+            layout_src=base_rooms + "\nstairs(0, -64, 64, 64, 'x', 64, 96, rev=True, base=64, sym=False)\n",
+            items_src='',
+        )
+        self.assertEqual(ns_ok['stair_warnings'](), [])
+        ci = (16 - ns_ok['XMIN']) // ns_ok['C']
+        cj = (0 - ns_ok['YMIN']) // ns_ok['C']
+        self.assertIn((-128, 0), ns_ok['_col_air'](ns_ok['cols'][ci][cj]))
+
+        # Explicit base=BOT silences warning when punching down is intentional
+        ns_bot = _load_template(
+            'none',
+            layout_src=base_rooms + "\nstairs(0, -64, 64, 64, 'x', 64, 96, rev=True, base=BOT, sym=False)\n",
+            items_src='',
+        )
+        self.assertEqual(ns_bot['stair_warnings'](), [])
+
+        # Single tall room (ctf_strata style): stairs rising from a mezzanine inside [0..384] has no
+        # separate lower room below solid, so base=None must NOT warn.
+        tall_layout = """
+carve((-256, -256, 256, 256), 0, 384, 'hall', sym=False)
+stairs(0, -64, 128, 64, 'x', 128, 192, sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+"""
+        ns_tall = _load_template('none', layout_src=tall_layout, items_src='')
+        self.assertEqual(ns_tall['stair_warnings'](), [])
+
+        # Symmetric copy punch-through & flank punch-through are both detected
+        sym_layout = """
+carve((-256, -128, -64, 128), -128, 0, 'under', sym=False)
+carve((-256, -128, 256, 128), 64, 192, 'balc', sym=False)
+stairs(64, -64, 128, 64, 'x', 64, 96, sym=True)
+spawn(192, 0, 64, 180, 's1', sym=False)
+"""
+        ns_sym = _load_template('rotate', layout_src=sym_layout, items_src='')
+        self.assertEqual(len(ns_sym['stair_warnings']()), 1)
+        self.assertIn('[-128..0]', ns_sym['stair_warnings']()[0])
+
+        flank_layout = """
+carve((-64, 64, 192, 192), -128, 0, 'under', sym=False)
+carve((-256, -128, 256, 256), 64, 192, 'balc', sym=False)
+stairs(0, -64, 128, 64, 'x', 64, 128, flank='+y', sym=False)
+spawn(-192, 0, 64, 0, 's1', sym=False)
+"""
+        ns_flank = _load_template('none', layout_src=flank_layout, items_src='')
+        self.assertEqual(len(ns_flank['stair_warnings']()), 1)
+        self.assertIn('[-128..0]', ns_flank['stair_warnings']()[0])
+
+        # Legacy JSON without stair_warnings key stays silent and compatible
+        with tempfile.TemporaryDirectory() as td:
+            _, _, data_ok = _build_and_dump(ns_ok, td, 'stairs_legacy')
+        legacy = {k: v for k, v in data_ok.items() if k != 'stair_warnings'}
+        self.assertEqual(check.check_map(legacy, quiet=True)['stair_warnings'], [])
+
+        # Template demo across all symmetry modes emits zero stair warnings
+        for sym in ('none', 'rotate', 'mirror'):
+            ns_demo = _load_template(sym)
+            self.assertEqual(ns_demo['stair_warnings'](), [], sym)
 
 
 if __name__ == '__main__':

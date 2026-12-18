@@ -21,6 +21,7 @@ NAME = 'mymap_b1'                 # every build gets a new name in QW; SP episod
 WAD = None                        # optional WAD override (e.g. '../episode.wad'); default f'{NAME}.wad'
 TITLE = 'My Map (beta 1)'         # worldspawn message
 MODE = 'arena'                    # 'arena' (DM/CA/CTF/duel) | 'race' (directed start->finish course) | 'sp' (single-player)
+REF = 'auto'                      # vprofile --targets reference pool: 'auto' (by travel_median) | 'duel' | 'large'
 WORLDTYPE = 2                     # worldspawn worldtype: 0 medieval | 1 runic | 2 base (controls key models/sounds)
 RACE_ROUTE_FORMAT = 'bsp'         # 'bsp' (in-BSP entities only) | 'route' (<NAME>.route only, preserves start pitch)
                                   # | 'both' (emit both; never install both on the same KTX server)
@@ -95,6 +96,9 @@ def textures(kind, th, role):
             'stair': ('bk_tread', ceil, 'bk_riser'),
             'flank': ('bk_tread', ceil, 'bk_riser'),
             'bridge': ('bk_tread', ceil, 'bk_trim'),
+            'canopy': ('bk_tread', ceil, 'bk_trim'),
+            'overhang': ('bk_tread', ceil, 'bk_trim'),
+            'float': ('bk_tread', ceil, 'bk_trim'),
             'pillar': ('bk_pillar',) * 3,
             'pbase': ('bk_pbase',) * 3,
             'pcap': ('bk_pcap',) * 3,
@@ -108,7 +112,8 @@ def textures(kind, th, role):
     return tuple(map_tex(t) for t in trio)
 
 
-EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes
+EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes, mover housings/skirts
+MOVER_TEX_CENTER = {}             # optional {tex: (w, h)} map-wide centering sizes for single-slab movers
 
 
 def fixture_tex(th):
@@ -178,6 +183,18 @@ def _sym_axis_sign(axis, sg):
     return -sg if flip else sg
 
 
+def _col_air(col):
+    """Return sorted open (z_lo, z_hi) air intervals in column `col` within [BOT, TOP]."""
+    out, z = [], BOT
+    for a, b, _ in sorted(col):
+        if a > z:
+            out.append((z, a))
+        z = max(z, b)
+    if z < TOP:
+        out.append((z, TOP))
+    return out
+
+
 def _fill_air(i, j, z0, z1, mat):
     """Replace only AIR intervals in cols[i][j] within [z0, z1] with stand-in `mat`,
     preserving existing solid so floors/ceilings never leak to the void."""
@@ -218,6 +235,7 @@ EXPLICIT_STRIP = set()  # themes whose light-strip height was set explicitly via
 AUTO_STRIPE_Z = {}  # theme -> auto-defaulted STRIPE_Z written by carve() (updated if primary=True runs later)
 ZONE_CARVES = {}    # theme -> {z0: set of (i, j) cells} for non-door carves (first-carve trap check)
 ZONE_GRAMMAR = {}   # theme -> wall-grammar preset override ('banded'|'ashlar'|'ribbed'|'courtyard'|'fortress'|dict)
+TEAM_PAIR = {}      # theme -> symmetric opposite-half theme (recorded bidirectionally by carve_pair)
 NOCAP = set()       # (i, j, ceiling z): openings whose low ceiling gets no cornice (arcades)
 NOARCH = set()      # (i, j, bottom z): overhangs whose bottom edge gets no architrave lintel
 
@@ -228,9 +246,18 @@ def carve(r, z0, z1, th, sky=False, sym=True, door=False, nocap=False, noarch=Fa
     The first carve of a theme sets its main floor (ZONE_FLOOR), light-strip height (strip=,
     default floor + 144; strip=10**6 for none), and optional wall grammar preset (grammar=).
     Pass primary=True on a theme's main room carve to explicitly pin ZONE_FLOOR (and any
-    auto-defaulted STRIPE_Z / grammar) regardless of carve order."""
+    auto-defaulted STRIPE_Z / grammar) regardless of carve order. When `th` is paired via
+    carve_pair() / TEAM_PAIR, symmetric copies automatically substitute TEAM_PAIR[th] (keep
+    paired-theme rects on one side of x = 0; a rect overlapping rot(r) paints TEAM_PAIR[th]
+    over the shared cells)."""
     if door and primary:
         raise ValueError('carve(..., door=True, primary=True) is invalid: doorways do not set ZONE_FLOOR')
+    if symmetric(sym) and th in TEAM_PAIR and TEAM_PAIR[th] != th:
+        carve(r, z0, z1, th, sky=sky, sym=False, door=door, nocap=nocap, noarch=noarch,
+              strip=strip, grammar=grammar, primary=primary)
+        carve(rot(r), z0, z1, TEAM_PAIR[th], sky=sky, sym=False, door=door, nocap=nocap, noarch=noarch,
+              strip=strip, grammar=grammar, primary=primary)
+        return
     if not door:
         zone(th)
         if primary:
@@ -301,11 +328,45 @@ def fill(r, z0, z1, mat, sym=True):
             cols[i][j] = col
 
 
+STAIR_WARNINGS = []  # warnings recorded when stairs(..., base=None) punches through lower carved air
+
+
 def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=False, flank=None):
-    """Steps of 16 rising along +axis ('x' or 'y') from z_from+16 to z_to (rev: rising along -axis)."""
+    """Steps of 16 rising along +axis ('x' or 'y') from z_from+16 to z_to (rev: rising along -axis).
+    Defaults to filling solid down to BOT (base=None); pass base=z_from on upper stacked floors
+    (or base=BOT explicitly if punching through a lower room is intentional)."""
     n = (z_to - z_from) // 16
     length = (x1 - x0) if axis == 'x' else (y1 - y0)
     assert length == n * run, (length, n, run)
+    if base is None:
+        check_rects = list(_both((x0, y0, x1, y1), sym))
+        if flank:
+            for k in range(n):
+                h = z_from + 16 * ((n - k) if rev else (k + 1))
+                r = ((x0 + run * k, y0, x0 + run * (k + 1), y1) if axis == 'x'
+                     else (x0, y0 + run * k, x1, y0 + run * (k + 1)))
+                for cc in range(1, (h - z_from) // 16):
+                    s = 16 * cc
+                    rr = {'-x': (r[0] - s, r[1], r[0] - s + 16, r[3]), '+x': (r[2] + s - 16, r[1], r[2] + s, r[3]),
+                          '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[flank]
+                    check_rects.extend(_both(rr, sym))
+        lower_spans = []
+        seen_cells = set()
+        for cr in check_rects:
+            for ci, cj in cells(cr):
+                if (ci, cj) in seen_cells:
+                    continue
+                seen_cells.add((ci, cj))
+                for a, b in _col_air(cols[ci][cj]):
+                    if b <= z_from:
+                        lower_spans.append((a, b))
+        if lower_spans:
+            lo = min(a for a, _ in lower_spans)
+            hi = max(b for _, b in lower_spans)
+            STAIR_WARNINGS.append(
+                f"warning: stairs({(x0, y0, x1, y1)}, axis={axis!r}, {z_from}->{z_to}) with base=None "
+                f"fills solid through lower carved air [{lo}..{hi}]; pass base={z_from} (or base=BOT if intentional)"
+            )
     lo = ('-' if not rev else '+') + axis
     ft = {'-x': (x0 - 32, y0, x0, y1), '+x': (x1, y0, x1 + 32, y1),
           '-y': (x0, y0 - 32, x1, y0), '+y': (x0, y1, x1, y1 + 32)}[lo]
@@ -335,7 +396,7 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
                 fill(rr, h - s - 16, h - s, 'flank', sym)          # b2: plinth look, not stair edges
 
 
-lights = []        # (x, y, z, value[, wait])
+lights = []        # (x, y, z, value[, wait[, color]])
 spawns = []        # (x, y, floor_z, angle, label)
 labels = []        # (x, y, text, z) for the plan
 
@@ -403,8 +464,10 @@ def lamp(x, y, ceil, value=380, sym=True):
     """Ceiling lamp: flush fixture at z = ceil on flat ceilings, or a non-solid pendant fixture
     hung below sloped/vaulted roofs so lamps never clip into angled ceilings.
     Note: direct lamp() calls do not skip low eaves or dodge trusses — use room_lamps() for
-    automatic >= 96u headroom and truss-avoidance checks (a stderr note is emitted if a direct
-    sloped pendant has < 96u headroom)."""
+    automatic >= 96u headroom, truss-avoidance, and non-sky ceiling checks. Direct calls emit
+    stderr notes if a sloped pendant has < 96u headroom or if a flat lamp lacks a solid non-sky
+    ceiling flush at z == ceil (the call-time check only sees geometry carved before the call;
+    check.py is authoritative). Use point_light() for bare lights without a ceiling fixture."""
     pts = [(x, y)] + ([sym_pt(x, y)] if symmetric(sym) else [])
     for px, py in pts:
         z_box = ceil_height_at(px, py, ceil, half=16)
@@ -420,7 +483,23 @@ def lamp(x, y, ceil, value=380, sym=True):
             PENDANT_LAMPS.append((px, py, z_mount, max(z_mount, z_ctr)))
             lights.append((px, py, z_mount - 40, round(value * LIGHT_SCALE)))
         else:
-            fill((px - 16, py - 16, px + 16, py + 16), ceil - 8, ceil, 'lamp', sym=False)
+            r_lamp = (px - 16, py - 16, px + 16, py + 16)
+            has_sky = False
+            ceil_ok = True
+            for i, j in cells(r_lamp):
+                if any(a == ceil and m not in ('sky', 'lamp') for a, _b, m in cols[i][j]):
+                    continue
+                ceil_ok = False
+                if any(a == ceil and m == 'sky' for a, _b, m in cols[i][j]):
+                    has_sky = True
+            if not ceil_ok:
+                why = 'under open sky' if has_sky else 'floating below ceiling'
+                print(
+                    f'note: lamp({px}, {py}, ceil={ceil}) has no solid non-sky ceiling at z={ceil} '
+                    f'({why}; match the room ceiling or use point_light())',
+                    file=sys.stderr,
+                )
+            fill(r_lamp, ceil - 8, ceil, 'lamp', sym=False)
             lights.append((px, py, ceil - 40, round(value * LIGHT_SCALE)))
 
 
@@ -441,6 +520,61 @@ def room_lamps(r, ceil, step=256, value=380, sym=True):
         print(f'note: room_lamps({r}, ceil={ceil}) placed 0 lamps (no non-sky ceiling spot found)', file=sys.stderr)
 
 
+def _normalize_light_color(color):
+    """Normalize an optional light _color override to a 3-component string (e.g. '255 124 44' or '1 0.45 0.15')."""
+    if color is None:
+        return None
+    if isinstance(color, str):
+        parts = color.split()
+        if len(parts) != 3:
+            raise ValueError(f'light color must have 3 RGB components, got {color!r}')
+        try:
+            vals = [float(p) for p in parts]
+        except ValueError as exc:
+            raise ValueError(f'light color components must be numbers, got {color!r}') from exc
+        if not all(math.isfinite(v) and v >= 0 for v in vals):
+            raise ValueError(f'light color components must be finite and >= 0, got {color!r}')
+        return ' '.join(parts)
+    if isinstance(color, (tuple, list)) and len(color) == 3:
+        if any(isinstance(c, bool) or not isinstance(c, (int, float)) or not math.isfinite(c) or c < 0 for c in color):
+            raise ValueError(f'light color components must be finite numbers >= 0, got {color!r}')
+        return ' '.join(f'{c:g}' for c in color)
+    raise ValueError(f'light color must be None, a 3-number string, or a 3-tuple/list, got {color!r}')
+
+
+def point_light(x, y, z, value, wait='0.75', color=None, sym=True):
+    """Place a bare point light entity (with optional per-light _color override), applying
+    LIGHT_SCALE and map symmetry. Use for focal accents, lava underglow, or skylight shafts
+    without recoloring the enclosing room theme; negative values emit Quake dark/antilight."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value == 0:
+        raise ValueError(f'point_light value must be finite and non-zero, got {value!r}')
+    wait_str = '0.75' if wait is None else str(wait).strip()
+    try:
+        wait_val = float(wait_str)
+    except ValueError as exc:
+        raise ValueError(f'point_light wait must be a finite number > 0, got {wait!r}') from exc
+    if not math.isfinite(wait_val) or wait_val <= 0:
+        raise ValueError(f'point_light wait must be a finite number > 0, got {wait!r}')
+    norm_color = _normalize_light_color(color)
+    scaled = round(value * LIGHT_SCALE)
+    if scaled == 0:
+        raise ValueError(
+            f'point_light value {value!r} rounds to 0 after LIGHT_SCALE={LIGHT_SCALE!r}'
+        )
+    pts = [(x, y)]
+    if symmetric(sym):
+        sp = sym_pt(x, y)
+        if sp != (x, y):
+            pts.append(sp)
+    for px, py in pts:
+        if norm_color is not None:
+            lights.append((px, py, z, scaled, wait_str, norm_color))
+        elif wait_str != '0.75':
+            lights.append((px, py, z, scaled, wait_str))
+        else:
+            lights.append((px, py, z, scaled))
+
+
 def _lamp_spot(r, x, y, ceil, reach=160):
     """Nearest spot to (x, y) inside r where a ceiling lamp's box and its light are both in air
     (call room_lamps after the room's pillars, baffles, sloped ceilings, and trusses).
@@ -459,7 +593,7 @@ def _lamp_spot(r, x, y, ceil, reach=160):
                 i, j = (qx - XMIN) // C, (qy - YMIN) // C
                 # Require an actual non-sky solid ceiling right at z == ceil (rejects both flush
                 # and recessed sky oculi / taller openings).
-                if not any(a == ceil and m != 'sky' for a, b, m in cols[i][j]):
+                if not any(a == ceil and m not in ('sky', 'lamp') for a, b, m in cols[i][j]):
                     return False
                 # No solid (except sloped-ceiling stand-in above z_mount) in [z_mount - 48, z_mount]
                 for a, b, m in cols[i][j]:
@@ -685,7 +819,8 @@ def monster(cls, x, y, z, angle=0, ambush=False, spawnflags=0,
     """Place a vanilla Quake 1 monster at (x, y) with bbox bottom on floor z (origin at z + 24).
     ambush=True prevents waking on nearby gunfire: sets spawnflag 1 for most monsters, or
     spawnflag 2 for monster_zombie (where bit 1 is SPAWN_CRUCIFIED; ai.qc checks spawnflags & 3).
-    Pass crucified=True for a crucified monster_zombie (mutually exclusive with ambush=True).
+    Pass crucified=True for a crucified monster_zombie (mutually exclusive with ambush=True;
+    mount within 16u in front of a solid non-sky wall facing away from the wall).
     Skill spawnflags: 256 (not_easy), 512 (not_normal), 1024 (not_hard), 2048 (not_dm),
     or skills=('normal','hard')."""
     if cls not in MONSTER_DEFS:
@@ -919,7 +1054,7 @@ def _solid_fixture_texture(tex):
 
 
 def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, frame, mat, sym):
-    assert side in SIDE_ROT and height >= 96 and height % 16 == 0, (side, height)
+    assert side in SIDE_ROT and height >= 80 and height % 16 == 0, (side, height)
     assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z, dx, dy, dz)), 'use 16-grid fixture coordinates'
     assert math.isfinite(ang), 'finite destination angle required'
     if _is_q2_mode():
@@ -931,11 +1066,11 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
     axis = 0 if side.endswith('x') else 1
     center = [int(cx), int(cy)]
     center[1 - axis] = 32 + 64 * math.floor((center[1 - axis] - 32) / 64 + 0.5)
-    copies = [(center, (dx, dy), ang, side)]
+    copies = [(center, (dx, dy), ang, side, th)]
     if symmetric(sym):
-        copies.append((sym_pt(*center), sym_pt(dx, dy), sym_ang(ang), SIDE_ROT[side]))
+        copies.append((sym_pt(*center), sym_pt(dx, dy), sym_ang(ang), SIDE_ROT[side], TEAM_PAIR.get(th, th)))
     placed = []
-    for point, destination, facing, wall_side in copies:
+    for point, destination, facing, wall_side, th_copy in copies:
         normal_axis = 0 if wall_side.endswith('x') else 1
         sign = -1 if wall_side.startswith('-') else 1
         along, wall = point[1 - normal_axis], point[normal_axis]
@@ -945,7 +1080,7 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
 
         if recess:
             recess_rect = _mechanic_rect(rect_at(min(wall, wall + sign * 64), max(wall, wall + sign * 64)))
-            carve(recess_rect, z, z + height, th, door=True, nocap=True, noarch=True, sym=False)
+            carve(recess_rect, z, z + height, th_copy, door=True, nocap=True, noarch=True, sym=False)
         surface = wall + sign * (16 if recess else -16)
         trigger_back = surface + sign * 32 if recess else wall
         trigger = _mechanic_rect(rect_at(min(surface, trigger_back), max(surface, trigger_back)))
@@ -986,14 +1121,75 @@ def _mover_direction(angle):
     return (round(math.cos(math.radians(angle))), round(math.sin(math.radians(angle))), 0)
 
 
+def _normalize_fit_px(tex_px):
+    """Validate and normalize WAD texture dimensions to a positive (w, h) float pair."""
+    if isinstance(tex_px, (tuple, list)):
+        if not (len(tex_px) == 2 and all(
+            not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v) and v > 0
+            for v in tex_px
+        )):
+            raise ValueError(f'tex_px must be a positive number or (w, h) pair, got {tex_px!r}')
+        return (float(tex_px[0]), float(tex_px[1]))
+    if isinstance(tex_px, bool) or not isinstance(tex_px, (int, float)) or not math.isfinite(tex_px) or tex_px <= 0:
+        raise ValueError(f'tex_px must be a positive number or (w, h) pair, got {tex_px!r}')
+    return (float(tex_px), float(tex_px))
+
+
+def _mover_tex_options(side_tex=None, fit=False, center=None, tex_px=64,
+                       world_u=None, default_world_u=False):
+    """Validate and pack optional mover face-texturing / UV parameters.
+    Keep precedence (explicit fit/world_u/center, and default_world_u auto-disabled by fit/center)
+    in sync with the MOVERS emission loop in _out.py:write_map() (which also resolves late
+    MOVER_TEX_CENTER entries)."""
+    if side_tex is not None:
+        _solid_fixture_texture(side_tex)
+    fit_flag = bool(fit)
+    fit_px = _normalize_fit_px(tex_px) if fit_flag else None
+    if center is None:
+        center_val = None
+    elif isinstance(center, bool):
+        center_val = _normalize_fit_px(tex_px) if center else False
+    else:
+        center_val = _normalize_fit_px(center)
+    if world_u is None:
+        world_flag = bool(default_world_u) and not fit_flag and not bool(center_val)
+    else:
+        world_flag = bool(world_u)
+    if fit_flag and center_val:
+        raise ValueError('mover cannot combine fit=True and center=...')
+    if world_flag and fit_flag:
+        raise ValueError('mover cannot combine world_u=True and fit=True')
+    if world_flag and center_val:
+        raise ValueError('mover cannot combine world_u=True and center=...')
+    opts = {}
+    if side_tex is not None:
+        opts['side_tex'] = side_tex
+    if fit_flag:
+        opts['fit'] = True
+        opts['tex_px'] = fit_px
+    if center_val is not None:
+        opts['center'] = center_val
+    if world_flag or default_world_u:
+        opts['world_u'] = world_flag
+    return opts
+
+
 def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', sym=True,
-         targetname=None, low_trigger=False, spawnflags=0):
+         targetname=None, low_trigger=False, spawnflags=0, side_tex=None, fit=False,
+         center=None, tex_px=64):
     """Automatic func_plat, drawn raised, starting lowered when untargeted; explicit height gives
     exact floor travel. Carve its pit to z_low-thickness and shaft to at least z_high+64 first.
     Stock QW dwell is 3s. With `targetname`, Quake starts the plat raised and disabled until
-    triggered, then lowers it (plats.qc:225-233); low_trigger=True sets PLAT_LOW_TRIGGER (1)."""
+    triggered, then lowers it (plats.qc:225-233); low_trigger=True sets PLAT_LOW_TRIGGER (1).
+    Only the top deck (+Z) gets `tex`; the 4 vertical skirts and underside default to `EDGE_TEX`
+    (override with `side_tex=`, or pass `side_tex=tex` to wrap all 6 faces). `center=True` (using
+    WAD `(width, height)` `tex_px`), `center=128`/`(w, h)`, or `MOVER_TEX_CENTER[tex]` centers a
+    single-slab deck texture at 1:1 scale on the top face; `fit=True` stretches a single tile of
+    `tex` independently along U and V via Valve 220 (anisotropic scaling — unlike
+    `prism(..., fit_u=True)` which rounds to whole tiles, or `panel()` which scales uniformly)."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
     assert all(math.isfinite(value) for value in (z_low, z_high, thickness, speed)), 'finite platform dimensions/speed required'
     assert z_low < z_high and thickness >= 8 and speed > 0 and sounds in (1, 2), 'invalid platform settings'
     assert min(rect[2] - rect[0], rect[3] - rect[1]) >= 64, 'platform must be at least 64 wide'
@@ -1003,8 +1199,9 @@ def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread',
         pkeys = dict(height=z_high - z_low, speed=speed, sounds=sounds, **extra)
         if pflags:
             pkeys['spawnflags'] = pflags
-        MOVERS.append(dict(classname='func_plat', rect=bounds, z0=z_high - thickness, z1=z_high,
-                           delta=(0, 0, z_low - z_high), tex=tex, keys=pkeys))
+        mover_entry = dict(classname='func_plat', rect=bounds, z0=z_high - thickness, z1=z_high,
+                           delta=(0, 0, z_low - z_high), tex=tex, keys=pkeys, **tex_opts)
+        MOVERS.append(mover_entry)
         FIXTURE_EXCLUSIONS.append((bounds, z_low - thickness, z_high + 64))
 
 
@@ -1023,12 +1220,19 @@ def _validate_button_spec(rect, z0, z1, angle, health=0, speed=40, wait=1, lip=4
 
 
 def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sounds=2,
-           delay=None, message=None, targetname=None, killtarget=None, tex='bk_wlamp', sym=False):
+           delay=None, message=None, targetname=None, killtarget=None, tex='bk_wlamp', sym=False,
+           side_tex=None, fit=False, center=None, tex_px=64):
     """Standalone func_button firing `target` (a door, secret_door, plat, trigger_relay, trigger_counter, etc.).
-    Set health > 0 for a shootable switch; angle is the horizontal push direction (0/90/180/270)."""
+    Set health > 0 for a shootable switch; angle is the horizontal push direction (0/90/180/270).
+    Mount flush against solid non-sky geometry across the button's full back footprint (check.py
+    flags floating or overhanging buttons). Only the front activation face (opposite `angle`) gets
+    `tex`; the 4 housing sides and back default to `EDGE_TEX` (override with `side_tex=`). Optional
+    `center=` (or `MOVER_TEX_CENTER`) and `fit=True` (with WAD `(width, height)` `tex_px`) apply to
+    the front activation face."""
     target = _check_ent_str(target, 'target', allow_whitespace=False)
     bounds, travel = _validate_button_spec(rect, z0, z1, angle, health=health, speed=speed,
                                            wait=wait, lip=lip, sounds=sounds, tex=tex)
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
     extra = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
                          delay=delay, message=message)
     copies = [(bounds, angle)]
@@ -1041,21 +1245,32 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sound
             keys['health'] = health
         MOVERS.append(dict(classname='func_button', rect=b_rect, z0=z0, z1=z1,
                            delta=tuple(component * travel for component in direction),
-                           tex=tex, keys=keys))
+                           tex=tex, keys=keys, **tex_opts))
         FIXTURE_EXCLUSIONS.append((b_rect, z0 - 16, z1 + 16))
 
 
 def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True,
          key=None, target=None, targetname=None, killtarget=None, delay=None, message=None,
-         health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0):
+         health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0,
+         not_dm=False, side_tex=None, fit=False, center=None, tex_px=64, world_u=False, allow_bypass=False):
     """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
     Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
     In Q2, sounds=1 is silent (0/2 play the standard door sound) and deathmatch doubles speed (default 100 -> 200).
     SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
-    health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring."""
+    not_dm (2048), health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring, and
+    allow_bypass=True to opt an intentional one-way/speedrun shortcut door out of check.py --mode sp
+    lock-bypass detection (metadata only; not written to .map).
+    Narrow perimeter edges (thin sides + top/bottom on vertical doors, or 4 rim edges on horizontal
+    bridges where 2 * dz <= min(dx, dy)) default to `EDGE_TEX` when `world_u=False` (override with
+    `side_tex=`). Pass `center=True`/`(w, h)` (or `MOVER_TEX_CENTER[tex]`) to center a single-slab
+    texture at 1:1 scale on broad faces, `fit=True` (with WAD `(width, height)` `tex_px`) to
+    anisotropically stretch one tile across broad faces, or `world_u=True` for wall-disguised doors
+    that keep world-aligned horizontal U (`xo=0`), wall-anchored vertical V, and `tex` on all 6 faces."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
+                                  world_u=world_u)
     direction = _mover_direction(angle)
     assert all(math.isfinite(value) for value in (z0, z1, speed, lip, wait, health)), 'finite door settings required'
     assert z1 > z0 and speed > 0 and lip > 0 and (wait > 0 or wait == -1) and sounds in range(5), 'invalid door settings'
@@ -1063,7 +1278,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     if dmg is not None:
         dmg = _num_val(dmg)
         assert dmg >= 0, 'door dmg must be >= 0'
-    flags = _int_spawnflags(spawnflags)
+    flags = _skill_spawnflags(spawnflags, not_dm=not_dm)
     if start_open:
         flags |= DOOR_START_OPEN
     use_dont_link = (bool(button) and not _is_q2_mode()) if dont_link is None else bool(dont_link)
@@ -1092,6 +1307,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     assert travel > 0, 'door lip must be smaller than its travel dimension'
     if button is not None:
         allowed_btn = {'rect', 'z0', 'z1', 'angle', 'health', 'speed', 'wait', 'lip', 'sounds', 'tex',
+                       'side_tex', 'fit', 'center', 'tex_px',
                        'message', 'delay', 'killtarget', 'targetname'}
         assert set(button) <= allowed_btn, 'unknown button setting'
         _, button_travel = _validate_button_spec(
@@ -1100,11 +1316,16 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
             wait=button.get('wait', 1), lip=button.get('lip', 4),
             sounds=button.get('sounds', 2), tex=button.get('tex', 'bk_wlamp'),
         )
+        btn_tex_opts = _mover_tex_options(
+            side_tex=button.get('side_tex'), fit=button.get('fit', False),
+            center=button.get('center'), tex_px=button.get('tex_px', 64),
+        )
         btn_wiring = _wiring_keys(
             targetname=button.get('targetname'), killtarget=button.get('killtarget'),
             delay=button.get('delay'), message=button.get('message'),
         )
     else:
+        btn_tex_opts = {}
         btn_wiring = {}
     copies = [(rect, angle, button, False)]
     if symmetric(sym):
@@ -1132,8 +1353,11 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
                 auto_target = f'qmap_door_{len(MOVERS)}'
             keys['targetname'] = auto_target
         delta = tuple(component * travel for component in direction)
-        MOVERS.append(dict(classname='func_door', rect=bounds, z0=z0, z1=z1,
-                           delta=delta, tex=tex, keys=keys))
+        mover_entry = dict(classname='func_door', rect=bounds, z0=z0, z1=z1,
+                           delta=delta, tex=tex, keys=keys, **tex_opts)
+        if allow_bypass:
+            mover_entry['allow_bypass'] = True
+        MOVERS.append(mover_entry)
         swept = (min(bounds[0], bounds[0] + delta[0]), min(bounds[1], bounds[1] + delta[1]),
                  max(bounds[2], bounds[2] + delta[0]), max(bounds[3], bounds[3] + delta[1]))
         FIXTURE_EXCLUSIONS.append((swept, min(z0, z0 + delta[2]), max(z1, z1 + delta[2])))
@@ -1146,7 +1370,8 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
             if switch.get('health', 0):
                 switch_keys['health'] = switch['health']
             MOVERS.append(dict(classname='func_button', rect=switch_rect, z0=switch['z0'], z1=switch['z1'],
-                               delta=tuple(component * button_travel for component in direction), tex=switch.get('tex', 'bk_wlamp'), keys=switch_keys))
+                               delta=tuple(component * button_travel for component in direction),
+                               tex=switch.get('tex', 'bk_wlamp'), keys=switch_keys, **btn_tex_opts))
             FIXTURE_EXCLUSIONS.append((switch_rect, switch['z0'] - 16, switch['z1'] + 16))
 
 
@@ -1154,16 +1379,23 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
                 t_width=None, t_length=None, open_once=False, first_left=False,
                 first_down=False, no_shoot=False, yes_shoot=False, spawnflags=0,
                 target=None, targetname=None, killtarget=None, delay=None, message=None,
-                tex='bk_base', sym=False):
+                tex='bk_base', sym=False, side_tex=None, fit=False, center=None,
+                tex_px=64, world_u=None):
     """Two-stage Quake 1 func_door_secret: moves back/sideways (or down) by t_width, then slides
     along horizontal `angle` (0/90/180/270) by t_length (speed is hard-coded to 50 in vanilla
     QuakeC). Opens only when shot or triggered (touch only displays `message` via secret_touch).
     Untargeted doors are always shootable; setting `targetname` disables shooting unless
     yes_shoot=True (flag 16). no_shoot (flag 8) is decorative in vanilla QuakeC (ignored on
     untargeted doors, redundant on targeted doors without yes_shoot), retained for id-era parity.
-    Spawnflags: open_once (1), first_left (2), first_down (4), no_shoot (8), yes_shoot (16)."""
+    Spawnflags: open_once (1), first_left (2), first_down (4), no_shoot (8), yes_shoot (16).
+    Defaults to `world_u=True` (world-aligned horizontal U `xo=0`, vertical V anchored to
+    `wall_anchor(th) % WALL_PERIOD` with `z0 + 32` fallback, and `tex` on all 6 faces) so disguised
+    wall panels stay flush with surrounding world masonry; pass `world_u=False`, `center=`,
+    `fit=True`, or `side_tex=` to override."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
+                                  world_u=world_u, default_world_u=True)
     if isinstance(angle, bool) or angle not in (0, 90, 180, 270):
         raise ValueError(f'func_door_secret angle must be horizontal cardinal (0/90/180/270), got {angle!r}')
     if not all(math.isfinite(v) for v in (z0, z1, wait, dmg)):
@@ -1226,7 +1458,7 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
             keys['t_length'] = t_length
         keys.update(wiring)
         MOVERS.append(dict(classname='func_door_secret', rect=bounds, z0=z0, z1=z1,
-                           delta=delta, delta1=delta1, delta2=delta2, tex=tex, keys=keys))
+                           delta=delta, delta1=delta1, delta2=delta2, tex=tex, keys=keys, **tex_opts))
         mid = (bounds[0] + delta1[0], bounds[1] + delta1[1], bounds[2] + delta1[0], bounds[3] + delta1[1])
         mlo, mhi = z0 + delta1[2], z1 + delta1[2]
         leg1 = (min(bounds[0], mid[0]), min(bounds[1], mid[1]), max(bounds[2], mid[2]), max(bounds[3], mid[3]))
@@ -1237,12 +1469,17 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
 
 
 def episode_gate(rect, z0, z1, episode, tex='bk_base', targetname=None,
-                 spawnflags=0, not_dm=False, sym=False):
+                 spawnflags=0, not_dm=False, sym=False,
+                 side_tex=None, fit=False, center=None, tex_px=64, world_u=False):
     """Brush func_episodegate for start.bsp hubs: starts OPEN/absent when !(serverflags & bits),
     and appears SOLID once the player holds the matching episode rune(s) to block re-entry.
-    Pass episode=1..4 (or 'e1'..'e4'), or an iterable of episodes (e.g. (1, 2))."""
+    Pass episode=1..4 (or 'e1'..'e4'), or an iterable of episodes (e.g. (1, 2)).
+    Supports the same `side_tex` (defaults to `EDGE_TEX` when `world_u=False`), `center=` /
+    `MOVER_TEX_CENTER`, `fit=True` (with `tex_px`), and `world_u=True` options as `door()`."""
     bounds = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
+                                  world_u=world_u)
     if not (math.isfinite(z0) and math.isfinite(z1)) or z1 <= z0 or not (BOT <= z0 < z1 <= TOP):
         raise ValueError(f'episode_gate z bounds ({z0}, {z1}) must satisfy {BOT} <= z0 < z1 <= {TOP}')
     if isinstance(episode, (list, tuple, set)):
@@ -1262,16 +1499,21 @@ def episode_gate(rect, z0, z1, episode, tex='bk_base', targetname=None,
         keys = dict(spawnflags=flags)
         keys.update(wiring)
         MOVERS.append(dict(classname='func_episodegate', rect=rr, z0=z0, z1=z1,
-                           delta=(0, 0, 0), tex=tex, keys=keys))
+                           delta=(0, 0, 0), tex=tex, keys=keys, **tex_opts))
         FIXTURE_EXCLUSIONS.append((rr, z0, z1))
 
 
 def boss_gate(rect, z0, z1, tex='bk_base', targetname=None,
-              spawnflags=0, not_dm=False, sym=False):
+              spawnflags=0, not_dm=False, sym=False,
+              side_tex=None, fit=False, center=None, tex_px=64, world_u=False):
     """Brush func_bossgate for start.bsp hubs: starts SOLID blocking the finale portal until all
-    four episode runes are collected ((serverflags & 15) == 15 in vanilla QuakeC), then disappears."""
+    four episode runes are collected ((serverflags & 15) == 15 in vanilla QuakeC), then disappears.
+    Supports the same `side_tex` (defaults to `EDGE_TEX` when `world_u=False`), `center=` /
+    `MOVER_TEX_CENTER`, `fit=True` (with `tex_px`), and `world_u=True` options as `door()`."""
     bounds = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
+                                  world_u=world_u)
     if not (math.isfinite(z0) and math.isfinite(z1)) or z1 <= z0 or not (BOT <= z0 < z1 <= TOP):
         raise ValueError(f'boss_gate z bounds ({z0}, {z1}) must satisfy {BOT} <= z0 < z1 <= {TOP}')
     flags = _skill_spawnflags(spawnflags, not_dm=not_dm)
@@ -1286,7 +1528,7 @@ def boss_gate(rect, z0, z1, tex='bk_base', targetname=None,
         if flags:
             keys['spawnflags'] = flags
         MOVERS.append(dict(classname='func_bossgate', rect=rr, z0=z0, z1=z1,
-                           delta=(0, 0, 0), tex=tex, keys=keys))
+                           delta=(0, 0, 0), tex=tex, keys=keys, **tex_opts))
         FIXTURE_EXCLUSIONS.append((rr, z0, z1))
 
 
@@ -1491,9 +1733,10 @@ decals = []        # (x0, y0, z0, x1, y1, z1, texture, texture width px): non-so
 
 def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True):
     """Non-solid picture panel (emblem, banner, sign) - func_detail_illusionary, never collision.
-    r is a thin rect against a wall (4-8 thick); the picture goes on both broad faces, scaled so the
-    texture's width (tex_px pixels) spans the panel's width. tex_copy: the symmetric copy's picture
-    (e.g. the other team's banner)."""
+    r is a thin rect against a wall (4-8 thick) kept clear of flat/sloped ceilings and solid
+    brushes (checked by check.py); the picture goes on both broad faces, scaled so the texture's
+    width (tex_px pixels) spans the panel's width. tex_copy: the symmetric copy's picture (e.g.
+    the other team's banner)."""
     decals.append((*r[:2], z0, *r[2:], z1, tex, tex_px))
     if symmetric(sym):
         rr = rot(r)
@@ -1761,7 +2004,12 @@ def team_spawn(x, y, z, angle, team=2, sym=True):
 
 
 def carve_pair(r, z0, z1, th, th_copy, **kw):
-    """carve() with a different theme on the symmetric copy (e.g. 'blue' here, 'red' there)."""
+    """carve() with a different theme on the symmetric copy (e.g. 'blue' here, 'red' there).
+    Records the bidirectional pairing in TEAM_PAIR so subsequent symmetric carve(), arch_door(),
+    tele_recess(), and rotunda() calls automatically substitute the paired theme on the copy half."""
+    if th != th_copy:
+        TEAM_PAIR[th] = th_copy
+        TEAM_PAIR[th_copy] = th
     carve(r, z0, z1, th, sym=False, **kw)
     if SYM != 'none':
         carve(rot(r), z0, z1, th_copy, sym=False, **kw)
@@ -2129,24 +2377,91 @@ def barrel_vault(r, axis, z_spring, z_crown, segs=6, top_z=None, tex=None, sym=T
         _emit_barrel_vault_one(rot(r), axis, z_spring, z_crown, segs, tz, tex)
 
 
+def _arch_trim_floor_protrusions(rr, axis, z_spring, z_crown, segs, depth, width):
+    """Return {floor_z: max_protrusion} for already-carved walkable floors that an arch trim ring
+    protrudes above (keep in sync with template/_out.py ARCH_TRIMS and qmap/check.py:check_arch_trims)."""
+    x0, y0, x1, y1 = rr
+    u0, u1 = (x0, x1) if axis == 'x' else (y0, y1)
+    v0, v1 = (y0, y1) if axis == 'x' else (x0, x1)
+    mid = (u0 + u1) / 2.0
+    half = (u1 - u0) / 2.0
+    h_arch = z_crown - z_spring
+    in_pts = [
+        (mid + half * math.cos(math.pi * (1.0 - k / segs)),
+         z_spring + h_arch * math.sin(math.pi * (1.0 - k / segs)))
+        for k in range(segs + 1)
+    ]
+    hits = {}
+    for va, vb in ((v0 - depth, v0), (v1, v1 + depth)):
+        for k in range(segs):
+            ua, za = in_pts[k]
+            ub, zb = in_pts[k + 1]
+            du, dz = ub - ua, zb - za
+            L = math.hypot(du, dz)
+            if L < 1e-3:
+                continue
+            out_u, out_z = -dz / L, du / L
+            us = (ua, ub, ua + out_u * width, ub + out_u * width)
+            zs = (za, zb, za + out_z * width, zb + out_z * width)
+            ulo, uhi = min(us), max(us)
+            zhi = max(zs)
+            bx0, by0, bx1, by1 = (ulo, va, uhi, vb) if axis == 'x' else (va, ulo, vb, uhi)
+            gi0 = max(0, math.floor((bx0 - XMIN + 1e-6) / C))
+            gi1 = min(NX, math.ceil((bx1 - XMIN - 1e-6) / C))
+            gj0 = max(0, math.floor((by0 - YMIN + 1e-6) / C))
+            gj1 = min(NY, math.ceil((by1 - YMIN - 1e-6) / C))
+            for gi in range(gi0, gi1):
+                for gj in range(gj0, gj1):
+                    segs_col = sorted((a, b) for a, b, _m in cols[gi][gj])
+                    cur = BOT
+                    air_spans = []
+                    for a, b in segs_col:
+                        if a > cur:
+                            air_spans.append((cur, a))
+                        if b > cur:
+                            cur = b
+                    if cur < TOP:
+                        air_spans.append((cur, TOP))
+                    for af, ac in air_spans:
+                        if ac - af > 56 and z_spring - 0.01 <= af < zhi - 0.01:
+                            if any(b == af and m not in ('sky', 'lamp') for _a, b, m in cols[gi][gj]):
+                                prot = zhi - af
+                                if prot > hits.get(af, 0.0):
+                                    hits[af] = prot
+    return hits
+
+
 def arch_door(r, axis, z0, z1, th, arch_h=None, segs=6, trim=False, tex=None, sym=True):
     """Arched doorway over rect r from floor z0 to crown z1, arch spanning across `axis` ('x' or
     'y'; walk-through direction is perpendicular to axis). Carves the opening (door=True) and
-    fills the upper spandrels with solid convex vault wedges, keeping jamb spring height >= z0 + 56
-    so players never snag. trim=True adds thin non-solid (func_detail_illusionary) arch ring trim
-    on both doorway faces (v4.1 bounded decorative collision policy)."""
+    fills the upper spandrels with solid convex vault wedges, keeping jamb spring height > z0 + 56
+    so players never snag (exact 56u compiles solid in qbsp hull 1). trim=True adds thin non-solid
+    (func_detail_illusionary) arch ring trim extending 10u above z1 on both doorway faces (v4.1
+    bounded decorative collision policy); emits a stderr note if an already-carved walkable floor
+    above z_spring is protruded by the trim (check.py is authoritative regardless of call order)."""
     span = (r[2] - r[0]) if axis == 'x' else (r[3] - r[1])
     if arch_h is None:
         arch_h = min(span // 2, max(16, (z1 - z0) - 80))
     z_spring = z1 - arch_h
-    assert arch_h > 0 and z_spring >= z0 + 56, (
-        f'arch_door {r}: spring height {z_spring} < z0 + 56 ({z0 + 56}); raise z1 or lower arch_h'
+    assert arch_h > 0 and z_spring > z0 + 56, (
+        f'arch_door {r}: spring height {z_spring} <= z0 + 56 ({z0 + 56}); raise z1 or lower arch_h'
     )
     carve(r, z0, z1, th, sym=sym, door=True, nocap=True, noarch=True)
     barrel_vault(r, axis, z_spring, z1, segs=segs, top_z=z1, tex=tex, sym=sym)
     if trim:
+        trim_depth, trim_width = 4, 10
         for rr in _both(r, sym):
-            ARCH_TRIMS.append((rr, axis, z_spring, z1, segs, 4, 10, EDGE_TEX))
+            ARCH_TRIMS.append((rr, axis, z_spring, z1, segs, trim_depth, trim_width, EDGE_TEX))
+            protrusions = _arch_trim_floor_protrusions(rr, axis, z_spring, z1, segs, trim_depth, trim_width)
+            if protrusions:
+                peak_z = max(fl + p for fl, p in protrusions.items())
+                desc = ', '.join(f'z={fl:g} (+{p:.1f}u)' for fl, p in sorted(protrusions.items()))
+                print(
+                    f'note: arch_door({rr}, axis={axis!r}, z1={z1}, trim=True) ring reaches '
+                    f'z={peak_z:.1f} (up to {z1 + trim_width:g}) and protrudes above walkable floor '
+                    f'{desc} (lower z1 or pass trim=False)',
+                    file=sys.stderr,
+                )
             # Keep wall lamps clear of the arch trim mouths
             if axis == 'x':
                 pipes.append((rr[0] - 12, rr[1] - 4, z_spring, rr[2] + 12, rr[3] + 4, z1 + 12))
@@ -2174,29 +2489,60 @@ def truss(r, axis, z_bot, z_top=None, beam_h=16, knee=0, tie=True, tex=None, sol
     """Overhead ceiling beam or pitched king-post roof truss spanning across `axis` ('x' or 'y')
     over rect r (narrow side = beam thickness). When z_top > z_bot + beam_h, adds pitched rafters
     meeting at the apex (plus a king post when space allows); knee > 0 adds diagonal wall knee
-    braces. solid=None follows the v4.1 bounded decorative policy: solid (worldspawn) when lowest
-    underside is >= 96u above floor underneath, non-solid (func_detail_illusionary) otherwise."""
+    braces. solid=None follows the bounded decorative policy piecewise: solid (worldspawn) when
+    z_bot >= floor + 96 across the tie-beam span and (when knee > 0) z_bot - knee >= floor + 96
+    over the two end knee zones [u0, u0 + knee] and [u1 - knee, u1]; non-solid
+    (func_detail_illusionary) otherwise."""
+    assert axis in ('x', 'y'), f'truss {r}: axis must be "x" or "y", got {axis!r}'
     zt = (z_bot + beam_h) if z_top is None else z_top
     assert zt >= z_bot + beam_h and beam_h >= 4 and knee >= 0, (
         f'truss {r}: need z_top >= z_bot + beam_h ({z_bot + beam_h}), beam_h >= 4, knee >= 0'
     )
     for rr in _both(r, sym):
+        x0, y0, x1, y1 = rr
+        u0, u1 = (x0, x1) if axis == 'x' else (y0, y1)
         if solid is None:
-            fl = _floor_below_rect(rr, z_bot)
-            is_solid = (z_bot - knee) >= fl + 96
+            fl_span = _floor_below_rect(rr, z_bot)
+            is_solid = z_bot >= fl_span + 96
+            if is_solid and knee > 0:
+                if axis == 'x':
+                    k_lo = (x0, y0, min(x1, x0 + knee), y1)
+                    k_hi = (max(x0, x1 - knee), y0, x1, y1)
+                else:
+                    k_lo = (x0, y0, x1, min(y1, y0 + knee))
+                    k_hi = (x0, max(y0, y1 - knee), x1, y1)
+                fl_knee = max(_floor_below_rect(k_lo, z_bot), _floor_below_rect(k_hi, z_bot))
+                is_solid = (z_bot - knee) >= fl_knee + 96
         else:
             is_solid = bool(solid)
         TRUSSES.append((rr, axis, z_bot, zt, beam_h, knee, tie, tex, is_solid))
-        pipes.append((rr[0], rr[1], z_bot - knee, rr[2], rr[3], zt))
+        pipes.append((x0, y0, z_bot - knee, x1, y1, zt))
         if is_solid:
-            x0, y0, x1, y1 = rr
             i0 = max(0, int(math.floor((x0 - XMIN) / C)))
             i1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
             j0 = max(0, int(math.floor((y0 - YMIN) / C)))
             j1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
             for i in range(i0, i1):
+                cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+                if cx1 <= x0 + 1e-6 or cx0 >= x1 - 1e-6:
+                    continue
                 for j in range(j0, j1):
+                    cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+                    if cy1 <= y0 + 1e-6 or cy0 >= y1 - 1e-6:
+                        continue
                     _fill_air(i, j, int(z_bot), int(z_bot + beam_h), 'ceil_slope')
+                    if knee > 0:
+                        cu0, cu1 = (cx0, cx1) if axis == 'x' else (cy0, cy1)
+                        if cu1 > u0 + 1e-6:
+                            c_near = max(0.0, cu0 - u0)
+                            if c_near < knee - 1e-6:
+                                za = int(math.floor(z_bot - knee + c_near))
+                                _fill_air(i, j, za, int(z_bot), 'ceil_slope')
+                        if cu0 < u1 - 1e-6:
+                            c_near = max(0.0, u1 - cu1)
+                            if c_near < knee - 1e-6:
+                                za = int(math.floor(z_bot - knee + c_near))
+                                _fill_air(i, j, za, int(z_bot), 'ceil_slope')
 
 
 def buttress(r, side, z0, z1, top_depth=0, taper='top', tex=None, solid=True, sym=True):
@@ -2530,7 +2876,7 @@ def rotunda(cx, cy, radius, z0, z1, th, sides=12, angle0=None, openings=(), sky=
         sa0 = None if angle0 is None else (
             (angle0 + 180.0) % 360.0 if SYM == 'rotate' else (180.0 - angle0) % 360.0
         )
-        _emit_rotunda_one(scx, scy, radius, z0, z1, th, sides, sa0, s_ops, sky, strip, fit_u, u_period)
+        _emit_rotunda_one(scx, scy, radius, z0, z1, TEAM_PAIR.get(th, th), sides, sa0, s_ops, sky, strip, fit_u, u_period)
     return r_box
 
 

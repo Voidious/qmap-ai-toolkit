@@ -241,7 +241,7 @@ tele_gate(512,0,0,128,128,0,180,side='+x',sym=False)
 carve((-768, -384, 768, 384), -16, 384, 'room', sym=False)
 plat((128, -128, 224, -32), 0, 128)
 door((384, -64, 512, -48), -16, 112,
-     button={'rect': (384, 64, 392, 96), 'z0': 16, 'z1': 48, 'angle': 0, 'health': 1})
+     button={'rect': (760, 64, 768, 96), 'z0': 16, 'z1': 48, 'angle': 0, 'health': 1})
 """
         for symmetry in ('none', 'rotate', 'mirror'):
             with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as temporary:
@@ -284,7 +284,8 @@ door((384, -64, 512, -48), -16, 112,
 
     def test_vertical_door_clearance_handles_both_travel_directions(self):
         for angle in (-1, -2):
-            for height in (48, 128):
+            for height in (48, 64, 128):
+                # Default lip=8: height=64 retracts by exact 56u (solid in qbsp hull 1) -> flagged.
                 with self.subTest(angle=angle, height=height), tempfile.TemporaryDirectory() as temporary:
                     layout = f"""
 carve((-256,-256,256,256),-128,384,'room',sym=False)
@@ -293,9 +294,39 @@ door((-64,0,64,16),0,{height},angle={angle},sym=False)
                     template = _load_template(layout_src=layout, items_src='', bounds='auto')
                     data = _dump_template_data(template)
                     findings = check.check_mechanics(data)
-                    self.assertEqual(any('player-sized passage' in finding for finding in findings), height == 48)
+                    self.assertEqual(any('player-sized passage' in finding for finding in findings), height in (48, 64))
                     if height == 128:
                         self.assertEqual(findings, [])
+
+    def test_mechanics_rejects_exact_56u_headroom_and_accepts_57u(self):
+        for ceil_z, expect_ok in ((56, False), (57, True)):
+            with self.subTest(ceil_z=ceil_z):
+                layout = f"""
+carve((-256, -256, 256, 256), 0, {ceil_z}, 'room', sym=False)
+teleporter((-192, -64, -128, 64), 0, 64, 0, 0, 0, sym=False)
+"""
+                template = _load_template(layout_src=layout, items_src='', bounds='auto')
+                data = _dump_template_data(template)
+                findings = check.check_mechanics(data)
+                if expect_ok:
+                    self.assertEqual(findings, [], findings)
+                else:
+                    self.assertTrue(
+                        any('destination lacks supported' in f for f in findings),
+                        f'exact 56u headroom must fail teleporter destination stance: {findings}',
+                    )
+
+        # func_plat rider shaft: exact 56u above raised top (z=128 -> ceil=184) fails; 57u (185) passes.
+        for ceil_z, expect_ok in ((184, False), (185, True)):
+            with self.subTest(plat_ceil=ceil_z):
+                layout = f"""
+carve((-256, -256, 256, 256), -16, {ceil_z}, 'room', sym=False)
+plat((0, -48, 96, 48), 0, 128, sym=False)
+"""
+                template = _load_template(layout_src=layout, items_src='', bounds='auto')
+                data = _dump_template_data(template)
+                findings = check.check_mechanics(data)
+                self.assertEqual(any('rider shaft' in f for f in findings), not expect_ok, findings)
 
     def test_horizontal_door_can_retract_into_a_solid_wall_without_a_pocket(self):
         for angle in (0, 180):
@@ -320,11 +351,18 @@ spawn(0,128,0,270,sym=False)
                 self.assertTrue(any('closed brush' in finding for finding in check.check_mechanics(data)))
 
     def test_shoot_buttons_need_an_exposed_face_not_a_touch_stance(self):
+        back_fills = {
+            0: (160, 128, 176, 160),
+            90: (128, 160, 160, 176),
+            180: (112, 128, 128, 160),
+            270: (128, 112, 160, 128),
+        }
         for angle in (0, 90, 180, 270):
             with self.subTest(angle=angle), tempfile.TemporaryDirectory() as temporary:
                 layout = f"""
 carve((-512,-512,512,512),0,256,'room',sym=False)
 carve((64,64,256,256),-128,256,'room',sym=False)
+fill({back_fills[angle]},-128,160,'pillar',sym=False)
 door((-128,-128,0,-112),0,128,
      button={{'rect':(128,128,160,160),'z0':96,'z1':128,'angle':{angle},'health':1}},sym=False)
 """
@@ -363,7 +401,7 @@ door((-64,0,64,16),0,128,sym=False)
             self.assertIn('EXCLUDED from static collision result', output.getvalue())
             second.write_text(first.read_text().replace('bk_base', 'bk_trim'))
             self.assertEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(second))
-            second.write_text(first.read_text().replace('bk_base', 'clip'))
+            second.write_text(first.read_text().replace('bk_base', 'clip').replace('bk_trim', 'clip'))
             self.assertNotEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(second))
             records = list(collide_cmp.entities('{ " classname " "func_plat" "speed" "100" "speed" "150" }', with_keys=True))
             self.assertEqual(records[0][2]['speed'], '150')
@@ -437,7 +475,7 @@ door((384,-64,512,-48),-16,112,
 carve((-512,-512,512,512),-16,384,'room',sym=False)
 plat((128,-128,224,-32),0,128,sym=False)
 door((-128,-64,0,-48),0,128,
-     button={'rect':(320,64,328,96),'z0':32,'z1':64,'angle':0,'health':1},sym=False)
+     button={'rect':(504,64,512,96),'z0':32,'z1':64,'angle':0,'health':1},sym=False)
 """
         template = _load_template(layout_src=layout, items_src='', bounds='auto')
         data = _dump_template_data(template)
@@ -1016,6 +1054,521 @@ tele_gate({center[0]}, {center[1]}, {floor}, 0, 0, {floor}, 0, side='{side}', he
                     f'teleporter #0: tele_gate backing wall breached on portal, crown, left jamb ({left_dir}), right jamb ({right_dir}) '
                     '(need >= 16u solid wall backing across 96u frame width; >= 16u solid backing behind arch crown (height + 16u))',
                 )
+
+    def test_tele_fixture_height_80_and_room_side_frame_and_mat_clearance(self):
+        # 1. height=80 is now accepted (for compact rooms), while <80 or non-16 multiples still fail
+        tpl = _load_template(layout_src="carve((-256, -256, 256, 256), -48, 64, 'undercroft', sym=False)\n",
+                             items_src='', bounds='auto')
+        for bad_h in (64, 72, 88):
+            with self.subTest(bad_height=bad_h):
+                with self.assertRaises(AssertionError):
+                    tpl['tele_recess'](256, 32, -48, 0, 0, -48, 180, side='+x', height=bad_h, sym=False)
+
+        # 2. Reproduce tdm_canal_b1 T3 (Keep Undercroft -48..+64, 112u tall):
+        #    height=112 pushes outer crown to +80 (inside ceiling slab) -> flagged;
+        #    height=80 puts outer crown at +48 (16u clear below ceiling) -> passes and compiles clean.
+        layout_low_bad = """
+carve((-256, -256, 256, 256), -48, 64, 'undercroft', sym=False)
+tele_recess(256, 32, -48, 0, 0, -48, 180, side='+x', height=112, sym=False)
+"""
+        d_low_bad = _dump_template_data(_load_template(layout_src=layout_low_bad, items_src='', bounds='auto'))
+        f_low_bad = check.check_mechanics(d_low_bad)
+        self.assertTrue(any('tele_recess room-side outer frame' in f and 'z=-48..80' in f for f in f_low_bad), f_low_bad)
+
+        for kind_fn in ('tele_recess', 'tele_gate'):
+            layout_h80 = f"""
+carve((-256, -256, 256, 256), -48, 64, 'undercroft', sym=False)
+{kind_fn}(256, 32, -48, 0, 0, -48, 180, side='+x', height=80, sym=False)
+"""
+            with self.subTest(height80=kind_fn):
+                ns_ok = _load_template(layout_src=layout_h80, items_src='', bounds='auto')
+                with tempfile.TemporaryDirectory() as td:
+                    src, _, d_ok = _build_and_dump(ns_ok, td)
+                    _, warns, _ = _parse_map_clean(src)
+                    self.assertEqual(warns, [])
+                    self.assertEqual(check.check_mechanics(d_ok), [])
+
+        # 3. Sloped ceiling dipping into the outer arch crown is caught; raising it clears, and an
+        #    unrelated sloped ceiling in a lower room below floor does not false-positive.
+        layout_slope_bad = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+sloped_ceil((128, -256, 256, 256), 'x', 112, 256, rev=True, sym=False)
+tele_recess(256, 32, 0, 0, 0, 0, 180, side='+x', height=112, sym=False)
+"""
+        d_sb = _dump_template_data(_load_template(layout_src=layout_slope_bad, items_src='', bounds='auto'))
+        f_sb = check.check_mechanics(d_sb)
+        self.assertTrue(any('room-side outer frame' in f and 'sloped ceiling' in f for f in f_sb), f_sb)
+
+        layout_slope_below_ok = """
+carve((-256, -256, 256, 256), 128, 320, 'upper', sym=False)
+carve((-256, -256, 256, 256), -128, 64, 'lower', sym=False)
+sloped_ceil((128, -256, 256, 256), 'x', 0, 64, rev=True, sym=False)
+tele_recess(256, 32, 128, 0, 0, 128, 180, side='+x', height=112, sym=False)
+"""
+        d_sbo = _dump_template_data(_load_template(layout_src=layout_slope_below_ok, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_sbo), [])
+
+        # 4. Reproduce tdm_canal_b2 T2: stairs encroaching 16u over the left jamb and threshold mat
+        #    (leaving central 32x32 stance clear) -> caught on BOTH outer frame and threshold mat
+        #    for both tele_recess and tele_gate across all 4 wall sides.
+        for kind_fn in ('tele_recess', 'tele_gate'):
+            for side in ('-x', '+x', '-y', '+y'):
+                axis = 0 if side.endswith('x') else 1
+                sign = -1 if side.startswith('-') else 1
+                wall = sign * 256
+                along = 32
+                center = [wall, along] if axis == 0 else [along, wall]
+
+                def rect_at(n0, n1, a0, a1):
+                    nl, nh = sorted((n0, n1))
+                    al, ah = sorted((a0, a1))
+                    return (nl, al, nh, ah) if axis == 0 else (al, nl, ah, nh)
+
+                # Encroaching step covers [wall, wall - sign*32] x [along - 48, along - 16] (16u into mat, 32u into frame)
+                step_box = rect_at(wall, wall - sign * 32, along - 48, along - 16)
+                # Outer-only plinth covers only [surface - sign*64, surface - sign*48] x [along - 32, along - 16]
+                surf = wall + sign * (16 if kind_fn == 'tele_recess' else -16)
+                outer_mat_box = rect_at(surf - sign * 64, surf - sign * 48, along - 32, along - 16)
+                # Side-jamb-only plinth covers [wall, wall - sign*16] x [along + 32, along + 48]
+                jamb_only_box = rect_at(wall, wall - sign * 16, along + 32, along + 48)
+
+                with self.subTest(kind=kind_fn, side=side):
+                    lay_both = f"""
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+fill({step_box}, 0, 16, 'stair', sym=False)
+{kind_fn}({center[0]}, {center[1]}, 0, 0, 0, 0, 0, side='{side}', height=112, sym=False)
+"""
+                    f_both = check.check_mechanics(_dump_template_data(_load_template(layout_src=lay_both, items_src='', bounds='auto')))
+                    self.assertTrue(any(f'{kind_fn} room-side outer frame' in f for f in f_both), f_both)
+                    self.assertTrue(any(f'{kind_fn} room-side threshold mat' in f for f in f_both), f_both)
+
+                    lay_mat = f"""
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+fill({outer_mat_box}, 0, 16, 'stand', sym=False)
+{kind_fn}({center[0]}, {center[1]}, 0, 0, 0, 0, 0, side='{side}', height=112, sym=False)
+"""
+                    f_mat = check.check_mechanics(_dump_template_data(_load_template(layout_src=lay_mat, items_src='', bounds='auto')))
+                    self.assertFalse(any(f'{kind_fn} room-side outer frame' in f for f in f_mat), f_mat)
+                    self.assertTrue(any(f'{kind_fn} room-side threshold mat' in f for f in f_mat), f_mat)
+
+                    lay_jamb = f"""
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+fill({jamb_only_box}, 0, 64, 'crate', sym=False)
+{kind_fn}({center[0]}, {center[1]}, 0, 0, 0, 0, 0, side='{side}', height=112, sym=False)
+"""
+                    f_jamb = check.check_mechanics(_dump_template_data(_load_template(layout_src=lay_jamb, items_src='', bounds='auto')))
+                    self.assertTrue(any(f'{kind_fn} room-side outer frame' in f for f in f_jamb), f_jamb)
+                    self.assertFalse(any(f'{kind_fn} room-side threshold mat' in f for f in f_jamb), f_jamb)
+
+    def test_plat_and_door_side_tex_and_fit_valve220_uvs(self):
+        import texcheck
+        layout = """
+carve((-512, -512, 512, 512), -32, 384, 'room', sym=False)
+plat((-128, -96, 0, 0), 0, 192, tex='cw_lift', side_tex='cw_trim', fit=True, tex_px=64, sym=False)
+plat((64, -96, 192, 0), 0, 192, tex='cw_lift', side_tex='cw_trim', sym=False)
+door((-128, 128, 0, 144), 0, 128, tex='cw_door', side_tex='cw_edge', fit=True, tex_px=(128, 128), sym=False)
+door((128, 64, 144, 192), 0, 128, tex='cw_door', side_tex='cw_edge', sym=False)
+spawn(-384, 0, 0, 0, 's1', sym=False)
+"""
+        for game_mode in ('q1', 'q2'):
+            with self.subTest(game=game_mode):
+                extra = "GAME = 'q2'\n" if game_mode == 'q2' else ''
+                ns = _load_template('none', layout_src=extra + layout, items_src='', bounds='auto')
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns, td, f'mover_tex_{game_mode}')
+                    faces, brushes, _ = texcheck.map_data(mp)
+                plat_brushes = [b for b in brushes if b['classname'] == 'func_plat']
+                door_brushes = [b for b in brushes if b['classname'] == 'func_door']
+                self.assertEqual(len(plat_brushes), 2)
+                self.assertEqual(len(door_brushes), 2)
+                # First plat: fitted 128x96 top deck with 64x64 tex_px -> exact 64x64 UV span;
+                # 4 vertical skirts + underside get side_tex
+                b_fit, b_tile = sorted(plat_brushes, key=lambda b: b['lower'][0])
+                for f in b_fit['faces']:
+                    if f.normal[2] > 0.9:
+                        self.assertTrue(f.texture.endswith('cw_lift'), f.texture)
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].max() - uv[:, 0].min()), 64.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max() - uv[:, 1].min()), 64.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 0.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), 0.0, places=3)
+                    else:
+                        self.assertTrue(f.texture.endswith('cw_trim'), f.texture)
+                # Second plat: unfitted 128x96 top deck -> 128x96 UV span; skirts + underside get side_tex
+                for f in b_tile['faces']:
+                    if f.normal[2] > 0.9:
+                        self.assertTrue(f.texture.endswith('cw_lift'), f.texture)
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].max() - uv[:, 0].min()), 128.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max() - uv[:, 1].min()), 96.0, places=3)
+                    else:
+                        self.assertTrue(f.texture.endswith('cw_trim'), f.texture)
+                # Doors: broad faces get cw_door, narrow edges + top/bottom get cw_edge
+                d_y, d_x = sorted(door_brushes, key=lambda b: b['lower'][0])
+                for f in d_y['faces']:
+                    if abs(f.normal[1]) > 0.9:
+                        self.assertTrue(f.texture.endswith('cw_door'), f.texture)
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].max() - uv[:, 0].min()), 128.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max() - uv[:, 1].min()), 128.0, places=3)
+                    else:
+                        self.assertTrue(f.texture.endswith('cw_edge'), f.texture)
+                for f in d_x['faces']:
+                    if abs(f.normal[0]) > 0.9:
+                        self.assertTrue(f.texture.endswith('cw_door'), f.texture)
+                    else:
+                        self.assertTrue(f.texture.endswith('cw_edge'), f.texture)
+
+    def test_mover_per_face_defaults_centering_and_world_u(self):
+        """Verify CDEFG-150 per-face mover defaults, centering, MOVER_TEX_CENTER, and world_u."""
+        layout = """
+EDGE_TEX = 'mv_trim'
+MOVER_TEX_CENTER['md_plat'] = (128, 128)
+MOVER_TEX_CENTER['bs_boss'] = 256
+carve((-512, -512, 512, 512), -32, 384, 'room', sym=False)
+# 1) func_button across all 4 angles (front activation face opposite angle gets tex, other 5 get EDGE_TEX)
+button((400, -176, 416, -112), 32, 96, angle=0, target='d1', tex='btn_a', sym=False)
+button((128, 304, 192, 320), 32, 96, angle=90, target='d1', tex='btn_b', center=64, sym=False)
+button((-416, -176, -400, -112), 32, 96, angle=180, target='d1', tex='btn_c', side_tex='btn_box', fit=True, tex_px=64, sym=False)
+button((128, -320, 192, -304), 32, 96, angle=270, target='d1', tex='btn_d', sym=False)
+# 2) func_plat: top deck centered via MOVER_TEX_CENTER (96x80 over 128x128), plus explicit center=False opt-out
+plat((240, 160, 336, 240), 0, 160, tex='md_plat', sym=False)
+plat((-336, 160, -240, 240), 0, 160, tex='md_plat', center=False, sym=False)
+# 3) Wide/monolithic doors, horizontal bridge door, chunky low barricade door, episode_gate, boss_gate
+door((320, -80, 336, 80), 0, 128, targetname='d1', tex='md_door_gld', center=(256, 128), sym=False)
+door((-192, -288, 0, -176), 0, 16, angle=0, tex='bs_bridge', sym=False)
+door((-352, -400, -288, -272), 0, 48, angle=-2, tex='bs_barricade', sym=False)
+episode_gate((-336, -80, -320, 80), 0, 144, episode=1, tex='bs_epgate', center=256, sym=False)
+boss_gate((-80, 320, 80, 336), 0, 144, tex='bs_boss', sym=False)
+# 4) secret_door (world_u=True default, all 6 faces tex) & wall-disguised door (world_u=True)
+secret_door((-448, 16, -432, 112), 0, 112, angle=90, tex='bs_wall', sym=False)
+secret_door((-448, 160, -432, 256), 0, 112, angle=90, tex='bs_panel', world_u=False, side_tex='mv_trim', sym=False)
+door((-208, 288, -112, 304), 0, 112, tex='bs_wall', world_u=True, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        for game_mode in ('q1', 'q2'):
+            with self.subTest(game=game_mode):
+                extra = "GAME = 'q2'\n" if game_mode == 'q2' else ''
+                ns = _load_template('none', layout_src=extra + layout, items_src='', bounds='auto')
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns, td, f'mover_cdefg150_{game_mode}')
+                    _faces, brushes, _ = texcheck.map_data(mp)
+
+                # 1) Buttons: only front activation face opposite angle gets tex; other 5 get EDGE_TEX / side_tex
+                btns = [b for b in brushes if b['classname'] == 'func_button']
+                self.assertEqual(len(btns), 4)
+                expected_btn = {
+                    'btn_a': ((-1, 0, 0), 'mv_trim'),
+                    'btn_b': ((0, -1, 0), 'mv_trim'),
+                    'btn_c': ((1, 0, 0), 'btn_box'),
+                    'btn_d': ((0, 1, 0), 'mv_trim'),
+                }
+                for b in btns:
+                    texs = [f.texture.rsplit('/', 1)[-1] for f in b['faces']]
+                    front_tex = next(t for t in texs if t in expected_btn)
+                    exp_n, exp_side = expected_btn[front_tex]
+                    for f in b['faces']:
+                        leaf = f.texture.rsplit('/', 1)[-1]
+                        dot = sum(a * c for a, c in zip(f.normal, exp_n))
+                        if dot > 0.9:
+                            self.assertEqual(leaf, front_tex)
+                            if front_tex in ('btn_b', 'btn_c'):
+                                uv = f.uv(f.vertices)
+                                self.assertAlmostEqual(float(uv[:, 0].mean()), 32.0, places=3)
+                                self.assertAlmostEqual(float(uv[:, 1].mean()), 32.0, places=3)
+                        else:
+                            self.assertEqual(leaf, exp_side)
+
+                # 2) Plats: top deck only gets md_plat; 4 skirts + bottom get mv_trim; center vs center=False
+                plats = sorted([b for b in brushes if b['classname'] == 'func_plat'], key=lambda b: b['lower'][0])
+                self.assertEqual(len(plats), 2)
+                p_optout, p_centered = plats
+                for f in p_centered['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if f.normal[2] > 0.9:
+                        self.assertEqual(leaf, 'md_plat')
+                        uv = f.uv(f.vertices)
+                        # 96x80 deck centered in 128x128 -> u in [16, 112], v in [24, 104], center (64, 64)
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 16.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].max()), 112.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), 24.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max()), 104.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+                for f in p_optout['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if f.normal[2] > 0.9:
+                        self.assertEqual(leaf, 'md_plat')
+                        uv = f.uv(f.vertices)
+                        # center=False opts out of MOVER_TEX_CENTER -> corner-anchored [0, 96] x [0, 80]
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 0.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), 0.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+
+                # 3) Wide/monolithic door, horizontal bridge door, chunky low barricade door, episode_gate, boss_gate
+                doors = [b for b in brushes if b['classname'] == 'func_door']
+                self.assertEqual(len(doors), 4)
+                d_wide = next(b for b in doors if any(f.texture.endswith('md_door_gld') for f in b['faces']))
+                for f in d_wide['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if abs(f.normal[0]) > 0.9:
+                        self.assertEqual(leaf, 'md_door_gld')
+                        uv = f.uv(f.vertices)
+                        # 160x128 opening centered in 256x128 -> u in [48, 208], v in [0, 128]
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 48.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].max()), 208.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), 0.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max()), 128.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+
+                d_bridge = next(b for b in doors if any(f.texture.endswith('bs_bridge') for f in b['faces']))
+                for f in d_bridge['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    # Horizontal bridge (192x112x16): broad +/-Z gets bs_bridge, 4 thin rim edges get mv_trim
+                    self.assertEqual(leaf, 'bs_bridge' if abs(f.normal[2]) > 0.9 else 'mv_trim')
+
+                d_barricade = next(b for b in doors if any(f.texture.endswith('bs_barricade') for f in b['faces']))
+                for f in d_barricade['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    # Chunky low barricade (64x128x48, 2*dz > dx): keeps bs_barricade on visible 128x48 +/-X faces
+                    self.assertEqual(leaf, 'bs_barricade' if abs(f.normal[0]) > 0.9 else 'mv_trim')
+
+                ep_gates = [b for b in brushes if b['classname'] == 'func_episodegate']
+                self.assertEqual(len(ep_gates), 1)
+                for f in ep_gates[0]['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if abs(f.normal[0]) > 0.9:
+                        self.assertEqual(leaf, 'bs_epgate')
+                        uv = f.uv(f.vertices)
+                        # 160x144 opening centered in 256x256 -> u in [48, 208], v in [56, 200]
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 48.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].max()), 208.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), 56.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max()), 200.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+
+                boss_gates = [b for b in brushes if b['classname'] == 'func_bossgate']
+                self.assertEqual(len(boss_gates), 1)
+                for f in boss_gates[0]['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if abs(f.normal[1]) > 0.9:
+                        self.assertEqual(leaf, 'bs_boss')
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].mean()), 128.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].mean()), 128.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+
+                # 4) secret_door (default world_u=True) and wall-disguised func_door (world_u=True)
+                secrets = [b for b in brushes if b['classname'] == 'func_door_secret']
+                self.assertEqual(len(secrets), 2)
+                s_wall = next(b for b in secrets if any(f.texture.endswith('bs_wall') for f in b['faces']))
+                for f in s_wall['faces']:
+                    self.assertTrue(f.texture.endswith('bs_wall'), f.texture)
+                    if abs(f.normal[0]) > 0.9:
+                        # y in [16, 112], ZONE_FLOOR['room'] = -32 -> wall_anchor = 0 -> V = -z + 0 in [-112, 0]
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 16.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].max()), 112.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].min()), -112.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 1].max()), 0.0, places=3)
+
+                s_local = next(b for b in secrets if any(f.texture.endswith('bs_panel') for f in b['faces']))
+                for f in s_local['faces']:
+                    leaf = f.texture.rsplit('/', 1)[-1]
+                    if abs(f.normal[0]) > 0.9:
+                        self.assertEqual(leaf, 'bs_panel')
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].min()), 0.0, places=3)
+                    else:
+                        self.assertEqual(leaf, 'mv_trim')
+
+                d_wall = next(b for b in doors if any(f.texture.endswith('bs_wall') for f in b['faces']))
+                for f in d_wall['faces']:
+                    # wall-disguised door keeps bs_wall on all 6 faces and world-aligned horizontal U
+                    self.assertTrue(f.texture.endswith('bs_wall'), f.texture)
+                    if abs(f.normal[1]) > 0.9:
+                        uv = f.uv(f.vertices)
+                        self.assertAlmostEqual(float(uv[:, 0].min()), -208.0, places=3)
+                        self.assertAlmostEqual(float(uv[:, 0].max()), -112.0, places=3)
+
+        # world_u V anchor matches surrounding world walls regardless of door height (z1=112 vs z1=128)
+        # and honours WALL_PERIOD, while direct profile_brush(..., world_u=True) falls back to lower[2] + 32.
+        for zone_floor, wall_period in ((0, 128), (0, 80), (-32, 128)):
+            flush_layout = f"""
+carve((-256, -256, 256, 256), {zone_floor}, {zone_floor + 256}, 'room', sym=False)
+secret_door((240, -128, 256, -32), {zone_floor}, {zone_floor + 112}, angle=90, tex='bk_z0_wall', sym=False)
+secret_door((240, 32, 256, 128), {zone_floor}, {zone_floor + 128}, angle=90, tex='bk_z0_wall', sym=False)
+door((-128, 240, -32, 256), {zone_floor}, {zone_floor + 112}, tex='bk_z0_wall', world_u=True, sym=False)
+spawn(0, 0, {zone_floor}, 0, 's1', sym=False)
+"""
+            with self.subTest(zone_floor=zone_floor, wall_period=wall_period):
+                ns_fl = _load_template('none', layout_src=flush_layout, items_src='', bounds='auto')
+                z_key = ns_fl['zone']('room')
+                wall_tex = ns_fl['textures']('wall', 'room', 'wall')[2]
+                ns_fl['WALL_PERIOD'][z_key] = wall_period
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns_fl, td, f'mover_flush_{zone_floor}_{wall_period}')
+                    all_faces, fl_brushes, _ = texcheck.map_data(mp)
+                expected_yo = (zone_floor + 32) % wall_period
+                # Find an ordinary world wall face on +X wall (normal -X) in the main wall band
+                wall_face = next(
+                    f for f in all_faces
+                    if fl_brushes[f.owner]['classname'] == 'worldspawn'
+                    and f.normal[0] < -0.9 and f.texture == wall_tex
+                    and float(f.vertices[:, 2].max()) - float(f.vertices[:, 2].min()) >= 64
+                )
+                self.assertAlmostEqual(float(wall_face.shifts[0]) % wall_period, 0.0, places=3)
+                self.assertAlmostEqual(float(wall_face.shifts[1]) % wall_period, float(expected_yo), places=3)
+                for cls in ('func_door_secret', 'func_door'):
+                    m_brushes = [b for b in fl_brushes if b['classname'] == cls]
+                    self.assertTrue(m_brushes, cls)
+                    for mb in m_brushes:
+                        for f in mb['faces']:
+                            if abs(f.normal[2]) < 0.5:
+                                self.assertAlmostEqual(float(f.shifts[0]), 0.0, places=3)
+                                self.assertAlmostEqual(float(f.shifts[1]) % wall_period,
+                                                       float(wall_face.shifts[1]) % wall_period, places=3)
+        # Per-face world_v: when a secret_door sits in a doorway carved with the hidden room's theme
+        # (different ZONE_FLOOR or WALL_PERIOD), each exposed vertical face anchors to the air it
+        # looks into (matching the room's world walls), not the doorway's own theme.
+        for case, hall_z, vault_z, door_th, hall_per, exp_hall_yo, exp_back_yo in (
+            ('stepped_vault_doorway', 0, -32, 'vault', 128, 32, 0),
+            ('hall_wall_period_80', 128, 128, 'vault', 80, 0, 32),
+            ('hall_themed_doorway', 0, -32, 'hall', 128, 32, 32),
+        ):
+            door_layout = f"""
+carve((-256, -128, 0, 128), {hall_z}, {hall_z + 256}, 'hall', sym=False)
+carve((32, -128, 256, 128), {vault_z}, {vault_z + 160}, 'vault', sym=False)
+carve((0, -64, 32, 64), {vault_z}, {hall_z + 128}, {door_th!r}, door=True, sym=False)
+secret_door((0, -64, 16, 64), {hall_z}, {hall_z + 128}, angle=90, tex='bk_z0_wall', sym=False)
+carve((-192, 160, -64, 288), {vault_z}, {vault_z + 160}, 'vault', sym=False)
+carve((-160, 128, -96, 160), {vault_z}, {hall_z + 128}, {door_th!r}, door=True, sym=False)
+secret_door((-160, 128, -96, 144), {hall_z}, {hall_z + 128}, angle=0, tex='bk_z0_wall', sym=False)
+spawn(-128, 0, {hall_z}, 0, 's1', sym=False)
+"""
+            with self.subTest(world_v_doorway=case):
+                ns_dv = _load_template('none', layout_src=door_layout, items_src='', bounds='auto')
+                hall_tex = ns_dv['textures']('wall', 'hall', 'wall')[2]
+                if hall_per != 128:
+                    ns_dv['WALL_PERIOD'][ns_dv['zone']('hall')] = hall_per
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns_dv, td, f'mover_doorway_{case}')
+                    all_faces, dv_brushes, _ = texcheck.map_data(mp)
+                hall_wall = next(
+                    f for f in all_faces
+                    if dv_brushes[f.owner]['classname'] == 'worldspawn'
+                    and f.normal[0] < -0.9 and f.texture == hall_tex
+                    and float(f.vertices[:, 2].max()) - float(f.vertices[:, 2].min()) >= 64
+                )
+                self.assertAlmostEqual(float(hall_wall.shifts[1]) % hall_per, float(exp_hall_yo), places=3)
+                sec_brushes = [b for b in dv_brushes if b['classname'] == 'func_door_secret']
+                self.assertEqual(len(sec_brushes), 2)
+                # East doorway door (normal -X faces hall, +X faces doorway interior)
+                x_door = next(b for b in sec_brushes if b['lower'][0] == 0)
+                f_hall_x = next(f for f in x_door['faces'] if f.normal[0] < -0.9)
+                f_back_x = next(f for f in x_door['faces'] if f.normal[0] > 0.9)
+                self.assertAlmostEqual(float(f_hall_x.shifts[0]), 0.0, places=3)
+                self.assertAlmostEqual(float(f_hall_x.shifts[1]) % hall_per,
+                                       float(hall_wall.shifts[1]) % hall_per, places=3)
+                self.assertAlmostEqual(float(f_back_x.shifts[1]) % 128, float(exp_back_yo), places=3)
+                # North doorway door (normal -Y faces hall, +Y faces doorway interior)
+                y_door = next(b for b in sec_brushes if b['lower'][1] == 128)
+                f_hall_y = next(f for f in y_door['faces'] if f.normal[1] < -0.9)
+                f_back_y = next(f for f in y_door['faces'] if f.normal[1] > 0.9)
+                self.assertAlmostEqual(float(f_hall_y.shifts[0]), 0.0, places=3)
+                self.assertAlmostEqual(float(f_hall_y.shifts[1]) % hall_per,
+                                       float(hall_wall.shifts[1]) % hall_per, places=3)
+                self.assertAlmostEqual(float(f_back_y.shifts[1]) % 128, float(exp_back_yo), places=3)
+        # Validation guards: conflicting fit/center/world_u and invalid sizes / face_normal
+        ns_val = _load_template('none', layout_src='', items_src='', bounds='auto')
+        raw_pb = ns_val['profile_brush']([(0, 16), (64, 16), (64, 128), (0, 128)], 'x', 0, 16, 'bk_base',
+                                         world_u=True)
+        # Direct profile_brush(..., world_u=True) without world_v defaults to yo = lower[2] + 32 = 48
+        self.assertIn(' bk_base 0 48 0 1 1', raw_pb)
+        for bad_call in (
+            lambda: ns_val['plat']((-64, -64, 64, 64), 0, 128, fit=True, center=128, sym=False),
+            lambda: ns_val['door']((-64, 0, 64, 16), 0, 128, world_u=True, fit=True, sym=False),
+            lambda: ns_val['door']((-64, 0, 64, 16), 0, 128, world_u=True, center=128, sym=False),
+            lambda: ns_val['secret_door']((-64, 0, 64, 16), 0, 128, 0, world_u=True, fit=True, sym=False),
+            lambda: ns_val['button']((0, 0, 16, 32), 32, 64, 0, 't', center=0, sym=False),
+            lambda: ns_val['episode_gate']((-64, 0, 64, 16), 0, 128, 1, center=-64, sym=False),
+            lambda: ns_val['boss_gate']((-64, 0, 64, 16), 0, 128, center=(128, 0), sym=False),
+            lambda: ns_val['profile_brush']([(0, 0), (64, 0), (64, 64), (0, 64)], 'x', 0, 16, 'bk_base',
+                                            face_normal=(0, 0, 0)),
+        ):
+            with self.assertRaises(ValueError):
+                bad_call()
+        # secret_door(..., fit=True) and secret_door(..., center=128) cleanly auto-disable default world_u
+        ns_val['secret_door']((-64, 0, 64, 16), 0, 128, 0, fit=True, tex_px=128, sym=False)
+        ns_val['secret_door']((-64, 64, 64, 80), 0, 128, 0, center=128, sym=False)
+        self.assertEqual(ns_val['MOVERS'][-2]['world_u'], False)
+        self.assertEqual(ns_val['MOVERS'][-1]['world_u'], False)
+
+        # door(..., button={...}) forwards side_tex/center across symmetric copies with mirrored front normals
+        sym_layout = """
+carve((-512, -512, 512, 512), 0, 256, 'room', sym=False)
+door((128, -64, 144, 64), 0, 128, tex='d_face',
+     button={'rect': (240, -32, 256, 32), 'z0': 32, 'z1': 96, 'angle': 0,
+             'tex': 'b_face', 'side_tex': 'b_trim', 'center': 64}, sym=True)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        ns_sym = _load_template('rotate', layout_src=sym_layout, items_src='', bounds='auto')
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, _ = _build_and_dump(ns_sym, td, 'mover_sym_btn')
+            _, sym_brushes, _ = texcheck.map_data(mp)
+        sym_btns = sorted([b for b in sym_brushes if b['classname'] == 'func_button'], key=lambda b: b['lower'][0])
+        self.assertEqual(len(sym_btns), 2)
+        # Rotated copy at x < 0 pushes -x (angle=180) -> front face normal (+1, 0, 0);
+        # original at x > 0 pushes +x (angle=0) -> front face normal (-1, 0, 0)
+        for btn, exp_nx in zip(sym_btns, (1.0, -1.0)):
+            for f in btn['faces']:
+                if f.normal[0] * exp_nx > 0.9:
+                    self.assertEqual(f.texture, 'b_face')
+                else:
+                    self.assertEqual(f.texture, 'b_trim')
+
+    def test_button_backing_flags_floating_overhanging_and_sky_backed_buttons(self):
+        # 1. Valid touch & shootable buttons flush against all 4 cardinal walls + solid pillar pass.
+        ok_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+fill((-64, -64, 0, 0), 0, 128, 'pillar', sym=False)
+door((-16, -256, 16, -240), 0, 128, targetname='d_ok', sym=False)
+button((240, -32, 256, 32), 32, 96, angle=0, target='d_ok', sym=False)
+button((-32, 240, 32, 256), 32, 96, angle=90, target='d_ok', health=1, sym=False)
+button((-256, -32, -240, 32), 32, 96, angle=180, target='d_ok', sym=False)
+button((64, -256, 128, -240), 32, 96, angle=270, target='d_ok', health=1, sym=False)
+button((0, -64, 16, 0), 32, 96, angle=180, target='d_ok', sym=False)
+"""
+        ns_ok = _load_template('none', layout_src=ok_layout, items_src='', bounds='auto')
+        self.assertEqual(check.check_mechanics(_dump_template_data(ns_ok)), [])
+
+        # 2. Floating touch button, floating shootable button, 16u overhanging button (d1m3 pattern),
+        #    parapet-overhanging button, and sky-backed button are all flagged.
+        bad_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+fill((-64, -128, -32, -64), 0, 128, 'pillar', sym=False)
+fill((64, 128, 96, 192), 0, 64, 'pillar', sym=False)
+fill((-256, 128, -240, 192), 0, 256, 'sky', sym=False)
+door((-16, -256, 16, -240), 0, 128, targetname='d_bad', sym=False)
+button((0, 0, 16, 64), 32, 96, angle=0, target='d_bad', sym=False)
+button((0, -160, 16, -96), 32, 96, angle=0, target='d_bad', health=1, sym=False)
+button((-32, -144, -16, -80), 32, 96, angle=180, target='d_bad', sym=False)
+button((96, 128, 112, 192), 32, 96, angle=180, target='d_bad', sym=False)
+button((-240, 128, -224, 192), 32, 96, angle=180, target='d_bad', sym=False)
+"""
+        ns_bad = _load_template('none', layout_src=bad_layout, items_src='', bounds='auto')
+        findings = check.check_mechanics(_dump_template_data(ns_bad))
+        backing_hits = [f for f in findings if 'back face lacks full solid non-sky backing' in f]
+        self.assertEqual(len(backing_hits), 5, findings)
+        self.assertTrue(any('func_button #1' in f and '+x face' in f for f in backing_hits), backing_hits)
+        self.assertTrue(any('func_button #2' in f and '+x face' in f for f in backing_hits), backing_hits)
+        self.assertTrue(any('func_button #3' in f and '-x face' in f for f in backing_hits), backing_hits)
+        self.assertTrue(any('func_button #4' in f and '-x face' in f for f in backing_hits), backing_hits)
+        self.assertTrue(any('func_button #5' in f and '-x face' in f for f in backing_hits), backing_hits)
 
 
 if __name__ == '__main__':

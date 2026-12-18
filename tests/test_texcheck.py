@@ -41,7 +41,8 @@ def horizontal(ident, texture, rect, height, normal=-1):
 
 
 def floor_bsp(path, *, lighting=bytes(9), ceiling=None, fullbright=False, model_class=None,
-              light_offset=0, styles=(0, 255, 255, 255), texture_flags=0):
+              light_offset=0, styles=(0, 255, 255, 255), texture_flags=0,
+              scales=(1.0, 1.0), shifts=(0.0, 0.0)):
     write_bsp(path, lighting=lighting, indices=[224 if fullbright else 16] * 256,
               light_offset=light_offset, styles=styles)
     data = Path(path).read_bytes()
@@ -50,7 +51,7 @@ def floor_bsp(path, *, lighting=bytes(9), ceiling=None, fullbright=False, model_
     lumps[1] = struct.pack('<4fi', 0, 0, 1, 0, 2) + struct.pack('<4fi', 0, 0, 1, 24, 2)
     vertices = [struct.unpack_from('<3f', lumps[3], offset) for offset in range(0, len(lumps[3]), 12)]
     lumps[3] = b''.join(struct.pack('<3f', point[1], point[2], point[0]) for point in vertices)
-    lumps[6] = struct.pack('<8fii', 1, 0, 0, 0, 0, -1, 0, 0, 0, texture_flags)
+    lumps[6] = struct.pack('<8fii', scales[0], 0, 0, shifts[0], 0, -scales[1], 0, shifts[1], 0, texture_flags)
     lumps[9] = struct.pack('<i2h', 1, -1, -2)
     if ceiling is not None:
         lumps[1] += struct.pack('<4fi', 0, 0, 1, ceiling - 32, 2)
@@ -161,6 +162,49 @@ class TestAlignment(unittest.TestCase):
         decal.vertices[:, 2] -= 32
         self.assertEqual(texcheck.sky_checks([sky, decal]), [])
 
+    def test_sky_curtain_flags_hanging_vertical_sky_and_allows_parapet_skybox(self):
+        # Vertical sky face at y=128 facing +y over z=416..480 (ctf_lantern_b1 shoulder -> Crown Ramp)
+        vsky = texcheck.Face(
+            'vsky', 'sky1',
+            np.array([[0., 128., 416.], [128., 128., 416.], [128., 128., 480.], [0., 128., 480.]]),
+            np.array([0., 1., 0.]), np.array([[1., 0., 0.], [0., 0., -1.]]), np.zeros(2), (256, 128),
+        )
+        indoor_ceil = horizontal('indoor', 'stone', (0, 128, 128, 256), 480, normal=-1)
+        findings = texcheck.sky_checks([vsky, indoor_ceil])
+        self.assertEqual([f['code'] for f in findings], ['sky-curtain'])
+        self.assertFalse(findings[0]['adjacent_sky'])
+        self.assertEqual(findings[0]['curtain_z'], [416.0, 480.0])
+
+        # Adjacent taller outdoor sky ceiling: allowed when sitting on a solid parapet (no underside ceiling)
+        tall_sky_ceil = horizontal('tall_sky', 'sky1', (0, 128, 128, 256), 480, normal=-1)
+        self.assertEqual(texcheck.sky_checks([vsky, tall_sky_ceil]), [])
+
+        # Same taller sky ceiling WITH a lower sky ceiling underside on -y -> hanging drop-curtain, flagged!
+        low_sky_ceil = horizontal('low_sky', 'sky1', (0, 0, 128, 128), 416, normal=-1)
+        findings_sky = texcheck.sky_checks([vsky, tall_sky_ceil, low_sky_ceil])
+        self.assertEqual([f['code'] for f in findings_sky], ['sky-curtain'])
+        self.assertTrue(findings_sky[0]['adjacent_sky'])
+
+        # Same-height adjacent sky ceilings (z=416 next to z=416) -> no curtain
+        same_sky = horizontal('same_sky', 'sky1', (0, 128, 128, 256), 416, normal=-1)
+        self.assertEqual(texcheck.sky_checks([vsky, same_sky, low_sky_ceil]), [])
+
+        # Sloped indoor ceiling rising away from y=128 starting at z=416 -> meets vsky at z=416 (no curtain)
+        slope_away = texcheck.Face(
+            'slope_away', 'stone',
+            np.array([[0., 128., 416.], [128., 128., 416.], [128., 256., 480.], [0., 256., 480.]]),
+            np.array([0., 0.4472136, -0.8944272]), np.array([[1., 0., 0.], [0., 1., 0.]]), np.zeros(2), (128, 128),
+        )
+        self.assertEqual(texcheck.sky_checks([vsky, slope_away]), [])
+
+        # Sloped indoor gable perpendicular to y=128 reaching z=480 right at y=128 -> curtain flagged!
+        gable_perp = texcheck.Face(
+            'gable_perp', 'stone',
+            np.array([[0., 128., 416.], [128., 128., 480.], [128., 256., 480.], [0., 256., 416.]]),
+            np.array([0.4472136, 0., -0.8944272]), np.array([[1., 0., 0.], [0., 1., 0.]]), np.zeros(2), (128, 128),
+        )
+        self.assertEqual([f['code'] for f in texcheck.sky_checks([vsky, gable_perp])], ['sky-curtain'])
+
 
 class TestSourceAndWad(unittest.TestCase):
     def setUp(self):
@@ -264,6 +308,33 @@ class TestSourceAndWad(unittest.TestCase):
         self.write_map(sky, entity_block('func_detail_illusionary', overlay))
         self.assertIn('sky-overlap', texcheck.audit(self.path)['counts'])
 
+    def test_source_map_sky_curtain_respects_tall_top_lintel_and_solid_parapet(self):
+        # 1. ctf_lantern_b1 repro in .map-only mode with tall TOP=1024:
+        #    sky brush [416, 1024] over y=0..128 borders indoor room ceiling [480, 1024] over y=128..256.
+        #    Even though 480..1024 is buried behind the indoor ceiling slab, the exposed 416..480 curtain is caught.
+        sky_slab = brush_block(box_faces(0, 0, 416, 128, 128, 1024, tex='sky1'))
+        indoor_ceil = brush_block(box_faces(0, 128, 480, 128, 256, 1024, tex='stone'))
+        self.write_map(sky_slab + '\n' + indoor_ceil)
+        rep = texcheck.audit(self.path)
+        self.assertEqual(rep['counts'].get('sky-curtain'), 1, rep['findings'])
+        curtain = next(f for f in rep['findings'] if f['code'] == 'sky-curtain')
+        self.assertEqual(curtain['curtain_z'], [416.0, 480.0])
+        self.assertFalse(curtain['adjacent_sky'])
+
+        # 2. Adding a solid 16u lintel lip between them over z=416..480 hides the vertical sky face -> clean!
+        lintel = brush_block(box_faces(0, 128, 416, 128, 144, 480, tex='stone'))
+        indoor_ceil_shifted = brush_block(box_faces(0, 144, 480, 128, 256, 1024, tex='stone'))
+        self.write_map(sky_slab + '\n' + lintel + '\n' + indoor_ceil_shifted)
+        self.assertNotIn('sky-curtain', texcheck.audit(self.path)['counts'])
+
+        # 3. Legitimate perimeter skybox wall sitting on top of a solid parapet [0, 416] bordering a
+        #    sky courtyard [480, 1024] (even with a buried solid wall sitting atop the parapet) -> clean!
+        parapet = brush_block(box_faces(0, 0, 0, 128, 128, 416, tex='stone'))
+        tall_sky = brush_block(box_faces(0, 128, 480, 128, 256, 1024, tex='sky1'))
+        buried_cap = brush_block(box_faces(0, 0, 1024, 128, 128, 1088, tex='stone'))
+        self.write_map(parapet + '\n' + sky_slab + '\n' + tall_sky + '\n' + buried_cap)
+        self.assertNotIn('sky-curtain', texcheck.audit(self.path)['counts'])
+
     def test_missing_explicit_input_and_corrupt_wad_are_errors(self):
         self.write_map(brush_block(box_faces(0, 0, 0, 64, 64, 64, tex='stone')))
         with self.assertRaisesRegex(ValueError, 'explicit input not found'):
@@ -302,6 +373,27 @@ class TestDarkFloors(unittest.TestCase):
         self.assertEqual(len(report['findings'][0]['cells']), 4)
         floor_bsp(self.path, lighting=bytes([64] * 9))
         self.assertEqual(texcheck.audit(self.path)['counts'], {})
+
+    def test_dark_floor_rounds_16u_lightmap_boundary_in_float32(self):
+        # Floor x,y in [-16, 16] with float32 scale=1/3 and shift=32/3 on S:
+        # At x=+16, float64 gives 16.000000476837158 (ceil(/16)=2 -> lw=3, 3x3=9 luxels),
+        # while float32 (matching light and engines) rounds to 16.0 (ceil=1 -> lw=2, 2x3=6 luxels).
+        scales, shifts = (1.0 / 3.0, 1.0), (32.0 / 3.0, 0.0)
+        # 1. Exact 2x3 lighting lump must not over-read into ValueError.
+        floor_bsp(self.path, lighting=bytes([64] * 6), scales=scales, shifts=shifts)
+        report = texcheck.audit(self.path)
+        self.assertEqual(report['coverage']['standable_floor_cells'], 4)
+        self.assertEqual(report['counts'], {})
+
+        # 2. With trailing lighting lump bytes (simulating subsequent faces), wrong 3x3 stride
+        #    would shift row 2's lit luxels into row 1 and hide the dark y=+8 strip.
+        padded_lighting = bytes([0, 0, 0, 0, 64, 64, 64, 64, 64])
+        floor_bsp(self.path, lighting=padded_lighting, scales=scales, shifts=shifts)
+        report = texcheck.audit(self.path)
+        self.assertEqual(report['coverage']['standable_floor_cells'], 4)
+        self.assertEqual(report['counts'], {'dark-floor': 1})
+        dark_cells = sorted(report['findings'][0]['cells'])
+        self.assertEqual(dark_cells, [[-8.0, 8.0, 0.0], [8.0, 8.0, 0.0]])
 
     def test_low_ceiling_fullbright_and_unlit_maps_do_not_report_dark_floor(self):
         floor_bsp(self.path, ceiling=40)
@@ -426,6 +518,93 @@ class TestTemplateAnchors(unittest.TestCase):
         texture = environment['textures']('wall', 'test', 'wall')[2]
         phases = {face.shifts[1] for face in faces if face.texture == texture}
         self.assertEqual(phases, {48})
+
+    def test_panel_tile_fraction_flags_sliced_func_plat_and_optin_inlays(self):
+        # Reproduce tdm_canal_b2: 128x96 func_plat with 64x64 cw_lift (2.0 x 1.5 fractional tiling)
+        # is flagged by default, clean once fitted (fit=True) or resized to 128x128, ignorable via
+        # --ignore panel-tile-fraction, and plain stone floors are not flooded unless selected via
+        # --panel-texture.
+        with tempfile.TemporaryDirectory() as temporary:
+            td = Path(temporary)
+            wad = td / 'canal.wad'
+            write_wad(wad, {
+                'cw_lift': (64, 64),
+                'cw_trim': (64, 64),
+                'cw_floor': (64, 64),
+                'cw_medallion': (128, 128),
+            })
+            # Map with 128x96 sliced lift, 128x128 integer lift, 160x128 plain stone floor,
+            # and 128x96 bordered inlay medallion.
+            bad_map = td / 'canal_bad.map'
+            bad_map.write_text(
+                entity_block(
+                    'worldspawn',
+                    brush_block(box_faces(0, 0, -16, 160, 128, 0, 'cw_floor')),
+                    brush_block(box_faces(256, 0, -32, 384, 96, -16, 'cw_floor')),
+                    brush_block(box_faces(256, 0, -16, 384, 96, 0, 'cw_medallion')),
+                    extra_epairs=f'"wad" "{wad.name}"\n',
+                )
+                + entity_block('func_plat', brush_block(box_faces(0, 0, 16, 128, 96, 32, 'cw_lift')))
+                + entity_block('func_plat', brush_block(box_faces(256, 128, 16, 384, 256, 32, 'cw_lift')))
+            )
+            rep = texcheck.audit(bad_map)
+            frac = [f for f in rep['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac), 1, frac)
+            self.assertEqual(frac[0]['surface'], 'func_plat')
+            self.assertEqual(frac[0]['u_tiles'], 2.0)
+            self.assertEqual(frac[0]['v_tiles'], 1.5)
+            # Plain cw_floor (2.5x2.0) and unselected cw_medallion are NOT flagged by default
+            self.assertEqual(rep['counts'].get('panel-tile-fraction'), 1)
+
+            # Opt-in --panel-texture '*medallion*' flags the sliced inlay without touching cw_floor
+            rep_inlay = texcheck.audit(bad_map, panel_textures=('*medallion*',))
+            frac2 = [f for f in rep_inlay['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac2), 2, frac2)
+            self.assertEqual({f['surface'] for f in frac2}, {'func_plat', 'inlay'})
+
+            # CLI: --strict fails on sliced func_plat, --ignore panel-tile-fraction passes cleanly
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc_strict = texcheck.main([str(bad_map), '--strict'])
+                rc_ignored = texcheck.main([str(bad_map), '--strict', '--ignore', 'panel-tile-fraction'])
+            self.assertEqual(rc_strict, 1)
+            self.assertEqual(rc_ignored, 0)
+
+            # Template plat(..., side_tex='cw_trim', fit=True, tex_px=64) eliminates the finding
+            environment = {'__name__': 'template_test'}
+            for name in ('_core.py', '_out.py'):
+                path = ROOT / 'template' / name
+                exec(compile(path.read_text(), str(path), 'exec'), environment)
+            environment['WAD'] = wad.name
+            environment['carve']((-256, -256, 256, 256), -32, 320, 'room', sym=False)
+            environment['plat']((-128, -96, 0, 0), 0, 192, tex='cw_lift', side_tex='cw_trim',
+                                fit=True, tex_px=64, sym=False)
+            environment['spawn'](-192, 0, 0, 0, 's1', sym=False)
+            fit_map = td / 'canal_fit.map'
+            environment['write_map'](str(fit_map))
+            rep_fit = texcheck.audit(fit_map, wad_paths=[str(wad)])
+            self.assertEqual([f for f in rep_fit['findings'] if f['code'] == 'panel-tile-fraction'], [])
+
+            # Compiled BSP func_plat submodel (*1) with fractional tiling (32x32 face, 64x64 texture -> 0.5x0.5)
+            bsp_path = td / 'plat.bsp'
+            floor_bsp(bsp_path, model_class='func_plat')
+            # floor_bsp uses a 16x16 texture over a 32x32 face (2.0x2.0 -> clean); verify clean first
+            rep_bsp_ok = texcheck.audit(bsp_path)
+            self.assertEqual([f for f in rep_bsp_ok['findings'] if f['code'] == 'panel-tile-fraction'], [])
+            # Scale vertex coordinates to 24x16 (1.5 x 1.0 of 16x16 texture) and re-audit compiled BSP
+            raw = bytearray(bsp_path.read_bytes())
+            v_off, v_len = struct.unpack_from('<ii', raw, 4 + 3 * 8)
+            verts = [struct.unpack_from('<3f', raw, v_off + o) for o in range(0, v_len, 12)]
+            for idx, (vx, vy, vz) in enumerate(verts):
+                struct.pack_into('<3f', raw, v_off + idx * 12, vx * 0.75, vy * 0.5, vz)
+            bsp_bad = td / 'plat_bad.bsp'
+            bsp_bad.write_bytes(bytes(raw))
+            rep_bsp_bad = texcheck.audit(bsp_bad)
+            frac_bsp = [f for f in rep_bsp_bad['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac_bsp), 1, frac_bsp)
+            self.assertEqual(frac_bsp[0]['surface'], 'func_plat')
+            self.assertAlmostEqual(frac_bsp[0]['u_tiles'], 1.5, places=3)
+            self.assertAlmostEqual(frac_bsp[0]['v_tiles'], 1.0, places=3)
 
 
 class TestMakewad(unittest.TestCase):

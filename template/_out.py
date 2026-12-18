@@ -185,6 +185,11 @@ def zone_floor_warnings():
     return out
 
 
+def stair_warnings():
+    """Return warnings recorded when stairs(..., base=None) filled solid through lower carved air."""
+    return list(STAIR_WARNINGS) if 'STAIR_WARNINGS' in globals() else []
+
+
 def wiring_warnings():
     """Return warnings for dangling target/killtarget references, unreferenced targetnames,
     or target= links whose recipients have no .use handler in vanilla QuakeC."""
@@ -567,8 +572,26 @@ def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1, mist=False):
             f' {tex} [ {U[0]:.6f} {U[1]:.6f} {U[2]:.6f} {uoff:.3f} ] [ {V[0]:.6f} {V[1]:.6f} {V[2]:.6f} {voff:.3f} ] 0 {su:.6f} {sv:.6f}')
 
 
-def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bounds=None, mist=False):
-    """Convex CCW (across, Z) extrusion, with per-face local texture anchors by default."""
+def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bounds=None, mist=False,
+                  side_tex=None, fit=False, tex_px=64, broad_axis='z',
+                  face_normal=None, center=False, world_u=False, world_v=None):
+    """Convex CCW (across, Z) extrusion, with per-face local texture anchors by default.
+    Primary faces get `tex`; non-primary faces get `side_tex` when set:
+      - If `face_normal=(nx, ny, nz)` is set (e.g. `func_button` front face or `func_plat` top
+        deck `(0, 0, 1)`), only faces aligned with `face_normal` (dot >= 0.9) are primary.
+      - Otherwise `broad_axis` selects primary faces (`'z'` top/bottom, `'x'` ±X, `'y'` ±Y,
+        `'xy'` all vertical faces).
+    UV options on primary faces (mutually exclusive):
+      - `fit=True`: stretches a single tile of `tex` (WAD `(width, height)` `tex_px`) independently
+        along U and V via Valve 220 (anisotropic scaling — unlike `fit_u`, which rounds to whole
+        tiles, or `panel()`, which scales uniformly).
+      - `center=True` (uses `tex_px`) or `center=128`/`(w, h)`: centers a single tile at 1:1 scale
+        so `(w/2, h/2)` lands on the face midpoint.
+      - `world_u=True`: keeps horizontal U world-aligned (`xo=0`) and vertical V anchored to
+        `world_v` (a numeric offset or `callable(normal) -> offset`; defaults to `lower[2] + 32`
+        when `None`; `write_map()` passes a per-face lookup of `wall_anchor(th) % WALL_PERIOD`
+        from the air outside each vertical face so disguised wall doors match surrounding world
+        masonry in both U and V), with `(0, 0)` on horizontal faces."""
     def point(across, normal, height):
         return (across, normal, height) if axis == 'x' else (normal, across, height)
 
@@ -577,17 +600,79 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
     upper = [max(vertex[coordinate] for vertex in vertices) for coordinate in range(3)]
     if texture_bounds is not None:
         lower, upper = texture_bounds
+    if fit:
+        pw, ph = _normalize_fit_px(tex_px)
+    if center is False or center is None:
+        center_px = None
+    elif center is True:
+        center_px = _normalize_fit_px(tex_px)
+    else:
+        center_px = _normalize_fit_px(center)
+    if fit and center_px is not None:
+        raise ValueError('profile_brush cannot combine fit=True and center=...')
+    if world_u and fit:
+        raise ValueError('profile_brush cannot combine world_u=True and fit=True')
+    if world_u and center_px is not None:
+        raise ValueError('profile_brush cannot combine world_u=True and center=...')
+    fn_unit = None
+    if face_normal is not None:
+        fn_len = math.hypot(face_normal[0], face_normal[1], face_normal[2])
+        if fn_len <= 1e-6:
+            raise ValueError(f'face_normal must be non-zero, got {face_normal!r}')
+        fn_unit = (face_normal[0] / fn_len, face_normal[1] / fn_len, face_normal[2] / fn_len)
 
     def face(normal, position):
+        is_z = abs(normal[2]) >= max(abs(normal[0]), abs(normal[1]))
+        is_x = (not is_z) and abs(normal[0]) >= abs(normal[1])
+        if fn_unit is not None:
+            nlen = math.hypot(normal[0], normal[1], normal[2])
+            primary = (
+                nlen > 1e-6
+                and (normal[0] * fn_unit[0] + normal[1] * fn_unit[1] + normal[2] * fn_unit[2]) / nlen >= 0.9
+            )
+        else:
+            primary = (is_z if broad_axis == 'z'
+                       else (is_x if broad_axis == 'x'
+                             else ((not is_z and not is_x) if broad_axis == 'y' else (not is_z))))
+        ftex = tex if (primary or side_tex is None) else side_tex
+        if fit and primary:
+            if is_z:
+                su, sv = (upper[0] - lower[0]) / pw, (upper[1] - lower[1]) / ph
+                return vface(normal, position, ftex, (1, 0, 0), -lower[0] / su,
+                             (0, -1, 0), upper[1] / sv, su=su, sv=sv, mist=mist)
+            if is_x:
+                su, sv = (upper[1] - lower[1]) / pw, (upper[2] - lower[2]) / ph
+                return vface(normal, position, ftex, (0, 1, 0), -lower[1] / su,
+                             (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
+            su, sv = (upper[0] - lower[0]) / pw, (upper[2] - lower[2]) / ph
+            return vface(normal, position, ftex, (1, 0, 0), -lower[0] / su,
+                         (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
         if not local:
-            return sface(normal, position, tex, 0, 0, mist=mist)
-        if abs(normal[2]) >= max(abs(normal[0]), abs(normal[1])):
+            return sface(normal, position, ftex, 0, 0, mist=mist)
+        if center_px is not None and primary:
+            cw, ch = center_px
+            if is_z:
+                offsets = (cw / 2.0 - (lower[0] + upper[0]) / 2.0 + 0.0,
+                           ch / 2.0 + (lower[1] + upper[1]) / 2.0 + 0.0)
+            elif is_x:
+                offsets = (cw / 2.0 - (lower[1] + upper[1]) / 2.0 + 0.0,
+                           ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0)
+            else:
+                offsets = (cw / 2.0 - (lower[0] + upper[0]) / 2.0 + 0.0,
+                           ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0)
+        elif world_u:
+            if is_z:
+                offsets = (0, 0)
+            else:
+                v_off = world_v(normal) if callable(world_v) else world_v
+                offsets = (0, (lower[2] + 32) if v_off is None else v_off)
+        elif is_z:
             offsets = (-lower[0], upper[1])
-        elif abs(normal[0]) >= abs(normal[1]):
+        elif is_x:
             offsets = (-lower[1], upper[2])
         else:
             offsets = (-lower[0], upper[2])
-        return sface(normal, position, tex, *offsets, mist=mist)
+        return sface(normal, position, ftex, *offsets, mist=mist)
 
     faces = []
     for start, end in zip(points, points[1:] + points[:1]):
@@ -1135,6 +1220,8 @@ def detail_pieces():
             ]
             EXTRA['detail'].append('{\n' + '\n'.join(sfs) + '\n}')
 
+    # Keep ring segment geometry (mouth depth, radial width, outward normal) in sync with
+    # template/_core.py:_arch_trim_floor_protrusions() and qmap/check.py:check_arch_trims().
     for rr, axis, z_spring, z_crown, segs, depth, width, ttex in (ARCH_TRIMS if 'ARCH_TRIMS' in globals() else []):
         x0, y0, x1, y1 = rr
         u0, u1 = (x0, x1) if axis == 'x' else (y0, y1)
@@ -1962,19 +2049,102 @@ def write_map(path):
             q2_mist_brushes.extend(fixture_frames)
         else:
             parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(fixture_frames)))
+    mover_tex_center = globals().get('MOVER_TEX_CENTER') or {}
+    mover_zmap = None
     for mover in MOVERS:
         bounds = mover['rect']
         profile = [(bounds[0], mover['z0']), (bounds[2], mover['z0']),
                    (bounds[2], mover['z1']), (bounds[0], mover['z1'])]
         mkeys = dict(mover['keys'])
-        if q2 and mover['classname'] == 'func_door':
+        cls = mover['classname']
+        if q2 and cls == 'func_door':
             # Guard against Q1 DOOR_DONT_LINK=4 leaking as Q2 DOOR_CRUSHER=4 if GAME='q2' was set late
             if mkeys.get('spawnflags') == 4 and mkeys.get('targetname'):
                 mkeys.pop('spawnflags', None)
             elif mkeys.get('spawnflags') == 0:
                 mkeys.pop('spawnflags', None)
-        parts.append(ent(dict(classname=mover['classname'], **mkeys),
-                         profile_brush(profile, 'x', bounds[1], bounds[3], mover['tex'])))
+        # Keep fit/world_u/center precedence in sync with _core.py:_mover_tex_options();
+        # re-derived here to support direct MOVERS entries and late MOVER_TEX_CENTER lookups.
+        fit = bool(mover.get('fit', False))
+        raw_center = mover.get('center')
+        default_world = (cls == 'func_door_secret' and not fit and not bool(raw_center))
+        world_u = bool(mover.get('world_u', default_world))
+        if fit or world_u or raw_center is False:
+            center_px = False
+        elif raw_center is True:
+            center_px = _normalize_fit_px(mover.get('tex_px', 64))
+        elif raw_center is not None:
+            center_px = _normalize_fit_px(raw_center)
+        else:
+            tex_key = mover['tex']
+            c_ent = mover_tex_center.get(tex_key)
+            if c_ent is None and '/' in tex_key:
+                c_ent = mover_tex_center.get(tex_key.rsplit('/', 1)[-1])
+            center_px = _normalize_fit_px(c_ent) if c_ent is not None else False
+        face_normal = None
+        broad_axis = 'z'
+        if cls == 'func_button':
+            try:
+                ang = int(mkeys.get('angle', 0))
+            except (TypeError, ValueError):
+                ang = None
+            face_normal = {0: (-1, 0, 0), 90: (0, -1, 0), 180: (1, 0, 0), 270: (0, 1, 0)}.get(ang)
+            broad_axis = 'xy'
+        elif cls == 'func_plat':
+            face_normal = (0, 0, 1)
+        else:
+            dx, dy = bounds[2] - bounds[0], bounds[3] - bounds[1]
+            dz = mover['z1'] - mover['z0']
+            broad_axis = 'z' if (2 * dz <= dx and 2 * dz <= dy) else ('x' if dx < dy else ('y' if dy < dx else 'xy'))
+        side_tex = mover.get('side_tex')
+        if side_tex is None:
+            if cls in ('func_button', 'func_plat'):
+                side_tex = EDGE_TEX
+            elif cls in ('func_door', 'func_episodegate', 'func_bossgate') and not world_u:
+                side_tex = EDGE_TEX
+        world_v = None
+        if world_u:
+            if mover_zmap is None:
+                mover_zmap = resolve_themes()
+            x0, y0, x1, y1 = bounds
+            z0, z1 = mover['z0'], mover['z1']
+            mx, my, mz = (x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0
+            pi = min(max(int((mx - XMIN) // C), 0), NX - 1)
+            pj = min(max(int((my - YMIN) // C), 0), NY - 1)
+            th_fallback = room_theme(pi, pj, mz, mover_zmap)
+
+            def _theme_v(th):
+                per = WALL_PERIOD.get(zone(th), 128)
+                return (wall_anchor(th) if th in ZONE_FLOOR else z0 + 32) % per
+
+            def _face_world_v(normal):
+                nx, ny = normal[0], normal[1]
+                if abs(nx) >= abs(ny):
+                    sx, sy = (x1 + 1.0 if nx > 0 else x0 - 1.0), my
+                else:
+                    sx, sy = mx, (y1 + 1.0 if ny > 0 else y0 - 1.0)
+                p, q = int((sx - XMIN) // C), int((sy - YMIN) // C)
+                th = None
+                if 0 <= p < NX and 0 <= q < NY:
+                    spans = [(min(c, z1) - max(f, z0), f)
+                             for f, c in _air([(a, b, m) for a, b, m in cols[p][q] if m != 'ceil_slope'])
+                             if f < z1 and c > z0]
+                    if spans:
+                        _, f = max(spans)
+                        th = room_theme(p, q, f, mover_zmap)
+                return _theme_v(th if th is not None else th_fallback)
+
+            world_v = _face_world_v
+        parts.append(ent(dict(classname=cls, **mkeys),
+                         profile_brush(profile, 'x', bounds[1], bounds[3], mover['tex'],
+                                       side_tex=side_tex,
+                                       fit=fit,
+                                       tex_px=mover.get('tex_px', 64),
+                                       broad_axis=broad_axis,
+                                       face_normal=face_normal,
+                                       center=center_px,
+                                       world_u=world_u,
+                                       world_v=world_v)))
     for (r, z, dx, dy, dz, speed, angles) in pushes:
         parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
                          box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
@@ -2059,9 +2229,12 @@ def write_map(path):
     for L in lights:
         x, y, z, v = L[:4]
         i, j = min(max(int((x - XMIN) // C), 0), NX - 1), min(max(int((y - YMIN) // C), 0), NY - 1)
+        wait = str(L[4]) if len(L) > 4 and L[4] is not None else '0.75'
+        col = L[5] if len(L) > 5 and L[5] is not None else light_color(zmap[i][j] or 'room')
+        if not isinstance(col, str):
+            col = ' '.join(f'{c:g}' for c in col)
         parts.append(ent({'classname': 'light', 'origin': f'{x} {y} {z}', 'light': v,
-                          '_color': light_color(zmap[i][j] or 'room'),
-                          'wait': str(L[4]) if len(L) > 4 else '0.75'}))
+                          '_color': col, 'wait': wait}))
     # wall ribs (non-solid vertical pilasters for 'ribbed'/'fortress' grammars) & wall lamps
     rib_brushes, rib_boxes = wall_ribs()
     if rib_brushes:
@@ -2162,6 +2335,8 @@ def write_map(path):
         print(msg, file=sys.stderr)
     for msg in wiring_warnings():
         print(msg, file=sys.stderr)
+    for msg in stair_warnings():
+        print(msg, file=sys.stderr)
     return len(bs)
 
 
@@ -2197,6 +2372,39 @@ def write_route(path):
     return len(routes)
 
 
+def _dump_room_themes():
+    """Compact half-split spans of doorway and multi-storey themes in `rooms`."""
+    buckets = {}
+    for (i, j), entries in (rooms.items() if 'rooms' in globals() else ()):
+        side = 1 if XMIN + i * C + C / 2 >= 0 else -1
+        base_th = theme[i][j]
+        for z0, z1, th, is_door in entries:
+            if th and (is_door or th != base_th):
+                buckets.setdefault((th, z0, z1, bool(is_door), side), set()).add((i, j))
+    out = []
+    for (th, z0, z1, is_door, _side), cell_set in sorted(buckets.items()):
+        remaining = set(cell_set)
+        while remaining:
+            seed = min(remaining)
+            comp = [seed]
+            remaining.remove(seed)
+            stack = [seed]
+            while stack:
+                ci, cj = stack.pop()
+                for nb in ((ci + 1, cj), (ci - 1, cj), (ci, cj + 1), (ci, cj - 1)):
+                    if nb in remaining:
+                        remaining.remove(nb)
+                        comp.append(nb)
+                        stack.append(nb)
+            xs = [XMIN + ci * C for ci, _cj in comp]
+            ys = [YMIN + cj * C for _ci, cj in comp]
+            out.append(dict(
+                rect=[min(xs), min(ys), max(xs) + C, max(ys) + C],
+                z0=z0, z1=z1, th=th, door=is_door, cells=len(comp),
+            ))
+    return out
+
+
 def dump_data(path=None):
     pgroups = [PRISM_META[k].get('group') if 'PRISM_META' in globals() and k < len(PRISM_META) else None
                for k in range(len(PRISMS))]
@@ -2210,6 +2418,9 @@ def dump_data(path=None):
     pstart2 = list(PLAYER_START2) if ('PLAYER_START2' in globals() and PLAYER_START2 is not None) else None
     payload = {'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                'mode': MODE if 'MODE' in globals() else 'arena',
+               'sym': SYM if 'SYM' in globals() else 'none',
+               'team_pair': dict(TEAM_PAIR) if 'TEAM_PAIR' in globals() else {},
+               'room_themes': _dump_room_themes(),
                'worldtype': _validated_worldtype(),
                'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
                'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [],
@@ -2228,6 +2439,7 @@ def dump_data(path=None):
                'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
                'prism_groups': pgroups,
                'sloped_ceils': SLOPED_CEILS if 'SLOPED_CEILS' in globals() else [],
+               'arch_trims': ARCH_TRIMS if 'ARCH_TRIMS' in globals() else [],
                'trusses': TRUSSES if 'TRUSSES' in globals() else [],
                'buttresses': BUTTRESSES if 'BUTTRESSES' in globals() else [],
                'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
@@ -2235,6 +2447,7 @@ def dump_data(path=None):
                'zone_grammar': ZONE_GRAMMAR,
                'zone_floor_warnings': zone_floor_warnings(),
                'wiring_warnings': wiring_warnings(),
+               'stair_warnings': stair_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}
     if q2:
         if pstart is not None:

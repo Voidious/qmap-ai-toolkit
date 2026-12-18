@@ -57,7 +57,7 @@ perch((704, 288, 800, 320), 224)
 gable_ceil((512, -320, 1024, 320), 'y', 288, 384)                       # pitched gable ceiling (eave 288 >= perch+64)
 truss((640, -320, 664, 320), 'y', 288, 384, beam_h=16, knee=32)         # solid overhead king-post trusses
 truss((800, -320, 824, 320), 'y', 288, 384, beam_h=16, knee=32)
-buttress((608, -320, 640, -288), '-y', 0, 288, top_depth=8)             # sloped wall buttresses
+buttress((512, -320, 544, -288), '-y', 0, 288, top_depth=8)             # sloped wall buttresses (clear of mechanics doorway)
 buttress((608, 288, 640, 320), '+y', 0, 288, top_depth=8)
 room_lamps((512, -320, 1024, 320), 384, step=256, value=480)            # pendant lamps clear gable & trusses
 label(640, -200, 'WING 0'), label(928, -200, 'gallery 128', 128)

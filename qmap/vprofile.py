@@ -1,29 +1,32 @@
 """Verticality profile of a compiled Quake map (BSP29 / BSP2 / BSP2rmq or Quake 2 BSP38),
 from its collision geometry alone, so any map can be measured the same way - ours and the classics.
 
-    python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large] [--check] [--min-passage 64]
+    python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large|auto] [--check] [--min-passage 64]
                         [--mode arena|race|sp] [--race-max-gap 256] [--route-file map.route]
                         [--gravity 800] [--map-json map.json]
                         [--rj] [--rj-max-z 240] [--rj-max-horiz 192] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0]
-                        [--json out.json] [--png-dir figs/]
+                        [--json out.json] [--png out.png | --png-dir figs/]
 
---targets prints each measure against the reference range of classic QW maps (--ref duel, the default,
-uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics);
+--targets prints each measure against the reference range of classic QW maps (--ref duel, the CLI default,
+uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics; --ref auto
+picks duel for travel_median <= 1160 or large for > 1160);
 --check reports cut-off spawns, one-way traps, narrow passages (where the player fits with less than
---min-passage effective width, default 64 = 32 spare on axial walls), blind pockets (floor with one way
+--min-passage effective width, default 64 = 32 spare on axial walls), deceptive sub-hull vertical
+openings (wide >= 48u gaps in the 38..56u band open in hull 0 but blocked in Q1 hull 1, exempting
+freestanding >= ~1:4 ramp tapers), blind pockets (floor with one way
 in/out, no item/spawn, and depth > opening width), solid-trapped/wall-clipping items (hull-1
 droptofloor/solid + hull-0 box footprint & floor support), push-pad landing misses (comparing each
 simulated trigger_push landing against the destination in the companion JSON `pushes`, flagging misses
-> 64u away or on another floor), blocked stairs (walking each flight in companion JSON `stairs` from
-foot to top step and back, flagging no path or detours > 2x (length + 64)), diag_ramp head & foot
-walk-continuity (hull-0 edge support across full walkable width plus walk-only foot <-> head graph
+> 64u away or on another floor), blocked stairs and axial ramps (walking each flight in companion JSON
+`stairs` and `ramps` from foot to top and back, flagging no path or detours > 2x (length + 64)), diag_ramp
+head & foot walk-continuity (hull-0 edge support across full walkable width plus walk-only foot <-> head graph
 continuity on companion JSON `diag_ramps`, unless opted in with `gap_ok=True`), and unreachable items on
 the map's REAL player hull:
 the authority on connectivity (check.py's grid can't see angled brushes or a 32-wide body on a step edge).
 --rj builds an RJ-augmented graph (hull-1 ceiling-checked rocket jumps up to --rj-max-z with configurable
 time and health cost) alongside the walk+lift graph, reporting RJ travel/route deltas and high-ground
 counterability (walk-only vs. RJ-only counters and control-inversion speed).
-build.sh runs both on every build (VPROFILE=0 to skip). The figure (--png-dir) is a height map plus
+build.sh runs both on every build (VPROFILE=0 to skip). The figure (--png / --png-dir) is a height map plus
 floor area by height.
 
 What it measures (all on floor a player can stand on and reach from the spawns):
@@ -40,6 +43,7 @@ Movement model: walk/step 18, standing jump-up 44, running gap jumps up to 128, 
 push pads (simulated), func_plat lifts (height / bbox travel & speed), and optional --rj rocket jumps.
 Doors count as open; func_wall counts as solid.
 """
+import argparse
 import heapq
 import json
 import math
@@ -66,6 +70,9 @@ HULL_Z = -_GAME.standing_box.mins[2]      # 24.0u from feet to standing player o
 HULL_TOP = _GAME.standing_box.maxs[2]     # 32.0u from standing player origin to head
 HULL_HALF = _GAME.standing_box.width / 2.0  # 16.0u player half-width
 HEAD = _GAME.standing_height              # 56.0u standing player height
+DECEPTIVE_VOPEN_MIN = 38.0                # sub-hull vertical opening lower bound (above <=32-36u sight windows)
+DECEPTIVE_VOPEN_MIN_SPAN = 48.0           # minimum horizontal opening width (>=3 grid cells) to flag as deceptive
+WATERJUMP_HEADROOM_EXTRA = 8.0            # conservative +8u headroom margin (>=64u for 56u hull) over dry swim-out lips
 WALK_SPEED = _GAME.max_speed
 JUMP_SPEED = 270.0             # vanilla Quake 1 SV_Jump upward velocity (u/s)
 GRAVITY = _GAME.gravity
@@ -1476,6 +1483,935 @@ def _scan_passages(roots, cplane, cchild, pn, pd, xs, ys, fs, max_spare,
 
 
 @njit(cache=True)
+def _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
+    """True when hull-0 visual geometry blocks at (x, y, z) (world solid/sky/slime/lava or func_wall solid)."""
+    c0 = _leaf(roots0[0], nplane, nchild, lcont, pn, pd, x, y, z)
+    if c0 == -2 or c0 == -4 or c0 == -5 or c0 == -6:
+        return True
+    for k in range(1, len(roots0)):
+        if _leaf(roots0[k], nplane, nchild, lcont, pn, pd, x, y, z) == -2:
+            return True
+    return False
+
+
+@njit(cache=True)
+def _hull0_blocked_cell(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
+    """True when hull-0 visual geometry blocks at the 16u cell center or any +/-6.5u axial sub-sample
+    (1.5, 8.0, and 14.5u inside each cell). Guarantees walls >6.5u thick (all >=8u) at any offset
+    and >3u (>=4u on integer grids) grid-line-straddling partitions; thinner walls/grates strictly
+    between sample points (e.g. <=6u at x[2,6] or <=2u at x[-1,1]) can be missed."""
+    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
+        return True
+    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x - 6.5, y, z):
+        return True
+    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x + 6.5, y, z):
+        return True
+    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y - 6.5, z):
+        return True
+    if _hull0_blocked(roots0, nplane, nchild, lcont, pn, pd, x, y + 6.5, z):
+        return True
+    return False
+
+
+@njit(cache=True)
+def _hull0_cell_is_hazard(root0, nplane, nchild, lcont, pn, pd, x, y, z):
+    """True when any of the 5 sub-cell sample points rests in lava (-5) or slime (-4)."""
+    c = _leaf(root0, nplane, nchild, lcont, pn, pd, x, y, z)
+    if c == -4 or c == -5:
+        return True
+    c = _leaf(root0, nplane, nchild, lcont, pn, pd, x - 6.5, y, z)
+    if c == -4 or c == -5:
+        return True
+    c = _leaf(root0, nplane, nchild, lcont, pn, pd, x + 6.5, y, z)
+    if c == -4 or c == -5:
+        return True
+    c = _leaf(root0, nplane, nchild, lcont, pn, pd, x, y - 6.5, z)
+    if c == -4 or c == -5:
+        return True
+    c = _leaf(root0, nplane, nchild, lcont, pn, pd, x, y + 6.5, z)
+    return c == -4 or c == -5
+
+
+@njit(cache=True)
+def _scan_hull0_spans_numba(roots0, nplane, nchild, lcont, pn, pd, x0, y0, col_ij, zlo, zhi):
+    """Scan hull-0 open vertical intervals (EMPTY/WATER) on requested 16u grid columns col_ij (M x 2).
+    Uses a 5-point axial sub-cell stencil (center + +/-6.5u, guaranteeing walls >6.5u / >=8u thick
+    at any offset and >3u / >=4u grid-line-straddling partitions; thinner walls strictly between
+    samples may be missed), and flags intervals resting directly on lava (-5) or slime (-4) so
+    hazard surfaces are not treated as walkable sills."""
+    M = col_ij.shape[0]
+    K = int((zhi - zlo) / 4.0) + 2
+    out_i = []
+    out_j = []
+    out_a = []
+    out_b = []
+    out_haz = []
+    for idx in range(M):
+        i = col_ij[idx, 0]
+        j = col_ij[idx, 1]
+        x = x0 + i * 16.0 + 8.0
+        y = y0 + j * 16.0 + 8.0
+        prev = True
+        in_open = False
+        cur_a = 0.0
+        for k in range(K):
+            z = zlo + k * 4.0
+            s = _hull0_blocked_cell(roots0, nplane, nchild, lcont, pn, pd, x, y, z)
+            if prev and not s:
+                a, b = z - 4.0, z
+                for _ in range(7):
+                    m = 0.5 * (a + b)
+                    if _hull0_blocked_cell(roots0, nplane, nchild, lcont, pn, pd, x, y, m):
+                        a = m
+                    else:
+                        b = m
+                cur_a = b
+                in_open = True
+            elif not prev and s and in_open:
+                a, b = z - 4.0, z
+                for _ in range(7):
+                    m = 0.5 * (a + b)
+                    if _hull0_blocked_cell(roots0, nplane, nchild, lcont, pn, pd, x, y, m):
+                        b = m
+                    else:
+                        a = m
+                if a - cur_a >= 8.0:
+                    is_haz = _hull0_cell_is_hazard(roots0[0], nplane, nchild, lcont, pn, pd, x, y, cur_a - 1.0)
+                    out_i.append(i)
+                    out_j.append(j)
+                    out_a.append(cur_a)
+                    out_b.append(a)
+                    out_haz.append(1 if is_haz else 0)
+                in_open = False
+            prev = s
+    return out_i, out_j, out_a, out_b, out_haz
+
+
+def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
+                            game=None, min_height=DECEPTIVE_VOPEN_MIN, min_span=DECEPTIVE_VOPEN_MIN_SPAN):
+    """Detect wide (>= min_span) sub-hull vertical openings in [min_height, standing_height]
+    where hull-0 visual geometry looks passable between reachable floor/water zones but hull 1 blocks.
+
+    Hull-0 sampling uses a 5-point axial sub-cell stencil (1.5 / 8.0 / 14.5u per 16u cell),
+    guaranteeing >=8u (>6.5u) walls at any offset and >3u (>=4u) grid-line-straddling partitions;
+    thinner walls/grates sitting strictly between sample points (e.g. <=6u inside a cell or <=2u
+    centered on a grid line) may be missed. Skipped for games with crouching (e.g. Quake 2's 28u
+    ducked box).
+    """
+    if B.is_q2:
+        return []
+    g = games.QW if game is None else game
+    if g.ducked_box is not None:
+        return []
+    reach_ids = np.nonzero(R)[0]
+    if not len(reach_ids):
+        return []
+
+    head_h = float(g.standing_height)
+    hull_z = float(-g.standing_box.mins[2])
+    jump_h = float(g.jump_height)
+
+    reach_by_col = defaultdict(list)
+    water_top_by_node = {}
+    for n in reach_ids:
+        i, j, f = nodes[n]
+        f = float(f)
+        reach_by_col[(i, j)].append((int(n), f))
+        cx, cy = x0 + i * C + 8.0, y0 + j * C + 8.0
+        if LC(cx, cy, f + 8.0) == -3 or LC(cx, cy, f + 32.0) == -3:
+            zt = f + 8.0 if LC(cx, cy, f + 8.0) == -3 else f + 32.0
+            while zt < f + 512.0 and LC(cx, cy, zt) == -3 and not S1(cx, cy, zt + hull_z):
+                zt += 16.0
+            water_top_by_node[int(n)] = zt
+
+    # Dilate reachable columns by 8 cells so hull-0 covers adjacent overhangs, jambs, and lintels
+    mask = np.zeros((nx, ny), dtype=np.bool_)
+    for i, j in reach_by_col:
+        if 0 <= i < nx and 0 <= j < ny:
+            mask[i, j] = True
+    dil = mask.copy()
+    for _ in range(8):
+        nb = dil.copy()
+        nb[1:, :] |= dil[:-1, :]
+        nb[:-1, :] |= dil[1:, :]
+        nb[:, 1:] |= dil[:, :-1]
+        nb[:, :-1] |= dil[:, 1:]
+        dil = nb
+    ci_arr, cj_arr = np.nonzero(dil)
+    if not len(ci_arr):
+        return []
+    col_ij = np.column_stack((ci_arr, cj_arr)).astype(np.int64)
+    m0 = B.models[0]
+    zlo = float(m0['mn'][2]) - 8.0
+    zhi = float(m0['mx'][2]) + 16.0
+    oi, oj, oa, ob, ohaz = _scan_hull0_spans_numba(
+        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+        float(x0), float(y0), col_ij, zlo, zhi,
+    )
+    H0 = defaultdict(list)
+    H0_haz = set()
+    for k in range(len(oi)):
+        key_c = (int(oi[k]), int(oj[k]))
+        s_idx = len(H0[key_c])
+        H0[key_c].append((float(oa[k]), float(ob[k])))
+        if ohaz[k]:
+            H0_haz.add((key_c[0], key_c[1], s_idx))
+
+    def _find_reach_in_col(ci, cj, cur_a, cur_b, open_hi=None):
+        for n_id, f in reach_by_col.get((ci, cj), ()):
+            if cur_a - 4.0 <= f <= cur_b - 8.0:
+                if open_hi is not None and f > open_hi - min_height + 0.5:
+                    continue
+                return (n_id, ci, cj, f, cur_a, cur_b, water_top_by_node.get(n_id))
+        return None
+
+    def find_side_reach(i, j, a, b, di, dj, max_back=2, open_hi=None):
+        """Walk up to max_back cells along (di, dj) through open hull-0 space to find a reachable
+        hull-1 floor/water node serving (i, j) (checking +/-1 lateral neighbor at jamb walls)."""
+        cur_a, cur_b = a, b
+        lat_dirs = ((-dj, di), (dj, -di))
+        for step_k in range(0, max_back + 1):
+            ci, cj = i + step_k * di, j + step_k * dj
+            if step_k > 0:
+                spans = H0.get((ci, cj))
+                if not spans:
+                    break
+                ov = [(sa, sb) for sa, sb in spans if min(sb, cur_b) - max(sa, cur_a) >= min_height - 0.15]
+                if not ov:
+                    break
+                cur_a, cur_b = max(ov, key=lambda s: min(s[1], cur_b) - max(s[0], cur_a))
+            hit = _find_reach_in_col(ci, cj, cur_a, cur_b, open_hi=open_hi)
+            if hit is not None:
+                return hit
+            # At jamb-adjacent cells (8u from a side wall), hull-1 nodes sit 1 cell laterally inward
+            for ldi, ldj in lat_dirs:
+                li, lj = ci + ldi, cj + ldj
+                lspans = H0.get((li, lj))
+                if not lspans:
+                    continue
+                lov = [(sa, sb) for sa, sb in lspans if min(sb, cur_b) - max(sa, cur_a) >= min_height - 0.15]
+                if not lov:
+                    continue
+                la, lb = max(lov, key=lambda s: min(s[1], cur_b) - max(s[0], cur_a))
+                hit = _find_reach_in_col(li, lj, la, lb, open_hi=open_hi)
+                if hit is not None:
+                    return hit
+        return None
+
+    def hull1_blocks(iA, jA, iB, jB, z_lo):
+        ax, ay = x0 + iA * C + 8.0, y0 + jA * C + 8.0
+        bx, by = x0 + iB * C + 8.0, y0 + jB * C + 8.0
+        dist = math.hypot(bx - ax, by - ay)
+        steps = max(2, int(math.ceil(dist / 8.0)))
+        z_test = z_lo + hull_z + 0.5
+        for s in range(0, steps + 1):
+            t = s / steps
+            if S1(ax + (bx - ax) * t, ay + (by - ay) * t, z_test):
+                return True
+        return False
+
+    def short_hull1_connected(nA, nB, max_hops=3):
+        if nA == nB:
+            return True
+        seen = {nA}
+        frontier = [nA]
+        for _ in range(max_hops):
+            nxt = []
+            for u in frontier:
+                for v, _cost, kind in adj[u]:
+                    if kind in ('tele', 'pad', 'plat'):
+                        continue
+                    if v == nB:
+                        return True
+                    if v not in seen:
+                        seen.add(v)
+                        nxt.append(v)
+            frontier = nxt
+            if not frontier:
+                break
+        return False
+
+    def _side_can_reach_sill(f, wt, lo):
+        return (lo <= f + jump_h + 0.5) or (wt is not None and lo <= wt + 32.5)
+
+    # 1. Step-lip-to-ceiling-overhang pinches (direct boundary step_d=1 and 16u-inset step_d=2)
+    overhang_edges = defaultdict(dict)
+    for (i, j), spansA in H0.items():
+        for sA_idx, (aA, bA) in enumerate(spansA):
+            if bA - aA <= head_h + 0.5 or (i, j, sA_idx) in H0_haz:
+                continue
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                i1, j1 = i + di, j + dj
+                spans1 = H0.get((i1, j1))
+                if not spans1:
+                    continue
+                pinched_direct = False
+                open_mid = False
+                for sB_idx, (aB, bB) in enumerate(spans1):
+                    if bB - aB <= head_h + 0.5 or (i1, j1, sB_idx) in H0_haz:
+                        continue
+                    if aA <= aB + 0.5:
+                        continue  # visit each higher-floor -> lower-ceiling pair once from the higher side
+                    lo = aA
+                    hi = min(bA, bB)
+                    h = hi - lo
+                    if min_height - 0.15 <= h <= head_h + 0.15:
+                        pinched_direct = True
+                        sA = find_side_reach(i, j, aA, bA, -di, -dj, max_back=2, open_hi=hi)
+                        if not sA:
+                            continue
+                        sB = find_side_reach(i1, j1, aB, bB, di, dj, max_back=2, open_hi=hi)
+                        if not sB:
+                            continue
+                        nA, iA, jA, fA, _, _, wtA = sA
+                        nB, iB, jB, fB, _, _, wtB = sB
+                        if not (_side_can_reach_sill(fA, wtA, lo) or _side_can_reach_sill(fB, wtB, lo)):
+                            continue
+                        if not hull1_blocks(iA, jA, iB, jB, lo):
+                            continue
+                        if short_hull1_connected(nA, nB) or short_hull1_connected(nB, nA):
+                            continue
+                        axis = 'x' if di else 'y'
+                        plane = (x0 + (i + (1 if di > 0 else 0)) * C) if di else (y0 + (j + (1 if dj > 0 else 0)) * C)
+                        sidx = j if di else i
+                        key = (axis, plane, round(lo / 2.0) * 2.0, round(hi / 2.0) * 2.0)
+                        prev_lh = overhang_edges[key].get(sidx)
+                        if prev_lh is None or (hi - lo) < (prev_lh[1] - prev_lh[0]):
+                            overhang_edges[key][sidx] = (lo, hi)
+                    elif hi > aA + head_h + 0.5:
+                        open_mid = True
+                # 16u-inset overhang within the 32u player hull
+                if not pinched_direct and open_mid:
+                    i2, j2 = i + 2 * di, j + 2 * dj
+                    for s2_idx, (a2, b2) in enumerate(H0.get((i2, j2), ())):
+                        if b2 - a2 <= head_h + 0.5 or a2 > aA + 0.5 or (i2, j2, s2_idx) in H0_haz:
+                            continue
+                        lo = aA
+                        hi = min(bA, b2)
+                        h = hi - lo
+                        if not (min_height - 0.15 <= h <= head_h + 0.15):
+                            continue
+                        sA = find_side_reach(i, j, aA, bA, -di, -dj, max_back=2, open_hi=hi)
+                        if not sA:
+                            continue
+                        sB = find_side_reach(i2, j2, a2, b2, di, dj, max_back=2, open_hi=hi)
+                        if not sB:
+                            continue
+                        nA, iA, jA, fA, _, _, wtA = sA
+                        nB, iB, jB, fB, _, _, wtB = sB
+                        if not (_side_can_reach_sill(fA, wtA, lo) or _side_can_reach_sill(fB, wtB, lo)):
+                            continue
+                        if not hull1_blocks(iA, jA, iB, jB, lo):
+                            continue
+                        if short_hull1_connected(nA, nB) or short_hull1_connected(nB, nA):
+                            continue
+                        axis = 'x' if di else 'y'
+                        plane = (x0 + (i1 + (1 if di > 0 else 0)) * C) if di else (y0 + (j1 + (1 if dj > 0 else 0)) * C)
+                        sidx = j if di else i
+                        key = (axis, plane, round(lo / 2.0) * 2.0, round(hi / 2.0) * 2.0)
+                        prev_lh = overhang_edges[key].get(sidx)
+                        if prev_lh is None or (hi - lo) < (prev_lh[1] - prev_lh[0]):
+                            overhang_edges[key][sidx] = (lo, hi)
+
+    findings = []
+    for (axis, plane, _blo, _bhi), by_s in sorted(overhang_edges.items()):
+        sidxs = sorted(by_s)
+        r0 = rp = sidxs[0]
+        runs = []
+        for idx in sidxs[1:]:
+            if idx == rp + 1:
+                rp = idx
+            else:
+                runs.append((r0, rp))
+                r0 = rp = idx
+        runs.append((r0, rp))
+        orig = y0 if axis == 'x' else x0
+        for r0, r1 in runs:
+            span_w = (r1 - r0 + 1) * C
+            if span_w < min_span:
+                continue
+            los = [by_s[s][0] for s in range(r0, r1 + 1)]
+            his = [by_s[s][1] for s in range(r0, r1 + 1)]
+            z_lo, z_hi = max(los), min(his)
+            clear_h = z_hi - z_lo
+            if clear_h < min_height - 0.15 or clear_h > head_h + 0.15:
+                continue
+            s0, s1 = orig + r0 * C, orig + (r1 + 1) * C
+            findings.append(dict(
+                kind='overhang',
+                axis=axis,
+                x0=plane if axis == 'x' else s0,
+                x1=plane if axis == 'x' else s1,
+                y0=s0 if axis == 'x' else plane,
+                y1=s1 if axis == 'x' else plane,
+                z0=round(z_lo, 1),
+                z1=round(z_hi, 1),
+                clearance=round(clear_h, 1),
+                span=round(span_w),
+            ))
+
+    # 2. Direct sub-hull lintel / soffit / sloped-ceiling passages (38 <= b - a <= 56)
+    sub_nodes = {}
+    sub_by_col = defaultdict(list)
+    for (i, j), spans in H0.items():
+        for s_k, (a, b) in enumerate(spans):
+            if (i, j, s_k) in H0_haz:
+                continue
+            if min_height - 0.15 <= b - a <= head_h + 0.15:
+                sub_nodes[(i, j, s_k)] = (a, b)
+                sub_by_col[(i, j)].append((s_k, a, b))
+
+    # Require a real ramp/stair taper slope (~1:4 = 4u per 16u cell, with quantization
+    # slack: 3.75u/cell = 1:4.27) so nearly-flat tilted soffits (e.g. 1:8, 1:16, 1:48)
+    # stay flagged. Shared by 1D _trim_taper_ends() and 2D _find_2d_taper_cells().
+    min_taper_rate = 3.75
+
+    def _trim_taper_ends(axis, r0, r1, good_rows):
+        """Trim any monotonic rising taper / stair-underside tail from either end of a lintel run
+        that opens smoothly into a >=32u-wide hull-1-passable (>head_h) passage, while preserving
+        any remaining flat >=min_span section (e.g. a wide flat soffit ending in a gentle slope)."""
+        clears = {s: good_rows[s][3] - good_rows[s][2] for s in range(r0, r1 + 1)}
+        if max(clears.values()) - min(clears.values()) < 3.0:
+            return r0, r1
+
+        def _row_clear(s_idx, c0_e, c1_e, ref_lo, ref_hi):
+            lo_r = -1e18
+            hi_r = 1e18
+            for c in range(c0_e, c1_e + 1):
+                key_c = (c, s_idx) if axis == 'x' else (s_idx, c)
+                spans = H0.get(key_c)
+                if not spans:
+                    return None
+                ov = [(sa, sb) for sa, sb in spans
+                      if min(sb, ref_hi) - max(sa, ref_lo) >= 24.0 and abs(sa - ref_lo) <= 18.0]
+                if not ov:
+                    return None
+                sa, sb = max(ov, key=lambda sp: min(sp[1], ref_hi) - max(sp[0], ref_lo))
+                if sa > lo_r:
+                    lo_r = sa
+                if sb < hi_r:
+                    hi_r = sb
+            return lo_r, hi_r, hi_r - lo_r
+
+        def _opens_smoothly(end_s, step):
+            c0_e, c1_e, prev_lo, prev_hi = good_rows[end_s]
+            prev_clear = prev_hi - prev_lo
+            for k in range(1, 5):
+                s_cur = end_s + k * step
+                rc = _row_clear(s_cur, c0_e, c1_e, prev_lo, prev_hi)
+                if rc is None:
+                    return False
+                cur_lo, cur_hi, cur_clear = rc
+                delta = cur_clear - prev_clear
+                if not (0.25 <= delta <= 24.0):
+                    return False
+                if cur_clear > head_h + 0.15:
+                    # Confirm at least 2 cells (32u player width) remain passable past the taper
+                    rc2 = _row_clear(s_cur + step, c0_e, c1_e, cur_lo, cur_hi)
+                    return rc2 is not None and rc2[2] > head_h + 0.15
+                prev_lo, prev_hi, prev_clear = cur_lo, cur_hi, cur_clear
+            return False
+
+        # A flat plateau >= min_span wide is a deceptive flat soffit, never a stair tread
+        max_tread_cells = max(1, int(min_span // C) - 1)
+        min_step_rate = 2.5
+
+        def _trim_from(end_s, other_s, step):
+            if not _opens_smoothly(end_s, step):
+                return 0
+            in_step = -step
+            cur = end_s
+            trimmed = 0
+            best_trimmed = 0
+            step_cells = 0
+            step_rise = 0.0
+            while True:
+                c_cur = clears[cur]
+                q = cur
+                plat_len = 1
+                while q != other_s and abs(clears[q + in_step] - c_cur) < 0.25:
+                    q += in_step
+                    plat_len += 1
+                if plat_len > max_tread_cells:
+                    break
+                if q == other_s:
+                    if step_cells > 0 and step_rise >= 3.0 and step_rise >= min_taper_rate * step_cells:
+                        best_trimmed = trimmed + plat_len
+                    break
+                nxt = q + in_step
+                drop = c_cur - clears[nxt]
+                if not (0.25 <= drop <= 24.0):
+                    break
+                # If nxt begins a wide flat soffit (> max_tread_cells), cur..q is the final
+                # hinge cell/tread meeting that flat soffit; include it without letting its
+                # small sub-cell hinge offset dilute an already-validated taper rate.
+                nq = nxt
+                nplat = 1
+                c_nxt = clears[nxt]
+                while nq != other_s and abs(clears[nq + in_step] - c_nxt) < 0.25:
+                    nq += in_step
+                    nplat += 1
+                if nplat > max_tread_cells:
+                    if step_cells > 0 and step_rise >= 3.0 and step_rise >= min_taper_rate * step_cells:
+                        best_trimmed = trimmed + plat_len
+                    elif drop >= max(3.0, min_taper_rate * plat_len):
+                        best_trimmed = trimmed + plat_len
+                    break
+                if drop < min_step_rate * plat_len:
+                    break
+                trimmed += plat_len
+                step_cells += plat_len
+                step_rise += drop
+                if step_rise >= 3.0 and step_rise >= min_taper_rate * step_cells:
+                    best_trimmed = trimmed
+                cur = nxt
+            return best_trimmed
+
+        trim_hi = _trim_from(r1, r0, 1)
+        trim_lo = _trim_from(r0, r1, -1)
+        return r0 + trim_lo, r1 - trim_hi
+
+    def _find_2d_taper_cells(cmap):
+        """Return the set of cells belonging to a smooth 2D under-ramp taper (|grad h| >=
+        min_taper_rate = 3.75u/cell, i.e. >= ~1:4 slope at any rotation angle) that rises
+        smoothly along +grad into a >=32u-wide passable (>head_h) region without side-stepping
+        solid jamb walls or terminating on a sharp downhill open-air lip (keeping flat slabs,
+        walled ramps, shallow 1:8/1:16/1:48 soffits, crossing-sloped doorways, and flat+taper
+        plateaus flagged)."""
+        if len(cmap) < 3:
+            return set()
+
+        # Calibration constants for 2D ramp-plane fitting and fringe/hinge recovery:
+        # - SIDE_NUDGE: <0.5 cell lateral shift so k=0 stays on (i0, j0) while biasing fractional
+        #   ray steps inward away from an open-air diagonal ramp side edge (never across solid).
+        # - PLANE_RES_FLOOR / PLANE_RES_RATIO: max 3x3 planar-fit residual max(2.0, 0.45 * gmag);
+        #   absorbs BSP/grid quantization on rotated 1:2-1:4 ramps while rejecting vertical ceiling
+        #   steps (e.g. 48u->64u) and stepped staircase zigzags (left to _trim_taper_ends).
+        # - FRINGE_LAT_PROJ: |proj| <= 0.85 (~58 deg off-perpendicular) selects lateral edge
+        #   neighbors across off-axis angles while excluding purely uphill/downhill steps (~1.0).
+        # - FRINGE_HI_FLOOR / FRINGE_HI_RATIO: allows clipped diagonal edge cells to read up to
+        #   max(4.0, 0.55 * gmag) above the neighbor plane h_exp (and 1.5u below for quantization).
+        # - HINGE_DOWN_PROJ: proj < -0.5 (within 60 deg of -u) selects the bottom hinge cell
+        #   directly downhill from a validated taper cell without absorbing flat plateau cells.
+        SIDE_NUDGE = 0.4
+        PLANE_RES_FLOOR = 2.0
+        PLANE_RES_RATIO = 0.45
+        FRINGE_LAT_PROJ = 0.85
+        FRINGE_HI_FLOOR = 4.0
+        FRINGE_HI_RATIO = 0.55
+        HINGE_DOWN_PROJ = -0.5
+
+        def _match_span(ci, cj, ref_a, ref_b, floor_tol=18.0):
+            spans = H0.get((ci, cj))
+            if not spans:
+                return None
+            ref_h = ref_b - ref_a
+            best = None
+            best_key = None
+            for s_idx, (sa, sb) in enumerate(spans):
+                if (ci, cj, s_idx) in H0_haz:
+                    continue
+                if abs(sa - ref_a) > floor_tol:
+                    continue
+                ov = min(sb, ref_b) - max(sa, ref_a)
+                min_ov = min(24.0, max(8.0, 0.5 * min(sb - sa, ref_h)))
+                if ov < min_ov:
+                    continue
+                key = (ov, -abs(sb - ref_b))
+                if best_key is None or key > best_key:
+                    best_key = key
+                    best = (sa, sb)
+            return best
+
+        def _fit_grad(i0, j0, a0, b0):
+            pts = {(i0, j0): (a0, b0)}
+            q = [(i0, j0)]
+            while q:
+                ci, cj = q.pop(0)
+                pa, pb = pts[(ci, cj)]
+                ph = pb - pa
+                for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    ni, nj = ci + di, cj + dj
+                    if (ni, nj) in pts or abs(ni - i0) > 1 or abs(nj - j0) > 1:
+                        continue
+                    sp = _match_span(ni, nj, pa, pb)
+                    if sp is None:
+                        continue
+                    nh = sp[1] - sp[0]
+                    if abs(nh - ph) > 24.0:
+                        continue
+                    pts[(ni, nj)] = sp
+                    q.append((ni, nj))
+            if len(pts) < 3:
+                return None
+            xs = [p[0] - i0 for p in pts]
+            ys = [p[1] - j0 for p in pts]
+            hs = [sp[1] - sp[0] for sp in pts.values()]
+            n = float(len(pts))
+            mx = sum(xs) / n
+            my = sum(ys) / n
+            mh = sum(hs) / n
+            sxx = sum((x - mx) ** 2 for x in xs)
+            syy = sum((y - my) ** 2 for y in ys)
+            sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+            sxh = sum((x - mx) * (h - mh) for x, h in zip(xs, hs))
+            syh = sum((y - my) * (h - mh) for y, h in zip(ys, hs))
+            det = sxx * syy - sxy * sxy
+            if det > 1e-6:
+                gx = (syy * sxh - sxy * syh) / det
+                gy = (sxx * syh - sxy * sxh) / det
+            else:
+                if sxx + syy < 1e-6:
+                    return None
+                if sxx >= syy:
+                    gx = sxh / sxx
+                    gy = 0.0
+                else:
+                    gx = 0.0
+                    gy = syh / syy
+            c_fit = mh - gx * mx - gy * my
+            max_res = max(abs(h - (c_fit + gx * x + gy * y)) for x, y, h in zip(xs, ys, hs))
+            return gx, gy, max_res
+
+        def _ray_origin(i0, j0, a0, b0, ux, uy):
+            # If (i0, j0) is a side-fringe cell with open air on one lateral side and smooth ramp
+            # on the other, nudge origin 0.4 cells inward toward the smooth interior (never across solid).
+            vx, vy = -uy, ux
+            h0 = b0 - a0
+
+            def _side_state(sgn):
+                ni, nj = int(round(i0 + sgn * vx)), int(round(j0 + sgn * vy))
+                sp = _match_span(ni, nj, a0, b0)
+                if sp is None:
+                    return 'solid'
+                dh = (sp[1] - sp[0]) - h0
+                if dh > 24.0:
+                    return 'open'
+                if abs(dh) <= 24.0:
+                    return 'smooth'
+                return 'other'
+
+            s_pos = _side_state(1.0)
+            s_neg = _side_state(-1.0)
+            if s_pos == 'smooth' and s_neg == 'open':
+                return i0 + SIDE_NUDGE * vx, j0 + SIDE_NUDGE * vy
+            if s_neg == 'smooth' and s_pos == 'open':
+                return i0 - SIDE_NUDGE * vx, j0 - SIDE_NUDGE * vy
+            return float(i0), float(j0)
+
+        def _recover_quad_cell(px, py, skip_i, skip_j, cur_a, cur_b, floor_tol, accept_h):
+            """When a ray step grazes a diagonal ramp side edge into open air, pick the nearest
+            cell in the 2x2 quad around (px, py) whose matched span satisfies accept_h."""
+            fi, fj = math.floor(px), math.floor(py)
+            best = None
+            best_d = None
+            for ci in (fi, fi + 1):
+                for cj in (fj, fj + 1):
+                    if ci == skip_i and cj == skip_j:
+                        continue
+                    sp2 = _match_span(ci, cj, cur_a, cur_b, floor_tol=floor_tol)
+                    if sp2 is None:
+                        continue
+                    h2 = sp2[1] - sp2[0]
+                    if accept_h(h2):
+                        dist2 = (ci - px) ** 2 + (cj - py) ** 2
+                        if best_d is None or dist2 < best_d:
+                            best_d = dist2
+                            best = (sp2[0], sp2[1], h2)
+            return best
+
+        def _check_uphill(ox, oy, a0, b0, ux, uy):
+            ds = 1.0 / max(abs(ux), abs(uy))
+            step_x, step_y = ux * ds, uy * ds
+            max_delta = 24.0 * ds
+            floor_tol = 18.0 * ds
+            cur_a, cur_b = a0, b0
+            cur_h = b0 - a0
+            for k in range(1, 10):
+                px, py = ox + k * step_x, oy + k * step_y
+                ri, rj = int(round(px)), int(round(py))
+                sp = _match_span(ri, rj, cur_a, cur_b, floor_tol=floor_tol)
+                if sp is None:
+                    return False  # solid wall/jamb directly ahead
+                h_r = sp[1] - sp[0]
+                delta = h_r - cur_h
+                chosen = None
+                if 0.25 <= delta <= max_delta:
+                    chosen = (sp[0], sp[1], h_r)
+                elif delta > max_delta:
+                    chosen = _recover_quad_cell(
+                        px, py, ri, rj, cur_a, cur_b, floor_tol,
+                        lambda h2: 0.25 <= h2 - cur_h <= max_delta,
+                    )
+                if chosen is None:
+                    return False
+                cur_a, cur_b, cur_h = chosen
+                if cur_h > head_h + 0.15:
+                    # Confirm >= 32u (>= 2 cells along u) and >= 32u lateral width remain passable
+                    px2, py2 = ox + (k + 1) * step_x, oy + (k + 1) * step_y
+                    r2i, r2j = int(round(px2)), int(round(py2))
+                    sp2 = _match_span(r2i, r2j, cur_a, cur_b, floor_tol=floor_tol)
+                    if sp2 is None or (sp2[1] - sp2[0]) <= head_h + 0.15:
+                        return False
+                    vx, vy = -uy, ux
+                    lat_k = [
+                        _match_span(
+                            int(round(px + sgn * vx)),
+                            int(round(py + sgn * vy)),
+                            cur_a, cur_b, floor_tol=floor_tol,
+                        )
+                        for sgn in (1.0, -1.0)
+                    ]
+                    if all(spl is None for spl in lat_k):
+                        return False
+                    if any(spl is not None and (spl[1] - spl[0]) > head_h + 0.15 for spl in lat_k):
+                        return True
+                    for sgn in (1.0, -1.0):
+                        li, lj = int(round(px2 + sgn * vx)), int(round(py2 + sgn * vy))
+                        spl = _match_span(li, lj, sp2[0], sp2[1], floor_tol=floor_tol)
+                        if spl is not None and (spl[1] - spl[0]) > head_h + 0.15:
+                            return True
+                    return False
+            return False
+
+        def _check_downhill(ox, oy, a0, b0, ux, uy):
+            ds = 1.0 / max(abs(ux), abs(uy))
+            step_x, step_y = ux * ds, uy * ds
+            max_delta = 24.0 * ds
+            floor_tol = 18.0 * ds
+            cur_a, cur_b = a0, b0
+            cur_h = b0 - a0
+            for k in range(1, 10):
+                px, py = ox - k * step_x, oy - k * step_y
+                ri, rj = int(round(px)), int(round(py))
+                sp = _match_span(ri, rj, cur_a, cur_b, floor_tol=floor_tol)
+                if sp is None:
+                    return True  # meets solid wall/jamb/floor
+                h_r = sp[1] - sp[0]
+                if h_r < min_height - 0.15:
+                    return True  # continues smoothly below min_height under the ramp
+                if h_r > head_h + 0.15 or (h_r - cur_h) > max_delta:
+                    recovered = _recover_quad_cell(
+                        px, py, ri, rj, cur_a, cur_b, floor_tol,
+                        lambda h2: h2 <= cur_h + 0.25 and (cur_h - h2) <= max_delta,
+                    )
+                    if recovered is None:
+                        return False  # sharp open-air cliff on downhill side (e.g. sloped doorway)
+                    cur_a, cur_b, cur_h = recovered
+                    if cur_h < min_height - 0.15:
+                        return True
+                    continue
+                if cur_h - h_r < 0.25 or (cur_h - h_r) > max_delta:
+                    return True  # transitions into a flat plateau (flat+taper hybrid)
+                cur_a, cur_b, cur_h = sp[0], sp[1], h_r
+            return False
+
+        taper_grads = {}
+        for (i0, j0), (a0, b0) in cmap.items():
+            fit = _fit_grad(i0, j0, a0, b0)
+            if fit is None:
+                continue
+            gx, gy, max_res = fit
+            gmag = math.hypot(gx, gy)
+            if gmag < min_taper_rate or max_res > max(PLANE_RES_FLOOR, PLANE_RES_RATIO * gmag):
+                continue
+            ux, uy = gx / gmag, gy / gmag
+            ox, oy = _ray_origin(i0, j0, a0, b0, ux, uy)
+            if _check_uphill(ox, oy, a0, b0, ux, uy) and _check_downhill(ox, oy, a0, b0, ux, uy):
+                taper_grads[(i0, j0)] = (gx, gy, gmag)
+
+        if not taper_grads:
+            return set()
+
+        taper_cells = set(taper_grads)
+        # Single-cell side-fringe and slope-hinge recovery anchored strictly to validated taper cells
+        for (i0, j0), (a0, b0) in cmap.items():
+            if (i0, j0) in taper_cells:
+                continue
+            h0 = b0 - a0
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                nb = (i0 - di, j0 - dj)
+                ginfo = taper_grads.get(nb)
+                if ginfo is None:
+                    continue
+                gx, gy, gmag = ginfo
+                ux, uy = gx / gmag, gy / gmag
+                proj = di * ux + dj * uy
+                nb_a, nb_b = cmap[nb]
+                nb_h = nb_b - nb_a
+                # 1. Open-air side-fringe cell laterally adjacent to a validated taper cell whose
+                #    5-point stencil clips the diagonal ramp side edge
+                if abs(proj) <= FRINGE_LAT_PROJ:
+                    far_sp = _match_span(i0 + di, j0 + dj, a0, b0)
+                    if (
+                        far_sp is not None
+                        and (far_sp[1] - far_sp[0]) > head_h + 0.15
+                        and (far_sp[1] - far_sp[0]) - h0 > 24.0
+                    ):
+                        h_exp = nb_h + gx * di + gy * dj
+                        if h_exp - 1.5 <= h0 <= h_exp + max(FRINGE_HI_FLOOR, FRINGE_HI_RATIO * gmag):
+                            taper_cells.add((i0, j0))
+                            break
+                # 2. Slope-hinge cell directly downhill from a validated taper cell, rising into it
+                #    at the taper slope while sitting strictly above a flat plateau behind it
+                if proj < HINGE_DOWN_PROJ:
+                    step_rise = nb_h - h0
+                    if min_taper_rate * (-proj) - 0.5 <= step_rise <= 24.0:
+                        back_sp = _match_span(i0 + di, j0 + dj, a0, b0)
+                        if back_sp is not None and (back_sp[1] - back_sp[0]) < h0 - 0.1:
+                            taper_cells.add((i0, j0))
+                            break
+
+        return taper_cells
+
+    rem = set(sub_nodes.keys())
+    lintel_findings = []
+    while rem:
+        seed = min(rem)
+        comp = {}
+        st = [seed]
+        rem.remove(seed)
+        while st:
+            ci, cj, ck = st.pop()
+            a1, b1 = sub_nodes[(ci, cj, ck)]
+            comp[(ci, cj, ck)] = (a1, b1)
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                for nk, a2, b2 in sub_by_col.get((ci + di, cj + dj), ()):
+                    nb = (ci + di, cj + dj, nk)
+                    if nb not in rem:
+                        continue
+                    if min(b1, b2) - max(a1, a2) >= 24.0 and abs(a1 - a2) <= 18.0:
+                        rem.remove(nb)
+                        st.append(nb)
+        # Collapse per-cell to tightest span in this component
+        cmap = {}
+        for (ci, cj, _ck), (a, b) in comp.items():
+            prev = cmap.get((ci, cj))
+            if prev is None or (b - a) < (prev[1] - prev[0]):
+                cmap[(ci, cj)] = (a, b)
+
+        # Keep 2D taper cells in row runs so find_side_reach still reaches past flanking
+        # tapers around flat soffits (e.g. double-tapered J-hybrids and 4-sided bevelled
+        # slabs), while excluding taper cells from row clearance/extent and dropping
+        # taper-only rows.
+        taper_cells = _find_2d_taper_cells(cmap)
+        if len(taper_cells) == len(cmap):
+            continue
+
+        comp_hits = []
+        for axis in ('x', 'y'):
+            by_span = defaultdict(list)
+            for ci, cj in cmap:
+                by_span[cj if axis == 'x' else ci].append(ci if axis == 'x' else cj)
+            good_rows = {}
+            for sidx, coords in by_span.items():
+                coords.sort()
+                c0 = cp = coords[0]
+                cruns = []
+                for c in coords[1:]:
+                    if c == cp + 1:
+                        cp = c
+                    else:
+                        cruns.append((c0, cp))
+                        c0 = cp = c
+                cruns.append((c0, cp))
+                for c0, c1 in cruns:
+                    if axis == 'x':
+                        keep = [c for c in range(c0, c1 + 1) if (c, sidx) not in taper_cells]
+                        if not keep:
+                            continue
+                        run_spans = [cmap[(c, sidx)] for c in keep]
+                        a0, b0 = cmap[(c0, sidx)]
+                        a1, b1 = cmap[(c1, sidx)]
+                        lo = max(s[0] for s in run_spans)
+                        hi = min(s[1] for s in run_spans)
+                        if not (min_height - 0.15 <= hi - lo <= head_h + 0.15):
+                            continue
+                        sL = find_side_reach(c0 - 1, sidx, a0, b0, -1, 0, max_back=2, open_hi=hi)
+                        sR = find_side_reach(c1 + 1, sidx, a1, b1, 1, 0, max_back=2, open_hi=hi)
+                    else:
+                        keep = [c for c in range(c0, c1 + 1) if (sidx, c) not in taper_cells]
+                        if not keep:
+                            continue
+                        run_spans = [cmap[(sidx, c)] for c in keep]
+                        a0, b0 = cmap[(sidx, c0)]
+                        a1, b1 = cmap[(sidx, c1)]
+                        lo = max(s[0] for s in run_spans)
+                        hi = min(s[1] for s in run_spans)
+                        if not (min_height - 0.15 <= hi - lo <= head_h + 0.15):
+                            continue
+                        sL = find_side_reach(sidx, c0 - 1, a0, b0, 0, -1, max_back=2, open_hi=hi)
+                        sR = find_side_reach(sidx, c1 + 1, a1, b1, 0, 1, max_back=2, open_hi=hi)
+                    if not sL or not sR:
+                        continue
+                    nL, iL, jL, fL, _, _, wtL = sL
+                    nR, iR, jR, fR, _, _, wtR = sR
+                    if not (_side_can_reach_sill(fL, wtL, lo) or _side_can_reach_sill(fR, wtR, lo)):
+                        continue
+                    if not hull1_blocks(iL, jL, iR, jR, lo):
+                        continue
+                    if short_hull1_connected(nL, nR) or short_hull1_connected(nR, nL):
+                        continue
+                    good_rows[sidx] = (keep[0], keep[-1], lo, hi)
+                    break
+            if not good_rows:
+                continue
+            sidxs = sorted(good_rows)
+            r0 = rp = sidxs[0]
+            runs = []
+            for idx in sidxs[1:]:
+                if idx == rp + 1:
+                    rp = idx
+                else:
+                    runs.append((r0, rp))
+                    r0 = rp = idx
+            runs.append((r0, rp))
+            for r0, r1 in runs:
+                span_w = (r1 - r0 + 1) * C
+                if span_w < min_span:
+                    continue
+                r0, r1 = _trim_taper_ends(axis, r0, r1, good_rows)
+                span_w = (r1 - r0 + 1) * C
+                if r0 > r1 or span_w < min_span:
+                    continue
+                c0s = [good_rows[s][0] for s in range(r0, r1 + 1)]
+                c1s = [good_rows[s][1] for s in range(r0, r1 + 1)]
+                los = [good_rows[s][2] for s in range(r0, r1 + 1)]
+                his = [good_rows[s][3] for s in range(r0, r1 + 1)]
+                z_lo, z_hi = max(los), min(his)
+                clear_h = min(his[k] - los[k] for k in range(len(los)))
+                if axis == 'x':
+                    bx0, bx1 = x0 + min(c0s) * C, x0 + (max(c1s) + 1) * C
+                    by0, by1 = y0 + r0 * C, y0 + (r1 + 1) * C
+                else:
+                    bx0, bx1 = x0 + r0 * C, x0 + (r1 + 1) * C
+                    by0, by1 = y0 + min(c0s) * C, y0 + (max(c1s) + 1) * C
+                comp_hits.append(dict(
+                    kind='lintel',
+                    axis=axis,
+                    x0=bx0, x1=bx1, y0=by0, y1=by1,
+                    z0=round(z_lo, 1), z1=round(z_hi, 1),
+                    clearance=round(clear_h, 1),
+                    span=round(span_w),
+                ))
+        comp_hits.sort(key=lambda h: (-h['span'], h['axis'], h['x0'], h['y0']))
+        kept = []
+        for h in comp_hits:
+            if any(
+                h['x0'] < o['x1'] and h['x1'] > o['x0']
+                and h['y0'] < o['y1'] and h['y1'] > o['y0']
+                for o in kept
+            ):
+                continue
+            kept.append(h)
+        lintel_findings.extend(kept)
+
+    findings.extend(lintel_findings)
+    findings.sort(key=lambda h: (h['clearance'], h['x0'], h['y0'], h['z0'], h['kind']))
+    return findings
+
+
+@njit(cache=True)
 def _overlooks_q2_numba(
     headnodes, model_origins, node_planes, node_children,
     leaf_firstbrush, leaf_numbrushes, leafbrushes,
@@ -2042,6 +2978,17 @@ def _add_water_swim_edges(adj, nodes, x0, y0, colof, nid, S1, LC, *,
                 if f + step_h < g <= z_top + 32.0 and not S1(x, y, g + hz + 1.0) and not S1(nx_, ny_, g + hz + 1.0):
                     if di and dj and (S1(nx_, y, g + hz + 1.0) or S1(x, ny_, g + hz + 1.0)):
                         continue
+                    # Climbing out of water onto a dry lip (at or above waterline) uses a
+                    # waterjump hop (v_z = 225 in NQ client.qc, 310 in QW pmove.c where
+                    # PM_FlyMove restores primal_velocity during waterjumptime, 350 in Q2
+                    # pmove.c). Require a conservative +8u safety margin (>= 64u headroom
+                    # for the 56u hull) to guard tight off-grid overhangs over dry lips.
+                    if not is_water(LC(x, y, g + 1.0)):
+                        wj_z = g + hz + WATERJUMP_HEADROOM_EXTRA - 0.5
+                        if S1(x, y, wj_z) or S1(nx_, ny_, wj_z):
+                            continue
+                        if di and dj and (S1(nx_, y, wj_z) or S1(x, ny_, wj_z)):
+                            continue
                     m = nid[(i + di, j + dj, k)]
                     cost = C * math.hypot(di, dj) + (g - f) * 1.2
                     adj[n].append((m, cost, 'swim'))
@@ -4199,6 +5146,108 @@ def _check_stairs(G, json_stairs):
     return blocked, checked
 
 
+def _check_ramps(G, json_ramps):
+    """Walk each recorded axial ramp in generator JSON `ramps` from foot to head landing and back
+    on walk-only edges of the player-hull floor graph.
+
+    Returns (blocked, checked_count). A ramp is flagged when its foot or head landing has no
+    walkable player-hull floor at the expected height, when no walk path connects them in either
+    direction, or when the shortest walk exceeds 2 * (ramp_length + 64).
+    """
+    if not json_ramps:
+        return [], 0
+    x0, y0, nx, ny = G['x0'], G['y0'], G['nx'], G['ny']
+    colof, nid, cxy = G['colof'], G['nid'], G['cxy']
+    B = G['bsp']
+    game = getattr(B, 'game', _GAME)
+    step_f = float(game.step_height)
+    walk_adj = [[(m, c) for m, c, k in G['adj'][u] if k == 'walk'] for u in range(G['N'])]
+
+    def _rect_nodes_in_z(rx0, ry0, rx1, ry1, z_lo, z_hi):
+        i0 = max(0, int(math.floor((rx0 - x0) / C)))
+        i1 = min(nx - 1, int(math.ceil((rx1 - x0) / C)))
+        j0 = max(0, int(math.floor((ry0 - y0) / C)))
+        j1 = min(ny - 1, int(math.ceil((ry1 - y0) / C)))
+        out = []
+        for gi in range(i0, i1 + 1):
+            for gj in range(j0, j1 + 1):
+                fl = colof.get((gi, gj))
+                if not fl:
+                    continue
+                cx, cy = cxy(gi, gj)
+                if rx0 <= cx <= rx1 and ry0 <= cy <= ry1:
+                    for k, f in enumerate(fl):
+                        if z_lo <= f <= z_hi:
+                            out.append(nid[(gi, gj, k)])
+        return out
+
+    blocked = []
+    checked = 0
+    for entry in json_ramps:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 5:
+            continue
+        r = entry[0]
+        if not isinstance(r, (list, tuple)) or len(r) != 4:
+            continue
+        axis = entry[1]
+        if axis not in ('x', 'y'):
+            continue
+        sg = float(entry[2])
+        if sg == 0.0:
+            continue
+        x0r, y0r, x1r, y1r = map(float, r)
+        z0, z1 = float(entry[3]), float(entry[4])
+        ramp_len = (x1r - x0r) if axis == 'x' else (y1r - y0r)
+        if ramp_len <= 0.0 or z1 <= z0:
+            continue
+        checked += 1
+        rev = sg < 0.0
+        max_dist = 2.0 * (ramp_len + 64.0)
+        top_in = min(ramp_len, 32.0)
+        if axis == 'x':
+            foot_rect = (x1r, y0r, x1r + 32.0, y1r) if rev else (x0r - 32.0, y0r, x0r, y1r)
+            head_rect = (x0r - 32.0, y0r, x0r + top_in, y1r) if rev else (x1r - top_in, y0r, x1r + 32.0, y1r)
+        else:
+            foot_rect = (x0r, y1r, x1r, y1r + 32.0) if rev else (x0r, y0r - 32.0, x1r, y0r)
+            head_rect = (x0r, y0r - 32.0, x1r, y0r + top_in) if rev else (x0r, y1r - top_in, x1r, y1r + 32.0)
+        foot_nodes = _rect_nodes_in_z(*foot_rect, z0 - 4.0, z0 + 4.0)
+        if not foot_nodes:
+            # Side-entered steep ramp with a 32-deep foot against a wall: hull centers inside
+            # foot_rect may overlap the ramp mouth slightly (z0 .. z0 + STEP).
+            foot_nodes = _rect_nodes_in_z(*foot_rect, z0 - 4.0, min(z1, z0 + step_f))
+        head_nodes = _rect_nodes_in_z(*head_rect, z1 - 4.0, z1 + 4.0)
+        up_dist = _stair_walk_dist(walk_adj, foot_nodes, head_nodes)
+        down_dist = _stair_walk_dist(walk_adj, head_nodes, foot_nodes)
+        reasons = []
+        if not foot_nodes:
+            reasons.append(f'no walkable floor at foot (z={z0:g})')
+        if not head_nodes:
+            reasons.append(f'no walkable floor at top (z={z1:g})')
+        if foot_nodes and head_nodes:
+            if up_dist is None:
+                reasons.append('no walk path foot -> top')
+            elif up_dist > max_dist:
+                reasons.append(f'foot -> top {up_dist:.0f}u detour (limit {max_dist:g}u)')
+            if down_dist is None:
+                reasons.append('no walk path top -> foot')
+            elif down_dist > max_dist:
+                reasons.append(f'top -> foot {down_dist:.0f}u detour (limit {max_dist:g}u)')
+        if reasons:
+            blocked.append(dict(
+                rect=(round(x0r, 1) + 0.0, round(y0r, 1) + 0.0, round(x1r, 1) + 0.0, round(y1r, 1) + 0.0),
+                axis=axis,
+                dir=(-1 if rev else 1),
+                z_from=round(z0, 1) + 0.0,
+                z_to=round(z1, 1) + 0.0,
+                length=round(ramp_len, 1) + 0.0,
+                max_dist=round(max_dist, 1) + 0.0,
+                up_dist=None if up_dist is None else round(up_dist, 1) + 0.0,
+                down_dist=None if down_dist is None else round(down_dist, 1) + 0.0,
+                reason='; '.join(reasons),
+            ))
+    return blocked, checked
+
+
 def _check_diag_ramps(G, json_diag_ramps):
     """Verify continuous head & foot floor support and walk-only continuity for each `diag_ramp`
     recorded in companion JSON `diag_ramps`.
@@ -4673,9 +5722,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         monsters_clipped, monsters_checked = _check_monsters_solid(B, roots, roots2, roots0)
     json_pushes = map_data.get('pushes') if (map_data and isinstance(map_data.get('pushes'), list)) else None
     json_stairs = map_data.get('stairs') if (map_data and isinstance(map_data.get('stairs'), list)) else None
+    json_ramps = map_data.get('ramps') if (map_data and isinstance(map_data.get('ramps'), list)) else None
     json_diag_ramps = map_data.get('diag_ramps') if (map_data and isinstance(map_data.get('diag_ramps'), list)) else None
     pad_misses, pads_checked = _check_push_pads(G['pad_specs'], json_pushes, max_z=float(step))
     blocked_stairs, stairs_checked = _check_stairs(G, json_stairs)
+    blocked_ramps, ramps_checked = _check_ramps(G, json_ramps)
     diag_ramp_issues, diag_ramps_checked = _check_diag_ramps(G, json_diag_ramps)
     chk = dict(
         mode=mode,
@@ -4702,9 +5753,12 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         pads_checked=pads_checked,
         blocked_stairs=blocked_stairs,
         stairs_checked=stairs_checked,
+        blocked_ramps=blocked_ramps,
+        ramps_checked=ramps_checked,
         diag_ramp_issues=diag_ramp_issues,
         diag_ramps_checked=diag_ramps_checked,
         narrow_passages=[],
+        vertical_openings=[],
         pockets=[],
         min_passage=float(min_passage),
     )
@@ -10030,6 +11084,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         # Blind pockets on real player hull (catches angled/prism-sealed dead-end halls too)
         chk['pockets'] = _bsp_pockets(B, nodes, R, adj_pockets, x0, y0, extra_poi_nodes=extra_poi_nodes)
 
+        # Deceptive sub-hull vertical openings (38..56u in hull 0, blocked in hull 1)
+        chk['vertical_openings'] = _scan_vertical_openings(
+            B, nodes, R, adj_pockets, x0, y0, nx, ny, roots0, G['S1'], G['LC'], game=game,
+        )
+
     # --- metrics on reachable floor
     reach = np.nonzero(R)[0]
     A = len(reach) * C * C
@@ -10340,27 +11399,43 @@ SIZE_BANDS = [   # (travel median up to, label)
 ]
 
 
+AUTO_REF_LARGE_TRAVEL = SIZE_BANDS[1][0]   # travel_median > 1160 -> 'large', <= 1160 -> 'duel'
+
+
 def size_line(res):
     label = next(l for t, l in SIZE_BANDS if res['travel_median'] <= t)
     return (f"   size: travel median {res['travel_median']}, 90% {res['travel_p90']} units "
             f"(floor {res['floor_area_k']}k sq units) -> {label}")
 
 
+def resolve_ref(res, ref='duel'):
+    """Resolve reference pool ('duel', 'large', or 'auto') for a profile result dict.
+    With ref='auto', selects 'large' when travel_median exceeds the compact duel/FFA
+    SIZE_BANDS threshold (1160u), else 'duel'."""
+    if ref == 'auto':
+        tm = res.get('travel_median')
+        return 'large' if (tm is not None and tm > AUTO_REF_LARGE_TRAVEL) else 'duel'
+    if ref in ('duel', 'large'):
+        return ref
+    raise ValueError(f"unknown --ref {ref!r} (expected 'duel', 'large', or 'auto')")
+
+
 def targets(res, ref='duel'):
     """Print each measure against the reference range: ok / LOW / HIGH.
     ref='duel' compares against the five compact QW classics; ref='large' compares against
-    the ten larger custom and 4v4 TDM classics. On Quake 2 BSP38, reports that Q2 reference
-    targets are not available until 5.0.0."""
-    if ref == 'large':
+    the ten larger custom and 4v4 TDM classics; ref='auto' selects 'duel' or 'large' from
+    travel_median (<= 1160 -> 'duel', > 1160 -> 'large'). On Quake 2 BSP38, reports that Q2
+    reference targets are not available until 5.0.0."""
+    resolved = resolve_ref(res, ref)
+    if resolved == 'large':
         table, label = REFERENCE_LARGE, 'ten larger QW classics'
-    elif ref == 'duel':
-        table, label = REFERENCE, 'five compact QW classics'
     else:
-        raise ValueError(f"unknown --ref {ref!r} (expected 'duel' or 'large')")
+        table, label = REFERENCE, 'five compact QW classics'
     if res.get('game') == 'q2':
         print(f"verticality profile of {res['map']}: Quake 2 --targets benchmark is not available yet (planned for 5.0.0).")
         return
-    print(f"verticality profile of {res['map']} (reference range from {label}):")
+    suffix = f', auto-selected --ref {resolved}' if ref == 'auto' else ''
+    print(f"verticality profile of {res['map']} (reference range from {label}{suffix}):")
     print(size_line(res))
     for k, (lo, hi, way, desc) in table.items():
         v = res[k]
@@ -10444,6 +11519,14 @@ def check_report(res):
         print(f"   NARROW PASSAGE (< {mp:g}): {np_['effective_width']:g}u eff / {np_['physical_width']:g}u gap "
               f"({np_['spare']:g}u spare) at ({np_['x']}, {np_['y']}, {np_['z']}) "
               f"between {np_['solid1']} and {np_['solid2']}")
+    for vo in c.get('vertical_openings', []):
+        bad = True
+        loc = (f"x={vo['x0']:g}, y {vo['y0']:g}..{vo['y1']:g}" if vo['x0'] == vo['x1'] else
+               f"y={vo['y0']:g}, x {vo['x0']:g}..{vo['x1']:g}" if vo['y0'] == vo['y1'] else
+               f"x {vo['x0']:g}..{vo['x1']:g}, y {vo['y0']:g}..{vo['y1']:g}")
+        print(f"   VERTICAL OPENING ({vo['clearance']:g}u clear <= {int(sbox.height)}u hull): "
+              f"{loc} ({vo['span']:g}u wide, z {vo['z0']:g}..{vo['z1']:g}, {vo['kind']}) — "
+              f"raise headroom to >=64u or lower lintel/sill to <=36u")
     for pk in c.get('pockets', []):
         bad = True
         zr = f"{pk['zlo']}" if pk['zlo'] == pk['zhi'] else f"{pk['zlo']}..{pk['zhi']}"
@@ -10479,6 +11562,15 @@ def check_report(res):
             dir_s = ('-' if st['rev'] else '+') + st['axis']
             print(f"     - ({r[0]:g}, {r[1]:g})..({r[2]:g}, {r[3]:g}) {dir_s} z={st['z_from']:g}->{st['z_to']:g} "
                   f"(len {st['length']:g}u, run {st['run']:g}u): {st['reason']}")
+    blocked_ramps = c.get('blocked_ramps', [])
+    if blocked_ramps:
+        bad = True
+        print(f'   BLOCKED RAMPS ({len(blocked_ramps)}):')
+        for rm in blocked_ramps:
+            r = rm['rect']
+            dir_s = ('+' if rm['dir'] > 0 else '-') + rm['axis']
+            print(f"     - ({r[0]:g}, {r[1]:g})..({r[2]:g}, {r[3]:g}) {dir_s} z={rm['z_from']:g}->{rm['z_to']:g} "
+                  f"(len {rm['length']:g}u): {rm['reason']}")
     diag_ramp_issues = c.get('diag_ramp_issues', [])
     if diag_ramp_issues:
         bad = True
@@ -10506,17 +11598,20 @@ def check_report(res):
             extras.append('push pads on target')
         if c.get('stairs_checked'):
             extras.append('stairs walkable')
+        if c.get('ramps_checked'):
+            extras.append('ramps walkable')
         if c.get('diag_ramps_checked'):
             extras.append('diag ramps continuous')
         if c.get('monsters_checked'):
             extras.append(f"{c['monsters_checked']} monster(s) clear")
         suffix = ('; ' + '; '.join(extras)) if extras else ''
+        vopen = '; no deceptive vertical openings' if g.ducked_box is None else ''
         if mode == 'race':
-            print(f'   race course checks clear; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
+            print(f'   race course checks clear; no traps; no narrow passages (< {mp:g}){vopen}; no blind pockets; every item reachable and clear of solid{suffix}')
         elif mode == 'sp':
-            print(f'   SP progression & lock-and-key checks clear; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
+            print(f'   SP progression & lock-and-key checks clear; no traps; no narrow passages (< {mp:g}){vopen}; no blind pockets; every item reachable and clear of solid{suffix}')
         else:
-            print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}); no blind pockets; every item reachable and clear of solid{suffix}')
+            print(f'   every spawn reaches every other; no traps; no narrow passages (< {mp:g}){vopen}; no blind pockets; every item reachable and clear of solid{suffix}')
 
 
 def rj_report(res):
@@ -10601,53 +11696,74 @@ def draw(res, out):
     plt.close(fig)
 
 
-if __name__ == '__main__':
-    args = sys.argv[1:]
-    js = args[args.index('--json') + 1] if '--json' in args else None
-    mj = args[args.index('--map-json') + 1] if '--map-json' in args else None
-    pd_ = args[args.index('--png-dir') + 1] if '--png-dir' in args else None
-    mp = float(args[args.index('--min-passage') + 1]) if '--min-passage' in args else DEFAULT_MIN_PASSAGE
-    ref = args[args.index('--ref') + 1] if '--ref' in args else 'duel'
-    mode = args[args.index('--mode') + 1] if '--mode' in args else 'arena'
-    race_max_gap = float(args[args.index('--race-max-gap') + 1]) if '--race-max-gap' in args else DEFAULT_RACE_MAX_GAP
-    route_file = args[args.index('--route-file') + 1] if '--route-file' in args else None
-    gravity = float(args[args.index('--gravity') + 1]) if '--gravity' in args else None
-    use_rj = '--rj' in args
-    rj_max_z = float(args[args.index('--rj-max-z') + 1]) if '--rj-max-z' in args else DEFAULT_RJ_MAX_Z
-    rj_max_horiz = float(args[args.index('--rj-max-horiz') + 1]) if '--rj-max-horiz' in args else DEFAULT_RJ_MAX_HORIZ
-    rj_time_cost = float(args[args.index('--rj-time-cost') + 1]) if '--rj-time-cost' in args else DEFAULT_RJ_TIME_COST
-    rj_health_cost = float(args[args.index('--rj-health-cost') + 1]) if '--rj-health-cost' in args else DEFAULT_RJ_HEALTH_COST
-    rj_health_weight = float(args[args.index('--rj-health-weight') + 1]) if '--rj-health-weight' in args else DEFAULT_RJ_HEALTH_WEIGHT
-    paths = [a for a in args if a.endswith('.bsp')]
-    if mj is not None and len(paths) > 1:
-        print('error: --map-json cannot be used with multiple .bsp files '
-              '(omit --map-json to auto-load each sibling <stem>.json)', file=sys.stderr)
-        sys.exit(2)
-    if route_file is not None and len(paths) > 1:
-        print('error: --route-file cannot be used with multiple .bsp files '
-              '(omit --route-file to auto-load each sibling <stem>.route)', file=sys.stderr)
-        sys.exit(2)
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        description='Verticality profile and player-hull verification of compiled Quake BSPs.',
+        allow_abbrev=False,
+    )
+    ap.add_argument('maps', nargs='+', help='Compiled BSP map file(s) (BSP29/BSP2/BSP2rmq or Q2 BSP38)')
+    ap.add_argument('--check', action='store_true', help='Run player-hull connectivity, trap, passage, and item checks')
+    ap.add_argument('--targets', action='store_true', help='Compare verticality metrics against classic QW reference ranges')
+    ap.add_argument('--ref', choices=('duel', 'large', 'auto'), default='duel',
+                    help='Reference pool for --targets: duel (default), large, or auto (select from travel_median)')
+    ap.add_argument('--min-passage', type=float, default=DEFAULT_MIN_PASSAGE,
+                    help=f'Minimum effective passage width in units (default: {DEFAULT_MIN_PASSAGE})')
+    ap.add_argument('--mode', choices=('arena', 'race', 'sp'), default='arena',
+                    help='Verification mode: arena (default), race, or sp')
+    ap.add_argument('--race-max-gap', type=float, default=DEFAULT_RACE_MAX_GAP,
+                    help=f'Max clear-pit momentum gap in race mode (default: {DEFAULT_RACE_MAX_GAP})')
+    ap.add_argument('--route-file', default=None, help='Explicit .route file for --mode race (single map)')
+    ap.add_argument('--gravity', type=float, default=None, help='Override world gravity in --mode sp')
+    ap.add_argument('--map-json', default=None, help='Explicit companion generator JSON path (single map)')
+    ap.add_argument('--rj', action='store_true', help='Augment graph with hull-1 ceiling-checked rocket jumps')
+    ap.add_argument('--rj-max-z', type=float, default=DEFAULT_RJ_MAX_Z,
+                    help=f'Max vertical RJ climb in units (default: {DEFAULT_RJ_MAX_Z})')
+    ap.add_argument('--rj-max-horiz', type=float, default=DEFAULT_RJ_MAX_HORIZ,
+                    help=f'Max horizontal RJ reach in units (default: {DEFAULT_RJ_MAX_HORIZ})')
+    ap.add_argument('--rj-time-cost', type=float, default=DEFAULT_RJ_TIME_COST,
+                    help=f'Extra RJ setup/recovery time penalty in seconds (default: {DEFAULT_RJ_TIME_COST})')
+    ap.add_argument('--rj-health-cost', type=float, default=DEFAULT_RJ_HEALTH_COST,
+                    help=f'Self-damage HP per RJ (default: {DEFAULT_RJ_HEALTH_COST})')
+    ap.add_argument('--rj-health-weight', type=float, default=DEFAULT_RJ_HEALTH_WEIGHT,
+                    help=f'Walk-equivalent distance units per HP spent (default: {DEFAULT_RJ_HEALTH_WEIGHT})')
+    ap.add_argument('--json', dest='json_out', default=None, help='Write structured JSON report to path')
+    ap.add_argument('--png', dest='png_out', default=None, help='Write height-map figure to explicit file path (single map)')
+    ap.add_argument('--png-dir', dest='png_dir', default=None, help='Write per-map height-map figure(s) into directory')
+    args = ap.parse_intermixed_args(argv)
+
+    if args.png_out and args.png_dir:
+        ap.error('--png and --png-dir are mutually exclusive')
+    if args.png_out and len(args.maps) != 1:
+        ap.error('--png supports a single input map; use --png-dir for multiple maps')
+    if args.map_json is not None and len(args.maps) > 1:
+        ap.error('--map-json cannot be used with multiple .bsp files '
+                 '(omit --map-json to auto-load each sibling <stem>.json)')
+    if args.route_file is not None and len(args.maps) > 1:
+        ap.error('--route-file cannot be used with multiple .bsp files '
+                 '(omit --route-file to auto-load each sibling <stem>.route)')
+
     allres = []
-    for p in paths:
+    for p in args.maps:
         nm = os.path.splitext(os.path.basename(p))[0]
         try:
             r = profile(
-                p, nm, min_passage=mp, rj=use_rj,
-                rj_max_z=rj_max_z, rj_max_horiz=rj_max_horiz,
-                rj_time_cost=rj_time_cost,
-                rj_health_cost=rj_health_cost, rj_health_weight=rj_health_weight,
-                map_json=mj, mode=mode, race_max_gap=race_max_gap, route_file=route_file,
-                gravity=gravity,
+                p, nm, min_passage=args.min_passage, rj=args.rj,
+                rj_max_z=args.rj_max_z, rj_max_horiz=args.rj_max_horiz,
+                rj_time_cost=args.rj_time_cost,
+                rj_health_cost=args.rj_health_cost, rj_health_weight=args.rj_health_weight,
+                map_json=args.map_json, mode=args.mode, race_max_gap=args.race_max_gap,
+                route_file=args.route_file, gravity=args.gravity,
             )
         except NotImplementedError as exc:
             print(f'error: {exc}', file=sys.stderr)
-            sys.exit(2)
-        if pd_:
-            os.makedirs(pd_, exist_ok=True)
-            draw(r, os.path.join(pd_, nm + '.png'))
+            return 2
+        if args.png_out or args.png_dir:
+            out_png = args.png_out or os.path.join(args.png_dir, nm + '.png')
+            os.makedirs(os.path.dirname(os.path.abspath(out_png)), exist_ok=True)
+            draw(r, out_png)
         r.pop('_draw')
         chk_data = r.pop('_check')
-        if '--check' in args:
+        if args.check:
             r['_check'] = chk_data
             check_report(r)
             r.pop('_check')
@@ -10656,14 +11772,20 @@ if __name__ == '__main__':
             noun = 'entity' if n_plats_unsup == 1 else 'entities'
             print(f'note: func_plat lift edges are refused on BSP38 until 5.0.0 '
                   f'({n_plats_unsup} func_plat {noun} skipped)', file=sys.stderr)
-        if '--targets' in args:
-            targets(r, ref=ref)
-            if use_rj:
+        if args.targets:
+            targets(r, ref=args.ref)
+            if args.rj:
                 rj_report(r)
-        elif use_rj and '--check' in args:
+        elif args.rj and args.check:
             rj_report(r)
         else:
             print(json.dumps(r))
         allres.append(r)
-    if js:
-        json.dump(allres, open(js, 'w'), indent=1)
+    if args.json_out:
+        with open(args.json_out, 'w', encoding='utf-8') as f:
+            json.dump(allres, f, indent=1)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

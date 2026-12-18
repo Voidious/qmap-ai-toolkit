@@ -22,11 +22,11 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 
 ```
 template/               START HERE for a new map
-  _core.py              settings (name, mode, worldtype, route format, symmetry, wall grammar, Q2 texset/sky, bounds, light scale), the grid,
+  _core.py              settings (name, mode, REF, worldtype, route format, symmetry, wall grammar, EDGE_TEX, MOVER_TEX_CENTER, Q2 texset/sky, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
-                        aligned slipgates/lifts/doors, reset_zone/race_route, SP/episode spawns/monsters/
-                        keys/sigils/gates/secret_door/button/triggers, off-grid inlays, team halves), Q1/Q2 texture mapping
+                        aligned slipgates/lifts/doors with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
+                        keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, off-grid inlays, team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
   _itemh.py, _items.py  item helper / your items (supports Q1 and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
@@ -35,25 +35,29 @@ template/               START HERE for a new map
                         (incl. func_door_secret, func_episodegate, func_bossgate), SP/episode entities & wiring
                         warnings, KTX race_route_start/marker chains, off-grid inlays, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat; --game q2 for PNG + .wal_json)
-  build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--mode race|sp)
+  build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp)
   q2smoke/              standalone zero-asset one-room Quake 2 smoke harness (maps/smoke.map, PNG + .wal_json, gen_textures.py)
   plan.py, views.py     top-down plan image (with race route, SP & Q2 liquid/item overlays/legend); preview renders with brightness/contrast/shadow readouts (ezQuake & --preset q2pro)
 qmap/                   shared tools - reuse or extend as needed
   games.py              stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats & QW/Q2 item tables
   bsp.py                shared binary BSP reader for Q1 (BSP29, BSP2, BSP2-RMQ) and Q2 (IBSP:38, QBSP:38) with Numba-ready collision arrays
   trace.py              Numba @njit collision tracer (BSPTracer, box_trace, point_contents, scan_floors) for Q2 brush planes and Q1 clipnodes/hull-0
-  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, Q2 56u jump & 66u headroom),
+  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, Q2 56u jump & 66u headroom),
                         liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures / Q2 .wal_json contents),
-                        Q1 & Q2 items/spawns/misc_teleporter, one-way traps, blind pockets (with secret-alcove exemptions), floating structural solids,
-                        spawn sightlines, item placement, perches, stair walkability & diagonal-ramp continuity,
-                        16-unit slots, grouped prism separation (< 64), mover & teleporter enclosure/backing/
-                        runway/ledge clearances, ZONE_FLOOR & wiring warnings, hull-1/hull-2 monster clearance,
+                        Q1 & Q2 items/spawns/misc_teleporter, one-way traps, blind pockets (with secret-alcove exemptions),
+                        floating structural solids (incl. unanchored slabs & floating/open-sky lamps), truss/buttress backing,
+                        arch_door trim protrusion, clipped panel() decals, sky curtains, cross-team symmetry leaks,
+                        spawn sightlines, item placement, perches, stair & axial-ramp walkability, diagonal-ramp continuity,
+                        16-unit slots, deceptive 38..56u sub-hull vertical openings, grouped prism separation (< 64),
+                        mover/button backing & teleporter enclosure/backing/frame-mat/runway/ledge clearances,
+                        ZONE_FLOOR, stacked-room stair & wiring warnings, hull-1/hull-2 monster clearance & crucified zombie wall-backing,
                         and Q1-only --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
-                        reset-teleporter validation & QuakeWorld +/-4096 notes) & --mode sp [--gravity 800]
+                        reset-teleporter validation & QuakeWorld +/-4096 notes) & --mode sp [--gravity 800] [--allow-lock-bypass]
                         (directed player_start->trigger_changelevel progression, gravity-scaled jumps/gaps &
                         elevated spawn/teleporter drops, trigger_hurt hazards, lock-and-key/target-targetname/
-                        counter/per-skill/pre-key-drop & mid-air run-off softlock validation, bounded multi-key &
-                        one-way bridge order/timing search, and secret-alcove exemptions)
+                        counter/per-skill/pre-key-drop & mid-air run-off softlock validation, lock-and-key /
+                        locked-door bypass detection, bounded multi-key &
+                        one-way bridge order/timing search, hybrid SP+DM deathmatch item-overlap & 2048 notes, and secret-alcove exemptions)
   pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
                         with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
@@ -62,8 +66,8 @@ qmap/                   shared tools - reuse or extend as needed
   contact.py            Clan Arena pacing proxy (compare against a map the group likes)
   collide_cmp.py        audit Q1 visual-pass collision diffs (player + hull-0 voxel compare) and
                         report excluded runtime movers, triggers, monsters, keys & teleport wiring
-  texcheck.py, TEXCHECK.md   Q1 texture course/seam/portal alignment, WAD/content/sky hazards,
-                        and compiled standable-floor lightmap lint
+  texcheck.py, TEXCHECK.md   Q1 texture course/seam/portal alignment, func_plat / --panel-texture fractional panel tiling,
+                        WAD/content/sky hazards (incl. vertical sky drop-curtains), and compiled standable-floor lightmap lint
   render.py, view_sheet.py, RENDERING.md   BSP29/BSP2/BSP2rmq (.lit) & Q2 BSP38 (in-BSP RGB + PNG) previews with
                         ezQuake & --preset q2pro calibration, contrast/floor-shadow diagnostics, camera checks & before/after sheets
   q2tex.py              Quake 2 unquantized 24-bit RGB PNG + .wal_json sidecar writer, surface-role presets & animation chains
@@ -73,12 +77,12 @@ qmap/                   shared tools - reuse or extend as needed
   episode.py            multi-map Q1 SP episode scaffolding (init), trigger_changelevel chain & start.bsp
                         hub validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
   vprofile.py           compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38 via trace.py) player-hull check (--check: connectivity, traps, narrow
-                        passages, blind pockets, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
-                        plus JSON-backed push-pad landing, blocked-stair & diag_ramp continuity checks),
+                        passages, deceptive 38..56u sub-hull vertical openings, blind pockets, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
+                        plus JSON-backed push-pad landing, blocked-stair, axial-ramp & diag_ramp continuity checks),
                         Q1-only --mode race directed course & reset-teleporter checks & --mode sp [--gravity 800] directed
                         progression/gravity-scaled jumps & drops/trigger_hurt/lock-and-key/counter/targeted-plat/
                         per-skill/run-off/order-timing/wiring checks, water swim edges, Q1 func_plat lifts & opt-in --rj
-                        routing & high-ground counterability, verticality & travel-distance profile (--targets; pending Q2 benchmark notice on BSP38)
+                        routing & high-ground counterability, verticality & travel-distance profile (--targets --ref duel|large|auto; pending Q2 benchmark notice on BSP38)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
   duelprofile.py, DUELPROFILE.md   compiled BSP29 duel spawn vulnerability (1,000u sound/LOS & RA/MH
@@ -466,11 +470,16 @@ them. What counts is how often a route climbs or drops and what you see above an
 how many storeys there are. Its light wells (holes in the slab you can look through, drop down and
 hook back up) were the feature the group singled out.
 
-**Targets.** `build.sh` runs `vprofile.py --check --targets` (`VPROFILE=0` skips it) using the
-default `--ref duel` table — so its `LOW` / `HIGH` labels mean little on 8–12p CA, 4v4 TDM, or CTF
-maps (run `vprofile.py map.bsp --targets --ref large` to compare larger maps against the ten larger
-classics instead). Treat both reference tables as **diagnostics and comparisons, not release gates,
-proof of gameplay quality, or a 9/9 checklist** — report where a map sits, and never add token
+**Targets.** `build.sh` runs `vprofile.py --check --targets --ref "$VPROFILE_REF"` (`VPROFILE=0`
+skips it), defaulting `VPROFILE_REF` to `REF` in `_core.py` or `auto` — which picks `--ref duel`
+for compact maps (`travel_median <= 1160`) and `--ref large` for larger CA, 4v4 TDM, and CTF maps
+(`travel_median > 1160`). Note that `auto` chooses strictly by travel-distance size, not game mode,
+so compact CTF or Clan Arena maps with `travel_median <= 1160` select `duel` unless pinned. You can
+pin a pool per map via `REF = 'duel' | 'large' | 'auto'` in `_core.py`, override it on the command
+line via `VPROFILE_REF=large bash build.sh`, or invoke `vprofile.py map.bsp --targets --ref duel|large|auto`
+directly (direct CLI invocations still default to `--ref duel`). Treat both reference tables as
+**diagnostics and comparisons, not release gates, proof of gameplay quality, or a 9/9 checklist** —
+report where a map sits, and never add token
 teleporters or move good items solely to push a metric across a threshold. In particular, Clan Arena
 plays without item incentives, so item-route height cannot validate CA circulation on its own.
 
@@ -1021,7 +1030,12 @@ clearance, and secret-alcove blind-pocket exemptions.
     climax Hell Knight to a Shambler on Normal (+ flanking Scrags on Hard), and tighten armor
     upgrades on Hard (`YA` on Easy/Normal swapped for `GA` on Hard). Both `check_monsters()` and
     `check.py --mode sp`'s item overlap check allow co-located disjoint-skill swaps while flagging
-    same-skill overlaps.
+    same-skill overlaps. On hybrid SP+DM maps that also place `info_player_deathmatch` spawns,
+    vanilla Quake 1 / QW under `deathmatch > 0` ignores skill flags (`256`/`512`/`1024`) and
+    filters only `2048` (`not_dm=True`), so set `not_dm=True` on at least one item in each
+    co-located skill-swap pair (and on `item_key1`/`item_key2`/`item_sigil` and key-locked
+    `func_door`s via `not_dm=True`) — `check.py --mode sp` flags co-located pairs lacking
+    `2048` as `ITEM PROBLEMS` and notes keys/sigils/key-locked doors lacking `2048` in `SP NOTES`.
   - Never drop a required `trigger_counter` input on Easy or Hard — both SP verifiers simulate
     progression independently on all three skill levels.
 * **Ammo & health budgeting (compute it per skill — never eyeball):**
@@ -1071,10 +1085,17 @@ clearance, and secret-alcove blind-pocket exemptions.
 * **SP verification workflow (`--mode sp`):**
   - `build.sh` runs `check.py <map>.json --mode sp` and `vprofile.py <map>.bsp --check --mode sp`
     automatically when `MODE = 'sp'` (pass `--gravity <val>` manually for custom low-gravity maps
-    other than `e1m8`). Confirm zero problems across progression, co-op starts, `trigger_hurt`
-    hazards, lock-and-key/counter/targeted-plat/pre-key-drop/mid-air run-off softlocks and
-    multi-key / removable-bridge order & timing checks (all 3 skills), standalone BSP wiring
+    other than `e1m8`, or `--allow-lock-bypass` / per-door `allow_bypass=True` on `door()` for
+    intentional speedrun or one-way shortcut bypasses). Confirm zero problems across progression,
+    co-op starts, `trigger_hurt` hazards, lock-and-key/counter/targeted-plat/pre-key-drop/mid-air
+    run-off softlocks, lock-and-key / locked-door bypass integrity, and multi-key / removable-bridge
+    order & timing checks (all 3 skills), standalone BSP wiring
     warnings, hull-1/hull-2 monster clearance, traps, narrow passages, blind pockets, and items.
+    Also read `SP NOTES` for any `lock bypass:` lines: targeted-door bypasses (buttons/triggers)
+    and exit-only one-way-drop bypasses are reported as advisory notes rather than hard problems
+    so intentional shortcuts don't fail `build.sh`, meaning an accidental leak around a
+    button-opened door only surfaces there (mark verified intentional shortcut doors
+    `allow_bypass=True` to keep the notes clean).
   - On visual passes, run `collide_cmp.py old.map new.map` as usual — it audits static world
     hulls/liquids and prints an explicit `RUNTIME` inventory covering SP movers, `func_door_secret`,
     triggers, monsters, and keys.
@@ -1191,8 +1212,11 @@ balance**.
   straddling the middle are written once with `sym=False`. Mirror keeps "the north route is the
   high route" true for both teams; rotation gives each team the same view of its own base.
 * **Primitives**: `carve` (room; `door=True` for passages), `fill` (solid; `None` = structure,
-  or a material), `stairs`, `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
-  (steps on several sides, corners wrap), `lamp`/`room_lamps`, `spawn`, `team_spawn`,
+  or a material), `stairs` (defaults `base=None` to fill down to `BOT`; pass `base=<upper_floor>`
+  on stacked upper levels — `write_map()` / `check.py` warn via `stair_warnings` if `base=None`
+  punches through lower carved air), `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
+  (steps on several sides, corners wrap), `lamp`/`room_lamps`/`point_light` (bare symmetry-aware
+  point lights with `LIGHT_SCALE` and optional per-light `color=` override), `spawn`, `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
   to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
@@ -1236,30 +1260,54 @@ balance**.
     exit center — without hitting a wall/low ceiling or overhanging a `>= 48u` drop, accounting
     for QuakeWorld's `300 u/s` teleporter exit kick) and keep unblocked `>= 64u` drops at least
     `48u` clear of the 32×32 exit bbox — `check.py` (`check_mechanics()`) verifies enclosure/backing
-    walls on fixtures plus exit runway and drop margins on every `teleporter()`, `tele_gate()`, and
-    `tele_recess()`. Optional `height` (>=96, multiple of 16),
+    walls and room-side outer-frame (`96u × 8u/16u × height+16u`) & 64×64 threshold-mat clearance on
+    fixtures plus exit runway and drop margins on every `teleporter()`, `tele_gate()`, and
+    `tele_recess()`. Optional `height` (`>= 80`, multiple of 16 — use `80` in `96–112u` rooms so the
+    `height + 16` arch crown clears the ceiling/cornice),
     `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
-  - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread')` emits a
+  - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', side_tex=None, fit=False, center=None, tex_px=64)` emits a
     **`func_plat` drawn at the upper stop**, with explicit `height=z_high-z_low`; it starts
     lowered and activates on entry. Carve its pit to `z_low-thickness` and the full shaft to
     at least `z_high+64`. Footprint must be >=64 in each direction. The stock implicit 8u
     platform lip is not a configurable `lip` key and is bypassed by this explicit height.
-  - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None)`
-    emits a **`func_door`**, touch-open by default. Angles are cardinal yaw, `-1` up or `-2`
+    Only the top deck (`+Z`) gets `tex`; the 4 vertical skirts and underside default to
+    `EDGE_TEX` (override with `side_tex=`, or pass `side_tex=tex` to wrap all 6 faces). Pass
+    `center=True` (using `tex_px`), `center=128`/`(w, h)`, or a map-wide `MOVER_TEX_CENTER[tex]`
+    entry to center a single-slab deck texture at 1:1 scale on the top face, or `fit=True` (with
+    `tex_px`, int or WAD `(width, height)` — note this is width-first, unlike `texgen`'s `(H, W)`
+    array order; confirm the fit with `texcheck.py`) to Valve-220 stretch one tile across
+    non-multiple footprints (e.g. `128×96`). `texcheck.py` flags non-multiple `func_plat` decks
+    (and opt-in `--panel-texture` inlays) under advisory `panel-tile-fraction`: 1:1 `center=`
+    keeps symmetric crops/slivers and is still reported — use `fit=True` for a clean single tile,
+    or `--ignore panel-tile-fraction` when symmetric 1:1 centering is intentional.
+  - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, side_tex=None, fit=False, center=None, tex_px=64, world_u=False)`
+    emits a **`func_door`**, touch-open by default. Narrow perimeter edges (thin sides +
+    top/bottom on vertical doors, or 4 rim edges on horizontal bridges where `2 * dz <= min(dx, dy)`)
+    default to `EDGE_TEX` when `world_u=False` (override with `side_tex=`); `center=` /
+    `MOVER_TEX_CENTER[tex]` centers a single-slab door texture (e.g. `128×128`, `256×128`,
+    `256×256`) on non-POT openings (`160×128`, `192×144`) at 1:1 scale, `fit=True` stretches one
+    `tex` tile across broad faces using WAD `(width, height)` `tex_px`, and `world_u=True` keeps
+    world-aligned horizontal U (`xo=0`), wall-anchored vertical V (`wall_anchor(th) % WALL_PERIOD`,
+    fallback `z0 + 32`), and `tex` on all 6 faces for wall-disguised doors
+    (`episode_gate()` and `boss_gate()` share the same `side_tex`/`center`/`fit`/`world_u`
+    options; `secret_door()` defaults to `world_u=True` and `side_tex=None` so disguised walls
+    stay flush with surrounding world masonry). Angles are cardinal yaw, `-1` up or `-2`
     down. Carve only its closed opening: the door may slide into a solid wall/lintel without
     an empty storage pocket. Keep its swept bounds inside the map envelope. `wait=-1`
     stays open; zero wait/lip are rejected because stock QW replaces zeros with defaults.
     Button-driven doors use `DOOR_DONT_LINK`; ordinary doors retain stock auto-linking and
     proximity activation (keep them physically separate if they should be independent).
     Reserve the `qmap_door_` target-name prefix.
-    A button dict specifies `rect`, `z0`, `z1`, `angle`; optional `health=0` means touch,
+    A button dict (and standalone `button()`) specifies `rect`, `z0`, `z1`, `angle`; optional `health=0` means touch,
     positive `health` means **shoot instead of touch**. Elevated/across-pit shoot buttons need
     an exposed activation face, not a touch stance; source checks do not prove firing LOS.
     Button defaults: speed 40, lip 4,
-    wait 1, sounds 2, tex `bk_wlamp`; `wait=-1` makes a one-shot button. It may retract into
-    its mounting wall. For example:
+    wait 1, sounds 2, tex `bk_wlamp`; `wait=-1` makes a one-shot button. Only the front activation
+    face (normal opposite `angle`) gets `tex`, while the 4 housing sides and back default to
+    `EDGE_TEX` (override with `side_tex=`; optional `center=`/`fit=`/`tex_px=` apply to the front
+    face). It may retract into its mounting wall. For example:
 
     ```python
     door((544, -400, 672, -384), 0, 128,
@@ -1384,26 +1432,33 @@ balance**.
     `lamp()` lowers the mount to a non-solid (`func_detail_illusionary`) pendant fixture + hanger
     stem tucked cleanly into the slope and puts the light entity 40u below the lowest roof corner.
     Truss dodging and the `≥ 96u` headroom filter are enforced by `room_lamps()` / `_lamp_spot()`,
-    not by direct `lamp()` calls (a direct `lamp()` under a `< 96u` eave still emits the pendant
-    and prints a stderr note), so prefer `room_lamps()` under sloped roofs or check
-    `ceil_height_at()` before calling `lamp()` directly.
+    not by direct `lamp()` calls (a direct `lamp()` under a `< 96u` eave or without a flush solid
+    non-sky ceiling at `z == ceil` still emits the fixture and prints a stderr note, and `check.py`
+    flags floating or open-sky `'lamp'` brushes under `FLOATING SOLIDS`), so prefer `room_lamps()`,
+    check `ceil_height_at()` before calling `lamp()` directly, or use `point_light()` for bare
+    lights in open air / sky shafts.
 * **Arched doorways, ceiling trusses & buttresses** (following section 5's bounded decorative
   collision policy):
   - `arch_door(r, axis, z0, z1, th, arch_h=None, segs=6, trim=False)` — carves a `door=True`
     passage and fills the upper spandrels via `barrel_vault`, enforcing jamb spring height
-    `z_spring >= z0 + 56` so players never snag. `trim=True` adds thin non-solid
-    (`func_detail_illusionary`) arch-ring trim proud of both doorway faces.
+    `z_spring > z0 + 56` (`≥ z0 + 64` on the 16-unit grid; exact `56u` compiles solid in `qbsp`
+    hull 1) so players never snag. `trim=True` adds thin non-solid
+    (`func_detail_illusionary`) arch-ring trim proud of both doorway faces (extending `10u` above
+    `z1`; emits a stderr note if an already-carved upper walkable floor is protruded, and
+    `check.py` authoritatively flags `ARCH TRIMS` protrusions regardless of call order).
   - `truss(r, axis, z_bot, z_top=None, beam_h=16, knee=0, tie=True, solid=None)` — flat overhead
     beam or pitched king-post truss with optional diagonal knee braces. With `solid=None` (default),
-    trusses whose lowest underside sits `≥ 96u` above the floor compile as solid `worldspawn`
-    (real cast shadows and rocket collision), while lower beams drop to `func_detail_illusionary`.
+    trusses whose tie-beam underside (`z_bot`) sits `≥ 96u` above the floor underneath and (when
+    `knee > 0`) whose end knees (`z_bot - knee`) sit `≥ 96u` above the floor in the two end zones
+    compile as solid `worldspawn` (with conservative `'ceil_slope'` grid stand-ins for both tie
+    beam and knees), while lower beams drop to `func_detail_illusionary`. `check.py` verifies solid
+    non-sky wall/pillar backing at both span ends (or continuous ceiling contact at `z_top` when
+    `knee == 0`).
   - `buttress(r, side, z0, z1, top_depth=0, taper='top', solid=True)` — wall-mounted sloped
     buttress (`taper='top'`, wide at bottom) or overhead cantilevered corbel (`taper='bottom'`, wide
-    at top). Set `solid=False` along tight strafe lanes for snag-free non-solid ribs.
-* **Team halves** (v3, Strata): `split_halves(themes)` at the end of the layout renames each
-  listed theme to `<theme>_r` on the copy half (x < 0) and copies its heights, so `textures()`,
-  `fixture_tex()` and `light_color()` can colour strips and lamps by team: `side_of(th)` gives
-  `'b'` or `'r'`; `th[:-2]` is the material.
+    at top). Set `solid=False` along tight strafe lanes for snag-free non-solid ribs. `check.py`
+    verifies solid non-sky wall backing behind `side` over `[z0, z1]`.
+* **Team halves** (v3, Strata): `carve_pair(r, z0, z1, th, th_copy)` carves opposing team themes on the two halves and records their bidirectional pairing in `TEAM_PAIR`, so subsequent symmetric `carve()` (including `door=True`), `arch_door()`, `tele_recess()`, and `rotunda()` calls automatically substitute the paired theme on the copy half instead of leaking team textures across `x = 0`. For shared neutral themes, `split_halves(themes)` at the end of the layout renames each listed theme to `<theme>_r` on the copy half (x < 0) and copies its heights, so `textures()`, `fixture_tex()` and `light_color()` can colour strips and lamps by team: `side_of(th)` gives `'b'` or `'r'`; `th[:-2]` is the material.
 * **More wall bands** (v3): `TRIM_Z[theme]` adds a string course `TRIM_H` tall (role `'band'`);
   `SPLIT_Z[theme]` gives walls below that height a second stone (role `'wall_lo'`), for tall
   rooms in layers. `SUN` holds the worldspawn sunlight keys for maps with sky. `room_lamps()`
@@ -1414,8 +1469,8 @@ balance**.
   including `cylinder` and `'pillar'` prisms) get it too, so their sides aren't black.
 * The generator writes a **JSON** (grid, themes, spawns, team spawns, items, perches, stair feet,
   stairs, lights, labels, teleports, pushes, liquids, decals, ramps, prisms, prism groups, sloped
-  ceilings, trusses, buttresses, diagonal ramps) that the checker, solvers, route tools, and
-  plan/section/iso renderers read.
+  ceilings, arch trims, trusses, buttresses, diagonal ramps) that the checker, solvers, route tools,
+  and plan/section/iso renderers read.
 
 ### Extending the toolkit & evolving this guide
 
@@ -1464,10 +1519,28 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   the alcove, or put a deliberate reward in it.
 * **Floating structural solids**: `check.py` (`check_floating_solids()`) warns (`FLOATING SOLIDS:`)
   when a structural solid component has an exposed air bottom face (`z0 > BOT`) and is neither
-  grounded nor bridged laterally to a wall — catching piers or columns accidentally undercut by an
-  adjacent `carve()`. Only `mat=None` and pillar parts (`pillar`/`pbase`/`pcap`) are checked (so
-  `bridge`, `perch`, `overhang`, and other non-structural mats are skipped); shallow (`< 64u`)
-  `mat=None` drops flush against a solid ceiling are allowed as decorative ceiling coffers.
+  grounded nor bridged laterally to a wall — catching undercut piers as well as completely
+  unanchored mid-air slabs. In arena and SP modes it checks `mat=None`, pillar parts
+  (`pillar`/`pbase`/`pcap`), and slab mats (`bridge`, `canopy`, `overhang`, `perch`; wall-bridged
+  or pier-supported slabs pass automatically via the 3D support pass). Use `mat='float'` (wired into
+  `template/_core.py:textures()`) to opt out an intentional mid-air void island in any mode, or
+  `--mode race` (which skips slab mats while still flagging unanchored `mat=None` and pillar parts).
+  Shallow (`< 64u`) `mat=None`, `canopy`, and `overhang` drops attached flush across their top to a
+  supported solid ceiling are allowed as decorative ceiling coffers. Physical `'lamp'` ceiling
+  fixtures remain non-load-bearing for structural support and are checked separately in all modes
+  to verify every cell sits flush beneath a solid non-sky, non-lamp ceiling (flagging mid-air,
+  open-sky, and oculus-straddling lamp brushes as `FLOATING SOLIDS` with `mat=lamp`).
+* **Fixture backing & placement (`check.py`)**: verifies full-footprint solid non-sky backing behind
+  every `func_button` push face (both touch and shootable, catching floating or overhanging switches
+  under `runtime mechanics`), checks `panel()` decals (`PANELS:`) against flat ceilings, exact
+  `sloped_ceils` planes, grid solids, and `prisms`, and flags `arch_door(..., trim=True)` rings
+  (`ARCH TRIMS:`) that protrude above walkable upper floors.
+* **Sky curtains & cross-team symmetry**: `check.py` warns (`SKY CURTAINS:`) when a `sky=True`
+  carve or `oculus()` borders taller adjacent air without a solid lintel lip (matched by
+  `texcheck.py`'s `sky-curtain` check on `.map` and compiled BSPs; legitimate perimeter skybox
+  walls sitting atop solid parapets up to a sky courtyard are allowed). Under `SYM` `'mirror'` or
+  `'rotate'`, `check.py` also warns (`TEAM SYMMETRY:`) when paired `TEAM_PAIR` or `blue*`/`red*`
+  room or doorway themes leak onto the opposite team's half.
 * **Prism separation**: distance from every `prism()` obstacle footprint to every other prism,
   `fill()` rect, and wall at walkable height (`check.py`, fails below 64; configurable via
   `--min-prism-sep N`). Walkable `'bridge'` slabs are skipped; wall-attached structural prisms
@@ -1475,14 +1548,25 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   (pillars, cover blocks) must stay clear of every solid. Because an axis-aligned 32×32 player
   box loses effective width against angled facets, keep `≥ ~80u` radial clearance between
   concentric curved walls so `vprofile.py --check` (`--min-passage 64`) stays clear too.
-* **Stair feet, stair walkability & `diag_ramp` continuity**: the floor in front of every stair's
+* **Stair feet, stair/ramp walkability & `diag_ramp` continuity**: the floor in front of every stair's
   bottom step must be clear across its full width — catches stairs running into a pillar or a wall
   stub. `check.py` also enforces the 32-wide hull footprint on steps (3 grid cells clear to higher
-  floor + 56 behind a riser), walks each flight recorded in `stairs` foot → top step and back
-  (reporting `BLOCKED STAIRS` when a stair cannot be climbed or detours beyond `2 × (length + 64)`),
-  and checks every `diag_ramp`'s foot (`z0`) and head (`z1`) for continuous floor support and
-  headroom (reporting `DIAG RAMP CONTINUITY` on unintended jump-gaps unless `gap_ok=True`).
-* **16-unit slots**: gaps a player can see but not fit into (a notch between a stub and a step).
+  floor + `> 56` behind a riser), walks each flight recorded in `stairs` and each axial ramp recorded
+  in `ramps` foot → top and back (reporting `BLOCKED STAIRS` / `BLOCKED RAMPS` when a flight or ramp
+  cannot be climbed, has its stand-in overwritten by a later `carve()`, or detours beyond
+  `2 × (length + 64)`), and checks every `diag_ramp`'s foot (`z0`) and head (`z1`) for continuous
+  floor support and headroom (reporting `DIAG RAMP CONTINUITY` on unintended jump-gaps unless
+  `gap_ok=True`).
+* **16-unit slots & deceptive sub-hull vertical openings**: 16-unit horizontal gaps a player can
+  see but not fit into (a notch between a stub and a step), plus wide (`>= 48u`) vertical openings
+  in the deceptive `38..56u` band (`DECEPTIVE VERTICAL OPENINGS` in `check.py`, `VERTICAL OPENING`
+  in `vprofile.py --check`, including step/water-lip-to-soffit overhang pinches and sloped
+  ceilings; `vprofile.py`'s 5-point sub-cell hull-0 stencil guarantees `>= 8u` (`> 6.5u`) walls at
+  any offset and `> 3u` (`>= 4u` on integer grids) grid-line-straddling partitions, while thinner
+  walls strictly between samples (e.g. `<= 6u` inside a cell or `<= 2u` on a grid line) may be
+  missed) that look passable in hull 0 but block Quake 1 hull 1 — raise headroom to
+  `>= 64u` if passable, or pull the lintel/sill to `<= 36u` so it clearly reads as a sight/grenade
+  window.
 * **Items**: clear floor margin (QW servers drop items whose box starts in solid), not on a step
   edge, not on a spawn. **Perches** must need the hook (not reachable with a plain jump).
 * **Race mode (`--mode race`)**: for directed movement courses (`MODE = 'race'` in `_core.py`),
@@ -1515,6 +1599,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   / targeted `func_plat` / pre-key one-way drop softlocks (including horizontal run-off drop
   trajectories through mid-air non-exit triggers with landing-floor exit-reachability validation so
   deep drops with return paths pass while triggers over lava/void or dead pits stay flagged),
+  lock-and-key / locked-door bypass integrity in `check.py --mode sp` (sealing each Silver, Gold,
+  or target-locked `func_door` group in turn and reporting hard `sp_problems` when both opposite
+  sides of a Silver/Gold key door are reachable without unlocking it, and advisory `sp_notes` for
+  targeted-door bypasses or exit-only one-way-drop bypasses — read `SP NOTES` each build so real
+  leaks around button/trigger-opened doors aren't missed, and opt out intentional shortcuts per-door
+  via `door(..., allow_bypass=True)` or globally via `--allow-lock-bypass`),
   bounded event-order / state search
   detecting multi-key wrong-order stranding (when an optional or out-of-order same-color key door
   consumes a key needed to reach the exit, or when picking up the wrong key of the same color
@@ -1530,8 +1620,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   SP notes when detected from an explored pre-exit state, since non-destructive SCC progress is
   collapsed eagerly and expansion stops once the exit is reached), standalone BSP wiring warnings,
   **hull-1 (`32×32×56`) and hull-2 (`64×64×88`) monster clearance** (including compiled `m['h'][2]`
-  clipnodes, `droptofloor`, `monster_fish` in water, crucified zombie skip, and same-skill
-  overlaps while permitting disjoint-skill monster and item swaps), intentional one-way drops vs.
+  clipnodes, `droptofloor`, `monster_fish` in water, crucified zombie solid-wall backing within
+  `16u` behind facing in `check.py`, and same-skill
+  overlaps while permitting disjoint-skill monster and item swaps — plus a second `deathmatch > 0`
+  item-overlap pass (`spawnflags & 2048`) and advisory key/sigil/key-door `2048` notes in
+  `check.py --mode sp` whenever `info_player_deathmatch` spawns are present), intentional one-way drops vs.
   dead pits (`TRAP`), and secret-alcove blind-pocket exemptions (`trigger_secret` and
   `func_door_secret`). See section 3, *Single-player map design & vanilla Quake 1 workflow*.
 * **Episode chain, hub & packaging (`qmap/episode.py`)**: for multi-map SP episodes, run
@@ -1618,9 +1711,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   excluded from unreachable-item notes so slab-embedded items aren't misreported as perches),
   **push-pad landing accuracy** (comparing each simulated `trigger_push` landing against the
   destination in the companion JSON `pushes`, flagging misses more than `64` units away or on
-  another floor), **blocked stairs** (walking each flight recorded in companion JSON `stairs` from
-  foot to top step and back on the floor graph, reporting `BLOCKED STAIRS` when there is no walk
-  path or the path exceeds `2 × (stair length + 64)`), **`diag_ramp` head & foot walk-continuity**
+  another floor), **blocked stairs & axial ramps** (walking each flight in companion JSON `stairs`
+  and each axial ramp in `ramps` from foot to top and back on the floor graph, reporting
+  `BLOCKED STAIRS` / `BLOCKED RAMPS` when there is no walk path or the path exceeds
+  `2 × (length + 64)`), **`diag_ramp` head & foot walk-continuity**
   (verifying hull-0 floor support across the full walkable width at `z0` and `z1` plus walk-only
   foot ↔ head connectivity on companion JSON `diag_ramps`, so running-jump `'gap'` edges cannot
   silently mask an unintended corner drop unless `gap_ok=True`), and unreachable items on the compiled map's
@@ -1630,10 +1724,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   so it cannot see a gap narrower than 32 next to an angled brush, a tight pinch between two solids
   where a 32×32 body barely fits, or a ceiling that catches a player still half on the step above.
   Hook-only perches and thin-edge/clip item support are listed as notes, not errors.
-* **Height** (`vprofile.py map.bsp --targets`, run by `build.sh`): each measure against the five
-  classics' range — `ok`, `LOW`, `HIGH`, or `ok+` (past the range in the good direction). Works on
-  any BSP29, so you can profile a map the group names as a reference. `--json` and `--png-dir`
-  write the numbers and a height map.
+* **Height** (`vprofile.py map.bsp --targets [--ref duel|large|auto]`, run by `build.sh` with
+  `--ref "$VPROFILE_REF"`, defaulting to `_core.py`'s `REF` or `auto`): each measure against the
+  selected classic QW range (five compact duel classics or ten larger classics) — `ok`, `LOW`,
+  `HIGH`, or `ok+` (past the range in the good direction). Works on any BSP29, so you can profile
+  a map the group names as a reference. `--json` writes the numbers; `--png FILE` or `--png-dir DIR`
+  writes a height map.
 * **Look at it side-on** every layout round: `section.py map.json out.png y=0 x=1200` (slices;
   floor you can stand on in white, air coloured by height, items and spawns near the cut) and
   `iso.py map.json out.png cut=200 cut=470 view=sw` (an isometric cutaway, one panel per cut
@@ -1745,7 +1841,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   coloured lightmaps (not every client loads `.lit`).
 * **Lava and water basins need explicit lights**: `*lava*` renders fullbright in-engine and in
   `render.py`, but it does **not** cast bounce light onto surrounding stone or grates by itself —
-  place warm orange-amber `light` entities (`_color` around `1 0.45 0.15`) along lava channels,
+  place warm orange-amber `light` entities via `point_light(x, y, z, value, color='1 0.45 0.15')`
+  (or a 6-tuple `(x, y, z, value, wait, color)` in `lights`) along lava channels,
   beneath grated bridges, and inside lava-fall recesses so nearby geometry picks up real molten
   underglow. Give deep underwater tunnels subtle cool-tinted fill lights so submerged navigation
   stays legible without washing out the room above.
@@ -1885,8 +1982,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     mouth (the grid saw 32), and a stair dropping into an 80-tall tunnel - standing on the edge of
     the second step, your body is already under the tunnel's ceiling and too tall for it, so you
     can't step down. The player-hull check (section 5) catches both; read it every build.
-    Stairs that run down under a ceiling need ceiling ≥ (second step's top + 56) at the edge, or
-    the tunnel's ceiling raised over the bottom steps.
+    Stairs that run down under a ceiling need ceiling > (second step's top + 56) at the edge
+    (≥ `+ 64` on the 16-unit grid; exact `56u` compiles solid in `qbsp` hull 1), or the tunnel's
+    ceiling raised over the bottom steps.
 24. **`trigger_teleport` brushes are invisible in-client** (`ca_saddle`): a bare `teleporter()`
     leaves players walking into unmarked wall patches. Pair each teleporter with a non-solid
     framed archway (`func_detail_illusionary`, locally anchored per face — not world-aligned
@@ -1994,7 +2092,7 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     maximum ridge/crown height (`top_z`) first, add `sloped_ceil` / `gable_ceil` / `barrel_vault`
     wedges and `truss` beams inside that carved air, and call `room_lamps()` *last*. Calling
     `room_lamps()` earlier lets lamps clip into sloped roofs or trusses; placing a hook `perch()`
-    under a gable eave with `< 56u` clearance above it (`z_eave - perch_z < 56`) leaves zero
+    under a gable eave with `≤ 56u` clearance above it (`z_eave - perch_z <= 56`) leaves zero
     standing room (`check.py` catches it via `'ceil_slope'` grid stand-ins). Also remember
     `info()`'s ramp early-return path in `_out.py` must suppress cornices under `'ceil_slope'`,
     otherwise a wall beside a ramp under a barrel vault grows a jagged stepped cornice.
@@ -2031,8 +2129,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     where a 64u pocket won't fit, use surface-mounted `tele_gate()` instead (which still needs
     `>= 16u` of solid wall backing across its 96u frame width and up to `height + 16u` behind the
     arch crown so it cannot straddle a doorway, low wall, or open corner). `check.py`
-    (`check_mechanics()`) verifies `tele_recess()` enclosure walls and `tele_gate()` backing walls on
-    every build.
+    (`check_mechanics()`) verifies `tele_recess()` enclosure walls, `tele_gate()` backing walls, and
+    room-side outer-frame / threshold-mat clearance on every build.
 37. **Hull-2 monsters (`64×64×88`: Ogre, Fiend, Shambler, Vore; Dog has a `64×64×64` bbox, but clips as hull 2 like the others) need `>= 96u` headroom and wider doorways/closets:**
     a ledge or closet that clears a `32×32×56` player can still trap a hull-2 monster `allsolid`
     under a low barrel vault (`z_spring - ledge_z < 96`) or wedge it in a `64u` doorway. Keep
@@ -2120,8 +2218,9 @@ textures; don't redraw known emblems, logos or characters. Release maps with the
    ```
    `build.sh` does not generate the `.wad`, so run `makewad.py` first (`views.py` needs the `.wad`
    in the working directory). `build.sh` ends with `check.py` and `vprofile.py` (automatically
-   passing `--mode race` when `MODE = 'race'`, `--mode sp` when `MODE = 'sp'`, or `--check --targets`
-   in arena mode); read both every build.
+   passing `--mode race` when `MODE = 'race'`, `--mode sp` when `MODE = 'sp'`, or
+   `--check --targets --ref "$VPROFILE_REF"` — defaulting to `_core.py`'s `REF` or `auto` — in
+   arena mode); read both every build.
 5. For multiplayer maps, solve spawns (`pick_spawns.py` or `pick_spawns_sym.py`), measure routes
    and sightlines, fix, rebuild, and deliver with the plan, sections, views, and README. For SP
    maps, audit per-skill monster HP vs. non-secret ammo/health across Easy/Normal/Hard and verify
