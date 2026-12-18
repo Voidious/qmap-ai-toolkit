@@ -696,10 +696,12 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
     or `dapak12`'s three `r10` crates) — whereas two spaced small boxes split resupply along a
     transit route. `itemprofile.py` prints per-ammo `(Nsm+Mbig)` crate splits beside `standard loose
     ammo` and records `supply.loose_ammo_boxes` in JSON.
-  - **Reference target:** aim for roughly **20–40% big crates** on most Q1 MP maps, concentrated on
-    rockets and cells at contested alcoves or hotspots; an all-small layout (`aerowalk`, `bravado`,
-    `cmt4`) remains a legitimate choice when you deliberately want supply spread across smaller
-    steps.
+  - **Reference target:** aim for roughly **20–40% big crates overall** (the classic sets average
+    `21–38%`, though individual maps range widely from `0%` to `60%` — e.g., `dapak12` at `9/15`
+    and `e2m2tdm` at `8/15`); cells are the type most often big in duel, id1, and CTF (`34–62%`),
+    whereas in the larger classics big crates are spread evenly across rockets, nails, and shells
+    (`~29%` each vs. `18%` cells). An all-small layout (`aerowalk`, `bravado`, `cmt4`) remains a
+    legitimate choice when you deliberately want supply spread across smaller steps.
   - **Quake 2 (`GAME=q2`):** ammo boxes are single-size (`ammo_shells` 10, `ammo_bullets` 50,
     `ammo_cells` 50, `ammo_grenades` 5, `ammo_rockets` 5, `ammo_slugs` 10) and `item()` rejects
     non-zero `flags` in Q2 mode.
