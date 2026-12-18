@@ -662,7 +662,7 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
     BSP entity audit, BSPs not redistributed).
   - **Granular HP budgets + distinct audio:** pairing `2×H15` (30 HP), `H15 + H25` (40 HP), or
     `3×H15` (45 HP) hallway runs lets a map stock 7–10 rewarding pockets while keeping total
-    ordinary HP tight (`155–235` HP across the five duel classics; `105–310` HP across eight of the
+    ordinary HP tight (`155–235` HP across the six duel classics; `105–310` HP across eight of the
     ten larger classics in `gallery/items/README.md`, from `ultrav` to `e2m2tdm`, with only `e1m2`
     at `480` and `cmt4` at `600` higher), and separating `H15` and `H25` by wing gives duelists
     distinct audio reads (`itemprofile.py` prints the exact `NxH15 + MxH25` split next to `regular
