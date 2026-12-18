@@ -429,10 +429,11 @@ gameplay geometry. Use `ambient(kind, x, y, z, sym=True, ...)` in `_layout.py`:
   or stack duplicate Q2 loops on top of one another.
 * **Duel (1on1) — keep combat audio clean:** on tight duel maps, every pickup click, lift motor,
   and jump inside the `1,000u` hearing radius is tactical information. Default to **no ambient
-  loops** in duel — or, at most, a single soft `ATTN_STATIC` cue (`drip` / `light_buzz`) tucked in
-  an outer corner well away from `RA`/`MH`/`YA` and main combat rooms. Avoid harsh or loud loops
-  (`flouro_buzz`, `suck_wind`, heavy machinery) right beside major armor/weapon contests in any MP
-  mode.
+  loops** in duel — or, at most, a single soft `ATTN_STATIC` cue (`drip` / `light_buzz`, using
+  `sym=False` in an outer corner or placing it on a symmetry-axis landmark since `ambient()`
+  defaults to `sym=True`) well away from `RA`/`MH`/`YA` and main combat rooms. Avoid harsh or loud
+  loops (`flouro_buzz`, `suck_wind`, heavy machinery) right beside major armor/weapon contests in
+  any MP mode.
 
 ### Multiplayer doors & buttons (`func_door`, `func_button`)
 
