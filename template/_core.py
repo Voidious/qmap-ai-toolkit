@@ -1079,7 +1079,7 @@ Q2_AMBIENT_SOUNDS = {
     'lava': 'world/lava1.wav',
     'machinery': 'world/amb9.wav',
 }
-_Q2_SPEAKER_FLAG_MASK = 1 | 2 | 4 | 256 | 512 | 1024 | 2048  # looped-on/off, reliable, skill/DM flags
+_Q2_SPEAKER_FLAG_MASK = 1 | 2 | 4 | 8 | 256 | 512 | 1024 | 2048 | 4096  # looped-on/off, reliable, rerelease no-stereo, skill/DM/coop flags
 
 
 def _resolve_q2_ambient_noise(kind):
@@ -1193,7 +1193,7 @@ def ambient(kind, x, y, z, sym=True, *,
             if flags & ~_Q2_SPEAKER_FLAG_MASK:
                 raise ValueError(
                     f'unsupported Q2 target_speaker spawnflags {flags!r} '
-                    f'(valid bits: 1=looped-on, 2=looped-off, 4=reliable, 256/512/1024/2048=skill/DM)'
+                    f'(valid bits: 1=looped-on, 2=looped-off, 4=reliable, 8=rerelease no-stereo, 256/512/1024/2048/4096=skill/DM/coop)'
                 )
             if (flags & 3) == 3:
                 raise ValueError('Q2 target_speaker cannot set both looped-on (1) and looped-off (2)')

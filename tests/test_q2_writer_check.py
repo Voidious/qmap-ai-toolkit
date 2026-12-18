@@ -1411,6 +1411,7 @@ ambient('world/curnt1', 224, -64, 96, sym=False)
 ambient('world/amb15.wav', 256, -64, 96, sym=False, looped='off', targetname='hum_toggle')
 ambient('world/airhiss1.wav', 288, -64, 96, sym=False, looped=False, volume=0.6, attenuation=2, reliable=True, targetname='steam_shot')
 ambient('world/amb18.wav', 320, -64, 96, sym=False, looped=False, attenuation=-1, targetname='global_cue')
+ambient('world/amb18.wav', 352, -64, 96, sym=False, spawnflags=1 | 8 | 4096)
 button((-512, -32, -504, 32), 32, 64, 0, target='hum_toggle', sym=False)
 button((-512, 64, -504, 128), 32, 64, 0, target='steam_shot', sym=False)
 button((-512, -128, -504, -64), 32, 64, 0, target='global_cue', sym=False)
@@ -1421,9 +1422,9 @@ spawn(384, 64, 0, 180, 's2', sym=False)
         map_text, data = _run_template(layout_src=layout, items_src='', game='q2', sym='rotate')
         entities = _parse_v220_entities(map_text)
         speakers = [p for p, _ in entities if p.get('classname') == 'target_speaker']
-        # 2x drip(128,64)/(-128,-64) + 1x deduped drone(0,0) + 13x sym=False = 16
-        self.assertEqual(len(speakers), 16)
-        self.assertEqual(len(data['ambients']), 16)
+        # 2x drip(128,64)/(-128,-64) + 1x deduped drone(0,0) + 14x sym=False = 17
+        self.assertEqual(len(speakers), 17)
+        self.assertEqual(len(data['ambients']), 17)
         self.assertEqual(data['wiring_warnings'], [])
         by_org = {p['origin']: p for p in speakers}
         self.assertEqual(by_org['128 64 48'], {'classname': 'target_speaker', 'origin': '128 64 48', 'noise': 'world/drip_amb.wav', 'spawnflags': '1'})
@@ -1444,6 +1445,7 @@ spawn(384, 64, 0, 180, 's2', sym=False)
         self.assertEqual(by_org['256 -64 96'], {'classname': 'target_speaker', 'origin': '256 -64 96', 'noise': 'world/amb15.wav', 'spawnflags': '2', 'targetname': 'hum_toggle'})
         self.assertEqual(by_org['288 -64 96'], {'classname': 'target_speaker', 'origin': '288 -64 96', 'noise': 'world/airhiss1.wav', 'spawnflags': '4', 'volume': '0.6', 'attenuation': '2', 'targetname': 'steam_shot'})
         self.assertEqual(by_org['320 -64 96'], {'classname': 'target_speaker', 'origin': '320 -64 96', 'noise': 'world/amb18.wav', 'attenuation': '-1', 'targetname': 'global_cue'})
+        self.assertEqual(by_org['352 -64 96'], {'classname': 'target_speaker', 'origin': '352 -64 96', 'noise': 'world/amb18.wav', 'spawnflags': str(1 | 8 | 4096)})
 
         # Mirror symmetry deduplicates x == 0 points
         mirror_layout = """
@@ -1506,7 +1508,7 @@ spawn(-128, 64, 0, 0, 's1', sym=False)
             (('drip', 0, 0, 64), {'looped': 'off'}),                     # missing targetname
             (('drip', 0, 0, 64), {'looped': 'maybe'}),
             (('drip', 0, 0, 64), {'spawnflags': 3, 'targetname': 's1'}), # looped-on + looped-off
-            (('drip', 0, 0, 64), {'spawnflags': 8}),                     # invalid bit
+            (('drip', 0, 0, 64), {'spawnflags': 16}),                    # invalid bit
             (('drip', 0, 0, 64), {'spawnflags': 1, 'looped': False, 'targetname': 's1'}),
             (('drip', 0, 0, 64), {'spawnflags': 0, 'reliable': True, 'targetname': 's1'}),
         ):
