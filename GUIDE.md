@@ -690,7 +690,7 @@ items, so resource incentives cannot repair its physical circulation.
 **20 s** for armor (`RA`, `YA`, `GA`) and ordinary health (`H15`, `H25`), ammo **30 s** in
 `dmm1` and **15 s** in `dmm3`, **30 s** for weapons in `dmm1` (standard QW KTX `/1on1` runs
 `dmm3` weapon-stay, so guns remain on the floor), **floating 20 s after decay back to 100 HP** for
-Megahealth (`MH`), and **60 s / 300 s** for Quad / Pent & Ring. Judge spacing in **transit
+Megahealth (`MH`), and **60 s** for Quad & Biosuit / **300 s** for Pent & Ring. Judge spacing in **transit
 seconds** (`model_cost / 320` walking; typical QW bunnyhop at `~450–500 u/s` runs ~1.4–1.6× faster
 on flat runs) against those timers, not abstract units:
 * **Five duel classics (`aerowalk`, `ztndm3`, `dapak12`/`ztndm6`, `naked3`, `naked4`):** full
@@ -746,6 +746,65 @@ larger survey (`spinev2`, `skull`, `ultrav`, `dm3`, `cmt3`, `e2m2tdm`), `itempro
 weapons plus RA or Megahealth (even on `RL + LG + YA`, only tiny slivers exist: `7 / 256` on
 `ztndm3` and `4 / 256` on `naked4`). (On maps like `cmt4`, `schloss`, `bravado`, and `e1m2`, one
 or more endpoints are unresolved in the walk+jump+lift model and stay reported as unknown rather than 0.)
+
+**Powerups beyond Quad: Pent, Ring, and Biosuit (TDM, FFA, and CTF).** Do not default every
+multiplayer map to Quad alone. Across the ten larger QW classics in
+[`gallery/items/README.md`](gallery/items/README.md), **Quad appears on `8/10` (`80%`)**, **Pentagram
+on `4/10` (`40%`)**, and **Ring of Shadows on `3/10` (`30%`)** (`dm3`, `cmt3`, and `schloss` run
+all three; `cmt4` pairs Quad + Pent; `e2m2tdm`, `e1m2`, `bravado`, and `ultrav` run Quad alone;
+`skull` and `spinev2` carry none) — adding the four non-duel id1 DM maps (`dm4` sits in the duel
+set; `dm1` none, `dm2` Quad, `dm5` Pent, `dm6` Ring from a local BSP entity audit; BSPs not
+redistributed) gives **Quad `9/14` (`64%`)**, **Pent `5/14` (`36%`)**, and **Ring `4/14` (`29%`)**.
+Across the ten Threewave CTF classics in
+[`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json), **Quad appears on `9/10`
+(`90%`)**, **Pent on `2/10` (`20%`: `ctf3`, `ctf2m1`)**, and **Ring on `2/10` (`20%`: `ctf3`,
+`ctf4`)**, plus **Biosuit on `1/10` (`10%`: `ctf4` with `2×` `item_artifact_envirosuit`, from a
+local BSP entity audit of the same ten maps since `ctf_refs.json` tracks Quad/Pent/Ring only; BSPs
+not redistributed)**. All four Q1 powerups (`item_artifact_super_damage` `QUAD`,
+`item_artifact_invulnerability` `PENT`, `item_artifact_invisibility` `RING`,
+`item_artifact_envirosuit` `SUIT`) last **30 s** and work out of the box in `template/_itemh.py`,
+`_out.py`, `plan.py`, and `check.py` (`itemprofile.py` and `ctfprofile.py` track `QUAD`, `PENT`,
+and `RING` in their item summaries):
+* **Quad (`60 s`) + Pent (`300 s`) — classic 4v4 TDM and large CTF/FFA macro tension:** pairing
+  Quad with Pentagram turns a single 60 s room fight into a multi-timer macro game. Because each
+  respawn clock starts at pickup (`items.qc`), Pent's 300 s cycle drifts independently of Quad's
+  60 s clock as a rarer high-impact macro event, periodically overlapping and forcing teams to
+  split attention or contest two separate objectives; Pent also gives a trailing team a decisive
+  counter to break an entrenched RA/RL hold or contest an enemy Quad, while still taking knockback
+  (juggling, corner pins, water/lava knocks) and armor wear. Note that in QuakeWorld, Pent deflects
+  incoming telefrags (`QW/progs/triggers.qc`: the incoming player dies, and only Pent-vs-Pent kills
+  both; NetQuake id1 progs just block the telefrag), so avoid funneling key rotations through a
+  single teleporter exit that a Pent holder can camp uncontested. Because Quad + Pent on one holder
+  removes Quad's self-splash risk and snowballs fights, **separate Quad and Pent cleanly** — place
+  them in distinct wings, elevation tiers, or approach types (never the same room, shared
+  sightline, or quick one-hop chain).
+* **Ring of Shadows (`300 s`) — contested flank or mid-connector play:** works well in 4v4 TDM,
+  larger FFA (`dm3`, `cmt3`, `schloss`), and CTF (`ctf3`, `ctf4`) when tucked into a **contested
+  flank, mid connector, or risky dip** away from the Quad–Pent axis. Ring reduces the holder to
+  floating eyes for 30 s (still leaking ambient hum, weapon fire, pickup audio, and water
+  splashes), rewarding flank ambushes and base infiltration without overshadowing Quad/Pent. Sharing
+  Pent's 300 s respawn period makes it a distinct third long-timer contest point when separated from
+  both.
+* **Biosuit (`60 s`) — water- and slime-heavy CTF/TDM routes only:** grants 30 s of underwater
+  breathing, slime immunity, and reduced lava tick rate (`client.qc`). Include Biosuit only when the
+  map offers a genuine submerged or hazard payoff — a deep underwater flank tunnel, a slime-trench
+  shortcut or supply cache, or a submerged powerup/flag approach — never as filler on a dry arena.
+* **Respawn, separation, and mode rules:**
+  - **Give every powerup a readable commitment and spawn buffer:** place powerups on exposed
+    platforms, water dips, or multi-entry junctions rather than safe one-exit closets, and keep
+    spawns out of immediate grab range or direct LOS of Quad, Pent, and Ring.
+  - **CTF neutrality:** keep single powerups (`sym=False`) in **neutral, contested midfield** (or
+    use mirrored outer flank sets like `ctf4`'s two Rings and four Quads) — never safely inside a
+    base or flag room, and avoid putting Quad and Pent on the same mid lane where one push scoops
+    both.
+  - **Duel & CA caveats:** KTX `/1on1` strips powerups and Clan Arena ignores items, so on
+    dual-purpose duel/FFA/TDM maps keep any Quad (or optional Pent/Ring) off the core duel loop
+    (see *Duel layout, control & spawn design* below) and never build a dead-end room whose sole
+    purpose is a powerup.
+  - **Quake 2 (`GAME=q2`):** uses `item_quad` (`QUAD`, 60 s), `item_invulnerability` (`INVULN`,
+    300 s), `item_enviro` (`ENVIRO`, 60 s), `item_breather` (`BREATHER`, 60 s), `item_silencer`
+    (`SILENCER`, 60 s), plus `item_power_screen` / `item_power_shield` (60 s); see
+    [`qmap/ITEMS.md`](qmap/ITEMS.md).
 
 **Minor-item spatial craft: corners, dead ends, health/ammo mix, and transit lanes.** In our group's TDM demos,
 spawn and mid-tier weapons (SG, SSG, SNG) account for ~36% of kills and combat distance shrinks
@@ -997,6 +1056,14 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
   (`ctf6`: `3.42×`). Aim for real height play rather than flat side tubes: `ctf1`, `ctf5`, `ctf2m1`,
   and `ctf2m3` span `eff_levels 3.7–5.9`, `stacked_share 0.24–0.34`, and `route_vert_per_1000`
   `139–333` — with plenty of room for intentional trade-offs on individual measures.
+* **Place CTF powerups in contested neutral space — and consider Pent, Ring, or Biosuit beyond
+  Quad.** Across the ten Threewave CTF classics (`gallery/profiles/ctf_refs.json`, plus local BSP
+  audit for Biosuit), **Quad appears on `9/10` (`90%`)**, **Pent on `2/10` (`20%`: `ctf3`,
+  `ctf2m1`)**, **Ring on `2/10` (`20%`: `ctf3`, `ctf4`)**, and **Biosuit on `1/10` (`10%`: `ctf4`
+  `2×`)**. Put single powerups (`sym=False`) in neutral midfield (or
+  use mirrored flank sets like `ctf4`'s two Rings and four Quads), separate Quad and Pent onto
+  different lanes or tiers, and add Biosuit when deep water or slime routes give it a real shortcut
+  payoff (see *Powerups beyond Quad* in *Item economy and relative placement* above).
 * **Diagnose every CTF blockout with `qmap/ctfprofile.py`.** Run
   `python3 qmap/ctfprofile.py map.bsp --png-dir figs/` to measure walk (hook-off) and grapple
   (hook-on) flag times, LOS-independent route counts and length ratios, sampled single-vantage
