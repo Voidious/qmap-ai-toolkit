@@ -77,6 +77,11 @@ label(928, 704, 'ANNEX 0')
 
 # sunken room to the north, straddling x = 0: barrel vault, slanted alcove, axial ramp, circular column
 carve((-128, 384, 128, 512), 0, 128, 'hall', door=True, sym=False)
+# fast MP button-triggered choke shutter: touch switch on hall side, shootable switch above low-room lintel
+door((-128, 432, 128, 448), 0, 128, speed=250, wait=2, sym=False, button=[
+    {'rect': (160, 376, 192, 384), 'z0': 32, 'z1': 64, 'angle': 90},
+    {'rect': (-16, 512, 16, 520), 'z0': 160, 'z1': 192, 'angle': 270, 'health': 1},
+])
 carve((-128, 512, 128, 704), -96, 224, 'low', sym=False)
 stairs(-128, 512, 128, 704, 'y', -96, 0, rev=True, sym=False)          # rises toward the hall
 carve((-384, 704, 384, 1088), -96, 224, 'low', sym=False)
@@ -106,7 +111,7 @@ fill((768, -544, 1088, -448), BOT, 128, None)
 stairs(640, -704, 768, -448, 'y', 0, 128)
 carve((960, -640, 1056, -544), -16, 384, 'mechanics', door=True)
 plat((960, -640, 1056, -544), 0, 128)
-door((544, -400, 672, -384), 0, 128)
+door((544, -400, 672, -384), 0, 128, speed=250, wait=2)                  # fast touch-open MP shutter (+ copy)
 tele_pair((1088, -672, 0, '+x', 'mechanics'), (1024, 160, 0, '+x', 'wing'))
 tele_gate(928, -448, 128, 640, -64, 0, 180, side='+y', th='mechanics')
 room_lamps((544, -768, 1088, -448), 384, step=256, value=480)

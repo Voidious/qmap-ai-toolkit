@@ -1383,9 +1383,11 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
          key=None, target=None, targetname=None, killtarget=None, delay=None, message=None,
          health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0,
          not_dm=False, side_tex=None, fit=False, center=None, tex_px=64, world_u=False, allow_bypass=False):
-    """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
+    """Sliding func_door; default touch-open. Optional button dict (or list/tuple of button dicts for
+    two-sided / multi-switch MP doors): rect,z0,z1,angle,health (0=touch, >0=shootable).
     Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
+    For Q1/QW MP flow (shutters, button lifts, shoot gates), bump speed to 200..400 and keep wait=2..4.
     In Q2, sounds=1 is silent (0/2 play the standard door sound) and deathmatch doubles speed (default 100 -> 200).
     SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
     not_dm (2048), health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring, and
@@ -1436,32 +1438,43 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     travel = sum(abs(component) * extent for component, extent in zip(direction, size)) - lip
     assert travel > 0, 'door lip must be smaller than its travel dimension'
     if button is not None:
+        if isinstance(button, dict):
+            raw_buttons = (button,)
+        elif isinstance(button, (list, tuple)) and button and all(isinstance(b, dict) for b in button):
+            raw_buttons = tuple(button)
+        else:
+            raise AssertionError('button must be a dict or non-empty sequence of dicts')
         allowed_btn = {'rect', 'z0', 'z1', 'angle', 'health', 'speed', 'wait', 'lip', 'sounds', 'tex',
                        'side_tex', 'fit', 'center', 'tex_px',
                        'message', 'delay', 'killtarget', 'targetname'}
-        assert set(button) <= allowed_btn, 'unknown button setting'
-        _, button_travel = _validate_button_spec(
-            button['rect'], button['z0'], button['z1'], button['angle'],
-            health=button.get('health', 0), speed=button.get('speed', 40),
-            wait=button.get('wait', 1), lip=button.get('lip', 4),
-            sounds=button.get('sounds', 2), tex=button.get('tex', 'bk_wlamp'),
-        )
-        btn_tex_opts = _mover_tex_options(
-            side_tex=button.get('side_tex'), fit=button.get('fit', False),
-            center=button.get('center'), tex_px=button.get('tex_px', 64),
-        )
-        btn_wiring = _wiring_keys(
-            targetname=button.get('targetname'), killtarget=button.get('killtarget'),
-            delay=button.get('delay'), message=button.get('message'),
-        )
+        validated_btns = []
+        for btn in raw_buttons:
+            assert set(btn) <= allowed_btn, 'unknown button setting'
+            _, b_travel = _validate_button_spec(
+                btn['rect'], btn['z0'], btn['z1'], btn['angle'],
+                health=btn.get('health', 0), speed=btn.get('speed', 40),
+                wait=btn.get('wait', 1), lip=btn.get('lip', 4),
+                sounds=btn.get('sounds', 2), tex=btn.get('tex', 'bk_wlamp'),
+            )
+            b_tex_opts = _mover_tex_options(
+                side_tex=btn.get('side_tex'), fit=btn.get('fit', False),
+                center=btn.get('center'), tex_px=btn.get('tex_px', 64),
+            )
+            b_wiring = _wiring_keys(
+                targetname=btn.get('targetname'), killtarget=btn.get('killtarget'),
+                delay=btn.get('delay'), message=btn.get('message'),
+            )
+            validated_btns.append((btn, b_travel, b_tex_opts, b_wiring))
     else:
-        btn_tex_opts = {}
-        btn_wiring = {}
-    copies = [(rect, angle, button, False)]
+        validated_btns = []
+    copies = [(rect, angle, validated_btns, False)]
     if symmetric(sym):
-        twin = dict(button, rect=rot(button['rect']), angle=sym_ang(button['angle'])) if button else None
-        copies.append((rot(rect), sym_ang(angle) if angle >= 0 else angle, twin, True))
-    for bounds, facing, switch, is_copy in copies:
+        twin_btns = [
+            (dict(btn, rect=rot(btn['rect']), angle=sym_ang(btn['angle'])), b_travel, b_tex_opts, b_wiring)
+            for btn, b_travel, b_tex_opts, b_wiring in validated_btns
+        ]
+        copies.append((rot(rect), sym_ang(angle) if angle >= 0 else angle, twin_btns, True))
+    for bounds, facing, switches, is_copy in copies:
         direction = _mover_direction(facing)
         if _is_q2_mode():
             # In Q2, spawnflags 4 is DOOR_CRUSHER (not Q1's DOOR_DONT_LINK); targeted doors
@@ -1476,7 +1489,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
             keys['health'] = health
         if dmg is not None:
             keys['dmg'] = dmg
-        if switch:
+        if switches:
             if targetname is not None:
                 auto_target = f'{wiring["targetname"]}_sym' if is_copy else wiring['targetname']
             else:
@@ -1491,7 +1504,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
         swept = (min(bounds[0], bounds[0] + delta[0]), min(bounds[1], bounds[1] + delta[1]),
                  max(bounds[2], bounds[2] + delta[0]), max(bounds[3], bounds[3] + delta[1]))
         FIXTURE_EXCLUSIONS.append((swept, min(z0, z0 + delta[2]), max(z1, z1 + delta[2])))
-        if switch:
+        for switch, button_travel, btn_tex_opts, btn_wiring in switches:
             direction = _mover_direction(switch['angle'])
             switch_rect = switch['rect']
             switch_keys = dict(angle=switch['angle'], target=auto_target, speed=switch.get('speed', 40),

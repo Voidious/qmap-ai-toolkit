@@ -645,6 +645,30 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512, jump_step=40, extra_
             if (r[0] - C <= cx_ <= r[2] + C and r[1] - C <= cy_ <= r[3] + C
                     and tz0 - HEAD < z < tz1):
                 pois.add((i, j, z))
+    for mv in d.get('movers', []):
+        if mv.get('classname') != 'func_button' or 'rect' not in mv:
+            continue
+        keys = mv.get('keys') or {}
+        if float(keys.get('health', 0) or 0) > 0:
+            continue
+        bx0, by0, bx1, by1 = (float(v) for v in mv['rect'])
+        bz0, bz1 = float(mv['z0']), float(mv['z1'])
+        ang = int(round(float(keys.get('angle', 0) or 0))) % 360
+        if ang == 0:
+            fx0, fy0, fx1, fy1 = bx0 - 32.0, by0 - 8.0, bx0, by1 + 8.0
+        elif ang == 180:
+            fx0, fy0, fx1, fy1 = bx1, by0 - 8.0, bx1 + 32.0, by1 + 8.0
+        elif ang == 90:
+            fx0, fy0, fx1, fy1 = bx0 - 8.0, by0 - 32.0, bx1 + 8.0, by0
+        elif ang == 270:
+            fx0, fy0, fx1, fy1 = bx0 - 8.0, by1, bx1 + 8.0, by1 + 32.0
+        else:
+            fx0, fy0, fx1, fy1 = bx0 - 24.0, by0 - 24.0, bx1 + 24.0, by1 + 24.0
+        for i, j, z in reach_set:
+            cx_ = XMIN + i * C + C / 2.0
+            cy_ = YMIN + j * C + C / 2.0
+            if fx0 <= cx_ <= fx1 and fy0 <= cy_ <= fy1 and bz0 - HEAD <= z <= bz1:
+                pois.add((i, j, z))
 
     by_z = {}
     for i, j, z in reach_set:

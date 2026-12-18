@@ -401,6 +401,54 @@ two-way teleporters deliberately to match each link's role:
   a contested overlook with no free retreat, or preserving drop-versus-climb asymmetry (`ztndm3`,
   `dm2`, `dm3`, `skull`).
 
+### Multiplayer doors & buttons (`func_door`, `func_button`)
+
+`door()` and `button()` are not SP-only progression tools — interactive shutters, button-triggered
+lifts, and shootable switches are a core multiplayer craft element across classic Quake:
+
+* **Classic prevalence:** `func_door` appears in **3 of 6 duel classics** (`dapak12`, `naked3`,
+  `naked4`), **6 of 10 larger QW classics** in [`gallery/items/README.md`](gallery/items/README.md)
+  (`skull`, `spinev2`, `ultrav`, `cmt4`, `cmt3`, `e1m2`), **3 of 6** id1 `dm1`–`dm6` maps (`dm1`,
+  `dm2`, `dm5`, plus `dm6`'s shootable `func_door_secret`; `dm3`/`dm4` also appear in the sets
+  above), and **9 of 10** Threewave CTF classics in
+  [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json) (all except `ctf1`, which
+  uses six `func_door_secret`s — 10/10 with doors; counts from a local BSP entity audit, BSPs not
+  redistributed). `func_button` appears in **3/6 duel**, **5/10 larger** (shootable `health > 0` in
+  `cmt3`, `e1m2`), **3/6 id1** (shootable in `dm2`), and **6/10 CTF** classics (shootable in
+  `ctf2m4`; `ctf2` also uses shootable `func_door`s directly).
+* **Classic MP roles:**
+  - *LOS-breaking choke shutters & base gates* (`skull`, `ultrav`, `dm2`, Threewave CTF): break
+    long corridor sightlines and broadcast an audible rotation cue (`sounds=1..4`) without
+    permanently sealing a lane.
+  - *Button-triggered fast lifts & item doors* (`dapak12`, `naked3`, `naked4`, `spinev2`, `dm6`):
+    a button-driven `func_door` (`angle=-1`, `speed=250–400`, `wait=2–4`) gives a deliberate
+    activation sound cue and avoids `func_plat` auto-triggering underfoot (note: a `func_door` used
+    as a lift moves by `brush_height - lip`, so its brush must be at least `rise + lip` tall).
+  - *Shootable switches (`health=1`) for remote gates & traps* (`dm2` RL/secret gate and quad
+    crusher, `cmt3` `start_open=True` retractable lava bridge, `e1m2`, `ctf2m4`): lets players
+    trigger or deny a bridge, trap, or item gate from across a room.
+* **MP tuning (`speed`, `wait`, symmetry, Q2):**
+  - Stock `door()` defaults (`speed=100, wait=3`) are SP-paced. For Q1/QW DM and duel flow, raise
+    `speed` to **`200–400`** and keep `wait` tight (**`2–4 s`** for shutters and lifts; **`5–8 s`**
+    for retractable bridges or traps like `cmt3` and `dm2`).
+  - Pass a dict or list of dicts to `door(..., button=...)` (e.g., a touch switch on one side and a
+    shootable switch above the opposite lintel, as in `template/_layout.py`) so symmetric maps
+    (`SYM='rotate'`/`'mirror'`) give each half independent door/button targets; standalone
+    `button(..., sym=True)` shares one `target` across both halves.
+  - In Quake 2 (`GAME=q2`), `g_func.c` doubles `func_door` speed in deathmatch (default `100` →
+    `200`), and `door()` automatically omits Q1's `DOOR_DONT_LINK` (`4`, which is `DOOR_CRUSHER` in
+    Q2).
+* **When to skip them:** pure Clan Arena (fast rocket-jump/air-control flow where closed shutters
+  stall momentum) and ultra-compact minimalist duel arenas (`aerowalk`, `ztndm3`, `dm4`) play
+  cleanly without doors — add a door or switch only when it serves a clear LOS-break, audio-cue, or
+  risk/reward role, never just to fill an empty doorway.
+* **Static checks vs. live playtest:** in MP mode, `check.py` verifies door closed-opening/bounds/open-passage
+  clearance, button full-footprint solid backing and touch-stance / shootable-face exposure, and
+  target/targetname wiring; both `check.py` and `vprofile.py --check` treat door openings as
+  passable in static MP reachability and exempt touch `func_button` (`health=0`) alcoves from
+  `BLIND POCKETS`. Live door timing, blocking/crushing, and button-lift rides are not simulated in
+  MP mode — verify them in-client.
+
 ### Water and lava (rare and purposeful)
 
 Water and lava should stay **rare and purposeful** — reach for them when they strengthen a clear
@@ -1403,19 +1451,22 @@ balance**.
     Button-driven doors use `DOOR_DONT_LINK`; ordinary doors retain stock auto-linking and
     proximity activation (keep them physically separate if they should be independent).
     Reserve the `qmap_door_` target-name prefix.
-    A button dict (and standalone `button()`) specifies `rect`, `z0`, `z1`, `angle`; optional `health=0` means touch,
+    A button dict (or list/tuple of button dicts for two-sided / multi-switch MP doors, plus
+    standalone `button()`) specifies `rect`, `z0`, `z1`, `angle`; optional `health=0` means touch,
     positive `health` means **shoot instead of touch**. Elevated/across-pit shoot buttons need
     an exposed activation face, not a touch stance; source checks do not prove firing LOS.
-    Button defaults: speed 40, lip 4,
-    wait 1, sounds 2, tex `bk_wlamp`; `wait=-1` makes a one-shot button. Only the front activation
-    face (normal opposite `angle`) gets `tex`, while the 4 housing sides and back default to
-    `EDGE_TEX` (override with `side_tex=`; optional `center=`/`fit=`/`tex_px=` apply to the front
-    face). It may retract into its mounting wall. For example:
+    For Q1/QW MP flow (shutters, button lifts, shoot gates), bump door `speed` to `200..400` and
+    keep `wait` at `2..4` (see *Multiplayer doors & buttons* in section 3). Button defaults: speed
+    40, lip 4, wait 1, sounds 2, tex `bk_wlamp`; `wait=-1` makes a one-shot button. Only the front
+    activation face (normal opposite `angle`) gets `tex`, while the 4 housing sides and back default
+    to `EDGE_TEX` (override with `side_tex=`; optional `center=`/`fit=`/`tex_px=` apply to the
+    front face). It may retract into its mounting wall. For example:
 
     ```python
-    door((544, -400, 672, -384), 0, 128,
-         button={'rect': (540, -368, 548, -336), 'z0': 32, 'z1': 64,
-                 'angle': 180, 'health': 1})
+    door((-128, 432, 128, 448), 0, 128, speed=250, wait=2, sym=False, button=[
+        {'rect': (160, 376, 192, 384), 'z0': 32, 'z1': 64, 'angle': 90},                 # touch switch
+        {'rect': (-16, 512, 16, 520), 'z0': 160, 'z1': 192, 'angle': 270, 'health': 1},  # shootable switch
+    ])
     ```
 
   All helpers support `sym=True` with correctly rewired copies and independent button targets. Mover/fixture
