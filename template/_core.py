@@ -1208,10 +1208,7 @@ def tele_pair(a, b=None, recess=True, th='room', height=128,
         if not symmetric(sym):
             raise ValueError("tele_pair(a, None) requires SYM != 'none' and sym=True")
         spec_a = _parse_tele_end(a, defaults)
-        spec_b = _sym_tele_end(spec_a)
-        if key_of(spec_a) == key_of(spec_b):
-            raise ValueError('tele_pair(a, None) endpoint coincides with its own symmetric copy')
-        pairs = [(spec_a, spec_b)]
+        pairs = [(spec_a, _sym_tele_end(spec_a))]
     else:
         spec_a = _parse_tele_end(a, defaults)
         spec_b = _parse_tele_end(b, defaults)
@@ -1220,13 +1217,9 @@ def tele_pair(a, b=None, recess=True, th='room', height=128,
         pairs = [(spec_a, spec_b)]
         if symmetric(sym):
             sym_a, sym_b = _sym_tele_end(spec_a), _sym_tele_end(spec_b)
-            if key_of(sym_a) == key_of(spec_b) and key_of(sym_b) == key_of(spec_a):
-                pass  # self-symmetric pair across SYM: emit once rather than overlapping duplicates
-            elif {key_of(sym_a), key_of(sym_b)} & {key_of(spec_a), key_of(spec_b)}:
-                raise ValueError(
-                    'tele_pair() symmetric copy overlaps an original portal; pass sym=False or move off the symmetry axis'
-                )
-            else:
+            # SYM is a fixed-point-free involution on 32 mod 64 portals, so sym_a == spec_b <=> sym_b == spec_a:
+            # emit self-symmetric pairs once rather than duplicating overlapping portals.
+            if key_of(sym_a) != key_of(spec_b):
                 pairs.append((sym_a, sym_b))
     placed = []
     for pa, pb in pairs:

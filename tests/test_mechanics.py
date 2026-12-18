@@ -1684,18 +1684,12 @@ placed = {call}
             tpl_none['tele_pair'](dict(cx=512, cy=32, z=0, side='+x', exit_offset=16), (-512, 32, 0, '-x'), sym=False)
         with self.assertRaises(ValueError):
             tpl_none['tele_pair'](dict(cx=512, cy=32, z=0, side='+x', exit_offset=40), (-512, 32, 0, '-x'), sym=False)
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair']((512, 32, 0), (-512, 32, 0, '-x'), sym=False)  # 3-tuple missing side
 
         tpl_rot = _load_template('rotate', layout_src="carve((-512, -256, 512, 256), 0, 256, 'room', sym=False)\n", items_src='', bounds='auto')
         with self.assertRaises(ValueError):
             tpl_rot['tele_pair']((512, 32, 0, '+x'), None, sym=False)  # b=None with sym=False
-
-        tpl_mir = _load_template('mirror', layout_src="carve((-512, -256, 512, 256), 0, 256, 'room', sym=False)\n", items_src='', bounds='auto')
-        with self.assertRaises(ValueError):
-            # In mirror mode, (32, 256, '+y') maps to (-32, 256, '+y'); test exact axis collision via bare x=0:
-            # snapping to 32 mod 64 moves x=0 -> 32, so test non-snapped fixed point: x=0 on '-x' isn't fixed,
-            # while (0, 32) on '-y' snaps to (32, 32). Instead test explicit overlap where sym_a == a isn't possible on 32 mod 64,
-            # so verify non-tuple endpoint rejection here:
-            tpl_mir['tele_pair']((512, 32, 0), (-512, 32, 0, '-x'))
 
     def test_check_mechanics_flags_teleporter_destination_trigger_overlap_and_allows_clear_and_gated(self):
         # 1. Self-overlap -> infinite teleport loop
