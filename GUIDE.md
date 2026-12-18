@@ -654,8 +654,10 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
   and Megahealth (`flags=2`, `items/r_item2.wav`):
   - **Classic prevalence:** **5 of 6 duel classics** (`ztndm3` `9/4`, `dapak12` `7/2`, `dm4` `5/4`,
     `naked4` `4/6`, `naked3` `3/7`; only `aerowalk` is `0/8`) use `H15` — **28 `H15` vs. 31 `H25`
-    (47.5% `H15`)** — and **10 of 12 TDM/FFA classics** (38% `H15`), plus all 6 id1 `dm1`–`dm6`
-    maps (44% `H15`), mix both, while classic CTF maps lean mostly `H25` (2/10 use `H15`).
+    (47.5% `H15`)** — and **8 of 10 larger QW classics** in
+    [`gallery/items/README.md`](gallery/items/README.md) (`47 H15` vs. `80 H25`, 37.0% `H15`), plus
+    all 6 id1 `dm1`–`dm6` maps (`24 H15` vs. `31 H25`, 43.6% `H15`), mix both, while classic CTF
+    maps lean mostly `H25` (2/10 use `H15`).
   - **Granular HP budgets + distinct audio:** pairing `2×H15` (30 HP), `H15 + H25` (40 HP), or
     `3×H15` (45 HP) hallway runs lets a map stock 7–10 rewarding pockets while keeping total
     ordinary HP tight (`155–235` HP in duel; `105–290` HP in mid-sized TDM/FFA), and separating
