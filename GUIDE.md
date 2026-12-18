@@ -439,8 +439,9 @@ lifts, and shootable switches are a core multiplayer craft element across classi
     multiple switches (e.g., a touch switch on one side and a shootable switch above the opposite
     lintel, as in `template/_layout.py`).
   - In Quake 2 (`GAME=q2`), `g_func.c` doubles `func_door` speed in deathmatch (default `100` →
-    `200`), and `door()` automatically omits Q1's `DOOR_DONT_LINK` (`4`, which is `DOOR_CRUSHER` in
-    Q2).
+    `200`), so use roughly half the Q1 `speed` (`100–200`) in Q2 DM for the same opening pace
+    (`200–400` effective); `door()` also automatically omits Q1's `DOOR_DONT_LINK` (`4`, which is
+    `DOOR_CRUSHER` in Q2).
 * **When to skip them:** pure Clan Arena (fast rocket-jump/air-control flow where closed shutters
   stall momentum) and ultra-compact minimalist duel arenas (`aerowalk`, `ztndm3`, `dm4`) play
   cleanly without doors — add a door or switch only when it serves a clear LOS-break, audio-cue, or
