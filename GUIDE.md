@@ -760,9 +760,11 @@ Threewave CTF classics ([`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_
 `_out.py`, `plan.py`, and `check.py` (`itemprofile.py` and `ctfprofile.py` track `QUAD`, `PENT`,
 and `RING` in their item summaries):
 * **Quad (`60 s`) + Pent (`300 s`) — classic 4v4 TDM and large CTF/FFA macro tension:** pairing
-  Quad with Pentagram turns a single 60 s room fight into a multi-timer macro game. Every fifth
-  Quad cycle coincides with Pent, forcing teams to split attention or contest two separate
-  objectives; Pent also gives a trailing team a decisive counter to break an entrenched RA/RL hold
+  Quad with Pentagram turns a single 60 s room fight into a multi-timer macro game. Because each
+  respawn clock starts at pickup (`items.qc`), Pent's 300 s cycle drifts independently of Quad's
+  60 s clock as a rarer high-impact macro event, periodically overlapping and forcing teams to
+  split attention or contest two separate objectives; Pent also gives a trailing team a decisive
+  counter to break an entrenched RA/RL hold
   or contest an enemy Quad, while still taking knockback (juggling, corner pins, water/lava knocks)
   and armor wear. Note that Pent deflects incoming telefrags (`triggers.qc`: the incoming player
   dies, and only Pent-vs-Pent kills both), so avoid funneling key rotations through a single
