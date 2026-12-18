@@ -218,7 +218,7 @@ def _item_label(cls, flags):
     if cls == 'item_armor1':
         return 'GA'
     if cls == 'item_health':
-        return 'MH' if (flags & 2) else ('H15' if (flags & 1) else 'H25')
+        return 'H15' if (flags & 1) else ('MH' if (flags & 2) else 'H25')
     short = {
         'weapon_rocketlauncher': 'RL',
         'weapon_lightning': 'LG',
@@ -248,7 +248,7 @@ def _evaluate_duel_candidates(g, cand, reach, los):
         rec = dict(idx=idx, cls=cls, label=_item_label(cls, flags), node=node, pos=pos)
         if cls == 'item_armorInv':
             ra_items.append(rec)
-        elif cls == 'item_health' and (flags & 2):
+        elif cls == 'item_health' and (flags & 2) and not (flags & 1):
             mh_items.append(rec)
         if cls in VIABLE_WEAPON_CLASSES:
             weap_items.append(rec)

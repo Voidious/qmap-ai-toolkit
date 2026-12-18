@@ -299,9 +299,39 @@ class TestCenteredQ2ItemsAndWriter(unittest.TestCase):
         self.assertIn('world_model', str(ctx_bl.exception))
 
         # Default Q1 keeps CORNER shift and spawnflags unchanged
-        q1_items = "item('item_health', 64, 32, 0, flags=2, sym=False)\n"
+        q1_items = (
+            "item('item_health', 64, 32, 0, flags=2, sym=False)\n"
+            "item('item_health', 128, 32, 0, flags=1, sym=False)\n"
+            "item('item_health', 192, 32, 0, sym=False)\n"
+        )
         map_q1 = run_template(q1_items)
         self.assertIn('"classname" "item_health"\n"origin" "48 16 8"\n"spawnflags" "2"\n}', map_q1)
+        self.assertIn('"classname" "item_health"\n"origin" "112 16 8"\n"spawnflags" "1"\n}', map_q1)
+        self.assertIn('"classname" "item_health"\n"origin" "176 16 8"\n}', map_q1)
+
+        # Combining H_ROTTEN (1) and H_MEGA (2) on Q1 item_health raises a clear error
+        with self.assertRaises(ValueError) as ctx_hp:
+            run_template("item('item_health', 64, 32, 0, flags=3, sym=False)\n")
+        self.assertIn('15 HP rotten', str(ctx_hp.exception))
+
+        # Default template/_items.py exercises mixed health tiers in both Q1 (H15 + H25 + MH) and Q2 (H10 + H25 + MH)
+        demo_items_src = (tpl_dir / '_items.py').read_text(encoding='utf-8')
+        ns_q1 = {'__name__': 'template_demo_q1'}
+        exec(compile('\n'.join([core_src, layout, itemh_src, demo_items_src]), '<demo_q1>', 'exec'), ns_q1)
+        q1_health_labs = {it[5] for it in ns_q1['items'] if it[0] == 'item_health'}
+        self.assertTrue({'h', 'h15', 'MH'}.issubset(q1_health_labs), q1_health_labs)
+
+        ns_q2 = {'__name__': 'template_demo_q2'}
+        exec(compile('\n'.join([core_src, "GAME = 'q2'", layout, itemh_src, demo_items_src]), '<demo_q2>', 'exec'), ns_q2)
+        q2_health_cls = {it[0] for it in ns_q2['items'] if it[0].startswith('item_health')}
+        self.assertTrue({'item_health', 'item_health_large', 'item_health_mega'}.issubset(q2_health_cls), q2_health_cls)
+
+        # pick_spawns._item_label matches QuakeC precedence (H_ROTTEN before H_MEGA)
+        import pick_spawns
+        self.assertEqual(pick_spawns._item_label('item_health', 0), 'H25')
+        self.assertEqual(pick_spawns._item_label('item_health', 1), 'H15')
+        self.assertEqual(pick_spawns._item_label('item_health', 2), 'MH')
+        self.assertEqual(pick_spawns._item_label('item_health', 3), 'H15')
 
 
 class TestAnalyzerParityAndDocs(unittest.TestCase):
@@ -364,6 +394,21 @@ class TestAnalyzerParityAndDocs(unittest.TestCase):
         itemprofile.apply_moves(inv, {'H101': (128.0, 256.0, 0.0)}, game=games.Q2)
         self.assertEqual(by_cls['item_health']['origin'], [128.0, 256.0, 16.0])
         self.assertEqual(by_cls['item_health']['center_xy'], [128.0, 256.0])
+
+        # itemprofile.print_report() breaks out H15/H25 counts beside regular health total
+        import contextlib, io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            itemprofile.print_report({
+                'map': 'test_health_mix',
+                'hypothetical': False,
+                'supply': {
+                    'counts': {'H15': 3, 'H25': 4, 'MH': 1},
+                    'regular_health': 145,
+                    'loose_ammo': {'shells': 0, 'nails': 0, 'rockets': 0, 'cells': 0},
+                },
+            })
+        self.assertIn('regular health 145 (3xH15 + 4xH25)', buf.getvalue())
 
     @unittest.skipUnless(HAS_NUMBA, 'numba not installed')
     def test_cached_numba_kernels_do_not_bake_games_constants(self):

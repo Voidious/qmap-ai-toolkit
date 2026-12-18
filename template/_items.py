@@ -5,7 +5,8 @@ if _is_q2_mode():
     item('item_armor_combat', 960, 0, 128)                     # gallery (+ copy)
     item('item_health_mega', 0, 1024, 0, sym=False)            # Mega on the low room's ledge
     item('ammo_rockets', 640, -256, 0)
-    item('item_health_large', 320, 0, 0)
+    item('item_health_large', 320, 0, 0)                       # 25 HP large health
+    item('item_health', -448, 832, -96, sym=False)             # 10 HP medium health in low alcove
     item('weapon_railgun', 1248, 704, 0)                       # NE annex sloped alcove (+ copy)
     item('item_armor_body', -128, -736, 0, sym=False)          # BA inside the south rotunda
 else:
@@ -13,6 +14,7 @@ else:
     item('item_armor2', 960, 0, 128)                           # gallery (+ copy)
     item('item_health', 0, 1024, 0, flags=2, sym=False)        # Mega on the low room's ledge
     item('item_rockets', 640, -256, 0)
-    item('item_health', 320, 0, 0)
+    item('item_health', 320, 0, 0)                             # 25 HP medkit (items/health1.wav)
+    item('item_health', -448, 832, -96, flags=1, sym=False)    # 15 HP rotten health (items/r_item1.wav)
     item('item_shells', 1248, 704, 0)                          # NE annex sloped alcove (+ copy)
     item('item_armor1', -128, -736, 0, sym=False)              # GA inside the south rotunda

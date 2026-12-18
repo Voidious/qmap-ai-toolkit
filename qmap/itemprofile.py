@@ -467,8 +467,10 @@ def _format_major_leg(pair, hp_pen):
 
 
 def print_report(report):
-    print(f"{report['map']}{' (hypothetical)' if report['hypothetical'] else ''}: {report['supply']['counts']}")
-    print(f"  regular health {report['supply']['regular_health']}; standard loose ammo {report['supply']['loose_ammo']}")
+    counts = report['supply']['counts']
+    h15_n, h25_n = counts.get('H15', 0), counts.get('H25', 0)
+    print(f"{report['map']}{' (hypothetical)' if report['hypothetical'] else ''}: {counts}")
+    print(f"  regular health {report['supply']['regular_health']} ({h15_n}xH15 + {h25_n}xH25); standard loose ammo {report['supply']['loose_ammo']}")
     if 'geometry_profile' not in report:
         return
     pairs = report['pairs']
