@@ -420,13 +420,15 @@ lifts, and shootable switches are a core multiplayer craft element across classi
   - *LOS-breaking choke shutters & base gates* (`skull`, `ultrav`, `dm2`, Threewave CTF): break
     long corridor sightlines and broadcast an audible rotation cue (`sounds=1..4`) without
     permanently sealing a lane.
-  - *Button-triggered fast lifts & item doors* (`dapak12`, `naked3`, `naked4`, `spinev2`, `dm6`):
-    a button-driven `func_door` (`angle=-1`, `speed=250–400`, `wait=2–4`) gives a deliberate
-    activation sound cue and avoids `func_plat` auto-triggering underfoot (note: a `func_door` used
-    as a lift moves by `brush_height - lip`, so its brush must be at least `rise + lip` tall).
-  - *Shootable switches (`health=1`) for remote gates & traps* (`dm2` RL/secret gate and quad
-    crusher, `cmt3` `start_open=True` retractable lava bridge, `e1m2`, `ctf2m4`): lets players
-    trigger or deny a bridge, trap, or item gate from across a room.
+  - *Button-triggered fast lifts, item doors & traps* (`dapak12`, `naked3`, `naked4`, `spinev2`,
+    `dm2` `dmg=1000` Yellow Armor crushers): a button-driven `func_door` (`angle=-1`,
+    `speed=250–400`, `wait=2–4`) gives a deliberate activation sound cue and avoids `func_plat`
+    auto-triggering underfoot (note: a `func_door` used as a lift moves by `brush_height - lip`,
+    so its brush must be at least `rise + lip` tall); touch-button crusher traps (`wait=5`, high
+    `dmg`) let nearby players punish an enemy committing to an item cubby.
+  - *Shootable switches (`health=1`) for remote gates & bridges* (`dm2` Red Armor secret gate,
+    `cmt3` `start_open=True` retractable lava bridge, `e1m2`, `ctf2m4`): lets players trigger or
+    deny a bridge, trap, or item gate from across a room.
 * **MP tuning (`speed`, `wait`, symmetry, Q2):**
   - Stock `door()` defaults (`speed=100, wait=3`) are SP-paced. For Q1/QW DM and duel flow, raise
     `speed` to **`200–400`** and keep `wait` tight (**`2–4 s`** for shutters and lifts; **`5–8 s`**
