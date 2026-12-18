@@ -1765,13 +1765,17 @@ def check_team_symmetry(d):
 def check_vertical_openings(d, AIR, reach, water_nodes, *, game=None,
                             min_height=DECEPTIVE_VOPEN_MIN, min_span=DECEPTIVE_VOPEN_MIN_SPAN):
     """Detect wide (>= min_span) sub-hull vertical openings in [min_height, standing_height]
-    that look passable in hull 0 / AIR but block hull 1 traversal between reachable floor/water zones.
+    that look passable in hull 0 but block hull 1 traversal between reachable floor/water zones.
+
+    `check_map()` passes `PLAYER_AIR` (the same clip-adjusted air grid used to compute `reach`)
+    so both visual openings and invisible `clip()` brushes that raise a floor or lower a ceiling
+    into [min_height, standing_height] are detected as deceptive openings.
 
     Flags two patterns (skipped for games with crouching, e.g. Quake 2's 28u ducked box):
     - `overhang`: step/ledge/water-lip to ceiling-overhang pinches where adjacent reachable columns
       (or a 16u-inset overhang within the 32u hull footprint) leave [38..56u] vertical clearance
       between the higher floor lip and the lower ceiling soffit.
-    - `lintel`: sub-hull AIR passages (`38 <= b - a <= 56`) spanning between reachable floor/water
+    - `lintel`: sub-hull passages (`38 <= b - a <= 56`) spanning between reachable floor/water
       zones on opposite sides where at least one side can reach the sill (<= jump or swim-out height).
     """
     gname, gspec = resolve_game(d, game=game)
