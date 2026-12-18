@@ -733,10 +733,10 @@ def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=100000
             continue
         lightmap = None
         if stored[9] >= 0 and stored[5] != 255:
-            uv = face.uv(face.vertices)
-            minimum = np.floor(uv.min(0) / 16)
-            size = (np.ceil(uv.max(0) / 16) - minimum + 1).astype(int)
-            lightmap = render.build_lightmap(samples, stored[9], int(size[0]), int(size[1]), stored[5:9]) * 255
+            ms, mt, lw, lh = render.face_lightmap_extents(face.vertices, bsp.texinfo[stored[4]])
+            minimum = np.array([ms, mt])
+            size = np.array([lw, lh])
+            lightmap = render.build_lightmap(samples, stored[9], lw, lh, stored[5:9]) * 255
         lower, upper = face.vertices.min(0), face.vertices.max(0)
         xstart, xend = math.ceil(lower[0] / step - 0.5), math.ceil(upper[0] / step - 0.5)
         ystart, yend = math.ceil(lower[1] / step - 0.5), math.ceil(upper[1] / step - 0.5)
