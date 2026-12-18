@@ -424,15 +424,15 @@ lifts, and shootable switches are a core multiplayer craft element across classi
     `dm2` `dmg=1000` Yellow Armor crushers): a button-driven `func_door` (`angle=-1`,
     `speed=250–400`, `wait=2–4`) gives a deliberate activation sound cue and avoids `func_plat`
     auto-triggering underfoot (note: a `func_door` used as a lift moves by `brush_height - lip`,
-    so its brush must be at least `rise + lip` tall); touch-button crusher traps (`wait=5`, high
-    `dmg`) let nearby players punish an enemy committing to an item cubby.
+    so its brush must be at least `rise + lip` tall); touch-button crusher traps (button `wait=5`,
+    high door `dmg`) let nearby players punish an enemy committing to an item cubby.
   - *Shootable switches (`health=1`) for remote gates & bridges* (`dm2` Red Armor secret gate,
     `cmt3` `start_open=True` retractable lava bridge, `e1m2`, `ctf2m4`): lets players trigger or
     deny a bridge, trap, or item gate from across a room.
 * **MP tuning (`speed`, `wait`, symmetry, Q2):**
   - Stock `door()` defaults (`speed=100, wait=3`) are SP-paced. For Q1/QW DM and duel flow, raise
     `speed` to **`200–400`** and keep `wait` tight (**`2–4 s`** for shutters and lifts; **`5–8 s`**
-    for retractable bridges or traps like `cmt3` and `dm2`).
+    for retractable bridges like `cmt3`).
   - Use `door(..., button=...)` so symmetric maps (`SYM='rotate'`/`'mirror'`) give each half
     independent door/button targets (standalone `button(..., sym=True)` shares one `target` across
     both halves); pass a single button dict for one switch, or a list of dicts when a door needs
