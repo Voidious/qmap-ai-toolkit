@@ -7,7 +7,8 @@
 # Primitives (see _core.py for every argument):
 #   carve(rect, floor, ceiling, theme, door=False, sky=False, strip=None, grammar=None, primary=False)  hollow out a room
 #   fill(rect, z0, z1, mat)          solid: None = structure; 'pillar', 'crate', 'stand', 'pad', ...
-#   stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, rev=False)        a straight flight
+#   stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, rev=False, clip=False)  a straight flight (clip=True: smooth player ramp)
+#   clip(rect_or_pts, z0, z1, axis=None, rev=False, z_base=None)               player-only movement-smoothing clip brush
 #   terrace(platform_rect, h, side, z0=0)  broad wall-to-wall steps down one side of a platform
 #   pyramid(block_rect, h, sides, z0=0)    steps down several sides; corners wrap
 #   lamp(x, y, ceiling, value) / room_lamps(rect, ceiling, step, value)
@@ -59,6 +60,7 @@ truss((640, -320, 664, 320), 'y', 288, 384, beam_h=16, knee=32)         # solid 
 truss((800, -320, 824, 320), 'y', 288, 384, beam_h=16, knee=32)
 buttress((512, -320, 544, -288), '-y', 0, 288, top_depth=8)             # sloped wall buttresses (clear of mechanics doorway)
 buttress((608, 288, 640, 320), '+y', 0, 288, top_depth=8)
+clip([(576, 320), (608, 288), (608, 320)], 0, 288)                      # 45-deg player clip bevel smoothing the buttress face
 room_lamps((512, -320, 1024, 320), 384, step=256, value=480)            # pendant lamps clear gable & trusses
 label(640, -200, 'WING 0'), label(928, -200, 'gallery 128', 128)
 
@@ -80,7 +82,7 @@ carve((-128, 384, 128, 512), 0, 128, 'hall', door=True, sym=False)
 # fast touch-open MP choke shutter (breaks hall <-> low LOS without trapping low-room spawns)
 door((-128, 432, 128, 448), 0, 128, speed=250, wait=2, sym=False)
 carve((-128, 512, 128, 704), -96, 224, 'low', sym=False)
-stairs(-128, 512, 128, 704, 'y', -96, 0, rev=True, sym=False)          # rises toward the hall
+stairs(-128, 512, 128, 704, 'y', -96, 0, rev=True, sym=False, clip=True)  # rises toward the hall (clipped smooth ramp)
 carve((-384, 704, 384, 1088), -96, 224, 'low', sym=False)
 strip_ramp((-128, 512, 128, 704), 48, 144, 144, sym=False)             # strip follows the stairs
 panel((-64, 1080, 64, 1088), 64, 192, 'bk_panel', tex_px=256, sym=False)  # placeholder picture, 128 wide, thin in y
@@ -105,7 +107,7 @@ label(0, -736, 'ROTUNDA 0')
 carve((544, -768, 1088, -448), 0, 384, 'mechanics')
 carve((544, -448, 672, -320), 0, 128, 'mechanics', door=True)
 fill((768, -544, 1088, -448), BOT, 128, None)
-stairs(640, -704, 768, -448, 'y', 0, 128)
+stairs(640, -704, 768, -448, 'y', 0, 128, clip=True)                    # clipped smooth ramp (+ copy)
 carve((960, -640, 1056, -544), -16, 384, 'mechanics', door=True)
 plat((960, -640, 1056, -544), 0, 128)
 # fast two-switch MP side gate (+ copy; mechanics also links to wing via tele_pair & tele_gate):

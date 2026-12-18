@@ -402,6 +402,118 @@ def build_air(cols, NX, NY, BOT, TOP):
     return out
 
 
+def _subtract_air_spans(spans, zlo, zhi):
+    out = []
+    for a, b in spans:
+        if zhi <= a or zlo >= b:
+            out.append((a, b))
+        else:
+            if zlo > a:
+                out.append((a, zlo))
+            if zhi < b:
+                out.append((zhi, b))
+    return out
+
+
+def build_player_air(AIR, clips, XMIN, YMIN, C, NX, NY):
+    """Apply invisible `clips` (`CLIP` / `PLAYERCLIP`) volumes onto a copy of `AIR` for player
+    movement, reachability, spawn/item floor, and stair/ramp checks while keeping `AIR` and
+    `solid_at()` visual-only (so `clip()` never blocks sightlines, hitscan, or visual checks).
+
+    Uses a symmetric `0.5 * C * C` cell-overlap threshold (`>= 8u` on a 16u cell) so thin 4u
+    flush wall shims do not falsely shrink 16u doorways on the coarse grid while >= 8u clip
+    barriers, corner bevels, and ramps register cleanly (exact 1u player-hull clearance is
+    checked on the compiled BSP by `vprofile.py`)."""
+    if not clips:
+        return AIR
+    out = [[list(AIR[i][j]) for j in range(NY)] for i in range(NX)]
+    half_cell = 0.5 * C * C - 1e-6
+    for cl in clips:
+        if not isinstance(cl, dict):
+            continue
+        ckind = cl.get('kind')
+        if ckind == 'box':
+            r = cl.get('rect')
+            if not isinstance(r, (list, tuple)) or len(r) != 4:
+                continue
+            x0, y0, x1, y1 = map(float, r)
+            z0, z1 = float(cl['z0']), float(cl['z1'])
+            if x1 <= x0 or y1 <= y0 or z1 <= z0:
+                continue
+            i0 = max(0, int(math.floor((x0 - XMIN) / C)))
+            i1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
+            j0 = max(0, int(math.floor((y0 - YMIN) / C)))
+            j1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
+            for i in range(i0, i1):
+                cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+                ox = min(cx1, x1) - max(cx0, x0)
+                if ox <= 0.0:
+                    continue
+                for j in range(j0, j1):
+                    cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+                    oy = min(cy1, y1) - max(cy0, y0)
+                    if ox * oy >= half_cell:
+                        out[i][j] = _subtract_air_spans(out[i][j], z0, z1)
+        elif ckind == 'prism':
+            pts = cl.get('points')
+            if not isinstance(pts, (list, tuple)) or len(pts) < 3:
+                continue
+            P = [(float(p[0]), float(p[1])) for p in pts]
+            z0, z1 = float(cl['z0']), float(cl['z1'])
+            if z1 <= z0:
+                continue
+            xs = [p[0] for p in P]
+            ys = [p[1] for p in P]
+            i0 = max(0, int(math.floor((min(xs) - XMIN) / C)))
+            i1 = min(NX, int(math.ceil((max(xs) - XMIN) / C)))
+            j0 = max(0, int(math.floor((min(ys) - YMIN) / C)))
+            j1 = min(NY, int(math.ceil((max(ys) - YMIN) / C)))
+            for i in range(i0, i1):
+                cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+                for j in range(j0, j1):
+                    cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+                    cell_poly = [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)]
+                    if poly_clip_area(cell_poly, P) >= half_cell:
+                        out[i][j] = _subtract_air_spans(out[i][j], z0, z1)
+        elif ckind == 'ramp':
+            r = cl.get('rect')
+            axis = cl.get('axis')
+            sg = cl.get('sign', 1)
+            if not isinstance(r, (list, tuple)) or len(r) != 4 or axis not in ('x', 'y'):
+                continue
+            x0, y0, x1, y1 = map(float, r)
+            z0, z1 = float(cl['z0']), float(cl['z1'])
+            zb = float(cl.get('z_base', z0))
+            run = (x1 - x0) if axis == 'x' else (y1 - y0)
+            if run <= 0.0 or x1 <= x0 or y1 <= y0 or z1 <= z0:
+                continue
+            i0 = max(0, int(math.floor((x0 - XMIN) / C)))
+            i1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
+            j0 = max(0, int(math.floor((y0 - YMIN) / C)))
+            j1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
+            for i in range(i0, i1):
+                cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+                ox = min(cx1, x1) - max(cx0, x0)
+                if ox <= 0.0:
+                    continue
+                for j in range(j0, j1):
+                    cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+                    oy = min(cy1, y1) - max(cy0, y0)
+                    if ox * oy < half_cell:
+                        continue
+                    d_pos = (
+                        (cx0 - x0) if (axis == 'x' and sg > 0) else
+                        (x1 - cx1) if axis == 'x' else
+                        (cy0 - y0) if sg > 0 else
+                        (y1 - cy1)
+                    )
+                    d_pos = max(0.0, min(run, d_pos))
+                    h = int(math.floor(z0 + (z1 - z0) * d_pos / run + 1e-6))
+                    if h > zb:
+                        out[i][j] = _subtract_air_spans(out[i][j], zb, h)
+    return out
+
+
 # ------------------------------------------------------------------ prism separation
 def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     """Distance from every prism() obstacle footprint to other prisms, fill() rects, and walls at
@@ -2702,6 +2814,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     qw_coord_bounds_exceeded = max(abs(XMIN), abs(XMAX), abs(YMIN), abs(YMAX), abs(BOT), abs(TOP)) > QW_COORD_LIMIT
     cols = d['cols']
     AIR = build_air(cols, NX, NY, BOT, TOP)
+    PLAYER_AIR = build_player_air(AIR, d.get('clips') or (), XMIN, YMIN, C, NX, NY)
 
     def out(*args, **kw):
         if not quiet:
@@ -2788,7 +2901,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         if not vols:
             return None
         if top_here is None:
-            top_here = next((b for a, b in AIR[i][j] if a == z), None)
+            top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
             if top_here is None:
                 return None
         wvols = sorted((lz0, lz1) for lz0, lz1, k in vols if k == 'water' and lz1 > z and lz0 < top_here)
@@ -2807,7 +2920,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     water_nodes = {}
     for i in range(NX):
         for j in range(NY):
-            for a, b in AIR[i][j]:
+            for a, b in PLAYER_AIR[i][j]:
                 if a > BOT and b - a > head_h:
                     if hazard_at(i, j, a):
                         continue
@@ -2855,7 +2968,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 if not (r[1] <= cy_ < r[3]):
                     continue
                 TELE_BY_COL.setdefault((i, j), []).append((tidx, tz0, tz1, dest))
-                for a, _b in AIR[i][j]:
+                for a, _b in PLAYER_AIR[i][j]:
                     if (i, j, a) in nodes and tz0 < a + HEAD and tz1 > a:
                         TELE_ONLY.setdefault((i, j, a), []).append(dest)
     for (r, z, dx, dy, dz, ang) in d.get('pushes', []):
@@ -2895,12 +3008,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         if not (0 <= p < NX and 0 <= q < NY):
             return False
         if strict_hi:
-            return any(lo <= zlo and hi > zhi for lo, hi in AIR[p][q])
-        return any(lo <= zlo and hi >= zhi for lo, hi in AIR[p][q])
+            return any(lo <= zlo and hi > zhi for lo, hi in PLAYER_AIR[p][q])
+        return any(lo <= zlo and hi >= zhi for lo, hi in PLAYER_AIR[p][q])
 
     def _neighbours_walk(n, step=step_h, max_gap=None, check_tele=False, gravity=None):
         i, j, z = n
-        top_here = next((b for a, b in AIR[i][j] if a == z), None)
+        top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
         if top_here is None:          # not a floor cell (e.g. a spawn placed inside solid)
             return
         g_eff = float(gravity) if gravity is not None else DEFAULT_SP_GRAVITY
@@ -2909,7 +3022,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             a2, b2 = i + di, j + dj
             if not (0 <= a2 < NX and 0 <= b2 < NY):
                 continue
-            for a, b in AIR[a2][b2]:
+            for a, b in PLAYER_AIR[a2][b2]:
                 if a <= BOT or a > z + step:
                     continue
                 if b <= max(a, z) + head_h or top_here <= a + head_h:
@@ -2949,11 +3062,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             if not (0 <= p < NX and 0 <= q < NY):
                                 break
                             # Plain walkable floor at intermediate cell: walking covers it
-                            if any(z - 24 < lo <= z + step_h and hi > z + head_h for lo, hi in AIR[mi][mj]):
+                            if any(z - 24 < lo <= z + step_h and hi > z + head_h for lo, hi in PLAYER_AIR[mi][mj]):
                                 break
                             span = next(
                                 (
-                                    (lo, hi) for lo, hi in AIR[mi][mj]
+                                    (lo, hi) for lo, hi in PLAYER_AIR[mi][mj]
                                     if hi > z + head_h and hi - lo > head_h and lo <= z + rise_hi
                                 ),
                                 None,
@@ -2965,7 +3078,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             if h_ceil_min <= 0.0:
                                 break
                             land = [
-                                a for a, b in AIR[p][q]
+                                a for a, b in PLAYER_AIR[p][q]
                                 if z - drop_lo <= a <= z + rise_hi and b - a > head_h and (p, q, a) in nodes
                             ]
                             for a in land:
@@ -3001,13 +3114,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     p, q = i + dist * di, j + dist * dj
                     if not (0 <= p < NX and 0 <= q < NY):
                         break
-                    land = [a for a, b in AIR[p][q] if z - drop_lo <= a <= z + rise_hi and b - a > head_h and (p, q, a) in nodes]
+                    land = [a for a, b in PLAYER_AIR[p][q] if z - drop_lo <= a <= z + rise_hi and b - a > head_h and (p, q, a) in nodes]
                     mid_air = []
                     for k in range(1, dist):
                         mi, mj = i + k * di, j + k * dj
                         span = next(
                             (
-                                (lo, hi) for lo, hi in AIR[mi][mj]
+                                (lo, hi) for lo, hi in PLAYER_AIR[mi][mj]
                                 if hi > z + head_h and (
                                     lo <= z - 24
                                     or (
@@ -3039,7 +3152,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                 # highest trigger over the landing column; match its effective
                                 # destination and target height so earlier triggers cannot be
                                 # skipped by matching a lower floor trigger beneath a portal.
-                                m_hi = next((b_ for a_, b_ in AIR[p][q] if a_ == a), z + HEAD)
+                                m_hi = next((b_ for a_, b_ in PLAYER_AIR[p][q] if a_ == a), z + HEAD)
                                 z_lim = min(z + HEAD, m_hi)
                                 over = [
                                     ((tz1_ > z, min(tz1_, z)), dst_)
@@ -3091,7 +3204,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         if w_top is None:
             return
         i, j, z = n
-        top_here = next((b for a, b in AIR[i][j] if a == z), None)
+        top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
         if top_here is None:
             return
         z_swim_max = min(w_top, top_here - head_h)
@@ -3099,7 +3212,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             a2, b2 = i + di, j + dj
             if not (0 <= a2 < NX and 0 <= b2 < NY):
                 continue
-            for a, b in AIR[a2][b2]:
+            for a, b in PLAYER_AIR[a2][b2]:
                 if a <= z + step_h or a > z_swim_max + 32:
                     continue
                 if a >= w_top:
@@ -3145,7 +3258,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             if m[2] < nz:
                 tvols = TELE_BY_COL.get((m[0], m[1]))
                 if tvols:
-                    m_hi = next((b for a, b in AIR[m[0]][m[1]] if a == m[2]), nz + head_h)
+                    m_hi = next((b for a, b in PLAYER_AIR[m[0]][m[1]] if a == m[2]), nz + head_h)
                     z_lim = min(nz + head_h, m_hi)
                     hits = [
                         ((tz1 > nz, min(tz1, nz)), dst)
@@ -3242,7 +3355,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return False
         if spawn_head <= head_h:
             return True
-        return any(a == cz and b - a >= spawn_head for a, b in AIR[ci][cj])
+        return any(a == cz and b - a >= spawn_head for a, b in PLAYER_AIR[ci][cj])
 
     if is_q2:
         if not spawns:
@@ -3704,7 +3817,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     if not (0 <= ci < NX and 0 <= cj < NY):
                         clipped = True
                         break
-                    span = next((s for s in AIR[ci][cj] if s[0] <= sz + 1e-6 and s[1] > sz + HEAD + 1e-6), None)
+                    span = next((s for s in PLAYER_AIR[ci][cj] if s[0] <= sz + 1e-6 and s[1] > sz + HEAD + 1e-6), None)
                     if span is None:
                         clipped = True
                         break
@@ -4595,7 +4708,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                 continue
                             best_ent = None
                             best_span = None
-                            for alo_, ahi_ in AIR[ci_t][cj_t]:
+                            for alo_, ahi_ in PLAYER_AIR[ci_t][cj_t]:
                                 if ahi_ - alo_ < HEAD:
                                     continue
                                 lo_f = max(float(alo_), float(tz0) - HEAD + 1.0)
@@ -4638,11 +4751,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                     if allow_open_pit or runoff_pairs_out is None or runoff_live_nodes is not None:
                                         break
                         else:
-                            top_u = next((b for a, b in AIR[u_[0]][u_[1]] if a == u_[2]), uz_ + HEAD)
+                            top_u = next((b for a, b in PLAYER_AIR[u_[0]][u_[1]] if a == u_[2]), uz_ + HEAD)
                             hr_u = max(0.0, float(top_u) - (uz_ + HEAD))
                             if allow_open_pit and 0 <= ci_t < NX and 0 <= cj_t < NY:
                                 best_ent = None
-                                for alo_, ahi_ in AIR[ci_t][cj_t]:
+                                for alo_, ahi_ in PLAYER_AIR[ci_t][cj_t]:
                                     if ahi_ - alo_ <= HEAD:
                                         continue
                                     lo_f = max(float(alo_), float(tz0) - HEAD + 1.0)
@@ -9051,7 +9164,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         for rz in reach_by_col.get((ci, cj), ()):
                             if tz0 < rz + HEAD and tz1 > rz:
                                 return True
-                        air_spans = [(a, b) for a, b in AIR[ci][cj] if b - a > HEAD and a < tz1 and b > tz0]
+                        air_spans = [(a, b) for a, b in PLAYER_AIR[ci][cj] if b - a > HEAD and a < tz1 and b > tz0]
                         if air_spans:
                             trig_cols.append((ci, cj, air_spans))
                 # Check fall/jump-in entry from reachable floor (covers lava/slime pits & elevated triggers).
@@ -9059,7 +9172,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                         for k in range(1, max_fall_k + 1):
                             pi, pj = ci + k * di, cj + k * dj
-                            if not (0 <= pi < NX and 0 <= pj < NY) or not AIR[pi][pj]:
+                            if not (0 <= pi < NX and 0 <= pj < NY) or not PLAYER_AIR[pi][pj]:
                                 break
                             rzs = reach_by_col.get((pi, pj))
                             if not rzs:
@@ -9067,7 +9180,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             for uz in rzs:
                                 if not all(_clear_band(ci + m * di, cj + m * dj, uz, uz + HEAD) for m in range(1, k)):
                                     continue
-                                top_u = next((ub for ua, ub in AIR[pi][pj] if ua == uz), None)
+                                top_u = next((ub for ua, ub in PLAYER_AIR[pi][pj] if ua == uz), None)
                                 for a, b in air_spans:
                                     if a <= uz + 40 and b > max(a, uz) + HEAD and tz0 < uz + 40 + HEAD and tz1 > a:
                                         if tz0 < uz + HEAD or (top_u is not None and top_u > tz0 and b > tz0):
@@ -9099,7 +9212,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for x in range(rect[0], rect[2], C):
             for y in range(rect[1], rect[3], C):
                 i, j = int((x - XMIN) // C), int((y - YMIN) // C)
-                if not (0 <= i < NX and 0 <= j < NY) or not any(a == z and b - a > head_h for a, b in AIR[i][j]):
+                if not (0 <= i < NX and 0 <= j < NY) or not any(a == z and b - a > head_h for a, b in PLAYER_AIR[i][j]):
                     bad.append((x, y))
         return bad
 
@@ -9160,10 +9273,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     in_gap_band = (gap_t0 - 1e-6 <= t_c <= gap_t1 + 1e-6)
                     if in_gap_band:
                         gap_tot += 1
-                    if any(abs(a - ze) <= step_h and b - a > head_h for a, b in AIR[i][j]):
+                    if any(abs(a - ze) <= step_h and b - a > head_h for a, b in PLAYER_AIR[i][j]):
                         continue
                     pt = (XMIN + i * C, YMIN + j * C)
-                    if any(a < ze - step_h and b > ze + head_h for a, b in AIR[i][j]):
+                    if any(a < ze - step_h and b > ze + head_h for a, b in PLAYER_AIR[i][j]):
                         if not gap_ok and in_gap_band:
                             gap_c.append(pt)
                     else:
@@ -9185,10 +9298,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     in_gap_band = (gx0 - 1e-6 <= cx_ <= gx1 + 1e-6 and gy0 - 1e-6 <= cy_ <= gy1 + 1e-6)
                     if in_gap_band:
                         gap_tot += 1
-                    if any(abs(a - ze) <= step_h and b - a > head_h for a, b in AIR[i][j]):
+                    if any(abs(a - ze) <= step_h and b - a > head_h for a, b in PLAYER_AIR[i][j]):
                         continue
                     pt = (XMIN + i * C, YMIN + j * C)
-                    if any(a < ze - step_h and b > ze + head_h for a, b in AIR[i][j]):
+                    if any(a < ze - step_h and b > ze + head_h for a, b in PLAYER_AIR[i][j]):
                         if not gap_ok and in_gap_band:
                             gap_c.append(pt)
                     else:
@@ -9236,7 +9349,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     def wall_at(i, j, z):
         if not (0 <= i < NX and 0 <= j < NY):
             return True
-        return not any(a <= z + step_h and b > z + head_h for a, b in AIR[i][j])
+        return not any(a <= z + step_h and b > z + head_h for a, b in PLAYER_AIR[i][j])
 
     slots = set()
     for (i, j, z) in nodes:
@@ -9398,7 +9511,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         # not the lower stepped grid cell a.
         def _z1_floor(x, y):
             i, j = int((x - XMIN) // C), int((y - YMIN) // C)
-            return 0 <= i < NX and 0 <= j < NY and any(a == z1 for a, _b in AIR[i][j])
+            return 0 <= i < NX and 0 <= j < NY and any(a == z1 for a, _b in PLAYER_AIR[i][j])
         _ox = (-C if rev else C) if axis == 'x' else 0
         _oy = 0 if axis == 'x' else (-C if rev else C)
         outer_floor = any(
@@ -9416,7 +9529,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     j = int((y - YMIN) // C)
                     if not (0 <= j < NY):
                         continue
-                    for a, b in AIR[i][j]:
+                    for a, b in PLAYER_AIR[i][j]:
                         if head_lo <= a <= z1 and b > z1 + head_h and (i, j, a) in nodes:
                             head_nodes.append((i, j, a))
         expects_standin = ramp_len > C and int(z0 + (z1 - z0) * (ramp_len - C) / ramp_len) > z0
@@ -9582,7 +9695,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         out('team symmetry: clean (no cross-team theme leaks)')
 
     # ---------------------------------------------------------------- monsters (hull-1 / hull-2 clearance)
-    monster_problems = check_monsters(d, AIR, liq_cols)
+    monster_problems = check_monsters(d, PLAYER_AIR, liq_cols)
     if d.get('monsters'):
         if monster_problems:
             out(f'MONSTER PROBLEMS ({len(monster_problems)}):')

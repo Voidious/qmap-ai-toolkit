@@ -331,13 +331,29 @@ def fill(r, z0, z1, mat, sym=True):
 STAIR_WARNINGS = []  # warnings recorded when stairs(..., base=None) punches through lower carved air
 
 
-def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=False, flank=None):
+def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=False, flank=None, clip=False):
     """Steps of 16 rising along +axis ('x' or 'y') from z_from+16 to z_to (rev: rising along -axis).
     Defaults to filling solid down to BOT (base=None); pass base=z_from on upper stacked floors
-    (or base=BOT explicitly if punching through a lower room is intentional)."""
+    (or base=BOT explicitly if punching through a lower room is intentional).
+    Pass clip=True to add an invisible player-clip ramp flush across the step noses (z_from+16
+    to z_to, strictly inside the stair footprint with a 16u 45-degree step-0->step-1 lead-in
+    bevel so foot landings stay untouched and players never snag the >18u step-height limit;
+    requires run >= 24 and flank=None)."""
     n = (z_to - z_from) // 16
     length = (x1 - x0) if axis == 'x' else (y1 - y0)
     assert length == n * run, (length, n, run)
+    if clip:
+        if flank:
+            raise ValueError(
+                f'stairs({(x0, y0, x1, y1)}): clip=True cannot be combined with flank={flank!r} '
+                '(an axial clip ramp creates a >18u vertical clip edge against open side treads)'
+            )
+        if run < 24:
+            raise ValueError(
+                f'stairs({(x0, y0, x1, y1)}): clip=True requires run >= 24 (got run={run}; '
+                'narrower treads leave no room for a <=18u step-0 entry bevel without protruding '
+                'into the bottom landing — use ramp() or a custom lead-in clip() ramp instead)'
+            )
     if base is None:
         check_rects = list(_both((x0, y0, x1, y1), sym))
         if flank:
@@ -394,6 +410,119 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
                       '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[flank]
                 fill(rr, BOT if base is None else base, h - s - 16, None, sym)
                 fill(rr, h - s - 16, h - s, 'flank', sym)          # b2: plinth look, not stair edges
+    if clip and n >= 2:
+        if axis == 'x':
+            bevel_r = (x1 - run, y0, x1 - run + 16, y1) if rev else (x0 + run - 16, y0, x0 + run, y1)
+            main_r = (x0 + run, y0, x1 - run, y1)
+        else:
+            bevel_r = (x0, y1 - run, x1, y1 - run + 16) if rev else (x0, y0 + run - 16, x1, y0 + run)
+            main_r = (x0, y0 + run, x1, y1 - run)
+        _add_clip(bevel_r, z_from + 16, z_from + 32, axis=axis, rev=rev, sym=sym)
+        if n >= 3:
+            _add_clip(main_r, z_from + 32, z_to, axis=axis, rev=rev, z_base=z_from + 16, sym=sym)
+
+
+CLIPS = []          # player-only invisible clip brushes: dicts with kind='box'|'prism'|'ramp'
+
+
+def _is_finite_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _is_clip_rect(geom):
+    return isinstance(geom, (tuple, list)) and len(geom) == 4 and all(_is_finite_num(v) for v in geom)
+
+
+def _add_clip(geom, z0, z1, axis=None, rev=False, z_base=None, sym=True):
+    if not (_is_finite_num(z0) and _is_finite_num(z1) and z1 > z0):
+        raise ValueError(f'clip(): require finite z1 > z0, got z0={z0!r}, z1={z1!r}')
+    if axis is not None:
+        if axis not in ('x', 'y'):
+            raise ValueError(f"clip(): axis must be 'x', 'y', or None, got {axis!r}")
+        if not _is_clip_rect(geom):
+            raise ValueError(f'clip(): ramp form (axis={axis!r}) requires a 4-number rect (x0, y0, x1, y1)')
+        x0, y0, x1, y1 = geom
+        if not (x1 > x0 and y1 > y0):
+            raise ValueError(f'clip(): rect must satisfy x1 > x0 and y1 > y0, got {geom!r}')
+        zb = z0 if z_base is None else z_base
+        if not (_is_finite_num(zb) and zb <= z0):
+            raise ValueError(f'clip(): z_base must be finite and <= z0, got z_base={zb!r}, z0={z0!r}')
+        sg = -1 if rev else 1
+        copies = [((x0, y0, x1, y1), sg)]
+        if symmetric(sym):
+            flip = SYM == 'rotate' or axis == 'x'
+            copies.append((rot((x0, y0, x1, y1)), -sg if flip else sg))
+        for rr, s in copies:
+            CLIPS.append({
+                'kind': 'ramp',
+                'rect': [rr[0], rr[1], rr[2], rr[3]],
+                'axis': axis,
+                'sign': s,
+                'z0': z0,
+                'z1': z1,
+                'z_base': zb,
+            })
+        return
+    if rev or z_base is not None:
+        raise ValueError("clip(): rev and z_base require axis='x' or axis='y'")
+    if _is_clip_rect(geom):
+        x0, y0, x1, y1 = geom
+        if not (x1 > x0 and y1 > y0):
+            raise ValueError(f'clip(): rect must satisfy x1 > x0 and y1 > y0, got {geom!r}')
+        for rr in _both((x0, y0, x1, y1), sym):
+            CLIPS.append({
+                'kind': 'box',
+                'rect': [rr[0], rr[1], rr[2], rr[3]],
+                'z0': z0,
+                'z1': z1,
+            })
+        return
+    if (not isinstance(geom, (tuple, list)) or len(geom) < 3
+            or not all(isinstance(p, (tuple, list)) and len(p) == 2
+                       and _is_finite_num(p[0]) and _is_finite_num(p[1]) for p in geom)):
+        raise ValueError(
+            'clip(): geom must be a 4-number rect (x0, y0, x1, y1) or >= 3 CCW (x, y) polygon points'
+        )
+    pts = [(p[0], p[1]) for p in geom]
+    n_pts = len(pts)
+    area2 = sum(pts[k][0] * pts[(k + 1) % n_pts][1] - pts[(k + 1) % n_pts][0] * pts[k][1] for k in range(n_pts))
+    if area2 <= 1e-6:
+        raise ValueError(f'clip(): polygon points must be counter-clockwise with positive area, got {pts!r}')
+    for k in range(n_pts):
+        ax, ay = pts[k]
+        bx, by = pts[(k + 1) % n_pts]
+        cx, cy = pts[(k + 2) % n_pts]
+        if math.hypot(bx - ax, by - ay) <= 1e-6:
+            raise ValueError(f'clip(): duplicate consecutive vertex in polygon {pts!r}')
+        if (bx - ax) * (cy - by) - (by - ay) * (cx - bx) < -1e-6:
+            raise ValueError(f'clip(): polygon must be convex and counter-clockwise, got {pts!r}')
+    copies = [pts]
+    if symmetric(sym):
+        q = [sym_pt(x, y) for x, y in pts]
+        copies.append(q if SYM == 'rotate' else q[::-1])
+    for P in copies:
+        CLIPS.append({
+            'kind': 'prism',
+            'points': [[p[0], p[1]] for p in P],
+            'z0': z0,
+            'z1': z1,
+        })
+
+
+def clip(geom, z0, z1, axis=None, rev=False, z_base=None, sym=True):
+    """Invisible player-only movement-smoothing brush (Q1 `clip` in worldspawn; Q2
+    `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL` + `SURF_NODRAW` on `bk_clip`). Projectiles,
+    hitscan, light, and visibility pass straight through; players collide cleanly.
+
+    Forms (all symmetry-aware under SYM='none'|'rotate'|'mirror'):
+      - Box shim: `clip((x0, y0, x1, y1), z0, z1, sym=True)` — flushes wall recesses,
+        trim/ledges, doorway reveals, or out-of-bounds areas.
+      - Convex prism: `clip([(x0, y0), ...], z0, z1, sym=True)` — CCW 2D polygon (>= 3
+        points) for 45-degree corner bevels, pillar shims, or angled deflection planes.
+      - Axial ramp: `clip((x0, y0, x1, y1), z0, z1, axis='x'|'y', rev=False, z_base=None, sym=True)`
+        — sloped top rising z0 -> z1 along +axis (rev=True: -axis) over flat bottom z_base
+        (default z0; pass z_base < z0 for trapezoidal stair clip ramps)."""
+    _add_clip(geom, z0, z1, axis=axis, rev=rev, z_base=z_base, sym=sym)
 
 
 lights = []        # (x, y, z, value[, wait[, color]])
