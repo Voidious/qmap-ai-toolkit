@@ -683,7 +683,7 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
     including `45.5%` (`10/22`) of cell crates and `30.8%` (`8/26`) of rocket crates. **8 of 10
     larger QW classics** in [`gallery/items/README.md`](gallery/items/README.md) (`46/173`, **26.6%
     big**; only `bravado` and `cmt4` use all-small), all **6 of 6** id1 `dm1`–`dm6` maps (`27/72`,
-    **37.5% big**), and **5 of 10** Threewave CTF classics in
+    **37.5% big**; `dm3`/`dm4` also appear in the sets above), and **5 of 10** Threewave CTF classics in
     [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json) (`ctf1`, `ctf2`, `ctf5`,
     `ctf2m1`, `ctf2m4`; `61/291`, **21.0% big** from a local BSP entity audit; BSPs not
     redistributed) mix both sizes.
