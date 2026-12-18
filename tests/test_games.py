@@ -303,23 +303,60 @@ class TestCenteredQ2ItemsAndWriter(unittest.TestCase):
             "item('item_health', 64, 32, 0, flags=2, sym=False)\n"
             "item('item_health', 128, 32, 0, flags=1, sym=False)\n"
             "item('item_health', 192, 32, 0, sym=False)\n"
+            "item('item_rockets', 256, 32, 0, flags=1, sym=False)\n"
+            "item('item_cells', 320, 32, 0, flags=1, sym=False, not_easy=True)\n"
+            "item('item_shells', 384, 32, 0, sym=False)\n"
+            "item('item_spikes', 448, 32, 0, flags=1, sym=False)\n"
         )
         map_q1 = run_template(q1_items)
         self.assertIn('"classname" "item_health"\n"origin" "48 16 8"\n"spawnflags" "2"\n}', map_q1)
         self.assertIn('"classname" "item_health"\n"origin" "112 16 8"\n"spawnflags" "1"\n}', map_q1)
         self.assertIn('"classname" "item_health"\n"origin" "176 16 8"\n}', map_q1)
+        self.assertIn('"classname" "item_rockets"\n"origin" "240 16 8"\n"spawnflags" "1"\n}', map_q1)
+        self.assertIn('"classname" "item_cells"\n"origin" "304 16 8"\n"spawnflags" "257"\n}', map_q1)
+        self.assertIn('"classname" "item_shells"\n"origin" "368 16 8"\n}', map_q1)
+        self.assertIn('"classname" "item_spikes"\n"origin" "432 16 8"\n"spawnflags" "1"\n}', map_q1)
+
+        # Big vs small Q1 ammo plan labels (preserving big label when combined with skill flags)
+        ns_ammo = {'__name__': 'template_ammo_labels'}
+        exec(compile('\n'.join([core_src, layout, itemh_src, q1_items]), '<ammo_labels>', 'exec'), ns_ammo)
+        ammo_labs = {(it[0], it[4] & 1): it[5] for it in ns_ammo['items'] if it[0] != 'item_health'}
+        self.assertEqual(ammo_labs, {
+            ('item_rockets', 1): 'r10',
+            ('item_cells', 1): 'c12',
+            ('item_shells', 0): 's',
+            ('item_spikes', 1): 'n50',
+        })
+        # Also verify big shells and small rockets/cells/spikes labels
+        ns_ammo2 = {'__name__': 'template_ammo_labels_2'}
+        ammo2_src = (
+            "item('item_shells', 64, 32, 0, flags=1, sym=False)\n"
+            "item('item_rockets', 128, 32, 0, sym=False)\n"
+            "item('item_cells', 192, 32, 0, sym=False)\n"
+            "item('item_spikes', 256, 32, 0, sym=False)\n"
+        )
+        exec(compile('\n'.join([core_src, layout, itemh_src, ammo2_src]), '<ammo_labels_2>', 'exec'), ns_ammo2)
+        ammo_labs2 = {(it[0], it[4] & 1): it[5] for it in ns_ammo2['items']}
+        self.assertEqual(ammo_labs2, {
+            ('item_shells', 1): 's40',
+            ('item_rockets', 0): 'r',
+            ('item_cells', 0): 'c',
+            ('item_spikes', 0): 'n',
+        })
 
         # Combining H_ROTTEN (1) and H_MEGA (2) on Q1 item_health raises a clear error
         with self.assertRaises(ValueError) as ctx_hp:
             run_template("item('item_health', 64, 32, 0, flags=3, sym=False)\n")
         self.assertIn('15 HP rotten', str(ctx_hp.exception))
 
-        # Default template/_items.py exercises mixed health tiers in both Q1 (H15 + H25 + MH) and Q2 (H10 + H25 + MH)
+        # Default template/_items.py exercises mixed health tiers AND small + big Q1 ammo crates
         demo_items_src = (tpl_dir / '_items.py').read_text(encoding='utf-8')
         ns_q1 = {'__name__': 'template_demo_q1'}
         exec(compile('\n'.join([core_src, layout, itemh_src, demo_items_src]), '<demo_q1>', 'exec'), ns_q1)
         q1_health_labs = {it[5] for it in ns_q1['items'] if it[0] == 'item_health'}
         self.assertTrue({'h', 'h15', 'MH'}.issubset(q1_health_labs), q1_health_labs)
+        q1_ammo_labs = {it[5] for it in ns_q1['items'] if it[0] in ('item_rockets', 'item_cells', 'item_shells', 'item_spikes')}
+        self.assertTrue({'r10', 's'}.issubset(q1_ammo_labs), q1_ammo_labs)
 
         ns_q2 = {'__name__': 'template_demo_q2'}
         exec(compile('\n'.join([core_src, "GAME = 'q2'", layout, itemh_src, demo_items_src]), '<demo_q2>', 'exec'), ns_q2)
@@ -395,10 +432,49 @@ class TestAnalyzerParityAndDocs(unittest.TestCase):
         self.assertEqual(by_cls['item_health']['origin'], [128.0, 256.0, 16.0])
         self.assertEqual(by_cls['item_health']['center_xy'], [128.0, 256.0])
 
-        # itemprofile.print_report() breaks out H15/H25 counts beside regular health total
+        # itemprofile.supply() tracks small/big ammo crates alongside loose_ammo totals,
+        # and print_report() breaks out both H15/H25 and small/big ammo counts
+        qw_ents = [
+            {'classname': 'item_health', 'origin': '0 0 8', 'spawnflags': '1'},
+            {'classname': 'item_health', 'origin': '64 0 8', 'spawnflags': '0'},
+            {'classname': 'item_rockets', 'origin': '128 0 8', 'spawnflags': '0'},
+            {'classname': 'item_rockets', 'origin': '192 0 8', 'spawnflags': '1'},
+            {'classname': 'item_rockets', 'origin': '256 0 8', 'spawnflags': '1'},
+            {'classname': 'item_cells', 'origin': '320 0 8', 'spawnflags': '1'},
+            {'classname': 'item_spikes', 'origin': '384 0 8', 'spawnflags': '0'},
+            {'classname': 'item_shells', 'origin': '448 0 8', 'spawnflags': '1'},
+            {'classname': 'item_shells', 'origin': '512 0 8', 'spawnflags': '0'},
+        ]
+        qw_inv, qw_excl = itemprofile.inventory(qw_ents, game=games.QW)
+        self.assertEqual(qw_excl, [])
+        qw_sup = itemprofile.supply(qw_inv)
+        self.assertEqual(qw_sup['regular_health'], 40)
+        self.assertEqual(qw_sup['loose_ammo'], {'rockets': 25, 'cells': 12, 'nails': 25, 'shells': 60})
+        self.assertEqual(qw_sup['loose_ammo_boxes'], {
+            'rockets': {'small': 1, 'big': 2},
+            'cells': {'small': 0, 'big': 1},
+            'nails': {'small': 1, 'big': 0},
+            'shells': {'small': 1, 'big': 1},
+        })
+
         import contextlib, io
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
+            itemprofile.print_report({
+                'map': 'test_health_ammo_mix',
+                'hypothetical': False,
+                'supply': qw_sup,
+            })
+        out_mix = buf.getvalue()
+        self.assertIn('regular health 40 (1xH15 + 1xH25)', out_mix)
+        self.assertIn(
+            'standard loose ammo rockets 25 (1sm+2big), cells 12 (0sm+1big), nails 25 (1sm+0big), shells 60 (1sm+1big)',
+            out_mix,
+        )
+
+        # print_report() stays backward-compatible with reports lacking loose_ammo_boxes
+        buf_legacy = io.StringIO()
+        with contextlib.redirect_stdout(buf_legacy):
             itemprofile.print_report({
                 'map': 'test_health_mix',
                 'hypothetical': False,
@@ -408,7 +484,7 @@ class TestAnalyzerParityAndDocs(unittest.TestCase):
                     'loose_ammo': {'shells': 0, 'nails': 0, 'rockets': 0, 'cells': 0},
                 },
             })
-        self.assertIn('regular health 145 (3xH15 + 4xH25)', buf.getvalue())
+        self.assertIn('regular health 145 (3xH15 + 4xH25)', buf_legacy.getvalue())
 
     @unittest.skipUnless(HAS_NUMBA, 'numba not installed')
     def test_cached_numba_kernels_do_not_bake_games_constants(self):

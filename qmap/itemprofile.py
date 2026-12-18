@@ -153,10 +153,18 @@ _HEALTH_REG_AMT = _GAME.resolve_item('item_health', 0).amount
 
 
 def supply(items):
+    loose_ammo_boxes = {
+        kind: {
+            'small': sum(1 for item in items if item['kind'] == kind and not (item['spawnflags'] & 1)),
+            'big': sum(1 for item in items if item['kind'] == kind and (item['spawnflags'] & 1)),
+        }
+        for kind in AMMO
+    }
     return dict(counts=dict(Counter(item['kind'] for item in items)),
                 regular_health=sum(_HEALTH_ROTTEN_AMT if item['kind'] == 'H15' else _HEALTH_REG_AMT if item['kind'] == 'H25' else 0 for item in items),
                 loose_ammo={kind: sum(quantities[bool(item['spawnflags'] & 1)] for item in items if item['kind'] == kind)
                             for kind, quantities in AMMO.items()},
+                loose_ammo_boxes=loose_ammo_boxes,
                 unknown_kinds=sorted({item['kind'] for item in items if item['kind'] not in set(KINDS.values()) | {'MH', 'H15', 'H25'}}),
                 overrides_present=[item['id'] for item in items if item['override_fields']])
 
@@ -466,11 +474,27 @@ def _format_major_leg(pair, hp_pen):
     return 'None', None, None, 0
 
 
+def _format_loose_ammo(supply_info):
+    loose = supply_info.get('loose_ammo')
+    boxes = supply_info.get('loose_ammo_boxes')
+    if isinstance(loose, dict) and isinstance(boxes, dict):
+        parts = []
+        for kind, total in loose.items():
+            bk = boxes.get(kind)
+            if isinstance(bk, dict):
+                parts.append(f"{kind} {total} ({bk.get('small', 0)}sm+{bk.get('big', 0)}big)")
+            else:
+                parts.append(f"{kind} {total}")
+        return ', '.join(parts)
+    return str(loose)
+
+
 def print_report(report):
-    counts = report['supply']['counts']
+    supply_info = report['supply']
+    counts = supply_info['counts']
     h15_n, h25_n = counts.get('H15', 0), counts.get('H25', 0)
     print(f"{report['map']}{' (hypothetical)' if report['hypothetical'] else ''}: {counts}")
-    print(f"  regular health {report['supply']['regular_health']} ({h15_n}xH15 + {h25_n}xH25); standard loose ammo {report['supply']['loose_ammo']}")
+    print(f"  regular health {supply_info['regular_health']} ({h15_n}xH15 + {h25_n}xH25); standard loose ammo {_format_loose_ammo(supply_info)}")
     if 'geometry_profile' not in report:
         return
     pairs = report['pairs']
