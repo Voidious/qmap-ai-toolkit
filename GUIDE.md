@@ -493,8 +493,9 @@ high-speed strafejumping and wall-hugging never snag.
     (`134283264`) and `SURF_NODRAW` (`128`) so it still works when a custom Q2 `TEXSET` omits
     `bk_clip.wal_json`).
   - A clipped stair rises up to `16u` higher than the back of each underlying tread — ensure
-    ceilings stay `> 56u` above the slope (`check.py` and `vprofile.py --check` both catch
-    headroom pinches). Keep spawns and pickups clear of `clip()` volumes (Q1 `droptofloor` uses
+    ceilings stay `> 56u` above the slope (`vprofile.py --check` is authoritative near the `56u`
+    limit, since `check.py`'s coarse 16u low-edge ramp grid overstates headroom by up to one
+    cell's rise — `~8u` at `run=32`, `~10.7u` at `run=24`). Keep spawns and pickups clear of `clip()` volumes (Q1 `droptofloor` uses
     hull 1 and deletes items touching `clip`; Q2 `droptofloor` uses `MASK_SOLID`, but players
     cannot walk through `PLAYERCLIP` to collect an item).
   - `check.py` subtracts `clips` (`>= 8u` cell overlap, plus sloped clip ramps) on its player
