@@ -8056,9 +8056,21 @@ item('item_rockets', -288, 320, 0, flags=1, sym=False)
         self.assertEqual(sk_h['status'], 'ok')
         self.assertEqual(sk_h['armors'], ['GA', 'GA'])
 
-        # Unusable cells noted in sp_budget['notes'] without polluting progression sp_notes
+        # Unusable cells & func_door_secret-only items noted in sp_budget['notes'] without polluting sp_notes
         self.assertTrue(any('unusable non-secret ammo' in n and 'cells=6' in n for n in budget['notes']), budget['notes'])
+        self.assertTrue(
+            any('2 item(s) secret via func_door_secret only' in n and 'trigger_secret' in n for n in budget['notes']),
+            budget['notes'],
+        )
         self.assertFalse(any('ammo' in n for n in res['sp_notes']), res['sp_notes'])
+
+        # Covering the func_door_secret alcove with a trigger_secret clears the door-only divergence note
+        layout_covered = layout + "\ntrigger_secret((400, -256, 576, -128), 0, 128)\n"
+        res_cov = check.check_map(_build_sp_json(layout_covered, items_src=items_src), mode='sp', quiet=True)
+        self.assertFalse(
+            any('func_door_secret only' in n for n in res_cov['sp_budget']['notes']),
+            res_cov['sp_budget']['notes'],
+        )
 
         # Direct unit checks: SG-only 24/shell rate, low/high/carryover bands, and boss exclusion
         b_no_ssg = check.compute_sp_budget([('monster_demon1', 0)], [], target_profile='standalone')

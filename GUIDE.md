@@ -1399,12 +1399,13 @@ clearance, and secret-alcove blind-pocket exemptions.
   - **Health & armor pacing:** supply enough non-secret healing and armor to absorb ~2–3 real
     mistakes per encounter wing (on a compact 15–22 monster map, ~150–250 ordinary HP + 2–3 armors
     on the main path, with `YA`/`MH` upgrades tucked into secrets).
-  - **Automated audit:** both `check.py --mode sp` (including `func_door_secret` alcoves and
-    `trigger_secret` volumes) and `episode.py check` (across `.bsp`, `.map`, and `.json`, using the
-    `standalone` `2.5–3.5×` / `1.8–2.5×` band on Map 1 / episode-start maps and the `carryover`
-    `2.0–2.5×` / `1.6–2.0×` band on Map 2+) automatically print the per-skill monster HP, non-secret
-    usable nominal damage ratio, usable monster-drop cushion, health/armor totals, and advisory
-    out-of-band / unusable-ammo notes.
+  - **Automated audit:** both `check.py --mode sp` (detecting `trigger_secret` volumes plus
+    `func_door_secret` alcoves, noting any alcove items not covered by a `trigger_secret`) and
+    `episode.py check` (across `.bsp`, `.map`, and `.json`, using `trigger_secret` volumes only,
+    with the `standalone` `2.5–3.5×` / `1.8–2.5×` band on Map 1 / episode-start maps and the
+    `carryover` `2.0–2.5×` / `1.6–2.0×` band on Map 2+) automatically print the per-skill monster
+    HP, non-secret usable nominal damage ratio, usable monster-drop cushion, health/armor totals,
+    and advisory out-of-band / unusable-ammo notes.
 * **SP lighting & visual telegraphing:**
   - Render SP previews with `render.py`'s defaults (`--gamma 1 --contrast 1`); the `lm`/floor stats
     are gamma-independent either way. Competitive multiplayer's bright `FLOOR_MINLIGHT = 30`

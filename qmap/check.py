@@ -223,6 +223,7 @@ def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, 
     skills_out = {}
     notes = []
     has_combat_monsters = False
+    door_only_secret = {}  # item index -> short label (secret via secret_item_fn only, no trigger_secret)
 
     for sname, sbit in SP_SKILL_BITS:
         monster_count = 0
@@ -257,13 +258,18 @@ def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, 
         armors = []
         secret_items = []
 
-        for cls, x, y, z, sf, lab in norm_items:
+        for idx_it, (cls, x, y, z, sf, lab) in enumerate(norm_items):
             if sf & sbit:
                 continue
-            is_secret = _item_overlaps_secret_box(x, y, z, norm_secrets, sbit)
-            if not is_secret and secret_item_fn is not None and x is not None and y is not None and z is not None:
-                is_secret = bool(secret_item_fn(x, y, z, sbit))
-            if is_secret:
+            in_trig_secret = _item_overlaps_secret_box(x, y, z, norm_secrets, sbit)
+            in_door_secret = (
+                not in_trig_secret and secret_item_fn is not None
+                and x is not None and y is not None and z is not None
+                and bool(secret_item_fn(x, y, z, sbit))
+            )
+            if in_door_secret:
+                door_only_secret.setdefault(idx_it, lab)
+            if in_trig_secret or in_door_secret:
                 secret_items.append(lab)
                 continue
             if cls in SP_WEAPON_AMMO:
@@ -337,6 +343,13 @@ def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, 
             'secret_items': secret_items,
             'status': status,
         }
+
+    if door_only_secret:
+        door_labs = ', '.join(door_only_secret.values())
+        notes.append(
+            f'{len(door_only_secret)} item(s) secret via func_door_secret only ({door_labs}); '
+            f'episode.py counts them as non-secret — cover with trigger_secret'
+        )
 
     return {
         'target_profile': target_profile,
