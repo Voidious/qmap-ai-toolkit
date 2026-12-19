@@ -9,6 +9,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 import warnings
 
@@ -49,6 +50,194 @@ def _base_env(temp_dir, *, cache_dir=None):
     else:
         env['NUMBA_CACHE_DIR'] = str(cache_dir)
     return env
+
+
+def _parse_module_bindings(mod_path, parse_cache):
+    """Parse top-level imports and assignments in a Python module (cached by path)."""
+    if mod_path in parse_cache:
+        return parse_cache[mod_path]
+    tree = ast.parse(pathlib.Path(mod_path).read_text(encoding='utf-8'), mod_path)
+    imports = {}
+    from_imports = {}
+    assigns = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                imports[alias.asname or alias.name.split('.')[0]] = alias.name
+        elif isinstance(stmt, ast.ImportFrom) and stmt.module and stmt.level == 0:
+            for alias in stmt.names:
+                if alias.name != '*':
+                    from_imports[alias.asname or alias.name] = (stmt.module, alias.name)
+        elif isinstance(stmt, ast.Assign):
+            for tgt in stmt.targets:
+                if isinstance(tgt, ast.Name):
+                    assigns.setdefault(tgt.id, []).append(stmt.value)
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name) and stmt.value is not None:
+            assigns.setdefault(stmt.target.id, []).append(stmt.value)
+    result = (imports, from_imports, assigns)
+    parse_cache[mod_path] = result
+    return result
+
+
+def _resolve_local_module(mod_name, search_dir):
+    cand = pathlib.Path(search_dir) / f'{mod_name.split(".")[0]}.py'
+    if cand.is_file():
+        return os.path.realpath(cand)
+    return None
+
+
+def _trace_constant_origins(mod_path, var_name, *, parse_cache, is_origin_module=False, visiting=None):
+    """Return `(origin_files, untraceable)` for a module-level constant `var_name`.
+
+    Follows local literal expressions, intra-module aliases, `from mod import X`,
+    and `mod.attr` copies (including multi-hop re-exports like
+    `ctfprofile.EYE = vprofile.EYE` -> `vprofile.py` -> `games.py`).
+    """
+    if visiting is None:
+        visiting = set()
+    key = (mod_path, var_name)
+    if key in visiting:
+        return set(), []
+    visiting.add(key)
+
+    imports, from_imports, assigns = _parse_module_bindings(mod_path, parse_cache)
+    mod_dir = os.path.dirname(mod_path)
+    origins = set()
+    untraceable = []
+
+    def _walk_expr(node):
+        if isinstance(node, ast.Constant):
+            return
+        if isinstance(node, ast.UnaryOp):
+            _walk_expr(node.operand)
+            return
+        if isinstance(node, ast.BinOp):
+            _walk_expr(node.left)
+            _walk_expr(node.right)
+            return
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            for elt in node.elts:
+                _walk_expr(elt)
+            return
+        if isinstance(node, ast.Call):
+            if (isinstance(node.func, ast.Name)
+                    and node.func.id in ('int', 'float', 'bool', 'str', 'tuple', 'frozenset')
+                    and not node.keywords):
+                for arg in node.args:
+                    _walk_expr(arg)
+                return
+            if not is_origin_module:
+                untraceable.append(f'{os.path.basename(mod_path)}:{var_name}')
+            return
+        if isinstance(node, ast.Name):
+            if node.id in imports:
+                local_dep = _resolve_local_module(imports[node.id], mod_dir)
+                if local_dep:
+                    origins.add(local_dep)
+                return
+            sub_o, sub_u = _trace_constant_origins(
+                mod_path, node.id, parse_cache=parse_cache,
+                is_origin_module=is_origin_module, visiting=visiting,
+            )
+            origins.update(sub_o)
+            untraceable.extend(sub_u)
+            return
+        if isinstance(node, ast.Attribute):
+            attrs = []
+            cur = node
+            while isinstance(cur, ast.Attribute):
+                attrs.append(cur.attr)
+                cur = cur.value
+            attrs.reverse()
+            if isinstance(cur, ast.Name):
+                if cur.id in imports:
+                    local_dep = _resolve_local_module(imports[cur.id], mod_dir)
+                    if local_dep:
+                        origins.add(local_dep)
+                        sub_o, _ = _trace_constant_origins(
+                            local_dep, attrs[0], parse_cache=parse_cache,
+                            is_origin_module=True, visiting=visiting,
+                        )
+                        origins.update(sub_o)
+                    return
+                sub_o, sub_u = _trace_constant_origins(
+                    mod_path, cur.id, parse_cache=parse_cache,
+                    is_origin_module=is_origin_module, visiting=visiting,
+                )
+                origins.update(sub_o)
+                untraceable.extend(sub_u)
+                return
+            _walk_expr(cur)
+            return
+        if not is_origin_module:
+            untraceable.append(f'{os.path.basename(mod_path)}:{var_name}')
+
+    if var_name in from_imports:
+        src_mod, orig_name = from_imports[var_name]
+        local_dep = _resolve_local_module(src_mod, mod_dir)
+        if local_dep:
+            origins.add(local_dep)
+            sub_o, _ = _trace_constant_origins(
+                local_dep, orig_name, parse_cache=parse_cache,
+                is_origin_module=True, visiting=visiting,
+            )
+            origins.update(sub_o)
+        return origins, untraceable
+
+    if var_name in assigns:
+        for rhs in assigns[var_name]:
+            _walk_expr(rhs)
+        return origins, untraceable
+
+    if not is_origin_module:
+        untraceable.append(f'{os.path.basename(mod_path)}:{var_name}')
+    return origins, untraceable
+
+
+def _kernel_frozen_constant_origins(dispatcher, numba_cache_mod, parse_cache):
+    """Collect external local source files behind any frozen scalar/value globals
+    referenced by `dispatcher` (or any `@njit` helper it transitively calls)."""
+    own_file = os.path.realpath(dispatcher.py_func.__code__.co_filename)
+    origins = set()
+    untraceable = []
+    visited = set()
+
+    def _walk(py_func):
+        fid = id(py_func)
+        if fid in visited:
+            return
+        visited.add(fid)
+
+        fpath = os.path.realpath(py_func.__code__.co_filename)
+        globs = py_func.__globals__
+        names = numba_cache_mod._collect_code_names(py_func.__code__)
+        for nm in names:
+            if nm not in globs:
+                continue
+            obj = globs[nm]
+            if numba_cache_mod._is_dispatcher(obj):
+                _walk(obj.py_func)
+            elif isinstance(obj, types.ModuleType):
+                for attr_name in names:
+                    attr = getattr(obj, attr_name, None)
+                    if numba_cache_mod._is_dispatcher(attr):
+                        _walk(attr.py_func)
+            elif not callable(obj):
+                sub_o, sub_u = _trace_constant_origins(fpath, nm, parse_cache=parse_cache)
+                origins.update(sub_o)
+                untraceable.extend(sub_u)
+        if py_func.__closure__:
+            for cell in py_func.__closure__:
+                try:
+                    val = cell.cell_contents
+                except ValueError:
+                    continue
+                if numba_cache_mod._is_dispatcher(val):
+                    _walk(val.py_func)
+
+    _walk(dispatcher.py_func)
+    origins.discard(own_file)
+    return origins, untraceable
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for cross-module cache invalidation tests')
@@ -329,6 +518,7 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
             f'Unexpected Numba module inventory: {discovered_mods}',
         )
 
+        parse_cache = {}
         for mod_name in discovered_mods:
             mod = importlib.import_module(mod_name)
             mfile = os.path.realpath(mod.__file__)
@@ -340,17 +530,36 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
                 cache = getattr(obj, '_cache', None)
                 if cache is None or getattr(cache, 'cache_path', None) is None:
                     continue
+                stamped_keys = _stamp_dep_keys(obj)
                 discovered = numba_cache.discover_dependency_files(obj)
-                if not discovered:
-                    continue
-                expected = tuple(sorted(
-                    os.path.relpath(p, os.path.dirname(mfile)).replace('\\', '/')
-                    for p in discovered
-                ))
+                if discovered:
+                    expected = tuple(sorted(
+                        os.path.relpath(p, os.path.dirname(mfile)).replace('\\', '/')
+                        for p in discovered
+                    ))
+                    missing_discovered = sorted(set(expected) - set(stamped_keys))
+                    self.assertEqual(
+                        missing_discovered,
+                        [],
+                        f'{mod.__name__}.{name} is missing numba_cache dependency stamp for {missing_discovered}',
+                    )
+                const_origins, untraceable = _kernel_frozen_constant_origins(obj, numba_cache, parse_cache)
                 self.assertEqual(
-                    _stamp_dep_keys(obj),
-                    expected,
-                    f'{mod.__name__}.{name} is missing numba_cache dependency stamp for {expected}',
+                    untraceable,
+                    [],
+                    f'{mod.__name__}.{name} reads untraceable module globals {untraceable}; '
+                    'pass constants as kernel arguments instead',
+                )
+                const_keys = {
+                    os.path.relpath(p, os.path.dirname(mfile)).replace('\\', '/')
+                    for p in const_origins
+                }
+                missing_const_deps = sorted(const_keys - set(stamped_keys))
+                self.assertEqual(
+                    missing_const_deps,
+                    [],
+                    f'{mod.__name__}.{name} freezes cross-module constant(s) from {missing_const_deps} '
+                    f'not covered by its cache stamp {stamped_keys}; pass as kernel args or extra_deps',
                 )
 
     def test_bind_is_idempotent_and_fallback_disables_cache(self):
@@ -405,6 +614,54 @@ class TestNumbaCacheImportWithoutNumba(unittest.TestCase):
 
         self.assertFalse(numba_cache._is_dispatcher(lambda x: x))
         self.assertEqual(numba_cache.bind_module_caches({}), {})
+
+    def test_constant_origin_ast_guard_detects_direct_and_reexported_copies(self):
+        """AST constant-origin guard catches both direct (`C = mid.C`) and re-exported
+        (`EYE = mid.EYE` -> `defs.py`) copied constants while accepting local literals."""
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            defs_p = td_p / 'defs_mod.py'
+            mid_p = td_p / 'mid_mod.py'
+            caller_p = td_p / 'caller_mod.py'
+
+            defs_p.write_text(
+                'class _Spec:\n'
+                '    eye_height = 46\n'
+                'QW = _Spec()\n',
+                encoding='utf-8',
+            )
+            mid_p.write_text(
+                'import defs_mod\n'
+                '_GAME = defs_mod.QW\n'
+                'EYE = float(_GAME.eye_height)\n'
+                'C = 16\n',
+                encoding='utf-8',
+            )
+            caller_p.write_text(
+                'import mid_mod\n'
+                'LOCAL_LIT = 1 << 3\n'
+                'LOCAL_DERIVED = LOCAL_LIT + 1\n'
+                'EYE = mid_mod.EYE\n'
+                'C = mid_mod.C\n',
+                encoding='utf-8',
+            )
+
+            parse_cache = {}
+            caller_real = os.path.realpath(caller_p)
+            mid_real = os.path.realpath(mid_p)
+            defs_real = os.path.realpath(defs_p)
+
+            o_lit, u_lit = _trace_constant_origins(caller_real, 'LOCAL_DERIVED', parse_cache=parse_cache)
+            self.assertEqual(o_lit, set())
+            self.assertEqual(u_lit, [])
+
+            o_c, u_c = _trace_constant_origins(caller_real, 'C', parse_cache=parse_cache)
+            self.assertEqual(o_c, {mid_real})
+            self.assertEqual(u_c, [])
+
+            o_eye, u_eye = _trace_constant_origins(caller_real, 'EYE', parse_cache=parse_cache)
+            self.assertEqual(o_eye, {mid_real, defs_real})
+            self.assertEqual(u_eye, [])
 
 
 if __name__ == '__main__':
