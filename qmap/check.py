@@ -152,6 +152,11 @@ TELE_RUNWAY_DIST = 96      # forward exit center travel (112u front edge) clear 
 TELE_RUNWAY_DROP = 48      # floor drop depth flagged along the forward exit runway
 TELE_NEAR_DROP = 64        # drop depth flagged when unblocked within TELE_NEAR_MARGIN of exit bbox
 TELE_NEAR_MARGIN = 48      # minimum clearance from exit 32x32 bbox to an unblocked >=64u drop
+# Q1 info_teleport_destination writes origin at dz+32 and QuakeC/KTX teleport_touch adds +27
+# (player origin dz+59, standing hull [-24, +32] -> feet dz+35, head dz+91).
+Q1_TELE_FEET_OFFSET = 35.0
+Q1_TELE_HEAD_OFFSET = Q1_TELE_FEET_OFFSET + HEAD  # 91.0
+Q1_TELE_HEAD_MARGIN = 1.0                         # >1u clearance above dz+91 against clipnode epsilon
 BASE_STRUCTURAL_MATS = frozenset({None, 'pillar', 'pbase', 'pcap'})
 SLAB_STRUCTURAL_MATS = frozenset({'bridge', 'canopy', 'overhang', 'perch'})
 STRUCTURAL_MATS = BASE_STRUCTURAL_MATS | SLAB_STRUCTURAL_MATS
@@ -2474,21 +2479,25 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             )
             continue
         exit_clear = stance(dx, dy, dz, clearance=exit_head)
-        if drop_in_flag and not exit_clear and not elevated_sp_ok:
+        if drop_in_flag and not elevated_sp_ok:
             hull_rect = (dx - 16, dy - 16, dx + 16, dy + 16)
+            feet_z = float(dz) + Q1_TELE_FEET_OFFSET
+            head_z = float(dz) + Q1_TELE_HEAD_OFFSET
+            head_clear_z = head_z + Q1_TELE_HEAD_MARGIN
             matched_spans = []
-            hull_ok = not slope_clips(hull_rect, dz, dz + HEAD) and not prism_hits(hull_rect, dz, dz + HEAD)
+            hull_ok = (not slope_clips(hull_rect, feet_z, head_clear_z)
+                       and not prism_hits(hull_rect, feet_z, head_clear_z))
             if hull_ok:
                 for gaps in columns(hull_rect):
-                    span = next((g for g in gaps if g[0] <= dz + 0.01 and g[1] > dz + HEAD + 0.01), None)
+                    span = next((g for g in gaps if g[0] <= feet_z + 0.01 and g[1] > head_clear_z), None)
                     if span is None:
                         hull_ok = False
                         break
                     matched_spans.append(span)
             if not hull_ok or not matched_spans:
                 findings.append(
-                    f'teleporter #{index}: elevated drop-in destination lacks clear 32x32 / '
-                    f'>{HEAD}-unit mid-air player clearance at z={dz:g}'
+                    f'teleporter #{index}: elevated drop-in destination lacks clear 32x32 '
+                    f'mid-air player clearance for z={feet_z:g}..{head_z:g} (dz={dz:g}, Q1 origin+27)'
                 )
                 continue
             land_z = max(bottom for bottom, _top in matched_spans)
@@ -2499,7 +2508,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 )
                 continue
             drop_h = float(dz) - float(land_z)
-            if hazard_overlap(hull_rect, land_z, dz + HEAD):
+            if hazard_overlap(hull_rect, land_z, head_z):
                 findings.append(
                     f'teleporter #{index}: elevated drop-in destination drops into lava/slime'
                 )
@@ -2511,7 +2520,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
                 for spawn_index, (spawn_x, spawn_y, spawn_z, *_rest) in enumerate(d.get(key, [])):
                     if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
-                            land_z < spawn_z + HEAD and dz + HEAD > spawn_z):
+                            land_z < spawn_z + HEAD and head_z > spawn_z):
                         findings.append(
                             f'teleporter #{index}: elevated drop-in drop column overlaps '
                             f'{kind} #{spawn_index} standing player body (telefrag risk)'
@@ -2519,7 +2528,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             for tidx, trect, tz0, tz1 in q1_triggers:
                 if (dx - 16 <= trect[2] and dx + 16 >= trect[0] and
                         dy - 16 <= trect[3] and dy + 16 >= trect[1] and
-                        land_z <= tz1 and dz + HEAD >= tz0):
+                        land_z <= tz1 and head_z >= tz0):
                     if tidx == index:
                         findings.append(
                             f'teleporter #{index}: elevated drop-in destination overlaps own '
@@ -3151,6 +3160,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         di, dj = int((dx - XMIN) // C), int((dy - YMIN) // C)
         dest = (di, dj, dz)
         if not is_q2 and tmeta.get('drop_in') and dest not in nodes:
+            feet_z = float(dz) + Q1_TELE_FEET_OFFSET
+            head_clear_z = float(dz) + Q1_TELE_HEAD_OFFSET + Q1_TELE_HEAD_MARGIN
             ci0 = max(0, math.floor((dx - 16 - XMIN) / C))
             ci1 = min(NX, math.ceil((dx + 16 - XMIN) / C))
             cj0 = max(0, math.floor((dy - 16 - YMIN) / C))
@@ -3160,7 +3171,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             for ci in range(ci0, ci1):
                 for cj in range(cj0, cj1):
                     span = next(
-                        (s for s in PLAYER_AIR[ci][cj] if s[0] <= dz + 0.01 and s[1] > dz + head_h + 0.01),
+                        (s for s in PLAYER_AIR[ci][cj] if s[0] <= feet_z + 0.01 and s[1] > head_clear_z),
                         None,
                     )
                     if span is None:

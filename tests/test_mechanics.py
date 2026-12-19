@@ -2081,10 +2081,31 @@ carve((-512, -256, 512, 256), 0, 448, 'hall', sym=False)
                 hit = [f for f in f_fall if 'fall damage' in f]
                 self.assertEqual(bool(hit), expect_err, f_fall)
 
-        # 3. Failure modes: clipped ceiling, lava drop, forward-kick into lava, trigger loop, spawn telefrag, non-drop_in midair
+        # 3. Q1 drop_in arrival headroom: origin dz+32, QuakeC +27 -> player hull spans dz+35..dz+91
+        for ceil_z, expect_bad in ((176, True), (192, True), (208, True), (224, False)):
+            with self.subTest(ceil_z=ceil_z):
+                layout_hd = f"""
+carve((-512, -256, 512, 256), 0, {ceil_z}, 'hall', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+"""
+                d_hd = _dump_template_data(_load_template('none', layout_src=layout_hd, items_src='', bounds='auto'))
+                f_hd = check.check_mechanics(d_hd)
+                hit = [f for f in f_hd if 'mid-air player clearance' in f]
+                self.assertEqual(bool(hit), expect_bad, f_hd)
+        # Sloped ceiling dipping to z=219 over dz=128 (head at 219) is flagged
+        layout_slope_hd = """
+carve((-512, -256, 512, 256), 0, 256, 'hall', sym=False)
+sloped_ceil((192, -128, 320, 128), 'x', -1, 212, 240, 256, sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+"""
+        d_shd = _dump_template_data(_load_template('none', layout_src=layout_slope_hd, items_src='', bounds='auto'))
+        f_shd = check.check_mechanics(d_shd)
+        self.assertTrue(any('mid-air player clearance' in f for f in f_shd), f_shd)
+
+        # 4. Failure modes: clipped ceiling, lava drop, forward-kick into lava, trigger loop, spawn telefrag, non-drop_in midair
         bad_cases = [
             ('clipped_ceil', """
-carve((-512, -256, 512, 256), 0, 176, 'hall', sym=False)
+carve((-512, -256, 512, 256), 0, 192, 'hall', sym=False)
 teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
 """, 'mid-air player clearance'),
             ('lava_under', """
