@@ -324,12 +324,12 @@ def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, 
                     c_lo, c_hi = SP_BUDGET_TARGETS['carryover'][sname]
                     if c_lo <= ratio <= c_hi:
                         carry_hint = (
-                            f'; within Map 2+ carryover band {c_lo:.1f}-{c_hi:.1f}x '
-                            f'(pass --sp-budget-profile carryover or check via episode.py)'
+                            f'; hint: within Map 2+ carryover band {c_lo:.1f}-{c_hi:.1f}x '
+                            f'— pass --sp-budget-profile carryover or check via episode.py'
                         )
                 notes.append(
                     f'{sname} non-secret ammo ratio {ratio:.2f}x is below {target_profile} target '
-                    f'{lo:.1f}-{hi:.1f}x ({usable_dmg} dmg / {monster_hp} HP; +{drop_ratio:.2f}x usable drops{carry_hint})'
+                    f'{lo:.1f}-{hi:.1f}x ({usable_dmg} dmg / {monster_hp} HP; +{drop_ratio:.2f}x usable drops){carry_hint}'
                 )
             elif ratio > hi:
                 status = 'high'

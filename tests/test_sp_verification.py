@@ -8077,7 +8077,10 @@ item('item_rockets', -288, 320, 0, flags=1, sym=False)
         self.assertEqual(b_no_ssg['skills']['normal']['usable_dmg'], 25 * 24)  # 600 dmg / 300 HP = 2.00x
         self.assertEqual(b_no_ssg['skills']['normal']['ratio'], 2.0)
         self.assertEqual(b_no_ssg['skills']['normal']['status'], 'low')
-        self.assertTrue(any('within Map 2+ carryover band' in n for n in b_no_ssg['notes']), b_no_ssg['notes'])
+        self.assertTrue(
+            any('); hint: within Map 2+ carryover band' in n for n in b_no_ssg['notes']),
+            b_no_ssg['notes'],
+        )
         b_carry = check.compute_sp_budget([('monster_demon1', 0)], [], target_profile='carryover')
         self.assertEqual(b_carry['skills']['normal']['status'], 'ok')  # 2.00x inside 2.0-2.5x carryover
         self.assertEqual(b_carry['skills']['hard']['status'], 'ok')    # 2.00x inside 1.6-2.0x carryover
