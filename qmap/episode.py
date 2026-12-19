@@ -6,8 +6,9 @@ audits, and engine-ready `-game <mod>/maps/` or Quake 1 `PACK` (`pak0.pak`) pack
 
 Subcommands:
     init     Scaffold a multi-map episode directory from template/ (with episode.json + build_episode.sh)
-    check    Validate trigger_changelevel chains, reachability, hub entities, and pistol-start notes
-             across generator JSON, compiled BSP (BSP29/BSP2/BSP2rmq), or .map files
+    check    Validate trigger_changelevel chains, reachability, hub entities, per-skill monster HP
+             vs. non-secret ammo budgets, and pistol-start notes across generator JSON, compiled BSP
+             (BSP29/BSP2/BSP2rmq), or .map files
     package  Validate and stage `-game <mod>/maps/` or `<mod>/pak0.pak` for Ironwail/QuakeSpasm/vkQuake
     inspect-pak  List entries inside a Quake 1 .pak archive
 
@@ -26,6 +27,11 @@ import stat
 import struct
 import sys
 
+_QMAP_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _QMAP_DIR not in sys.path:
+    sys.path.insert(0, _QMAP_DIR)
+import check as _check  # noqa: E402
+
 MAP_NAME_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 MOD_NAME_RE = re.compile(r'^[a-z0-9_-]+$')
 BSP_MAGICS = {b'\x1d\x00\x00\x00', b'BSP2', b'2PSB'}
@@ -40,7 +46,7 @@ CORE_SKILL_MSGS = ('0', '1', '2')
 SKILL_NAMES = {'0': 'Easy', '1': 'Normal', '2': 'Hard', '3': 'Nightmare'}
 
 HEAVY_MONSTERS = frozenset({
-    'monster_ogre', 'monster_hell_knight', 'monster_demon1',
+    'monster_ogre', 'monster_ogre_marksman', 'monster_hell_knight', 'monster_demon1',
     'monster_shalrath', 'monster_shambler',
 })
 EXPLOSIVE_WEAPONS = frozenset({'weapon_grenadelauncher', 'weapon_rocketlauncher'})
@@ -62,8 +68,8 @@ def parse_ent_text(text):
     return ents
 
 
-def read_bsp_entities(path):
-    """Read LUMP_ENTITIES (lump 0) from a Quake 1 BSP29, BSP2, or BSP2rmq file."""
+def _read_bsp_entities_and_models(path):
+    """Read LUMP_ENTITIES (lump 0) and LUMP_MODELS (lump 14) bounds from a Quake 1 BSP."""
     raw = pathlib.Path(path).read_bytes()
     if len(raw) < 12:
         raise ValueError(f'{path}: truncated BSP header ({len(raw)} bytes)')
@@ -80,7 +86,22 @@ def read_bsp_entities(path):
     if ofs + length > len(raw):
         raise ValueError(f'{path}: entity lump ({ofs}..{ofs + length}) exceeds file size {len(raw)}')
     ent_text = raw[ofs:ofs + length].split(b'\x00', 1)[0].decode('latin1', errors='replace')
-    return parse_ent_text(ent_text)
+    ents = parse_ent_text(ent_text)
+
+    models = []
+    if len(raw) >= 124:
+        m_ofs, m_len = struct.unpack_from('<II', raw, 4 + 14 * 8)
+        if m_len >= 64 and m_ofs + m_len <= len(raw):
+            for pos in range(m_ofs, m_ofs + (m_len // 64) * 64, 64):
+                mn_x, mn_y, mn_z, mx_x, mx_y, mx_z = struct.unpack_from('<6f', raw, pos)
+                models.append(((mn_x, mn_y, mn_z), (mx_x, mx_y, mx_z)))
+    return ents, models
+
+
+def read_bsp_entities(path):
+    """Read LUMP_ENTITIES (lump 0) from a Quake 1 BSP29, BSP2, or BSP2rmq file."""
+    ents, _models = _read_bsp_entities_and_models(path)
+    return ents
 
 
 def _strip_line_comment(raw_line):
@@ -96,12 +117,86 @@ def _strip_line_comment(raw_line):
     return raw_line
 
 
-def read_map_entities(path):
-    """Parse top-level entity key/value dictionaries from a Quake .map file (skipping brush blocks)."""
+_MAP_NUM = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?'
+_MAP_PLANE_RE = re.compile(
+    rf'^\(\s*({_MAP_NUM})\s+({_MAP_NUM})\s+({_MAP_NUM})\s*\)\s*'
+    rf'\(\s*({_MAP_NUM})\s+({_MAP_NUM})\s+({_MAP_NUM})\s*\)\s*'
+    rf'\(\s*({_MAP_NUM})\s+({_MAP_NUM})\s+({_MAP_NUM})\s*\)'
+)
+
+
+def _convex_brush_aabb(planes):
+    """Compute exact tight AABB of a convex .map brush via 3-plane half-space intersections."""
+    hs = []
+    for p1, p2, p3 in planes:
+        ux, uy, uz = p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]
+        vx, vy, vz = p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        mag = (nx * nx + ny * ny + nz * nz) ** 0.5
+        if mag < 1e-8:
+            continue
+        nx, ny, nz = nx / mag, ny / mag, nz / mag
+        d = nx * p1[0] + ny * p1[1] + nz * p1[2]
+        hs.append((nx, ny, nz, d))
+    n = len(hs)
+    if n < 4:
+        return None
+    verts_out = []
+    verts_in = []
+    for i in range(n - 2):
+        a1, b1, c1, d1 = hs[i]
+        for j in range(i + 1, n - 1):
+            a2, b2, c2, d2 = hs[j]
+            for k in range(j + 1, n):
+                a3, b3, c3, d3 = hs[k]
+                det = (
+                    a1 * (b2 * c3 - c2 * b3)
+                    - b1 * (a2 * c3 - c2 * a3)
+                    + c1 * (a2 * b3 - b2 * a3)
+                )
+                if abs(det) < 1e-7:
+                    continue
+                px = (
+                    d1 * (b2 * c3 - c2 * b3)
+                    - b1 * (d2 * c3 - c2 * d3)
+                    + c1 * (d2 * b3 - b2 * d3)
+                ) / det
+                py = (
+                    a1 * (d2 * c3 - c2 * d3)
+                    - d1 * (a2 * c3 - c2 * a3)
+                    + c1 * (a2 * d3 - d2 * a3)
+                ) / det
+                pz = (
+                    a1 * (b2 * d3 - d2 * b3)
+                    - b1 * (a2 * d3 - d2 * a3)
+                    + d1 * (a2 * b3 - b2 * a3)
+                ) / det
+                if all(nx * px + ny * py + nz * pz <= dd + 1e-2 for nx, ny, nz, dd in hs):
+                    verts_out.append((px, py, pz))
+                elif all(nx * px + ny * py + nz * pz >= dd - 1e-2 for nx, ny, nz, dd in hs):
+                    verts_in.append((px, py, pz))
+    verts = verts_out or verts_in
+    if not verts:
+        return None
+    xs = [p[0] for p in verts]
+    ys = [p[1] for p in verts]
+    zs = [p[2] for p in verts]
+    return (min(xs), min(ys), max(xs), max(ys)), min(zs), max(zs)
+
+
+def _read_map_entities_and_secrets(path):
+    """Parse top-level entity dicts plus trigger_secret brush AABBs from a Quake .map file."""
     text = pathlib.Path(path).read_text(encoding='latin1', errors='replace')
     ents = []
+    secret_boxes = []
     depth = 0
     cur = None
+    cur_brushes = []
+    b_xs, b_ys, b_zs = [], [], []
+    b_planes = []
+
     for raw_line in text.splitlines():
         line = _strip_line_comment(raw_line).strip()
         if not line:
@@ -110,22 +205,69 @@ def read_map_entities(path):
             depth += 1
             if depth == 1:
                 cur = {}
+                cur_brushes = []
+            elif depth == 2:
+                b_xs, b_ys, b_zs = [], [], []
+                b_planes = []
             continue
         if line == '}':
-            if depth == 1 and cur is not None:
+            if depth == 2 and cur is not None:
+                if len(b_xs) >= 2 and len(b_ys) >= 2 and len(b_zs) >= 2 and len(b_planes) == 6:
+                    cur_brushes.append(((min(b_xs), min(b_ys), max(b_xs), max(b_ys)), min(b_zs), max(b_zs)))
+                elif b_planes:
+                    aabb = _convex_brush_aabb(b_planes)
+                    if aabb is not None:
+                        cur_brushes.append(aabb)
+            elif depth == 1 and cur is not None:
                 if cur:
                     ents.append(cur)
+                    if (cur.get('classname') or '').strip() == 'trigger_secret' and cur_brushes:
+                        sf = int(float(cur.get('spawnflags', 0) or 0))
+                        for r, z0, z1 in cur_brushes:
+                            secret_boxes.append((r, z0, z1, sf))
                 cur = None
+                cur_brushes = []
             depth = max(0, depth - 1)
             continue
         if depth == 1 and cur is not None:
             m = re.match(r'^"([^"]*)"\s+"([^"]*)"$', line)
             if m:
                 cur[m.group(1)] = m.group(2)
+        elif depth == 2 and cur is not None:
+            pm = _MAP_PLANE_RE.match(line)
+            if pm:
+                v = [float(g) for g in pm.groups()]
+                x1, y1, z1, x2, y2, z2, x3, y3, z3 = v
+                b_planes.append(((x1, y1, z1), (x2, y2, z2), (x3, y3, z3)))
+                if abs(x1 - x2) < 1e-4 and abs(x1 - x3) < 1e-4:
+                    b_xs.append(x1)
+                if abs(y1 - y2) < 1e-4 and abs(y1 - y3) < 1e-4:
+                    b_ys.append(y1)
+                if abs(z1 - z2) < 1e-4 and abs(z1 - z3) < 1e-4:
+                    b_zs.append(z1)
+    return ents, secret_boxes
+
+
+def read_map_entities(path):
+    """Parse top-level entity key/value dictionaries from a Quake .map file (skipping brush blocks)."""
+    ents, _secret_boxes = _read_map_entities_and_secrets(path)
     return ents
 
 
-def _summarize_entities(name, ents, source_path, source_kind):
+def _parse_origin(val):
+    if not isinstance(val, str):
+        return None
+    parts = val.split()
+    if len(parts) < 3:
+        return None
+    try:
+        return float(parts[0]), float(parts[1]), float(parts[2])
+    except ValueError:
+        return None
+
+
+def _summarize_entities(name, ents, source_path, source_kind, *, secret_boxes=(), models=(),
+                        target_profile='standalone', include_budget_raw=False):
     """Build normalized episode-validation metadata from parsed Quake entity dicts."""
     changelevels = []
     setskills = []
@@ -136,6 +278,9 @@ def _summarize_entities(name, ents, source_path, source_kind):
     armors = collections.Counter()
     monsters = collections.Counter()
     keys = set()
+    monster_entries = []
+    item_entries = []
+    resolved_secrets = list(secret_boxes or ())
     has_player_start = False
     has_player_start2 = False
     coop_count = 0
@@ -166,6 +311,17 @@ def _summarize_entities(name, ents, source_path, source_kind):
                 'message': (e.get('message') or '').strip(),
                 'spawnflags': sf,
             })
+        elif cl == 'trigger_secret':
+            mref = (e.get('model') or '').strip()
+            if models and mref.startswith('*') and mref[1:].isdigit():
+                mi = int(mref[1:])
+                if 0 < mi < len(models):
+                    mn, mx = models[mi]
+                    ox, oy, oz = _parse_origin(e.get('origin')) or (0.0, 0.0, 0.0)
+                    resolved_secrets.append((
+                        (mn[0] + ox, mn[1] + oy, mx[0] + ox, mx[1] + oy),
+                        mn[2] + oz, mx[2] + oz, sf,
+                    ))
         elif cl == 'func_episodegate':
             episodegates.append({'spawnflags': sf})
         elif cl == 'func_bossgate':
@@ -181,13 +337,31 @@ def _summarize_entities(name, ents, source_path, source_kind):
         elif cl in ('item_armor1', 'item_armor2', 'item_armorInv'):
             armors[cl] += 1
         elif cl.startswith('monster_'):
+            monster_entries.append((cl, sf))
             if cl == 'monster_zombie' and (sf & 1):
                 continue
             monsters[cl] += 1
             if cl == 'monster_oldone':
                 has_oldone = True
 
-    return {
+        if cl.startswith(('weapon_', 'item_')):
+            orig = _parse_origin(e.get('origin'))
+            if orig is not None:
+                ox, oy, oz = orig
+                if cl in _check.SP_CORNER_ITEMS:
+                    cx, cy, cz = ox + 16.0, oy + 16.0, oz - 8.0
+                elif cl.startswith(('item_artifact', 'item_key', 'item_sigil')):
+                    cx, cy, cz = ox, oy, oz - 32.0
+                else:
+                    cx, cy, cz = ox, oy, oz - 8.0
+            else:
+                cx = cy = cz = None
+            item_entries.append((cl, cx, cy, cz, sf, ''))
+
+    sp_budget = _check.compute_sp_budget(
+        monster_entries, item_entries, secret_boxes=resolved_secrets, target_profile=target_profile,
+    )
+    out = {
         'name': name,
         'source_path': str(source_path),
         'source_kind': source_kind,
@@ -207,10 +381,14 @@ def _summarize_entities(name, ents, source_path, source_kind):
         'monster_total': sum(monsters.values()),
         'has_oldone': has_oldone,
         'keys': sorted(keys),
+        'sp_budget': sp_budget,
     }
+    if include_budget_raw:
+        out['_budget_raw'] = (monster_entries, item_entries, resolved_secrets)
+    return out
 
 
-def _summarize_json(name, data, source_path):
+def _summarize_json(name, data, source_path, *, target_profile='standalone', include_budget_raw=False):
     """Build normalized episode-validation metadata from a generator .json dump."""
     if isinstance(data, dict) and str(data.get('game') or '').strip().lower() == 'q2':
         raise ValueError(
@@ -226,6 +404,7 @@ def _summarize_json(name, data, source_path):
     armors = collections.Counter()
     monsters = collections.Counter()
     keys = set()
+    secret_boxes = []
     has_oldone = False
 
     for tr in data.get('triggers') or ():
@@ -244,6 +423,8 @@ def _summarize_json(name, data, source_path):
                 'message': str(tk.get('message', '')).strip(),
                 'spawnflags': sf,
             })
+        elif cl == 'trigger_secret' and 'rect' in tr:
+            secret_boxes.append((tr['rect'], tr['z0'], tr['z1'], sf))
 
     for mv in data.get('movers') or ():
         cl = mv.get('classname', '')
@@ -277,8 +458,13 @@ def _summarize_json(name, data, source_path):
         if cl == 'monster_oldone':
             has_oldone = True
 
+    monster_entries = data.get('monsters') or ()
+    item_entries = data.get('items') or ()
+    sp_budget = _check.compute_sp_budget(
+        monster_entries, item_entries, secret_boxes=secret_boxes, target_profile=target_profile,
+    )
     has_pstart = data.get('player_start') is not None or bool(data.get('spawns'))
-    return {
+    out = {
         'name': name,
         'source_path': str(source_path),
         'source_kind': 'json',
@@ -298,19 +484,34 @@ def _summarize_json(name, data, source_path):
         'monster_total': sum(monsters.values()),
         'has_oldone': has_oldone,
         'keys': sorted(keys),
+        'sp_budget': sp_budget,
     }
+    if include_budget_raw:
+        out['_budget_raw'] = (monster_entries, item_entries, secret_boxes)
+    return out
 
 
-def extract_map_info(name, path, source_kind=None):
+def extract_map_info(name, path, source_kind=None, *, target_profile='standalone', include_budget_raw=False):
     """Extract normalized episode metadata from a .bsp, .json, or .map file."""
     p = pathlib.Path(path)
     kind = source_kind or p.suffix.lstrip('.').lower()
     if kind == 'bsp':
-        return _summarize_entities(name, read_bsp_entities(p), p, 'bsp')
+        ents, models = _read_bsp_entities_and_models(p)
+        return _summarize_entities(
+            name, ents, p, 'bsp', models=models,
+            target_profile=target_profile, include_budget_raw=include_budget_raw,
+        )
     if kind == 'json':
-        return _summarize_json(name, json.loads(p.read_text(encoding='utf-8')), p)
+        return _summarize_json(
+            name, json.loads(p.read_text(encoding='utf-8')), p,
+            target_profile=target_profile, include_budget_raw=include_budget_raw,
+        )
     if kind == 'map':
-        return _summarize_entities(name, read_map_entities(p), p, 'map')
+        ents, secret_boxes = _read_map_entities_and_secrets(p)
+        return _summarize_entities(
+            name, ents, p, 'map', secret_boxes=secret_boxes,
+            target_profile=target_profile, include_budget_raw=include_budget_raw,
+        )
     raise ValueError(f'unsupported map artifact format {kind!r} for {p}')
 
 
@@ -468,7 +669,7 @@ def check_episode(target, source='auto', allow_external=(), maps_dir=None):
             problems.append(f'missing map artifact for {mname!r}: expected {expect}')
             continue
         try:
-            info = extract_map_info(mname, art_path, source_kind=art_kind)
+            info = extract_map_info(mname, art_path, source_kind=art_kind, include_budget_raw=True)
         except Exception as exc:
             problems.append(f'failed to parse {mname!r} ({art_path}): {exc}')
             continue
@@ -684,6 +885,28 @@ def check_episode(target, source='auto', allow_external=(), maps_dir=None):
                 + ', '.join(SIGIL_LABELS[b] for b in ungated)
             )
 
+    # Per-skill monster HP vs. non-secret usable ammo nominal damage ratio audit
+    effective_hubs = set(hub_names) | {
+        mn for mn, mi in map_infos.items()
+        if mi['setskills'] or mi['episodegates'] or mi['bossgates']
+    }
+    for mname in declared_names:
+        info = map_infos.get(mname)
+        if info is None:
+            continue
+        raw = info.pop('_budget_raw', None)
+        if raw is not None:
+            has_nonhub_incoming = any(src not in effective_hubs for src in incoming.get(mname, ()))
+            is_standalone = (mname == entry_map) or (mname in effective_hubs) or not has_nonhub_incoming
+            profile = 'standalone' if is_standalone else 'carryover'
+            info['sp_budget'] = _check.compute_sp_budget(
+                raw[0], raw[1], secret_boxes=raw[2], target_profile=profile,
+            )
+        budget = info.get('sp_budget')
+        if budget and budget.get('notes'):
+            for bnote in budget['notes']:
+                notes.append(f'ammo budget note: {mname} {bnote}')
+
     # Cross-map carry-over vs. pistol-start fallback notes
     for mname in declared_names:
         info = map_infos.get(mname)
@@ -759,6 +982,8 @@ def format_report(report):
             f"  map {m['name']} ({m['source_kind']}): {m['monster_total']} monster(s), "
             f"weapons=[{weps}], exits={[c['map'] for c in m['changelevels']]}{ex_str}"
         )
+        for bline in _check.format_sp_budget(m.get('sp_budget'), header_prefix='    budget', indent='      '):
+            lines.append(bline)
     if report['problems']:
         lines.append(f"PROBLEMS ({len(report['problems'])}):")
         for p in report['problems']:
