@@ -620,22 +620,37 @@ spawn(-128, 0, 0, 0, 's1', sym=False)
         )
 
     def test_check_mechanics_clip_thin_4u_shim_does_not_falsely_fail(self):
-        # 4u flush wall clip() shims have cell overlap 4*16 = 64 < 0.5*16*16 = 128, so
-        # build_player_air() keeps adjacent cells open for teleporter stance/runway and buttons.
+        # Place both the teleporter exit (y=-8, hull y=-24..8) and button stance (y=-8, hull y=-24..8)
+        # off-grid so their 32x32 footprints share grid cell row y=-32..-16 with the wall shims.
+        # 4u shims have cell overlap 4*16 = 64 < 0.5*16*16 = 128 (stay open), while widening the same
+        # shims to 8u hits the 0.5*C^2 threshold and must fail both checks.
         layout = """
 carve((-256, -128, 384, 128), 0, 160, 'hall', sym=False)
 carve((0, -32, 256, 32), 0, 128, 'corridor', sym=False)
 fill((0, -128, 256, -32), 0, 160, 'wall', sym=False)
 fill((0, 32, 256, 128), 0, 160, 'wall', sym=False)
-teleporter((-224, -32, -160, 32), 0, 48, 0, 0, 0, sym=False)
-clip((0, -32, 256, -28), 0, 128, sym=False)
+teleporter((-224, -32, -160, 32), 0, 48, -8, 0, 0, sym=False)
+clip((0, -32, 256, {shim_hi}), 0, 128, sym=False)
 clip((0, 28, 256, 32), 0, 128, sym=False)
-button((-256, -16, -240, 16), 32, 64, angle=180, target='d1', sym=False)
-clip((-240, 16, -208, 20), 0, 128, sym=False)
+button((-256, -24, -240, 8), 32, 64, angle=180, target='d1', sym=False)
+clip((-240, -32, -192, {shim_hi}), 0, 128, sym=False)
 spawn(-128, 64, 0, 0, 's1', sym=False)
 """
-        d = _load_template('none', layout_src=layout, items_src='')['dump_data']()
-        self.assertEqual(check.check_mechanics(d), [])
+        d_4u = _load_template('none', layout_src=layout.format(shim_hi=-28), items_src='')['dump_data']()
+        self.assertEqual(check.check_mechanics(d_4u), [])
+        self.assertEqual(check.check_map(d_4u, quiet=True)['mechanics'], [])
+
+        # Positive control: widening those exact shims from 4u to 8u crosses 0.5*C^2 and fails both
+        d_8u = _load_template('none', layout_src=layout.format(shim_hi=-24), items_src='')['dump_data']()
+        f_8u = check.check_mechanics(d_8u)
+        self.assertTrue(
+            any('no clear standing activation space in front of button' in f for f in f_8u),
+            f_8u,
+        )
+        self.assertTrue(
+            any('destination lacks supported 32x32 / 56-unit player clearance' in f for f in f_8u),
+            f_8u,
+        )
 
     def test_check_mechanics_clip_stays_visual_only_for_backing_and_shootable_buttons(self):
         # 1. clip() behind a floating button must NOT satisfy is_solid() structural backing
