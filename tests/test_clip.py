@@ -678,57 +678,61 @@ spawn(-128, 64, 96, 0, 's1', sym=False)
 
     def test_check_mechanics_clip_stays_visual_only_for_backing_and_shootable_buttons(self):
         # 1. clip() behind a floating button must NOT satisfy is_solid() structural backing
-        layout_btn_back = """
+        with self.subTest(case='button_backing'):
+            layout_btn_back = """
 carve((-256, -128, 256, 128), 0, 128, 'hall', sym=False)
 button((0, -16, 16, 16), 32, 64, angle=0, target='d1', sym=False)
 clip((16, -32, 48, 32), 0, 128, sym=False)
 spawn(-128, 0, 0, 0, 's1', sym=False)
 """
-        d_btn_back = _load_template('none', layout_src=layout_btn_back, items_src='')['dump_data']()
-        self.assertTrue(
-            any('back face lacks full solid non-sky backing' in f
-                for f in check.check_mechanics(d_btn_back)),
-            check.check_mechanics(d_btn_back),
-        )
+            d_btn_back = _load_template('none', layout_src=layout_btn_back, items_src='')['dump_data']()
+            f_btn_back = check.check_mechanics(d_btn_back)
+            self.assertTrue(
+                any('back face lacks full solid non-sky backing' in f for f in f_btn_back),
+                f_btn_back,
+            )
 
         # 2. clip() behind a breached tele_gate() backing wall or tele_recess() enclosure must NOT satisfy is_solid()
-        layout_gate_back = """
+        with self.subTest(case='tele_gate_backing'):
+            layout_gate_back = """
 carve((-256, -256, 256, 256), 0, 192, 'hall', sym=False)
 carve((-288, -64, -256, 64), 0, 192, 'breach', sym=False)
 tele_gate(-256, 32, 0, 128, 0, 0, 180, side='-x', sym=False)
 clip((-288, -64, -256, 64), 0, 192, sym=False)
 spawn(0, 128, 0, 0, 's1', sym=False)
 """
-        d_gate_back = _load_template('none', layout_src=layout_gate_back, items_src='')['dump_data']()
-        self.assertTrue(
-            any('tele_gate backing wall breached' in f
-                for f in check.check_mechanics(d_gate_back)),
-            check.check_mechanics(d_gate_back),
-        )
+            d_gate_back = _load_template('none', layout_src=layout_gate_back, items_src='')['dump_data']()
+            f_gate_back = check.check_mechanics(d_gate_back)
+            self.assertTrue(
+                any('tele_gate backing wall breached' in f for f in f_gate_back),
+                f_gate_back,
+            )
 
-        layout_recess_back = """
+        with self.subTest(case='tele_recess_enclosure'):
+            layout_recess_back = """
 carve((-256, -256, 256, 256), 0, 192, 'hall', sym=False)
 carve((-352, -64, -320, 64), 0, 192, 'breach', sym=False)
 tele_recess(-256, 32, 0, 128, 0, 0, 180, side='-x', sym=False)
 clip((-352, -64, -320, 64), 0, 192, sym=False)
 spawn(0, 128, 0, 0, 's1', sym=False)
 """
-        d_recess_back = _load_template('none', layout_src=layout_recess_back, items_src='')['dump_data']()
-        self.assertTrue(
-            any('tele_recess enclosure breached on back' in f
-                for f in check.check_mechanics(d_recess_back)),
-            check.check_mechanics(d_recess_back),
-        )
+            d_recess_back = _load_template('none', layout_src=layout_recess_back, items_src='')['dump_data']()
+            f_recess_back = check.check_mechanics(d_recess_back)
+            self.assertTrue(
+                any('tele_recess enclosure breached on back' in f for f in f_recess_back),
+                f_recess_back,
+            )
 
         # 3. Shootable func_button (health > 0) behind a thick clip() brush stays shootable (visual air)
-        layout_shoot = """
+        with self.subTest(case='shootable_button_exposure'):
+            layout_shoot = """
 carve((-256, -128, 256, 128), 0, 128, 'hall', sym=False)
 button((240, -16, 256, 16), 32, 64, angle=0, health=10, target='d1', sym=False)
 clip((208, -32, 240, 32), 0, 128, sym=False)
 spawn(-128, 0, 0, 0, 's1', sym=False)
 """
-        d_shoot = _load_template('none', layout_src=layout_shoot, items_src='')['dump_data']()
-        self.assertEqual(check.check_mechanics(d_shoot), [])
+            d_shoot = _load_template('none', layout_src=layout_shoot, items_src='')['dump_data']()
+            self.assertEqual(check.check_mechanics(d_shoot), [])
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile Q2 PLAYERCLIP tests')
