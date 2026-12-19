@@ -22,10 +22,10 @@ dispatcher defined in that module, this helper:
 Because invalidation is content-addressed inside Numba's own atomic `.nbi` index
 stamp, it is immune to same-second mtime edits and `git checkout` timestamp
 reverts, works identically with both in-tree `__pycache__` and `NUMBA_CACHE_DIR`,
-stays race-safe under parallel test workers, and adds zero recompilation cost on
-warm runs. Unrelated kernels in the same module (for example Q1 kernels in
-`vprofile.py` that do not call `trace.py`) keep their native stamp and are not
-invalidated when `trace.py` is edited.
+reuses Numba's own index updates without a separate file-deletion pass, and adds
+zero recompilation cost on warm runs. Unrelated kernels in the same module (for
+example Q1 kernels in `vprofile.py` that do not call `trace.py`) keep their
+native stamp and are not invalidated when `trace.py` is edited.
 """
 
 import hashlib
@@ -249,10 +249,9 @@ def bind_dispatcher_cache(dispatcher, dep_files=None, *, extra_deps=(), digest_c
         dep_files = discover_dependency_files(dispatcher, extra_deps=extra_deps)
     else:
         own_file = os.path.realpath(dispatcher.py_func.__code__.co_filename)
-        dep_files = tuple(sorted({
-            os.path.realpath(os.fspath(p)) for p in dep_files
-            if os.path.realpath(os.fspath(p)) != own_file
-        }))
+        resolved = {os.path.realpath(os.fspath(p)) for p in dep_files}
+        resolved.discard(own_file)
+        dep_files = tuple(sorted(resolved))
     if not dep_files:
         return ()
 
