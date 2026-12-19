@@ -343,11 +343,6 @@ def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, 
         if monster_hp > 0 and unusable_ammo:
             u_str = ', '.join(f'{k}={v}' for k, v in sorted(unusable_ammo.items()))
             notes.append(f'{sname} places unusable non-secret ammo with no matching weapon: {u_str}')
-        if unknown_monsters:
-            notes.append(
-                f"{sname}: unrecognized monster class(es) excluded from ammo HP: "
-                f"{', '.join(sorted(unknown_monsters))}"
-            )
 
         skills_out[sname] = {
             'monster_count': monster_count,
@@ -371,6 +366,19 @@ def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, 
             'secret_items': secret_items,
             'status': status,
         }
+
+    unk_groups = {}
+    for sname, _sbit in SP_SKILL_BITS:
+        unk = tuple(skills_out[sname]['unknown_monsters'])
+        if unk:
+            unk_groups.setdefault(unk, []).append(sname)
+    for unk, snames in unk_groups.items():
+        if len(snames) == len(SP_SKILL_BITS):
+            notes.append(f"unrecognized monster class(es) excluded from ammo HP: {', '.join(unk)}")
+        else:
+            notes.append(
+                f"{'/'.join(snames)}: unrecognized monster class(es) excluded from ammo HP: {', '.join(unk)}"
+            )
 
     if door_only_secret:
         door_labs = ', '.join(door_only_secret.values())
@@ -410,7 +418,12 @@ def format_sp_budget(budget, *, header_prefix='sp budget', indent='  '):
     if not budget:
         return []
     if not budget.get('has_combat_monsters'):
-        if any(sk.get('boss_count', 0) > 0 for sk in (budget.get('skills') or {}).values()):
+        skills = tuple((budget.get('skills') or {}).values())
+        has_boss = any(sk.get('boss_count', 0) > 0 for sk in skills)
+        has_unknown = any(sk.get('unknown_monsters') for sk in skills)
+        if has_boss and has_unknown:
+            return [f'{header_prefix}: no recognized weapon-ammo monsters (boss + unrecognized monster class(es))']
+        if has_boss:
             return [f'{header_prefix}: boss-only (mechanic kill), no weapon-ammo budget']
         return []
     prof = budget['target_profile']

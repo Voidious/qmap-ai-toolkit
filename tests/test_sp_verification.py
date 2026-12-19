@@ -8130,9 +8130,20 @@ trigger_changelevel((128, -64, 192, 64), 0, 128, next_map='e1m3')
         b_unk = check.compute_sp_budget([('monster_custom_fiend', 256 | 512)], [])
         self.assertEqual(b_unk['skills']['normal']['unknown_monsters'], [])
         self.assertEqual(b_unk['skills']['hard']['unknown_monsters'], ['monster_custom_fiend'])
-        self.assertTrue(
-            any('hard: unrecognized monster class(es) excluded from ammo HP: monster_custom_fiend' in n for n in b_unk['notes']),
+        self.assertEqual(
             b_unk['notes'],
+            ['hard: unrecognized monster class(es) excluded from ammo HP: monster_custom_fiend'],
+        )
+
+        # Unknown monster present on all skills collapses to a single note; boss + unknown avoids "boss-only"
+        b_unk_all = check.compute_sp_budget([('monster_boss', 0), ('monster_custom_fiend', 0)], [])
+        self.assertEqual(
+            b_unk_all['notes'],
+            ['unrecognized monster class(es) excluded from ammo HP: monster_custom_fiend'],
+        )
+        self.assertEqual(
+            check.format_sp_budget(b_unk_all),
+            ['sp budget: no recognized weapon-ammo monsters (boss + unrecognized monster class(es))'],
         )
 
 
