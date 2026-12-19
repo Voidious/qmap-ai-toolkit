@@ -229,6 +229,7 @@ def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, 
         monster_count = 0
         boss_count = 0
         monster_hp = 0
+        unknown_monsters = set()
         drop_ammo = {'shells': 0, 'spikes': 0, 'rockets': 0, 'cells': 0}
 
         for cls, sf in norm_monsters:
@@ -243,6 +244,8 @@ def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, 
             if hp > 0:
                 monster_count += 1
                 monster_hp += hp
+            elif cls.startswith('monster_'):
+                unknown_monsters.add(cls)
             drop = SP_MONSTER_DROPS.get(cls)
             if drop is not None:
                 drop_ammo[drop[0]] += drop[1]
@@ -329,11 +332,17 @@ def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, 
         if monster_hp > 0 and unusable_ammo:
             u_str = ', '.join(f'{k}={v}' for k, v in sorted(unusable_ammo.items()))
             notes.append(f'{sname} places unusable non-secret ammo with no matching weapon: {u_str}')
+        if unknown_monsters:
+            notes.append(
+                f"{sname}: unrecognized monster class(es) excluded from ammo HP: "
+                f"{', '.join(sorted(unknown_monsters))}"
+            )
 
         skills_out[sname] = {
             'monster_count': monster_count,
             'boss_count': boss_count,
             'monster_hp': monster_hp,
+            'unknown_monsters': sorted(unknown_monsters),
             'weapons': sorted(weapons),
             'owned_ammo_types': sorted(owned_types),
             'ammo': ammo,

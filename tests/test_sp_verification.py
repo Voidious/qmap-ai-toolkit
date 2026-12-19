@@ -8112,6 +8112,14 @@ trigger_changelevel((128, -64, 192, 64), 0, 128, next_map='e1m3')
         self.assertIsNone(b_boss_only['skills']['normal']['ratio'])
         self.assertEqual(b_boss_only['notes'], [])
 
+        b_unk = check.compute_sp_budget([('monster_custom_fiend', 256 | 512)], [])
+        self.assertEqual(b_unk['skills']['normal']['unknown_monsters'], [])
+        self.assertEqual(b_unk['skills']['hard']['unknown_monsters'], ['monster_custom_fiend'])
+        self.assertTrue(
+            any('hard: unrecognized monster class(es) excluded from ammo HP: monster_custom_fiend' in n for n in b_unk['notes']),
+            b_unk['notes'],
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -842,8 +842,8 @@ def check_episode(target, source='auto', allow_external=(), maps_dir=None):
                 raw[0], raw[1], secret_boxes=raw[2], target_profile=profile,
             )
         budget = info.get('sp_budget')
-        if budget and budget.get('has_combat_monsters'):
-            for bnote in budget.get('notes') or ():
+        if budget and budget.get('notes'):
+            for bnote in budget['notes']:
                 notes.append(f'ammo budget note: {mname} {bnote}')
 
     # Cross-map carry-over vs. pistol-start fallback notes
