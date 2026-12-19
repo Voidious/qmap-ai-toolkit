@@ -3864,6 +3864,44 @@ spawn(-160, 0, 0, 0, 's1', sym=False)
         warns_door = check.check_blockout_textures(d_door)
         self.assertTrue(any('world (textures())' in w and 'bk_' in w for w in warns_door), warns_door)
 
+    def test_active_wall_roles_band_wall_lo_glass(self):
+        # Inactive band/wall_lo/glass/frame roles left at bk_* should NOT false-positive,
+        # while activating TRIM_Z / ribbed band_offset, SPLIT_Z, or GLASS_Z catches leftover bk_*.
+        header = """
+EDGE_TEX = 'md_trim'
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+def textures(kind, th, role):
+    if kind == 'wall':
+        side = {
+            'wall': 'md_wall', 'base': 'md_base', 'strp': 'md_strp', 'trim': 'md_trim',
+            'band': 'bk_trim', 'wall_lo': 'bk_z0_wall', 'glass': 'bk_z1_wall', 'frame': 'bk_z2_wall',
+        }[role]
+        return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', side))
+    return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+"""
+        body = """
+carve((-192, -192, 192, 192), 0, 256, 'main', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        # Default banded grammar without TRIM_Z / SPLIT_Z / GLASS_Z -> clean (no false positives)
+        self.assertEqual(check.check_blockout_textures(self._run_template(header + body)), [])
+
+        # WALL_GRAMMAR='ribbed' activates 'band' on tall (>=192u) rooms -> catches bk_trim
+        d_ribbed = self._run_template(header + "WALL_GRAMMAR = 'ribbed'\n" + body)
+        w_ribbed = check.check_blockout_textures(d_ribbed)
+        self.assertTrue(any('world (textures())' in w and 'bk_trim' in w for w in w_ribbed), w_ribbed)
+
+        # SPLIT_Z activates 'wall_lo' -> catches bk_z0_wall
+        d_split = self._run_template(header + "SPLIT_Z['main'] = 128\n" + body)
+        w_split = check.check_blockout_textures(d_split)
+        self.assertTrue(any('world (textures())' in w and 'bk_z0_wall' in w for w in w_split), w_split)
+
+        # GLASS_Z activates 'glass' -> catches bk_z1_wall
+        d_glass = self._run_template(header + "GLASS_Z['main'] = 96\n" + body)
+        w_glass = check.check_blockout_textures(d_glass)
+        self.assertTrue(any('world (textures())' in w and 'bk_z1_wall' in w for w in w_glass), w_glass)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileWaterSwim(unittest.TestCase):

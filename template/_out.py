@@ -2583,22 +2583,38 @@ def _dump_surface_textures():
             cats.setdefault(cat, set()).add(str(tex))
 
     active_themes = {t for row in theme for t in row if t}
+    theme_max_h = {}
     for entries in (rooms.values() if 'rooms' in globals() else ()):
-        for _z0, _z1, th, _is_door in entries:
+        for z0, z1, th, _is_door in entries:
             if th:
                 active_themes.add(th)
+                h = z1 - z0
+                if h > theme_max_h.get(th, 0):
+                    theme_max_h[th] = h
     if not active_themes:
         active_themes = {'room'}
     sorted_themes = sorted(active_themes)
+    explicit_strip = globals().get('EXPLICIT_STRIP') or ()
+    trim_z = globals().get('TRIM_Z') or {}
+    split_z = globals().get('SPLIT_Z') or {}
+    glass_z = globals().get('GLASS_Z') or {}
     for th in sorted_themes:
         g = wall_grammar(th)
         roles = ['wall']
         if g.get('base_h', 0) > 0:
             roles.append('base')
-        if g.get('strip'):
+        if g.get('strip') or th in explicit_strip:
             roles.append('strp')
-        if g.get('cornice') or g.get('sill') or g.get('architrave'):
+        if g.get('cornice') or g.get('sill') or g.get('architrave') or g.get('ribs'):
             roles.append('trim')
+        if th in trim_z or (g.get('band_offset') is not None and (
+            th not in theme_max_h or theme_max_h[th] >= g.get('band_min_h', 192)
+        )):
+            roles.append('band')
+        if th in split_z:
+            roles.append('wall_lo')
+        if th in glass_z:
+            roles.append('glass')
         for role in roles:
             try:
                 for t in textures('wall', th, role):
