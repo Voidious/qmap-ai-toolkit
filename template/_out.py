@@ -2574,6 +2574,101 @@ def _dump_room_themes():
     return out
 
 
+def _dump_surface_textures():
+    """Collect resolved texture names by surface category for check.py mixed-blockout checks."""
+    cats = {}
+
+    def add(cat, tex):
+        if tex:
+            cats.setdefault(cat, set()).add(str(tex))
+
+    active_themes = {t for row in theme for t in row if t}
+    theme_max_h = {}
+    for (ri, rj), entries in (rooms.items() if 'rooms' in globals() else ()):
+        air_spans = _air([(a, b, m) for a, b, m in cols[ri][rj] if m != 'ceil_slope'])
+        for f, c in air_spans:
+            th = room_theme(ri, rj, f, theme)
+            if th and (th == theme[ri][rj] or any(e[2] == th for e in entries)):
+                active_themes.add(th)
+                h = c - f
+                if h > theme_max_h.get(th, 0):
+                    theme_max_h[th] = h
+    if not active_themes:
+        active_themes = {'room'}
+    sorted_themes = sorted(active_themes)
+    explicit_strip = globals().get('EXPLICIT_STRIP') or ()
+    trim_z = globals().get('TRIM_Z') or {}
+    split_z = globals().get('SPLIT_Z') or {}
+    glass_z = globals().get('GLASS_Z') or {}
+    for th in sorted_themes:
+        g = wall_grammar(th)
+        roles = ['wall']
+        if g.get('base_h', 0) > 0:
+            roles.append('base')
+        if g.get('strip') or th in explicit_strip:
+            roles.append('strp')
+        if g.get('cornice') or g.get('sill') or g.get('architrave') or g.get('ribs'):
+            roles.append('trim')
+        if th in trim_z or (g.get('band_offset') is not None and (
+            th not in theme_max_h or theme_max_h[th] >= g.get('band_min_h', 192)
+        )):
+            roles.append('band')
+        if th in split_z:
+            roles.append('wall_lo')
+        if th in glass_z:
+            roles.append('glass')
+        for role in roles:
+            try:
+                for t in textures('wall', th, role):
+                    add('world', t)
+            except KeyError:
+                pass
+        if USE_TORCHES and g.get('torches'):
+            add('wall_lamps', fixture_tex(th))
+
+    active_mats = {
+        m for i in range(NX) for j in range(NY) for _a, _b, m in cols[i][j]
+        if m not in (None, 'diag', 'ramp', 'clip')
+    }
+    sample_th = sorted_themes[0]
+    for m in sorted(active_mats):
+        try:
+            for t in textures(m, sample_th, None):
+                add('world', t)
+        except KeyError:
+            pass
+
+    for entry in list(globals().get('FLOOR_DECALS') or ()) + list(globals().get('CEIL_DECALS') or ()):
+        if len(entry) >= 6:
+            add('inlays', map_tex(entry[5]))
+
+    if 'EDGE_TEX' in globals() and EDGE_TEX:
+        edge_used = bool(decals) or bool(globals().get('STRIP_RAMPS'))
+        if not edge_used and 'TRUSSES' in globals():
+            edge_used = any(tr[7] is None for tr in TRUSSES)
+        if not edge_used:
+            for mv in MOVERS:
+                if mv.get('side_tex') is None:
+                    cls = mv.get('classname', '')
+                    fit = bool(mv.get('fit', False))
+                    raw_c = mv.get('center')
+                    default_w = (cls == 'func_door_secret' and not fit and not bool(raw_c))
+                    world_u = bool(mv.get('world_u', default_w))
+                    if cls in ('func_button', 'func_plat') or (
+                        cls in ('func_door', 'func_episodegate', 'func_bossgate') and not world_u
+                    ):
+                        edge_used = True
+                        break
+        if edge_used:
+            add('edge_tex', map_tex(EDGE_TEX))
+
+    for t in (globals().get('RAMP_TEX') or {}).values():
+        add('ramps', map_tex(t))
+    for t in (globals().get('DIAG_RAMP_TEX') or {}).values():
+        add('diag_ramps', map_tex(t))
+    return {k: sorted(v) for k, v in sorted(cats.items()) if v}
+
+
 def dump_data(path=None):
     pgroups = [PRISM_META[k].get('group') if 'PRISM_META' in globals() and k < len(PRISM_META) else None
                for k in range(len(PRISMS))]
@@ -2590,6 +2685,7 @@ def dump_data(path=None):
                'sym': SYM if 'SYM' in globals() else 'none',
                'team_pair': dict(TEAM_PAIR) if 'TEAM_PAIR' in globals() else {},
                'room_themes': _dump_room_themes(),
+               'surface_textures': _dump_surface_textures(),
                'worldtype': _validated_worldtype(),
                'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
                'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [],

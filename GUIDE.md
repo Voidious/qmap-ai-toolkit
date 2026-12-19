@@ -2090,10 +2090,19 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   per-view means appear on tile captions and in `--report` JSON. Unsafe cameras are excluded.
   Compare with the group's maps using the same explicit render settings.
 * **Texture/visual lint**: `python3 qmap/texcheck.py map.map --bsp map.bsp --report lint.json`
-  checks local wall-course/U seams, 64u `*` portal centers, WAD textures, illusionary liquid/sky
-  contents, sky overlays, and compiled pitch-black standable floor samples.
+  checks local wall-course/U seams, 64u `*` portal centers, `func_plat` / `--panel-texture` fractional
+  panel tiling (`panel-tile-fraction`), leftover `bk_*` / `*_bk` blockout textures mixed into
+  custom-textured maps (`leftover-blockout`), WAD textures, illusionary liquid/sky
+  contents, sky overlays/curtains, and compiled pitch-black standable floor samples.
   `TEXCHECK=1 bash build.sh` adds advisory lint to the template build. Use `--strict` for exit 1 on findings;
   review `NOT CHECKED` coverage and intentional seams. See [texture lint](qmap/TEXCHECK.md).
+  `check.py` also automatically prints a `LEFTOVER BLOCKOUT TEXTURES` warning on every `build.sh` run
+  (Q1 and Q2) whenever a custom-textured map leaves default `bk_*` / `*water_bk` / `sky_bk` blockout
+  textures on movers (`plat()`/`door()`/`button()`/`secret_door()`), `EDGE_TEX` / `arch_door(..., trim=True)`,
+  wall lamps (`fixture_tex()`), liquids, decals (`panel()`), inlays, or teleporter fixtures.
+  Visual passes should rename textures rather than repainting `bk_*` names in place (repainted `bk_*`
+  names read as leftover blockout to both tools; use `--ignore leftover-blockout` in `texcheck.py` if
+  keeping `bk_*` names intentionally or testing a mixed WIP blockout).
 * **Player-hull check** (`vprofile.py map.bsp --check`, run by `build.sh`, v3.1): connectivity,
   one-way traps, **narrow passages** (`--min-passage`, default `64` effective width = `32` units
   to spare on axial walls, reporting `(x, y, z)` and the two opposing solids), **blind pockets**,

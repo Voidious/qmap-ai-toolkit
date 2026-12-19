@@ -38,6 +38,7 @@ the existing build/check exit-code conventions.
 | `corner-u-phase` | Opt-in U phase comparison across independent non-coplanar projections (`--corner-u`). |
 | `portal-alignment` | A 64-unit-wide `*` portal whose projected world-U center is not 32 modulo 64. |
 | `panel-tile-fraction` | A `func_plat` top face (or opt-in `--panel-texture GLOB` horizontal inlay/panel) whose projected UV span is not an integer multiple of its texture period. |
+| `leftover-blockout` | A leftover `bk_*`, `*bk_tele`, `sky_bk`, `*water_bk`, `*lava_bk`, or `*slime_bk` blockout texture mixed into a map that also uses custom non-blockout textures (tool textures `clip`/`trigger`/`skip`/`hint`/`bk_clip` and pure blockout maps are never flagged). |
 | `missing-wad` | A source WAD reference that cannot be resolved. |
 | `missing-texture` | Source texture absent from the supplied WAD set, or a compiled face without embedded texture pixels. |
 | `illusionary-contents` | A `func_detail_illusionary` brush containing `*` or case-insensitive `sky*` faces, which can retain real hull-0 contents. |
@@ -120,6 +121,22 @@ non-multiple footprint still leaves symmetric crops or slivers and is still repo
 worldspawn floors are not flagged unless selected via `--panel-texture`. Fix by sizing the platform
 to a tile multiple, passing `fit=True` (with `tex_px`) on `plat()` for a clean single tile, or
 ignoring intentionally seamless/centered decks via `--ignore panel-tile-fraction`.
+
+### Leftover blockout textures
+
+`leftover-blockout` catches visual-pass oversights where a map has moved to custom textures but
+still carries leftover blockout faces (`bk_*`, `*bk_tele`, `sky_bk`, `*water_bk`, `*lava_bk`, or
+`*slime_bk` — for example, a `plat()`/`door()`/`button()`/`secret_door()`/`liquid()` call whose
+`tex=` was omitted, or an un-updated `EDGE_TEX`). Pure blockout maps (zero non-tool custom
+textures) and invisible compiler/clip tools (`clip`, `skip`, `hint`, `hintskip`, `origin`,
+`trigger`, `bk_clip`, plus `trigger_*` brush entities) are never flagged. In source-only `.map`
+audits, non-world brush entities (movers) are checked even on faces currently flush against a solid
+jamb so forgotten `EDGE_TEX` skirts/rims are caught before compiling. Visual passes should rename
+textures rather than repainting the `bk_*` names in place in the WAD, since repainted `bk_*` names
+read as leftover blockout to both `check.py` and `texcheck.py`. Any single custom non-tool texture
+activates the mixed-map check (so a blockout with one WIP real-texture panel will warn on remaining
+defaults); suppress intentionally mixed WIP passes or repainted-`bk_*` WADs in `texcheck.py` with
+`--ignore leftover-blockout` (`check.py` still prints its non-failing advisory warning on builds).
 
 Sky overlap uses source polygons when available, so a decal that caused qbsp
 to hide the underlying sky face can still be found. `--sky-gap 8` controls the

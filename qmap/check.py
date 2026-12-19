@@ -16,6 +16,7 @@
 - panel decals: verifies `panel()` brushes (`decals`) stay clear of flat/sloped ceilings, grid solids, and prisms
 - sky curtains: vertical `sky` ceiling steps bordering taller adjacent air without a solid lintel lip
 - team symmetry: cross-team theme leaks (`team_pair` / `blue*` vs `red*`) across room and doorway themes under `SYM in ('mirror', 'rotate')`
+- leftover blockout textures: warns when a map mixes custom non-blockout textures with leftover `bk_*` / `*bk_tele` / `sky_bk` / `*_bk` blockout textures on world surfaces, `EDGE_TEX`, wall lamps, inlays, movers, liquids, decals, teleporter fixtures, or architectural primitives
 - runtime mechanics: conservative swept storage, rider headroom, button stances and full-footprint solid non-sky backing, teleporter recess enclosure, gate backing walls, room-side outer frame and threshold mat clearance, and teleporter landings, exit runways and ledge-drop margins
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
 - single-player mode (`--mode sp [--gravity 800] [--allow-lock-bypass]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, lock-and-key / locked-door bypass detection (opt out via `--allow-lock-bypass` or per-door `allow_bypass=True`), bounded multi-key & one-way bridge order/timing search, SP+DM `deathmatch > 0` item-overlap & `NOT_DEATHMATCH (2048)` key/key-door notes when `info_player_deathmatch` spawns are present, per-skill monster HP vs. non-secret usable ammo nominal damage ratio budget audit, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance & crucified zombie wall-backing checks
@@ -141,6 +142,127 @@ KTX_WEAPON_MODES = ('no', 'allowed', '2s')
 KTX_FALSESTART_MODES = ('no', 'yes')
 RACE_WALK_SPEED = 320.0
 RACE_BHOP_SPEED = 550.0
+# Blockout textures emitted by template/texgen_blockout.py (shared with texcheck.py):
+BLOCKOUT_SPECIAL_TEX = frozenset({'sky_bk', 'water_bk', 'lava_bk', 'slime_bk'})
+BLOCKOUT_TOOL_TEX = frozenset({'clip', 'skip', 'hint', 'hintskip', 'origin', 'trigger', 'bk_clip'})
+_SURFACE_TEX_LABELS = {
+    'world': 'world (textures())',
+    'wall_lamps': 'wall lamps (fixture_tex())',
+    'inlays': 'inlays (inlay() / tele mat)',
+    'edge_tex': 'EDGE_TEX (mover skirts/rims, panel edges, trusses)',
+    'ramps': 'ramp() tex=',
+    'diag_ramps': 'diag_ramp() tex=',
+}
+
+
+def is_tool_texture(name):
+    """Return True for invisible compiler/clip tool textures (Q1 clip/trigger/skip/hint, Q2 bk_clip)."""
+    s = str(name or '').strip().lower()
+    if not s:
+        return True
+    stem = s.rsplit('/', 1)[-1].lstrip('*')
+    return stem in BLOCKOUT_TOOL_TEX
+
+
+def is_blockout_texture(name):
+    """Return True for template/texgen_blockout.py textures (bk_*, *bk_tele, sky_bk, *water_bk, etc.)."""
+    s = str(name or '').strip().lower()
+    if not s:
+        return False
+    stem = s.rsplit('/', 1)[-1].lstrip('*')
+    if stem in BLOCKOUT_TOOL_TEX:
+        return False
+    return stem.startswith('bk_') or stem in BLOCKOUT_SPECIAL_TEX
+
+
+def check_blockout_textures(d):
+    """Return warning strings if a map mixes custom textures with leftover blockout textures."""
+    has_custom = False
+    cat_bk = {}
+    ent_bk = []
+
+    def inspect_cat(label, tex):
+        nonlocal has_custom
+        if is_tool_texture(tex):
+            return
+        if is_blockout_texture(tex):
+            cat_bk.setdefault(label, set()).add(str(tex))
+        else:
+            has_custom = True
+
+    def inspect_ent(loc, tex):
+        nonlocal has_custom
+        if is_tool_texture(tex):
+            return
+        if is_blockout_texture(tex):
+            ent_bk.append(f'{loc}: {tex!r}')
+        else:
+            has_custom = True
+
+    for cat, texs in (d.get('surface_textures') or {}).items():
+        label = _SURFACE_TEX_LABELS.get(cat, str(cat))
+        for t in texs or ():
+            inspect_cat(label, t)
+
+    for mv in d.get('movers') or ():
+        cls = mv.get('classname') or 'mover'
+        r = mv.get('rect')
+        z0, z1 = mv.get('z0'), mv.get('z1')
+        loc = f'{cls} ({r[0]}, {r[1]})..({r[2]}, {r[3]}) z={z0}..{z1}' if r and len(r) >= 4 else cls
+        if mv.get('tex'):
+            inspect_ent(loc, mv['tex'])
+        if mv.get('side_tex'):
+            inspect_ent(f'{loc} side_tex', mv['side_tex'])
+
+    for liq in d.get('liquids') or ():
+        if len(liq) >= 4 and liq[3]:
+            r, z0, z1, tex = liq[0], liq[1], liq[2], liq[3]
+            loc = f'liquid ({r[0]}, {r[1]})..({r[2]}, {r[3]}) z={z0}..{z1}' if r and len(r) >= 4 else 'liquid'
+            inspect_ent(loc, tex)
+
+    for dec in d.get('decals') or ():
+        if len(dec) >= 7 and dec[6]:
+            x0, y0, z0, x1, y1, z1, tex = dec[:7]
+            inspect_ent(f'panel ({x0}, {y0})..({x1}, {y1}) z={z0}..{z1}', tex)
+
+    for tf in d.get('tele_fixtures') or ():
+        shape = tf.get('shape', 'wall')
+        c = tf.get('center')
+        loc = f'tele_fixture ({shape} at {c[0]}, {c[1]}, z={tf.get("z")})' if c and len(c) >= 2 else f'tele_fixture ({shape})'
+        if tf.get('warp'):
+            inspect_ent(f'{loc} warp', tf['warp'])
+        if tf.get('frame'):
+            inspect_ent(f'{loc} frame', tf['frame'])
+
+    for sc in d.get('sloped_ceils') or ():
+        if len(sc) >= 7 and sc[6]:
+            r = sc[0]
+            loc = f'sloped_ceil ({r[0]}, {r[1]})..({r[2]}, {r[3]})' if r and len(r) >= 4 else 'sloped_ceil'
+            inspect_ent(loc, sc[6])
+
+    for tr in d.get('trusses') or ():
+        if len(tr) >= 8 and tr[7]:
+            r = tr[0]
+            loc = f'truss ({r[0]}, {r[1]})..({r[2]}, {r[3]})' if r and len(r) >= 4 else 'truss'
+            inspect_ent(loc, tr[7])
+
+    for at in d.get('arch_trims') or ():
+        if len(at) >= 8 and at[7]:
+            r = at[0]
+            loc = f'arch_door trim ({r[0]}, {r[1]})..({r[2]}, {r[3]})' if r and len(r) >= 4 else 'arch_door trim'
+            inspect_ent(loc, at[7])
+
+    for bt in d.get('buttresses') or ():
+        if len(bt) >= 7 and bt[6]:
+            r = bt[0]
+            loc = f'buttress ({r[0]}, {r[1]})..({r[2]}, {r[3]})' if r and len(r) >= 4 else 'buttress'
+            inspect_ent(loc, bt[6])
+
+    if not has_custom or (not cat_bk and not ent_bk):
+        return []
+    warns = [f"{label}: {', '.join(sorted(texs))}" for label, texs in cat_bk.items()]
+    warns.extend(ent_bk)
+    return warns
 
 
 def _sp_item_short_label(cls, flags=0, label=''):
@@ -10440,6 +10562,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for msg in stair_warns:
             out('  - ' + msg)
 
+    blockout_warns = check_blockout_textures(d)
+    if blockout_warns:
+        out(f'LEFTOVER BLOCKOUT TEXTURES ({len(blockout_warns)} warning(s) — mixed custom + blockout textures):')
+        for msg in blockout_warns:
+            out('  - ' + msg)
+
     return dict(
         game=gname,
         mode=mode,
@@ -10473,6 +10601,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         team_symmetry=team_sym_bad,
         zone_floor_warnings=zf_warns,
         stair_warnings=stair_warns,
+        blockout_warnings=blockout_warns,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,
             cols=cols, AIR=AIR, solid_at=solid_at, nodes=nodes, water_nodes=water_nodes,
