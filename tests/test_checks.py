@@ -3827,6 +3827,43 @@ spawn(-160, 0, 0, 0, 's1', sym=False)
         d_clean = self._run_template("EDGE_TEX = 'md_trim'\n" + base_src)
         self.assertEqual(check.check_blockout_textures(d_clean), [])
 
+    def test_stacked_storey_and_doorway_only_themes_leftover_blockout(self):
+        # Lower storey ('cellar') overwritten in theme[][] by upper 'hall', plus a doorway-only theme
+        stacked_src = """
+EDGE_TEX = 'md_trim'
+_orig_textures = textures
+def textures(kind, th, role):
+    if th == 'hall':
+        return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+    return _orig_textures(kind, th, role)
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-192, -192, 192, 192), 0, 128, 'cellar', sym=False)
+carve((-192, -192, 192, 192), 160, 320, 'hall', sym=False)
+spawn(0, 0, 160, 0, 's1', sym=False)
+"""
+        d_stacked = self._run_template(stacked_src)
+        warns_stacked = check.check_blockout_textures(d_stacked)
+        self.assertTrue(any('world (textures())' in w and 'bk_' in w for w in warns_stacked), warns_stacked)
+
+        doorway_src = """
+EDGE_TEX = 'md_trim'
+_orig_textures = textures
+def textures(kind, th, role):
+    if th in ('west', 'east'):
+        return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+    return _orig_textures(kind, th, role)
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-256, -128, -32, 128), 0, 256, 'west', sym=False)
+carve((32, -128, 256, 128), 0, 256, 'east', sym=False)
+carve((-32, -64, 32, 64), 0, 128, 'archway', door=True, sym=False)
+spawn(-160, 0, 0, 0, 's1', sym=False)
+"""
+        d_door = self._run_template(doorway_src)
+        warns_door = check.check_blockout_textures(d_door)
+        self.assertTrue(any('world (textures())' in w and 'bk_' in w for w in warns_door), warns_door)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileWaterSwim(unittest.TestCase):

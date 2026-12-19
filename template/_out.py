@@ -2583,12 +2583,10 @@ def _dump_surface_textures():
             cats.setdefault(cat, set()).add(str(tex))
 
     active_themes = {t for row in theme for t in row if t}
-    if 'ROOM_THEMES' in globals():
-        for row in ROOM_THEMES:
-            for entries in row:
-                for _z0, _z1, th, _is_door in entries:
-                    if th:
-                        active_themes.add(th)
+    for entries in (rooms.values() if 'rooms' in globals() else ()):
+        for _z0, _z1, th, _is_door in entries:
+            if th:
+                active_themes.add(th)
     if not active_themes:
         active_themes = {'room'}
     sorted_themes = sorted(active_themes)
