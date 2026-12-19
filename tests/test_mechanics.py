@@ -2138,6 +2138,24 @@ carve((-512, -256, 640, 256), 0, 448, 'hall', sym=False)
 liquid((192, -128, 384, 128), 0, 64, '*water_bk', sym=False)
 teleporter((-320, -32, -256, 32), 0, 256, 0, 256, 0, drop_in=True, sym=False)
 """, 'fall damage'),
+            ('shallow_16u_water_slides_into_lava', """
+carve((-512, -256, 768, 256), 0, 320, 'hall', sym=False)
+liquid((352, -64, 480, 64), 0, 16, '*water_bk', sym=False)
+liquid((480, -64, 640, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'landing runway carries player into lava/slime'),
+            ('shallow_8u_water_slides_into_lava', """
+carve((-512, -256, 768, 256), 0, 320, 'hall', sym=False)
+liquid((352, -64, 480, 64), 0, 8, '*water_bk', sym=False)
+liquid((480, -64, 640, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'landing runway carries player into lava/slime'),
+            ('shallow_16u_water_slides_off_ledge', """
+carve((-512, -256, 768, 256), 0, 384, 'hall', sym=False)
+fill((128, -256, 496, 256), 0, 64, None, sym=False)
+liquid((352, -64, 496, 64), 64, 80, '*water_bk', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 192, 0, drop_in=True, sym=False)
+""", 'landing runway drops'),
             ('drop_onto_trigger', """
 carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
 teleporter((-320, -32, -256, 32), 0, -288, 0, 128, 0, drop_in=True, sym=False)
@@ -2166,6 +2184,25 @@ teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
 """
         d_far = _dump_template_data(_load_template('none', layout_src=layout_far_lava, items_src='', bounds='auto'))
         self.assertEqual(check.check_mechanics(d_far), [])
+
+        # Deep (>=28u, waterlevel 2) water pool at landing damps forward drift before lava
+        layout_deep_water = """
+carve((-512, -256, 768, 256), 0, 320, 'hall', sym=False)
+liquid((352, -64, 480, 64), 0, 64, '*water_bk', sym=False)
+liquid((480, -64, 640, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+"""
+        d_deep = _dump_template_data(_load_template('none', layout_src=layout_deep_water, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_deep), [])
+
+        # Shallow 16u water still prevents >224u fall damage (QuakeC checks watertype) when runout is safe
+        layout_shallow_safe = """
+carve((-512, -256, 768, 256), 0, 448, 'hall', sym=False)
+liquid((192, -128, 640, 128), 0, 16, '*water_bk', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 256, 0, drop_in=True, sym=False)
+"""
+        d_sh_safe = _dump_template_data(_load_template('none', layout_src=layout_shallow_safe, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_sh_safe), [])
 
 
 if __name__ == '__main__':

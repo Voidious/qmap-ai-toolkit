@@ -157,6 +157,7 @@ TELE_NEAR_MARGIN = 48      # minimum clearance from exit 32x32 bbox to an unbloc
 Q1_TELE_FEET_OFFSET = 35.0
 Q1_TELE_HEAD_OFFSET = Q1_TELE_FEET_OFFSET + HEAD  # 91.0
 Q1_TELE_HEAD_MARGIN = 1.0                         # >1u clearance above dz+91 against clipnode epsilon
+Q1_WATERLEVEL2_OFFSET = 28.0                      # QW pmove.c waterlevel 2 at origin+4 = feet+28 (damps momentum)
 BASE_STRUCTURAL_MATS = frozenset({None, 'pillar', 'pbase', 'pcap'})
 SLAB_STRUCTURAL_MATS = frozenset({'bridge', 'canopy', 'overhang', 'perch'})
 STRUCTURAL_MATS = BASE_STRUCTURAL_MATS | SLAB_STRUCTURAL_MATS
@@ -2594,8 +2595,8 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                     )
                     arc_failed = True
                     break
-                if water_at_point(px, py, z_check + 1.0):
-                    break  # splashed down into water safely; water damps forward momentum
+                if water_at_point(px, py, z_check + Q1_WATERLEVEL2_OFFSET):
+                    break  # waterlevel >= 2 (feet+28) damps forward momentum safely
                 if z_feet <= f_arc + 0.01:
                     landed = (px, py, float(f_arc), dist)
                     break
@@ -2635,8 +2636,8 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                             f'along angle {angle:g} (max drop < {TELE_RUNWAY_DROP}u over {TELE_RUNWAY_DIST}u)'
                         )
                         break
-                    if water_at_point(spx, spy, min_f + 1.0):
-                        break  # entering water damps slide safely
+                    if water_at_point(spx, spy, min_f + Q1_WATERLEVEL2_OFFSET):
+                        break  # entering waterlevel >= 2 (feet+28) damps slide safely
                     cur_z = max(fls)
             continue
 
