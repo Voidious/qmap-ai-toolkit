@@ -1592,12 +1592,12 @@ balance**.
     `warp`, `frame`, `mat`, `sym`, `dest`, `drop_in` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
-  - `tele_pit(rect, z, dx, dy, dz, ang, th='room', depth=0, height=None, warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False)`
+  - `tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None, warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False, exit_mat=True)`
     builds a **floor or recessed pit** teleporter pad (`rect` on the 16-grid, `>= 64×64`; `64×64`
     matches Q2's fixed `misc_teleporter` pad): horizontal `*bk_tele` warp pad, matched trigger
     (sunk below the rim when `depth >= 32`), optional 16u non-solid rim collar (`frame=None` omits
     the collar for tight wall-to-wall shafts or lava trenches), beacon light, and 64×64 exit mat
-    (omitted when `dest=` or `drop_in=True`). Pass `depth=16`/`32`/`48` to carve a sealed recessed
+    (omitted when `dest=`, `drop_in=True`, or `exit_mat=False`). Pass `depth=16`/`32`/`48` to carve a sealed recessed
     well `[z - depth, z]` (checked by `check.py` for opening headroom, solid pit walls/bottom, and
     collar clearance).
   - `tele_dest(name, dx, dy, dz, ang, *, mat=None, drop_in=False, sym=True)` registers a **shared
@@ -1611,10 +1611,11 @@ balance**.
   - **Elevated drop-in exits (`drop_in=True`, Quake 1 only):** pass `drop_in=True` on `tele_dest()`,
     `teleporter()`, `tele_gate()`, `tele_recess()`, or `tele_pit()` to place a mid-air arrival
     above a lower floor (rejected in Q2 where `misc_teleporter_dest` spawns a solid 64×64 dmspot
-    pad). `check.py` verifies `32×32×>56u` mid-air hull clearance, unobstructed drop onto a solid
+    pad). `check.py` verifies `32×32` mid-air arrival clearance across Q1's actual spawn hull
+    (`dz+35..dz+91` from `origin dz+32` + QuakeC `+27`, with margin), unobstructed drop onto a solid
     non-hazard floor, `<= 224u` dry fall (or water landing) to avoid Q1 fall damage, non-overlap
-    with triggers/spawns along the drop shaft, and safe forward `300 u/s` QW exit kick, and
-    resolves reachability to the landing floor below.
+    with triggers/spawns along the drop shaft, and full forward `300 u/s` QW airborne arc plus
+    post-landing ground-slide runway, and resolves reachability to the landing floor below.
   - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', side_tex=None, fit=False, center=None, tex_px=64)` emits a
     **`func_plat` drawn at the upper stop**, with explicit `height=z_high-z_low`; it starts
     lowered and activates on entry. Carve its pit to `z_low-thickness` and the full shaft to
