@@ -368,7 +368,8 @@ class TestCtfRouteIndependence(unittest.TestCase):
         wp = np.array([0, 1], dtype=np.int64)
         roots0 = np.array([0], dtype=np.int64)
         hu, hv, hd = ctfprofile._build_hook_edges(
-            roots, cplane, cchild, roots0, nplane, nchild, lcont, pn, pd, P, wp, 96.0, 1024.0
+            roots, cplane, cchild, roots0, nplane, nchild, lcont, pn, pd, P, wp, 96.0, 1024.0,
+            float(ctfprofile.EYE),
         )
         # Both directions (0->1 and 1->0) must have valid hook edges in the open room
         self.assertEqual(set(zip(hu, hv)), {(0, 1), (1, 0)})
@@ -379,7 +380,8 @@ class TestCtfRouteIndependence(unittest.TestCase):
         pd_blocked[1] = -300.0
         pd_blocked[k + 1] = -284.0
         hu2, hv2, _ = ctfprofile._build_hook_edges(
-            roots, cplane, cchild, roots0, nplane, nchild, lcont, pn, pd_blocked, P, wp, 96.0, 1024.0
+            roots, cplane, cchild, roots0, nplane, nchild, lcont, pn, pd_blocked, P, wp, 96.0, 1024.0,
+            float(ctfprofile.EYE),
         )
         self.assertEqual(len(hu2), 0)
 
@@ -446,13 +448,13 @@ class TestCtfRouteIndependence(unittest.TestCase):
         roots0, nplane, nchild, lcont, pn, pd = make_box(1400.0, 600.0)
         self.assertFalse(ctfprofile._has_hook_anchor(
             roots0, nplane, nchild, lcont, pn, pd,
-            64.0, 0.0, 0.0, 1000.0, 0.0, 0.0, 1024.0,
+            64.0, 0.0, 0.0, 1000.0, 0.0, 0.0, 1024.0, float(ctfprofile.EYE),
         ))
         # Bring the back wall inside 1024u (x_max = 1050 -> 986u from A) -> anchor valid!
         roots0, nplane, nchild, lcont, pn, pd = make_box(1050.0, 600.0)
         self.assertTrue(ctfprofile._has_hook_anchor(
             roots0, nplane, nchild, lcont, pn, pd,
-            64.0, 0.0, 0.0, 1000.0, 0.0, 0.0, 1024.0,
+            64.0, 0.0, 0.0, 1000.0, 0.0, 0.0, 1024.0, float(ctfprofile.EYE),
         ))
 
     def test_format_report_handles_connected_and_disconnected_profiles(self):

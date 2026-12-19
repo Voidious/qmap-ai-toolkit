@@ -203,7 +203,7 @@ def _compute_visibility_metrics(roots0, nplane, nchild, lcont, pn, pd,
 @njit(cache=True)
 def _compute_disengage(indptr, indices, weights, exposure_area, overlooked_by_area, dom_obs,
                        cell_sees, rep_w, rep_z, pts_z, reg_indptr, reg_indices,
-                       overlook_dz, shelter_area, max_dist):
+                       overlook_dz, shelter_area, max_dist, cell_area):
     """Per-cell bounded Dijkstra for minimum walk distance to reach real cover:
       - Break LOS from >= 50% of the dominant overlooker's high-ground region AND cut total
         overlooked-by area by >= 50% without stepping into significantly higher exposure (<= 1.15x),
@@ -223,7 +223,6 @@ def _compute_disengage(indptr, indices, weights, exposure_area, overlooked_by_ar
     vis_idx = np.empty(M, np.int64)
     dom_idx = np.empty(M, np.int64)
     cur_stamp = 0
-    cell_area = float(C * C)
 
     cap = max(4096, N * 2)
     h_d = np.empty(cap, np.float64)
@@ -778,6 +777,7 @@ def combat_profile(path, name=None, *,
         exposure_area, overlooked_by_area, dom_obs, cell_sees, rep_w,
         np.ascontiguousarray(rep_pts[:, 2]), np.ascontiguousarray(F),
         reg_indptr, reg_indices, float(overlook_dz), eff_shelter_area, float(max_disengage),
+        cell_area,
     )
     disengage_time = disengage_dist / WALK_SPEED
 
