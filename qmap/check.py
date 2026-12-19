@@ -372,13 +372,16 @@ def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, 
         unk = tuple(skills_out[sname]['unknown_monsters'])
         if unk:
             unk_groups.setdefault(unk, []).append(sname)
+    unk_notes = []
     for unk, snames in unk_groups.items():
         if len(snames) == len(SP_SKILL_BITS):
-            notes.append(f"unrecognized monster class(es) excluded from ammo HP: {', '.join(unk)}")
+            unk_notes.append(f"unrecognized monster class(es) excluded from ammo HP: {', '.join(unk)}")
         else:
-            notes.append(
+            unk_notes.append(
                 f"{'/'.join(snames)}: unrecognized monster class(es) excluded from ammo HP: {', '.join(unk)}"
             )
+    if unk_notes:
+        notes = unk_notes + notes
 
     if door_only_secret:
         door_labs = ', '.join(door_only_secret.values())

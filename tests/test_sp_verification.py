@@ -8153,6 +8153,12 @@ trigger_changelevel((128, -64, 192, 64), 0, 128, next_map='e1m3')
             ['sp budget: no recognized weapon-ammo monsters (boss + unrecognized monster class(es))'],
         )
 
+        # On mixed maps, unrecognized-monster note precedes ratio notes that it explains
+        b_mixed = check.compute_sp_budget([('monster_army', 0), ('monster_custom_fiend', 0)], [])
+        self.assertGreaterEqual(len(b_mixed['notes']), 2)
+        self.assertTrue(b_mixed['notes'][0].startswith('unrecognized monster class(es)'), b_mixed['notes'])
+        self.assertIn('above standalone target', b_mixed['notes'][1])
+
 
 if __name__ == '__main__':
     unittest.main()
