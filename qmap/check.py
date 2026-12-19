@@ -18,7 +18,7 @@
 - team symmetry: cross-team theme leaks (`team_pair` / `blue*` vs `red*`) across room and doorway themes under `SYM in ('mirror', 'rotate')`
 - runtime mechanics: conservative swept storage, rider headroom, button stances and full-footprint solid non-sky backing, teleporter recess enclosure, gate backing walls, room-side outer frame and threshold mat clearance, and teleporter landings, exit runways and ledge-drop margins
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
-- single-player mode (`--mode sp [--gravity 800] [--allow-lock-bypass]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, lock-and-key / locked-door bypass detection (opt out via `--allow-lock-bypass` or per-door `allow_bypass=True`), bounded multi-key & one-way bridge order/timing search, SP+DM `deathmatch > 0` item-overlap & `NOT_DEATHMATCH (2048)` key/key-door notes when `info_player_deathmatch` spawns are present, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance & crucified zombie wall-backing checks
+- single-player mode (`--mode sp [--gravity 800] [--allow-lock-bypass]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, lock-and-key / locked-door bypass detection (opt out via `--allow-lock-bypass` or per-door `allow_bypass=True`), bounded multi-key & one-way bridge order/timing search, SP+DM `deathmatch > 0` item-overlap & `NOT_DEATHMATCH (2048)` key/key-door notes when `info_player_deathmatch` spawns are present, per-skill monster HP vs. non-secret usable ammo nominal damage ratio budget audit, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance & crucified zombie wall-backing checks
 - Quake 2 mode (`--game q2`, or auto-detected from generator JSON `game='q2'`): Q2 physics (`games.Q2.jump_height` 56u, 66u spawn/teleporter headroom for Q2's `+10u` placement offset), Q2 items/labels (`RL`, `RG`, `BA`, `CA`, `MH`, `QUAD`; no `LG`; rejects `weapon_blaster`, Q1-only items, and non-zero `spawnflags`), Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), `misc_teleporter` reachability/traps/exit checks, and `.wal_json`-backed liquid contents (`--mode race` and `--mode sp` are Quake 1 only)
 """
 import heapq
@@ -76,6 +76,332 @@ MONSTER_SPECS = {
     'monster_oldone':      (2, 32, 88, 280, 'boss'),
 }
 SP_SKILL_BITS = (('easy', 256), ('normal', 512), ('hard', 1024))
+# Vanilla Quake 1 (id1 QuakeC) per-skill SP combat-budget reference values (GUIDE.md):
+SP_MONSTER_HP = {
+    'monster_army':        30,
+    'monster_dog':         25,
+    'monster_fish':        25,
+    'monster_zombie':      60,
+    'monster_knight':      75,
+    'monster_enforcer':    80,
+    'monster_wizard':      80,
+    'monster_tarbaby':     80,
+    'monster_ogre':        200,
+    'monster_hell_knight': 250,
+    'monster_demon1':      300,
+    'monster_shalrath':    400,
+    'monster_shambler':    600,
+}
+# Boss monsters defeated by map mechanics (Chthon electrodes, Shub telefrag), not weapon ammo:
+SP_BOSS_MONSTERS = frozenset({'monster_boss', 'monster_oldone'})
+SP_MONSTER_DROPS = {
+    'monster_army':     ('shells', 5),
+    'monster_enforcer': ('cells', 5),
+    'monster_ogre':     ('rockets', 2),
+}
+SP_WEAPON_AMMO = {
+    'weapon_supershotgun':    ('shells', 5),
+    'weapon_nailgun':         ('spikes', 30),
+    'weapon_supernailgun':    ('spikes', 30),
+    'weapon_grenadelauncher': ('rockets', 5),
+    'weapon_rocketlauncher':  ('rockets', 5),
+    'weapon_lightning':       ('cells', 15),
+}
+SP_AMMO_BOX = {
+    'item_shells':  ('shells', 20, 40),
+    'item_spikes':  ('spikes', 25, 50),
+    'item_rockets': ('rockets', 5, 10),
+    'item_cells':   ('cells', 6, 12),
+}
+SP_CORNER_ITEMS = frozenset({
+    'item_health', 'item_shells', 'item_spikes', 'item_rockets', 'item_cells',
+})
+SP_ARMOR_LABELS = {
+    'item_armor1':   'GA',
+    'item_armor2':   'YA',
+    'item_armorInv': 'RA',
+}
+# Nominal QuakeC damage per unit: SG 24/shell (6x4), SSG 28/shell (14x4 / 2),
+# NG/SNG 9/nail, GL/RL 110/rocket (midpoint of 100..120), LG 30/cell.
+SP_DMG_PER_UNIT = {'shells': 28, 'spikes': 9, 'rockets': 110, 'cells': 30}
+SP_SHELL_DMG_NO_SSG = 24
+SP_PISTOL_START_SHELLS = 25
+SP_BUDGET_TARGETS = {
+    'standalone': {'normal': (2.5, 3.5), 'hard': (1.8, 2.5)},
+    'carryover':  {'normal': (2.0, 2.5), 'hard': (1.6, 2.0)},
+}
+
+
+def _sp_item_short_label(cls, flags=0, label=''):
+    if label:
+        return str(label)
+    if cls in SP_ARMOR_LABELS:
+        return SP_ARMOR_LABELS[cls]
+    if cls == 'item_health':
+        if flags & 1:
+            return 'H15'
+        if flags & 2:
+            return 'MH'
+        return 'H25'
+    if cls in SP_AMMO_BOX:
+        ch = {'item_shells': 's', 'item_spikes': 'n', 'item_rockets': 'r', 'item_cells': 'c'}[cls]
+        return ch.upper() if (flags & 1) else ch
+    return {
+        'weapon_supershotgun': 'SSG',
+        'weapon_nailgun': 'NG',
+        'weapon_supernailgun': 'SNG',
+        'weapon_grenadelauncher': 'GL',
+        'weapon_rocketlauncher': 'RL',
+        'weapon_lightning': 'LG',
+        'item_artifact_super_damage': 'QUAD',
+        'item_artifact_invulnerability': 'PENT',
+        'item_artifact_invisibility': 'RING',
+        'item_artifact_envirosuit': 'SUIT',
+        'item_key1': 'silver_key',
+        'item_key2': 'gold_key',
+        'item_sigil': 'sigil',
+    }.get(cls, cls)
+
+
+def _item_overlaps_secret_box(x, y, z, secret_boxes, sbit):
+    if x is None or y is None or z is None:
+        return False
+    # Item pickup box [x-16, x+16] x [y-16, y+16] x [z, z+32] overlapping an active trigger_secret
+    # volume (never crosses a 16u solid wall, since items outside the wall sit >= 16u clear).
+    for box in secret_boxes:
+        r, z0, z1 = box[0], box[1], box[2]
+        sf = int(box[3] or 0) if len(box) > 3 else 0
+        if sf & sbit:
+            continue
+        if (x + 16.0 > r[0] + 1e-3 and x - 16.0 < r[2] - 1e-3 and
+                y + 16.0 > r[1] + 1e-3 and y - 16.0 < r[3] - 1e-3 and
+                z + 32.0 > z0 + 1e-3 and z < z1 - 1e-3):
+            return True
+    return False
+
+
+def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, target_profile='standalone'):
+    """Compute per-skill SP monster HP vs. non-secret usable ammo nominal damage ratios.
+
+    Parameters
+    ----------
+    monsters : iterable of (classname, spawnflags) or dict {'classname', 'spawnflags'}
+    items : iterable of (classname, x, y, z, spawnflags, label)
+        Coordinates are centered XY and floor Z (None allowed when origin is absent).
+    secret_boxes : iterable of ((x0, y0, x1, y1), z0, z1[, spawnflags])
+        trigger_secret brush bounding volumes.
+    secret_item_fn : optional callable (x, y, z, sbit) -> bool
+        Extra secret-alcove classifier (e.g. cells behind func_door_secret in check.py).
+    target_profile : 'standalone' (Map 1 / single map) or 'carryover' (Map 2+ in an episode)
+    """
+    if target_profile not in SP_BUDGET_TARGETS:
+        raise ValueError(f"target_profile must be one of {tuple(SP_BUDGET_TARGETS)}, got {target_profile!r}")
+    targets = SP_BUDGET_TARGETS[target_profile]
+
+    norm_monsters = []
+    for m in monsters or ():
+        if isinstance(m, dict):
+            cls = (m.get('classname') or '').strip()
+            sf = int(float(m.get('spawnflags', 0) or 0))
+        else:
+            cls = str(m[0]).strip()
+            sf = int(float(m[1] or 0)) if len(m) > 1 else 0
+        if cls:
+            norm_monsters.append((cls, sf))
+
+    norm_items = []
+    for it in items or ():
+        cls = str(it[0]).strip()
+        x = None if it[1] is None else float(it[1])
+        y = None if it[2] is None else float(it[2])
+        z = None if it[3] is None else float(it[3])
+        sf = int(float(it[4] or 0)) if len(it) > 4 else 0
+        lab = _sp_item_short_label(cls, sf, it[5] if len(it) > 5 else '')
+        norm_items.append((cls, x, y, z, sf, lab))
+
+    norm_secrets = list(secret_boxes or ())
+    skills_out = {}
+    notes = []
+    has_combat_monsters = False
+
+    for sname, sbit in SP_SKILL_BITS:
+        monster_count = 0
+        boss_count = 0
+        monster_hp = 0
+        drop_ammo = {'shells': 0, 'spikes': 0, 'rockets': 0, 'cells': 0}
+
+        for cls, sf in norm_monsters:
+            if sf & sbit:
+                continue
+            if cls == 'monster_zombie' and (sf & 1):
+                continue
+            if cls in SP_BOSS_MONSTERS:
+                boss_count += 1
+                continue
+            hp = SP_MONSTER_HP.get(cls, 0)
+            if hp > 0:
+                monster_count += 1
+                monster_hp += hp
+            drop = SP_MONSTER_DROPS.get(cls)
+            if drop is not None:
+                drop_ammo[drop[0]] += drop[1]
+
+        if monster_hp > 0:
+            has_combat_monsters = True
+
+        owned_types = {'shells'}
+        weapons = set()
+        ammo = {'shells': SP_PISTOL_START_SHELLS, 'spikes': 0, 'rockets': 0, 'cells': 0}
+        health_ordinary = 0
+        health_mega = 0
+        armors = []
+        secret_items = []
+
+        for cls, x, y, z, sf, lab in norm_items:
+            if sf & sbit:
+                continue
+            is_secret = _item_overlaps_secret_box(x, y, z, norm_secrets, sbit)
+            if not is_secret and secret_item_fn is not None and x is not None and y is not None and z is not None:
+                is_secret = bool(secret_item_fn(x, y, z, sbit))
+            if is_secret:
+                secret_items.append(lab)
+                continue
+            if cls in SP_WEAPON_AMMO:
+                weapons.add(cls)
+                atype, qty = SP_WEAPON_AMMO[cls]
+                owned_types.add(atype)
+                ammo[atype] += qty
+            elif cls in SP_AMMO_BOX:
+                atype, small, big = SP_AMMO_BOX[cls]
+                ammo[atype] += (big if (sf & 1) else small)
+            elif cls == 'item_health':
+                if sf & 1:
+                    health_ordinary += 15
+                elif sf & 2:
+                    health_mega += 100
+                else:
+                    health_ordinary += 25
+            elif cls in SP_ARMOR_LABELS:
+                armors.append(SP_ARMOR_LABELS[cls])
+
+        shell_dmg = SP_DMG_PER_UNIT['shells'] if 'weapon_supershotgun' in weapons else SP_SHELL_DMG_NO_SSG
+        dmg_rate = dict(SP_DMG_PER_UNIT, shells=shell_dmg)
+        usable_dmg = sum(ammo[t] * dmg_rate[t] for t in owned_types)
+        usable_drop_dmg = sum(drop_ammo[t] * dmg_rate[t] for t in owned_types)
+        unusable_ammo = {t: qty for t, qty in ammo.items() if qty > 0 and t not in owned_types}
+
+        ratio = round(usable_dmg / monster_hp, 2) if monster_hp > 0 else None
+        drop_ratio = round(usable_drop_dmg / monster_hp, 2) if monster_hp > 0 else None
+        total_ratio = round((usable_dmg + usable_drop_dmg) / monster_hp, 2) if monster_hp > 0 else None
+
+        status = None
+        if ratio is not None and sname in targets:
+            lo, hi = targets[sname]
+            if ratio < lo:
+                status = 'low'
+                notes.append(
+                    f'{sname} non-secret ammo ratio {ratio:.2f}x is below {target_profile} target '
+                    f'{lo:.1f}-{hi:.1f}x ({usable_dmg} dmg / {monster_hp} HP; +{drop_ratio:.2f}x usable drops)'
+                )
+            elif ratio > hi:
+                status = 'high'
+                notes.append(
+                    f'{sname} non-secret ammo ratio {ratio:.2f}x is above {target_profile} target '
+                    f'{lo:.1f}-{hi:.1f}x ({usable_dmg} dmg / {monster_hp} HP; +{drop_ratio:.2f}x usable drops)'
+                )
+            else:
+                status = 'ok'
+
+        if monster_hp > 0 and unusable_ammo:
+            u_str = ', '.join(f'{k}={v}' for k, v in sorted(unusable_ammo.items()))
+            notes.append(f'{sname} places unusable non-secret ammo with no matching weapon: {u_str}')
+
+        skills_out[sname] = {
+            'monster_count': monster_count,
+            'boss_count': boss_count,
+            'monster_hp': monster_hp,
+            'weapons': sorted(weapons),
+            'owned_ammo_types': sorted(owned_types),
+            'ammo': ammo,
+            'unusable_ammo': unusable_ammo,
+            'usable_dmg': usable_dmg,
+            'ratio': ratio,
+            'drop_ammo': drop_ammo,
+            'usable_drop_dmg': usable_drop_dmg,
+            'drop_ratio': drop_ratio,
+            'total_ratio': total_ratio,
+            'health_ordinary': health_ordinary,
+            'health_mega': health_mega,
+            'health_total': health_ordinary + health_mega,
+            'armors': armors,
+            'secret_items': secret_items,
+            'status': status,
+        }
+
+    return {
+        'target_profile': target_profile,
+        'targets': {k: list(v) for k, v in targets.items()},
+        'has_combat_monsters': has_combat_monsters,
+        'secret_count': len(norm_secrets),
+        'skills': skills_out,
+        'notes': notes,
+    }
+
+
+def compute_sp_budget_from_json(d, *, secret_item_fn=None, target_profile='standalone'):
+    """Compute per-skill SP combat budget directly from a generator JSON dict."""
+    secret_boxes = [
+        (tr['rect'], tr['z0'], tr['z1'], int((tr.get('keys') or {}).get('spawnflags', 0) or 0))
+        for tr in (d.get('triggers') or ())
+        if tr.get('classname') == 'trigger_secret' and 'rect' in tr
+    ]
+    return compute_sp_budget(
+        d.get('monsters') or (),
+        d.get('items') or (),
+        secret_boxes=secret_boxes,
+        secret_item_fn=secret_item_fn,
+        target_profile=target_profile,
+    )
+
+
+def format_sp_budget(budget, *, header_prefix='sp budget', indent='  '):
+    """Format a compute_sp_budget() report into concise per-skill lines."""
+    if not budget or not budget.get('has_combat_monsters'):
+        return []
+    prof = budget['target_profile']
+    n_lo, n_hi = budget['targets']['normal']
+    h_lo, h_hi = budget['targets']['hard']
+    lines = [
+        f'{header_prefix} ({prof} non-secret ammo; targets Normal {n_lo:.1f}-{n_hi:.1f}x, Hard {h_lo:.1f}-{h_hi:.1f}x):'
+    ]
+    for sname in ('easy', 'normal', 'hard'):
+        sk = budget['skills'][sname]
+        boss_s = f'+{sk["boss_count"]}b' if sk['boss_count'] else ''
+        if sk['ratio'] is not None:
+            tag = ''
+            if sk['status'] == 'ok':
+                tag = ' [ok]'
+            elif sk['status'] == 'low':
+                lo = budget['targets'][sname][0]
+                tag = f' [low < {lo:.1f}x]'
+            elif sk['status'] == 'high':
+                hi = budget['targets'][sname][1]
+                tag = f' [high > {hi:.1f}x]'
+            ratio_s = f"{sk['ratio']:.2f}x (+{sk['drop_ratio']:.2f}x drops){tag}"
+        else:
+            ratio_s = 'n/a'
+        hp_s = f"{sk['health_ordinary']}" + (f"+{sk['health_mega']}MH" if sk['health_mega'] else '')
+        arm_s = ','.join(sk['armors']) if sk['armors'] else 'none'
+        sec_s = f" | sec {len(sk['secret_items'])}" if sk['secret_items'] else ''
+        unused_s = (
+            ' | unused ' + ','.join(f'{k}={v}' for k, v in sorted(sk['unusable_ammo'].items()))
+            if sk['unusable_ammo'] else ''
+        )
+        lines.append(
+            f"{indent}{sname:6s}: {sk['monster_count']:2d}{boss_s}m ({sk['monster_hp']:5d} HP) | "
+            f"dmg {sk['usable_dmg']:5d} ({ratio_s}) | HP {hp_s} | armor {arm_s}{sec_s}{unused_s}"
+        )
+    return lines
 DEFAULT_RACE_MAX_GAP = 256         # horizontal bhop/pre-strafe gap allowance in --mode race
 QW_COORD_LIMIT = 4096              # standard QuakeWorld 16-bit (1/8u) network coordinate limit (+/-4096)
 KTX_MAX_ROUTES = 20                # KTX MAX_ROUTES (include/g_consts.h)
@@ -3738,9 +4064,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     race_live_goals = set()
     sp_problems = []
     sp_notes = []
+    sp_budget = None
     sp_spawn_drops = []
     sp_elevated_tele_ok = set()
     sp_poi_cells = set()
+    sp_secret_alcove_cells = set()
     sp_live_goals = set()
     sp_start_node = None
     sp_coop_nodes = []
@@ -9157,6 +9485,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             for cell in r0:
                 if cell not in r_no_secret:
                     sp_poi_cells.add(cell)
+                    sp_secret_alcove_cells.add(cell)
 
         # On hybrid SP+DM maps (info_player_deathmatch spawns present), vanilla Quake 1 / QW under
         # deathmatch > 0 ignores skill bits (256/512/1024) and filters only SPAWNFLAG_NOT_DEATHMATCH
@@ -10006,6 +10335,19 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         else:
             out(f"monsters: all {len(d['monsters'])} clear")
 
+    if mode == 'sp':
+        def _in_secret_alcove(ix, iy, iz, _sbit):
+            if not sp_secret_alcove_cells:
+                return False
+            ci, cj = int((ix - XMIN) // C), int((iy - YMIN) // C)
+            return any((ci + di, cj + dj, iz) in sp_secret_alcove_cells for di in (-1, 0) for dj in (-1, 0))
+
+        sp_budget = compute_sp_budget_from_json(d, secret_item_fn=_in_secret_alcove, target_profile='standalone')
+        for bline in format_sp_budget(sp_budget):
+            out(bline)
+        for bnote in sp_budget['notes']:
+            out('  note: ' + bnote)
+
     mechanics_bad = check_mechanics(d, game=gname, sp_elevated_tele_ok=(sp_elevated_tele_ok if mode == 'sp' else None))
     out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
     for finding in mechanics_bad:
@@ -10045,6 +10387,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         race_problems=race_problems,
         sp_problems=sp_problems,
         sp_notes=sp_notes,
+        sp_budget=sp_budget,
         sp_gravity=sp_gravity,
         sp_spawn_drops=sp_spawn_drops,
         monster_problems=monster_problems,

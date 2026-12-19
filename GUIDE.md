@@ -1399,6 +1399,12 @@ clearance, and secret-alcove blind-pocket exemptions.
   - **Health & armor pacing:** supply enough non-secret healing and armor to absorb ~2–3 real
     mistakes per encounter wing (on a compact 15–22 monster map, ~150–250 ordinary HP + 2–3 armors
     on the main path, with `YA`/`MH` upgrades tucked into secrets).
+  - **Automated audit:** both `check.py --mode sp` (including `func_door_secret` alcoves and
+    `trigger_secret` volumes) and `episode.py check` (across `.bsp`, `.map`, and `.json`, using the
+    `standalone` `2.5–3.5×` / `1.8–2.5×` band on Map 1 / episode-start maps and the `carryover`
+    `2.0–2.5×` / `1.6–2.0×` band on Map 2+) automatically print the per-skill monster HP, non-secret
+    usable nominal damage ratio, usable monster-drop cushion, health/armor totals, and advisory
+    out-of-band / unusable-ammo notes.
 * **SP lighting & visual telegraphing:**
   - Render SP previews with `render.py`'s defaults (`--gamma 1 --contrast 1`); the `lm`/floor stats
     are gamma-independent either way. Competitive multiplayer's bright `FLOOR_MINLIGHT = 30`
@@ -2005,15 +2011,17 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `16u` behind facing in `check.py`, and same-skill
   overlaps while permitting disjoint-skill monster and item swaps — plus a second `deathmatch > 0`
   item-overlap pass (`spawnflags & 2048`) and advisory key/sigil/key-door `2048` notes in
-  `check.py --mode sp` whenever `info_player_deathmatch` spawns are present), intentional one-way drops vs.
+  `check.py --mode sp` whenever `info_player_deathmatch` spawns are present, plus a per-skill
+  monster HP vs. non-secret usable ammo damage ratio budget audit), intentional one-way drops vs.
   dead pits (`TRAP`), and secret-alcove blind-pocket exemptions (`trigger_secret` and
   `func_door_secret`). See section 3, *Single-player map design & vanilla Quake 1 workflow*.
 * **Episode chain, hub & packaging (`qmap/episode.py`)**: for multi-map SP episodes, run
   `python3 qmap/episode.py check episode.json --source bsp` (or `--source json` pre-compile) to
   verify every `trigger_changelevel` resolves to a built map, catch orphan maps and dead ends,
   validate `start.bsp` hub entities (`info_player_start2`, `trigger_setskill`, `func_episodegate`,
-  `func_bossgate`, `item_sigil`, and hub DM spawn coverage when sibling maps include DM spawns), and
-  surface pistol-start fallback notes; package with
+  `func_bossgate`, `item_sigil`, and hub DM spawn coverage when sibling maps include DM spawns),
+  audit per-skill monster HP vs. non-secret usable ammo ratios (standalone Map 1 vs. carryover Map
+  2+ bands), and surface pistol-start fallback notes; package with
   `python3 qmap/episode.py package episode.json --out dist --format dir|pak`. See section 3,
   *Multi-map episodes & hub campaigns*.
 * **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
