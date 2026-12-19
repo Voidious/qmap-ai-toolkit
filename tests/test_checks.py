@@ -3694,6 +3694,19 @@ class TestCheckLiquids(unittest.TestCase):
 
 
 class TestLeftoverBlockoutTextures(unittest.TestCase):
+    @staticmethod
+    def _run_template(extra_src, *, q2=False):
+        ns = {'__name__': 'template_bk_test'}
+        if q2:
+            ns['GAME'] = 'q2'
+        for fname in ('_core.py', '_out.py'):
+            p = REPO_ROOT / 'template' / fname
+            exec(compile(p.read_text(encoding='utf-8'), str(p), 'exec'), ns)
+        if q2:
+            ns['GAME'] = 'q2'
+        exec(compile(extra_src, '<test_layout>', 'exec'), ns)
+        return ns['dump_data']()
+
     def test_blockout_and_tool_texture_classification(self):
         for bk in (
             'bk_tread', 'BK_BASE', 'bk_trim', 'bk_wlamp', 'bk_z0_wall', '*bk_tele',
@@ -3715,17 +3728,7 @@ class TestLeftoverBlockoutTextures(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
 
-        def _run_template(extra_src, *, q2=False):
-            ns = {'__name__': 'template_bk_test'}
-            if q2:
-                ns['GAME'] = 'q2'
-            for fname in ('_core.py', '_out.py'):
-                p = REPO_ROOT / 'template' / fname
-                exec(compile(p.read_text(encoding='utf-8'), str(p), 'exec'), ns)
-            if q2:
-                ns['GAME'] = 'q2'
-            exec(compile(extra_src, '<test_layout>', 'exec'), ns)
-            return ns['dump_data']()
+        _run_template = self._run_template
 
         # 1. Pure blockout map -> zero blockout warnings
         d_bk = _run_template("""
@@ -3804,6 +3807,25 @@ spawn(-224, 128, 0, 0, 's1', sym=False)
         self.assertTrue(any('func_plat' in w and 'bk_tread' in w for w in lwarns), lwarns)
         self.assertTrue(any('liquid' in w and '*water_bk' in w for w in lwarns), lwarns)
         self.assertTrue(any('panel' in w and 'bk_panel' in w for w in lwarns), lwarns)
+
+    def test_arch_door_trim_leftover_blockout(self):
+        # Custom visual pass with only an arch_door(trim=True) and EDGE_TEX left at default bk_trim
+        base_src = """
+def textures(kind, th, role):
+    return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-256, -128, -32, 128), 0, 256, 'west', sym=False)
+carve((32, -128, 256, 128), 0, 256, 'east', sym=False)
+arch_door((-32, -64, 32, 64), 'y', 0, 144, 'west', trim=True, sym=False)
+spawn(-160, 0, 0, 0, 's1', sym=False)
+"""
+        d_leftover = self._run_template(base_src)
+        warns = check.check_blockout_textures(d_leftover)
+        self.assertTrue(any('arch_door trim' in w and 'bk_trim' in w for w in warns), warns)
+
+        d_clean = self._run_template("EDGE_TEX = 'md_trim'\n" + base_src)
+        self.assertEqual(check.check_blockout_textures(d_clean), [])
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')

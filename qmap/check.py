@@ -246,6 +246,12 @@ def check_blockout_textures(d):
             loc = f'truss ({r[0]}, {r[1]})..({r[2]}, {r[3]})' if r and len(r) >= 4 else 'truss'
             inspect_ent(loc, tr[7])
 
+    for at in d.get('arch_trims') or ():
+        if len(at) >= 8 and at[7]:
+            r = at[0]
+            loc = f'arch_door trim ({r[0]}, {r[1]})..({r[2]}, {r[3]})' if r and len(r) >= 4 else 'arch_door trim'
+            inspect_ent(loc, at[7])
+
     for bt in d.get('buttresses') or ():
         if len(bt) >= 7 and bt[6]:
             r = bt[0]
