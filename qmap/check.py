@@ -421,8 +421,9 @@ def format_sp_budget(budget, *, header_prefix='sp budget', indent='  '):
         skills = tuple((budget.get('skills') or {}).values())
         has_boss = any(sk.get('boss_count', 0) > 0 for sk in skills)
         has_unknown = any(sk.get('unknown_monsters') for sk in skills)
-        if has_boss and has_unknown:
-            return [f'{header_prefix}: no recognized weapon-ammo monsters (boss + unrecognized monster class(es))']
+        if has_unknown:
+            kind = 'boss + unrecognized monster class(es)' if has_boss else 'unrecognized monster class(es)'
+            return [f'{header_prefix}: no recognized weapon-ammo monsters ({kind})']
         if has_boss:
             return [f'{header_prefix}: boss-only (mechanic kill), no weapon-ammo budget']
         return []
