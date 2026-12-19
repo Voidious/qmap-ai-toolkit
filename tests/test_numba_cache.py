@@ -194,13 +194,39 @@ def _trace_constant_origins(mod_path, var_name, *, parse_cache, is_origin_module
     return origins, untraceable
 
 
+_MISSING = object()
+
+
 def _kernel_frozen_constant_origins(dispatcher, numba_cache_mod, parse_cache):
     """Collect external local source files behind any frozen scalar/value globals
     referenced by `dispatcher` (or any `@njit` helper it transitively calls)."""
     own_file = os.path.realpath(dispatcher.py_func.__code__.co_filename)
+    lib_roots = numba_cache_mod._library_roots()
     origins = set()
     untraceable = []
     visited = set()
+
+    def _inspect_module(mod, names):
+        mfile_raw = getattr(mod, '__file__', None)
+        mfile = os.path.realpath(mfile_raw) if mfile_raw else ''
+        is_local_py = (
+            bool(mfile)
+            and mfile.endswith('.py')
+            and os.path.isfile(mfile)
+            and not numba_cache_mod._is_external_library_file(mfile, lib_roots)
+        )
+        for attr_name in names:
+            attr = getattr(mod, attr_name, _MISSING)
+            if attr is _MISSING:
+                continue
+            if numba_cache_mod._is_dispatcher(attr):
+                _walk(attr.py_func)
+            elif is_local_py and not callable(attr) and not isinstance(attr, types.ModuleType):
+                origins.add(mfile)
+                sub_o, _ = _trace_constant_origins(
+                    mfile, attr_name, parse_cache=parse_cache, is_origin_module=True,
+                )
+                origins.update(sub_o)
 
     def _walk(py_func):
         fid = id(py_func)
@@ -218,10 +244,7 @@ def _kernel_frozen_constant_origins(dispatcher, numba_cache_mod, parse_cache):
             if numba_cache_mod._is_dispatcher(obj):
                 _walk(obj.py_func)
             elif isinstance(obj, types.ModuleType):
-                for attr_name in names:
-                    attr = getattr(obj, attr_name, None)
-                    if numba_cache_mod._is_dispatcher(attr):
-                        _walk(attr.py_func)
+                _inspect_module(obj, names)
             elif not callable(obj):
                 sub_o, sub_u = _trace_constant_origins(fpath, nm, parse_cache=parse_cache)
                 origins.update(sub_o)
@@ -234,6 +257,8 @@ def _kernel_frozen_constant_origins(dispatcher, numba_cache_mod, parse_cache):
                     continue
                 if numba_cache_mod._is_dispatcher(val):
                     _walk(val.py_func)
+                elif isinstance(val, types.ModuleType):
+                    _inspect_module(val, names)
 
     _walk(dispatcher.py_func)
     origins.discard(own_file)
@@ -668,6 +693,87 @@ class TestNumbaCacheImportWithoutNumba(unittest.TestCase):
             o_eye, u_eye = _trace_constant_origins(caller_real, 'EYE', parse_cache=parse_cache)
             self.assertEqual(o_eye, {mid_real, defs_real})
             self.assertEqual(u_eye, [])
+
+    def test_kernel_frozen_constant_origins_catches_direct_module_attribute_reads(self):
+        """AST guard traces direct `othermod.CONST` reads inside kernels (including
+        re-exports from a third module and names shadowed by a local literal)."""
+        import numba_cache
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            defs_p = td_p / '_ast_attr_defs.py'
+            mid_p = td_p / '_ast_attr_mid.py'
+            caller_p = td_p / '_ast_attr_caller.py'
+
+            defs_p.write_text(
+                'class _Spec:\n'
+                '    eye_height = 46\n'
+                'QW = _Spec()\n',
+                encoding='utf-8',
+            )
+            mid_p.write_text(
+                'import _ast_attr_defs\n'
+                '_GAME = _ast_attr_defs.QW\n'
+                'PROBE_ONLY = float(_GAME.eye_height)\n'
+                'SHADOWED = float(_GAME.eye_height)\n'
+                'LOCAL_C = 16\n',
+                encoding='utf-8',
+            )
+            caller_p.write_text(
+                'import _ast_attr_mid as mid\n'
+                'SHADOWED = 1.0\n'
+                'LOCAL_ONLY = 4.0\n'
+                'def k_direct_reexport(x):\n'
+                '    return x + mid.PROBE_ONLY\n'
+                'def k_shadowed_attr(x):\n'
+                '    return x + mid.SHADOWED\n'
+                'def k_mid_local_const(x):\n'
+                '    return x + mid.LOCAL_C\n'
+                'def k_caller_local(x):\n'
+                '    return x + LOCAL_ONLY\n',
+                encoding='utf-8',
+            )
+
+            class _FakeDisp:
+                def __init__(self, fn):
+                    self.py_func = fn
+
+            defs_real = os.path.realpath(defs_p)
+            mid_real = os.path.realpath(mid_p)
+            mod_names = ('_ast_attr_defs', '_ast_attr_mid', '_ast_attr_caller')
+            sys.path.insert(0, str(td_p))
+            try:
+                caller_mod = importlib.import_module('_ast_attr_caller')
+                parse_cache = {}
+
+                o1, u1 = _kernel_frozen_constant_origins(
+                    _FakeDisp(caller_mod.k_direct_reexport), numba_cache, parse_cache,
+                )
+                self.assertEqual(o1, {mid_real, defs_real})
+                self.assertEqual(u1, [])
+
+                o2, u2 = _kernel_frozen_constant_origins(
+                    _FakeDisp(caller_mod.k_shadowed_attr), numba_cache, parse_cache,
+                )
+                self.assertEqual(o2, {mid_real, defs_real})
+                self.assertEqual(u2, [])
+
+                o3, u3 = _kernel_frozen_constant_origins(
+                    _FakeDisp(caller_mod.k_mid_local_const), numba_cache, parse_cache,
+                )
+                self.assertEqual(o3, {mid_real})
+                self.assertEqual(u3, [])
+
+                o4, u4 = _kernel_frozen_constant_origins(
+                    _FakeDisp(caller_mod.k_caller_local), numba_cache, parse_cache,
+                )
+                self.assertEqual(o4, set())
+                self.assertEqual(u4, [])
+            finally:
+                if str(td_p) in sys.path:
+                    sys.path.remove(str(td_p))
+                for mn in mod_names:
+                    sys.modules.pop(mn, None)
 
 
 if __name__ == '__main__':
