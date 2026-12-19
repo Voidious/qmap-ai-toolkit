@@ -113,6 +113,7 @@ SP_AMMO_BOX = {
     'item_rockets': ('rockets', 5, 10),
     'item_cells':   ('cells', 6, 12),
 }
+# Keep in sync with template/_itemh.py CORNER (used by episode.py origin normalization).
 SP_CORNER_ITEMS = frozenset({
     'item_health', 'item_shells', 'item_spikes', 'item_rockets', 'item_cells',
 })
@@ -130,6 +131,14 @@ SP_BUDGET_TARGETS = {
     'standalone': {'normal': (2.5, 3.5), 'hard': (1.8, 2.5)},
     'carryover':  {'normal': (2.0, 2.5), 'hard': (1.6, 2.0)},
 }
+DEFAULT_RACE_MAX_GAP = 256         # horizontal bhop/pre-strafe gap allowance in --mode race
+QW_COORD_LIMIT = 4096              # standard QuakeWorld 16-bit (1/8u) network coordinate limit (+/-4096)
+KTX_MAX_ROUTES = 20                # KTX MAX_ROUTES (include/g_consts.h)
+KTX_MAX_ROUTE_NODES = 20           # KTX MAX_ROUTE_NODES (start + checkpoints + finish)
+KTX_WEAPON_MODES = ('no', 'allowed', '2s')
+KTX_FALSESTART_MODES = ('no', 'yes')
+RACE_WALK_SPEED = 320.0
+RACE_BHOP_SPEED = 550.0
 
 
 def _sp_item_short_label(cls, flags=0, label=''):
@@ -396,7 +405,11 @@ def compute_sp_budget_from_json(d, *, secret_item_fn=None, target_profile='stand
 
 def format_sp_budget(budget, *, header_prefix='sp budget', indent='  '):
     """Format a compute_sp_budget() report into concise per-skill lines."""
-    if not budget or not budget.get('has_combat_monsters'):
+    if not budget:
+        return []
+    if not budget.get('has_combat_monsters'):
+        if any(sk.get('boss_count', 0) > 0 for sk in (budget.get('skills') or {}).values()):
+            return [f'{header_prefix}: boss-only (mechanic kill), no weapon-ammo budget']
         return []
     prof = budget['target_profile']
     n_lo, n_hi = budget['targets']['normal']
@@ -432,14 +445,6 @@ def format_sp_budget(budget, *, header_prefix='sp budget', indent='  '):
             f"dmg {sk['usable_dmg']:5d} ({ratio_s}) | HP {hp_s} | armor {arm_s}{sec_s}{unused_s}"
         )
     return lines
-DEFAULT_RACE_MAX_GAP = 256         # horizontal bhop/pre-strafe gap allowance in --mode race
-QW_COORD_LIMIT = 4096              # standard QuakeWorld 16-bit (1/8u) network coordinate limit (+/-4096)
-KTX_MAX_ROUTES = 20                # KTX MAX_ROUTES (include/g_consts.h)
-KTX_MAX_ROUTE_NODES = 20           # KTX MAX_ROUTE_NODES (start + checkpoints + finish)
-KTX_WEAPON_MODES = ('no', 'allowed', '2s')
-KTX_FALSESTART_MODES = ('no', 'yes')
-RACE_WALK_SPEED = 320.0
-RACE_BHOP_SPEED = 550.0
 
 
 def _sp_jump_height(g=DEFAULT_SP_GRAVITY):

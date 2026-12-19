@@ -8111,6 +8111,10 @@ trigger_changelevel((128, -64, 192, 64), 0, 128, next_map='e1m3')
         self.assertEqual(b_boss_only['skills']['normal']['boss_count'], 2)
         self.assertIsNone(b_boss_only['skills']['normal']['ratio'])
         self.assertEqual(b_boss_only['notes'], [])
+        self.assertEqual(
+            check.format_sp_budget(b_boss_only),
+            ['sp budget: boss-only (mechanic kill), no weapon-ammo budget'],
+        )
 
         b_unk = check.compute_sp_budget([('monster_custom_fiend', 256 | 512)], [])
         self.assertEqual(b_unk['skills']['normal']['unknown_monsters'], [])

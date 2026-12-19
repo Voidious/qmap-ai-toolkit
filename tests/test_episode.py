@@ -1009,6 +1009,31 @@ class TestEpisodeScaffoldingAndValidation(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 self.assertEqual(episode.main(['check', str(mpath), '--source', 'bsp', '--strict']), 0)
 
+            # .map plane parser handles -.5 / 1. / scientific floats and non-axial convex brushes
+            # (with plane-definition points far outside the brush) without inflating the secret AABB
+            rot_map = root / 'rot_secret.map'
+            rot_map.write_text(
+                '{\n"classname" "worldspawn"\n}\n'
+                '{\n"classname" "trigger_secret"\n{\n'
+                '( 64. 0 0 ) ( 64. 0 1e2 ) ( 0 64. 0 ) trigger 0 0 0 1 1\n'
+                '( 0 64. 0 ) ( 0 64. 1e2 ) ( -64. 0 0 ) trigger 0 0 0 1 1\n'
+                '( -64. 0 0 ) ( -64. 0 1e2 ) ( 0 -64. 0 ) trigger 0 0 0 1 1\n'
+                '( 0 -64. 0 ) ( 0 -64. 1e2 ) ( 64. 0 0 ) trigger 0 0 0 1 1\n'
+                '( 0 0 -.5 ) ( 1e3 0 -.5 ) ( 0 1e3 -.5 ) trigger 0 0 0 1 1\n'
+                '( 0 0 1.28e2 ) ( 0 1e3 1.28e2 ) ( 1e3 0 1.28e2 ) trigger 0 0 0 1 1\n'
+                '}\n}\n',
+                encoding='utf-8',
+            )
+            _ents_rot, sec_rot = episode._read_map_entities_and_secrets(rot_map)
+            self.assertEqual(len(sec_rot), 1)
+            (rx0, ry0, rx1, ry1), rz0, rz1, _rsf = sec_rot[0]
+            self.assertAlmostEqual(rx0, -64.0, places=3)
+            self.assertAlmostEqual(ry0, -64.0, places=3)
+            self.assertAlmostEqual(rx1, 64.0, places=3)
+            self.assertAlmostEqual(ry1, 64.0, places=3)
+            self.assertAlmostEqual(rz0, -0.5, places=3)
+            self.assertAlmostEqual(rz1, 128.0, places=3)
+
 
 class TestEpisodePackagingAndPak(unittest.TestCase):
     def test_pak_roundtrip_and_validation(self):

@@ -117,11 +117,73 @@ def _strip_line_comment(raw_line):
     return raw_line
 
 
+_MAP_NUM = r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?'
 _MAP_PLANE_RE = re.compile(
-    r'^\(\s*([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s*\)\s*'
-    r'\(\s*([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s*\)\s*'
-    r'\(\s*([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s*\)'
+    rf'^\(\s*({_MAP_NUM})\s+({_MAP_NUM})\s+({_MAP_NUM})\s*\)\s*'
+    rf'\(\s*({_MAP_NUM})\s+({_MAP_NUM})\s+({_MAP_NUM})\s*\)\s*'
+    rf'\(\s*({_MAP_NUM})\s+({_MAP_NUM})\s+({_MAP_NUM})\s*\)'
 )
+
+
+def _convex_brush_aabb(planes):
+    """Compute exact tight AABB of a convex .map brush via 3-plane half-space intersections."""
+    hs = []
+    for p1, p2, p3 in planes:
+        ux, uy, uz = p3[0] - p1[0], p3[1] - p1[1], p3[2] - p1[2]
+        vx, vy, vz = p2[0] - p1[0], p2[1] - p1[1], p2[2] - p1[2]
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        mag = (nx * nx + ny * ny + nz * nz) ** 0.5
+        if mag < 1e-8:
+            continue
+        nx, ny, nz = nx / mag, ny / mag, nz / mag
+        d = nx * p1[0] + ny * p1[1] + nz * p1[2]
+        hs.append((nx, ny, nz, d))
+    n = len(hs)
+    if n < 4:
+        return None
+    verts_out = []
+    verts_in = []
+    for i in range(n - 2):
+        a1, b1, c1, d1 = hs[i]
+        for j in range(i + 1, n - 1):
+            a2, b2, c2, d2 = hs[j]
+            for k in range(j + 1, n):
+                a3, b3, c3, d3 = hs[k]
+                det = (
+                    a1 * (b2 * c3 - c2 * b3)
+                    - b1 * (a2 * c3 - c2 * a3)
+                    + c1 * (a2 * b3 - b2 * a3)
+                )
+                if abs(det) < 1e-7:
+                    continue
+                px = (
+                    d1 * (b2 * c3 - c2 * b3)
+                    - b1 * (d2 * c3 - c2 * d3)
+                    + c1 * (d2 * b3 - b2 * d3)
+                ) / det
+                py = (
+                    a1 * (d2 * c3 - c2 * d3)
+                    - d1 * (a2 * c3 - c2 * a3)
+                    + c1 * (a2 * d3 - d2 * a3)
+                ) / det
+                pz = (
+                    a1 * (b2 * d3 - d2 * b3)
+                    - b1 * (a2 * d3 - d2 * a3)
+                    + d1 * (a2 * b3 - b2 * a3)
+                ) / det
+                if all(nx * px + ny * py + nz * pz <= dd + 1e-2 for nx, ny, nz, dd in hs):
+                    verts_out.append((px, py, pz))
+                elif all(nx * px + ny * py + nz * pz >= dd - 1e-2 for nx, ny, nz, dd in hs):
+                    verts_in.append((px, py, pz))
+    verts = verts_out or verts_in
+    if not verts:
+        return None
+    xs = [p[0] for p in verts]
+    ys = [p[1] for p in verts]
+    zs = [p[2] for p in verts]
+    return (min(xs), min(ys), max(xs), max(ys)), min(zs), max(zs)
 
 
 def _read_map_entities_and_secrets(path):
@@ -133,7 +195,7 @@ def _read_map_entities_and_secrets(path):
     cur = None
     cur_brushes = []
     b_xs, b_ys, b_zs = [], [], []
-    all_xs, all_ys, all_zs = [], [], []
+    b_planes = []
 
     for raw_line in text.splitlines():
         line = _strip_line_comment(raw_line).strip()
@@ -146,15 +208,16 @@ def _read_map_entities_and_secrets(path):
                 cur_brushes = []
             elif depth == 2:
                 b_xs, b_ys, b_zs = [], [], []
-                all_xs, all_ys, all_zs = [], [], []
+                b_planes = []
             continue
         if line == '}':
             if depth == 2 and cur is not None:
-                xs = b_xs if len(b_xs) >= 2 else all_xs
-                ys = b_ys if len(b_ys) >= 2 else all_ys
-                zs = b_zs if len(b_zs) >= 2 else all_zs
-                if xs and ys and zs:
-                    cur_brushes.append(((min(xs), min(ys), max(xs), max(ys)), min(zs), max(zs)))
+                if len(b_xs) >= 2 and len(b_ys) >= 2 and len(b_zs) >= 2 and len(b_planes) == 6:
+                    cur_brushes.append(((min(b_xs), min(b_ys), max(b_xs), max(b_ys)), min(b_zs), max(b_zs)))
+                elif b_planes:
+                    aabb = _convex_brush_aabb(b_planes)
+                    if aabb is not None:
+                        cur_brushes.append(aabb)
             elif depth == 1 and cur is not None:
                 if cur:
                     ents.append(cur)
@@ -175,15 +238,13 @@ def _read_map_entities_and_secrets(path):
             if pm:
                 v = [float(g) for g in pm.groups()]
                 x1, y1, z1, x2, y2, z2, x3, y3, z3 = v
+                b_planes.append(((x1, y1, z1), (x2, y2, z2), (x3, y3, z3)))
                 if abs(x1 - x2) < 1e-4 and abs(x1 - x3) < 1e-4:
                     b_xs.append(x1)
                 if abs(y1 - y2) < 1e-4 and abs(y1 - y3) < 1e-4:
                     b_ys.append(y1)
                 if abs(z1 - z2) < 1e-4 and abs(z1 - z3) < 1e-4:
                     b_zs.append(z1)
-                all_xs.extend((x1, x2, x3))
-                all_ys.extend((y1, y2, y3))
-                all_zs.extend((z1, z2, z3))
     return ents, secret_boxes
 
 
