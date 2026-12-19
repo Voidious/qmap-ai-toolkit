@@ -521,7 +521,13 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
         parse_cache = {}
         for mod_name in discovered_mods:
             mod = importlib.import_module(mod_name)
+            expected_path = os.path.realpath(QMAP_DIR / f'{mod_name}.py')
             mfile = os.path.realpath(mod.__file__)
+            self.assertEqual(
+                mfile,
+                expected_path,
+                f'import_module({mod_name!r}) resolved to {mfile} instead of {expected_path}',
+            )
             for name, obj in mod.__dict__.items():
                 if not numba_cache._is_dispatcher(obj):
                     continue
