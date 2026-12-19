@@ -2118,6 +2118,26 @@ carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
 liquid((304, -64, 448, 64), 0, 32, '*lava1', sym=False)
 teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
 """, 'forward kick carries player into lava/slime'),
+            ('kick_into_lava_past_96u', """
+carve((-512, -256, 640, 256), 0, 320, 'hall', sym=False)
+liquid((384, -64, 512, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'forward kick carries player into lava/slime'),
+            ('slide_into_lava_past_touchdown', """
+carve((-512, -256, 768, 256), 0, 320, 'hall', sym=False)
+liquid((480, -64, 640, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'landing runway carries player into lava/slime'),
+            ('slide_off_ledge_past_touchdown', """
+carve((-512, -256, 768, 256), 0, 384, 'hall', sym=False)
+fill((128, -256, 480, 256), 0, 96, None, sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 192, 0, drop_in=True, sym=False)
+""", 'landing runway drops'),
+            ('overshoot_water_pool_dry_fall', """
+carve((-512, -256, 640, 256), 0, 448, 'hall', sym=False)
+liquid((192, -128, 384, 128), 0, 64, '*water_bk', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 256, 0, drop_in=True, sym=False)
+""", 'fall damage'),
             ('drop_onto_trigger', """
 carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
 teleporter((-320, -32, -256, 32), 0, -288, 0, 128, 0, drop_in=True, sym=False)
@@ -2137,6 +2157,15 @@ teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=False, sym=False)
                 d_bad = _dump_template_data(_load_template('none', layout_src=layout_bad, items_src='', bounds='auto'))
                 f_bad = check.check_mechanics(d_bad)
                 self.assertTrue(any(expected_sub in f for f in f_bad), f_bad)
+
+        # Lava placed past full airborne arc (~192u) + 96u ground slide (>288u ahead) is clean
+        layout_far_lava = """
+carve((-512, -256, 768, 256), 0, 320, 'hall', sym=False)
+liquid((576, -64, 704, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+"""
+        d_far = _dump_template_data(_load_template('none', layout_src=layout_far_lava, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_far), [])
 
     @unittest.skipUnless(_HAS_NUMBA, 'numba required for vprofile BSP graph test')
     def test_vprofile_arena_elevated_drop_in_teleporter_resolves_landing_floor(self):

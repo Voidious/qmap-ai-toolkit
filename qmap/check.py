@@ -2539,48 +2539,105 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                             f'teleporter #{index}: elevated drop-in destination overlaps '
                             f'teleporter #{tidx} trigger_teleport (instant re-trigger / loop risk)'
                         )
-            # Trace forward QW 300 u/s exit kick along `angle` during the fall to catch
-            # kicks carrying the player over void, into lava/slime, or off a deeper >224u drop.
+            # Trace the full parabolic QW 300 u/s forward exit kick from feet_z = dz+35
+            # (gravity 800 u/s^2, zero air friction) until touchdown, water splash, or wall hit,
+            # then trace the post-landing ground-slide runway for hazards/drops.
             rad = math.radians(angle)
             fx, fy = math.cos(rad), math.sin(rad)
-            drift = min(TELE_RUNWAY_DIST, int(round(300.0 * math.sqrt(max(0.0, 2.0 * drop_h / 800.0)))))
             eps = 1e-3
-            for dist in range(8, drift + 1, 8):
+            max_air_dist = int(math.ceil(
+                300.0 * math.sqrt(max(0.0, 2.0 * max(0.0, feet_z - z_bot) / 800.0))
+            )) + 8
+            prev_z = feet_z
+            landed = None       # (px, py, floor_z, dist) on dry-floor touchdown
+            arc_failed = False
+            for dist in range(8, max_air_dist + 1, 8):
                 px, py = dx + fx * dist, dy + fy * dist
                 t_s = dist / 300.0
-                z_arc = max(land_z, float(dz) - 0.5 * 800.0 * t_s * t_s)
+                z_feet = feet_z - 0.5 * 800.0 * t_s * t_s
                 fp = (px - 16 + eps, py - 16 + eps, px + 16 - eps, py + 16 - eps)
-                if slope_clips(fp, z_arc, z_arc + HEAD) or prism_hits(fp, z_arc, z_arc + HEAD):
-                    break
                 arc_spans = []
                 arc_clear = True
                 for gaps in columns(fp):
-                    span = next((g for g in gaps if g[0] <= z_arc + 0.01 and g[1] > z_arc + HEAD + 0.01), None)
-                    if span is None:
+                    cands = [
+                        g for g in gaps
+                        if g[0] <= prev_z + 0.01 and g[1] > max(z_feet, g[0]) + HEAD + 0.01
+                    ]
+                    if not cands:
                         arc_clear = False
                         break
-                    arc_spans.append(span)
+                    arc_spans.append(max(cands, key=lambda g: g[0]))
                 if not arc_clear or not arc_spans:
-                    break  # wall stops forward motion harmlessly above floor
+                    break  # wall/low ceiling stops forward motion harmlessly above floor
                 f_arc = max(bottom for bottom, _top in arc_spans)
+                z_check = max(z_feet, float(f_arc))
+                if slope_clips(fp, z_check, z_check + HEAD) or prism_hits(fp, z_check, z_check + HEAD):
+                    break
                 if f_arc <= z_bot + 0.01:
                     findings.append(
                         f'teleporter #{index}: elevated drop-in forward kick carries player over void '
                         f'at {dist}u ahead along angle {angle:g}'
                     )
+                    arc_failed = True
                     break
-                if hazard_overlap(fp, f_arc, z_arc + HEAD):
+                if hazard_overlap(fp, f_arc, z_check + HEAD):
                     findings.append(
                         f'teleporter #{index}: elevated drop-in forward kick carries player into '
                         f'lava/slime at {dist}u ahead along angle {angle:g}'
                     )
+                    arc_failed = True
                     break
                 if not water_at_point(px, py, f_arc + 1.0) and (float(dz) - float(f_arc)) > 224.0 + 0.01:
                     findings.append(
                         f'teleporter #{index}: elevated drop-in forward kick drops {float(dz) - float(f_arc):g}u '
                         f'onto dry floor at {dist}u ahead along angle {angle:g} (> 224u Q1 fall damage)'
                     )
+                    arc_failed = True
                     break
+                if water_at_point(px, py, z_check + 1.0):
+                    break  # splashed down into water safely; water damps forward momentum
+                if z_feet <= f_arc + 0.01:
+                    landed = (px, py, float(f_arc), dist)
+                    break
+                prev_z = z_feet
+
+            if not arc_failed and landed is not None:
+                # Post-landing ground-slide runway (300 u/s on dry floor slides ~62.5u under
+                # sv_friction=4; check TELE_RUNWAY_DIST for drops/hazards/void, stopping at walls).
+                lx, ly, land_floor_z, land_dist = landed
+                cur_z = land_floor_z
+                for sdist in range(8, TELE_RUNWAY_DIST + 1, 8):
+                    spx, spy = lx + fx * sdist, ly + fy * sdist
+                    sfp = (spx - 16 + eps, spy - 16 + eps, spx + 16 - eps, spy + 16 - eps)
+                    fls = [walkable_floor(gaps, cur_z) for gaps in columns(sfp)]
+                    if any(f is None for f in fls):
+                        break  # wall/low ceiling stops remaining slide harmlessly
+                    min_f = min(fls)
+                    if slope_clips(sfp, cur_z, cur_z + HEAD) or prism_hits(sfp, cur_z, cur_z + HEAD):
+                        break
+                    total_dist = land_dist + sdist
+                    if min_f <= z_bot + 0.01:
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in landing runway carries player over void '
+                            f'at {total_dist}u ahead ({sdist}u past touchdown) along angle {angle:g}'
+                        )
+                        break
+                    if hazard_overlap(sfp, min_f, cur_z + HEAD):
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in landing runway carries player into '
+                            f'lava/slime at {total_dist}u ahead ({sdist}u past touchdown) along angle {angle:g}'
+                        )
+                        break
+                    if land_floor_z - min_f >= TELE_RUNWAY_DROP:
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in landing runway drops '
+                            f'{land_floor_z - min_f:g}u at {total_dist}u ahead ({sdist}u past touchdown) '
+                            f'along angle {angle:g} (max drop < {TELE_RUNWAY_DROP}u over {TELE_RUNWAY_DIST}u)'
+                        )
+                        break
+                    if water_at_point(spx, spy, min_f + 1.0):
+                        break  # entering water damps slide safely
+                    cur_z = max(fls)
             continue
 
         if not exit_clear and not elevated_sp_ok:
