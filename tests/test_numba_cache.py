@@ -79,6 +79,16 @@ def _parse_module_bindings(mod_path, parse_cache):
     return result
 
 
+_PURE_NUMPY_CALLS = frozenset({
+    'array', 'asarray', 'ascontiguousarray', 'zeros', 'ones', 'full',
+    'arange', 'linspace', 'eye', 'identity',
+    'int8', 'int16', 'int32', 'int64',
+    'uint8', 'uint16', 'uint32', 'uint64',
+    'float32', 'float64', 'bool_',
+    'sqrt', 'sin', 'cos', 'tan', 'deg2rad', 'rad2deg',
+})
+
+
 def _resolve_local_module(mod_name, search_dir):
     cand = pathlib.Path(search_dir) / f'{mod_name.split(".")[0]}.py'
     if cand.is_file():
@@ -125,6 +135,27 @@ def _trace_constant_origins(mod_path, var_name, *, parse_cache, is_origin_module
                     and not node.keywords):
                 for arg in node.args:
                     _walk_expr(arg)
+                return
+            is_pure_lib_call = False
+            if isinstance(node.func, ast.Name) and node.func.id in from_imports:
+                src_mod, orig_name = from_imports[node.func.id]
+                is_pure_lib_call = (
+                    src_mod == 'math'
+                    or (src_mod == 'numpy' and orig_name in _PURE_NUMPY_CALLS)
+                )
+            elif (isinstance(node.func, ast.Attribute)
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in imports):
+                src_mod = imports[node.func.value.id]
+                is_pure_lib_call = (
+                    src_mod == 'math'
+                    or (src_mod == 'numpy' and node.func.attr in _PURE_NUMPY_CALLS)
+                )
+            if is_pure_lib_call:
+                for arg in node.args:
+                    _walk_expr(arg)
+                for kw in node.keywords:
+                    _walk_expr(kw.value)
                 return
             if not is_origin_module:
                 untraceable.append(f'{os.path.basename(mod_path)}:{var_name}')
@@ -578,8 +609,9 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
                 self.assertEqual(
                     untraceable,
                     [],
-                    f'{mod.__name__}.{name} reads untraceable module globals {untraceable}; '
-                    'pass constants as kernel arguments instead',
+                    f'{mod.__name__}.{name} reads module globals {untraceable} whose origins '
+                    'cannot be traced statically; pass cross-module values as kernel arguments, '
+                    'or extend _trace_constant_origins in tests/test_numba_cache.py if purely local',
                 )
                 const_keys = {
                     os.path.relpath(p, os.path.dirname(mfile)).replace('\\', '/')
@@ -669,9 +701,14 @@ class TestNumbaCacheImportWithoutNumba(unittest.TestCase):
                 encoding='utf-8',
             )
             caller_p.write_text(
+                'import math\n'
+                'import numpy as np\n'
                 'import mid_mod\n'
                 'LOCAL_LIT = 1 << 3\n'
                 'LOCAL_DERIVED = LOCAL_LIT + 1\n'
+                'LOCAL_ARR = np.array([1.0, math.sqrt(4.0)], dtype=np.float64)\n'
+                'EXT_ARR = np.array([mid_mod.EYE, 1.0], dtype=np.float64)\n'
+                'OPAQUE = _build_table()\n'
                 'EYE = mid_mod.EYE\n'
                 'C = mid_mod.C\n',
                 encoding='utf-8',
@@ -685,6 +722,18 @@ class TestNumbaCacheImportWithoutNumba(unittest.TestCase):
             o_lit, u_lit = _trace_constant_origins(caller_real, 'LOCAL_DERIVED', parse_cache=parse_cache)
             self.assertEqual(o_lit, set())
             self.assertEqual(u_lit, [])
+
+            o_arr, u_arr = _trace_constant_origins(caller_real, 'LOCAL_ARR', parse_cache=parse_cache)
+            self.assertEqual(o_arr, set())
+            self.assertEqual(u_arr, [])
+
+            o_ext_arr, u_ext_arr = _trace_constant_origins(caller_real, 'EXT_ARR', parse_cache=parse_cache)
+            self.assertEqual(o_ext_arr, {mid_real, defs_real})
+            self.assertEqual(u_ext_arr, [])
+
+            o_op, u_op = _trace_constant_origins(caller_real, 'OPAQUE', parse_cache=parse_cache)
+            self.assertEqual(o_op, set())
+            self.assertEqual(u_op, ['caller_mod.py:OPAQUE'])
 
             o_c, u_c = _trace_constant_origins(caller_real, 'C', parse_cache=parse_cache)
             self.assertEqual(o_c, {mid_real})
