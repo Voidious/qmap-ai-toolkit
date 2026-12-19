@@ -32,14 +32,20 @@ _QMAP_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _QMAP_DIR not in sys.path:
     sys.path.insert(0, _QMAP_DIR)
 import check as _check  # noqa: E402
+from pak import (  # noqa: E402
+    PAK_ENTRY_SIZE,
+    PAK_MAGIC,
+    PAK_MAX_FILES,
+    PAK_NAME_MAX,
+    _validate_pak_name,
+    read_pak,
+    read_pak_member,
+    write_pak,
+)
 
 MAP_NAME_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 MOD_NAME_RE = re.compile(r'^[a-z0-9_-]+$')
 BSP_MAGICS = {b'\x1d\x00\x00\x00', b'BSP2', b'2PSB'}
-PAK_MAGIC = b'PACK'
-PAK_ENTRY_SIZE = 64
-PAK_NAME_MAX = 55
-PAK_MAX_FILES = 2048
 VALID_SIGIL_BITS = (1, 2, 4, 8)
 SIGIL_LABELS = {1: 'E1', 2: 'E2', 4: 'E3', 8: 'E4'}
 VALID_SKILL_MSGS = frozenset({'0', '1', '2', '3'})
@@ -1003,97 +1009,8 @@ def format_report(report):
 
 
 # ---------------------------------------------------------------------------
-# Quake 1 PACK (.pak) archive writer & reader
-# ---------------------------------------------------------------------------
-def _validate_pak_name(name):
-    if not isinstance(name, str) or not name:
-        raise ValueError(f'PAK entry name must be a non-empty string, got {name!r}')
-    norm = name.replace('\\', '/')
-    if norm.startswith('/') or norm.endswith('/'):
-        raise ValueError(f'PAK entry name must be a relative file path, got {name!r}')
-    parts = norm.split('/')
-    if any(part in ('', '.', '..') for part in parts):
-        raise ValueError(f'PAK entry name contains unsafe path segment: {name!r}')
-    try:
-        raw = norm.encode('ascii')
-    except UnicodeEncodeError as exc:
-        raise ValueError(f'PAK entry name must be ASCII: {name!r}') from exc
-    if len(raw) > PAK_NAME_MAX:
-        raise ValueError(f'PAK entry name exceeds {PAK_NAME_MAX} bytes ({len(raw)}): {name!r}')
-    return norm, raw
-
-
-def write_pak(pak_path, entries):
-    """Write a Quake 1 PACK (.pak) archive from [(archive_path, path_or_bytes), ...]."""
-    entries = list(entries)
-    if len(entries) > PAK_MAX_FILES:
-        raise ValueError(f'PAK entry count {len(entries)} exceeds Quake 1 limit ({PAK_MAX_FILES})')
-    prepared = []
-    seen_lower = set()
-    for arc_name, src in entries:
-        norm, raw_name = _validate_pak_name(arc_name)
-        if norm.lower() in seen_lower:
-            raise ValueError(f'duplicate PAK entry path (case-insensitive): {norm!r}')
-        seen_lower.add(norm.lower())
-        data = bytes(src) if isinstance(src, (bytes, bytearray, memoryview)) else pathlib.Path(src).read_bytes()
-        prepared.append((norm, raw_name, data))
-
-    offset = 12
-    directory = []
-    for norm, raw_name, data in prepared:
-        size = len(data)
-        if offset + size > 0xFFFFFFFF:
-            raise ValueError('PAK archive exceeds 4 GiB uint32 offset limit')
-        directory.append((raw_name, offset, size))
-        offset += size
-    dir_offset = offset
-    dir_length = len(directory) * PAK_ENTRY_SIZE
-    if dir_offset + dir_length > 0xFFFFFFFF:
-        raise ValueError('PAK directory exceeds 4 GiB uint32 limit')
-
-    out_path = pathlib.Path(pak_path)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(out_path, 'wb') as fh:
-        fh.write(struct.pack('<4sII', PAK_MAGIC, dir_offset, dir_length))
-        for _norm, _raw_name, data in prepared:
-            fh.write(data)
-        for raw_name, ent_ofs, ent_size in directory:
-            fh.write(struct.pack('<56sII', raw_name, ent_ofs, ent_size))
-    return [{'name': norm, 'offset': ent_ofs, 'size': ent_size}
-            for (norm, _raw_name, _data), (_rn, ent_ofs, ent_size) in zip(prepared, directory)]
-
-
-def read_pak(pak_path):
-    """Read and validate the directory of a Quake 1 PACK (.pak) archive."""
-    raw = pathlib.Path(pak_path).read_bytes()
-    if len(raw) < 12:
-        raise ValueError(f'{pak_path}: truncated PAK header ({len(raw)} bytes)')
-    magic, dir_offset, dir_length = struct.unpack_from('<4sII', raw, 0)
-    if magic != PAK_MAGIC:
-        raise ValueError(f'{pak_path}: invalid PAK magic {magic!r} (expected {PAK_MAGIC!r})')
-    if dir_length % PAK_ENTRY_SIZE != 0 or dir_offset + dir_length > len(raw):
-        raise ValueError(f'{pak_path}: corrupt PAK directory ({dir_offset} + {dir_length} > {len(raw)})')
-    out = []
-    for pos in range(dir_offset, dir_offset + dir_length, PAK_ENTRY_SIZE):
-        raw_name, ofs, size = struct.unpack_from('<56sII', raw, pos)
-        name = raw_name.split(b'\x00', 1)[0].decode('ascii', errors='replace')
-        if ofs + size > len(raw):
-            raise ValueError(f'{pak_path}: entry {name!r} ({ofs}..{ofs + size}) exceeds file size {len(raw)}')
-        out.append({'name': name, 'offset': ofs, 'size': size})
-    return out
-
-
-def read_pak_member(pak_path, member_name):
-    """Extract raw bytes of a named entry from a Quake 1 .pak archive."""
-    raw = pathlib.Path(pak_path).read_bytes()
-    for ent in read_pak(pak_path):
-        if ent['name'] == member_name:
-            return raw[ent['offset']:ent['offset'] + ent['size']]
-    raise KeyError(f'{member_name!r} not found in {pak_path}')
-
-
-# ---------------------------------------------------------------------------
 # Engine-ready mod staging (-game <mod>/maps/ or <mod>/pak0.pak)
+# (PACK read/write helpers are shared from qmap/pak.py and re-exported above.)
 # ---------------------------------------------------------------------------
 def _safe_rel_dest(dest):
     norm, _ = _validate_pak_name(dest)

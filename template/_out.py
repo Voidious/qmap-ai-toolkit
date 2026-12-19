@@ -2022,6 +2022,22 @@ def _validated_worldtype():
     return wt
 
 
+def _q2_sky_val():
+    env = os.environ.get('SKY', '').strip()
+    return env if env else globals().get('SKY', 'unit1_')
+
+
+def _q2_texset_val():
+    fn = globals().get('_q2_texset')
+    if callable(fn):
+        return fn()
+    env = os.environ.get('TEXSET', '').strip()
+    if env:
+        return env
+    raw = globals().get('TEXSET')
+    return NAME if raw is None else str(raw).strip()
+
+
 def write_map(path):
     global _Q2_TEX_SEARCH_PATHS
     q2 = _is_q2_mode()
@@ -2035,7 +2051,7 @@ def write_map(path):
         world = {
             'classname': 'worldspawn',
             'message': TITLE,
-            'sky': globals().get('SKY', 'unit1_'),
+            'sky': _q2_sky_val(),
             '_bounce': '0',
             '_dirt': '1',
             '_dirtscale': '2.0',
@@ -2723,6 +2739,8 @@ def dump_data(path=None):
         else:
             sx, sy, sz, sang, _ = (spawns or team_spawns or [(0, 0, 0, 0, '')])[0]
         payload['game'] = 'q2'
+        payload['texset'] = _q2_texset_val()
+        payload['sky'] = _q2_sky_val()
         payload['player_starts'] = [(sx, sy, sz, sang)]
         payload['liquid_contents'] = {
             tm: _q2_tex_contents(tm)
