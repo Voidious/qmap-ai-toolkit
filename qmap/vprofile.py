@@ -57,6 +57,7 @@ from numba import njit
 
 import bsp as bspfile
 import games
+import numba_cache
 import trace
 
 _GAME = games.QW
@@ -11812,6 +11813,9 @@ def main(argv=None):
         with open(args.json_out, 'w', encoding='utf-8') as f:
             json.dump(allres, f, indent=1)
     return 0
+
+
+numba_cache.bind_module_caches(globals())
 
 
 if __name__ == '__main__':

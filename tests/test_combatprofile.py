@@ -452,7 +452,7 @@ class TestCombatProfile(unittest.TestCase):
         d_dist, d_reason = cp._compute_disengage(
             indptr, indices, weights, exposure_area, overlooked_by_area, dom_obs,
             cell_sees, rep_w, np.ascontiguousarray(rep_pts[:, 2]), pts_z,
-            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0,
+            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0, cell_area,
         )
         # Must walk 32u to node 2 (not stop at 16u node 1 where only 1 point lost LOS)
         self.assertAlmostEqual(float(d_dist[0]), 32.0)
@@ -475,7 +475,7 @@ class TestCombatProfile(unittest.TestCase):
         d_dist2, d_reason2 = cp._compute_disengage(
             indptr, indices, weights, exposure_sh, overlooked_sh, dom_sh,
             sees_sh, rep_w_sh, np.ascontiguousarray(rep_pts[:, 2]), pts_z,
-            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0,
+            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0, cell_area,
         )
         self.assertAlmostEqual(float(d_dist2[0]), 32.0)
         self.assertEqual(int(d_reason2[0]), 5)
@@ -496,7 +496,7 @@ class TestCombatProfile(unittest.TestCase):
         d_dist3, d_reason3 = cp._compute_disengage(
             indptr, indices, weights, exposure_cl, overlooked_cl, dom_cl,
             sees_cl, rep_w_cl, np.ascontiguousarray(rep_pts[:, 2]), pts_z_cl,
-            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0,
+            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0, cell_area,
         )
         self.assertAlmostEqual(float(d_dist3[0]), 32.0)
         self.assertEqual(int(d_reason3[0]), 5)

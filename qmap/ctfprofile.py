@@ -28,6 +28,7 @@ import numpy as np
 from numba import njit
 
 import bsp as bspfile
+import numba_cache
 import vprofile
 
 EYE = vprofile.EYE
@@ -67,12 +68,12 @@ def _is_anchor_leaf(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
 
 @njit(cache=True)
 def _los_mask_from_point(roots0, nplane, nchild, lcont, pn, pd,
-                         vx, vy, vz, P, idx_arr, max_range):
-    """Boolean mask over idx_arr where (vx, vy, vz+EYE) sees P[m]+(0,0,BODY) within max_range."""
+                         vx, vy, vz, P, idx_arr, max_range, eye, body):
+    """Boolean mask over idx_arr where (vx, vy, vz+eye) sees P[m]+(0,0,body) within max_range."""
     M = len(idx_arr)
     out = np.zeros(M, np.bool_)
     r2 = max_range * max_range
-    ez = vz + EYE
+    ez = vz + eye
     for k in range(M):
         m = idx_arr[k]
         mx, my, mz = P[m, 0], P[m, 1], P[m, 2]
@@ -81,14 +82,14 @@ def _los_mask_from_point(roots0, nplane, nchild, lcont, pn, pd,
         dz = mz - vz
         if dx * dx + dy * dy + dz * dz <= r2:
             if _los_multi(roots0, nplane, nchild, lcont, pn, pd,
-                          vx, vy, ez, mx, my, mz + BODY):
+                          vx, vy, ez, mx, my, mz + body):
                 out[k] = True
     return out
 
 
 @njit(cache=True)
 def _los_mask_from_points(roots0, nplane, nchild, lcont, pn, pd,
-                          src_pts, P, idx_arr, max_range):
+                          src_pts, P, idx_arr, max_range, eye, body):
     """Boolean mask over idx_arr where ANY point in src_pts sees P[m] within max_range."""
     M = len(idx_arr)
     S = len(src_pts)
@@ -97,7 +98,7 @@ def _los_mask_from_points(roots0, nplane, nchild, lcont, pn, pd,
     for k in range(M):
         m = idx_arr[k]
         mx, my, mz = P[m, 0], P[m, 1], P[m, 2]
-        tbz = mz + BODY
+        tbz = mz + body
         for s in range(S):
             sx, sy, sz = src_pts[s, 0], src_pts[s, 1], src_pts[s, 2]
             dx = mx - sx
@@ -105,17 +106,17 @@ def _los_mask_from_points(roots0, nplane, nchild, lcont, pn, pd,
             dz = mz - sz
             if dx * dx + dy * dy + dz * dz <= r2:
                 if _los_multi(roots0, nplane, nchild, lcont, pn, pd,
-                              sx, sy, sz + EYE, mx, my, tbz):
+                              sx, sy, sz + eye, mx, my, tbz):
                     out[k] = True
                     break
     return out
 
 
 @njit(cache=True)
-def _max_los_to_target(roots0, nplane, nchild, lcont, pn, pd, P, idx_arr, tx, ty, tz):
+def _max_los_to_target(roots0, nplane, nchild, lcont, pn, pd, P, idx_arr, tx, ty, tz, eye, body):
     """Longest 2D distance from any node in idx_arr with direct eye-to-body LOS to (tx, ty, tz)."""
     best = 0.0
-    tbz = tz + BODY
+    tbz = tz + body
     for k in range(len(idx_arr)):
         m = idx_arr[k]
         mx, my, mz = P[m, 0], P[m, 1], P[m, 2]
@@ -123,7 +124,7 @@ def _max_los_to_target(roots0, nplane, nchild, lcont, pn, pd, P, idx_arr, tx, ty
         if d <= best:
             continue
         if _los_multi(roots0, nplane, nchild, lcont, pn, pd,
-                      mx, my, mz + EYE, tx, ty, tbz):
+                      mx, my, mz + eye, tx, ty, tbz):
             best = d
     return best
 
@@ -142,10 +143,10 @@ def _hull1_clear(roots, cplane, cchild, pn, pd, x1, y1, z1, x2, y2, z2):
 
 @njit(cache=True)
 def _has_hook_anchor(roots0, nplane, nchild, lcont, pn, pd,
-                     ax, ay, az, bx, by, bz, max_range):
+                     ax, ay, az, bx, by, bz, max_range, eye):
     """True when a hook ray from A's eye can latch onto solid (-2) or sky (-6) behind or above B
     within total distance `max_range` from A's eye."""
-    ex, ey, ez = ax, ay, az + EYE
+    ex, ey, ez = ax, ay, az + eye
     # 1. Ray through B+(0,0,48) continuing up to 448u past B, capped at total distance max_range
     tx, ty, tz = bx, by, bz + 48.0
     dx, dy, dz = tx - ex, ty - ey, tz - ez
@@ -177,7 +178,7 @@ def _has_hook_anchor(roots0, nplane, nchild, lcont, pn, pd,
 
 @njit(cache=True)
 def _build_hook_edges(roots, cplane, cchild, roots0, nplane, nchild, lcont, pn, pd,
-                      P, wp_ids, min_range, max_range):
+                      P, wp_ids, min_range, max_range, eye):
     """Compute valid grapple swing/climb edges between waypoint floor nodes.
     Keeps up to one longest clear edge per (12 azimuth x 3 vertical) sector per
     source waypoint plus all edges landing on the first two waypoints (the flags),
@@ -232,7 +233,7 @@ def _build_hook_edges(roots, cplane, cchild, roots0, nplane, nchild, lcont, pn, 
             if not flight_ok:
                 continue
             if not _has_hook_anchor(roots0, nplane, nchild, lcont, pn, pd,
-                                    ax, ay, az, bx, by, bz, max_range):
+                                    ax, ay, az, bx, by, bz, max_range, eye):
                 continue
             if b < 2:
                 out_u.append(u)
@@ -606,7 +607,7 @@ def _build_hook_time_graph(adj_walk_t, nodes, P, R_walk, f1, f2,
 
     hu, hv, hd = _build_hook_edges(
         roots, B.cplane, B.cchild, roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-        P, wp_ids, HOOK_MIN_RANGE, HOOK_MAX_RANGE,
+        P, wp_ids, HOOK_MIN_RANGE, HOOK_MAX_RANGE, float(EYE),
     )
     for u, v, d in zip(hu, hv, hd):
         t = HOOK_LATCH_S + d / HOOK_SPEED
@@ -717,10 +718,12 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
 
     reach_idx = np.nonzero(R_walk)[0].astype(np.int64)
     flag1_los = float(_max_los_to_target(
-        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P, reach_idx, P[f1, 0], P[f1, 1], P[f1, 2]
+        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P, reach_idx,
+        P[f1, 0], P[f1, 1], P[f1, 2], float(EYE), float(BODY),
     ))
     flag2_los = float(_max_los_to_target(
-        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P, reach_idx, P[f2, 0], P[f2, 1], P[f2, 2]
+        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P, reach_idx,
+        P[f2, 0], P[f2, 1], P[f2, 2], float(EYE), float(BODY),
     ))
     flags_mut_los = bool(_los_multi(
         roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
@@ -731,13 +734,15 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
     # Fast numba LOS closures (world + func_wall hull 0; func_door remains open/transparent)
     def los_pts(src_pts, b_arr):
         return _los_mask_from_points(
-            roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, src_pts, P, b_arr, LOS_ROUTE_RANGE
+            roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, src_pts, P, b_arr,
+            LOS_ROUTE_RANGE, float(EYE), float(BODY),
         )
 
     def los_one(v_pt, b_arr):
         return _los_mask_from_point(
             roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-            float(v_pt[0]), float(v_pt[1]), float(v_pt[2]), P, b_arr, VANTAGE_LOS_RANGE
+            float(v_pt[0]), float(v_pt[1]), float(v_pt[2]), P, b_arr,
+            VANTAGE_LOS_RANGE, float(EYE), float(BODY),
         )
 
     g_walk = _geodesic_progress(adj_u_all, f1, f2, N)
@@ -748,11 +753,11 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
     center_mid = np.nonzero(R_walk & (g_walk >= 0.35) & (g_walk <= 0.65))[0].astype(np.int64)
     mid_sees_f1 = bool(np.any(_los_mask_from_point(
         roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-        P[f1, 0], P[f1, 1], P[f1, 2], P, center_mid, 4096.0
+        P[f1, 0], P[f1, 1], P[f1, 2], P, center_mid, 4096.0, float(EYE), float(BODY),
     ))) if len(center_mid) else False
     mid_sees_f2 = bool(np.any(_los_mask_from_point(
         roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-        P[f2, 0], P[f2, 1], P[f2, 2], P, center_mid, 4096.0
+        P[f2, 0], P[f2, 1], P[f2, 2], P, center_mid, 4096.0, float(EYE), float(BODY),
     ))) if len(center_mid) else False
 
     walk_mid = None
@@ -1142,6 +1147,9 @@ def main(argv=None):
     if skipped and not results:
         return 1
     return 0
+
+
+numba_cache.bind_module_caches(globals())
 
 
 if __name__ == '__main__':

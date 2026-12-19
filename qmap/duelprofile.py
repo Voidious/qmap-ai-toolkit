@@ -38,6 +38,7 @@ from numba import njit
 
 import bsp as bspfile
 import itemprofile
+import numba_cache
 import vprofile
 
 EYE = float(vprofile.EYE)       # 46u above feet
@@ -1156,6 +1157,9 @@ def main(argv=None):
             maps=reports,
         )
         args.json.write_text(json.dumps(out, indent=2) + '\n', encoding='utf-8')
+
+
+numba_cache.bind_module_caches(globals())
 
 
 if __name__ == '__main__':
