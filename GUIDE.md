@@ -2011,7 +2011,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `python3 qmap/episode.py check episode.json --source bsp` (or `--source json` pre-compile) to
   verify every `trigger_changelevel` resolves to a built map, catch orphan maps and dead ends,
   validate `start.bsp` hub entities (`info_player_start2`, `trigger_setskill`, `func_episodegate`,
-  `func_bossgate`, `item_sigil`), and surface pistol-start fallback notes; package with
+  `func_bossgate`, `item_sigil`, and hub DM spawn coverage when sibling maps include DM spawns), and
+  surface pistol-start fallback notes; package with
   `python3 qmap/episode.py package episode.json --out dist --format dir|pak`. See section 3,
   *Multi-map episodes & hub campaigns*.
 * **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
