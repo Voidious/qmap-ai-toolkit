@@ -1345,11 +1345,11 @@ clearance, and secret-alcove blind-pocket exemptions.
   - Never drop a required `trigger_counter` input on Easy or Hard — both SP verifiers simulate
     progression independently on all three skill levels.
 * **SP-in-DM / hybrid SP+DM best practices (`deathmatch > 0` & `not_dm=True`):**
-  - **The QuakeC `deathmatch > 0` rule (`ED_LoadFromFile`):** when a map is loaded with
-    `deathmatch > 0`, vanilla Quake 1 / QuakeWorld **ignores** all three SP skill-exclusion bits
-    (`256`/`512`/`1024`) and honors **only** `SPAWNFLAG_NOT_DEATHMATCH` (`2048`, passed via
-    `not_dm=True`). Monsters already remove themselves under `deathmatch != 0`, but items, keys,
-    sigils, and locked doors do not.
+  - **The engine `deathmatch` rule (`ED_LoadFromFile`):** when a map is loaded with
+    `deathmatch != 0`, the vanilla Quake 1 / QuakeWorld engine (`pr_edict.c`) **ignores** all three
+    SP skill-exclusion bits (`256`/`512`/`1024`) and honors **only** `SPAWNFLAG_NOT_DEATHMATCH`
+    (`2048`, passed via `not_dm=True`). QuakeC monsters already remove themselves under
+    `deathmatch != 0`, but items, keys, sigils, and locked doors do not.
   - **Best practices on SP maps that also place `info_player_deathmatch` spawns:**
     - **Skill-swap duplicates:** set `not_dm=True` (`2048`) on at least one item in every co-located
       skill-swap pair (e.g., Easy/Normal `YA` + Hard `GA`, or small + big ammo boxes) so both items
