@@ -5,10 +5,11 @@ hardcoded `map` key), optional start.bsp hub validation, cross-map carry-over / 
 audits, and engine-ready `-game <mod>/maps/` or Quake 1 `PACK` (`pak0.pak`) packaging.
 
 Subcommands:
-    init     Scaffold a multi-map episode directory from template/ (with episode.json + build_episode.sh)
-    check    Validate trigger_changelevel chains, reachability, hub entities, per-skill monster HP
-             vs. non-secret ammo budgets, and pistol-start notes across generator JSON, compiled BSP
-             (BSP29/BSP2/BSP2rmq), or .map files
+    init     Scaffold a multi-map episode directory from template/ (with episode.json, build_episode.sh,
+             and fallback hub DM spawns under --hub)
+    check    Validate trigger_changelevel chains, reachability, hub entities & hub DM spawn coverage,
+             per-skill monster HP vs. non-secret ammo budgets, and pistol-start notes across generator
+             JSON, compiled BSP (BSP29/BSP2/BSP2rmq), or .map files
     package  Validate and stage `-game <mod>/maps/` or `<mod>/pak0.pak` for Ironwail/QuakeSpasm/vkQuake
     inspect-pak  List entries inside a Quake 1 .pak archive
 
