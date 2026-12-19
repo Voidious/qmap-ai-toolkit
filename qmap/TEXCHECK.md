@@ -135,8 +135,8 @@ jamb so forgotten `EDGE_TEX` skirts/rims are caught before compiling. Visual pas
 textures rather than repainting the `bk_*` names in place in the WAD, since repainted `bk_*` names
 read as leftover blockout to both `check.py` and `texcheck.py`. Any single custom non-tool texture
 activates the mixed-map check (so a blockout with one WIP real-texture panel will warn on remaining
-defaults); suppress intentionally mixed WIP passes or repainted-`bk_*` WADs with
-`--ignore leftover-blockout`.
+defaults); suppress intentionally mixed WIP passes or repainted-`bk_*` WADs in `texcheck.py` with
+`--ignore leftover-blockout` (`check.py` still prints its non-failing advisory warning on builds).
 
 Sky overlap uses source polygons when available, so a decal that caused qbsp
 to hide the underlying sky face can still be found. `--sky-gap 8` controls the
