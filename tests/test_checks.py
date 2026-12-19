@@ -3864,6 +3864,42 @@ spawn(-160, 0, 0, 0, 's1', sym=False)
         warns_door = check.check_blockout_textures(d_door)
         self.assertTrue(any('world (textures())' in w and 'bk_' in w for w in warns_door), warns_door)
 
+        # Completely re-carved theme ('scrap' overwritten by 'hall') must NOT false-positive,
+        # nor should a doorway theme completely covered by a room carve.
+        recarved_src = """
+EDGE_TEX = 'md_trim'
+_orig_textures = textures
+def textures(kind, th, role):
+    if th == 'hall':
+        return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+    return _orig_textures(kind, th, role)
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-192, -192, 192, 192), 0, 256, 'scrap', sym=False)
+carve((-192, -192, 192, 192), 0, 128, 'archway', door=True, sym=False)
+carve((-192, -192, 192, 192), 0, 256, 'hall', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        self.assertEqual(check.check_blockout_textures(self._run_template(recarved_src)), [])
+
+        # Partial re-carve where an upper storey of 'scrap' still survives above a slab IS caught.
+        partial_src = """
+EDGE_TEX = 'md_trim'
+_orig_textures = textures
+def textures(kind, th, role):
+    if th == 'hall':
+        return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+    return _orig_textures(kind, th, role)
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-192, -192, 192, 192), 0, 256, 'scrap', sym=False)
+fill((-192, -192, 192, 192), 128, 144, None, sym=False)
+carve((-192, -192, 192, 192), 0, 128, 'hall', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        warns_partial = check.check_blockout_textures(self._run_template(partial_src))
+        self.assertTrue(any('world (textures())' in w and 'bk_' in w for w in warns_partial), warns_partial)
+
     def test_active_wall_roles_band_wall_lo_glass(self):
         # Inactive band/wall_lo/glass/frame roles left at bk_* should NOT false-positive,
         # while activating TRIM_Z / ribbed band_offset, SPLIT_Z, or GLASS_Z catches leftover bk_*.

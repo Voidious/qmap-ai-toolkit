@@ -2584,11 +2584,13 @@ def _dump_surface_textures():
 
     active_themes = {t for row in theme for t in row if t}
     theme_max_h = {}
-    for entries in (rooms.values() if 'rooms' in globals() else ()):
-        for z0, z1, th, _is_door in entries:
-            if th:
+    for (ri, rj), entries in (rooms.items() if 'rooms' in globals() else ()):
+        air_spans = _air([(a, b, m) for a, b, m in cols[ri][rj] if m != 'ceil_slope'])
+        for f, c in air_spans:
+            th = room_theme(ri, rj, f, theme)
+            if th and (th == theme[ri][rj] or any(e[2] == th for e in entries)):
                 active_themes.add(th)
-                h = z1 - z0
+                h = c - f
                 if h > theme_max_h.get(th, 0):
                     theme_max_h[th] = h
     if not active_themes:
