@@ -44,9 +44,10 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
     their SHA-256 digests into Numba's `_source_stamp`. Any `qmap/*.py` module defining `@njit(cache=True)`
     kernels that call `@njit` helpers in another module must call `numba_cache.bind_module_caches(globals())`
     at import time (after all `@njit` definitions, before `if __name__ == '__main__':`; `tests/test_numba_cache.py`
-    enforces this invariant). If a cached kernel closes over copied cross-module scalar constants without
-    calling any `@njit` helper from that module, pass those modules via `extra_deps=(...)` (or pass values as
-    kernel arguments).
+    enforces this invariant). Pass cross-module constants into `@njit(cache=True)` kernels as arguments
+    rather than reading copied module globals (Numba freezes plain scalar globals at compile time); if a
+    cached kernel must read a constant copied from another module, pass the module where that constant is
+    *defined* — not merely an intermediate module it was copied through — via `extra_deps=(...)`.
 - **Map compilation** (only needed to smoke-test `template/build.sh` or rebuild `examples/`):
   [`ericw-tools`](https://github.com/ericwa/ericw-tools) built from source with `ERICW` pointing
   to the build directory containing `qbsp/qbsp`, `vis/vis`, and `light/light`, plus `bash`. For
