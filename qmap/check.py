@@ -86,8 +86,9 @@ SP_MONSTER_HP = {
     'monster_enforcer':    80,
     'monster_wizard':      80,
     'monster_tarbaby':     80,
-    'monster_ogre':        200,
-    'monster_hell_knight': 250,
+    'monster_ogre':          200,
+    'monster_ogre_marksman': 200,  # id1 ogre.qc alias for monster_ogre()
+    'monster_hell_knight':   250,
     'monster_demon1':      300,
     'monster_shalrath':    400,
     'monster_shambler':    600,
@@ -95,9 +96,10 @@ SP_MONSTER_HP = {
 # Boss monsters defeated by map mechanics (Chthon electrodes, Shub telefrag), not weapon ammo:
 SP_BOSS_MONSTERS = frozenset({'monster_boss', 'monster_oldone'})
 SP_MONSTER_DROPS = {
-    'monster_army':     ('shells', 5),
-    'monster_enforcer': ('cells', 5),
-    'monster_ogre':     ('rockets', 2),
+    'monster_army':          ('shells', 5),
+    'monster_enforcer':      ('cells', 5),
+    'monster_ogre':          ('rockets', 2),
+    'monster_ogre_marksman': ('rockets', 2),
 }
 SP_WEAPON_AMMO = {
     'weapon_supershotgun':    ('shells', 5),

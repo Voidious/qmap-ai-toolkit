@@ -46,7 +46,7 @@ CORE_SKILL_MSGS = ('0', '1', '2')
 SKILL_NAMES = {'0': 'Easy', '1': 'Normal', '2': 'Hard', '3': 'Nightmare'}
 
 HEAVY_MONSTERS = frozenset({
-    'monster_ogre', 'monster_hell_knight', 'monster_demon1',
+    'monster_ogre', 'monster_ogre_marksman', 'monster_hell_knight', 'monster_demon1',
     'monster_shalrath', 'monster_shambler',
 })
 EXPLOSIVE_WEAPONS = frozenset({'weapon_grenadelauncher', 'weapon_rocketlauncher'})

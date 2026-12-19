@@ -8116,6 +8116,17 @@ trigger_changelevel((128, -64, 192, 64), 0, 128, next_map='e1m3')
             ['sp budget: boss-only (mechanic kill), no weapon-ammo budget'],
         )
 
+        # id1 ogre.qc alias monster_ogre_marksman counts as 200 HP and drops 2 rockets (no unknown warning)
+        b_marksman = check.compute_sp_budget(
+            [('monster_ogre_marksman', 0), ('monster_army', 0)],
+            [('weapon_grenadelauncher', 0, 0, 0, 0, 'GL')],
+        )
+        self.assertEqual(b_marksman['skills']['normal']['monster_hp'], 230)
+        self.assertEqual(b_marksman['skills']['normal']['unknown_monsters'], [])
+        self.assertEqual(b_marksman['skills']['normal']['drop_ammo'], {'shells': 5, 'spikes': 0, 'rockets': 2, 'cells': 0})
+        self.assertEqual(b_marksman['skills']['normal']['usable_drop_dmg'], 5 * 24 + 2 * 110)
+        self.assertFalse(any('unrecognized monster' in n for n in b_marksman['notes']), b_marksman['notes'])
+
         b_unk = check.compute_sp_budget([('monster_custom_fiend', 256 | 512)], [])
         self.assertEqual(b_unk['skills']['normal']['unknown_monsters'], [])
         self.assertEqual(b_unk['skills']['hard']['unknown_monsters'], ['monster_custom_fiend'])
