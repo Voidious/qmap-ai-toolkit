@@ -1400,7 +1400,8 @@ clearance, and secret-alcove blind-pocket exemptions.
     mistakes per encounter wing (on a compact 15–22 monster map, ~150–250 ordinary HP + 2–3 armors
     on the main path, with `YA`/`MH` upgrades tucked into secrets).
   - **Automated audit:** both `check.py --mode sp` (detecting `trigger_secret` volumes plus
-    `func_door_secret` alcoves, noting any alcove items not covered by a `trigger_secret`) and
+    `func_door_secret` alcoves, noting any alcove items not covered by a `trigger_secret`; pass
+    `--sp-budget-profile carryover` for standalone Map 2+ checks) and
     `episode.py check` (across `.bsp`, `.map`, and `.json`, using `trigger_secret` volumes only,
     with the `standalone` `2.5–3.5×` / `1.8–2.5×` band on Map 1 / episode-start maps and the
     `carryover` `2.0–2.5×` / `1.6–2.0×` band on Map 2+) automatically print the per-skill monster

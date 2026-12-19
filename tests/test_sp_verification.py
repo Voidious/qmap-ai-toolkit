@@ -8072,14 +8072,39 @@ item('item_rockets', -288, 320, 0, flags=1, sym=False)
             res_cov['sp_budget']['notes'],
         )
 
-        # Direct unit checks: SG-only 24/shell rate, low/high/carryover bands, and boss exclusion
+        # Direct unit checks: SG-only 24/shell rate, low/high/carryover bands & hint, and boss exclusion
         b_no_ssg = check.compute_sp_budget([('monster_demon1', 0)], [], target_profile='standalone')
         self.assertEqual(b_no_ssg['skills']['normal']['usable_dmg'], 25 * 24)  # 600 dmg / 300 HP = 2.00x
         self.assertEqual(b_no_ssg['skills']['normal']['ratio'], 2.0)
         self.assertEqual(b_no_ssg['skills']['normal']['status'], 'low')
+        self.assertTrue(any('within Map 2+ carryover band' in n for n in b_no_ssg['notes']), b_no_ssg['notes'])
         b_carry = check.compute_sp_budget([('monster_demon1', 0)], [], target_profile='carryover')
         self.assertEqual(b_carry['skills']['normal']['status'], 'ok')  # 2.00x inside 2.0-2.5x carryover
         self.assertEqual(b_carry['skills']['hard']['status'], 'ok')    # 2.00x inside 1.6-2.0x carryover
+
+        # check_map(..., sp_budget_profile='carryover') & CLI --sp-budget-profile carryover
+        layout_m2 = """
+carve((-256, -128, 256, 128), 0, 192, 'hall', sym=False)
+player_start(-192, 0, 0, 0)
+monster('monster_demon1', 0, 0, 0)
+trigger_changelevel((128, -64, 192, 64), 0, 128, next_map='e1m3')
+"""
+        d_m2 = _build_sp_json(layout_m2)
+        res_m2_std = check.check_map(d_m2, mode='sp', quiet=True)
+        self.assertEqual(res_m2_std['sp_budget']['skills']['normal']['status'], 'low')
+        self.assertTrue(any('carryover band' in n for n in res_m2_std['sp_budget']['notes']))
+        res_m2_car = check.check_map(d_m2, mode='sp', quiet=True, sp_budget_profile='carryover')
+        self.assertEqual(res_m2_car['sp_budget']['target_profile'], 'carryover')
+        self.assertEqual(res_m2_car['sp_budget']['skills']['normal']['status'], 'ok')
+        self.assertEqual(res_m2_car['sp_budget']['notes'], [])
+        with tempfile.TemporaryDirectory() as tmp:
+            jpath = pathlib.Path(tmp) / 'm2.json'
+            jpath.write_text(json.dumps(d_m2), encoding='utf-8')
+            buf_cli = io.StringIO()
+            with redirect_stdout(buf_cli):
+                res_cli = check.main([str(jpath), '--mode', 'sp', '--sp-budget-profile', 'carryover'])
+            self.assertEqual(res_cli['sp_budget']['target_profile'], 'carryover')
+            self.assertIn('carryover non-secret ammo; targets Normal 2.0-2.5x, Hard 1.6-2.0x', buf_cli.getvalue())
 
         b_boss_only = check.compute_sp_budget([('monster_boss', 0), ('monster_oldone', 0)], [])
         self.assertFalse(b_boss_only['has_combat_monsters'])

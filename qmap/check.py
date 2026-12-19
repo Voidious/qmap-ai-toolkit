@@ -305,9 +305,17 @@ def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, 
             lo, hi = targets[sname]
             if ratio < lo:
                 status = 'low'
+                carry_hint = ''
+                if target_profile == 'standalone' and sname in SP_BUDGET_TARGETS['carryover']:
+                    c_lo, c_hi = SP_BUDGET_TARGETS['carryover'][sname]
+                    if c_lo <= ratio <= c_hi:
+                        carry_hint = (
+                            f'; within Map 2+ carryover band {c_lo:.1f}-{c_hi:.1f}x '
+                            f'(pass --sp-budget-profile carryover or check via episode.py)'
+                        )
                 notes.append(
                     f'{sname} non-secret ammo ratio {ratio:.2f}x is below {target_profile} target '
-                    f'{lo:.1f}-{hi:.1f}x ({usable_dmg} dmg / {monster_hp} HP; +{drop_ratio:.2f}x usable drops)'
+                    f'{lo:.1f}-{hi:.1f}x ({usable_dmg} dmg / {monster_hp} HP; +{drop_ratio:.2f}x usable drops{carry_hint})'
                 )
             elif ratio > hi:
                 status = 'high'
@@ -3390,9 +3398,14 @@ def _format_sp_drop_note(label, pt_str, drop, land_z, in_water, gravity):
 
 def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
               mode='arena', race_max_gap=DEFAULT_RACE_MAX_GAP, gravity=None, map_name=None,
-              allow_lock_bypass=False, _lock_bypass_fast_path=True, _lock_bypass_stats=None):
+              allow_lock_bypass=False, sp_budget_profile='standalone',
+              _lock_bypass_fast_path=True, _lock_bypass_stats=None):
     if mode not in VALID_MODES:
         raise ValueError(f'unknown mode {mode!r} (expected one of {VALID_MODES})')
+    if sp_budget_profile not in SP_BUDGET_TARGETS:
+        raise ValueError(
+            f'unknown sp_budget_profile {sp_budget_profile!r} (expected one of {tuple(SP_BUDGET_TARGETS)})'
+        )
     race_max_gap = float(race_max_gap)
     if not math.isfinite(race_max_gap) or race_max_gap < 0:
         raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
@@ -10355,7 +10368,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             ci, cj = int((ix - XMIN) // C), int((iy - YMIN) // C)
             return any((ci + di, cj + dj, iz) in sp_secret_alcove_cells for di in (-1, 0) for dj in (-1, 0))
 
-        sp_budget = compute_sp_budget_from_json(d, secret_item_fn=_in_secret_alcove, target_profile='standalone')
+        sp_budget = compute_sp_budget_from_json(
+            d, secret_item_fn=_in_secret_alcove, target_profile=sp_budget_profile,
+        )
         for bline in format_sp_budget(sp_budget):
             out(bline)
         for bnote in sp_budget['notes']:
@@ -10442,6 +10457,7 @@ def main(argv=None):
     race_max_gap = DEFAULT_RACE_MAX_GAP
     gravity = None
     allow_lock_bypass = False
+    sp_budget_profile = 'standalone'
     if '--min-prism-sep' in args:
         idx = args.index('--min-prism-sep')
         min_prism_sep = float(args[idx + 1])
@@ -10465,15 +10481,20 @@ def main(argv=None):
     while '--allow-lock-bypass' in args:
         args.remove('--allow-lock-bypass')
         allow_lock_bypass = True
+    if '--sp-budget-profile' in args:
+        idx = args.index('--sp-budget-profile')
+        sp_budget_profile = args[idx + 1]
+        del args[idx:idx + 2]
     if not args:
-        print('usage: check.py <map.json> [--min-prism-sep 64] [--game q1|q2] [--mode arena|race|sp] [--race-max-gap 256] [--gravity 800] [--allow-lock-bypass]', file=sys.stderr)
+        print('usage: check.py <map.json> [--min-prism-sep 64] [--game q1|q2] [--mode arena|race|sp] [--race-max-gap 256] [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]', file=sys.stderr)
         sys.exit(1)
     with open(args[0]) as fh:
         d = json.load(fh)
     map_name = os.path.splitext(os.path.basename(args[0]))[0]
     try:
         return check_map(d, min_prism_sep=min_prism_sep, game=game, mode=mode, race_max_gap=race_max_gap,
-                         gravity=gravity, map_name=map_name, allow_lock_bypass=allow_lock_bypass)
+                         gravity=gravity, map_name=map_name, allow_lock_bypass=allow_lock_bypass,
+                         sp_budget_profile=sp_budget_profile)
     except NotImplementedError as exc:
         print(f'error: {exc}', file=sys.stderr)
         sys.exit(2)
