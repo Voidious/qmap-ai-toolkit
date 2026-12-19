@@ -1250,12 +1250,18 @@ Quake 1) in `template/_core.py`. `build.sh` automatically switches `check.py` an
 (`Easy`, `Normal`, `Hard`), lock-and-key softlocks, target/targetname wiring, hull-1/hull-2 monster
 clearance, and secret-alcove blind-pocket exemptions.
 
-* **Target engine & playtesting (`Ironwail` / `QuakeSpasm` / `vkQuake`):**
-  - Vanilla Quake 1 SP maps target a **Quake 1 SP source port** (`Ironwail`, `QuakeSpasm`, or
-    `vkQuake`) rather than QuakeWorld (`ezQuake`/`mvdsv`). Place `<map>.bsp` and `<map>.lit` in
-    `id1/maps/`, then test all three difficulties from the console:
-    `skill 0; map <name>` (Easy), `skill 1; map <name>` (Normal), `skill 2; map <name>` (Hard),
-    and optionally `skill 3` (Nightmare).
+* **Target engine & playtesting (`Ironwail` / `QuakeSpasm` / `vkQuake`, plus `ezQuake` / `nQuake`):**
+  - Vanilla Quake 1 SP maps primarily target a **Quake 1 SP source port** (`Ironwail`, `QuakeSpasm`,
+    or `vkQuake`) rather than QuakeWorld (`ezQuake`/`mvdsv`). Place `<map>.bsp` and `<map>.lit` in
+    `id1/maps/` (or `<mod>/maps/` with `-game <mod>`), then test all three difficulties from the
+    console: `skill 0; map <name>` (Easy), `skill 1; map <name>` (Normal), `skill 2; map <name>`
+    (Hard), and optionally `skill 3` (Nightmare).
+  - **Playing SP locally in `ezQuake` / `nQuake`:** copy `<mod>/` (containing `maps/*.bsp` + `.lit`
+    or `pak0.pak`) next to `id1/` and run three console commands:
+    `gamedir <mod>`, `deathmatch 0`, `map start` (or `map <name>`, optionally setting `skill 0|1|2`
+    before `map`). Setting `deathmatch 0` is required because `ezQuake`/`nQuake` defaults to
+    `deathmatch 1` (which strips monsters and spawns at `info_player_deathmatch` instead of
+    `info_player_start`).
   - Place one explicit `player_start(x, y, z, angle)` (`info_player_start`) and 3 nearby
     `coop_spawn()` spots (`info_player_coop`, spaced `>= 48u` apart) so the level also supports
     4-player co-op cleanly.
@@ -1335,14 +1341,30 @@ clearance, and secret-alcove blind-pocket exemptions.
     climax Hell Knight to a Shambler on Normal (+ flanking Scrags on Hard), and tighten armor
     upgrades on Hard (`YA` on Easy/Normal swapped for `GA` on Hard). Both `check_monsters()` and
     `check.py --mode sp`'s item overlap check allow co-located disjoint-skill swaps while flagging
-    same-skill overlaps. On hybrid SP+DM maps that also place `info_player_deathmatch` spawns,
-    vanilla Quake 1 / QW under `deathmatch > 0` ignores skill flags (`256`/`512`/`1024`) and
-    filters only `2048` (`not_dm=True`), so set `not_dm=True` on at least one item in each
-    co-located skill-swap pair (and on `item_key1`/`item_key2`/`item_sigil` and key-locked
-    `func_door`s via `not_dm=True`) — `check.py --mode sp` flags co-located pairs lacking
-    `2048` as `ITEM PROBLEMS` and notes keys/sigils/key-locked doors lacking `2048` in `SP NOTES`.
+    same-skill overlaps.
   - Never drop a required `trigger_counter` input on Easy or Hard — both SP verifiers simulate
     progression independently on all three skill levels.
+* **SP-in-DM / hybrid SP+DM best practices (`deathmatch > 0` & `not_dm=True`):**
+  - **The QuakeC `deathmatch > 0` rule (`ED_LoadFromFile`):** when a map is loaded with
+    `deathmatch > 0`, vanilla Quake 1 / QuakeWorld **ignores** all three SP skill-exclusion bits
+    (`256`/`512`/`1024`) and honors **only** `SPAWNFLAG_NOT_DEATHMATCH` (`2048`, passed via
+    `not_dm=True`). Monsters already remove themselves under `deathmatch != 0`, but items, keys,
+    sigils, and locked doors do not.
+  - **Best practices on SP maps that also place `info_player_deathmatch` spawns:**
+    - **Skill-swap duplicates:** set `not_dm=True` (`2048`) on at least one item in every co-located
+      skill-swap pair (e.g., Easy/Normal `YA` + Hard `GA`, or small + big ammo boxes) so both items
+      do not spawn stacked on top of each other in Deathmatch (`check.py --mode sp` flags unflagged
+      co-located pairs as `ITEM PROBLEMS`).
+    - **Keys, key-locked doors, and `item_sigil`:** set `not_dm=True` (`2048`) on `key()`
+      (`item_key1`/`item_key2`), key-locked `door(..., key='silver'|'gold', not_dm=True)`, and
+      `sigil()` (`item_sigil`) so DM players are neither blocked by locked doors nor cluttered with
+      unusable SP progression pickups (`check.py --mode sp` surfaces unflagged keys/sigils/key-locked
+      doors in `SP NOTES`).
+    - **Optional DM-only pickups:** pass `not_easy=True, not_normal=True, not_hard=True` (spawnflags
+      `1792`) to add DM-only weapons/armor without affecting any SP skill.
+    - **Hub DM spawn safety:** keep at least one fallback `spawn()` (`info_player_deathmatch`) in
+      `start.bsp` hubs (scaffolded automatically by `episode.py init --hub`) so loading `start` under
+      `deathmatch 1` does not spawn players stuck in the floor at `(0, 0, 0)`.
 * **Ammo & health budgeting (compute it per skill — never eyeball):**
   - Vanilla Quake 1 reference values (from id1 QuakeC):
 
@@ -1421,7 +1443,8 @@ balance**.
     python3 qmap/episode.py init my_episode --mod my_episode --maps ep1m1 ep1m2 --hub --worldtype 0
     ```
     This creates an `episode.json` manifest, one `template/`-based directory per map (plus an
-    optional `start/` hub with skill corridors and `player_start2()`), and a
+    optional `start/` hub with skill corridors, `player_start2()`, and fallback
+    `info_player_deathmatch` spawns), and a
     multi-map `build_episode.sh` that compiles each map, runs per-map `check.py --mode sp` and
     `vprofile.py --check --mode sp`, validates the whole episode chain, and stages the mod output.
   - Each map can build its own `<NAME>.wad` or share one episode WAD by setting `WAD = '../episode.wad'`
@@ -1440,12 +1463,14 @@ balance**.
     `<mod>/maps/`, so a stale `pak0.pak` will shadow freshly built loose `.bsp`s. `episode.py
     package` avoids mixed outputs automatically — staging `dir` removes any existing `<mod>/pak0.pak`,
     and staging `pak` removes loose `<mod>/maps/*.bsp|.lit`.
-  - Copy `<mod>/` next to `id1/` and launch in `Ironwail` / `QuakeSpasm` / `vkQuake`:
-    - With a `start.bsp` hub: `ironwail -game <mod>` (New Game automatically loads `start.bsp`).
-    - Hubless linear chain: `ironwail -game <mod> +map ep1m1`. (Avoid dropping a bare custom
-      `quake.rc` just to auto-start a map: in Quake 1, a mod's `quake.rc` completely replaces
-      `id1/quake.rc`, which skips `default.cfg`/`config.cfg`/`autoexec.cfg` unless you re-include
-      them.)
+  - Copy `<mod>/` next to `id1/` and launch:
+    - `Ironwail` / `QuakeSpasm` / `vkQuake` with a `start.bsp` hub: `ironwail -game <mod>` (New Game
+      automatically loads `start.bsp`).
+    - `Ironwail` / `QuakeSpasm` / `vkQuake` hubless linear chain: `ironwail -game <mod> +map ep1m1`.
+      (Avoid dropping a bare custom `quake.rc` just to auto-start a map: in Quake 1, a mod's
+      `quake.rc` completely replaces `id1/quake.rc`, which skips `default.cfg`/`config.cfg`/
+      `autoexec.cfg` unless you re-include them.)
+    - `ezQuake` / `nQuake` console: `gamedir <mod>`, `deathmatch 0`, `map start` (or `map ep1m1`).
 * **Start hub (`start.bsp`) primitives & chain validation:**
   - `player_start2(x, y, z, angle)` (`info_player_start2`): hub return spawn used automatically by
     vanilla QuakeC (`SelectSpawnPoint`) whenever `serverflags != 0` (returning after collecting a
@@ -1473,7 +1498,8 @@ balance**.
     compiling) to verify every `trigger_changelevel` target resolves to a built map (or explicit
     `external_maps`), catch orphan/unreachable maps, dead ends (use `terminal_maps` or
     `monster_oldone` for intentional finales), invalid `trigger_setskill` messages, missing
-    `info_player_start2`, and `item_sigil` vs. `func_episodegate`/`func_bossgate` mismatches.
+    `info_player_start2`, missing hub `info_player_deathmatch` spawns when sibling maps include DM
+    spawns, and `item_sigil` vs. `func_episodegate`/`func_bossgate` mismatches.
 * **Cross-map weapon/ammo/armor carry-over vs. pistol-start fallback:**
   - **What vanilla Quake 1 carries over (`SetChangeParms` / `DecodeLevelParms`):** across normal
     `trigger_changelevel` transitions, the player keeps all owned **weapons**, all four **ammo
