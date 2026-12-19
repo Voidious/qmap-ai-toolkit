@@ -549,8 +549,10 @@ high-speed strafejumping and wall-hugging never snag.
     visibly above the underlying tread; in Q2, `droptofloor` uses `MASK_SOLID`, but players still
     cannot walk through `PLAYERCLIP` to collect an item).
   - `check.py` subtracts `clips` (`>= 8u` cell overlap, plus sloped clip ramps) on its player
-    reachability graph while keeping `AIR` and `solid_at()` visual-only (so `clip()` never
-    falsely blocks sightlines or shootable-button LOS). `vprofile.py --check` tests exact compiled
+    reachability graph and player-hull `check_mechanics()` checks (teleporter stance/runway/drop-in,
+    `tele_pit` opening headroom, touch-button stance, and `func_plat` rider headroom) while keeping
+    `AIR`, `solid_at()`, and structural backing/enclosure visual-only (so `clip()` never falsely
+    blocks sightlines or shootable buttons, and never satisfies solid wall backing). `vprofile.py --check` tests exact compiled
     player-hull collision (Q1 hull 1 / Q2 `MASK_PLAYERSOLID`), and `texcheck.py` skips `'clip'`
     tool faces with zero spurious texture or dark-floor warnings.
 
