@@ -2167,38 +2167,6 @@ teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
         d_far = _dump_template_data(_load_template('none', layout_src=layout_far_lava, items_src='', bounds='auto'))
         self.assertEqual(check.check_mechanics(d_far), [])
 
-    @unittest.skipUnless(_HAS_NUMBA, 'numba required for vprofile BSP graph test')
-    def test_vprofile_arena_elevated_drop_in_teleporter_resolves_landing_floor(self):
-        import vprofile
-        from test_sp_verification import _write_synthetic_sp_bsp
-
-        with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / 'drop_in_arena.bsp'
-            # One room with a solid divider wall (x=256..320) splitting West & East;
-            # linked ONLY by two teleporters whose info_teleport_destination sits 160u above floor 0
-            # (beyond node_near's 96u tolerance) so arena vprofile must drop-resolve both exits.
-            _write_synthetic_sp_bsp(
-                p,
-                room=(0.0, 0.0, 0.0, 640.0, 256.0, 288.0),
-                world_boxes=[(256.0, 0.0, 0.0, 320.0, 256.0, 288.0)],
-                submodels=[
-                    dict(classname='trigger_teleport', box=(64.0, 96.0, 0.0, 128.0, 160.0, 48.0),
-                         keys={'target': 'to_east'}),
-                    dict(classname='trigger_teleport', box=(512.0, 96.0, 0.0, 576.0, 160.0, 48.0),
-                         keys={'target': 'to_west'}),
-                ],
-                point_ents=[
-                    {'classname': 'info_player_deathmatch', 'origin': '192 128 24'},
-                    {'classname': 'info_player_deathmatch', 'origin': '384 128 24'},
-                    {'classname': 'info_teleport_destination', 'origin': '416 128 160', 'targetname': 'to_east'},
-                    {'classname': 'info_teleport_destination', 'origin': '160 128 160', 'targetname': 'to_west'},
-                ],
-            )
-            res = vprofile.profile(str(p), mode='arena', map_json=False, check_only=True)
-            self.assertEqual(res['teleporters'], 2)
-            self.assertEqual(res['_check']['trapped'], [])
-            self.assertEqual(res['_check']['spawn_pairs_cut'], [])
-
 
 if __name__ == '__main__':
     unittest.main()

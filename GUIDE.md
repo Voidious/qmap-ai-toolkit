@@ -1614,7 +1614,7 @@ balance**.
     pad). `check.py` verifies `32×32×>56u` mid-air hull clearance, unobstructed drop onto a solid
     non-hazard floor, `<= 224u` dry fall (or water landing) to avoid Q1 fall damage, non-overlap
     with triggers/spawns along the drop shaft, and safe forward `300 u/s` QW exit kick, and
-    resolves reachability to the landing floor below (as does `vprofile.py`).
+    resolves reachability to the landing floor below.
   - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', side_tex=None, fit=False, center=None, tex_px=64)` emits a
     **`func_plat` drawn at the upper stop**, with explicit `height=z_high-z_low`; it starts
     lowered and activates on entry. Carve its pit to `z_low-thickness` and the full shaft to
