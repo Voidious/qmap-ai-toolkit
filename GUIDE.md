@@ -1364,7 +1364,8 @@ clearance, and secret-alcove blind-pocket exemptions.
       `1792`) to add DM-only weapons/armor without affecting any SP skill.
     - **Hub DM spawn safety:** keep at least one fallback `spawn()` (`info_player_deathmatch`) in
       `start.bsp` hubs (scaffolded automatically by `episode.py init --hub`) so loading `start` under
-      `deathmatch 1` does not spawn players stuck in the floor at `(0, 0, 0)`.
+      `deathmatch 1` does not spawn players stuck in the floor at `(0, 0, 0)`; any map reachable
+      through a `trigger_changelevel` exit in DM needs DM spawns too.
 * **Ammo & health budgeting (compute it per skill — never eyeball):**
   - Vanilla Quake 1 reference values (from id1 QuakeC):
 
