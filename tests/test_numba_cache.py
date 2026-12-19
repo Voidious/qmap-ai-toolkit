@@ -779,7 +779,12 @@ class TestNumbaCacheImportWithoutNumba(unittest.TestCase):
                 'def k_mid_local_const(x):\n'
                 '    return x + mid.LOCAL_C\n'
                 'def k_caller_local(x):\n'
-                '    return x + LOCAL_ONLY\n',
+                '    return x + LOCAL_ONLY\n'
+                'def _make_closure(m):\n'
+                '    def _inner(x):\n'
+                '        return x + m.PROBE_ONLY\n'
+                '    return _inner\n'
+                'k_closure_attr = _make_closure(mid)\n',
                 encoding='utf-8',
             )
 
@@ -818,6 +823,12 @@ class TestNumbaCacheImportWithoutNumba(unittest.TestCase):
                 )
                 self.assertEqual(o4, set())
                 self.assertEqual(u4, [])
+
+                o5, u5 = _kernel_frozen_constant_origins(
+                    _FakeDisp(caller_mod.k_closure_attr), numba_cache, parse_cache,
+                )
+                self.assertEqual(o5, {mid_real, defs_real})
+                self.assertEqual(u5, [])
             finally:
                 if str(td_p) in sys.path:
                     sys.path.remove(str(td_p))
