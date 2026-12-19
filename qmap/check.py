@@ -78,20 +78,20 @@ MONSTER_SPECS = {
 SP_SKILL_BITS = (('easy', 256), ('normal', 512), ('hard', 1024))
 # Vanilla Quake 1 (id1 QuakeC) per-skill SP combat-budget reference values (GUIDE.md):
 SP_MONSTER_HP = {
-    'monster_army':        30,
-    'monster_dog':         25,
-    'monster_fish':        25,
-    'monster_zombie':      60,
-    'monster_knight':      75,
-    'monster_enforcer':    80,
-    'monster_wizard':      80,
-    'monster_tarbaby':     80,
+    'monster_army':          30,
+    'monster_dog':           25,
+    'monster_fish':          25,
+    'monster_zombie':        60,
+    'monster_knight':        75,
+    'monster_enforcer':      80,
+    'monster_wizard':        80,
+    'monster_tarbaby':       80,
     'monster_ogre':          200,
     'monster_ogre_marksman': 200,  # id1 ogre.qc alias for monster_ogre()
     'monster_hell_knight':   250,
-    'monster_demon1':      300,
-    'monster_shalrath':    400,
-    'monster_shambler':    600,
+    'monster_demon1':        300,
+    'monster_shalrath':      400,
+    'monster_shambler':      600,
 }
 # Boss monsters defeated by map mechanics (Chthon electrodes, Shub telefrag), not weapon ammo:
 SP_BOSS_MONSTERS = frozenset({'monster_boss', 'monster_oldone'})
