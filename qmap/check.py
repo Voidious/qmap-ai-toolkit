@@ -1,12 +1,12 @@
 """Gameplay and layout checks on the generator's column grid and prism list.
 
 - every spawn stands on floor with player clearance, spacing, and mutual sightlines
-- walking/jumping/swimming/teleport/push graph: every spawn reaches every other
+- walking/jumping/swimming/teleport/push graph: every spawn reaches every other (`clip()` brushes apply to `PLAYER_AIR` while keeping visual `AIR` / sightlines unblocked)
 - liquid volumes (`liquids`): `*lava*`/`*slime*` excluded from walkable floor and spawns; `*water*` adds swim-out edges and is excluded from spawn placement
 - unreached floor at all heights (excluding hook-only perches)
 - item floor margins, reachability, overlaps, and hook-only perches
 - one-way traps: reachable floor with no walk/jump route back to spawns
-- blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width
+- blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width (exempting SP secret alcoves and touch `func_button` alcoves)
 - floating structural solids: unsupported `mat=None`, pillar, or slab (`bridge`/`canopy`/`overhang`/`perch`, skipped in `--mode race`; opt out with `mat='float'`) components with an exposed air bottom neither grounded nor bridged to a wall, plus physical `'lamp'` ceiling fixtures lacking a flush solid non-sky ceiling above every cell
 - stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair and axial ramp walkability (hull-footprint step checks), and 16-unit player-blocking slots
 - deceptive vertical openings: wide (>= 48u) sub-hull (38..56u) overhangs and lintels between reachable floor/water zones that look passable in hull 0 but block Q1 hull 1
@@ -16,9 +16,10 @@
 - panel decals: verifies `panel()` brushes (`decals`) stay clear of flat/sloped ceilings, grid solids, and prisms
 - sky curtains: vertical `sky` ceiling steps bordering taller adjacent air without a solid lintel lip
 - team symmetry: cross-team theme leaks (`team_pair` / `blue*` vs `red*`) across room and doorway themes under `SYM in ('mirror', 'rotate')`
-- runtime mechanics: conservative swept storage, rider headroom, button stances and full-footprint solid non-sky backing, teleporter recess enclosure, gate backing walls, room-side outer frame and threshold mat clearance, and teleporter landings, exit runways and ledge-drop margins
+- leftover blockout textures: warns when a map mixes custom non-blockout textures with leftover `bk_*` / `*bk_tele` / `sky_bk` / `*_bk` blockout textures on world surfaces, `EDGE_TEX`, wall lamps, inlays, movers, liquids, decals, arch trims, teleporter fixtures, or architectural primitives
+- runtime mechanics: conservative swept storage, clip-aware `PLAYER_AIR` player-hull checks (rider headroom, touch-button stances, `tele_pit` opening headroom, teleporter source/exit stances, exit runways & ledge-drop margins, and Q1 elevated `drop_in` clearance/arc), visual-only structural backing/enclosure (`func_button`, `tele_recess`, `tele_gate`, `tele_pit`) & shootable-button exposure, room-side outer frame and threshold mat clearance, and destination-vs-trigger loop checks
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
-- single-player mode (`--mode sp [--gravity 800] [--allow-lock-bypass]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, lock-and-key / locked-door bypass detection (opt out via `--allow-lock-bypass` or per-door `allow_bypass=True`), bounded multi-key & one-way bridge order/timing search, SP+DM `deathmatch > 0` item-overlap & `NOT_DEATHMATCH (2048)` key/key-door notes when `info_player_deathmatch` spawns are present, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance & crucified zombie wall-backing checks
+- single-player mode (`--mode sp [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, lock-and-key / locked-door bypass detection (opt out via `--allow-lock-bypass` or per-door `allow_bypass=True`), bounded multi-key & one-way bridge order/timing search, SP+DM `deathmatch > 0` item-overlap & `NOT_DEATHMATCH (2048)` key/key-door notes when `info_player_deathmatch` spawns are present, per-skill monster HP vs. non-secret usable ammo nominal damage ratio budget audit, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance & crucified zombie wall-backing checks
 - Quake 2 mode (`--game q2`, or auto-detected from generator JSON `game='q2'`): Q2 physics (`games.Q2.jump_height` 56u, 66u spawn/teleporter headroom for Q2's `+10u` placement offset), Q2 items/labels (`RL`, `RG`, `BA`, `CA`, `MH`, `QUAD`; no `LG`; rejects `weapon_blaster`, Q1-only items, and non-zero `spawnflags`), Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), `misc_teleporter` reachability/traps/exit checks, and `.wal_json`-backed liquid contents (`--mode race` and `--mode sp` are Quake 1 only)
 """
 import heapq
@@ -76,6 +77,63 @@ MONSTER_SPECS = {
     'monster_oldone':      (2, 32, 88, 280, 'boss'),
 }
 SP_SKILL_BITS = (('easy', 256), ('normal', 512), ('hard', 1024))
+# Vanilla Quake 1 (id1 QuakeC) per-skill SP combat-budget reference values (GUIDE.md):
+SP_MONSTER_HP = {
+    'monster_army':          30,
+    'monster_dog':           25,
+    'monster_fish':          25,
+    'monster_zombie':        60,
+    'monster_knight':        75,
+    'monster_enforcer':      80,
+    'monster_wizard':        80,
+    'monster_tarbaby':       80,
+    'monster_ogre':          200,
+    'monster_ogre_marksman': 200,  # id1 ogre.qc alias for monster_ogre()
+    'monster_hell_knight':   250,
+    'monster_demon1':        300,
+    'monster_shalrath':      400,
+    'monster_shambler':      600,
+}
+# Boss monsters defeated by map mechanics (Chthon electrodes, Shub telefrag), not weapon ammo:
+SP_BOSS_MONSTERS = frozenset({'monster_boss', 'monster_oldone'})
+SP_MONSTER_DROPS = {
+    'monster_army':          ('shells', 5),
+    'monster_enforcer':      ('cells', 5),
+    'monster_ogre':          ('rockets', 2),
+    'monster_ogre_marksman': ('rockets', 2),
+}
+SP_WEAPON_AMMO = {
+    'weapon_supershotgun':    ('shells', 5),
+    'weapon_nailgun':         ('spikes', 30),
+    'weapon_supernailgun':    ('spikes', 30),
+    'weapon_grenadelauncher': ('rockets', 5),
+    'weapon_rocketlauncher':  ('rockets', 5),
+    'weapon_lightning':       ('cells', 15),
+}
+SP_AMMO_BOX = {
+    'item_shells':  ('shells', 20, 40),
+    'item_spikes':  ('spikes', 25, 50),
+    'item_rockets': ('rockets', 5, 10),
+    'item_cells':   ('cells', 6, 12),
+}
+# Keep in sync with template/_itemh.py CORNER (used by episode.py origin normalization).
+SP_CORNER_ITEMS = frozenset({
+    'item_health', 'item_shells', 'item_spikes', 'item_rockets', 'item_cells',
+})
+SP_ARMOR_LABELS = {
+    'item_armor1':   'GA',
+    'item_armor2':   'YA',
+    'item_armorInv': 'RA',
+}
+# Nominal QuakeC damage per unit: SG 24/shell (6x4), SSG 28/shell (14x4 / 2),
+# NG/SNG 9/nail, GL/RL 110/rocket (midpoint of 100..120), LG 30/cell.
+SP_DMG_PER_UNIT = {'shells': 28, 'spikes': 9, 'rockets': 110, 'cells': 30}
+SP_SHELL_DMG_NO_SSG = 24
+SP_PISTOL_START_SHELLS = 25
+SP_BUDGET_TARGETS = {
+    'standalone': {'normal': (2.5, 3.5), 'hard': (1.8, 2.5)},
+    'carryover':  {'normal': (2.0, 2.5), 'hard': (1.6, 2.0)},
+}
 DEFAULT_RACE_MAX_GAP = 256         # horizontal bhop/pre-strafe gap allowance in --mode race
 QW_COORD_LIMIT = 4096              # standard QuakeWorld 16-bit (1/8u) network coordinate limit (+/-4096)
 KTX_MAX_ROUTES = 20                # KTX MAX_ROUTES (include/g_consts.h)
@@ -84,6 +142,450 @@ KTX_WEAPON_MODES = ('no', 'allowed', '2s')
 KTX_FALSESTART_MODES = ('no', 'yes')
 RACE_WALK_SPEED = 320.0
 RACE_BHOP_SPEED = 550.0
+# Blockout textures emitted by template/texgen_blockout.py (shared with texcheck.py):
+BLOCKOUT_SPECIAL_TEX = frozenset({'sky_bk', 'water_bk', 'lava_bk', 'slime_bk'})
+BLOCKOUT_TOOL_TEX = frozenset({'clip', 'skip', 'hint', 'hintskip', 'origin', 'trigger', 'bk_clip'})
+_SURFACE_TEX_LABELS = {
+    'world': 'world (textures())',
+    'wall_lamps': 'wall lamps (fixture_tex())',
+    'inlays': 'inlays (inlay() / tele mat)',
+    'edge_tex': 'EDGE_TEX (mover skirts/rims, panel edges, trusses)',
+    'ramps': 'ramp() tex=',
+    'diag_ramps': 'diag_ramp() tex=',
+}
+
+
+def is_tool_texture(name):
+    """Return True for invisible compiler/clip tool textures (Q1 clip/trigger/skip/hint, Q2 bk_clip)."""
+    s = str(name or '').strip().lower()
+    if not s:
+        return True
+    stem = s.rsplit('/', 1)[-1].lstrip('*')
+    return stem in BLOCKOUT_TOOL_TEX
+
+
+def is_blockout_texture(name):
+    """Return True for template/texgen_blockout.py textures (bk_*, *bk_tele, sky_bk, *water_bk, etc.)."""
+    s = str(name or '').strip().lower()
+    if not s:
+        return False
+    stem = s.rsplit('/', 1)[-1].lstrip('*')
+    if stem in BLOCKOUT_TOOL_TEX:
+        return False
+    return stem.startswith('bk_') or stem in BLOCKOUT_SPECIAL_TEX
+
+
+def check_blockout_textures(d):
+    """Return warning strings if a map mixes custom textures with leftover blockout textures."""
+    has_custom = False
+    cat_bk = {}
+    ent_bk = []
+
+    def inspect_cat(label, tex):
+        nonlocal has_custom
+        if is_tool_texture(tex):
+            return
+        if is_blockout_texture(tex):
+            cat_bk.setdefault(label, set()).add(str(tex))
+        else:
+            has_custom = True
+
+    def inspect_ent(loc, tex):
+        nonlocal has_custom
+        if is_tool_texture(tex):
+            return
+        if is_blockout_texture(tex):
+            ent_bk.append(f'{loc}: {tex!r}')
+        else:
+            has_custom = True
+
+    for cat, texs in (d.get('surface_textures') or {}).items():
+        label = _SURFACE_TEX_LABELS.get(cat, str(cat))
+        for t in texs or ():
+            inspect_cat(label, t)
+
+    for mv in d.get('movers') or ():
+        cls = mv.get('classname') or 'mover'
+        r = mv.get('rect')
+        z0, z1 = mv.get('z0'), mv.get('z1')
+        loc = f'{cls} ({r[0]}, {r[1]})..({r[2]}, {r[3]}) z={z0}..{z1}' if r and len(r) >= 4 else cls
+        if mv.get('tex'):
+            inspect_ent(loc, mv['tex'])
+        if mv.get('side_tex'):
+            inspect_ent(f'{loc} side_tex', mv['side_tex'])
+
+    for liq in d.get('liquids') or ():
+        if len(liq) >= 4 and liq[3]:
+            r, z0, z1, tex = liq[0], liq[1], liq[2], liq[3]
+            loc = f'liquid ({r[0]}, {r[1]})..({r[2]}, {r[3]}) z={z0}..{z1}' if r and len(r) >= 4 else 'liquid'
+            inspect_ent(loc, tex)
+
+    for dec in d.get('decals') or ():
+        if len(dec) >= 7 and dec[6]:
+            x0, y0, z0, x1, y1, z1, tex = dec[:7]
+            inspect_ent(f'panel ({x0}, {y0})..({x1}, {y1}) z={z0}..{z1}', tex)
+
+    for tf in d.get('tele_fixtures') or ():
+        shape = tf.get('shape', 'wall')
+        c = tf.get('center')
+        loc = f'tele_fixture ({shape} at {c[0]}, {c[1]}, z={tf.get("z")})' if c and len(c) >= 2 else f'tele_fixture ({shape})'
+        if tf.get('warp'):
+            inspect_ent(f'{loc} warp', tf['warp'])
+        if tf.get('frame'):
+            inspect_ent(f'{loc} frame', tf['frame'])
+
+    for sc in d.get('sloped_ceils') or ():
+        if len(sc) >= 7 and sc[6]:
+            r = sc[0]
+            loc = f'sloped_ceil ({r[0]}, {r[1]})..({r[2]}, {r[3]})' if r and len(r) >= 4 else 'sloped_ceil'
+            inspect_ent(loc, sc[6])
+
+    for tr in d.get('trusses') or ():
+        if len(tr) >= 8 and tr[7]:
+            r = tr[0]
+            loc = f'truss ({r[0]}, {r[1]})..({r[2]}, {r[3]})' if r and len(r) >= 4 else 'truss'
+            inspect_ent(loc, tr[7])
+
+    for at in d.get('arch_trims') or ():
+        if len(at) >= 8 and at[7]:
+            r = at[0]
+            loc = f'arch_door trim ({r[0]}, {r[1]})..({r[2]}, {r[3]})' if r and len(r) >= 4 else 'arch_door trim'
+            inspect_ent(loc, at[7])
+
+    for bt in d.get('buttresses') or ():
+        if len(bt) >= 7 and bt[6]:
+            r = bt[0]
+            loc = f'buttress ({r[0]}, {r[1]})..({r[2]}, {r[3]})' if r and len(r) >= 4 else 'buttress'
+            inspect_ent(loc, bt[6])
+
+    if not has_custom or (not cat_bk and not ent_bk):
+        return []
+    warns = [f"{label}: {', '.join(sorted(texs))}" for label, texs in cat_bk.items()]
+    warns.extend(ent_bk)
+    return warns
+
+
+def _sp_item_short_label(cls, flags=0, label=''):
+    if label:
+        return str(label)
+    if cls in SP_ARMOR_LABELS:
+        return SP_ARMOR_LABELS[cls]
+    if cls == 'item_health':
+        if flags & 1:
+            return 'H15'
+        if flags & 2:
+            return 'MH'
+        return 'H25'
+    if cls in SP_AMMO_BOX:
+        ch = {'item_shells': 's', 'item_spikes': 'n', 'item_rockets': 'r', 'item_cells': 'c'}[cls]
+        return ch.upper() if (flags & 1) else ch
+    return {
+        'weapon_supershotgun': 'SSG',
+        'weapon_nailgun': 'NG',
+        'weapon_supernailgun': 'SNG',
+        'weapon_grenadelauncher': 'GL',
+        'weapon_rocketlauncher': 'RL',
+        'weapon_lightning': 'LG',
+        'item_artifact_super_damage': 'QUAD',
+        'item_artifact_invulnerability': 'PENT',
+        'item_artifact_invisibility': 'RING',
+        'item_artifact_envirosuit': 'SUIT',
+        'item_key1': 'silver_key',
+        'item_key2': 'gold_key',
+        'item_sigil': 'sigil',
+    }.get(cls, cls)
+
+
+def _item_overlaps_secret_box(x, y, z, secret_boxes, sbit):
+    if x is None or y is None or z is None:
+        return False
+    # Item pickup box [x-16, x+16] x [y-16, y+16] x [z, z+32] overlapping an active trigger_secret
+    # volume (never crosses a 16u solid wall, since items outside the wall sit >= 16u clear).
+    for box in secret_boxes:
+        r, z0, z1 = box[0], box[1], box[2]
+        sf = int(box[3] or 0) if len(box) > 3 else 0
+        if sf & sbit:
+            continue
+        if (x + 16.0 > r[0] + 1e-3 and x - 16.0 < r[2] - 1e-3 and
+                y + 16.0 > r[1] + 1e-3 and y - 16.0 < r[3] - 1e-3 and
+                z + 32.0 > z0 + 1e-3 and z < z1 - 1e-3):
+            return True
+    return False
+
+
+def compute_sp_budget(monsters, items, secret_boxes=(), *, secret_item_fn=None, target_profile='standalone'):
+    """Compute per-skill SP monster HP vs. non-secret usable ammo nominal damage ratios.
+
+    Parameters
+    ----------
+    monsters : iterable of (classname, spawnflags) or dict {'classname', 'spawnflags'}
+    items : iterable of (classname, x, y, z, spawnflags, label)
+        Coordinates are centered XY and floor Z (None allowed when origin is absent).
+    secret_boxes : iterable of ((x0, y0, x1, y1), z0, z1[, spawnflags])
+        trigger_secret brush bounding volumes.
+    secret_item_fn : optional callable (x, y, z, sbit) -> bool
+        Extra secret-alcove classifier (e.g. cells behind func_door_secret in check.py).
+    target_profile : 'standalone' (Map 1 / single map) or 'carryover' (Map 2+ in an episode)
+    """
+    if target_profile not in SP_BUDGET_TARGETS:
+        raise ValueError(f"target_profile must be one of {tuple(SP_BUDGET_TARGETS)}, got {target_profile!r}")
+    targets = SP_BUDGET_TARGETS[target_profile]
+
+    norm_monsters = []
+    for m in monsters or ():
+        if isinstance(m, dict):
+            cls = (m.get('classname') or '').strip()
+            sf = int(float(m.get('spawnflags', 0) or 0))
+        else:
+            cls = str(m[0]).strip()
+            sf = int(float(m[1] or 0)) if len(m) > 1 else 0
+        if cls:
+            norm_monsters.append((cls, sf))
+
+    norm_items = []
+    for it in items or ():
+        cls = str(it[0]).strip()
+        x = None if it[1] is None else float(it[1])
+        y = None if it[2] is None else float(it[2])
+        z = None if it[3] is None else float(it[3])
+        sf = int(float(it[4] or 0)) if len(it) > 4 else 0
+        lab = _sp_item_short_label(cls, sf, it[5] if len(it) > 5 else '')
+        norm_items.append((cls, x, y, z, sf, lab))
+
+    norm_secrets = list(secret_boxes or ())
+    skills_out = {}
+    notes = []
+    has_combat_monsters = False
+    door_only_secret = {}  # item index -> short label (secret via secret_item_fn only, no trigger_secret)
+
+    for sname, sbit in SP_SKILL_BITS:
+        monster_count = 0
+        boss_count = 0
+        monster_hp = 0
+        unknown_monsters = set()
+        drop_ammo = {'shells': 0, 'spikes': 0, 'rockets': 0, 'cells': 0}
+
+        for cls, sf in norm_monsters:
+            if sf & sbit:
+                continue
+            if cls == 'monster_zombie' and (sf & 1):
+                continue
+            if cls in SP_BOSS_MONSTERS:
+                boss_count += 1
+                continue
+            hp = SP_MONSTER_HP.get(cls, 0)
+            if hp > 0:
+                monster_count += 1
+                monster_hp += hp
+            elif cls.startswith('monster_'):
+                unknown_monsters.add(cls)
+            drop = SP_MONSTER_DROPS.get(cls)
+            if drop is not None:
+                drop_ammo[drop[0]] += drop[1]
+
+        if monster_hp > 0:
+            has_combat_monsters = True
+
+        owned_types = {'shells'}
+        weapons = set()
+        ammo = {'shells': SP_PISTOL_START_SHELLS, 'spikes': 0, 'rockets': 0, 'cells': 0}
+        health_ordinary = 0
+        health_mega = 0
+        armors = []
+        secret_items = []
+
+        for idx_it, (cls, x, y, z, sf, lab) in enumerate(norm_items):
+            if sf & sbit:
+                continue
+            in_trig_secret = _item_overlaps_secret_box(x, y, z, norm_secrets, sbit)
+            in_door_secret = (
+                not in_trig_secret and secret_item_fn is not None
+                and x is not None and y is not None and z is not None
+                and bool(secret_item_fn(x, y, z, sbit))
+            )
+            if in_door_secret:
+                door_only_secret.setdefault(idx_it, lab)
+            if in_trig_secret or in_door_secret:
+                secret_items.append(lab)
+                continue
+            if cls in SP_WEAPON_AMMO:
+                weapons.add(cls)
+                atype, qty = SP_WEAPON_AMMO[cls]
+                owned_types.add(atype)
+                ammo[atype] += qty
+            elif cls in SP_AMMO_BOX:
+                atype, small, big = SP_AMMO_BOX[cls]
+                ammo[atype] += (big if (sf & 1) else small)
+            elif cls == 'item_health':
+                if sf & 1:
+                    health_ordinary += 15
+                elif sf & 2:
+                    health_mega += 100
+                else:
+                    health_ordinary += 25
+            elif cls in SP_ARMOR_LABELS:
+                armors.append(SP_ARMOR_LABELS[cls])
+
+        shell_dmg = SP_DMG_PER_UNIT['shells'] if 'weapon_supershotgun' in weapons else SP_SHELL_DMG_NO_SSG
+        dmg_rate = dict(SP_DMG_PER_UNIT, shells=shell_dmg)
+        usable_dmg = sum(ammo[t] * dmg_rate[t] for t in owned_types)
+        usable_drop_dmg = sum(drop_ammo[t] * dmg_rate[t] for t in owned_types)
+        unusable_ammo = {t: qty for t, qty in ammo.items() if qty > 0 and t not in owned_types}
+
+        ratio = round(usable_dmg / monster_hp, 2) if monster_hp > 0 else None
+        drop_ratio = round(usable_drop_dmg / monster_hp, 2) if monster_hp > 0 else None
+        total_ratio = round((usable_dmg + usable_drop_dmg) / monster_hp, 2) if monster_hp > 0 else None
+
+        status = None
+        if ratio is not None and sname in targets:
+            lo, hi = targets[sname]
+            if ratio < lo:
+                status = 'low'
+                carry_hint = ''
+                if target_profile == 'standalone' and sname in SP_BUDGET_TARGETS['carryover']:
+                    c_lo, c_hi = SP_BUDGET_TARGETS['carryover'][sname]
+                    if c_lo <= ratio <= c_hi:
+                        carry_hint = (
+                            f'; hint: within Map 2+ carryover band {c_lo:.1f}-{c_hi:.1f}x '
+                            f'— pass --sp-budget-profile carryover or check via episode.py'
+                        )
+                notes.append(
+                    f'{sname} non-secret ammo ratio {ratio:.2f}x is below {target_profile} target '
+                    f'{lo:.1f}-{hi:.1f}x ({usable_dmg} dmg / {monster_hp} HP; +{drop_ratio:.2f}x usable drops){carry_hint}'
+                )
+            elif ratio > hi:
+                status = 'high'
+                notes.append(
+                    f'{sname} non-secret ammo ratio {ratio:.2f}x is above {target_profile} target '
+                    f'{lo:.1f}-{hi:.1f}x ({usable_dmg} dmg / {monster_hp} HP; +{drop_ratio:.2f}x usable drops)'
+                )
+            else:
+                status = 'ok'
+
+        if monster_hp > 0 and unusable_ammo:
+            u_str = ', '.join(f'{k}={v}' for k, v in sorted(unusable_ammo.items()))
+            notes.append(f'{sname} places unusable non-secret ammo with no matching weapon: {u_str}')
+
+        skills_out[sname] = {
+            'monster_count': monster_count,
+            'boss_count': boss_count,
+            'monster_hp': monster_hp,
+            'unknown_monsters': sorted(unknown_monsters),
+            'weapons': sorted(weapons),
+            'owned_ammo_types': sorted(owned_types),
+            'ammo': ammo,
+            'unusable_ammo': unusable_ammo,
+            'usable_dmg': usable_dmg,
+            'ratio': ratio,
+            'drop_ammo': drop_ammo,
+            'usable_drop_dmg': usable_drop_dmg,
+            'drop_ratio': drop_ratio,
+            'total_ratio': total_ratio,
+            'health_ordinary': health_ordinary,
+            'health_mega': health_mega,
+            'health_total': health_ordinary + health_mega,
+            'armors': armors,
+            'secret_items': secret_items,
+            'status': status,
+        }
+
+    unk_groups = {}
+    for sname, _sbit in SP_SKILL_BITS:
+        unk = tuple(skills_out[sname]['unknown_monsters'])
+        if unk:
+            unk_groups.setdefault(unk, []).append(sname)
+    unk_notes = []
+    for unk, snames in unk_groups.items():
+        if len(snames) == len(SP_SKILL_BITS):
+            unk_notes.append(f"unrecognized monster class(es) excluded from ammo HP: {', '.join(unk)}")
+        else:
+            unk_notes.append(
+                f"{'/'.join(snames)}: unrecognized monster class(es) excluded from ammo HP: {', '.join(unk)}"
+            )
+    if unk_notes:
+        notes = unk_notes + notes
+
+    if door_only_secret:
+        door_labs = ', '.join(door_only_secret.values())
+        notes.append(
+            f'{len(door_only_secret)} item(s) secret via func_door_secret only ({door_labs}); '
+            f'episode.py counts them as non-secret — cover with trigger_secret'
+        )
+
+    return {
+        'target_profile': target_profile,
+        'targets': {k: list(v) for k, v in targets.items()},
+        'has_combat_monsters': has_combat_monsters,
+        'secret_count': len(norm_secrets),
+        'skills': skills_out,
+        'notes': notes,
+    }
+
+
+def compute_sp_budget_from_json(d, *, secret_item_fn=None, target_profile='standalone'):
+    """Compute per-skill SP combat budget directly from a generator JSON dict."""
+    secret_boxes = [
+        (tr['rect'], tr['z0'], tr['z1'], int((tr.get('keys') or {}).get('spawnflags', 0) or 0))
+        for tr in (d.get('triggers') or ())
+        if tr.get('classname') == 'trigger_secret' and 'rect' in tr
+    ]
+    return compute_sp_budget(
+        d.get('monsters') or (),
+        d.get('items') or (),
+        secret_boxes=secret_boxes,
+        secret_item_fn=secret_item_fn,
+        target_profile=target_profile,
+    )
+
+
+def format_sp_budget(budget, *, header_prefix='sp budget', indent='  '):
+    """Format a compute_sp_budget() report into concise per-skill lines."""
+    if not budget:
+        return []
+    if not budget.get('has_combat_monsters'):
+        skills = tuple((budget.get('skills') or {}).values())
+        has_boss = any(sk.get('boss_count', 0) > 0 for sk in skills)
+        has_unknown = any(sk.get('unknown_monsters') for sk in skills)
+        if has_unknown:
+            kind = 'boss + unrecognized monster class(es)' if has_boss else 'unrecognized monster class(es)'
+            return [f'{header_prefix}: no recognized weapon-ammo monsters ({kind})']
+        if has_boss:
+            return [f'{header_prefix}: boss-only (mechanic kill), no weapon-ammo budget']
+        return []
+    prof = budget['target_profile']
+    n_lo, n_hi = budget['targets']['normal']
+    h_lo, h_hi = budget['targets']['hard']
+    lines = [
+        f'{header_prefix} ({prof} non-secret ammo; targets Normal {n_lo:.1f}-{n_hi:.1f}x, Hard {h_lo:.1f}-{h_hi:.1f}x):'
+    ]
+    for sname in ('easy', 'normal', 'hard'):
+        sk = budget['skills'][sname]
+        boss_s = f'+{sk["boss_count"]}b' if sk['boss_count'] else ''
+        if sk['ratio'] is not None:
+            tag = ''
+            if sk['status'] == 'ok':
+                tag = ' [ok]'
+            elif sk['status'] == 'low':
+                lo = budget['targets'][sname][0]
+                tag = f' [low < {lo:.1f}x]'
+            elif sk['status'] == 'high':
+                hi = budget['targets'][sname][1]
+                tag = f' [high > {hi:.1f}x]'
+            ratio_s = f"{sk['ratio']:.2f}x (+{sk['drop_ratio']:.2f}x drops){tag}"
+        else:
+            ratio_s = 'n/a'
+        hp_s = f"{sk['health_ordinary']}" + (f"+{sk['health_mega']}MH" if sk['health_mega'] else '')
+        arm_s = ','.join(sk['armors']) if sk['armors'] else 'none'
+        sec_s = f" | sec {len(sk['secret_items'])}" if sk['secret_items'] else ''
+        unused_s = (
+            ' | unused ' + ','.join(f'{k}={v}' for k, v in sorted(sk['unusable_ammo'].items()))
+            if sk['unusable_ammo'] else ''
+        )
+        lines.append(
+            f"{indent}{sname:6s}: {sk['monster_count']:2d}{boss_s}m ({sk['monster_hp']:5d} HP) | "
+            f"dmg {sk['usable_dmg']:5d} ({ratio_s}) | HP {hp_s} | armor {arm_s}{sec_s}{unused_s}"
+        )
+    return lines
 
 
 def _sp_jump_height(g=DEFAULT_SP_GRAVITY):
@@ -152,6 +654,12 @@ TELE_RUNWAY_DIST = 96      # forward exit center travel (112u front edge) clear 
 TELE_RUNWAY_DROP = 48      # floor drop depth flagged along the forward exit runway
 TELE_NEAR_DROP = 64        # drop depth flagged when unblocked within TELE_NEAR_MARGIN of exit bbox
 TELE_NEAR_MARGIN = 48      # minimum clearance from exit 32x32 bbox to an unblocked >=64u drop
+# Q1 info_teleport_destination writes origin at dz+32 and QuakeC/KTX teleport_touch adds +27
+# (player origin dz+59, standing hull [-24, +32] -> feet dz+35, head dz+91).
+Q1_TELE_FEET_OFFSET = 35.0
+Q1_TELE_HEAD_OFFSET = Q1_TELE_FEET_OFFSET + HEAD  # 91.0
+Q1_TELE_HEAD_MARGIN = 1.0                         # >1u clearance above dz+91 against clipnode epsilon
+Q1_WATERLEVEL2_OFFSET = 28.0                      # QW pmove.c waterlevel 2 at origin+4 = feet+28 (damps momentum)
 BASE_STRUCTURAL_MATS = frozenset({None, 'pillar', 'pbase', 'pcap'})
 SLAB_STRUCTURAL_MATS = frozenset({'bridge', 'canopy', 'overhang', 'perch'})
 STRUCTURAL_MATS = BASE_STRUCTURAL_MATS | SLAB_STRUCTURAL_MATS
@@ -402,6 +910,118 @@ def build_air(cols, NX, NY, BOT, TOP):
     return out
 
 
+def _subtract_air_spans(spans, zlo, zhi):
+    out = []
+    for a, b in spans:
+        if zhi <= a or zlo >= b:
+            out.append((a, b))
+        else:
+            if zlo > a:
+                out.append((a, zlo))
+            if zhi < b:
+                out.append((zhi, b))
+    return out
+
+
+def build_player_air(AIR, clips, XMIN, YMIN, C, NX, NY):
+    """Apply invisible `clips` (`CLIP` / `PLAYERCLIP`) volumes onto a copy of `AIR` for player
+    movement, reachability, spawn/item floor, and stair/ramp checks while keeping `AIR` and
+    `solid_at()` visual-only (so `clip()` never blocks sightlines, hitscan, or visual checks).
+
+    Uses a symmetric `0.5 * C * C` cell-overlap threshold (`>= 8u` on a 16u cell) so thin 4u
+    flush wall shims do not falsely shrink 16u doorways on the coarse grid while >= 8u clip
+    barriers, corner bevels, and ramps register cleanly (exact 1u player-hull clearance is
+    checked on the compiled BSP by `vprofile.py`)."""
+    if not clips:
+        return AIR
+    out = [[list(AIR[i][j]) for j in range(NY)] for i in range(NX)]
+    half_cell = 0.5 * C * C - 1e-6
+    for cl in clips:
+        if not isinstance(cl, dict):
+            continue
+        ckind = cl.get('kind')
+        if ckind == 'box':
+            r = cl.get('rect')
+            if not isinstance(r, (list, tuple)) or len(r) != 4:
+                continue
+            x0, y0, x1, y1 = map(float, r)
+            z0, z1 = float(cl['z0']), float(cl['z1'])
+            if x1 <= x0 or y1 <= y0 or z1 <= z0:
+                continue
+            i0 = max(0, int(math.floor((x0 - XMIN) / C)))
+            i1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
+            j0 = max(0, int(math.floor((y0 - YMIN) / C)))
+            j1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
+            for i in range(i0, i1):
+                cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+                ox = min(cx1, x1) - max(cx0, x0)
+                if ox <= 0.0:
+                    continue
+                for j in range(j0, j1):
+                    cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+                    oy = min(cy1, y1) - max(cy0, y0)
+                    if ox * oy >= half_cell:
+                        out[i][j] = _subtract_air_spans(out[i][j], z0, z1)
+        elif ckind == 'prism':
+            pts = cl.get('points')
+            if not isinstance(pts, (list, tuple)) or len(pts) < 3:
+                continue
+            P = [(float(p[0]), float(p[1])) for p in pts]
+            z0, z1 = float(cl['z0']), float(cl['z1'])
+            if z1 <= z0:
+                continue
+            xs = [p[0] for p in P]
+            ys = [p[1] for p in P]
+            i0 = max(0, int(math.floor((min(xs) - XMIN) / C)))
+            i1 = min(NX, int(math.ceil((max(xs) - XMIN) / C)))
+            j0 = max(0, int(math.floor((min(ys) - YMIN) / C)))
+            j1 = min(NY, int(math.ceil((max(ys) - YMIN) / C)))
+            for i in range(i0, i1):
+                cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+                for j in range(j0, j1):
+                    cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+                    cell_poly = [(cx0, cy0), (cx1, cy0), (cx1, cy1), (cx0, cy1)]
+                    if poly_clip_area(cell_poly, P) >= half_cell:
+                        out[i][j] = _subtract_air_spans(out[i][j], z0, z1)
+        elif ckind == 'ramp':
+            r = cl.get('rect')
+            axis = cl.get('axis')
+            sg = cl.get('sign', 1)
+            if not isinstance(r, (list, tuple)) or len(r) != 4 or axis not in ('x', 'y'):
+                continue
+            x0, y0, x1, y1 = map(float, r)
+            z0, z1 = float(cl['z0']), float(cl['z1'])
+            zb = float(cl.get('z_base', z0))
+            run = (x1 - x0) if axis == 'x' else (y1 - y0)
+            if run <= 0.0 or x1 <= x0 or y1 <= y0 or z1 <= z0:
+                continue
+            i0 = max(0, int(math.floor((x0 - XMIN) / C)))
+            i1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
+            j0 = max(0, int(math.floor((y0 - YMIN) / C)))
+            j1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
+            for i in range(i0, i1):
+                cx0, cx1 = XMIN + i * C, XMIN + (i + 1) * C
+                ox = min(cx1, x1) - max(cx0, x0)
+                if ox <= 0.0:
+                    continue
+                for j in range(j0, j1):
+                    cy0, cy1 = YMIN + j * C, YMIN + (j + 1) * C
+                    oy = min(cy1, y1) - max(cy0, y0)
+                    if ox * oy < half_cell:
+                        continue
+                    d_pos = (
+                        (cx0 - x0) if (axis == 'x' and sg > 0) else
+                        (x1 - cx1) if axis == 'x' else
+                        (cy0 - y0) if sg > 0 else
+                        (y1 - cy1)
+                    )
+                    d_pos = max(0.0, min(run, d_pos))
+                    h = int(math.floor(z0 + (z1 - z0) * d_pos / run + 1e-6))
+                    if h > zb:
+                        out[i][j] = _subtract_air_spans(out[i][j], zb, h)
+    return out
+
+
 # ------------------------------------------------------------------ prism separation
 def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
     """Distance from every prism() obstacle footprint to other prisms, fill() rects, and walls at
@@ -644,6 +1264,30 @@ def check_pockets(d, reach, neighbours_fn, max_opening=512, jump_step=40, extra_
             cy_ = YMIN + j * C + C / 2.0
             if (r[0] - C <= cx_ <= r[2] + C and r[1] - C <= cy_ <= r[3] + C
                     and tz0 - HEAD < z < tz1):
+                pois.add((i, j, z))
+    for mv in d.get('movers', []):
+        if mv.get('classname') != 'func_button' or 'rect' not in mv:
+            continue
+        keys = mv.get('keys') or {}
+        if float(keys.get('health', 0) or 0) > 0:
+            continue
+        bx0, by0, bx1, by1 = (float(v) for v in mv['rect'])
+        bz0, bz1 = float(mv['z0']), float(mv['z1'])
+        ang = int(round(float(keys.get('angle', 0) or 0))) % 360
+        if ang == 0:
+            fx0, fy0, fx1, fy1 = bx0 - 32.0, by0 - 8.0, bx0, by1 + 8.0
+        elif ang == 180:
+            fx0, fy0, fx1, fy1 = bx1, by0 - 8.0, bx1 + 32.0, by1 + 8.0
+        elif ang == 90:
+            fx0, fy0, fx1, fy1 = bx0 - 8.0, by0 - 32.0, bx1 + 8.0, by0
+        elif ang == 270:
+            fx0, fy0, fx1, fy1 = bx0 - 8.0, by1, bx1 + 8.0, by1 + 32.0
+        else:
+            fx0, fy0, fx1, fy1 = bx0 - 24.0, by0 - 24.0, bx1 + 24.0, by1 + 24.0
+        for i, j, z in reach_set:
+            cx_ = XMIN + i * C + C / 2.0
+            cy_ = YMIN + j * C + C / 2.0
+            if fx0 <= cx_ <= fx1 and fy0 <= cy_ <= fy1 and bz0 - HEAD <= z <= bz1:
                 pois.add((i, j, z))
 
     by_z = {}
@@ -1629,13 +2273,17 @@ def check_team_symmetry(d):
 def check_vertical_openings(d, AIR, reach, water_nodes, *, game=None,
                             min_height=DECEPTIVE_VOPEN_MIN, min_span=DECEPTIVE_VOPEN_MIN_SPAN):
     """Detect wide (>= min_span) sub-hull vertical openings in [min_height, standing_height]
-    that look passable in hull 0 / AIR but block hull 1 traversal between reachable floor/water zones.
+    that look passable in hull 0 but block hull 1 traversal between reachable floor/water zones.
+
+    `check_map()` passes `PLAYER_AIR` (the same clip-adjusted air grid used to compute `reach`)
+    so both visual openings and invisible `clip()` brushes that raise a floor or lower a ceiling
+    into [min_height, standing_height] are detected as deceptive openings.
 
     Flags two patterns (skipped for games with crouching, e.g. Quake 2's 28u ducked box):
     - `overhang`: step/ledge/water-lip to ceiling-overhang pinches where adjacent reachable columns
       (or a 16u-inset overhang within the 32u hull footprint) leave [38..56u] vertical clearance
       between the higher floor lip and the lower ceiling soffit.
-    - `lintel`: sub-hull AIR passages (`38 <= b - a <= 56`) spanning between reachable floor/water
+    - `lintel`: sub-hull passages (`38 <= b - a <= 56`) spanning between reachable floor/water
       zones on opposite sides where at least one side can reach the sill (<= jump or swim-out height).
     """
     gname, gspec = resolve_game(d, game=game)
@@ -1895,9 +2543,13 @@ def _parse_misc_teleporter(entry):
 
 
 # ------------------------------------------------------------------ main check runner
-def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
+def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air=None):
     """Conservative swept-box, rider headroom, button backing/activation and teleporter enclosure/landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
+    Player-hull checks (teleporter stance/runway/drop-in, tele_pit opening headroom, touch-button
+    standing activation, and func_plat rider headroom) use clip-aware `PLAYER_AIR`, while structural
+    backing/enclosure (`is_solid`), mover sweep clearance, and shootable-button exposure stay on
+    visual `air` (`clip()` neither provides structural backing nor blocks weapons/hitscan).
     Doors/buttons may retract into solid world; platforms require a clear shaft and pit.
     Buttons require full-footprint solid non-sky backing behind their push face as well as clear
     activation (standing stance for touch buttons, exposed face for shootable buttons).
@@ -1906,9 +2558,10 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
     ceilings), room-side 64x64 threshold mat flat-floor clearance, sealed 1-cell solid enclosure
     around tele_recess() pockets (back, left/right jambs, floor, ceiling), and solid backing wall
     behind tele_gate() frames.
-    Teleporter exits verify 32x32/56 stance and spawn telefrag clearance; under QW they also check
-    a 96u forward runway along `angle` (300 u/s QW exit kick) and >=48u margin to unblocked >=64u
-    drops (Q2 `misc_teleporter_dest` clears velocity with a 160 ms hold).
+    Teleporter exits verify 32x32/56 stance, spawn telefrag clearance, and non-overlap with active
+    `trigger_teleport` brushes (or Q2 `misc_teleporter` triggers and 64x64 dmspot pads); under QW
+    they also check a 96u forward runway along `angle` (300 u/s QW exit kick) and >=48u margin to
+    unblocked >=64u drops (Q2 `misc_teleporter_dest` clears velocity with a 160 ms hold).
     """
     gname, _gspec = resolve_game(d, game=game)
     is_q2 = (gname == 'q2')
@@ -1918,25 +2571,28 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
     xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
     z_bot, z_top = d['BOT'], d['TOP']
     cols = d['cols']
-    air = build_air(cols, nx, ny, z_bot, z_top)
+    if air is None:
+        air = build_air(cols, nx, ny, z_bot, z_top)
+    if player_air is None:
+        player_air = build_player_air(air, d.get('clips') or (), xmin, ymin, cell, nx, ny)
     findings = []
 
-    def col_at(horizontal, vertical):
+    def col_at(horizontal, vertical, grid=air):
         gi = math.floor((horizontal - xmin) / cell)
         gj = math.floor((vertical - ymin) / cell)
-        return air[gi][gj] if 0 <= gi < nx and 0 <= gj < ny else []
+        return grid[gi][gj] if 0 <= gi < nx and 0 <= gj < ny else []
 
-    def columns(rect):
+    def columns(rect, grid=air):
         for horizontal in range(math.floor((rect[0] - xmin) / cell), math.ceil((rect[2] - xmin) / cell)):
             for vertical in range(math.floor((rect[1] - ymin) / cell), math.ceil((rect[3] - ymin) / cell)):
-                yield air[horizontal][vertical] if 0 <= horizontal < nx and 0 <= vertical < ny else []
+                yield grid[horizontal][vertical] if 0 <= horizontal < nx and 0 <= vertical < ny else []
 
-    def clear(rect, lower, upper, *, strict_top=False):
+    def clear(rect, lower, upper, *, strict_top=False, grid=air):
         if strict_top:
             return all(any(bottom <= lower + 0.01 and top > upper + 0.01 for bottom, top in gaps)
-                       for gaps in columns(rect))
+                       for gaps in columns(rect, grid))
         return all(any(bottom <= lower + 0.01 and top >= upper - 0.01 for bottom, top in gaps)
-                   for gaps in columns(rect))
+                   for gaps in columns(rect, grid))
 
     def is_solid(rect, lower, upper):
         if lower < z_bot - 0.01 or upper > z_top + 0.01:
@@ -1962,11 +2618,66 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
         rect = (horizontal - 16, vertical - 16, horizontal + 16, vertical + 16)
         return all(any(abs(bottom - floor) < 0.01 and top > floor + HEAD and top >= floor + clearance
                        for bottom, top in gaps)
-                   for gaps in columns(rect))
+                   for gaps in columns(rect, player_air))
 
     def walkable_floor(gaps, z_ref):
         floors = [bottom for bottom, top in gaps if bottom <= z_ref + STEP and top > max(bottom, z_ref) + HEAD]
         return max(floors) if floors else None
+
+    liq_contents = d.get('liquid_contents') or {}
+
+    def slope_clips(box, z_lo, z_hi):
+        for sc in d.get('sloped_ceils', ()):
+            sr, s_axis, s_sg, s_zlo, s_zhi, s_topz = sc[:6]
+            ov_x0, ov_x1 = max(box[0], sr[0]), min(box[2], sr[2])
+            ov_y0, ov_y1 = max(box[1], sr[1]), min(box[3], sr[3])
+            if ov_x0 >= ov_x1 - 1e-6 or ov_y0 >= ov_y1 - 1e-6:
+                continue
+            su0, su1 = (sr[0], sr[2]) if s_axis == 'x' else (sr[1], sr[3])
+            ov_u0, ov_u1 = (ov_x0, ov_x1) if s_axis == 'x' else (ov_y0, ov_y1)
+            run = su1 - su0
+            if run <= 1e-6:
+                continue
+            if s_sg > 0:
+                z_min = s_zlo + (s_zhi - s_zlo) * (ov_u0 - su0) / run
+            else:
+                z_min = s_zlo + (s_zhi - s_zlo) * (su1 - ov_u1) / run
+            if s_topz > z_lo + 0.01 and z_min < z_hi - 0.01:
+                return True
+        return False
+
+    def prism_hits(rect, z_lo, z_hi):
+        prisms_in = d.get('prisms') or ()
+        if not prisms_in:
+            return False
+        pbox = [(rect[0], rect[1]), (rect[2], rect[1]), (rect[2], rect[3]), (rect[0], rect[3])]
+        for p_entry in prisms_in:
+            pts, pz0, pz1 = p_entry[0], p_entry[1], p_entry[2]
+            if pz0 + 1e-3 < z_hi and z_lo + 1e-3 < pz1:
+                if poly_clip_area(pbox, pts) > 1e-6:
+                    return True
+        return False
+
+    def hazard_overlap(rect, z_lo, z_hi):
+        for lentry in d.get('liquids', ()):
+            lr, lz0, lz1, ltex = lentry[:4]
+            lk = liquid_kind(ltex, game=gname, contents=liq_contents.get(ltex))
+            if lk not in ('lava', 'slime'):
+                continue
+            if (lr[0] + 1e-3 < rect[2] and rect[0] + 1e-3 < lr[2] and
+                    lr[1] + 1e-3 < rect[3] and rect[1] + 1e-3 < lr[3] and
+                    float(lz0) < z_hi - 1e-3 and float(lz1) > z_lo + 1e-3):
+                return True
+        return False
+
+    def water_at_point(px, py, pz):
+        for lentry in d.get('liquids', ()):
+            lr, lz0, lz1, ltex = lentry[:4]
+            lk = liquid_kind(ltex, game=gname, contents=liq_contents.get(ltex))
+            if (lk == 'water' and lr[0] <= px < lr[2] and lr[1] <= py < lr[3] and
+                    float(lz0) <= pz < float(lz1)):
+                return True
+        return False
 
     sweeps = []
     for index, mover in enumerate(d.get('movers', [])):
@@ -2017,7 +2728,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             offset = abs(normal[0]) * (bounds[2] - bounds[0]) / 2 + abs(normal[1]) * (bounds[3] - bounds[1]) / 2 + 24
             horizontal = (bounds[0] + bounds[2]) / 2 - normal[0] * offset
             vertical = (bounds[1] + bounds[3]) / 2 - normal[1] * offset
-            candidates = [floor for gaps in columns((horizontal - 1, vertical - 1, horizontal + 1, vertical + 1))
+            candidates = [floor for gaps in columns((horizontal - 1, vertical - 1, horizontal + 1, vertical + 1), player_air)
                           for floor, ceiling in gaps if floor <= upper and floor + HEAD >= lower and ceiling - floor > HEAD]
             if not any(stance(horizontal, vertical, floor) for floor in candidates):
                 findings.append(f'{name}: no clear standing activation space in front of button')
@@ -2035,7 +2746,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 findings.append(f'{name}: swept brush leaves map bounds')
         elif any(not clear(lr, lb, lt) for lr, lb, lt in legs):
             findings.append(f'{name}: swept brush intersects grid/architectural solid or leaves map bounds; carve its pit/storage pocket')
-        if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD, strict_top=True):
+        if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD, strict_top=True, grid=player_air):
             findings.append(f'{name}: rider shaft lacks >56-unit headroom through full lift travel')
         if mover['classname'] == 'func_door':
             if (dz and abs(dz) <= HEAD) or (not dz and max(abs(dx), abs(dy)) < 32):
@@ -2056,6 +2767,56 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             findings.append(f'{name_a} / {name_b}: swept mover volumes overlap')
     for fixture in d.get('tele_fixtures', []):
         index = fixture['index']
+        if fixture.get('shape') == 'pit':
+            prect = tuple(fixture['rect'])
+            rim_z = fixture['z']
+            depth = fixture.get('depth', 0)
+            pit_floor = fixture.get('pit_floor', rim_z - depth)
+            pit_cols_ok = all(
+                any(abs(bottom - pit_floor) < 0.01 and top > rim_z + HEAD for bottom, top in gaps)
+                for gaps in columns(prect, player_air)
+            )
+            pit_blocked = (not pit_cols_ok or slope_clips(prect, pit_floor, rim_z + HEAD) or
+                           prism_hits(prect, pit_floor, rim_z + HEAD))
+            if pit_blocked:
+                findings.append(
+                    f'teleporter #{index}: tele_pit opening obstructed or missing floor '
+                    f'(need flat floor at z={pit_floor} with clear drop headroom above z={rim_z + HEAD})'
+                )
+            if depth > 0:
+                px0, py0, px1, py1 = prect
+                pit_checks = (
+                    ('bottom', prect, pit_floor - cell, pit_floor),
+                    ('-x wall', (px0 - cell, py0, px0, py1), pit_floor, rim_z),
+                    ('+x wall', (px1, py0, px1 + cell, py1), pit_floor, rim_z),
+                    ('-y wall', (px0, py0 - cell, px1, py0), pit_floor, rim_z),
+                    ('+y wall', (px0, py1, px1, py1 + cell), pit_floor, rim_z),
+                )
+                breaches = [label for label, box, z0, z1 in pit_checks if not is_solid(box, z0, z1)]
+                if breaches:
+                    findings.append(
+                        f"teleporter #{index}: tele_pit recessed enclosure breached on {', '.join(breaches)} "
+                        f"(need >= {cell}u solid seal around/below pit at z={pit_floor}..{rim_z})"
+                    )
+            if fixture.get('frame'):
+                px0, py0, px1, py1 = prect
+                collar_checks = (
+                    ('-x', (px0 - 16, py0 - 16, px0, py1 + 16)),
+                    ('+x', (px1, py0 - 16, px1 + 16, py1 + 16)),
+                    ('-y', (px0, py0 - 16, px1, py0)),
+                    ('+y', (px0, py1, px1, py1 + 16)),
+                )
+                blocked_rims = [
+                    lbl for lbl, cbox in collar_checks
+                    if not clear(cbox, rim_z, rim_z + 8) or slope_clips(cbox, rim_z, rim_z + 8)
+                ]
+                if blocked_rims:
+                    findings.append(
+                        f"teleporter #{index}: tele_pit rim collar obstructed on {', '.join(blocked_rims)} "
+                        f"(need clear 16u rim at z={rim_z}..{rim_z + 8}, or pass frame=None)"
+                    )
+            continue
+
         rect, floor, _dx, _dy, _dz, _angle = d['teleports'][index]
         axis = 0 if fixture['side'].endswith('x') else 1
         across = fixture['center'][1 - axis]
@@ -2138,25 +2899,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
         frame_box = fixture_rect(wall, wall - sign * frame_depth, across - 48, across + 48)
         frame_top = floor + height + 16
         frame_cols_ok = clear(frame_box, floor, frame_top)
-        frame_slope_hit = False
-        for sc in d.get('sloped_ceils', ()):
-            sr, s_axis, s_sg, s_zlo, s_zhi, s_topz = sc[:6]
-            ov_x0, ov_x1 = max(frame_box[0], sr[0]), min(frame_box[2], sr[2])
-            ov_y0, ov_y1 = max(frame_box[1], sr[1]), min(frame_box[3], sr[3])
-            if ov_x0 >= ov_x1 - 1e-6 or ov_y0 >= ov_y1 - 1e-6:
-                continue
-            su0, su1 = (sr[0], sr[2]) if s_axis == 'x' else (sr[1], sr[3])
-            ov_u0, ov_u1 = (ov_x0, ov_x1) if s_axis == 'x' else (ov_y0, ov_y1)
-            run = su1 - su0
-            if run <= 1e-6:
-                continue
-            if s_sg > 0:
-                z_min = s_zlo + (s_zhi - s_zlo) * (ov_u0 - su0) / run
-            else:
-                z_min = s_zlo + (s_zhi - s_zlo) * (su1 - ov_u1) / run
-            if s_topz > floor + 0.01 and z_min < frame_top - 0.01:
-                frame_slope_hit = True
-                break
+        frame_slope_hit = slope_clips(frame_box, floor, frame_top)
         if not frame_cols_ok or frame_slope_hit:
             reason = ('clipped by sloped ceiling' if frame_slope_hit and frame_cols_ok else
                       'obstructed by sloped ceiling/solid' if frame_slope_hit else
@@ -2178,10 +2921,235 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             )
 
     exit_head = HEAD + Q2_SPAWN_Z_OFFSET if is_q2 else HEAD
+    fixture_by_index = {fx['index']: fx for fx in d.get('tele_fixtures', []) if 'index' in fx}
+    tele_meta_in = d.get('tele_meta') or {}
+    q1_triggers = []
+    q2_pads = []
+    for tidx, entry in enumerate(d.get('teleports', [])):
+        trect, tfloor = entry[0], entry[1]
+        tmeta = tele_meta_in.get(str(tidx)) or tele_meta_in.get(tidx) or {}
+        if tmeta.get('targetname'):
+            continue  # gated SP trigger_teleport is inactive at rest
+        if is_q2:
+            fx = fixture_by_index.get(tidx)
+            if fx is not None and fx.get('shape', 'wall') == 'wall' and not fx.get('recess'):
+                n_axis = 0 if fx['side'].endswith('x') else 1
+                n_sign = -1 if fx['side'].startswith('-') else 1
+                pad_n = fx['center'][n_axis] - n_sign * 32
+                along_n = fx['center'][1 - n_axis]
+                tx, ty = (float(pad_n), float(along_n)) if n_axis == 0 else (float(along_n), float(pad_n))
+            else:
+                tx, ty = (trect[0] + trect[2]) / 2.0, (trect[1] + trect[3]) / 2.0
+            q2_pads.append(('teleporter', tidx, tx, ty, float(tfloor)))
+        else:
+            fx = fixture_by_index.get(tidx)
+            th = tmeta.get('height')
+            if th is None:
+                th = fx['height'] if (fx is not None and fx.get('height') is not None) else 72
+            q1_triggers.append((tidx, trect, float(tfloor), float(tfloor) + float(th)))
+    if is_q2:
+        for midx, entry in enumerate(d.get('misc_teleporters', [])):
+            mtx, mty, mtz, *_ = _parse_misc_teleporter(entry)
+            q2_pads.append(('misc_teleporter', midx, float(mtx), float(mty), float(mtz)))
+
+    def _check_q2_dest_pad_overlap(dest_kind, dest_index, dx, dy, dz):
+        for src_kind, src_idx, tx, ty, tz in q2_pads:
+            same = (src_kind == dest_kind and src_idx == dest_index)
+            if (abs(dx - tx) <= 24 and abs(dy - ty) <= 24 and
+                    dz + Q2_SPAWN_Z_OFFSET <= tz + 48 and dz + exit_head >= tz + 32):
+                if same:
+                    findings.append(
+                        f'{dest_kind} #{dest_index}: destination overlaps own misc_teleporter trigger (infinite teleport loop)'
+                    )
+                else:
+                    findings.append(
+                        f'{dest_kind} #{dest_index}: destination overlaps {src_kind} #{src_idx} '
+                        f'misc_teleporter trigger (instant re-trigger / loop risk)'
+                    )
+            elif abs(dx - tx) < 64 and abs(dy - ty) < 64 and abs(dz - tz) < 8:
+                if same:
+                    findings.append(
+                        f'{dest_kind} #{dest_index}: destination pad overlaps own misc_teleporter pad (64x64 dmspot collision)'
+                    )
+                else:
+                    findings.append(
+                        f'{dest_kind} #{dest_index}: destination pad overlaps {src_kind} #{src_idx} '
+                        f'misc_teleporter pad (64x64 dmspot collision)'
+                    )
+
     for index, entry in enumerate(d.get('teleports', [])):
         _rect, _floor, dx, dy, dz, angle = entry[:6]
+        tmeta = tele_meta_in.get(str(index)) or tele_meta_in.get(index) or {}
+        drop_in_flag = bool(tmeta.get('drop_in'))
         elevated_sp_ok = bool(sp_elevated_tele_ok and index in sp_elevated_tele_ok)
+        if is_q2 and drop_in_flag:
+            findings.append(
+                f'teleporter #{index}: elevated drop_in=True exit is not supported in Quake 2 '
+                f'(misc_teleporter_dest spawns a solid 64x64 dmspot pad)'
+            )
+            continue
         exit_clear = stance(dx, dy, dz, clearance=exit_head)
+        if drop_in_flag and not elevated_sp_ok:
+            hull_rect = (dx - 16, dy - 16, dx + 16, dy + 16)
+            feet_z = float(dz) + Q1_TELE_FEET_OFFSET
+            head_z = float(dz) + Q1_TELE_HEAD_OFFSET
+            head_clear_z = head_z + Q1_TELE_HEAD_MARGIN
+            matched_spans = []
+            hull_ok = (not slope_clips(hull_rect, feet_z, head_clear_z)
+                       and not prism_hits(hull_rect, feet_z, head_clear_z))
+            if hull_ok:
+                for gaps in columns(hull_rect, player_air):
+                    span = next((g for g in gaps if g[0] <= feet_z + 0.01 and g[1] > head_clear_z), None)
+                    if span is None:
+                        hull_ok = False
+                        break
+                    matched_spans.append(span)
+            if not hull_ok or not matched_spans:
+                findings.append(
+                    f'teleporter #{index}: elevated drop-in destination lacks clear 32x32 '
+                    f'mid-air player clearance for z={feet_z:g}..{head_z:g} (dz={dz:g}, Q1 origin+27)'
+                )
+                continue
+            land_z = max(bottom for bottom, _top in matched_spans)
+            if land_z <= z_bot + 0.01:
+                findings.append(
+                    f'teleporter #{index}: elevated drop-in destination drops into void '
+                    f'(no floor below z={dz:g})'
+                )
+                continue
+            drop_h = float(dz) - float(land_z)
+            if hazard_overlap(hull_rect, land_z, head_z):
+                findings.append(
+                    f'teleporter #{index}: elevated drop-in destination drops into lava/slime'
+                )
+            elif not water_at_point(dx, dy, land_z + 1.0) and drop_h > 224.0 + 0.01:
+                findings.append(
+                    f'teleporter #{index}: elevated drop-in exit drops {drop_h:g}u onto dry floor '
+                    f'(max 224u to avoid Q1 fall damage, or land in water)'
+                )
+            for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
+                for spawn_index, (spawn_x, spawn_y, spawn_z, *_rest) in enumerate(d.get(key, [])):
+                    if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
+                            land_z < spawn_z + HEAD and head_z > spawn_z):
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in drop column overlaps '
+                            f'{kind} #{spawn_index} standing player body (telefrag risk)'
+                        )
+            for tidx, trect, tz0, tz1 in q1_triggers:
+                if (dx - 16 <= trect[2] and dx + 16 >= trect[0] and
+                        dy - 16 <= trect[3] and dy + 16 >= trect[1] and
+                        land_z <= tz1 and head_z >= tz0):
+                    if tidx == index:
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in destination overlaps own '
+                            f'trigger_teleport (infinite teleport loop)'
+                        )
+                    else:
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in destination overlaps '
+                            f'teleporter #{tidx} trigger_teleport (instant re-trigger / loop risk)'
+                        )
+            # Trace the full parabolic QW 300 u/s forward exit kick from feet_z = dz+35
+            # (gravity 800 u/s^2, zero air friction) until touchdown, water splash, or wall hit,
+            # then trace the post-landing ground-slide runway for hazards/drops.
+            rad = math.radians(angle)
+            fx, fy = math.cos(rad), math.sin(rad)
+            eps = 1e-3
+            max_air_dist = int(math.ceil(
+                300.0 * math.sqrt(max(0.0, 2.0 * max(0.0, feet_z - z_bot) / 800.0))
+            )) + 8
+            prev_z = feet_z
+            landed = None       # (px, py, floor_z, dist) on dry-floor touchdown
+            arc_failed = False
+            for dist in range(8, max_air_dist + 1, 8):
+                px, py = dx + fx * dist, dy + fy * dist
+                t_s = dist / 300.0
+                z_feet = feet_z - 0.5 * 800.0 * t_s * t_s
+                fp = (px - 16 + eps, py - 16 + eps, px + 16 - eps, py + 16 - eps)
+                arc_spans = []
+                arc_clear = True
+                for gaps in columns(fp, player_air):
+                    cands = [
+                        g for g in gaps
+                        if g[0] <= prev_z + 0.01 and g[1] > max(z_feet, g[0]) + HEAD + 0.01
+                    ]
+                    if not cands:
+                        arc_clear = False
+                        break
+                    arc_spans.append(max(cands, key=lambda g: g[0]))
+                if not arc_clear or not arc_spans:
+                    break  # wall/low ceiling stops forward motion harmlessly above floor
+                f_arc = max(bottom for bottom, _top in arc_spans)
+                z_check = max(z_feet, float(f_arc))
+                if slope_clips(fp, z_check, z_check + HEAD) or prism_hits(fp, z_check, z_check + HEAD):
+                    break
+                if f_arc <= z_bot + 0.01:
+                    findings.append(
+                        f'teleporter #{index}: elevated drop-in forward kick carries player over void '
+                        f'at {dist}u ahead along angle {angle:g}'
+                    )
+                    arc_failed = True
+                    break
+                if hazard_overlap(fp, f_arc, z_check + HEAD):
+                    findings.append(
+                        f'teleporter #{index}: elevated drop-in forward kick carries player into '
+                        f'lava/slime at {dist}u ahead along angle {angle:g}'
+                    )
+                    arc_failed = True
+                    break
+                if not water_at_point(px, py, f_arc + 1.0) and (float(dz) - float(f_arc)) > 224.0 + 0.01:
+                    findings.append(
+                        f'teleporter #{index}: elevated drop-in forward kick drops {float(dz) - float(f_arc):g}u '
+                        f'onto dry floor at {dist}u ahead along angle {angle:g} (> 224u Q1 fall damage)'
+                    )
+                    arc_failed = True
+                    break
+                if water_at_point(px, py, z_check + Q1_WATERLEVEL2_OFFSET):
+                    break  # waterlevel >= 2 (feet+28) damps forward momentum safely
+                if z_feet <= f_arc + 0.01:
+                    landed = (px, py, float(f_arc), dist)
+                    break
+                prev_z = z_feet
+
+            if not arc_failed and landed is not None:
+                # Post-landing ground-slide runway (300 u/s on dry floor slides ~62.5u under
+                # sv_friction=4; check TELE_RUNWAY_DIST for drops/hazards/void, stopping at walls).
+                lx, ly, land_floor_z, land_dist = landed
+                cur_z = land_floor_z
+                for sdist in range(8, TELE_RUNWAY_DIST + 1, 8):
+                    spx, spy = lx + fx * sdist, ly + fy * sdist
+                    sfp = (spx - 16 + eps, spy - 16 + eps, spx + 16 - eps, spy + 16 - eps)
+                    fls = [walkable_floor(gaps, cur_z) for gaps in columns(sfp, player_air)]
+                    if any(f is None for f in fls):
+                        break  # wall/low ceiling stops remaining slide harmlessly
+                    min_f = min(fls)
+                    if slope_clips(sfp, cur_z, cur_z + HEAD) or prism_hits(sfp, cur_z, cur_z + HEAD):
+                        break
+                    total_dist = land_dist + sdist
+                    if min_f <= z_bot + 0.01:
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in landing runway carries player over void '
+                            f'at {total_dist}u ahead ({sdist}u past touchdown) along angle {angle:g}'
+                        )
+                        break
+                    if hazard_overlap(sfp, min_f, cur_z + HEAD):
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in landing runway carries player into '
+                            f'lava/slime at {total_dist}u ahead ({sdist}u past touchdown) along angle {angle:g}'
+                        )
+                        break
+                    if land_floor_z - min_f >= TELE_RUNWAY_DROP:
+                        findings.append(
+                            f'teleporter #{index}: elevated drop-in landing runway drops '
+                            f'{land_floor_z - min_f:g}u at {total_dist}u ahead ({sdist}u past touchdown) '
+                            f'along angle {angle:g} (max drop < {TELE_RUNWAY_DROP}u over {TELE_RUNWAY_DIST}u)'
+                        )
+                        break
+                    if water_at_point(spx, spy, min_f + Q1_WATERLEVEL2_OFFSET):
+                        break  # entering waterlevel >= 2 (feet+28) damps slide safely
+                    cur_z = max(fls)
+            continue
+
         if not exit_clear and not elevated_sp_ok:
             findings.append(f'teleporter #{index}: destination lacks supported 32x32 / {exit_head}-unit player clearance')
         for kind, key in (('spawn', 'spawns'), ('team spawn', 'team_spawns')):
@@ -2189,6 +3157,23 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
                         dz < spawn_z + HEAD and dz + HEAD > spawn_z):
                     findings.append(f'teleporter #{index}: destination overlaps {kind} #{spawn_index} standing player body (telefrag risk)')
+        if not elevated_sp_ok:
+            if is_q2:
+                _check_q2_dest_pad_overlap('teleporter', index, dx, dy, dz)
+            else:
+                for tidx, trect, tz0, tz1 in q1_triggers:
+                    if (dx - 16 <= trect[2] and dx + 16 >= trect[0] and
+                            dy - 16 <= trect[3] and dy + 16 >= trect[1] and
+                            dz <= tz1 and dz + HEAD >= tz0):
+                        if tidx == index:
+                            findings.append(
+                                f'teleporter #{index}: destination overlaps own trigger_teleport (infinite teleport loop)'
+                            )
+                        else:
+                            findings.append(
+                                f'teleporter #{index}: destination overlaps teleporter #{tidx} '
+                                f'trigger_teleport (instant re-trigger / loop risk)'
+                            )
         if not exit_clear or elevated_sp_ok:
             continue
         if is_q2:
@@ -2206,7 +3191,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
         for dist in range(8, TELE_RUNWAY_DIST + 1, 8):
             px, py = dx + fx * dist, dy + fy * dist
             footprint = (px - 16 + eps, py - 16 + eps, px + 16 - eps, py + 16 - eps)
-            fls = [walkable_floor(gaps, cur_z) for gaps in columns(footprint)]
+            fls = [walkable_floor(gaps, cur_z) for gaps in columns(footprint, player_air)]
             if any(f is None for f in fls):
                 wall_hit = dist
                 break
@@ -2243,7 +3228,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 dbox = math.hypot(ddx, ddy)
                 if dbox >= TELE_NEAR_MARGIN - 1e-6:
                     continue
-                fl = walkable_floor(air[gi][gj], dz)
+                fl = walkable_floor(player_air[gi][gj], dz)
                 if fl is None or dz - fl < TELE_NEAR_DROP:
                     continue
                 # Skip drops separated from the exit bbox by a solid wall or parapet (> STEP tall)
@@ -2255,7 +3240,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 for step_k in range(1, steps):
                     sx = ex + (cx_ - ex) * (step_k / steps)
                     sy = ey + (cy_ - ey) * (step_k / steps)
-                    if walkable_floor(col_at(sx, sy), dz) is None:
+                    if walkable_floor(col_at(sx, sy, player_air), dz) is None:
                         walled_off = True
                         break
                 if not walled_off:
@@ -2279,6 +3264,8 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 if (abs(dx - spawn_x) < 32 and abs(dy - spawn_y) < 32 and
                         dz < spawn_z + HEAD and dz + HEAD > spawn_z):
                     findings.append(f'misc_teleporter #{index}: destination overlaps {kind} #{spawn_index} standing player body (telefrag risk)')
+        if is_q2:
+            _check_q2_dest_pad_overlap('misc_teleporter', index, dx, dy, dz)
     return findings
 
 
@@ -2573,9 +3560,14 @@ def _format_sp_drop_note(label, pt_str, drop, land_z, in_water, gravity):
 
 def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
               mode='arena', race_max_gap=DEFAULT_RACE_MAX_GAP, gravity=None, map_name=None,
-              allow_lock_bypass=False, _lock_bypass_fast_path=True, _lock_bypass_stats=None):
+              allow_lock_bypass=False, sp_budget_profile='standalone',
+              _lock_bypass_fast_path=True, _lock_bypass_stats=None):
     if mode not in VALID_MODES:
         raise ValueError(f'unknown mode {mode!r} (expected one of {VALID_MODES})')
+    if sp_budget_profile not in SP_BUDGET_TARGETS:
+        raise ValueError(
+            f'unknown sp_budget_profile {sp_budget_profile!r} (expected one of {tuple(SP_BUDGET_TARGETS)})'
+        )
     race_max_gap = float(race_max_gap)
     if not math.isfinite(race_max_gap) or race_max_gap < 0:
         raise ValueError(f'race_max_gap must be finite and >= 0, got {race_max_gap}')
@@ -2602,6 +3594,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     qw_coord_bounds_exceeded = max(abs(XMIN), abs(XMAX), abs(YMIN), abs(YMAX), abs(BOT), abs(TOP)) > QW_COORD_LIMIT
     cols = d['cols']
     AIR = build_air(cols, NX, NY, BOT, TOP)
+    PLAYER_AIR = build_player_air(AIR, d.get('clips') or (), XMIN, YMIN, C, NX, NY)
 
     def out(*args, **kw):
         if not quiet:
@@ -2688,7 +3681,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         if not vols:
             return None
         if top_here is None:
-            top_here = next((b for a, b in AIR[i][j] if a == z), None)
+            top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
             if top_here is None:
                 return None
         wvols = sorted((lz0, lz1) for lz0, lz1, k in vols if k == 'water' and lz1 > z and lz0 < top_here)
@@ -2707,7 +3700,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     water_nodes = {}
     for i in range(NX):
         for j in range(NY):
-            for a, b in AIR[i][j]:
+            for a, b in PLAYER_AIR[i][j]:
                 if a > BOT and b - a > head_h:
                     if hazard_at(i, j, a):
                         continue
@@ -2735,7 +3728,43 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         return 72.0
 
     for tidx, (r, z, dx, dy, dz, ang) in enumerate(d.get('teleports', [])):
-        dest = (int((dx - XMIN) // C), int((dy - YMIN) // C), dz)
+        tmeta = tele_meta_in.get(str(tidx)) or tele_meta_in.get(tidx) or {}
+        di, dj = int((dx - XMIN) // C), int((dy - YMIN) // C)
+        dest = (di, dj, dz)
+        if not is_q2 and tmeta.get('drop_in') and dest not in nodes:
+            feet_z = float(dz) + Q1_TELE_FEET_OFFSET
+            head_clear_z = float(dz) + Q1_TELE_HEAD_OFFSET + Q1_TELE_HEAD_MARGIN
+            ci0 = max(0, math.floor((dx - 16 - XMIN) / C))
+            ci1 = min(NX, math.ceil((dx + 16 - XMIN) / C))
+            cj0 = max(0, math.floor((dy - 16 - YMIN) / C))
+            cj1 = min(NY, math.ceil((dy + 16 - YMIN) / C))
+            fp_floors = []
+            fp_ok = (ci0 < ci1 and cj0 < cj1)
+            for ci in range(ci0, ci1):
+                for cj in range(cj0, cj1):
+                    span = next(
+                        (s for s in PLAYER_AIR[ci][cj] if s[0] <= feet_z + 0.01 and s[1] > head_clear_z),
+                        None,
+                    )
+                    if span is None:
+                        fp_ok = False
+                        break
+                    fp_floors.append((ci, cj, span[0]))
+                if not fp_ok:
+                    break
+            if fp_ok and fp_floors:
+                land_z = max(a_lo for _ci, _cj, a_lo in fp_floors)
+                if land_z > BOT:
+                    if (di, dj, land_z) in nodes and not hazard_at(di, dj, land_z):
+                        dest = (di, dj, land_z)
+                    else:
+                        cand = next(
+                            ((ci, cj, land_z) for ci, cj, _a in fp_floors
+                             if (ci, cj, land_z) in nodes and not hazard_at(ci, cj, land_z)),
+                            None,
+                        )
+                        if cand is not None:
+                            dest = cand
         th = _tele_height(tidx)
         tz0, tz1 = float(z), float(z) + th
         TELE_VOLS.append((tidx, r, tz0, tz1, dest, (dx, dy, dz)))
@@ -2755,7 +3784,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                 if not (r[1] <= cy_ < r[3]):
                     continue
                 TELE_BY_COL.setdefault((i, j), []).append((tidx, tz0, tz1, dest))
-                for a, _b in AIR[i][j]:
+                for a, _b in PLAYER_AIR[i][j]:
                     if (i, j, a) in nodes and tz0 < a + HEAD and tz1 > a:
                         TELE_ONLY.setdefault((i, j, a), []).append(dest)
     for (r, z, dx, dy, dz, ang) in d.get('pushes', []):
@@ -2768,7 +3797,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         # Q2 tele_gate emits misc_teleporter flush in front of the wall (pad center at wall - sign * 32)
         tlist = d.get('teleports', [])
         for fixture in d.get('tele_fixtures', []):
-            if fixture.get('recess'):
+            if fixture.get('shape', 'wall') != 'wall' or fixture.get('recess'):
                 continue
             fidx = fixture.get('index')
             if fidx is None or not (0 <= fidx < len(tlist)):
@@ -2795,12 +3824,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         if not (0 <= p < NX and 0 <= q < NY):
             return False
         if strict_hi:
-            return any(lo <= zlo and hi > zhi for lo, hi in AIR[p][q])
-        return any(lo <= zlo and hi >= zhi for lo, hi in AIR[p][q])
+            return any(lo <= zlo and hi > zhi for lo, hi in PLAYER_AIR[p][q])
+        return any(lo <= zlo and hi >= zhi for lo, hi in PLAYER_AIR[p][q])
 
     def _neighbours_walk(n, step=step_h, max_gap=None, check_tele=False, gravity=None):
         i, j, z = n
-        top_here = next((b for a, b in AIR[i][j] if a == z), None)
+        top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
         if top_here is None:          # not a floor cell (e.g. a spawn placed inside solid)
             return
         g_eff = float(gravity) if gravity is not None else DEFAULT_SP_GRAVITY
@@ -2809,7 +3838,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             a2, b2 = i + di, j + dj
             if not (0 <= a2 < NX and 0 <= b2 < NY):
                 continue
-            for a, b in AIR[a2][b2]:
+            for a, b in PLAYER_AIR[a2][b2]:
                 if a <= BOT or a > z + step:
                     continue
                 if b <= max(a, z) + head_h or top_here <= a + head_h:
@@ -2849,11 +3878,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             if not (0 <= p < NX and 0 <= q < NY):
                                 break
                             # Plain walkable floor at intermediate cell: walking covers it
-                            if any(z - 24 < lo <= z + step_h and hi > z + head_h for lo, hi in AIR[mi][mj]):
+                            if any(z - 24 < lo <= z + step_h and hi > z + head_h for lo, hi in PLAYER_AIR[mi][mj]):
                                 break
                             span = next(
                                 (
-                                    (lo, hi) for lo, hi in AIR[mi][mj]
+                                    (lo, hi) for lo, hi in PLAYER_AIR[mi][mj]
                                     if hi > z + head_h and hi - lo > head_h and lo <= z + rise_hi
                                 ),
                                 None,
@@ -2865,7 +3894,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             if h_ceil_min <= 0.0:
                                 break
                             land = [
-                                a for a, b in AIR[p][q]
+                                a for a, b in PLAYER_AIR[p][q]
                                 if z - drop_lo <= a <= z + rise_hi and b - a > head_h and (p, q, a) in nodes
                             ]
                             for a in land:
@@ -2901,13 +3930,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     p, q = i + dist * di, j + dist * dj
                     if not (0 <= p < NX and 0 <= q < NY):
                         break
-                    land = [a for a, b in AIR[p][q] if z - drop_lo <= a <= z + rise_hi and b - a > head_h and (p, q, a) in nodes]
+                    land = [a for a, b in PLAYER_AIR[p][q] if z - drop_lo <= a <= z + rise_hi and b - a > head_h and (p, q, a) in nodes]
                     mid_air = []
                     for k in range(1, dist):
                         mi, mj = i + k * di, j + k * dj
                         span = next(
                             (
-                                (lo, hi) for lo, hi in AIR[mi][mj]
+                                (lo, hi) for lo, hi in PLAYER_AIR[mi][mj]
                                 if hi > z + head_h and (
                                     lo <= z - 24
                                     or (
@@ -2939,7 +3968,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                 # highest trigger over the landing column; match its effective
                                 # destination and target height so earlier triggers cannot be
                                 # skipped by matching a lower floor trigger beneath a portal.
-                                m_hi = next((b_ for a_, b_ in AIR[p][q] if a_ == a), z + HEAD)
+                                m_hi = next((b_ for a_, b_ in PLAYER_AIR[p][q] if a_ == a), z + HEAD)
                                 z_lim = min(z + HEAD, m_hi)
                                 over = [
                                     ((tz1_ > z, min(tz1_, z)), dst_)
@@ -2991,7 +4020,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         if w_top is None:
             return
         i, j, z = n
-        top_here = next((b for a, b in AIR[i][j] if a == z), None)
+        top_here = next((b for a, b in PLAYER_AIR[i][j] if a == z), None)
         if top_here is None:
             return
         z_swim_max = min(w_top, top_here - head_h)
@@ -2999,7 +4028,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             a2, b2 = i + di, j + dj
             if not (0 <= a2 < NX and 0 <= b2 < NY):
                 continue
-            for a, b in AIR[a2][b2]:
+            for a, b in PLAYER_AIR[a2][b2]:
                 if a <= z + step_h or a > z_swim_max + 32:
                     continue
                 if a >= w_top:
@@ -3045,7 +4074,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             if m[2] < nz:
                 tvols = TELE_BY_COL.get((m[0], m[1]))
                 if tvols:
-                    m_hi = next((b for a, b in AIR[m[0]][m[1]] if a == m[2]), nz + head_h)
+                    m_hi = next((b for a, b in PLAYER_AIR[m[0]][m[1]] if a == m[2]), nz + head_h)
                     z_lim = min(nz + head_h, m_hi)
                     hits = [
                         ((tz1 > nz, min(tz1, nz)), dst)
@@ -3142,7 +4171,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return False
         if spawn_head <= head_h:
             return True
-        return any(a == cz and b - a >= spawn_head for a, b in AIR[ci][cj])
+        return any(a == cz and b - a >= spawn_head for a, b in PLAYER_AIR[ci][cj])
 
     if is_q2:
         if not spawns:
@@ -3223,9 +4252,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     race_live_goals = set()
     sp_problems = []
     sp_notes = []
+    sp_budget = None
     sp_spawn_drops = []
     sp_elevated_tele_ok = set()
     sp_poi_cells = set()
+    sp_secret_alcove_cells = set()
     sp_live_goals = set()
     sp_start_node = None
     sp_coop_nodes = []
@@ -3604,7 +4635,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     if not (0 <= ci < NX and 0 <= cj < NY):
                         clipped = True
                         break
-                    span = next((s for s in AIR[ci][cj] if s[0] <= sz + 1e-6 and s[1] > sz + HEAD + 1e-6), None)
+                    span = next((s for s in PLAYER_AIR[ci][cj] if s[0] <= sz + 1e-6 and s[1] > sz + HEAD + 1e-6), None)
                     if span is None:
                         clipped = True
                         break
@@ -4495,7 +5526,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                 continue
                             best_ent = None
                             best_span = None
-                            for alo_, ahi_ in AIR[ci_t][cj_t]:
+                            for alo_, ahi_ in PLAYER_AIR[ci_t][cj_t]:
                                 if ahi_ - alo_ < HEAD:
                                     continue
                                 lo_f = max(float(alo_), float(tz0) - HEAD + 1.0)
@@ -4538,11 +5569,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                                     if allow_open_pit or runoff_pairs_out is None or runoff_live_nodes is not None:
                                         break
                         else:
-                            top_u = next((b for a, b in AIR[u_[0]][u_[1]] if a == u_[2]), uz_ + HEAD)
+                            top_u = next((b for a, b in PLAYER_AIR[u_[0]][u_[1]] if a == u_[2]), uz_ + HEAD)
                             hr_u = max(0.0, float(top_u) - (uz_ + HEAD))
                             if allow_open_pit and 0 <= ci_t < NX and 0 <= cj_t < NY:
                                 best_ent = None
-                                for alo_, ahi_ in AIR[ci_t][cj_t]:
+                                for alo_, ahi_ in PLAYER_AIR[ci_t][cj_t]:
                                     if ahi_ - alo_ <= HEAD:
                                         continue
                                     lo_f = max(float(alo_), float(tz0) - HEAD + 1.0)
@@ -8642,6 +9673,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             for cell in r0:
                 if cell not in r_no_secret:
                     sp_poi_cells.add(cell)
+                    sp_secret_alcove_cells.add(cell)
 
         # On hybrid SP+DM maps (info_player_deathmatch spawns present), vanilla Quake 1 / QW under
         # deathmatch > 0 ignores skill bits (256/512/1024) and filters only SPAWNFLAG_NOT_DEATHMATCH
@@ -8951,7 +9983,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         for rz in reach_by_col.get((ci, cj), ()):
                             if tz0 < rz + HEAD and tz1 > rz:
                                 return True
-                        air_spans = [(a, b) for a, b in AIR[ci][cj] if b - a > HEAD and a < tz1 and b > tz0]
+                        air_spans = [(a, b) for a, b in PLAYER_AIR[ci][cj] if b - a > HEAD and a < tz1 and b > tz0]
                         if air_spans:
                             trig_cols.append((ci, cj, air_spans))
                 # Check fall/jump-in entry from reachable floor (covers lava/slime pits & elevated triggers).
@@ -8959,7 +9991,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                         for k in range(1, max_fall_k + 1):
                             pi, pj = ci + k * di, cj + k * dj
-                            if not (0 <= pi < NX and 0 <= pj < NY) or not AIR[pi][pj]:
+                            if not (0 <= pi < NX and 0 <= pj < NY) or not PLAYER_AIR[pi][pj]:
                                 break
                             rzs = reach_by_col.get((pi, pj))
                             if not rzs:
@@ -8967,7 +9999,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                             for uz in rzs:
                                 if not all(_clear_band(ci + m * di, cj + m * dj, uz, uz + HEAD) for m in range(1, k)):
                                     continue
-                                top_u = next((ub for ua, ub in AIR[pi][pj] if ua == uz), None)
+                                top_u = next((ub for ua, ub in PLAYER_AIR[pi][pj] if ua == uz), None)
                                 for a, b in air_spans:
                                     if a <= uz + 40 and b > max(a, uz) + HEAD and tz0 < uz + 40 + HEAD and tz1 > a:
                                         if tz0 < uz + HEAD or (top_u is not None and top_u > tz0 and b > tz0):
@@ -8999,7 +10031,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for x in range(rect[0], rect[2], C):
             for y in range(rect[1], rect[3], C):
                 i, j = int((x - XMIN) // C), int((y - YMIN) // C)
-                if not (0 <= i < NX and 0 <= j < NY) or not any(a == z and b - a > head_h for a, b in AIR[i][j]):
+                if not (0 <= i < NX and 0 <= j < NY) or not any(a == z and b - a > head_h for a, b in PLAYER_AIR[i][j]):
                     bad.append((x, y))
         return bad
 
@@ -9060,10 +10092,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     in_gap_band = (gap_t0 - 1e-6 <= t_c <= gap_t1 + 1e-6)
                     if in_gap_band:
                         gap_tot += 1
-                    if any(abs(a - ze) <= step_h and b - a > head_h for a, b in AIR[i][j]):
+                    if any(abs(a - ze) <= step_h and b - a > head_h for a, b in PLAYER_AIR[i][j]):
                         continue
                     pt = (XMIN + i * C, YMIN + j * C)
-                    if any(a < ze - step_h and b > ze + head_h for a, b in AIR[i][j]):
+                    if any(a < ze - step_h and b > ze + head_h for a, b in PLAYER_AIR[i][j]):
                         if not gap_ok and in_gap_band:
                             gap_c.append(pt)
                     else:
@@ -9085,10 +10117,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     in_gap_band = (gx0 - 1e-6 <= cx_ <= gx1 + 1e-6 and gy0 - 1e-6 <= cy_ <= gy1 + 1e-6)
                     if in_gap_band:
                         gap_tot += 1
-                    if any(abs(a - ze) <= step_h and b - a > head_h for a, b in AIR[i][j]):
+                    if any(abs(a - ze) <= step_h and b - a > head_h for a, b in PLAYER_AIR[i][j]):
                         continue
                     pt = (XMIN + i * C, YMIN + j * C)
-                    if any(a < ze - step_h and b > ze + head_h for a, b in AIR[i][j]):
+                    if any(a < ze - step_h and b > ze + head_h for a, b in PLAYER_AIR[i][j]):
                         if not gap_ok and in_gap_band:
                             gap_c.append(pt)
                     else:
@@ -9136,7 +10168,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     def wall_at(i, j, z):
         if not (0 <= i < NX and 0 <= j < NY):
             return True
-        return not any(a <= z + step_h and b > z + head_h for a, b in AIR[i][j])
+        return not any(a <= z + step_h and b > z + head_h for a, b in PLAYER_AIR[i][j])
 
     slots = set()
     for (i, j, z) in nodes:
@@ -9298,7 +10330,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         # not the lower stepped grid cell a.
         def _z1_floor(x, y):
             i, j = int((x - XMIN) // C), int((y - YMIN) // C)
-            return 0 <= i < NX and 0 <= j < NY and any(a == z1 for a, _b in AIR[i][j])
+            return 0 <= i < NX and 0 <= j < NY and any(a == z1 for a, _b in PLAYER_AIR[i][j])
         _ox = (-C if rev else C) if axis == 'x' else 0
         _oy = 0 if axis == 'x' else (-C if rev else C)
         outer_floor = any(
@@ -9316,7 +10348,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     j = int((y - YMIN) // C)
                     if not (0 <= j < NY):
                         continue
-                    for a, b in AIR[i][j]:
+                    for a, b in PLAYER_AIR[i][j]:
                         if head_lo <= a <= z1 and b > z1 + head_h and (i, j, a) in nodes:
                             head_nodes.append((i, j, a))
         expects_standin = ramp_len > C and int(z0 + (z1 - z0) * (ramp_len - C) / ramp_len) > z0
@@ -9375,7 +10407,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     out('16-unit slots: ' + (f'{len(slots)} PROBLEM cells, e.g. {sorted(slots)[:6]}' if slots else 'none'))
 
     # ---------------------------------------------------------------- deceptive sub-hull vertical openings
-    vertical_openings = check_vertical_openings(d, AIR, reach, water_nodes, game=gname)
+    vertical_openings = check_vertical_openings(d, PLAYER_AIR, reach, water_nodes, game=gname)
     if not is_q2:
         if vertical_openings:
             out(f'DECEPTIVE VERTICAL OPENINGS: {len(vertical_openings)} wide sub-hull opening(s) '
@@ -9482,7 +10514,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         out('team symmetry: clean (no cross-team theme leaks)')
 
     # ---------------------------------------------------------------- monsters (hull-1 / hull-2 clearance)
-    monster_problems = check_monsters(d, AIR, liq_cols)
+    monster_problems = check_monsters(d, PLAYER_AIR, liq_cols)
     if d.get('monsters'):
         if monster_problems:
             out(f'MONSTER PROBLEMS ({len(monster_problems)}):')
@@ -9491,7 +10523,26 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         else:
             out(f"monsters: all {len(d['monsters'])} clear")
 
-    mechanics_bad = check_mechanics(d, game=gname, sp_elevated_tele_ok=(sp_elevated_tele_ok if mode == 'sp' else None))
+    if mode == 'sp':
+        def _in_secret_alcove(ix, iy, iz, _sbit):
+            if not sp_secret_alcove_cells:
+                return False
+            ci, cj = int((ix - XMIN) // C), int((iy - YMIN) // C)
+            return any((ci + di, cj + dj, iz) in sp_secret_alcove_cells for di in (-1, 0) for dj in (-1, 0))
+
+        sp_budget = compute_sp_budget_from_json(
+            d, secret_item_fn=_in_secret_alcove, target_profile=sp_budget_profile,
+        )
+        for bline in format_sp_budget(sp_budget):
+            out(bline)
+        for bnote in sp_budget['notes']:
+            out('  note: ' + bnote)
+
+    mechanics_bad = check_mechanics(
+        d, game=gname,
+        sp_elevated_tele_ok=(sp_elevated_tele_ok if mode == 'sp' else None),
+        air=AIR, player_air=PLAYER_AIR,
+    )
     out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
     for finding in mechanics_bad:
         out('  - ' + finding)
@@ -9522,6 +10573,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for msg in stair_warns:
             out('  - ' + msg)
 
+    blockout_warns = check_blockout_textures(d)
+    if blockout_warns:
+        out(f'LEFTOVER BLOCKOUT TEXTURES ({len(blockout_warns)} warning(s) — mixed custom + blockout textures):')
+        for msg in blockout_warns:
+            out('  - ' + msg)
+
     return dict(
         game=gname,
         mode=mode,
@@ -9530,6 +10587,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         race_problems=race_problems,
         sp_problems=sp_problems,
         sp_notes=sp_notes,
+        sp_budget=sp_budget,
         sp_gravity=sp_gravity,
         sp_spawn_drops=sp_spawn_drops,
         monster_problems=monster_problems,
@@ -9554,6 +10612,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         team_symmetry=team_sym_bad,
         zone_floor_warnings=zf_warns,
         stair_warnings=stair_warns,
+        blockout_warnings=blockout_warns,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,
             cols=cols, AIR=AIR, solid_at=solid_at, nodes=nodes, water_nodes=water_nodes,
@@ -9571,6 +10630,7 @@ def main(argv=None):
     race_max_gap = DEFAULT_RACE_MAX_GAP
     gravity = None
     allow_lock_bypass = False
+    sp_budget_profile = 'standalone'
     if '--min-prism-sep' in args:
         idx = args.index('--min-prism-sep')
         min_prism_sep = float(args[idx + 1])
@@ -9594,15 +10654,20 @@ def main(argv=None):
     while '--allow-lock-bypass' in args:
         args.remove('--allow-lock-bypass')
         allow_lock_bypass = True
+    if '--sp-budget-profile' in args:
+        idx = args.index('--sp-budget-profile')
+        sp_budget_profile = args[idx + 1]
+        del args[idx:idx + 2]
     if not args:
-        print('usage: check.py <map.json> [--min-prism-sep 64] [--game q1|q2] [--mode arena|race|sp] [--race-max-gap 256] [--gravity 800] [--allow-lock-bypass]', file=sys.stderr)
+        print('usage: check.py <map.json> [--min-prism-sep 64] [--game q1|q2] [--mode arena|race|sp] [--race-max-gap 256] [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]', file=sys.stderr)
         sys.exit(1)
     with open(args[0]) as fh:
         d = json.load(fh)
     map_name = os.path.splitext(os.path.basename(args[0]))[0]
     try:
         return check_map(d, min_prism_sep=min_prism_sep, game=game, mode=mode, race_max_gap=race_max_gap,
-                         gravity=gravity, map_name=map_name, allow_lock_bypass=allow_lock_bypass)
+                         gravity=gravity, map_name=map_name, allow_lock_bypass=allow_lock_bypass,
+                         sp_budget_profile=sp_budget_profile)
     except NotImplementedError as exc:
         print(f'error: {exc}', file=sys.stderr)
         sys.exit(2)

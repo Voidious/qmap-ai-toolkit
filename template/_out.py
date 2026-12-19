@@ -223,6 +223,8 @@ def wiring_warnings():
         record(f"{mover['classname']} #{idx}", mover['classname'], mover.get('keys', {}))
     for idx, trig in enumerate(TRIGGERS if 'TRIGGERS' in globals() else ()):
         record(f"{trig['classname']} #{idx}", trig['classname'], trig.get('keys', {}))
+    for idx, amb in enumerate(AMBIENTS if 'AMBIENTS' in globals() else ()):
+        record(f"{amb['classname']} #{idx}", amb['classname'], amb.get('keys', {}))
     for idx, mon in enumerate(MONSTERS if 'MONSTERS' in globals() else ()):
         mkeys = mon.get('keys', {})
         record(f"{mon['classname']} #{idx}", mon['classname'], mkeys)
@@ -237,11 +239,20 @@ def wiring_warnings():
         cls = item_list[i_idx][0] if 0 <= i_idx < len(item_list) else 'item'
         record(f"{cls} #{i_idx}", cls, meta)
     tele_meta = TELE_META if 'TELE_META' in globals() else {}
+    tele_dests = TELE_DESTS if 'TELE_DESTS' in globals() else {}
+    dest_cls = 'misc_teleporter_dest' if _is_q2_mode() else 'info_teleport_destination'
+    trig_cls = 'misc_teleporter' if _is_q2_mode() else 'trigger_teleport'
+    for dname in tele_dests:
+        record(f'{dest_cls} {dname!r}', dest_cls, {'targetname': dname})
     for n in range(len(teleports if 'teleports' in globals() else ())):
-        defined.add(f'tele{n}')
-        defined_usable.add(f'tele{n}')
-        referenced.add(f'tele{n}')
         meta = tele_meta.get(n) or tele_meta.get(str(n)) or {}
+        shared_dest = meta.get('dest')
+        if shared_dest:
+            record(f'{trig_cls} #{n}', trig_cls, {'target': shared_dest})
+        else:
+            defined.add(f'tele{n}')
+            defined_usable.add(f'tele{n}')
+            referenced.add(f'tele{n}')
         if meta.get('targetname'):
             record(f'trigger_teleport #{n}', 'trigger_teleport', meta)
     for ridx, rt in enumerate(RACE_ROUTES if 'RACE_ROUTES' in globals() else ()):
@@ -357,6 +368,8 @@ _Q2_BASEAXIS = (
 _Q2_TEX_SEARCH_PATHS = ()
 _Q2_OVERRIDE_CACHE = {}
 _Q2_FALLBACK_MIST_DETAIL = (1 << 6) | (1 << 27)
+_Q2_CLIP_CONTENTS = (1 << 16) | (1 << 27)  # CONTENTS_PLAYERCLIP | CONTENTS_DETAIL
+_Q2_CLIP_SURF = 1 << 7                     # SURF_NODRAW
 _Q2_FALLBACK_CONTENTS_BITS = {
     'SOLID': 1 << 0, 'WINDOW': 1 << 1, 'AUX': 1 << 2, 'LAVA': 1 << 3,
     'SLIME': 1 << 4, 'WATER': 1 << 5, 'MIST': 1 << 6, 'AREAPORTAL': 1 << 15,
@@ -557,6 +570,69 @@ def sface(n, p, tex, xo, yo, mist=False):
         return (' '.join('( %.3f %.3f %.3f )' % q for q in P) +
                 f' {t} [ {U[0]} {U[1]} {U[2]} {xo:g} ] [ {V[0]} {V[1]} {V[2]} {yo:g} ] 0 1 1{suf}')
     return ' '.join('( %.3f %.3f %.3f )' % q for q in P) + f' {tex} {xo:g} {yo:g} 0 1 1'
+
+
+def _q2_clip_override_suffix(tex_map_name):
+    """Return `''` when an on-disk `.wal_json` already gives `tex_map_name` pure `PLAYERCLIP` +
+    `NODRAW` (letting `qbsp` inherit the sidecar), and otherwise return explicit
+    ` ' <PLAYERCLIP|DETAIL> <NODRAW> 0'` so clip brushes stay invisible and player-only even
+    when a custom Q2 `TEXSET` omits `bk_clip.wal_json`."""
+    key = ('clip', tex_map_name)
+    if key in _Q2_OVERRIDE_CACHE:
+        return _Q2_OVERRIDE_CACHE[key]
+    q2tex = _load_q2tex()
+    meta = None
+    if q2tex is not None:
+        meta = q2tex.load_wal_json(tex_map_name, search_paths=_Q2_TEX_SEARCH_PATHS)
+    else:
+        rel = tex_map_name.replace('\\', '/').lstrip('/')
+        for root in _Q2_TEX_SEARCH_PATHS:
+            if not root:
+                continue
+            cand = os.path.join(root, 'textures', f'{rel}.wal_json')
+            if os.path.isfile(cand):
+                try:
+                    with open(cand, encoding='utf-8') as fh:
+                        loaded = json.load(fh)
+                    if isinstance(loaded, dict):
+                        meta = loaded
+                        break
+                except (OSError, ValueError):
+                    pass
+    suf = f' {_Q2_CLIP_CONTENTS} {_Q2_CLIP_SURF} 0'
+    if isinstance(meta, dict):
+        c_norm = _q2_normalize_fallback_contents(meta.get('contents'))
+        c_set = {c_norm} if isinstance(c_norm, str) else set(c_norm)
+        f_raw = meta.get('flags', ())
+        if isinstance(f_raw, int) and not isinstance(f_raw, bool):
+            f_mask = f_raw
+        else:
+            f_list = [f_raw] if isinstance(f_raw, str) else list(f_raw or ())
+            f_mask = 0
+            for fn in f_list:
+                if isinstance(fn, int) and not isinstance(fn, bool):
+                    f_mask |= fn
+                else:
+                    f_mask |= _Q2_FALLBACK_SURF_BITS.get(str(fn).strip().upper(), 0)
+        val = int(meta.get('value', 0) or 0)
+        if c_set <= {'PLAYERCLIP', 'DETAIL'} and 'PLAYERCLIP' in c_set and f_mask == _Q2_CLIP_SURF and val == 0:
+            suf = ''
+    _Q2_OVERRIDE_CACHE[key] = suf
+    return suf
+
+
+def _clip_face(n, p):
+    """Invisible player-only clip face: Q1 `clip` texture, or Q2 `bk_clip` (inheriting on-disk
+    `PLAYERCLIP` + `NODRAW` `.wal_json` when present, else emitting explicit
+    `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL` and `SURF_NODRAW`)."""
+    P = _plane_pts(n, p)
+    if _is_q2_mode():
+        t = map_tex('bk_clip')
+        U, V = _q2_axes(n)
+        suf = _q2_clip_override_suffix(t)
+        return (' '.join('( %.3f %.3f %.3f )' % q for q in P) +
+                f' {t} [ {U[0]} {U[1]} {U[2]} 0 ] [ {V[0]} {V[1]} {V[2]} 0 ] 0 1 1{suf}')
+    return ' '.join('( %.3f %.3f %.3f )' % q for q in P) + ' clip 0 0 0 1 1'
 
 
 def vface(n, p, tex, U, uoff, V, voff, su=1, sv=1, mist=False):
@@ -1398,6 +1474,56 @@ def detail_pieces():
                 fs.append(vface((-fx, -fy, 0), (ax0, ay0, z0), side, (-lx, -ly, 0), 0, (0, 0, -1), side_anc, 1, 1))
         EXTRA['skin'].append('{\n' + '\n'.join(fs) + '\n}')
 
+    for cl in (CLIPS if 'CLIPS' in globals() else []):
+        ckind = cl.get('kind')
+        if ckind == 'box':
+            x0, y0, x1, y1 = cl['rect']
+            z0, z1 = cl['z0'], cl['z1']
+            fs = [
+                _clip_face((-1, 0, 0), (x0, y0, z0)),
+                _clip_face((1, 0, 0), (x1, y0, z0)),
+                _clip_face((0, -1, 0), (x0, y0, z0)),
+                _clip_face((0, 1, 0), (x0, y1, z0)),
+                _clip_face((0, 0, -1), (x0, y0, z0)),
+                _clip_face((0, 0, 1), (x0, y0, z1)),
+            ]
+            EXTRA['world'].append('{\n' + '\n'.join(fs) + '\n}')
+        elif ckind == 'prism':
+            pts = cl['points']
+            z0, z1 = cl['z0'], cl['z1']
+            fs = [
+                _clip_face((0, 0, -1), (pts[0][0], pts[0][1], z0)),
+                _clip_face((0, 0, 1), (pts[0][0], pts[0][1], z1)),
+            ]
+            n_pts = len(pts)
+            for k in range(n_pts):
+                ax, ay = pts[k]
+                bx, by = pts[(k + 1) % n_pts]
+                fs.append(_clip_face((by - ay, -(bx - ax), 0), (ax, ay, z0)))
+            EXTRA['world'].append('{\n' + '\n'.join(fs) + '\n}')
+        elif ckind == 'ramp':
+            x0, y0, x1, y1 = cl['rect']
+            axis, sg = cl['axis'], cl['sign']
+            z0, z1 = cl['z0'], cl['z1']
+            z_base = cl.get('z_base', z0)
+            rise = z1 - z0
+            run = (x1 - x0) if axis == 'x' else (y1 - y0)
+            h = (1, 0, 0) if axis == 'x' else (0, 1, 0)
+            lo_p = ((x0 if sg > 0 else x1), y0, z0) if axis == 'x' else (x0, (y0 if sg > 0 else y1), z0)
+            hi_p = ((x1 if sg > 0 else x0), y0, z_base) if axis == 'x' else (x0, (y1 if sg > 0 else y0), z_base)
+            lat = [((0, -1, 0), (x0, y0, z_base)), ((0, 1, 0), (x0, y1, z_base))] if axis == 'x' else \
+                  [((-1, 0, 0), (x0, y0, z_base)), ((1, 0, 0), (x1, y0, z_base))]
+            fs = [
+                _clip_face((-sg * rise * h[0], -sg * rise * h[1], run), lo_p),
+                _clip_face((sg * h[0], sg * h[1], 0), hi_p),
+                _clip_face((0, 0, -1), (x0, y0, z_base)),
+                _clip_face(*lat[0]),
+                _clip_face(*lat[1]),
+            ]
+            if z0 > z_base + 1e-6:
+                fs.append(_clip_face((-sg * h[0], -sg * h[1], 0), lo_p))
+            EXTRA['world'].append('{\n' + '\n'.join(fs) + '\n}')
+
 
 def _merge(cs, facemap):
     """Greedy rectangles over cells; edge faces of a rectangle must agree per direction."""
@@ -2006,6 +2132,32 @@ def write_map(path):
             parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d) for d in decals)))
     fixture_frames = []
     for fixture in TELE_FIXTURES:
+        if fixture.get('shape') == 'pit':
+            x0, y0, x1, y1 = fixture['rect']
+            pit_floor = fixture['pit_floor']
+            rim_z = fixture['z']
+            pad = profile_brush(
+                [(x0, pit_floor), (x1, pit_floor), (x1, pit_floor + 4), (x0, pit_floor + 4)],
+                'x', y0, y1, fixture['warp'], local=False, mist=True,
+            )
+            if q2:
+                q2_mist_brushes.append(pad)
+            else:
+                parts.append(ent({'classname': 'func_illusionary'}, pad))
+            if fixture.get('frame'):
+                tbounds = ((x0 - 16, y0 - 16, rim_z), (x1 + 16, y1 + 16, rim_z + 8))
+                collar_rects = (
+                    (x0 - 16, y0 - 16, x0, y1 + 16),
+                    (x1, y0 - 16, x1 + 16, y1 + 16),
+                    (x0, y0 - 16, x1, y0),
+                    (x0, y1, x1, y1 + 16),
+                )
+                for cx0, cy0, cx1, cy1 in collar_rects:
+                    fixture_frames.append(profile_brush(
+                        [(cx0, rim_z), (cx1, rim_z), (cx1, rim_z + 8), (cx0, rim_z + 8)],
+                        'x', cy0, cy1, fixture['frame'], texture_bounds=tbounds, mist=True,
+                    ))
+            continue
         normal_axis = 0 if fixture['side'].endswith('x') else 1
         axis = 'y' if normal_axis == 0 else 'x'
         along = fixture['center'][1 - normal_axis]
@@ -2149,10 +2301,14 @@ def write_map(path):
         parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
                          box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
     tele_meta = TELE_META if 'TELE_META' in globals() else {}
+    tele_dests = TELE_DESTS if 'TELE_DESTS' in globals() else {}
     for n, (r, z, dx, dy, dz, ang) in enumerate(teleports):
+        meta = tele_meta.get(n) or tele_meta.get(str(n)) or {}
+        shared_dest = meta.get('dest')
+        target_name = shared_dest or f'tele{n}'
         if q2:
             fixture = next((fix for fix in TELE_FIXTURES if fix['index'] == n), None)
-            if fixture is not None and not fixture['recess']:
+            if fixture is not None and fixture.get('shape', 'wall') == 'wall' and not fixture.get('recess'):
                 # Flush gate against wall: place 64x64 misc_teleporter pad in front of wall so it never pokes through
                 normal_axis = 0 if fixture['side'].endswith('x') else 1
                 sign = -1 if fixture['side'].startswith('-') else 1
@@ -2162,14 +2318,14 @@ def write_map(path):
                 tx, ty = (pad_n, along) if normal_axis == 0 else (along, pad_n)
             else:
                 tx, ty = (r[0] + r[2]) / 2, (r[1] + r[3]) / 2
-            parts.append(ent({'classname': 'misc_teleporter', 'target': f'tele{n}',
+            parts.append(ent({'classname': 'misc_teleporter', 'target': target_name,
                               'origin': f'{tx:g} {ty:g} {z + 24:g}'}))
-            parts.append(ent({'classname': 'misc_teleporter_dest', 'targetname': f'tele{n}',
-                              'origin': f'{dx:g} {dy:g} {dz + 24:g}', 'angle': ang}))
+            if not shared_dest:
+                parts.append(ent({'classname': 'misc_teleporter_dest', 'targetname': target_name,
+                                  'origin': f'{dx:g} {dy:g} {dz + 24:g}', 'angle': ang}))
         else:
-            meta = tele_meta.get(n) or tele_meta.get(str(n)) or {}
             height = meta.get('height') or next((fixture['height'] for fixture in TELE_FIXTURES if fixture['index'] == n), 72)
-            tkv = {'classname': 'trigger_teleport', 'target': f'tele{n}'}
+            tkv = {'classname': 'trigger_teleport', 'target': target_name}
             if meta.get('targetname'):
                 tkv['targetname'] = meta['targetname']
             if meta.get('spawnflags'):
@@ -2177,8 +2333,16 @@ def write_map(path):
             if meta.get('race_flags'):
                 tkv['race_flags'] = int(meta['race_flags'])
             parts.append(ent(tkv, box(r[0], r[1], z, r[2], r[3], z + height, EDGE_TEX)))
-            parts.append(ent({'classname': 'info_teleport_destination', 'targetname': f'tele{n}',
-                              'origin': f'{dx} {dy} {dz + 32}', 'angle': ang}))
+            if not shared_dest:
+                parts.append(ent({'classname': 'info_teleport_destination', 'targetname': target_name,
+                                  'origin': f'{dx} {dy} {dz + 32}', 'angle': ang}))
+    for dname, dspec in tele_dests.items():
+        if q2:
+            parts.append(ent({'classname': 'misc_teleporter_dest', 'targetname': dname,
+                              'origin': f"{dspec['dx']:g} {dspec['dy']:g} {dspec['dz'] + 24:g}", 'angle': dspec['ang']}))
+        else:
+            parts.append(ent({'classname': 'info_teleport_destination', 'targetname': dname,
+                              'origin': f"{dspec['dx']} {dspec['dy']} {dspec['dz'] + 32}", 'angle': dspec['ang']}))
     for trig in (TRIGGERS if 'TRIGGERS' in globals() else ()):
         tkv = dict(classname=trig['classname'], **trig['keys'])
         if 'rect' in trig:
@@ -2235,6 +2399,11 @@ def write_map(path):
             col = ' '.join(f'{c:g}' for c in col)
         parts.append(ent({'classname': 'light', 'origin': f'{x} {y} {z}', 'light': v,
                           '_color': col, 'wait': wait}))
+    for amb in (AMBIENTS if 'AMBIENTS' in globals() else ()):
+        ox, oy, oz = amb['origin']
+        akv = {'classname': amb['classname'], 'origin': f'{ox} {oy} {oz}'}
+        akv.update(amb.get('keys', {}))
+        parts.append(ent(akv))
     # wall ribs (non-solid vertical pilasters for 'ribbed'/'fortress' grammars) & wall lamps
     rib_brushes, rib_boxes = wall_ribs()
     if rib_brushes:
@@ -2405,6 +2574,101 @@ def _dump_room_themes():
     return out
 
 
+def _dump_surface_textures():
+    """Collect resolved texture names by surface category for check.py mixed-blockout checks."""
+    cats = {}
+
+    def add(cat, tex):
+        if tex:
+            cats.setdefault(cat, set()).add(str(tex))
+
+    active_themes = {t for row in theme for t in row if t}
+    theme_max_h = {}
+    for (ri, rj), entries in (rooms.items() if 'rooms' in globals() else ()):
+        air_spans = _air([(a, b, m) for a, b, m in cols[ri][rj] if m != 'ceil_slope'])
+        for f, c in air_spans:
+            th = room_theme(ri, rj, f, theme)
+            if th and (th == theme[ri][rj] or any(e[2] == th for e in entries)):
+                active_themes.add(th)
+                h = c - f
+                if h > theme_max_h.get(th, 0):
+                    theme_max_h[th] = h
+    if not active_themes:
+        active_themes = {'room'}
+    sorted_themes = sorted(active_themes)
+    explicit_strip = globals().get('EXPLICIT_STRIP') or ()
+    trim_z = globals().get('TRIM_Z') or {}
+    split_z = globals().get('SPLIT_Z') or {}
+    glass_z = globals().get('GLASS_Z') or {}
+    for th in sorted_themes:
+        g = wall_grammar(th)
+        roles = ['wall']
+        if g.get('base_h', 0) > 0:
+            roles.append('base')
+        if g.get('strip') or th in explicit_strip:
+            roles.append('strp')
+        if g.get('cornice') or g.get('sill') or g.get('architrave') or g.get('ribs'):
+            roles.append('trim')
+        if th in trim_z or (g.get('band_offset') is not None and (
+            th not in theme_max_h or theme_max_h[th] >= g.get('band_min_h', 192)
+        )):
+            roles.append('band')
+        if th in split_z:
+            roles.append('wall_lo')
+        if th in glass_z:
+            roles.append('glass')
+        for role in roles:
+            try:
+                for t in textures('wall', th, role):
+                    add('world', t)
+            except KeyError:
+                pass
+        if USE_TORCHES and g.get('torches'):
+            add('wall_lamps', fixture_tex(th))
+
+    active_mats = {
+        m for i in range(NX) for j in range(NY) for _a, _b, m in cols[i][j]
+        if m not in (None, 'diag', 'ramp', 'clip')
+    }
+    sample_th = sorted_themes[0]
+    for m in sorted(active_mats):
+        try:
+            for t in textures(m, sample_th, None):
+                add('world', t)
+        except KeyError:
+            pass
+
+    for entry in list(globals().get('FLOOR_DECALS') or ()) + list(globals().get('CEIL_DECALS') or ()):
+        if len(entry) >= 6:
+            add('inlays', map_tex(entry[5]))
+
+    if 'EDGE_TEX' in globals() and EDGE_TEX:
+        edge_used = bool(decals) or bool(globals().get('STRIP_RAMPS'))
+        if not edge_used and 'TRUSSES' in globals():
+            edge_used = any(tr[7] is None for tr in TRUSSES)
+        if not edge_used:
+            for mv in MOVERS:
+                if mv.get('side_tex') is None:
+                    cls = mv.get('classname', '')
+                    fit = bool(mv.get('fit', False))
+                    raw_c = mv.get('center')
+                    default_w = (cls == 'func_door_secret' and not fit and not bool(raw_c))
+                    world_u = bool(mv.get('world_u', default_w))
+                    if cls in ('func_button', 'func_plat') or (
+                        cls in ('func_door', 'func_episodegate', 'func_bossgate') and not world_u
+                    ):
+                        edge_used = True
+                        break
+        if edge_used:
+            add('edge_tex', map_tex(EDGE_TEX))
+
+    for t in (globals().get('RAMP_TEX') or {}).values():
+        add('ramps', map_tex(t))
+    for t in (globals().get('DIAG_RAMP_TEX') or {}).values():
+        add('diag_ramps', map_tex(t))
+    return {k: sorted(v) for k, v in sorted(cats.items()) if v}
+
+
 def dump_data(path=None):
     pgroups = [PRISM_META[k].get('group') if 'PRISM_META' in globals() and k < len(PRISM_META) else None
                for k in range(len(PRISMS))]
@@ -2421,6 +2685,7 @@ def dump_data(path=None):
                'sym': SYM if 'SYM' in globals() else 'none',
                'team_pair': dict(TEAM_PAIR) if 'TEAM_PAIR' in globals() else {},
                'room_themes': _dump_room_themes(),
+               'surface_textures': _dump_surface_textures(),
                'worldtype': _validated_worldtype(),
                'cols': [[[[a, b, m] for a, b, m in cols[i][j]] for j in range(NY)] for i in range(NX)],
                'theme': theme, 'feet': stair_feet, 'stairs': STAIRS if 'STAIRS' in globals() else [],
@@ -2431,8 +2696,10 @@ def dump_data(path=None):
                'perches': perches, 'items': items, 'item_meta': item_meta,
                'monsters': MONSTERS if 'MONSTERS' in globals() else [],
                'triggers': TRIGGERS if 'TRIGGERS' in globals() else [],
+               'ambients': AMBIENTS if 'AMBIENTS' in globals() else [],
                'lights': lights, 'labels': labels,
                'teleports': teleports, 'tele_meta': tele_meta,
+               'tele_dests': dict(TELE_DESTS) if 'TELE_DESTS' in globals() else {},
                'race_routes': RACE_ROUTES if 'RACE_ROUTES' in globals() else [],
                'liquids': q2_liquids if q2 else liquids,
                'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
@@ -2443,6 +2710,7 @@ def dump_data(path=None):
                'trusses': TRUSSES if 'TRUSSES' in globals() else [],
                'buttresses': BUTTRESSES if 'BUTTRESSES' in globals() else [],
                'diag_ramps': DIAG_RAMPS if 'DIAG_RAMPS' in globals() else [],
+               'clips': CLIPS if 'CLIPS' in globals() else [],
                'wall_grammar': WALL_GRAMMAR,
                'zone_grammar': ZONE_GRAMMAR,
                'zone_floor_warnings': zone_floor_warnings(),
@@ -2498,5 +2766,7 @@ if __name__ == '__main__':
         sp_parts.append(f'{len(MONSTERS)} monsters')
     if 'TRIGGERS' in globals() and TRIGGERS:
         sp_parts.append(f'{len(TRIGGERS)} triggers')
+    if 'AMBIENTS' in globals() and AMBIENTS:
+        sp_parts.append(f'{len(AMBIENTS)} ambients')
     sp_note = (', ' + ', '.join(sp_parts)) if sp_parts else ''
     print(f'{n} brushes, {len(lights)} lights, {len(spawns)} spawns, {len(items)} items{sp_note}{rt_note}')

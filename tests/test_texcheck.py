@@ -42,13 +42,14 @@ def horizontal(ident, texture, rect, height, normal=-1):
 
 def floor_bsp(path, *, lighting=bytes(9), ceiling=None, fullbright=False, model_class=None,
               light_offset=0, styles=(0, 255, 255, 255), texture_flags=0,
-              scales=(1.0, 1.0), shifts=(0.0, 0.0)):
+              scales=(1.0, 1.0), shifts=(0.0, 0.0), clip_height=0.0,
+              step_x=None, step_height=16.0):
     write_bsp(path, lighting=lighting, indices=[224 if fullbright else 16] * 256,
               light_offset=light_offset, styles=styles)
     data = Path(path).read_bytes()
     lumps = [data[offset:offset + length] for offset, length in
              (struct.unpack_from('<ii', data, 4 + index * 8) for index in range(15))]
-    lumps[1] = struct.pack('<4fi', 0, 0, 1, 0, 2) + struct.pack('<4fi', 0, 0, 1, 24, 2)
+    lumps[1] = struct.pack('<4fi', 0, 0, 1, 0, 2) + struct.pack('<4fi', 0, 0, 1, 24 + clip_height, 2)
     vertices = [struct.unpack_from('<3f', lumps[3], offset) for offset in range(0, len(lumps[3]), 12)]
     lumps[3] = b''.join(struct.pack('<3f', point[1], point[2], point[0]) for point in vertices)
     lumps[6] = struct.pack('<8fii', scales[0], 0, 0, shifts[0], 0, -scales[1], 0, shifts[1], 0, texture_flags)
@@ -56,6 +57,25 @@ def floor_bsp(path, *, lighting=bytes(9), ceiling=None, fullbright=False, model_
     if ceiling is not None:
         lumps[1] += struct.pack('<4fi', 0, 0, 1, ceiling - 32, 2)
         lumps[9] = struct.pack('<i2h', 1, 1, -2) + struct.pack('<i2h', 2, -2, -1)
+    elif step_x is not None:
+        # Visible hull-0 step for x >= step_x, z < step_height, plus its Minkowski-expanded
+        # hull-1 solid (x >= step_x - 16, z < step_height + 24).
+        lumps[1] += (
+            struct.pack('<4fi', 1, 0, 0, step_x, 0)
+            + struct.pack('<4fi', 0, 0, 1, step_height, 2)
+            + struct.pack('<4fi', 1, 0, 0, step_x - 16, 0)
+            + struct.pack('<4fi', 0, 0, 1, step_height + 24, 2)
+        )
+        lumps[5] = (
+            struct.pack('<i2h6h2H', 0, 1, -1, -32, -32, -32, 32, 32, 32, 0, 1)
+            + struct.pack('<i2h6h2H', 2, 2, -2, -32, -32, -32, 32, 32, 32, 0, 0)
+            + struct.pack('<i2h6h2H', 3, -2, -1, -32, -32, -32, 32, 32, 32, 0, 0)
+        )
+        lumps[9] = (
+            struct.pack('<i2h', 1, 1, -2)
+            + struct.pack('<i2h', 4, 2, -1)
+            + struct.pack('<i2h', 5, -1, -2)
+        )
     model = list(struct.unpack('<9f7i', lumps[14]))
     model[10] = 0
     lumps[14] = struct.pack('<9f7i', *model)
@@ -398,6 +418,26 @@ class TestDarkFloors(unittest.TestCase):
     def test_low_ceiling_fullbright_and_unlit_maps_do_not_report_dark_floor(self):
         floor_bsp(self.path, ceiling=40)
         self.assertEqual(texcheck.audit(self.path)['coverage']['standable_floor_cells'], 0)
+        # Hull-1-only clip ramp (<= 20u above visible tread) stays covered; full-height clip barrier is skipped
+        floor_bsp(self.path, clip_height=12.0)
+        rep_ramp = texcheck.audit(self.path)
+        self.assertEqual(rep_ramp['coverage']['standable_floor_cells'], 4)
+        self.assertEqual(rep_ramp['counts'], {'dark-floor': 1})
+        floor_bsp(self.path, clip_height=128.0)
+        rep_wall = texcheck.audit(self.path)
+        self.assertEqual(rep_wall['coverage']['standable_floor_cells'], 0)
+        self.assertEqual(rep_wall['counts'], {})
+        # A plain unclipped 16u visible step at x >= 16 must NOT activate the clip fallback for
+        # the 2 cells at x=+8 (foot of the riser); only the 2 clear cells at x=-8 are standable,
+        # both with and without a 12u clip ramp over the tread.
+        floor_bsp(self.path, step_x=16.0, step_height=16.0, clip_height=0.0)
+        rep_step = texcheck.audit(self.path)
+        self.assertEqual(rep_step['coverage']['standable_floor_cells'], 2)
+        self.assertEqual(sorted(rep_step['findings'][0]['cells']), [[-8.0, -8.0, 0.0], [-8.0, 8.0, 0.0]])
+        floor_bsp(self.path, step_x=16.0, step_height=16.0, clip_height=12.0)
+        rep_step_clip = texcheck.audit(self.path)
+        self.assertEqual(rep_step_clip['coverage']['standable_floor_cells'], 2)
+        self.assertEqual(sorted(rep_step_clip['findings'][0]['cells']), [[-8.0, -8.0, 0.0], [-8.0, 8.0, 0.0]])
         floor_bsp(self.path, fullbright=True)
         self.assertEqual(texcheck.audit(self.path)['counts'], {})
         floor_bsp(self.path, lighting=b'')
@@ -605,6 +645,96 @@ class TestTemplateAnchors(unittest.TestCase):
             self.assertEqual(frac_bsp[0]['surface'], 'func_plat')
             self.assertAlmostEqual(frac_bsp[0]['u_tiles'], 1.5, places=3)
             self.assertAlmostEqual(frac_bsp[0]['v_tiles'], 1.0, places=3)
+
+    def test_leftover_blockout_textures_flagged_in_source_and_compiled_bsp(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            td = Path(temporary)
+            wad = td / 'vis.wad'
+            write_wad(wad, {
+                'md_wall': (128, 128), 'md_flr': (64, 64), 'md_door': (64, 128),
+                'md_lift': (64, 64), 'md_trim': (16, 64), '*water_md': (64, 64),
+                'bk_z0_wall': (128, 128), 'bk_z0_flr': (64, 64), 'bk_tread': (32, 32),
+                'bk_trim': (16, 64), '*water_bk': (64, 64),
+            })
+
+            # 1. Pure blockout .map (with trigger/clip tools) -> zero leftover-blockout findings
+            pure_bk = td / 'pure_bk.map'
+            pure_bk.write_text(
+                entity_block('worldspawn',
+                             brush_block(box_faces(0, 0, -16, 256, 256, 0, 'bk_z0_flr')),
+                             brush_block(box_faces(0, 0, 0, 16, 256, 128, 'bk_z0_wall')),
+                             brush_block(box_faces(32, 32, 0, 64, 64, 32, 'clip')),
+                             extra_epairs=f'"wad" "{wad.name}"\n')
+                + entity_block('func_plat', brush_block(box_faces(128, 64, 112, 192, 128, 128, 'bk_tread')))
+                + entity_block('trigger_once', brush_block(box_faces(64, 64, 0, 128, 128, 64, 'trigger'))),
+                encoding='utf-8',
+            )
+            rep_bk = texcheck.audit(pure_bk)
+            self.assertEqual([f for f in rep_bk['findings'] if f['code'] == 'leftover-blockout'], [])
+
+            # 2. Clean visual-pass .map (even with bk_trim on invisible trigger_once) -> zero findings
+            clean_vis = td / 'clean_vis.map'
+            clean_vis.write_text(
+                entity_block('worldspawn',
+                             brush_block(box_faces(0, 0, -16, 256, 256, 0, 'md_flr')),
+                             brush_block(box_faces(0, 0, 0, 16, 256, 128, 'md_wall')),
+                             brush_block(box_faces(16, 16, -64, 80, 80, -16, '*water_md')),
+                             extra_epairs=f'"wad" "{wad.name}"\n')
+                + entity_block('func_plat', brush_block(box_faces(128, 64, 112, 192, 128, 128, 'md_lift')))
+                + entity_block('trigger_once', brush_block(box_faces(64, 64, 0, 128, 128, 64, 'bk_trim'))),
+                encoding='utf-8',
+            )
+            rep_clean = texcheck.audit(clean_vis)
+            self.assertEqual([f for f in rep_clean['findings'] if f['code'] == 'leftover-blockout'], [])
+
+            # 3. Mixed visual-pass .map: custom world + leftover bk_tread on func_plat,
+            #    leftover *water_bk liquid, and recessed func_door rim with bk_trim buried against solid jamb
+            mixed = td / 'mixed_vis.map'
+            door_faces = box_faces(16, 64, 0, 32, 128, 128, 'md_door')
+            # Replace the -X face (index 0, flush against the x=0..16 jamb) with leftover bk_trim
+            door_faces[0] = door_faces[0].replace(' md_door ', ' bk_trim ')
+            mixed.write_text(
+                entity_block('worldspawn',
+                             brush_block(box_faces(0, 0, -16, 256, 256, 0, 'md_flr')),
+                             brush_block(box_faces(0, 0, 0, 16, 256, 128, 'md_wall')),
+                             brush_block(box_faces(64, 16, -64, 128, 80, -16, '*water_bk')),
+                             extra_epairs=f'"wad" "{wad.name}"\n')
+                + entity_block('func_plat', brush_block(box_faces(128, 64, 112, 192, 128, 128, 'bk_tread')))
+                + entity_block('func_door', brush_block(door_faces))
+                + entity_block('trigger_once', brush_block(box_faces(192, 192, 0, 240, 240, 64, 'bk_trim'))),
+                encoding='utf-8',
+            )
+            rep_mix = texcheck.audit(mixed)
+            bk_findings = [f for f in rep_mix['findings'] if f['code'] == 'leftover-blockout']
+            by_tex = {f['texture']: f for f in bk_findings}
+            self.assertEqual(set(by_tex), {'*water_bk', 'bk_tread', 'bk_trim'}, bk_findings)
+            self.assertEqual(by_tex['bk_tread']['entity_classes'], ['func_plat'])
+            self.assertEqual(by_tex['bk_trim']['entity_classes'], ['func_door'])
+            self.assertEqual(by_tex['*water_bk']['entity_classes'], ['worldspawn'])
+
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc_strict = texcheck.main([str(mixed), '--strict'])
+                rc_ignored = texcheck.main([str(mixed), '--strict', '--ignore', 'leftover-blockout'])
+            self.assertEqual(rc_strict, 1)
+            self.assertEqual(rc_ignored, 0)
+            self.assertIn('leftover-blockout:', out.getvalue())
+
+            # 4. Compiled BSP faces check (direct unit test of blockout_texture_checks on BSP faces)
+            f_world = horizontal('model *0 face 0', 'md_flr', (0, 0, 128, 128), 0, normal=1)
+            f_world.owner = 0
+            f_plat = horizontal('model *1 face 1', 'bk_tread', (0, 0, 64, 64), 128, normal=1)
+            f_plat.owner = 1
+            f_missing = horizontal('model *0 face 2', 'missing_miptex_0', (0, 0, 64, 64), 0, normal=1)
+            f_missing.owner = 0
+            owner_fn = lambda f: {0: 'worldspawn', 1: 'func_plat'}.get(f.owner, '')
+            bsp_res = texcheck.blockout_texture_checks([f_world, f_plat], owner_class=owner_fn)
+            self.assertEqual(len(bsp_res), 1, bsp_res)
+            self.assertEqual(bsp_res[0]['code'], 'leftover-blockout')
+            self.assertEqual(bsp_res[0]['texture'], 'bk_tread')
+            self.assertEqual(bsp_res[0]['entity_classes'], ['func_plat'])
+            # Missing miptex placeholder alone does not trigger false positive on pure blockout BSP
+            self.assertEqual(texcheck.blockout_texture_checks([f_plat, f_missing], owner_class=owner_fn), [])
 
 
 class TestMakewad(unittest.TestCase):

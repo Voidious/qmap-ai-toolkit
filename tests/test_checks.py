@@ -3693,6 +3693,252 @@ class TestCheckLiquids(unittest.TestCase):
                         )
 
 
+class TestLeftoverBlockoutTextures(unittest.TestCase):
+    @staticmethod
+    def _run_template(extra_src, *, q2=False):
+        ns = {'__name__': 'template_bk_test'}
+        if q2:
+            ns['GAME'] = 'q2'
+        for fname in ('_core.py', '_out.py'):
+            p = REPO_ROOT / 'template' / fname
+            exec(compile(p.read_text(encoding='utf-8'), str(p), 'exec'), ns)
+        if q2:
+            ns['GAME'] = 'q2'
+        exec(compile(extra_src, '<test_layout>', 'exec'), ns)
+        return ns['dump_data']()
+
+    def test_blockout_and_tool_texture_classification(self):
+        for bk in (
+            'bk_tread', 'BK_BASE', 'bk_trim', 'bk_wlamp', 'bk_z0_wall', '*bk_tele',
+            'sky_bk', '*water_bk', '*lava_bk', '*slime_bk',
+            'bktex/bk_tread', 'mytheme/bk_trim', 'mytheme/water_bk', 'bktex/sky_bk',
+        ):
+            self.assertTrue(check.is_blockout_texture(bk), bk)
+            self.assertFalse(check.is_tool_texture(bk), bk)
+
+        for tool in ('clip', 'TRIGGER', 'skip', 'hint', 'hintskip', 'origin', 'bk_clip', 'mytheme/bk_clip', ''):
+            self.assertTrue(check.is_tool_texture(tool), tool)
+            self.assertFalse(check.is_blockout_texture(tool), tool)
+
+        for custom in ('md_tread', 'md_mill_wall', '*water_md', 'sky_med', 'brick_bk', 'mytheme/floor_a'):
+            self.assertFalse(check.is_blockout_texture(custom), custom)
+            self.assertFalse(check.is_tool_texture(custom), custom)
+
+    def test_pure_blockout_clean_visual_and_mixed_maps(self):
+        import io
+        from contextlib import redirect_stdout
+
+        _run_template = self._run_template
+
+        # 1. Pure blockout map -> zero blockout warnings
+        d_bk = _run_template("""
+carve((-256, -256, 256, 256), 0, 256, 'main', sym=False)
+carve((-128, -128, 0, 0), -16, 256, 'main', sym=False)
+plat((-128, -128, 0, 0), 0, 128, sym=False)
+carve((128, -128, 224, 128), -64, 256, 'main', sym=False)
+liquid((128, -128, 224, 128), -64, -16, sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+""")
+        buf_bk = io.StringIO()
+        with redirect_stdout(buf_bk):
+            res_bk = check.check_map(d_bk, quiet=False)
+        self.assertEqual(res_bk['blockout_warnings'], [])
+        self.assertNotIn('LEFTOVER BLOCKOUT TEXTURES', buf_bk.getvalue())
+
+        # 2. Clean visual pass (including Q2 clip() using bk_clip) -> zero warnings
+        clean_vis_src = """
+TEXSET = 'custom'
+EDGE_TEX = 'md_trim'
+def textures(kind, th, role):
+    return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-256, -256, 256, 256), 0, 256, 'main', sym=False)
+carve((-128, -128, 0, 0), -16, 256, 'main', sym=False)
+plat((-128, -128, 0, 0), 0, 128, tex='md_lift', sym=False)
+carve((128, -128, 224, 128), -64, 256, 'main', sym=False)
+liquid((128, -128, 224, 128), -64, -16, tex='*water_md', sym=False)
+clip((-192, -64, -160, 64), 0, 32, sym=False)
+spawn(-192, 128, 0, 0, 's1', sym=False)
+"""
+        for q2_flag in (False, True):
+            with self.subTest(q2=q2_flag):
+                d_vis = _run_template(clean_vis_src, q2=q2_flag)
+                res_vis = check.check_map(d_vis, quiet=True)
+                self.assertEqual(res_vis['blockout_warnings'], [], res_vis['blockout_warnings'])
+
+        # 3. Visual pass with forgotten mover tex=, liquid tex=, EDGE_TEX, fixture_tex, panel & tele mat
+        mixed_src = """
+def textures(kind, th, role):
+    return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+carve((-320, -256, 320, 256), 0, 256, 'main', sym=False)
+carve((-128, -128, 0, 0), -16, 256, 'main', sym=False)
+plat((-128, -128, 0, 0), 0, 128, sym=False)                 # forgot tex= -> bk_tread
+carve((128, -128, 224, 128), -64, 256, 'main', sym=False)
+liquid((128, -128, 224, 128), -64, -16, sym=False)          # forgot tex= -> *water_bk
+panel((-320, -64, -316, 64), 32, 160, 'bk_panel', sym=False)
+inlay((-256, -64, -192, 64), 0, 'bk_telemat', sym=False)
+spawn(-224, 128, 0, 0, 's1', sym=False)
+"""
+        d_mix = _run_template(mixed_src)
+        buf_mix = io.StringIO()
+        with redirect_stdout(buf_mix):
+            res_mix = check.check_map(d_mix, quiet=False)
+        warns = res_mix['blockout_warnings']
+        self.assertTrue(any('func_plat' in w and 'bk_tread' in w for w in warns), warns)
+        self.assertTrue(any('liquid' in w and '*water_bk' in w for w in warns), warns)
+        self.assertTrue(any('panel' in w and 'bk_panel' in w for w in warns), warns)
+        self.assertTrue(any('EDGE_TEX' in w and 'bk_trim' in w for w in warns), warns)
+        self.assertTrue(any('fixture_tex' in w and 'bk_wlamp' in w for w in warns), warns)
+        self.assertTrue(any('inlays' in w and 'bk_telemat' in w for w in warns), warns)
+        self.assertIn('LEFTOVER BLOCKOUT TEXTURES', buf_mix.getvalue())
+
+        # 4. Legacy JSON without surface_textures still catches mixed movers/liquids/decals
+        legacy = {
+            'movers': [
+                {'classname': 'func_door', 'rect': [0, 0, 64, 16], 'z0': 0, 'z1': 128, 'tex': 'md_door'},
+                {'classname': 'func_plat', 'rect': [64, 0, 192, 128], 'z0': 112, 'z1': 128, 'tex': 'bk_tread'},
+            ],
+            'liquids': [[[0, 128, 64, 192], -64, -16, '*water_bk']],
+            'decals': [[0, 0, 32, 4, 64, 96, 'bk_panel', 64]],
+        }
+        lwarns = check.check_blockout_textures(legacy)
+        self.assertEqual(len(lwarns), 3, lwarns)
+        self.assertTrue(any('func_plat' in w and 'bk_tread' in w for w in lwarns), lwarns)
+        self.assertTrue(any('liquid' in w and '*water_bk' in w for w in lwarns), lwarns)
+        self.assertTrue(any('panel' in w and 'bk_panel' in w for w in lwarns), lwarns)
+
+    def test_arch_door_trim_leftover_blockout(self):
+        # Custom visual pass with only an arch_door(trim=True) and EDGE_TEX left at default bk_trim
+        base_src = """
+def textures(kind, th, role):
+    return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-256, -128, -32, 128), 0, 256, 'west', sym=False)
+carve((32, -128, 256, 128), 0, 256, 'east', sym=False)
+arch_door((-32, -64, 32, 64), 'y', 0, 144, 'west', trim=True, sym=False)
+spawn(-160, 0, 0, 0, 's1', sym=False)
+"""
+        d_leftover = self._run_template(base_src)
+        warns = check.check_blockout_textures(d_leftover)
+        self.assertTrue(any('arch_door trim' in w and 'bk_trim' in w for w in warns), warns)
+
+        d_clean = self._run_template("EDGE_TEX = 'md_trim'\n" + base_src)
+        self.assertEqual(check.check_blockout_textures(d_clean), [])
+
+    def test_stacked_storey_and_doorway_only_themes_leftover_blockout(self):
+        # Lower storey ('cellar') overwritten in theme[][] by upper 'hall', plus a doorway-only theme
+        stacked_src = """
+EDGE_TEX = 'md_trim'
+_orig_textures = textures
+def textures(kind, th, role):
+    if th == 'hall':
+        return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+    return _orig_textures(kind, th, role)
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-192, -192, 192, 192), 0, 128, 'cellar', sym=False)
+carve((-192, -192, 192, 192), 160, 320, 'hall', sym=False)
+spawn(0, 0, 160, 0, 's1', sym=False)
+"""
+        d_stacked = self._run_template(stacked_src)
+        warns_stacked = check.check_blockout_textures(d_stacked)
+        self.assertTrue(any('world (textures())' in w and 'bk_' in w for w in warns_stacked), warns_stacked)
+
+        doorway_src = """
+EDGE_TEX = 'md_trim'
+_orig_textures = textures
+def textures(kind, th, role):
+    if th in ('west', 'east'):
+        return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+    return _orig_textures(kind, th, role)
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-256, -128, -32, 128), 0, 256, 'west', sym=False)
+carve((32, -128, 256, 128), 0, 256, 'east', sym=False)
+carve((-32, -64, 32, 64), 0, 128, 'archway', door=True, sym=False)
+spawn(-160, 0, 0, 0, 's1', sym=False)
+"""
+        d_door = self._run_template(doorway_src)
+        warns_door = check.check_blockout_textures(d_door)
+        self.assertTrue(any('world (textures())' in w and 'bk_' in w for w in warns_door), warns_door)
+
+        # Completely re-carved theme ('scrap' overwritten by 'hall') must NOT false-positive,
+        # nor should a doorway theme completely covered by a room carve.
+        recarved_src = """
+EDGE_TEX = 'md_trim'
+_orig_textures = textures
+def textures(kind, th, role):
+    if th == 'hall':
+        return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+    return _orig_textures(kind, th, role)
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-192, -192, 192, 192), 0, 256, 'scrap', sym=False)
+carve((-192, -192, 192, 192), 0, 128, 'archway', door=True, sym=False)
+carve((-192, -192, 192, 192), 0, 256, 'hall', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        self.assertEqual(check.check_blockout_textures(self._run_template(recarved_src)), [])
+
+        # Partial re-carve where an upper storey of 'scrap' still survives above a slab IS caught.
+        partial_src = """
+EDGE_TEX = 'md_trim'
+_orig_textures = textures
+def textures(kind, th, role):
+    if th == 'hall':
+        return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+    return _orig_textures(kind, th, role)
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-192, -192, 192, 192), 0, 256, 'scrap', sym=False)
+fill((-192, -192, 192, 192), 128, 144, None, sym=False)
+carve((-192, -192, 192, 192), 0, 128, 'hall', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        warns_partial = check.check_blockout_textures(self._run_template(partial_src))
+        self.assertTrue(any('world (textures())' in w and 'bk_' in w for w in warns_partial), warns_partial)
+
+    def test_active_wall_roles_band_wall_lo_glass(self):
+        # Inactive band/wall_lo/glass/frame roles left at bk_* should NOT false-positive,
+        # while activating TRIM_Z / ribbed band_offset, SPLIT_Z, or GLASS_Z catches leftover bk_*.
+        header = """
+EDGE_TEX = 'md_trim'
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+def textures(kind, th, role):
+    if kind == 'wall':
+        side = {
+            'wall': 'md_wall', 'base': 'md_base', 'strp': 'md_strp', 'trim': 'md_trim',
+            'band': 'bk_trim', 'wall_lo': 'bk_z0_wall', 'glass': 'bk_z1_wall', 'frame': 'bk_z2_wall',
+        }[role]
+        return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', side))
+    return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+"""
+        body = """
+carve((-192, -192, 192, 192), 0, 256, 'main', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        # Default banded grammar without TRIM_Z / SPLIT_Z / GLASS_Z -> clean (no false positives)
+        self.assertEqual(check.check_blockout_textures(self._run_template(header + body)), [])
+
+        # WALL_GRAMMAR='ribbed' activates 'band' on tall (>=192u) rooms -> catches bk_trim
+        d_ribbed = self._run_template(header + "WALL_GRAMMAR = 'ribbed'\n" + body)
+        w_ribbed = check.check_blockout_textures(d_ribbed)
+        self.assertTrue(any('world (textures())' in w and 'bk_trim' in w for w in w_ribbed), w_ribbed)
+
+        # SPLIT_Z activates 'wall_lo' -> catches bk_z0_wall
+        d_split = self._run_template(header + "SPLIT_Z['main'] = 128\n" + body)
+        w_split = check.check_blockout_textures(d_split)
+        self.assertTrue(any('world (textures())' in w and 'bk_z0_wall' in w for w in w_split), w_split)
+
+        # GLASS_Z activates 'glass' -> catches bk_z1_wall
+        d_glass = self._run_template(header + "GLASS_Z['main'] = 96\n" + body)
+        w_glass = check.check_blockout_textures(d_glass)
+        self.assertTrue(any('world (textures())' in w and 'bk_z1_wall' in w for w in w_glass), w_glass)
+
+
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileWaterSwim(unittest.TestCase):
     def test_vprofile_build_floor_graph_swims_out_of_deep_water_and_avoids_false_trap(self):

@@ -1,5 +1,6 @@
 """Self-contained generated-map mechanics, clearance and runtime audit regressions."""
 from contextlib import redirect_stdout
+import importlib.util
 import io
 import math
 from pathlib import Path
@@ -11,6 +12,8 @@ from _helpers import _build_and_dump, _dump_template_data, _load_template, _pars
 import check
 import collide_cmp
 import texcheck
+
+_HAS_NUMBA = importlib.util.find_spec('numba') is not None
 
 
 class TestMechanics(unittest.TestCase):
@@ -432,9 +435,28 @@ door((-64,0,64,16),0,128,button={'rect':(128,64,136,96),'z0':32,'z1':64,'angle':
                 self.assertTrue(data['movers'])
                 self.assertTrue(data['tele_fixtures'])
                 doors = [mover for mover in data['movers'] if mover['classname'] == 'func_door']
+                buttons = [mover for mover in data['movers'] if mover['classname'] == 'func_button']
                 self.assertTrue(doors)
-                self.assertTrue(all(mover['keys']['spawnflags'] == 0 and 'targetname' not in mover['keys'] for mover in doors))
-                self.assertEqual(check.check_map(data, quiet=True)['mechanics'], [])
+                self.assertTrue(buttons)
+                untargeted_doors = [m for m in doors if 'targetname' not in m['keys']]
+                targeted_doors = [m for m in doors if 'targetname' in m['keys']]
+                expected_targeted = 1 if symmetry == 'none' else 2
+                self.assertEqual(len(untargeted_doors), 1)
+                self.assertEqual(len(targeted_doors), expected_targeted)
+                self.assertEqual(len(buttons), 2 * expected_targeted)
+                self.assertTrue(all(m['keys']['spawnflags'] == 0 for m in untargeted_doors))
+                self.assertTrue(all(m['keys']['spawnflags'] == 4 for m in targeted_doors))
+                door_targets = [m['keys']['targetname'] for m in targeted_doors]
+                self.assertEqual(len(set(door_targets)), expected_targeted)
+                self.assertEqual(set(door_targets), {b['keys']['target'] for b in buttons})
+                self.assertTrue(any(not b['keys'].get('health') for b in buttons))
+                self.assertTrue(any(b['keys'].get('health', 0) > 0 for b in buttons))
+                res = check.check_map(data, quiet=True)
+                self.assertEqual(res['mechanics'], [])
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                self.assertEqual(res['pockets'], [])
+                self.assertEqual(res['wiring_warnings'], [])
                 for fixture in data['tele_fixtures']:
                     _rect, _floor, dx, dy, dz, _angle = data['teleports'][fixture['index']]
                     for spawn_x, spawn_y, spawn_z, *_rest in data['spawns'] + data['team_spawns']:
@@ -1569,6 +1591,618 @@ button((-240, 128, -224, 192), 32, 96, angle=180, target='d_bad', sym=False)
         self.assertTrue(any('func_button #3' in f and '-x face' in f for f in backing_hits), backing_hits)
         self.assertTrue(any('func_button #4' in f and '-x face' in f for f in backing_hits), backing_hits)
         self.assertTrue(any('func_button #5' in f and '-x face' in f for f in backing_hits), backing_hits)
+
+    def test_tele_pair_snaps_exits_avoids_duplicate_mats_and_handles_recess_gate_and_mixed(self):
+        # Two completely separate rooms connected ONLY by tele_pair() — proves bidirectional
+        # reachability (zero traps), pre-snap destination alignment, clean outward angles,
+        # no duplicate exit mats, reciprocal fixture pair links, and clean texcheck.
+        cases = [
+            ('recess', """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 64, 320, 'east', sym=False)
+spawn(-320, 0, 0, 0, 'sW', sym=False)
+spawn(320, 0, 64, 180, 'sE', sym=False)
+placed = tele_pair((-512, 16, 0, '-x', 'west'), (512, -16, 64, '+x', 'east'), sym=False)
+""", (-512, 32), (512, -32), (496, -32, 64, 180), (-496, 32, 0, 0)),
+            ('gate', """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 256, 'east', sym=False)
+spawn(-320, 0, 0, 0, 'sW', sym=False)
+spawn(320, 0, 0, 180, 'sE', sym=False)
+placed = tele_pair((-512, 32, 0, '-x', 'west'), (512, 32, 0, '+x', 'east'), recess=False, sym=False)
+""", (-512, 32), (512, 32), (464, 32, 0, 180), (-464, 32, 0, 0)),
+            ('mixed_dict', """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 112, 'east', sym=False)
+spawn(-320, 0, 0, 0, 'sW', sym=False)
+spawn(320, 0, 0, 180, 'sE', sym=False)
+placed = tele_pair(
+    dict(cx=-512, cy=32, z=0, side='-x', th='west', recess=True, height=128, exit_offset=48),
+    dict(cx=320, cy=256, z=0, side='+y', th='east', recess=False, height=80),
+    sym=False,
+)
+""", (-512, 32), (352, 256), (352, 208, 0, 270), (-480, 32, 0, 0)),
+        ]
+        for label, layout, exp_a, exp_b, exp_dest_a, exp_dest_b in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as temporary:
+                tpl = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+                self.assertEqual(tpl['placed'], [(exp_a, exp_b)])
+                self.assertEqual(len(tpl['TELE_FIXTURES']), 2)
+                self.assertEqual(tpl['TELE_FIXTURES'][0]['pair'], 1)
+                self.assertEqual(tpl['TELE_FIXTURES'][1]['pair'], 0)
+                # Only 2 threshold mats (no duplicate exit mats overlaid on partner thresholds)
+                self.assertEqual(len(tpl['FLOOR_DECALS']), 2)
+                source, _, data = _build_and_dump(tpl, temporary)
+                _, warnings, _ = _parse_map_clean(source)
+                self.assertEqual(warnings, [])
+                self.assertEqual(tuple(data['teleports'][0][2:6]), exp_dest_a)
+                self.assertEqual(tuple(data['teleports'][1][2:6]), exp_dest_b)
+                res = check.check_map(data, quiet=True)
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                self.assertEqual(res['mechanics'], [])
+                report = texcheck.audit(source, wad_paths=[])
+                self.assertEqual(report['findings'], [])
+
+    def test_tele_pair_symmetry_self_symmetric_team_pair_and_validation(self):
+        # 1. Intra-half pair duplicates cleanly across rotate/mirror and propagates TEAM_PAIR
+        for sym_mode in ('rotate', 'mirror'):
+            with self.subTest(kind='intra_half', sym=sym_mode):
+                layout = """
+carve_pair((128, -384, 512, 384), 0, 256, 'blue_bay', 'red_bay')
+spawn(320, 0, 0, 180, 'sB')
+placed = tele_pair((512, -160, 0, '+x', 'blue_bay'), (512, 160, 0, '+x', 'blue_bay'))
+"""
+                tpl = _load_template(sym_mode, layout_src=layout, items_src='', bounds='auto')
+                self.assertEqual(len(tpl['placed']), 2)
+                self.assertEqual(len(tpl['TELE_FIXTURES']), 4)
+                self.assertEqual(tpl['TELE_FIXTURES'][0]['pair'], 1)
+                self.assertEqual(tpl['TELE_FIXTURES'][1]['pair'], 0)
+                self.assertEqual(tpl['TELE_FIXTURES'][2]['pair'], 3)
+                self.assertEqual(tpl['TELE_FIXTURES'][3]['pair'], 2)
+                data = _dump_template_data(tpl)
+                res = check.check_map(data, quiet=True)
+                self.assertEqual(res['mechanics'], [])
+                self.assertEqual(res['team_symmetry'], [])
+                self.assertEqual(res['traps'], [])
+
+        # 2. Self-symmetric shorthand (b=None) and explicit self-symmetric (b=sym(a)) both emit
+        #    a single cross-half pair (2 portals, never 4 duplicates) with TEAM_PAIR substitution.
+        for sym_mode in ('rotate', 'mirror'):
+            partner = "(-512, -32, 0, '-x', 'red_bay')" if sym_mode == 'rotate' else "(-512, 32, 0, '-x', 'red_bay')"
+            for variant, call in (
+                ('shorthand_none', "tele_pair((512, 32, 0, '+x', 'blue_bay'), None)"),
+                ('explicit_self_sym', f"tele_pair((512, 32, 0, '+x', 'blue_bay'), {partner})"),
+            ):
+                with self.subTest(kind=variant, sym=sym_mode):
+                    layout = f"""
+carve_pair((128, -256, 512, 256), 0, 256, 'blue_bay', 'red_bay')
+spawn(320, 0, 0, 180, 'sB')
+placed = {call}
+"""
+                    tpl = _load_template(sym_mode, layout_src=layout, items_src='', bounds='auto')
+                    self.assertEqual(len(tpl['placed']), 1)
+                    self.assertEqual(len(tpl['TELE_FIXTURES']), 2)
+                    self.assertEqual(tpl['TELE_FIXTURES'][0]['pair'], 1)
+                    self.assertEqual(tpl['TELE_FIXTURES'][1]['pair'], 0)
+                    data = _dump_template_data(tpl)
+                    res = check.check_map(data, quiet=True)
+                    self.assertEqual(res['problems'], [])
+                    self.assertEqual(res['traps'], [])
+                    self.assertEqual(res['mechanics'], [])
+                    self.assertEqual(res['team_symmetry'], [])
+
+        # 3. Validation errors fail loudly
+        tpl_none = _load_template('none', layout_src="carve((-512, -256, 512, 256), 0, 256, 'room', sym=False)\n", items_src='', bounds='auto')
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair']((512, 32, 0, '+x'), None)  # SYM == 'none'
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair']((512, 32, 0, '+x'), (512, 16, 0, '+x'), sym=False)  # snaps to same portal
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair'](dict(cx=512, cy=32, z=0, side='+x', bogus=1), (-512, 32, 0, '-x'), sym=False)
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair'](dict(cx=512, cy=32, z=0), (-512, 32, 0, '-x'), sym=False)
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair'](dict(cx=512, cy=32, z=0, side='+x', exit_offset=16), (-512, 32, 0, '-x'), sym=False)
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair'](dict(cx=512, cy=32, z=0, side='+x', exit_offset=40), (-512, 32, 0, '-x'), sym=False)
+        with self.assertRaises(ValueError):
+            tpl_none['tele_pair']((512, 32, 0), (-512, 32, 0, '-x'), sym=False)  # 3-tuple missing side
+
+        tpl_rot = _load_template('rotate', layout_src="carve((-512, -256, 512, 256), 0, 256, 'room', sym=False)\n", items_src='', bounds='auto')
+        with self.assertRaises(ValueError):
+            tpl_rot['tele_pair']((512, 32, 0, '+x'), None, sym=False)  # b=None with sym=False
+
+    def test_check_mechanics_flags_teleporter_destination_trigger_overlap_and_allows_clear_and_gated(self):
+        # 1. Self-overlap -> infinite teleport loop
+        layout_self = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+teleporter((-192, -32, -128, 32), 0, -160, 0, 0, 0, sym=False)
+"""
+        data_self = _dump_template_data(_load_template('none', layout_src=layout_self, items_src='', bounds='auto'))
+        f_self = check.check_mechanics(data_self)
+        self.assertTrue(any('overlaps own trigger_teleport (infinite teleport loop)' in f for f in f_self), f_self)
+
+        # 2. Cross-teleporter overlap (inside AND flush-touching 0u gap) -> instant re-trigger / loop risk
+        for dx, should_flag in ((128, True), (112, True), (96, False)):
+            # Trigger #1 spans x=128..192; player bbox is [dx-16, dx+16].
+            # dx=128 -> inside; dx=112 -> edge at 128 (0u gap, triggers SV_TouchLinks); dx=96 -> 16u clear!
+            with self.subTest(dx=dx):
+                layout_cross = f"""
+carve((-384, -256, 384, 256), 0, 256, 'room', sym=False)
+teleporter((-192, -32, -128, 32), 0, {dx}, 0, 0, 180, sym=False)
+teleporter((128, -32, 192, 32), 0, -96, 0, 0, 0, sym=False)
+"""
+                data_cross = _dump_template_data(_load_template('none', layout_src=layout_cross, items_src='', bounds='auto'))
+                f_cross = check.check_mechanics(data_cross)
+                hit = [f for f in f_cross if 'overlaps teleporter #1 trigger_teleport' in f]
+                self.assertEqual(bool(hit), should_flag, f_cross)
+
+        # 3. Gated SP trigger_teleport (targetname set) and vertically separated trigger are ignored
+        layout_ok = """
+carve((-384, -256, 384, 256), 0, 256, 'room', sym=False)
+teleporter((-192, -32, -128, 32), 0, 160, 0, 0, 180, sym=False)
+teleporter((128, -32, 192, 32), 0, -96, 0, 0, 0, targetname='ambush', sym=False)
+teleporter((128, -32, 192, 32), 128, -96, 0, 0, 0, sym=False)
+"""
+        data_ok = _dump_template_data(_load_template('none', layout_src=layout_ok, items_src='', bounds='auto'))
+        f_ok = check.check_mechanics(data_ok)
+        self.assertFalse(any('trigger_teleport' in f for f in f_ok), f_ok)
+
+    def test_door_multi_button_list_independent_sym_targets_and_q2(self):
+        layout = """
+carve((-512, -256, 512, 256), 0, 256, 'room', sym=False)
+door((256, -64, 384, -48), 0, 128, speed=250, wait=2, button=[
+    {'rect': (504, -160, 512, -128), 'z0': 32, 'z1': 64, 'angle': 0},
+    {'rect': (504, 128, 512, 160), 'z0': 144, 'z1': 176, 'angle': 0, 'health': 1},
+])
+"""
+        for symmetry in ('none', 'rotate', 'mirror'):
+            with self.subTest(symmetry=symmetry), tempfile.TemporaryDirectory() as temporary:
+                tpl = _load_template(symmetry, layout_src=layout, items_src='', bounds='auto')
+                source, _, data = _build_and_dump(tpl, temporary)
+                self.assertEqual(check.check_mechanics(data), [])
+                self.assertEqual(data['wiring_warnings'], [])
+                ents = [e for e in collide_cmp.entities(source.read_text(), with_keys=True)
+                        if e[1] in ('func_door', 'func_button')]
+                doors = [k for _, c, k in ents if c == 'func_door']
+                btns = [k for _, c, k in ents if c == 'func_button']
+                n_doors = 1 if symmetry == 'none' else 2
+                self.assertEqual(len(doors), n_doors)
+                self.assertEqual(len(btns), 2 * n_doors)
+                door_targets = [d['targetname'] for d in doors]
+                self.assertEqual(len(set(door_targets)), n_doors)
+                for tn in door_targets:
+                    paired = [b for b in btns if b['target'] == tn]
+                    self.assertEqual(len(paired), 2)
+                    self.assertEqual(sum(1 for b in paired if int(b.get('health', 0)) > 0), 1)
+
+        # Q2 mode omits Q1 DOOR_DONT_LINK (4) on multi-button doors
+        tpl_q2 = _load_template('rotate', layout_src="GAME = 'q2'\n" + layout, items_src='', bounds='auto')
+        data_q2 = _dump_template_data(tpl_q2)
+        q2_doors = [m for m in data_q2['movers'] if m['classname'] == 'func_door']
+        self.assertEqual(len(q2_doors), 2)
+        self.assertTrue(all('spawnflags' not in m['keys'] for m in q2_doors), q2_doors)
+
+        # Empty button list is rejected cleanly without mutating MOVERS
+        tpl_bad = _load_template('none', layout_src="carve((-256,-256,256,256),0,256,'room',sym=False)\n", items_src='', bounds='auto')
+        with self.assertRaises(AssertionError):
+            tpl_bad['door']((0, 0, 128, 16), 0, 128, button=[], sym=False)
+        self.assertEqual(tpl_bad['MOVERS'], [])
+
+    def test_mp_touch_button_alcove_blind_pocket_exemption_and_controls(self):
+        # Main hall (-256..256, -256..256) with a 64u-wide, 192u-deep east switch alcove (256..448, -32..32)
+        # and a separate empty blind pocket just beyond the east backing wall (464..656, -32..32) entered
+        # from a south bypass corridor so the backing wall is only 16u thick (448..464).
+        base = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+carve((256, -32, 448, 32), 0, 128, 'alcove', sym=False)
+door((256, -32, 272, 32), 0, 128, speed=250, wait=2, targetname='gate', sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(0, 128, 0, 270, 's2', sym=False)
+"""
+        # 1. Control: empty dead-end alcove is flagged as a blind pocket (and MP door stays passable)
+        d_empty = _dump_template_data(_load_template('none', layout_src=base, items_src='', bounds='auto'))
+        res_empty = check.check_map(d_empty, quiet=True)
+        self.assertEqual(res_empty['problems'], [])
+        self.assertEqual(len(res_empty['pockets']), 1, res_empty['pockets'])
+
+        # 2. Touch func_button mounted inside alcove clears blind pocket with zero SP false positives
+        with_touch = base + "button((440, -16, 448, 16), 32, 64, 0, 'gate', sym=False)\n"
+        d_touch = _dump_template_data(_load_template('none', layout_src=with_touch, items_src='', bounds='auto'))
+        res_touch = check.check_map(d_touch, quiet=True)
+        self.assertEqual(res_touch['problems'], [])
+        self.assertEqual(res_touch['mechanics'], [])
+        self.assertEqual(res_touch['wiring_warnings'], [])
+        self.assertEqual(res_touch['pockets'], [], res_touch['pockets'])
+
+        # 3. Shootable func_button (health=1) does NOT exempt an empty dead-end alcove
+        with_shoot = base + "button((440, -16, 448, 16), 32, 64, 0, 'gate', health=1, sym=False)\n"
+        d_shoot = _dump_template_data(_load_template('none', layout_src=with_shoot, items_src='', bounds='auto'))
+        res_shoot = check.check_map(d_shoot, quiet=True)
+        self.assertEqual(len(res_shoot['pockets']), 1, res_shoot['pockets'])
+
+        # 4. Touch button mounted on the BACK side of a 16u wall (facing into main hall, not alcove)
+        # must NOT leak through the 16u wall to exempt an empty blind pocket behind it.
+        back_leak = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+carve((272, -32, 464, 32), 0, 128, 'pocket', sym=False)
+carve((272, -256, 336, -32), 0, 128, 'link', sym=False)
+carve((256, -256, 272, -192), 0, 128, 'entry', sym=False)
+door((256, -256, 272, -192), 0, 128, speed=250, wait=2, targetname='gate', sym=False)
+button((248, -16, 256, 16), 32, 64, 0, 'gate', sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(0, 128, 0, 270, 's2', sym=False)
+"""
+        d_back = _dump_template_data(_load_template('none', layout_src=back_leak, items_src='', bounds='auto'))
+        res_back = check.check_map(d_back, quiet=True)
+        self.assertEqual(len(res_back['pockets']), 1, res_back['pockets'])
+
+    @unittest.skipUnless(_HAS_NUMBA, 'numba not installed')
+    def test_vprofile_bsp_pockets_exempts_touch_button_front_only(self):
+        import numpy as np
+        import vprofile
+
+        # Main hall: i in 0..3 (x=0..64), j in 0..7 (y=0..128)
+        # Dead-end alcove: i in 4..11 (x=64..192), j in 2..3 (y=32..64) -> 32u wide, 128u deep
+        nodes = []
+        idx_map = {}
+        for i in range(4):
+            for j in range(8):
+                idx_map[(i, j)] = len(nodes)
+                nodes.append((i, j, 0.0))
+        for i in range(4, 12):
+            for j in (2, 3):
+                idx_map[(i, j)] = len(nodes)
+                nodes.append((i, j, 0.0))
+        R = np.ones(len(nodes), dtype=bool)
+        adj = {u: [] for u in range(len(nodes))}
+        for (i, j), u in idx_map.items():
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                v = idx_map.get((i + di, j + dj))
+                if v is not None:
+                    adj[u].append((v, 16.0, 'walk'))
+
+        class DummyBSP:
+            models = [None, {'h': [0]}]
+            model_bounds = [
+                (np.array([0.0, 0.0, 0.0]), np.array([192.0, 128.0, 128.0])),
+                (np.array([184.0, 32.0, 32.0]), np.array([192.0, 64.0, 64.0])),
+            ]
+            def __init__(self, ents):
+                self.ents = ents
+
+        # Control: no button -> 1 blind pocket
+        self.assertEqual(len(vprofile._bsp_pockets(DummyBSP([]), nodes, R, adj, 0.0, 0.0)), 1)
+
+        # Touch button at east wall (x=184..192, angle=0 pushes +x -> front faces -x into alcove) -> clears pocket
+        ent_touch = {'classname': 'func_button', 'model': '*1', 'angle': '0', 'target': 'gate'}
+        self.assertEqual(vprofile._bsp_pockets(DummyBSP([ent_touch]), nodes, R, adj, 0.0, 0.0), [])
+
+        # Shootable button (health=1) -> does NOT clear blind pocket
+        ent_shoot = {'classname': 'func_button', 'model': '*1', 'angle': '0', 'health': '1', 'target': 'gate'}
+        self.assertEqual(len(vprofile._bsp_pockets(DummyBSP([ent_shoot]), nodes, R, adj, 0.0, 0.0)), 1)
+
+        # Button facing AWAY from alcove (angle=180 pushes -x, front faces +x outside alcove) -> does NOT clear
+        ent_away = {'classname': 'func_button', 'model': '*1', 'angle': '180', 'target': 'gate'}
+        self.assertEqual(len(vprofile._bsp_pockets(DummyBSP([ent_away]), nodes, R, adj, 0.0, 0.0)), 1)
+
+    def test_tele_pit_flush_and_recessed_geometry_uvs_reachability_and_checks(self):
+        # 1. Flush (depth=0), recessed (depth=32), deep non-jumpable (depth=64), and tight shaft (frame=None)
+        layout = """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 256, 'east', sym=False)
+carve((-64, -64, 0, 0), 0, 192, 'shaft', sym=False)
+carve((-128, -64, -64, 0), 0, 128, 'west', door=True, sym=False)
+spawn(-416, 0, 0, 0, 'sW', sym=False)
+spawn(416, 0, 0, 180, 'sE', sym=False)
+placed_flush = tele_pit((-320, -160, -256, -96), 0, 256, -128, 0, 0, depth=0, sym=False)
+placed_recess = tele_pit((-320, 96, -256, 160), 0, 256, 128, 0, 0, th='west', depth=32, sym=False)
+placed_deep = tele_pit((192, -32, 256, 32), 0, -256, 0, 0, 180, th='east', depth=64, sym=False)
+placed_shaft = tele_pit((-64, -64, 0, 0), 0, 320, 0, 0, 0, depth=0, frame=None, sym=False)
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            tpl = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+            self.assertEqual(tpl['placed_flush'], [(-320, -160, -256, -96)])
+            self.assertEqual(tpl['placed_recess'], [(-320, 96, -256, 160)])
+            self.assertEqual(tpl['placed_deep'], [(192, -32, 256, 32)])
+            self.assertEqual(tpl['placed_shaft'], [(-64, -64, 0, 0)])
+            self.assertEqual(len(tpl['TELE_FIXTURES']), 4)
+            self.assertTrue(all(fx['shape'] == 'pit' for fx in tpl['TELE_FIXTURES']))
+            self.assertEqual([fx['height'] for fx in tpl['TELE_FIXTURES']], [32, 24, 32, 32])
+            source, _, data = _build_and_dump(tpl, temporary)
+            _, warnings, _ = _parse_map_clean(source)
+            self.assertEqual(warnings, [])
+            res = check.check_map(data, quiet=True)
+            self.assertEqual(res['problems'], [])
+            self.assertEqual(res['traps'], [])
+            self.assertEqual(res['pockets'], [])
+            self.assertEqual(res['mechanics'], [])
+            self.assertEqual(res['wiring_warnings'], [])
+            report = texcheck.audit(source, wad_paths=[])
+            self.assertEqual(report['findings'], [])
+            # Verify 4 warp pads (func_illusionary) and 3*4 = 12 collar bars (func_detail_illusionary)
+            entities = list(collide_cmp.entities(source.read_text(), with_keys=True))
+            pads = [e for e in entities if e[1] == 'func_illusionary']
+            self.assertEqual(len(pads), 4)
+            collars = next(b for b, c, _k in entities if c == 'func_detail_illusionary')
+            self.assertEqual(len(collars), 12)
+
+        # 2. Failure modes caught by check_mechanics()
+        # 2a. Rim collar obstructed against wall (passes only with frame=None)
+        layout_collar = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+tele_pit((-256, -32, -192, 32), 0, 64, 0, 0, 0, depth=0, sym=False)
+"""
+        d_collar = _dump_template_data(_load_template('none', layout_src=layout_collar, items_src='', bounds='auto'))
+        f_collar = check.check_mechanics(d_collar)
+        self.assertTrue(any('tele_pit rim collar obstructed' in f and '-x' in f for f in f_collar), f_collar)
+
+        # 2b. Recessed pit bottom breached into lower room
+        layout_breach = """
+carve((-256, -256, 256, 256), 0, 256, 'upper', sym=False)
+carve((-256, -256, 256, 256), -160, -32, 'lower', sym=False)
+tele_pit((-32, -32, 32, 32), 0, 128, 0, 0, 0, depth=32, sym=False)
+"""
+        d_breach = _dump_template_data(_load_template('none', layout_src=layout_breach, items_src='', bounds='auto'))
+        f_breach = check.check_mechanics(d_breach)
+        self.assertTrue(any('tele_pit recessed enclosure breached on bottom' in f for f in f_breach), f_breach)
+
+        # 2c. Low ceiling / obstructed pit opening
+        layout_low = """
+carve((-256, -256, 256, 256), 0, 48, 'room', sym=False)
+tele_pit((-32, -32, 32, 32), 0, 128, 0, 0, 0, depth=0, sym=False)
+"""
+        d_low = _dump_template_data(_load_template('none', layout_src=layout_low, items_src='', bounds='auto'))
+        f_low = check.check_mechanics(d_low)
+        self.assertTrue(any('tele_pit opening obstructed' in f for f in f_low), f_low)
+
+    def test_tele_dest_shared_destinations_symmetry_and_wiring(self):
+        # 1. Multiple triggers (2 pits + 1 wall gate + 1 raw teleporter) share ONE info_teleport_destination
+        layout = """
+carve((-512, -384, 512, 384), 0, 256, 'hall', sym=False)
+carve((-384, -320, -256, -192), -64, 0, 'lava_pit', door=True, sym=False)
+carve((-384, 192, -256, 320), -64, 0, 'lava_pit', door=True, sym=False)
+liquid((-384, -320, -256, -192), -64, -32, '*lava1', sym=False)
+liquid((-384, 192, -256, 320), -64, -32, '*lava1', sym=False)
+spawn(0, 0, 0, 0, 's0', sym=False)
+esc = tele_dest('lava_esc', 256, 0, 0, 180, mat='bk_telemat', sym=False)
+tele_pit((-352, -288, -288, -224), -64, dest=esc, frame=None, sym=False)
+tele_pit((-352, 224, -288, 288), -64, dest='lava_esc', frame=None, sym=False)
+tele_gate(-512, 32, 0, side='-x', dest='lava_esc', sym=False)
+teleporter((-128, -32, -64, 32), 0, dest='lava_esc', sym=False)
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            tpl = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+            source, _, data = _build_and_dump(tpl, temporary)
+            _, warnings, _ = _parse_map_clean(source)
+            self.assertEqual(warnings, [])
+            entities = list(collide_cmp.entities(source.read_text(), with_keys=True))
+            trigs = [k for _, c, k in entities if c == 'trigger_teleport']
+            dests = [k for _, c, k in entities if c == 'info_teleport_destination']
+            self.assertEqual(len(trigs), 4)
+            self.assertTrue(all(t['target'] == 'lava_esc' for t in trigs))
+            self.assertEqual(len(dests), 1)
+            self.assertEqual(dests[0]['targetname'], 'lava_esc')
+            self.assertEqual(dests[0]['origin'], '256 0 32')
+            # 1 exit mat (from tele_dest) + 1 threshold mat (from tele_gate) = 2 decals (no duplicate exit mats)
+            self.assertEqual(len(tpl['FLOOR_DECALS']), 2)
+            res = check.check_map(data, quiet=True)
+            self.assertEqual(res['problems'], [])
+            self.assertEqual(res['mechanics'], [])
+            self.assertEqual(res['wiring_warnings'], [])
+
+        # 2. Symmetry: off-axis tele_dest registers _sym pair; center/sym=False deduplicates to single shared dest
+        for sym_mode in ('rotate', 'mirror'):
+            with self.subTest(sym=sym_mode), tempfile.TemporaryDirectory() as temporary:
+                layout_sym = """
+carve((-512, -384, 512, 384), 0, 256, 'hall', sym=False)
+carve_pair((128, -320, 448, 320), 0, 256, 'blue_bay', 'red_bay')
+spawn(256, 0, 0, 180, 'sB')
+tele_dest('bay_esc', 320, 128, 0, 180, mat='bk_telemat', sym=True)
+tele_dest('mid_esc', 0, 0, 0, 90, mat='bk_telemat', sym=True)
+tele_pit((256, -256, 320, -192), 0, th='blue_bay', depth=32, dest='bay_esc', sym=True)
+tele_pit((160, 192, 224, 256), 0, th='blue_bay', depth=0, dest='mid_esc', sym=True)
+"""
+                tpl = _load_template(sym_mode, layout_src=layout_sym, items_src='', bounds='auto')
+                source, _, data = _build_and_dump(tpl, temporary)
+                entities = list(collide_cmp.entities(source.read_text(), with_keys=True))
+                dests = {k['targetname']: k for _, c, k in entities if c == 'info_teleport_destination'}
+                trigs = [k['target'] for _, c, k in entities if c == 'trigger_teleport']
+                self.assertEqual(set(dests.keys()), {'bay_esc', 'bay_esc_sym', 'mid_esc'})
+                self.assertEqual(sorted(trigs), ['bay_esc', 'bay_esc_sym', 'mid_esc', 'mid_esc'])
+                res = check.check_map(data, quiet=True)
+                self.assertEqual(res['mechanics'], [])
+                self.assertEqual(res['team_symmetry'], [])
+                self.assertEqual(res['wiring_warnings'], [])
+
+        # 3. Unreferenced tele_dest produces a wiring warning
+        layout_unused = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+tele_dest('orphan_exit', 0, 0, 0, 0, sym=False)
+"""
+        d_unused = _dump_template_data(_load_template('none', layout_src=layout_unused, items_src='', bounds='auto'))
+        self.assertTrue(any('orphan_exit' in w for w in d_unused['wiring_warnings']), d_unused['wiring_warnings'])
+
+        # 4. Validation errors fail loudly
+        tpl_v = _load_template('none', layout_src="carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)\n", items_src='', bounds='auto')
+        tpl_v['tele_dest']('ok_dest', 0, 0, 0, 0, sym=False)
+        with self.assertRaises(ValueError):
+            tpl_v['tele_dest']('ok_dest', 64, 0, 0, 0, sym=False)  # duplicate
+        with self.assertRaises(ValueError):
+            tpl_v['tele_dest']('tele0', 64, 0, 0, 0, sym=False)    # reserved auto name
+        with self.assertRaises(ValueError):
+            tpl_v['tele_dest']('bad_mat', 64, 0, 128, 0, mat='bk_telemat', drop_in=True, sym=False)
+        with self.assertRaises(ValueError):
+            tpl_v['teleporter']((-64, -64, 0, 0), 0, dest='missing', sym=False)
+        with self.assertRaises(ValueError):
+            tpl_v['teleporter']((-64, -64, 0, 0), 0, 64, 0, 0, 0, dest='ok_dest', sym=False)
+        with self.assertRaises(ValueError):
+            tpl_v['tele_pit']((-32, -32, 0, 0), 0, dest='ok_dest', sym=False)  # < 64x64
+        with self.assertRaises(ValueError):
+            tpl_v['tele_pit']((-64, -64, 0, 0), 0, dest='ok_dest', depth=-16, sym=False)
+        with self.assertRaises(ValueError):
+            tpl_v['tele_pit']((-64, -64, 0, 0), 0, dest='ok_dest', depth=24, sym=False)
+
+    def test_elevated_drop_in_exits_clearance_reachability_and_failures(self):
+        # 1. Valid elevated drop-in exit (128u above dry floor) links two rooms cleanly with zero traps
+        layout_ok = """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 320, 'east', sym=False)
+spawn(-416, 0, 0, 0, 'sW', sym=False)
+spawn(448, 0, 0, 180, 'sE', sym=False)
+tele_dest('drop_east', 256, 0, 128, 0, drop_in=True, sym=False)
+tele_pit((-320, -32, -256, 32), 0, depth=32, dest='drop_east', sym=False)
+tele_recess(512, 32, 0, -256, 128, 96, 180, side='+x', th='east', drop_in=True, sym=False)
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            tpl = _load_template('none', layout_src=layout_ok, items_src='', bounds='auto')
+            source, _, data = _build_and_dump(tpl, temporary)
+            _, warnings, _ = _parse_map_clean(source)
+            self.assertEqual(warnings, [])
+            # Only 1 threshold mat (from tele_recess); zero mid-air exit mats
+            self.assertEqual(len(tpl['FLOOR_DECALS']), 1)
+            res = check.check_map(data, quiet=True)
+            self.assertEqual(res['problems'], [])
+            self.assertEqual(res['traps'], [])
+            self.assertEqual(res['mechanics'], [])
+            self.assertEqual(res['wiring_warnings'], [])
+
+        # 2. >224u drop INTO WATER passes cleanly; >224u drop onto DRY floor is flagged
+        for with_water, expect_err in ((True, False), (False, True)):
+            with self.subTest(water=with_water):
+                liq_line = "liquid((128, -256, 512, 256), 0, 64, '*water_bk', sym=False)\n" if with_water else ""
+                layout_fall = f"""
+carve((-512, -256, 512, 256), 0, 448, 'hall', sym=False)
+{liq_line}teleporter((-320, -32, -256, 32), 0, 256, 0, 256, 0, drop_in=True, sym=False)
+"""
+                d_fall = _dump_template_data(_load_template('none', layout_src=layout_fall, items_src='', bounds='auto'))
+                f_fall = check.check_mechanics(d_fall)
+                hit = [f for f in f_fall if 'fall damage' in f]
+                self.assertEqual(bool(hit), expect_err, f_fall)
+
+        # 3. Q1 drop_in arrival headroom: origin dz+32, QuakeC +27 -> player hull spans dz+35..dz+91
+        for ceil_z, expect_bad in ((176, True), (192, True), (208, True), (224, False)):
+            with self.subTest(ceil_z=ceil_z):
+                layout_hd = f"""
+carve((-512, -256, 512, 256), 0, {ceil_z}, 'hall', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+"""
+                d_hd = _dump_template_data(_load_template('none', layout_src=layout_hd, items_src='', bounds='auto'))
+                f_hd = check.check_mechanics(d_hd)
+                hit = [f for f in f_hd if 'mid-air player clearance' in f]
+                self.assertEqual(bool(hit), expect_bad, f_hd)
+        # Sloped ceiling dipping to z=219 over dz=128 (head at 219) is flagged
+        layout_slope_hd = """
+carve((-512, -256, 512, 256), 0, 256, 'hall', sym=False)
+sloped_ceil((192, -128, 320, 128), 'x', -1, 212, 240, 256, sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+"""
+        d_shd = _dump_template_data(_load_template('none', layout_src=layout_slope_hd, items_src='', bounds='auto'))
+        f_shd = check.check_mechanics(d_shd)
+        self.assertTrue(any('mid-air player clearance' in f for f in f_shd), f_shd)
+
+        # 4. Failure modes: clipped ceiling, lava drop, forward-kick into lava, trigger loop, spawn telefrag, non-drop_in midair
+        bad_cases = [
+            ('clipped_ceil', """
+carve((-512, -256, 512, 256), 0, 192, 'hall', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'mid-air player clearance'),
+            ('lava_under', """
+carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
+liquid((192, -64, 320, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'drops into lava/slime'),
+            ('kick_into_lava', """
+carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
+liquid((304, -64, 448, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'forward kick carries player into lava/slime'),
+            ('kick_into_lava_past_96u', """
+carve((-512, -256, 640, 256), 0, 320, 'hall', sym=False)
+liquid((384, -64, 512, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'forward kick carries player into lava/slime'),
+            ('slide_into_lava_past_touchdown', """
+carve((-512, -256, 768, 256), 0, 320, 'hall', sym=False)
+liquid((480, -64, 640, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'landing runway carries player into lava/slime'),
+            ('slide_off_ledge_past_touchdown', """
+carve((-512, -256, 768, 256), 0, 384, 'hall', sym=False)
+fill((128, -256, 480, 256), 0, 96, None, sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 192, 0, drop_in=True, sym=False)
+""", 'landing runway drops'),
+            ('overshoot_water_pool_dry_fall', """
+carve((-512, -256, 640, 256), 0, 448, 'hall', sym=False)
+liquid((192, -128, 384, 128), 0, 64, '*water_bk', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 256, 0, drop_in=True, sym=False)
+""", 'fall damage'),
+            ('shallow_16u_water_slides_into_lava', """
+carve((-512, -256, 768, 256), 0, 320, 'hall', sym=False)
+liquid((352, -64, 480, 64), 0, 16, '*water_bk', sym=False)
+liquid((480, -64, 640, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'landing runway carries player into lava/slime'),
+            ('shallow_8u_water_slides_into_lava', """
+carve((-512, -256, 768, 256), 0, 320, 'hall', sym=False)
+liquid((352, -64, 480, 64), 0, 8, '*water_bk', sym=False)
+liquid((480, -64, 640, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'landing runway carries player into lava/slime'),
+            ('shallow_16u_water_slides_off_ledge', """
+carve((-512, -256, 768, 256), 0, 384, 'hall', sym=False)
+fill((128, -256, 496, 256), 0, 64, None, sym=False)
+liquid((352, -64, 496, 64), 64, 80, '*water_bk', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 192, 0, drop_in=True, sym=False)
+""", 'landing runway drops'),
+            ('drop_onto_trigger', """
+carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
+teleporter((-320, -32, -256, 32), 0, -288, 0, 128, 0, drop_in=True, sym=False)
+""", 'overlaps own trigger_teleport'),
+            ('drop_onto_spawn', """
+carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
+spawn(256, 0, 0, 180, 's_land', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+""", 'telefrag risk'),
+            ('non_drop_in_midair', """
+carve((-512, -256, 512, 256), 0, 320, 'hall', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=False, sym=False)
+""", 'lacks supported 32x32 / 56-unit player clearance'),
+        ]
+        for label, layout_bad, expected_sub in bad_cases:
+            with self.subTest(case=label):
+                d_bad = _dump_template_data(_load_template('none', layout_src=layout_bad, items_src='', bounds='auto'))
+                f_bad = check.check_mechanics(d_bad)
+                self.assertTrue(any(expected_sub in f for f in f_bad), f_bad)
+
+        # Lava placed past full airborne arc (~192u) + 96u ground slide (>288u ahead) is clean
+        layout_far_lava = """
+carve((-512, -256, 768, 256), 0, 320, 'hall', sym=False)
+liquid((576, -64, 704, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+"""
+        d_far = _dump_template_data(_load_template('none', layout_src=layout_far_lava, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_far), [])
+
+        # Deep (>=28u, waterlevel 2) water pool at landing damps forward drift before lava
+        layout_deep_water = """
+carve((-512, -256, 768, 256), 0, 320, 'hall', sym=False)
+liquid((352, -64, 480, 64), 0, 64, '*water_bk', sym=False)
+liquid((480, -64, 640, 64), 0, 32, '*lava1', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 128, 0, drop_in=True, sym=False)
+"""
+        d_deep = _dump_template_data(_load_template('none', layout_src=layout_deep_water, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_deep), [])
+
+        # Shallow 16u water still prevents >224u fall damage (QuakeC checks watertype) when runout is safe
+        layout_shallow_safe = """
+carve((-512, -256, 768, 256), 0, 448, 'hall', sym=False)
+liquid((192, -128, 640, 128), 0, 16, '*water_bk', sym=False)
+teleporter((-320, -32, -256, 32), 0, 256, 0, 256, 0, drop_in=True, sym=False)
+"""
+        d_sh_safe = _dump_template_data(_load_template('none', layout_src=layout_shallow_safe, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_sh_safe), [])
 
 
 if __name__ == '__main__':

@@ -56,15 +56,22 @@ if HAS_NUMBA:
     import vprofile  # noqa: E402
 
 
-def _make_minimal_bsp(path, ent_text, *, magic=b'\x1d\x00\x00\x00'):
-    """Write a minimal valid BSP29/BSP2/BSP2rmq header + LUMP_ENTITIES for episode.py tests."""
+def _make_minimal_bsp(path, ent_text, *, magic=b'\x1d\x00\x00\x00', models=()):
+    """Write a minimal valid BSP29/BSP2/BSP2rmq header + LUMP_ENTITIES (+ optional LUMP_MODELS)."""
     ent_bytes = ent_text.encode('latin1') + b'\x00'
     header_size = 4 + 15 * 8
-    lumps = [(header_size, len(ent_bytes))] + [(0, 0)] * 14
+    model_bytes = bytearray()
+    for mn, mx in models:
+        model_bytes.extend(struct.pack('<6f3f4i3i', mn[0], mn[1], mn[2], mx[0], mx[1], mx[2],
+                                       0.0, 0.0, 0.0, 0, 0, 0, 0, 0, 0, 0))
+    lumps = [(header_size, len(ent_bytes))] + [(0, 0)] * 13 + [
+        (header_size + len(ent_bytes), len(model_bytes)) if model_bytes else (0, 0)
+    ]
     buf = bytearray(magic)
     for ofs, length in lumps:
         buf.extend(struct.pack('<II', ofs, length))
     buf.extend(ent_bytes)
+    buf.extend(model_bytes)
     pathlib.Path(path).write_bytes(buf)
 
 
@@ -530,12 +537,20 @@ class TestEpisodeScaffoldingAndValidation(unittest.TestCase):
                 self.assertEqual(res['sp_problems'], [], f'{m} sp_problems: {res["sp_problems"]}')
                 self.assertEqual(check.check_mechanics(data), [], f'{m} mechanics')
                 self.assertEqual(data['wiring_warnings'], [], f'{m} wiring')
+                if m == 'start':
+                    self.assertGreaterEqual(len(data['spawns']), 1)
+                    ents = _entities_by_class(mdir / 'start.map')
+                    self.assertGreaterEqual(len(ents.get('info_player_deathmatch', ())), 1)
+                    res_dm = check.check_map(data, quiet=True)
+                    self.assertEqual(res_dm['problems'], [], f'start dm problems: {res_dm["problems"]}')
 
             rep = episode.check_episode(mp, source='json')
             self.assertEqual(rep['problems'], [])
             self.assertEqual(rep['warnings'], [])
             self.assertEqual(rep['reachable'], ['start', 'ep1m1', 'ep1m2'])
             self.assertEqual(rep['unreachable'], [])
+            start_rep = next(m for m in rep['maps'] if m['name'] == 'start')
+            self.assertGreaterEqual(start_rep['dm_count'], 1)
 
     def test_init_linear_shared_wad_episode(self):
         with tempfile.TemporaryDirectory() as td:
@@ -684,6 +699,340 @@ class TestEpisodeScaffoldingAndValidation(unittest.TestCase):
             self.assertTrue(any('non-hub map' in w and 'info_player_start2' in w for w in rep['warnings']), rep['warnings'])
             self.assertTrue(any('item_sigil' in w and 'Easy' in w for w in rep['warnings']), rep['warnings'])
             self.assertFalse(any('ep1m2' in w and 'item_sigil' in w for w in rep['warnings']), rep['warnings'])
+
+    def test_hub_dm_spawn_warning_when_siblings_have_dm_spawns(self):
+        # 1. Hub without DM spawns + sibling with DM spawns -> warns across BSP, MAP, and JSON
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            start_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'info_player_start2', 'origin': '64 0 24'},
+                {'classname': 'trigger_setskill', 'message': '0'},
+                {'classname': 'trigger_setskill', 'message': '1'},
+                {'classname': 'trigger_setskill', 'message': '2'},
+                {'classname': 'trigger_changelevel', 'map': 'ep1m1'},
+            ]
+            ep1m1_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 0 24'},
+                {'classname': 'trigger_changelevel', 'map': 'ep1m2'},
+            ]
+            ep1m2_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'trigger_changelevel', 'map': 'start'},
+            ]
+            _make_minimal_bsp(root / 'start.bsp', _ent_str(start_ents))
+            _make_minimal_bsp(root / 'ep1m1.bsp', _ent_str(ep1m1_ents))
+            _make_minimal_bsp(root / 'ep1m2.bsp', _ent_str(ep1m2_ents))
+            (root / 'start.map').write_text(_ent_str(start_ents), encoding='utf-8')
+            (root / 'ep1m1.map').write_text(_ent_str(ep1m1_ents), encoding='utf-8')
+            (root / 'ep1m2.map').write_text(_ent_str(ep1m2_ents), encoding='utf-8')
+            (root / 'start.json').write_text(json.dumps({
+                'mode': 'sp',
+                'player_start': [0, 0, 0, 0],
+                'player_start2': [64, 0, 0, 0],
+                'spawns': [],
+                'triggers': [
+                    {'classname': 'trigger_setskill', 'keys': {'message': '0'}},
+                    {'classname': 'trigger_setskill', 'keys': {'message': '1'}},
+                    {'classname': 'trigger_setskill', 'keys': {'message': '2'}},
+                    {'classname': 'trigger_changelevel', 'keys': {'map': 'ep1m1'}},
+                ],
+                'movers': [],
+                'items': [],
+                'monsters': [],
+            }), encoding='utf-8')
+            (root / 'ep1m1.json').write_text(json.dumps({
+                'mode': 'sp',
+                'player_start': [0, 0, 0, 0],
+                'spawns': [[64, 0, 0, 0, 'dm1']],
+                'triggers': [{'classname': 'trigger_changelevel', 'keys': {'map': 'ep1m2'}}],
+                'movers': [],
+                'items': [],
+                'monsters': [],
+            }), encoding='utf-8')
+            (root / 'ep1m2.json').write_text(json.dumps({
+                'mode': 'sp',
+                'player_start': [0, 0, 0, 0],
+                'spawns': [],
+                'triggers': [{'classname': 'trigger_changelevel', 'keys': {'map': 'start'}}],
+                'movers': [],
+                'items': [],
+                'monsters': [],
+            }), encoding='utf-8')
+            mpath = root / 'episode.json'
+            mpath.write_text(json.dumps({
+                'mod': 'dm_warn_ep',
+                'entry': 'start',
+                'maps': [
+                    {'name': 'start', 'dir': '.', 'hub': True},
+                    {'name': 'ep1m1', 'dir': '.'},
+                    {'name': 'ep1m2', 'dir': '.'},
+                ],
+            }), encoding='utf-8')
+
+            for src in ('bsp', 'map', 'json'):
+                with self.subTest(source=src):
+                    rep = episode.check_episode(mpath, source=src)
+                    self.assertEqual(rep['problems'], [])
+                    dm_warns = [w for w in rep['warnings'] if 'info_player_deathmatch' in w]
+                    self.assertEqual(len(dm_warns), 1, rep['warnings'])
+                    self.assertIn('start:', dm_warns[0])
+                    self.assertIn('ep1m1', dm_warns[0])
+                    self.assertNotIn('ep1m2', dm_warns[0])  # non-hub ep1m2 is not flagged
+
+            # 2. Hub with only NOT_DEATHMATCH (2048) DM spawn still warns
+            _make_minimal_bsp(root / 'start.bsp', _ent_str(start_ents + [
+                {'classname': 'info_player_deathmatch', 'origin': '128 0 24', 'spawnflags': '2048'},
+            ]))
+            rep_2048 = episode.check_episode(mpath, source='bsp')
+            self.assertTrue(any('info_player_deathmatch' in w for w in rep_2048['warnings']), rep_2048['warnings'])
+
+            # 3. Hub with an active DM spawn clears the warning
+            _make_minimal_bsp(root / 'start.bsp', _ent_str(start_ents + [
+                {'classname': 'info_player_deathmatch', 'origin': '128 0 24'},
+            ]))
+            rep_ok = episode.check_episode(mpath, source='bsp')
+            self.assertEqual(rep_ok['problems'], [])
+            self.assertEqual(rep_ok['warnings'], [])
+            self.assertIn('dm x1', episode.format_report(rep_ok))
+
+            # 4. Pure SP episode (no DM spawns on hub or siblings) emits no DM spawn warning
+            _make_minimal_bsp(root / 'start.bsp', _ent_str(start_ents))
+            _make_minimal_bsp(root / 'ep1m1.bsp', _ent_str([
+                e for e in ep1m1_ents if e['classname'] != 'info_player_deathmatch'
+            ]))
+            rep_pure_sp = episode.check_episode(mpath, source='bsp')
+            self.assertEqual(rep_pure_sp['problems'], [])
+            self.assertEqual(rep_pure_sp['warnings'], [])
+
+    def test_episode_per_skill_budget_parity_across_bsp_map_json_and_carryover_bands(self):
+        # Hub -> ep1m1 (standalone) -> ep1m2 (carryover, even with a hub replay portal start -> ep1m2) -> start
+        def _box_brush(x0, y0, z0, x1, y1, z1):
+            f = lambda a, b, c: f'( {a[0]} {a[1]} {a[2]} ) ( {b[0]} {b[1]} {b[2]} ) ( {c[0]} {c[1]} {c[2]} ) trigger 0 0 0 1 1'
+            return '\n'.join([
+                '{',
+                f((x0, y0, z0), (x0, y0 + 1, z0), (x0, y0, z0 + 1)),
+                f((x0, y0, z0), (x0, y0, z0 + 1), (x0 + 1, y0, z0)),
+                f((x0, y0, z0), (x0 + 1, y0, z0), (x0, y0 + 1, z0)),
+                f((x1, y1, z1), (x1, y1 + 1, z1), (x1 + 1, y1, z1)),
+                f((x1, y1, z1), (x1 + 1, y1, z1), (x1, y1, z1 + 1)),
+                f((x1, y1, z1), (x1, y1, z1 + 1), (x1, y1 + 1, z1)),
+                '}',
+            ])
+
+        def _map_str(ents, brush_ents=()):
+            blocks = []
+            for e in ents:
+                lines = ['{'] + [f'"{k}" "{v}"' for k, v in e.items()] + ['}']
+                blocks.append('\n'.join(lines))
+            for kv, boxes in brush_ents:
+                lines = ['{'] + [f'"{k}" "{v}"' for k, v in kv.items()]
+                for b in boxes:
+                    lines.append(_box_brush(*b))
+                lines.append('}')
+                blocks.append('\n'.join(lines))
+            return '\n'.join(blocks) + '\n'
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            start_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'info_player_start2', 'origin': '64 0 24'},
+                {'classname': 'trigger_setskill', 'message': '0'},
+                {'classname': 'trigger_setskill', 'message': '1'},
+                {'classname': 'trigger_setskill', 'message': '2'},
+                {'classname': 'trigger_changelevel', 'map': 'ep1m1'},
+                {'classname': 'trigger_changelevel', 'map': 'ep1m2'},  # replay portal should NOT override ep1m2 carryover
+            ]
+            # ep1m1 (standalone): Easy=200HP, Normal=500HP, Hard=800HP
+            # Main ammo: 25 start + 5 SSG + 20 shells = 50*28 = 1400 dmg (N=2.80x [ok], H=1.75x [low < 1.8x])
+            # Secret cache inside (256..384, -64..64, 0..128): big rockets (excluded) + MH (excluded)
+            ep1m1_common = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'monster_ogre', 'origin': '64 0 24'},
+                {'classname': 'monster_demon1', 'origin': '128 0 24', 'spawnflags': '256'},
+                {'classname': 'monster_demon1', 'origin': '192 0 24', 'spawnflags': str(256 | 512)},
+                {'classname': 'weapon_supershotgun', 'origin': '32 64 8'},
+                {'classname': 'item_shells', 'origin': '48 48 8'},           # CORNER: center (64,64,0)
+                {'classname': 'item_health', 'origin': '80 48 8'},           # CORNER: 25 HP
+                {'classname': 'item_armor2', 'origin': '128 64 8'},          # YA
+                {'classname': 'item_rockets', 'origin': '304 -16 8', 'spawnflags': '1'},  # CORNER center (320,0,0) in secret
+                {'classname': 'item_health', 'origin': '336 -16 8', 'spawnflags': '2'},   # MH in secret
+                {'classname': 'trigger_changelevel', 'map': 'ep1m2'},
+            ]
+            # ep1m2 (carryover): Easy=300HP, Normal=600HP, Hard=700HP
+            # Main ammo: 25 start + 5 SSG + 20 shells = 1400 dmg (N=2.33x [ok in 2.0-2.5x], H=2.00x [ok in 1.6-2.0x])
+            ep1m2_common = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'monster_demon1', 'origin': '64 0 24'},
+                {'classname': 'monster_demon1', 'origin': '128 0 24', 'spawnflags': '256'},
+                {'classname': 'monster_army', 'origin': '160 0 24', 'spawnflags': str(256 | 512)},
+                {'classname': 'monster_knight', 'origin': '192 0 24', 'spawnflags': str(256 | 512)},
+                {'classname': 'weapon_supershotgun', 'origin': '32 64 8'},
+                {'classname': 'item_shells', 'origin': '48 48 8'},
+                {'classname': 'trigger_changelevel', 'map': 'start'},
+            ]
+
+            # Write BSPs (model *1 = trigger_secret AABB)
+            _make_minimal_bsp(root / 'start.bsp', _ent_str(start_ents))
+            _make_minimal_bsp(
+                root / 'ep1m1.bsp',
+                _ent_str(ep1m1_common + [{'classname': 'trigger_secret', 'model': '*1'}]),
+                models=[((0, -128, 0), (512, 128, 256)), ((256, -64, 0), (384, 64, 128))],
+            )
+            _make_minimal_bsp(root / 'ep1m2.bsp', _ent_str(ep1m2_common))
+
+            # Write .map files (with trigger_secret brush planes)
+            (root / 'start.map').write_text(_map_str(start_ents), encoding='utf-8')
+            (root / 'ep1m1.map').write_text(
+                _map_str(ep1m1_common, brush_ents=[({'classname': 'trigger_secret'}, [(256, -64, 0, 384, 64, 128)])]),
+                encoding='utf-8',
+            )
+            (root / 'ep1m2.map').write_text(_map_str(ep1m2_common), encoding='utf-8')
+
+            # Write .json files
+            (root / 'start.json').write_text(json.dumps({
+                'mode': 'sp', 'player_start': [0, 0, 0, 0], 'player_start2': [64, 0, 0, 0], 'spawns': [],
+                'triggers': [
+                    {'classname': 'trigger_setskill', 'keys': {'message': '0'}},
+                    {'classname': 'trigger_setskill', 'keys': {'message': '1'}},
+                    {'classname': 'trigger_setskill', 'keys': {'message': '2'}},
+                    {'classname': 'trigger_changelevel', 'keys': {'map': 'ep1m1'}},
+                    {'classname': 'trigger_changelevel', 'keys': {'map': 'ep1m2'}},
+                ],
+                'movers': [], 'items': [], 'monsters': [],
+            }), encoding='utf-8')
+            (root / 'ep1m1.json').write_text(json.dumps({
+                'mode': 'sp', 'player_start': [0, 0, 0, 0], 'spawns': [],
+                'triggers': [
+                    {'classname': 'trigger_secret', 'rect': [256, -64, 384, 64], 'z0': 0, 'z1': 128, 'keys': {}},
+                    {'classname': 'trigger_changelevel', 'keys': {'map': 'ep1m2'}},
+                ],
+                'movers': [],
+                'items': [
+                    ['weapon_supershotgun', 32, 64, 0, 0, 'SSG'],
+                    ['item_shells', 64, 64, 0, 0, 's'],
+                    ['item_health', 96, 64, 0, 0, 'H25'],
+                    ['item_armor2', 128, 64, 0, 0, 'YA'],
+                    ['item_rockets', 320, 0, 0, 1, 'R'],
+                    ['item_health', 352, 0, 0, 2, 'MH'],
+                ],
+                'monsters': [
+                    {'classname': 'monster_ogre', 'spawnflags': 0},
+                    {'classname': 'monster_demon1', 'spawnflags': 256},
+                    {'classname': 'monster_demon1', 'spawnflags': 256 | 512},
+                ],
+            }), encoding='utf-8')
+            (root / 'ep1m2.json').write_text(json.dumps({
+                'mode': 'sp', 'player_start': [0, 0, 0, 0], 'spawns': [],
+                'triggers': [{'classname': 'trigger_changelevel', 'keys': {'map': 'start'}}],
+                'movers': [],
+                'items': [
+                    ['weapon_supershotgun', 32, 64, 0, 0, 'SSG'],
+                    ['item_shells', 64, 64, 0, 0, 's'],
+                ],
+                'monsters': [
+                    {'classname': 'monster_demon1', 'spawnflags': 0},
+                    {'classname': 'monster_demon1', 'spawnflags': 256},
+                    {'classname': 'monster_army', 'spawnflags': 256 | 512},
+                    {'classname': 'monster_knight', 'spawnflags': 256 | 512},
+                ],
+            }), encoding='utf-8')
+
+            mpath = root / 'episode.json'
+            mpath.write_text(json.dumps({
+                'mod': 'budget_ep',
+                'entry': 'start',
+                'maps': [
+                    {'name': 'start', 'dir': '.', 'hub': True},
+                    {'name': 'ep1m1', 'dir': '.'},
+                    {'name': 'ep1m2', 'dir': '.'},
+                ],
+            }), encoding='utf-8')
+
+            budgets_by_src = {}
+            for src in ('bsp', 'map', 'json'):
+                with self.subTest(source=src):
+                    rep = episode.check_episode(mpath, source=src)
+                    self.assertEqual(rep['problems'], [])
+                    self.assertEqual(rep['warnings'], [])
+                    # Report is cleanly JSON-serializable (no private _budget_raw leaks)
+                    json.dumps(rep)
+                    by_name = {m['name']: m for m in rep['maps']}
+                    self.assertNotIn('_budget_raw', by_name['ep1m1'])
+                    self.assertFalse(by_name['start']['sp_budget']['has_combat_monsters'])
+
+                    b1 = by_name['ep1m1']['sp_budget']
+                    self.assertEqual(b1['target_profile'], 'standalone')
+                    self.assertEqual(b1['skills']['easy']['monster_hp'], 200)
+                    self.assertEqual(b1['skills']['normal']['monster_hp'], 500)
+                    self.assertEqual(b1['skills']['normal']['usable_dmg'], 1400)
+                    self.assertEqual(b1['skills']['normal']['ratio'], 2.8)
+                    self.assertEqual(b1['skills']['normal']['status'], 'ok')
+                    self.assertEqual(b1['skills']['normal']['health_ordinary'], 25)
+                    self.assertEqual(b1['skills']['normal']['health_mega'], 0)
+                    self.assertEqual(b1['skills']['normal']['armors'], ['YA'])
+                    self.assertEqual(len(b1['skills']['normal']['secret_items']), 2)
+                    self.assertEqual(b1['skills']['hard']['monster_hp'], 800)
+                    self.assertEqual(b1['skills']['hard']['ratio'], 1.75)
+                    self.assertEqual(b1['skills']['hard']['status'], 'low')
+
+                    b2 = by_name['ep1m2']['sp_budget']
+                    self.assertEqual(b2['target_profile'], 'carryover')
+                    self.assertEqual(b2['skills']['normal']['ratio'], 2.33)
+                    self.assertEqual(b2['skills']['normal']['status'], 'ok')
+                    self.assertEqual(b2['skills']['hard']['monster_hp'], 705)
+                    self.assertEqual(b2['skills']['hard']['ratio'], 1.99)
+                    self.assertEqual(b2['skills']['hard']['status'], 'ok')
+
+                    # Only ep1m1 Hard emits an advisory ammo budget note (never blocks --strict)
+                    budget_notes = [n for n in rep['notes'] if n.startswith('ammo budget note:')]
+                    self.assertEqual(len(budget_notes), 1, budget_notes)
+                    self.assertIn('ep1m1 hard', budget_notes[0])
+                    txt = episode.format_report(rep)
+                    self.assertIn('budget (standalone non-secret ammo; targets Normal 2.5-3.5x, Hard 1.8-2.5x):', txt)
+                    self.assertIn('budget (carryover non-secret ammo; targets Normal 2.0-2.5x, Hard 1.6-2.0x):', txt)
+                    budgets_by_src[src] = (b1, b2)
+
+            self.assertEqual(budgets_by_src['bsp'], budgets_by_src['map'])
+            self.assertEqual(budgets_by_src['bsp'], budgets_by_src['json'])
+
+            # Advisory ammo budget notes do not fail `episode.py check --strict`
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(episode.main(['check', str(mpath), '--source', 'bsp', '--strict']), 0)
+
+            # .map plane parser handles -.5 / 1. / scientific floats and non-axial convex brushes
+            # (with plane-definition points far outside the brush) without inflating the secret AABB
+            rot_map = root / 'rot_secret.map'
+            rot_map.write_text(
+                '{\n"classname" "worldspawn"\n}\n'
+                '{\n"classname" "trigger_secret"\n{\n'
+                '( 64. 0 0 ) ( 64. 0 1e2 ) ( 0 64. 0 ) trigger 0 0 0 1 1\n'
+                '( 0 64. 0 ) ( 0 64. 1e2 ) ( -64. 0 0 ) trigger 0 0 0 1 1\n'
+                '( -64. 0 0 ) ( -64. 0 1e2 ) ( 0 -64. 0 ) trigger 0 0 0 1 1\n'
+                '( 0 -64. 0 ) ( 0 -64. 1e2 ) ( 64. 0 0 ) trigger 0 0 0 1 1\n'
+                '( 0 0 -.5 ) ( 1e3 0 -.5 ) ( 0 1e3 -.5 ) trigger 0 0 0 1 1\n'
+                '( 0 0 1.28e2 ) ( 0 1e3 1.28e2 ) ( 1e3 0 1.28e2 ) trigger 0 0 0 1 1\n'
+                '}\n}\n',
+                encoding='utf-8',
+            )
+            _ents_rot, sec_rot = episode._read_map_entities_and_secrets(rot_map)
+            self.assertEqual(len(sec_rot), 1)
+            (rx0, ry0, rx1, ry1), rz0, rz1, _rsf = sec_rot[0]
+            self.assertAlmostEqual(rx0, -64.0, places=3)
+            self.assertAlmostEqual(ry0, -64.0, places=3)
+            self.assertAlmostEqual(rx1, 64.0, places=3)
+            self.assertAlmostEqual(ry1, 64.0, places=3)
+            self.assertAlmostEqual(rz0, -0.5, places=3)
+            self.assertAlmostEqual(rz1, 128.0, places=3)
 
 
 class TestEpisodePackagingAndPak(unittest.TestCase):

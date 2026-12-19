@@ -8,13 +8,13 @@ The adjacent figures show locations and route matrices, not balance rankings.
 
 ## Inventory and supply
 
-| Map | RA / YA / GA | RL / LG | MH / Quad | Ordinary health | Loose rockets / cells / nails / shells |
-| --- | --- | --- | --- | ---: | --- |
-| aerowalk | 1 / 1 / 2 | 2 / 1 | 1 / 0 | 200 | 20 / 24 / 100 / 0 |
-| ztndm3 | 1 / 1 / 2 | 2 / 1 | 1 / 1 | 235 | 30 / 24 / 175 / 60 |
-| dapak12 | 1 / 1 / 2 | 2 / 1 | 1 / 1 | 155 | 35 / 30 / 175 / 100 |
-| naked3 | 1 / 1 / 1 | 2 / 1 | 1 / 0 | 220 | 25 / 48 / 150 / 40 |
-| naked4 | 1 / 2 / 1 | 2 / 1 | 1 / 0 | 210 | 35 / 36 / 175 / 60 |
+| Map | RA / YA / GA | RL / LG | MH / Quad | H15 / H25 (HP) | Big / total crates | Loose rockets / cells / nails / shells |
+| --- | --- | --- | --- | ---: | ---: | --- |
+| aerowalk | 1 / 1 / 2 | 2 / 1 | 1 / 0 | 0 / 8 (200) | 0 / 12 | 20 / 24 / 100 / 0 |
+| ztndm3 | 1 / 1 / 2 | 2 / 1 | 1 / 1 | 9 / 4 (235) | 7 / 13 | 30 / 24 / 175 / 60 |
+| dapak12 | 1 / 1 / 2 | 2 / 1 | 1 / 1 | 7 / 2 (155) | 9 / 15 | 35 / 30 / 175 / 100 |
+| naked3 | 1 / 1 / 1 | 2 / 1 | 1 / 0 | 3 / 7 (220) | 7 / 14 | 25 / 48 / 150 / 40 |
+| naked4 | 1 / 2 / 1 | 2 / 1 | 1 / 0 | 4 / 6 (210) | 4 / 19 | 35 / 36 / 175 / 60 |
 
 These are **embedded inventories**, not a recommendation to enable every item
 in every mode. No listed pickup has the not-deathmatch flag, but other mod
@@ -27,7 +27,16 @@ Three maps use RA + YA + two GA; one substitutes a second YA for a GA. The
 useful inference is to inspect alternate recovery/control opportunities, not
 to declare four armor pickups universally correct. All five have two RLs and
 one LG, so "put LG on the other side from RL" is incomplete: which RL, which
-armor/MH, and which approach/control position?
+armor/MH, and which approach/control position? Four of the five duel classics
+(five of six including `dm4` at `5/4`, giving `28 H15` vs `31 H25` = 47.5%
+`H15`) also mix `H15` (`spawnflags & 1`, `items/r_item1.wav`) with `H25`
+(`items/health1.wav`) — using `2×H15` (30 HP), `H15+H25` (40 HP), and `3×H15`
+(45 HP) pockets to keep ordinary HP tight while giving different wings distinct
+audio cues. Four of the five (all but `aerowalk`) also mix big ammo crates
+(`spawnflags & 1`: 10 rockets, 12 cells, 50 nails, 40 shells) with small boxes
+(5 / 6 / 25 / 20) — `27/73` crates big (37.0%), or `32/88` (36.4%) with `dm4`
+(`5/15`) — concentrating supply into a single contestable crate where a compact
+alcove or hotspot calls for it.
 
 ## Relative placement, not a minimum separation rule
 
@@ -197,18 +206,18 @@ Running the same `qmap/itemprofile.py` pipeline on ten well-regarded larger QW m
 multi-player classics + four canonical 4v4 TDM classics; BSPs not redistributed) extends the
 embedded inventory and trio-control picture beyond compact duel maps:
 
-| Map | Travel med | RA / YA / GA | RL / LG / GL | MH / Quad / Pent / Ring | Ordinary HP | Loose R / C / N / S | Supported RL+LG+res trios | Max common-eye |
-|---|---:|---|---|---|---:|---|---|---|
-| skull | 905 | 1 / 1 / 1 | 2 / 1 / 1 | 1 / 0 / 0 / 0 | 200 | 25 / 12 / 0 / 40 | 8 / 8 | 0 / 256 |
-| bravado | 966 | 1 / 1 / 1 | 2 / 1 / 1 | 1 / 1 / 0 / 0 | 205 | 15 / 24 / 75 / 20 | 0 / 8 *(2 unres)* | unknown |
-| spinev2 | 1014 | 1 / 1 / 1 | 2 / 1 / 1 | 1 / 0 / 0 / 0 | 125 | 30 / 30 / 225 / 0 | 8 / 8 | 0 / 256 |
-| ultrav | 1097 | 0 / 2 / 1 | 3 / 1 / 1 | 0 / 1 / 0 / 0 | 105 | 30 / 42 / 0 / 0 | 9 / 9 | 0 / 256 |
-| schloss | 1616 | 1 / 2 / 0 | 2 / 0 / 1 | 2 / 1 / 1 / 1 | 290 | 30 / 0 / 250 / 120 | — *(no LG)* | — |
-| cmt4 | 1738 | 1 / 1 / 0 | 2 / 1 / 1 | 2 / 1 / 1 / 0 | 600 | 20 / 54 / 275 / 80 | 0 / 8 *(8 unres)* | unknown |
-| dm3 | 1939 | 1 / 1 / 0 | 1 / 1 / 1 | 3 / 1 / 1 / 1 | 145 | 50 / 24 / 375 / 260 | 5 / 5 | 0 / 256 |
-| e2m2tdm | 2162 | 1 / 1 / 1 | 1 / 1 / 2 | 2 / 1 / 0 / 0 | 310 | 30 / 30 / 125 / 140 | 5 / 5 | 0 / 256 |
-| cmt3 | 2189 | 1 / 1 / 0 | 1 / 1 / 1 | 1 / 1 / 1 / 1 | 245 | 25 / 24 / 200 / 100 | 3 / 3 | 0 / 256 |
-| e1m2 | 2277 | 0 / 1 / 1 | 1 / 0 / 1 | 1 / 1 / 0 / 0 | 480 | 15 / 0 / 275 / 300 | — *(no LG; 6 unres)* | — |
+| Map | Travel med | RA / YA / GA | RL / LG / GL | MH / Quad / Pent / Ring | H15 / H25 (HP) | Big / total crates | Loose R / C / N / S | Supported RL+LG+res trios | Max common-eye |
+|---|---:|---|---|---|---:|---:|---|---|---|
+| skull | 905 | 1 / 1 / 1 | 2 / 1 / 1 | 1 / 0 / 0 / 0 | 0 / 8 (200) | 1 / 8 | 25 / 12 / 0 / 40 | 8 / 8 | 0 / 256 |
+| bravado | 966 | 1 / 1 / 1 | 2 / 1 / 1 | 1 / 1 / 0 / 0 | 2 / 7 (205) | 0 / 11 | 15 / 24 / 75 / 20 | 0 / 8 *(2 unres)* | unknown |
+| spinev2 | 1014 | 1 / 1 / 1 | 2 / 1 / 1 | 1 / 0 / 0 / 0 | 5 / 2 (125) | 5 / 15 | 30 / 30 / 225 / 0 | 8 / 8 | 0 / 256 |
+| ultrav | 1097 | 0 / 2 / 1 | 3 / 1 / 1 | 0 / 1 / 0 / 0 | 7 / 0 (105) | 2 / 11 | 30 / 42 / 0 / 0 | 9 / 9 | 0 / 256 |
+| schloss | 1616 | 1 / 2 / 0 | 2 / 0 / 1 | 2 / 1 / 1 / 1 | 6 / 8 (290) | 5 / 17 | 30 / 0 / 250 / 120 | — *(no LG)* | — |
+| cmt4 | 1738 | 1 / 1 / 0 | 2 / 1 / 1 | 2 / 1 / 1 / 0 | 0 / 24 (600) | 0 / 28 | 20 / 54 / 275 / 80 | 0 / 8 *(8 unres)* | unknown |
+| dm3 | 1939 | 1 / 1 / 0 | 1 / 1 / 1 | 3 / 1 / 1 / 1 | 3 / 4 (145) | 12 / 30 | 50 / 24 / 375 / 260 | 5 / 5 | 0 / 256 |
+| e2m2tdm | 2162 | 1 / 1 / 1 | 1 / 1 / 2 | 2 / 1 / 0 / 0 | 4 / 10 (310) | 8 / 15 | 30 / 30 / 125 / 140 | 5 / 5 | 0 / 256 |
+| cmt3 | 2189 | 1 / 1 / 0 | 1 / 1 / 1 | 1 / 1 / 1 / 1 | 8 / 5 (245) | 5 / 17 | 25 / 24 / 200 / 100 | 3 / 3 | 0 / 256 |
+| e1m2 | 2277 | 0 / 1 / 1 | 1 / 0 / 1 | 1 / 1 / 0 / 0 | 12 / 12 (480) | 8 / 21 | 15 / 0 / 275 / 300 | — *(no LG; 6 unres)* | — |
 
 Two patterns stand out alongside the five compact classics:
 1. **Zero common-eye trio control holds at every scale:** every single supported RL + LG +

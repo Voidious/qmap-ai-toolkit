@@ -19,6 +19,12 @@ SHORT = {
     'item_flag_team1': 'RED', 'item_flag_team2': 'BLUE', 'item_artifact_invulnerability': 'PENT',
     'item_artifact_invisibility': 'RING',
 }
+BIG_AMMO_SHORT = {
+    'item_shells': 's40',
+    'item_spikes': 'n50',
+    'item_rockets': 'r10',
+    'item_cells': 'c12',
+}
 
 
 Q2_SHORT = {
@@ -43,6 +49,23 @@ Q2_SHORT = {
 def item(cls, x, y, z, flags=0, sym=True, target=None, targetname=None, killtarget=None,
          delay=None, message=None, not_easy=False, not_normal=False, not_hard=False,
          not_dm=False, skills=None):
+    """Place an item centred at (x, y) on floor z.
+
+    Q1 `item_health` variants use `flags`: 0 = 25 HP medkit (`items/health1.wav`),
+    1 = 15 HP rotten health (`items/r_item1.wav`), 2 = 100 HP Megahealth
+    (`items/r_item2.wav`).
+    Q1 ammo boxes (`item_shells`, `item_spikes`, `item_rockets`, `item_cells`) use
+    `flags=0` for small boxes (20 shells / 25 nails / 5 rockets / 6 cells; plan
+    labels `s`/`n`/`r`/`c`) and `flags=1` (`WEAPON_BIG2`) for big crates
+    (40 shells / 50 nails / 10 rockets / 12 cells; plan labels `s40`/`n50`/`r10`/`c12`).
+    Q1 powerups (`flags=0`, 30 s active): `item_artifact_super_damage` (`QUAD`, 60 s),
+    `item_artifact_invulnerability` (`PENT`, 300 s), `item_artifact_invisibility`
+    (`RING`, 300 s), and `item_artifact_envirosuit` (`SUIT`, 60 s).
+    Q2's `SpawnItem()` zeroes spawnflags on ordinary items, so `item()` rejects
+    non-zero `flags` in Q2 mode; Q2 ammo boxes are single-size (`ammo_*`) and
+    health uses distinct classnames (`item_health_small` 2 HP, `item_health`
+    10 HP, `item_health_large` 25 HP, `item_health_mega` 100 HP).
+    """
     import os
     game_mode = (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower()
     total_flags = _skill_spawnflags(flags, not_easy=not_easy, not_normal=not_normal,
@@ -66,11 +89,17 @@ def item(cls, x, y, z, flags=0, sym=True, target=None, targetname=None, killtarg
             raise ValueError(
                 f'item_sigil requires exactly one episode spawnflag (1=E1, 2=E2, 4=E3, 8=E4), got flags={flags!r}'
             )
+        if cls == 'item_health' and (total_flags & 3) == 3:
+            raise ValueError(
+                f'item_health cannot set both flags=1 (15 HP rotten) and flags=2 (100 HP Mega), got flags={flags!r}'
+            )
         lab = SHORT[cls]
-        if cls == 'item_health' and total_flags & 2:
-            lab = 'MH'
-        elif cls == 'item_health' and total_flags & 1:
+        if cls == 'item_health' and total_flags & 1:
             lab = 'h15'
+        elif cls == 'item_health' and total_flags & 2:
+            lab = 'MH'
+        elif cls in BIG_AMMO_SHORT and total_flags & 1:
+            lab = BIG_AMMO_SHORT[cls]
     idx = len(items)
     items.append((cls, x, y, z, total_flags, lab))
     if meta:

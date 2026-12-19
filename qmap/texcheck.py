@@ -18,6 +18,7 @@ import struct
 import numpy as np
 
 import bsp as bspfile
+import check
 import collide_cmp
 import render
 
@@ -412,7 +413,10 @@ def portal_checks(faces, patterns=()):
                         remaining.remove(neighbour)
                         component.append(group[neighbour])
                         pending.append(neighbour)
-            coordinates = np.vstack([face.vertices for face in component]) @ component[0].axes[0]
+            verts = np.vstack([face.vertices for face in component])
+            if np.ptp(verts[:, 2]) < 16 - 0.05:
+                continue  # thin vertical edge of a horizontal floor/pit warp pad, not a wall curtain
+            coordinates = verts @ component[0].axes[0]
             if abs(np.ptp(coordinates) - 64) > 0.05:
                 continue
             center = (coordinates.min() + coordinates.max()) / 2
@@ -719,6 +723,42 @@ def inside_face(point, face):
     return True
 
 
+def _cell_standable(bsp, clipnodes, models, point, lift):
+    origin = point + (0, 0, lift + 0.1)
+    below = origin - (0, 0, 0.2)
+    if (not any(hull_contents(bsp, clipnodes, origin, model) in (-2, -6) for model in models)
+            and any(hull_contents(bsp, clipnodes, below, model) == -2 for model in models)):
+        return True
+    # Clipped-stair fallback: an invisible hull-1-only clip ramp sitting <= 20u above a visible
+    # tread makes `origin` solid in hull 1 while hull 0 remains empty across the player's ±16u
+    # horizontal footprint up to the clip surface, and hull 1 opens onto the standable clip plane
+    # just above it. Plain <= 20u visible steps/ledges, low ceilings, and full-height clip
+    # barriers stay excluded.
+    if not hasattr(bsp, 'contents_at'):
+        return False
+    if any(bsp.contents_at(point + (0, 0, 1.0), model) in (-2, -6) for model in models):
+        return False
+    for extra in (4.0, 8.0, 12.0, 16.0, 20.0):
+        up = origin + (0, 0, extra)
+        if any(hull_contents(bsp, clipnodes, up, model) in (-2, -6) for model in models):
+            continue
+        if not any(hull_contents(bsp, clipnodes, up - (0, 0, 4.1), model) == -2 for model in models):
+            return False
+        if any(bsp.contents_at(point + (0, 0, extra + 1.0), model) in (-2, -6) for model in models):
+            return False
+        # Reject if visible (hull-0) solid enters the ±16u player footprint between the tread and
+        # the hull-1 floor height (e.g. an unclipped <= 20u stair riser or curb whose Minkowski-
+        # expanded hull-1 top sits at `up`).
+        z_probes = tuple(z for z in (2.0, 6.0, 10.0, 14.0, 18.0) if z < extra) + (extra - 0.5,)
+        for dz in z_probes:
+            for dx in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                for dy in (-16.0, -8.0, 0.0, 8.0, 16.0):
+                    if any(bsp.contents_at(point + (dx, dy, dz), model) in (-2, -6) for model in models):
+                        return False
+        return True
+    return False
+
+
 def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=1000000):
     findings, checked, visited, attempted = [], 0, set(), 0
     if not clipnodes or not len(bsp.light):
@@ -752,11 +792,7 @@ def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=100000
             if key in visited or not inside_face(point, face):
                 continue
             lift = 24 + 16 * np.abs(face.normal[:2]).sum() / face.normal[2]
-            origin = point + (0, 0, lift + 0.1)
-            below = origin - (0, 0, 0.2)
-            if any(hull_contents(bsp, clipnodes, origin, model) in (-2, -6) for model in models):
-                continue
-            if not any(hull_contents(bsp, clipnodes, below, model) == -2 for model in models):
+            if not _cell_standable(bsp, clipnodes, models, point, lift):
                 continue
             visited.add(key)
             checked += 1
@@ -782,6 +818,35 @@ def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=100000
         if dark:
             findings.append(finding('dark-floor', f'{len(dark)} pitch-black standable floor cells', (face,), cells=dark))
     return findings, checked
+
+
+def blockout_texture_checks(faces, *, owner_class=None):
+    """Flag leftover blockout textures (bk_*, *bk_tele, sky_bk, *_bk) when mixed with custom textures."""
+    has_custom = False
+    by_tex = defaultdict(list)
+    for face in faces:
+        tex = face.texture
+        if not tex or tex.startswith('missing_miptex_') or check.is_tool_texture(tex):
+            continue
+        if check.is_blockout_texture(tex):
+            by_tex[tex.lower()].append(face)
+        else:
+            has_custom = True
+    if not has_custom or not by_tex:
+        return []
+    findings = []
+    for _key, tfaces in sorted(by_tex.items()):
+        classes = sorted({(owner_class(f) if owner_class is not None else '') or 'worldspawn' for f in tfaces})
+        findings.append(finding(
+            'leftover-blockout',
+            f'leftover blockout texture {tfaces[0].texture} on {len(tfaces)} face(s) '
+            f'({", ".join(classes)}) in a custom-textured map',
+            tfaces,
+            texture=tfaces[0].texture,
+            entity_classes=classes,
+            face_count=len(tfaces),
+        ))
+    return findings
 
 
 def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(), portal_textures=(),
@@ -863,6 +928,18 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(
     findings.extend(alignment_checks(geometry, band_gap, wall_textures, corner_u=corner_u))
     findings.extend(portal_checks(geometry, portal_textures))
     findings.extend(panel_tile_checks(geometry, owner_class=owner_class, patterns=panel_textures))
+    if bsp_path.is_file():
+        blockout_faces = compiled_faces
+    else:
+        seen_ids = {id(f) for f in geometry}
+        blockout_faces = list(geometry)
+        for face in source_faces:
+            if id(face) in seen_ids:
+                continue
+            cls = brushes[face.owner]['classname']
+            if cls not in collide_cmp.WORLD_ENTITY_TYPES and not cls.startswith('trigger'):
+                blockout_faces.append(face)
+    findings.extend(blockout_texture_checks(blockout_faces, owner_class=owner_class))
     sky_faces = [face for face in source_faces if not brushes[face.owner]['classname'].startswith('trigger')]
     if bsp_path.is_file():
         findings.extend(sky_checks(sky_faces if source_faces else compiled_faces, sky_gap,

@@ -331,13 +331,29 @@ def fill(r, z0, z1, mat, sym=True):
 STAIR_WARNINGS = []  # warnings recorded when stairs(..., base=None) punches through lower carved air
 
 
-def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=False, flank=None):
+def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=False, flank=None, clip=False):
     """Steps of 16 rising along +axis ('x' or 'y') from z_from+16 to z_to (rev: rising along -axis).
     Defaults to filling solid down to BOT (base=None); pass base=z_from on upper stacked floors
-    (or base=BOT explicitly if punching through a lower room is intentional)."""
+    (or base=BOT explicitly if punching through a lower room is intentional).
+    Pass clip=True to add an invisible player-clip ramp flush across the step noses (z_from+16
+    to z_to, strictly inside the stair footprint with a 16u 45-degree step-0->step-1 lead-in
+    bevel so foot landings stay untouched and players never snag the >18u step-height limit;
+    requires run >= 24 and flank=None)."""
     n = (z_to - z_from) // 16
     length = (x1 - x0) if axis == 'x' else (y1 - y0)
     assert length == n * run, (length, n, run)
+    if clip:
+        if flank:
+            raise ValueError(
+                f'stairs({(x0, y0, x1, y1)}): clip=True cannot be combined with flank={flank!r} '
+                '(an axial clip ramp creates a >18u vertical clip edge against open side treads)'
+            )
+        if run < 24:
+            raise ValueError(
+                f'stairs({(x0, y0, x1, y1)}): clip=True requires run >= 24 (got run={run}; '
+                'narrower treads leave no room for a <=18u step-0 entry bevel without protruding '
+                'into the bottom landing — use ramp() or a custom lead-in clip() ramp instead)'
+            )
     if base is None:
         check_rects = list(_both((x0, y0, x1, y1), sym))
         if flank:
@@ -394,6 +410,119 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
                       '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[flank]
                 fill(rr, BOT if base is None else base, h - s - 16, None, sym)
                 fill(rr, h - s - 16, h - s, 'flank', sym)          # b2: plinth look, not stair edges
+    if clip and n >= 2:
+        if axis == 'x':
+            bevel_r = (x1 - run, y0, x1 - run + 16, y1) if rev else (x0 + run - 16, y0, x0 + run, y1)
+            main_r = (x0 + run, y0, x1 - run, y1)
+        else:
+            bevel_r = (x0, y1 - run, x1, y1 - run + 16) if rev else (x0, y0 + run - 16, x1, y0 + run)
+            main_r = (x0, y0 + run, x1, y1 - run)
+        _add_clip(bevel_r, z_from + 16, z_from + 32, axis=axis, rev=rev, sym=sym)
+        if n >= 3:
+            _add_clip(main_r, z_from + 32, z_to, axis=axis, rev=rev, z_base=z_from + 16, sym=sym)
+
+
+CLIPS = []          # player-only invisible clip brushes: dicts with kind='box'|'prism'|'ramp'
+
+
+def _is_finite_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _is_clip_rect(geom):
+    return isinstance(geom, (tuple, list)) and len(geom) == 4 and all(_is_finite_num(v) for v in geom)
+
+
+def _add_clip(geom, z0, z1, axis=None, rev=False, z_base=None, sym=True):
+    if not (_is_finite_num(z0) and _is_finite_num(z1) and z1 > z0):
+        raise ValueError(f'clip(): require finite z1 > z0, got z0={z0!r}, z1={z1!r}')
+    if axis is not None:
+        if axis not in ('x', 'y'):
+            raise ValueError(f"clip(): axis must be 'x', 'y', or None, got {axis!r}")
+        if not _is_clip_rect(geom):
+            raise ValueError(f'clip(): ramp form (axis={axis!r}) requires a 4-number rect (x0, y0, x1, y1)')
+        x0, y0, x1, y1 = geom
+        if not (x1 > x0 and y1 > y0):
+            raise ValueError(f'clip(): rect must satisfy x1 > x0 and y1 > y0, got {geom!r}')
+        zb = z0 if z_base is None else z_base
+        if not (_is_finite_num(zb) and zb <= z0):
+            raise ValueError(f'clip(): z_base must be finite and <= z0, got z_base={zb!r}, z0={z0!r}')
+        sg = -1 if rev else 1
+        copies = [((x0, y0, x1, y1), sg)]
+        if symmetric(sym):
+            flip = SYM == 'rotate' or axis == 'x'
+            copies.append((rot((x0, y0, x1, y1)), -sg if flip else sg))
+        for rr, s in copies:
+            CLIPS.append({
+                'kind': 'ramp',
+                'rect': [rr[0], rr[1], rr[2], rr[3]],
+                'axis': axis,
+                'sign': s,
+                'z0': z0,
+                'z1': z1,
+                'z_base': zb,
+            })
+        return
+    if rev or z_base is not None:
+        raise ValueError("clip(): rev and z_base require axis='x' or axis='y'")
+    if _is_clip_rect(geom):
+        x0, y0, x1, y1 = geom
+        if not (x1 > x0 and y1 > y0):
+            raise ValueError(f'clip(): rect must satisfy x1 > x0 and y1 > y0, got {geom!r}')
+        for rr in _both((x0, y0, x1, y1), sym):
+            CLIPS.append({
+                'kind': 'box',
+                'rect': [rr[0], rr[1], rr[2], rr[3]],
+                'z0': z0,
+                'z1': z1,
+            })
+        return
+    if (not isinstance(geom, (tuple, list)) or len(geom) < 3
+            or not all(isinstance(p, (tuple, list)) and len(p) == 2
+                       and _is_finite_num(p[0]) and _is_finite_num(p[1]) for p in geom)):
+        raise ValueError(
+            'clip(): geom must be a 4-number rect (x0, y0, x1, y1) or >= 3 CCW (x, y) polygon points'
+        )
+    pts = [(p[0], p[1]) for p in geom]
+    n_pts = len(pts)
+    area2 = sum(pts[k][0] * pts[(k + 1) % n_pts][1] - pts[(k + 1) % n_pts][0] * pts[k][1] for k in range(n_pts))
+    if area2 <= 1e-6:
+        raise ValueError(f'clip(): polygon points must be counter-clockwise with positive area, got {pts!r}')
+    for k in range(n_pts):
+        ax, ay = pts[k]
+        bx, by = pts[(k + 1) % n_pts]
+        cx, cy = pts[(k + 2) % n_pts]
+        if math.hypot(bx - ax, by - ay) <= 1e-6:
+            raise ValueError(f'clip(): duplicate consecutive vertex in polygon {pts!r}')
+        if (bx - ax) * (cy - by) - (by - ay) * (cx - bx) < -1e-6:
+            raise ValueError(f'clip(): polygon must be convex and counter-clockwise, got {pts!r}')
+    copies = [pts]
+    if symmetric(sym):
+        q = [sym_pt(x, y) for x, y in pts]
+        copies.append(q if SYM == 'rotate' else q[::-1])
+    for P in copies:
+        CLIPS.append({
+            'kind': 'prism',
+            'points': [[p[0], p[1]] for p in P],
+            'z0': z0,
+            'z1': z1,
+        })
+
+
+def clip(geom, z0, z1, axis=None, rev=False, z_base=None, sym=True):
+    """Invisible player-only movement-smoothing brush (Q1 `clip` in worldspawn; Q2
+    `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL` + `SURF_NODRAW` on `bk_clip`). Projectiles,
+    hitscan, light, and visibility pass straight through; players collide cleanly.
+
+    Forms (all symmetry-aware under SYM='none'|'rotate'|'mirror'):
+      - Box shim: `clip((x0, y0, x1, y1), z0, z1, sym=True)` — flushes wall recesses,
+        trim/ledges, doorway reveals, or out-of-bounds areas.
+      - Convex prism: `clip([(x0, y0), ...], z0, z1, sym=True)` — CCW 2D polygon (>= 3
+        points) for 45-degree corner bevels, pillar shims, or angled deflection planes.
+      - Axial ramp: `clip((x0, y0, x1, y1), z0, z1, axis='x'|'y', rev=False, z_base=None, sym=True)`
+        — sloped top rising z0 -> z1 along +axis (rev=True: -axis) over flat bottom z_base
+        (default z0; pass z_base < z0 for trapezoidal stair clip ramps)."""
+    _add_clip(geom, z0, z1, axis=axis, rev=rev, z_base=z_base, sym=sym)
 
 
 lights = []        # (x, y, z, value[, wait[, color]])
@@ -791,6 +920,7 @@ items = []         # (classname, x, y, floor_z, spawnflags, label); also populat
 ITEM_META = {}     # items list index -> optional wiring dict (do not reorder/filter `items` in place without remapping indices)
 MONSTERS = []      # list of dicts: classname, x, y, z, angle, hull, spawnflags, keys
 TRIGGERS = []      # list of dicts: classname, keys, plus rect/z0/z1 (brush) or origin (point)
+AMBIENTS = []      # list of dicts: classname, origin=[x, y, z], keys (Q1 ambient_* / Q2 target_speaker)
 
 # Vanilla Quake 1 (id1) monster catalog: classname -> (hull, mins, maxs, move_type)
 MONSTER_DEFS = {
@@ -912,8 +1042,264 @@ def sigil(episode, x, y, z, sym=False, target=None, targetname=None, killtarget=
 
 liquids = []       # (rect, z0, z1, texture): lava etc., written as world brushes, not in the grid
 teleports = []     # (pad rect, pad top z, dest x, dest y, dest floor z, dest angle)
-TELE_META = {}     # teleports index -> optional dict(height=..., race_flags=..., kind=...)
+TELE_META = {}     # teleports index -> optional dict(height=..., race_flags=..., kind=..., dest=..., drop_in=...)
+TELE_DESTS = {}    # targetname -> dict(dx=..., dy=..., dz=..., ang=..., drop_in=bool) for shared destinations
 RACE_ROUTES = []   # list of KTX/standalone race route dicts added by race_route()
+
+
+# Stock Quake 1 / QuakeWorld positional ambient entities (id1/QW misc.qc; ATTN_STATIC).
+Q1_AMBIENT_CLASSES = {
+    'drip': 'ambient_drip',               # ambience/drip1.wav (vol 0.5)
+    'drone': 'ambient_drone',             # ambience/drone6.wav (vol 0.5)
+    'comp_hum': 'ambient_comp_hum',       # ambience/comp1.wav (vol 1.0)
+    'flouro_buzz': 'ambient_flouro_buzz', # ambience/buzz1.wav (vol 1.0; id spelling)
+    'fluoro_buzz': 'ambient_flouro_buzz', # spelling alias -> ambient_flouro_buzz
+    'light_buzz': 'ambient_light_buzz',   # ambience/fl_hum1.wav (vol 0.5)
+    'suck_wind': 'ambient_suck_wind',     # ambience/suck1.wav (vol 1.0)
+    'wind': 'ambient_suck_wind',          # short alias -> ambient_suck_wind
+    'swamp1': 'ambient_swamp1',           # ambience/swamp1.wav (vol 0.5)
+    'swamp2': 'ambient_swamp2',           # ambience/swamp2.wav (vol 0.5)
+    'thunder': 'ambient_thunder',         # ambience/thunder1.wav (vol 0.5)
+}
+_Q1_AMBIENT_CANONICAL = frozenset(Q1_AMBIENT_CLASSES.values())
+
+# Stock Quake 2 baseq2/sound/world/*.wav presets for target_speaker (g_target.c).
+# Direct relative sound paths (e.g. 'world/amb10.wav' or 'world/curnt1') are also accepted in Q2.
+Q2_AMBIENT_SOUNDS = {
+    'drip': 'world/drip_amb.wav',
+    'drone': 'world/amb18.wav',
+    'comp_hum': 'world/comp_hum1.wav',
+    'flouro_buzz': 'world/amb2.wav',
+    'fluoro_buzz': 'world/amb2.wav',
+    'light_buzz': 'world/amb7.wav',
+    'suck_wind': 'world/wind2.wav',
+    'wind': 'world/wind2.wav',
+    'water': 'world/water1.wav',
+    'stream': 'world/curnt2.wav',
+    'fan': 'world/fan1.wav',
+    'lava': 'world/lava1.wav',
+    'machinery': 'world/amb9.wav',
+}
+_Q2_SPEAKER_FLAG_MASK = 1 | 2 | 4 | 8 | 256 | 512 | 1024 | 2048 | 4096  # looped-on/off, reliable, rerelease no-stereo, skill/DM/coop flags
+
+
+def _resolve_q2_ambient_noise(kind):
+    low = kind.lower()
+    if low in Q2_AMBIENT_SOUNDS:
+        return Q2_AMBIENT_SOUNDS[low]
+    if low.startswith('ambient_'):
+        raise ValueError(
+            f"Q1 classname {kind!r} is not valid in Quake 2 (GAME=q2); use a short preset "
+            f"{sorted(Q2_AMBIENT_SOUNDS)} or a relative sound/ path like 'world/amb18.wav'"
+        )
+    if low in ('swamp1', 'swamp2', 'thunder'):
+        raise ValueError(
+            f"Q1 ambient preset {kind!r} has no stock Quake 2 baseq2/sound/world/ counterpart; "
+            f"use a Q2 preset {sorted(Q2_AMBIENT_SOUNDS)} or an explicit path like 'world/amb18.wav'"
+        )
+    if '/' in kind or low.endswith('.wav'):
+        parts = kind.split('/')
+        if '\\' in kind or any(not seg or seg in ('.', '..') for seg in parts):
+            raise ValueError(
+                f"Q2 target_speaker noise must be a clean relative path under sound/ "
+                f"(e.g. 'world/amb18.wav'), got {kind!r}"
+            )
+        if low.startswith('sound/'):
+            raise ValueError(
+                f"Q2 target_speaker noise is already relative to sound/ — omit the 'sound/' prefix "
+                f"(e.g. 'world/amb18.wav'), got {kind!r}"
+            )
+        base = parts[-1]
+        if base.lower() == '.wav':
+            raise ValueError(f'Q2 target_speaker noise has empty filename: {kind!r}')
+        if '.' in base and not kind.endswith('.wav'):
+            raise ValueError(
+                f'Q2 target_speaker noise must use a lowercase .wav suffix '
+                f'(SP_target_speaker checks case-sensitive ".wav" and appends .wav otherwise), got {kind!r}'
+            )
+        return kind if kind.endswith('.wav') else f'{kind}.wav'
+    raise ValueError(
+        f"unknown Quake 2 ambient kind {kind!r}; expected one of {sorted(Q2_AMBIENT_SOUNDS)} "
+        f"or a relative .wav path like 'world/amb18.wav'"
+    )
+
+
+def _point_in_open_air(x, y, z):
+    """Return True iff (x, y, z) lies strictly inside open air in every grid column it touches."""
+    fx = (x - XMIN) / C
+    fy = (y - YMIN) / C
+    rfx, rfy = round(fx), round(fy)
+    xs = (rfx - 1, rfx) if abs(fx - rfx) < 1e-9 else (math.floor(fx),)
+    ys = (rfy - 1, rfy) if abs(fy - rfy) < 1e-9 else (math.floor(fy),)
+    for i in xs:
+        if not (0 <= i < NX):
+            return False
+        for j in ys:
+            if not (0 <= j < NY):
+                return False
+            if not any(z_lo < z < z_hi for z_lo, z_hi in _col_air(cols[i][j])):
+                return False
+    return True
+
+
+def ambient(kind, x, y, z, sym=True, *,
+            volume=None, attenuation=None, looped=None, reliable=False,
+            spawnflags=None, targetname=None):
+    """Place a positional ambient sound entity at (x, y, z) with map symmetry.
+
+    - Quake 1 (`GAME=q1`, default): maps short aliases (`'drip'`, `'drone'`, `'comp_hum'`,
+      `'flouro_buzz'`, `'light_buzz'`, `'suck_wind'`/`'wind'`, `'swamp1'`, `'swamp2'`,
+      `'thunder'`) or canonical `ambient_*` classnames to vanilla QuakeC `ambient_*` point
+      entities (`misc.qc`, hardcoded `ATTN_STATIC` local loops).
+    - Quake 2 (`GAME=q2`): emits `target_speaker` (`g_target.c`), mapping shared short presets
+      (`'drip'`, `'drone'`, `'comp_hum'`, `'flouro_buzz'`, `'light_buzz'`, `'wind'`, `'water'`,
+      `'fan'`, `'lava'`, `'machinery'`) or any explicit `sound/`-relative `.wav` path (e.g.
+      `'world/amb10.wav'`). Defaults to `spawnflags=1` (`looped-on`; vanilla Q2 / Q2PRO play
+      looped `s.sound` at fixed volume 1.0 / `ATTN_STATIC` — Q2 rerelease honors `attenuation`,
+      though `ambient()` rejects non-`3` on loops). Pass `looped='off'` (`spawnflags=2`) with
+      `targetname=` for toggleable loops, or `looped=False` with `targetname=` (and optional
+      `volume` in `(0, 1]`, `attenuation` in `(-1, 1, 2, 3)`, `reliable=True`) for triggered
+      one-shot speakers.
+
+    Symmetric copies deduplicate automatically when `(x, y)` sits on the symmetry center/axis.
+    In Q2 mode, emits a call-time stderr note if `(x, y, z)` (or its symmetric copy) sits in or on
+    solid geometry in `cols` (in-solid Q2 `target_speaker` entities have no BSP cluster and are
+    culled silent; call `ambient()` after carving and keep origins in open air, `16u+` off
+    floors/walls).
+    """
+    raw_kind = _check_ent_str(kind, 'ambient kind', allow_whitespace=False)
+    nx, ny, nz = _num_val(x), _num_val(y), _num_val(z)
+    if not (XMIN < nx < XMAX and YMIN < ny < YMAX and BOT < nz < TOP):
+        raise ValueError(
+            f'ambient origin ({nx}, {ny}, {nz}) must be strictly inside map bounds '
+            f'({XMIN}..{XMAX}) x ({YMIN}..{YMAX}) x ({BOT}..{TOP})'
+        )
+    if not isinstance(reliable, bool):
+        raise ValueError(f'ambient reliable must be bool, got {reliable!r}')
+
+    if _is_q2_mode():
+        noise = _resolve_q2_ambient_noise(raw_kind)
+        if looped is None:
+            loop_bit = None
+        elif looped is True or (isinstance(looped, str) and looped.lower() == 'on'):
+            loop_bit = 1
+        elif isinstance(looped, str) and looped.lower() == 'off':
+            loop_bit = 2
+        elif looped is False:
+            loop_bit = 0
+        else:
+            raise ValueError(f"ambient looped must be True/'on', 'off', False, or None, got {looped!r}")
+
+        if spawnflags is not None:
+            flags = _int_spawnflags(spawnflags)
+            if flags & ~_Q2_SPEAKER_FLAG_MASK:
+                raise ValueError(
+                    f'unsupported Q2 target_speaker spawnflags {flags!r} '
+                    f'(valid bits: 1=looped-on, 2=looped-off, 4=reliable, 8=rerelease no-stereo, 256/512/1024/2048/4096=skill/DM/coop)'
+                )
+            if (flags & 3) == 3:
+                raise ValueError('Q2 target_speaker cannot set both looped-on (1) and looped-off (2)')
+            if loop_bit is not None and (flags & 3) != loop_bit:
+                raise ValueError(f'ambient spawnflags={flags!r} conflicts with looped={looped!r}')
+            if reliable and not (flags & 4):
+                raise ValueError(f'ambient spawnflags={flags!r} conflicts with reliable=True (requires bit 4)')
+        else:
+            flags = (1 if loop_bit is None else loop_bit) | (4 if reliable else 0)
+
+        if (flags & 4) and (flags & 3):
+            raise ValueError(
+                'Q2 target_speaker reliable flag (4) only applies to non-looped one-shot speakers (looped=False)'
+            )
+
+        tname = _check_ent_str(targetname, 'targetname', allow_whitespace=False) if targetname is not None else None
+        if not (flags & 1) and tname is None:
+            raise ValueError(
+                'non-auto-started Q2 target_speaker (looped=False or looped="off") requires targetname= '
+                'so it can be triggered'
+            )
+
+        keys = {'noise': noise}
+        if flags:
+            keys['spawnflags'] = flags
+
+        if volume is not None:
+            vol = _num_val(volume)
+            if not (0 < vol <= 1.0):
+                raise ValueError(
+                    f'Q2 target_speaker volume must be in (0, 1.0] (0 defaults to 1.0 in g_target.c), got {volume!r}'
+                )
+            if (flags & 3) and abs(float(vol) - 1.0) > 1e-6:
+                raise ValueError(
+                    f'Q2 looped target_speaker ignores non-1.0 volume (fixed volume 1.0 via s.sound '
+                    f'in vanilla Q2, Q2PRO, and rerelease); got volume={volume!r} '
+                    f'(use looped=False for triggered volume control)'
+                )
+            keys['volume'] = vol
+
+        if attenuation is not None:
+            if isinstance(attenuation, bool) or attenuation not in (-1, 1, 2, 3):
+                raise ValueError(
+                    f'Q2 target_speaker attenuation must be -1 (none), 1 (normal), 2 (idle), or 3 (ambient), '
+                    f'got {attenuation!r}'
+                )
+            atten = int(attenuation)
+            if (flags & 3) and atten != 3:
+                raise ValueError(
+                    f'Q2 looped target_speaker ignores non-3 attenuation in vanilla Q2 / Q2PRO '
+                    f'(fixed ATTN_STATIC via s.sound; Q2 rerelease honors loop_attenuation); '
+                    f'got attenuation={attenuation!r} (use looped=False for triggered attenuation control)'
+                )
+            keys['attenuation'] = atten
+
+        if tname is not None:
+            keys['targetname'] = tname
+        cls = 'target_speaker'
+    else:
+        low = raw_kind.lower()
+        if low in _Q1_AMBIENT_CANONICAL:
+            cls = low
+        elif low in Q1_AMBIENT_CLASSES:
+            cls = Q1_AMBIENT_CLASSES[low]
+        else:
+            raise ValueError(
+                f'unknown Quake 1 ambient kind {kind!r}; expected one of {sorted(_Q1_AMBIENT_CANONICAL)} '
+                f'or short aliases {sorted(Q1_AMBIENT_CLASSES)}'
+            )
+        bad_q2 = []
+        if volume is not None:
+            bad_q2.append('volume')
+        if attenuation is not None:
+            bad_q2.append('attenuation')
+        if looped is not None and looped is not True and not (isinstance(looped, str) and looped.lower() == 'on'):
+            bad_q2.append('looped')
+        if reliable:
+            bad_q2.append('reliable')
+        if spawnflags is not None:
+            bad_q2.append('spawnflags')
+        if targetname is not None:
+            bad_q2.append('targetname')
+        if bad_q2:
+            raise ValueError(
+                f"{', '.join(bad_q2)} only apply to Quake 2 target_speaker (GAME=q2); "
+                f'vanilla Quake 1 {cls} entities hardcode ATTN_STATIC loops with no targetname'
+            )
+        keys = {}
+
+    pts = [(nx, ny)]
+    if symmetric(sym):
+        sp = sym_pt(nx, ny)
+        spx, spy = _num_val(sp[0]), _num_val(sp[1])
+        if (spx, spy) != (nx, ny):
+            pts.append((spx, spy))
+    for px, py in pts:
+        if _is_q2_mode() and not _point_in_open_air(px, py, nz):
+            print(
+                f'note: ambient({kind!r}, {px}, {py}, {nz}) sits in/on solid geometry '
+                f'(in Q2, an in-solid target_speaker has no BSP cluster and is culled silent; '
+                f'keep origins in open air, 16u+ off floors/walls, and call ambient() after carving)',
+                file=sys.stderr,
+            )
+        AMBIENTS.append(dict(classname=cls, origin=[px, py, nz], keys=dict(keys)))
 
 
 def liquid(r, z0, z1, tex='*water_bk', sym=True):
@@ -924,14 +1310,115 @@ def liquid(r, z0, z1, tex='*water_bk', sym=True):
         liquids.append((rr, z0, z1, tex))
 
 
-def teleporter(r, z, dx, dy, dz, ang, sym=True, height=None, race_flags=0,
-               targetname=None, spawnflags=0, player_only=False, silent=False):
-    """trigger_teleport over pad rect r (top at z) to (dx, dy) on floor dz, facing ang.
+def _resolve_tele_dest(dx, dy, dz, ang, dest=None, drop_in=False, *, is_copy=False, grid_16=False):
+    """Resolve inline (dx, dy, dz, ang) or named tele_dest() target into
+    (dx, dy, dz, ang, dest_name_or_None, eff_drop_in)."""
+    if not isinstance(drop_in, bool):
+        raise ValueError(f'drop_in must be bool, got {drop_in!r}')
+    if dest is not None:
+        dname = _check_ent_str(dest, 'dest', allow_whitespace=False)
+        if any(v is not None for v in (dx, dy, dz, ang)):
+            raise ValueError('pass either (dx, dy, dz, ang) or dest=, not both')
+        if dname not in TELE_DESTS:
+            raise ValueError(f'unknown tele_dest {dname!r}; register it with tele_dest() first')
+        sym_name = f'{dname}_sym'
+        use_name = sym_name if (is_copy and sym_name in TELE_DESTS) else dname
+        spec = TELE_DESTS[use_name]
+        if drop_in and not spec['drop_in']:
+            raise ValueError(
+                f'tele_dest {use_name!r} was registered with drop_in=False; '
+                f'pass drop_in=True on tele_dest() instead'
+            )
+        eff_drop_in = bool(spec['drop_in'])
+        if eff_drop_in and _is_q2_mode():
+            raise ValueError(
+                'elevated drop_in=True exits are Quake 1 only '
+                '(Quake 2 misc_teleporter_dest spawns a solid 64x64 dmspot pad model)'
+            )
+        return (spec['dx'], spec['dy'], spec['dz'], spec['ang'], use_name, eff_drop_in)
+    if any(v is None for v in (dx, dy, dz, ang)):
+        raise ValueError('teleporter requires either (dx, dy, dz, ang) or dest=')
+    if grid_16:
+        assert all(math.isfinite(v) and v % 16 == 0 for v in (dx, dy, dz)), 'use 16-grid fixture coordinates'
+        assert math.isfinite(ang), 'finite destination angle required'
+        ndx, ndy, ndz, nang = int(dx), int(dy), int(dz), ang
+    else:
+        ndx, ndy, ndz, nang = _num_val(dx), _num_val(dy), _num_val(dz), _num_val(ang)
+    if drop_in and _is_q2_mode():
+        raise ValueError(
+            'elevated drop_in=True exits are Quake 1 only '
+            '(Quake 2 misc_teleporter_dest spawns a solid 64x64 dmspot pad model)'
+        )
+    if is_copy:
+        sx, sy = sym_pt(ndx, ndy)
+        return (sx, sy, ndz, sym_ang(nang), None, drop_in)
+    return (ndx, ndy, ndz, nang, None, drop_in)
+
+
+def tele_dest(name, dx, dy, dz, ang, *, mat=None, drop_in=False, sym=True):
+    """Register a named, shareable teleporter destination (`info_teleport_destination` in Q1,
+    `misc_teleporter_dest` in Q2) so multiple triggers can target it via `dest=name` without
+    duplicating destination entities, exit mats, or triggering wiring warnings.
+
+    - `drop_in=True` (Q1 only): marks an intentional elevated mid-air arrival above a lower floor
+      (validated by `check.py` for hull clearance, unobstructed drop, non-hazard landing, safe
+      <=224u dry fall or water landing, and non-overlap with triggers/spawns).
+    - `mat`: optional solid texture (e.g. `'bk_telemat'`) for one shared 64x64 floor inlay at `dz`
+      (rejected when `drop_in=True`).
+    - Under `SYM='rotate'|'mirror'` with `sym=True`: registers `f'{name}_sym'` at `sym_pt(dx, dy)`
+      when off-axis, or deduplicates to the single shared `name` when `(dx, dy)` lies on the
+      symmetry center/axis. Pass `sym=False` for a single shared destination across both halves.
+    Returns `name`."""
+    dname = _check_ent_str(name, 'tele_dest name', allow_whitespace=False)
+    if dname.startswith('tele') and dname[4:].isdigit():
+        raise ValueError(f'tele_dest name {dname!r} is reserved for auto-generated tele<N> targets')
+    if dname in TELE_DESTS:
+        raise ValueError(f'duplicate tele_dest name {dname!r}')
+    if not isinstance(drop_in, bool):
+        raise ValueError(f'tele_dest drop_in must be bool, got {drop_in!r}')
+    if drop_in and _is_q2_mode():
+        raise ValueError(
+            'elevated drop_in=True exits are Quake 1 only '
+            '(Quake 2 misc_teleporter_dest spawns a solid 64x64 dmspot pad model)'
+        )
+    ndx, ndy, ndz, nang = _num_val(dx), _num_val(dy), _num_val(dz), _num_val(ang)
+    if not (XMIN < ndx < XMAX and YMIN < ndy < YMAX and BOT < ndz < TOP):
+        raise ValueError(
+            f'tele_dest origin ({ndx}, {ndy}, {ndz}) must be strictly inside map bounds '
+            f'({XMIN}..{XMAX}) x ({YMIN}..{YMAX}) x ({BOT}..{TOP})'
+        )
+    if mat is not None:
+        if drop_in:
+            raise ValueError('tele_dest(..., drop_in=True) cannot place a floor exit mat in mid-air')
+        _solid_fixture_texture(mat)
+        if not all(float(v).is_integer() for v in (ndx, ndy, ndz)):
+            raise ValueError(f'tele_dest with mat= requires integer coordinates, got ({ndx}, {ndy}, {ndz})')
+
+    entries = [(dname, ndx, ndy, ndz, nang)]
+    if symmetric(sym):
+        sx, sy = sym_pt(ndx, ndy)
+        if (sx, sy) != (ndx, ndy):
+            sym_name = f'{dname}_sym'
+            if sym_name in TELE_DESTS:
+                raise ValueError(f'duplicate tele_dest name {sym_name!r}')
+            entries.append((sym_name, sx, sy, ndz, sym_ang(nang)))
+    for ename, ex, ey, ez, eang in entries:
+        TELE_DESTS[ename] = dict(dx=ex, dy=ey, dz=ez, ang=eang, drop_in=drop_in)
+        if mat is not None:
+            inlay((int(ex) - 32, int(ey) - 32, int(ex) + 32, int(ey) + 32), int(ez), mat, sym=False)
+    return dname
+
+
+def teleporter(r, z, dx=None, dy=None, dz=None, ang=None, sym=True, height=None, race_flags=0,
+               targetname=None, spawnflags=0, player_only=False, silent=False,
+               dest=None, drop_in=False):
+    """trigger_teleport over pad rect r (top at z) to (dx, dy) on floor dz, facing ang — or to a
+    shared destination registered via `tele_dest(name, ...)` when `dest=name` is passed.
     Optional height overrides the default 72u trigger brush height; race_flags sets KTX
     race_flags (1=RACEFLAG_TOUCH_RACEFAIL, 2=RACEFLAG_TOUCH_RACEEND); targetname makes
     the teleporter inactive until triggered, then activates it for a 0.2s pulse (teleport_use,
     not a permanent unlock -- ideal for SP monster closets); player_only=True sets spawnflag 1,
-    silent=True sets spawnflag 2."""
+    silent=True sets spawnflag 2; drop_in=True (Q1 only) marks an elevated mid-air arrival."""
     if height is not None:
         assert math.isfinite(height) and height >= 16, height
     tflags = _int_spawnflags(spawnflags)
@@ -940,40 +1427,58 @@ def teleporter(r, z, dx, dy, dz, ang, sym=True, height=None, race_flags=0,
     if silent:
         tflags |= TELE_SILENT
     tname = _check_ent_str(targetname, 'targetname', allow_whitespace=False) if targetname is not None else None
-    meta = {}
+    base_meta = {}
     if height is not None:
-        meta['height'] = height
+        base_meta['height'] = height
     if race_flags:
-        meta['race_flags'] = int(race_flags)
+        base_meta['race_flags'] = int(race_flags)
     if tname is not None:
-        meta['targetname'] = tname
+        base_meta['targetname'] = tname
     if tflags:
-        meta['spawnflags'] = tflags
-    idx = len(teleports)
-    teleports.append((r, z, dx, dy, dz, ang))
-    if meta:
-        TELE_META[idx] = dict(meta)
+        base_meta['spawnflags'] = tflags
+
+    copies = [(r, False)]
     if symmetric(sym):
-        sidx = len(teleports)
-        teleports.append((rot(r), z, *sym_pt(dx, dy), dz, sym_ang(ang)))
+        copies.append((rot(r), True))
+    for rect_copy, is_copy in copies:
+        tdx, tdy, tdz, tang, use_dest, eff_drop_in = _resolve_tele_dest(
+            dx, dy, dz, ang, dest=dest, drop_in=drop_in, is_copy=is_copy,
+        )
+        meta = dict(base_meta)
+        if use_dest is not None:
+            meta['dest'] = use_dest
+        if eff_drop_in:
+            meta['drop_in'] = True
+        idx = len(teleports)
+        teleports.append((rect_copy, z, tdx, tdy, tdz, tang))
         if meta:
-            TELE_META[sidx] = dict(meta)
+            TELE_META[idx] = meta
 
 
-def reset_zone(r, z, dx, dy, dz, ang, height=48, fail_run=False, sym=False):
-    """Floor-covering trigger_teleport for race hazard/fall pits returning to (dx, dy, dz, ang).
-    Pass fail_run=True to set KTX race_flags=1 (RACEFLAG_TOUCH_RACEFAIL) so touching the pit
-    resets the KTX /race timer; leave False to return players to a checkpoint without aborting."""
+def reset_zone(r, z, dx=None, dy=None, dz=None, ang=None, height=48, fail_run=False, sym=False,
+               dest=None):
+    """Floor-covering trigger_teleport for race hazard/fall pits returning to (dx, dy, dz, ang)
+    (or a shared `tele_dest()` via `dest=name`). Pass fail_run=True to set KTX race_flags=1
+    (RACEFLAG_TOUCH_RACEFAIL) so touching the pit resets the KTX /race timer; leave False to
+    return players to a checkpoint without aborting."""
     bounds = _mechanic_rect(r)
     assert math.isfinite(height) and height >= 16, f'reset_zone height must be >= 16, got {height}'
     rflags = 1 if fail_run else 0
-    idx = len(teleports)
-    teleports.append((bounds, z, dx, dy, dz, ang))
-    TELE_META[idx] = dict(height=height, race_flags=rflags, kind='reset')
+    copies = [(bounds, False)]
     if symmetric(sym):
-        sidx = len(teleports)
-        teleports.append((rot(bounds), z, *sym_pt(dx, dy), dz, sym_ang(ang)))
-        TELE_META[sidx] = dict(height=height, race_flags=rflags, kind='reset')
+        copies.append((rot(bounds), True))
+    for rect_copy, is_copy in copies:
+        tdx, tdy, tdz, tang, use_dest, eff_drop_in = _resolve_tele_dest(
+            dx, dy, dz, ang, dest=dest, drop_in=False, is_copy=is_copy,
+        )
+        idx = len(teleports)
+        teleports.append((rect_copy, z, tdx, tdy, tdz, tang))
+        meta = dict(height=height, race_flags=rflags, kind='reset')
+        if use_dest is not None:
+            meta['dest'] = use_dest
+        if eff_drop_in:
+            meta['drop_in'] = True
+        TELE_META[idx] = meta
 
 
 def race_route(name, nodes, desc='', timeout=60, weapon_mode='no', falsestart='no'):
@@ -1053,24 +1558,61 @@ def _solid_fixture_texture(tex):
     assert isinstance(tex, str) and tex and not tex.startswith('*') and not tex.rsplit('/', 1)[-1].lower().startswith('sky'), tex
 
 
-def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, frame, mat, sym):
+_TELE_OUT_ANG = {'-x': 0, '+x': 180, '-y': 90, '+y': 270}
+_TELE_END_KEYS = frozenset({
+    'cx', 'cy', 'z', 'side', 'th', 'recess', 'height', 'warp', 'frame', 'mat', 'ang', 'exit_offset',
+})
+
+
+def _snap_tele_center(cx, cy, side):
+    axis = 0 if side.endswith('x') else 1
+    center = [int(cx), int(cy)]
+    center[1 - axis] = 32 + 64 * math.floor((center[1 - axis] - 32) / 64 + 0.5)
+    return tuple(center)
+
+
+def _tele_exit_point(center, z, side, recess, exit_offset=None, ang=None):
+    """Return (dx, dy, dz, facing) in front of a slipgate portal, clear of its trigger/pad."""
+    normal_axis = 0 if side.endswith('x') else 1
+    sign = -1 if side.startswith('-') else 1
+    wall = center[normal_axis]
+    along = center[1 - normal_axis]
+    surface = wall + sign * (16 if recess else -16)
+    min_ofs = (48 if recess else 80) if _is_q2_mode() else 32
+    if exit_offset is None:
+        offset = min_ofs
+    else:
+        if isinstance(exit_offset, bool) or not isinstance(exit_offset, (int, float)) or not math.isfinite(exit_offset):
+            raise ValueError(f'exit_offset must be a finite multiple of 16, got {exit_offset!r}')
+        offset = int(exit_offset)
+        if offset != exit_offset or offset % 16 != 0 or offset < min_ofs:
+            raise ValueError(f'exit_offset must be a multiple of 16 >= {min_ofs}, got {exit_offset!r}')
+    exit_n = surface - sign * offset
+    dx, dy = (exit_n, along) if normal_axis == 0 else (along, exit_n)
+    facing = _TELE_OUT_ANG[side] if ang is None else ang
+    assert math.isfinite(facing), 'finite destination angle required'
+    return (dx, dy, z, facing)
+
+
+def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, frame, mat, sym,
+                  exit_mat=True, dest=None, drop_in=False):
     assert side in SIDE_ROT and height >= 80 and height % 16 == 0, (side, height)
-    assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z, dx, dy, dz)), 'use 16-grid fixture coordinates'
-    assert math.isfinite(ang), 'finite destination angle required'
+    assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z)), 'use 16-grid fixture coordinates'
     if _is_q2_mode():
         assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
     else:
         assert isinstance(warp, str) and warp.startswith('*'), warp
     for tex in (frame, mat):
         _solid_fixture_texture(tex)
-    axis = 0 if side.endswith('x') else 1
-    center = [int(cx), int(cy)]
-    center[1 - axis] = 32 + 64 * math.floor((center[1 - axis] - 32) / 64 + 0.5)
-    copies = [(center, (dx, dy), ang, side, th)]
+    center = list(_snap_tele_center(cx, cy, side))
+    copies = [(center, side, th, False)]
     if symmetric(sym):
-        copies.append((sym_pt(*center), sym_pt(dx, dy), sym_ang(ang), SIDE_ROT[side], TEAM_PAIR.get(th, th)))
+        copies.append((sym_pt(*center), SIDE_ROT[side], TEAM_PAIR.get(th, th), True))
     placed = []
-    for point, destination, facing, wall_side, th_copy in copies:
+    for point, wall_side, th_copy, is_copy in copies:
+        tdx, tdy, tdz, tang, use_dest, eff_drop_in = _resolve_tele_dest(
+            dx, dy, dz, ang, dest=dest, drop_in=drop_in, is_copy=is_copy, grid_16=True,
+        )
         normal_axis = 0 if wall_side.endswith('x') else 1
         sign = -1 if wall_side.startswith('-') else 1
         along, wall = point[1 - normal_axis], point[normal_axis]
@@ -1085,33 +1627,234 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
         trigger_back = surface + sign * 32 if recess else wall
         trigger = _mechanic_rect(rect_at(min(surface, trigger_back), max(surface, trigger_back)))
         index = len(teleports)
-        teleporter(trigger, z, *destination, dz, facing, sym=False)
+        if use_dest is not None:
+            teleporter(trigger, z, dest=use_dest, sym=False)
+        else:
+            teleporter(trigger, z, tdx, tdy, tdz, tang, sym=False, drop_in=eff_drop_in)
         threshold = rect_at(min(surface, surface - sign * 64), max(surface, surface - sign * 64))
         inlay(threshold, z, mat, sym=False)
-        inlay((destination[0] - 32, destination[1] - 32, destination[0] + 32, destination[1] + 32), dz, mat, sym=False)
+        if exit_mat and use_dest is None and not eff_drop_in:
+            inlay((tdx - 32, tdy - 32, tdx + 32, tdy + 32), tdz, mat, sym=False)
         beacon = wall - sign * 24
         light_point = (beacon, along) if normal_axis == 0 else (along, beacon)
         lights.append((*light_point, z + height - 24, round(260 * LIGHT_SCALE)))
         exclusion = rect_at(min(wall - 48, wall + sign * 64), max(wall + 48, wall + sign * 64), -80, 80)
         FIXTURE_EXCLUSIONS.append((exclusion, z, z + height + 64))
-        TELE_FIXTURES.append(dict(index=index, center=list(point), z=z, side=wall_side, height=height,
-                                  surface=surface, warp=warp, frame=frame, recess=recess))
+        TELE_FIXTURES.append(dict(index=index, shape='wall', center=list(point), z=z, side=wall_side,
+                                  height=height, surface=surface, warp=warp, frame=frame, recess=recess))
         placed.append(tuple(point))
     return placed
 
 
-def tele_gate(cx, cy, z, dx, dy, dz, ang, side='-y', th='room', height=128,
-              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True):
+def tele_gate(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
+              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
     """64u slipgate against a wall: aligned curtain/trigger, non-solid arch, mats, beacon.
     side points INTO the wall; the across-wall centre snaps to 32 mod 64. Returns actual centres.
+    Pass `dest=name` to target a shared `tele_dest()` or `drop_in=True` (Q1) for an elevated exit.
     Place before lamps. Source/destination floors and room clearance must already exist."""
-    return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, False, height, warp, frame, mat, sym)
+    return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, False, height, warp, frame, mat, sym,
+                         dest=dest, drop_in=drop_in)
 
 
-def tele_recess(cx, cy, z, dx, dy, dz, ang, side='-y', th='room', height=128,
-                warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True):
+def tele_recess(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
+                warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
     """As tele_gate(), carving a sealed 64-deep recess into the named wall. No automatic exit carving."""
-    return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, True, height, warp, frame, mat, sym)
+    return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, True, height, warp, frame, mat, sym,
+                         dest=dest, drop_in=drop_in)
+
+
+def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None,
+             warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True,
+             dest=None, drop_in=False, exit_mat=True):
+    """Floor or recessed pit teleporter pad: horizontal turbulent warp pad, matched trigger,
+    optional 16u non-solid rim collar (`frame=None` omits the collar for tight shafts or lava
+    trenches), beacon light, and optional 64x64 exit mat.
+
+    - `rect`: 16-grid footprint `(x0, y0, x1, y1)` at least 64x64 (in Q2, 64x64 matches the
+      fixed 64x64 `misc_teleporter` pad footprint).
+    - `depth`: `0` for a flush pad on floor `z`, or a positive multiple of 16 (`16`, `32`, ...)
+      to carve a sealed recessed well `[z - depth, z]` using theme `th` (propagating `TEAM_PAIR`).
+    - Pass `dest=name` to target a shared `tele_dest()`, and/or `drop_in=True` (Q1 only) for an
+      elevated mid-air arrival. Returns a list of placed pit rects."""
+    bounds = _mechanic_rect(rect)
+    if (bounds[2] - bounds[0]) < 64 or (bounds[3] - bounds[1]) < 64:
+        raise ValueError(f'tele_pit rect must be at least 64x64, got {bounds!r}')
+    if isinstance(z, bool) or not isinstance(z, (int, float)) or not math.isfinite(z) or z % 16 != 0:
+        raise ValueError(f'tele_pit z must be a finite multiple of 16, got {z!r}')
+    z = int(z)
+    if isinstance(depth, bool) or not isinstance(depth, (int, float)) or not math.isfinite(depth) or depth < 0 or depth % 16 != 0:
+        raise ValueError(f'tele_pit depth must be a non-negative multiple of 16, got {depth!r}')
+    depth = int(depth)
+    pit_floor = z - depth
+    if pit_floor <= BOT:
+        raise ValueError(f'tele_pit floor {pit_floor} must sit above BOT={BOT}')
+    if height is not None:
+        if isinstance(height, bool) or not isinstance(height, (int, float)) or not math.isfinite(height) or height < 16:
+            raise ValueError(f'tele_pit height must be finite >= 16, got {height!r}')
+        trig_h = int(height) if float(height).is_integer() else float(height)
+    elif depth == 0:
+        trig_h = 32
+    elif depth == 16:
+        trig_h = 16
+    elif depth == 32:
+        trig_h = 24
+    else:
+        trig_h = 32
+    if _is_q2_mode():
+        assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
+    else:
+        assert isinstance(warp, str) and warp.startswith('*'), warp
+    if frame is not None:
+        _solid_fixture_texture(frame)
+    if mat is not None:
+        _solid_fixture_texture(mat)
+
+    copies = [(bounds, th, False)]
+    if symmetric(sym):
+        r_sym = rot(bounds)
+        if r_sym == bounds:
+            # Pit straddles symmetry center/axis: emit once if destination is also self-symmetric/shared.
+            if dest is not None:
+                dname = _check_ent_str(dest, 'dest', allow_whitespace=False)
+                if f'{dname}_sym' in TELE_DESTS:
+                    raise ValueError(
+                        f'center-straddling tele_pit {bounds!r} cannot target symmetric destination pair '
+                        f'{dname!r}/{dname}_sym; pass sym=False or use a single shared tele_dest(..., sym=False)'
+                    )
+            else:
+                if any(v is None for v in (dx, dy, dz, ang)):
+                    raise ValueError('teleporter requires either (dx, dy, dz, ang) or dest=')
+                if sym_pt(dx, dy) != (dx, dy):
+                    raise ValueError(
+                        f'center-straddling tele_pit {bounds!r} with off-axis destination ({dx}, {dy}) '
+                        f'cannot be symmetric; pass sym=False'
+                    )
+        else:
+            copies.append((r_sym, TEAM_PAIR.get(th, th), True))
+
+    placed = []
+    for r_copy, th_copy, is_copy in copies:
+        tdx, tdy, tdz, tang, use_dest, eff_drop_in = _resolve_tele_dest(
+            dx, dy, dz, ang, dest=dest, drop_in=drop_in, is_copy=is_copy, grid_16=True,
+        )
+        if depth > 0:
+            carve(r_copy, pit_floor, z, th_copy, door=True, nocap=True, noarch=True, sym=False)
+        index = len(teleports)
+        if use_dest is not None:
+            teleporter(r_copy, pit_floor, dest=use_dest, sym=False, height=trig_h)
+        else:
+            teleporter(r_copy, pit_floor, tdx, tdy, tdz, tang, sym=False, height=trig_h, drop_in=eff_drop_in)
+        if exit_mat and mat is not None and use_dest is None and not eff_drop_in:
+            inlay((tdx - 32, tdy - 32, tdx + 32, tdy + 32), tdz, mat, sym=False)
+        cx = (r_copy[0] + r_copy[2]) // 2
+        cy = (r_copy[1] + r_copy[3]) // 2
+        lights.append((cx, cy, z + 24, round(220 * LIGHT_SCALE)))
+        pad = 16 if frame is not None else 0
+        FIXTURE_EXCLUSIONS.append(
+            ((r_copy[0] - pad, r_copy[1] - pad, r_copy[2] + pad, r_copy[3] + pad), pit_floor, z + 64)
+        )
+        TELE_FIXTURES.append(dict(
+            index=index, shape='pit', rect=list(r_copy), center=[cx, cy],
+            z=z, pit_floor=pit_floor, depth=depth, height=trig_h,
+            warp=warp, frame=frame,
+        ))
+        placed.append(r_copy)
+    return placed
+
+
+def _parse_tele_end(end, defaults):
+    if isinstance(end, dict):
+        unknown = set(end) - _TELE_END_KEYS
+        if unknown:
+            raise ValueError(f'unknown tele_pair endpoint key(s): {sorted(unknown)}')
+        for req in ('cx', 'cy', 'z', 'side'):
+            if req not in end:
+                raise ValueError(f'tele_pair endpoint dict missing required key {req!r}')
+        spec = dict(defaults)
+        spec.update(end)
+    elif isinstance(end, (tuple, list)) and len(end) in (4, 5):
+        spec = dict(defaults)
+        spec['cx'], spec['cy'], spec['z'], spec['side'] = end[:4]
+        if len(end) == 5:
+            spec['th'] = end[4]
+    else:
+        raise ValueError(
+            'tele_pair endpoint must be (cx, cy, z, side), (cx, cy, z, side, th), or a dict; '
+            f'got {end!r}'
+        )
+    assert spec['side'] in SIDE_ROT and spec['height'] >= 80 and spec['height'] % 16 == 0, (spec['side'], spec['height'])
+    assert all(math.isfinite(v) and v % 16 == 0 for v in (spec['cx'], spec['cy'], spec['z'])), 'use 16-grid fixture coordinates'
+    spec['center'] = _snap_tele_center(spec['cx'], spec['cy'], spec['side'])
+    spec['z'] = int(spec['z'])
+    spec['recess'] = bool(spec['recess'])
+    return spec
+
+
+def _sym_tele_end(spec):
+    out = dict(spec)
+    sx, sy = sym_pt(*spec['center'])
+    out['cx'], out['cy'] = sx, sy
+    out['center'] = (sx, sy)
+    out['side'] = SIDE_ROT[spec['side']]
+    out['th'] = TEAM_PAIR.get(spec['th'], spec['th'])
+    if spec.get('ang') is not None:
+        out['ang'] = sym_ang(spec['ang'])
+    return out
+
+
+def tele_pair(a, b=None, recess=True, th='room', height=128,
+              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True):
+    """Two-way slipgate linking portal `a` <-> portal `b` (recessed by default, or flush with recess=False).
+    Each endpoint is `(cx, cy, z, side)`, `(cx, cy, z, side, th)`, or a dict with required
+    `cx, cy, z, side` and optional per-end overrides (`th`, `recess`, `height`, `warp`, `frame`,
+    `mat`, `ang`, `exit_offset`). Pass `b=None` under `SYM='rotate'|'mirror'` to pair `a` with
+    its own symmetric twin across the map. Snaps both across-wall centres to 32 mod 64 before
+    placing each arrival cleanly in front of the partner portal (clear of its trigger/Q2 pad,
+    facing outward; optional per-end `ang` overrides the outward arrival angle at that portal)
+    and omits separate exit mats (the partner portal's threshold mat marks the arrival at the
+    default offsets, and Q2 also places a visible `misc_teleporter_dest` pad). Returns a list of `(center_a, center_b)` pairs."""
+    defaults = dict(
+        th=th, recess=recess, height=height, warp=warp, frame=frame, mat=mat,
+        ang=None, exit_offset=None,
+    )
+    key_of = lambda s: (s['center'], s['z'], s['side'])
+    if b is None:
+        if not symmetric(sym):
+            raise ValueError("tele_pair(a, None) requires SYM != 'none' and sym=True")
+        spec_a = _parse_tele_end(a, defaults)
+        pairs = [(spec_a, _sym_tele_end(spec_a))]
+    else:
+        spec_a = _parse_tele_end(a, defaults)
+        spec_b = _parse_tele_end(b, defaults)
+        if key_of(spec_a) == key_of(spec_b):
+            raise ValueError('tele_pair() endpoints cannot be the same portal')
+        pairs = [(spec_a, spec_b)]
+        if symmetric(sym):
+            sym_a, sym_b = _sym_tele_end(spec_a), _sym_tele_end(spec_b)
+            # SYM is a fixed-point-free involution on 32 mod 64 portals, so sym_a == spec_b <=> sym_b == spec_a:
+            # emit self-symmetric pairs once rather than duplicating overlapping portals.
+            if key_of(sym_a) != key_of(spec_b):
+                pairs.append((sym_a, sym_b))
+    placed = []
+    for pa, pb in pairs:
+        exit_b = _tele_exit_point(pb['center'], pb['z'], pb['side'], pb['recess'], pb.get('exit_offset'), pb.get('ang'))
+        exit_a = _tele_exit_point(pa['center'], pa['z'], pa['side'], pa['recess'], pa.get('exit_offset'), pa.get('ang'))
+        _tele_fixture(
+            pa['center'][0], pa['center'][1], pa['z'], *exit_b,
+            pa['side'], pa['th'], pa['recess'], pa['height'], pa['warp'], pa['frame'], pa['mat'],
+            sym=False, exit_mat=False,
+        )
+        _tele_fixture(
+            pb['center'][0], pb['center'][1], pb['z'], *exit_a,
+            pb['side'], pb['th'], pb['recess'], pb['height'], pb['warp'], pb['frame'], pb['mat'],
+            sym=False, exit_mat=False,
+        )
+        idx_a = TELE_FIXTURES[-2]['index']
+        idx_b = TELE_FIXTURES[-1]['index']
+        TELE_FIXTURES[-2]['pair'] = idx_b
+        TELE_FIXTURES[-1]['pair'] = idx_a
+        placed.append((pa['center'], pb['center']))
+    return placed
 
 
 def _mover_direction(angle):
@@ -1253,9 +1996,11 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
          key=None, target=None, targetname=None, killtarget=None, delay=None, message=None,
          health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0,
          not_dm=False, side_tex=None, fit=False, center=None, tex_px=64, world_u=False, allow_bypass=False):
-    """Sliding func_door; default touch-open. Optional button dict: rect,z0,z1,angle,health (0=touch).
+    """Sliding func_door; default touch-open. Optional button dict (or list/tuple of button dicts for
+    two-sided / multi-switch MP doors): rect,z0,z1,angle,health (0=touch, >0=shootable).
     Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
+    For Q1/QW MP flow (shutters, button lifts, shoot gates), bump speed to 200..400 and keep wait=2..4.
     In Q2, sounds=1 is silent (0/2 play the standard door sound) and deathmatch doubles speed (default 100 -> 200).
     SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
     not_dm (2048), health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring, and
@@ -1306,32 +2051,43 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     travel = sum(abs(component) * extent for component, extent in zip(direction, size)) - lip
     assert travel > 0, 'door lip must be smaller than its travel dimension'
     if button is not None:
+        if isinstance(button, dict):
+            raw_buttons = (button,)
+        elif isinstance(button, (list, tuple)) and button and all(isinstance(b, dict) for b in button):
+            raw_buttons = tuple(button)
+        else:
+            raise AssertionError('button must be a dict or non-empty sequence of dicts')
         allowed_btn = {'rect', 'z0', 'z1', 'angle', 'health', 'speed', 'wait', 'lip', 'sounds', 'tex',
                        'side_tex', 'fit', 'center', 'tex_px',
                        'message', 'delay', 'killtarget', 'targetname'}
-        assert set(button) <= allowed_btn, 'unknown button setting'
-        _, button_travel = _validate_button_spec(
-            button['rect'], button['z0'], button['z1'], button['angle'],
-            health=button.get('health', 0), speed=button.get('speed', 40),
-            wait=button.get('wait', 1), lip=button.get('lip', 4),
-            sounds=button.get('sounds', 2), tex=button.get('tex', 'bk_wlamp'),
-        )
-        btn_tex_opts = _mover_tex_options(
-            side_tex=button.get('side_tex'), fit=button.get('fit', False),
-            center=button.get('center'), tex_px=button.get('tex_px', 64),
-        )
-        btn_wiring = _wiring_keys(
-            targetname=button.get('targetname'), killtarget=button.get('killtarget'),
-            delay=button.get('delay'), message=button.get('message'),
-        )
+        validated_btns = []
+        for btn in raw_buttons:
+            assert set(btn) <= allowed_btn, 'unknown button setting'
+            _, b_travel = _validate_button_spec(
+                btn['rect'], btn['z0'], btn['z1'], btn['angle'],
+                health=btn.get('health', 0), speed=btn.get('speed', 40),
+                wait=btn.get('wait', 1), lip=btn.get('lip', 4),
+                sounds=btn.get('sounds', 2), tex=btn.get('tex', 'bk_wlamp'),
+            )
+            b_tex_opts = _mover_tex_options(
+                side_tex=btn.get('side_tex'), fit=btn.get('fit', False),
+                center=btn.get('center'), tex_px=btn.get('tex_px', 64),
+            )
+            b_wiring = _wiring_keys(
+                targetname=btn.get('targetname'), killtarget=btn.get('killtarget'),
+                delay=btn.get('delay'), message=btn.get('message'),
+            )
+            validated_btns.append((btn, b_travel, b_tex_opts, b_wiring))
     else:
-        btn_tex_opts = {}
-        btn_wiring = {}
-    copies = [(rect, angle, button, False)]
+        validated_btns = []
+    copies = [(rect, angle, validated_btns, False)]
     if symmetric(sym):
-        twin = dict(button, rect=rot(button['rect']), angle=sym_ang(button['angle'])) if button else None
-        copies.append((rot(rect), sym_ang(angle) if angle >= 0 else angle, twin, True))
-    for bounds, facing, switch, is_copy in copies:
+        twin_btns = [
+            (dict(btn, rect=rot(btn['rect']), angle=sym_ang(btn['angle'])), b_travel, b_tex_opts, b_wiring)
+            for btn, b_travel, b_tex_opts, b_wiring in validated_btns
+        ]
+        copies.append((rot(rect), sym_ang(angle) if angle >= 0 else angle, twin_btns, True))
+    for bounds, facing, switches, is_copy in copies:
         direction = _mover_direction(facing)
         if _is_q2_mode():
             # In Q2, spawnflags 4 is DOOR_CRUSHER (not Q1's DOOR_DONT_LINK); targeted doors
@@ -1346,7 +2102,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
             keys['health'] = health
         if dmg is not None:
             keys['dmg'] = dmg
-        if switch:
+        if switches:
             if targetname is not None:
                 auto_target = f'{wiring["targetname"]}_sym' if is_copy else wiring['targetname']
             else:
@@ -1361,7 +2117,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
         swept = (min(bounds[0], bounds[0] + delta[0]), min(bounds[1], bounds[1] + delta[1]),
                  max(bounds[2], bounds[2] + delta[0]), max(bounds[3], bounds[3] + delta[1]))
         FIXTURE_EXCLUSIONS.append((swept, min(z0, z0 + delta[2]), max(z1, z1 + delta[2])))
-        if switch:
+        for switch, button_travel, btn_tex_opts, btn_wiring in switches:
             direction = _mover_direction(switch['angle'])
             switch_rect = switch['rect']
             switch_keys = dict(angle=switch['angle'], target=auto_target, speed=switch.get('speed', 40),
@@ -2006,7 +2762,7 @@ def team_spawn(x, y, z, angle, team=2, sym=True):
 def carve_pair(r, z0, z1, th, th_copy, **kw):
     """carve() with a different theme on the symmetric copy (e.g. 'blue' here, 'red' there).
     Records the bidirectional pairing in TEAM_PAIR so subsequent symmetric carve(), arch_door(),
-    tele_recess(), and rotunda() calls automatically substitute the paired theme on the copy half."""
+    tele_recess(), tele_pair(), and rotunda() calls automatically substitute the paired theme on the copy half."""
     if th != th_copy:
         TEAM_PAIR[th] = th_copy
         TEAM_PAIR[th_copy] = th

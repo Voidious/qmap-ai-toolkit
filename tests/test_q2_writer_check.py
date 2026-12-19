@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 QMAP_DIR = REPO_ROOT / 'qmap'
@@ -287,9 +287,11 @@ class TestQ2MapWriter(unittest.TestCase):
         # Every texture in the entire .map is valid textures/-relative Q2 name (no '*', no bare names)
         ordinary_face_count = 0
         mist_brush_count = 0
+        clip_brush_count = 0
         wlamp_override_seen = False
         pendant_light_override_seen = False
         tele_curtain_seen = False
+        playerclip_detail = q2tex.CONTENTS_BITS['PLAYERCLIP'] | q2tex.CONTENTS_BITS['DETAIL']
         for props, brushes in entities:
             for brush in brushes:
                 override_contents = set()
@@ -308,26 +310,33 @@ class TestQ2MapWriter(unittest.TestCase):
                         if tex == 'bktex/bk_light':
                             self.assertEqual((c_val, f_val, v_val), (q2tex.CONTENTS_MIST_DETAIL, 1, 300))
                             pendant_light_override_seen = True
+                        if tex == 'bktex/bk_clip':
+                            self.assertEqual((c_val, f_val, v_val), (playerclip_detail, q2tex.SURF_BITS['NODRAW'], 0))
                     else:
                         ordinary_face_count += 1
                         if tex == 'bktex/bk_tele':
                             tele_curtain_seen = True
-                # Never mix ordinary (no override) and MIST override faces on one brush
+                # Never mix ordinary (no override), MIST, and PLAYERCLIP faces on one brush
                 if override_contents:
-                    self.assertEqual(override_contents, {q2tex.CONTENTS_MIST_DETAIL})
-                    self.assertTrue(all(f['extra'] for f in brush), 'Mixed solid and MIST faces on one brush')
-                    mist_brush_count += 1
+                    self.assertIn(override_contents, ({q2tex.CONTENTS_MIST_DETAIL}, {playerclip_detail}))
+                    self.assertTrue(all(f['extra'] for f in brush), 'Mixed solid and override faces on one brush')
+                    if override_contents == {q2tex.CONTENTS_MIST_DETAIL}:
+                        mist_brush_count += 1
+                    else:
+                        clip_brush_count += 1
 
         self.assertGreater(ordinary_face_count, 1000)
         self.assertGreater(mist_brush_count, 20)
+        self.assertEqual(clip_brush_count, 5)
         self.assertTrue(wlamp_override_seen, 'Expected MIST|DETAIL wall lamp preserving on-disk bk_wlamp LIGHT/240')
         self.assertTrue(pendant_light_override_seen, 'Expected MIST|DETAIL pendant lamp preserving bk_light LIGHT/300')
         self.assertTrue(tele_curtain_seen, 'Expected bktex/bk_tele curtain omitting trailing ints (native MIST)')
 
         # Teleporter wiring: every misc_teleporter targets a matching misc_teleporter_dest
+        # (demo has 1 two-way tele_pair + 1 one-way tele_gate = 3 misc_teleporters)
         teles = [p for p, _ in entities if p.get('classname') == 'misc_teleporter']
         dests = {p['targetname']: p for p, _ in entities if p.get('classname') == 'misc_teleporter_dest'}
-        self.assertEqual(len(teles), 2)
+        self.assertEqual(len(teles), 3)
         for tp in teles:
             self.assertIn(tp['target'], dests)
 
@@ -1337,6 +1346,270 @@ spawn(128, -128, 0, 180, 's2', sym=False)
             self.assertEqual(by_lab['PSHIELD'], ns['STY']['a'][0])
             self.assertIsNotNone(ns['_games'])
             self.assertTrue(out_png.is_file() and out_png.stat().st_size > 0)
+
+    def test_q2_tele_pair_pad_clearance_and_dest_overlap_checks(self):
+        # 1. Q2 tele_pair works cleanly for both recessed (recess=True) and flush (recess=False)
+        #    with abutting 64x64 dmspot pads (zero pad collision, zero trigger overlap, zero traps).
+        for recess in (True, False):
+            with self.subTest(recess=recess):
+                layout = f"""
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 256, 'east', sym=False)
+player_start(-320, 0, 0, 0)
+spawn(-320, 64, 0, 0, 'sW', sym=False)
+spawn(320, 64, 0, 180, 'sE', sym=False)
+tele_pair((-512, 32, 0, '-x', 'west'), (512, 32, 0, '+x', 'east'), recess={recess!r}, sym=False)
+"""
+                map_text, data = _run_template(layout_src=layout, items_src='', game='q2')
+                entities = _parse_v220_entities(map_text)
+                teles = [p for p, _ in entities if p.get('classname') == 'misc_teleporter']
+                dests = {p['targetname']: p for p, _ in entities if p.get('classname') == 'misc_teleporter_dest'}
+                self.assertEqual(len(teles), 2)
+                for tp in teles:
+                    self.assertIn(tp['target'], dests)
+                res = check.check_map(data, quiet=True)
+                self.assertEqual(res['problems'], [])
+                self.assertEqual(res['traps'], [])
+                self.assertEqual(res['mechanics'], [])
+
+        # 2. Q2 check_mechanics catches trigger overlap (<=24u XY) and 64x64 pad overlap (<64u XY),
+        #    while 64u center-to-center abutting pads pass cleanly.
+        for dx, expected_sub in (
+            (192, 'misc_teleporter trigger'),    # directly on top of partner trigger
+            (168, 'misc_teleporter trigger'),    # 24u away -> player edge touches +/-8u trigger
+            (144, '64x64 dmspot collision'),     # 48u away -> clears trigger, overlaps 64x64 pad
+            (128, None),                         # 64u away -> pads abut cleanly
+        ):
+            with self.subTest(q2_dx=dx):
+                d = _mini_q2_grid(
+                    misc_teleporters=[
+                        (-192, 128, 0, dx, 128, 0, 180),
+                        (192, 128, 0, -128, 128, 0, 0),
+                    ],
+                )
+                findings = check.check_mechanics(d, game='q2')
+                if expected_sub is None:
+                    self.assertEqual(findings, [])
+                else:
+                    self.assertTrue(any(expected_sub in f for f in findings), findings)
+
+    def test_ambient_q2_target_speaker_presets_paths_modes_and_validation(self):
+        layout = """
+carve((-512, -256, 512, 256), 0, 256, 'hall', sym=False)
+ambient('drip', 128, 64, 48)
+ambient('drone', 0, 0, 96, sym=True)
+ambient('comp_hum', 64, -64, 64, sym=False)
+ambient('fluoro_buzz', -64, 64, 96, sym=False)
+ambient('light_buzz', -96, 64, 96, sym=False)
+ambient('wind', -128, 64, 96, sym=False)
+ambient('water', -160, 64, 96, sym=False)
+ambient('stream', -288, 64, 96, sym=False)
+ambient('fan', -192, 64, 96, sym=False)
+ambient('lava', -224, 64, 96, sym=False)
+ambient('machinery', -256, 64, 96, sym=False)
+ambient('world/amb10.wav', 192, -64, 96, sym=False, attenuation=3, volume=1.0)
+ambient('world/curnt1', 224, -64, 96, sym=False)
+ambient('world/amb15.wav', 256, -64, 96, sym=False, looped='off', targetname='hum_toggle')
+ambient('world/airhiss1.wav', 288, -64, 96, sym=False, looped=False, volume=0.6, attenuation=2, reliable=True, targetname='steam_shot')
+ambient('world/amb18.wav', 320, -64, 96, sym=False, looped=False, attenuation=-1, targetname='global_cue')
+ambient('world/amb18.wav', 352, -64, 96, sym=False, spawnflags=1 | 8 | 4096)
+button((-512, -32, -504, 32), 32, 64, 0, target='hum_toggle', sym=False)
+button((-512, 64, -504, 128), 32, 64, 0, target='steam_shot', sym=False)
+button((-512, -128, -504, -64), 32, 64, 0, target='global_cue', sym=False)
+player_start(-384, 0, 0, 0)
+spawn(-384, 64, 0, 0, 's1', sym=False)
+spawn(384, 64, 0, 180, 's2', sym=False)
+"""
+        map_text, data = _run_template(layout_src=layout, items_src='', game='q2', sym='rotate')
+        entities = _parse_v220_entities(map_text)
+        speakers = [p for p, _ in entities if p.get('classname') == 'target_speaker']
+        # 2x drip(128,64)/(-128,-64) + 1x deduped drone(0,0) + 15x sym=False = 18
+        self.assertEqual(len(speakers), 18)
+        self.assertEqual(len(data['ambients']), 18)
+        self.assertEqual(data['wiring_warnings'], [])
+        by_org = {p['origin']: p for p in speakers}
+        self.assertEqual(by_org['128 64 48'], {'classname': 'target_speaker', 'origin': '128 64 48', 'noise': 'world/drip_amb.wav', 'spawnflags': '1'})
+        self.assertEqual(by_org['-128 -64 48'], {'classname': 'target_speaker', 'origin': '-128 -64 48', 'noise': 'world/drip_amb.wav', 'spawnflags': '1'})
+        self.assertEqual(by_org['0 0 96']['noise'], 'world/amb18.wav')
+        self.assertEqual(by_org['64 -64 64']['noise'], 'world/comp_hum1.wav')
+        self.assertEqual(by_org['-64 64 96']['noise'], 'world/amb2.wav')
+        self.assertEqual(by_org['-96 64 96']['noise'], 'world/amb7.wav')
+        self.assertEqual(by_org['-128 64 96']['noise'], 'world/wind2.wav')
+        self.assertEqual(by_org['-160 64 96']['noise'], 'world/water1.wav')
+        self.assertEqual(by_org['-288 64 96']['noise'], 'world/curnt2.wav')
+        self.assertEqual(by_org['-192 64 96']['noise'], 'world/fan1.wav')
+        self.assertEqual(by_org['-224 64 96']['noise'], 'world/lava1.wav')
+        self.assertEqual(by_org['-256 64 96']['noise'], 'world/amb9.wav')
+        self.assertEqual(by_org['192 -64 96']['noise'], 'world/amb10.wav')
+        self.assertEqual(by_org['192 -64 96']['attenuation'], '3')
+        self.assertEqual(by_org['192 -64 96']['volume'], '1')
+        self.assertEqual(by_org['224 -64 96']['noise'], 'world/curnt1.wav')
+        self.assertEqual(by_org['256 -64 96'], {'classname': 'target_speaker', 'origin': '256 -64 96', 'noise': 'world/amb15.wav', 'spawnflags': '2', 'targetname': 'hum_toggle'})
+        self.assertEqual(by_org['288 -64 96'], {'classname': 'target_speaker', 'origin': '288 -64 96', 'noise': 'world/airhiss1.wav', 'spawnflags': '4', 'volume': '0.6', 'attenuation': '2', 'targetname': 'steam_shot'})
+        self.assertEqual(by_org['320 -64 96'], {'classname': 'target_speaker', 'origin': '320 -64 96', 'noise': 'world/amb18.wav', 'attenuation': '-1', 'targetname': 'global_cue'})
+        self.assertEqual(by_org['352 -64 96'], {'classname': 'target_speaker', 'origin': '352 -64 96', 'noise': 'world/amb18.wav', 'spawnflags': str(1 | 8 | 4096)})
+
+        # Mirror symmetry deduplicates x == 0 points
+        mirror_layout = """
+carve((-384, -256, 384, 256), 0, 256, 'hall', sym=False)
+ambient('drip', 0, 128, 64, sym=True)
+ambient('fan', 128, 64, 64, sym=True)
+player_start(-256, 0, 0, 0)
+spawn(-256, 64, 0, 0, 's1', sym=False)
+"""
+        _, data_mir = _run_template(layout_src=mirror_layout, items_src='', game='q2', sym='mirror')
+        self.assertEqual(len(data_mir['ambients']), 3)
+        self.assertIn([-128, 64, 64], [a['origin'] for a in data_mir['ambients']])
+
+        # Unreferenced target_speaker targetname triggers wiring_warnings()
+        unwired_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+ambient('world/airhiss1.wav', 0, 0, 64, sym=False, looped=False, targetname='orphan_spk')
+player_start(-128, 0, 0, 0)
+spawn(-128, 64, 0, 0, 's1', sym=False)
+"""
+        _, data_unwired = _run_template(layout_src=unwired_layout, items_src='', game='q2')
+        self.assertTrue(any('orphan_spk' in w for w in data_unwired['wiring_warnings']), data_unwired['wiring_warnings'])
+
+        # Default template/_layout.py in Q2 emits target_speaker cleanly across all SYM modes
+        for sym, expected_n in (('none', 2), ('rotate', 3), ('mirror', 3)):
+            m_demo, d_demo = _run_template(game='q2', sym=sym)
+            demo_spks = [p for p, _ in _parse_v220_entities(m_demo) if p.get('classname') == 'target_speaker']
+            self.assertEqual(len(demo_spks), expected_n, sym)
+            self.assertEqual(len(d_demo['ambients']), expected_n, sym)
+            self.assertEqual({p['noise'] for p in demo_spks}, {'world/drip_amb.wav', 'world/amb18.wav'}, sym)
+
+        # Validation errors in Q2 mode
+        core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+        ns_q2 = {'__name__': 'q2_amb_val', 'GAME': 'q2'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q2)
+        for args, kwargs in (
+            (('ambient_drip', 0, 0, 64), {}),
+            (('swamp1', 0, 0, 64), {}),
+            (('thunder', 0, 0, 64), {}),
+            (('fire', 0, 0, 64), {}),
+            (('unknown_preset', 0, 0, 64), {}),
+            (('sound/world/amb18.wav', 0, 0, 64), {}),
+            (('/world/amb18.wav', 0, 0, 64), {}),
+            (('world\\amb18.wav', 0, 0, 64), {}),
+            (('world/../amb18.wav', 0, 0, 64), {}),
+            (('world//amb18.wav', 0, 0, 64), {}),
+            (('world/./amb18.wav', 0, 0, 64), {}),
+            (('world/amb18.WAV', 0, 0, 64), {}),
+            (('world/amb18.ogg', 0, 0, 64), {}),
+            (('world/', 0, 0, 64), {}),
+            (('.wav', 0, 0, 64), {}),
+            (('drip', 0, 0, 64), {'volume': 0}),
+            (('drip', 0, 0, 64), {'volume': 1.2}),
+            (('drip', 0, 0, 64), {'volume': 0.5}),                       # looped ignores non-1.0 volume
+            (('drip', 0, 0, 64), {'attenuation': 0}),
+            (('drip', 0, 0, 64), {'attenuation': 1}),                    # looped ignores non-3 attenuation
+            (('drip', 0, 0, 64), {'attenuation': True}),
+            (('drip', 0, 0, 64), {'reliable': True}),                    # reliable only for non-looped
+            (('drip', 0, 0, 64), {'looped': False}),                     # missing targetname
+            (('drip', 0, 0, 64), {'looped': 'off'}),                     # missing targetname
+            (('drip', 0, 0, 64), {'looped': 'maybe'}),
+            (('drip', 0, 0, 64), {'spawnflags': 3, 'targetname': 's1'}), # looped-on + looped-off
+            (('drip', 0, 0, 64), {'spawnflags': 16}),                    # invalid bit
+            (('drip', 0, 0, 64), {'spawnflags': 1, 'looped': False, 'targetname': 's1'}),
+            (('drip', 0, 0, 64), {'spawnflags': 0, 'reliable': True, 'targetname': 's1'}),
+        ):
+            with self.subTest(args=args, kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    ns_q2['ambient'](*args, **kwargs)
+
+    def test_ambient_q2_in_solid_stderr_note(self):
+        core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+        ns_q2 = {'__name__': 'q2_amb_solid', 'GAME': 'q2', 'SYM': 'none'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q2)
+        ns_q2['carve']((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+        ns_q2['fill']((64, 64, 128, 128), 0, 256, 'pillar', sym=False)
+
+        # Open air produces no stderr note
+        err_ok = io.StringIO()
+        with redirect_stderr(err_ok):
+            ns_q2['ambient']('drip', 0, 0, 64, sym=False)
+            ns_q2['ambient']('drone', -128, 32, 128, sym=False)
+        self.assertEqual(err_ok.getvalue(), '')
+
+        # Floor plane, ceiling plane, wall plane, uncarved solid, and inside pillar each warn
+        for label, pt in (
+            ('floor', (0, 0, 0)),
+            ('below_floor', (0, 0, -16)),
+            ('ceiling', (0, 0, 256)),
+            ('wall_face', (256, 0, 64)),
+            ('solid_void', (300, 0, 64)),
+            ('pillar', (96, 96, 64)),
+        ):
+            with self.subTest(case=label, pt=pt):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    ns_q2['ambient']('drip', *pt, sym=False)
+                self.assertIn('sits in/on solid geometry', err.getvalue())
+
+        # Default template/_layout.py in Q2 emits zero ambient solid notes across all SYM modes
+        for sym in ('none', 'rotate', 'mirror'):
+            err_demo = io.StringIO()
+            with redirect_stderr(err_demo):
+                _run_template(game='q2', sym=sym)
+            self.assertNotIn('ambient(', err_demo.getvalue(), sym)
+
+        # Q1 ambient_* entities do not emit the Q2 in-solid culling note
+        ns_q1 = {'__name__': 'q1_amb_solid', 'GAME': 'q1', 'SYM': 'none'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q1)
+        err_q1 = io.StringIO()
+        with redirect_stderr(err_q1):
+            ns_q1['ambient']('drip', 0, 0, 0, sym=False)
+        self.assertEqual(err_q1.getvalue(), '')
+
+    def test_q2_tele_pit_shared_tele_dest_and_drop_in_rejection(self):
+        # 1. Q2 tele_pit (flush & recessed) targeting ONE shared tele_dest emits 2 misc_teleporters
+        #    pointing at 1 misc_teleporter_dest (no duplicate 64x64 dmspot models) and passes check_map.
+        layout = """
+carve((-512, -256, -128, 256), 0, 256, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 256, 'east', sym=False)
+player_start(-416, 0, 0, 0)
+spawn(-416, 64, 0, 0, 'sW', sym=False)
+spawn(416, 64, 0, 180, 'sE', sym=False)
+tele_dest('q2_east', 256, 0, 0, 0, mat='bk_telemat', sym=False)
+tele_pit((-320, -160, -256, -96), 0, depth=0, dest='q2_east', sym=False)
+tele_pit((-320, 96, -256, 160), 0, th='west', depth=32, dest='q2_east', sym=False)
+tele_pit((320, -32, 384, 32), 0, -256, 0, 0, 180, th='east', depth=32, sym=False)
+"""
+        map_text, data = _run_template(layout_src=layout, items_src='', game='q2')
+        entities = _parse_v220_entities(map_text)
+        teles = [p for p, _ in entities if p.get('classname') == 'misc_teleporter']
+        dests = [p for p, _ in entities if p.get('classname') == 'misc_teleporter_dest']
+        self.assertEqual(len(teles), 3)
+        self.assertEqual([t['target'] for t in teles].count('q2_east'), 2)
+        self.assertEqual(len(dests), 2)  # 1 shared 'q2_east' + 1 inline 'tele2'
+        self.assertEqual([d_['targetname'] for d_ in dests].count('q2_east'), 1)
+        res = check.check_map(data, quiet=True)
+        self.assertEqual(res['problems'], [])
+        self.assertEqual(res['traps'], [])
+        self.assertEqual(res['mechanics'], [])
+        self.assertEqual(res['wiring_warnings'], [])
+
+        # 2. Q2 rejects elevated drop_in=True at generator call time and in check_mechanics()
+        core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+        ns_q2 = {'__name__': 'q2_drop_in_err', 'GAME': 'q2', 'SYM': 'none'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q2)
+        ns_q2['carve']((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['tele_dest']('q2_air', 64, 0, 128, 0, drop_in=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['teleporter']((-128, -32, -64, 32), 0, 64, 0, 128, 0, drop_in=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['tele_pit']((-128, -32, -64, 32), 0, 64, 0, 128, 0, drop_in=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['tele_gate'](-256, 32, 0, 64, 0, 128, 0, side='-x', drop_in=True, sym=False)
+
+        d_q2_drop = _mini_q2_grid(
+            teleports=[((-192, -32, -128, 32), 0, 128, 0, 128, 180)],
+        )
+        d_q2_drop['tele_meta'] = {'0': {'drop_in': True}}
+        findings = check.check_mechanics(d_q2_drop, game='q2')
+        self.assertTrue(any('not supported in Quake 2' in f for f in findings), findings)
 
 
 if __name__ == '__main__':

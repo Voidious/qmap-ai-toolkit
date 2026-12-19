@@ -24,16 +24,17 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 template/               START HERE for a new map
   _core.py              settings (name, mode, REF, worldtype, route format, symmetry, wall grammar, EDGE_TEX, MOVER_TEX_CENTER, Q2 texset/sky, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
-                        buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
-                        aligned slipgates/lifts/doors with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
-                        keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, off-grid inlays, team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
-  _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
-  _itemh.py, _items.py  item helper / your items (supports Q1 and centered Q2 items under GAME=q2)
+                        buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps, clip() / PLAYERCLIP & stairs(..., clip=True),
+                        aligned one-way & two-way slipgates, tele_pit()/tele_dest()/Q1 drop_in exits, lifts/single- & multi-switch doors with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
+                        keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays, team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
+  _layout.py            the map itself - a demo exercising axial, non-box, clip(), ambient() & mechanics primitives
+  _itemh.py, _items.py  item helper / your items (supports Q1 incl. H15/big ammo crates/powerups and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
                         ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes (and GAME=q2 Valve 220 /
-                        MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns & centered items), runtime movers
-                        (incl. func_door_secret, func_episodegate, func_bossgate), SP/episode entities & wiring
-                        warnings, KTX race_route_start/marker chains, off-grid inlays, and 16-unit floor minlight skins
+                        MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns & centered items), Q1 clip / Q2 PLAYERCLIP|DETAIL+NODRAW brushes,
+                        ambient_*/target_speaker soundscapes, runtime movers (incl. func_door_secret, func_episodegate, func_bossgate),
+                        aligned slipgates / tele_pit pads / shared tele_dest entities, SP/episode entities & wiring
+                        warnings, KTX race_route_start/marker chains, off-grid inlays, surface_textures JSON export, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat; --game q2 for PNG + .wal_json)
   build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp)
   q2smoke/              standalone zero-asset one-room Quake 2 smoke harness (maps/smoke.map, PNG + .wal_json, gen_textures.py)
@@ -42,22 +43,24 @@ qmap/                   shared tools - reuse or extend as needed
   games.py              stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats & QW/Q2 item tables
   bsp.py                shared binary BSP reader for Q1 (BSP29, BSP2, BSP2-RMQ) and Q2 (IBSP:38, QBSP:38) with Numba-ready collision arrays
   trace.py              Numba @njit collision tracer (BSPTracer, box_trace, point_contents, scan_floors) for Q2 brush planes and Q1 clipnodes/hull-0
-  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, Q2 56u jump & 66u headroom),
+  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, clip() PLAYER_AIR separation, Q2 56u jump & 66u headroom),
                         liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures / Q2 .wal_json contents),
-                        Q1 & Q2 items/spawns/misc_teleporter, one-way traps, blind pockets (with secret-alcove exemptions),
+                        Q1 & Q2 items/spawns/misc_teleporter, one-way traps, blind pockets (with secret-alcove & touch-button exemptions),
                         floating structural solids (incl. unanchored slabs & floating/open-sky lamps), truss/buttress backing,
                         arch_door trim protrusion, clipped panel() decals, sky curtains, cross-team symmetry leaks,
+                        leftover blockout texture (bk_* / *_bk) warnings on custom-textured maps,
                         spawn sightlines, item placement, perches, stair & axial-ramp walkability, diagonal-ramp continuity,
                         16-unit slots, deceptive 38..56u sub-hull vertical openings, grouped prism separation (< 64),
-                        mover/button backing & teleporter enclosure/backing/frame-mat/runway/ledge clearances,
+                        mover/button backing & teleporter enclosure/backing/tele_pit/frame-mat/runway/ledge/drop_in/loop clearances,
                         ZONE_FLOOR, stacked-room stair & wiring warnings, hull-1/hull-2 monster clearance & crucified zombie wall-backing,
                         and Q1-only --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
-                        reset-teleporter validation & QuakeWorld +/-4096 notes) & --mode sp [--gravity 800] [--allow-lock-bypass]
+                        reset-teleporter validation & QuakeWorld +/-4096 notes) & --mode sp [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]
                         (directed player_start->trigger_changelevel progression, gravity-scaled jumps/gaps &
                         elevated spawn/teleporter drops, trigger_hurt hazards, lock-and-key/target-targetname/
                         counter/per-skill/pre-key-drop & mid-air run-off softlock validation, lock-and-key /
                         locked-door bypass detection, bounded multi-key &
-                        one-way bridge order/timing search, hybrid SP+DM deathmatch item-overlap & 2048 notes, and secret-alcove exemptions)
+                        one-way bridge order/timing search, hybrid SP+DM deathmatch item-overlap & 2048 notes,
+                        per-skill monster HP vs. non-secret ammo budget audit, and secret-alcove exemptions)
   pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
                         with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
@@ -67,17 +70,17 @@ qmap/                   shared tools - reuse or extend as needed
   collide_cmp.py        audit Q1 visual-pass collision diffs (player + hull-0 voxel compare) and
                         report excluded runtime movers, triggers, monsters, keys & teleport wiring
   texcheck.py, TEXCHECK.md   Q1 texture course/seam/portal alignment, func_plat / --panel-texture fractional panel tiling,
-                        WAD/content/sky hazards (incl. vertical sky drop-curtains), and compiled standable-floor lightmap lint
+                        leftover bk_* blockout texture detection (leftover-blockout), WAD/content/sky hazards (incl. vertical sky drop-curtains), and compiled standable-floor lightmap lint
   render.py, view_sheet.py, RENDERING.md   BSP29/BSP2/BSP2rmq (.lit) & Q2 BSP38 (in-BSP RGB + PNG) previews with
                         ezQuake & --preset q2pro calibration, contrast/floor-shadow diagnostics, camera checks & before/after sheets
   q2tex.py              Quake 2 unquantized 24-bit RGB PNG + .wal_json sidecar writer, surface-role presets & animation chains
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers (--game q1 palette-quantised; --game q2 24-bit PNG + .wal_json)
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
-  episode.py            multi-map Q1 SP episode scaffolding (init), trigger_changelevel chain & start.bsp
-                        hub validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
+  episode.py            multi-map Q1 SP episode scaffolding (init incl. fallback hub DM spawns), trigger_changelevel chain,
+                        start.bsp hub / DM spawn coverage & per-skill SP ammo budget validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
   vprofile.py           compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38 via trace.py) player-hull check (--check: connectivity, traps, narrow
-                        passages, deceptive 38..56u sub-hull vertical openings, blind pockets, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
+                        passages, deceptive 38..56u sub-hull vertical openings, blind pockets with secret-alcove & touch-button exemptions, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
                         plus JSON-backed push-pad landing, blocked-stair, axial-ramp & diag_ramp continuity checks),
                         Q1-only --mode race directed course & reset-teleporter checks & --mode sp [--gravity 800] directed
                         progression/gravity-scaled jumps & drops/trigger_hurt/lock-and-key/counter/targeted-plat/
@@ -92,7 +95,7 @@ qmap/                   shared tools - reuse or extend as needed
                         perches), disengage / time-to-cover heatmaps, classic bands, and --diff mode
   trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness, predicted dead
                         wings/chokes, floor-sliced heatmaps & build diffs (MVD evidence in gallery/traffic/)
-  itemprofile.py, itemcheck.py, ITEMS.md   BSP29 item-economy diagnostics (inventories, directed
+  itemprofile.py, itemcheck.py, ITEMS.md   BSP29 item-economy diagnostics (inventories incl. H15/H25 & small/big ammo crate splits, directed
                         routes with func_plat lifts, water swim edges, walk-time & major-resource
                         transit/1000u sound-range summaries, optional --rj deltas, RL/LG/resource
                         trios, hypothetical --move) and MVDSV edict verification
@@ -112,7 +115,7 @@ gallery/                plan + preview sheet of the nine maps, GALLERY.md; profi
 demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), occupancy vs.
                         topology traffic (traffic.py), and reference CA / CTF scripts
 tests/                  checked-in unit & regression tests + parallel runner (run_parallel.py;
-                        primitives, mechanics, rj/plat, render, texcheck, duel/combat/traffic/ctf/vprofile,
+                        primitives, clip, mechanics, rj/plat, render, texcheck, duel/combat/traffic/ctf/vprofile,
                         race, sp, episode, collide_cmp, check, games, bsp, trace, q2_build/q2tex/q2_writer_check/vprofile_q2, versioning)
 VERSION                 canonical SemVer version file
 LICENSE                 MIT License (covers the repository, except qmap/quake_palette.lmp)
@@ -367,8 +370,16 @@ linearly with 3D distance to silence at **`~1,000` units** (already faint by ~85
 between the picking-up player's origin and the listener's position rather than item centers).
 Item-to-item 3D distance is still a useful design proxy for acoustic tradeoffs:
 * Placing small health, ammo, or GA along common approach lanes creates a stealth versus resupply
-  choice — an out-of-control player must decide whether grabbing 25 HP or rockets is worth
-  broadcasting their wing.
+  choice — an out-of-control player must decide whether grabbing a 15- or 25-HP health pack or
+  rockets is worth broadcasting their wing.
+* **Use `H15` vs. `H25` for distinct pickup audio cues (especially in duels).** In stock Quake 1 /
+  QuakeWorld (`items.qc`), the three health tiers each play a **different sound**: 15-HP rotten
+  health (`item('item_health', ..., flags=1)`) plays `items/r_item1.wav`, 25-HP medkits (`flags=0`)
+  play `items/health1.wav`, and 100-HP Megahealth (`flags=2`) plays `items/r_item2.wav` (Quake 2
+  similarly separates `s_health.wav` / `n_health.wav` / `l_health.wav` / `m_health.wav`). Mixing
+  `H15` and `H25` across different wings or tiers gives opponents sharper positional reads inside
+  the `1,000u` hearing radius — hearing `r_item1.wav` vs. `health1.wav` pinpoints *which* health
+  pocket was just taken instead of flattening every heal to the same tone.
 * Spacing major resources comfortably inside versus near or beyond `1,000u` shapes who can hear
   whom without leaving post: in the five duel classics
   ([`gallery/items/README.md`](gallery/items/README.md)), `dapak12` puts `RA↔MH` beyond the clip
@@ -376,6 +387,174 @@ Item-to-item 3D distance is still a useful design proxy for acoustic tradeoffs:
   near the clip (`1,077u`) while `MH` sits well inside range of both (`721u` / `416u`), and
   `ztndm3` keeps all three inside `1,000u` (`453–841u`). Across all five maps, every minor pickup
   sits within `1,000u` of at least one major resource (farthest is `869u` on `aerowalk`).
+
+**One-way vs. two-way teleporters.** Don't default to one-way portals everywhere — mix one-way and
+two-way teleporters deliberately to match each link's role:
+* **Two-way teleporters** (paired portals where each exits directly in front of the other, facing
+  out into the room via `tele_pair()`) create fast, readable bidirectional shortcuts between
+  stacked tiers or distant wings without locking players into a one-way commitment. They also drive
+  classic pursuit, baiting, and re-entry mindgames (a player chased through a two-way gate can be
+  followed immediately or counter-ambushed on the return). Across our classic reference maps,
+  two-way teleporters are a core pattern — **5 of 6 duel classics** (`aerowalk`, `dapak12`,
+  `naked3`, `naked4`, `dm4`, accounting for **14 of 24** duel teleporter triggers; `naked3` and
+  `naked4` are 100% two-way) plus `spinev2` (2/2 pairs), `dm6` (1 pair), and `ctf2m1` (5 pairs)
+  rely on them.
+* **One-way teleporters** (`tele_recess()` / `tele_gate()` / `tele_pit()`) excel for asymmetric
+  commitments: pulling a player out of a low pit or hazard basin onto an upper ledge, dropping an
+  attacker onto a contested overlook with no free retreat, or preserving drop-versus-climb
+  asymmetry (`ztndm3`, `dm2`, `dm3`, `skull`).
+* **Non-wall silhouettes, elevated drop-in exits & shared destinations:** vary teleporter
+  silhouettes beyond vertical wall arches where the space calls for it — use `tele_pit()` for
+  flush floor pads (`depth=0`) or recessed drop-in wells (`depth=16`/`32`/`48`, e.g., pit escapes
+  and subterranean slipgates; pass `frame=None` in tight shafts or lava trenches), pass
+  `drop_in=True` (Q1 only) on an exit to drop players from mid-air (`<= 224u` dry, or any height
+  into water) for vertical surprise and risk/reward, and register a shared `tele_dest(name, ...)`
+  when multiple triggers feed one arrival (e.g., two lava-escape pads sharing a single safe exit —
+  classic pattern in `3/30` reference maps, emitting one `info_teleport_destination` /
+  `misc_teleporter_dest` with zero duplicate-entity or wiring warnings).
+
+**Ambient soundscapes (`ambient()` — Q1 `ambient_*` and Q2 `target_speaker`).** Positional ambient
+loops appear across classic Quake levels (roughly `36–40%` of classic Q1 TDM/CTF maps use
+`ambient_*` and `5/8` (`63%`) of stock Q2 DM maps use `target_speaker`, from local BSP entity
+audits; BSPs not redistributed), giving distinct wings quiet acoustic identity without touching
+gameplay geometry. Use `ambient(kind, x, y, z, sym=True, ...)` in `_layout.py`:
+* **Engine mapping & symmetry:** in Quake 1 (`GAME=q1`), `ambient()` emits the nine stock `misc.qc`
+  positional entities (`ambient_drip`, `ambient_drone`, `ambient_comp_hum`, `ambient_flouro_buzz`,
+  `ambient_light_buzz`, `ambient_suck_wind`, `ambient_swamp1`, `ambient_swamp2`, `ambient_thunder`;
+  short aliases like `'drip'`, `'drone'`, `'comp_hum'`, `'light_buzz'`, `'wind'` also work), each
+  looping locally with `ATTN_STATIC` rapid falloff. In Quake 2 (`GAME=q2`), it emits
+  `target_speaker` (`g_target.c`), mapping shared presets (`'drip'`, `'drone'`, `'comp_hum'`,
+  `'flouro_buzz'`, `'light_buzz'`, `'wind'`, `'water'`, `'fan'`, `'lava'`, `'machinery'`) or any
+  `sound/`-relative `.wav` path (`'world/amb10.wav'`). Q2 defaults to `spawnflags=1` (`looped-on`;
+  vanilla Q2 / Q2PRO play looped `s.sound` at fixed `ATTN_STATIC` / volume `1.0` — Q2 rerelease
+  honors `attenuation` while volume stays `1.0`, though `ambient()` rejects non-`3` on loops —
+  and identical nearby loops sum volume); pass
+  `looped='off'` (`spawnflags=2`) or `looped=False` with `targetname=` for toggleable or triggered
+  one-shot speakers (`volume`, `attenuation`, and `reliable=True` apply to one-shot speakers).
+  Symmetric copies deduplicate automatically on the center/axis. Keep origins in open air (`16u+`
+  off floors, ceilings, and walls) and call `ambient()` after carving: in Quake 2, an in-solid
+  `target_speaker` gets no BSP cluster and is culled silent by the server (`ambient()` prints a
+  call-time stderr note in Q2 mode when an origin touches grid solid; sloped/vaulted ceilings
+  aren't checked).
+* **SP, CTF, and TDM — sparse room identity:** tie each emitter to a visible architectural source
+  — `drip` in a cistern or flooded undercroft, `drone` / `comp_hum` / `fan` in a machinery bay or
+  base generator room, `wind` in an exposed courtyard or shaft, `swamp1`/`swamp2`/`thunder` in
+  outdoor SP pockets. One emitter per distinct landmark or wing is enough; never blanket every hall
+  or stack duplicate Q2 loops on top of one another.
+* **Duel (1on1) — keep combat audio clean:** on tight duel maps, every pickup click, lift motor,
+  and jump inside the `1,000u` hearing radius is tactical information. Default to **no ambient
+  loops** in duel — or, at most, a single soft `ATTN_STATIC` cue (`drip` / `light_buzz`, using
+  `sym=False` in an outer corner or placing it on a symmetry-axis landmark since `ambient()`
+  defaults to `sym=True`) well away from `RA`/`MH`/`YA` and main combat rooms. Avoid harsh or loud
+  loops (`flouro_buzz`, `suck_wind`, heavy machinery) right beside major armor/weapon contests in
+  any MP mode.
+
+### Multiplayer doors & buttons (`func_door`, `func_button`)
+
+`door()` and `button()` are not SP-only progression tools — interactive shutters, button-triggered
+lifts, and shootable switches are a core multiplayer craft element across classic Quake:
+
+* **Classic prevalence:** `func_door` appears in **3 of 6 duel classics** (`dapak12`, `naked3`,
+  `naked4`), **6 of 10 larger QW classics** in [`gallery/items/README.md`](gallery/items/README.md)
+  (`skull`, `spinev2`, `ultrav`, `cmt4`, `cmt3`, `e1m2`), **3 of 6** id1 `dm1`–`dm6` maps (`dm1`,
+  `dm2`, `dm5`; `dm6` has only a shootable `func_door_secret`, and `dm3`/`dm4` have none), and
+  **9 of 10** Threewave CTF classics in
+  [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json) (all except `ctf1`, which
+  uses six `func_door_secret`s — 10/10 with doors; counts from a local BSP entity audit, BSPs not
+  redistributed). `func_button` appears in **3/6 duel**, **5/10 larger** (shootable `health > 0` in
+  `cmt3`, `e1m2`), **3/6 id1** (shootable in `dm2`), and **6/10 CTF** classics (shootable in
+  `ctf2m4`; `ctf2` also uses shootable `func_door`s directly).
+* **Classic MP roles:**
+  - *LOS-breaking choke shutters & base gates* (`skull`, `ultrav`, `dm2`, Threewave CTF): break
+    long corridor sightlines and broadcast an audible rotation cue (`sounds=1..4`) without
+    permanently sealing a lane.
+  - *Button-triggered fast lifts, item doors & traps* (`dapak12`, `naked3`, `naked4`, `spinev2`,
+    `dm2` `dmg=1000` Yellow Armor crushers): a button-driven `func_door` (`angle=-1`,
+    `speed=250–400`, `wait=2–4`) gives a deliberate activation sound cue and avoids `func_plat`
+    auto-triggering underfoot (note: a `func_door` used as a lift moves by `brush_height - lip`,
+    so its brush must be at least `rise + lip` tall); touch-button crusher traps (button `wait=5`,
+    high door `dmg`) let nearby players punish an enemy committing to an item cubby.
+  - *Shootable switches (`health=1`) for remote gates & bridges* (`dm2` Red Armor secret gate,
+    `cmt3` `start_open=True` retractable lava bridge, `e1m2`, `ctf2m4`): lets players trigger or
+    deny a bridge, trap, or item gate from across a room.
+* **MP tuning (`speed`, `wait`, symmetry, Q2):**
+  - Stock `door()` defaults (`speed=100, wait=3`) are SP-paced. For Q1/QW DM and duel flow, raise
+    `speed` to **`200–400`** and keep `wait` tight (**`2–4 s`** for shutters and lifts; **`5–8 s`**
+    for retractable bridges like `cmt3`).
+  - Use `door(..., button=...)` so symmetric maps (`SYM='rotate'`/`'mirror'`) give each half
+    independent door/button targets (standalone `button(..., sym=True)` shares one `target` across
+    both halves); pass a single button dict for one switch, or a list of dicts when a door needs
+    multiple switches (e.g., a touch switch on one side and a shootable switch above the opposite
+    lintel, as in `template/_layout.py`).
+  - In Quake 2 (`GAME=q2`), `g_func.c` doubles `func_door` speed in deathmatch (default `100` →
+    `200`), so use roughly half the Q1 `speed` (`100–200`) in Q2 DM for the same opening pace
+    (`200–400` effective); `door()` also automatically omits Q1's `DOOR_DONT_LINK` (`4`, which is
+    `DOOR_CRUSHER` in Q2).
+* **When to skip them:** pure Clan Arena (fast rocket-jump/air-control flow where closed shutters
+  stall momentum) and ultra-compact minimalist duel arenas (`aerowalk`, `ztndm3`, `dm4`) play
+  cleanly without doors — add a door or switch only when it serves a clear LOS-break, audio-cue, or
+  risk/reward role, never just to fill an empty doorway.
+* **Static checks vs. live playtest:** in MP mode, `check.py` verifies door closed-opening/bounds/open-passage
+  clearance, button full-footprint solid backing and touch-stance / shootable-face exposure, and
+  target/targetname wiring; both `check.py` and `vprofile.py --check` treat door openings as
+  passable in static MP reachability and exempt touch `func_button` (`health=0`) alcoves from
+  `BLIND POCKETS`. Live door timing, blocking/crushing, and button-lift rides are not simulated in
+  MP mode — verify them in-client.
+
+### Movement smoothing (`clip()`, `PLAYERCLIP`, clipped stairs)
+
+`CLIP` / `PLAYERCLIP` brushes are a quiet staple of classic Quake multiplayer craft — appearing in
+**5 of 6 duel classics (`83%`)** and **7 of 14 TDM/FFA classics (`50%`)** to turn stepped flights
+into smooth ramps and flush out solid trim, doorway reveals, pillars, and wall protrusions so
+high-speed strafejumping and wall-hugging never snag.
+
+* **What to clip:**
+  - *Stairs (`stairs(..., clip=True)`):* overlays an invisible player-clip ramp flush across the
+    step noses (`z_from + 16` → `z_to`, strictly inside the stair footprint so bottom landings stay
+    untouched). Players glide up and down as on a smooth slope while the visible steps — and
+    rocket/grenade bounce against them — stay intact. Uses a 16u 45° entry bevel from step 0 to
+    step 1's nose so players step cleanly onto the bottom tread without hitting Quake's 18u
+    `STEPSIZE` limit; requires `run >= 24` and `flank=None` (open-flank stairs need per-step side
+    walkability rather than an axial clip edge).
+  - *Solid wall protrusions, buttresses, pillars & recesses (`clip()`):* place a 45° triangular
+    clip bevel (`clip([(x0, y0), ...], z0, z1)`) beside protruding solid buttresses
+    (`buttress(..., solid=True)`) or square pillar corners on active strafe lanes (see `wing` in
+    `template/_layout.py`), and box shims (`clip((x0, y0, x1, y1), z0, z1)`) to flush out narrow
+    wall recesses, doorway reveals, or decorative `fill(..., 'ledge')` trim.
+  - *Unintentional high shelves:* extend trim/ledge clips all the way to the ceiling (`z1 = ceil`)
+    so rocket-jumping players cannot unexpectedly snag or perch on a 16u cornice lip.
+* **What not to clip:**
+  - *Already non-solid decorative primitives:* `arch_door(..., trim=True)`, `wall_ribs()`
+    (`'ribbed'` / `'fortress'` wall grammars), `panel()`, and `tele_gate()` / `tele_recess()` /
+    `tele_pair()` outer frames already compile to `func_detail_illusionary` (Q1) or
+    `CONTENTS_MIST | CONTENTS_DETAIL` (Q2) — they have zero player collision and never need clip
+    shims.
+  - *Cover, sightlines & intentional trick ledges:* `CLIP` / `PLAYERCLIP` blocks **players only**
+    — rockets, nails, hitscan, light, and visibility pass straight through. Never use `clip()` as
+    invisible cover, and don't clip away intentional jump spots or skill perches.
+* **Q1 vs. Q2, headroom & check behavior:**
+  - `clip()` emits `'clip'` brushes into `worldspawn` in Q1 (solid in hulls 1 & 2, absent from
+    hull 0 — zero visible faces, zero vis splits, zero lightmaps; `qbsp` allocates a harmless
+    placeholder miptex when `clip` is not in the WAD, filtered by `build.sh`) and
+    `map_tex('bk_clip')` into `worldspawn` in Q2 (inheriting on-disk `PLAYERCLIP` + `NODRAW`
+    `.wal_json` when present, or emitting explicit `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL`
+    (`134283264`) and `SURF_NODRAW` (`128`) so it still works when a custom Q2 `TEXSET` omits
+    `bk_clip.wal_json`).
+  - A clipped stair rises up to `16u` higher than the back of each underlying tread — ensure
+    ceilings stay `> 56u` above the slope (`vprofile.py --check` is authoritative near the `56u`
+    limit, since `check.py`'s coarse 16u low-edge ramp grid overstates headroom by up to one
+    cell's rise — `~8u` at `run=32`, `~10.7u` at `run=24`). Keep spawns and pickups clear of
+    `clip()` volumes (in Q1, `droptofloor` runs in hull 1 — items that *start inside* `clip` are
+    deleted as `allsolid`, while items placed above a clip drop onto the clip plane and float
+    visibly above the underlying tread; in Q2, `droptofloor` uses `MASK_SOLID`, but players still
+    cannot walk through `PLAYERCLIP` to collect an item).
+  - `check.py` subtracts `clips` (`>= 8u` cell overlap, plus sloped clip ramps) on its player
+    reachability graph and player-hull `check_mechanics()` checks (teleporter stance/runway/drop-in,
+    `tele_pit` opening headroom, touch-button stance, and `func_plat` rider headroom) while keeping
+    `AIR`, `solid_at()`, and structural backing/enclosure visual-only (so `clip()` never falsely
+    blocks sightlines or shootable buttons, and never satisfies solid wall backing). `vprofile.py --check` tests exact compiled
+    player-hull collision (Q1 hull 1 / Q2 `MASK_PLAYERSOLID`), and `texcheck.py` skips `'clip'`
+    tool faces with zero spurious texture or dark-floor warnings.
 
 ### Water and lava (rare and purposeful)
 
@@ -535,8 +714,11 @@ and section rather than chasing height statistics in the abstract.
    tighter compartmentalized rooms when the concept calls for closer ambush pacing).
 4. **Links inside rooms, not only between them.** Ramps and broad stairs within a room; drops
    (one-way down, cheap and fun); jump-ups to ledges (≤ 44 standing, more with a run); pads.
-5. **Teleporters** as vertical links where the mode suits (2–5 in the compact classics, 2–7 in the
-   larger classics, 0–12 in the CTF set).
+5. **Teleporters** as vertical and cross-map links where the mode suits (2–5 in the compact
+   classics, 2–7 in the larger classics, 0–12 in the CTF set) — mixing **one-way** portals
+   (asymmetric vertical escapes / commitments) and **two-way** pairs (`tele_pair()`, fast
+   bidirectional links used in 5 of 6 duel classics plus `spinev2`, `dm6`, and `ctf2m1`; each
+   two-way pair counts as 2 `trigger_teleport` entities in `vprofile.py`).
 6. **Non-box architecture** breaks the procedural grid read when the architecture benefits from it:
    chamfered corners, diagonal walls, diagonal ramps, curved walls/rotundas, circular columns,
    arched doorways, sloped/gabled/vaulted ceilings, overhead trusses, and tapered buttresses.
@@ -558,7 +740,7 @@ items, so resource incentives cannot repair its physical circulation.
 **20 s** for armor (`RA`, `YA`, `GA`) and ordinary health (`H15`, `H25`), ammo **30 s** in
 `dmm1` and **15 s** in `dmm3`, **30 s** for weapons in `dmm1` (standard QW KTX `/1on1` runs
 `dmm3` weapon-stay, so guns remain on the floor), **floating 20 s after decay back to 100 HP** for
-Megahealth (`MH`), and **60 s / 300 s** for Quad / Pent & Ring. Judge spacing in **transit
+Megahealth (`MH`), and **60 s** for Quad & Biosuit / **300 s** for Pent & Ring. Judge spacing in **transit
 seconds** (`model_cost / 320` walking; typical QW bunnyhop at `~450–500 u/s` runs ~1.4–1.6× faster
 on flat runs) against those timers, not abstract units:
 * **Five duel classics (`aerowalk`, `ztndm3`, `dapak12`/`ztndm6`, `naked3`, `naked4`):** full
@@ -615,15 +797,133 @@ weapons plus RA or Megahealth (even on `RL + LG + YA`, only tiny slivers exist: 
 `ztndm3` and `4 / 256` on `naked4`). (On maps like `cmt4`, `schloss`, `bravado`, and `e1m2`, one
 or more endpoints are unresolved in the walk+jump+lift model and stay reported as unknown rather than 0.)
 
-**Minor-item spatial craft: corners, dead ends, and transit lanes.** In our group's TDM demos,
+**Powerups beyond Quad: Pent, Ring, and Biosuit (TDM, FFA, and CTF).** Do not default every
+multiplayer map to Quad alone. Across the ten larger QW classics in
+[`gallery/items/README.md`](gallery/items/README.md), **Quad appears on `8/10` (`80%`)**, **Pentagram
+on `4/10` (`40%`)**, and **Ring of Shadows on `3/10` (`30%`)** (`dm3`, `cmt3`, and `schloss` run
+all three; `cmt4` pairs Quad + Pent; `e2m2tdm`, `e1m2`, `bravado`, and `ultrav` run Quad alone;
+`skull` and `spinev2` carry none) — adding the four non-duel id1 DM maps (`dm4` sits in the duel
+set; `dm1` none, `dm2` Quad, `dm5` Pent, `dm6` Ring from a local BSP entity audit; BSPs not
+redistributed) gives **Quad `9/14` (`64%`)**, **Pent `5/14` (`36%`)**, and **Ring `4/14` (`29%`)**.
+Across the ten Threewave CTF classics in
+[`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json), **Quad appears on `9/10`
+(`90%`)**, **Pent on `2/10` (`20%`: `ctf3`, `ctf2m1`)**, and **Ring on `2/10` (`20%`: `ctf3`,
+`ctf4`)**, plus **Biosuit on `1/10` (`10%`: `ctf4` with `2×` `item_artifact_envirosuit`, from a
+local BSP entity audit of the same ten maps since `ctf_refs.json` tracks Quad/Pent/Ring only; BSPs
+not redistributed)**. All four Q1 powerups (`item_artifact_super_damage` `QUAD`,
+`item_artifact_invulnerability` `PENT`, `item_artifact_invisibility` `RING`,
+`item_artifact_envirosuit` `SUIT`) last **30 s** and work out of the box in `template/_itemh.py`,
+`_out.py`, `plan.py`, and `check.py` (`itemprofile.py` and `ctfprofile.py` track `QUAD`, `PENT`,
+and `RING` in their item summaries):
+* **Quad (`60 s`) + Pent (`300 s`) — classic 4v4 TDM and large CTF/FFA macro tension:** pairing
+  Quad with Pentagram turns a single 60 s room fight into a multi-timer macro game. Because each
+  respawn clock starts at pickup (`items.qc`), Pent's 300 s cycle drifts independently of Quad's
+  60 s clock as a rarer high-impact macro event, periodically overlapping and forcing teams to
+  split attention or contest two separate objectives; Pent also gives a trailing team a decisive
+  counter to break an entrenched RA/RL hold or contest an enemy Quad, while still taking knockback
+  (juggling, corner pins, water/lava knocks) and armor wear. Note that in QuakeWorld, Pent deflects
+  incoming telefrags (`QW/progs/triggers.qc`: the incoming player dies, and only Pent-vs-Pent kills
+  both; NetQuake id1 progs just block the telefrag), so avoid funneling key rotations through a
+  single teleporter exit that a Pent holder can camp uncontested. Because Quad + Pent on one holder
+  removes Quad's self-splash risk and snowballs fights, **separate Quad and Pent cleanly** — place
+  them in distinct wings, elevation tiers, or approach types (never the same room, shared
+  sightline, or quick one-hop chain).
+* **Ring of Shadows (`300 s`) — contested flank or mid-connector play:** works well in 4v4 TDM,
+  larger FFA (`dm3`, `cmt3`, `schloss`), and CTF (`ctf3`, `ctf4`) when tucked into a **contested
+  flank, mid connector, or risky dip** away from the Quad–Pent axis. Ring reduces the holder to
+  floating eyes for 30 s (still leaking ambient hum, weapon fire, pickup audio, and water
+  splashes), rewarding flank ambushes and base infiltration without overshadowing Quad/Pent. Sharing
+  Pent's 300 s respawn period makes it a distinct third long-timer contest point when separated from
+  both.
+* **Biosuit (`60 s`) — water- and slime-heavy CTF/TDM routes only:** grants 30 s of underwater
+  breathing, slime immunity, and reduced lava tick rate (`client.qc`). Include Biosuit only when the
+  map offers a genuine submerged or hazard payoff — a deep underwater flank tunnel, a slime-trench
+  shortcut or supply cache, or a submerged powerup/flag approach — never as filler on a dry arena.
+* **Respawn, separation, and mode rules:**
+  - **Give every powerup a readable commitment and spawn buffer:** place powerups on exposed
+    platforms, water dips, or multi-entry junctions rather than safe one-exit closets, and keep
+    spawns out of immediate grab range or direct LOS of Quad, Pent, and Ring.
+  - **CTF neutrality:** keep single powerups (`sym=False`) in **neutral, contested midfield** (or
+    use mirrored outer flank sets like `ctf4`'s two Rings and four Quads) — never safely inside a
+    base or flag room, and avoid putting Quad and Pent on the same mid lane where one push scoops
+    both.
+  - **Duel & CA caveats:** KTX `/1on1` strips powerups and Clan Arena ignores items, so on
+    dual-purpose duel/FFA/TDM maps keep any Quad (or optional Pent/Ring) off the core duel loop
+    (see *Duel layout, control & spawn design* below) and never build a dead-end room whose sole
+    purpose is a powerup.
+  - **Quake 2 (`GAME=q2`):** uses `item_quad` (`QUAD`, 60 s), `item_invulnerability` (`INVULN`,
+    300 s), `item_enviro` (`ENVIRO`, 60 s), `item_breather` (`BREATHER`, 60 s), `item_silencer`
+    (`SILENCER`, 60 s), plus `item_power_screen` / `item_power_shield` (60 s); see
+    [`qmap/ITEMS.md`](qmap/ITEMS.md).
+
+**Minor-item spatial craft: corners, dead ends, health/ammo mix, and transit lanes.** In our group's TDM demos,
 spawn and mid-tier weapons (SG, SSG, SNG) account for ~36% of kills and combat distance shrinks
 ~80–100 units compared to CA (195–216u vs 291u) as teams fight over item pockets and recovery
 routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than uniform scatter:
+* **Mix 15-HP (`H15`) and 25-HP (`H25`) packs — don't default to 25-HP everywhere.** Because
+  bare `item('item_health', x, y, z)` defaults to `flags=0` (`25 HP`), it is easy to stamp out
+  25-HP packs everywhere, which collapses every health pickup to one sound and bloats total HP
+  (`2×H25` forces 50 HP per alcove). Pass `flags=1` (`item('item_health', x, y, z, flags=1)`) for
+  15-HP rotten packs (`items/r_item1.wav`) alongside 25-HP medkits (`flags=0`, `items/health1.wav`)
+  and Megahealth (`flags=2`, `items/r_item2.wav`):
+  - **Classic prevalence:** **5 of 6 duel classics** (`ztndm3` `9/4`, `dapak12` `7/2`, `dm4` `5/4`,
+    `naked4` `4/6`, `naked3` `3/7`; only `aerowalk` is `0/8`) use `H15` — **28 `H15` vs. 31 `H25`
+    (47.5% `H15`)** — and **8 of 10 larger QW classics** in
+    [`gallery/items/README.md`](gallery/items/README.md) (`47 H15` vs. `80 H25`, 37.0% `H15`), plus
+    all 6 id1 `dm1`–`dm6` maps (`24 H15` vs. `31 H25`, 43.6% `H15`), mix both, while the ten
+    Threewave CTF classics in [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json)
+    lean mostly `H25` (2/10 — `ctf1` `6/14`, `ctf2m1` `12/18`; `18 H15` vs. `190 H25` from a local
+    BSP entity audit, BSPs not redistributed).
+  - **Granular HP budgets + distinct audio:** pairing `2×H15` (30 HP), `H15 + H25` (40 HP), or
+    `3×H15` (45 HP) hallway runs lets a map stock 7–10 rewarding pockets while keeping total
+    ordinary HP tight (`155–235` HP across the six duel classics; `105–310` HP across eight of the
+    ten larger classics in `gallery/items/README.md`, from `ultrav` to `e2m2tdm`, with only `e1m2`
+    at `480` and `cmt4` at `600` higher), and separating `H15` and `H25` by wing gives duelists
+    distinct audio reads (`itemprofile.py` prints the exact `NxH15 + MxH25` split next to `regular
+    health`).
+  - **Quake 2 (`GAME=q2`):** health variants are distinct classnames rather than spawnflags —
+    mix `item_health` (10 HP, `95/148` ≈ 64%), `item_health_small` (2 HP stimpack, `32/148` ≈ 22%),
+    and `item_health_large` (25 HP, `21/148` ≈ 14%) instead of defaulting to `item_health_large`
+    everywhere (counts from an entity audit of stock `q2dm1`–`q2dm8` in retail `baseq2/pak1.pak`;
+    BSPs not redistributed).
+* **Mix big (`flags=1`) and small (`flags=0`) Q1 ammo crates — don't default to small boxes everywhere.**
+  Bare `item('item_rockets', ...)` / `item_cells` / `item_spikes` / `item_shells` defaults to
+  `flags=0` (small box: `5` rockets / `6` cells / `25` nails / `20` shells; plan labels
+  `r`/`c`/`n`/`s`). Pass `flags=1` (`WEAPON_BIG2`) for a big crate (`10` rockets / `12` cells /
+  `50` nails / `40` shells; plan labels `r10`/`c12`/`n50`/`s40`):
+  - **Classic prevalence:** **5 of 6 duel classics** (`ztndm3` `7/13`, `dapak12` `9/15`, `naked3`
+    `7/14`, `naked4` `4/19`, `dm4` `5/15`; only `aerowalk` `0/12` is all-small) use big crates —
+    **32 of 88 crates (36.4% big; `27/73` = 37.0% across the five in `gallery/items/README.md`)**,
+    including `45.5%` (`10/22`) of cell crates and `30.8%` (`8/26`) of rocket crates. **8 of 10
+    larger QW classics** in [`gallery/items/README.md`](gallery/items/README.md) (`46/173`, **26.6%
+    big**; only `bravado` and `cmt4` use all-small), all **6 of 6** id1 `dm1`–`dm6` maps (`27/72`,
+    **37.5% big**; `dm3`/`dm4` also appear in the sets above), and **5 of 10** Threewave CTF classics in
+    [`gallery/profiles/ctf_refs.json`](gallery/profiles/ctf_refs.json) (`ctf1`, `ctf2`, `ctf5`,
+    `ctf2m1`, `ctf2m4`; `61/291`, **21.0% big** from a local BSP entity audit; BSPs not
+    redistributed) mix both sizes.
+  - **Spatial & tactical trade-offs:** both crate sizes share the same `32×32×56` bounding box and
+    the same `weapons/lock4.wav` pickup sound — unlike `H15` vs. `H25`, size is readable by sight
+    (`items.qc` uses `b_*1.bsp` models for big crates vs. `b_*0.bsp` for small ones) rather than by
+    audio. Compared with placing two small boxes side by side, a single big crate packs `10`
+    rockets or `12` cells into one `32×32` spot with a single pickup cue — cleaner in
+    tight alcoves and higher-stakes at a contested resupply point (like `ztndm3`'s two `c12` crates
+    or `dapak12`'s three `r10` crates) — whereas two spaced small boxes split resupply along a
+    transit route. `itemprofile.py` prints per-ammo `(Nsm+Mbig)` crate splits beside `standard loose
+    ammo` and records `supply.loose_ammo_boxes` in JSON.
+  - **Reference target:** aim for roughly **20–40% big crates overall** (the classic sets average
+    `21–38%`, though individual maps range widely from `0%` to `60%` — e.g., `dapak12` at `9/15`
+    and `e2m2tdm` at `8/15`); cells are the type most often big in duel, id1, and CTF (`34–62%`),
+    whereas in the larger classics big crates are spread evenly across rockets, nails, and shells
+    (`~29%` each vs. `18%` cells). An all-small layout (`aerowalk`, `bravado`, `cmt4`) remains a
+    legitimate choice when you deliberately want supply spread across smaller steps.
+  - **Quake 2 (`GAME=q2`):** ammo boxes are single-size (`ammo_shells` 10, `ammo_bullets` 50,
+    `ammo_cells` 50, `ammo_grenades` 5, `ammo_rockets` 5, `ammo_slugs` 10) and `item()` rejects
+    non-zero `flags` in Q2 mode.
 * **Give dead ends and quiet corners a real commitment reward.** Tucking a paired health/ammo
-  cache (`2×H25`, `H25 + rockets/cells`, or `GA`) into a side alcove turns an otherwise dead
-  corner into a meaningful risk-reward dip (and both `check.py` and `vprofile.py --check` already
-  exempt item-holding alcoves from `BLIND POCKET` warnings). Do not answer every quiet corner with
-  another premium item or bundle every useful resource in one safe spot.
+  cache (`2×H15`, `H15 + H25`, `H15`/`H25 + rockets/cells`, `2×H25`, or `GA`) into a side alcove
+  turns an otherwise dead corner into a meaningful risk-reward dip (and both `check.py` and
+  `vprofile.py --check` already exempt item-holding alcoves from `BLIND POCKET` warnings). Do not
+  answer every quiet corner with another premium item or bundle every useful resource in one safe spot.
 * **Pace bare transit stretches without cluttering fight arenas.** Across the five duel classics
   (single-linkage 3D clustering at `≤ 128u` on pickup centers), **103 of 123 (~84%)** minor
   pickups live in **7–10 multi-item pockets per map** (2–5 items each, like `aerowalk`'s
@@ -665,8 +965,10 @@ Place*) as a negative control makes the failure modes concrete.
 
 * **Inventory & major-item timing baseline (`itemprofile.py --rj`):** stick close to the five-classic
   duel spec — **1 RA, 1–2 YA, 1–2 GA** (3–4 armors total), **1 MH**, **2 RLs, 1 LG**, mid-tier
-  combat guns (`GL`, `SSG`, `SNG`), and `~155–235` ordinary HP grouped into `7–10` compact minor
-  pockets (`gallery/items/README.md`). Target `0 / 256` common-eye samples on every `RL + LG + RA/MH`
+  combat guns (`GL`, `SSG`, `SNG`), and `~155–235` ordinary HP mixing `H15` (`flags=1`,
+  `items/r_item1.wav`) and `H25` (`flags=0`, `items/health1.wav`) across `7–10` compact minor
+  pockets (`gallery/items/README.md`; 5 of 6 duel classics use `H15`, ~48% of duel packs, for
+  distinct audio cues and tight HP budgets). Target `0 / 256` common-eye samples on every `RL + LG + RA/MH`
   trio, `~6.3–9.5 s` `RA ↔ YA` and `~8.6–12.0 s` 3-item `RA ↔ YA ↔ MH` cycles with `--rj`, and use
   **drop-versus-climb asymmetry** (fast drops from RA, slower or RJ-taxed climbs back up) so control
   is rewarding when uncontested yet always contestable on the return climb.
@@ -804,6 +1106,14 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
   (`ctf6`: `3.42×`). Aim for real height play rather than flat side tubes: `ctf1`, `ctf5`, `ctf2m1`,
   and `ctf2m3` span `eff_levels 3.7–5.9`, `stacked_share 0.24–0.34`, and `route_vert_per_1000`
   `139–333` — with plenty of room for intentional trade-offs on individual measures.
+* **Place CTF powerups in contested neutral space — and consider Pent, Ring, or Biosuit beyond
+  Quad.** Across the ten Threewave CTF classics (`gallery/profiles/ctf_refs.json`, plus local BSP
+  audit for Biosuit), **Quad appears on `9/10` (`90%`)**, **Pent on `2/10` (`20%`: `ctf3`,
+  `ctf2m1`)**, **Ring on `2/10` (`20%`: `ctf3`, `ctf4`)**, and **Biosuit on `1/10` (`10%`: `ctf4`
+  `2×`)**. Put single powerups (`sym=False`) in neutral midfield (or
+  use mirrored flank sets like `ctf4`'s two Rings and four Quads), separate Quad and Pent onto
+  different lanes or tiers, and add Biosuit when deep water or slime routes give it a real shortcut
+  payoff (see *Powerups beyond Quad* in *Item economy and relative placement* above).
 * **Diagnose every CTF blockout with `qmap/ctfprofile.py`.** Run
   `python3 qmap/ctfprofile.py map.bsp --png-dir figs/` to measure walk (hook-off) and grapple
   (hook-on) flag times, LOS-independent route counts and length ratios, sampled single-vantage
@@ -945,12 +1255,18 @@ Quake 1) in `template/_core.py`. `build.sh` automatically switches `check.py` an
 (`Easy`, `Normal`, `Hard`), lock-and-key softlocks, target/targetname wiring, hull-1/hull-2 monster
 clearance, and secret-alcove blind-pocket exemptions.
 
-* **Target engine & playtesting (`Ironwail` / `QuakeSpasm` / `vkQuake`):**
-  - Vanilla Quake 1 SP maps target a **Quake 1 SP source port** (`Ironwail`, `QuakeSpasm`, or
-    `vkQuake`) rather than QuakeWorld (`ezQuake`/`mvdsv`). Place `<map>.bsp` and `<map>.lit` in
-    `id1/maps/`, then test all three difficulties from the console:
-    `skill 0; map <name>` (Easy), `skill 1; map <name>` (Normal), `skill 2; map <name>` (Hard),
-    and optionally `skill 3` (Nightmare).
+* **Target engine & playtesting (`Ironwail` / `QuakeSpasm` / `vkQuake`, plus `ezQuake` / `nQuake`):**
+  - Vanilla Quake 1 SP maps primarily target a **Quake 1 SP source port** (`Ironwail`, `QuakeSpasm`,
+    or `vkQuake`) rather than QuakeWorld (`ezQuake`/`mvdsv`). Place `<map>.bsp` and `<map>.lit` in
+    `id1/maps/` (or `<mod>/maps/` with `-game <mod>`), then test all three difficulties from the
+    console: `skill 0; map <name>` (Easy), `skill 1; map <name>` (Normal), `skill 2; map <name>`
+    (Hard), and optionally `skill 3` (Nightmare).
+  - **Playing SP locally in `ezQuake` / `nQuake`:** copy `<mod>/` (containing `maps/*.bsp` + `.lit`
+    or `pak0.pak`) next to `id1/` and run three console commands:
+    `gamedir <mod>`, `deathmatch 0`, `map start` (or `map <name>`, optionally setting `skill 0|1|2`
+    before `map`). Setting `deathmatch 0` is required because `ezQuake`/`nQuake` defaults to
+    `deathmatch 1` (which strips monsters and spawns at `info_player_deathmatch` instead of
+    `info_player_start`).
   - Place one explicit `player_start(x, y, z, angle)` (`info_player_start`) and 3 nearby
     `coop_spawn()` spots (`info_player_coop`, spaced `>= 48u` apart) so the level also supports
     4-player co-op cleanly.
@@ -1030,14 +1346,31 @@ clearance, and secret-alcove blind-pocket exemptions.
     climax Hell Knight to a Shambler on Normal (+ flanking Scrags on Hard), and tighten armor
     upgrades on Hard (`YA` on Easy/Normal swapped for `GA` on Hard). Both `check_monsters()` and
     `check.py --mode sp`'s item overlap check allow co-located disjoint-skill swaps while flagging
-    same-skill overlaps. On hybrid SP+DM maps that also place `info_player_deathmatch` spawns,
-    vanilla Quake 1 / QW under `deathmatch > 0` ignores skill flags (`256`/`512`/`1024`) and
-    filters only `2048` (`not_dm=True`), so set `not_dm=True` on at least one item in each
-    co-located skill-swap pair (and on `item_key1`/`item_key2`/`item_sigil` and key-locked
-    `func_door`s via `not_dm=True`) — `check.py --mode sp` flags co-located pairs lacking
-    `2048` as `ITEM PROBLEMS` and notes keys/sigils/key-locked doors lacking `2048` in `SP NOTES`.
+    same-skill overlaps.
   - Never drop a required `trigger_counter` input on Easy or Hard — both SP verifiers simulate
     progression independently on all three skill levels.
+* **SP-in-DM / hybrid SP+DM best practices (`deathmatch > 0` & `not_dm=True`):**
+  - **The engine `deathmatch` rule (`ED_LoadFromFile`):** when a map is loaded with
+    `deathmatch != 0`, the vanilla Quake 1 / QuakeWorld engine (`pr_edict.c`) **ignores** all three
+    SP skill-exclusion bits (`256`/`512`/`1024`) and honors **only** `SPAWNFLAG_NOT_DEATHMATCH`
+    (`2048`, passed via `not_dm=True`). QuakeC monsters already remove themselves under
+    `deathmatch != 0`, but items, keys, sigils, and locked doors do not.
+  - **Best practices on SP maps that also place `info_player_deathmatch` spawns:**
+    - **Skill-swap duplicates:** set `not_dm=True` (`2048`) on at least one item in every co-located
+      skill-swap pair (e.g., Easy/Normal `YA` + Hard `GA`, or small + big ammo boxes) so both items
+      do not spawn stacked on top of each other in Deathmatch (`check.py --mode sp` flags unflagged
+      co-located pairs as `ITEM PROBLEMS`).
+    - **Keys, key-locked doors, and `item_sigil`:** set `not_dm=True` (`2048`) on `key()`
+      (`item_key1`/`item_key2`), key-locked `door(..., key='silver'|'gold', not_dm=True)`, and
+      `sigil()` (`item_sigil`) so DM players are neither blocked by locked doors nor cluttered with
+      unusable SP progression pickups (`check.py --mode sp` surfaces unflagged keys/sigils/key-locked
+      doors in `SP NOTES`).
+    - **Optional DM-only pickups:** pass `not_easy=True, not_normal=True, not_hard=True` (spawnflags
+      `1792`) to add DM-only weapons/armor without affecting any SP skill.
+    - **Hub DM spawn safety:** keep at least one fallback `spawn()` (`info_player_deathmatch`) in
+      `start.bsp` hubs (scaffolded automatically by `episode.py init --hub`) so loading `start` under
+      `deathmatch 1` does not spawn players stuck in the floor at `(0, 0, 0)`; any map reachable
+      through a `trigger_changelevel` exit in DM needs DM spawns too.
 * **Ammo & health budgeting (compute it per skill — never eyeball):**
   - Vanilla Quake 1 reference values (from id1 QuakeC):
 
@@ -1048,11 +1381,11 @@ clearance, and secret-alcove blind-pocket exemptions.
     | Rotfish (`monster_fish`) | 25 | 1 | must be in `*water*` | `weapon_nailgun` / `SNG` | +30 nails | 9 / nail |
     | Zombie (`monster_zombie`) | 60 | 1 | needs explosive gib | `weapon_grenadelauncher` / `RL` | +5 rockets | ~100–120 / rocket |
     | Knight (`monster_knight`) | 75 | 1 | melee rush | `weapon_lightning` | +15 cells | 30 / cell |
-    | Enforcer (`monster_enforcer`) | 80 | 1 | drops 5 cells | `item_shells` (small / big) | 20 / 40 | |
-    | Scrag (`monster_wizard`) | 80 | 1 | flying (`fly`) | `item_spikes` (small / big) | 25 / 50 | |
-    | Spawn (`monster_tarbaby`) | 80 | 1 | explodes on death | `item_rockets` (small / big) | 5 / 10 | |
-    | Ogre (`monster_ogre`) | 200 | 2 | drops 2 rockets | `item_cells` (small / big) | 6 / 12 | |
-    | Hell Knight (`monster_hell_knight`) | 250 | 1 | fan of fireballs | `item_health` (rot / norm / MH) | 15 / 25 / 100 | |
+    | Enforcer (`monster_enforcer`) | 80 | 1 | drops 5 cells | `item_shells` (`flags=0` small / `1` big) | 20 / 40 | |
+    | Scrag (`monster_wizard`) | 80 | 1 | flying (`fly`) | `item_spikes` (`flags=0` small / `1` big) | 25 / 50 | |
+    | Spawn (`monster_tarbaby`) | 80 | 1 | explodes on death | `item_rockets` (`flags=0` small / `1` big) | 5 / 10 | |
+    | Ogre (`monster_ogre`) | 200 | 2 | drops 2 rockets | `item_cells` (`flags=0` small / `1` big) | 6 / 12 | |
+    | Hell Knight (`monster_hell_knight`) | 250 | 1 | fan of fireballs | `item_health` (`flags=1` rot / `0` norm / `2` MH) | 15 / 25 / 100 | |
     | Fiend (`monster_demon1`) | 300 | 2 | wide leap | `item_armor1` / `2` / `Inv` | 100 / 150 / 200 | 30% / 60% / 80% |
     | Vore (`monster_shalrath`) | 400 | 2 | homing pod | | | |
     | Shambler (`monster_shambler`) | 600 | 2 | **50% explosive resist** | | | |
@@ -1071,6 +1404,14 @@ clearance, and secret-alcove blind-pocket exemptions.
   - **Health & armor pacing:** supply enough non-secret healing and armor to absorb ~2–3 real
     mistakes per encounter wing (on a compact 15–22 monster map, ~150–250 ordinary HP + 2–3 armors
     on the main path, with `YA`/`MH` upgrades tucked into secrets).
+  - **Automated audit:** both `check.py --mode sp` (detecting `trigger_secret` volumes plus
+    `func_door_secret` alcoves, noting any alcove items not covered by a `trigger_secret`; pass
+    `--sp-budget-profile carryover` for standalone Map 2+ checks) and
+    `episode.py check` (across `.bsp`, `.map`, and `.json`, using `trigger_secret` volumes only,
+    with the `standalone` `2.5–3.5×` / `1.8–2.5×` band on Map 1 / episode-start maps and the
+    `carryover` `2.0–2.5×` / `1.6–2.0×` band on Map 2+) automatically print the per-skill monster
+    HP, non-secret usable nominal damage ratio, usable monster-drop cushion, health/armor totals,
+    and advisory out-of-band / unusable-ammo notes.
 * **SP lighting & visual telegraphing:**
   - Render SP previews with `render.py`'s defaults (`--gamma 1 --contrast 1`); the `lm`/floor stats
     are gamma-independent either way. Competitive multiplayer's bright `FLOOR_MINLIGHT = 30`
@@ -1116,7 +1457,8 @@ balance**.
     python3 qmap/episode.py init my_episode --mod my_episode --maps ep1m1 ep1m2 --hub --worldtype 0
     ```
     This creates an `episode.json` manifest, one `template/`-based directory per map (plus an
-    optional `start/` hub with skill corridors and `player_start2()`), and a
+    optional `start/` hub with skill corridors, `player_start2()`, and fallback
+    `info_player_deathmatch` spawns), and a
     multi-map `build_episode.sh` that compiles each map, runs per-map `check.py --mode sp` and
     `vprofile.py --check --mode sp`, validates the whole episode chain, and stages the mod output.
   - Each map can build its own `<NAME>.wad` or share one episode WAD by setting `WAD = '../episode.wad'`
@@ -1135,12 +1477,14 @@ balance**.
     `<mod>/maps/`, so a stale `pak0.pak` will shadow freshly built loose `.bsp`s. `episode.py
     package` avoids mixed outputs automatically — staging `dir` removes any existing `<mod>/pak0.pak`,
     and staging `pak` removes loose `<mod>/maps/*.bsp|.lit`.
-  - Copy `<mod>/` next to `id1/` and launch in `Ironwail` / `QuakeSpasm` / `vkQuake`:
-    - With a `start.bsp` hub: `ironwail -game <mod>` (New Game automatically loads `start.bsp`).
-    - Hubless linear chain: `ironwail -game <mod> +map ep1m1`. (Avoid dropping a bare custom
-      `quake.rc` just to auto-start a map: in Quake 1, a mod's `quake.rc` completely replaces
-      `id1/quake.rc`, which skips `default.cfg`/`config.cfg`/`autoexec.cfg` unless you re-include
-      them.)
+  - Copy `<mod>/` next to `id1/` and launch:
+    - `Ironwail` / `QuakeSpasm` / `vkQuake` with a `start.bsp` hub: `ironwail -game <mod>` (New Game
+      automatically loads `start.bsp`).
+    - `Ironwail` / `QuakeSpasm` / `vkQuake` hubless linear chain: `ironwail -game <mod> +map ep1m1`.
+      (Avoid dropping a bare custom `quake.rc` just to auto-start a map: in Quake 1, a mod's
+      `quake.rc` completely replaces `id1/quake.rc`, which skips `default.cfg`/`config.cfg`/
+      `autoexec.cfg` unless you re-include them.)
+    - `ezQuake` / `nQuake` console: `gamedir <mod>`, `deathmatch 0`, `map start` (or `map ep1m1`).
 * **Start hub (`start.bsp`) primitives & chain validation:**
   - `player_start2(x, y, z, angle)` (`info_player_start2`): hub return spawn used automatically by
     vanilla QuakeC (`SelectSpawnPoint`) whenever `serverflags != 0` (returning after collecting a
@@ -1168,7 +1512,8 @@ balance**.
     compiling) to verify every `trigger_changelevel` target resolves to a built map (or explicit
     `external_maps`), catch orphan/unreachable maps, dead ends (use `terminal_maps` or
     `monster_oldone` for intentional finales), invalid `trigger_setskill` messages, missing
-    `info_player_start2`, and `item_sigil` vs. `func_episodegate`/`func_bossgate` mismatches.
+    `info_player_start2`, missing hub `info_player_deathmatch` spawns when sibling maps include DM
+    spawns, and `item_sigil` vs. `func_episodegate`/`func_bossgate` mismatches.
 * **Cross-map weapon/ammo/armor carry-over vs. pistol-start fallback:**
   - **What vanilla Quake 1 carries over (`SetChangeParms` / `DecodeLevelParms`):** across normal
     `trigger_changelevel` transitions, the player keeps all owned **weapons**, all four **ammo
@@ -1214,9 +1559,14 @@ balance**.
 * **Primitives**: `carve` (room; `door=True` for passages), `fill` (solid; `None` = structure,
   or a material), `stairs` (defaults `base=None` to fill down to `BOT`; pass `base=<upper_floor>`
   on stacked upper levels — `write_map()` / `check.py` warn via `stair_warnings` if `base=None`
-  punches through lower carved air), `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
+  punches through lower carved air; pass `clip=True` to overlay a smooth player-clip ramp across
+  the step noses), `clip` (invisible player-only movement-smoothing box shim, CCW convex bevel
+  prism, or axial clip ramp — Q1 `clip` in `worldspawn`, Q2 `PLAYERCLIP|DETAIL` + `NODRAW`,
+  symmetry-aware), `terrace` (wall-to-wall broad steps off a platform edge), `pyramid`
   (steps on several sides, corners wrap), `lamp`/`room_lamps`/`point_light` (bare symmetry-aware
-  point lights with `LIGHT_SCALE` and optional per-light `color=` override), `spawn`, `team_spawn`,
+  point lights with `LIGHT_SCALE` and optional per-light `color=` override), `ambient` (positional
+  ambient soundscapes: Q1 `ambient_*` / Q2 `target_speaker` with symmetry & validation), `spawn`,
+  `team_spawn`,
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
   to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
@@ -1245,8 +1595,22 @@ balance**.
     beacon and 64-square exit mat. `side` points **into** the wall (`-x`, `+x`, `-y`, `+y`).
     `tele_recess(...)` has the same API and carves a sealed 64-deep recess to `z + height`
     with inner bevel spandrels running the full depth of the recess.
+    `tele_pair(a, b=None, recess=True, th='room', height=128, ...)` builds a **two-way** slipgate
+    linking portal `a` <-> portal `b` (recessed by default, or flush with `recess=False`). Each
+    endpoint is `(cx, cy, z, side)`, `(cx, cy, z, side, th)`, or a `dict` with required
+    `cx, cy, z, side` and optional per-end overrides (`th`, `recess`, `height`, `warp`, `frame`,
+    `mat`, `ang`, `exit_offset`). Pass `b=None` under `SYM='rotate'|'mirror'` to pair `a` with its
+    own symmetric twin across the map (and explicit self-symmetric `tele_pair(a, sym(a))` pairs
+    automatically emit once rather than duplicating overlapping portals). `tele_pair()` snaps both
+    centres to `32 mod 64` before placing each arrival cleanly in front of the partner portal
+    facing outward (`32u` from `surface` in Q1 for `16u` player-hull clearance matching the
+    classics; `48u` recessed / `80u` flush in Q2 so the 64×64 `misc_teleporter` and
+    `misc_teleporter_dest` pads abut with zero overlap) and omits separate exit mats (the partner
+    portal's threshold mat marks the arrival at the default offsets, and Q2 also places a visible
+    `misc_teleporter_dest` pad).
     The across-wall centre snaps to **32 mod 64**, and the return value lists the actual
-    centres. On X-facing walls that coordinate is Y, otherwise X. This aligns the curtain's
+    centres (or `(center_a, center_b)` pairs for `tele_pair()`). On X-facing walls that coordinate
+    is Y, otherwise X. This aligns the curtain's
     left edge to ezQuake's world-coordinate liquid UVs; texture shifts do not repair them.
     Leave `>= 80u` of solid wall depth behind `tele_recess()` (`64u` carved pocket + `>= 16u`
     solid backing), solid jambs out to `±48u` from the snapped `32 mod 64` centre (`>= 16u` past
@@ -1260,13 +1624,40 @@ balance**.
     exit center — without hitting a wall/low ceiling or overhanging a `>= 48u` drop, accounting
     for QuakeWorld's `300 u/s` teleporter exit kick) and keep unblocked `>= 64u` drops at least
     `48u` clear of the 32×32 exit bbox — `check.py` (`check_mechanics()`) verifies enclosure/backing
-    walls and room-side outer-frame (`96u × 8u/16u × height+16u`) & 64×64 threshold-mat clearance on
-    fixtures plus exit runway and drop margins on every `teleporter()`, `tele_gate()`, and
-    `tele_recess()`. Optional `height` (`>= 80`, multiple of 16 — use `80` in `96–112u` rooms so the
+    walls, room-side outer-frame (`96u × 8u/16u × height+16u`) & 64×64 threshold-mat clearance on
+    fixtures, non-overlap with active `trigger_teleport` brushes (or Q2 `misc_teleporter` triggers
+    and 64×64 pads, catching instant re-trigger loops), and exit runway / drop margins on every
+    `teleporter()`, `tele_gate()`, `tele_recess()`, `tele_pit()`, and `tele_pair()`. Optional `height` (`>= 80`, multiple of 16 — use `80` in `96–112u` rooms so the
     `height + 16` arch crown clears the ceiling/cornice),
-    `warp`, `frame`, `mat`, `sym` customize the fixture. The turbulent curtain is a runtime
+    `warp`, `frame`, `mat`, `sym`, `dest`, `drop_in` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
+  - `tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None, warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False, exit_mat=True)`
+    builds a **floor or recessed pit** teleporter pad (`rect` on the 16-grid, `>= 64×64`; `64×64`
+    matches Q2's fixed `misc_teleporter` pad): horizontal `*bk_tele` warp pad, matched trigger
+    (sunk below the rim when `depth >= 32`), optional 16u non-solid rim collar (`frame=None` omits
+    the collar for tight wall-to-wall shafts or lava trenches), beacon light, and 64×64 exit mat
+    (omitted when `dest=`, `drop_in=True`, or `exit_mat=False`). Pass `depth=16`/`32`/`48` to carve a sealed recessed
+    well `[z - depth, z]` (checked by `check.py` for opening headroom, solid pit walls/bottom, and
+    collar clearance).
+  - `tele_dest(name, dx, dy, dz, ang, *, mat=None, drop_in=False, sym=True)` registers a **shared
+    destination** (`info_teleport_destination` in Q1, `misc_teleporter_dest` in Q2) targeted by
+    passing `dest=name` to `teleporter()`, `tele_gate()`, `tele_recess()`, `tele_pit()`, or
+    `reset_zone()` (omitting inline `(dx, dy, dz, ang)`). Emits a single destination entity and at
+    most one exit mat (`mat=`) with clean `wiring_warnings()` across multiple triggers. Under
+    `SYM='rotate'|'mirror'` with `sym=True`, off-axis destinations register `f'{name}_sym'` while
+    on-axis/center destinations (or `sym=False`) deduplicate so symmetric triggers feed one shared
+    exit.
+  - **Elevated drop-in exits (`drop_in=True`, Quake 1 only):** pass `drop_in=True` on `tele_dest()`,
+    `teleporter()`, `tele_gate()`, `tele_recess()`, or `tele_pit()` to place a mid-air arrival
+    above a lower floor (rejected in Q2 where `misc_teleporter_dest` spawns a solid 64×64 dmspot
+    pad). `check.py` verifies `32×32` mid-air arrival clearance across Q1's actual spawn hull
+    (`dz+35..dz+91` from `origin dz+32` + QuakeC `+27`, with margin), unobstructed drop onto a solid
+    non-hazard floor, `<= 224u` dry fall (or water landing) to avoid Q1 fall damage, non-overlap
+    with triggers/spawns along the drop shaft, and full forward `300 u/s` QW airborne arc plus
+    post-landing ground-slide runway, and resolves reachability to the landing floor below. Note:
+    `vprofile.py` does not follow elevated `drop_in` exits yet, so `build.sh` may report a false
+    dead-end / blind pocket at the source pad until `vprofile.py` drop-resolution lands.
   - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', side_tex=None, fit=False, center=None, tex_px=64)` emits a
     **`func_plat` drawn at the upper stop**, with explicit `height=z_high-z_low`; it starts
     lowered and activates on entry. Carve its pit to `z_low-thickness` and the full shaft to
@@ -1300,19 +1691,22 @@ balance**.
     Button-driven doors use `DOOR_DONT_LINK`; ordinary doors retain stock auto-linking and
     proximity activation (keep them physically separate if they should be independent).
     Reserve the `qmap_door_` target-name prefix.
-    A button dict (and standalone `button()`) specifies `rect`, `z0`, `z1`, `angle`; optional `health=0` means touch,
+    A button dict (or list/tuple of button dicts for two-sided / multi-switch MP doors, plus
+    standalone `button()`) specifies `rect`, `z0`, `z1`, `angle`; optional `health=0` means touch,
     positive `health` means **shoot instead of touch**. Elevated/across-pit shoot buttons need
     an exposed activation face, not a touch stance; source checks do not prove firing LOS.
-    Button defaults: speed 40, lip 4,
-    wait 1, sounds 2, tex `bk_wlamp`; `wait=-1` makes a one-shot button. Only the front activation
-    face (normal opposite `angle`) gets `tex`, while the 4 housing sides and back default to
-    `EDGE_TEX` (override with `side_tex=`; optional `center=`/`fit=`/`tex_px=` apply to the front
-    face). It may retract into its mounting wall. For example:
+    For Q1/QW MP flow (shutters, button lifts, shoot gates), bump door `speed` to `200..400` and
+    keep `wait` at `2..4` (see *Multiplayer doors & buttons* in section 3). Button defaults: speed
+    40, lip 4, wait 1, sounds 2, tex `bk_wlamp`; `wait=-1` makes a one-shot button. Only the front
+    activation face (normal opposite `angle`) gets `tex`, while the 4 housing sides and back default
+    to `EDGE_TEX` (override with `side_tex=`; optional `center=`/`fit=`/`tex_px=` apply to the
+    front face). It may retract into its mounting wall. For example:
 
     ```python
-    door((544, -400, 672, -384), 0, 128,
-         button={'rect': (540, -368, 548, -336), 'z0': 32, 'z1': 64,
-                 'angle': 180, 'health': 1})
+    door((544, -400, 672, -384), 0, 128, speed=250, wait=2, button=[
+        {'rect': (544, -512, 552, -480), 'z0': 32, 'z1': 64, 'angle': 180},               # touch switch
+        {'rect': (592, -320, 624, -312), 'z0': 160, 'z1': 192, 'angle': 270, 'health': 1},  # shootable switch
+    ])
     ```
 
   All helpers support `sym=True` with correctly rewired copies and independent button targets. Mover/fixture
@@ -1458,7 +1852,7 @@ balance**.
     buttress (`taper='top'`, wide at bottom) or overhead cantilevered corbel (`taper='bottom'`, wide
     at top). Set `solid=False` along tight strafe lanes for snag-free non-solid ribs. `check.py`
     verifies solid non-sky wall backing behind `side` over `[z0, z1]`.
-* **Team halves** (v3, Strata): `carve_pair(r, z0, z1, th, th_copy)` carves opposing team themes on the two halves and records their bidirectional pairing in `TEAM_PAIR`, so subsequent symmetric `carve()` (including `door=True`), `arch_door()`, `tele_recess()`, and `rotunda()` calls automatically substitute the paired theme on the copy half instead of leaking team textures across `x = 0`. For shared neutral themes, `split_halves(themes)` at the end of the layout renames each listed theme to `<theme>_r` on the copy half (x < 0) and copies its heights, so `textures()`, `fixture_tex()` and `light_color()` can colour strips and lamps by team: `side_of(th)` gives `'b'` or `'r'`; `th[:-2]` is the material.
+* **Team halves** (v3, Strata): `carve_pair(r, z0, z1, th, th_copy)` carves opposing team themes on the two halves and records their bidirectional pairing in `TEAM_PAIR`, so subsequent symmetric `carve()` (including `door=True`), `arch_door()`, `tele_recess()`, `tele_pair()`, and `rotunda()` calls automatically substitute the paired theme on the copy half instead of leaking team textures across `x = 0`. For shared neutral themes, `split_halves(themes)` at the end of the layout renames each listed theme to `<theme>_r` on the copy half (x < 0) and copies its heights, so `textures()`, `fixture_tex()` and `light_color()` can colour strips and lamps by team: `side_of(th)` gives `'b'` or `'r'`; `th[:-2]` is the material.
 * **More wall bands** (v3): `TRIM_Z[theme]` adds a string course `TRIM_H` tall (role `'band'`);
   `SPLIT_Z[theme]` gives walls below that height a second stone (role `'wall_lo'`), for tall
   rooms in layers. `SUN` holds the worldspawn sunlight keys for maps with sky. `room_lamps()`
@@ -1469,7 +1863,7 @@ balance**.
   including `cylinder` and `'pillar'` prisms) get it too, so their sides aren't black.
 * The generator writes a **JSON** (grid, themes, spawns, team spawns, items, perches, stair feet,
   stairs, lights, labels, teleports, pushes, liquids, decals, ramps, prisms, prism groups, sloped
-  ceilings, arch trims, trusses, buttresses, diagonal ramps) that the checker, solvers, route tools,
+  ceilings, arch trims, trusses, buttresses, diagonal ramps, clips) that the checker, solvers, route tools,
   and plan/section/iso renderers read.
 
 ### Extending the toolkit & evolving this guide
@@ -1624,14 +2018,17 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `16u` behind facing in `check.py`, and same-skill
   overlaps while permitting disjoint-skill monster and item swaps — plus a second `deathmatch > 0`
   item-overlap pass (`spawnflags & 2048`) and advisory key/sigil/key-door `2048` notes in
-  `check.py --mode sp` whenever `info_player_deathmatch` spawns are present), intentional one-way drops vs.
+  `check.py --mode sp` whenever `info_player_deathmatch` spawns are present, plus a per-skill
+  monster HP vs. non-secret usable ammo damage ratio budget audit), intentional one-way drops vs.
   dead pits (`TRAP`), and secret-alcove blind-pocket exemptions (`trigger_secret` and
   `func_door_secret`). See section 3, *Single-player map design & vanilla Quake 1 workflow*.
 * **Episode chain, hub & packaging (`qmap/episode.py`)**: for multi-map SP episodes, run
   `python3 qmap/episode.py check episode.json --source bsp` (or `--source json` pre-compile) to
   verify every `trigger_changelevel` resolves to a built map, catch orphan maps and dead ends,
   validate `start.bsp` hub entities (`info_player_start2`, `trigger_setskill`, `func_episodegate`,
-  `func_bossgate`, `item_sigil`), and surface pistol-start fallback notes; package with
+  `func_bossgate`, `item_sigil`, and hub DM spawn coverage when sibling maps include DM spawns),
+  audit per-skill monster HP vs. non-secret usable ammo ratios (standalone Map 1 vs. carryover Map
+  2+ bands), and surface pistol-start fallback notes; package with
   `python3 qmap/episode.py package episode.json --out dist --format dir|pak`. See section 3,
   *Multi-map episodes & hub campaigns*.
 * **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
@@ -1698,10 +2095,19 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   per-view means appear on tile captions and in `--report` JSON. Unsafe cameras are excluded.
   Compare with the group's maps using the same explicit render settings.
 * **Texture/visual lint**: `python3 qmap/texcheck.py map.map --bsp map.bsp --report lint.json`
-  checks local wall-course/U seams, 64u `*` portal centers, WAD textures, illusionary liquid/sky
-  contents, sky overlays, and compiled pitch-black standable floor samples.
+  checks local wall-course/U seams, 64u `*` portal centers, `func_plat` / `--panel-texture` fractional
+  panel tiling (`panel-tile-fraction`), leftover `bk_*` / `*_bk` blockout textures mixed into
+  custom-textured maps (`leftover-blockout`), WAD textures, illusionary liquid/sky
+  contents, sky overlays/curtains, and compiled pitch-black standable floor samples.
   `TEXCHECK=1 bash build.sh` adds advisory lint to the template build. Use `--strict` for exit 1 on findings;
   review `NOT CHECKED` coverage and intentional seams. See [texture lint](qmap/TEXCHECK.md).
+  `check.py` also automatically prints a `LEFTOVER BLOCKOUT TEXTURES` warning on every `build.sh` run
+  (Q1 and Q2) whenever a custom-textured map leaves default `bk_*` / `*water_bk` / `sky_bk` blockout
+  textures on movers (`plat()`/`door()`/`button()`/`secret_door()`), `EDGE_TEX` / `arch_door(..., trim=True)`,
+  wall lamps (`fixture_tex()`), liquids, decals (`panel()`), inlays, or teleporter fixtures.
+  Visual passes should rename textures rather than repainting `bk_*` names in place (repainted `bk_*`
+  names read as leftover blockout to both tools; use `--ignore leftover-blockout` in `texcheck.py` if
+  keeping `bk_*` names intentionally or testing a mixed WIP blockout).
 * **Player-hull check** (`vprofile.py map.bsp --check`, run by `build.sh`, v3.1): connectivity,
   one-way traps, **narrow passages** (`--min-passage`, default `64` effective width = `32` units
   to spare on axial walls, reporting `(x, y, z)` and the two opposing solids), **blind pockets**,
@@ -1994,8 +2400,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
     pad. Exclude teleporter gates in `torches()` so wall lamps never clip behind the
     lintel. Aim every teleporter exit along a clear `>= 96u` runway (`112u` to the 32×32 hull's
     front edge from the exit center — no walls/low ceilings or overhanging `>= 48u` drops under
-    QW's `300 u/s` exit kick) and keep unblocked `>= 64u` drops `>= 48u` away from the exit bbox
-    (`check.py` flags violations in `runtime mechanics`).
+    QW's `300 u/s` exit kick) and keep unblocked `>= 64u` drops `>= 48u` away from the exit bbox.
+    For two-way teleporters, use `tele_pair()` (or keep hand-wired exits `>= 32u` in front of the
+    partner trigger face in Q1 and `>= 64u` center-to-center from `misc_teleporter` pads in Q2) so
+    arrivals never touch the return trigger and trigger an infinite teleport loop (`check.py` flags
+    violations in `runtime mechanics`).
 25. **ezQuake ignores `texinfo` translation offsets on `*` turbulent liquids** (`ca_saddle`):
     `render.py` now matches that world-coordinate projection, retaining the texture axes but
     ignoring shifts, with a 64-unit repeat. Earlier previews could falsely center a shifted

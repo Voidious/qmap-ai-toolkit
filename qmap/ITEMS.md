@@ -16,9 +16,10 @@ mode/mod conventions are not guessed. Unknown item classes and override fields
 are reported rather than silently assigned invented quantities.
 
 `supply` counts embedded pickups and estimates **standard QuakeWorld** loose
-ammo/ordinary health from class and small/big flags. Weapon pickup ammo, MH,
-armor absorption, backpacks, respawn timers, weapon-stay, and player counts are
-not converted into a fictitious supply-per-minute total. Quantity definitions
+ammo/ordinary health from class and small/big flags (including per-ammo
+`loose_ammo_boxes` small/big crate counts alongside `loose_ammo` totals). Weapon
+pickup ammo, MH, armor absorption, backpacks, respawn timers, weapon-stay, and
+player counts are not converted into a fictitious supply-per-minute total. Quantity definitions
 and centered-versus-corner box conventions follow
 [id Software's items.qc](https://github.com/id-Software/Quake/blob/master/QW/progs/items.qc).
 For temporal frequency, record the server's real rules and actual pickup events;

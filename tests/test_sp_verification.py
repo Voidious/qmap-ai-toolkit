@@ -7974,6 +7974,191 @@ trigger_changelevel((far - 128, -64, far - 64, 64), 0, 128, next_map='e1m2')
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_sp_ammo_budget_per_skill_secrets_unusable_ammo_and_drops(self):
+        import io
+        from contextlib import redirect_stdout
+
+        layout = """
+carve((-384, -256, 384, 256), 0, 256, 'main', sym=False)
+# Secret alcove 1: behind func_door_secret (no trigger_secret over deep items)
+carve((384, -256, 576, -128), 0, 192, 'sec_door', sym=False)
+secret_door((384, -256, 400, -128), 0, 160, angle=90, sym=False)
+# Secret alcove 2: trigger_secret separated by a 16u wall (y=256..272) from main room
+carve((-384, 272, -192, 384), 0, 192, 'sec_trig', sym=False)
+carve((-320, 256, -256, 272), 0, 128, 'sec_link', sym=False)
+trigger_secret((-384, 272, -192, 384), 0, 128)
+player_start(-320, 0, 0, 0)
+trigger_changelevel((288, -64, 352, 64), 0, 128, next_map='e1m2')
+
+# Per-skill combat monsters + crucified zombie (excluded from HP)
+monster('monster_army', -128, 0, 0)
+monster('monster_ogre', 0, 0, 0)
+monster('monster_enforcer', 0, 96, 0, skills=('normal', 'hard'))
+monster('monster_hell_knight', 128, 96, 0, skills=('normal', 'hard'))
+monster('monster_demon1', 128, -96, 0, skills=('hard',))
+monster('monster_zombie', -368, 128, 0, angle=0, crucified=True)
+"""
+        items_src = """
+# Main-path weapons, usable/unusable ammo, health, skill-swapped armor, and DM-only weapon
+item('weapon_supershotgun', -256, -96, 0, sym=False)
+item('weapon_grenadelauncher', -128, -96, 0, sym=False)
+item('item_shells', -224, 208, 0, sym=False)     # main-path across 16u wall from trigger_secret
+item('item_cells', -64, -96, 0, sym=False)       # unusable without non-secret LG
+item('item_health', -256, 96, 0, flags=1, sym=False)   # 15 HP rotten
+item('item_health', -192, 96, 0, flags=0, sym=False)   # 25 HP normal
+item('item_armor1', -128, 96, 0, sym=False)
+item('item_armor2', -64, 96, 0, skills=('easy', 'normal'), not_dm=True, sym=False)
+item('item_armor1', -64, 96, 0, skills=('hard',), sym=False)
+item('weapon_rocketlauncher', 64, -160, 0, not_easy=True, not_normal=True, not_hard=True, sym=False)
+
+# Secret items: inside func_door_secret alcove (LG + MH) and inside trigger_secret (big rockets)
+item('weapon_lightning', 496, -192, 0, sym=False)
+item('item_health', 448, -192, 0, flags=2, sym=False)
+item('item_rockets', -288, 320, 0, flags=1, sym=False)
+"""
+        data = _build_sp_json(layout, items_src=items_src)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            res = check.check_map(data, mode='sp', quiet=False)
+        out_text = buf.getvalue()
+        self.assertEqual(res['sp_problems'], [])
+        self.assertIn('sp budget (standalone non-secret ammo; targets Normal 2.5-3.5x, Hard 1.8-2.5x):', out_text)
+
+        budget = res['sp_budget']
+        self.assertTrue(budget['has_combat_monsters'])
+        self.assertEqual(budget['target_profile'], 'standalone')
+        self.assertEqual(budget['secret_count'], 1)
+
+        # Easy: army(30)+ogre(200)=230 HP; shells=25+5+20=50*28=1400 + GL 5*110=550 -> 1950 dmg
+        sk_e = budget['skills']['easy']
+        self.assertEqual((sk_e['monster_count'], sk_e['monster_hp']), (2, 230))
+        self.assertEqual(sk_e['usable_dmg'], 1950)
+        self.assertEqual(sk_e['ratio'], round(1950 / 230, 2))
+        self.assertEqual(sk_e['unusable_ammo'], {'cells': 6})
+        self.assertEqual(sk_e['health_ordinary'], 40)
+        self.assertEqual(sk_e['health_mega'], 0)
+        self.assertEqual(sk_e['armors'], ['GA', 'YA'])
+        self.assertEqual(len(sk_e['secret_items']), 3)  # LG + MH behind secret door + R in trigger_secret
+
+        # Normal: +enforcer(80)+hell_knight(250)=560 HP; ratio=3.48x [ok]; usable drops=5*28+2*110=360 (enforcer cells ignored!)
+        sk_n = budget['skills']['normal']
+        self.assertEqual((sk_n['monster_count'], sk_n['monster_hp']), (4, 560))
+        self.assertEqual(sk_n['usable_dmg'], 1950)
+        self.assertEqual(sk_n['ratio'], 3.48)
+        self.assertEqual(sk_n['status'], 'ok')
+        self.assertEqual(sk_n['usable_drop_dmg'], 360)
+        self.assertEqual(sk_n['drop_ratio'], round(360 / 560, 2))
+
+        # Hard: +demon1(300)=860 HP; ratio=2.27x [ok]; armor swaps YA -> GA
+        sk_h = budget['skills']['hard']
+        self.assertEqual((sk_h['monster_count'], sk_h['monster_hp']), (5, 860))
+        self.assertEqual(sk_h['ratio'], 2.27)
+        self.assertEqual(sk_h['status'], 'ok')
+        self.assertEqual(sk_h['armors'], ['GA', 'GA'])
+
+        # Unusable cells & func_door_secret-only items noted in sp_budget['notes'] without polluting sp_notes
+        self.assertTrue(any('unusable non-secret ammo' in n and 'cells=6' in n for n in budget['notes']), budget['notes'])
+        self.assertTrue(
+            any('2 item(s) secret via func_door_secret only' in n and 'trigger_secret' in n for n in budget['notes']),
+            budget['notes'],
+        )
+        self.assertFalse(any('ammo' in n for n in res['sp_notes']), res['sp_notes'])
+
+        # Covering the func_door_secret alcove with a trigger_secret clears the door-only divergence note
+        layout_covered = layout + "\ntrigger_secret((400, -256, 576, -128), 0, 128)\n"
+        res_cov = check.check_map(_build_sp_json(layout_covered, items_src=items_src), mode='sp', quiet=True)
+        self.assertFalse(
+            any('func_door_secret only' in n for n in res_cov['sp_budget']['notes']),
+            res_cov['sp_budget']['notes'],
+        )
+
+        # Direct unit checks: SG-only 24/shell rate, low/high/carryover bands & hint, and boss exclusion
+        b_no_ssg = check.compute_sp_budget([('monster_demon1', 0)], [], target_profile='standalone')
+        self.assertEqual(b_no_ssg['skills']['normal']['usable_dmg'], 25 * 24)  # 600 dmg / 300 HP = 2.00x
+        self.assertEqual(b_no_ssg['skills']['normal']['ratio'], 2.0)
+        self.assertEqual(b_no_ssg['skills']['normal']['status'], 'low')
+        self.assertTrue(
+            any('); hint: within Map 2+ carryover band' in n for n in b_no_ssg['notes']),
+            b_no_ssg['notes'],
+        )
+        b_carry = check.compute_sp_budget([('monster_demon1', 0)], [], target_profile='carryover')
+        self.assertEqual(b_carry['skills']['normal']['status'], 'ok')  # 2.00x inside 2.0-2.5x carryover
+        self.assertEqual(b_carry['skills']['hard']['status'], 'ok')    # 2.00x inside 1.6-2.0x carryover
+
+        # check_map(..., sp_budget_profile='carryover') & CLI --sp-budget-profile carryover
+        layout_m2 = """
+carve((-256, -128, 256, 128), 0, 192, 'hall', sym=False)
+player_start(-192, 0, 0, 0)
+monster('monster_demon1', 0, 0, 0)
+trigger_changelevel((128, -64, 192, 64), 0, 128, next_map='e1m3')
+"""
+        d_m2 = _build_sp_json(layout_m2)
+        res_m2_std = check.check_map(d_m2, mode='sp', quiet=True)
+        self.assertEqual(res_m2_std['sp_budget']['skills']['normal']['status'], 'low')
+        self.assertTrue(any('carryover band' in n for n in res_m2_std['sp_budget']['notes']))
+        res_m2_car = check.check_map(d_m2, mode='sp', quiet=True, sp_budget_profile='carryover')
+        self.assertEqual(res_m2_car['sp_budget']['target_profile'], 'carryover')
+        self.assertEqual(res_m2_car['sp_budget']['skills']['normal']['status'], 'ok')
+        self.assertEqual(res_m2_car['sp_budget']['notes'], [])
+        with tempfile.TemporaryDirectory() as tmp:
+            jpath = pathlib.Path(tmp) / 'm2.json'
+            jpath.write_text(json.dumps(d_m2), encoding='utf-8')
+            buf_cli = io.StringIO()
+            with redirect_stdout(buf_cli):
+                res_cli = check.main([str(jpath), '--mode', 'sp', '--sp-budget-profile', 'carryover'])
+            self.assertEqual(res_cli['sp_budget']['target_profile'], 'carryover')
+            self.assertIn('carryover non-secret ammo; targets Normal 2.0-2.5x, Hard 1.6-2.0x', buf_cli.getvalue())
+
+        b_boss_only = check.compute_sp_budget([('monster_boss', 0), ('monster_oldone', 0)], [])
+        self.assertFalse(b_boss_only['has_combat_monsters'])
+        self.assertEqual(b_boss_only['skills']['normal']['boss_count'], 2)
+        self.assertIsNone(b_boss_only['skills']['normal']['ratio'])
+        self.assertEqual(b_boss_only['notes'], [])
+        self.assertEqual(
+            check.format_sp_budget(b_boss_only),
+            ['sp budget: boss-only (mechanic kill), no weapon-ammo budget'],
+        )
+
+        # id1 ogre.qc alias monster_ogre_marksman counts as 200 HP and drops 2 rockets (no unknown warning)
+        b_marksman = check.compute_sp_budget(
+            [('monster_ogre_marksman', 0), ('monster_army', 0)],
+            [('weapon_grenadelauncher', 0, 0, 0, 0, 'GL')],
+        )
+        self.assertEqual(b_marksman['skills']['normal']['monster_hp'], 230)
+        self.assertEqual(b_marksman['skills']['normal']['unknown_monsters'], [])
+        self.assertEqual(b_marksman['skills']['normal']['drop_ammo'], {'shells': 5, 'spikes': 0, 'rockets': 2, 'cells': 0})
+        self.assertEqual(b_marksman['skills']['normal']['usable_drop_dmg'], 5 * 24 + 2 * 110)
+        self.assertFalse(any('unrecognized monster' in n for n in b_marksman['notes']), b_marksman['notes'])
+
+        b_unk = check.compute_sp_budget([('monster_custom_fiend', 256 | 512)], [])
+        self.assertEqual(b_unk['skills']['normal']['unknown_monsters'], [])
+        self.assertEqual(b_unk['skills']['hard']['unknown_monsters'], ['monster_custom_fiend'])
+        self.assertEqual(
+            b_unk['notes'],
+            ['hard: unrecognized monster class(es) excluded from ammo HP: monster_custom_fiend'],
+        )
+        self.assertEqual(
+            check.format_sp_budget(b_unk),
+            ['sp budget: no recognized weapon-ammo monsters (unrecognized monster class(es))'],
+        )
+
+        # Unknown monster present on all skills collapses to a single note; boss + unknown avoids "boss-only"
+        b_unk_all = check.compute_sp_budget([('monster_boss', 0), ('monster_custom_fiend', 0)], [])
+        self.assertEqual(
+            b_unk_all['notes'],
+            ['unrecognized monster class(es) excluded from ammo HP: monster_custom_fiend'],
+        )
+        self.assertEqual(
+            check.format_sp_budget(b_unk_all),
+            ['sp budget: no recognized weapon-ammo monsters (boss + unrecognized monster class(es))'],
+        )
+
+        # On mixed maps, unrecognized-monster note precedes ratio notes that it explains
+        b_mixed = check.compute_sp_budget([('monster_army', 0), ('monster_custom_fiend', 0)], [])
+        self.assertGreaterEqual(len(b_mixed['notes']), 2)
+        self.assertTrue(b_mixed['notes'][0].startswith('unrecognized monster class(es)'), b_mixed['notes'])
+        self.assertIn('above standalone target', b_mixed['notes'][1])
+
 
 if __name__ == '__main__':
     unittest.main()

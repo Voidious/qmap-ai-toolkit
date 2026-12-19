@@ -682,7 +682,10 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
             map_text = (tpl / 'mymap_b1.map').read_text(encoding='utf-8')
-            wlamp_lines = [ln for ln in map_text.splitlines() if 'bktex/bk_wlamp ' in ln]
+            # Only decorative non-solid wall lamps in worldspawn carry MIST|DETAIL overrides;
+            # solid func_button faces omit trailing ints so qbsp reads .wal_json directly.
+            world_block = map_text.split('\n}\n{\n"classname"', 1)[0]
+            wlamp_lines = [ln for ln in world_block.splitlines() if 'bktex/bk_wlamp ' in ln]
             self.assertTrue(wlamp_lines, 'Expected bktex/bk_wlamp decorative faces in generated Q2 .map')
             for ln in wlamp_lines:
                 self.assertTrue(
