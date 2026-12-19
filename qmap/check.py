@@ -2543,9 +2543,13 @@ def _parse_misc_teleporter(entry):
 
 
 # ------------------------------------------------------------------ main check runner
-def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
+def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air=None):
     """Conservative swept-box, rider headroom, button backing/activation and teleporter enclosure/landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
+    Player-hull checks (teleporter stance/runway/drop-in, tele_pit opening headroom, touch-button
+    standing activation, and func_plat rider headroom) use clip-aware `PLAYER_AIR`, while structural
+    backing/enclosure (`is_solid`), mover sweep clearance, and shootable-button exposure stay on
+    visual `air` (`clip()` neither provides structural backing nor blocks weapons/hitscan).
     Doors/buttons may retract into solid world; platforms require a clear shaft and pit.
     Buttons require full-footprint solid non-sky backing behind their push face as well as clear
     activation (standing stance for touch buttons, exposed face for shootable buttons).
@@ -2567,25 +2571,28 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
     xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
     z_bot, z_top = d['BOT'], d['TOP']
     cols = d['cols']
-    air = build_air(cols, nx, ny, z_bot, z_top)
+    if air is None:
+        air = build_air(cols, nx, ny, z_bot, z_top)
+    if player_air is None:
+        player_air = build_player_air(air, d.get('clips') or (), xmin, ymin, cell, nx, ny)
     findings = []
 
-    def col_at(horizontal, vertical):
+    def col_at(horizontal, vertical, grid=air):
         gi = math.floor((horizontal - xmin) / cell)
         gj = math.floor((vertical - ymin) / cell)
-        return air[gi][gj] if 0 <= gi < nx and 0 <= gj < ny else []
+        return grid[gi][gj] if 0 <= gi < nx and 0 <= gj < ny else []
 
-    def columns(rect):
+    def columns(rect, grid=air):
         for horizontal in range(math.floor((rect[0] - xmin) / cell), math.ceil((rect[2] - xmin) / cell)):
             for vertical in range(math.floor((rect[1] - ymin) / cell), math.ceil((rect[3] - ymin) / cell)):
-                yield air[horizontal][vertical] if 0 <= horizontal < nx and 0 <= vertical < ny else []
+                yield grid[horizontal][vertical] if 0 <= horizontal < nx and 0 <= vertical < ny else []
 
-    def clear(rect, lower, upper, *, strict_top=False):
+    def clear(rect, lower, upper, *, strict_top=False, grid=air):
         if strict_top:
             return all(any(bottom <= lower + 0.01 and top > upper + 0.01 for bottom, top in gaps)
-                       for gaps in columns(rect))
+                       for gaps in columns(rect, grid))
         return all(any(bottom <= lower + 0.01 and top >= upper - 0.01 for bottom, top in gaps)
-                   for gaps in columns(rect))
+                   for gaps in columns(rect, grid))
 
     def is_solid(rect, lower, upper):
         if lower < z_bot - 0.01 or upper > z_top + 0.01:
@@ -2611,7 +2618,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
         rect = (horizontal - 16, vertical - 16, horizontal + 16, vertical + 16)
         return all(any(abs(bottom - floor) < 0.01 and top > floor + HEAD and top >= floor + clearance
                        for bottom, top in gaps)
-                   for gaps in columns(rect))
+                   for gaps in columns(rect, player_air))
 
     def walkable_floor(gaps, z_ref):
         floors = [bottom for bottom, top in gaps if bottom <= z_ref + STEP and top > max(bottom, z_ref) + HEAD]
@@ -2721,7 +2728,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             offset = abs(normal[0]) * (bounds[2] - bounds[0]) / 2 + abs(normal[1]) * (bounds[3] - bounds[1]) / 2 + 24
             horizontal = (bounds[0] + bounds[2]) / 2 - normal[0] * offset
             vertical = (bounds[1] + bounds[3]) / 2 - normal[1] * offset
-            candidates = [floor for gaps in columns((horizontal - 1, vertical - 1, horizontal + 1, vertical + 1))
+            candidates = [floor for gaps in columns((horizontal - 1, vertical - 1, horizontal + 1, vertical + 1), player_air)
                           for floor, ceiling in gaps if floor <= upper and floor + HEAD >= lower and ceiling - floor > HEAD]
             if not any(stance(horizontal, vertical, floor) for floor in candidates):
                 findings.append(f'{name}: no clear standing activation space in front of button')
@@ -2739,7 +2746,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 findings.append(f'{name}: swept brush leaves map bounds')
         elif any(not clear(lr, lb, lt) for lr, lb, lt in legs):
             findings.append(f'{name}: swept brush intersects grid/architectural solid or leaves map bounds; carve its pit/storage pocket')
-        if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD, strict_top=True):
+        if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD, strict_top=True, grid=player_air):
             findings.append(f'{name}: rider shaft lacks >56-unit headroom through full lift travel')
         if mover['classname'] == 'func_door':
             if (dz and abs(dz) <= HEAD) or (not dz and max(abs(dx), abs(dy)) < 32):
@@ -2767,7 +2774,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             pit_floor = fixture.get('pit_floor', rim_z - depth)
             pit_cols_ok = all(
                 any(abs(bottom - pit_floor) < 0.01 and top > rim_z + HEAD for bottom, top in gaps)
-                for gaps in columns(prect)
+                for gaps in columns(prect, player_air)
             )
             pit_blocked = (not pit_cols_ok or slope_clips(prect, pit_floor, rim_z + HEAD) or
                            prism_hits(prect, pit_floor, rim_z + HEAD))
@@ -2991,7 +2998,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
             hull_ok = (not slope_clips(hull_rect, feet_z, head_clear_z)
                        and not prism_hits(hull_rect, feet_z, head_clear_z))
             if hull_ok:
-                for gaps in columns(hull_rect):
+                for gaps in columns(hull_rect, player_air):
                     span = next((g for g in gaps if g[0] <= feet_z + 0.01 and g[1] > head_clear_z), None)
                     if span is None:
                         hull_ok = False
@@ -3061,7 +3068,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 fp = (px - 16 + eps, py - 16 + eps, px + 16 - eps, py + 16 - eps)
                 arc_spans = []
                 arc_clear = True
-                for gaps in columns(fp):
+                for gaps in columns(fp, player_air):
                     cands = [
                         g for g in gaps
                         if g[0] <= prev_z + 0.01 and g[1] > max(z_feet, g[0]) + HEAD + 0.01
@@ -3112,7 +3119,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 for sdist in range(8, TELE_RUNWAY_DIST + 1, 8):
                     spx, spy = lx + fx * sdist, ly + fy * sdist
                     sfp = (spx - 16 + eps, spy - 16 + eps, spx + 16 - eps, spy + 16 - eps)
-                    fls = [walkable_floor(gaps, cur_z) for gaps in columns(sfp)]
+                    fls = [walkable_floor(gaps, cur_z) for gaps in columns(sfp, player_air)]
                     if any(f is None for f in fls):
                         break  # wall/low ceiling stops remaining slide harmlessly
                     min_f = min(fls)
@@ -3184,7 +3191,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
         for dist in range(8, TELE_RUNWAY_DIST + 1, 8):
             px, py = dx + fx * dist, dy + fy * dist
             footprint = (px - 16 + eps, py - 16 + eps, px + 16 - eps, py + 16 - eps)
-            fls = [walkable_floor(gaps, cur_z) for gaps in columns(footprint)]
+            fls = [walkable_floor(gaps, cur_z) for gaps in columns(footprint, player_air)]
             if any(f is None for f in fls):
                 wall_hit = dist
                 break
@@ -3221,7 +3228,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 dbox = math.hypot(ddx, ddy)
                 if dbox >= TELE_NEAR_MARGIN - 1e-6:
                     continue
-                fl = walkable_floor(air[gi][gj], dz)
+                fl = walkable_floor(player_air[gi][gj], dz)
                 if fl is None or dz - fl < TELE_NEAR_DROP:
                     continue
                 # Skip drops separated from the exit bbox by a solid wall or parapet (> STEP tall)
@@ -3233,7 +3240,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None):
                 for step_k in range(1, steps):
                     sx = ex + (cx_ - ex) * (step_k / steps)
                     sy = ey + (cy_ - ey) * (step_k / steps)
-                    if walkable_floor(col_at(sx, sy), dz) is None:
+                    if walkable_floor(col_at(sx, sy, player_air), dz) is None:
                         walled_off = True
                         break
                 if not walled_off:
@@ -10531,7 +10538,11 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for bnote in sp_budget['notes']:
             out('  note: ' + bnote)
 
-    mechanics_bad = check_mechanics(d, game=gname, sp_elevated_tele_ok=(sp_elevated_tele_ok if mode == 'sp' else None))
+    mechanics_bad = check_mechanics(
+        d, game=gname,
+        sp_elevated_tele_ok=(sp_elevated_tele_ok if mode == 'sp' else None),
+        air=AIR, player_air=PLAYER_AIR,
+    )
     out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
     for finding in mechanics_bad:
         out('  - ' + finding)

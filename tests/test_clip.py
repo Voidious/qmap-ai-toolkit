@@ -438,6 +438,258 @@ spawn(160, 0, 0, 180, 'e', sym=False)
                         self.assertEqual(chk['problems'], [])
                         self.assertEqual(chk['blocked_stairs'], [])
                         self.assertEqual(chk['pockets'], [])
+                        self.assertEqual(chk['mechanics'], [])
+
+    def test_check_mechanics_clip_blocks_teleporter_exit_runway_stance_and_pit(self):
+        # Baseline two-room Q1 layout with a +x teleporter exit at (256, -128, 0)
+        base = """
+carve((-256, -256, -64, 256), 0, 192, 'west', sym=False)
+carve((128, -256, 512, 256), 0, 192, 'east', sym=False)
+carve((-64, -64, 128, 64), 0, 128, 'link', sym=False)
+teleporter((-224, -160, -160, -96), 0, 256, -128, 0, 0, sym=False)
+{extra}
+spawn(-192, 128, 0, 0, 's1', sym=False)
+spawn(384, 128, 0, 180, 's2', sym=False)
+"""
+        d_ok = _load_template('none', layout_src=base.format(extra=''), items_src='')['dump_data']()
+        self.assertEqual(check.check_mechanics(d_ok), [])
+        self.assertEqual(check.check_map(d_ok, quiet=True)['mechanics'], [])
+
+        # 1. Thick clip() 56u ahead of +x exit blocks 96u QW exit runway (matching solid fill)
+        d_runway = _load_template(
+            'none',
+            layout_src=base.format(extra='clip((320, -176, 336, -80), 0, 128, sym=False)'),
+            items_src='',
+        )['dump_data']()
+        for findings in (check.check_mechanics(d_runway), check.check_map(d_runway, quiet=True)['mechanics']):
+            self.assertTrue(
+                any('exit runway blocked by wall/low ceiling' in f for f in findings),
+                findings,
+            )
+
+        # 2. Thick clip() covering the teleporter destination itself flags exit stance directly
+        d_dest = _load_template(
+            'none',
+            layout_src=base.format(extra='clip((240, -144, 272, -112), 0, 128, sym=False)'),
+            items_src='',
+        )['dump_data']()
+        for findings in (check.check_mechanics(d_dest), check.check_map(d_dest, quiet=True)['mechanics']):
+            self.assertTrue(
+                any('destination lacks supported 32x32 / 56-unit player clearance' in f for f in findings),
+                findings,
+            )
+
+        # 3. Thick clip() covering a tele_gate() source threshold flags source standing clearance
+        gate_base = """
+carve((-256, -256, 256, 256), 0, 192, 'hall', sym=False)
+tele_gate(-256, 32, 0, 128, 0, 0, 180, side='-x', sym=False)
+{extra}
+spawn(0, 128, 0, 0, 's1', sym=False)
+"""
+        d_gate_ok = _load_template('none', layout_src=gate_base.format(extra=''), items_src='')['dump_data']()
+        self.assertEqual(check.check_mechanics(d_gate_ok), [])
+        d_gate_bad = _load_template(
+            'none',
+            layout_src=gate_base.format(extra='clip((-240, 0, -208, 64), 0, 128, sym=False)'),
+            items_src='',
+        )['dump_data']()
+        self.assertTrue(
+            any('source threshold lacks supported 32x32 / >56-unit player clearance' in f
+                for f in check.check_mechanics(d_gate_bad)),
+            check.check_mechanics(d_gate_bad),
+        )
+
+        # 4. Thick clip() covering a tele_pit() opening flags obstructed pit headroom
+        pit_base = """
+carve((-256, -256, 256, 256), 0, 192, 'hall', sym=False)
+tele_pit((-160, -32, -96, 32), 0, 128, 0, 0, 0, depth=16, sym=False)
+{extra}
+spawn(0, 128, 0, 0, 's1', sym=False)
+"""
+        d_pit_ok = _load_template('none', layout_src=pit_base.format(extra=''), items_src='')['dump_data']()
+        self.assertEqual(check.check_mechanics(d_pit_ok), [])
+        d_pit_bad = _load_template(
+            'none',
+            layout_src=pit_base.format(extra='clip((-160, -32, -96, 32), 0, 64, sym=False)'),
+            items_src='',
+        )['dump_data']()
+        self.assertTrue(
+            any('tele_pit opening obstructed or missing floor' in f
+                for f in check.check_mechanics(d_pit_bad)),
+            check.check_mechanics(d_pit_bad),
+        )
+
+        # 5. Q2 teleporter destination blocked by PLAYERCLIP flags 66-unit exit clearance
+        with mock.patch.dict(os.environ, {'GAME': 'q2'}):
+            d_q2 = _load_template(
+                'none',
+                layout_src=base.format(extra='clip((240, -144, 272, -112), 0, 128, sym=False)'),
+                items_src='',
+            )['dump_data']()
+            f_q2 = check.check_mechanics(d_q2, game='q2')
+            self.assertTrue(
+                any('destination lacks supported 32x32 / 66-unit player clearance' in f for f in f_q2),
+                f_q2,
+            )
+
+    def test_check_mechanics_clip_drop_in_clearance_and_parabolic_arc(self):
+        # 1. Thick clip() intersecting a Q1 drop_in=True mid-air arrival hull (dz+35..dz+91)
+        drop_base = """
+carve((-256, -256, 384, 256), 0, 288, 'hall', sym=False)
+teleporter((-224, -32, -160, 32), 0, 0, 0, 96, 0, drop_in=True, sym=False)
+{extra}
+spawn(-128, 128, 0, 0, 's1', sym=False)
+"""
+        d_ok = _load_template('none', layout_src=drop_base.format(extra=''), items_src='')['dump_data']()
+        self.assertEqual(check.check_mechanics(d_ok), [])
+
+        d_hull = _load_template(
+            'none',
+            layout_src=drop_base.format(extra='clip((-16, -16, 16, 16), 128, 192, sym=False)'),
+            items_src='',
+        )['dump_data']()
+        f_hull = check.check_mechanics(d_hull)
+        self.assertTrue(
+            any('elevated drop-in destination lacks clear 32x32 mid-air player clearance' in f for f in f_hull),
+            f_hull,
+        )
+
+        # 2. Parabolic airborne arc reads PLAYER_AIR: lava ahead at x=64..192 is hit without clip,
+        #    while a clip() wall at x=32..48 stops the forward kick harmlessly above the safe floor.
+        arc_base = """
+carve((-256, -256, 384, 256), 0, 288, 'hall', sym=False)
+carve((64, -96, 192, 96), -32, 0, 'lava_pit', sym=False)
+liquid((64, -96, 192, 96), -32, -4, '*lava_bk', sym=False)
+teleporter((-224, -32, -160, 32), 0, 0, 0, 96, 0, drop_in=True, sym=False)
+{extra}
+spawn(-128, 128, 0, 0, 's1', sym=False)
+"""
+        d_lava = _load_template('none', layout_src=arc_base.format(extra=''), items_src='')['dump_data']()
+        f_lava = check.check_mechanics(d_lava)
+        self.assertTrue(
+            any('elevated drop-in forward kick carries player into lava/slime' in f for f in f_lava),
+            f_lava,
+        )
+        d_stopped = _load_template(
+            'none',
+            layout_src=arc_base.format(extra='clip((32, -64, 48, 64), 0, 224, sym=False)'),
+            items_src='',
+        )['dump_data']()
+        self.assertEqual(check.check_mechanics(d_stopped), [])
+
+    def test_check_mechanics_clip_touch_button_and_plat_rider_headroom(self):
+        # 1. Touch func_button (health=0) standing activation space blocked by clip()
+        btn_base = """
+carve((-256, -128, 256, 128), 0, 128, 'hall', sym=False)
+button((240, -16, 256, 16), 32, 64, angle=0, target='d1', sym=False)
+{extra}
+spawn(-128, 0, 0, 0, 's1', sym=False)
+"""
+        d_btn_ok = _load_template('none', layout_src=btn_base.format(extra=''), items_src='')['dump_data']()
+        self.assertEqual(check.check_mechanics(d_btn_ok), [])
+        d_btn_bad = _load_template(
+            'none',
+            layout_src=btn_base.format(extra='clip((192, -32, 240, 32), 0, 128, sym=False)'),
+            items_src='',
+        )['dump_data']()
+        self.assertTrue(
+            any('no clear standing activation space in front of button' in f
+                for f in check.check_mechanics(d_btn_bad)),
+            check.check_mechanics(d_btn_bad),
+        )
+
+        # 2. func_plat rider shaft headroom blocked by an overhead clip() brush
+        plat_base = """
+carve((-256, -128, 256, 128), 0, 256, 'hall', sym=False)
+carve((-32, -32, 32, 32), -16, 0, 'pit', sym=False)
+plat((-32, -32, 32, 32), 0, 128, sym=False)
+{extra}
+spawn(-128, 0, 0, 0, 's1', sym=False)
+"""
+        d_plat_ok = _load_template('none', layout_src=plat_base.format(extra=''), items_src='')['dump_data']()
+        self.assertEqual(check.check_mechanics(d_plat_ok), [])
+        d_plat_bad = _load_template(
+            'none',
+            layout_src=plat_base.format(extra='clip((-32, -32, 32, 32), 160, 224, sym=False)'),
+            items_src='',
+        )['dump_data']()
+        self.assertTrue(
+            any('rider shaft lacks >56-unit headroom through full lift travel' in f
+                for f in check.check_mechanics(d_plat_bad)),
+            check.check_mechanics(d_plat_bad),
+        )
+
+    def test_check_mechanics_clip_thin_4u_shim_does_not_falsely_fail(self):
+        # 4u flush wall clip() shims have cell overlap 4*16 = 64 < 0.5*16*16 = 128, so
+        # build_player_air() keeps adjacent cells open for teleporter stance/runway and buttons.
+        layout = """
+carve((-256, -128, 384, 128), 0, 160, 'hall', sym=False)
+carve((0, -32, 256, 32), 0, 128, 'corridor', sym=False)
+fill((0, -128, 256, -32), 0, 160, 'wall', sym=False)
+fill((0, 32, 256, 128), 0, 160, 'wall', sym=False)
+teleporter((-224, -32, -160, 32), 0, 48, 0, 0, 0, sym=False)
+clip((0, -32, 256, -28), 0, 128, sym=False)
+clip((0, 28, 256, 32), 0, 128, sym=False)
+button((-256, -16, -240, 16), 32, 64, angle=180, target='d1', sym=False)
+clip((-240, 16, -208, 20), 0, 128, sym=False)
+spawn(-128, 64, 0, 0, 's1', sym=False)
+"""
+        d = _load_template('none', layout_src=layout, items_src='')['dump_data']()
+        self.assertEqual(check.check_mechanics(d), [])
+
+    def test_check_mechanics_clip_stays_visual_only_for_backing_and_shootable_buttons(self):
+        # 1. clip() behind a floating button must NOT satisfy is_solid() structural backing
+        layout_btn_back = """
+carve((-256, -128, 256, 128), 0, 128, 'hall', sym=False)
+button((0, -16, 16, 16), 32, 64, angle=0, target='d1', sym=False)
+clip((16, -32, 48, 32), 0, 128, sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+"""
+        d_btn_back = _load_template('none', layout_src=layout_btn_back, items_src='')['dump_data']()
+        self.assertTrue(
+            any('back face lacks full solid non-sky backing' in f
+                for f in check.check_mechanics(d_btn_back)),
+            check.check_mechanics(d_btn_back),
+        )
+
+        # 2. clip() behind a breached tele_gate() backing wall or tele_recess() enclosure must NOT satisfy is_solid()
+        layout_gate_back = """
+carve((-256, -256, 256, 256), 0, 192, 'hall', sym=False)
+carve((-288, -64, -256, 64), 0, 192, 'breach', sym=False)
+tele_gate(-256, 32, 0, 128, 0, 0, 180, side='-x', sym=False)
+clip((-288, -64, -256, 64), 0, 192, sym=False)
+spawn(0, 128, 0, 0, 's1', sym=False)
+"""
+        d_gate_back = _load_template('none', layout_src=layout_gate_back, items_src='')['dump_data']()
+        self.assertTrue(
+            any('tele_gate backing wall breached' in f
+                for f in check.check_mechanics(d_gate_back)),
+            check.check_mechanics(d_gate_back),
+        )
+
+        layout_recess_back = """
+carve((-256, -256, 256, 256), 0, 192, 'hall', sym=False)
+carve((-352, -64, -320, 64), 0, 192, 'breach', sym=False)
+tele_recess(-256, 32, 0, 128, 0, 0, 180, side='-x', sym=False)
+clip((-352, -64, -320, 64), 0, 192, sym=False)
+spawn(0, 128, 0, 0, 's1', sym=False)
+"""
+        d_recess_back = _load_template('none', layout_src=layout_recess_back, items_src='')['dump_data']()
+        self.assertTrue(
+            any('tele_recess enclosure breached on back' in f
+                for f in check.check_mechanics(d_recess_back)),
+            check.check_mechanics(d_recess_back),
+        )
+
+        # 3. Shootable func_button (health > 0) behind a thick clip() brush stays shootable (visual air)
+        layout_shoot = """
+carve((-256, -128, 256, 128), 0, 128, 'hall', sym=False)
+button((240, -16, 256, 16), 32, 64, angle=0, health=10, target='d1', sym=False)
+clip((208, -32, 240, 32), 0, 128, sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+"""
+        d_shoot = _load_template('none', layout_src=layout_shoot, items_src='')['dump_data']()
+        self.assertEqual(check.check_mechanics(d_shoot), [])
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile Q2 PLAYERCLIP tests')
