@@ -28,6 +28,7 @@ import numpy as np
 from numba import njit
 
 import bsp as bspfile
+import numba_cache
 import vprofile
 
 EYE = vprofile.EYE
@@ -1142,6 +1143,9 @@ def main(argv=None):
     if skipped and not results:
         return 1
     return 0
+
+
+numba_cache.bind_module_caches(globals())
 
 
 if __name__ == '__main__':

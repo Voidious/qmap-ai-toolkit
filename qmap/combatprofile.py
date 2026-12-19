@@ -33,6 +33,7 @@ from numba import njit, prange
 
 import bsp as bspfile
 import games
+import numba_cache
 import vprofile
 
 _GAME = games.QW
@@ -1545,6 +1546,9 @@ def main(argv=None):
     except (OSError, ValueError, AssertionError) as exc:
         print(f'error: {exc}', file=sys.stderr)
         return 2
+
+
+numba_cache.bind_module_caches(globals())
 
 
 if __name__ == '__main__':
