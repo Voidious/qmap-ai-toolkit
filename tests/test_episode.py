@@ -530,12 +530,20 @@ class TestEpisodeScaffoldingAndValidation(unittest.TestCase):
                 self.assertEqual(res['sp_problems'], [], f'{m} sp_problems: {res["sp_problems"]}')
                 self.assertEqual(check.check_mechanics(data), [], f'{m} mechanics')
                 self.assertEqual(data['wiring_warnings'], [], f'{m} wiring')
+                if m == 'start':
+                    self.assertGreaterEqual(len(data['spawns']), 1)
+                    ents = _entities_by_class(mdir / 'start.map')
+                    self.assertGreaterEqual(len(ents.get('info_player_deathmatch', ())), 1)
+                    res_dm = check.check_map(data, quiet=True)
+                    self.assertEqual(res_dm['problems'], [], f'start dm problems: {res_dm["problems"]}')
 
             rep = episode.check_episode(mp, source='json')
             self.assertEqual(rep['problems'], [])
             self.assertEqual(rep['warnings'], [])
             self.assertEqual(rep['reachable'], ['start', 'ep1m1', 'ep1m2'])
             self.assertEqual(rep['unreachable'], [])
+            start_rep = next(m for m in rep['maps'] if m['name'] == 'start')
+            self.assertGreaterEqual(start_rep['dm_count'], 1)
 
     def test_init_linear_shared_wad_episode(self):
         with tempfile.TemporaryDirectory() as td:
@@ -684,6 +692,115 @@ class TestEpisodeScaffoldingAndValidation(unittest.TestCase):
             self.assertTrue(any('non-hub map' in w and 'info_player_start2' in w for w in rep['warnings']), rep['warnings'])
             self.assertTrue(any('item_sigil' in w and 'Easy' in w for w in rep['warnings']), rep['warnings'])
             self.assertFalse(any('ep1m2' in w and 'item_sigil' in w for w in rep['warnings']), rep['warnings'])
+
+    def test_hub_dm_spawn_warning_when_siblings_have_dm_spawns(self):
+        # 1. Hub without DM spawns + sibling with DM spawns -> warns across BSP, MAP, and JSON
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            start_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'info_player_start2', 'origin': '64 0 24'},
+                {'classname': 'trigger_setskill', 'message': '0'},
+                {'classname': 'trigger_setskill', 'message': '1'},
+                {'classname': 'trigger_setskill', 'message': '2'},
+                {'classname': 'trigger_changelevel', 'map': 'ep1m1'},
+            ]
+            ep1m1_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 0 24'},
+                {'classname': 'trigger_changelevel', 'map': 'ep1m2'},
+            ]
+            ep1m2_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '0 0 24'},
+                {'classname': 'trigger_changelevel', 'map': 'start'},
+            ]
+            _make_minimal_bsp(root / 'start.bsp', _ent_str(start_ents))
+            _make_minimal_bsp(root / 'ep1m1.bsp', _ent_str(ep1m1_ents))
+            _make_minimal_bsp(root / 'ep1m2.bsp', _ent_str(ep1m2_ents))
+            (root / 'start.map').write_text(_ent_str(start_ents), encoding='utf-8')
+            (root / 'ep1m1.map').write_text(_ent_str(ep1m1_ents), encoding='utf-8')
+            (root / 'ep1m2.map').write_text(_ent_str(ep1m2_ents), encoding='utf-8')
+            (root / 'start.json').write_text(json.dumps({
+                'mode': 'sp',
+                'player_start': [0, 0, 0, 0],
+                'player_start2': [64, 0, 0, 0],
+                'spawns': [],
+                'triggers': [
+                    {'classname': 'trigger_setskill', 'keys': {'message': '0'}},
+                    {'classname': 'trigger_setskill', 'keys': {'message': '1'}},
+                    {'classname': 'trigger_setskill', 'keys': {'message': '2'}},
+                    {'classname': 'trigger_changelevel', 'keys': {'map': 'ep1m1'}},
+                ],
+                'movers': [],
+                'items': [],
+                'monsters': [],
+            }), encoding='utf-8')
+            (root / 'ep1m1.json').write_text(json.dumps({
+                'mode': 'sp',
+                'player_start': [0, 0, 0, 0],
+                'spawns': [[64, 0, 0, 0, 'dm1']],
+                'triggers': [{'classname': 'trigger_changelevel', 'keys': {'map': 'ep1m2'}}],
+                'movers': [],
+                'items': [],
+                'monsters': [],
+            }), encoding='utf-8')
+            (root / 'ep1m2.json').write_text(json.dumps({
+                'mode': 'sp',
+                'player_start': [0, 0, 0, 0],
+                'spawns': [],
+                'triggers': [{'classname': 'trigger_changelevel', 'keys': {'map': 'start'}}],
+                'movers': [],
+                'items': [],
+                'monsters': [],
+            }), encoding='utf-8')
+            mpath = root / 'episode.json'
+            mpath.write_text(json.dumps({
+                'mod': 'dm_warn_ep',
+                'entry': 'start',
+                'maps': [
+                    {'name': 'start', 'dir': '.', 'hub': True},
+                    {'name': 'ep1m1', 'dir': '.'},
+                    {'name': 'ep1m2', 'dir': '.'},
+                ],
+            }), encoding='utf-8')
+
+            for src in ('bsp', 'map', 'json'):
+                with self.subTest(source=src):
+                    rep = episode.check_episode(mpath, source=src)
+                    self.assertEqual(rep['problems'], [])
+                    dm_warns = [w for w in rep['warnings'] if 'info_player_deathmatch' in w]
+                    self.assertEqual(len(dm_warns), 1, rep['warnings'])
+                    self.assertIn('start:', dm_warns[0])
+                    self.assertIn('ep1m1', dm_warns[0])
+                    self.assertNotIn('ep1m2', dm_warns[0])  # non-hub ep1m2 is not flagged
+
+            # 2. Hub with only NOT_DEATHMATCH (2048) DM spawn still warns
+            _make_minimal_bsp(root / 'start.bsp', _ent_str(start_ents + [
+                {'classname': 'info_player_deathmatch', 'origin': '128 0 24', 'spawnflags': '2048'},
+            ]))
+            rep_2048 = episode.check_episode(mpath, source='bsp')
+            self.assertTrue(any('info_player_deathmatch' in w for w in rep_2048['warnings']), rep_2048['warnings'])
+
+            # 3. Hub with an active DM spawn clears the warning
+            _make_minimal_bsp(root / 'start.bsp', _ent_str(start_ents + [
+                {'classname': 'info_player_deathmatch', 'origin': '128 0 24'},
+            ]))
+            rep_ok = episode.check_episode(mpath, source='bsp')
+            self.assertEqual(rep_ok['problems'], [])
+            self.assertEqual(rep_ok['warnings'], [])
+            self.assertIn('dm x1', episode.format_report(rep_ok))
+
+            # 4. Pure SP episode (no DM spawns on hub or siblings) emits no DM spawn warning
+            _make_minimal_bsp(root / 'start.bsp', _ent_str(start_ents))
+            _make_minimal_bsp(root / 'ep1m1.bsp', _ent_str([
+                e for e in ep1m1_ents if e['classname'] != 'info_player_deathmatch'
+            ]))
+            rep_pure_sp = episode.check_episode(mpath, source='bsp')
+            self.assertEqual(rep_pure_sp['problems'], [])
+            self.assertEqual(rep_pure_sp['warnings'], [])
 
 
 class TestEpisodePackagingAndPak(unittest.TestCase):

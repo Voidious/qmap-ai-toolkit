@@ -139,6 +139,7 @@ def _summarize_entities(name, ents, source_path, source_kind):
     has_player_start = False
     has_player_start2 = False
     coop_count = 0
+    dm_count = 0
     has_oldone = False
 
     for e in ents:
@@ -150,6 +151,9 @@ def _summarize_entities(name, ents, source_path, source_kind):
             has_player_start2 = True
         elif cl == 'info_player_coop':
             coop_count += 1
+        elif cl == 'info_player_deathmatch':
+            if not (sf & 2048):
+                dm_count += 1
         elif cl == 'trigger_changelevel':
             raw_map = e.get('map')
             changelevels.append({
@@ -191,6 +195,7 @@ def _summarize_entities(name, ents, source_path, source_kind):
         'has_player_start': has_player_start,
         'has_player_start2': has_player_start2,
         'coop_count': coop_count,
+        'dm_count': dm_count,
         'changelevels': changelevels,
         'setskills': setskills,
         'episodegates': episodegates,
@@ -281,6 +286,7 @@ def _summarize_json(name, data, source_path):
         'has_player_start': has_pstart,
         'has_player_start2': data.get('player_start2') is not None,
         'coop_count': len(data.get('coop_spawns') or ()),
+        'dm_count': len(data.get('spawns') or ()),
         'changelevels': changelevels,
         'setskills': setskills,
         'episodegates': episodegates,
@@ -658,6 +664,18 @@ def check_episode(target, source='auto', allow_external=(), maps_dir=None):
                     f'but has no info_player_start2 (returning players with runes will fall back to info_player_start)'
                 )
 
+        # Fallback DM spawn check on hub maps when sibling maps include DM spawns
+        if is_hub and info['dm_count'] == 0:
+            dm_siblings = [
+                other for other in declared_names
+                if other != mname and other in map_infos and map_infos[other]['dm_count'] > 0
+            ]
+            if dm_siblings:
+                warnings.append(
+                    f'{mname}: hub has no info_player_deathmatch spawns while sibling map(s) '
+                    f'({", ".join(dm_siblings)}) do (loading {mname} in deathmatch > 0 spawns players at (0, 0, 0))'
+                )
+
     if gated_bits and awarded_bits:
         ungated = sorted(awarded_bits - gated_bits)
         if ungated:
@@ -726,6 +744,8 @@ def format_report(report):
         extras = []
         if m['has_player_start2']:
             extras.append('start2')
+        if m.get('dm_count'):
+            extras.append(f"dm x{m['dm_count']}")
         if m['setskills']:
             extras.append(f"setskill x{len(m['setskills'])}")
         if m['episodegates']:
@@ -976,6 +996,9 @@ player_start2(0, 0, 0, 0)
 coop_spawn(-384, -80, 0, 0)
 coop_spawn(-384, 80, 0, 0)
 coop_spawn(-320, 0, 0, 0)
+# Fallback DM spawns so loading start.bsp under deathmatch > 0 never spawns stuck at (0, 0, 0)
+spawn(128, -128, 0, 0, 'dm1', sym=False)
+spawn(128, 128, 0, 0, 'dm2', sym=False)
 
 # Episode 1 portal alcove (east)
 carve((384, -96, 512, 96), 0, 160, 'portal', sym=False)
@@ -1207,7 +1230,8 @@ def main(argv=None):
     p_init.add_argument('dir', help='Target directory to create')
     p_init.add_argument('--mod', required=True, help='Lowercase -game <mod> folder name (not id1)')
     p_init.add_argument('--maps', nargs='+', required=True, help='Ordered stable map stems (e.g. ep1m1 ep1m2)')
-    p_init.add_argument('--hub', action='store_true', help='Prepend a start.bsp hub with skill corridors & player_start2')
+    p_init.add_argument('--hub', action='store_true',
+                        help='Prepend a start.bsp hub with skill corridors, player_start2 & fallback DM spawns')
     p_init.add_argument('--title', default=None, help='Episode display title')
     p_init.add_argument('--worldtype', type=int, default=0, choices=(0, 1, 2), help='0=medieval, 1=runic, 2=base')
     p_init.add_argument('--shared-wad', action='store_true', help='Configure all maps to share ../episode.wad')
