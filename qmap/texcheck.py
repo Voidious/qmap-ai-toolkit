@@ -18,6 +18,7 @@ import struct
 import numpy as np
 
 import bsp as bspfile
+import check
 import collide_cmp
 import render
 
@@ -819,6 +820,35 @@ def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=100000
     return findings, checked
 
 
+def blockout_texture_checks(faces, *, owner_class=None):
+    """Flag leftover blockout textures (bk_*, *bk_tele, sky_bk, *_bk) when mixed with custom textures."""
+    has_custom = False
+    by_tex = defaultdict(list)
+    for face in faces:
+        tex = face.texture
+        if not tex or tex.startswith('missing_miptex_') or check.is_tool_texture(tex):
+            continue
+        if check.is_blockout_texture(tex):
+            by_tex[tex.lower()].append(face)
+        else:
+            has_custom = True
+    if not has_custom or not by_tex:
+        return []
+    findings = []
+    for _key, tfaces in sorted(by_tex.items()):
+        classes = sorted({(owner_class(f) if owner_class is not None else '') or 'worldspawn' for f in tfaces})
+        findings.append(finding(
+            'leftover-blockout',
+            f'leftover blockout texture {tfaces[0].texture} on {len(tfaces)} face(s) '
+            f'({", ".join(classes)}) in a custom-textured map',
+            tfaces,
+            texture=tfaces[0].texture,
+            entity_classes=classes,
+            face_count=len(tfaces),
+        ))
+    return findings
+
+
 def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(), portal_textures=(),
           panel_textures=(), band_gap=32, sky_gap=8, floor_step=16, dark_threshold=0, max_floor_cells=1000000, corner_u=False):
     if not np.isfinite([band_gap, sky_gap, floor_step, dark_threshold]).all() or min(band_gap, sky_gap, dark_threshold) < 0 or dark_threshold > 255 or floor_step <= 0 or max_floor_cells <= 0:
@@ -898,6 +928,18 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(
     findings.extend(alignment_checks(geometry, band_gap, wall_textures, corner_u=corner_u))
     findings.extend(portal_checks(geometry, portal_textures))
     findings.extend(panel_tile_checks(geometry, owner_class=owner_class, patterns=panel_textures))
+    if bsp_path.is_file():
+        blockout_faces = compiled_faces
+    else:
+        seen_ids = {id(f) for f in geometry}
+        blockout_faces = list(geometry)
+        for face in source_faces:
+            if id(face) in seen_ids:
+                continue
+            cls = brushes[face.owner]['classname']
+            if cls not in collide_cmp.WORLD_ENTITY_TYPES and not cls.startswith('trigger'):
+                blockout_faces.append(face)
+    findings.extend(blockout_texture_checks(blockout_faces, owner_class=owner_class))
     sky_faces = [face for face in source_faces if not brushes[face.owner]['classname'].startswith('trigger')]
     if bsp_path.is_file():
         findings.extend(sky_checks(sky_faces if source_faces else compiled_faces, sky_gap,

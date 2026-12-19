@@ -3693,6 +3693,119 @@ class TestCheckLiquids(unittest.TestCase):
                         )
 
 
+class TestLeftoverBlockoutTextures(unittest.TestCase):
+    def test_blockout_and_tool_texture_classification(self):
+        for bk in (
+            'bk_tread', 'BK_BASE', 'bk_trim', 'bk_wlamp', 'bk_z0_wall', '*bk_tele',
+            'sky_bk', '*water_bk', '*lava_bk', '*slime_bk',
+            'bktex/bk_tread', 'mytheme/bk_trim', 'mytheme/water_bk', 'bktex/sky_bk',
+        ):
+            self.assertTrue(check.is_blockout_texture(bk), bk)
+            self.assertFalse(check.is_tool_texture(bk), bk)
+
+        for tool in ('clip', 'TRIGGER', 'skip', 'hint', 'hintskip', 'origin', 'bk_clip', 'mytheme/bk_clip', ''):
+            self.assertTrue(check.is_tool_texture(tool), tool)
+            self.assertFalse(check.is_blockout_texture(tool), tool)
+
+        for custom in ('md_tread', 'md_mill_wall', '*water_md', 'sky_med', 'brick_bk', 'mytheme/floor_a'):
+            self.assertFalse(check.is_blockout_texture(custom), custom)
+            self.assertFalse(check.is_tool_texture(custom), custom)
+
+    def test_pure_blockout_clean_visual_and_mixed_maps(self):
+        import io
+        from contextlib import redirect_stdout
+
+        def _run_template(extra_src, *, q2=False):
+            ns = {'__name__': 'template_bk_test'}
+            if q2:
+                ns['GAME'] = 'q2'
+            for fname in ('_core.py', '_out.py'):
+                p = REPO_ROOT / 'template' / fname
+                exec(compile(p.read_text(encoding='utf-8'), str(p), 'exec'), ns)
+            if q2:
+                ns['GAME'] = 'q2'
+            exec(compile(extra_src, '<test_layout>', 'exec'), ns)
+            return ns['dump_data']()
+
+        # 1. Pure blockout map -> zero blockout warnings
+        d_bk = _run_template("""
+carve((-256, -256, 256, 256), 0, 256, 'main', sym=False)
+carve((-128, -128, 0, 0), -16, 256, 'main', sym=False)
+plat((-128, -128, 0, 0), 0, 128, sym=False)
+carve((128, -128, 224, 128), -64, 256, 'main', sym=False)
+liquid((128, -128, 224, 128), -64, -16, sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+""")
+        buf_bk = io.StringIO()
+        with redirect_stdout(buf_bk):
+            res_bk = check.check_map(d_bk, quiet=False)
+        self.assertEqual(res_bk['blockout_warnings'], [])
+        self.assertNotIn('LEFTOVER BLOCKOUT TEXTURES', buf_bk.getvalue())
+
+        # 2. Clean visual pass (including Q2 clip() using bk_clip) -> zero warnings
+        clean_vis_src = """
+TEXSET = 'custom'
+EDGE_TEX = 'md_trim'
+def textures(kind, th, role):
+    return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+def fixture_tex(th):
+    return map_tex('md_wlamp')
+carve((-256, -256, 256, 256), 0, 256, 'main', sym=False)
+carve((-128, -128, 0, 0), -16, 256, 'main', sym=False)
+plat((-128, -128, 0, 0), 0, 128, tex='md_lift', sym=False)
+carve((128, -128, 224, 128), -64, 256, 'main', sym=False)
+liquid((128, -128, 224, 128), -64, -16, tex='*water_md', sym=False)
+clip((-192, -64, -160, 64), 0, 32, sym=False)
+spawn(-192, 128, 0, 0, 's1', sym=False)
+"""
+        for q2_flag in (False, True):
+            with self.subTest(q2=q2_flag):
+                d_vis = _run_template(clean_vis_src, q2=q2_flag)
+                res_vis = check.check_map(d_vis, quiet=True)
+                self.assertEqual(res_vis['blockout_warnings'], [], res_vis['blockout_warnings'])
+
+        # 3. Visual pass with forgotten mover tex=, liquid tex=, EDGE_TEX, fixture_tex, panel & tele mat
+        mixed_src = """
+def textures(kind, th, role):
+    return tuple(map_tex(t) for t in ('md_flr', 'md_ceil', 'md_wall'))
+carve((-320, -256, 320, 256), 0, 256, 'main', sym=False)
+carve((-128, -128, 0, 0), -16, 256, 'main', sym=False)
+plat((-128, -128, 0, 0), 0, 128, sym=False)                 # forgot tex= -> bk_tread
+carve((128, -128, 224, 128), -64, 256, 'main', sym=False)
+liquid((128, -128, 224, 128), -64, -16, sym=False)          # forgot tex= -> *water_bk
+panel((-320, -64, -316, 64), 32, 160, 'bk_panel', sym=False)
+inlay((-256, -64, -192, 64), 0, 'bk_telemat', sym=False)
+spawn(-224, 128, 0, 0, 's1', sym=False)
+"""
+        d_mix = _run_template(mixed_src)
+        buf_mix = io.StringIO()
+        with redirect_stdout(buf_mix):
+            res_mix = check.check_map(d_mix, quiet=False)
+        warns = res_mix['blockout_warnings']
+        self.assertTrue(any('func_plat' in w and 'bk_tread' in w for w in warns), warns)
+        self.assertTrue(any('liquid' in w and '*water_bk' in w for w in warns), warns)
+        self.assertTrue(any('panel' in w and 'bk_panel' in w for w in warns), warns)
+        self.assertTrue(any('EDGE_TEX' in w and 'bk_trim' in w for w in warns), warns)
+        self.assertTrue(any('fixture_tex' in w and 'bk_wlamp' in w for w in warns), warns)
+        self.assertTrue(any('inlays' in w and 'bk_telemat' in w for w in warns), warns)
+        self.assertIn('LEFTOVER BLOCKOUT TEXTURES', buf_mix.getvalue())
+
+        # 4. Legacy JSON without surface_textures still catches mixed movers/liquids/decals
+        legacy = {
+            'movers': [
+                {'classname': 'func_door', 'rect': [0, 0, 64, 16], 'z0': 0, 'z1': 128, 'tex': 'md_door'},
+                {'classname': 'func_plat', 'rect': [64, 0, 192, 128], 'z0': 112, 'z1': 128, 'tex': 'bk_tread'},
+            ],
+            'liquids': [[[0, 128, 64, 192], -64, -16, '*water_bk']],
+            'decals': [[0, 0, 32, 4, 64, 96, 'bk_panel', 64]],
+        }
+        lwarns = check.check_blockout_textures(legacy)
+        self.assertEqual(len(lwarns), 3, lwarns)
+        self.assertTrue(any('func_plat' in w and 'bk_tread' in w for w in lwarns), lwarns)
+        self.assertTrue(any('liquid' in w and '*water_bk' in w for w in lwarns), lwarns)
+        self.assertTrue(any('panel' in w and 'bk_panel' in w for w in lwarns), lwarns)
+
+
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')
 class TestVprofileWaterSwim(unittest.TestCase):
     def test_vprofile_build_floor_graph_swims_out_of_deep_water_and_avoids_false_trap(self):
