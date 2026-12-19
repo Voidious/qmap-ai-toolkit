@@ -2098,8 +2098,11 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   review `NOT CHECKED` coverage and intentional seams. See [texture lint](qmap/TEXCHECK.md).
   `check.py` also automatically prints a `LEFTOVER BLOCKOUT TEXTURES` warning on every `build.sh` run
   (Q1 and Q2) whenever a custom-textured map leaves default `bk_*` / `*water_bk` / `sky_bk` blockout
-  textures on movers (`plat()`/`door()`/`button()`/`secret_door()`), `EDGE_TEX`, wall lamps
-  (`fixture_tex()`), liquids, decals (`panel()`), inlays, or teleporter fixtures.
+  textures on movers (`plat()`/`door()`/`button()`/`secret_door()`), `EDGE_TEX` / `arch_door(..., trim=True)`,
+  wall lamps (`fixture_tex()`), liquids, decals (`panel()`), inlays, or teleporter fixtures.
+  Visual passes should rename textures rather than repainting `bk_*` names in place (repainted `bk_*`
+  names read as leftover blockout to both tools; use `--ignore leftover-blockout` in `texcheck.py` if
+  keeping `bk_*` names intentionally or testing a mixed WIP blockout).
 * **Player-hull check** (`vprofile.py map.bsp --check`, run by `build.sh`, v3.1): connectivity,
   one-way traps, **narrow passages** (`--min-passage`, default `64` effective width = `32` units
   to spare on axial walls, reporting `(x, y, z)` and the two opposing solids), **blind pockets**,

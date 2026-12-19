@@ -131,8 +131,12 @@ still carries leftover blockout faces (`bk_*`, `*bk_tele`, `sky_bk`, `*water_bk`
 textures) and invisible compiler/clip tools (`clip`, `skip`, `hint`, `hintskip`, `origin`,
 `trigger`, `bk_clip`, plus `trigger_*` brush entities) are never flagged. In source-only `.map`
 audits, non-world brush entities (movers) are checked even on faces currently flush against a solid
-jamb so forgotten `EDGE_TEX` skirts/rims are caught before compiling. Suppress intentionally mixed
-WIP passes with `--ignore leftover-blockout`.
+jamb so forgotten `EDGE_TEX` skirts/rims are caught before compiling. Visual passes should rename
+textures rather than repainting the `bk_*` names in place in the WAD, since repainted `bk_*` names
+read as leftover blockout to both `check.py` and `texcheck.py`. Any single custom non-tool texture
+activates the mixed-map check (so a blockout with one WIP real-texture panel will warn on remaining
+defaults); suppress intentionally mixed WIP passes or repainted-`bk_*` WADs with
+`--ignore leftover-blockout`.
 
 Sky overlap uses source polygons when available, so a decal that caused qbsp
 to hide the underlying sky face can still be found. `--sky-gap 8` controls the
