@@ -1042,7 +1042,8 @@ def sigil(episode, x, y, z, sym=False, target=None, targetname=None, killtarget=
 
 liquids = []       # (rect, z0, z1, texture): lava etc., written as world brushes, not in the grid
 teleports = []     # (pad rect, pad top z, dest x, dest y, dest floor z, dest angle)
-TELE_META = {}     # teleports index -> optional dict(height=..., race_flags=..., kind=...)
+TELE_META = {}     # teleports index -> optional dict(height=..., race_flags=..., kind=..., dest=..., drop_in=...)
+TELE_DESTS = {}    # targetname -> dict(dx=..., dy=..., dz=..., ang=..., drop_in=bool) for shared destinations
 RACE_ROUTES = []   # list of KTX/standalone race route dicts added by race_route()
 
 
@@ -1309,14 +1310,115 @@ def liquid(r, z0, z1, tex='*water_bk', sym=True):
         liquids.append((rr, z0, z1, tex))
 
 
-def teleporter(r, z, dx, dy, dz, ang, sym=True, height=None, race_flags=0,
-               targetname=None, spawnflags=0, player_only=False, silent=False):
-    """trigger_teleport over pad rect r (top at z) to (dx, dy) on floor dz, facing ang.
+def _resolve_tele_dest(dx, dy, dz, ang, dest=None, drop_in=False, *, is_copy=False, grid_16=False):
+    """Resolve inline (dx, dy, dz, ang) or named tele_dest() target into
+    (dx, dy, dz, ang, dest_name_or_None, eff_drop_in)."""
+    if not isinstance(drop_in, bool):
+        raise ValueError(f'drop_in must be bool, got {drop_in!r}')
+    if dest is not None:
+        dname = _check_ent_str(dest, 'dest', allow_whitespace=False)
+        if any(v is not None for v in (dx, dy, dz, ang)):
+            raise ValueError('pass either (dx, dy, dz, ang) or dest=, not both')
+        if dname not in TELE_DESTS:
+            raise ValueError(f'unknown tele_dest {dname!r}; register it with tele_dest() first')
+        sym_name = f'{dname}_sym'
+        use_name = sym_name if (is_copy and sym_name in TELE_DESTS) else dname
+        spec = TELE_DESTS[use_name]
+        if drop_in and not spec['drop_in']:
+            raise ValueError(
+                f'tele_dest {use_name!r} was registered with drop_in=False; '
+                f'pass drop_in=True on tele_dest() instead'
+            )
+        eff_drop_in = bool(spec['drop_in'])
+        if eff_drop_in and _is_q2_mode():
+            raise ValueError(
+                'elevated drop_in=True exits are Quake 1 only '
+                '(Quake 2 misc_teleporter_dest spawns a solid 64x64 dmspot pad model)'
+            )
+        return (spec['dx'], spec['dy'], spec['dz'], spec['ang'], use_name, eff_drop_in)
+    if any(v is None for v in (dx, dy, dz, ang)):
+        raise ValueError('teleporter requires either (dx, dy, dz, ang) or dest=')
+    if grid_16:
+        assert all(math.isfinite(v) and v % 16 == 0 for v in (dx, dy, dz)), 'use 16-grid fixture coordinates'
+        assert math.isfinite(ang), 'finite destination angle required'
+        ndx, ndy, ndz, nang = int(dx), int(dy), int(dz), ang
+    else:
+        ndx, ndy, ndz, nang = _num_val(dx), _num_val(dy), _num_val(dz), _num_val(ang)
+    if drop_in and _is_q2_mode():
+        raise ValueError(
+            'elevated drop_in=True exits are Quake 1 only '
+            '(Quake 2 misc_teleporter_dest spawns a solid 64x64 dmspot pad model)'
+        )
+    if is_copy:
+        sx, sy = sym_pt(ndx, ndy)
+        return (sx, sy, ndz, sym_ang(nang), None, drop_in)
+    return (ndx, ndy, ndz, nang, None, drop_in)
+
+
+def tele_dest(name, dx, dy, dz, ang, *, mat=None, drop_in=False, sym=True):
+    """Register a named, shareable teleporter destination (`info_teleport_destination` in Q1,
+    `misc_teleporter_dest` in Q2) so multiple triggers can target it via `dest=name` without
+    duplicating destination entities, exit mats, or triggering wiring warnings.
+
+    - `drop_in=True` (Q1 only): marks an intentional elevated mid-air arrival above a lower floor
+      (validated by `check.py` for hull clearance, unobstructed drop, non-hazard landing, safe
+      <=224u dry fall or water landing, and non-overlap with triggers/spawns).
+    - `mat`: optional solid texture (e.g. `'bk_telemat'`) for one shared 64x64 floor inlay at `dz`
+      (rejected when `drop_in=True`).
+    - Under `SYM='rotate'|'mirror'` with `sym=True`: registers `f'{name}_sym'` at `sym_pt(dx, dy)`
+      when off-axis, or deduplicates to the single shared `name` when `(dx, dy)` lies on the
+      symmetry center/axis. Pass `sym=False` for a single shared destination across both halves.
+    Returns `name`."""
+    dname = _check_ent_str(name, 'tele_dest name', allow_whitespace=False)
+    if dname.startswith('tele') and dname[4:].isdigit():
+        raise ValueError(f'tele_dest name {dname!r} is reserved for auto-generated tele<N> targets')
+    if dname in TELE_DESTS:
+        raise ValueError(f'duplicate tele_dest name {dname!r}')
+    if not isinstance(drop_in, bool):
+        raise ValueError(f'tele_dest drop_in must be bool, got {drop_in!r}')
+    if drop_in and _is_q2_mode():
+        raise ValueError(
+            'elevated drop_in=True exits are Quake 1 only '
+            '(Quake 2 misc_teleporter_dest spawns a solid 64x64 dmspot pad model)'
+        )
+    ndx, ndy, ndz, nang = _num_val(dx), _num_val(dy), _num_val(dz), _num_val(ang)
+    if not (XMIN < ndx < XMAX and YMIN < ndy < YMAX and BOT < ndz < TOP):
+        raise ValueError(
+            f'tele_dest origin ({ndx}, {ndy}, {ndz}) must be strictly inside map bounds '
+            f'({XMIN}..{XMAX}) x ({YMIN}..{YMAX}) x ({BOT}..{TOP})'
+        )
+    if mat is not None:
+        if drop_in:
+            raise ValueError('tele_dest(..., drop_in=True) cannot place a floor exit mat in mid-air')
+        _solid_fixture_texture(mat)
+        if not all(float(v).is_integer() for v in (ndx, ndy, ndz)):
+            raise ValueError(f'tele_dest with mat= requires integer coordinates, got ({ndx}, {ndy}, {ndz})')
+
+    entries = [(dname, ndx, ndy, ndz, nang)]
+    if symmetric(sym):
+        sx, sy = sym_pt(ndx, ndy)
+        if (sx, sy) != (ndx, ndy):
+            sym_name = f'{dname}_sym'
+            if sym_name in TELE_DESTS:
+                raise ValueError(f'duplicate tele_dest name {sym_name!r}')
+            entries.append((sym_name, sx, sy, ndz, sym_ang(nang)))
+    for ename, ex, ey, ez, eang in entries:
+        TELE_DESTS[ename] = dict(dx=ex, dy=ey, dz=ez, ang=eang, drop_in=drop_in)
+        if mat is not None:
+            inlay((int(ex) - 32, int(ey) - 32, int(ex) + 32, int(ey) + 32), int(ez), mat, sym=False)
+    return dname
+
+
+def teleporter(r, z, dx=None, dy=None, dz=None, ang=None, sym=True, height=None, race_flags=0,
+               targetname=None, spawnflags=0, player_only=False, silent=False,
+               dest=None, drop_in=False):
+    """trigger_teleport over pad rect r (top at z) to (dx, dy) on floor dz, facing ang — or to a
+    shared destination registered via `tele_dest(name, ...)` when `dest=name` is passed.
     Optional height overrides the default 72u trigger brush height; race_flags sets KTX
     race_flags (1=RACEFLAG_TOUCH_RACEFAIL, 2=RACEFLAG_TOUCH_RACEEND); targetname makes
     the teleporter inactive until triggered, then activates it for a 0.2s pulse (teleport_use,
     not a permanent unlock -- ideal for SP monster closets); player_only=True sets spawnflag 1,
-    silent=True sets spawnflag 2."""
+    silent=True sets spawnflag 2; drop_in=True (Q1 only) marks an elevated mid-air arrival."""
     if height is not None:
         assert math.isfinite(height) and height >= 16, height
     tflags = _int_spawnflags(spawnflags)
@@ -1325,40 +1427,58 @@ def teleporter(r, z, dx, dy, dz, ang, sym=True, height=None, race_flags=0,
     if silent:
         tflags |= TELE_SILENT
     tname = _check_ent_str(targetname, 'targetname', allow_whitespace=False) if targetname is not None else None
-    meta = {}
+    base_meta = {}
     if height is not None:
-        meta['height'] = height
+        base_meta['height'] = height
     if race_flags:
-        meta['race_flags'] = int(race_flags)
+        base_meta['race_flags'] = int(race_flags)
     if tname is not None:
-        meta['targetname'] = tname
+        base_meta['targetname'] = tname
     if tflags:
-        meta['spawnflags'] = tflags
-    idx = len(teleports)
-    teleports.append((r, z, dx, dy, dz, ang))
-    if meta:
-        TELE_META[idx] = dict(meta)
+        base_meta['spawnflags'] = tflags
+
+    copies = [(r, False)]
     if symmetric(sym):
-        sidx = len(teleports)
-        teleports.append((rot(r), z, *sym_pt(dx, dy), dz, sym_ang(ang)))
+        copies.append((rot(r), True))
+    for rect_copy, is_copy in copies:
+        tdx, tdy, tdz, tang, use_dest, eff_drop_in = _resolve_tele_dest(
+            dx, dy, dz, ang, dest=dest, drop_in=drop_in, is_copy=is_copy,
+        )
+        meta = dict(base_meta)
+        if use_dest is not None:
+            meta['dest'] = use_dest
+        if eff_drop_in:
+            meta['drop_in'] = True
+        idx = len(teleports)
+        teleports.append((rect_copy, z, tdx, tdy, tdz, tang))
         if meta:
-            TELE_META[sidx] = dict(meta)
+            TELE_META[idx] = meta
 
 
-def reset_zone(r, z, dx, dy, dz, ang, height=48, fail_run=False, sym=False):
-    """Floor-covering trigger_teleport for race hazard/fall pits returning to (dx, dy, dz, ang).
-    Pass fail_run=True to set KTX race_flags=1 (RACEFLAG_TOUCH_RACEFAIL) so touching the pit
-    resets the KTX /race timer; leave False to return players to a checkpoint without aborting."""
+def reset_zone(r, z, dx=None, dy=None, dz=None, ang=None, height=48, fail_run=False, sym=False,
+               dest=None):
+    """Floor-covering trigger_teleport for race hazard/fall pits returning to (dx, dy, dz, ang)
+    (or a shared `tele_dest()` via `dest=name`). Pass fail_run=True to set KTX race_flags=1
+    (RACEFLAG_TOUCH_RACEFAIL) so touching the pit resets the KTX /race timer; leave False to
+    return players to a checkpoint without aborting."""
     bounds = _mechanic_rect(r)
     assert math.isfinite(height) and height >= 16, f'reset_zone height must be >= 16, got {height}'
     rflags = 1 if fail_run else 0
-    idx = len(teleports)
-    teleports.append((bounds, z, dx, dy, dz, ang))
-    TELE_META[idx] = dict(height=height, race_flags=rflags, kind='reset')
+    copies = [(bounds, False)]
     if symmetric(sym):
-        sidx = len(teleports)
-        teleports.append((rot(bounds), z, *sym_pt(dx, dy), dz, sym_ang(ang)))
-        TELE_META[sidx] = dict(height=height, race_flags=rflags, kind='reset')
+        copies.append((rot(bounds), True))
+    for rect_copy, is_copy in copies:
+        tdx, tdy, tdz, tang, use_dest, eff_drop_in = _resolve_tele_dest(
+            dx, dy, dz, ang, dest=dest, drop_in=False, is_copy=is_copy,
+        )
+        idx = len(teleports)
+        teleports.append((rect_copy, z, tdx, tdy, tdz, tang))
+        meta = dict(height=height, race_flags=rflags, kind='reset')
+        if use_dest is not None:
+            meta['dest'] = use_dest
+        if eff_drop_in:
+            meta['drop_in'] = True
+        TELE_META[idx] = meta
 
 
 def race_route(name, nodes, desc='', timeout=60, weapon_mode='no', falsestart='no'):
@@ -1474,10 +1594,10 @@ def _tele_exit_point(center, z, side, recess, exit_offset=None, ang=None):
     return (dx, dy, z, facing)
 
 
-def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, frame, mat, sym, exit_mat=True):
+def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, frame, mat, sym,
+                  exit_mat=True, dest=None, drop_in=False):
     assert side in SIDE_ROT and height >= 80 and height % 16 == 0, (side, height)
-    assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z, dx, dy, dz)), 'use 16-grid fixture coordinates'
-    assert math.isfinite(ang), 'finite destination angle required'
+    assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z)), 'use 16-grid fixture coordinates'
     if _is_q2_mode():
         assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
     else:
@@ -1485,11 +1605,14 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
     for tex in (frame, mat):
         _solid_fixture_texture(tex)
     center = list(_snap_tele_center(cx, cy, side))
-    copies = [(center, (dx, dy), ang, side, th)]
+    copies = [(center, side, th, False)]
     if symmetric(sym):
-        copies.append((sym_pt(*center), sym_pt(dx, dy), sym_ang(ang), SIDE_ROT[side], TEAM_PAIR.get(th, th)))
+        copies.append((sym_pt(*center), SIDE_ROT[side], TEAM_PAIR.get(th, th), True))
     placed = []
-    for point, destination, facing, wall_side, th_copy in copies:
+    for point, wall_side, th_copy, is_copy in copies:
+        tdx, tdy, tdz, tang, use_dest, eff_drop_in = _resolve_tele_dest(
+            dx, dy, dz, ang, dest=dest, drop_in=drop_in, is_copy=is_copy, grid_16=True,
+        )
         normal_axis = 0 if wall_side.endswith('x') else 1
         sign = -1 if wall_side.startswith('-') else 1
         along, wall = point[1 - normal_axis], point[normal_axis]
@@ -1504,34 +1627,139 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
         trigger_back = surface + sign * 32 if recess else wall
         trigger = _mechanic_rect(rect_at(min(surface, trigger_back), max(surface, trigger_back)))
         index = len(teleports)
-        teleporter(trigger, z, *destination, dz, facing, sym=False)
+        if use_dest is not None:
+            teleporter(trigger, z, dest=use_dest, sym=False)
+        else:
+            teleporter(trigger, z, tdx, tdy, tdz, tang, sym=False, drop_in=eff_drop_in)
         threshold = rect_at(min(surface, surface - sign * 64), max(surface, surface - sign * 64))
         inlay(threshold, z, mat, sym=False)
-        if exit_mat:
-            inlay((destination[0] - 32, destination[1] - 32, destination[0] + 32, destination[1] + 32), dz, mat, sym=False)
+        if exit_mat and use_dest is None and not eff_drop_in:
+            inlay((tdx - 32, tdy - 32, tdx + 32, tdy + 32), tdz, mat, sym=False)
         beacon = wall - sign * 24
         light_point = (beacon, along) if normal_axis == 0 else (along, beacon)
         lights.append((*light_point, z + height - 24, round(260 * LIGHT_SCALE)))
         exclusion = rect_at(min(wall - 48, wall + sign * 64), max(wall + 48, wall + sign * 64), -80, 80)
         FIXTURE_EXCLUSIONS.append((exclusion, z, z + height + 64))
-        TELE_FIXTURES.append(dict(index=index, center=list(point), z=z, side=wall_side, height=height,
-                                  surface=surface, warp=warp, frame=frame, recess=recess))
+        TELE_FIXTURES.append(dict(index=index, shape='wall', center=list(point), z=z, side=wall_side,
+                                  height=height, surface=surface, warp=warp, frame=frame, recess=recess))
         placed.append(tuple(point))
     return placed
 
 
-def tele_gate(cx, cy, z, dx, dy, dz, ang, side='-y', th='room', height=128,
-              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True):
+def tele_gate(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
+              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
     """64u slipgate against a wall: aligned curtain/trigger, non-solid arch, mats, beacon.
     side points INTO the wall; the across-wall centre snaps to 32 mod 64. Returns actual centres.
+    Pass `dest=name` to target a shared `tele_dest()` or `drop_in=True` (Q1) for an elevated exit.
     Place before lamps. Source/destination floors and room clearance must already exist."""
-    return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, False, height, warp, frame, mat, sym)
+    return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, False, height, warp, frame, mat, sym,
+                         dest=dest, drop_in=drop_in)
 
 
-def tele_recess(cx, cy, z, dx, dy, dz, ang, side='-y', th='room', height=128,
-                warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True):
+def tele_recess(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
+                warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
     """As tele_gate(), carving a sealed 64-deep recess into the named wall. No automatic exit carving."""
-    return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, True, height, warp, frame, mat, sym)
+    return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, True, height, warp, frame, mat, sym,
+                         dest=dest, drop_in=drop_in)
+
+
+def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None,
+             warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True,
+             dest=None, drop_in=False, exit_mat=True):
+    """Floor or recessed pit teleporter pad: horizontal turbulent warp pad, matched trigger,
+    optional 16u non-solid rim collar (`frame=None` omits the collar for tight shafts or lava
+    trenches), beacon light, and optional 64x64 exit mat.
+
+    - `rect`: 16-grid footprint `(x0, y0, x1, y1)` at least 64x64 (in Q2, 64x64 matches the
+      fixed 64x64 `misc_teleporter` pad footprint).
+    - `depth`: `0` for a flush pad on floor `z`, or a positive multiple of 16 (`16`, `32`, ...)
+      to carve a sealed recessed well `[z - depth, z]` using theme `th` (propagating `TEAM_PAIR`).
+    - Pass `dest=name` to target a shared `tele_dest()`, and/or `drop_in=True` (Q1 only) for an
+      elevated mid-air arrival. Returns a list of placed pit rects."""
+    bounds = _mechanic_rect(rect)
+    if (bounds[2] - bounds[0]) < 64 or (bounds[3] - bounds[1]) < 64:
+        raise ValueError(f'tele_pit rect must be at least 64x64, got {bounds!r}')
+    if isinstance(z, bool) or not isinstance(z, (int, float)) or not math.isfinite(z) or z % 16 != 0:
+        raise ValueError(f'tele_pit z must be a finite multiple of 16, got {z!r}')
+    z = int(z)
+    if isinstance(depth, bool) or not isinstance(depth, (int, float)) or not math.isfinite(depth) or depth < 0 or depth % 16 != 0:
+        raise ValueError(f'tele_pit depth must be a non-negative multiple of 16, got {depth!r}')
+    depth = int(depth)
+    pit_floor = z - depth
+    if pit_floor <= BOT:
+        raise ValueError(f'tele_pit floor {pit_floor} must sit above BOT={BOT}')
+    if height is not None:
+        if isinstance(height, bool) or not isinstance(height, (int, float)) or not math.isfinite(height) or height < 16:
+            raise ValueError(f'tele_pit height must be finite >= 16, got {height!r}')
+        trig_h = int(height) if float(height).is_integer() else float(height)
+    elif depth == 0:
+        trig_h = 32
+    elif depth == 16:
+        trig_h = 16
+    elif depth == 32:
+        trig_h = 24
+    else:
+        trig_h = 32
+    if _is_q2_mode():
+        assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
+    else:
+        assert isinstance(warp, str) and warp.startswith('*'), warp
+    if frame is not None:
+        _solid_fixture_texture(frame)
+    if mat is not None:
+        _solid_fixture_texture(mat)
+
+    copies = [(bounds, th, False)]
+    if symmetric(sym):
+        r_sym = rot(bounds)
+        if r_sym == bounds:
+            # Pit straddles symmetry center/axis: emit once if destination is also self-symmetric/shared.
+            if dest is not None:
+                dname = _check_ent_str(dest, 'dest', allow_whitespace=False)
+                if f'{dname}_sym' in TELE_DESTS:
+                    raise ValueError(
+                        f'center-straddling tele_pit {bounds!r} cannot target symmetric destination pair '
+                        f'{dname!r}/{dname}_sym; pass sym=False or use a single shared tele_dest(..., sym=False)'
+                    )
+            else:
+                if any(v is None for v in (dx, dy, dz, ang)):
+                    raise ValueError('teleporter requires either (dx, dy, dz, ang) or dest=')
+                if sym_pt(dx, dy) != (dx, dy):
+                    raise ValueError(
+                        f'center-straddling tele_pit {bounds!r} with off-axis destination ({dx}, {dy}) '
+                        f'cannot be symmetric; pass sym=False'
+                    )
+        else:
+            copies.append((r_sym, TEAM_PAIR.get(th, th), True))
+
+    placed = []
+    for r_copy, th_copy, is_copy in copies:
+        tdx, tdy, tdz, tang, use_dest, eff_drop_in = _resolve_tele_dest(
+            dx, dy, dz, ang, dest=dest, drop_in=drop_in, is_copy=is_copy, grid_16=True,
+        )
+        if depth > 0:
+            carve(r_copy, pit_floor, z, th_copy, door=True, nocap=True, noarch=True, sym=False)
+        index = len(teleports)
+        if use_dest is not None:
+            teleporter(r_copy, pit_floor, dest=use_dest, sym=False, height=trig_h)
+        else:
+            teleporter(r_copy, pit_floor, tdx, tdy, tdz, tang, sym=False, height=trig_h, drop_in=eff_drop_in)
+        if exit_mat and mat is not None and use_dest is None and not eff_drop_in:
+            inlay((tdx - 32, tdy - 32, tdx + 32, tdy + 32), tdz, mat, sym=False)
+        cx = (r_copy[0] + r_copy[2]) // 2
+        cy = (r_copy[1] + r_copy[3]) // 2
+        lights.append((cx, cy, z + 24, round(220 * LIGHT_SCALE)))
+        pad = 16 if frame is not None else 0
+        FIXTURE_EXCLUSIONS.append(
+            ((r_copy[0] - pad, r_copy[1] - pad, r_copy[2] + pad, r_copy[3] + pad), pit_floor, z + 64)
+        )
+        TELE_FIXTURES.append(dict(
+            index=index, shape='pit', rect=list(r_copy), center=[cx, cy],
+            z=z, pit_floor=pit_floor, depth=depth, height=trig_h,
+            warp=warp, frame=frame,
+        ))
+        placed.append(r_copy)
+    return placed
 
 
 def _parse_tele_end(end, defaults):
