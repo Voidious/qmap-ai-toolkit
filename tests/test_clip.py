@@ -652,6 +652,30 @@ spawn(-128, 64, 0, 0, 's1', sym=False)
             f_8u,
         )
 
+    def test_check_mechanics_clip_guardrail_suppresses_near_drop_warning(self):
+        # Exit at (0, -32, 96) facing +x sits 16u from a 96u lateral drop at y=-64 (< 48u margin).
+        # Without a railing, check_mechanics() flags the nearby drop; a thick clip() guardrail
+        # between the exit bbox and the drop blocks the walled-off ray in PLAYER_AIR.
+        layout = """
+carve((-256, -64, 384, 128), 96, 224, 'ledge', sym=False)
+carve((-256, -192, 384, -64), 0, 224, 'pit', sym=False)
+teleporter((-224, 0, -160, 64), 96, 0, -32, 96, 0, sym=False)
+{extra}
+spawn(-128, 64, 96, 0, 's1', sym=False)
+"""
+        d_open = _load_template('none', layout_src=layout.format(extra=''), items_src='')['dump_data']()
+        f_open = check.check_mechanics(d_open)
+        self.assertTrue(
+            any('sits' in f and 'from exit bbox' in f for f in f_open),
+            f_open,
+        )
+        d_guarded = _load_template(
+            'none',
+            layout_src=layout.format(extra='clip((-64, -64, 160, -48), 96, 160, sym=False)'),
+            items_src='',
+        )['dump_data']()
+        self.assertEqual(check.check_mechanics(d_guarded), [])
+
     def test_check_mechanics_clip_stays_visual_only_for_backing_and_shootable_buttons(self):
         # 1. clip() behind a floating button must NOT satisfy is_solid() structural backing
         layout_btn_back = """
