@@ -24,16 +24,17 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 template/               START HERE for a new map
   _core.py              settings (name, mode, REF, worldtype, route format, symmetry, wall grammar, EDGE_TEX, MOVER_TEX_CENTER, Q2 texset/sky, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
-                        buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps,
-                        aligned one-way & two-way slipgates/lifts/doors with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
+                        buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps, clip() / PLAYERCLIP & stairs(..., clip=True),
+                        aligned one-way & two-way slipgates, tele_pit()/tele_dest()/Q1 drop_in exits, lifts/single- & multi-switch doors with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
                         keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays, team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
-  _layout.py            the map itself - a demo exercising axial, non-box & mechanics primitives
-  _itemh.py, _items.py  item helper / your items (supports Q1 and centered Q2 items under GAME=q2)
+  _layout.py            the map itself - a demo exercising axial, non-box, clip(), ambient() & mechanics primitives
+  _itemh.py, _items.py  item helper / your items (supports Q1 incl. H15/big ammo crates/powerups and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
                         ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes (and GAME=q2 Valve 220 /
-                        MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns & centered items), runtime movers
-                        (incl. func_door_secret, func_episodegate, func_bossgate), SP/episode entities & wiring
-                        warnings, KTX race_route_start/marker chains, off-grid inlays, and 16-unit floor minlight skins
+                        MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns & centered items), Q1 clip / Q2 PLAYERCLIP|DETAIL+NODRAW brushes,
+                        ambient_*/target_speaker soundscapes, runtime movers (incl. func_door_secret, func_episodegate, func_bossgate),
+                        aligned slipgates / tele_pit pads / shared tele_dest entities, SP/episode entities & wiring
+                        warnings, KTX race_route_start/marker chains, off-grid inlays, surface_textures JSON export, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat; --game q2 for PNG + .wal_json)
   build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp)
   q2smoke/              standalone zero-asset one-room Quake 2 smoke harness (maps/smoke.map, PNG + .wal_json, gen_textures.py)
@@ -42,22 +43,24 @@ qmap/                   shared tools - reuse or extend as needed
   games.py              stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats & QW/Q2 item tables
   bsp.py                shared binary BSP reader for Q1 (BSP29, BSP2, BSP2-RMQ) and Q2 (IBSP:38, QBSP:38) with Numba-ready collision arrays
   trace.py              Numba @njit collision tracer (BSPTracer, box_trace, point_contents, scan_floors) for Q2 brush planes and Q1 clipnodes/hull-0
-  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, Q2 56u jump & 66u headroom),
+  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, clip() PLAYER_AIR separation, Q2 56u jump & 66u headroom),
                         liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures / Q2 .wal_json contents),
-                        Q1 & Q2 items/spawns/misc_teleporter, one-way traps, blind pockets (with secret-alcove exemptions),
+                        Q1 & Q2 items/spawns/misc_teleporter, one-way traps, blind pockets (with secret-alcove & touch-button exemptions),
                         floating structural solids (incl. unanchored slabs & floating/open-sky lamps), truss/buttress backing,
                         arch_door trim protrusion, clipped panel() decals, sky curtains, cross-team symmetry leaks,
+                        leftover blockout texture (bk_* / *_bk) warnings on custom-textured maps,
                         spawn sightlines, item placement, perches, stair & axial-ramp walkability, diagonal-ramp continuity,
                         16-unit slots, deceptive 38..56u sub-hull vertical openings, grouped prism separation (< 64),
-                        mover/button backing & teleporter enclosure/backing/frame-mat/runway/ledge/loop clearances,
+                        mover/button backing & teleporter enclosure/backing/tele_pit/frame-mat/runway/ledge/drop_in/loop clearances,
                         ZONE_FLOOR, stacked-room stair & wiring warnings, hull-1/hull-2 monster clearance & crucified zombie wall-backing,
                         and Q1-only --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
-                        reset-teleporter validation & QuakeWorld +/-4096 notes) & --mode sp [--gravity 800] [--allow-lock-bypass]
+                        reset-teleporter validation & QuakeWorld +/-4096 notes) & --mode sp [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]
                         (directed player_start->trigger_changelevel progression, gravity-scaled jumps/gaps &
                         elevated spawn/teleporter drops, trigger_hurt hazards, lock-and-key/target-targetname/
                         counter/per-skill/pre-key-drop & mid-air run-off softlock validation, lock-and-key /
                         locked-door bypass detection, bounded multi-key &
-                        one-way bridge order/timing search, hybrid SP+DM deathmatch item-overlap & 2048 notes, and secret-alcove exemptions)
+                        one-way bridge order/timing search, hybrid SP+DM deathmatch item-overlap & 2048 notes,
+                        per-skill monster HP vs. non-secret ammo budget audit, and secret-alcove exemptions)
   pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
                         with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
@@ -67,17 +70,17 @@ qmap/                   shared tools - reuse or extend as needed
   collide_cmp.py        audit Q1 visual-pass collision diffs (player + hull-0 voxel compare) and
                         report excluded runtime movers, triggers, monsters, keys & teleport wiring
   texcheck.py, TEXCHECK.md   Q1 texture course/seam/portal alignment, func_plat / --panel-texture fractional panel tiling,
-                        WAD/content/sky hazards (incl. vertical sky drop-curtains), and compiled standable-floor lightmap lint
+                        leftover bk_* blockout texture detection (leftover-blockout), WAD/content/sky hazards (incl. vertical sky drop-curtains), and compiled standable-floor lightmap lint
   render.py, view_sheet.py, RENDERING.md   BSP29/BSP2/BSP2rmq (.lit) & Q2 BSP38 (in-BSP RGB + PNG) previews with
                         ezQuake & --preset q2pro calibration, contrast/floor-shadow diagnostics, camera checks & before/after sheets
   q2tex.py              Quake 2 unquantized 24-bit RGB PNG + .wal_json sidecar writer, surface-role presets & animation chains
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers (--game q1 palette-quantised; --game q2 24-bit PNG + .wal_json)
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
-  episode.py            multi-map Q1 SP episode scaffolding (init), trigger_changelevel chain & start.bsp
-                        hub validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
+  episode.py            multi-map Q1 SP episode scaffolding (init incl. fallback hub DM spawns), trigger_changelevel chain,
+                        start.bsp hub / DM spawn coverage & per-skill SP ammo budget validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
   vprofile.py           compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38 via trace.py) player-hull check (--check: connectivity, traps, narrow
-                        passages, deceptive 38..56u sub-hull vertical openings, blind pockets, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
+                        passages, deceptive 38..56u sub-hull vertical openings, blind pockets with secret-alcove & touch-button exemptions, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
                         plus JSON-backed push-pad landing, blocked-stair, axial-ramp & diag_ramp continuity checks),
                         Q1-only --mode race directed course & reset-teleporter checks & --mode sp [--gravity 800] directed
                         progression/gravity-scaled jumps & drops/trigger_hurt/lock-and-key/counter/targeted-plat/
@@ -92,7 +95,7 @@ qmap/                   shared tools - reuse or extend as needed
                         perches), disengage / time-to-cover heatmaps, classic bands, and --diff mode
   trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness, predicted dead
                         wings/chokes, floor-sliced heatmaps & build diffs (MVD evidence in gallery/traffic/)
-  itemprofile.py, itemcheck.py, ITEMS.md   BSP29 item-economy diagnostics (inventories, directed
+  itemprofile.py, itemcheck.py, ITEMS.md   BSP29 item-economy diagnostics (inventories incl. H15/H25 & small/big ammo crate splits, directed
                         routes with func_plat lifts, water swim edges, walk-time & major-resource
                         transit/1000u sound-range summaries, optional --rj deltas, RL/LG/resource
                         trios, hypothetical --move) and MVDSV edict verification
@@ -112,7 +115,7 @@ gallery/                plan + preview sheet of the nine maps, GALLERY.md; profi
 demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), occupancy vs.
                         topology traffic (traffic.py), and reference CA / CTF scripts
 tests/                  checked-in unit & regression tests + parallel runner (run_parallel.py;
-                        primitives, mechanics, rj/plat, render, texcheck, duel/combat/traffic/ctf/vprofile,
+                        primitives, clip, mechanics, rj/plat, render, texcheck, duel/combat/traffic/ctf/vprofile,
                         race, sp, episode, collide_cmp, check, games, bsp, trace, q2_build/q2tex/q2_writer_check/vprofile_q2, versioning)
 VERSION                 canonical SemVer version file
 LICENSE                 MIT License (covers the repository, except qmap/quake_palette.lmp)

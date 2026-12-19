@@ -14,7 +14,8 @@ picks duel for travel_median <= 1160 or large for > 1160);
 --min-passage effective width, default 64 = 32 spare on axial walls), deceptive sub-hull vertical
 openings (wide >= 48u gaps in the 38..56u band open in hull 0 but blocked in Q1 hull 1, exempting
 freestanding >= ~1:4 ramp tapers), blind pockets (floor with one way
-in/out, no item/spawn, and depth > opening width), solid-trapped/wall-clipping items (hull-1
+in/out, no item/spawn, and depth > opening width, exempting SP secret alcoves and touch
+`func_button` alcoves), solid-trapped/wall-clipping items (hull-1
 droptofloor/solid + hull-0 box footprint & floor support), push-pad landing misses (comparing each
 simulated trigger_push landing against the destination in the companion JSON `pushes`, flagging misses
 > 64u away or on another floor), blocked stairs and axial ramps (walking each flight in companion JSON
