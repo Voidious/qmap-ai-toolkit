@@ -1120,6 +1120,40 @@ class TestQuake2Texcheck(unittest.TestCase):
                 self.assertEqual(written['game'], 'q2')
                 self.assertEqual(set(written['counts']), {'wall-course', 'portal-alignment', 'sky-overlap'})
 
+    def test_q1_ctf_map_without_bsp_stays_q1(self):
+        """Q1 CTF .map with info_player_team1/2 and worldspawn wad must not auto-detect as Q2."""
+        def q1_box(x0, y0, z0, x1, y1, z1, tex, v_shift=0):
+            def vface(p0, p1, p2, u, v):
+                return f'( {p0[0]} {p0[1]} {p0[2]} ) ( {p1[0]} {p1[1]} {p1[2]} ) ( {p2[0]} {p2[1]} {p2[2]} ) {tex} {u} {v} 0 1 1'
+            return brush_block([
+                vface((x0, y0, z0), (x0, y1, z0), (x0, y0, z1), '[ 0 1 0 0 ]', f'[ 0 0 -1 {v_shift} ]'),
+                vface((x1, y0, z0), (x1, y0, z1), (x1, y1, z0), '[ 0 1 0 0 ]', f'[ 0 0 -1 {v_shift} ]'),
+                vface((x0, y0, z0), (x0, y0, z1), (x1, y0, z0), '[ 1 0 0 0 ]', f'[ 0 0 -1 {v_shift} ]'),
+                vface((x0, y1, z0), (x1, y1, z0), (x0, y1, z1), '[ 1 0 0 0 ]', f'[ 0 0 -1 {v_shift} ]'),
+                vface((x0, y0, z0), (x1, y0, z0), (x0, y1, z0), '[ 1 0 0 0 ]', '[ 0 -1 0 0 ]'),
+                vface((x0, y0, z1), (x0, y1, z1), (x1, y0, z1), '[ 1 0 0 0 ]', '[ 0 -1 0 0 ]'),
+            ])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_wad(root / 'ctf.wad', {'stone': (64, 64)})
+            map_path = root / 'ctf_test.map'
+            map_path.write_text(
+                entity_block(
+                    'worldspawn',
+                    q1_box(-16, 0, 0, 0, 64, 128, 'stone', v_shift=0),
+                    q1_box(-16, 64, 0, 0, 128, 128, 'stone', v_shift=16),
+                    extra_epairs='"wad" "ctf.wad"\n',
+                )
+                + '{\n"classname" "info_player_team1"\n"origin" "64 32 24"\n}\n'
+                + '{\n"classname" "info_player_team2"\n"origin" "64 96 24"\n}\n',
+                encoding='utf-8',
+            )
+            rep = texcheck.audit(map_path)
+            self.assertEqual(rep['game'], 'q1')
+            self.assertIn('wall-course', rep['counts'])
+            self.assertFalse(any('Q2 textures/' in s for s in rep['coverage']['skipped']))
+
 
 if __name__ == '__main__':
     unittest.main()

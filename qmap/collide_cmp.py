@@ -731,7 +731,7 @@ _Q2_EXCLUSIVE_CLASSNAMES = frozenset({
     'target_speaker', 'item_armor_body', 'item_armor_combat', 'item_armor_jacket',
     'item_armor_shard', 'item_health_small', 'item_health_large', 'item_health_mega',
     'weapon_railgun', 'weapon_bfg', 'weapon_hyperblaster', 'weapon_chaingun',
-    'weapon_machinegun', 'weapon_blaster', 'info_player_team1', 'info_player_team2',
+    'weapon_machinegun', 'weapon_blaster',
     'turret_breach', 'turret_base', 'turret_driver',
 })
 
@@ -739,16 +739,18 @@ _Q2_EXCLUSIVE_CLASSNAMES = frozenset({
 def detect_map_game(txt):
     """Detect `'q2'` vs `'q1'` from `.map` entity keys, classnames, and face formats."""
     has_wad = False
+    has_sky = False
+    has_q2_classname = False
     has_q2_tex_path = False
     for brs, found, props in entities(txt, with_keys=True):
         cls = (found or '').lower()
         if cls == 'worldspawn':
-            if props.get('sky') and not props.get('wad'):
-                return 'q2'
             if props.get('wad'):
                 has_wad = True
+            if props.get('sky'):
+                has_sky = True
         if cls in _Q2_EXCLUSIVE_CLASSNAMES or cls.startswith('key_'):
-            return 'q2'
+            has_q2_classname = True
         for br in brs:
             for line in _strip_brush_comments(br).split('\n'):
                 pts = list(PT_RE.finditer(line))
@@ -757,9 +759,11 @@ def detect_map_game(txt):
                 tex, ext = _parse_face_tex_and_ext(line[pts[2].end():])
                 if ext is not None:
                     return 'q2'
-                if not has_wad and _Q2_PATH_TEX_RE.match(tex):
+                if _Q2_PATH_TEX_RE.match(tex):
                     has_q2_tex_path = True
-    if has_q2_tex_path and not has_wad:
+    if has_wad:
+        return 'q1'
+    if has_sky or has_q2_classname or has_q2_tex_path:
         return 'q2'
     return 'q1'
 
