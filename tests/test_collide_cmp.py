@@ -776,6 +776,15 @@ class TestQuake2CollisionRules(unittest.TestCase):
         self.assertEqual(c_sf, {'solid': 1, 'proj': 1})
         self.assertNotIn('mix Q2 face content types', e_sf)
 
+        # Q2 re-release PROJECTILECLIP (1 << 14) is in ericw-tools EWT_ALL_INVISCONTENTS, so
+        # qbsp does NOT add SOLID to a face that only sets it.
+        pc = cc.q2_face_get_contents(cc.Q2_CONTENTS_PROJECTILECLIP, 0)
+        self.assertEqual(pc, cc.Q2_CONTENTS_PROJECTILECLIP)
+        self.assertFalse(pc & cc.Q2_CONTENTS_SOLID)
+        c_pc, e_pc = parse_q2_map(entity_block('worldspawn', self.q2_cube('16384 0 0')))
+        self.assertEqual(c_pc, {})
+        self.assertIn('projectileclip', e_pc)
+
     def test_q2_cli_auto_detect_and_runtime_entity_inventory(self):
         wal_jsons = {
             'custom/wall_a.wal_json': '{"contents": "SOLID", "flags": [], "value": 0}\n',
