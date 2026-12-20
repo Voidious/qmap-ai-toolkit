@@ -2365,10 +2365,18 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
     if z1 <= z0 or not (wait > 0 or wait == -1) or sounds not in range(4) or dmg < 0:
         raise ValueError('invalid secret_door settings')
     if t_width is not None:
+        if q2:
+            raise ValueError(
+                't_width is Q1 only; Q2 SP_func_door_secret ignores t_width and computes travel from brush size'
+            )
         t_width = _num_val(t_width)
         if t_width <= 0:
             raise ValueError(f't_width must be > 0, got {t_width!r}')
     if t_length is not None:
+        if q2:
+            raise ValueError(
+                't_length is Q1 only; Q2 SP_func_door_secret ignores t_length and computes travel from brush size'
+            )
         t_length = _num_val(t_length)
         if t_length <= 0:
             raise ValueError(f't_length must be > 0, got {t_length!r}')

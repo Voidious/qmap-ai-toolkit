@@ -1679,11 +1679,11 @@ tele_pit((320, -32, 384, 32), 0, -256, 0, 0, 180, th='east', depth=32, sym=False
                     'rect': (160, 128, 224, 144), 'z0': 0, 'z1': 96,
                     'keys': {'distance': 400, 'spawnflags': 64 | 128},
                 },
-                # Q1 SECRET_NO_SHOOT (8) invalid in Q2 func_door_secret
+                # Q1 SECRET_NO_SHOOT (8) and ignored t_width/t_length invalid in Q2 func_door_secret
                 {
                     'classname': 'func_door_secret',
                     'rect': (-224, 128, -160, 144), 'z0': 0, 'z1': 96,
-                    'keys': {'angle': 0, 'spawnflags': 8},
+                    'keys': {'angle': 0, 'spawnflags': 8, 't_width': 32, 't_length': 64},
                 },
                 # func_train with missing path_corner target
                 {
@@ -1705,6 +1705,7 @@ tele_pit((320, -32, 384, 32), 0, -256, 0, 0, 180, th='east', depth=32, sym=False
         self.assertIn("target 'missing_pc' not found", bad_findings)
         self.assertIn('invalid Q2 speed=-50', bad_findings)
         self.assertIn('explicit accel breaks in deathmatch', bad_findings)
+        self.assertIn('ignores t_width/t_length', bad_findings)
 
         # 3. func_train rider headroom failure caught when leg rises too close to ceiling
         d_train_low = _mini_q2_grid(
@@ -1815,6 +1816,10 @@ spawn(-640, 0, 0, 0, 's2', sym=False)
             ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, open_once=True, sym=False)
         with self.assertRaises(ValueError):
             ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, no_shoot=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, t_width=32, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, t_length=64, sym=False)
         with self.assertRaises(ValueError):
             ns_q2['tele_pad'](0, 0, 0, 128, 0, 0, 0, plinth=16, sym=False)
 

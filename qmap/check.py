@@ -2740,6 +2740,13 @@ def _q2_validate_mover_keys(mover, name, gspec, findings):
                     f'{name}: Q2 {cls} ignores "distance" key in g_func.c '
                     f'(use lip/height on sliding movers; distance is for func_door_rotating)'
                 )
+    if cls == 'func_door_secret':
+        bad_tw = [k for k in ('t_width', 't_length') if keys.get(k) is not None]
+        if bad_tw:
+            findings.append(
+                f"{name}: Q2 func_door_secret ignores {'/'.join(bad_tw)} in g_func.c "
+                f"(travel is always computed from brush size)"
+            )
     return mspec, sf_int
 
 
@@ -2943,24 +2950,22 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
             swept, bottom, top = _q2_rotated_sweep_aabb(bounds, lower, upper, pivot, rot_axis, rot_deg)
             legs = [(swept, bottom, top)]
         elif is_q2 and cls == 'func_door_secret':
-            if 'delta1' in mover and 'delta2' in mover:
-                d1x, d1y, d1z = mover['delta1']
-                d2x, d2y, d2z = mover['delta2']
+            # Q2 SP_func_door_secret (g_func.c:1873-1885) always computes travel from brush size,
+            # ignoring Q1 t_width/t_length keys.
+            try:
+                ang_rad = math.radians(float(mkeys.get('angle') or 0.0))
+            except (TypeError, ValueError):
+                ang_rad = 0.0
+            fx, fy = math.cos(ang_rad), math.sin(ang_rad)
+            rx, ry = math.sin(ang_rad), -math.cos(ang_rad)
+            if sf_int & 4:  # SECRET_1ST_DOWN
+                d1x, d1y, d1z = 0.0, 0.0, -float(sz)
             else:
-                try:
-                    ang_rad = math.radians(float(mkeys.get('angle') or 0.0))
-                except (TypeError, ValueError):
-                    ang_rad = 0.0
-                fx, fy = math.cos(ang_rad), math.sin(ang_rad)
-                rx, ry = math.sin(ang_rad), -math.cos(ang_rad)
-                if sf_int & 4:  # SECRET_1ST_DOWN
-                    d1x, d1y, d1z = 0.0, 0.0, -float(sz)
-                else:
-                    side_s = -1.0 if (sf_int & 2) else 1.0  # SECRET_1ST_LEFT
-                    w1 = abs(rx * sx) + abs(ry * sy)
-                    d1x, d1y, d1z = side_s * w1 * rx, side_s * w1 * ry, 0.0
-                l2 = abs(fx * sx) + abs(fy * sy)
-                d2x, d2y, d2z = l2 * fx, l2 * fy, 0.0
+                side_s = -1.0 if (sf_int & 2) else 1.0  # SECRET_1ST_LEFT
+                w1 = abs(rx * sx) + abs(ry * sy)
+                d1x, d1y, d1z = side_s * w1 * rx, side_s * w1 * ry, 0.0
+            l2 = abs(fx * sx) + abs(fy * sy)
+            d2x, d2y, d2z = l2 * fx, l2 * fy, 0.0
             dx, dy, dz = d1x + d2x, d1y + d2y, d1z + d2z
             mid = (bounds[0] + d1x, bounds[1] + d1y, bounds[2] + d1x, bounds[3] + d1y)
             mlo, mhi = lower + d1z, upper + d1z
