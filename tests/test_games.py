@@ -546,6 +546,33 @@ class TestAnalyzerParityAndDocs(unittest.TestCase):
         for cls in games.Q2.items:
             self.assertIn(f'`{cls}`', text, f'{cls} missing from qmap/ITEMS.md')
 
+    def test_q2_movers_double_jump_and_rj_defaults(self):
+        # Q2 g_func.c mover defaults & spawnflag bit meanings
+        self.assertEqual(games.Q2.movers['func_plat'].default_speed, 200.0)
+        self.assertEqual(games.Q2.movers['func_plat'].default_accel, 50.0)
+        self.assertEqual(games.Q2.movers['func_plat'].default_decel, 50.0)
+        self.assertEqual(games.Q2.movers['func_plat'].spawnflag_bits, {1: 'PLAT_LOW_TRIGGER'})
+        self.assertEqual(games.Q2.movers['func_door'].spawnflag_bits[4], 'DOOR_CRUSHER')
+        self.assertNotIn(2, games.Q2.movers['func_door'].spawnflag_bits)
+        self.assertEqual(games.Q2.movers['func_door_rotating'].default_distance, 90.0)
+        self.assertEqual(games.Q2.movers['func_door_rotating'].spawnflag_bits[64], 'DOOR_X_AXIS')
+        self.assertEqual(games.Q2.movers['func_door_rotating'].spawnflag_bits[128], 'DOOR_Y_AXIS')
+        self.assertEqual(games.Q2.movers['func_door_secret'].spawnflag_bits[1], 'SECRET_ALWAYS_SHOOT')
+        self.assertEqual(games.Q2.movers['func_train'].spawnflag_bits, {1: 'TRAIN_START_ON', 2: 'TRAIN_TOGGLE', 4: 'TRAIN_BLOCK_STOPS'})
+        self.assertEqual(games.Q2.double_jump_carry_vel, 180.0)
+
+        # Q2 RJ defaults derive from games.Q2.weapons['rocket']
+        q2_rj = games.Q2.rj_defaults()
+        self.assertEqual(q2_rj['rocket_speed'], 650.0)
+        self.assertEqual(q2_rj['splash_damage'], 120.0)
+        self.assertEqual(q2_rj['splash_radius'], 120.0)
+        self.assertGreater(q2_rj['self_damage'], 40.0)
+        self.assertGreater(q2_rj['max_z'], 200.0)
+        # QW defaults stay unchanged
+        qw_rj = games.QW.rj_defaults()
+        self.assertEqual(qw_rj['max_z'], 240.0)
+        self.assertEqual(qw_rj['health_cost'], 40.0)
+
 
 if __name__ == '__main__':
     unittest.main()

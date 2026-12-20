@@ -221,6 +221,8 @@ def wiring_warnings():
 
     for idx, mover in enumerate(MOVERS if 'MOVERS' in globals() else ()):
         record(f"{mover['classname']} #{idx}", mover['classname'], mover.get('keys', {}))
+    for idx, pc in enumerate(PATH_CORNERS if 'PATH_CORNERS' in globals() else ()):
+        record(f"path_corner #{idx}", 'path_corner', pc)
     for idx, trig in enumerate(TRIGGERS if 'TRIGGERS' in globals() else ()):
         record(f"{trig['classname']} #{idx}", trig['classname'], trig.get('keys', {}))
     for idx, amb in enumerate(AMBIENTS if 'AMBIENTS' in globals() else ()):
@@ -2152,13 +2154,11 @@ def write_map(path):
             x0, y0, x1, y1 = fixture['rect']
             pit_floor = fixture['pit_floor']
             rim_z = fixture['z']
-            pad = profile_brush(
-                [(x0, pit_floor), (x1, pit_floor), (x1, pit_floor + 4), (x0, pit_floor + 4)],
-                'x', y0, y1, fixture['warp'], local=False, mist=True,
-            )
-            if q2:
-                q2_mist_brushes.append(pad)
-            else:
+            if not q2:
+                pad = profile_brush(
+                    [(x0, pit_floor), (x1, pit_floor), (x1, pit_floor + 4), (x0, pit_floor + 4)],
+                    'x', y0, y1, fixture['warp'], local=False, mist=True,
+                )
                 parts.append(ent({'classname': 'func_illusionary'}, pad))
             if fixture.get('frame'):
                 tbounds = ((x0 - 16, y0 - 16, rim_z), (x1 + 16, y1 + 16, rim_z + 8))
@@ -2174,6 +2174,29 @@ def write_map(path):
                         'x', cy0, cy1, fixture['frame'], texture_bounds=tbounds, mist=True,
                     ))
             continue
+        if fixture.get('shape') == 'pad':
+            x0, y0, x1, y1 = fixture['rect']
+            pad_z = fixture.get('pad_z', fixture['z'])
+            if not q2:
+                pad = profile_brush(
+                    [(x0, pad_z), (x1, pad_z), (x1, pad_z + 4), (x0, pad_z + 4)],
+                    'x', y0, y1, fixture.get('warp', '*bk_tele'), local=False, mist=True,
+                )
+                parts.append(ent({'classname': 'func_illusionary'}, pad))
+            if fixture.get('frame') and not fixture.get('plinth', 0):
+                tbounds = ((x0 - 16, y0 - 16, pad_z), (x1 + 16, y1 + 16, pad_z + 8))
+                collar_rects = (
+                    (x0 - 16, y0 - 16, x0, y1 + 16),
+                    (x1, y0 - 16, x1 + 16, y1 + 16),
+                    (x0, y0 - 16, x1, y0),
+                    (x0, y1, x1, y1 + 16),
+                )
+                for cx0, cy0, cx1, cy1 in collar_rects:
+                    fixture_frames.append(profile_brush(
+                        [(cx0, pad_z), (cx1, pad_z), (cx1, pad_z + 8), (cx0, pad_z + 8)],
+                        'x', cy0, cy1, fixture['frame'], texture_bounds=tbounds, mist=True,
+                    ))
+            continue
         normal_axis = 0 if fixture['side'].endswith('x') else 1
         axis = 'y' if normal_axis == 0 else 'x'
         along = fixture['center'][1 - normal_axis]
@@ -2181,14 +2204,21 @@ def write_map(path):
         floor, height = fixture['z'], fixture['height']
         sign = -1 if fixture['side'].startswith('-') else 1
         surface = fixture['surface']
-        profile = [(-32, 0), (32, 0), (32, height - 16), (16, height), (-16, height), (-32, height - 16)]
-        curtain = profile_brush([(along + across, floor + vertical) for across, vertical in profile],
-                                 axis, min(surface, surface + sign * 4), max(surface, surface + sign * 4),
-                                 fixture['warp'], local=False, mist=True)
-        if q2:
-            q2_mist_brushes.append(curtain)
-        else:
+        if not q2:
+            profile = [(-32, 0), (32, 0), (32, height - 16), (16, height), (-16, height), (-32, height - 16)]
+            curtain = profile_brush([(along + across, floor + vertical) for across, vertical in profile],
+                                     axis, min(surface, surface + sign * 4), max(surface, surface + sign * 4),
+                                     fixture['warp'], local=False, mist=True)
             parts.append(ent({'classname': 'func_illusionary'}, curtain))
+        elif fixture.get('warp'):
+            # Q2 non-solid (MIST|DETAIL + SURF_WARP) portal backdrop flush on the back wall,
+            # starting at floor + 8 so it rises cleanly above the 64x64x8 dmspot pad without clipping.
+            back = wall + sign * 64 if fixture['recess'] else wall
+            bp0, bp1 = sorted((back, back - sign * 2))
+            profile = [(-32, 8), (32, 8), (32, height - 16), (16, height), (-16, height), (-32, height - 16)]
+            backdrop = profile_brush([(along + across, floor + vertical) for across, vertical in profile],
+                                     axis, bp0, bp1, fixture['warp'], local=False, mist=True)
+            q2_mist_brushes.append(backdrop)
         frame_profiles = [
             [(-48, 0), (-32, 0), (-32, height - 16), (-48, height - 16)],
             [(32, 0), (48, 0), (48, height - 16), (32, height - 16)],
@@ -2226,9 +2256,13 @@ def write_map(path):
         mkeys = dict(mover['keys'])
         cls = mover['classname']
         if q2 and cls == 'func_door':
-            # Guard against Q1 DOOR_DONT_LINK=4 leaking as Q2 DOOR_CRUSHER=4 if GAME='q2' was set late
-            if mkeys.get('spawnflags') == 4 and mkeys.get('targetname'):
-                mkeys.pop('spawnflags', None)
+            # Guard against Q1 auto DOOR_DONT_LINK=4 leaking as Q2 DOOR_CRUSHER=4 if GAME='q2' was set late
+            if mover.get('_q1_auto_dont_link') and (mkeys.get('spawnflags', 0) & 4):
+                rem_sf = mkeys['spawnflags'] & ~4
+                if rem_sf:
+                    mkeys['spawnflags'] = rem_sf
+                else:
+                    mkeys.pop('spawnflags', None)
             elif mkeys.get('spawnflags') == 0:
                 mkeys.pop('spawnflags', None)
         # Keep fit/world_u/center precedence in sync with _core.py:_mover_tex_options();
@@ -2313,9 +2347,24 @@ def write_map(path):
                                        center=center_px,
                                        world_u=world_u,
                                        world_v=world_v)))
-    for (r, z, dx, dy, dz, speed, angles) in pushes:
-        parts.append(ent({'classname': 'trigger_push', 'angles': angles, 'speed': speed},
-                         box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
+    for pc in (PATH_CORNERS if 'PATH_CORNERS' in globals() else ()):
+        ox, oy, oz = pc['origin']
+        pkv = {'classname': 'path_corner', 'targetname': pc['targetname'],
+               'origin': f'{ox:g} {oy:g} {oz:g}'}
+        if pc.get('target'):
+            pkv['target'] = pc['target']
+        if pc.get('wait'):
+            pkv['wait'] = pc['wait']
+        if pc.get('spawnflags'):
+            pkv['spawnflags'] = int(pc['spawnflags'])
+        parts.append(ent(pkv))
+    push_meta = PUSH_META if 'PUSH_META' in globals() else {}
+    for pidx, (r, z, dx, dy, dz, speed, angles) in enumerate(pushes):
+        pkv = {'classname': 'trigger_push', 'angles': angles, 'speed': speed}
+        pm = push_meta.get(pidx) or push_meta.get(str(pidx)) or {}
+        if pm.get('spawnflags'):
+            pkv['spawnflags'] = int(pm['spawnflags'])
+        parts.append(ent(pkv, box(r[0], r[1], z, r[2], r[3], z + 48, EDGE_TEX)))
     tele_meta = TELE_META if 'TELE_META' in globals() else {}
     tele_dests = TELE_DESTS if 'TELE_DESTS' in globals() else {}
     for n, (r, z, dx, dy, dz, ang) in enumerate(teleports):
@@ -2720,6 +2769,7 @@ def dump_data(path=None):
                'liquids': q2_liquids if q2 else liquids,
                'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
                'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
+               'path_corners': PATH_CORNERS if 'PATH_CORNERS' in globals() else [],
                'prism_groups': pgroups,
                'sloped_ceils': SLOPED_CEILS if 'SLOPED_CEILS' in globals() else [],
                'arch_trims': ARCH_TRIMS if 'ARCH_TRIMS' in globals() else [],
