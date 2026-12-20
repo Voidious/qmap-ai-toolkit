@@ -983,13 +983,68 @@ def print_report(report):
                   f"inversion median {hgc['walk_inversion_median_s']}s -> {hgc['rj_inversion_median_s']}s")
 
 
+def _diff_item_label(after_id, before_id):
+    if before_id is not None and before_id != after_id:
+        return f"{after_id}(was {before_id})"
+    return after_id
+
+
 def _diff_pair_label(delta):
-    src, dst = delta['from_id'], delta['to_id']
-    b_src = delta.get('before_from_id', src)
-    b_dst = delta.get('before_to_id', dst)
-    src_s = f"{src}(was {b_src})" if b_src != src else src
-    dst_s = f"{dst}(was {b_dst})" if b_dst != dst else dst
+    src_s = _diff_item_label(delta['from_id'], delta.get('before_from_id', delta['from_id']))
+    dst_s = _diff_item_label(delta['to_id'], delta.get('before_to_id', delta['to_id']))
     return f"{src_s} -> {dst_s}"
+
+
+def _format_unresolved_diff(diff):
+    ub = list(diff.get('unresolved_before') or ())
+    ua = list(diff.get('unresolved_after') or ())
+    if not ub and not ua:
+        return None
+    matched = diff.get('matched_items') or ()
+    has_item_matching = bool(matched or diff.get('added_items') or diff.get('removed_items'))
+    if has_item_matching:
+        after_to_before = {m['after_id']: m['before_id'] for m in matched}
+        before_to_after = {m['before_id']: m['after_id'] for m in matched}
+    else:
+        shared = set(ub) | set(ua)
+        after_to_before = {item_id: item_id for item_id in shared}
+        before_to_after = {item_id: item_id for item_id in shared}
+
+    ub_set = set(ub)
+    ua_set = set(ua)
+    unchanged = []
+    newly_unresolved = []
+    resolved = []
+    removed = []
+
+    for a_id in ua:
+        b_id = after_to_before.get(a_id)
+        label = _diff_item_label(a_id, b_id)
+        if b_id is not None and b_id in ub_set:
+            unchanged.append(label)
+        else:
+            newly_unresolved.append(label)
+
+    for b_id in ub:
+        a_id = before_to_after.get(b_id)
+        if a_id is not None:
+            if a_id not in ua_set:
+                resolved.append(_diff_item_label(a_id, b_id))
+        else:
+            removed.append(b_id)
+
+    if not newly_unresolved and not resolved and not removed:
+        return f"unchanged ({', '.join(unchanged)})"
+    parts = []
+    if newly_unresolved:
+        parts.append('newly unresolved ' + ', '.join(newly_unresolved))
+    if resolved:
+        parts.append('resolved ' + ', '.join(resolved))
+    if removed:
+        parts.append('removed ' + ', '.join(removed))
+    if unchanged:
+        parts.append('still unresolved ' + ', '.join(unchanged))
+    return '; '.join(parts)
 
 
 def format_diff_report(diff):
@@ -1015,7 +1070,7 @@ def format_diff_report(diff):
         parts = []
         if moved_items:
             parts.append('moved ' + ', '.join(
-                f"{m['after_id']}" + (f"(was {m['before_id']})" if m['before_id'] != m['after_id'] else '') + f" {m['distance']}u"
+                f"{_diff_item_label(m['after_id'], m['before_id'])} {m['distance']}u"
                 for m in moved_items[:6]
             ))
         if added_items:
@@ -1046,8 +1101,9 @@ def format_diff_report(diff):
             )
     if not status_changed and not moved:
         lines.append('  route shifts: unchanged across matched pairs')
-    if diff['unresolved_before'] or diff['unresolved_after']:
-        lines.append(f"  unresolved stances: {diff['unresolved_before']} -> {diff['unresolved_after']}")
+    unresolved_line = _format_unresolved_diff(diff)
+    if unresolved_line is not None:
+        lines.append(f"  unresolved stances: {unresolved_line}")
     return '\n'.join(lines)
 
 

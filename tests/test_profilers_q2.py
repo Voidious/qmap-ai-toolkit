@@ -229,12 +229,46 @@ class TestItemProfileQ2(unittest.TestCase):
             self.assertIn('route availability changes:', txt_lost)
             self.assertIn('[lost]', txt_lost)
             self.assertNotIn('unchanged across matched pairs', txt_lost)
+            self.assertIn('unresolved stances: newly unresolved RG1, BA1', txt_lost)
 
-            # Reversing b4 -> b1 reports gained routes (None -> value)
+            # Reversing b4 -> b1 reports gained routes (None -> value) and resolved stances
             diff_gained = itemprofile.compare(r4, r1)
             gained_pairs = [d for d in diff_gained['pair_deltas'] if d['status_change'] == 'gained']
             self.assertTrue(gained_pairs)
-            self.assertIn('[gained]', itemprofile.format_diff_report(diff_gained))
+            txt_gained = itemprofile.format_diff_report(diff_gained)
+            self.assertIn('[gained]', txt_gained)
+            self.assertIn('unresolved stances: resolved RG1, BA1', txt_gained)
+
+            # Unresolved pickup renumbered by inserting an RL ahead of it or reversing order
+            # must report as unchanged through the spatial match rather than raw IDs.
+            unres_brushes = brushes + [_solid(352, 352, 0, 512, 512, 160)]  # high unreachable ledge
+            u1_ents = [
+                {'classname': 'worldspawn', 'message': 'unres_b1'},
+                {'classname': 'info_player_start', 'origin': '64 64 24', 'angle': '0'},
+                {'classname': 'weapon_rocketlauncher', 'origin': '128 128 16'},
+                {'classname': 'weapon_rocketlauncher', 'origin': '448 448 176'},  # RL2 unresolved
+                {'classname': 'item_armor_body', 'origin': '384 128 16'},
+            ]
+            u2_ents = list(u1_ents[:2]) + [
+                {'classname': 'weapon_rocketlauncher', 'origin': '256 128 16'},  # new RL1 shifts RL2 -> RL3
+            ] + list(u1_ents[2:])
+            u2_ents[0] = {'classname': 'worldspawn', 'message': 'unres_b2_insert'}
+            u3_ents = list(u1_ents[:2]) + [
+                {'classname': 'weapon_rocketlauncher', 'origin': '448 448 176'},  # reversed: RL2 -> RL1
+                {'classname': 'weapon_rocketlauncher', 'origin': '128 128 16'},
+                {'classname': 'item_armor_body', 'origin': '384 128 16'},
+            ]
+            u3_ents[0] = {'classname': 'worldspawn', 'message': 'unres_b3_reverse'}
+            ru1 = itemprofile.analyze(itemprofile.prepare(_write_q2_bsp(td, 'unres_b1.bsp', unres_brushes, u1_ents)))
+            ru2 = itemprofile.analyze(itemprofile.prepare(_write_q2_bsp(td, 'unres_b2.bsp', unres_brushes, u2_ents)))
+            ru3 = itemprofile.analyze(itemprofile.prepare(_write_q2_bsp(td, 'unres_b3.bsp', unres_brushes, u3_ents)))
+            self.assertEqual(ru1['unresolved_stances'], ['RL2'])
+            self.assertEqual(ru2['unresolved_stances'], ['RL3'])
+            self.assertEqual(ru3['unresolved_stances'], ['RL1'])
+            txt_u_ins = itemprofile.format_diff_report(itemprofile.compare(ru1, ru2))
+            self.assertIn('unresolved stances: unchanged (RL3(was RL2))', txt_u_ins)
+            txt_u_rev = itemprofile.format_diff_report(itemprofile.compare(ru1, ru3))
+            self.assertIn('unresolved stances: unchanged (RL1(was RL2))', txt_u_rev)
 
             # b5 moves the unique RL1 by 128u (> 64u match radius): unique leftover fallback
             # must still match RL1 -> RL1 as a move and preserve its route deltas rather than
