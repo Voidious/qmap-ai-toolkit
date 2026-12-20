@@ -2469,7 +2469,9 @@ def train(rect, z0, z1, waypoints, speed=100, dmg=None, start_on=False, toggle=F
           sym=False, spawnflags=0, side_tex=None, fit=False, center=None, tex_px=64):
     """Moving `func_train` platform following a chain of `path_corner` waypoints (Q2 g_func.c).
 
-    Each waypoint is `(x, y, z)` (the train's absmin at that corner), `(x, y, z, wait)`, or a dict
+    Each waypoint is `(x, y, z)` (the train's runtime `absmin` at that corner — note Q2 spreads
+    inline brush-model mins/maxs by +/-1 in bsp_template.c:244-248, so the solid brush sits 1u
+    inward at `(x + 1, y + 1, z + 1)`), `(x, y, z, wait)`, or a dict
     `{'origin': (x, y, z), 'wait': 0, 'teleport': False, 'targetname': None}`.
     Spawnflags (Q2): start_on(1), toggle(2), block_stops(4). Default speed=100."""
     bounds = _mechanic_rect(rect)

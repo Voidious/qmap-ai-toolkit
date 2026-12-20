@@ -1722,6 +1722,19 @@ tele_pit((320, -32, 384, 32), 0, -256, 0, 0, 180, th='east', depth=32, sym=False
         train_findings = check.check_mechanics(d_train_low, game='q2')
         self.assertTrue(any('rider headroom' in f for f in train_findings), train_findings)
 
+        # 4. Q2 +/-1 brush-model spread adds +2 to sliding door travel: 128u door with lip=8
+        #    travels 122u (reaches z=250), so TOP=249 catches it leaving map bounds.
+        d_spread = _mini_q2_grid(
+            movers=[{
+                'classname': 'func_door',
+                'rect': (128, -64, 144, 64), 'z0': 0, 'z1': 128,
+                'keys': {'angle': -1, 'lip': 8, 'wait': 3},
+            }],
+        )
+        d_spread['TOP'] = 249
+        spread_findings = check.check_mechanics(d_spread, game='q2')
+        self.assertTrue(any('leaves map bounds' in f for f in spread_findings), spread_findings)
+
     def test_q2_template_mover_helpers_and_teleporter_pad_visuals(self):
         layout = """
 NAME = 'q2movers'

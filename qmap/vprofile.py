@@ -4546,7 +4546,9 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             lip_p = 0.0
         if lip_p == 0.0:
             lip_p = q2_plat_spec.default_lip if (q2_plat_spec and q2_plat_spec.default_lip is not None) else 8.0
-        travel = h_raw if h_raw > 0 else (size_z - lip_p)
+        # Q2 spreads inline brush-model mins/maxs by +/-1 at load time (bsp_template.c:244-248),
+        # so SP_func_plat without a `height` key travels (size_z + 2) - lip (g_func.c:512).
+        travel = h_raw if h_raw > 0 else ((size_z + (2.0 if B.is_q2 else 0.0)) - lip_p)
         if travel <= step:
             continue
         z_top = bz1

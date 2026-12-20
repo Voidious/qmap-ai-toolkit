@@ -441,6 +441,13 @@ class TestVprofileQ2(unittest.TestCase):
             p_fast = _write_q2_bsp(td, 'plat_q2_fast.bsp', world_brushes, ents_fast, submodels=[plat_submodel])
             G_fast = vprofile.build_floor_graph(str(p_fast))
             self.assertAlmostEqual(G_fast['plat_specs'][0]['ride_time_s'], 0.68, delta=0.03)
+
+            # Without explicit `height`, Q2 +/-1 brush-model spread yields travel = (size_z + 2) - lip
+            tall_plat = [_solid(96, 96, 64, 160, 160, 128)]  # size_z = 64 -> (64 + 2) - 8 = 58
+            ents_noh = ents[:-1] + [{'classname': 'func_plat', 'model': '*1'}]
+            p_noh = _write_q2_bsp(td, 'plat_q2_noh.bsp', world_brushes, ents_noh, submodels=[tall_plat])
+            G_noh = vprofile.build_floor_graph(str(p_noh))
+            self.assertEqual(G_noh['plat_specs'][0]['travel'], 58.0)
             self.assertTrue(
                 any(kind == 'plat' for edges in G['adj'].values() for _, _, kind in edges),
                 'Expected func_plat lift edges on BSP38',

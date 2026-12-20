@@ -2917,7 +2917,9 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
         if is_q2 and cls == 'func_plat':
             lip = float(mkeys.get('lip') or 8.0)
             h_raw = float(mkeys.get('height') or 0.0)
-            travel = h_raw if h_raw > 0 else (sz - lip)
+            # Q2 spreads inline brush-model mins/maxs by +/-1 (bsp_template.c:244-248), so
+            # ent->maxs[2] - ent->mins[2] is brush sz + 2 when height is omitted (g_func.c:512).
+            travel = h_raw if h_raw > 0 else ((sz + 2.0) - lip)
             if travel <= 0:
                 findings.append(f'{name}: Q2 func_plat travel <= 0 (height={h_raw:g}, size_z={sz:g}, lip={lip:g})')
                 travel = max(0.0, -float(dz))
@@ -2931,7 +2933,8 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
             except (TypeError, ValueError):
                 mdir = (1.0, 0.0, 0.0)
             lip = float(mkeys.get('lip') or 8.0)
-            travel = abs(mdir[0]) * sx + abs(mdir[1]) * sy + abs(mdir[2]) * sz - lip
+            # Q2 spreads inline model bounds by +/-1 -> ent->size = brush_size + 2 (g_func.c:1109).
+            travel = abs(mdir[0]) * (sx + 2.0) + abs(mdir[1]) * (sy + 2.0) + abs(mdir[2]) * (sz + 2.0) - lip
             if travel <= 0:
                 findings.append(f'{name}: Q2 func_door travel <= 0 (lip={lip:g} >= travel axis extent)')
             dx, dy, dz = mdir[0] * travel, mdir[1] * travel, mdir[2] * travel
@@ -2950,21 +2953,22 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
             swept, bottom, top = _q2_rotated_sweep_aabb(bounds, lower, upper, pivot, rot_axis, rot_deg)
             legs = [(swept, bottom, top)]
         elif is_q2 and cls == 'func_door_secret':
-            # Q2 SP_func_door_secret (g_func.c:1873-1885) always computes travel from brush size,
-            # ignoring Q1 t_width/t_length keys.
+            # Q2 SP_func_door_secret (g_func.c:1873-1885) always computes travel from ent->size
+            # (= brush size + 2 from bsp_template.c:244-248), ignoring Q1 t_width/t_length keys.
             try:
                 ang_rad = math.radians(float(mkeys.get('angle') or 0.0))
             except (TypeError, ValueError):
                 ang_rad = 0.0
             fx, fy = math.cos(ang_rad), math.sin(ang_rad)
             rx, ry = math.sin(ang_rad), -math.cos(ang_rad)
+            sx_e, sy_e, sz_e = sx + 2.0, sy + 2.0, sz + 2.0
             if sf_int & 4:  # SECRET_1ST_DOWN
-                d1x, d1y, d1z = 0.0, 0.0, -float(sz)
+                d1x, d1y, d1z = 0.0, 0.0, -float(sz_e)
             else:
                 side_s = -1.0 if (sf_int & 2) else 1.0  # SECRET_1ST_LEFT
-                w1 = abs(rx * sx) + abs(ry * sy)
+                w1 = abs(rx * sx_e) + abs(ry * sy_e)
                 d1x, d1y, d1z = side_s * w1 * rx, side_s * w1 * ry, 0.0
-            l2 = abs(fx * sx) + abs(fy * sy)
+            l2 = abs(fx * sx_e) + abs(fy * sy_e)
             d2x, d2y, d2z = l2 * fx, l2 * fy, 0.0
             dx, dy, dz = d1x + d2x, d1y + d2y, d1z + d2z
             mid = (bounds[0] + d1x, bounds[1] + d1y, bounds[2] + d1x, bounds[3] + d1y)
@@ -2983,7 +2987,8 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
             except (TypeError, ValueError):
                 mdir = (1.0, 0.0, 0.0)
             lip = float(mkeys.get('lip') or 4.0)
-            travel = abs(mdir[0]) * sx + abs(mdir[1]) * sy + abs(mdir[2]) * sz - lip
+            # Q2 spreads inline model bounds by +/-1 -> ent->size = brush_size + 2 (g_func.c:747).
+            travel = abs(mdir[0]) * (sx + 2.0) + abs(mdir[1]) * (sy + 2.0) + abs(mdir[2]) * (sz + 2.0) - lip
             if travel <= 0:
                 findings.append(f'{name}: Q2 func_button travel <= 0 (lip={lip:g} >= travel axis extent)')
             dx, dy, dz = mdir[0] * travel, mdir[1] * travel, mdir[2] * travel
