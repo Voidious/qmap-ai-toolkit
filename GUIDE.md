@@ -195,7 +195,9 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    `collide_cmp.py` as an audit (exit 0 on pure texture rounds; otherwise confirm every diff is
    declared and catch silent contents bugs — see section 5 and gotcha 31), list every collision
    change by location in the build notes, and re-run the full check suite whenever collision
-   changes.
+   changes. For Quake 2 builds, switch `TEXSET` in `_core.py` from `'bktex'` to a short per-map
+   name (keeping `<TEXSET>/<name>` within Quake 2's 31-character texinfo limit) before painting
+   custom textures so multiple `.pak` files in `baseq2/` never collide.
 6. **Texture touch-up rounds** driven by the human's in-client screenshots. They find what your
    renderer can't: palette tints, lightmap seams, misaligned edges. Fix the whole *class* of
    problem each time, not just the pictured spot.
