@@ -207,10 +207,16 @@ class GameSpec:
 
         Under QW, returns the established toolkit defaults (max_z=240, max_horiz=192,
         time_cost_s=0.25, health_cost=40, health_weight=4) so QW profiles stay unchanged.
-        Under Q2, derives self-damage and vertical climb directly from `weapons['rocket']`
-        (speed=650, splash_damage=120, splash_radius=120, self_damage_scale=0.5,
-        self_knockback_per_point=8.0 = 1600/200 mass; g_combat.c:607,743-748) and
-        movement physics (`jump_velocity`, `gravity`, `standing_box`, `eye_height`).
+        Under Q2, derives conservative self-damage and vertical climb directly from
+        `weapons['rocket']` (speed=650, splash_damage=120, splash_radius=120,
+        self_damage_scale=0.5, self_knockback_per_point=8.0 = 1600/200 mass;
+        g_combat.c:412-414,517-527) and movement physics (`jump_velocity`, `gravity`,
+        `standing_box`, `eye_height`). Note: `T_RadiusDamage` uses floor impact `ent->s.origin`
+        (the `-0.02*vel` pullback in `g_weapon.c:547` is visual-only for `TE_ROCKET_EXPLOSION`),
+        and `P_ProjectSource` launches straight-down rockets from `origin+6` (= `floor+30`) with
+        an 8u right-hand lateral offset (`p_weapon.c:699-701`). Using `eye_height` (= `floor+46`)
+        gives a deliberately conservative default (~244.5u / 48.7 HP, matching right-handed ~248u
+        while staying below ideal center-handed / same-tick ~262-276u); pass `--rj-max-z` to override.
         """
         rw = self.weapons.get('rocket')
         if self.name != 'q2' or rw is None:
