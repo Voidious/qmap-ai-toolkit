@@ -410,7 +410,7 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertTrue(ledge_nodes, 'Expected floor nodes on 80u ledge')
             self.assertFalse(any(G_dj['R'][n] for n in ledge_nodes), 'Double-jump edges must not be built in CDEFG-82')
 
-    def test_q2_targets_exits_0_and_rj_and_func_plat_refused(self):
+    def test_q2_targets_exits_0_and_func_plat_and_rj_work(self):
         # Room with an upper 128u ledge and a func_plat submodel *1 connecting 0 -> 128
         world_brushes = _room_shell(0, 0, 0, 256, 256, 256) + [
             _solid(160, 0, 0, 256, 256, 128),  # upper ledge at z=128
@@ -424,29 +424,47 @@ class TestVprofileQ2(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = _write_q2_bsp(td, 'plat_q2.bsp', world_brushes, ents, submodels=[plat_submodel])
 
-            # 1. func_plat lift edges refused on BSP38 (no 'plat' edges, clear refusal note)
+            # 1. Q2 func_plat lift edges work on BSP38 (Q2 defaults: speed=200, accel=500, decel=500, lip=8)
             G = vprofile.build_floor_graph(str(p))
-            self.assertEqual(G['plats'], 0)
-            self.assertEqual(G['plats_unsupported'], 1)
+            self.assertEqual(G['plats'], 1)
+            self.assertEqual(G['plats_unsupported'], 0)
             self.assertEqual(len(G['plat_specs']), 1)
-            self.assertTrue(G['plat_specs'][0]['unsupported'])
-            self.assertIn('5.0.0', G['plat_specs'][0]['reason'])
-            self.assertFalse(
+            ps = G['plat_specs'][0]
+            self.assertFalse(ps['blocked'])
+            self.assertEqual(ps['speed'], 200.0)
+            self.assertEqual(ps['accel'], 500.0)
+            self.assertEqual(ps['decel'], 500.0)
+            self.assertAlmostEqual(ps['ride_time_s'], 1.04, delta=0.05)
+            self.assertTrue(
                 any(kind == 'plat' for edges in G['adj'].values() for _, _, kind in edges),
-                'No func_plat lift edges may be built on BSP38 until 5.0.0',
+                'Expected func_plat lift edges on BSP38',
             )
+            upper_nodes = [n for n, (i, j, f) in enumerate(G['nodes']) if G['cxy'](i, j)[0] >= 176 and abs(f - 128.0) < 1.0]
+            self.assertTrue(upper_nodes)
+            self.assertTrue(all(G['R'][n] for n in upper_nodes), 'func_plat must make 128u upper ledge reachable')
 
-            # 2. --rj refused via Python API
-            with self.assertRaises(NotImplementedError) as ctx_g:
-                vprofile.build_rj_graph(G)
-            self.assertIn('--rj', str(ctx_g.exception))
-            self.assertIn('5.0.0', str(ctx_g.exception))
+            # Blocked shaft rejects Q2 func_plat lift
+            blocked_world = world_brushes + [_solid(96, 96, 144, 160, 160, 176)]
+            p_blk = _write_q2_bsp(td, 'plat_q2_blocked.bsp', blocked_world, ents, submodels=[plat_submodel])
+            G_blk = vprofile.build_floor_graph(str(p_blk))
+            self.assertEqual(G_blk['plats'], 0)
+            self.assertTrue(G_blk['plat_specs'][0]['blocked'])
 
-            with self.assertRaises(NotImplementedError) as ctx_p:
-                vprofile.profile(str(p), rj=True, map_json=False)
-            self.assertIn('--rj', str(ctx_p.exception))
+            # Targeted Q2 func_plat starts raised/disabled -> excluded from unconditional graph
+            ents_tgt = ents[:-1] + [{'classname': 'func_plat', 'model': '*1', 'height': '128', 'targetname': 'lift1'}]
+            p_tgt = _write_q2_bsp(td, 'plat_q2_tgt.bsp', world_brushes, ents_tgt, submodels=[plat_submodel])
+            G_tgt = vprofile.build_floor_graph(str(p_tgt))
+            self.assertEqual(G_tgt['plats'], 0)
+            self.assertTrue(G_tgt['plat_specs'][0]['triggered'])
 
-            # 3. CLI: --check --targets exits 0, prints func_plat refusal note + pending Q2 targets note
+            # 2. --rj works via Python API on BSP38
+            rjb = vprofile.build_rj_graph(G)
+            self.assertGreater(len(rjb['rj_edges']), 0)
+            res_rj = vprofile.profile(str(p), rj=True, map_json=False)
+            self.assertIn('rj_routing', res_rj)
+            self.assertIn('high_ground_counterability', res_rj)
+
+            # 3. CLI: --check --targets exits 0 with pending Q2 targets note and no plat refusal
             proc_ct = subprocess.run(
                 [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--check', '--targets'],
                 capture_output=True,
@@ -454,43 +472,259 @@ class TestVprofileQ2(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(proc_ct.returncode, 0, msg=f'stdout={proc_ct.stdout!r}\nstderr={proc_ct.stderr!r}')
-            self.assertIn('func_plat', proc_ct.stdout)
-            self.assertIn('until 5.0.0', proc_ct.stdout)
             self.assertIn('planned for 5.0.0', proc_ct.stdout)
+            self.assertNotIn('refused on BSP38', proc_ct.stdout)
 
-            # 4. CLI: --targets alone exits 0 and explains Q2 benchmark is planned for 5.0.0
-            proc_t = subprocess.run(
-                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--targets'],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            self.assertEqual(proc_t.returncode, 0, msg=f'stdout={proc_t.stdout!r}\nstderr={proc_t.stderr!r}')
-            self.assertIn('planned for 5.0.0', proc_t.stdout)
-            self.assertIn('func_plat', proc_t.stderr)
-
-            # 5. CLI: --rj exits non-zero with clear message on stderr
+            # 4. CLI: --rj exits 0 and emits valid JSON with rj_routing
             proc_rj = subprocess.run(
                 [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--rj'],
                 capture_output=True,
                 text=True,
                 timeout=60,
             )
-            self.assertNotEqual(proc_rj.returncode, 0)
-            self.assertIn('--rj', proc_rj.stderr)
-            self.assertIn('5.0.0', proc_rj.stderr)
+            self.assertEqual(proc_rj.returncode, 0, msg=f'stdout={proc_rj.stdout!r}\nstderr={proc_rj.stderr!r}')
+            parsed_rj = json.loads(proc_rj.stdout)
+            self.assertEqual(parsed_rj['game'], 'q2')
+            self.assertEqual(parsed_rj['plats'], 1)
+            self.assertIn('rj_routing', parsed_rj)
+            self.assertEqual(parsed_rj['rj_routing']['rj_config']['rocket_speed'], games.Q2.weapons['rocket'].speed)
 
-            # 6. CLI: plain JSON output stays valid JSON on stdout (notes go to stderr)
-            proc_js = subprocess.run(
-                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p)],
-                capture_output=True,
-                text=True,
-                timeout=60,
+    def test_q2_func_train_path_corner_timed_edges(self):
+        # Two-level hall: lower floor z=0 (x=0..160), upper deck z=128 (x=192..320).
+        # A 64x64x16 func_train shuttles between path_corner p1 (96,96,-16) -> p2 (128,96,112) -> p1.
+        world_brushes = _room_shell(0, 0, -16, 320, 256, 256) + [
+            _solid(0, 0, -16, 96, 256, 0),       # lower floor z=0 west of shaft
+            _solid(192, 0, -16, 320, 256, 128),  # upper deck z=128 east of shaft
+        ]
+        train_submodel = [_solid(0, 0, 0, 64, 64, 16)]
+
+        def _make_ents(*, speed=100, wait1=0, wait2=0, sf_train=0, targetname=None, sf_p2=0):
+            t_ent = {'classname': 'func_train', 'model': '*1', 'target': 'p1', 'speed': str(speed)}
+            if sf_train:
+                t_ent['spawnflags'] = str(sf_train)
+            if targetname:
+                t_ent['targetname'] = targetname
+            p1 = {'classname': 'path_corner', 'targetname': 'p1', 'target': 'p2', 'origin': '96 96 -16'}
+            p2 = {'classname': 'path_corner', 'targetname': 'p2', 'target': 'p1', 'origin': '128 96 112'}
+            if wait1:
+                p1['wait'] = str(wait1)
+            if wait2:
+                p2['wait'] = str(wait2)
+            if sf_p2:
+                p2['spawnflags'] = str(sf_p2)
+            return [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '48 128 24'},
+                t_ent, p1, p2,
+            ]
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Active cyclic train connects lower floor to upper deck via timed 'train' edges
+            p_fast = _write_q2_bsp(td, 'train_fast.bsp', world_brushes, _make_ents(speed=200), submodels=[train_submodel])
+            G_fast = vprofile.build_floor_graph(str(p_fast))
+            self.assertEqual(G_fast['trains'], 1)
+            self.assertEqual(len(G_fast['train_specs']), 1)
+            self.assertFalse(G_fast['train_specs'][0]['blocked'])
+            upper_nodes = {n for n, (i, j, f) in enumerate(G_fast['nodes']) if G_fast['cxy'](i, j)[0] >= 208 and abs(f - 128.0) < 1.0}
+            self.assertTrue(upper_nodes)
+            self.assertTrue(all(G_fast['R'][n] for n in upper_nodes), 'Active func_train must reach upper deck')
+            fast_costs = [
+                cost for u, edges in G_fast['adj'].items()
+                for v, cost, kind in edges if kind == 'train' and v in upper_nodes
+            ]
+            self.assertTrue(fast_costs)
+
+            # 2. Slower speed and non-zero path_corner wait strictly increase train edge cost
+            p_slow = _write_q2_bsp(td, 'train_slow.bsp', world_brushes, _make_ents(speed=100, wait1=4), submodels=[train_submodel])
+            G_slow = vprofile.build_floor_graph(str(p_slow))
+            slow_upper = {n for n, (i, j, f) in enumerate(G_slow['nodes']) if G_slow['cxy'](i, j)[0] >= 208 and abs(f - 128.0) < 1.0}
+            slow_costs = [
+                cost for u, edges in G_slow['adj'].items()
+                for v, cost, kind in edges if kind == 'train' and v in slow_upper
+            ]
+            self.assertTrue(slow_costs)
+            self.assertGreater(min(slow_costs), min(fast_costs) + 100.0)
+
+            # 3. Teleport path_corner (spawnflags=1) emits no upward ride edge across the warp p1 -> p2
+            p_tele = _write_q2_bsp(td, 'train_tele.bsp', world_brushes, _make_ents(sf_p2=1), submodels=[train_submodel])
+            G_tele = vprofile.build_floor_graph(str(p_tele))
+            tele_upper = {n for n, (i, j, f) in enumerate(G_tele['nodes']) if G_tele['cxy'](i, j)[0] >= 208 and abs(f - 128.0) < 1.0}
+            self.assertTrue(tele_upper)
+            self.assertFalse(any(G_tele['R'][n] for n in tele_upper), 'Teleport path_corner must not carry player upward across warp')
+            self.assertTrue(G_tele['train_specs'][0]['legs'][0]['teleport'])
+
+            # 4. Targeted train without START_ON stays inactive; with START_ON (1) runs
+            p_off = _write_q2_bsp(td, 'train_off.bsp', world_brushes, _make_ents(targetname='tr1', sf_train=0), submodels=[train_submodel])
+            G_off = vprofile.build_floor_graph(str(p_off))
+            self.assertEqual(G_off['trains'], 0)
+            self.assertTrue(G_off['train_specs'][0]['triggered'])
+
+            p_on = _write_q2_bsp(td, 'train_on.bsp', world_brushes, _make_ents(targetname='tr1', sf_train=1), submodels=[train_submodel])
+            G_on = vprofile.build_floor_graph(str(p_on))
+            self.assertEqual(G_on['trains'], 1)
+            self.assertFalse(G_on['train_specs'][0]['triggered'])
+
+            # 5. Blocked overhead clearance suppresses train ride edges
+            blk_world = world_brushes + [_solid(96, 96, 64, 192, 160, 96)]
+            p_blk = _write_q2_bsp(td, 'train_blk.bsp', blk_world, _make_ents(), submodels=[train_submodel])
+            G_blk = vprofile.build_floor_graph(str(p_blk))
+            self.assertEqual(G_blk['trains'], 0)
+            self.assertTrue(G_blk['train_specs'][0]['blocked'])
+
+    def test_q2_trigger_push_edges_connect_floors_and_rescue_traps(self):
+        # 128u pit rescued by a Q2 trigger_push launching up onto the z=128 deck
+        world_brushes = _room_shell(0, 0, 0, 512, 256, 512) + [
+            _solid(256, 0, 0, 512, 256, 128),  # east upper deck at z=128
+        ]
+        pad_submodel = [_solid(128, 96, 0, 192, 160, 48)]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '384 128 152'},
+            {'classname': 'trigger_push', 'model': '*1', 'angles': '-70 0 0', 'speed': '68'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_q2_bsp(td, 'q2_push.bsp', world_brushes, ents, submodels=[pad_submodel])
+            G = vprofile.build_floor_graph(str(p))
+            self.assertEqual(G['pads'], 1)
+            self.assertEqual(G['pad_specs'][0]['status'], 'landed')
+            self.assertTrue(
+                any(kind == 'pad' for edges in G['adj'].values() for _, _, kind in edges),
+                'Expected trigger_push pad edges in Q2 floor graph',
             )
-            self.assertEqual(proc_js.returncode, 0, msg=f'stderr={proc_js.stderr!r}')
-            parsed = json.loads(proc_js.stdout)
-            self.assertEqual(parsed['game'], 'q2')
-            self.assertEqual(parsed['plats'], 0)
+            res = vprofile.profile(str(p), map_json=False)
+            self.assertEqual(res['_check']['trapped'], [], 'trigger_push must rescue lower floor from trap')
+
+    def test_q2_rj_uses_games_physics_and_trace_ceiling_checks(self):
+        # Hall with a 192u high perch (unreachable on foot, reachable via Q2 --rj when open ceiling)
+        open_brushes = _room_shell(0, 0, 0, 384, 256, 384) + [
+            _solid(224, 0, 0, 384, 256, 192),  # 192u high ledge
+        ]
+        # Low ceiling at z=208 over the launch floor blocks RJ climb (headroom < 192+56)
+        low_ceil_brushes = open_brushes + [
+            _solid(0, 0, 192, 224, 256, 384),  # solid soffit at z=192 over takeoff area
+        ]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '96 128 24'},
+            {'classname': 'weapon_railgun', 'origin': '304 128 208'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p_open = _write_q2_bsp(td, 'rj_q2_open.bsp', open_brushes, ents)
+            G_open = vprofile.build_floor_graph(str(p_open))
+            perch_nodes = [n for n, (i, j, f) in enumerate(G_open['nodes']) if G_open['cxy'](i, j)[0] >= 240 and abs(f - 192.0) < 1.0]
+            self.assertTrue(perch_nodes)
+            self.assertFalse(any(G_open['R'][n] for n in perch_nodes), '192u ledge must not be walk-reachable')
+
+            rjb = vprofile.build_rj_graph(G_open)
+            self.assertTrue(any(rjb['R_rj'][n] for n in perch_nodes), '192u ledge must be reachable via Q2 --rj')
+            cfg = rjb['rj_config']
+            self.assertEqual(cfg['rocket_speed'], games.Q2.weapons['rocket'].speed)
+            self.assertEqual(cfg['splash_damage'], games.Q2.weapons['rocket'].splash_damage)
+            self.assertEqual(cfg['splash_radius'], games.Q2.weapons['rocket'].splash_radius)
+            self.assertAlmostEqual(cfg['self_damage'], games.Q2.rj_defaults()['self_damage'], delta=0.1)
+
+            res_open = vprofile.profile(str(p_open), rj=True, map_json=False)
+            self.assertGreater(res_open['rj_routing']['rj_edges'], 0)
+            self.assertGreaterEqual(res_open['high_ground_counterability']['rj_only'], 1)
+
+            # Mutating games.Q2.weapons['rocket'] alters RJ climb & self-damage (proving games.py source of truth)
+            orig_q2 = vprofile.games.Q2
+            try:
+                weak_rocket = dataclasses.replace(orig_q2.weapons['rocket'], splash_damage=40.0, splash_radius=60.0)
+                weak_weapons = dict(orig_q2.weapons, rocket=weak_rocket)
+                vprofile.games.Q2 = dataclasses.replace(orig_q2, weapons=weak_weapons)
+                G_weak = vprofile.build_floor_graph(str(p_open))
+                rjb_weak = vprofile.build_rj_graph(G_weak)
+                self.assertLess(rjb_weak['rj_config']['self_damage'], cfg['self_damage'])
+                self.assertLess(rjb_weak['rj_config']['max_z'], 192.0)
+                perch_w = [n for n, (i, j, f) in enumerate(G_weak['nodes']) if G_weak['cxy'](i, j)[0] >= 240 and abs(f - 192.0) < 1.0]
+                self.assertFalse(any(rjb_weak['R_rj'][n] for n in perch_w))
+            finally:
+                vprofile.games.Q2 = orig_q2
+
+            # Low ceiling blocks RJ edges through qmap/trace.py
+            p_low = _write_q2_bsp(td, 'rj_q2_low.bsp', low_ceil_brushes, ents)
+            G_low = vprofile.build_floor_graph(str(p_low))
+            rjb_low = vprofile.build_rj_graph(G_low)
+            perch_low = [n for n, (i, j, f) in enumerate(G_low['nodes']) if G_low['cxy'](i, j)[0] >= 240 and abs(f - 192.0) < 1.0]
+            self.assertFalse(any(rjb_low['R_rj'][n] for n in perch_low), 'Low ceiling must block Q2 --rj edge')
+
+    def test_q2_double_jump_edges_optional_and_off_in_check(self):
+        # 1. 16u step next to an 80u ledge (64u above step > 56u single jump):
+        #    unreachable by default, reachable with double_jump=True, and NEVER hides a trap in --check!
+        step_brushes = _room_shell(0, 0, 0, 256, 192, 224) + [
+            _solid(96, 0, 0, 128, 192, 16),   # 16u step
+            _solid(128, 0, 0, 256, 192, 80),  # 80u ledge
+        ]
+        # Spawn on the 80u ledge so dropping into z=0 is a one-way pit unless double-jump is allowed
+        trap_ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '192 96 104'},
+        ]
+        # 2. Flat floor (no step/crate) next to an 80u ledge: double-jump must NOT trigger on flat floor
+        flat_brushes = _room_shell(0, 0, 0, 256, 192, 224) + [
+            _solid(128, 0, 0, 256, 192, 80),
+        ]
+        low_ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '48 96 24'},
+        ]
+        # 3. 32u crate next to a 128u ledge (96u above crate; Q2 crate double jump apex ~108.8u)
+        crate_brushes = _room_shell(0, 0, 0, 256, 192, 256) + [
+            _solid(96, 0, 0, 128, 192, 32),    # 32u crate
+            _solid(128, 0, 0, 256, 192, 128),  # 128u ledge
+        ]
+        # 4. Low ceiling over 16u step blocks double jump through trace.py
+        ceil_brushes = step_brushes + [
+            _solid(0, 0, 112, 128, 192, 224),  # 96u headroom over step (< 64+56=120 needed for 80u ledge)
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            # Step + 80u ledge (from lower floor)
+            p_step = _write_q2_bsp(td, 'dj_step.bsp', step_brushes, low_ents)
+            G_off = vprofile.build_floor_graph(str(p_step))
+            self.assertEqual(G_off['double_jumps'], 0)
+            ledge_off = [n for n, (i, j, f) in enumerate(G_off['nodes']) if G_off['cxy'](i, j)[0] >= 160 and abs(f - 80.0) < 1.0]
+            self.assertFalse(any(G_off['R'][n] for n in ledge_off))
+
+            G_on = vprofile.build_floor_graph(str(p_step), double_jump=True)
+            self.assertGreater(G_on['double_jumps'], 0)
+            ledge_on = [n for n, (i, j, f) in enumerate(G_on['nodes']) if G_on['cxy'](i, j)[0] >= 160 and abs(f - 80.0) < 1.0]
+            self.assertTrue(all(G_on['R'][n] for n in ledge_on), 'Opt-in Q2 double jump from 16u step must reach 80u ledge')
+
+            # Crate (32u) -> 128u ledge
+            p_crate = _write_q2_bsp(td, 'dj_crate.bsp', crate_brushes, low_ents)
+            G_cr = vprofile.build_floor_graph(str(p_crate), double_jump=True)
+            ledge_cr = [n for n, (i, j, f) in enumerate(G_cr['nodes']) if G_cr['cxy'](i, j)[0] >= 160 and abs(f - 128.0) < 1.0]
+            self.assertTrue(all(G_cr['R'][n] for n in ledge_cr), 'Opt-in Q2 double jump from 32u crate must reach 128u ledge')
+
+            # Flat floor without step/crate produces NO double-jump climb
+            p_flat = _write_q2_bsp(td, 'dj_flat.bsp', flat_brushes, low_ents)
+            G_fl = vprofile.build_floor_graph(str(p_flat), double_jump=True)
+            self.assertEqual(G_fl['double_jumps'], 0)
+            ledge_fl = [n for n, (i, j, f) in enumerate(G_fl['nodes']) if G_fl['cxy'](i, j)[0] >= 160 and abs(f - 80.0) < 1.0]
+            self.assertFalse(any(G_fl['R'][n] for n in ledge_fl))
+
+            # Low ceiling blocks double-jump arc
+            p_ceil = _write_q2_bsp(td, 'dj_ceil.bsp', ceil_brushes, low_ents)
+            G_cl = vprofile.build_floor_graph(str(p_ceil), double_jump=True)
+            ledge_cl = [n for n, (i, j, f) in enumerate(G_cl['nodes']) if G_cl['cxy'](i, j)[0] >= 160 and abs(f - 80.0) < 1.0]
+            self.assertFalse(any(G_cl['R'][n] for n in ledge_cl), 'Low ceiling must block Q2 double jump')
+
+            # Critical invariant: double-jump edges NEVER hide a one-way trap in --check
+            p_trap = _write_q2_bsp(td, 'dj_trap.bsp', step_brushes, trap_ents)
+            res_trap_dj = vprofile.profile(str(p_trap), double_jump=True, map_json=False)
+            self.assertGreater(res_trap_dj['double_jumps'], 0)
+            self.assertTrue(
+                res_trap_dj['_check']['trapped'],
+                'One-way pit escapable only by double-jump MUST still be flagged as a trap in --check',
+            )
+            proc_dj = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p_trap), '--check', '--double-jump'],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(proc_dj.returncode, 0, msg=proc_dj.stderr)
+            self.assertIn('TRAP:', proc_dj.stdout)
 
     def test_q2_race_mode_refused_with_clear_message(self):
         world_brushes = _room_shell(0, 0, 0, 256, 256, 192)

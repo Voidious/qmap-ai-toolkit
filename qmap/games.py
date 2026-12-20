@@ -11,6 +11,7 @@ or game-code source file and line checked in QUAKE2_SPIKE.md section 4:
   id-Software/Quake-2 372afde (ctf/g_items.c, ctf/g_spawn.c, ctf/g_ctf.c, ctf/g_ctf.h).
 """
 from dataclasses import dataclass, field
+import math
 from typing import Dict, FrozenSet, Optional, Tuple
 
 
@@ -49,6 +50,24 @@ class WeaponSpec:
     ammo_type: Optional[str] = None
     timer: Optional[float] = None       # fuse time in seconds (grenades)
     range_max: Optional[float] = None   # hitscan range cap (e.g. QW LG)
+    self_damage_scale: float = 0.5      # self-splash multiplier (QW combat.qc:271, Q2 g_combat.c:747)
+    self_knockback_per_point: float = 0.0  # velocity delta per splash point on self (Q2 g_combat.c:607: 1600/200 = 8.0)
+    source: str = ''
+
+
+@dataclass(frozen=True)
+class MoverSpec:
+    """Per-mover runtime defaults and spawnflag bit meanings (e.g. id Q2 g_func.c)."""
+
+    classname: str
+    default_speed: float
+    default_accel: Optional[float] = None     # None = equals effective speed
+    default_decel: Optional[float] = None     # None = equals effective speed
+    default_lip: Optional[float] = None
+    default_wait: Optional[float] = None
+    default_distance: Optional[float] = None  # degrees for func_door_rotating
+    dm_speed_mult: float = 1.0                # Q2 func_door doubles speed in deathmatch (g_func.c:1776)
+    spawnflag_bits: Dict[int, str] = field(default_factory=dict)
     source: str = ''
 
 
@@ -170,6 +189,10 @@ class GameSpec:
 
     # Derived lookup views
     item_kinds: Dict[str, str] = field(init=False)
+    # Mover specs (id g_func.c / QuakeC) and optional double-jump / entity-filter metadata
+    movers: Dict[str, MoverSpec] = field(default_factory=dict)
+    entity_filter_spawnflags: int = 0
+    double_jump_carry_vel: float = 0.0  # Q2 PM_CatagorizePosition velocity[2] <= 180 ground threshold (pmove.c:705)
 
     def __post_init__(self):
         # Match itemprofile.KINDS: non-spawnflag-dispatched item classnames -> label
@@ -178,6 +201,63 @@ class GameSpec:
         else:
             kinds = {cls: spec.label for cls, spec in self.items.items()}
         object.__setattr__(self, 'item_kinds', kinds)
+
+    def rj_defaults(self) -> Dict[str, float]:
+        """Compute game-calibrated rocket-jump defaults from this GameSpec's rocket & movement stats.
+
+        Under QW, returns the established toolkit defaults (max_z=240, max_horiz=192,
+        time_cost_s=0.25, health_cost=40, health_weight=4) so QW profiles stay unchanged.
+        Under Q2, derives self-damage and vertical climb directly from `weapons['rocket']`
+        (speed=650, splash_damage=120, splash_radius=120, self_damage_scale=0.5,
+        self_knockback_per_point=8.0 = 1600/200 mass; g_combat.c:607,743-748) and
+        movement physics (`jump_velocity`, `gravity`, `standing_box`, `eye_height`).
+        """
+        rw = self.weapons.get('rocket')
+        if self.name != 'q2' or rw is None:
+            return dict(
+                max_z=240.0,
+                max_horiz=192.0,
+                time_cost_s=0.25,
+                health_cost=40.0,
+                health_weight=4.0,
+                rocket_speed=float(rw.speed) if (rw and rw.speed) else 1000.0,
+                splash_damage=float(rw.splash_damage) if rw else 120.0,
+                splash_radius=float(rw.splash_radius) if rw else 160.0,
+                self_damage=40.0,
+            )
+        r_speed = float(rw.speed or 650.0)
+        splash_dmg = float(rw.splash_damage)
+        splash_rad = float(rw.splash_radius)
+        self_scale = float(rw.self_damage_scale)
+        kb_per_pt = float(rw.self_knockback_per_point or 8.0)
+        # Rocket fired downward from standing muzzle/eye height (~eye_height) explodes on floor
+        # after t_det = eye_height / rocket_speed while the player jumps upward with jump_velocity.
+        t_det = self.eye_height / max(1.0, r_speed)
+        z_rise = max(0.0, self.jump_velocity * t_det - 0.5 * self.gravity * t_det * t_det)
+        bbox_center_z = 0.5 * (self.standing_box.mins[2] + self.standing_box.maxs[2]) - self.standing_box.mins[2]
+        d_exp = bbox_center_z + z_rise
+        if splash_rad > 0.0 and d_exp < splash_rad:
+            self_dmg = max(0.0, (splash_dmg - 0.5 * d_exp) * self_scale)
+        else:
+            self_dmg = 0.0
+        vz_at_det = self.jump_velocity - self.gravity * t_det
+        vz_total = max(self.jump_velocity, vz_at_det + kb_per_pt * self_dmg)
+        apex = z_rise + (vz_total * vz_total) / (2.0 * max(1.0, self.gravity))
+        # Conservatively keep max_z >= single jump + 1 only when splash actually boosts above a jump
+        max_z = round(max(float(self.jump_height), apex), 1)
+        t_air = (vz_total + math.sqrt(max(0.0, vz_total * vz_total + 2.0 * self.gravity * z_rise))) / max(1.0, self.gravity)
+        max_horiz = round(min(192.0, self.max_speed * t_air * 0.65), 1)
+        return dict(
+            max_z=max_z,
+            max_horiz=max(64.0, max_horiz),
+            time_cost_s=0.25,
+            health_cost=round(self_dmg, 1),
+            health_weight=4.0,
+            rocket_speed=r_speed,
+            splash_damage=splash_dmg,
+            splash_radius=splash_rad,
+            self_damage=round(self_dmg, 1),
+        )
 
     @property
     def standing_height(self) -> float:
@@ -611,7 +691,9 @@ _Q2_WEAPONS: Dict[str, WeaponSpec] = {
         speed=650.0,          # q2pro src/game/p_weapon.c:701 (fire_rocket speed 650)
         ammo_per_shot=1,      # q2pro src/game/g_items.c:1358
         ammo_type='rockets',
-        source='q2pro 601a8df src/game/p_weapon.c:686-688,701, g_items.c:1347,1358',
+        self_damage_scale=0.5,        # id/yquake2 g_combat.c:747 (attacker self splash * 0.5)
+        self_knockback_per_point=8.0, # id/yquake2 g_combat.c:607 (scale 1600 / player mass 200)
+        source='q2pro 601a8df src/game/p_weapon.c:686-688,701, g_items.c:1347,1358, g_combat.c:607,747',
     ),
     'hyperblaster': WeaponSpec(
         name='hyperblaster',
@@ -913,6 +995,105 @@ _Q2_ENTITIES: Dict[str, EntitySpec] = {
     ),
 }
 
+_Q2_MOVERS: Dict[str, MoverSpec] = {
+    'func_plat': MoverSpec(
+        classname='func_plat',
+        default_speed=200.0,    # g_func.c:793 (20 u/frame * 10 Hz)
+        default_accel=500.0,    # g_func.c:802 (5 u/frame^2 * 10 Hz)
+        default_decel=500.0,    # g_func.c:811 (5 u/frame^2 * 10 Hz)
+        default_lip=8.0,        # g_func.c:825
+        default_wait=3.0,       # g_func.c:504 (plat_hit_top dwell = 3s)
+        spawnflag_bits={
+            1: 'PLAT_LOW_TRIGGER',
+        },
+        source='id-Software/Quake-2 372afde game/g_func.c:SP_func_plat',
+    ),
+    'func_door': MoverSpec(
+        classname='func_door',
+        default_speed=100.0,    # g_func.c:1773 (doubled in deathmatch :1776)
+        default_accel=None,     # defaults to effective speed (g_func.c:1783)
+        default_decel=None,     # defaults to effective speed (g_func.c:1788)
+        default_lip=8.0,        # g_func.c:1798
+        default_wait=3.0,       # g_func.c:1793
+        dm_speed_mult=2.0,      # g_func.c:1776-1779
+        spawnflag_bits={
+            1: 'DOOR_START_OPEN',
+            4: 'DOOR_CRUSHER',
+            8: 'DOOR_NOMONSTER',
+            16: 'DOOR_ANIMATED',
+            32: 'DOOR_TOGGLE',
+            64: 'DOOR_ANIMATED_FAST',
+        },
+        source='id-Software/Quake-2 372afde game/g_func.c:SP_func_door',
+    ),
+    'func_door_rotating': MoverSpec(
+        classname='func_door_rotating',
+        default_speed=100.0,    # g_func.c:1961
+        default_accel=None,     # defaults to speed (g_func.c:1966)
+        default_decel=None,     # defaults to speed (g_func.c:1971)
+        default_wait=3.0,       # g_func.c:1976
+        default_distance=90.0,  # g_func.c:1945 (degrees)
+        spawnflag_bits={
+            1: 'DOOR_START_OPEN',
+            2: 'DOOR_REVERSE',
+            4: 'DOOR_CRUSHER',
+            8: 'DOOR_NOMONSTER',
+            16: 'DOOR_ANIMATED',
+            32: 'DOOR_TOGGLE',
+            64: 'DOOR_X_AXIS',
+            128: 'DOOR_Y_AXIS',
+        },
+        source='id-Software/Quake-2 372afde game/g_func.c:SP_func_door_rotating',
+    ),
+    'func_door_secret': MoverSpec(
+        classname='func_door_secret',
+        default_speed=50.0,     # g_func.c:2971 (hard-coded 50)
+        default_accel=50.0,
+        default_decel=50.0,
+        default_wait=5.0,       # g_func.c:2967
+        spawnflag_bits={
+            1: 'SECRET_ALWAYS_SHOOT',
+            2: 'SECRET_1ST_LEFT',
+            4: 'SECRET_1ST_DOWN',
+        },
+        source='id-Software/Quake-2 372afde game/g_func.c:SP_func_door_secret',
+    ),
+    'func_button': MoverSpec(
+        classname='func_button',
+        default_speed=40.0,     # g_func.c:1193
+        default_accel=None,     # defaults to speed (g_func.c:1198)
+        default_decel=None,     # defaults to speed (g_func.c:1203)
+        default_lip=4.0,        # g_func.c:1213
+        default_wait=3.0,       # g_func.c:1208
+        spawnflag_bits={},
+        source='id-Software/Quake-2 372afde game/g_func.c:SP_func_button',
+    ),
+    'func_train': MoverSpec(
+        classname='func_train',
+        default_speed=100.0,    # g_func.c:2474
+        default_accel=None,     # equals speed (g_func.c:2478)
+        default_decel=None,     # equals speed (g_func.c:2478)
+        spawnflag_bits={
+            1: 'TRAIN_START_ON',
+            2: 'TRAIN_TOGGLE',
+            4: 'TRAIN_BLOCK_STOPS',
+        },
+        source='id-Software/Quake-2 372afde game/g_func.c:SP_func_train',
+    ),
+    'path_corner': MoverSpec(
+        classname='path_corner',
+        default_speed=0.0,
+        default_wait=0.0,
+        spawnflag_bits={
+            1: 'PATH_CORNER_TELEPORT',
+        },
+        source='id-Software/Quake-2 372afde game/g_func.c:train_next, game/g_misc.c:SP_path_corner',
+    ),
+}
+
+# Standard Q2 entity skill/mode filter spawnflags (g_local.h: SPAWNFLAG_NOT_EASY..COOP)
+Q2_ENTITY_FILTER_SPAWNFLAGS = 0x100 | 0x200 | 0x400 | 0x800 | 0x1000
+
 Q2 = GameSpec(
     name='q2',
     aliases=('q2', 'quake2'),
@@ -1008,6 +1189,9 @@ Q2 = GameSpec(
         'rockets': frozenset({'RL'}),
         'slugs': frozenset({'RG'}),
     },
+    movers=_Q2_MOVERS,
+    entity_filter_spawnflags=Q2_ENTITY_FILTER_SPAWNFLAGS,
+    double_jump_carry_vel=180.0,  # pmove.c:705 (PM_CatagorizePosition velocity[2] <= 180 ground threshold)
 )
 
 
