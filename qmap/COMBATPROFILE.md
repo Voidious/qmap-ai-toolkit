@@ -120,7 +120,7 @@ When given a Quake 2 BSP38, `combatprofile.py` automatically switches to Q2 trac
 `combat_model(games.Q2)` separates parameters pulled from `qmap/games.py` from initial uncalibrated defaults (`calibrated: false`, with QW reference band grades omitted until a Q2 reference corpus is calibrated):
 
 - **From `games.Q2`**: `walk_speed = 300 u/s`, `eye_height = 46u`, `body_height = 32u`, rocket `650 u/s` / `120u` splash, railgun `100 dmg` unlimited-range hitscan, and `shelter_max_sightline = 1.5 × rocket.speed = 975u` (keeping narrow corridors on `>= 975u` rail lanes from counting as already sheltered, and reporting `rail_sightline_share`).
-- **Uncalibrated initial defaults** (override via CLI): `--overlook-range` (`2000u`), `--exposure-cut-ratio` (`0.35`, i.e. 65% visible-floor/watcher cut), `--shelter-area-k` (`48k` sq u), `killbox_disengage_s` (`0.25s`), and `slow_zone_disengage_s` (`1.5s`). Pass `--shelter-max-sightline 0` to disable the railgun sightline shelter rule.
+- **Uncalibrated initial defaults**: CLI-overridable `--overlook-range` (`2000u`), `--exposure-cut-ratio` (`0.35`, i.e. 65% visible-floor/watcher cut), and `--shelter-area-k` (`48k` sq u), plus fixed hotspot thresholds `killbox_disengage_s` (`0.25s`) and `slow_zone_disengage_s` (`1.5s`). Pass `--shelter-max-sightline 0` to disable the railgun sightline shelter rule.
 
 ## Heatmaps and Diff Mode
 

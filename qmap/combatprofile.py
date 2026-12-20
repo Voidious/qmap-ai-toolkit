@@ -87,10 +87,10 @@ def combat_model(game=_GAME):
       - Derived from `games.Q2`: `walk_speed` (300 u/s), weapon stats, and
         `shelter_max_sightline = 1.5 * rocket.speed` (975u; long rail lanes never count as
         already sheltered even inside narrow corridors with small visible area).
-      - Uncalibrated initial defaults (`calibrated=False`, tunable via CLI flags until a Q2
-        reference corpus is calibrated): `overlook_range=2000u`, `exposure_cut_ratio=0.35`
-        (cut visible floor / active watchers by >= 65%), `shelter_area_k=48k` sq u,
-        `killbox_disengage_s=0.25s`, and `slow_zone_disengage_s=1.5s`.
+      - Uncalibrated initial defaults (`calibrated=False`, until a Q2 reference corpus is
+        calibrated): CLI-overridable `overlook_range=2000u`, `exposure_cut_ratio=0.35`
+        (cut visible floor / active watchers by >= 65%), and `shelter_area_k=48k` sq u, plus
+        fixed hotspot thresholds `killbox_disengage_s=0.25s` and `slow_zone_disengage_s=1.5s`.
     """
     if isinstance(game, str):
         game = games.get_game(game)
@@ -1538,12 +1538,24 @@ def format_report(res):
             f"{res['floor_area_k']}k sq u, {res['reachable_cells']} cells, "
             f"{res['observer_samples']} obs @{res['sample_grid']}u, {res['elapsed_s']}s):"
         )
+        base_cm = combat_model(games.Q2)
+        overridden = any(
+            abs(float(cm[k]) - float(base_cm[k])) > 1e-9
+            for k in ('overlook_range', 'exposure_cut_ratio', 'shelter_area_k', 'shelter_max_sightline')
+            if k in cm and cm[k] is not None and base_cm.get(k) is not None
+        )
+        cfg_label = 'custom settings' if overridden else 'uncalibrated defaults'
+        sl_part = (
+            f" & sl < {cm['shelter_max_sightline']:g}u"
+            if cm['shelter_max_sightline'] > 0
+            else " (no sightline cap)"
+        )
         lines.append(
             f"   model: walk {cm['walk_speed']:g} u/s, rocket {cm['rocket_speed']:g} u/s "
             f"({cm['rocket_splash_radius']:g}u splash), rail {cm['long_hitscan_damage']:g} dmg hitscan; "
-            f"uncalibrated defaults: overlook {cm['overlook_range']:g}u, "
+            f"{cfg_label}: overlook {cm['overlook_range']:g}u, "
             f"cover cut {int(round(100 * (1.0 - cm['exposure_cut_ratio'])))}%, "
-            f"shelter <= {cm['shelter_area_k']:g}k & sl < {cm['shelter_max_sightline']:g}u"
+            f"shelter <= {cm['shelter_area_k']:g}k{sl_part}"
         )
         for k, (_lo, _hi, _ext, _way, desc) in ref_table.items():
             lines.append(f"   {k:27s} {str(m[k]):>7s}   {desc}")

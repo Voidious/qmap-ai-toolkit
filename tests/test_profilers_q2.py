@@ -448,6 +448,11 @@ class TestCombatProfileQ2(unittest.TestCase):
                     '--json', str(override_json),
                 ])
             self.assertEqual(rc, 0)
+            otxt = obuf.getvalue()
+            self.assertIn('custom settings:', otxt)
+            self.assertNotIn('uncalibrated defaults:', otxt)
+            self.assertIn('(no sightline cap)', otxt)
+            self.assertNotIn('sl < 0u', otxt)
             opayload = json.loads(override_json.read_text(encoding='utf-8'))
             self.assertAlmostEqual(opayload['settings']['exposure_cut_ratio'], 0.45)
             self.assertAlmostEqual(opayload['settings']['shelter_max_sightline'], 0.0)
