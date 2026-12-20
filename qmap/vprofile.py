@@ -2947,12 +2947,18 @@ def _build_q2_double_jump_edges_numba(
     brush_firstside, brush_numsides, brush_contents,
     brushside_planes, brushside_texinfo, texinfo_flags,
     plane_normals, plane_dists, plane_types,
-    node_i, node_j, node_f, launch_max_dz, x0, y0, nx, ny,
+    node_i, node_j, node_f, x0, y0, nx, ny,
     col_start, col_count, col_nodes,
-    dj_max_horiz, hull_z, jump, gravity, walk_speed, xy_ofs,
+    dj_max_horiz, hull_z, step, jump, v0_j, v_cap, gravity, walk_speed, xy_ofs,
     minx, miny, minz, maxx, maxy, maxz, contentmask,
 ):
-    """Build opt-in Q2 step/crate double-jump climb edges with ceiling checks via qmap/trace.py."""
+    """Build opt-in Q2 step/crate double-jump climb edges with ceiling checks via qmap/trace.py.
+
+    Matches real Q2 pmove (pmove/template.c:566,690): PM_CatagorizePosition only sets groundentity
+    when velocity[2] <= v_cap (180), so risers below h_min = (v0^2 - v_cap^2)/(2*g) (~25.3u) give
+    no double-jump bonus. Risers in [h_min, v0^2/(2*g) + step) (~25.3..63.5u) reached via mid-air
+    step-up carry bonus = min(v_cap, sqrt(v0^2 - 2*g*max(0, h - step))) into the second jump.
+    """
     N = len(node_i)
     r_cells = int(math.ceil(dj_max_horiz / 16.0))
     max_h2 = dj_max_horiz * dj_max_horiz
@@ -2977,18 +2983,95 @@ def _build_q2_double_jump_edges_numba(
     s_dj = off_dj[order]
     s_h = off_h[order]
 
+    h_min = (v0_j * v0_j - v_cap * v_cap) / (2.0 * gravity)
+    h_max = (v0_j * v0_j) / (2.0 * gravity) + step
+    max_apex = ((v0_j + v_cap) * (v0_j + v_cap)) / (2.0 * gravity)
+
     out_u = []
     out_v = []
     out_c = []
     for u in range(N):
-        max_dz = launch_max_dz[u]
-        if max_dz <= jump:
-            continue
         ui = node_i[u]
         uj = node_j[u]
         uf = node_f[u]
         ux = x0 + ui * 16.0 + 8.0 + xy_ofs
         uy = y0 + uj * 16.0 + 8.0 + xy_ofs
+
+        # Find best takeoff floor p within jump reach that lands on riser u with 0 < v_z <= v_cap.
+        max_dz = 0.0
+        for oi in range(n_off):
+            pi = ui + s_di[oi]
+            pj = uj + s_dj[oi]
+            if pi < 0 or pi >= nx or pj < 0 or pj >= ny:
+                continue
+            cell_idx = pi * ny + pj
+            cnt = col_count[cell_idx]
+            if cnt == 0:
+                continue
+            start = col_start[cell_idx]
+            px = x0 + pi * 16.0 + 8.0 + xy_ofs
+            py = y0 + pj * 16.0 + 8.0 + xy_ofs
+            for k in range(start, start + cnt):
+                p = col_nodes[k]
+                pf = node_f[p]
+                h = uf - pf
+                if h < h_min - 1e-6 or h >= h_max - 1e-6:
+                    continue
+                eff_h = h - step
+                if eff_h < 0.0:
+                    eff_h = 0.0
+                rem_v2 = v0_j * v0_j - 2.0 * gravity * eff_h
+                if rem_v2 <= 0.0:
+                    continue
+                bonus = math.sqrt(rem_v2)
+                if bonus > v_cap:
+                    bonus = v_cap
+                v_dj = v0_j + bonus
+                h_apex = (v_dj * v_dj) / (2.0 * gravity)
+                if h_apex <= max_dz + 1e-6:
+                    continue
+                hr_p = _climb_headroom_q2(
+                    headnodes, model_origins, node_planes, node_children,
+                    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                    brush_firstside, brush_numsides, brush_contents,
+                    brushside_planes, brushside_texinfo, texinfo_flags,
+                    plane_normals, plane_dists, plane_types,
+                    px, py, pf + hull_z + 0.5, h + 6.0,
+                    minx, miny, minz, maxx, maxy, maxz, contentmask,
+                )
+                if hr_p < 0.0:
+                    continue
+                approach_ok = False
+                if hr_p >= h + 0.5:
+                    if _trace_clear_q2(
+                        headnodes, model_origins, node_planes, node_children,
+                        leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                        brush_firstside, brush_numsides, brush_contents,
+                        brushside_planes, brushside_texinfo, texinfo_flags,
+                        plane_normals, plane_dists, plane_types,
+                        px, py, uf + hull_z + 0.5, ux, uy, uf + hull_z + 0.5,
+                        minx, miny, minz, maxx, maxy, maxz, contentmask,
+                    ):
+                        approach_ok = True
+                if not approach_ok:
+                    approach_ok = _rj_arc_clear_q2(
+                        headnodes, model_origins, node_planes, node_children,
+                        leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                        brush_firstside, brush_numsides, brush_contents,
+                        brushside_planes, brushside_texinfo, texinfo_flags,
+                        plane_normals, plane_dists, plane_types,
+                        px, py, pf, ux, uy, uf, hr_p, hull_z, gravity,
+                        minx, miny, minz, maxx, maxy, maxz, contentmask,
+                    )
+                if approach_ok:
+                    max_dz = h_apex
+                    if max_dz >= max_apex - 1e-6:
+                        break
+            if max_dz >= max_apex - 1e-6:
+                break
+
+        if max_dz <= jump:
+            continue
         hr = _climb_headroom_q2(
             headnodes, model_origins, node_planes, node_children,
             leaf_firstbrush, leaf_numbrushes, leafbrushes,
@@ -4820,30 +4903,14 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         adj, nodes, x0, y0, colof, nid, S1, LC,
         xy_ofs=xy_ofs, is_water=is_water, step=step, hull_z=hull_z,
     )
-    # Opt-in Q2 double-jump edges: velocity[2] += 270 on a step or crate touch (pmove/template.c:690),
-    # reached from a ramp, stair, or crate edge. Off by default and always excluded from --check.
+    # Opt-in Q2 double-jump edges: velocity[2] += 270 on a step or crate touch (pmove/template.c:566,690),
+    # reached via mid-air step-up from a takeoff floor 25.3..63.5u below. Off by default and always
+    # excluded from --check so they cannot mask one-way traps.
     double_jump_edges = []
     if double_jump and B.is_q2 and N > 0:
         v0_j = float(game.jump_velocity)
         v_cap = float(game.double_jump_carry_vel)
-        launch_max_dz = np.zeros(N, np.float64)
-        for u_prev in range(N):
-            fu_prev = F[u_prev]
-            for v_land, _, kind in adj[u_prev]:
-                if kind not in ('walk', 'jump'):
-                    continue
-                h_step = F[v_land] - fu_prev
-                if h_step < 4.0 or h_step > jump_h:
-                    continue
-                rem_v2 = v0_j * v0_j - 2.0 * g_eff * h_step
-                if rem_v2 <= 0.0:
-                    continue
-                v_carry = min(v_cap, math.sqrt(rem_v2))
-                v_dj = v_carry + v0_j
-                h_apex = (v_dj * v_dj) / (2.0 * g_eff)
-                if h_apex > launch_max_dz[v_land]:
-                    launch_max_dz[v_land] = h_apex
-        if float(launch_max_dz.max()) > float(jump):
+        if v_cap > 0.0 and ((v0_j + v_cap) ** 2) / (2.0 * g_eff) > float(jump):
             node_i_dj = np.array([nd[0] for nd in nodes], np.int64)
             node_j_dj = np.array([nd[1] for nd in nodes], np.int64)
             node_f_dj = np.array([nd[2] for nd in nodes], np.float64)
@@ -4869,9 +4936,10 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 col.brush_firstside, col.brush_numsides, col.brush_contents,
                 col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
                 col.plane_normals, col.plane_dists, col.plane_types,
-                node_i_dj, node_j_dj, node_f_dj, launch_max_dz, float(x0), float(y0), nx, ny,
+                node_i_dj, node_j_dj, node_f_dj, float(x0), float(y0), nx, ny,
                 cs_dj, cc_dj, cn_dj,
-                96.0, float(hull_z), float(jump), float(g_eff), float(walk_speed), float(xy_ofs),
+                96.0, float(hull_z), float(step), float(jump), v0_j, v_cap, float(g_eff),
+                float(walk_speed), float(xy_ofs),
                 bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, q2_mask_player,
             )
             for k_dj in range(len(du_arr)):

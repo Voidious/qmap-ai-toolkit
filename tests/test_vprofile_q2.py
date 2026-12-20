@@ -650,69 +650,115 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertFalse(any(rjb_low['R_rj'][n] for n in perch_low), 'Low ceiling must block Q2 --rj edge')
 
     def test_q2_double_jump_edges_optional_and_off_in_check(self):
-        # 1. 16u step next to an 80u ledge (64u above step > 56u single jump):
-        #    unreachable by default, reachable with double_jump=True, and NEVER hides a trap in --check!
-        step_brushes = _room_shell(0, 0, 0, 256, 192, 224) + [
-            _solid(96, 0, 0, 128, 192, 16),   # 16u step
-            _solid(128, 0, 0, 256, 192, 80),  # 80u ledge
-        ]
-        # Spawn on the 80u ledge so dropping into z=0 is a one-way pit unless double-jump is allowed
-        trap_ents = [
-            {'classname': 'worldspawn'},
-            {'classname': 'info_player_start', 'origin': '192 96 104'},
-        ]
-        # 2. Flat floor (no step/crate) next to an 80u ledge: double-jump must NOT trigger on flat floor
-        flat_brushes = _room_shell(0, 0, 0, 256, 192, 224) + [
-            _solid(128, 0, 0, 256, 192, 80),
-        ]
+        # Real Q2 pmove (pmove/template.c:566,690):
+        # - Steps < 25.3125u (e.g. 16u, 24u) give NO double-jump bonus (v_z > 180 while rising).
+        # - Risers 25.3..63.5u (e.g. 32u, 48u, 56u) carry bonus = min(180, sqrt(270^2 - 1600*(h-18))):
+        #   32u -> +126.6u, 48u -> +114.4u (reaches +112, not +126), 56u -> +90.25u (reaches +80, not +96).
+        # - Always optional (off by default) and NEVER hides a one-way trap in --check.
         low_ents = [
             {'classname': 'worldspawn'},
             {'classname': 'info_player_start', 'origin': '48 96 24'},
         ]
-        # 3. 32u crate next to a 128u ledge (96u above crate; Q2 crate double jump apex ~108.8u)
-        crate_brushes = _room_shell(0, 0, 0, 256, 192, 256) + [
-            _solid(96, 0, 0, 128, 192, 32),    # 32u crate
-            _solid(128, 0, 0, 256, 192, 128),  # 128u ledge
+        # 1. 16u and 24u steps next to a +64u ledge: NO double-jump climb in real Q2
+        step16_brushes = _room_shell(0, 0, 0, 256, 192, 224) + [
+            _solid(96, 0, 0, 144, 192, 16),
+            _solid(144, 0, 0, 256, 192, 80),
         ]
-        # 4. Low ceiling over 16u step blocks double jump through trace.py
-        ceil_brushes = step_brushes + [
-            _solid(0, 0, 112, 128, 192, 224),  # 96u headroom over step (< 64+56=120 needed for 80u ledge)
+        step24_brushes = _room_shell(0, 0, 0, 256, 192, 224) + [
+            _solid(96, 0, 0, 144, 192, 24),
+            _solid(144, 0, 0, 256, 192, 88),
+        ]
+        # 2. 32u step next to +126u ledge (z=158; 32u gives full 180 carry -> 126.56u apex)
+        step32_brushes = _room_shell(0, 0, 0, 256, 192, 288) + [
+            _solid(96, 0, 0, 144, 192, 32),
+            _solid(144, 0, 0, 256, 192, 158),
+        ]
+        trap32_ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '200 96 182'},
+        ]
+        # 3. 48u crate: reaches +112u (z=160), does NOT reach +126u (z=174)
+        crate48_ok = _room_shell(0, 0, 0, 256, 192, 288) + [
+            _solid(96, 0, 0, 144, 192, 48),
+            _solid(144, 0, 0, 256, 192, 160),
+        ]
+        crate48_too_high = _room_shell(0, 0, 0, 256, 192, 288) + [
+            _solid(96, 0, 0, 144, 192, 48),
+            _solid(144, 0, 0, 256, 192, 174),
+        ]
+        # 4. 56u crate: reaches +80u (z=136), does NOT reach +96u (z=152)
+        crate56_ok = _room_shell(0, 0, 0, 256, 192, 288) + [
+            _solid(96, 0, 0, 144, 192, 56),
+            _solid(144, 0, 0, 256, 192, 136),
+        ]
+        crate56_too_high = _room_shell(0, 0, 0, 256, 192, 288) + [
+            _solid(96, 0, 0, 144, 192, 56),
+            _solid(144, 0, 0, 256, 192, 152),
+        ]
+        # 5. Low ceiling over 32u step blocks double jump through trace.py
+        ceil32_brushes = step32_brushes + [
+            _solid(0, 0, 176, 144, 192, 288),  # ceiling at z=176 < 158+56=214 needed for 158u ledge
         ]
 
         with tempfile.TemporaryDirectory() as td:
-            # Step + 80u ledge (from lower floor)
-            p_step = _write_q2_bsp(td, 'dj_step.bsp', step_brushes, low_ents)
-            G_off = vprofile.build_floor_graph(str(p_step))
+            # 16u and 24u steps produce NO double-jump edges
+            for label, brushes, ledge_z in (('16u', step16_brushes, 80.0), ('24u', step24_brushes, 88.0)):
+                p_low = _write_q2_bsp(td, f'dj_{label}.bsp', brushes, low_ents)
+                G_low = vprofile.build_floor_graph(str(p_low), double_jump=True)
+                self.assertEqual(G_low['double_jumps'], 0, f'{label} step must not double-jump in Q2')
+                ledge_low = [n for n, (i, j, f) in enumerate(G_low['nodes'])
+                             if G_low['cxy'](i, j)[0] >= 160 and abs(f - ledge_z) < 1.0]
+                self.assertFalse(any(G_low['R'][n] for n in ledge_low))
+
+            # 32u step -> +126u ledge: off by default, reachable with double_jump=True
+            p_s32 = _write_q2_bsp(td, 'dj_step32.bsp', step32_brushes, low_ents)
+            G_off = vprofile.build_floor_graph(str(p_s32))
             self.assertEqual(G_off['double_jumps'], 0)
-            ledge_off = [n for n, (i, j, f) in enumerate(G_off['nodes']) if G_off['cxy'](i, j)[0] >= 160 and abs(f - 80.0) < 1.0]
+            ledge_off = [n for n, (i, j, f) in enumerate(G_off['nodes'])
+                         if G_off['cxy'](i, j)[0] >= 160 and abs(f - 158.0) < 1.0]
             self.assertFalse(any(G_off['R'][n] for n in ledge_off))
 
-            G_on = vprofile.build_floor_graph(str(p_step), double_jump=True)
+            G_on = vprofile.build_floor_graph(str(p_s32), double_jump=True)
             self.assertGreater(G_on['double_jumps'], 0)
-            ledge_on = [n for n, (i, j, f) in enumerate(G_on['nodes']) if G_on['cxy'](i, j)[0] >= 160 and abs(f - 80.0) < 1.0]
-            self.assertTrue(all(G_on['R'][n] for n in ledge_on), 'Opt-in Q2 double jump from 16u step must reach 80u ledge')
+            ledge_on = [n for n, (i, j, f) in enumerate(G_on['nodes'])
+                        if G_on['cxy'](i, j)[0] >= 160 and abs(f - 158.0) < 1.0]
+            self.assertTrue(all(G_on['R'][n] for n in ledge_on), '32u step double jump must reach +126u ledge')
 
-            # Crate (32u) -> 128u ledge
-            p_crate = _write_q2_bsp(td, 'dj_crate.bsp', crate_brushes, low_ents)
-            G_cr = vprofile.build_floor_graph(str(p_crate), double_jump=True)
-            ledge_cr = [n for n, (i, j, f) in enumerate(G_cr['nodes']) if G_cr['cxy'](i, j)[0] >= 160 and abs(f - 128.0) < 1.0]
-            self.assertTrue(all(G_cr['R'][n] for n in ledge_cr), 'Opt-in Q2 double jump from 32u crate must reach 128u ledge')
+            # 48u crate -> +112u reachable, +126u not reachable
+            p_c48_ok = _write_q2_bsp(td, 'dj_c48_ok.bsp', crate48_ok, low_ents)
+            G_c48_ok = vprofile.build_floor_graph(str(p_c48_ok), double_jump=True)
+            l_c48_ok = [n for n, (i, j, f) in enumerate(G_c48_ok['nodes'])
+                        if G_c48_ok['cxy'](i, j)[0] >= 160 and abs(f - 160.0) < 1.0]
+            self.assertTrue(all(G_c48_ok['R'][n] for n in l_c48_ok), '48u crate double jump must reach +112u')
 
-            # Flat floor without step/crate produces NO double-jump climb
-            p_flat = _write_q2_bsp(td, 'dj_flat.bsp', flat_brushes, low_ents)
-            G_fl = vprofile.build_floor_graph(str(p_flat), double_jump=True)
-            self.assertEqual(G_fl['double_jumps'], 0)
-            ledge_fl = [n for n, (i, j, f) in enumerate(G_fl['nodes']) if G_fl['cxy'](i, j)[0] >= 160 and abs(f - 80.0) < 1.0]
-            self.assertFalse(any(G_fl['R'][n] for n in ledge_fl))
+            p_c48_hi = _write_q2_bsp(td, 'dj_c48_hi.bsp', crate48_too_high, low_ents)
+            G_c48_hi = vprofile.build_floor_graph(str(p_c48_hi), double_jump=True)
+            l_c48_hi = [n for n, (i, j, f) in enumerate(G_c48_hi['nodes'])
+                        if G_c48_hi['cxy'](i, j)[0] >= 160 and abs(f - 174.0) < 1.0]
+            self.assertFalse(any(G_c48_hi['R'][n] for n in l_c48_hi), '48u crate double jump must NOT reach +126u')
+
+            # 56u crate -> +80u reachable, +96u not reachable
+            p_c56_ok = _write_q2_bsp(td, 'dj_c56_ok.bsp', crate56_ok, low_ents)
+            G_c56_ok = vprofile.build_floor_graph(str(p_c56_ok), double_jump=True)
+            l_c56_ok = [n for n, (i, j, f) in enumerate(G_c56_ok['nodes'])
+                        if G_c56_ok['cxy'](i, j)[0] >= 160 and abs(f - 136.0) < 1.0]
+            self.assertTrue(all(G_c56_ok['R'][n] for n in l_c56_ok), '56u crate double jump must reach +80u')
+
+            p_c56_hi = _write_q2_bsp(td, 'dj_c56_hi.bsp', crate56_too_high, low_ents)
+            G_c56_hi = vprofile.build_floor_graph(str(p_c56_hi), double_jump=True)
+            l_c56_hi = [n for n, (i, j, f) in enumerate(G_c56_hi['nodes'])
+                        if G_c56_hi['cxy'](i, j)[0] >= 160 and abs(f - 152.0) < 1.0]
+            self.assertFalse(any(G_c56_hi['R'][n] for n in l_c56_hi), '56u crate double jump must NOT reach +96u')
 
             # Low ceiling blocks double-jump arc
-            p_ceil = _write_q2_bsp(td, 'dj_ceil.bsp', ceil_brushes, low_ents)
+            p_ceil = _write_q2_bsp(td, 'dj_ceil.bsp', ceil32_brushes, low_ents)
             G_cl = vprofile.build_floor_graph(str(p_ceil), double_jump=True)
-            ledge_cl = [n for n, (i, j, f) in enumerate(G_cl['nodes']) if G_cl['cxy'](i, j)[0] >= 160 and abs(f - 80.0) < 1.0]
+            ledge_cl = [n for n, (i, j, f) in enumerate(G_cl['nodes'])
+                        if G_cl['cxy'](i, j)[0] >= 160 and abs(f - 158.0) < 1.0]
             self.assertFalse(any(G_cl['R'][n] for n in ledge_cl), 'Low ceiling must block Q2 double jump')
 
             # Critical invariant: double-jump edges NEVER hide a one-way trap in --check
-            p_trap = _write_q2_bsp(td, 'dj_trap.bsp', step_brushes, trap_ents)
+            p_trap = _write_q2_bsp(td, 'dj_trap.bsp', step32_brushes, trap32_ents)
             res_trap_dj = vprofile.profile(str(p_trap), double_jump=True, map_json=False)
             self.assertGreater(res_trap_dj['double_jumps'], 0)
             self.assertTrue(
