@@ -1090,6 +1090,46 @@ class TestQ2PakPackaging(unittest.TestCase):
             self.assertIn("TEXSET='missing_primary'", res_warn['warnings'][0])
             self.assertIn('textures/shared/metal.png', [e['name'] for e in pak.read_pak(root / 'warn.pak')])
 
+    def test_skybox_matching_requires_exact_face_suffix_and_image_extension(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env_dir = root / 'env'
+            env_dir.mkdir(parents=True)
+
+            # Non-underscored prefix ("sky"): must NOT match sky2_rt.tga or skyline_bk.png
+            for fname in (
+                'skyrt.tga', 'skybk.PNG', 'skylf.jpg', 'skyft.jpeg', 'skyup.pcx', 'skydn.wal',
+                'sky2_rt.tga', 'skyline_bk.png', 'skyrt.psd', 'skyrt.wal_json', 'skyrt.tga.bak',
+            ):
+                (env_dir / fname).write_bytes(fname.encode('ascii'))
+            bsp_a = root / 'maps' / 'a.bsp'
+            bsp_a.parent.mkdir(parents=True)
+            _make_minimal_q2_bsp(bsp_a, sky='sky', textures=())
+            res_a = pak.package_q2_map(bsp_a, asset_root=root)
+            self.assertEqual(
+                [e['name'] for e in pak.read_pak(res_a['pak_path'])],
+                [
+                    'env/skybk.PNG',
+                    'env/skydn.wal',
+                    'env/skyft.jpeg',
+                    'env/skylf.jpg',
+                    'env/skyrt.tga',
+                    'env/skyup.pcx',
+                    'maps/a.bsp',
+                ],
+            )
+
+            # Underscored prefix ("sky_"): must NOT match sky_rt.psd, sky_notes.txt, or sky_2_rt.tga
+            for fname in ('sky_rt.tga', 'sky_bk.png', 'sky_rt.psd', 'sky_notes.txt', 'sky_2_rt.tga'):
+                (env_dir / fname).write_bytes(fname.encode('ascii'))
+            bsp_b = root / 'maps' / 'b.bsp'
+            _make_minimal_q2_bsp(bsp_b, sky='sky_', textures=())
+            res_b = pak.package_q2_map(bsp_b, asset_root=root)
+            self.assertEqual(
+                [e['name'] for e in pak.read_pak(res_b['pak_path'])],
+                ['env/sky_bk.png', 'env/sky_rt.tga', 'maps/b.bsp'],
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

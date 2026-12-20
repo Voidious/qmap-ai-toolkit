@@ -32,6 +32,8 @@ _Q2_BSP_HEADER_SIZE = 8 + 19 * 8
 _Q2_LUMP_ENTITIES = 0
 _Q2_LUMP_TEXINFO = 5
 _Q2_TEXINFO_SIZE = 76
+_Q2_SKY_FACES = ('rt', 'bk', 'lf', 'ft', 'up', 'dn')
+_Q2_SKY_EXTS = frozenset({'.tga', '.png', '.jpg', '.jpeg', '.pcx', '.wal'})
 
 _FACE_TEX_RE = re.compile(
     r'^\s*\([^)]+\)\s*\([^)]+\)\s*\([^)]+\)\s*(?:"([^"]+)"|(\S+))'
@@ -387,6 +389,7 @@ def package_q2_map(
         if bsp_p.parent.resolve() != root_p.resolve():
             env_candidates.append(bsp_p.parent / 'env')
         sky_lower = resolved_sky.lower()
+        sky_stems = {f'{sky_lower}{face}' for face in _Q2_SKY_FACES}
         for env_dir in env_candidates:
             if not env_dir.is_dir():
                 continue
@@ -394,8 +397,8 @@ def package_q2_map(
                 (
                     p for p in env_dir.iterdir()
                     if p.is_file()
-                    and p.name.lower().startswith(sky_lower)
-                    and p.suffix.lower() != '.wal_json'
+                    and p.stem.lower() in sky_stems
+                    and p.suffix.lower() in _Q2_SKY_EXTS
                 ),
                 key=lambda p: p.name,
             )
