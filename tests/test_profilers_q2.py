@@ -454,6 +454,8 @@ class TestTrafficProfileQ2(unittest.TestCase):
         self.assertEqual(trafficprofile.normalize_mode('auto', is_q2=True, has_flags=True), 'CTF')
         with self.assertRaisesRegex(ValueError, 'Quake 2 mode'):
             trafficprofile.normalize_mode('OpenTDM', is_q2=False)
+        with self.assertRaisesRegex(ValueError, 'QuakeWorld mode'):
+            trafficprofile.normalize_mode('ca', is_q2=True)
 
         with tempfile.TemporaryDirectory() as td:
             dm_bsp = self._q2_arena(td, 'q2_dm.bsp', with_flags=False)

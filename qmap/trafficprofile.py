@@ -62,7 +62,7 @@ def normalize_mode(mode, *, is_q2=False, has_flags=False):
             return 'OpenFFA'
         if low == 'ctf':
             return 'CTF'
-        return 'ca'
+        raise ValueError(f'{mode!r} is a QuakeWorld mode; use OpenTDM, OpenFFA, or CTF on Quake 2 BSPs')
     if low in ('opentdm', 'openffa'):
         raise ValueError(f'{mode!r} is a Quake 2 mode; use tdm/ffa on Quake 1 BSPs')
     if low == 'auto':
