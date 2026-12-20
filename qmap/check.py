@@ -2650,6 +2650,7 @@ def _q2_validate_mover_keys(mover, name, gspec, findings):
                         f'{name}: both DOOR_X_AXIS (64) and DOOR_Y_AXIS (128) set '
                         f'(g_func.c prioritizes X_AXIS)'
                     )
+    parsed_kin = {}
     for kname in ('speed', 'accel', 'decel'):
         if kname in keys and keys[kname] is not None:
             raw_v = keys[kname]
@@ -2661,6 +2662,32 @@ def _q2_validate_mover_keys(mover, name, gspec, findings):
                     raise ValueError('negative')
             except (TypeError, ValueError):
                 findings.append(f'{name}: invalid Q2 {kname}={raw_v!r} (expected finite >= 0)')
+            else:
+                parsed_kin[kname] = fv
+    # In id Q2 g_func.c, only SP_func_plat multiplies speed/accel/decel by 0.1 into 10 Hz
+    # per-frame units. SP_func_door and SP_func_button do NOT scale keys, and SP_func_door
+    # doubles speed in deathmatch before defaulting accel/decel, so any explicit accel/decel on
+    # func_door (or accel/decel != speed on func_button) flips Move_Calc into unscaled 10x
+    # per-frame Think_AccelMove.
+    if cls == 'func_door':
+        bad_ad = [k for k in ('accel', 'decel') if parsed_kin.get(k, 0.0) > 0.0]
+        if bad_ad:
+            findings.append(
+                f"{name}: Q2 func_door explicit {'/'.join(bad_ad)} breaks in deathmatch "
+                f"(g_func.c doubles speed before defaulting accel/decel and omits 0.1x scaling, "
+                f"flipping Move_Calc into 10x per-frame Think_AccelMove; omit accel/decel)"
+            )
+    elif cls == 'func_button':
+        eff_spd = parsed_kin.get('speed') or (mspec.default_speed if mspec else 40.0)
+        bad_ad = [
+            k for k in ('accel', 'decel')
+            if parsed_kin.get(k, 0.0) > 0.0 and abs(parsed_kin[k] - eff_spd) > 1e-6
+        ]
+        if bad_ad:
+            findings.append(
+                f"{name}: Q2 func_button explicit {'/'.join(bad_ad)} != speed ({eff_spd:g}) "
+                f"flips Move_Calc into unscaled 10x per-frame Think_AccelMove (g_func.c; omit accel/decel)"
+            )
     if 'wait' in keys and keys['wait'] is not None:
         raw_w = keys['wait']
         try:

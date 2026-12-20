@@ -1626,12 +1626,12 @@ tele_pit((320, -32, 384, 32), 0, -256, 0, 0, 180, th='east', depth=32, sym=False
                 {
                     'classname': 'func_plat',
                     'rect': (-224, -224, -160, -160), 'z0': 112, 'z1': 128,
-                    'keys': {'height': 112, 'speed': 200, 'accel': 500, 'decel': 500, 'lip': 8, 'spawnflags': 1},
+                    'keys': {'height': 112, 'speed': 200, 'accel': 50, 'decel': 50, 'lip': 8, 'spawnflags': 1},
                 },
                 {
                     'classname': 'func_door',
                     'rect': (128, -224, 144, -160), 'z0': 0, 'z1': 96,
-                    'keys': {'angle': -1, 'speed': 150, 'accel': 150, 'decel': 150, 'lip': 8, 'wait': 3,
+                    'keys': {'angle': -1, 'speed': 150, 'lip': 8, 'wait': 3,
                              'spawnflags': 1 | 4 | 8 | 16 | 32 | 64},
                 },
                 {
@@ -1667,11 +1667,11 @@ tele_pit((320, -32, 384, 32), 0, -256, 0, 0, 180, th='east', depth=32, sym=False
                     'rect': (-224, -224, -160, -160), 'z0': 112, 'z1': 128,
                     'keys': {'height': 128, 'speed': 200, 'accel': -10, 'spawnflags': 2},
                 },
-                # Unknown bit 2 on sliding func_door + ignored 'distance' key + bad wait=-2 + lip>=extent
+                # Unknown bit 2 on sliding func_door + ignored 'distance' key + bad wait=-2 + lip>=extent + DM-breaking accel
                 {
                     'classname': 'func_door',
                     'rect': (128, -224, 144, -160), 'z0': 0, 'z1': 96,
-                    'keys': {'angle': 0, 'lip': 32, 'wait': -2, 'distance': 64, 'spawnflags': 2},
+                    'keys': {'angle': 0, 'lip': 32, 'wait': -2, 'distance': 64, 'accel': 100, 'spawnflags': 2},
                 },
                 # Contradictory DOOR_X_AXIS | DOOR_Y_AXIS + missing origin + distance > 360
                 {
@@ -1704,6 +1704,7 @@ tele_pit((320, -32, 384, 32), 0, -256, 0, 0, 180, th='east', depth=32, sym=False
         self.assertIn('invalid Q2 distance=400', bad_findings)
         self.assertIn("target 'missing_pc' not found", bad_findings)
         self.assertIn('invalid Q2 speed=-50', bad_findings)
+        self.assertIn('explicit accel breaks in deathmatch', bad_findings)
 
         # 3. func_train rider headroom failure caught when leg rises too close to ceiling
         d_train_low = _mini_q2_grid(
@@ -1726,11 +1727,11 @@ NAME = 'q2movers'
 carve((-384, -384, 512, 384), 0, 320, 'hall', sym=False)
 fill((256, -384, 512, -128), BOT, 128, None, sym=False)
 carve((160, -256, 256, -160), -16, 320, 'hall', door=True, sym=False)
-plat((160, -256, 256, -160), 0, 128, accel=400, decel=600, lip=8, dmg=4, sym=False)
+plat((160, -256, 256, -160), 0, 128, accel=40, decel=60, lip=8, dmg=4, sym=False)
 carve((-512, -64, -384, 64), 0, 128, 'hall', door=True, sym=False)
 carve((-768, -128, -512, 128), 0, 192, 'side', sym=False)
-door((-464, -64, -448, 64), 0, 128, speed=120, accel=240, decel=240, crusher=True, team='sidegate',
-     button=dict(rect=(-384, 80, -376, 112), z0=40, z1=72, angle=180, accel=80), sym=False)
+door((-464, -64, -448, 64), 0, 128, speed=120, crusher=True, team='sidegate',
+     button=dict(rect=(-384, 80, -376, 112), z0=40, z1=72, angle=180), sym=False)
 train((-64, -64, 0, 0), 0, 16, [(-64, -64, 0, 2), (-64, -64, 112, 1)], speed=120, start_on=True, sym=False)
 jumppad((-192, 192, -128, 256), 0, 288, -224, 128, push_once=True, sym=False)
 tele_recess(-384, 224, 0, -256, 224, 0, 0, side='-x', th='hall', sym=False)
@@ -1749,20 +1750,19 @@ spawn(-640, 0, 0, 0, 's2', sym=False)
         # 1. Q2 plat helper uses default speed=200 and emits accel/decel/lip/dmg
         plat_props, _ = by_cls['func_plat'][0]
         self.assertEqual(plat_props['speed'], '200')
-        self.assertEqual(plat_props['accel'], '400')
-        self.assertEqual(plat_props['decel'], '600')
+        self.assertEqual(plat_props['accel'], '40')
+        self.assertEqual(plat_props['decel'], '60')
         self.assertEqual(plat_props['lip'], '8')
         self.assertEqual(plat_props['dmg'], '4')
 
-        # 2. Q2 door helper emits accel/decel/team/DOOR_CRUSHER(4) and Q2 button default wait=3
+        # 2. Q2 door helper emits team/DOOR_CRUSHER(4) and Q2 button default wait=3
         door_props, _ = by_cls['func_door'][0]
-        self.assertEqual(door_props['accel'], '240')
-        self.assertEqual(door_props['decel'], '240')
+        self.assertNotIn('accel', door_props)
         self.assertEqual(door_props['team'], 'sidegate')
         self.assertEqual(door_props['spawnflags'], '4')
         btn_props, _ = by_cls['func_button'][0]
         self.assertEqual(btn_props['wait'], '3')
-        self.assertEqual(btn_props['accel'], '80')
+        self.assertNotIn('accel', btn_props)
 
         # 3. Q2 train emits func_train + linked path_corners
         train_props, _ = by_cls['func_train'][0]
@@ -1807,6 +1807,10 @@ spawn(-640, 0, 0, 0, 's2', sym=False)
             ns_q2['door']((-16, -64, 16, 64), 0, 128, key='silver', sym=False)
         with self.assertRaises(ValueError):
             ns_q2['door']((-16, -64, 16, 64), 0, 128, dont_link=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['door']((-16, -64, 16, 64), 0, 128, accel=50, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['button']((-16, -64, 0, -32), 32, 64, 0, 't1', accel=20, sym=False)
         with self.assertRaises(ValueError):
             ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, open_once=True, sym=False)
         with self.assertRaises(ValueError):

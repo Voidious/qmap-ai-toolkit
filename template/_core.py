@@ -2034,8 +2034,9 @@ def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex='bk_tread'
          center=None, tex_px=64, accel=None, decel=None, lip=None, dmg=None):
     """Automatic func_plat, drawn raised, starting lowered when untargeted; explicit height gives
     exact floor travel. Carve its pit to z_low-thickness and shaft to at least z_high+64 first.
-    Stock QW/Q2 dwell is 3s; default speed is 150 in Q1 and 200 in Q2 (with Q2 default accel=500,
-    decel=500, lip=8 per id g_func.c). With `targetname`, the plat starts raised and disabled until
+    Stock QW/Q2 dwell is 3s; default speed is 150 in Q1 and 200 in Q2 (with Q2 default key
+    accel=50, decel=50 = 500 u/s^2, lip=8 per id g_func.c: SP_func_plat multiplies
+    speed/accel/decel by 0.1 into 10 Hz per-frame units). With `targetname`, the plat starts raised and disabled until
     triggered, then lowers; low_trigger=True sets PLAT_LOW_TRIGGER (1).
     Only the top deck (+Z) gets `tex`; the 4 vertical skirts and underside default to `EDGE_TEX`
     (override with `side_tex=`, or pass `side_tex=tex` to wrap all 6 faces). `center=True` (using
@@ -2098,9 +2099,19 @@ def _validate_button_spec(rect, z0, z1, angle, health=0, speed=40, wait=None, li
     if accel is not None:
         accel = _num_val(accel)
         assert accel > 0, 'button accel must be > 0'
+        if _is_q2_mode():
+            raise ValueError(
+                'Q2 func_button does not scale accel/decel by 0.1 (g_func.c:731-736): '
+                'any accel != speed flips Move_Calc into unscaled 10x per-frame Think_AccelMove; omit accel'
+            )
     if decel is not None:
         decel = _num_val(decel)
         assert decel > 0, 'button decel must be > 0'
+        if _is_q2_mode():
+            raise ValueError(
+                'Q2 func_button does not scale accel/decel by 0.1 (g_func.c:731-736): '
+                'any decel != speed flips Move_Calc into unscaled 10x per-frame Think_AccelMove; omit decel'
+            )
     size = (bounds[2] - bounds[0], bounds[3] - bounds[1], z1 - z0)
     travel = sum(abs(component) * extent for component, extent in zip(direction, size)) - lip
     assert travel > 0, 'button lip must be smaller than its travel dimension'
@@ -2112,7 +2123,9 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=None, lip=4, so
            side_tex=None, fit=False, center=None, tex_px=64, accel=None, decel=None):
     """Standalone func_button firing `target` (a door, secret_door, plat, train, trigger_relay, etc.).
     Set health > 0 for a shootable switch; angle is the horizontal push direction (0/90/180/270).
-    Default wait is 1s in Q1 and 3s in Q2 (id g_func.c); optional accel/decel for Q2.
+    Default wait is 1s in Q1 and 3s in Q2 (id g_func.c); accel/decel are refused under Q2
+    because SP_func_button does not scale them by 0.1 (any mismatch with speed triggers 10x
+    per-frame Think_AccelMove).
     Mount flush against solid non-sky geometry across the button's full back footprint (check.py
     flags floating or overhanging buttons). Only the front activation face (opposite `angle`) gets
     `tex`; the 4 housing sides and back default to `EDGE_TEX` (override with `side_tex=`). Optional
@@ -2156,7 +2169,8 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
     For Q1/QW MP flow (shutters, button lifts, shoot gates), bump speed to 200..400 and keep wait=2..4.
     In Q2 (id g_func.c), sounds=1 is silent (0/2/3/4 play the standard door sound), deathmatch doubles
-    speed (default 100 -> 200), optional accel/decel/team keys are emitted, and spawnflags are
+    speed (default 100 -> 200), optional `team` is emitted, accel/decel are refused (DM speed doubling
+    flips any explicit accel/decel into unscaled 10x per-frame Think_AccelMove), and spawnflags are
     START_OPEN(1), CRUSHER(4), NOMONSTER(8), ANIMATED(16), TOGGLE(32), ANIMATED_FAST(64).
     SP options (Q1): key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
     not_dm (2048), health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring, and
@@ -2177,9 +2191,21 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     if accel is not None:
         accel = _num_val(accel)
         assert accel > 0, 'door accel must be > 0'
+        if q2:
+            raise ValueError(
+                'Q2 func_door does not scale accel/decel by 0.1 and doubles speed in deathmatch '
+                'before defaulting accel/decel (g_func.c:1087-1095), so any explicit accel flips '
+                'Move_Calc into unscaled 10x per-frame Think_AccelMove; omit accel'
+            )
     if decel is not None:
         decel = _num_val(decel)
         assert decel > 0, 'door decel must be > 0'
+        if q2:
+            raise ValueError(
+                'Q2 func_door does not scale accel/decel by 0.1 and doubles speed in deathmatch '
+                'before defaulting accel/decel (g_func.c:1087-1095), so any explicit decel flips '
+                'Move_Calc into unscaled 10x per-frame Think_AccelMove; omit decel'
+            )
     if team is not None:
         team = _check_ent_str(team, 'team', allow_whitespace=False)
     flags = _skill_spawnflags(spawnflags, not_dm=not_dm)

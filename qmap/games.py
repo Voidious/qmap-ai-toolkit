@@ -998,11 +998,11 @@ _Q2_ENTITIES: Dict[str, EntitySpec] = {
 _Q2_MOVERS: Dict[str, MoverSpec] = {
     'func_plat': MoverSpec(
         classname='func_plat',
-        default_speed=200.0,    # g_func.c:793 (20 u/frame * 10 Hz)
-        default_accel=500.0,    # g_func.c:802 (5 u/frame^2 * 10 Hz)
-        default_decel=500.0,    # g_func.c:811 (5 u/frame^2 * 10 Hz)
-        default_lip=8.0,        # g_func.c:825
-        default_wait=3.0,       # g_func.c:504 (plat_hit_top dwell = 3s)
+        default_speed=200.0,    # g_func.c:486 (map key 200 * 0.1 = 20 u/frame -> 200 u/s at 10 Hz)
+        default_accel=50.0,     # g_func.c:491 (map key 50 * 0.1 = 5 u/frame^2 -> 500 u/s^2 at 10 Hz)
+        default_decel=50.0,     # g_func.c:496 (map key 50 * 0.1 = 5 u/frame^2 -> 500 u/s^2 at 10 Hz)
+        default_lip=8.0,        # g_func.c:504
+        default_wait=3.0,       # g_func.c:340 (plat_hit_top dwell = 3s)
         spawnflag_bits={
             1: 'PLAT_LOW_TRIGGER',
         },

@@ -549,8 +549,8 @@ class TestAnalyzerParityAndDocs(unittest.TestCase):
     def test_q2_movers_double_jump_and_rj_defaults(self):
         # Q2 g_func.c mover defaults & spawnflag bit meanings
         self.assertEqual(games.Q2.movers['func_plat'].default_speed, 200.0)
-        self.assertEqual(games.Q2.movers['func_plat'].default_accel, 500.0)
-        self.assertEqual(games.Q2.movers['func_plat'].default_decel, 500.0)
+        self.assertEqual(games.Q2.movers['func_plat'].default_accel, 50.0)
+        self.assertEqual(games.Q2.movers['func_plat'].default_decel, 50.0)
         self.assertEqual(games.Q2.movers['func_plat'].spawnflag_bits, {1: 'PLAT_LOW_TRIGGER'})
         self.assertEqual(games.Q2.movers['func_door'].spawnflag_bits[4], 'DOOR_CRUSHER')
         self.assertNotIn(2, games.Q2.movers['func_door'].spawnflag_bits)

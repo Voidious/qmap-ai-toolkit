@@ -424,7 +424,7 @@ class TestVprofileQ2(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = _write_q2_bsp(td, 'plat_q2.bsp', world_brushes, ents, submodels=[plat_submodel])
 
-            # 1. Q2 func_plat lift edges work on BSP38 (Q2 defaults: speed=200, accel=500, decel=500, lip=8)
+            # 1. Q2 func_plat lift edges work on BSP38 (Q2 defaults: speed=200, key accel/decel=50 -> 500 u/s^2, lip=8)
             G = vprofile.build_floor_graph(str(p))
             self.assertEqual(G['plats'], 1)
             self.assertEqual(G['plats_unsupported'], 0)
@@ -432,9 +432,15 @@ class TestVprofileQ2(unittest.TestCase):
             ps = G['plat_specs'][0]
             self.assertFalse(ps['blocked'])
             self.assertEqual(ps['speed'], 200.0)
-            self.assertEqual(ps['accel'], 500.0)
-            self.assertEqual(ps['decel'], 500.0)
+            self.assertEqual(ps['accel'], 50.0)
+            self.assertEqual(ps['decel'], 50.0)
             self.assertAlmostEqual(ps['ride_time_s'], 1.04, delta=0.05)
+
+            # Explicit key accel=500 -> 5000 u/s^2 (10x default) gives much faster ride (~0.68s)
+            ents_fast = ents[:-1] + [{'classname': 'func_plat', 'model': '*1', 'height': '128', 'accel': '500', 'decel': '500'}]
+            p_fast = _write_q2_bsp(td, 'plat_q2_fast.bsp', world_brushes, ents_fast, submodels=[plat_submodel])
+            G_fast = vprofile.build_floor_graph(str(p_fast))
+            self.assertAlmostEqual(G_fast['plat_specs'][0]['ride_time_s'], 0.68, delta=0.03)
             self.assertTrue(
                 any(kind == 'plat' for edges in G['adj'].values() for _, _, kind in edges),
                 'Expected func_plat lift edges on BSP38',

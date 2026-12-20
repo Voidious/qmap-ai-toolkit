@@ -4567,10 +4567,16 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             except ValueError:
                 decel = 0.0
             if accel <= 0:
-                accel = q2_plat_spec.default_accel if (q2_plat_spec and q2_plat_spec.default_accel) else 500.0
+                accel = q2_plat_spec.default_accel if (q2_plat_spec and q2_plat_spec.default_accel) else 50.0
             if decel <= 0:
-                decel = q2_plat_spec.default_decel if (q2_plat_spec and q2_plat_spec.default_decel) else 500.0
-            ride_time_s = _q2_accel_move_time(travel, speed, accel, decel)
+                decel = q2_plat_spec.default_decel if (q2_plat_spec and q2_plat_spec.default_decel) else 50.0
+            # SP_func_plat scales speed/accel/decel keys by 0.1 into 10 Hz per-frame units
+            # (g_func.c:485-498). Move_Calc compares scaled accel == speed for constant-speed
+            # Move_Begin; otherwise Think_AccelMove applies key * 10 u/s^2 (default key 50 -> 500 u/s^2).
+            if abs(accel - speed) < 1e-6 and abs(decel - speed) < 1e-6:
+                ride_time_s = travel / speed
+            else:
+                ride_time_s = _q2_accel_move_time(travel, speed, accel * 10.0, decel * 10.0)
         else:
             accel = None
             decel = None
