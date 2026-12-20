@@ -2175,7 +2175,13 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     SP options (Q1): key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
     not_dm (2048), health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring, and
     allow_bypass=True to opt an intentional one-way/speedrun shortcut door out of check.py --mode sp
-    lock-bypass detection (metadata only; not written to .map)."""
+    lock-bypass detection (metadata only; not written to .map).
+    Narrow perimeter edges (thin sides + top/bottom on vertical doors, or 4 rim edges on horizontal
+    bridges where 2 * dz <= min(dx, dy)) default to `EDGE_TEX` when `world_u=False` (override with
+    `side_tex=`). Pass `center=True`/`(w, h)` (or `MOVER_TEX_CENTER[tex]`) to center a single-slab
+    texture at 1:1 scale on broad faces, `fit=True` (with WAD `(width, height)` `tex_px`) to
+    anisotropically stretch one tile across broad faces, or `world_u=True` for wall-disguised doors
+    that keep world-aligned horizontal U (`xo=0`), wall-anchored vertical V, and `tex` on all 6 faces."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
@@ -2349,10 +2355,21 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
                 spawnflags=0, target=None, targetname=None, killtarget=None, delay=None,
                 message=None, tex='bk_base', sym=False, side_tex=None, fit=False, center=None,
                 tex_px=64, world_u=None):
-    """Two-stage func_door_secret (Q1 & Q2): moves sideways (or down) then slides along `angle`.
-    In Q1, spawnflags are open_once(1), first_left(2), first_down(4), no_shoot(8), yes_shoot(16).
-    In Q2 (id g_func.c:2755), spawnflags are always_shoot(1), first_left(2), first_down(4), and
-    stay-open uses wait=-1 (open_once/no_shoot are Q1 only)."""
+    """Two-stage func_door_secret (Q1 & Q2): moves back/sideways (or down) by t_width, then slides
+    along horizontal `angle` (0/90/180/270) by t_length (speed is hard-coded to 50 in vanilla
+    QuakeC and Q2 g_func.c). Opens only when shot or triggered (touch only displays `message` via
+    secret_touch / door_touch). Untargeted doors are always shootable; setting `targetname` disables
+    shooting unless yes_shoot=True (Q1 flag 16) / always_shoot=True (Q2 flag 1). In Q1, no_shoot
+    (flag 8) is decorative in vanilla QuakeC (ignored on untargeted doors, redundant on targeted
+    doors without yes_shoot), retained for id-era parity.
+    Q1 spawnflags: open_once (1), first_left (2), first_down (4), no_shoot (8), yes_shoot (16).
+    Q2 (id g_func.c:1840-1899): spawnflags are always_shoot (1), first_left (2), first_down (4);
+    stay-open uses wait=-1 (open_once/no_shoot are Q1 only), and travel is always computed from
+    brush size (t_width/t_length are rejected under GAME=q2).
+    Defaults to `world_u=True` (world-aligned horizontal U `xo=0`, vertical V anchored to
+    `wall_anchor(th) % WALL_PERIOD` with `z0 + 32` fallback, and `tex` on all 6 faces) so disguised
+    wall panels stay flush with surrounding world masonry; pass `world_u=False`, `center=`,
+    `fit=True`, or `side_tex=` to override."""
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
