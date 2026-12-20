@@ -2205,13 +2205,20 @@ def write_map(path):
         sign = -1 if fixture['side'].startswith('-') else 1
         surface = fixture['surface']
         if not q2:
-            # Q1 slipgate vertical swirl curtain; omitted in Q2 where misc_teleporter spawns its
-            # own 64x64x8 octagonal dmspot floor pad and rising golden EF_TELEPORTER particles.
             profile = [(-32, 0), (32, 0), (32, height - 16), (16, height), (-16, height), (-32, height - 16)]
             curtain = profile_brush([(along + across, floor + vertical) for across, vertical in profile],
                                      axis, min(surface, surface + sign * 4), max(surface, surface + sign * 4),
                                      fixture['warp'], local=False, mist=True)
             parts.append(ent({'classname': 'func_illusionary'}, curtain))
+        elif fixture.get('warp'):
+            # Q2 non-solid (MIST|DETAIL + SURF_WARP) portal backdrop flush on the back wall,
+            # starting at floor + 8 so it rises cleanly above the 64x64x8 dmspot pad without clipping.
+            back = wall + sign * 64 if fixture['recess'] else wall
+            bp0, bp1 = sorted((back, back - sign * 2))
+            profile = [(-32, 8), (32, 8), (32, height - 16), (16, height), (-16, height), (-32, height - 16)]
+            backdrop = profile_brush([(along + across, floor + vertical) for across, vertical in profile],
+                                     axis, bp0, bp1, fixture['warp'], local=False, mist=True)
+            q2_mist_brushes.append(backdrop)
         frame_profiles = [
             [(-48, 0), (-32, 0), (-32, height - 16), (-48, height - 16)],
             [(32, 0), (48, 0), (48, height - 16), (32, height - 16)],

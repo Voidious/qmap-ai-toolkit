@@ -331,9 +331,9 @@ class TestQ2MapWriter(unittest.TestCase):
         self.assertEqual(clip_brush_count, 5)
         self.assertTrue(wlamp_override_seen, 'Expected MIST|DETAIL wall lamp preserving on-disk bk_wlamp LIGHT/240')
         self.assertTrue(pendant_light_override_seen, 'Expected MIST|DETAIL pendant lamp preserving bk_light LIGHT/300')
-        self.assertFalse(
+        self.assertTrue(
             tele_curtain_seen,
-            'Q2 tele_recess/tele_gate must not emit a Q1 vertical bktex/bk_tele swirl curtain clipping the dmspot pad',
+            'Expected flush back-wall bktex/bk_tele backdrop inheriting native MIST+WARP from .wal_json',
         )
 
         # Teleporter wiring: every misc_teleporter targets a matching misc_teleporter_dest
@@ -1811,10 +1811,47 @@ spawn(-640, 0, 0, 0, 's2', sym=False)
         push_props, _ = by_cls['trigger_push'][0]
         self.assertEqual(push_props['spawnflags'], '1')
 
-        # 5. Q2 teleporter pad visuals: ZERO clipping vertical bk_tele curtains, and every
+        # 5. Q2 teleporter pad visuals: tele_recess and tele_gate emit flush 2u back-wall
+        #    non-solid bk_tele backdrops starting at z+8 (clear of the 8u dmspot pads), tele_pad
+        #    emits no bk_tele brush, tele_recess adds an interior light over the pad, and every
         #    misc_teleporter & misc_teleporter_dest sits centered on a matching 64x64 bk_telemat inlay
-        all_texs = {f['texture'] for _, brushes in entities for br in brushes for f in br}
-        self.assertNotIn('bktex/bk_tele', all_texs)
+        self.assertNotIn('func_illusionary', by_cls)
+        world_brushes = by_cls['worldspawn'][0][1]
+        tele_brushes = [br for br in world_brushes if any(f['texture'] == 'bktex/bk_tele' for f in br)]
+        self.assertEqual(len(tele_brushes), 2)
+        # Verify the two bk_tele backdrop brushes sit flush on x=-448..-446 (recess) and x=510..512
+        # (gate), both starting at z=8 above the 8u dmspot pads (zero clipping into z in [0, 8]).
+        tele_brush_blocks = [
+            blk for blk in re.findall(r'\{[^{}]*bktex/bk_tele(?:\s|$)[^{}]*\}', map_text)
+        ]
+        self.assertEqual(len(tele_brush_blocks), 2)
+        x_spans = []
+        for blk in tele_brush_blocks:
+            x_planes, z_bottoms = [], []
+            for ln in blk.splitlines():
+                pts = [
+                    tuple(float(v) for v in m.groups())
+                    for m in re.finditer(r'\(\s*([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s*\)', ln)
+                ]
+                if len(pts) != 3:
+                    continue
+                p0, p1, p2 = pts
+                ax, ay, az = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+                bx, by, bz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+                nx, ny, nz = ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx
+                if abs(nx) > 1e-6 and abs(ny) < 1e-6 and abs(nz) < 1e-6:
+                    x_planes.append(p0[0])
+                elif abs(nz) > 1e-6 and abs(nx) < 1e-6 and abs(ny) < 1e-6:
+                    z_bottoms.append(p0[2])
+            self.assertEqual(len(x_planes), 2)
+            x_planes.sort()
+            self.assertEqual(x_planes[1] - x_planes[0], 2.0)
+            x_spans.append((x_planes[0], x_planes[1]))
+            self.assertEqual(min(z_bottoms), 8.0, f'Q2 bk_tele backdrop must start at floor+8: {z_bottoms}')
+        self.assertEqual(sorted(x_spans), [(-448.0, -446.0), (510.0, 512.0)])
+        light_origins = {p['origin'] for p, _ in by_cls.get('light', [])}
+        self.assertIn('-416 224 104', light_origins)
+
         teles = [p for p, _ in by_cls['misc_teleporter']]
         dests = [p for p, _ in by_cls['misc_teleporter_dest']]
         self.assertEqual(len(teles), 3)
@@ -1824,6 +1861,19 @@ spawn(-640, 0, 0, 0, 's2', sym=False)
         # tele_pad at (0, 256, plinth=8): pad centered at (0, 256, 32) on top of 8u plinth (16u total step <= 18u)
         tele_origins = {p['origin'] for p in teles}
         self.assertEqual(tele_origins, {'-416 224 24', '480 224 24', '0 256 32'})
+
+        # Q2 warp=None opts out of the flush back-wall backdrop cleanly
+        layout_nowarp = """
+NAME = 'q2nowarp'
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+tele_recess(-256, 32, 0, 0, 32, 0, 0, side='-x', th='hall', warp=None, sym=False)
+tele_gate(256, 32, 0, 0, 32, 0, 180, side='+x', th='hall', warp=None, sym=False)
+player_start(0, -128, 0, 90)
+spawn(0, -128, 0, 90, 's1', sym=False)
+"""
+        nowarp_map, nowarp_data = _run_template(layout_src=layout_nowarp, items_src='', game='q2')
+        self.assertNotIn('bktex/bk_tele ', nowarp_map)
+        self.assertEqual(check.check_map(nowarp_data, quiet=True)['mechanics'], [])
 
         # Verify every teleporter mat rect matches the 64x64 footprint centered on each pad
         res = check.check_map(data, quiet=True)

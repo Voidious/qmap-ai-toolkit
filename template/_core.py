@@ -1629,7 +1629,8 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
     assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z)), 'use 16-grid fixture coordinates'
     q2 = _is_q2_mode()
     if q2:
-        assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
+        if warp is not None:
+            assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
     else:
         assert isinstance(warp, str) and warp.startswith('*'), warp
     for tex in (frame, mat):
@@ -1678,6 +1679,10 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
         beacon = wall - sign * 24
         light_point = (beacon, along) if normal_axis == 0 else (along, beacon)
         lights.append((*light_point, z + height - 24, round(260 * LIGHT_SCALE)))
+        if q2 and recess:
+            recess_mid = wall + sign * 32
+            recess_lp = (recess_mid, along) if normal_axis == 0 else (along, recess_mid)
+            lights.append((*recess_lp, z + height - 24, round(200 * LIGHT_SCALE)))
         exclusion = rect_at(min(wall - 48, wall + sign * 64), max(wall + 48, wall + sign * 64), -80, 80)
         FIXTURE_EXCLUSIONS.append((exclusion, z, z + height + 64))
         fx_entry = dict(index=index, shape='wall', center=list(point), z=z, side=wall_side,
@@ -1690,7 +1695,9 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
 def tele_gate(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
               warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
     """64u slipgate against a wall: non-solid arch, mats, beacon, plus an aligned swirl curtain
-    and trigger in Q1 or a flush centered 64x64 `misc_teleporter` `dmspot` pad (no curtain) in Q2.
+    and trigger in Q1 or a flush centered 64x64 `misc_teleporter` `dmspot` pad backed by a 2u
+    non-solid back-wall `warp` panel starting at `z + 8` (clear of the 8u pad; pass `warp=None`
+    in Q2 to omit) in Q2.
     side points INTO the wall; the across-wall centre snaps to 32 mod 64. Returns actual centres.
     Pass `dest=name` to target a shared `tele_dest()` or `drop_in=True` (Q1) for an elevated exit.
     Place before lamps. Source/destination floors and room clearance must already exist."""
