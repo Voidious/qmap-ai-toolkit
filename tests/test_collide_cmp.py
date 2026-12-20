@@ -874,6 +874,15 @@ class TestQuake2CollisionRules(unittest.TestCase):
         )
         self.assertEqual(cc.detect_map_game(q1_wad_with_overlap_cls), 'q1')
 
+        # Fitz/QS/ezQuake Q1 skybox key without wad must not misclassify as Q2
+        q1_skybox_no_wad = entity_block(
+            'worldspawn',
+            brush_block(box_faces(-64, -64, -64, 64, 64, 0, tex='wall1', fmt='valve')),
+            brush_block(box_faces(-64, -64, 128, 64, 64, 144, tex='sky1', fmt='valve')),
+            extra_epairs='"sky" "night_"\n',
+        )
+        self.assertEqual(cc.detect_map_game(q1_skybox_no_wad), 'q1')
+
         # Explicit Q2 signals still detect Q2
         self.assertEqual(
             cc.detect_map_game(entity_block('worldspawn', self.q2_cube('1 0 0', tex='wall1'))),

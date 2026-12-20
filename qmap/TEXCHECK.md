@@ -201,8 +201,8 @@ defaults to 1,000,000 candidate cells and refuses oversized runs explicitly.
 
 `texcheck.py` supports Quake 2 `.map` files and compiled BSP38 (`IBSP:38` and `QBSP:38`) files.
 Game mode defaults to `--game auto` (inferred from the companion BSP header when present, or from
-`.map` `worldspawn` `sky`, Q2 extended face ints, Q2 `<set>/<name>` texture paths, or Q2-only
-classnames); pass `--game q2` to force Q2 mode on minimal test maps.
+Q2 extended face ints, Q2 `<set>/<name>` texture paths, or Q2-only classnames when `worldspawn` has
+no `wad`); pass `--game q2` to force Q2 mode on minimal test maps.
 
 - **Source `.map` faces and `.wal_json` sidecars:** Both Valve 220 and QuakeEd faces accept the
   three optional trailing Q2 integers (`contents flags value`). When omitted, `contents`, `flags`,

@@ -739,16 +739,12 @@ _Q2_EXCLUSIVE_CLASSNAMES = frozenset({
 def detect_map_game(txt):
     """Detect `'q2'` vs `'q1'` from `.map` entity keys, classnames, and face formats."""
     has_wad = False
-    has_sky = False
     has_q2_classname = False
     has_q2_tex_path = False
     for brs, found, props in entities(txt, with_keys=True):
         cls = (found or '').lower()
-        if cls == 'worldspawn':
-            if props.get('wad'):
-                has_wad = True
-            if props.get('sky'):
-                has_sky = True
+        if cls == 'worldspawn' and props.get('wad'):
+            has_wad = True
         if cls in _Q2_EXCLUSIVE_CLASSNAMES or cls.startswith('key_'):
             has_q2_classname = True
         for br in brs:
@@ -763,7 +759,7 @@ def detect_map_game(txt):
                     has_q2_tex_path = True
     if has_wad:
         return 'q1'
-    if has_sky or has_q2_classname or has_q2_tex_path:
+    if has_q2_classname or has_q2_tex_path:
         return 'q2'
     return 'q1'
 
