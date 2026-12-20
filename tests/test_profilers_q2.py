@@ -147,6 +147,94 @@ class TestItemProfileQ2(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'matching games'):
                 itemprofile.compare(r_q1, r_q2)
 
+    def test_itemprofile_diff_spatial_matching_and_availability_changes(self):
+        with tempfile.TemporaryDirectory() as td:
+            # Build b1 with two RLs (one reachable at 128,128; one on a sealed-off ledge/unreachable or distant at 384,384)
+            # and a BA at 384,128.
+            brushes = _room_shell(0, 0, 0, 512, 512, 256)
+            base_ents = [
+                {'classname': 'worldspawn', 'message': 'spatial_b1'},
+                {'classname': 'info_player_start', 'origin': '64 64 24', 'angle': '0'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 448 24', 'angle': '0'},
+                {'classname': 'weapon_rocketlauncher', 'origin': '128 128 16'},
+                {'classname': 'weapon_railgun', 'origin': '384 128 16'},
+                {'classname': 'item_armor_body', 'origin': '384 384 16'},
+                {'classname': 'item_health_mega', 'origin': '128 384 16'},
+            ]
+            b1 = _write_q2_bsp(td, 'spatial_b1.bsp', brushes, base_ents)
+
+            # b2 inserts a NEW RL *ahead* of the existing RL in entity order -> existing RL renumbers RL1 -> RL2
+            b2_ents = list(base_ents[:3]) + [
+                {'classname': 'weapon_rocketlauncher', 'origin': '256 256 16'},
+            ] + list(base_ents[3:])
+            b2_ents[0] = {'classname': 'worldspawn', 'message': 'spatial_b2_insert'}
+            b2 = _write_q2_bsp(td, 'spatial_b2_insert.bsp', brushes, b2_ents)
+
+            p1 = itemprofile.prepare(b1)
+            p2 = itemprofile.prepare(b2)
+            r1 = itemprofile.analyze(p1)
+            r2 = itemprofile.analyze(p2)
+            diff_ins = itemprofile.compare(r1, r2)
+            # Existing RL1 (128,128) must pair with RL2 (128,128) at distance 0; RL1 (256,256) is added!
+            rl_match = next(m for m in diff_ins['matched_items'] if m['kind'] == 'RL')
+            self.assertEqual(rl_match['before_id'], 'RL1')
+            self.assertEqual(rl_match['after_id'], 'RL2')
+            self.assertEqual(rl_match['distance'], 0.0)
+            self.assertEqual([it['id'] for it in diff_ins['added_items']], ['RL1'])
+            self.assertEqual(diff_ins['removed_items'], [])
+            # Zero phantom route shifts across matched pairs
+            for d in diff_ins['pair_deltas']:
+                self.assertEqual(d['delta_cost'], 0.0)
+            txt_ins = itemprofile.format_diff_report(diff_ins)
+            self.assertIn('added RL1', txt_ins)
+            self.assertNotIn('moved ', txt_ins)
+            self.assertIn('unchanged across matched pairs', txt_ins)
+            if HAS_MATPLOTLIB:
+                png_ins = Path(td) / 'spatial_insert.png'
+                itemprofile.draw_diff(r1, r2, diff_ins, p1, p2, png_ins)
+                self.assertTrue(png_ins.read_bytes().startswith(b'\x89PNG'))
+
+            # b3 reverses the two RLs in entity order and nudges BA by 32u (within 64u match radius)
+            b3_ents = list(b2_ents[:3]) + [
+                {'classname': 'weapon_rocketlauncher', 'origin': '128 128 16'},
+                {'classname': 'weapon_rocketlauncher', 'origin': '256 256 16'},
+                {'classname': 'weapon_railgun', 'origin': '384 128 16'},
+                {'classname': 'item_armor_body', 'origin': '352 384 16'},
+                {'classname': 'item_health_mega', 'origin': '128 384 16'},
+            ]
+            b3_ents[0] = {'classname': 'worldspawn', 'message': 'spatial_b3_reorder'}
+            b3 = _write_q2_bsp(td, 'spatial_b3_reorder.bsp', brushes, b3_ents)
+            r3 = itemprofile.analyze(itemprofile.prepare(b3))
+            diff_reord = itemprofile.compare(r2, r3)
+            self.assertEqual(diff_reord['added_items'], [])
+            self.assertEqual(diff_reord['removed_items'], [])
+            moved_by_id = {m['after_id']: m for m in diff_reord['matched_items']}
+            self.assertEqual(moved_by_id['RL1']['before_id'], 'RL2')
+            self.assertEqual(moved_by_id['RL1']['distance'], 0.0)
+            self.assertEqual(moved_by_id['RL2']['before_id'], 'RL1')
+            self.assertEqual(moved_by_id['RL2']['distance'], 0.0)
+            self.assertEqual(moved_by_id['BA1']['distance'], 32.0)
+
+            # b4 seals off the east half with a full wall so routes to/from RG1 & BA1 become None (value -> None)
+            sealed_brushes = brushes + [_solid(240, 0, 0, 272, 512, 256)]
+            b4_ents = list(base_ents)
+            b4_ents[0] = {'classname': 'worldspawn', 'message': 'spatial_b4_sealed'}
+            b4 = _write_q2_bsp(td, 'spatial_b4_sealed.bsp', sealed_brushes, b4_ents)
+            r4 = itemprofile.analyze(itemprofile.prepare(b4))
+            diff_lost = itemprofile.compare(r1, r4)
+            lost_pairs = [d for d in diff_lost['pair_deltas'] if d['status_change'] == 'lost']
+            self.assertTrue(lost_pairs, 'Breaking routes to RG1/BA1 must record status_change=="lost"')
+            txt_lost = itemprofile.format_diff_report(diff_lost)
+            self.assertIn('route availability changes:', txt_lost)
+            self.assertIn('[lost]', txt_lost)
+            self.assertNotIn('unchanged across matched pairs', txt_lost)
+
+            # Reversing b4 -> b1 reports gained routes (None -> value)
+            diff_gained = itemprofile.compare(r4, r1)
+            gained_pairs = [d for d in diff_gained['pair_deltas'] if d['status_change'] == 'gained']
+            self.assertTrue(gained_pairs)
+            self.assertIn('[gained]', itemprofile.format_diff_report(diff_gained))
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for Q2 combatprofile tests')
 class TestCombatProfileQ2(unittest.TestCase):

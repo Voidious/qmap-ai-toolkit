@@ -46,6 +46,7 @@ ARMOR_HEALTH = set(_GAME.armor_health_labels)
 MAJOR_RESOURCES = set(_GAME.major_resource_labels)
 SOUND_HEAR_DIST = _GAME.sound_hear_dist  # stock QW ATTN_NORM linear clip distance in 3D units (within server PHS)
 SOUND_EDGE_BAND = 100.0   # +/- uncertainty band around SOUND_HEAR_DIST for item-center proxy
+DEFAULT_DIFF_MATCH_DIST = 64.0  # max 3D pickup-center distance (u) to pair same-kind items across builds
 
 
 def inventory(entities, game=_GAME):
@@ -464,7 +465,62 @@ def analyze(prepared, moves=None, include_paths=False, vantage_samples=256):
     return report
 
 
-def compare(before, after):
+def _item_pos3d(item):
+    cx, cy = item['center_xy']
+    oz = item['origin'][2] if item.get('origin') is not None else 0.0
+    return (float(cx), float(cy), float(oz))
+
+
+def _match_items(before_items, after_items, max_dist=DEFAULT_DIFF_MATCH_DIST):
+    """Pair pickups across builds by kind and nearest 3D center within max_dist."""
+    before_by_kind = {}
+    after_by_kind = {}
+    for idx, item in enumerate(before_items):
+        before_by_kind.setdefault(item['kind'], []).append((idx, item))
+    for idx, item in enumerate(after_items):
+        after_by_kind.setdefault(item['kind'], []).append((idx, item))
+
+    matched_b = set()
+    matched_a = set()
+    matches = []
+    for kind in sorted(set(before_by_kind) & set(after_by_kind)):
+        candidates = []
+        for bi, b_item in before_by_kind[kind]:
+            bp = _item_pos3d(b_item)
+            for ai, a_item in after_by_kind[kind]:
+                ap = _item_pos3d(a_item)
+                dist = math.dist(bp, ap)
+                if dist <= max_dist + 1e-9:
+                    candidates.append((dist, b_item['id'], a_item['id'], bi, ai, b_item, a_item))
+        candidates.sort(key=lambda row: (row[0], row[1], row[2]))
+        for dist, _bid, _aid, bi, ai, b_item, a_item in candidates:
+            if bi in matched_b or ai in matched_a:
+                continue
+            matched_b.add(bi)
+            matched_a.add(ai)
+            matches.append(dict(
+                kind=kind,
+                before_id=b_item['id'],
+                after_id=a_item['id'],
+                distance=round(float(dist), 2),
+                before_center_xy=list(b_item['center_xy']),
+                after_center_xy=list(a_item['center_xy']),
+                before_origin=list(b_item['origin']),
+                after_origin=list(a_item['origin']),
+            ))
+    matches.sort(key=lambda m: (m['after_id'], m['before_id']))
+    added = [
+        dict(id=item['id'], kind=item['kind'], center_xy=list(item['center_xy']), origin=list(item['origin']))
+        for idx, item in enumerate(after_items) if idx not in matched_a
+    ]
+    removed = [
+        dict(id=item['id'], kind=item['kind'], center_xy=list(item['center_xy']), origin=list(item['origin']))
+        for idx, item in enumerate(before_items) if idx not in matched_b
+    ]
+    return matches, added, removed
+
+
+def compare(before, after, match_dist=DEFAULT_DIFF_MATCH_DIST):
     """Compare two itemprofile reports (e.g. _b1 vs _b2) of the same game."""
     g_before = before.get('game', 'qw')
     g_after = after.get('game', 'qw')
@@ -482,32 +538,64 @@ def compare(before, after):
     a2 = (after.get('supply') or {}).get('loose_ammo') or {}
     ammo_deltas = {k: a2.get(k, 0) - a1.get(k, 0) for k in sorted(set(a1) | set(a2)) if a2.get(k, 0) != a1.get(k, 0)}
 
+    before_items = before.get('items', ())
+    after_items = after.get('items', ())
+    matched_items, added_items, removed_items = _match_items(before_items, after_items, max_dist=match_dist)
+    if before_items or after_items:
+        after_to_before = {m['after_id']: m['before_id'] for m in matched_items}
+    else:
+        ids_1 = {p['from_id'] for p in before.get('pairs', ())} | {p['to_id'] for p in before.get('pairs', ())}
+        ids_2 = {p['from_id'] for p in after.get('pairs', ())} | {p['to_id'] for p in after.get('pairs', ())}
+        after_to_before = {item_id: item_id for item_id in ids_1 & ids_2}
+
     p1 = {(p['from_id'], p['to_id']): p for p in before.get('pairs', ())}
     p2 = {(p['from_id'], p['to_id']): p for p in after.get('pairs', ())}
-    common_keys = sorted(p1.keys() & p2.keys())
+    matched_b_pair_keys = set()
     pair_deltas = []
-    for k in common_keys:
-        m1 = p1[k].get('model_cost')
-        m2 = p2[k].get('model_cost')
-        dc = round(m2 - m1, 2) if (m1 is not None and m2 is not None) else None
-        ds = round(dc / walk_speed, 2) if dc is not None else None
-        pair_deltas.append(dict(
-            from_id=k[0], to_id=k[1],
-            before_cost=m1, after_cost=m2, delta_cost=dc, delta_walk_s=ds,
-            before_los=p1[k].get('world_eye_los'), after_los=p2[k].get('world_eye_los'),
-        ))
-    added_pairs = [dict(from_id=k[0], to_id=k[1], model_cost=p2[k].get('model_cost')) for k in sorted(p2.keys() - p1.keys())]
-    removed_pairs = [dict(from_id=k[0], to_id=k[1], model_cost=p1[k].get('model_cost')) for k in sorted(p1.keys() - p2.keys())]
+    added_pairs = []
+    for a_key in sorted(p2.keys()):
+        a_from, a_to = a_key
+        b_from = after_to_before.get(a_from)
+        b_to = after_to_before.get(a_to)
+        if b_from is not None and b_to is not None and (b_from, b_to) in p1:
+            b_key = (b_from, b_to)
+            matched_b_pair_keys.add(b_key)
+            m1 = p1[b_key].get('model_cost')
+            m2 = p2[a_key].get('model_cost')
+            dc = round(m2 - m1, 2) if (m1 is not None and m2 is not None) else None
+            ds = round(dc / walk_speed, 2) if dc is not None else None
+            status_change = (
+                'lost' if (m1 is not None and m2 is None)
+                else 'gained' if (m1 is None and m2 is not None)
+                else None
+            )
+            pair_deltas.append(dict(
+                from_id=a_from, to_id=a_to,
+                before_from_id=b_from, before_to_id=b_to,
+                before_cost=m1, after_cost=m2, delta_cost=dc, delta_walk_s=ds,
+                status_change=status_change,
+                before_los=p1[b_key].get('world_eye_los'), after_los=p2[a_key].get('world_eye_los'),
+            ))
+        else:
+            added_pairs.append(dict(from_id=a_from, to_id=a_to, model_cost=p2[a_key].get('model_cost')))
+    removed_pairs = [
+        dict(from_id=k[0], to_id=k[1], model_cost=p1[k].get('model_cost'))
+        for k in sorted(p1.keys() - matched_b_pair_keys)
+    ]
 
     group_key = 'rl_rg_resource_groups' if game.name == 'q2' else 'rl_lg_resource_groups'
     g1 = {tuple(g['ids']): g for g in before.get(group_key, ())}
     g2 = {tuple(g['ids']): g for g in after.get(group_key, ())}
     group_deltas = []
-    for gid in sorted(g1.keys() & g2.keys()):
-        v1, v2 = g1[gid].get('minimum_visit_cost'), g2[gid].get('minimum_visit_cost')
-        cy1, cy2 = g1[gid].get('cycle_cost'), g2[gid].get('cycle_cost')
+    for a_gid in sorted(g2.keys()):
+        b_gid = tuple(after_to_before.get(item_id) for item_id in a_gid)
+        if any(bid is None for bid in b_gid) or b_gid not in g1:
+            continue
+        v1, v2 = g1[b_gid].get('minimum_visit_cost'), g2[a_gid].get('minimum_visit_cost')
+        cy1, cy2 = g1[b_gid].get('cycle_cost'), g2[a_gid].get('cycle_cost')
         group_deltas.append(dict(
-            ids=list(gid),
+            ids=list(a_gid),
+            before_ids=list(b_gid),
             before_visit=v1, after_visit=v2,
             delta_visit=round(v2 - v1, 2) if (v1 is not None and v2 is not None) else None,
             before_cycle=cy1, after_cycle=cy2,
@@ -522,6 +610,10 @@ def compare(before, after):
         after_map=after['map'],
         before_sha256=before.get('bsp_sha256'),
         after_sha256=after.get('bsp_sha256'),
+        match_distance=float(match_dist),
+        matched_items=matched_items,
+        added_items=added_items,
+        removed_items=removed_items,
         supply_delta=dict(
             counts=count_deltas,
             regular_health=rh2 - rh1,
@@ -606,24 +698,34 @@ def draw_diff(before, after, diff, prepared_before, prepared_after, destination)
         axis.tick_params(colors='#c8d0dc', labelsize=8)
     points = prepared_after['points'][prepared_after['reachable']]
     axes[0].scatter(points[:, 0], points[:, 1], c=points[:, 2], cmap='viridis', marker='s', s=3, alpha=.65)
-    before_keys = {item['id']: item for item in before['items'] if item['kind'] in key_labels}
+    match_by_after = {m['after_id']: m for m in diff.get('matched_items', ())}
+    removed_ids = {it['id'] for it in diff.get('removed_items', ())}
     after_keys = [item for item in after['items'] if item['kind'] in key_labels]
+    removed_keys = [item for item in before['items'] if item['kind'] in key_labels and item['id'] in removed_ids]
+    for item in removed_keys:
+        rx, ry = item['center_xy']
+        axes[0].scatter([rx], [ry], marker='o', facecolors='none', edgecolors='#ff6b6b', s=44, lw=1.2, zorder=2)
+        axes[0].annotate(f"-{item['id']}", (rx, ry), xytext=(4, -10), textcoords='offset points', color='#ff9e9e', fontsize=7.5,
+                         bbox=dict(fc='#10141acc', ec='none', pad=1), zorder=3)
     for item in after_keys:
         color = '#ffe27a' if item['kind'] in armor_kinds else '#bc9cff' if item['kind'] in power_kinds else '#ff7c8b'
         hx, hy = item['center_xy']
-        prev = before_keys.get(item['id'])
-        if prev is not None and prev['center_xy'] != item['center_xy']:
-            px, py = prev['center_xy']
+        matched = match_by_after.get(item['id'])
+        if matched is not None and matched['distance'] > 1e-6:
+            px, py = matched['before_center_xy']
             axes[0].plot([px, hx], [py, hy], '--', color='#00f0ff', lw=1.2, zorder=2)
             axes[0].scatter([px], [py], marker='o', facecolors='none', edgecolors='#00f0ff', s=36, zorder=2)
+        elif matched is None:
+            axes[0].scatter([hx], [hy], marker='o', facecolors='none', edgecolors='#5ef28c', s=76, lw=1.4, zorder=2)
         supported = item['projection']['status'] != 'unresolved'
         axes[0].scatter([hx], [hy], marker='D' if supported else 'x', c=color, s=40, zorder=3)
-        axes[0].annotate(item['id'], (hx, hy), xytext=(4, 4), textcoords='offset points', color=color, fontsize=8,
+        label_txt = item['id'] if matched is not None else f"+{item['id']}"
+        axes[0].annotate(label_txt, (hx, hy), xytext=(4, 4), textcoords='offset points', color=color, fontsize=8,
                          bbox=dict(fc='#10141acc', ec='none', pad=1), zorder=4)
     axes[0].set_aspect('equal')
-    axes[0].set_title(f"{after['map']} pickups (cyan dashed = moved vs {before['map']})", color='white', fontsize=10)
+    axes[0].set_title(f"{after['map']} pickups (cyan=moved, +green=added, -red=removed)", color='white', fontsize=10)
 
-    identifiers = [item['id'] for item in after_keys if item['id'] in before_keys]
+    identifiers = [item['id'] for item in after_keys if item['id'] in match_by_after]
     values = np.full((len(identifiers), len(identifiers)), np.nan)
     for index in range(len(identifiers)):
         values[index, index] = 0.0
@@ -857,6 +959,15 @@ def print_report(report):
                   f"inversion median {hgc['walk_inversion_median_s']}s -> {hgc['rj_inversion_median_s']}s")
 
 
+def _diff_pair_label(delta):
+    src, dst = delta['from_id'], delta['to_id']
+    b_src = delta.get('before_from_id', src)
+    b_dst = delta.get('before_to_id', dst)
+    src_s = f"{src}(was {b_src})" if b_src != src else src
+    dst_s = f"{dst}(was {b_dst})" if b_dst != dst else dst
+    return f"{src_s} -> {dst_s}"
+
+
 def format_diff_report(diff):
     lines = []
     if diff.get('game') == 'q2':
@@ -873,18 +984,43 @@ def format_diff_report(diff):
         )
     else:
         lines.append('  supply delta: unchanged')
+    moved_items = [m for m in diff.get('matched_items', ()) if m['distance'] > 1e-6]
+    added_items = diff.get('added_items', ())
+    removed_items = diff.get('removed_items', ())
+    if moved_items or added_items or removed_items:
+        parts = []
+        if moved_items:
+            parts.append('moved ' + ', '.join(
+                f"{m['after_id']}" + (f"(was {m['before_id']})" if m['before_id'] != m['after_id'] else '') + f" {m['distance']}u"
+                for m in moved_items[:6]
+            ))
+        if added_items:
+            parts.append('added ' + ', '.join(it['id'] for it in added_items[:6]))
+        if removed_items:
+            parts.append('removed ' + ', '.join(it['id'] for it in removed_items[:6]))
+        lines.append('  item changes: ' + '; '.join(parts))
+    status_changed = [
+        d for d in diff['pair_deltas']
+        if (d['before_cost'] is None) != (d['after_cost'] is None)
+    ]
+    status_changed.sort(key=lambda d: (d['from_id'], d['to_id']))
     moved = [d for d in diff['pair_deltas'] if d['delta_cost'] is not None and abs(d['delta_cost']) >= 1.0]
     moved.sort(key=lambda d: (-abs(d['delta_cost']), d['from_id'], d['to_id']))
+    if status_changed:
+        lines.append('  route availability changes:')
+        for d in status_changed[:8]:
+            tag = 'lost' if d['after_cost'] is None else 'gained'
+            lines.append(f"    {_diff_pair_label(d)}: {d['before_cost']} -> {d['after_cost']} [{tag}]")
     if moved:
         lines.append('  largest route shifts:')
         for d in moved[:8]:
             sign = '+' if d['delta_cost'] > 0 else ''
             s_sign = '+' if d['delta_walk_s'] > 0 else ''
             lines.append(
-                f"    {d['from_id']} -> {d['to_id']}: {d['before_cost']} -> {d['after_cost']} "
+                f"    {_diff_pair_label(d)}: {d['before_cost']} -> {d['after_cost']} "
                 f"({sign}{d['delta_cost']}u, {s_sign}{d['delta_walk_s']}s)"
             )
-    else:
+    if not status_changed and not moved:
         lines.append('  route shifts: unchanged across matched pairs')
     if diff['unresolved_before'] or diff['unresolved_after']:
         lines.append(f"  unresolved stances: {diff['unresolved_before']} -> {diff['unresolved_after']}")
