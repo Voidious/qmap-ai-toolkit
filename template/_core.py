@@ -1816,14 +1816,20 @@ def tele_pad(cx, cy, z, dx=None, dy=None, dz=None, ang=None, *,
     """Q2-native freestanding teleporter pad / plinth helper.
 
     Centers a 64x64 `misc_teleporter` `dmspot` pad cleanly on a 64x64 floor mat (or stepped
-    `plinth` of height 8/16u) with optional 16u non-solid rim collar (`frame=None` to omit),
-    beacon light, and centered 64x64 exit mat under `misc_teleporter_dest`. Under Q1, emits a
-    matching flush/plinth horizontal pad. Returns a list of placed `(cx, cy)` centers."""
+    `plinth` of height `0` or `8`u — Q2's solid 8u `dmspot` pad sits on top, so `plinth=8` yields
+    a 16u walkable step within Q2's 18u step limit, whereas `plinth=16` would create an unwalkable
+    24u climb) with optional 16u non-solid rim collar (`frame=None` to omit), beacon light, and
+    centered 64x64 exit mat under `misc_teleporter_dest`. Under Q1, emits a matching flush/plinth
+    horizontal pad. Returns a list of placed `(cx, cy)` centers."""
     if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v % 16 != 0 for v in (cx, cy, z)):
         raise ValueError(f'tele_pad (cx, cy, z) must be finite multiples of 16, got {(cx, cy, z)!r}')
     cx, cy, z = int(cx), int(cy), int(z)
-    if isinstance(plinth, bool) or not isinstance(plinth, (int, float)) or not math.isfinite(plinth) or plinth < 0 or plinth % 8 != 0 or plinth > 16:
-        raise ValueError(f'tele_pad plinth must be 0, 8, or 16 (walkable Q2 step), got {plinth!r}')
+    if isinstance(plinth, bool) or not isinstance(plinth, (int, float)) or not math.isfinite(plinth) or plinth not in (0, 8):
+        raise ValueError(
+            f'tele_pad plinth must be 0 or 8 (Q2 misc_teleporter adds an 8u solid dmspot pad on top, '
+            f'so plinth=8 gives a 16u walkable step <= 18u whereas plinth=16 creates an unwalkable 24u ledge), '
+            f'got {plinth!r}'
+        )
     plinth = int(plinth)
     if mat is not None:
         _solid_fixture_texture(mat)

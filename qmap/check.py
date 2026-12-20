@@ -3173,6 +3173,12 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
         if fixture.get('shape') == 'pad':
             prect = tuple(fixture['rect'])
             pad_z = fixture.get('pad_z', fixture['z'])
+            plinth_h = float(fixture.get('plinth', 0) or 0)
+            if is_q2 and plinth_h + 8.0 > _gspec.step_height:
+                findings.append(
+                    f'teleporter #{index}: Q2 tele_pad plinth={plinth_h:g} plus 8u solid dmspot pad '
+                    f'creates a {plinth_h + 8.0:g}u step (> Q2 {_gspec.step_height}u walkable step; use plinth=0 or 8)'
+                )
             pad_cols_ok = all(
                 any(abs(bottom - pad_z) < 0.01 and top > pad_z + HEAD for bottom, top in gaps)
                 for gaps in columns(prect, player_air)

@@ -6,6 +6,7 @@ Self-contained: requires no ericw-tools binaries, no external BSPs, and no netwo
 Run from the repository root:
     python3 -m unittest tests/test_q2_writer_check.py -v
 """
+import copy
 import dataclasses
 import importlib.util
 import io
@@ -1734,7 +1735,7 @@ train((-64, -64, 0, 0), 0, 16, [(-64, -64, 0, 2), (-64, -64, 112, 1)], speed=120
 jumppad((-192, 192, -128, 256), 0, 288, -224, 128, push_once=True, sym=False)
 tele_recess(-384, 224, 0, -256, 224, 0, 0, side='-x', th='hall', sym=False)
 tele_gate(512, 224, 0, 320, 224, 0, 180, side='+x', th='hall', sym=False)
-tele_pad(0, 256, 0, 128, 256, 0, 0, plinth=16, sym=False)
+tele_pad(0, 256, 0, 128, 256, 0, 0, plinth=8, sym=False)
 player_start(-256, 0, 0, 0)
 spawn(-256, 0, 0, 0, 's1', sym=False)
 spawn(-640, 0, 0, 0, 's2', sym=False)
@@ -1787,9 +1788,9 @@ spawn(-640, 0, 0, 0, 's2', sym=False)
         self.assertEqual(len(dests), 3)
         # tele_recess at x=-384 (-x): pad centered at (-416, 224, 24) inside [-448..-384] recess
         # tele_gate at x=512 (+x): pad centered at (480, 224, 24) flush in front of +x wall [448..512]
-        # tele_pad at (0, 256, plinth=16): pad centered at (0, 256, 40) on top of 16u plinth
+        # tele_pad at (0, 256, plinth=8): pad centered at (0, 256, 32) on top of 8u plinth (16u total step <= 18u)
         tele_origins = {p['origin'] for p in teles}
-        self.assertEqual(tele_origins, {'-416 224 24', '480 224 24', '0 256 40'})
+        self.assertEqual(tele_origins, {'-416 224 24', '480 224 24', '0 256 32'})
 
         # Verify every teleporter mat rect matches the 64x64 footprint centered on each pad
         res = check.check_map(data, quiet=True)
@@ -1810,6 +1811,16 @@ spawn(-640, 0, 0, 0, 's2', sym=False)
             ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, open_once=True, sym=False)
         with self.assertRaises(ValueError):
             ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, no_shoot=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['tele_pad'](0, 0, 0, 128, 0, 0, 0, plinth=16, sym=False)
+
+        # check.py also flags Q2 tele_pad fixtures with plinth > 8 (plinth + 8u dmspot > 18u step)
+        bad_pad_data = copy.deepcopy(data)
+        for fx in bad_pad_data['tele_fixtures']:
+            if fx.get('shape') == 'pad':
+                fx['plinth'] = 16
+        pad_findings = check.check_mechanics(bad_pad_data, game='q2')
+        self.assertTrue(any('unwalkable' in f or 'dmspot pad' in f for f in pad_findings), pad_findings)
 
 
 if __name__ == '__main__':
