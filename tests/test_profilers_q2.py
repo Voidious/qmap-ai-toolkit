@@ -261,6 +261,9 @@ class TestCombatProfileQ2(unittest.TestCase):
     def test_combat_model_uses_q2_weapon_numbers_and_rail_time_to_cover(self):
         qw_m = combatprofile.combat_model(games.QW)
         q2_m = combatprofile.combat_model(games.Q2)
+        self.assertTrue(qw_m['calibrated'])
+        self.assertFalse(q2_m['calibrated'])
+        self.assertEqual(q2_m['slow_zone_disengage_s'], 1.5)
         self.assertEqual(qw_m['walk_speed'], games.QW.max_speed)
         self.assertEqual(qw_m['overlook_range'], 1200.0)
         self.assertEqual(qw_m['shelter_max_sightline'], 0.0)
@@ -329,6 +332,7 @@ class TestCombatProfileQ2(unittest.TestCase):
             txt = buf.getvalue()
             self.assertTrue(txt.startswith('game: q2\n'), txt[:120])
             self.assertIn('rail 100 dmg hitscan', txt)
+            self.assertIn('uncalibrated defaults:', txt)
             self.assertIn('not calibrated yet', txt)
             payload = json.loads(out_json.read_text(encoding='utf-8'))
             self.assertEqual(payload['game'], 'q2')
@@ -337,6 +341,20 @@ class TestCombatProfileQ2(unittest.TestCase):
             self.assertGreater(payload['metrics']['overlooked_share'], 0.0)
             if HAS_MATPLOTLIB:
                 self.assertTrue(out_png.read_bytes().startswith(b'\x89PNG'))
+
+            # CLI overrides for --exposure-cut-ratio and --shelter-max-sightline
+            override_json = Path(td) / 'combat_q2_override.json'
+            obuf = io.StringIO()
+            with redirect_stdout(obuf):
+                rc = combatprofile.main([
+                    str(b1), '--exposure-cut-ratio', '0.45', '--shelter-max-sightline', '0',
+                    '--json', str(override_json),
+                ])
+            self.assertEqual(rc, 0)
+            opayload = json.loads(override_json.read_text(encoding='utf-8'))
+            self.assertAlmostEqual(opayload['settings']['exposure_cut_ratio'], 0.45)
+            self.assertAlmostEqual(opayload['settings']['shelter_max_sightline'], 0.0)
+            self.assertNotIn('rail_sightline_share', opayload['metrics'])
 
             # --diff between open Q2 build and func_wall-baffled Q2 build
             diff_json = Path(td) / 'combat_diff.json'

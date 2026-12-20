@@ -66,23 +66,31 @@ DEFAULT_SAMPLE_CAP = 1400
 DEFAULT_MAX_SLICES = 4
 
 
+DEFAULT_Q2_SLOW_ZONE_DISENGAGE_S = 1.5  # uncalibrated Q2 slow-zone floor (stock q2dm1-8 p90 ~1.2-1.6s)
+
+
 def combat_model(game=_GAME):
-    """Derive per-game engagement ranges and time-to-cover parameters from games.py.
+    """Build per-game engagement ranges and time-to-cover parameters.
+
+    Movement and weapon properties (`walk_speed`, `eye_height`, `body_height`,
+    `rocket_speed`, `rocket_splash_radius`, `long_hitscan_weapon`/`damage`,
+    `short_hitscan_range`) come directly from `qmap/games.py`.
 
     Under QuakeWorld (LG caps at 600u, 1000 u/s rockets, no unlimited-range lethal hitscan),
-    returns the calibrated classic QW defaults (walk_speed=320, overlook_range=1200,
-    exposure_cut_ratio=0.50, shelter_area_k=64, shelter_max_sightline=0 [disabled],
-    killbox_disengage_s=0.35).
+    returns the classic-calibrated QW defaults (`calibrated=True`: `overlook_range=1200`,
+    `exposure_cut_ratio=0.50`, `shelter_area_k=64`, `shelter_max_sightline=0` [disabled],
+    `killbox_disengage_s=0.35`; slow-zone threshold comes from `ref_table['disengage_p90_s']`).
 
     Under Quake 2, `weapons['rail']` (100 dmg unlimited-range hitscan) makes long sightlines
     and elevated perches deadlier than in QW while slower rockets (650 u/s, 120u splash) and
     slower walk speed (300 u/s) lengthen exposure windows:
-      - `overlook_range`: 2000u (railgun-extended high-ground threat range)
-      - `exposure_cut_ratio`: 0.35 (cut visible floor / active watchers by >= 65%)
-      - `shelter_area_k`: 48k sq u (tighter sheltered room threshold)
-      - `shelter_max_sightline`: 1.5 * rocket.speed = 975u (long rail lanes never count as
-        already sheltered even inside narrow corridors with small visible area)
-      - `killbox_disengage_s`: 0.25s (tighter kill-box floor under instant hitscan)
+      - Derived from `games.Q2`: `walk_speed` (300 u/s), weapon stats, and
+        `shelter_max_sightline = 1.5 * rocket.speed` (975u; long rail lanes never count as
+        already sheltered even inside narrow corridors with small visible area).
+      - Uncalibrated initial defaults (`calibrated=False`, tunable via CLI flags until a Q2
+        reference corpus is calibrated): `overlook_range=2000u`, `exposure_cut_ratio=0.35`
+        (cut visible floor / active watchers by >= 65%), `shelter_area_k=48k` sq u,
+        `killbox_disengage_s=0.25s`, and `slow_zone_disengage_s=1.5s`.
     """
     if isinstance(game, str):
         game = games.get_game(game)
@@ -99,6 +107,7 @@ def combat_model(game=_GAME):
         rail_lane_range = round(1.5 * rocket_speed, 1)  # Q2: 1.5 * 650 = 975u
         return dict(
             game=game.name,
+            calibrated=False,
             walk_speed=float(game.max_speed),
             eye_height=float(game.eye_height),
             body_height=float(game.body_height),
@@ -107,6 +116,7 @@ def combat_model(game=_GAME):
             shelter_area_k=48.0,
             shelter_max_sightline=rail_lane_range,
             killbox_disengage_s=0.25,
+            slow_zone_disengage_s=DEFAULT_Q2_SLOW_ZONE_DISENGAGE_S,
             rocket_speed=rocket_speed,
             rocket_splash_radius=rocket_splash,
             long_hitscan_weapon=long_hitscan.name,
@@ -115,6 +125,7 @@ def combat_model(game=_GAME):
         )
     return dict(
         game=game.name,
+        calibrated=True,
         walk_speed=float(game.max_speed),
         eye_height=float(game.eye_height),
         body_height=float(game.body_height),
@@ -123,6 +134,7 @@ def combat_model(game=_GAME):
         shelter_area_k=DEFAULT_SHELTER_AREA_K,
         shelter_max_sightline=0.0,
         killbox_disengage_s=DEFAULT_KILLBOX_DISENGAGE_S,
+        slow_zone_disengage_s=None,
         rocket_speed=rocket_speed,
         rocket_splash_radius=rocket_splash,
         long_hitscan_weapon=None,
@@ -1244,7 +1256,11 @@ def combat_profile(path, name=None, *,
     perches.sort(key=lambda c_: (c_['max_overlooks_area_k'], c_['area_k']), reverse=True)
     perches = perches[:6]
 
-    slow_thresh = 1.0 if is_q2 else ref_table['disengage_p90_s'][1]
+    slow_thresh = (
+        float(cmodel['slow_zone_disengage_s'])
+        if is_q2 and cmodel.get('slow_zone_disengage_s') is not None
+        else ref_table['disengage_p90_s'][1]
+    )
     slow_mask = (disengage_time >= slow_thresh) & exposed_mask
     slow_zones = []
     for comp in _cluster_cells(np.nonzero(slow_mask)[0], nodes_reach, min_cells=8):
@@ -1524,8 +1540,9 @@ def format_report(res):
         )
         lines.append(
             f"   model: walk {cm['walk_speed']:g} u/s, rocket {cm['rocket_speed']:g} u/s "
-            f"({cm['rocket_splash_radius']:g}u splash), rail {cm['long_hitscan_damage']:g} dmg hitscan -> "
-            f"overlook {cm['overlook_range']:g}u, cover cut {int(round(100 * (1.0 - cm['exposure_cut_ratio'])))}%, "
+            f"({cm['rocket_splash_radius']:g}u splash), rail {cm['long_hitscan_damage']:g} dmg hitscan; "
+            f"uncalibrated defaults: overlook {cm['overlook_range']:g}u, "
+            f"cover cut {int(round(100 * (1.0 - cm['exposure_cut_ratio'])))}%, "
             f"shelter <= {cm['shelter_area_k']:g}k & sl < {cm['shelter_max_sightline']:g}u"
         )
         for k, (_lo, _hi, _ext, _way, desc) in ref_table.items():
@@ -1905,7 +1922,11 @@ def main(argv=None):
     ap.add_argument('--max-disengage', type=float, default=DEFAULT_MAX_DISENGAGE,
                     help=f'Disengage search cap in walk units (default: {int(DEFAULT_MAX_DISENGAGE)})')
     ap.add_argument('--shelter-area-k', type=float, default=None,
-                    help='Visible area (k sq u) below which un-overlooked floor counts as cover (default: per-game; QW 64, Q2 48)')
+                    help='Visible area (k sq u) below which un-overlooked floor counts as cover (default: per-game; QW 64, Q2 48 uncalibrated)')
+    ap.add_argument('--exposure-cut-ratio', type=float, default=None,
+                    help='Remaining visible-floor / watcher fraction that counts as cover, in (0, 1) (default: per-game; QW 0.50, Q2 0.35 uncalibrated)')
+    ap.add_argument('--shelter-max-sightline', type=float, default=None,
+                    help='Max 3D sightline (u) allowed for sheltered cover; 0 disables (default: per-game; QW 0, Q2 975 = 1.5x rocket speed)')
     ap.add_argument('--sample-cap', type=int, default=DEFAULT_SAMPLE_CAP,
                     help=f'Maximum 3D observer sample buckets (default: {DEFAULT_SAMPLE_CAP})')
     args = ap.parse_args(argv)
@@ -1921,6 +1942,8 @@ def main(argv=None):
         max_sightline=args.max_sightline,
         max_disengage=args.max_disengage,
         shelter_area_k=args.shelter_area_k,
+        exposure_cut_ratio=args.exposure_cut_ratio,
+        shelter_max_sightline=args.shelter_max_sightline,
         sample_cap=args.sample_cap,
         max_slices=args.slices,
         ref=args.ref,
