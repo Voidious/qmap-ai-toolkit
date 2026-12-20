@@ -114,13 +114,13 @@ def prepare(path, inventory_only=False, *, rj=False, rj_max_z=None,
     return prepared
 
 
-def world_visible(bsp, first, second):
+def world_visible(bsp, first, second, *, mask=None):
     if getattr(bsp, 'is_q2', False):
         tr = bsp.tracer.box_trace(
             tuple(map(float, first)),
             tuple(map(float, second)),
             box='point',
-            mask=trace.MASK_SOLID,
+            mask=trace.MASK_OPAQUE if mask is None else mask,
             include_submodels=False,
         )
         return (not tr.startsolid) and (tr.fraction >= 1.0)
@@ -161,7 +161,8 @@ def project(item, prepared, reachable_mask=None, game=None):
     candidates = np.nonzero(reachable & (horizontal.max(axis=1) < 47) & (np.abs(points[:, 2] - floor) < game.standing_height))[0]
     candidates = sorted(candidates, key=lambda index: (abs(points[index, 2] - floor), np.linalg.norm(points[index, :2] - center)))
     for candidate in candidates:
-        if world_visible(prepared['bsp'], points[candidate] + [0, 0, 28], np.r_[center, floor + 28]):
+        if world_visible(prepared['bsp'], points[candidate] + [0, 0, 28], np.r_[center, floor + 28],
+                         mask=trace.MASK_SOLID):
             result.update(status='nearby_touch_stance', stance=points[candidate].tolist())
             return result, int(candidate)
     result.update(status='unresolved', reason='support has no modeled reachable center or nearby clear touch stance')

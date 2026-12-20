@@ -30,6 +30,7 @@ HAS_MATPLOTLIB = importlib.util.find_spec('matplotlib') is not None
 if HAS_NUMBA:
     import combatprofile  # noqa: E402
     import itemprofile  # noqa: E402
+    import trace  # noqa: E402
     from test_combatprofile import _write_synthetic_arena_bsp  # noqa: E402
     from test_vprofile_q2 import _room_shell, _solid, _write_q2_bsp  # noqa: E402
 if HAS_NUMBA and HAS_SCIPY:
@@ -234,6 +235,41 @@ class TestItemProfileQ2(unittest.TestCase):
             gained_pairs = [d for d in diff_gained['pair_deltas'] if d['status_change'] == 'gained']
             self.assertTrue(gained_pairs)
             self.assertIn('[gained]', itemprofile.format_diff_report(diff_gained))
+
+    def test_q2_glass_window_transparent_to_item_sightlines_but_solid_to_touch(self):
+        with tempfile.TemporaryDirectory() as td:
+            # Glass partition (CONTENTS_WINDOW) splits x < 248 and x > 264 across the middle,
+            # leaving a doorway at y in [0..96] so both sides are walkable while RL1 (128,256)
+            # and RG1 (384,256) face each other directly across the window.
+            # A thin glass display case at x in [248..264], y in [384..512] separates a sealed
+            # side alcove (x in [264..320], y in [416..480]) holding a MH1 at (288,448) only 32u
+            # from reachable floor at x=240: nearby_touch_stance must NOT reach through glass.
+            brushes = _room_shell(0, 0, 0, 512, 512, 256) + [
+                _solid(248, 96, 0, 264, 512, 256, contents=trace.CONTENTS_WINDOW),
+                _solid(264, 384, 0, 512, 400, 256),  # solid south wall of sealed glass alcove
+            ]
+            ents = [
+                {'classname': 'worldspawn', 'message': 'q2_window'},
+                {'classname': 'info_player_start', 'origin': '64 64 24', 'angle': '0'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 256 24', 'angle': '0'},
+                {'classname': 'weapon_rocketlauncher', 'origin': '128 256 16'},
+                {'classname': 'weapon_railgun', 'origin': '384 256 16'},
+                {'classname': 'item_armor_body', 'origin': '384 128 16'},
+                {'classname': 'item_health_mega', 'origin': '288 448 16'},
+            ]
+            bsp_path = _write_q2_bsp(td, 'q2_window.bsp', brushes, ents)
+            prep = itemprofile.prepare(bsp_path)
+            rep = itemprofile.analyze(prep)
+            rl_to_rg = next(p for p in rep['pairs'] if p['from_id'] == 'RL1' and p['to_id'] == 'RG1')
+            self.assertTrue(
+                rl_to_rg['world_eye_los'],
+                'CONTENTS_WINDOW glass must not block Q2 visual item sightlines (MASK_OPAQUE)',
+            )
+            mh = next(it for it in rep['items'] if it['id'] == 'MH1')
+            self.assertEqual(
+                mh['projection']['status'], 'unresolved',
+                'nearby_touch_stance must still treat CONTENTS_WINDOW glass as solid (MASK_SOLID)',
+            )
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for Q2 combatprofile tests')
