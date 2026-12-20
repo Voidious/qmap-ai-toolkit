@@ -36,7 +36,7 @@ template/               START HERE for a new map
                         aligned slipgates / tele_pit pads / shared tele_dest entities, SP/episode entities & wiring
                         warnings, KTX race_route_start/marker chains, off-grid inlays, surface_textures JSON export, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat; --game q2 for PNG + .wal_json)
-  build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp)
+  build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp) -> pak.py (GAME=q2 default <NAME>.pak; PAK=0 skips)
   q2smoke/              standalone zero-asset one-room Quake 2 smoke harness (maps/smoke.map, PNG + .wal_json, gen_textures.py)
   plan.py, views.py     top-down plan image (with race route, SP & Q2 liquid/item overlays/legend); preview renders with brightness/contrast/shadow readouts (ezQuake & --preset q2pro)
 qmap/                   shared tools - reuse or extend as needed
@@ -77,6 +77,7 @@ qmap/                   shared tools - reuse or extend as needed
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers (--game q1 palette-quantised; --game q2 24-bit PNG + .wal_json)
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
+  pak.py                stdlib-only Q1/Q2 PACK (.pak) reader/writer & GAME=q2 drop-in <NAME>.pak packager (maps/<NAME>.bsp, textures/<TEXSET>/*.png omitting .wal_json, local custom env/<SKY>*)
   episode.py            multi-map Q1 SP episode scaffolding (init incl. fallback hub DM spawns), trigger_changelevel chain,
                         start.bsp hub / DM spawn coverage & per-skill SP ammo budget validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
   vprofile.py           compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38 via trace.py) player-hull check (--check: connectivity, traps, narrow
@@ -170,9 +171,10 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    where the levels are, what looks down on what, which routes climb. A plan alone hides exactly
    the thing our maps were short of (section 3, *Design for height*).
 3. **Layout blockout** with the blockout textures. Deliver `.bsp`, `.map`, `.wad` (for Quake 2
-   builds, deliver `textures/<texset>/*.png` instead of a `.wad` — copy `<name>.bsp` to
-   `baseq2/maps/` and `textures/<texset>/*.png` to `baseq2/textures/<texset>/`; `.wal_json` is
-   compile-time only, and Yamagi needs `r_retexturing 1`, the default), a top-down **plan
+   builds, `GAME=q2 bash build.sh` emits a drop-in `<name>.pak` bundling `maps/<name>.bsp`,
+   `textures/<texset>/*.png` without `.wal_json`, and any local custom `env/<sky>*` — drop
+   `<name>.pak` directly into `baseq2/`; Yamagi needs `r_retexturing 1`, the default, and
+   `PAK=0` skips packaging), a top-down **plan
    image**, **sections** and an **iso cutaway** (`section.py`, `iso.py`), **preview renders**, a
    README. The human runs around in game and reports.
 4. **Layout fix rounds** — structural changes only. Re-run every check and read the height
@@ -193,7 +195,9 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    `collide_cmp.py` as an audit (exit 0 on pure texture rounds; otherwise confirm every diff is
    declared and catch silent contents bugs — see section 5 and gotcha 31), list every collision
    change by location in the build notes, and re-run the full check suite whenever collision
-   changes.
+   changes. For Quake 2 builds, switch `TEXSET` in `_core.py` from `'bktex'` to a short per-map
+   name (keeping `<TEXSET>/<name>` within Quake 2's 31-character texinfo limit) before painting
+   custom textures so multiple `.pak` files in `baseq2/` never collide.
 6. **Texture touch-up rounds** driven by the human's in-client screenshots. They find what your
    renderer can't: palette tints, lightmap seams, misaligned edges. Fix the whole *class* of
    problem each time, not just the pictured spot.

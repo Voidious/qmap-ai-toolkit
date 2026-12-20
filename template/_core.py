@@ -49,7 +49,7 @@ INTERMISSION = ('0 0 400', '30 45 0')       # origin, mangle
 ZONE_OF = {}                      # theme -> blockout zone 'z0'..'z7' (blue z0, red z7; others in carve order)
 BK_ZONES = ('z0', 'z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z7')
 GLASS_Z = {}                      # theme -> z of a 96-tall window band (optional)
-TEXSET = 'bktex'                  # Q2 only: texture directory relative to textures/ (e.g. bktex/bk_z0_wall)
+TEXSET = 'bktex'                  # Q2 only: per-map texture dir relative to textures/ (e.g. 'bktex', map shortname, or None -> NAME)
 SKY = 'unit1_'                    # Q2 only: skybox prefix written to worldspawn "sky"
 
 
@@ -57,12 +57,21 @@ def _is_q2_mode():
     return (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower() == 'q2'
 
 
+def _q2_texset():
+    env = os.environ.get('TEXSET', '').strip()
+    raw = env if env else globals().get('TEXSET')
+    val = NAME if raw is None else str(raw).strip()
+    if not val:
+        raise ValueError('TEXSET must be a non-empty texture set name (or None to default to NAME)')
+    return val
+
+
 def map_tex(name):
     """Return the .map texture name for the active game: flat WAD name in Q1, `<TEXSET>/<name>` in Q2."""
     if not _is_q2_mode():
         return name
     clean = name.lstrip('*')
-    return clean if '/' in clean else f'{TEXSET}/{clean}'
+    return clean if '/' in clean else f'{_q2_texset()}/{clean}'
 
 
 def zone(th):

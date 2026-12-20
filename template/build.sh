@@ -13,6 +13,11 @@ case "$GAME" in
 esac
 
 if [ "$GAME" = "q2" ]; then
+    PAK=${PAK:-1}
+    case "$PAK" in
+        0|1) ;;
+        *) echo "Unsupported PAK='$PAK' (expected 0 or 1)" >&2; exit 1 ;;
+    esac
     T=${ERICW_Q2:-${ERICW:?set ERICW_Q2 or ERICW to your ericw-tools build dir (with qbsp/ vis/ light/)}}
     if [ -n "${Q2_PATH:-}" ]; then
         case "$Q2_PATH" in
@@ -67,6 +72,7 @@ if [ "$GAME" = "q2" ]; then
         echo "Invalid Q2_MINLIGHT='$Q2_MINLIGHT' (Q2 -minlight must be in 0..1)" >&2
         exit 1
     }
+    rm -f "$N.pak"
     if [ -n "${Q2_PATH:-}" ]; then
         Q2_SEARCH_PATH="$Q2_PATH"
     elif [ ! -d "$MAP_DIR/textures" ] && [ -d "$MAP_DIR/../textures" ]; then
@@ -93,6 +99,18 @@ if [ "$GAME" = "q2" ]; then
     [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets --ref "$VPROFILE_REF"
     if [ "${TEXCHECK:-0}" = "1" ]; then
         echo "SKIP: texcheck.py does not support GAME=q2 yet"
+    fi
+    if [ "$PAK" != "0" ]; then
+        PAK_ARGS=(pack "$N.bsp" --path "$Q2_SEARCH_PATH")
+        [ -f "$N.json" ] && PAK_ARGS+=(--json "$N.json")
+        if [ -z "$MAP_ARG" ]; then
+            [ -n "${TEXSET:-}" ] && PAK_ARGS+=(--texset "$TEXSET")
+            [ -n "${SKY:-}" ] && PAK_ARGS+=(--sky "$SKY")
+        else
+            [ -n "${SKY:-}" ] && echo "note: ignoring SKY='$SKY' in explicit .map mode (compiled worldspawn sky is unchanged)" >&2
+            [ -n "${TEXSET:-}" ] && echo "note: ignoring TEXSET='$TEXSET' in explicit .map mode (packaging textures referenced by $N.bsp)" >&2
+        fi
+        python3 "$QMAP/pak.py" "${PAK_ARGS[@]}"
     fi
 else
     QBSP_FLAGS="-nopercent"
