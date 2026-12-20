@@ -103,8 +103,13 @@ if [ "$GAME" = "q2" ]; then
     if [ "$PAK" != "0" ]; then
         PAK_ARGS=(pack "$N.bsp" --path "$Q2_SEARCH_PATH")
         [ -f "$N.json" ] && PAK_ARGS+=(--json "$N.json")
-        [ -n "${TEXSET:-}" ] && PAK_ARGS+=(--texset "$TEXSET")
-        [ -n "${SKY:-}" ] && PAK_ARGS+=(--sky "$SKY")
+        if [ -z "$MAP_ARG" ]; then
+            [ -n "${TEXSET:-}" ] && PAK_ARGS+=(--texset "$TEXSET")
+            [ -n "${SKY:-}" ] && PAK_ARGS+=(--sky "$SKY")
+        else
+            [ -n "${SKY:-}" ] && echo "note: ignoring SKY='$SKY' in explicit .map mode (compiled worldspawn sky is unchanged)" >&2
+            [ -n "${TEXSET:-}" ] && echo "note: ignoring TEXSET='$TEXSET' in explicit .map mode (packaging textures referenced by $N.bsp)" >&2
+        fi
         python3 "$QMAP/pak.py" "${PAK_ARGS[@]}"
     fi
 else

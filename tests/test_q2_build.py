@@ -971,6 +971,38 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertIn('LEAK', res_leak.stdout)
             self.assertFalse(pak_path.exists(), 'Stale smoke.pak survived a LEAK build')
 
+    def test_q2_explicit_map_mode_ignores_sky_and_texset_env_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp, real_pak=True)
+            env_dir = root / 'template' / 'q2smoke' / 'env'
+            env_dir.mkdir()
+            (env_dir / 'unit1_rt.tga').write_bytes(b'UNIT1_RT')
+            (env_dir / 'dusk_rt.tga').write_bytes(b'DUSK_RT')
+            other_dir = root / 'template' / 'q2smoke' / 'textures' / 'other'
+            other_dir.mkdir(parents=True)
+            (other_dir / 'extra.png').write_bytes(b'EXTRA')
+
+            res = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'SKY': 'dusk_',
+                    'TEXSET': 'other',
+                },
+            )
+            self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
+            self.assertIn("ignoring SKY='dusk_'", res.stderr)
+            self.assertIn("ignoring TEXSET='other'", res.stderr)
+            pak_path = root / 'template' / 'q2smoke' / 'maps' / 'smoke.pak'
+            names = [e['name'] for e in pak.read_pak(pak_path)]
+            self.assertIn('env/unit1_rt.tga', names)
+            self.assertNotIn('env/dusk_rt.tga', names)
+            self.assertFalse(any(n.startswith('textures/other/') for n in names))
+            self.assertTrue(any(n.startswith('textures/bktex/') for n in names))
+
 
 def _make_minimal_q2_bsp(path, *, magic=b'IBSP', sky='unit1_', textures=('bktex/wall',)):
     """Build a minimal valid Q2 BSP38 (`IBSP:38`/`QBSP:38`) with entities & texinfo lumps."""
