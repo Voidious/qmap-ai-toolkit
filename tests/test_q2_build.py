@@ -256,7 +256,8 @@ class TestBuildShPlumbing(unittest.TestCase):
                 newline='\n',
             )
         if real_pak:
-            (root / 'pak.py').write_bytes((QMAP_DIR / 'pak.py').read_bytes())
+            for dep in ('pak.py', 'q2tex.py'):
+                (root / dep).write_bytes((QMAP_DIR / dep).read_bytes())
 
     def _run_build(self, work_dir, args, env_overrides):
         env = os.environ.copy()

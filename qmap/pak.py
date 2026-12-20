@@ -20,6 +20,11 @@ import re
 import struct
 import sys
 
+_QMAP_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _QMAP_DIR not in sys.path:
+    sys.path.insert(0, _QMAP_DIR)
+import q2tex  # noqa: E402
+
 PAK_MAGIC = b'PACK'
 PAK_ENTRY_SIZE = 64
 PAK_NAME_MAX = 55
@@ -139,24 +144,14 @@ def read_pak_member(pak_path, member_name):
 # ---------------------------------------------------------------------------
 def _normalize_texset(texset):
     """Validate and normalize a Q2 texture-set path relative to `textures/`."""
-    if not isinstance(texset, str) or not texset.strip():
+    if not isinstance(texset, str):
         raise ValueError(f'Q2 texture set must be a non-empty string, got {texset!r}')
-    norm = texset.strip().replace('\\', '/')
-    if norm.startswith('/') or norm.endswith('/'):
-        raise ValueError(f'Q2 texture set must not have leading/trailing "/": {texset!r}')
-    parts = norm.split('/')
-    if parts[0].lower() == 'textures':
-        raise ValueError(f'Q2 texture set must be relative to textures/, not start with "textures/": {texset!r}')
-    for seg in parts:
-        if not seg or seg in ('.', '..'):
-            raise ValueError(f'Invalid Q2 texture set segment {seg!r} in {texset!r}')
-        if any(ch.isspace() for ch in seg) or '*' in seg or ':' in seg:
-            raise ValueError(f'Invalid character in Q2 texture set {texset!r}')
+    norm = q2tex.validate_texset(texset.strip())
     try:
         norm.encode('ascii')
     except UnicodeEncodeError as exc:
         raise ValueError(f'Q2 texture set must be ASCII: {texset!r}') from exc
-    return '/'.join(parts)
+    return norm
 
 
 def _normalize_sky(sky):
