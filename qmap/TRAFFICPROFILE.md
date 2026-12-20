@@ -1,15 +1,18 @@
 # Player-hull traffic and dead-wing analysis
 
 `trafficprofile.py` predicts where mode-specific shortest routes concentrate on
-the same **directed 16-unit player-hull graph** used by `vprofile.py`. It reports
+the same **directed 16-unit player-hull graph** used by `vprofile.py` (supporting
+both Quake 1 BSP29/BSP2 and Quake 2 BSP38 `IBSP:38`/`QBSP:38`). It reports
 approximate demand-weighted betweenness, predicted dead wings and overloaded
-choke candidates, not actual player traffic or a map-balance score.
+choke candidates, not actual player traffic or a map-balance score. On Quake 2
+BSPs, single and `--diff` reports start with a one-line `game: q2` header.
 
 Requires the full toolkit Python environment: NumPy, SciPy, Numba, and Matplotlib
 for PNGs. No engine, reference assets or demos are needed for ordinary analysis.
 
 ```bash
 python3 qmap/trafficprofile.py map_b1.bsp --mode ca --json traffic.json --png traffic.png
+python3 qmap/trafficprofile.py q2map_b1.bsp --mode OpenTDM --json traffic.json --png traffic.png
 python3 qmap/trafficprofile.py map_b1.bsp map_b2.bsp --mode tdm --png-dir figures/
 python3 qmap/trafficprofile.py --diff map_b1.bsp map_b2.bsp --mode ffa --json diff.json --png shift.png
 python3 demos/traffic.py dm6.bsp match1.mvd match2.mvd --mode ca --json validation.json --png observed.png
@@ -32,13 +35,18 @@ measured seconds: teleports cost 48 units rather than zero, preventing zero-cost
 cycles from making shortest-path counts undefined. Parallel edges to the same
 node use their minimum cost, not extra copies of the same route.
 
-| Mode | Demand families |
-| --- | --- |
-| `ca` | Ordered deathmatch spawn-to-spawn pairs. |
-| `tdm` | Ordered major-item pairs: RL/LG, armor, MH and major powerups, following `itemprofile.KEYS`. |
-| `ffa` | Both spawn and major-item families, each with equal total demand. |
-| `ctf` | Flag-to-flag, each flag to/from its own base exits, and cross-base exit pairs; equal total mass per available family. |
-| `auto` | CTF if team-1 flag exists, otherwise FFA. Use an explicit mode for reproducible comparisons. |
+| Mode | Game | Demand families |
+| --- | --- | --- |
+| `ca` | QW | Ordered deathmatch spawn-to-spawn pairs (rejected on Q2). |
+| `tdm` / `OpenTDM` | QW / Q2 | Ordered major-item pairs: QW RL/LG/armor/MH/powerups; Q2 RL/RG/BA/CA/JA/MH/powerups (`games.*.key_labels`). |
+| `ffa` / `OpenFFA` | QW / Q2 | Both spawn and major-item families, each with equal total demand. |
+| `ctf` / `CTF` | QW / Q2 | Flag-to-flag, each flag to/from its own base exits, and cross-base exit pairs; equal total mass per available family. |
+| `auto` | QW / Q2 | `ctf`/`CTF` if team-1 flag exists, otherwise `ffa`/`OpenFFA`. Use an explicit mode for reproducible comparisons. |
+
+Mode names are matched case-insensitively on the CLI. On Q2 BSPs, `tdm`/`ffa`/`ctf`
+normalize to `OpenTDM`/`OpenFFA`/`CTF`, while QuakeWorld-only `ca` is rejected;
+on Q1 BSPs, Q2-only `OpenTDM`/`OpenFFA` are rejected. Cross-game Q1 vs. Q2
+`--diff` comparisons are also rejected.
 
 Demand is **not** weighted by respawn timers, weapon strength, team strategy,
 player count or observed demo behavior. Missing families are reported, and
@@ -94,7 +102,7 @@ Local floor patches lie within world-aligned `--patch-grid 128` XY squares and
 64-unit height bands. They are split into actual local graph components, so two
 rooms across a wall do not borrow one another's traffic. Diagnostic regions
 join nearby walk/jump/drop cells (XY displacement at most 16 on each axis,
-height change at most 44); teleports, long gaps and pads do not join regions.
+height change at most `44u` in QW / `56u` in Q2); teleports, long gaps and pads do not join regions.
 
 - **Predicted dead wings:** contiguous low-density floor covering at least
   `--min-region-area 16384` square units, with patch density at most

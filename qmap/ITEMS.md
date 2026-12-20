@@ -9,19 +9,22 @@ availability under every mod, or replace a live match.
 python3 qmap/itemprofile.py /path/to/map.bsp --inventory-only --json inventory.json
 ```
 
-Inventory reads actual BSP29 entities, keeps distinct IDs for duplicates (RL1,
-RL2, GA1, GA2), and records class, flags, raw origin and XY pickup center.
-`spawnflags & 2048` items are listed separately as not-deathmatch. Other
+Inventory reads actual BSP29/BSP2/BSP2-RMQ or Quake 2 BSP38 (`IBSP:38`/`QBSP:38`)
+entities, keeps distinct IDs for duplicates (RL1, RL2, GA1, GA2 / BA1, BA2), and
+records class, flags, raw origin and XY pickup center. On Q2 BSPs, single and diff
+reports begin with a one-line `game: q2` header so they cannot be mistaken for Q1
+reports. `spawnflags & 2048` items are listed separately as not-deathmatch. Other
 mode/mod conventions are not guessed. Unknown item classes and override fields
 are reported rather than silently assigned invented quantities.
 
-`supply` counts embedded pickups and estimates **standard QuakeWorld** loose
-ammo/ordinary health from class and small/big flags (including per-ammo
-`loose_ammo_boxes` small/big crate counts alongside `loose_ammo` totals). Weapon
+`supply` counts embedded pickups and estimates loose ammo/ordinary health from
+`qmap/games.py` (`H15`/`H25` and small/big ammo splits in standard QuakeWorld;
+`H2`/`H10`/`H25` and uniform ammo boxes in standard Quake 2). Weapon
 pickup ammo, MH, armor absorption, backpacks, respawn timers, weapon-stay, and
 player counts are not converted into a fictitious supply-per-minute total. Quantity definitions
 and centered-versus-corner box conventions follow
-[id Software's items.qc](https://github.com/id-Software/Quake/blob/master/QW/progs/items.qc).
+[id Software's items.qc](https://github.com/id-Software/Quake/blob/master/QW/progs/items.qc)
+(QW) and [q2pro `g_items.c`](https://github.com/q2pro/q2pro) (Q2, see table below).
 For temporal frequency, record the server's real rules and actual pickup events;
 the BSP alone cannot establish consumption or respawn pressure.
 
@@ -42,34 +45,39 @@ Main JSON fields:
 - `items`: inventory plus `projection`, with `center_stance`, conservative
   `nearby_touch_stance`, or `unresolved`. A missing stance is not proof that a
   classic-map item is unavailable to a real player.
-- `pairs`: **directed** RL/LG/armor/MH/powerup routes. `model_cost` is the
+- `pairs`: **directed** key-item routes (QW: RL/LG/armor/MH/powerups; Q2:
+  RL/RG/BA/CA/JA/MH/powerups — there is no lightning gun in Q2). `model_cost` is the
   existing graph's cost: horizontal movement plus jump/gap costs, lift rides,
   swim-out edges, and fixed teleporter/pad links. `est_walk_s` divides the full
   `model_cost` — including jump/gap penalties and fixed teleporter/pad link
-  costs — by stock QuakeWorld walk speed (`320 u/s`) for a rough walking
-  transit estimate (bunnyhopping at `~450–500 u/s` is ~1.4–1.6× faster on flat
+  costs — by the game's walk speed (`320 u/s` QW, `300 u/s` Q2) for a rough walking
+  transit estimate (bunnyhopping/strafe-jumping is faster on flat
   runs; this is still a model estimate, not demo-timed play). Ascent, descent,
   edge kinds and ratio to map travel median retain context. `--paths` adds
   stance coordinates for inspecting the actual modeled route.
-- `world_eye_los`: world-BSP rays at the projected standing eye positions. It
-  is not a complete projectile/splash or moving-door/func_wall visibility test.
+- `world_eye_los`: world-BSP rays at the projected standing eye positions (Q1
+  hull-0; Q2 `MASK_OPAQUE` via `qmap/trace.py`, matching Q2 `visible()` so glass
+  `CONTENTS_WINDOW` does not block visual sightlines, while nearby touch
+  projection still uses `MASK_SOLID`). It is not a complete projectile/splash or
+  moving-door/func_wall visibility test.
 - `nearest_matching_weapon`: nearest matching gun **to** an ammo cache by
   directed model cost. Shells can also support the spawn shotgun; not every
   distant reserve needs an SSG beside it.
-- `rl_lg_resource_groups`: each RL + LG + armor/MH trio. Minimum visit cost
+- `rl_lg_resource_groups` (QW) / `rl_rg_resource_groups` (Q2): each RL + LG/RG +
+  armor/MH trio. Minimum visit cost
   considers all orders, and cycle cost considers return to the start (both also
-  reported as `minimum_visit_walk_s` and `cycle_walk_s` at `320 u/s`). These
+  reported as `minimum_visit_walk_s` and `cycle_walk_s` at `320`/`300 u/s`). These
   visit locations, not necessarily three simultaneously available pickups.
   Common-eye counts sample up to 256 reachable stances, seed 7, with a 1,200-unit
   three-dimensional radius to each target. Zero means no sampled common view,
   not no possible control position. An unresolved target gives `null`, not 0.
-- CLI text output also summarizes directed major-resource (`RA`/`YA`/`MH`)
-  transit legs, two-item and three-item (`RA`/`YA`/`MH`) round-trip cycles
+- CLI text output also summarizes directed major-resource (`RA`/`YA`/`MH` in QW;
+  `BA`/`CA`/`MH` in Q2)
+  transit legs, two-item and three-item round-trip cycles
   (walk-only, plus best-with-RJ physical transit with the `health_cost ×
   health_weight` penalty stripped when `--rj` is passed), and item-to-item 3D
-  separation as a rough acoustic proxy against QuakeWorld's PHS-gated `1,000u`
-  (`ATTN_NORM`) linear clip (`within 1000u` `< 900u`, `near 1000u clip`
-  `900–1,100u`, `beyond 1000u` `> 1,100u`). Actual audibility depends on server
+  separation as a rough acoustic proxy against `ATTN_NORM` linear clip (`1,000u`
+  QW / `2,080u` Q2, `±100u` edge band). Actual audibility depends on server
   PHS, linear falloff, and player/listener origins rather than item centers.
 - `geometry_profile`: the input map's geometry/travel context, excluding old
   item-route measures that would become misleading after a hypothetical move.
@@ -89,10 +97,9 @@ python3 qmap/itemprofile.py /path/to/map.bsp --rj --json placement_rj.json
 python3 qmap/itemprofile.py /path/to/map.bsp --rj --rj-health-cost 0 --json placement_ca.json
 ```
 
-Passing `--rj` builds a hull-1 ceiling-checked rocket-jump graph (up to
-`--rj-max-z`, default `240`u, and `--rj-max-horiz`, default `192`u, with
-configurable `--rj-time-cost`, `--rj-health-cost`, and `--rj-health-weight`;
-set `--rj-health-cost 0` for Clan Arena) **alongside** the default walk+jump+lift
+Passing `--rj` builds a ceiling-checked rocket-jump graph (up to
+`--rj-max-z`, per-game default `240`u QW / `~244.5`u Q2, and `--rj-max-horiz`, default `192`u, with
+configurable `--rj-time-cost`, `--rj-health-cost` [default `40` QW / `~48.7` Q2; set `0` for Clan Arena], and `--rj-health-weight`) **alongside** the default walk+jump+lift
 graph:
 
 - `pairs[*].rj`: directed RJ route cost, `rj_hops`, `rj_health_cost`,
@@ -117,6 +124,22 @@ in the client and retain them in inventory totals.
 The figure places pickups over reachable floor, with unresolved ones marked x,
 and shows a directed matrix. Gray entries are unknown. Stacked floors can
 overlap in plan; use sections and actual views before judging control.
+
+## Compare two builds (`--diff`)
+
+```bash
+python3 qmap/itemprofile.py --diff map_b1.bsp map_b2.bsp --json diff.json --png diff.png
+```
+
+`--diff` compares two builds of the same game (cross-game Q1 vs. Q2 diffs are
+rejected). Pickups are paired across builds by `kind` and nearest 3D center
+within `64u` rather than entity-list ID order, so inserting or reordering
+entities does not produce phantom moves or mispaired route shifts; unmatched
+pickups are reported as added or removed. The report tracks supply deltas,
+item moves/additions/removals, numeric route-cost shifts (`>= 1u`), and
+`value <-> None` route availability transitions (`[lost]`/`[gained]`). Diff
+PNGs show moved pickups (cyan dashed arrows), added pickups (`+` green ring),
+removed pickups (`-` red ring), and the matched route-cost delta matrix.
 
 ## Compare a proposed move without editing a map
 

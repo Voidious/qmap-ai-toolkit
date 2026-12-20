@@ -1,6 +1,6 @@
 # 3D BSP Combat Exposure, Overlook Asymmetry & Disengage Analyzer
 
-`combatprofile.py` runs `numba`-accelerated 3D visibility and time-to-cover diagnostics on any compiled Quake BSP29 map. It reuses `vprofile.py`'s walkable 16-unit player-hull floor nodes and exact hull-0 BSP tree raycasting (including static `func_wall` submodels) so every reachable floor cell is evaluated across all 3D azimuths and elevations — replacing `sightlines.py`'s 2D axial X/Y blind spots and extending `vprofile.py`'s map-wide overlook averages into spatial heatmaps and actionable hotspots.
+`combatprofile.py` runs `numba`-accelerated 3D visibility and time-to-cover diagnostics on any compiled Quake BSP29/BSP2 or Quake 2 BSP38 (`IBSP:38`/`QBSP:38`) map. It reuses `vprofile.py`'s walkable 16-unit player-hull floor nodes and exact BSP raycasting (Q1 hull-0; Q2 `MASK_SOLID` via `qmap/trace.py`, including static `func_wall` submodels) so every reachable floor cell is evaluated across all 3D azimuths and elevations — replacing `sightlines.py`'s 2D axial X/Y blind spots and extending `vprofile.py`'s map-wide overlook averages into spatial heatmaps and actionable hotspots.
 
 Requires Python 3, `numpy`, `numba`, and `matplotlib` (for PNG heatmaps).
 
@@ -113,6 +113,15 @@ EOF
 
 Then run `python3 -m unittest tests/test_combatprofile.py` — the parity tests will flag any `REFERENCE_DUEL`, `REFERENCE_LARGE`, or `HOTSPOT_CEILINGS` entry that needs updating.
 
+## Quake 2 Mode (`IBSP:38` / `QBSP:38`)
+
+When given a Quake 2 BSP38, `combatprofile.py` automatically switches to Q2 tracing (`trace.py` `MASK_SOLID`, so railgun lines stop at `CONTENTS_WINDOW` glass and static `func_wall` submodels) and prints a one-line `game: q2` header on single and `--diff` reports so they cannot be mistaken for Q1 output. Cross-game Q1 vs. Q2 `--diff` comparisons are rejected.
+
+`combat_model(games.Q2)` separates parameters pulled from `qmap/games.py` from initial uncalibrated defaults (`calibrated: false`, with QW reference band grades omitted until a Q2 reference corpus is calibrated):
+
+- **From `games.Q2`**: `walk_speed = 300 u/s`, `eye_height = 46u`, `body_height = 32u`, rocket `650 u/s` / `120u` splash, railgun `100 dmg` unlimited-range hitscan, and `shelter_max_sightline = 1.5 × rocket.speed = 975u` (keeping narrow corridors on `>= 975u` rail lanes from counting as already sheltered, and reporting `rail_sightline_share`).
+- **Uncalibrated initial defaults** (override via CLI): `--overlook-range` (`2000u`), `--exposure-cut-ratio` (`0.35`, i.e. 65% visible-floor/watcher cut), `--shelter-area-k` (`48k` sq u), `killbox_disengage_s` (`0.25s`), and `slow_zone_disengage_s` (`1.5s`). Pass `--shelter-max-sightline 0` to disable the railgun sightline shelter rule.
+
 ## Heatmaps and Diff Mode
 
 - **Floor-sliced PNG heatmaps (`--png` / `--png-dir`)** partition floor elevations into `1..4` natural Z bands (configurable with `--slices`) via 1D variance-minimizing breaks so stacked levels render on separate rows instead of hiding lower floors under bridges. Panels display world-coordinate `(x, y)` axes matching the coordinates printed in the text report, plotting 3D sightline length (with longest sightlines overlaid), diverging overlook asymmetry (`-killbox` red / `+perch` blue with yellow `x` and green `^` markers), and disengage time (with slow-zone `o` markers).
@@ -121,5 +130,5 @@ Then run `python3 -m unittest tests/test_combatprofile.py` — the parity tests 
 ## Limitations
 
 - Inherits `vprofile.py`'s static collision and movement model: `func_wall` submodels are solid and block LOS, free `func_plat` lifts contribute climb edges to `build_floor_graph()`, and `func_door` brushes count as open.
-- Disengage uses walking/stepping/jumping/dropping/teleporter/pad travel at `320 u/s`; bunnyhopping acceleration, rocket jumps, and CTF grapple hook disengages are not modeled.
-- Outputs are layout diagnostics calibrated to classic QuakeWorld maps, not rigid release gates — an intentional central bowl or arena sniper lane can legitimately exceed a classic band if cover and disengage stay healthy.
+- Disengage uses walking/stepping/jumping/dropping/teleporter/pad travel at the game's walk speed (`320 u/s` in QW, `300 u/s` in Q2); bunnyhopping/strafe-jumping acceleration, rocket jumps, and CTF grapple hook disengages are not modeled.
+- Outputs are layout diagnostics (calibrated to classic QuakeWorld maps on Q1; uncalibrated initial defaults on Q2), not rigid release gates — an intentional central bowl or arena sniper lane can legitimately exceed a classic band if cover and disengage stay healthy.
