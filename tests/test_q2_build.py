@@ -1177,6 +1177,40 @@ class TestQ2PakPackaging(unittest.TestCase):
                 ['env/sky_bk.png', 'env/sky_rt.tga', 'maps/b.bsp'],
             )
 
+    def test_auto_discovered_stock_texture_dirs_omitted_quietly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bsp_path = root / 'maps' / 'stock_mix.bsp'
+            bsp_path.parent.mkdir(parents=True)
+            _make_minimal_q2_bsp(
+                bsp_path,
+                sky='unit1_',
+                textures=('e1u1/wall', 'base1/floor', 'custom/panel'),
+            )
+            (root / 'textures' / 'custom').mkdir(parents=True)
+            (root / 'textures' / 'custom' / 'panel.png').write_bytes(b'PANEL')
+
+            res = pak.package_q2_map(bsp_path, asset_root=root)
+            self.assertEqual(res['texsets'], ['custom'])
+            self.assertEqual(res['warnings'], [])
+            self.assertEqual(
+                [e['name'] for e in pak.read_pak(res['pak_path'])],
+                ['maps/stock_mix.bsp', 'textures/custom/panel.png'],
+            )
+
+            # Pure stock-texture BSP emits only maps/<NAME>.bsp with no warnings
+            stock_only = root / 'maps' / 'stock_only.bsp'
+            _make_minimal_q2_bsp(stock_only, sky='unit1_', textures=('e1u1/wall', 'ware1/crate'))
+            res_stock = pak.package_q2_map(stock_only, asset_root=root)
+            self.assertEqual(res_stock['texsets'], [])
+            self.assertEqual(res_stock['warnings'], [])
+            self.assertEqual([e['name'] for e in pak.read_pak(res_stock['pak_path'])], ['maps/stock_only.bsp'])
+
+            # Explicit --texset pointing to a missing dir still warns
+            res_explicit = pak.package_q2_map(stock_only, asset_root=root, texsets=['missing_custom'])
+            self.assertEqual(len(res_explicit['warnings']), 1)
+            self.assertIn("TEXSET='missing_custom'", res_explicit['warnings'][0])
+
 
 if __name__ == '__main__':
     unittest.main()

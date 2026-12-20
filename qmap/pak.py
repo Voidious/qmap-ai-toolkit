@@ -347,14 +347,11 @@ def package_q2_map(
     else:
         primary_texsets = []
 
-    if primary_texsets:
-        extra_local = [
-            t for t in bsp_texsets
-            if (root_p / 'textures' / pathlib.Path(*t.split('/'))).is_dir()
-        ]
-        resolved_texsets = _prune_descendant_texsets(primary_texsets + extra_local)
-    else:
-        resolved_texsets = list(bsp_texsets)
+    local_bsp_texsets = [
+        t for t in bsp_texsets
+        if (root_p / 'textures' / pathlib.Path(*t.split('/'))).is_dir()
+    ]
+    resolved_texsets = _prune_descendant_texsets(primary_texsets + local_bsp_texsets)
 
     if sky is not None:
         resolved_sky = _normalize_sky(sky)
