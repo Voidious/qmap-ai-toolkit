@@ -1602,15 +1602,12 @@ def _tele_exit_point(center, z, side, recess, exit_offset=None, ang=None):
     sign = -1 if side.startswith('-') else 1
     wall = center[normal_axis]
     along = center[1 - normal_axis]
-    if _is_q2_mode():
-        # In Q2, tele_recess centers its 64x64 dmspot pad inside the recess (wall..wall+sign*64),
-        # so the exit pad abuts cleanly at wall - sign * 32; tele_gate centers its 64x64 pad flush
-        # in front of the wall (wall..wall-sign*64), so the exit pad abuts cleanly at wall - sign * 96.
-        surface = wall
-        min_ofs = 32 if recess else 96
-    else:
-        surface = wall + sign * (16 if recess else -16)
-        min_ofs = 32
+    # Keep surface = wall +/- 16 (4.7.0 convention) so explicit exit_offset values remain
+    # backward-compatible in Q2: recess min_ofs=48 lands at wall - sign*32 (cleanly abutting the
+    # centered 64x64 recess pad), and gate min_ofs=80 lands at wall - sign*96 (cleanly abutting
+    # the centered 64x64 flush pad in front of the wall).
+    surface = wall + sign * (16 if recess else -16)
+    min_ofs = (48 if recess else 80) if _is_q2_mode() else 32
     if exit_offset is None:
         offset = min_ofs
     else:

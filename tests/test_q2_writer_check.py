@@ -1823,6 +1823,11 @@ spawn(-640, 0, 0, 0, 's2', sym=False)
         with self.assertRaises(ValueError):
             ns_q2['tele_pad'](0, 0, 0, 128, 0, 0, 0, plinth=16, sym=False)
 
+        # Preserve 4.7.0 Q2 exit_offset reference point (wall +/- 16):
+        # recess exit_offset=48 -> wall - sign*32; gate exit_offset=80 -> wall - sign*96
+        self.assertEqual(ns_q2['_tele_exit_point']((256, 32), 0, '+x', True, exit_offset=48), (224, 32, 0, 180))
+        self.assertEqual(ns_q2['_tele_exit_point']((256, 32), 0, '+x', False, exit_offset=80), (160, 32, 0, 180))
+
         # check.py also flags Q2 tele_pad fixtures with plinth > 8 (plinth + 8u dmspot > 18u step)
         bad_pad_data = copy.deepcopy(data)
         for fx in bad_pad_data['tele_fixtures']:
