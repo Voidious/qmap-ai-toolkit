@@ -683,21 +683,27 @@ class TestBSPReader(unittest.TestCase):
             bad_ver_path = Path(td) / 'sample_v30.bsp'
             bad_ver_path.write_bytes(struct.pack('<i', 30) + b'\x00' * 120)
 
-            # texcheck.bsp_data supports BSP29/BSP2/BSP2-RMQ, rejecting Q2 BSP38
-            for target_path, expected_fmt in ((bsp2_path, 'bsp2'), (bsp2rmq_path, 'bsp2rmq')):
-                tb, _, _ = texcheck.bsp_data(target_path)
+            # texcheck.bsp_data supports BSP29/BSP2/BSP2-RMQ and IBSP:38/QBSP:38, rejecting unknown versions
+            for target_path, expected_fmt, expected_q2 in (
+                (bsp2_path, 'bsp2', False),
+                (bsp2rmq_path, 'bsp2rmq', False),
+                (q2_path, 'ibsp38', True),
+                (qbsp_path, 'qbsp38', True),
+            ):
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    tb, _, _ = texcheck.bsp_data(target_path)
                 self.assertEqual(tb.bsp_format, expected_fmt)
-            for target_path, expected_label in ((q2_path, 'IBSP:38'), (qbsp_path, 'QBSP:38')):
-                with self.subTest(loader='texcheck.bsp_data', target=expected_label):
-                    with warnings.catch_warnings(record=True) as caught:
-                        warnings.simplefilter('always')
-                        with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
-                            texcheck.bsp_data(target_path)
-                    self.assertEqual(caught, [], f'Unexpected warnings before format rejection: {caught}')
-                    self.assertNotIsInstance(ctx.exception, AssertionError)
-                    msg = str(ctx.exception)
-                    self.assertIn(target_path.name, msg)
-                    self.assertIn(expected_label, msg)
+                self.assertEqual(tb.is_q2, expected_q2)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
+                    texcheck.bsp_data(bad_ver_path)
+            self.assertEqual(caught, [], f'Unexpected warnings before format rejection: {caught}')
+            self.assertNotIsInstance(ctx.exception, AssertionError)
+            msg = str(ctx.exception)
+            self.assertIn(bad_ver_path.name, msg)
+            self.assertIn('30', msg)
 
             # render.BSP supports BSP29/BSP2/BSP2-RMQ and IBSP:38/QBSP:38, rejecting unknown versions
             for target_path, expected_fmt, expected_q2 in (

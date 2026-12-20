@@ -98,7 +98,7 @@ if [ "$GAME" = "q2" ]; then
     fi
     [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets --ref "$VPROFILE_REF"
     if [ "${TEXCHECK:-0}" = "1" ]; then
-        echo "SKIP: texcheck.py does not support GAME=q2 yet"
+        python3 "$QMAP/texcheck.py" "$N.map" --bsp "$N.bsp" --path "$Q2_SEARCH_PATH" --report "$N.texcheck.json"
     fi
     if [ "$PAK" != "0" ]; then
         PAK_ARGS=(pack "$N.bsp" --path "$Q2_SEARCH_PATH")

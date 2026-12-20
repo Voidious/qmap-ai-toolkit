@@ -67,10 +67,10 @@ qmap/                   shared tools - reuse or extend as needed
   routes.py             walking routes and times between flags (or any two points), per run
   sightlines.py         longest straight sightline per floor level
   contact.py            Clan Arena pacing proxy (compare against a map the group likes)
-  collide_cmp.py        audit Q1 visual-pass collision diffs (player + hull-0 voxel compare) and
-                        report excluded runtime movers, triggers, monsters, keys & teleport wiring
-  texcheck.py, TEXCHECK.md   Q1 texture course/seam/portal alignment, func_plat / --panel-texture fractional panel tiling,
-                        leftover bk_* blockout texture detection (leftover-blockout), WAD/content/sky hazards (incl. vertical sky drop-curtains), and compiled standable-floor lightmap lint
+  collide_cmp.py        audit Q1 & Q2 visual-pass collision diffs (player, projectile, sky, liquids, Q2 ladder) and
+                        report excluded Q1/Q2 runtime movers, triggers, monsters, keys, area portals & teleport wiring
+  texcheck.py, TEXCHECK.md   Q1 & Q2 texture course/seam/portal alignment, func_plat / --panel-texture fractional panel tiling,
+                        leftover bk_* blockout texture detection (leftover-blockout), WAD/PNG/content/sky hazards (incl. Q2 SURF_SKY & vertical sky drop-curtains), and compiled standable-floor lightmap lint (BSP29/BSP2/BSP2rmq & Q2 BSP38)
   render.py, view_sheet.py, RENDERING.md   BSP29/BSP2/BSP2rmq (.lit) & Q2 BSP38 (in-BSP RGB + PNG) previews with
                         ezQuake & --preset q2pro calibration, contrast/floor-shadow diagnostics, camera checks & before/after sheets
   q2tex.py              Quake 2 unquantized 24-bit RGB PNG + .wal_json sidecar writer, surface-role presets & animation chains
