@@ -1707,7 +1707,8 @@ def tele_gate(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='roo
 
 def tele_recess(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
                 warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
-    """As tele_gate(), carving a sealed 64-deep recess into the named wall. No automatic exit carving."""
+    """As tele_gate(), carving a sealed 64-deep recess into the named wall (plus an interior
+    recess light centered over the pad in Q2). No automatic exit carving."""
     return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, True, height, warp, frame, mat, sym,
                          dest=dest, drop_in=drop_in)
 
