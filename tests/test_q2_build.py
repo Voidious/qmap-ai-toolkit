@@ -326,8 +326,8 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
             calls = self._read_calls(log_file)
-            self.assertEqual(len(calls), 5, f'Expected qbsp/vis/light/vprofile/pak in Q2 explicit-map mode, got {calls}')
-            qbsp_call, vis_call, light_call, vp_call, pak_call = calls
+            self.assertEqual(len(calls), 6, f'Expected qbsp/vis/light/vprofile/texcheck/pak in Q2 explicit-map mode with TEXCHECK=1, got {calls}')
+            qbsp_call, vis_call, light_call, vp_call, tc_call, pak_call = calls
 
             self.assertEqual(qbsp_call[:2], ['q2tools', 'qbsp'])
             self.assertIn('-q2bsp', qbsp_call)
@@ -348,10 +348,11 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertLessEqual(minlight, 1.0)
 
             self.assertEqual(vp_call, ['qmap', 'vprofile.py', 'smoke.bsp', '--check', '--targets', '--ref', 'auto'])
+            self.assertEqual(tc_call, ['qmap', 'texcheck.py', 'smoke.map', '--bsp', 'smoke.bsp', '--path', '..', '--report', 'smoke.texcheck.json'])
             self.assertEqual(pak_call, ['qmap', 'pak.py', 'pack', 'smoke.bsp', '--path', '..'])
             self.assertIn('SKIP: check.py', res.stdout)
             self.assertNotIn('SKIP: vprofile.py', res.stdout)
-            self.assertIn('SKIP: texcheck.py', res.stdout)
+            self.assertNotIn('SKIP: texcheck.py', res.stdout)
 
     def test_q2_falls_back_to_ericw_when_ericw_q2_unset(self):
         with tempfile.TemporaryDirectory() as tmp:

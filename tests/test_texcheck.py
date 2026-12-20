@@ -12,6 +12,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'qmap'))
+import collide_cmp
 import texcheck
 from test_collide_cmp import box_faces, brush_block, entity_block
 from test_render import write_bsp
@@ -771,6 +772,387 @@ class TestMakewad(unittest.TestCase):
                 return [1, 2, 3]
 
         self.assertEqual(list(makewad._flattened_pixels(_LegacyImage())), [1, 2, 3])
+
+
+def _pack_bsp38_lumps(lumps, *, qbism=False):
+    magic = b'QBSP' if qbism else b'IBSP'
+    offset = 8 + 19 * 8
+    header = bytearray(struct.pack('<4sI', magic, 38))
+    body = bytearray()
+    for chunk in lumps:
+        header.extend(struct.pack('<II', offset, len(chunk)))
+        body.extend(chunk)
+        offset += len(chunk)
+    return bytes(header + body)
+
+
+def _write_q2_test_bsp(
+    path,
+    *,
+    ceiling_z=128.0,
+    lighting=None,
+    floor_lightofs=0,
+    floor_styles=(0, 255, 255, 255),
+    floor_tex='custom/floor',
+    floor_flags=0,
+    floor_value=0,
+    extra_faces=(),
+    extra_brushes=(),
+    qbism=False,
+):
+    """Build a valid synthetic Q2 BSP38 (`IBSP:38` or `QBSP:38`) with real collision brushes & RGB lightmap.
+
+    Floor polygon covers x=0..32, y=0..32 at z=0 (4 standable 16u grid cells at (8,8),(8,24),(24,8),(24,24)).
+    Floor brush is [-64,-64,-32]..[96,96,0] (SOLID); ceiling brush is [-64,-64,ceiling_z]..[96,96,ceiling_z+32] (SOLID).
+    `extra_faces`: iterable of dicts with keys `verts`, `normal`, `u_axis`, `v_axis`, `u_shift`, `v_shift`,
+    `texture`, `flags`, `value`.
+    `extra_brushes`: iterable of `(lo, hi, contents)` AABBs placed in the single leaf.
+    """
+    lumps = [b''] * 19
+    lumps[0] = b'{"classname" "worldspawn" "sky" "unit1_"}\0'
+
+    planes = []
+
+    def add_plane(nx, ny, nz, dist):
+        idx = len(planes)
+        ptype = 0 if abs(nx) == 1 else 1 if abs(ny) == 1 else 2 if abs(nz) == 1 else 3
+        planes.append((float(nx), float(ny), float(nz), float(dist), ptype))
+        return idx
+
+    # Build brush list: floor brush, ceiling brush, plus any extra_brushes
+    brushes_spec = [
+        ((-64.0, -64.0, -32.0), (96.0, 96.0, 0.0), 1),  # SOLID floor
+        ((-64.0, -64.0, float(ceiling_z)), (96.0, 96.0, float(ceiling_z) + 32.0), 1),  # SOLID ceiling
+        *extra_brushes,
+    ]
+    brush_recs = []
+    brushside_recs = []
+    for (x0, y0, z0), (x1, y1, z1), contents in brushes_spec:
+        first_side = len(brushside_recs)
+        for nx, ny, nz, d in (
+            (-1, 0, 0, -x0), (1, 0, 0, x1),
+            (0, -1, 0, -y0), (0, 1, 0, y1),
+            (0, 0, -1, -z0), (0, 0, 1, z1),
+        ):
+            pidx = add_plane(nx, ny, nz, d)
+            brushside_recs.append((pidx, 0))
+        brush_recs.append((first_side, 6, int(contents)))
+
+    verts = []
+    edges = []
+    surfedges = []
+    texinfos = []
+    faces_recs = []
+
+    def add_face(poly, normal, u_axis, v_axis, u_shift, v_shift, tex, flags, value, styles, lightofs):
+        pidx = add_plane(normal[0], normal[1], normal[2], float(np.dot(normal, poly[0])))
+        ti_idx = len(texinfos)
+        texinfos.append((u_axis, float(u_shift), v_axis, float(v_shift), int(flags), int(value), tex))
+        first_se = len(surfedges)
+        base_v = len(verts)
+        for pt in poly:
+            verts.append(tuple(float(c) for c in pt))
+        n = len(poly)
+        for k in range(n):
+            eidx = len(edges)
+            edges.append((base_v + k, base_v + (k + 1) % n))
+            surfedges.append(eidx)
+        faces_recs.append((pidx, 0, first_se, n, ti_idx, styles, int(lightofs)))
+
+    floor_poly = [(0.0, 0.0, 0.0), (32.0, 0.0, 0.0), (32.0, 32.0, 0.0), (0.0, 32.0, 0.0)]
+    add_face(
+        floor_poly, (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 0.0, 0.0,
+        floor_tex, floor_flags, floor_value, floor_styles, floor_lightofs,
+    )
+    for ef in extra_faces:
+        add_face(
+            ef['verts'], ef['normal'], ef['u_axis'], ef['v_axis'],
+            ef.get('u_shift', 0.0), ef.get('v_shift', 0.0),
+            ef['texture'], ef.get('flags', 0), ef.get('value', 0),
+            ef.get('styles', (255, 255, 255, 255)), ef.get('lightofs', -1),
+        )
+
+    lumps[1] = b''.join(struct.pack('<4fi', *p) for p in planes)
+    lumps[2] = b''.join(struct.pack('<3f', *v) for v in verts)
+    # Single leaf (leaf 0, headnode = -1) referencing all brushes
+    lumps[4] = b''
+    lumps[5] = b''.join(
+        struct.pack('<8fii32si', *ua, us, *va, vs, fl, val, tx.encode('latin1')[:31].ljust(32, b'\0'), -1)
+        for ua, us, va, vs, fl, val, tx in texinfos
+    )
+    if qbism:
+        lumps[6] = b''.join(
+            struct.pack('<Iiiii4Bi', p, s, fe, ne, ti, *st, lo)
+            for p, s, fe, ne, ti, st, lo in faces_recs
+        )
+        lumps[8] = struct.pack('<iii6f4I', 0, 0, 0, -64.0, -64.0, -32.0, 96.0, 96.0, 256.0, 0, 0, 0, len(brush_recs))
+        lumps[10] = b''.join(struct.pack('<I', i) for i in range(len(brush_recs)))
+        lumps[11] = b''.join(struct.pack('<II', a, b) for a, b in edges)
+        lumps[15] = b''.join(struct.pack('<Ii', p, t) for p, t in brushside_recs)
+    else:
+        lumps[6] = b''.join(
+            struct.pack('<HhihH4Bi', p, s, fe, ne, ti, *st, lo)
+            for p, s, fe, ne, ti, st, lo in faces_recs
+        )
+        lumps[8] = struct.pack('<ihh6h4H', 0, 0, 0, -64, -64, -32, 96, 96, 256, 0, 0, 0, len(brush_recs))
+        lumps[10] = b''.join(struct.pack('<H', i) for i in range(len(brush_recs)))
+        lumps[11] = b''.join(struct.pack('<HH', a, b) for a, b in edges)
+        lumps[15] = b''.join(struct.pack('<Hh', p, t) for p, t in brushside_recs)
+    # 3x3 RGB luxels for 0..32 x 0..32 floor (ms=0, mt=0, lw=3, lh=3 -> 27 bytes)
+    lumps[7] = bytes([0, 0, 0] * 9) if lighting is None else bytes(lighting)
+    lumps[12] = b''.join(struct.pack('<i', se) for se in surfedges)
+    lumps[13] = struct.pack('<9f3i', -64.0, -64.0, -32.0, 96.0, 96.0, 256.0, 0.0, 0.0, 0.0, -1, 0, len(faces_recs))
+    lumps[14] = b''.join(struct.pack('<3i', fs, ns, c) for fs, ns, c in brush_recs)
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(_pack_bsp38_lumps(lumps, qbism=qbism))
+    return p
+
+
+class TestQuake2Texcheck(unittest.TestCase):
+    def _write_png(self, path, w=64, h=64):
+        from PIL import Image
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        Image.new('RGB', (w, h), (120, 120, 120)).save(p)
+        return p
+
+    def test_q2_face_texdef_and_source_map_courses_portals_sky_flag_and_illusionary(self):
+        # 1. parse_face_texdef parses Valve 220 & QuakeEd + 3 trailing Q2 ints
+        axes_v, shifts_v, ext_v = texcheck.parse_face_texdef(
+            np.array([1.0, 0.0, 0.0]), '[ 0 1 0 -12 ] [ 0 0 -1 24 ] 0 1 1 64 4 300',
+        )
+        np.testing.assert_allclose(shifts_v, [-12, 24])
+        self.assertEqual(ext_v, (64, 4, 300))
+        axes_q, shifts_q, ext_q = texcheck.parse_face_texdef(
+            np.array([1.0, 0.0, 0.0]), '8 -16 0 1 1 1 8 0',
+        )
+        np.testing.assert_allclose(shifts_q, [8, -16])
+        self.assertEqual(ext_q, (1, 8, 0))
+
+        # 2. Source Q2 .map with Valve 220 + 3 ints + .wal_json sidecars (no WAD!)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_png(root / 'textures' / 'custom' / 'stone.png', 128, 128)
+            self._write_png(root / 'textures' / 'custom' / 'tele.png', 64, 64)
+            (root / 'textures' / 'custom' / 'tele.wal_json').write_text(
+                '{"contents": "MIST", "flags": ["WARP"], "value": 0, "width": 64, "height": 64}\n',
+                encoding='utf-8',
+            )
+            (root / 'textures' / 'custom' / 'clouds.wal_json').write_text(
+                '{"contents": "SOLID", "flags": ["SKY"], "value": 0, "width": 64, "height": 64}\n',
+                encoding='utf-8',
+            )
+            self._write_png(root / 'textures' / 'custom' / 'sky_poster.png', 64, 64)
+
+            def vface(p1, p2, p3, tex, uax, vax, ext=''):
+                suf = f' {ext}' if ext else ''
+                return (f'( {p1[0]} {p1[1]} {p1[2]} ) ( {p2[0]} {p2[1]} {p2[2]} ) ( {p3[0]} {p3[1]} {p3[2]} ) '
+                        f'{tex} {uax} {vax} 0 1 1{suf}')
+
+            def q2_box(x0, y0, z0, x1, y1, z1, tex, v_shift=0, u_shift=0, ext=''):
+                return brush_block([
+                    vface((x0, y0, z0), (x0, y1, z0), (x0, y0, z1), tex, f'[ 0 1 0 {u_shift} ]', f'[ 0 0 -1 {v_shift} ]', ext),
+                    vface((x1, y0, z0), (x1, y0, z1), (x1, y1, z0), tex, f'[ 0 1 0 {u_shift} ]', f'[ 0 0 -1 {v_shift} ]', ext),
+                    vface((x0, y0, z0), (x0, y0, z1), (x1, y0, z0), tex, f'[ 1 0 0 {u_shift} ]', f'[ 0 0 -1 {v_shift} ]', ext),
+                    vface((x0, y1, z0), (x1, y1, z0), (x0, y1, z1), tex, f'[ 1 0 0 {u_shift} ]', f'[ 0 0 -1 {v_shift} ]', ext),
+                    vface((x0, y0, z0), (x1, y0, z0), (x0, y1, z0), tex, '[ 1 0 0 0 ]', '[ 0 -1 0 0 ]', ext),
+                    vface((x0, y0, z1), (x0, y1, z1), (x1, y0, z1), tex, '[ 1 0 0 0 ]', '[ 0 -1 0 0 ]', ext),
+                ])
+
+            # Wall A and Wall B meet at y=64 with a 16px V course mismatch;
+            # Portal is 64u wide at y=8..72 (center 40 != 32 mod 64) with SURF_WARP from .wal_json;
+            # Sky ceiling uses 'custom/clouds' (SURF_SKY flag, does NOT start with 'sky') overlapped by a decal;
+            # func_detail_illusionary has WINDOW (should warn illusionary-contents) and SOLID (becomes MIST, clean).
+            map_path = root / 'q2_src.map'
+            map_path.write_text(
+                '{\n"classname" "worldspawn"\n"sky" "unit1_"\n'
+                + q2_box(-16, 0, 0, 0, 64, 128, 'custom/stone', v_shift=0, ext='1 0 0') + '\n'
+                + q2_box(-16, 64, 0, 0, 128, 128, 'custom/stone', v_shift=16, ext='1 0 0') + '\n'
+                + q2_box(64, 8, 0, 72, 72, 96, 'custom/tele') + '\n'
+                + q2_box(0, 0, 128, 128, 128, 144, 'custom/clouds') + '\n'
+                + q2_box(16, 16, 124, 64, 64, 128, 'custom/sky_poster', ext='1 0 0') + '\n'
+                + '}\n'
+                + entity_block('func_detail_illusionary', q2_box(160, 0, 0, 192, 32, 64, 'custom/stone', ext='2 0 0'))
+                + entity_block('func_detail_illusionary', q2_box(224, 0, 0, 256, 32, 64, 'custom/stone', ext='1 0 0')),
+                encoding='utf-8',
+            )
+            rep = texcheck.audit(map_path)
+            self.assertEqual(rep['game'], 'q2')
+            self.assertNotIn('missing-wad', rep['counts'])
+            self.assertNotIn('missing-texture', rep['counts'])
+            self.assertIn('wall-course', rep['counts'])
+            self.assertIn('portal-alignment', rep['counts'])
+            self.assertIn('sky-overlap', rep['counts'])
+            self.assertEqual(rep['counts'].get('illusionary-contents'), 1)
+
+            # A face named 'custom/sky_poster' WITHOUT SURF_SKY must NOT trigger sky-overlap
+            sky_face_no_flag = texcheck.Face(
+                'a', 'custom/sky_poster',
+                np.array([[0., 0, 128], [64., 0, 128], [64., 64, 128], [0., 64, 128]]),
+                np.array([0., 0, -1]), np.array([[1., 0, 0], [0., 1, 0]]), np.zeros(2),
+                period=(64, 64), flags=0, game='q2',
+            )
+            decal_face = texcheck.Face(
+                'b', 'custom/stone',
+                np.array([[16., 16, 126], [48., 16, 126], [48., 48, 126], [16., 48, 126]]),
+                np.array([0., 0, -1]), np.array([[1., 0, 0], [0., 1, 0]]), np.zeros(2),
+                period=(64, 64), flags=0, game='q2',
+            )
+            self.assertEqual(texcheck.sky_checks([sky_face_no_flag, decal_face]), [])
+            sky_face_with_flag = texcheck.Face(
+                'a', 'custom/clouds',
+                sky_face_no_flag.vertices, sky_face_no_flag.normal,
+                sky_face_no_flag.axes, sky_face_no_flag.shifts,
+                period=(64, 64), flags=collide_cmp.Q2_SURF_SKY, game='q2',
+            )
+            self.assertEqual([f['code'] for f in texcheck.sky_checks([sky_face_with_flag, decal_face])], ['sky-overlap'])
+
+    def test_q2_bsp38_dark_floors_rgb_lightmap_texinfo_and_cli(self):
+        for qbism in (False, True):
+            with self.subTest(qbism=qbism), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self._write_png(root / 'textures' / 'custom' / 'floor.png', 64, 64)
+                self._write_png(root / 'textures' / 'custom' / 'wall.png', 128, 128)
+                self._write_png(root / 'textures' / 'custom' / 'tele.png', 64, 64)
+
+                # 1. Pitch-black RGB lightmap in BSP38 (with a bogus bright .lit ignored in Q2!)
+                bsp_dark = _write_q2_test_bsp(
+                    root / 'dark.bsp',
+                    lighting=bytes([0, 0, 0] * 9),
+                    floor_flags=collide_cmp.Q2_SURF_LIGHT,
+                    floor_value=150,
+                    qbism=qbism,
+                )
+                # Write a bogus bright .lit next to dark.bsp to prove Q2 ignores .lit
+                (root / 'dark.lit').write_bytes(b'QLIT' + struct.pack('<I', 1) + bytes([255] * 27))
+                bsp_obj, _cn, compiled_faces = texcheck.bsp_data(bsp_dark)
+                self.assertTrue(bsp_obj.is_q2)
+                self.assertEqual(compiled_faces[0].flags, collide_cmp.Q2_SURF_LIGHT)
+                self.assertEqual(compiled_faces[0].value, 150)
+
+                rep_dark = texcheck.audit(bsp_dark)
+                self.assertEqual(rep_dark['game'], 'q2')
+                self.assertEqual(rep_dark['coverage']['standable_floor_cells'], 4)
+                self.assertEqual(rep_dark['counts'].get('dark-floor'), 1)
+                self.assertEqual(len(rep_dark['findings'][0]['cells']), 4)
+
+                # 2. Lit RGB lightmap in BSP38 -> 0 dark cells at threshold 0, flagged at threshold 70
+                bsp_lit = _write_q2_test_bsp(root / 'lit.bsp', lighting=bytes([80, 60, 40] * 9), qbism=qbism)
+                rep_lit = texcheck.audit(bsp_lit)
+                self.assertEqual(rep_lit['counts'], {})
+                self.assertEqual(rep_lit['coverage']['standable_floor_cells'], 4)
+                rep_dim = texcheck.audit(bsp_lit, dark_threshold=70)
+                self.assertEqual(rep_dim['counts'].get('dark-floor'), 1)
+
+                # 3. Low ceiling (56u) -> 0 standable cells, no dark-floor finding
+                bsp_low = _write_q2_test_bsp(root / 'low.bsp', ceiling_z=56.0, lighting=bytes([0, 0, 0] * 9), qbism=qbism)
+                rep_low = texcheck.audit(bsp_low)
+                self.assertEqual(rep_low['coverage']['standable_floor_cells'], 0)
+                self.assertEqual(rep_low['counts'], {})
+
+                # 4. SURF_SKY / SURF_WARP floor excluded; unlit BSP skips dark floors cleanly
+                bsp_sky_flr = _write_q2_test_bsp(
+                    root / 'skyflr.bsp', floor_flags=collide_cmp.Q2_SURF_SKY,
+                    lighting=bytes([0, 0, 0] * 9), qbism=qbism,
+                )
+                self.assertEqual(texcheck.audit(bsp_sky_flr)['counts'], {})
+                bsp_unlit = _write_q2_test_bsp(root / 'unlit.bsp', lighting=b'', qbism=qbism)
+                rep_unlit = texcheck.audit(bsp_unlit)
+                self.assertEqual(rep_unlit['counts'], {})
+                self.assertTrue(any('fullbright' in s for s in rep_unlit['coverage']['skipped']))
+
+                # 5. Clipped-stair PLAYERCLIP brush <= 20u above dark floor stays standable
+                bsp_clip = _write_q2_test_bsp(
+                    root / 'clipstair.bsp',
+                    lighting=bytes([0, 0, 0] * 9),
+                    extra_brushes=[((-64.0, -64.0, 0.0), (96.0, 96.0, 8.0), collide_cmp.Q2_CONTENTS_PLAYERCLIP)],
+                    qbism=qbism,
+                )
+                rep_clip = texcheck.audit(bsp_clip)
+                self.assertEqual(rep_clip['coverage']['standable_floor_cells'], 4)
+                self.assertEqual(rep_clip['counts'].get('dark-floor'), 1)
+
+                # 6. Compiled BSP38 wall-course, SURF_WARP portal, and SURF_SKY overlap + CLI --report
+                bsp_multi = _write_q2_test_bsp(
+                    root / 'multi.bsp',
+                    lighting=bytes([120, 120, 120] * 9),
+                    extra_faces=(
+                        {
+                            'verts': [(0.0, 0.0, 0.0), (0.0, 64.0, 0.0), (0.0, 64.0, 128.0), (0.0, 0.0, 128.0)],
+                            'normal': (1.0, 0.0, 0.0), 'u_axis': (0.0, 1.0, 0.0), 'v_axis': (0.0, 0.0, -1.0),
+                            'u_shift': 0.0, 'v_shift': 0.0, 'texture': 'custom/wall',
+                        },
+                        {
+                            'verts': [(0.0, 64.0, 0.0), (0.0, 128.0, 0.0), (0.0, 128.0, 128.0), (0.0, 64.0, 128.0)],
+                            'normal': (1.0, 0.0, 0.0), 'u_axis': (0.0, 1.0, 0.0), 'v_axis': (0.0, 0.0, -1.0),
+                            'u_shift': 0.0, 'v_shift': 20.0, 'texture': 'custom/wall',
+                        },
+                        {
+                            'verts': [(64.0, 8.0, 0.0), (64.0, 72.0, 0.0), (64.0, 72.0, 96.0), (64.0, 8.0, 96.0)],
+                            'normal': (-1.0, 0.0, 0.0), 'u_axis': (0.0, 1.0, 0.0), 'v_axis': (0.0, 0.0, -1.0),
+                            'texture': 'custom/tele', 'flags': collide_cmp.Q2_SURF_WARP,
+                        },
+                        {
+                            'verts': [(0.0, 0.0, 128.0), (64.0, 0.0, 128.0), (64.0, 64.0, 128.0), (0.0, 64.0, 128.0)],
+                            'normal': (0.0, 0.0, -1.0), 'u_axis': (1.0, 0.0, 0.0), 'v_axis': (0.0, 1.0, 0.0),
+                            'texture': 'custom/clouds', 'flags': collide_cmp.Q2_SURF_SKY,
+                        },
+                        {
+                            'verts': [(16.0, 16.0, 126.0), (48.0, 16.0, 126.0), (48.0, 48.0, 126.0), (16.0, 48.0, 126.0)],
+                            'normal': (0.0, 0.0, -1.0), 'u_axis': (1.0, 0.0, 0.0), 'v_axis': (0.0, 1.0, 0.0),
+                            'texture': 'custom/wall', 'flags': 0,
+                        },
+                    ),
+                    qbism=qbism,
+                )
+                rep_json = root / 'out.json'
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc_strict = texcheck.main([str(bsp_multi), '--path', str(root), '--strict', '--report', str(rep_json)])
+                    rc_ignored = texcheck.main([
+                        str(bsp_multi), '--path', str(root), '--strict',
+                        '--ignore', 'wall-course', '--ignore', 'portal-alignment', '--ignore', 'sky-overlap',
+                    ])
+                self.assertEqual(rc_strict, 1, buf.getvalue())
+                self.assertEqual(rc_ignored, 0, buf.getvalue())
+                written = json.loads(rep_json.read_text(encoding='utf-8'))
+                self.assertEqual(written['game'], 'q2')
+                self.assertEqual(set(written['counts']), {'wall-course', 'portal-alignment', 'sky-overlap'})
+
+    def test_q1_ctf_map_without_bsp_stays_q1(self):
+        """Q1 CTF .map with info_player_team1/2 and worldspawn wad must not auto-detect as Q2."""
+        def q1_box(x0, y0, z0, x1, y1, z1, tex, v_shift=0):
+            def vface(p0, p1, p2, u, v):
+                return f'( {p0[0]} {p0[1]} {p0[2]} ) ( {p1[0]} {p1[1]} {p1[2]} ) ( {p2[0]} {p2[1]} {p2[2]} ) {tex} {u} {v} 0 1 1'
+            return brush_block([
+                vface((x0, y0, z0), (x0, y1, z0), (x0, y0, z1), '[ 0 1 0 0 ]', f'[ 0 0 -1 {v_shift} ]'),
+                vface((x1, y0, z0), (x1, y0, z1), (x1, y1, z0), '[ 0 1 0 0 ]', f'[ 0 0 -1 {v_shift} ]'),
+                vface((x0, y0, z0), (x0, y0, z1), (x1, y0, z0), '[ 1 0 0 0 ]', f'[ 0 0 -1 {v_shift} ]'),
+                vface((x0, y1, z0), (x1, y1, z0), (x0, y1, z1), '[ 1 0 0 0 ]', f'[ 0 0 -1 {v_shift} ]'),
+                vface((x0, y0, z0), (x1, y0, z0), (x0, y1, z0), '[ 1 0 0 0 ]', '[ 0 -1 0 0 ]'),
+                vface((x0, y0, z1), (x0, y1, z1), (x1, y0, z1), '[ 1 0 0 0 ]', '[ 0 -1 0 0 ]'),
+            ])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_wad(root / 'ctf.wad', {'stone': (64, 64)})
+            map_path = root / 'ctf_test.map'
+            map_path.write_text(
+                entity_block(
+                    'worldspawn',
+                    q1_box(-16, 0, 0, 0, 64, 128, 'stone', v_shift=0),
+                    q1_box(-16, 64, 0, 0, 128, 128, 'stone', v_shift=16),
+                    extra_epairs='"wad" "ctf.wad"\n',
+                )
+                + '{\n"classname" "info_player_team1"\n"origin" "64 32 24"\n}\n'
+                + '{\n"classname" "info_player_team2"\n"origin" "64 96 24"\n}\n',
+                encoding='utf-8',
+            )
+            rep = texcheck.audit(map_path)
+            self.assertEqual(rep['game'], 'q1')
+            self.assertIn('wall-course', rep['counts'])
+            self.assertFalse(any('Q2 textures/' in s for s in rep['coverage']['skipped']))
 
 
 if __name__ == '__main__':
