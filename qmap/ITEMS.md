@@ -133,13 +133,16 @@ python3 qmap/itemprofile.py --diff map_b1.bsp map_b2.bsp --json diff.json --png 
 
 `--diff` compares two builds of the same game (cross-game Q1 vs. Q2 diffs are
 rejected). Pickups are paired across builds by `kind` and nearest 3D center
-within `64u` rather than entity-list ID order, so inserting or reordering
-entities does not produce phantom moves or mispaired route shifts; unmatched
-pickups are reported as added or removed. The report tracks supply deltas,
-item moves/additions/removals, numeric route-cost shifts (`>= 1u`), and
-`value <-> None` route availability transitions (`[lost]`/`[gained]`). Diff
-PNGs show moved pickups (cyan dashed arrows), added pickups (`+` green ring),
-removed pickups (`-` red ring), and the matched route-cost delta matrix.
+within `64u` rather than entity-list ID order (with a fallback pairing any
+single leftover unmatched pickup of the same `kind` on both sides, so moving a
+unique BA/MH/RL more than `64u` stays tracked as a move with route deltas
+intact); inserting or reordering entities does not produce phantom moves or
+mispaired route shifts, and remaining unmatched pickups are reported as added
+or removed. The report tracks supply deltas, item moves/additions/removals,
+numeric route-cost shifts (`>= 1u`), and `value <-> None` route availability
+transitions (`[lost]`/`[gained]`). Diff PNGs show moved pickups (cyan dashed
+arrows), added pickups (`+` green ring), removed pickups (`-` red ring), and
+the matched route-cost delta matrix.
 
 ## Compare a proposed move without editing a map
 

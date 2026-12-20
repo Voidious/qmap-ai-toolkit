@@ -236,6 +236,33 @@ class TestItemProfileQ2(unittest.TestCase):
             self.assertTrue(gained_pairs)
             self.assertIn('[gained]', itemprofile.format_diff_report(diff_gained))
 
+            # b5 moves the unique RL1 by 128u (> 64u match radius): unique leftover fallback
+            # must still match RL1 -> RL1 as a move and preserve its route deltas rather than
+            # splitting into removed RL1 + added RL1.
+            b5_ents = [
+                (dict(e, origin='256 128 16') if e.get('classname') == 'weapon_rocketlauncher' else dict(e))
+                for e in base_ents
+            ]
+            b5_ents[0] = {'classname': 'worldspawn', 'message': 'spatial_b5_far_move'}
+            b5 = _write_q2_bsp(td, 'spatial_b5_far_move.bsp', brushes, b5_ents)
+            r5 = itemprofile.analyze(itemprofile.prepare(b5))
+            diff_far = itemprofile.compare(r1, r5)
+            self.assertEqual(diff_far['added_items'], [])
+            self.assertEqual(diff_far['removed_items'], [])
+            self.assertEqual(diff_far['added_pairs'], [])
+            self.assertEqual(diff_far['removed_pairs'], [])
+            rl_far = next(m for m in diff_far['matched_items'] if m['kind'] == 'RL')
+            self.assertEqual(rl_far['before_id'], 'RL1')
+            self.assertEqual(rl_far['after_id'], 'RL1')
+            self.assertEqual(rl_far['distance'], 128.0)
+            rl_to_rg_far = next(d for d in diff_far['pair_deltas'] if d['from_id'] == 'RL1' and d['to_id'] == 'RG1')
+            self.assertLess(rl_to_rg_far['delta_cost'], -64.0)
+            txt_far = itemprofile.format_diff_report(diff_far)
+            self.assertIn('moved RL1 128.0u', txt_far)
+            self.assertNotIn('added RL1', txt_far)
+            self.assertNotIn('removed RL1', txt_far)
+            self.assertIn('largest route shifts:', txt_far)
+
     def test_q2_glass_window_transparent_to_item_sightlines_but_solid_to_touch(self):
         with tempfile.TemporaryDirectory() as td:
             # Glass partition (CONTENTS_WINDOW) splits x < 248 and x > 264 across the middle,

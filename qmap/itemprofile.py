@@ -473,7 +473,12 @@ def _item_pos3d(item):
 
 
 def _match_items(before_items, after_items, max_dist=DEFAULT_DIFF_MATCH_DIST):
-    """Pair pickups across builds by kind and nearest 3D center within max_dist."""
+    """Pair pickups across builds by kind and nearest 3D center within max_dist.
+
+    After the proximity pass, if a kind has exactly one unmatched pickup on each
+    side (for example, moving the only BA/MH/RL more than 64u across a room),
+    pair that leftover as a move so its route deltas stay attached.
+    """
     before_by_kind = {}
     after_by_kind = {}
     for idx, item in enumerate(before_items):
@@ -497,6 +502,24 @@ def _match_items(before_items, after_items, max_dist=DEFAULT_DIFF_MATCH_DIST):
         for dist, _bid, _aid, bi, ai, b_item, a_item in candidates:
             if bi in matched_b or ai in matched_a:
                 continue
+            matched_b.add(bi)
+            matched_a.add(ai)
+            matches.append(dict(
+                kind=kind,
+                before_id=b_item['id'],
+                after_id=a_item['id'],
+                distance=round(float(dist), 2),
+                before_center_xy=list(b_item['center_xy']),
+                after_center_xy=list(a_item['center_xy']),
+                before_origin=list(b_item['origin']),
+                after_origin=list(a_item['origin']),
+            ))
+        unmatched_b = [(bi, b_item) for bi, b_item in before_by_kind[kind] if bi not in matched_b]
+        unmatched_a = [(ai, a_item) for ai, a_item in after_by_kind[kind] if ai not in matched_a]
+        if len(unmatched_b) == 1 and len(unmatched_a) == 1:
+            bi, b_item = unmatched_b[0]
+            ai, a_item = unmatched_a[0]
+            dist = math.dist(_item_pos3d(b_item), _item_pos3d(a_item))
             matched_b.add(bi)
             matched_a.add(ai)
             matches.append(dict(
