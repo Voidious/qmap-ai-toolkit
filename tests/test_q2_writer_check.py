@@ -1841,6 +1841,13 @@ spawn(-640, 0, 0, 0, 's2', sym=False)
         self.assertEqual(ns_q2['_tele_exit_point']((256, 32), 0, '+x', True, exit_offset=48), (224, 32, 0, 180))
         self.assertEqual(ns_q2['_tele_exit_point']((256, 32), 0, '+x', False, exit_offset=80), (160, 32, 0, 180))
 
+        # train() rejects GAME=q1 (Q2-only spawnflags and check.py/vprofile.py modeling)
+        ns_q1 = {'__name__': 'q1_train_err', 'GAME': 'q1', 'SYM': 'none'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q1)
+        ns_q1['carve']((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+        with self.assertRaises(ValueError):
+            ns_q1['train']((-32, -32, 32, 32), 0, 16, [(-32, -32, 0), (-32, -32, 64)], sym=False)
+
         # check.py also flags Q2 tele_pad fixtures with plinth > 8 (plinth + 8u dmspot > 18u step)
         bad_pad_data = copy.deepcopy(data)
         for fx in bad_pad_data['tele_fixtures']:

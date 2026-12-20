@@ -3080,7 +3080,6 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
         if cls == 'func_button':
             raw_ang = mkeys.get('angle', 0)
             if raw_ang in (-1, -2):
-                step_z = 1 if raw_ang == -1 else -1
                 if not clear(bounds, lower, upper):
                     findings.append(f'{name}: vertical button brush intersects solid')
                 continue

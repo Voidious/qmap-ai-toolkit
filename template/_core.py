@@ -1682,8 +1682,6 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
         FIXTURE_EXCLUSIONS.append((exclusion, z, z + height + 64))
         fx_entry = dict(index=index, shape='wall', center=list(point), z=z, side=wall_side,
                         height=height, surface=surface, warp=warp, frame=frame, recess=recess)
-        if q2:
-            fx_entry['q2_pad_centered'] = True
         TELE_FIXTURES.append(fx_entry)
         placed.append(tuple(point))
     return placed
@@ -1691,7 +1689,8 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
 
 def tele_gate(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
               warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
-    """64u slipgate against a wall: aligned curtain/trigger, non-solid arch, mats, beacon.
+    """64u slipgate against a wall: non-solid arch, mats, beacon, plus an aligned swirl curtain
+    and trigger in Q1 or a flush centered 64x64 `misc_teleporter` `dmspot` pad (no curtain) in Q2.
     side points INTO the wall; the across-wall centre snaps to 32 mod 64. Returns actual centres.
     Pass `dest=name` to target a shared `tele_dest()` or `drop_in=True` (Q1) for an elevated exit.
     Place before lamps. Source/destination floors and room clearance must already exist."""
@@ -1808,7 +1807,7 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
 
 
 def tele_pad(cx, cy, z, dx=None, dy=None, dz=None, ang=None, *,
-             th='room', plinth=0, mat='bk_telemat', frame='bk_trim',
+             plinth=0, mat='bk_telemat', frame='bk_trim',
              warp='*bk_tele', sym=True, dest=None, exit_mat=True):
     """Q2-native freestanding teleporter pad / plinth helper.
 
@@ -1817,7 +1816,8 @@ def tele_pad(cx, cy, z, dx=None, dy=None, dz=None, ang=None, *,
     a 16u walkable step within Q2's 18u step limit, whereas `plinth=16` would create an unwalkable
     24u climb) with optional 16u non-solid rim collar (`frame=None` to omit), beacon light, and
     centered 64x64 exit mat under `misc_teleporter_dest`. Under Q1, emits a matching flush/plinth
-    horizontal pad. Returns a list of placed `(cx, cy)` centers."""
+    horizontal pad using `warp` (unused in Q2, where `misc_teleporter` renders its own `dmspot`
+    model and particles). Returns a list of placed `(cx, cy)` centers."""
     if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v % 16 != 0 for v in (cx, cy, z)):
         raise ValueError(f'tele_pad (cx, cy, z) must be finite multiples of 16, got {(cx, cy, z)!r}')
     cx, cy, z = int(cx), int(cy), int(z)
@@ -1828,6 +1828,8 @@ def tele_pad(cx, cy, z, dx=None, dy=None, dz=None, ang=None, *,
             f'got {plinth!r}'
         )
     plinth = int(plinth)
+    if not _is_q2_mode():
+        assert isinstance(warp, str) and warp.startswith('*'), warp
     if mat is not None:
         _solid_fixture_texture(mat)
     if frame is not None:
@@ -2473,7 +2475,13 @@ def train(rect, z0, z1, waypoints, speed=100, dmg=None, start_on=False, toggle=F
     inline brush-model mins/maxs by +/-1 in bsp_template.c:244-248, so the solid brush sits 1u
     inward at `(x + 1, y + 1, z + 1)`), `(x, y, z, wait)`, or a dict
     `{'origin': (x, y, z), 'wait': 0, 'teleport': False, 'targetname': None}`.
-    Spawnflags (Q2): start_on(1), toggle(2), block_stops(4). Default speed=100."""
+    Spawnflags (Q2): start_on(1), toggle(2), block_stops(4). Default speed=100.
+    Currently Quake 2 (`GAME=q2`) only."""
+    if not _is_q2_mode():
+        raise ValueError(
+            'train() is currently Quake 2 (GAME=q2) only '
+            '(Q1 func_train/path_corner do not support Q2 spawnflags and check.py models Q2 trains)'
+        )
     bounds = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
