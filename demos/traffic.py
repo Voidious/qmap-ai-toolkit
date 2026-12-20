@@ -1,6 +1,7 @@
-"""Compare topology traffic with alive, in-play MVD occupancy on the same BSP.
+"""Compare topology traffic with alive, in-play MVD/MVD2 occupancy on the same BSP.
 
 python3 demos/traffic.py map.bsp match.mvd [more.mvd ...] --mode ca --json validation.json
+python3 demos/traffic.py q2dm1.bsp match.mvd2 --mode OpenFFA --whole-demo --json validation.json
 No raw demos or player identities are written to reports. See qmap/TRAFFICPROFILE.md.
 """
 import argparse
@@ -17,8 +18,14 @@ from scipy.spatial import cKDTree
 from scipy.stats import spearmanr
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'qmap'))
+import mvd
+import mvd2
 import trafficprofile
-from mvd import parse
+
+
+def parse(path):
+    """Dispatch Q2PRO .mvd2/.mvd2.gz demos to demos/mvd2.py and QW .mvd to demos/mvd.py."""
+    return mvd2.parse(path) if mvd2.is_mvd2(path) else mvd.parse(path)
 
 
 def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False):
@@ -61,7 +68,7 @@ def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False)
 
 def normalize_teams(mode, teams=None):
     if teams is None:
-        return None if mode == 'ffa' else ('blue', 'red')
+        return None if str(mode).casefold() in ('ffa', 'openffa') else ('blue', 'red')
     values = teams.split(',') if isinstance(teams, str) else list(teams)
     if not values or any(not isinstance(team, str) or not team.strip() for team in values):
         raise ValueError('teams must be a nonempty list of nonempty names')
@@ -244,7 +251,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bsp')
     parser.add_argument('demos', nargs='+')
-    parser.add_argument('--mode', choices=('ca', 'tdm', 'ffa', 'ctf'), required=True)
+    parser.add_argument('--mode', required=True, help='ca|tdm|ffa|ctf (QW) or OpenTDM|OpenFFA|CTF (Q2)')
     parser.add_argument('--teams', help='comma-separated case-insensitive teams (default red,blue; FFA all named players)')
     parser.add_argument('--start', type=float)
     parser.add_argument('--end', type=float)

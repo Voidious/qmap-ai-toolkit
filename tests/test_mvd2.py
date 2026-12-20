@@ -1,0 +1,564 @@
+"""Self-contained unit & integration tests for Q2PRO .mvd2 / .mvd2.gz demo reading."""
+from contextlib import redirect_stdout
+import gzip
+import importlib.util
+import io
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'qmap'))
+sys.path.insert(0, str(ROOT / 'demos'))
+sys.path.insert(0, str(ROOT / 'tests'))
+
+import mvd2
+import vert
+
+HAS_NUMBA = importlib.util.find_spec('numba') is not None
+HAS_SCIPY = importlib.util.find_spec('scipy') is not None
+HAS_TRAFFIC_DEPS = HAS_NUMBA and HAS_SCIPY
+if HAS_TRAFFIC_DEPS:
+    import traffic as demo_traffic
+    import trafficprofile
+    from test_profilers_q2 import _room_shell, _write_q2_bsp
+
+
+def _encode_varint64(val):
+    out = bytearray()
+    while True:
+        byte = val & 0x7F
+        val >>= 7
+        if val:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            break
+    return bytes(out)
+
+
+def _encode_abs_int23(val):
+    # Low bit 1 = absolute 23-bit signed integer stored in bits 1..23
+    encoded = ((val & 0x7FFFFF) << 1) | 1
+    return struct.pack('<HB', encoded & 0xFFFF, (encoded >> 16) & 0xFF)
+
+
+def _encode_delta_int15(delta):
+    # Low bit 0 = signed 15-bit delta stored in bits 1..15
+    encoded = (delta & 0x7FFF) << 1
+    return struct.pack('<H', encoded)
+
+
+def _frame_msg(payload):
+    return struct.pack('<H', len(payload)) + payload
+
+
+def _build_mvd2(messages):
+    return mvd2.MVD_MAGIC + b''.join(_frame_msg(m) for m in messages) + struct.pack('<H', 0)
+
+
+def _pack_player_block(
+    num,
+    *,
+    ps_flags=0,
+    pm_type=None,
+    origin_xy=None,
+    origin_z=None,
+    origin_delta_xy=None,
+    origin_delta_z=None,
+    gunindex=None,
+    blend=None,
+    fog_bytes=None,
+    stats=None,
+    remove=False,
+):
+    bits = 0
+    payload = bytearray()
+    if remove:
+        if ps_flags & mvd2.MSG_PS_MOREBITS:
+            return bytes([num]) + struct.pack('<HB', mvd2.PPS_MOREBITS, mvd2.PPS_REMOVE >> 16)
+        return bytes([num]) + struct.pack('<H', mvd2.PPS_MOREBITS)
+
+    if pm_type is not None:
+        bits |= mvd2.PPS_M_TYPE
+        payload.append(pm_type)
+    if origin_xy is not None or origin_delta_xy is not None:
+        bits |= mvd2.PPS_M_ORIGIN
+        if ps_flags & mvd2.MSG_PS_EXTENSIONS_2:
+            if origin_delta_xy is not None:
+                payload += _encode_delta_int15(origin_delta_xy[0])
+                payload += _encode_delta_int15(origin_delta_xy[1])
+            else:
+                payload += _encode_abs_int23(origin_xy[0])
+                payload += _encode_abs_int23(origin_xy[1])
+        else:
+            payload += struct.pack('<hh', origin_xy[0], origin_xy[1])
+    if origin_z is not None or origin_delta_z is not None:
+        bits |= mvd2.PPS_M_ORIGIN2
+        if ps_flags & mvd2.MSG_PS_EXTENSIONS_2:
+            if origin_delta_z is not None:
+                payload += _encode_delta_int15(origin_delta_z)
+            else:
+                payload += _encode_abs_int23(origin_z)
+        else:
+            payload += struct.pack('<h', origin_z)
+    if gunindex is not None:
+        bits |= mvd2.PPS_WEAPONINDEX
+        if ps_flags & mvd2.MSG_PS_EXTENSIONS:
+            payload += struct.pack('<H', gunindex)
+        else:
+            payload.append(gunindex)
+    if blend is not None:
+        bits |= mvd2.PPS_BLEND
+        payload += blend
+    if fog_bytes is not None:
+        bits |= mvd2.PPS_FOG
+        payload += fog_bytes
+    if stats is not None:
+        bits |= mvd2.PPS_STATS
+        statbits = 0
+        vals = []
+        for idx in sorted(stats):
+            statbits |= 1 << idx
+            vals.append(stats[idx])
+        if ps_flags & mvd2.MSG_PS_EXTENSIONS_2:
+            payload += _encode_varint64(statbits)
+        else:
+            payload += struct.pack('<I', statbits)
+        for v in vals:
+            payload += struct.pack('<h', v)
+
+    header = bytearray([num])
+    if bits > 0xFFFF:
+        header += struct.pack('<HB', (bits & 0xFFFF) | mvd2.PPS_MOREBITS, (bits >> 16) & 0xFF)
+    else:
+        header += struct.pack('<H', bits)
+    return bytes(header) + bytes(payload)
+
+
+def _pack_frame_body(player_blocks, entity_bytes=b'', portal_bytes=b'\x00'):
+    return (
+        bytes([len(portal_bytes)])
+        + portal_bytes
+        + b''.join(player_blocks)
+        + bytes([mvd2.CLIENTNUM_NONE])
+        + entity_bytes
+        + struct.pack('<H', 0)
+    )
+
+
+def _pack_serverdata(
+    *,
+    version=2010,
+    flags=0,
+    gamedir='baseq2',
+    client_num=-1,
+    configstrings=None,
+    baseline_players=(),
+    baseline_entities=b'',
+):
+    extended = version >= 2011 and bool(flags & mvd2.MVF_EXTLIMITS)
+    csr = mvd2.CS_REMAP_NEW if extended else mvd2.CS_REMAP_OLD
+    out = bytearray()
+    if version >= 2012:
+        out.append(mvd2.MVD_SERVERDATA)
+        out += struct.pack('<iHH', mvd2.PROTOCOL_VERSION_MVD, version, flags)
+    else:
+        out.append(mvd2.MVD_SERVERDATA | ((flags & 0x7) << mvd2.SVCMD_BITS))
+        out += struct.pack('<iH', mvd2.PROTOCOL_VERSION_MVD, version)
+    out += struct.pack('<i', 1)
+    out += gamedir.encode('latin-1') + b'\x00'
+    out += struct.pack('<h', client_num)
+    for idx, val in sorted((configstrings or {}).items()):
+        out += struct.pack('<H', idx) + val.encode('latin-1') + b'\x00'
+    out += struct.pack('<H', csr.end)
+    out += _pack_frame_body(baseline_players, entity_bytes=baseline_entities)
+    return bytes(out)
+
+
+def _pack_print(text, level=2):
+    return bytes([mvd2.MVD_PRINT, level]) + text.encode('latin-1') + b'\x00'
+
+
+def _pack_unicast_print(client_num, text, level=3):
+    payload = bytes([mvd2.SVC_PRINT, level]) + text.encode('latin-1') + b'\x00'
+    op = mvd2.MVD_UNICAST_R | ((len(payload) >> 8) << mvd2.SVCMD_BITS)
+    return bytes([op, len(payload) & 0xFF, client_num]) + payload
+
+
+class TestMvd2Reader(unittest.TestCase):
+    def test_synthetic_legacy_versions_2009_to_2012_two_frames(self):
+        csr = mvd2.CS_REMAP_OLD
+        for version in (2009, 2010, 2011, 2012):
+            with self.subTest(version=version):
+                cs = {
+                    csr.maxclients: '4',
+                    csr.models + 1: 'maps/q2dm1.bsp',
+                    csr.models + 5: 'models/weapons/v_rocket/tris.md2',
+                    csr.playerskins + 0: 'Alice\\male/ctf_r',
+                    csr.playerskins + 1: 'Bob\\female/ctf_b',
+                }
+                base_players = [
+                    _pack_player_block(
+                        0,
+                        pm_type=mvd2.PM_NORMAL,
+                        origin_xy=(128 * 8, 256 * 8),
+                        origin_z=24 * 8,
+                        gunindex=5,
+                        stats={mvd2.STAT_HEALTH: 100, mvd2.STAT_ARMOR: 50},
+                    ),
+                    _pack_player_block(
+                        1,
+                        pm_type=mvd2.PM_NORMAL,
+                        origin_xy=(320 * 8, 128 * 8),
+                        origin_z=24 * 8,
+                        stats={mvd2.STAT_HEALTH: 80, mvd2.STAT_ARMOR: 0},
+                    ),
+                ]
+                sd = _pack_serverdata(version=version, flags=0, configstrings=cs, baseline_players=base_players)
+                frame1 = bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
+                    _pack_player_block(0, origin_xy=(160 * 8, 256 * 8), origin_z=48 * 8),
+                    _pack_player_block(
+                        1,
+                        pm_type=mvd2.PM_DEAD,
+                        stats={mvd2.STAT_HEALTH: 0},
+                    ),
+                ]) + _pack_print('Bob was blown up by Alice.\n')
+                frame2 = bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
+                    _pack_player_block(0, origin_xy=(192 * 8, 256 * 8), origin_z=24 * 8),
+                    _pack_player_block(1, remove=True),
+                ])
+                raw = _build_mvd2([sd, frame1, frame2])
+                with tempfile.TemporaryDirectory() as td:
+                    demo = Path(td) / f'legacy_{version}.mvd2'
+                    demo.write_bytes(raw)
+                    players, track, prints, stats, unknown, duration = mvd2.parse(demo)
+
+                self.assertEqual(unknown, {})
+                self.assertAlmostEqual(duration, 0.2)
+                self.assertEqual(players[0]['name'], 'Alice')
+                self.assertEqual(players[0]['team'], 'red')
+                self.assertEqual(players[0]['pos'], [192.0, 256.0, 24.0])
+                self.assertEqual(players[0]['health'], 100)
+                self.assertEqual(players[0]['armor'], 50)
+                self.assertFalse(players[0]['dead'])
+                self.assertEqual(players[0]['weapon'], 'rocketlauncher')
+
+                self.assertEqual(players[1]['name'], 'Bob')
+                self.assertEqual(players[1]['team'], 'blue')
+                self.assertEqual(players[1]['health'], 0)
+                self.assertTrue(players[1]['dead'])
+                self.assertEqual(players[1]['weapon'], 'unknown')
+
+                # Baseline (2 players) + frame 1 (2 players) + frame 2 (Bob removed -> 1 player)
+                self.assertEqual(len(track), 5)
+                self.assertEqual(track[0], (0.0, 0, 128.0, 256.0, 24.0, False))
+                self.assertEqual(track[2], (0.1, 0, 160.0, 256.0, 48.0, False))
+                self.assertEqual(track[3], (0.1, 1, 320.0, 128.0, 24.0, True))
+                self.assertEqual(track[4], (0.2, 0, 192.0, 256.0, 24.0, False))
+                self.assertEqual(prints, [(0.1, 'Bob was blown up by Alice.\n')])
+                self.assertIn((0.1, 1, mvd2.STAT_HEALTH, 0), stats)
+
+    def test_extended_v2013_delta_int23_varint_fog_entities_and_gzip(self):
+        csr = mvd2.CS_REMAP_NEW
+        flags = mvd2.MVF_EXTLIMITS | mvd2.MVF_EXTLIMITS_2
+        ps_flags = mvd2.MSG_PS_EXTENSIONS | mvd2.MSG_PS_EXTENSIONS_2 | mvd2.MSG_PS_MOREBITS
+        cs = {
+            csr.maxclients: '8',
+            csr.models + 1: 'maps/q2dm1.bsp',
+            csr.models + 300: 'models/weapons/v_rail/tris.md2',
+            csr.playerskins + 0: 'Zed\\male/grunt',
+            csr.playerskins + 7: '[MVDSPEC]\\male/grunt',
+        }
+        # Large coord > 4096u exercises 23-bit absolute int23; stat 40 exercises varint64 > 32
+        fog_payload = (
+            bytes([mvd2.FOG_BIT_COLOR | mvd2.FOG_BIT_DENSITY | mvd2.FOG_BIT_HEIGHT_START_DIST])
+            + bytes([10, 20, 30])
+            + struct.pack('<HH', 1000, 2000)
+            + _encode_abs_int23(512 * 8)
+        )
+        blend_payload = bytes([0x05, 128, 64])  # 2 bits set in extended blend mask
+        base_players = [
+            _pack_player_block(
+                0,
+                ps_flags=ps_flags,
+                pm_type=mvd2.PM_NORMAL,
+                origin_xy=(5000 * 8, -5000 * 8),
+                origin_z=64 * 8,
+                gunindex=300,
+                blend=blend_payload,
+                fog_bytes=fog_payload,
+                stats={mvd2.STAT_HEALTH: 125, mvd2.STAT_ARMOR: 100, 40: 7},
+            ),
+            # Dummy observer slot 7 must be excluded from track/players/stats
+            _pack_player_block(
+                7,
+                ps_flags=ps_flags,
+                pm_type=mvd2.PM_SPECTATOR,
+                origin_xy=(0, 0),
+                origin_z=0,
+                stats={mvd2.STAT_HEALTH: 100},
+            ),
+        ]
+        # Extended entity block with U_MOREBITS1..4 + U_MODEL16 + U_ORIGIN1 + U_SCALE
+        ent_bits = (
+            mvd2.U_ORIGIN1
+            | mvd2.U_MODEL
+            | mvd2.U_MODEL16
+            | mvd2.U_SCALE
+            | mvd2.U_MOREBITS1
+            | mvd2.U_MOREBITS2
+            | mvd2.U_MOREBITS3
+            | mvd2.U_MOREBITS4
+        )
+        ent_bytes = (
+            bytes([
+                ent_bits & 0xFF,
+                (ent_bits >> 8) & 0xFF,
+                (ent_bits >> 16) & 0xFF,
+                (ent_bits >> 24) & 0xFF,
+                (ent_bits >> 32) & 0xFF,
+                12,  # entity 12
+            ])
+            + struct.pack('<H', 300)        # U_MODEL with U_MODEL16
+            + _encode_abs_int23(64 * 8)     # U_ORIGIN1 delta_coord
+            + bytes([16])                   # U_SCALE
+        )
+        sd = _pack_serverdata(
+            version=2013,
+            flags=flags,
+            gamedir='baseq2',
+            client_num=7,
+            configstrings=cs,
+            baseline_players=base_players,
+            baseline_entities=ent_bytes,
+        )
+        # Delta frame with 15-bit relative origin shift + trailing unicast print & mvd_print
+        frame1 = (
+            bytes([mvd2.MVD_FRAME])
+            + _pack_frame_body([
+                _pack_player_block(
+                    0,
+                    ps_flags=ps_flags,
+                    origin_delta_xy=(32 * 8, -16 * 8),
+                    origin_delta_z=8 * 8,
+                ),
+            ])
+            + _pack_unicast_print(7, 'Zed: match has begun\n')
+            + _pack_print('Match started.\n')
+        )
+        # Frame 2 removes player 0 via 3-byte PPS_MOREBITS + PPS_REMOVE
+        frame2 = bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
+            _pack_player_block(0, ps_flags=ps_flags, remove=True),
+        ])
+        # Frame 3 re-adds player 0 with delta from prior slot state (origin z +16u)
+        frame3 = bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
+            _pack_player_block(0, ps_flags=ps_flags, origin_delta_z=16 * 8),
+        ])
+        raw = _build_mvd2([sd, frame1, frame2, frame3])
+
+        with tempfile.TemporaryDirectory() as td:
+            p_raw = Path(td) / 'ext2013.mvd2'
+            p_gz = Path(td) / 'ext2013.mvd2.gz'
+            p_raw.write_bytes(raw)
+            p_gz.write_bytes(gzip.compress(raw))
+
+            self.assertTrue(mvd2.is_mvd2(p_raw))
+            self.assertTrue(mvd2.is_mvd2(p_gz))
+            r_raw = mvd2.parse(p_raw)
+            r_gz = mvd2.parse(p_gz)
+            self.assertEqual(r_raw, r_gz)
+
+        players, track, prints, stats, unknown, duration = r_gz
+        self.assertEqual(unknown, {})
+        self.assertNotIn(7, players)
+        self.assertEqual(players[0]['name'], 'Zed')
+        self.assertEqual(players[0]['weapon'], 'railgun')
+        self.assertEqual(players[0]['health'], 125)
+        self.assertEqual(players[0]['armor'], 100)
+        self.assertEqual(track, [
+            (0.0, 0, 5000.0, -5000.0, 64.0, False),
+            (0.1, 0, 5032.0, -5016.0, 72.0, False),
+            (0.3, 0, 5032.0, -5016.0, 88.0, False),
+        ])
+        self.assertEqual(prints, [
+            (0.1, 'Zed: match has begun\n'),
+            (0.1, 'Match started.\n'),
+        ])
+        self.assertIn((0.0, 0, 40, 7), stats)
+        self.assertFalse(any(s[1] == 7 for s in stats))
+        self.assertAlmostEqual(duration, 0.3)
+
+    def test_serverdata_resets_state_and_nogun_reports_unknown(self):
+        csr = mvd2.CS_REMAP_OLD
+        sd1 = _pack_serverdata(
+            version=2010,
+            configstrings={
+                csr.maxclients: '4',
+                csr.models + 1: 'maps/q2dm1.bsp',
+                csr.models + 3: 'models/weapons/v_rail/tris.md2',
+                csr.playerskins + 0: 'First\\male/grunt',
+            },
+            baseline_players=[
+                _pack_player_block(
+                    0,
+                    pm_type=mvd2.PM_NORMAL,
+                    origin_xy=(100 * 8, 100 * 8),
+                    origin_z=24 * 8,
+                    gunindex=3,
+                    stats={mvd2.STAT_HEALTH: 100, mvd2.STAT_ARMOR: 50},
+                ),
+            ],
+        )
+        # Second mvd_serverdata (map change): no gunindex (sv_mvd_nogun 1), no STAT_HEALTH sent yet
+        sd2 = _pack_serverdata(
+            version=2010,
+            configstrings={
+                csr.maxclients: '4',
+                csr.models + 1: 'maps/q2dm2.bsp',
+                csr.playerskins + 0: 'Second\\female/athena',
+            },
+            baseline_players=[
+                _pack_player_block(0, pm_type=mvd2.PM_NORMAL, origin_xy=(16 * 8, 32 * 8), origin_z=40 * 8),
+            ],
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'mapchange.mvd2'
+            p.write_bytes(_build_mvd2([sd1, sd2]))
+            res = mvd2.parse_mvd2(p)
+
+        self.assertEqual([seg['map'] for seg in res['segments']], ['q2dm1', 'q2dm2'])
+        self.assertEqual(res['players'][0]['name'], 'Second')
+        self.assertEqual(res['players'][0]['weapon'], 'unknown')
+        self.assertIsNone(res['players'][0]['health'])
+        self.assertIsNone(res['players'][0]['armor'])
+        self.assertFalse(res['players'][0]['dead'])
+        self.assertEqual(res['track'], [
+            (0.0, 0, 100.0, 100.0, 24.0, False),
+            (0.1, 0, 16.0, 32.0, 40.0, False),
+        ])
+
+    def test_vert_runs_unchanged_on_mvd2(self):
+        csr = mvd2.CS_REMAP_OLD
+        cs = {csr.maxclients: '2', csr.models + 1: 'maps/q2dm1.bsp', csr.playerskins + 0: 'Runner\\male/grunt'}
+        msgs = [
+            _pack_serverdata(
+                version=2010,
+                configstrings=cs,
+                baseline_players=[
+                    _pack_player_block(0, pm_type=mvd2.PM_NORMAL, origin_xy=(0, 0), origin_z=24 * 8),
+                ],
+            ),
+        ]
+        # 15 frames moving along +X while climbing a ramp from z=24 to z=144
+        for step in range(1, 16):
+            x = step * 30 * 8
+            z = int((24 + step * 8) * 8)
+            msgs.append(bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
+                _pack_player_block(0, origin_xy=(x, 0), origin_z=z),
+            ]))
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / 'vert.mvd2'
+            p.write_bytes(_build_mvd2(msgs))
+            _, track, _, _, unknown, _ = mvd2.parse(p)
+
+        self.assertEqual(unknown, {})
+        arr = np.asarray(track, dtype=float)
+        metrics = vert.movement_height({0: arr})
+        self.assertGreater(metrics['floor_change_per_1000'], 0)
+        self.assertEqual(len(metrics['z_range']), 3)
+        self.assertTrue(0.0 <= metrics['airborne'] <= 1.0)
+
+    def test_error_handling_rejects_corrupt_headers_and_flags(self):
+        with tempfile.TemporaryDirectory() as td:
+            bad_magic = Path(td) / 'bad.mvd2'
+            bad_magic.write_bytes(b'NOTM\x00\x00')
+            self.assertFalse(mvd2.is_mvd2(bad_magic))
+            with self.assertRaisesRegex(ValueError, 'MVD2 magic'):
+                mvd2.parse(bad_magic)
+
+            bad_flags = Path(td) / 'badflags.mvd2'
+            sd = _pack_serverdata(
+                version=2013,
+                flags=mvd2.MVF_EXTLIMITS_2,  # invalid without MVF_EXTLIMITS
+                configstrings={mvd2.CS_REMAP_OLD.maxclients: '2'},
+            )
+            bad_flags.write_bytes(_build_mvd2([sd]))
+            with self.assertRaisesRegex(ValueError, 'MVF_EXTLIMITS_2.*MVF_EXTLIMITS'):
+                mvd2.parse(bad_flags)
+
+            bad_ver = Path(td) / 'badver.mvd2'
+            bad_ver.write_bytes(_build_mvd2([
+                bytes([mvd2.MVD_SERVERDATA]) + struct.pack('<iH', mvd2.PROTOCOL_VERSION_MVD, 2008),
+            ]))
+            with self.assertRaisesRegex(ValueError, 'minor version'):
+                mvd2.parse(bad_ver)
+
+    @unittest.skipUnless(HAS_TRAFFIC_DEPS, 'numba and scipy required for Q2 demos/traffic.py integration')
+    def test_demos_traffic_runs_on_q2_bsp38_and_mvd2_gz(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            brushes = _room_shell(0, 0, 0, 512, 512, 256)
+            ents = [
+                {'classname': 'worldspawn', 'message': 'q2_arena'},
+                {'classname': 'info_player_start', 'origin': '64 64 24', 'angle': '0'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 448 24', 'angle': '0'},
+                {'classname': 'info_player_deathmatch', 'origin': '448 64 24', 'angle': '180'},
+                {'classname': 'weapon_rocketlauncher', 'origin': '128 128 16'},
+                {'classname': 'weapon_railgun', 'origin': '384 128 16'},
+                {'classname': 'item_armor_body', 'origin': '384 384 16'},
+                {'classname': 'item_health_mega', 'origin': '128 384 16'},
+            ]
+            bsp = _write_q2_bsp(d, 'q2_arena.bsp', brushes, ents)
+            csr = mvd2.CS_REMAP_NEW
+            ps_flags = mvd2.MSG_PS_EXTENSIONS | mvd2.MSG_PS_EXTENSIONS_2 | mvd2.MSG_PS_MOREBITS
+            cs = {
+                csr.maxclients: '4',
+                csr.models + 1: 'maps/q2_arena.bsp',
+                csr.playerskins + 0: 'Alice\\male/grunt',
+            }
+            msgs = [
+                _pack_serverdata(
+                    version=2013,
+                    flags=mvd2.MVF_EXTLIMITS | mvd2.MVF_EXTLIMITS_2,
+                    configstrings=cs,
+                    baseline_players=[
+                        _pack_player_block(
+                            0,
+                            ps_flags=ps_flags,
+                            pm_type=mvd2.PM_NORMAL,
+                            origin_xy=(96 * 8, 96 * 8),
+                            origin_z=24 * 8,
+                            stats={mvd2.STAT_HEALTH: 100},
+                        ),
+                    ],
+                ) + _pack_print('Match has begun\n'),
+            ]
+            for step in range(1, 12):
+                msgs.append(bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
+                    _pack_player_block(0, ps_flags=ps_flags, origin_delta_xy=(24 * 8, 24 * 8)),
+                ]))
+            msgs[-1] += _pack_print('Match is over\n')
+
+            demo = d / 'openffa_[q2_arena].mvd2.gz'
+            demo.write_bytes(gzip.compress(_build_mvd2(msgs)))
+            out_json = d / 'validation.json'
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = demo_traffic.main([str(bsp), str(demo), '--mode', 'OpenFFA', '--json', str(out_json)])
+            self.assertEqual(rc, 0)
+            payload = json.loads(out_json.read_text(encoding='utf-8'))
+            self.assertEqual(payload['mode'], 'OpenFFA')
+            self.assertEqual(payload['checked_demos'], 1)
+            self.assertGreater(payload['demos'][0]['coverage']['matched_player_seconds'], 0.0)
+            self.assertEqual(payload['demos'][0]['parser_unknown'], {})
+
+
+if __name__ == '__main__':
+    unittest.main()

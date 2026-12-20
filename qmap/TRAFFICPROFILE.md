@@ -16,6 +16,7 @@ python3 qmap/trafficprofile.py q2map_b1.bsp --mode OpenTDM --json traffic.json -
 python3 qmap/trafficprofile.py map_b1.bsp map_b2.bsp --mode tdm --png-dir figures/
 python3 qmap/trafficprofile.py --diff map_b1.bsp map_b2.bsp --mode ffa --json diff.json --png shift.png
 python3 demos/traffic.py dm6.bsp match1.mvd match2.mvd --mode ca --json validation.json --png observed.png
+python3 demos/traffic.py q2dm1.bsp match1.mvd2.gz --mode OpenFFA --whole-demo --json validation.json --png observed.png
 ```
 
 Diagnostics exit **0** (advisory). Input/configuration errors and explicit budget
@@ -135,7 +136,8 @@ the comparison when `difference` is omitted, with the same compatibility checks.
 ## Human MVD comparison
 
 `demos/traffic.py` compares alive **player-seconds**, not raw update counts, with
-the prediction on the same reachable floor patches. CA uses complete KTX round
+the prediction on the same reachable floor patches (auto-dispatching QuakeWorld
+`.mvd` to `demos/mvd.py` and Q2PRO `.mvd2` / `.mvd2.gz` to `demos/mvd2.py`). CA uses complete KTX round
 windows (countdown + 5 through round stats); other modes use match-begun/over
 prints. Aborted starts are never paired with an end after the next match restart.
 There is no silent whole-demo fallback: incomplete recordings refuse
