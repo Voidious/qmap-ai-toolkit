@@ -546,6 +546,8 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
 
         for name in ('_rep_overlook_power', '_compute_visibility_metrics'):
             self.assertEqual(_stamp_dep_keys(getattr(combatprofile, name)), ('vprofile.py',), name)
+        for name in ('_q2_los_clear', '_rep_overlook_power_q2', '_compute_visibility_metrics_q2'):
+            self.assertEqual(_stamp_dep_keys(getattr(combatprofile, name)), ('trace.py',), name)
 
         for name in ('_los_mask_from_observers', '_overlook_counts', '_observers_seeing_target'):
             self.assertEqual(_stamp_dep_keys(getattr(duelprofile, name)), ('vprofile.py',), name)

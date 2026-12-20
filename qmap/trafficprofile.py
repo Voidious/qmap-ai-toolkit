@@ -1,6 +1,7 @@
-"""Demand-weighted traffic on vprofile's directed BSP29 player-hull floor graph.
+"""Demand-weighted traffic on vprofile's directed BSP29/BSP38 player-hull floor graph.
 
 Usage: python3 qmap/trafficprofile.py map.bsp --mode ca --json traffic.json --png traffic.png
+       python3 qmap/trafficprofile.py q2map.bsp --mode OpenTDM --json traffic.json --png traffic.png
        python3 qmap/trafficprofile.py --diff map_b1.bsp map_b2.bsp --mode ffa --png shift.png
 Topology diagnostics are advisory, not observed player behavior. See TRAFFICPROFILE.md.
 """
@@ -18,12 +19,55 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components, dijkstra
 
 import bsp as bspfile
+import games
 import itemprofile
 import vprofile
 
 
-MODES = ('auto', 'ca', 'tdm', 'ffa', 'ctf')
+MODES = ('auto', 'ca', 'tdm', 'ffa', 'ctf', 'OpenTDM', 'OpenFFA', 'CTF')
+Q2_MODES = ('OpenTDM', 'OpenFFA', 'CTF')
+MODE_DEMAND_FAMILIES = {
+    'ca': ('spawns',),
+    'tdm': ('items',),
+    'ffa': ('spawns', 'items'),
+    'ctf': ('flags', 'base-exits', 'cross-base'),
+    'OpenTDM': ('items',),
+    'OpenFFA': ('spawns', 'items'),
+    'CTF': ('flags', 'base-exits', 'cross-base'),
+}
+_VALID_MODE_LOWER = frozenset({'auto', 'ca', 'tdm', 'ffa', 'ctf', 'opentdm', 'openffa'})
+_ALLOWED_BSP_FORMATS = (
+    bspfile.FORMAT_BSP29,
+    bspfile.FORMAT_BSP2,
+    bspfile.FORMAT_BSP2RMQ,
+    bspfile.FORMAT_IBSP38,
+    bspfile.FORMAT_QBSP38,
+)
 TELE_COST = 48.0
+
+
+def normalize_mode(mode, *, is_q2=False, has_flags=False):
+    """Validate and resolve a traffic mode name for QW (ca/tdm/ffa/ctf) or Q2 (OpenTDM/OpenFFA/CTF)."""
+    if not isinstance(mode, str):
+        raise ValueError(f'invalid mode {mode!r}')
+    low = mode.strip().lower()
+    if low not in _VALID_MODE_LOWER:
+        raise ValueError(f'invalid mode {mode!r} (expected one of {", ".join(MODES)})')
+    if is_q2:
+        if low == 'auto':
+            return 'CTF' if has_flags else 'OpenFFA'
+        if low in ('opentdm', 'tdm'):
+            return 'OpenTDM'
+        if low in ('openffa', 'ffa'):
+            return 'OpenFFA'
+        if low == 'ctf':
+            return 'CTF'
+        return 'ca'
+    if low in ('opentdm', 'openffa'):
+        raise ValueError(f'{mode!r} is a Quake 2 mode; use tdm/ffa on Quake 1 BSPs')
+    if low == 'auto':
+        return 'ctf' if has_flags else 'ffa'
+    return low
 
 
 def canonical_graph(adjacency, count):
@@ -100,10 +144,10 @@ def route_load(graph, pairs):
     return share, between, routed, missed
 
 
-def local_graph(graph, points):
+def local_graph(graph, points, max_dz=44.01):
     source, target = graph.nonzero()
     delta = np.abs(points[source] - points[target])
-    keep = (delta[:, :2].max(axis=1) <= 16.01) & (delta[:, 2] <= 44.01)
+    keep = (delta[:, :2].max(axis=1) <= 16.01) & (delta[:, 2] <= max_dz)
     local = csr_matrix((np.ones(int(keep.sum())), (source[keep], target[keep])), shape=graph.shape)
     return local.maximum(local.T)
 
@@ -182,6 +226,12 @@ def base_exits(graph, local, flag, enemy, radius=384):
 def demand_endpoints(prepared, mode):
     navigation, points, graph, local = (prepared[key] for key in ('navigation', 'points', 'graph', 'local'))
     bsp = navigation['bsp']
+    game = prepared.get('game') or (games.Q2 if getattr(bsp, 'is_q2', False) else games.QW)
+    if isinstance(game, str):
+        game = games.get_game(game)
+    is_q2 = (game.name == 'q2')
+    mode = normalize_mode(mode, is_q2=is_q2, has_flags=any(e.get('classname') == 'item_flag_team1' for e in bsp.ents))
+    expected_families = MODE_DEMAND_FAMILIES[mode]
     endpoints, warnings = [], []
     groups = defaultdict(list)
 
@@ -193,18 +243,19 @@ def demand_endpoints(prepared, mode):
         if valid:
             groups[family].append(record)
 
-    if mode in ('ca', 'ffa'):
+    if 'spawns' in expected_families:
         for index, entity in enumerate(bsp.ents):
             if entity.get('classname') == 'info_player_deathmatch' and not int(entity.get('spawnflags', 0)) & 2048:
                 position = vprofile.origin(entity)
                 add(f'spawn:{index}', 'spawns', position, navigation['node_near'](*position))
-    if mode in ('tdm', 'ffa'):
-        inventory, _ = itemprofile.inventory(bsp.ents)
+    if 'items' in expected_families:
+        inventory, _ = itemprofile.inventory(bsp.ents, game=game)
+        proj_prep = dict(points=points, reachable=navigation['R'], bsp=bsp, game=game)
         for item in inventory:
-            if item['kind'] in itemprofile.KEYS:
-                _, node = itemprofile.project(item, dict(points=points, reachable=navigation['R'], bsp=bsp))
+            if item['kind'] in game.key_labels:
+                _, node = itemprofile.project(item, proj_prep, game=game)
                 add(item['id'], 'items', item['origin'], node)
-    if mode == 'ctf':
+    if 'flags' in expected_families:
         for team in (1, 2):
             entity = next((entity for entity in bsp.ents if entity.get('classname') == f'item_flag_team{team}'), None)
             if entity is None:
@@ -239,9 +290,7 @@ def demand_endpoints(prepared, mode):
         families['base-exits'] = pairs([first], exits_first) + pairs(exits_first, [first]) + pairs([second], exits_second) + pairs(exits_second, [second])
         families['cross-base'] = pairs(exits_first, exits_second) + pairs(exits_second, exits_first)
     families = {family: demands for family, demands in families.items() if demands}
-    expected = {'ca': ('spawns',), 'tdm': ('items',), 'ffa': ('spawns', 'items'),
-                'ctf': ('flags', 'base-exits', 'cross-base')}
-    warnings.extend(f'no usable {family} demand pairs' for family in expected[mode] if family not in families)
+    warnings.extend(f'no usable {family} demand pairs' for family in expected_families if family not in families)
     return endpoints, families, warnings
 
 
@@ -275,30 +324,36 @@ def sample_demands(families, maximum=256, seed=0):
 def prepare(path, max_nodes=150000):
     path = Path(path)
     encoded = path.read_bytes()
-    bspfile.require_version(encoded, allowed=(bspfile.FORMAT_BSP29,), path=path)
+    bspfile.require_version(encoded, allowed=_ALLOWED_BSP_FORMATS, path=path)
     navigation = vprofile.build_floor_graph(str(path))
     if len(navigation['nodes']) > max_nodes:
         raise ValueError(f'{path}: floor graph exceeds {max_nodes} node budget')
     if path.read_bytes() != encoded:
         raise ValueError(f'{path}: BSP changed while reading; rerun on a stable build')
+    game = navigation.get('game', games.Q2 if getattr(navigation['bsp'], 'is_q2', False) else games.QW)
     points = np.array([(navigation['x0'] + column * 16 + 8, navigation['y0'] + row * 16 + 8, floor)
                        for column, row, floor in navigation['nodes']], dtype=float).reshape(-1, 3)
     graph = canonical_graph(navigation['adj'], len(points))
     walking = canonical_graph({node: [edge for edge in edges if edge[2] in ('walk', 'jump', 'drop')]
                                for node, edges in navigation['adj'].items()}, len(points))
-    return dict(path=str(path), sha256=hashlib.sha256(encoded).hexdigest(), navigation=navigation,
-                points=points, graph=graph, local=local_graph(walking, points))
+    max_dz = float(game.jump_height) + 0.01
+    return dict(path=str(path), sha256=hashlib.sha256(encoded).hexdigest(), game=game, navigation=navigation,
+                points=points, graph=graph, local=local_graph(walking, points, max_dz=max_dz))
 
 
 def analyze(prepared, *, mode='auto', max_pairs=256, seed=0, patch_grid=128,
             dead_fraction=0.05, choke_multiple=4, choke_share=0.25, min_region_area=16384):
-    if mode not in MODES or not 1 <= max_pairs <= 4096 or seed < 0:
+    if not 1 <= max_pairs <= 4096 or seed < 0:
         raise ValueError('invalid mode, seed, or max-pairs (1..4096)')
     if not np.isfinite([patch_grid, dead_fraction, choke_multiple, choke_share, min_region_area]).all() or patch_grid < 16 or not 0 <= dead_fraction < 1 or choke_multiple <= 1 or not 0 < choke_share <= 1 or min_region_area < 256:
         raise ValueError('invalid patch grid or diagnostic thresholds')
     navigation, points = prepared['navigation'], prepared['points']
-    if mode == 'auto':
-        mode = 'ctf' if any(entity.get('classname') == 'item_flag_team1' for entity in navigation['bsp'].ents) else 'ffa'
+    bsp = navigation['bsp']
+    game = prepared.get('game') or (games.Q2 if getattr(bsp, 'is_q2', False) else games.QW)
+    if isinstance(game, str):
+        game = games.get_game(game)
+    has_flags = any(entity.get('classname') == 'item_flag_team1' for entity in bsp.ents)
+    mode = normalize_mode(mode, is_q2=(game.name == 'q2'), has_flags=has_flags)
     endpoints, families, warnings = demand_endpoints(prepared, mode)
     pairs, possible = sample_demands(families, max_pairs, seed)
     share, between, routed, missed = route_load(prepared['graph'], pairs)
@@ -319,7 +374,7 @@ def analyze(prepared, *, mode='auto', max_pairs=256, seed=0, patch_grid=128,
     unresolved = [endpoint['id'] for endpoint in endpoints if endpoint['node'] is None]
     if unresolved:
         warnings.append(f'{len(unresolved)} endpoints have no reachable supported stance')
-    return dict(map=Path(prepared['path']).stem, input=prepared['path'], sha256=prepared['sha256'], mode=mode,
+    return dict(map=Path(prepared['path']).stem, game=game.name, input=prepared['path'], sha256=prepared['sha256'], mode=mode,
                 settings=dict(max_pairs=max_pairs, seed=seed, patch_grid=patch_grid, dead_fraction=dead_fraction,
                               choke_multiple=choke_multiple, choke_share=choke_share, min_region_area=min_region_area),
                 coverage=dict(floor_cells=len(points), reachable_cells=int(reachable.sum()), possible_pairs=possible,
@@ -335,6 +390,10 @@ def traffic_profile(path, **settings):
 
 
 def compare(before, after):
+    g_before = before.get('game', 'qw')
+    g_after = after.get('game', 'qw')
+    if g_before != g_after:
+        raise ValueError(f'traffic diffs require matching games (got {g_before!r} vs {g_after!r})')
     if before['mode'] != after['mode'] or before['settings'] != after['settings']:
         raise ValueError('traffic diffs require identical modes and settings')
 
@@ -352,7 +411,7 @@ def compare(before, after):
                           tuple(endpoints[pair['to_id']]['origin']), pair['weight']) for pair in report['pairs'])
         return identity, demands
 
-    return dict(before=before['map'], after=after['map'], before_sha256=before['sha256'], after_sha256=after['sha256'], mode=after['mode'],
+    return dict(game=g_after, before=before['map'], after=after['map'], before_sha256=before['sha256'], after_sha256=after['sha256'], mode=after['mode'],
                 matched_cells=len(common), added_cells=len(second.keys() - first.keys()),
                 removed_cells=len(first.keys() - second.keys()), demand_changed=demand_signature(before) != demand_signature(after),
                 mean_absolute_shift=float(np.mean(np.abs(changes))) if changes else None,
@@ -392,7 +451,8 @@ def draw(report, destination, before=None, difference=None, heatmap_gamma=0.5):
             keep = np.asarray(current['cells']['reachable'], dtype=bool) & (np.floor((coords[:, 2] + 1) / 128) == band)
             values = np.asarray(current['cells']['route_share'])[keep]
             dots = axis.scatter(coords[keep, 0], coords[keep, 1], c=values, s=7, marker='s', cmap='inferno', norm=PowerNorm(heatmap_gamma, vmin=0, vmax=maximum))
-            axis.set_title(f"{current['map']} ({current['mode']}), Z {band * 128}..{(band + 1) * 128}")
+            game_tag = f" [{current['game']}]" if current.get('game') and current['game'] != 'qw' else ''
+            axis.set_title(f"{current['map']}{game_tag} ({current['mode']}), Z {band * 128}..{(band + 1) * 128}")
             figure.colorbar(dots, ax=axis, label=f'route share (color gamma {heatmap_gamma:g})')
         if before:
             axis = axes[row, 2]
@@ -420,8 +480,13 @@ def draw(report, destination, before=None, difference=None, heatmap_gamma=0.5):
 
 def format_report(report):
     coverage = report['coverage']
-    lines = [f"{report['map']} ({report['mode']}): {coverage['reachable_cells']}/{coverage['floor_cells']} reachable cells; "
-             f"{coverage['sampled_pairs']}/{coverage['possible_pairs']} demand pairs; routed mass {coverage['routed_weight']:.3f}"]
+    lines = []
+    if report.get('game') == 'q2':
+        lines.append('game: q2')
+    lines.append(
+        f"{report['map']} ({report['mode']}): {coverage['reachable_cells']}/{coverage['floor_cells']} reachable cells; "
+        f"{coverage['sampled_pairs']}/{coverage['possible_pairs']} demand pairs; routed mass {coverage['routed_weight']:.3f}"
+    )
     for title, key in (('PREDICTED DEAD WINGS', 'dead_wings'), ('OVERLOADED CHOKE CANDIDATES', 'overloaded_chokes')):
         lines.append(f'{title}: {len(report[key])}')
         for region in report[key][:5]:
@@ -430,11 +495,19 @@ def format_report(report):
     return '\n'.join(lines)
 
 
+def _parse_mode_arg(value):
+    low = value.strip().lower()
+    if low not in _VALID_MODE_LOWER:
+        raise argparse.ArgumentTypeError(f"invalid mode {value!r} (choose from {', '.join(MODES)})")
+    return value.strip()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('bsps', nargs='*')
     parser.add_argument('--diff', nargs=2, metavar=('BEFORE', 'AFTER'))
-    parser.add_argument('--mode', choices=MODES, default='auto')
+    parser.add_argument('--mode', type=_parse_mode_arg, default='auto',
+                        help=f"demand mode ({', '.join(MODES)}; case-insensitive)")
     parser.add_argument('--max-pairs', type=int, default=256)
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--patch-grid', type=float, default=128)
