@@ -72,6 +72,7 @@ if [ "$GAME" = "q2" ]; then
         echo "Invalid Q2_MINLIGHT='$Q2_MINLIGHT' (Q2 -minlight must be in 0..1)" >&2
         exit 1
     }
+    rm -f "$N.pak"
     if [ -n "${Q2_PATH:-}" ]; then
         Q2_SEARCH_PATH="$Q2_PATH"
     elif [ ! -d "$MAP_DIR/textures" ] && [ -d "$MAP_DIR/../textures" ]; then

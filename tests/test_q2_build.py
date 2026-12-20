@@ -924,6 +924,53 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertIn('exceeds 55 bytes', res_long.stderr)
             self.assertFalse((root / 'template' / 'q2smoke' / 'maps' / 'smoke.pak').exists())
 
+    def test_q2_stale_pak_removed_on_pak0_leak_and_pack_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp, real_pak=True)
+            base_env = {
+                'GAME': 'q2',
+                'ERICW_Q2': tools_q2.as_posix(),
+                'QMAP_CORE': qmap_dir.as_posix(),
+            }
+            pak_path = root / 'template' / 'q2smoke' / 'maps' / 'smoke.pak'
+
+            # Seed an initial valid smoke.pak
+            res_init = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_init.returncode, 0, msg=f'stdout={res_init.stdout!r}\nstderr={res_init.stderr!r}')
+            self.assertTrue(pak_path.is_file())
+
+            # 1. PAK=0 must remove the previous smoke.pak
+            res_pak0 = self._run_build(root, ['template/q2smoke/maps/smoke.map'], {**base_env, 'PAK': '0'})
+            self.assertEqual(res_pak0.returncode, 0, msg=f'stdout={res_pak0.stdout!r}\nstderr={res_pak0.stderr!r}')
+            self.assertFalse(pak_path.exists(), 'Stale smoke.pak survived a PAK=0 run')
+
+            # 2. Failed pak.py (55-byte limit) must remove the previous smoke.pak
+            res_reseed = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_reseed.returncode, 0)
+            self.assertTrue(pak_path.is_file())
+            long_png = root / 'template' / 'q2smoke' / 'textures' / 'bktex' / ('a' * 40 + '.png')
+            long_png.write_bytes(b'\x89PNG\r\n\x1a\nLONG')
+            res_fail_pack = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertNotEqual(res_fail_pack.returncode, 0)
+            self.assertIn('exceeds 55 bytes', res_fail_pack.stderr)
+            self.assertFalse(pak_path.exists(), 'Stale smoke.pak survived a failed pak.py run')
+            long_png.unlink()
+
+            # 3. LEAK (.pts produced by qbsp) must remove the previous smoke.pak
+            res_reseed2 = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_reseed2.returncode, 0)
+            self.assertTrue(pak_path.is_file())
+            qbsp_script = tools_q2 / 'qbsp' / 'qbsp'
+            qbsp_script.write_text(
+                qbsp_script.read_text(encoding='utf-8') + 'printf "0 0 0\\n" > "${base}.pts"\n',
+                encoding='utf-8',
+                newline='\n',
+            )
+            res_leak = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertNotEqual(res_leak.returncode, 0)
+            self.assertIn('LEAK', res_leak.stdout)
+            self.assertFalse(pak_path.exists(), 'Stale smoke.pak survived a LEAK build')
+
 
 def _make_minimal_q2_bsp(path, *, magic=b'IBSP', sky='unit1_', textures=('bktex/wall',)):
     """Build a minimal valid Q2 BSP38 (`IBSP:38`/`QBSP:38`) with entities & texinfo lumps."""
