@@ -442,6 +442,20 @@ class TestVprofileQ2(unittest.TestCase):
             G_fast = vprofile.build_floor_graph(str(p_fast))
             self.assertAlmostEqual(G_fast['plat_specs'][0]['ride_time_s'], 0.68, delta=0.03)
 
+            # Constant-speed Move_Begin path: SP_func_plat scales speed/accel/decel by 0.1
+            # (g_func.c:485-498), and Move_Begin uses moveinfo.speed directly as u/s without *10
+            # (g_func.c:99,115), so accel == decel == speed crawls at speed * 0.1 u/s.
+            ents_const = ents[:-1] + [{'classname': 'func_plat', 'model': '*1', 'height': '128', 'speed': '200', 'accel': '200', 'decel': '200'}]
+            p_const = _write_q2_bsp(td, 'plat_q2_const.bsp', world_brushes, ents_const, submodels=[plat_submodel])
+            G_const = vprofile.build_floor_graph(str(p_const))
+            self.assertAlmostEqual(G_const['plat_specs'][0]['ride_time_s'], 6.4, delta=0.02)
+
+            # Same Move_Begin trap when speed=50 matches the implicit default accel=50, decel=50 -> 5 u/s
+            ents_s50 = ents[:-1] + [{'classname': 'func_plat', 'model': '*1', 'height': '128', 'speed': '50'}]
+            p_s50 = _write_q2_bsp(td, 'plat_q2_s50.bsp', world_brushes, ents_s50, submodels=[plat_submodel])
+            G_s50 = vprofile.build_floor_graph(str(p_s50))
+            self.assertAlmostEqual(G_s50['plat_specs'][0]['ride_time_s'], 25.6, delta=0.05)
+
             # Without explicit `height`, Q2 +/-1 brush-model spread yields travel = (size_z + 2) - lip
             tall_plat = [_solid(96, 96, 64, 160, 160, 128)]  # size_z = 64 -> (64 + 2) - 8 = 58
             ents_noh = ents[:-1] + [{'classname': 'func_plat', 'model': '*1'}]

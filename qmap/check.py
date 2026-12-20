@@ -2688,6 +2688,19 @@ def _q2_validate_mover_keys(mover, name, gspec, findings):
                 f"{name}: Q2 func_button explicit {'/'.join(bad_ad)} != speed ({eff_spd:g}) "
                 f"flips Move_Calc into unscaled 10x per-frame Think_AccelMove (g_func.c; omit accel/decel)"
             )
+    elif cls == 'func_plat' and all(
+        k not in keys or keys[k] is None or k in parsed_kin
+        for k in ('speed', 'accel', 'decel')
+    ):
+        eff_spd = parsed_kin.get('speed') or (mspec.default_speed if mspec else 200.0)
+        eff_acc = parsed_kin.get('accel') or (mspec.default_accel if mspec else 50.0)
+        eff_dec = parsed_kin.get('decel') or (mspec.default_decel if mspec else 50.0)
+        if abs(eff_acc - eff_spd) < 1e-6 and abs(eff_dec - eff_spd) < 1e-6:
+            findings.append(
+                f"{name}: Q2 func_plat accel == decel == speed ({eff_spd:g}) hits "
+                f"Move_Begin's unscaled constant-speed path at {eff_spd * 0.1:g} u/s "
+                f"(10x slower than speed; g_func.c:99,115,485-498 — set accel/decel != speed)"
+            )
     if 'wait' in keys and keys['wait'] is not None:
         raw_w = keys['wait']
         try:

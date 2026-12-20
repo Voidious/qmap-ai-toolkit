@@ -2035,7 +2035,8 @@ def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex='bk_tread'
     exact floor travel. Carve its pit to z_low-thickness and shaft to at least z_high+64 first.
     Stock QW/Q2 dwell is 3s; default speed is 150 in Q1 and 200 in Q2 (with Q2 default key
     accel=50, decel=50 = 500 u/s^2, lip=8 per id g_func.c: SP_func_plat multiplies
-    speed/accel/decel by 0.1 into 10 Hz per-frame units). With `targetname`, the plat starts raised and disabled until
+    speed/accel/decel by 0.1 into 10 Hz per-frame units; Q2 refuses effective accel == decel == speed
+    because Move_Begin runs unscaled at 0.1 * speed u/s). With `targetname`, the plat starts raised and disabled until
     triggered, then lowers; low_trigger=True sets PLAT_LOW_TRIGGER (1).
     Only the top deck (+Z) gets `tex`; the 4 vertical skirts and underside default to `EDGE_TEX`
     (override with `side_tex=`, or pass `side_tex=tex` to wrap all 6 faces). `center=True` (using
@@ -2058,6 +2059,15 @@ def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex='bk_tread'
     if decel is not None:
         decel = _num_val(decel)
         assert decel > 0, 'plat decel must be > 0'
+    if q2:
+        eff_acc = 50.0 if accel is None else float(accel)
+        eff_dec = 50.0 if decel is None else float(decel)
+        if abs(eff_acc - float(speed)) < 1e-6 and abs(eff_dec - float(speed)) < 1e-6:
+            raise ValueError(
+                f'Q2 func_plat accel == decel == speed ({speed:g}) hits Move_Begin '
+                f'unscaled at {float(speed) * 0.1:g} u/s (10x slower than speed; '
+                f'g_func.c:99,115,485-498) — set accel/decel != speed'
+            )
     if lip is not None:
         lip = _num_val(lip)
     if dmg is not None:

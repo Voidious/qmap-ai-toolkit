@@ -1735,6 +1735,25 @@ tele_pit((320, -32, 384, 32), 0, -256, 0, 0, 180, th='east', depth=32, sym=False
         spread_findings = check.check_mechanics(d_spread, game='q2')
         self.assertTrue(any('leaves map bounds' in f for f in spread_findings), spread_findings)
 
+        # 5. Q2 func_plat with effective accel == decel == speed hits Move_Begin unscaled at 0.1 * speed u/s
+        d_plat_const = _mini_q2_grid(
+            movers=[
+                {
+                    'classname': 'func_plat',
+                    'rect': (-224, -224, -160, -160), 'z0': 112, 'z1': 128,
+                    'keys': {'height': 112, 'speed': 200, 'accel': 200, 'decel': 200},
+                },
+                {
+                    'classname': 'func_plat',
+                    'rect': (160, -224, 224, -160), 'z0': 112, 'z1': 128,
+                    'keys': {'height': 112, 'speed': 50},
+                },
+            ],
+        )
+        plat_const_findings = check.check_mechanics(d_plat_const, game='q2')
+        self.assertTrue(any('20 u/s' in f and '10x slower' in f for f in plat_const_findings), plat_const_findings)
+        self.assertTrue(any('5 u/s' in f and '10x slower' in f for f in plat_const_findings), plat_const_findings)
+
     def test_q2_template_mover_helpers_and_teleporter_pad_visuals(self):
         layout = """
 NAME = 'q2movers'
@@ -1825,6 +1844,10 @@ spawn(-640, 0, 0, 0, 's2', sym=False)
             ns_q2['door']((-16, -64, 16, 64), 0, 128, accel=50, sym=False)
         with self.assertRaises(ValueError):
             ns_q2['button']((-16, -64, 0, -32), 32, 64, 0, 't1', accel=20, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['plat']((-32, -32, 32, 32), 0, 128, speed=200, accel=200, decel=200, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['plat']((-32, -32, 32, 32), 0, 128, speed=50, sym=False)
         with self.assertRaises(ValueError):
             ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, open_once=True, sym=False)
         with self.assertRaises(ValueError):

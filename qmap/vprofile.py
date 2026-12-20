@@ -4573,10 +4573,12 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             if decel <= 0:
                 decel = q2_plat_spec.default_decel if (q2_plat_spec and q2_plat_spec.default_decel) else 50.0
             # SP_func_plat scales speed/accel/decel keys by 0.1 into 10 Hz per-frame units
-            # (g_func.c:485-498). Move_Calc compares scaled accel == speed for constant-speed
-            # Move_Begin; otherwise Think_AccelMove applies key * 10 u/s^2 (default key 50 -> 500 u/s^2).
+            # (g_func.c:485-498). When all three match, Move_Calc takes constant-speed
+            # Move_Begin (g_func.c:99,115), which uses moveinfo.speed directly as u/s without
+            # Think_AccelMove's *10 factor — so the plat crawls at speed * 0.1 u/s.
+            # Otherwise Think_AccelMove applies key * 10 u/s^2 (default key 50 -> 500 u/s^2).
             if abs(accel - speed) < 1e-6 and abs(decel - speed) < 1e-6:
-                ride_time_s = travel / speed
+                ride_time_s = travel / (speed * 0.1)
             else:
                 ride_time_s = _q2_accel_move_time(travel, speed, accel * 10.0, decel * 10.0)
         else:
