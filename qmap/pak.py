@@ -209,14 +209,14 @@ def _prune_descendant_texsets(texsets):
 
 
 def _inspect_q2_bsp(bsp_path):
-    """Extract `(sky, texsets)` from a compiled Q2 BSP38 (`IBSP:38`/`QBSP:38`), or `(None, [])` for stubs."""
+    """Extract `(sky, texsets, is_valid_bsp)` from a compiled Q2 BSP38 (`IBSP:38`/`QBSP:38`)."""
     raw = pathlib.Path(bsp_path).read_bytes()
     if len(raw) < _Q2_BSP_HEADER_SIZE:
-        return None, []
+        return None, [], False
     magic = raw[:4]
     ver = struct.unpack_from('<I', raw, 4)[0]
     if magic not in _Q2_BSP_MAGICS or ver != _Q2_BSP_VERSION:
-        return None, []
+        return None, [], False
 
     sky = None
     ent_ofs, ent_len = struct.unpack_from('<II', raw, 8 + _Q2_LUMP_ENTITIES * 8)
@@ -233,7 +233,7 @@ def _inspect_q2_bsp(bsp_path):
             tset = _texset_from_texname(tex_name)
             if tset is not None:
                 texsets.add(tset)
-    return sky, _prune_descendant_texsets(texsets)
+    return sky, _prune_descendant_texsets(texsets), True
 
 
 def _strip_map_comment(raw_line):
@@ -327,29 +327,30 @@ def package_q2_map(
                 if 'sky' in data and data['sky'] is not None:
                     json_sky = data['sky']
 
-    bsp_sky = None
-    bsp_texsets = []
-    need_bsp = (not texsets and not json_texset) or (sky is None and json_sky is None)
-    if need_bsp:
-        bsp_sky, bsp_texsets = _inspect_q2_bsp(bsp_p)
-        map_fallback = bsp_p.with_suffix('.map')
-        if map_fallback.is_file() and (not bsp_texsets or bsp_sky is None):
-            map_sky, map_texsets = _inspect_q2_map(map_fallback)
-            if not bsp_texsets:
-                bsp_texsets = map_texsets
-            if bsp_sky is None:
-                bsp_sky = map_sky
+    bsp_sky, bsp_texsets, is_valid_bsp = _inspect_q2_bsp(bsp_p)
+    map_fallback = bsp_p.with_suffix('.map')
+    if not is_valid_bsp and map_fallback.is_file():
+        bsp_sky, bsp_texsets = _inspect_q2_map(map_fallback)
 
     if texsets:
-        resolved_texsets = []
-        seen_exact = set()
+        primary_texsets = []
+        seen_lower = set()
         for t in texsets:
             norm_t = _normalize_texset(t)
-            if norm_t not in seen_exact:
-                seen_exact.add(norm_t)
-                resolved_texsets.append(norm_t)
+            if norm_t.lower() not in seen_lower:
+                seen_lower.add(norm_t.lower())
+                primary_texsets.append(norm_t)
     elif json_texset:
-        resolved_texsets = [_normalize_texset(json_texset)]
+        primary_texsets = [_normalize_texset(json_texset)]
+    else:
+        primary_texsets = []
+
+    if primary_texsets:
+        extra_local = [
+            t for t in bsp_texsets
+            if (root_p / 'textures' / pathlib.Path(*t.split('/'))).is_dir()
+        ]
+        resolved_texsets = _prune_descendant_texsets(primary_texsets + extra_local)
     else:
         resolved_texsets = list(bsp_texsets)
 
@@ -472,7 +473,7 @@ def main(argv=None):
         '--texset',
         action='append',
         default=None,
-        help='Texture set relative to textures/ (repeatable; overrides JSON/BSP detection)',
+        help='Main texture set relative to textures/ (repeatable; additional local sets referenced by the BSP are also included)',
     )
     p_pack.add_argument('--sky', default=None, help='Skybox prefix under env/ (overrides JSON/BSP detection)')
     p_pack.add_argument('--quiet', action='store_true', help='Suppress summary output on stdout')

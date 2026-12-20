@@ -1043,6 +1043,53 @@ class TestQ2PakPackaging(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     pak.package_q2_map(bsp, sky=bad_sky)
 
+    def test_json_and_explicit_texset_also_pack_local_bsp_referenced_sets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bsp_path = root / 'maps' / 'multi_b1.bsp'
+            bsp_path.parent.mkdir(parents=True)
+            _make_minimal_q2_bsp(
+                bsp_path,
+                sky='unit1_',
+                textures=('bktex/wall', 'bktex/sub/trim', 'shared/metal', 'e1u1/stock_floor'),
+            )
+            (root / 'textures' / 'bktex' / 'sub').mkdir(parents=True)
+            (root / 'textures' / 'bktex' / 'wall.png').write_bytes(b'WALL')
+            (root / 'textures' / 'bktex' / 'sub' / 'trim.png').write_bytes(b'TRIM')
+            (root / 'textures' / 'shared').mkdir(parents=True)
+            (root / 'textures' / 'shared' / 'metal.png').write_bytes(b'METAL')
+            (root / 'textures' / 'unused').mkdir(parents=True)
+            (root / 'textures' / 'unused' / 'skip_me.png').write_bytes(b'UNUSED')
+
+            meta_json = root / 'maps' / 'multi_b1.json'
+            meta_json.write_text(json.dumps({'texset': 'bktex', 'sky': 'unit1_'}), encoding='utf-8')
+
+            for label, kwargs in (
+                ('json_texset', {'json_path': meta_json}),
+                ('explicit_texset', {'texsets': ['bktex']}),
+            ):
+                with self.subTest(case=label):
+                    out_pak = root / f'{label}.pak'
+                    res = pak.package_q2_map(bsp_path, out_path=out_pak, **kwargs)
+                    self.assertEqual(res['texsets'], ['bktex', 'shared'])
+                    self.assertEqual(res['warnings'], [])
+                    names = [e['name'] for e in pak.read_pak(out_pak)]
+                    self.assertEqual(names, [
+                        'maps/multi_b1.bsp',
+                        'textures/bktex/sub/trim.png',
+                        'textures/bktex/wall.png',
+                        'textures/shared/metal.png',
+                    ])
+
+            # Missing explicit primary texset still warns while packing local BSP-referenced sets
+            missing_json = root / 'maps' / 'missing.json'
+            missing_json.write_text(json.dumps({'texset': 'missing_primary'}), encoding='utf-8')
+            res_warn = pak.package_q2_map(bsp_path, out_path=root / 'warn.pak', json_path=missing_json)
+            self.assertEqual(res_warn['texsets'], ['bktex', 'missing_primary', 'shared'])
+            self.assertEqual(len(res_warn['warnings']), 1)
+            self.assertIn("TEXSET='missing_primary'", res_warn['warnings'][0])
+            self.assertIn('textures/shared/metal.png', [e['name'] for e in pak.read_pak(root / 'warn.pak')])
+
 
 if __name__ == '__main__':
     unittest.main()
