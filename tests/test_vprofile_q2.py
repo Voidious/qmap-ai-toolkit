@@ -65,11 +65,12 @@ def _room_shell(x0, y0, z0, x1, y1, z1, wall=16.0):
     ]
 
 
-def _write_q2_bsp(td: str, name: str, brushes, ents, *, submodels=None, qbism=False) -> Path:
+def _write_q2_bsp(td: str, name: str, brushes, ents, *, submodels=None, void_outside=None, qbism=False) -> Path:
     bf = build_synthetic_q2_world(
         brushes,
         submodels=submodels,
         entities_text=_fmt_entities(ents),
+        void_outside=void_outside,
         qbism=qbism,
     )
     out = Path(td) / name
@@ -358,6 +359,53 @@ class TestVprofileQ2(unittest.TestCase):
 
             unreached_cls = [cl for cl, _orig, _rj in chk['items_unreached']]
             self.assertIn('ammo_slugs', unreached_cls, 'Sealed Q2 ammo_slugs must be reported unreachable')
+
+    def test_q2_playerclip_tagged_leaf_keeps_open_floor_and_item_reachable(self):
+        # Sealed room [0..256, 0..256, 0..128] with a non-splitting detail PLAYERCLIP block
+        # in one corner [160..224, 160..224, 0..128] that tags the entire open leaf with
+        # CONTENTS_PLAYERCLIP. Open floor and RL outside the clip block must remain reachable,
+        # while cells inside the clip block stay blocked and no roof floor leaks into void.
+        brushes = _room_shell(0, 0, 0, 256, 256, 128) + [
+            {
+                'mins': (160.0, 160.0, 0.0),
+                'maxs': (224.0, 224.0, 128.0),
+                'contents': trace.CONTENTS_PLAYERCLIP | trace.CONTENTS_DETAIL,
+                'texinfo': -1,
+                'non_splitting': True,
+            },
+        ]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '64 64 24'},
+            {'classname': 'weapon_rocketlauncher', 'origin': '96 128 16'},
+        ]
+        void_box = ((-16.0, -16.0, -16.0), (272.0, 272.0, 144.0))
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_q2_bsp(td, 'clip_leaf.bsp', brushes, ents, void_outside=void_box)
+            tr = trace.BSPTracer.from_bsp(str(p))
+            self.assertTrue(tr.point_contents((96.0, 128.0, 24.03125)) & trace.CONTENTS_PLAYERCLIP)
+            self.assertEqual(tr.point_contents((96.0, 128.0, 168.03125)), trace.CONTENTS_SOLID)
+
+            G = vprofile.build_floor_graph(str(p))
+            reach_pts = [
+                (G['cxy'](i, j)[0], G['cxy'](i, j)[1], f)
+                for idx, (i, j, f) in enumerate(G['nodes'])
+                if G['R'][idx]
+            ]
+            self.assertTrue(
+                any(abs(x - 96.0) <= 16.0 and abs(y - 128.0) <= 16.0 and abs(f) < 1.0 for x, y, f in reach_pts),
+                'Open floor in PLAYERCLIP-tagged leaf must remain reachable',
+            )
+            self.assertFalse(
+                any(160.0 <= x <= 224.0 and 160.0 <= y <= 224.0 for x, y, _f in reach_pts),
+                'Cells inside the PLAYERCLIP brush must remain blocked',
+            )
+            self.assertFalse(
+                any(f >= 128.0 for _x, _y, f in reach_pts),
+                'Outer shell roof opening into void must remain excluded',
+            )
+            chk = vprofile.profile(str(p), map_json=False)['_check']
+            self.assertEqual(chk['items_unreached'], [])
 
     def test_q2_misc_teleporter_water_swim_and_no_double_jump(self):
         # 1. Pit at z=-64 escaped via Q2 point entity misc_teleporter -> misc_teleporter_dest

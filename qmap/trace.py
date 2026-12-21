@@ -1295,7 +1295,13 @@ def q2_scan_floors(
                 oz_clear = oz + eps
                 if oz_clear >= zhi:
                     continue
-                # Reject tops of outer world shell whose open space above is void leaf 0 (SOLID)
+                # Reject tops of outer world shell whose open space above is void (CONTENTS_SOLID).
+                # Do NOT test against full `contentmask`: in Q2 BSP38, non-splitting brushes like
+                # CONTENTS_PLAYERCLIP or CONTENTS_WINDOW OR their bits into the enclosing open
+                # leaf's `leaf_contents`, even outside the brush itself. The analytical brush pass
+                # above already clipped against every brush matching `contentmask`, whereas
+                # CONTENTS_SOLID (structural or detail) always splits the BSP tree so open leaves
+                # never carry CONTENTS_SOLID.
                 pc = q2_point_contents_multi(
                     headnodes,
                     model_origins,
@@ -1309,7 +1315,7 @@ def q2_scan_floors(
                     y,
                     oz_clear,
                 )
-                if (pc & contentmask) != 0:
+                if (pc & CONTENTS_SOLID) != 0:
                     continue
                 out.append((i, j, oz_clear))
 
