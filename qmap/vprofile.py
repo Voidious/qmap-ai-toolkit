@@ -10,7 +10,8 @@ from its collision geometry alone, so any map can be measured the same way - our
 --targets prints each measure against the reference range of classic QW or Q2 maps (--ref duel, the QW CLI
 default, uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics;
 --ref q2duel and --ref q2dm load the Quake 2 reference ranges from gallery/profiles/q2_refs.json — q2duel
-is the Q2 CLI default; --ref auto picks duel/large on QW or q2duel/q2dm on Q2 from travel_median <= 1160);
+is the Q2 CLI default; --ref auto picks duel/large on QW at travel_median <= 1160 or q2duel/q2dm on Q2
+at travel_median <= 1500);
 --check reports cut-off spawns, one-way traps, narrow passages (where the player fits with less than
 --min-passage effective width, default 64 = 32 spare on axial walls), deceptive sub-hull vertical
 openings (wide >= 48u gaps in the 38..56u band open in hull 0 but blocked in Q1 hull 1, exempting
@@ -13025,7 +13026,7 @@ Q2_SIZE_BANDS = [   # (travel median up to, label)
 
 VALID_REFS = ('duel', 'large', 'q2duel', 'q2dm', 'auto')
 AUTO_REF_LARGE_TRAVEL = SIZE_BANDS[1][0]    # travel_median > 1160 -> 'large', <= 1160 -> 'duel'
-AUTO_REF_Q2DM_TRAVEL = Q2_SIZE_BANDS[1][0]  # travel_median > 1160 -> 'q2dm', <= 1160 -> 'q2duel'
+AUTO_REF_Q2DM_TRAVEL = Q2_SIZE_BANDS[2][0]  # travel_median > 1500 -> 'q2dm', <= 1500 -> 'q2duel'
 
 
 def load_q2_ref_targets(path=None):
@@ -13075,7 +13076,7 @@ def size_line(res, ref=None):
 def resolve_ref(res, ref=None):
     """Resolve reference pool ('duel', 'large', 'q2duel', 'q2dm', or 'auto') for a profile result dict.
     When ref is None, defaults to 'q2duel' for Q2 results and 'duel' for QW. With ref='auto', selects
-    'q2dm'/'q2duel' on Q2 and 'large'/'duel' on QW from the 1160u travel_median threshold."""
+    'large'/'duel' on QW at 1160u and 'q2dm'/'q2duel' on Q2 at 1500u travel_median."""
     is_q2 = (res.get('game') == 'q2')
     if ref is None:
         return 'q2duel' if is_q2 else 'duel'
@@ -13094,8 +13095,8 @@ def targets(res, ref=None):
     ref='duel' compares against the five compact QW classics; ref='large' compares against
     the ten larger custom and 4v4 TDM classics; ref='q2duel' and ref='q2dm' compare against
     the Quake 2 reference pools in gallery/profiles/q2_refs.json; ref='auto' selects from
-    game and travel_median (<= 1160 -> duel/q2duel, > 1160 -> large/q2dm). When ref is None,
-    defaults to 'q2duel' on Q2 BSP38 and 'duel' on QW."""
+    game and travel_median (QW: <= 1160 -> duel, > 1160 -> large; Q2: <= 1500 -> q2duel,
+    > 1500 -> q2dm). When ref is None, defaults to 'q2duel' on Q2 BSP38 and 'duel' on QW."""
     resolved = resolve_ref(res, ref)
     if resolved == 'large':
         table, label = REFERENCE_LARGE, 'ten larger QW classics'

@@ -738,6 +738,7 @@ class TestVprofilePassageWidth(unittest.TestCase):
         q2_doc = json.loads((REPO_ROOT / 'gallery' / 'profiles' / 'q2_refs.json').read_text(encoding='utf-8'))
         q2_by_map = {m['map']: m['verticality'] for m in q2_doc['maps']}
 
+        self.assertEqual(vprofile.AUTO_REF_Q2DM_TRAVEL, 1500)
         self.assertEqual(vprofile.resolve_ref({'travel_median': 900}, None), 'duel')
         self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 900}, None), 'q2duel')
         self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 900}, 'auto'), 'q2duel')
@@ -745,6 +746,22 @@ class TestVprofilePassageWidth(unittest.TestCase):
         self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': vprofile.AUTO_REF_Q2DM_TRAVEL + 1}, 'auto'), 'q2dm')
         self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 1800}, 'q2duel'), 'q2duel')
         self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 800}, 'q2dm'), 'q2dm')
+
+        # All 12 Q2 reference maps grade clean under ref='auto' (no false LOW/HIGH flags on
+        # larger duel maps like q2duel4/q2duel6/q2duel8), with every q2duel map routing to q2duel
+        # and q2dm1 routing to q2dm.
+        for entry in q2_doc['maps']:
+            name = entry['map']
+            row = entry['verticality']
+            resolved = vprofile.resolve_ref(row, 'auto')
+            if entry['pool'] == 'q2duel':
+                self.assertEqual(resolved, 'q2duel', f'{name} should auto-select q2duel')
+            buf_auto = io.StringIO()
+            with contextlib.redirect_stdout(buf_auto):
+                vprofile.targets(row, ref='auto')
+            out_auto = buf_auto.getvalue()
+            self.assertNotIn('LOW', out_auto, f'{name} flagged LOW under ref=auto:\n{out_auto}')
+            self.assertNotIn('HIGH', out_auto, f'{name} flagged HIGH under ref=auto:\n{out_auto}')
 
         buf_q2_duel = io.StringIO()
         with contextlib.redirect_stdout(buf_q2_duel):
