@@ -963,13 +963,13 @@ REFERENCE_DUEL = {
 
 # Ten larger QW classics (skull, bravado, spinev2, ultrav, schloss, cmt4, dm3, e2m2tdm, cmt3, e1m2).
 REFERENCE_LARGE = {
-    'sightline_3d_p90':           (979,   1312,  1700,  'down', '90th-pct 3D combat sightline (u)'),
+    'sightline_3d_p90':           (979,   1310,  1700,  'down', '90th-pct 3D combat sightline (u)'),
     'sightline_3d_max':           (1298,  1888,  2400,  'down', 'longest 3D combat sightline (u)'),
     'exposure_p90':               (0.095, 0.302, 0.400, 'down', '90th-pct visible-floor exposure share'),
-    'overlooked_by_area_k_p90':   (65.0,  187.6, 250.0, 'down', '90th-pct high-ground area shooting down (k sq u)'),
-    'overlook_net_p05':           (-0.103, -0.022, -0.160, 'up', '5th-pct overlook asymmetry (kill-box tail)'),
-    'overlook_net_p95':           (0.027, 0.147, 0.220, 'down', '95th-pct overlook asymmetry (perch tail)'),
-    'killbox_share':              (0.026, 0.281, 0.380, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
+    'overlooked_by_area_k_p90':   (65.0,  194.1, 250.0, 'down', '90th-pct high-ground area shooting down (k sq u)'),
+    'overlook_net_p05':           (-0.105, -0.022, -0.160, 'up', '5th-pct overlook asymmetry (kill-box tail)'),
+    'overlook_net_p95':           (0.027, 0.148, 0.220, 'down', '95th-pct overlook asymmetry (perch tail)'),
+    'killbox_share':              (0.026, 0.295, 0.380, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
     'perch_share':                (0.014, 0.098, 0.160, 'down', 'floor share on uncountered perches'),
     'disengage_p50_s':            (0.38,  0.47,  0.68,  'down', 'median disengage time to cover (s)'),
     'disengage_p90_s':            (0.91,  1.35,  1.95,  'down', '90th-pct disengage time to cover (s)'),
@@ -992,7 +992,7 @@ REFERENCE_ALL = {
 # per-classic 'hotspots' records in gallery/profiles/combat_refs.json) so healthy classics
 # emit zero false spatial kill-box or perch warnings while layouts exceeding classics do.
 _HOTSPOT_CEILINGS_DUEL = dict(kb_overlooked_k=249.6, kb_area_k=233.5, pc_overlooks_k=386.0, pc_overlooks_share=0.288)
-_HOTSPOT_CEILINGS_LARGE = dict(kb_overlooked_k=249.9, kb_area_k=440.6, pc_overlooks_k=645.9, pc_overlooks_share=0.252)
+_HOTSPOT_CEILINGS_LARGE = dict(kb_overlooked_k=251.1, kb_area_k=440.6, pc_overlooks_k=645.9, pc_overlooks_share=0.252)
 HOTSPOT_CEILINGS = {
     'duel': _HOTSPOT_CEILINGS_DUEL,
     'large': _HOTSPOT_CEILINGS_LARGE,
