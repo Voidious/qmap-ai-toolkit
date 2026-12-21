@@ -152,8 +152,10 @@ Player intervals require alive endpoints and a gap at most 0.25 seconds. Player
 origins are converted to feet (-24 units) and projected to nearby supported floor
 (within 32 XY, floor at most 8 above / 96 below the feet). Rejected time and
 matched fractions are reported. Duplicate demo bytes are refused; filename map
-tags, when present, must match the BSP stem. This does not prove the recorded
-build matches the BSP. Final roster team/name state and unknown message-block
+tags, when present, must match the BSP stem, and `.mvd2` demos additionally check
+embedded `mvd_serverdata` map names against the BSP stem (refusing wrong-map
+demos and restricting multi-map recordings to segments matching the BSP). This
+does not prove the recorded build matches the BSP. Final roster team/name state and unknown message-block
 tails remain limitations of the minimal MVD reader. CA, CTF, and QW TDM select named red/blue players by default, matching names
 case-insensitively after trimming whitespace (on Q2 `.mvd2`, `ctf_r`/`ctf_b`
 skins normalize to `red`/`blue` while other skins are exposed as their skin name

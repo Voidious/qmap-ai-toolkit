@@ -668,6 +668,88 @@ class TestMvd2Reader(unittest.TestCase):
             self.assertEqual(res_both['team_filter'], ['female/jezebel', 'male/grunt'])
             self.assertEqual(res_both['demos'][0]['coverage']['included_players'], 2)
 
+    @unittest.skipUnless(HAS_TRAFFIC_DEPS, 'numba and scipy required for Q2 multi-map traffic filtering')
+    def test_mvd2_map_change_filters_to_matching_bsp_and_refuses_wrong_map(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            brushes = _room_shell(0, 0, 0, 512, 512, 256)
+            ents = [
+                {'classname': 'worldspawn', 'message': 'q2_arena'},
+                {'classname': 'info_player_start', 'origin': '64 64 24', 'angle': '0'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 448 24', 'angle': '0'},
+                {'classname': 'weapon_rocketlauncher', 'origin': '128 128 16'},
+                {'classname': 'weapon_railgun', 'origin': '384 128 16'},
+            ]
+            bsp = _write_q2_bsp(d, 'q2_arena.bsp', brushes, ents)
+            report = trafficprofile.traffic_profile(bsp, mode='OpenFFA')
+
+            csr = mvd2.CS_REMAP_OLD
+            # Segment 1: q2_arena (t=0.0..0.5), inside room bounds
+            msgs = [
+                _pack_serverdata(
+                    version=2010,
+                    configstrings={
+                        csr.maxclients: '4',
+                        csr.models + 1: 'maps/q2_arena.bsp',
+                        csr.playerskins + 0: 'Alice\\male/grunt',
+                    },
+                    baseline_players=[
+                        _pack_player_block(
+                            0, pm_type=mvd2.PM_NORMAL,
+                            origin_xy=(96 * 8, 96 * 8), origin_z=24 * 8,
+                            stats={mvd2.STAT_HEALTH: 100},
+                        ),
+                    ],
+                ),
+            ]
+            for step in range(1, 6):
+                msgs.append(bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
+                    _pack_player_block(0, origin_xy=((96 + step * 16) * 8, 96 * 8), origin_z=24 * 8),
+                ]))
+            # Segment 2: q2_other (t=0.6..1.1), far outside q2_arena bounds and different player name
+            msgs.append(
+                _pack_serverdata(
+                    version=2010,
+                    configstrings={
+                        csr.maxclients: '4',
+                        csr.models + 1: 'maps/q2_other.bsp',
+                        csr.playerskins + 0: 'Other\\female/athena',
+                    },
+                    baseline_players=[
+                        _pack_player_block(
+                            0, pm_type=mvd2.PM_NORMAL,
+                            origin_xy=(2000 * 8, 2000 * 8), origin_z=24 * 8,
+                            stats={mvd2.STAT_HEALTH: 100},
+                        ),
+                    ],
+                )
+            )
+            for step in range(1, 6):
+                msgs.append(bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
+                    _pack_player_block(0, origin_xy=((2000 + step * 16) * 8, 2000 * 8), origin_z=24 * 8),
+                ]))
+
+            multi_demo = d / 'mapchange_no_tag.mvd2'
+            multi_demo.write_bytes(_build_mvd2(msgs))
+
+            # Only q2_arena segment (0.0..0.5) is projected; q2_other never degrades matched_fraction
+            res = demo_traffic.validate(report, [multi_demo], whole_demo=True)
+            rec = res['demos'][0]
+            self.assertEqual(rec['windows'], [(0.0, 0.5)])
+            self.assertIn('q2_arena segments only', rec['window_source'])
+            self.assertAlmostEqual(rec['coverage']['eligible_player_seconds'], 0.5, places=3)
+            self.assertEqual(rec['coverage']['matched_fraction'], 1.0)
+
+            # Explicit interval entirely inside q2_other is rejected
+            with self.assertRaisesRegex(ValueError, 'does not overlap any q2_arena segment'):
+                demo_traffic.validate(report, [multi_demo], start=0.7, end=1.0)
+
+            # Single-map wrong-map demo without filename tag is rejected by embedded segment map
+            wrong_demo = d / 'unlabeled.mvd2'
+            wrong_demo.write_bytes(_build_mvd2([msgs[6], msgs[7]]))
+            with self.assertRaisesRegex(ValueError, 'demo map\\(s\\) \\(q2_other\\) do not match BSP name q2_arena'):
+                demo_traffic.validate(report, [wrong_demo], whole_demo=True)
+
 
 if __name__ == '__main__':
     unittest.main()

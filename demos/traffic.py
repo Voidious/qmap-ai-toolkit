@@ -227,6 +227,72 @@ def draw_comparison(report, seconds, destination):
     plt.close(figure)
 
 
+def _select_mvd2_for_map(res, map_name, path):
+    """Validate and filter parsed .mvd2 data to segments matching ``map_name``."""
+    segments = res.get('segments', [])
+    named_maps = [seg['map'] for seg in segments if seg.get('map')]
+    if not named_maps:
+        return res['players'], res['track'], res['prints'], None, False
+
+    target = map_name.casefold()
+    matching = [seg for seg in segments if seg.get('map', '').casefold() == target]
+    if not matching:
+        seen_maps = ', '.join(dict.fromkeys(named_maps))
+        raise ValueError(f'{path}: demo map(s) ({seen_maps}) do not match BSP name {map_name}')
+
+    filtered = len(matching) < len(segments)
+    spans = [(seg['t'], seg['t_end']) for seg in matching]
+    track = [sample for sample in res['track'] if any(lo <= sample[0] <= hi for lo, hi in spans)]
+    prints = [item for item in res['prints'] if any(lo <= item[0] <= hi for lo, hi in spans)]
+    players = {}
+    for seg in matching:
+        players.update(seg.get('players', {}))
+    return players, track, prints, spans, filtered
+
+
+def _mvd2_windows(prints, duration, mode, spans, map_name, filtered, start=None, end=None, whole_demo=False):
+    """Compute play windows scoped to matching .mvd2 map segments."""
+    if not spans:
+        return play_windows(prints, duration, mode, start, end, whole_demo)
+    if start is not None or end is not None or whole_demo:
+        base_windows, source = play_windows(prints, duration, mode, start, end, whole_demo)
+        clipped = []
+        for w_lo, w_hi in base_windows:
+            for s_lo, s_hi in spans:
+                lo, hi = max(w_lo, s_lo), min(w_hi, s_hi)
+                if hi > lo:
+                    clipped.append((lo, hi))
+        if not clipped:
+            if start is not None or end is not None:
+                raise ValueError(f'explicit demo interval does not overlap any {map_name} segment')
+            clipped = list(spans)
+        if filtered:
+            source = f'{source} ({map_name} segments only)'
+        return clipped, source
+
+    windows = []
+    source = None
+    last_error = None
+    for s_lo, s_hi in spans:
+        seg_prints = [item for item in prints if s_lo <= item[0] <= s_hi]
+        try:
+            seg_windows, source = play_windows(seg_prints, s_hi, mode)
+        except ValueError as error:
+            last_error = error
+            continue
+        for w_lo, w_hi in seg_windows:
+            lo, hi = max(w_lo, s_lo), min(w_hi, s_hi)
+            if hi > lo:
+                windows.append((lo, hi))
+    if not windows:
+        if last_error is not None:
+            raise last_error
+        return play_windows([], duration, mode)
+    if filtered:
+        source = f'{source} ({map_name} segments only)'
+    return windows, source
+
+
 def validate(report, paths, *, start=None, end=None, whole_demo=False, skip_incomplete=False, png=None, teams=None):
     selected_teams = normalize_teams(report['mode'], teams)
     total = np.zeros(len(report['cells']['points']))
@@ -240,11 +306,24 @@ def validate(report, paths, *, start=None, end=None, whole_demo=False, skip_inco
         labeled_map = re.search(r'\[([^\]]+)\]', Path(path).name)
         if labeled_map and labeled_map.group(1).lower() != report['map'].lower():
             raise ValueError(f'{path}: filename map does not match BSP name {report["map"]}')
-        players, track, prints, _, unknown, duration = parse(str(path))
+        is_q2_demo = mvd2.is_mvd2(str(path))
+        spans, filtered_segments = None, False
+        if is_q2_demo:
+            parsed = mvd2.parse_mvd2(str(path))
+            unknown, duration = parsed['unknown'], parsed['duration']
+            players, track, prints, spans, filtered_segments = _select_mvd2_for_map(parsed, report['map'], path)
+        else:
+            players, track, prints, _, unknown, duration = mvd.parse(str(path))
         if Path(path).read_bytes() != encoded:
             raise ValueError(f'{path}: demo changed while parsing')
         try:
-            windows, source = play_windows(prints, duration, report['mode'], start, end, whole_demo)
+            if is_q2_demo:
+                windows, source = _mvd2_windows(
+                    prints, duration, report['mode'], spans, report['map'], filtered_segments,
+                    start, end, whole_demo,
+                )
+            else:
+                windows, source = play_windows(prints, duration, report['mode'], start, end, whole_demo)
         except ValueError as error:
             if not skip_incomplete:
                 raise ValueError(f'{path}: {error}') from error
