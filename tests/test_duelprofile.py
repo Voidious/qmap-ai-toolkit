@@ -163,7 +163,7 @@ class TestDuelRefsSchema(unittest.TestCase):
             self.assertEqual(rec.get('game'), 'q2', name)
             self.assertEqual(rec.get('role'), 'q2duel', name)
             self.assertEqual(rec.get('walk_speed'), 300.0, name)
-            self.assertEqual(rec.get('sound_hear_dist'), 1080.0, name)
+            self.assertEqual(rec.get('respawn_hear_dist'), 1080.0, name)
             self.assertGreater(rec.get('bsp_bytes', 0), 0, name)
             bh = rec.get('bsp_sha256', '')
             self.assertEqual(len(bh), 64, f'Invalid bsp_sha256 for {name}')
@@ -850,7 +850,7 @@ class TestDuelProfile(unittest.TestCase):
 
                     self.assertEqual(rep['game'], 'q2')
                     self.assertEqual(rep['walk_speed'], 300.0)
-                    self.assertEqual(rep['sound_hear_dist'], 1080.0)
+                    self.assertEqual(rep['respawn_hear_dist'], 1080.0)
 
                     inv = rep['inventory_counts']
                     for k in ('BA', 'CA', 'JA', 'MH', 'RL', 'RG', 'CG', 'H10', 'H25'):

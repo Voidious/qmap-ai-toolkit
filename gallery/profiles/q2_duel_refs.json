@@ -10,7 +10,7 @@
   "vprofile.py": "c14b2bce4cdbbcc7aeffbb894db010c5bb929abd41263ec8de2ef4709ee4bd85",
   "combatprofile.py": "9c79750f58bcea1d257f7f2e94d8b1d55b8a450a44104ba168ba2fa60f26af23",
   "itemprofile.py": "c3b0e838e1dae24251ee1d0aceb7193fe65946f10ed31b595262ad910cf72133",
-  "duelprofile.py": "8dbc0950ff805802fdb315257544c16e04f7cd04ba9a1613a86ae7e08c8442e2"
+  "duelprofile.py": "a783be647a6e7efa734a05ac34655a8ebc15f3a4e4cb91276aca70572e330e92"
  },
  "reference_bands": {
   "dm_spawns": {
@@ -94,7 +94,7 @@
    "graded": false
   }
  },
- "notes": "Measured with duelprofile.py (Q2 mode, walk_speed=300 u/s, sound_hear_dist=1080 u ATTN_IDLE EV_PLAYER_TELEPORT, Q2-calibrated RJ enabled) across the 11 duel-tagged Q2 benchmark maps: q2duel1..8, koldduel1 (60% duel on quakehub.net), q2dm1 (13% duel, #1 overall), and q2rdm2 (27% duel, #6 overall). reference_bands is an informational summary verified by tests; load_q2_reference() derives runtime bands from maps and skips grading metrics with fewer than 5 reference maps (reporting n/a / sparse). Six of the 11 maps (q2duel2, q2duel3, q2duel5, koldduel1, q2dm1, q2rdm2) omit Body Armor (BA) in favor of Combat Armor (CA) + Mega Health (MH) layouts, so ya_mh_to_ra_ya_ratio (CA<->MH / BA<->CA) is populated on only 2 maps (q2duel6 0.71, q2duel8 0.25; q2duel4 MH1 is unresolved under current stance modeling) and stays ungraded (graded=false). q2duel5 omits both BA and MH (2 CA + Quad), so control-spot intercept/time-to-LOS/weapon-race metrics are null there. q2duel7 omits CA and JA (BA + MH only), so recovery_armor_max_s and weapon_plus_armor_max_s are null there. q2duel6 (2674k floor, single CA) sets the high edge on recovery_armor_max_s (12.78s) and weapon_plus_armor_max_s (12.92s), and 10-spawn multi-mode maps q2dm1/q2rdm2 widen dm_spawns (up to 10) and recovery_weapon_max_s (up to 6.59s on q2dm1).",
+ "notes": "Measured with duelprofile.py (Q2 mode, walk_speed=300 u/s, respawn_hear_dist=1080 u ATTN_IDLE EV_PLAYER_TELEPORT, Q2-calibrated RJ enabled) across the 11 duel-tagged Q2 benchmark maps: q2duel1..8, koldduel1 (60% duel on quakehub.net), q2dm1 (13% duel, #1 overall), and q2rdm2 (27% duel, #6 overall). reference_bands is an informational summary verified by tests; load_q2_reference() derives runtime bands from maps and skips grading metrics with fewer than 5 reference maps (reporting n/a / sparse). Six of the 11 maps (q2duel2, q2duel3, q2duel5, koldduel1, q2dm1, q2rdm2) omit Body Armor (BA) in favor of Combat Armor (CA) + Mega Health (MH) layouts, so ya_mh_to_ra_ya_ratio (CA<->MH / BA<->CA) is populated on only 2 maps (q2duel6 0.71, q2duel8 0.25; q2duel4 MH1 is unresolved under current stance modeling) and stays ungraded (graded=false). q2duel5 omits both BA and MH (2 CA + Quad), so control-spot intercept/time-to-LOS/weapon-race metrics are null there. q2duel7 omits CA and JA (BA + MH only), so recovery_armor_max_s and weapon_plus_armor_max_s are null there. q2duel6 (2674k floor, single CA) sets the high edge on recovery_armor_max_s (12.78s) and weapon_plus_armor_max_s (12.92s), and 10-spawn multi-mode maps q2dm1/q2rdm2 widen dm_spawns (up to 10) and recovery_weapon_max_s (up to 6.59s on q2dm1).",
  "maps": [
   {
    "map": "q2duel1",
@@ -117,7 +117,7 @@
    "game": "q2",
    "rj_enabled": true,
    "walk_speed": 300.0,
-   "sound_hear_dist": 1080.0,
+   "respawn_hear_dist": 1080.0,
    "floor_area_k": 1349,
    "travel_median": 881,
    "inventory_counts": {
@@ -203,7 +203,7 @@
    "game": "q2",
    "rj_enabled": true,
    "walk_speed": 300.0,
-   "sound_hear_dist": 1080.0,
+   "respawn_hear_dist": 1080.0,
    "floor_area_k": 1731,
    "travel_median": 1027,
    "inventory_counts": {
@@ -375,7 +375,7 @@
    "game": "q2",
    "rj_enabled": true,
    "walk_speed": 300.0,
-   "sound_hear_dist": 1080.0,
+   "respawn_hear_dist": 1080.0,
    "floor_area_k": 1190,
    "travel_median": 765,
    "inventory_counts": {
@@ -516,7 +516,7 @@
    "game": "q2",
    "rj_enabled": true,
    "walk_speed": 300.0,
-   "sound_hear_dist": 1080.0,
+   "respawn_hear_dist": 1080.0,
    "floor_area_k": 2153,
    "travel_median": 1254,
    "inventory_counts": {
@@ -610,7 +610,7 @@
    "game": "q2",
    "rj_enabled": true,
    "walk_speed": 300.0,
-   "sound_hear_dist": 1080.0,
+   "respawn_hear_dist": 1080.0,
    "floor_area_k": 1024,
    "travel_median": 851,
    "inventory_counts": {
@@ -722,7 +722,7 @@
    "game": "q2",
    "rj_enabled": true,
    "walk_speed": 300.0,
-   "sound_hear_dist": 1080.0,
+   "respawn_hear_dist": 1080.0,
    "floor_area_k": 2674,
    "travel_median": 1367,
    "inventory_counts": {
@@ -830,7 +830,7 @@
    "game": "q2",
    "rj_enabled": true,
    "walk_speed": 300.0,
-   "sound_hear_dist": 1080.0,
+   "respawn_hear_dist": 1080.0,
    "floor_area_k": 1725,
    "travel_median": 934,
    "inventory_counts": {
@@ -916,7 +916,7 @@
    "game": "q2",
    "rj_enabled": true,
    "walk_speed": 300.0,
-   "sound_hear_dist": 1080.0,
+   "respawn_hear_dist": 1080.0,
    "floor_area_k": 1863,
    "travel_median": 1451,
    "inventory_counts": {
@@ -1062,7 +1062,7 @@
    "game": "q2",
    "rj_enabled": true,
    "walk_speed": 300.0,
-   "sound_hear_dist": 1080.0,
+   "respawn_hear_dist": 1080.0,
    "floor_area_k": 1380,
    "travel_median": 829,
    "inventory_counts": {
@@ -1206,7 +1206,7 @@
    "game": "q2",
    "rj_enabled": true,
    "walk_speed": 300.0,
-   "sound_hear_dist": 1080.0,
+   "respawn_hear_dist": 1080.0,
    "floor_area_k": 3592,
    "travel_median": 1627,
    "inventory_counts": {
@@ -1354,7 +1354,7 @@
    "game": "q2",
    "rj_enabled": true,
    "walk_speed": 300.0,
-   "sound_hear_dist": 1080.0,
+   "respawn_hear_dist": 1080.0,
    "floor_area_k": 2028,
    "travel_median": 1226,
    "inventory_counts": {

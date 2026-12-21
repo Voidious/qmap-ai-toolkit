@@ -1252,7 +1252,7 @@ def analyze(prepared):
         bsp_sha256=prepared['sha256'],
         rj_enabled=rj_enabled,
         walk_speed=walk_speed,
-        sound_hear_dist=sound_hear_dist,
+        respawn_hear_dist=sound_hear_dist,
         floor_area_k=prepared['profile']['floor_area_k'],
         travel_median=prepared['profile']['travel_median'],
         inventory_counts=itemprofile.supply(items, game=game)['counts'],
@@ -1293,7 +1293,7 @@ def print_report(report):
     top_a = dmodel['top_armor']
     mid_a = dmodel['mid_armor']
     low_a = dmodel['low_armor']
-    hear_u = int(round(float(report.get('sound_hear_dist', dmodel['respawn_hear_dist']))))
+    hear_u = int(round(float(report.get('respawn_hear_dist', dmodel['respawn_hear_dist']))))
     attn_lbl = dmodel['respawn_sound_attn']
     gate_lbl = dmodel['respawn_sound_gate']
 
@@ -1418,7 +1418,7 @@ def draw(report, prepared, destination):
     top_a = dmodel['top_armor']
     mid_a = dmodel['mid_armor']
     low_a = dmodel['low_armor']
-    hear_dist = float(report.get('sound_hear_dist', dmodel['respawn_hear_dist']))
+    hear_dist = float(report.get('respawn_hear_dist', dmodel['respawn_hear_dist']))
     hear_u = int(round(hear_dist))
     walk_u = int(round(float(report.get('walk_speed', dmodel['walk_speed']))))
 
