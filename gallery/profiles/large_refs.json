@@ -264,7 +264,7 @@
   "overlook_share": 0.46,
   "cross_level_sight": 0.29,
   "stair_runs": 14,
-  "drop_sites": 21,
+  "drop_sites": 23,
   "jump_sites": 24,
   "teleporters": 2,
   "pads": 1,
@@ -275,7 +275,7 @@
   "key_items": 9,
   "skill_floor_share": 0.068,
   "unreached_share": 0.017,
-  "travel_median": 2151,
+  "travel_median": 2165,
   "travel_p90": 4566
  },
  {

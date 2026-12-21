@@ -1107,9 +1107,10 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
   (`~13.1–16.7 s` model time) and opens an additional LOS-independent crossing on `ctf2m3` (and
   speeds up lift-heavy `ctf2m4` from `38.5 s` walk to `25.4 s`, `1.51×`). Avoid tiny straight-spine
   runs (`ctf3`: `2,720u` / `8.6 s` walk, `6.8 s` model hook) or accidental one-way asymmetry
-  (`ctf6`: `3.42×`). Aim for real height play rather than flat side tubes: `ctf1`, `ctf5`, `ctf2m1`,
+  (`ctf6`: `1.44×`, `7,121u` vs. `4,950u` across a `3.15×`-winding maze around close `1,572u`
+  flags). Aim for real height play rather than flat side tubes: `ctf1`, `ctf5`, `ctf2m1`,
   and `ctf2m3` span `eff_levels 3.9–5.9`, `stacked_share 0.24–0.34`, and `route_vert_per_1000`
-  `139–333` — with plenty of room for intentional trade-offs on individual measures.
+  `139–329` — with plenty of room for intentional trade-offs on individual measures.
 * **Place CTF powerups in contested neutral space — and consider Pent, Ring, or Biosuit beyond
   Quad.** Across the ten Threewave CTF classics (`gallery/profiles/ctf_refs.json`, plus local BSP
   audit for Biosuit), **Quad appears on `9/10` (`90%`)**, **Pent on `2/10` (`20%`: `ctf3`,
@@ -1157,7 +1158,7 @@ drops included) — and `build.sh` prints a size line.
 | 1771–3040 (3372–5785) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
 
 **Mode changes the right travel band.** `travel_median` 1,600–2,352 is canonical 4v4 TDM territory
-(`schloss` 1,615, `cmt4` 1,802, `cmt3` 2,151, `e1m2` 2,204, `dm3` 2,206, `e2m2tdm` 2,352) because
+(`schloss` 1,615, `cmt4` 1,802, `cmt3` 2,165, `e1m2` 2,204, `dm3` 2,206, `e2m2tdm` 2,352) because
 teams hold wings, time items, and regroup. In Clan Arena, where there are no item timers and rounds
 end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,802) ran
 a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (1,014), `dm6` (1,097),

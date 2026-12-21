@@ -84,7 +84,7 @@ this pool).
 | **cmt4** | 1802 (2917) | 3685 | 11 | 0.26 | 7.80 | 0.31 | 0.38 | 0.30 | 253 | 0.98 | 0.04 | 3 / 0 / 2 |
 | **dm3** | 2206 (4511) | 4713 | 7 | 0.21 | 8.77 | 0.24 | 0.43 | 0.29 | 180 | 0.98 | 0.09 | 2 / 0 / 3 |
 | **e2m2tdm** | 2352 (3779) | 3602 | 7 | 0.26 | 5.86 | 0.37 | 0.27 | 0.17 | 128 | 0.89 | 0.22 | 2 / 0 / 5 |
-| **cmt3** | 2151 (4566) | 3863 | 9 | 0.17 | 8.97 | 0.22 | 0.46 | 0.29 | 187 | 0.97 | 0.21 | 2 / 1 / 0 |
+| **cmt3** | 2165 (4566) | 3863 | 9 | 0.17 | 8.97 | 0.22 | 0.46 | 0.29 | 187 | 0.97 | 0.21 | 2 / 1 / 0 |
 | **e1m2** | 2204 (3625) | 3902 | 14 | 0.22 | 5.33 | 0.36 | 0.44 | 0.17 | 210 | 0.90 | 0.03 | 7 / 0 / 1 |
 | **10-map range** | 933–2352 | 1400–4713 | 7–14 | 0.07–0.26 | 4.30–8.97 | 0.22–0.37 | 0.25–0.66 | 0.17–0.50 | 116–253 | 0.75–0.98 | 0.03–0.30 | 2–7 / 0–1 / 0–5 |
 
@@ -110,12 +110,12 @@ profiled **ten classic Threewave CTF maps** (`ctf1`, `ctf2`, `ctf3`, `ctf4`, `ct
 |---|---:|---|---:|---:|---:|---:|---:|---|---|
 | **ctf2m1** (McKinley Station) | 3040 (5142) | 5.78 / 0.34 / 0.34 | 208 | 6220u (20.2s) | **3** (1.0 / 1.16 / 1.50×) | 14.4s (1.40×) | **3** (1.0 / 1.14 / 1.43×) | **No / No** (bypass 1.16× / 1.14×) | Gold-standard 3-lane split: mid + south wing + high north (`12` teles) |
 | **ctf1** (McKinley Base) | 2731 (5785) | 5.94 / 0.32 / 0.31 | 329 | 5965u (19.0s) | 1 | 16.7s (1.13×) | 1 | Yes / Yes | Open central room + wide N/S kiting loops, single base-entry neck on plan |
-| **ctf5** (Da Ancient War Grounds) | 2553 (4571) | 4.74 / 0.51 / 0.24 | 190 | 6096u (19.0s) | 1 | 13.1s (1.46×) | 1 | Yes / Yes | Open three-tier chasm (big hook speedup); single base gate on plan |
+| **ctf5** (Da Ancient War Grounds) | 2553 (4571) | 4.74 / 0.51 / 0.24 | 189 | 6096u (19.0s) | 1 | 13.1s (1.46×) | 1 | Yes / Yes | Open three-tier chasm (big hook speedup); single base gate on plan |
 | **ctf2m3** (Spill the Blood) | 2056 (4548) | 3.88 / 0.51 / 0.29 | 139 | 7408u (23.2s) | 1 | 16.7s (1.39×) | **2** (1.0 / 1.03×) | Yes / **No** (bypass 1.11×) | Horseshoe U-layout (`5.3×` winding); hook splits upper/lower east crossing |
 | **ctf8** (Strongbox) | 1771 (3372) | 3.15 / 0.52 / 0.17 | 135 | 4248u (13.3s) | 1 (2 spatial) | 11.0s (1.20×) | 1 | Yes / Yes | Open central court — two physical paths, one mid vantage sees both |
-| **ctf3** (DySpHoRiA) | 1537 (2422) | 6.03 / 0.42 / 0.35 | 333 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
+| **ctf3** (DySpHoRiA) | 1598 (2481) | 6.03 / 0.42 / 0.35 | 346 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
 | **ctf4** (Forgotten Mines) | 2443 (4714) | 6.03 / 0.37 / 0.16 | 231 | 6234u (20.3s) | 1 | 17.7s (1.15×) | 1 | Yes / Yes | Narrow linear mine tunnel with single center choke |
-| **ctf6** (Vertigo) | 2181 (5319) | 8.86 / 0.26 / 0.30 | 238 | 7121 / 2084u | 1 | 18.4 / 5.5s (1.22×) | 1 | Yes / Yes | Extreme `3.42×` one-way asymmetry, close flags (`1572u`), `mid_sees_flag = true` |
+| **ctf6** (Vertigo) | 2811 (6007) | 8.77 / 0.27 / 0.30 | 222 | 7121 / 4950u | 1 | 18.4 / 12.7s (1.22×) | 1 | Yes / Yes | `1.44×` one-way asymmetry (`3.15×` winding maze around close `1572u` flags) |
 | **ctf2** (The Kiln) | 910 (1829) | 4.89 / 0.42 / 0.60 | 254 | 1-way (2310u) | — | 1-way (4.8s) | — | — | All 4 `func_plat` lifts modeled; return path still cut in static hull model (`func_door` counts as open) |
 | **ctf2m4** (Ruins of NeoMinonk) | 4519 (10381) | 6.33 / 0.38 / 0.23 | 166 | 12311u (38.5s) | 1 | 25.4s (1.51×) | 1 | Yes / Yes | Lift-heavy (`18/20` `func_plat` lifts modeled); walk flag route connected via lifts, hook speeds up `1.51×` |
 
@@ -127,7 +127,7 @@ contested central arenas with baffled flank bypasses and mid cross-links, two-ro
 and horseshoe layouts like `ctf2m3` all play well. Full-scale playable classics (`ctf1`, `ctf5`,
 `ctf2m1`) cluster at **~5,900–6,700u flag-to-flag walking** (`~19–22 s`), **~13.1–16.7 s
 `ctfprofile.py` hook model time** (`1.1–1.5×` speedup; uncalibrated `650 u/s` pull + `0.35 s` latch
-model), and real multi-level verticality (`eff_levels 4.7–5.9`, `route_vert 190–329`), while
+model), and real multi-level verticality (`eff_levels 4.7–5.9`, `route_vert 189–329`), while
 horseshoe `ctf2m3` walks `7,408u` (`23.2 s`; `16.7 s` hook) and still plays well at `eff_levels`
 `3.9` (`route_vert 139`). See [`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)
 (*CTF layout & route structure*).
