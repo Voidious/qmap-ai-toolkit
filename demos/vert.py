@@ -5,10 +5,11 @@ floor height is the rolling minimum of a player's z over ``win`` seconds (defaul
 bunny-hop arcs don't count); floor_change_per_1000 = how much that floor height changes per
 1000 units travelled while alive.
 
-On Quake 2 10 Hz ``.mvd2`` demos, a standard jump lasts ~0.675 s (7-8 airborne samples), so
-flat-floor jump apexes can leak a small floor lift at ``win=0.6``. Callers auditing flat
-strafe-jump chains can pass ``win=0.8`` (spanning +/-0.4 s / 9 samples), noting that wider
-rolling-minimum windows increase stair/ramp/ledge-approach lookahead in ``airborne``."""
+On Quake 2 10 Hz ``.mvd2`` demos, a standard jump lasts ~0.675 s (6-7 airborne samples:
+7 samples 75% of the time, 6 otherwise), so flat-floor jump apexes can leak a small floor
+lift at ``win=0.6`` in the 7-sample case. Callers auditing flat strafe-jump chains can pass
+``win=0.8`` (spanning +/-0.4 s / 9 samples), noting that wider rolling-minimum windows
+increase stair/ramp/ledge-approach lookahead in ``airborne``."""
 from collections import deque
 
 import numpy as np

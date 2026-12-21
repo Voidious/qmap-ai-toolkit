@@ -172,12 +172,13 @@ OpenFFA, and OpenTDM include all named players unless a filter is supplied. Cove
 counts and excluded team names, with CLI warnings for exclusions or empty runs.
 
 For movement verticality (`demos/vert.py`) on 10 Hz Q2 `.mvd2` tracks, a standard
-Q2 jump (`2 * 270 / 800 = 0.675 s`) spans 7–8 airborne samples, so `floor_z(..., win=0.6)`
-(±0.3 s / 7 samples) can leak small apex floor lifts on flat-floor jumps while keeping
-cross-game parity with QuakeWorld.
-Callers auditing flat strafe-jump chains can pass `movement_height(per, win=0.8)` (±0.4 s /
-9 samples) to suppress flat-jump apex lift completely, noting that wider rolling-minimum
-windows increase stair/ramp/ledge-approach lookahead in `airborne`.
+Q2 jump (`2 * 270 / 800 = 0.675 s`) spans 6–7 airborne samples (7 samples 75% of the
+time, 6 otherwise), so `floor_z(..., win=0.6)` (±0.3 s / 7 samples) can leak small
+apex floor lifts on flat-floor jumps in the 7-sample case while keeping cross-game
+parity with QuakeWorld. Callers auditing flat strafe-jump chains can pass
+`movement_height(per, win=0.8)` (±0.4 s / 9 samples) to suppress flat-jump apex lift
+completely, noting that wider rolling-minimum windows increase stair/ramp/ledge-approach
+lookahead in `airborne`.
 
 Spearman rank correlation is tie-aware, over patches with at least four cells,
 including zero-occupancy patches. A visited-only correlation is also reported.
