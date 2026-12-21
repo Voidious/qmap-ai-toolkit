@@ -98,7 +98,6 @@ def duel_model(game=games.QW):
             eye=float(game.eye_height),
             body=float(game.body_height),
             walk_speed=float(game.max_speed),              # 300.0 u/s
-            sound_hear_dist=float(game.sound_hear_dist),   # 2080.0 u (ATTN_NORM item pickups)
             respawn_hear_dist=Q2_RESPAWN_HEAR_DIST,        # 1080.0 u (ATTN_IDLE EV_PLAYER_TELEPORT)
             respawn_sound_attn='ATTN_IDLE',
             respawn_sound_gate='PVS-gated',
@@ -117,7 +116,6 @@ def duel_model(game=games.QW):
         eye=float(game.eye_height),
         body=float(game.body_height),
         walk_speed=float(game.max_speed),                  # 320.0 u/s
-        sound_hear_dist=float(game.sound_hear_dist),       # 1000.0 u (ATTN_NORM)
         respawn_hear_dist=float(game.sound_hear_dist),     # 1000.0 u (KTX play_teleport ATTN_NORM)
         respawn_sound_attn='ATTN_NORM',
         respawn_sound_gate='PHS-gated',
@@ -620,7 +618,7 @@ def analyze(prepared):
     is_q2 = (game.name == 'q2') or bool(getattr(bsp, 'is_q2', False))
     dmodel = duel_model(games.Q2 if is_q2 else games.QW)
     walk_speed = dmodel['walk_speed']
-    sound_hear_dist = dmodel['respawn_hear_dist']
+    respawn_hear_dist = dmodel['respawn_hear_dist']
     sound_edge_band = dmodel['sound_edge_band']
     eye_h = dmodel['eye']
     body_h = dmodel['body']
@@ -789,7 +787,7 @@ def analyze(prepared):
                 continue
             nb = spawns_raw[b_i]['node']
             sp_ordered_pairs += 1
-            if float(np.linalg.norm(pts[na] - pts[nb])) <= sound_hear_dist:
+            if float(np.linalg.norm(pts[na] - pts[nb])) <= respawn_hear_dist:
                 sp_hear_pairs += 1
             dmap = spawn_dijk_walk[spawns_raw[a_i]['id']][0]
             if nb in dmap:
@@ -815,8 +813,8 @@ def analyze(prepared):
         d_ctrl_vals = [d for d in (d_ra, d_mh) if d is not None]
         d_ctrl = min(d_ctrl_vals) if d_ctrl_vals else None
 
-        audible_ra = (d_ra is not None and d_ra <= sound_hear_dist)
-        audible_mh = (d_mh is not None and d_mh <= sound_hear_dist)
+        audible_ra = (d_ra is not None and d_ra <= respawn_hear_dist)
+        audible_mh = (d_mh is not None and d_mh <= respawn_hear_dist)
         audible_either = (audible_ra or audible_mh)
 
         # Direct LOS from top-armor stance, top-armor dominant overlook, and MH stance
@@ -970,8 +968,8 @@ def analyze(prepared):
             dist_ra_3d=_round_opt(d_ra, 1),
             dist_mh_3d=_round_opt(d_mh, 1),
             min_ctrl_dist_3d=_round_opt(d_ctrl, 1),
-            sound_band_ra=_sound_band(d_ra, sound_hear_dist, sound_edge_band),
-            sound_band_mh=_sound_band(d_mh, sound_hear_dist, sound_edge_band),
+            sound_band_ra=_sound_band(d_ra, respawn_hear_dist, sound_edge_band),
+            sound_band_mh=_sound_band(d_mh, respawn_hear_dist, sound_edge_band),
             audible_from_ra=audible_ra,
             audible_from_mh=audible_mh,
             audible_from_either=audible_either,
@@ -1252,7 +1250,7 @@ def analyze(prepared):
         bsp_sha256=prepared['sha256'],
         rj_enabled=rj_enabled,
         walk_speed=walk_speed,
-        respawn_hear_dist=sound_hear_dist,
+        respawn_hear_dist=respawn_hear_dist,
         floor_area_k=prepared['profile']['floor_area_k'],
         travel_median=prepared['profile']['travel_median'],
         inventory_counts=itemprofile.supply(items, game=game)['counts'],
