@@ -699,6 +699,46 @@ class TestMvd2Reader(unittest.TestCase):
         self.assertEqual(windows, [(20.0, 60.0)])
         self.assertEqual(source, 'parsed match windows')
 
+        # OpenTDM timeout resume prints Fight! again after "Game resuming in ...": keep full match
+        timeout_prints = [
+            (15.0, 'Fight!\n'),
+            (400.0, 'Game resuming in 10 seconds...\n'),
+            (410.0, 'Fight!\n'),
+            (800.0, 'Game resuming in 10 seconds...\n'),
+            (810.0, 'Fight!\n'),
+            (1220.0, 'Timelimit hit. Match ended.\n'),
+        ]
+        self.assertEqual(demo_traffic.play_windows(timeout_prints, 1230.0, 'OpenTDM')[0], [(15.0, 1220.0)])
+
+        # Forfeit during resume countdown resets resuming so the next match's Fight! still counts
+        forfeit_prints = [
+            (15.0, 'Fight!\n'),
+            (400.0, 'Game resuming in 10 seconds...\n'),
+            (405.0, 'Match ended.\n'),
+            (515.0, 'Fight!\n'),
+            (1715.0, 'Timelimit hit. Match ended.\n'),
+        ]
+        self.assertEqual(
+            demo_traffic.play_windows(forfeit_prints, 1730.0, 'OpenTDM')[0],
+            [(15.0, 405.0), (515.0, 1715.0)],
+        )
+
+        # Countdown start also resets resuming, and chat "Game resuming..." is ignored
+        countdown_and_chat = [
+            (10.0, 'Game resuming in 10 seconds...\n'),
+            (12.0, 'All players ready! Starting countdown...\n'),
+            (20.0, 'Fight!\n'),
+            (25.0, 'Bob: Game resuming in 10 seconds...\n'),
+            (100.0, 'Match ended.\n'),
+            (110.0, 'Bob: Game resuming in 10 seconds...\n'),
+            (120.0, 'Fight!\n'),
+            (200.0, 'Match ended.\n'),
+        ]
+        self.assertEqual(
+            demo_traffic.play_windows(countdown_and_chat, 210.0, 'OpenTDM')[0],
+            [(20.0, 100.0), (120.0, 200.0)],
+        )
+
         # QW KTX strings do not produce Q2 windows; player chat does not trigger windows
         for bad_prints in (
             [(5.0, 'Match has begun\n'), (50.0, 'Match is over\n')],

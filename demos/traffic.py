@@ -25,6 +25,9 @@ import trafficprofile
 
 _Q2_MODES = frozenset({'OpenTDM', 'OpenFFA', 'CTF'})
 _Q2_START_RE = re.compile(r'^\s*fight!\s*$', re.IGNORECASE | re.MULTILINE)
+# OpenTDM prints Fight! again when a timeout ends (TDM_ResumeGame announces it first).
+_Q2_RESUME_RE = re.compile(r'^\s*game\s+resuming\s+in\s', re.IGNORECASE | re.MULTILINE)
+_Q2_COUNTDOWN_RE = re.compile(r'^\s*all\s+players\s+ready!\s+starting\s+countdown', re.IGNORECASE | re.MULTILINE)
 _Q2_END_RE = re.compile(
     r'^\s*(?:(?:(?:timelimit|fraglimit|capturelimit)\s+hit\.\s*)?match\s+ended\.'
     r'|match\s+completed!'
@@ -57,7 +60,17 @@ def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False)
             if upper is not None:
                 windows.append((lower, upper))
     elif mode in _Q2_MODES:
-        starts = sorted(set(time for time, message in prints if _Q2_START_RE.search(message)))
+        starts, resuming = [], False
+        for time, message in sorted(prints, key=lambda item: item[0]):
+            if _Q2_END_RE.search(message) or _Q2_COUNTDOWN_RE.search(message):
+                resuming = False
+            if _Q2_RESUME_RE.search(message):
+                resuming = True
+            elif _Q2_START_RE.search(message):
+                if not resuming:
+                    starts.append(time)
+                resuming = False
+        starts = sorted(set(starts))
         ends = sorted(set(time for time, message in prints if _Q2_END_RE.search(message)))
         windows = []
         for index, lower in enumerate(starts):
