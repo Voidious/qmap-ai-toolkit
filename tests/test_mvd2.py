@@ -1,5 +1,5 @@
 """Self-contained unit & integration tests for Q2PRO .mvd2 / .mvd2.gz demo reading."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import gzip
 import importlib.util
 import io
@@ -349,8 +349,8 @@ class TestMvd2Reader(unittest.TestCase):
                     origin_delta_z=8 * 8,
                 ),
             ])
-            + _pack_unicast_print(7, 'Zed: match has begun\n')
-            + _pack_print('Match started.\n')
+            + _pack_unicast_print(7, 'Zed: quad soon\n')
+            + _pack_print('Fight!\n')
         )
         # Frame 2 removes player 0 via 3-byte PPS_MOREBITS + PPS_REMOVE
         frame2 = bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
@@ -387,8 +387,8 @@ class TestMvd2Reader(unittest.TestCase):
             (0.3, 0, 5032.0, -5016.0, 88.0, False),
         ])
         self.assertEqual(prints, [
-            (0.1, 'Zed: match has begun\n'),
-            (0.1, 'Match started.\n'),
+            (0.1, 'Zed: quad soon\n'),
+            (0.1, 'Fight!\n'),
         ])
         self.assertIn((0.0, 0, 40, 7), stats)
         self.assertFalse(any(s[1] == 7 for s in stats))
@@ -541,27 +541,61 @@ class TestMvd2Reader(unittest.TestCase):
                             stats={mvd2.STAT_HEALTH: 100},
                         ),
                     ],
-                ) + _pack_print('Match has begun\n'),
+                ),
             ]
             for step in range(1, 12):
                 msgs.append(bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
                     _pack_player_block(0, ps_flags=ps_flags, origin_delta_xy=(24 * 8, 24 * 8)),
                 ]))
-            msgs[-1] += _pack_print('Match is over\n')
+            msgs[-1] += _pack_print('Timelimit hit.\n')
 
             demo = d / 'openffa_[q2_arena].mvd2.gz'
             demo.write_bytes(gzip.compress(_build_mvd2(msgs)))
             out_json = d / 'validation.json'
 
+            # Plain DM / OpenFFA with no start print refuses silently falling back to whole-demo
+            err_buf = io.StringIO()
+            with redirect_stderr(err_buf), self.assertRaises(SystemExit) as caught:
+                demo_traffic.main([str(bsp), str(demo), '--mode', 'OpenFFA', '--json', str(out_json)])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn('--whole-demo', err_buf.getvalue())
+
             buf = io.StringIO()
             with redirect_stdout(buf):
-                rc = demo_traffic.main([str(bsp), str(demo), '--mode', 'OpenFFA', '--json', str(out_json)])
+                rc = demo_traffic.main([
+                    str(bsp), str(demo), '--mode', 'OpenFFA', '--whole-demo', '--json', str(out_json),
+                ])
             self.assertEqual(rc, 0)
             payload = json.loads(out_json.read_text(encoding='utf-8'))
             self.assertEqual(payload['mode'], 'OpenFFA')
             self.assertEqual(payload['checked_demos'], 1)
             self.assertGreater(payload['demos'][0]['coverage']['matched_player_seconds'], 0.0)
             self.assertEqual(payload['demos'][0]['parser_unknown'], {})
+
+    @unittest.skipUnless(HAS_TRAFFIC_DEPS, 'numba and scipy required for Q2 demos/traffic.py windows')
+    def test_q2_play_windows_opentdm_markers_and_chat_rejection(self):
+        # OpenTDM Fight! / Match ended. (including Timelimit hit. Match ended.)
+        prints = [
+            (1.0, 'Alice: Fight!\n'),
+            (5.0, 'Fight!\n'),
+            (10.0, 'Bob: Match ended.\n'),
+            (20.0, 'Fight!\n'),
+            (60.0, 'Timelimit hit. Match ended.\n'),
+        ]
+        windows, source = demo_traffic.play_windows(prints, 70.0, 'OpenTDM')
+        self.assertEqual(windows, [(20.0, 60.0)])
+        self.assertEqual(source, 'parsed match windows')
+
+        # QW KTX strings do not produce Q2 windows; player chat does not trigger windows
+        for bad_prints in (
+            [(5.0, 'Match has begun\n'), (50.0, 'Match is over\n')],
+            [(5.0, 'Alice: Fight!\n'), (50.0, 'Match ended.\n')],
+            [(50.0, 'MATCH COMPLETED!\n')],
+            [(50.0, 'Fraglimit hit.\n')],
+        ):
+            with self.subTest(bad_prints=bad_prints):
+                with self.assertRaisesRegex(ValueError, 'no complete match/round windows.*--whole-demo'):
+                    demo_traffic.play_windows(bad_prints, 60.0, 'OpenTDM')
 
 
 if __name__ == '__main__':

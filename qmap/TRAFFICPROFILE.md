@@ -137,12 +137,16 @@ the comparison when `difference` is omitted, with the same compatibility checks.
 
 `demos/traffic.py` compares alive **player-seconds**, not raw update counts, with
 the prediction on the same reachable floor patches (auto-dispatching QuakeWorld
-`.mvd` to `demos/mvd.py` and Q2PRO `.mvd2` / `.mvd2.gz` to `demos/mvd2.py`). CA uses complete KTX round
-windows (countdown + 5 through round stats); other modes use match-begun/over
-prints. Aborted starts are never paired with an end after the next match restart.
-There is no silent whole-demo fallback: incomplete recordings refuse
-unless `--skip-incomplete` explicitly records/omits them. `--start` / `--end`
-select explicit seconds; `--whole-demo` opts into possible warmup contamination.
+`.mvd` to `demos/mvd.py` and Q2PRO `.mvd2` / `.mvd2.gz` to `demos/mvd2.py`). On
+QuakeWorld demos, CA uses complete KTX round windows (countdown + 5 through round
+stats) and other modes use match-begun/over prints. On Quake 2 demos, OpenTDM
+uses `Fight!` through `Match ended.` (including `Timelimit hit. Match ended.`);
+plain DM, OpenFFA, and CTF recordings without text start/end prints require
+`--start`/`--end` or `--whole-demo`. Aborted starts are never paired with an end
+after the next match restart. There is no silent whole-demo fallback: incomplete
+recordings refuse unless `--skip-incomplete` explicitly records/omits them.
+`--start` / `--end` select explicit seconds; `--whole-demo` opts into possible
+warmup contamination.
 
 Player intervals require alive endpoints and a gap at most 0.25 seconds. Player
 origins are converted to feet (-24 units) and projected to nearby supported floor

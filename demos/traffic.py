@@ -23,6 +23,16 @@ import mvd2
 import trafficprofile
 
 
+_Q2_MODES = frozenset({'OpenTDM', 'OpenFFA', 'CTF'})
+_Q2_START_RE = re.compile(r'^\s*fight!\s*$', re.IGNORECASE | re.MULTILINE)
+_Q2_END_RE = re.compile(
+    r'^\s*(?:(?:(?:timelimit|fraglimit|capturelimit)\s+hit\.\s*)?match\s+ended\.'
+    r'|match\s+completed!'
+    r'|(?:timelimit|fraglimit|capturelimit)\s+hit\.)\s*$',
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
 def parse(path):
     """Dispatch Q2PRO .mvd2/.mvd2.gz demos to demos/mvd2.py and QW .mvd to demos/mvd.py."""
     return mvd2.parse(path) if mvd2.is_mvd2(path) else mvd.parse(path)
@@ -46,6 +56,15 @@ def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False)
             upper = next((time for time in ends if lower < time <= limit), None)
             if upper is not None:
                 windows.append((lower, upper))
+    elif mode in _Q2_MODES:
+        starts = sorted(set(time for time, message in prints if _Q2_START_RE.search(message)))
+        ends = sorted(set(time for time, message in prints if _Q2_END_RE.search(message)))
+        windows = []
+        for index, lower in enumerate(starts):
+            limit = starts[index + 1] if index + 1 < len(starts) else duration
+            upper = next((time for time in ends if lower < time <= limit), None)
+            if upper is not None:
+                windows.append((lower, upper))
     else:
         starts = sorted(set(time for time, message in prints if 'match has begun' in message.lower()))
         ends = sorted(set(time for time, message in prints if 'match is over' in message.lower()))
@@ -56,6 +75,12 @@ def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False)
             if upper is not None:
                 windows.append((lower, upper))
     if not windows:
+        if mode in _Q2_MODES:
+            raise ValueError(
+                'no complete match/round windows (Q2 OpenTDM uses "Fight!" / "Match ended."; '
+                'plain DM, OpenFFA, and CTF demos without start/end prints require '
+                '--start/--end or explicitly --whole-demo)'
+            )
         raise ValueError('no complete match/round windows; specify --start/--end or explicitly --whole-demo')
     merged = []
     for lower, upper in sorted(windows):
