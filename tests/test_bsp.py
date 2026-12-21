@@ -731,7 +731,6 @@ class TestBSPReader(unittest.TestCase):
                 import vprofile
 
                 bsp29_only_loaders.extend([
-                    ('duelprofile.prepare', lambda p: duelprofile.prepare(p, rj=False)),
                     ('ctfprofile.ctf_profile', lambda p: ctfprofile.ctf_profile(str(p))),
                 ])
 
@@ -754,6 +753,7 @@ class TestBSPReader(unittest.TestCase):
                 bad_ver_loaders = [
                     ('vprofile.BSP', lambda p: vprofile.BSP(str(p))),
                     ('itemprofile.prepare', lambda p: itemprofile.prepare(p, inventory_only=True)),
+                    ('duelprofile.prepare', lambda p: duelprofile.prepare(p, rj=False)),
                     ('combatprofile.load_walkable_floor', lambda p: combatprofile.load_walkable_floor(str(p))),
                 ]
                 if HAS_SCIPY:

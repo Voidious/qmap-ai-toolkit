@@ -551,6 +551,11 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
 
         for name in ('_los_mask_from_observers', '_overlook_counts', '_observers_seeing_target'):
             self.assertEqual(_stamp_dep_keys(getattr(duelprofile, name)), ('vprofile.py',), name)
+        for name in (
+            '_q2_los_clear', '_los_mask_from_observers_q2',
+            '_overlook_counts_q2', '_observers_seeing_target_q2',
+        ):
+            self.assertEqual(_stamp_dep_keys(getattr(duelprofile, name)), ('trace.py',), name)
 
         # Imported dispatcher aliases in combatprofile/duelprofile must NOT have their
         # vprofile-owned cache stamp overwritten with vprofile.py.
