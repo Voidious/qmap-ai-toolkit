@@ -28,6 +28,13 @@ _Q2_START_RE = re.compile(r'^\s*fight!\s*$', re.IGNORECASE | re.MULTILINE)
 # OpenTDM prints Fight! again when a timeout ends (TDM_ResumeGame announces it first).
 _Q2_RESUME_RE = re.compile(r'^\s*game\s+resuming\s+in\s', re.IGNORECASE | re.MULTILINE)
 _Q2_COUNTDOWN_RE = re.compile(r'^\s*all\s+players\s+ready!\s+starting\s+countdown', re.IGNORECASE | re.MULTILINE)
+# OpenTDM vote abort prints "Match aborted." immediately before TDM_EndMatch() (which still
+# prints "Tie game, ..." or "Timelimit hit. Match ended."), and empty-server endings print
+# "Match canceled, no players remaining.".
+_Q2_ABORT_RE = re.compile(
+    r'^\s*(?:match\s+aborted\.|match\s+canceled,\s+no\s+players\s+remaining\.)\s*$',
+    re.IGNORECASE | re.MULTILINE,
+)
 _Q2_END_RE = re.compile(
     r'^\s*(?:(?:(?:timelimit|fraglimit|capturelimit)\s+hit\.\s*)?match\s+ended\.'
     r'|match\s+completed!'
@@ -61,24 +68,25 @@ def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False)
             if upper is not None:
                 windows.append((lower, upper))
     elif mode in _Q2_MODES:
-        starts, resuming = [], False
+        windows = []
+        active_start, resuming = None, False
         for time, message in sorted(prints, key=lambda item: item[0]):
-            if _Q2_END_RE.search(message) or _Q2_COUNTDOWN_RE.search(message):
-                resuming = False
+            if _Q2_ABORT_RE.search(message):
+                active_start, resuming = None, False
+                continue
+            if _Q2_END_RE.search(message):
+                if active_start is not None and active_start < time <= duration:
+                    windows.append((active_start, time))
+                active_start, resuming = None, False
+                continue
+            if _Q2_COUNTDOWN_RE.search(message):
+                active_start, resuming = None, False
             if _Q2_RESUME_RE.search(message):
                 resuming = True
             elif _Q2_START_RE.search(message):
                 if not resuming:
-                    starts.append(time)
+                    active_start = time
                 resuming = False
-        starts = sorted(set(starts))
-        ends = sorted(set(time for time, message in prints if _Q2_END_RE.search(message)))
-        windows = []
-        for index, lower in enumerate(starts):
-            limit = starts[index + 1] if index + 1 < len(starts) else duration
-            upper = next((time for time in ends if lower < time <= limit), None)
-            if upper is not None:
-                windows.append((lower, upper))
     else:
         starts = sorted(set(time for time, message in prints if 'match has begun' in message.lower()))
         ends = sorted(set(time for time, message in prints if 'match is over' in message.lower()))

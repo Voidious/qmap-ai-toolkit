@@ -582,6 +582,41 @@ class TestMvd2Reader(unittest.TestCase):
         self.assertEqual(len(metrics['z_range']), 3)
         self.assertTrue(0.0 <= metrics['airborne'] <= 1.0)
 
+    def test_vert_10hz_boundary_precision_and_win_parameter(self):
+        # Uniform 10 Hz timestamps (e.g. 0.6 + 0.3 == 0.8999999999999999) must not drop
+        # boundary samples inside [t_i - win/2, t_i + win/2].
+        t = np.round(np.arange(100) / 10.0, 3)
+        z = np.full(100, 100.0)
+        z[9] = 24.0  # t=0.9 is exactly +0.3 s from t[6]=0.6 and -0.3 s from t[12]=1.2
+        fz06 = vert.floor_z(t, z, win=0.6)
+        self.assertEqual(fz06[6], 24.0)
+        self.assertEqual(fz06[12], 24.0)
+
+        # Synthetic 10 Hz Q2 flat-floor jump chain (v0=270, g=800, T=0.675 s, 0.1 s pause):
+        # win=0.8 spans +/-0.4 s (9 samples) and suppresses 100% of flat jump apex lifts,
+        # while default win=0.6 stays backward-compatible.
+        t_chain = np.round(np.arange(120) / 10.0, 3)
+        z_chain = np.full_like(t_chain, 24.0)
+        t_jump = 2.0 * 270.0 / 800.0
+        for k in range(10):
+            t0 = 1.02 + k * (t_jump + 0.1)
+            mask = (t_chain >= t0) & (t_chain < t0 + t_jump)
+            tau = t_chain[mask] - t0
+            z_chain[mask] = 24.0 + 270.0 * tau - 0.5 * 800.0 * tau * tau
+        arr = np.column_stack([
+            t_chain,
+            np.zeros_like(t_chain),
+            400.0 * t_chain,
+            np.zeros_like(t_chain),
+            z_chain,
+            np.zeros_like(t_chain),
+        ])
+        m06 = vert.movement_height({0: arr})
+        m08 = vert.movement_height({0: arr}, win=0.8)
+        self.assertEqual(m08['floor_change_per_1000'], 0)
+        self.assertGreater(m06['floor_change_per_1000'], 0)
+        self.assertGreater(m08['airborne'], 0.4)
+
     def test_error_handling_rejects_corrupt_headers_and_flags(self):
         with tempfile.TemporaryDirectory() as td:
             bad_magic = Path(td) / 'bad.mvd2'
@@ -762,6 +797,106 @@ class TestMvd2Reader(unittest.TestCase):
             with self.subTest(bad_prints=bad_prints):
                 with self.assertRaisesRegex(ValueError, 'no complete match/round windows.*--whole-demo'):
                     demo_traffic.play_windows(bad_prints, 60.0, 'OpenTDM')
+
+        # OpenTDM vote abort prints "Match aborted." immediately before TDM_EndMatch()
+        # (same timestamp); aborted matches must be excluded while later completed matches pass.
+        abort_prints = [
+            (10.0, 'Fight!\n'),
+            (45.0, 'Match aborted.\n'),
+            (45.0, 'Tie game, 0 to 0.\n'),
+            (80.0, 'Fight!\n'),
+            (95.0, 'Alice: Match aborted.\n'),  # player chat must not abort match
+            (180.0, 'Scores are tied 2 - 2, adding 2 minutes overtime.\n'),
+            (300.0, 'Scores are tied 2 - 2, entering Sudden Death!\n'),
+            (312.0, 'Timelimit hit. Match ended.\n'),
+        ]
+        self.assertEqual(
+            demo_traffic.play_windows(abort_prints, 320.0, 'OpenTDM')[0],
+            [(80.0, 312.0)],
+        )
+
+        # Standalone aborted match refuses as incomplete
+        with self.assertRaisesRegex(ValueError, 'no complete match/round windows'):
+            demo_traffic.play_windows(
+                [(10.0, 'Fight!\n'), (25.0, 'Match aborted.\n'), (25.0, 'Timelimit hit. Match ended.\n')],
+                30.0,
+                'OpenTDM',
+            )
+
+        # Empty-server cancel during timeout resume clears resuming so next Fight! counts
+        cancel_prints = [
+            (10.0, 'Fight!\n'),
+            (40.0, 'Game resuming in 10 seconds. Match time remaining: 9:30\n'),
+            (45.0, 'Match canceled, no players remaining.\n'),
+            (90.0, 'Fight!\n'),
+            (190.0, 'Timelimit hit. Match ended.\n'),
+        ]
+        self.assertEqual(
+            demo_traffic.play_windows(cancel_prints, 200.0, 'OpenTDM')[0],
+            [(90.0, 190.0)],
+        )
+
+    @unittest.skipUnless(HAS_TRAFFIC_DEPS, 'numba and scipy required for Q2 OpenTDM timeout freeze test')
+    def test_opentdm_timeout_pm_freeze_excluded_from_occupancy(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            brushes = _room_shell(0, 0, 0, 512, 512, 256)
+            ents = [
+                {'classname': 'worldspawn', 'message': 'q2_timeout'},
+                {'classname': 'info_player_start', 'origin': '64 64 24', 'angle': '0'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 448 24', 'angle': '0'},
+                {'classname': 'weapon_rocketlauncher', 'origin': '128 128 16'},
+                {'classname': 'weapon_railgun', 'origin': '384 128 16'},
+            ]
+            bsp = _write_q2_bsp(d, 'q2_timeout.bsp', brushes, ents)
+            csr = mvd2.CS_REMAP_OLD
+            cs = {
+                csr.maxclients: '4',
+                csr.models + 1: 'maps/q2_timeout.bsp',
+                csr.playerskins + 0: 'Alice\\male/grunt',
+            }
+            # Frames 0..3: PM_NORMAL (t=0.0..0.3), frames 4..7: PM_FREEZE timeout (t=0.4..0.7),
+            # frames 8..10: PM_NORMAL after resume Fight! (t=0.8..1.0)
+            msgs = [
+                _pack_serverdata(
+                    version=2010,
+                    configstrings=cs,
+                    baseline_players=[
+                        _pack_player_block(
+                            0, pm_type=mvd2.PM_NORMAL,
+                            origin_xy=(128 * 8, 128 * 8), origin_z=24 * 8,
+                            stats={mvd2.STAT_HEALTH: 100},
+                        ),
+                    ],
+                ) + _pack_print('Fight!\n'),
+            ]
+            for step in range(1, 11):
+                pm = mvd2.PM_FREEZE if 4 <= step <= 7 else mvd2.PM_NORMAL
+                frame = bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
+                    _pack_player_block(
+                        0, pm_type=pm,
+                        origin_xy=((128 + step * 8) * 8, 128 * 8), origin_z=24 * 8,
+                    ),
+                ])
+                if step == 4:
+                    frame += _pack_print('Alice called a time out. Match will resume automatically in 0:30.\n')
+                elif step == 6:
+                    frame += _pack_print('Game resuming in 10 seconds. Match time remaining: 0:08\n')
+                elif step == 8:
+                    frame += _pack_print('Fight!\n')
+                elif step == 10:
+                    frame += _pack_print('Timelimit hit. Match ended.\n')
+                msgs.append(frame)
+
+            demo = d / 'timeout_freeze.mvd2'
+            demo.write_bytes(_build_mvd2(msgs))
+            report = trafficprofile.traffic_profile(bsp, mode='OpenTDM')
+            res = demo_traffic.validate(report, [demo])
+            rec = res['demos'][0]
+            self.assertEqual(rec['windows'], [(0.0, 1.0)])
+            # Only intervals (0.0..0.3) = 0.3s and (0.8..1.0) = 0.2s have both endpoints PM_NORMAL
+            self.assertAlmostEqual(rec['coverage']['eligible_player_seconds'], 0.5, places=3)
+            self.assertEqual(rec['coverage']['matched_fraction'], 1.0)
 
     @unittest.skipUnless(HAS_TRAFFIC_DEPS, 'numba and scipy required for Q2 OpenTDM occupancy integration')
     def test_opentdm_skin_teams_default_and_explicit_filter(self):
