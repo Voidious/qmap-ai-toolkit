@@ -54,20 +54,20 @@ All metrics are computed on every reachable 16-unit player-hull floor node (`eye
 Match `--ref` to your map's floor area and target player count:
 
 - **`--ref duel`** (`1,083k–1,600k` sq u): 5 compact 1v1 / small FFA classics (`aerowalk`, `dapak12`, `naked3`, `naked4`, `ztndm3`).
-- **`--ref large`** (`1,400k–4,710k` sq u): 10 larger multi-player and 4v4 TDM classics (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`, `dm3`, `e2m2tdm`, `cmt3`, `e1m2`). Use `--ref large` for **Clan Arena 6–12** (`~3,000k–4,200k` sq u), 4v4 TDM, and larger arenas — comparing them to `--ref duel` flags sightline and overlooked-by bands from map scale alone.
+- **`--ref large`** (`1,400k–4,713k` sq u): 10 larger multi-player and 4v4 TDM classics (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`, `dm3`, `e2m2tdm`, `cmt3`, `e1m2`). Use `--ref large` for **Clan Arena 6–12** (`~3,000k–4,200k` sq u), 4v4 TDM, and larger arenas — comparing them to `--ref duel` flags sightline and overlooked-by bands from map scale alone.
 - **`--ref all`**: full 15-classic envelope.
 
 Measured across all 15 classic QuakeWorld reference maps in `gallery/profiles/combat_refs.json` (spatial kill-box and oppressive-perch warnings are also calibrated above each pool's classic ceilings so healthy classics emit zero false warnings):
 
 | Metric | Duel Healthy (`n=5`) | Duel Extreme | Large Healthy (`n=10`) | Large Extreme |
 | --- | --- | --- | --- | --- |
-| `sightline_3d_p90` (u) | `936..1236` | `> 1550` | `979..1312` | `> 1700` |
+| `sightline_3d_p90` (u) | `936..1236` | `> 1550` | `979..1310` | `> 1700` |
 | `sightline_3d_max` (u) | `1176..1585` | `> 2000` | `1298..1888` | `> 2400` |
 | `exposure_p90` (share) | `0.246..0.322` | `> 0.420` | `0.095..0.302` | `> 0.400` |
-| `overlooked_by_area_k_p90` (k sq u) | `89.3..177.5` | `> 240.0` | `65.0..187.6` | `> 250.0` |
-| `overlook_net_p05` (kill-box tail) | `-0.129..-0.072` | `< -0.180` | `-0.103..-0.022` | `< -0.160` |
-| `overlook_net_p95` (perch tail) | `0.099..0.134` | `> 0.200` | `0.027..0.147` | `> 0.220` |
-| `killbox_share` (share) | `0.061..0.211` | `> 0.300` | `0.026..0.281` | `> 0.380` |
+| `overlooked_by_area_k_p90` (k sq u) | `89.3..177.5` | `> 240.0` | `65.0..194.1` | `> 250.0` |
+| `overlook_net_p05` (kill-box tail) | `-0.129..-0.072` | `< -0.180` | `-0.105..-0.022` | `< -0.160` |
+| `overlook_net_p95` (perch tail) | `0.099..0.134` | `> 0.200` | `0.027..0.148` | `> 0.220` |
+| `killbox_share` (share) | `0.061..0.211` | `> 0.300` | `0.026..0.295` | `> 0.380` |
 | `perch_share` (share) | `0.040..0.074` | `> 0.140` | `0.014..0.098` | `> 0.160` |
 | `disengage_p50_s` (s) | `0.37..0.50` | `> 0.70` | `0.38..0.47` | `> 0.68` |
 | `disengage_p90_s` (s) | `0.89..1.25` | `> 1.70` | `0.91..1.35` | `> 1.95` |

@@ -406,11 +406,12 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = pathlib.Path(tmp) / 'counterability.bsp'
             # Platform A (west, x=0..160, y=0..384, z=128): walk+rj (stairs at south y=0..64)
-            # Platform B (east, x=480..640, y=256..448, z=128): RJ-only perch (no stairs, holds RA1)
+            # Platform B (southeast, x=480..640, y=0..192, z=128): RJ-only perch (no stairs,
+            # outside horizontal drop-off reach from Platform C at y=384..512, holds RA1)
             # Platform C (north-center, x=240..400, y=384..512, z=384): uncounterable (>240u even from Platform A)
             boxes = [
                 (0.0, 0.0, 0.0, 160.0, 384.0, 128.0),
-                (480.0, 256.0, 0.0, 640.0, 448.0, 128.0),
+                (480.0, 0.0, 0.0, 640.0, 192.0, 128.0),
                 (240.0, 384.0, 0.0, 400.0, 512.0, 384.0),
             ]
             # Stairs up to Platform A at south end y=0..64, climbing from x=384 -> x=160
@@ -426,7 +427,7 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
                 items=[
                     ('weapon_rocketlauncher', 320, 224, 8),
                     ('weapon_lightning', 80, 320, 136),
-                    ('item_armorInv', 560, 352, 136),   # RA1 on RJ-only perch
+                    ('item_armorInv', 560, 96, 136),    # RA1 on RJ-only perch
                     ('item_armor2', 320, 128, 8),       # YA1 on lower floor
                 ],
             )
