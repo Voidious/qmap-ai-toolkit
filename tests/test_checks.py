@@ -769,6 +769,12 @@ class TestVprofilePassageWidth(unittest.TestCase):
         )
         self.assertNotIn('planned for 5.0.0', buf_q2_auto.getvalue())
 
+        # Every Q2 reference map should land in the Q2_SIZE_BANDS label that names it
+        # (regression: q2duel8 at 1451u previously overflowed the 1450u band into q2dm1's band).
+        for name, row in q2_by_map.items():
+            line = vprofile.size_line(row)
+            self.assertIn(name, line, f'{name} (travel_median={row["travel_median"]}) mislabeled: {line}')
+
         with self.assertRaises(ValueError):
             vprofile.targets(sample, ref='unknown')
 

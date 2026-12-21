@@ -13019,7 +13019,7 @@ SIZE_BANDS = [   # (travel median up to, label)
 Q2_SIZE_BANDS = [   # (travel median up to, label)
     (950,  'compact Q2 duel / small FFA 2-4 (like q2duel3, koldduel1, q2duel5, q2duel1, q2duel7)'),
     (1160, 'medium Q2 duel / FFA 2-6 (like q2duel2)'),
-    (1450, 'large Q2 duel / FFA 4-8 / 2v2-4v4 TDM (like q2rdm2, q2duel4, q2dm3, q2duel6, q2duel8)'),
+    (1500, 'large Q2 duel / FFA 4-8 / 2v2-4v4 TDM (like q2rdm2, q2duel4, q2dm3, q2duel6, q2duel8)'),
     (10 ** 9, 'large Q2 FFA / 4v4 TDM (like q2dm1)'),
 ]
 
