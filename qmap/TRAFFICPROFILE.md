@@ -156,12 +156,9 @@ warmup contamination.
 Player intervals require alive endpoints and a gap at most 0.25 seconds (matching
 both QuakeWorld and Quake 2's fixed 10 Hz / 0.1 s MVD2 frame cadence). Player
 origins are converted to feet (-24 units) and projected to nearby supported floor
-(within 32 XY, floor at most 8 above / 96 below the feet). Rejected time and
-matched fractions are reported; on multi-minute human Q2PRO recordings (`q2dm1`
-OpenFFA/OpenTDM, `q2ctf1` CTF), dry-floor human `matched_fraction` is ~97–98%
-(consistent with the QuakeWorld reference range), with the ~2–3% unmatched time
-coming from high-airborne drops/grapple arcs (`dz > 96u`), mid-shaft `func_plat`
-lift travel, and water/slime swimming. Duplicate demo bytes are refused; filename map
+(within 32 XY, floor at most 8 above / 96 below the feet). Rejected time and matched fractions are reported; on Quake 2 demos, unmatched
+time typically comes from high-airborne drops or grapple arcs (`dz > 96u`),
+mid-shaft `func_plat` lift travel, and water/slime swimming. Duplicate demo bytes are refused; filename map
 tags, when present, must match the BSP stem, and `.mvd2` demos additionally check
 embedded `mvd_serverdata` map names against the BSP stem (refusing wrong-map
 demos and restricting multi-map recordings to segments matching the BSP). This
@@ -177,7 +174,7 @@ counts and excluded team names, with CLI warnings for exclusions or empty runs.
 For movement verticality (`demos/vert.py`) on 10 Hz Q2 `.mvd2` tracks, a standard
 Q2 jump (`2 * 270 / 800 = 0.675 s`) spans 7–8 airborne samples, so `floor_z(..., win=0.6)`
 (±0.3 s / 7 samples) can leak small apex floor lifts on flat-floor jumps while keeping
-cross-game parity with QuakeWorld (`floor_change_per_1000` ~84–130 on stock `q2dm1`/`q2ctf1`).
+cross-game parity with QuakeWorld.
 Callers auditing flat strafe-jump chains can pass `movement_height(per, win=0.8)` (±0.4 s /
 9 samples) to suppress flat-jump apex lift completely, noting that wider rolling-minimum
 windows increase stair/ramp/ledge-approach lookahead in `airborne`.
