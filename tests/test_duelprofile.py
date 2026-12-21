@@ -28,9 +28,46 @@ HAS_MATPLOTLIB = importlib.util.find_spec('matplotlib') is not None
 if HAS_NUMBA:
     import bsp  # noqa: E402
     import duelprofile  # noqa: E402
+    import games  # noqa: E402
+    import trace  # noqa: E402
     import vprofile  # noqa: E402
-    from test_bsp import build_synthetic_ibsp38  # noqa: E402
     from test_rj_plat import _write_synthetic_bsp  # noqa: E402
+    from test_trace import build_synthetic_q2_world  # noqa: E402
+
+
+def _write_synthetic_q2_duel_bsp(path, *, room, world_boxes=(), spawns=(), items=(), extra_ents=(), qbism=False):
+    """Write a self-contained synthetic Q2 IBSP:38 or QBSP:38 room for duelprofile tests."""
+    x0, y0, z0, x1, y1, z1 = [float(v) for v in room]
+    wall = 16.0
+
+    def _solid(ax, ay, az, bx, by, bz):
+        return {'mins': (float(ax), float(ay), float(az)),
+                'maxs': (float(bx), float(by), float(bz)),
+                'contents': trace.CONTENTS_SOLID}
+
+    brushes = [
+        _solid(x0 - wall, y0 - wall, z0 - wall, x1 + wall, y1 + wall, z0),
+        _solid(x0 - wall, y0 - wall, z1, x1 + wall, y1 + wall, z1 + wall),
+        _solid(x0 - wall, y0 - wall, z0, x0, y1 + wall, z1),
+        _solid(x1, y0 - wall, z0, x1 + wall, y1 + wall, z1),
+        _solid(x0, y0 - wall, z0, x1, y0, z1),
+        _solid(x0, y1, z0, x1, y1 + wall, z1),
+    ]
+    for box in world_boxes:
+        brushes.append(_solid(*box))
+
+    ent_blocks = ['{\n"classname" "worldspawn"\n"message" "Synthetic Q2 Duel"\n}']
+    for sx, sy, sz in spawns:
+        ent_blocks.append(f'{{\n"classname" "info_player_deathmatch"\n"origin" "{sx:g} {sy:g} {sz:g}"\n"angle" "0"\n}}')
+    for ent_str in extra_ents:
+        ent_blocks.append(ent_str.strip())
+    for cls, ix, iy, floor_z in items:
+        oz = float(floor_z) + 16.0
+        ent_blocks.append(f'{{\n"classname" "{cls}"\n"origin" "{ix:g} {iy:g} {oz:g}"\n}}')
+    ents_text = '\n'.join(ent_blocks) + '\n\x00'
+    bf = build_synthetic_q2_world(brushes, entities_text=ents_text, qbism=qbism)
+    pathlib.Path(path).write_bytes(bytes(bf._data))
+    return pathlib.Path(path)
 
 
 class TestDuelRefsSchema(unittest.TestCase):
@@ -95,6 +132,79 @@ class TestDuelRefsSchema(unittest.TestCase):
                 for name, rec in classics.items():
                     grade = duelprofile._grade(rec['metrics'][key], lo, hi, direction)
                     self.assertEqual(grade, 'ok', f'Classic {name} failed {key}: {grade}')
+
+    def test_q2_duel_refs_schema_and_bands(self):
+        refs_path = REPO_ROOT / 'gallery' / 'profiles' / 'q2_duel_refs.json'
+        self.assertTrue(refs_path.is_file(), f'Missing {refs_path}')
+        payload = json.loads(refs_path.read_text(encoding='utf-8'))
+        self.assertEqual(payload.get('schema_version'), 1)
+        self.assertEqual(payload.get('game'), 'q2')
+        self.assertTrue(payload.get('measured_date'))
+        self.assertTrue(payload.get('reference_label'))
+        self.assertTrue(payload.get('notes'))
+
+        tool_hashes = payload.get('tool_sha256')
+        self.assertIsInstance(tool_hashes, dict)
+        for tool_name in ('bsp.py', 'games.py', 'trace.py', 'vprofile.py', 'combatprofile.py', 'itemprofile.py', 'duelprofile.py'):
+            h = tool_hashes.get(tool_name, '')
+            self.assertEqual(len(h), 64, f'Invalid tool_sha256 for {tool_name}')
+            int(h, 16)
+
+        expected_maps = {
+            'q2duel1', 'q2duel2', 'q2duel3', 'q2duel4', 'q2duel5',
+            'q2duel6', 'q2duel7', 'q2duel8', 'koldduel1', 'q2dm1', 'q2rdm2',
+        }
+        refs = payload.get('maps')
+        self.assertIsInstance(refs, list)
+        self.assertEqual({r['map'] for r in refs}, expected_maps)
+
+        for rec in refs:
+            name = rec['map']
+            self.assertEqual(rec.get('game'), 'q2', name)
+            self.assertEqual(rec.get('role'), 'q2duel', name)
+            self.assertEqual(rec.get('walk_speed'), 300.0, name)
+            self.assertEqual(rec.get('respawn_hear_dist'), 1080.0, name)
+            self.assertGreater(rec.get('bsp_bytes', 0), 0, name)
+            bh = rec.get('bsp_sha256', '')
+            self.assertEqual(len(bh), 64, f'Invalid bsp_sha256 for {name}')
+            int(bh, 16)
+            self.assertTrue(rec.get('source'), f'Missing source for {name}')
+            self.assertIn('quakehub', rec, name)
+            self.assertEqual(rec['metrics']['dm_spawns'], rec['metrics']['resolved_dm_spawns'], name)
+
+        ref_bands = payload.get('reference_bands')
+        self.assertIsInstance(ref_bands, dict)
+        for metric, spec in ref_bands.items():
+            vals = [r['metrics'][metric] for r in refs if r['metrics'].get(metric) is not None]
+            self.assertEqual(spec['n_maps'], len(vals), metric)
+            self.assertEqual(spec['min'], min(vals), metric)
+            self.assertEqual(spec['max'], max(vals), metric)
+            self.assertIsInstance(spec.get('graded'), bool, metric)
+
+        if HAS_NUMBA:
+            loaded_table, loaded_label = duelprofile.load_q2_reference(refs_path)
+            self.assertEqual(loaded_label, payload['reference_label'])
+            for metric, spec in ref_bands.items():
+                self.assertEqual(
+                    spec['graded'],
+                    spec['n_maps'] >= duelprofile.Q2_MIN_REF_MAPS,
+                    metric,
+                )
+            expected_graded = {
+                m for m, spec in ref_bands.items() if spec['n_maps'] >= duelprofile.Q2_MIN_REF_MAPS
+            }
+            self.assertEqual(set(loaded_table.keys()), expected_graded)
+            self.assertNotIn('ya_mh_to_ra_ya_ratio', loaded_table)
+            for key, (lo, hi, direction, _desc) in loaded_table.items():
+                self.assertEqual(lo, ref_bands[key]['min'], key)
+                self.assertEqual(hi, ref_bands[key]['max'], key)
+                for rec in refs:
+                    val = rec['metrics'].get(key)
+                    grade = duelprofile._grade(val, lo, hi, direction)
+                    if val is None:
+                        self.assertEqual(grade, 'n/a', f'{rec["map"]} {key}')
+                    else:
+                        self.assertEqual(grade, 'ok', f'{rec["map"]} failed {key}={val}: {grade}')
 
 
 class TestPickSpawnsDuelMode(unittest.TestCase):
@@ -662,10 +772,13 @@ class TestDuelProfile(unittest.TestCase):
             self.assertEqual(payload['schema_version'], 1)
             self.assertEqual(len(payload['maps']), 1)
             m = payload['maps'][0]['metrics']
+            g = payload['maps'][0]['grades']
             self.assertEqual(m['dm_spawns'], 2)
             self.assertEqual(m['trapped_recovery_count'], 0)
             self.assertIsNone(m['ya_mh_best_cycle_s'])
             self.assertIsNone(m['intercept_min_median_s'])
+            self.assertIsNone(m['safe_weapon_race_share'])
+            self.assertEqual(g['safe_weapon_race_share'], 'n/a')
             if HAS_MATPLOTLIB:
                 self.assertTrue(out_png.is_file() and out_png.stat().st_size > 1000)
 
@@ -701,43 +814,186 @@ class TestDuelProfile(unittest.TestCase):
         self.assertTrue(by_id['S1']['trapped_recovery'])
         self.assertEqual(rep['metrics']['trapped_recovery_count'], 1)
 
-    def test_duelprofile_rejects_q2_bsp38_with_unsupported_version_error(self):
+    def test_q2_bsp38_ibsp_and_qbsp_duel_profile_sound_los_and_items(self):
+        # Long Q2 room x in [0, 1792], y in [0, 512], z in [0, 256]
+        # Divider wall at x in [512, 576], y in [0, 384] leaving a doorway at y in [384, 512].
+        # BA at (128, 128, 0):
+        #   - S0 at (320, 128, 24): direct LOS from BA, within 1080u (d=192u), hot spawn
+        #   - S1 at (1168, 128, 24): behind divider wall -> NO direct LOS, >1000u QW radius
+        #     but <=1080u Q2 ATTN_IDLE respawn radius (d=1040u) -> MUST be audible in Q2!
+        #   - S2 at (1600, 128, 24): far east -> beyond 1080u ATTN_IDLE from BA (d=1472u,
+        #     even though <=2080u ATTN_NORM) -> NOT audible!
+        # Includes Q2 items: BA, CA, JA, MH, RL, RG, CG, H10, H25, plus info_player_start.
         with tempfile.TemporaryDirectory() as td:
-            ibsp_path = pathlib.Path(td) / 'duel_q2.bsp'
-            ibsp_path.write_bytes(build_synthetic_ibsp38())
-            qbsp_path = pathlib.Path(td) / 'duel_qbsp.bsp'
-            qbsp_path.write_bytes(build_synthetic_ibsp38(qbism=True))
+            for qbism, fname in ((False, 'q2_duel_ibsp.bsp'), (True, 'q2_duel_qbsp.bsp')):
+                with self.subTest(qbism=qbism):
+                    bsp_path = _write_synthetic_q2_duel_bsp(
+                        pathlib.Path(td) / fname,
+                        room=(0.0, 0.0, 0.0, 1792.0, 512.0, 256.0),
+                        world_boxes=[(512.0, 0.0, 0.0, 576.0, 384.0, 256.0)],
+                        spawns=[
+                            (320.0, 128.0, 24.0),
+                            (1168.0, 128.0, 24.0),
+                            (1600.0, 128.0, 24.0),
+                        ],
+                        extra_ents=[
+                            '{\n"classname" "info_player_start"\n"origin" "128 384 24"\n}',
+                        ],
+                        items=[
+                            ('item_armor_body', 128.0, 128.0, 0.0),
+                            ('item_armor_combat', 1536.0, 256.0, 0.0),
+                            ('item_armor_jacket', 1168.0, 384.0, 0.0),
+                            ('item_health_mega', 128.0, 256.0, 0.0),
+                            ('weapon_rocketlauncher', 1600.0, 384.0, 0.0),
+                            ('weapon_railgun', 1168.0, 256.0, 0.0),
+                            ('weapon_chaingun', 832.0, 256.0, 0.0),
+                            ('item_health', 960.0, 128.0, 0.0),
+                            ('item_health_large', 1344.0, 256.0, 0.0),
+                        ],
+                        qbism=qbism,
+                    )
+                    rep, _prep = duelprofile.duel_profile(bsp_path, rj=False)
 
-            for target_path, expected_label in ((ibsp_path, 'IBSP:38'), (qbsp_path, 'QBSP:38')):
-                with self.subTest(target=expected_label):
-                    with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx_prep:
-                        duelprofile.prepare(target_path, rj=False)
-                    self.assertIn(target_path.name, str(ctx_prep.exception))
-                    self.assertIn(expected_label, str(ctx_prep.exception))
+                    self.assertEqual(rep['game'], 'q2')
+                    self.assertEqual(rep['walk_speed'], 300.0)
+                    self.assertEqual(rep['respawn_hear_dist'], 1080.0)
 
-                    with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx_prof:
-                        duelprofile.duel_profile(target_path, rj=False)
-                    self.assertIn(target_path.name, str(ctx_prof.exception))
-                    self.assertIn(expected_label, str(ctx_prof.exception))
+                    inv = rep['inventory_counts']
+                    for k in ('BA', 'CA', 'JA', 'MH', 'RL', 'RG', 'CG', 'H10', 'H25'):
+                        self.assertEqual(inv.get(k), 1, f'Expected 1 {k} in Q2 inventory: {inv}')
 
-            # Defense in depth: analyze() also refuses a pre-loaded Q2 vprofile.BSP
-            q2_bsp = vprofile.BSP(str(ibsp_path))
-            with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx_an:
-                duelprofile.analyze({'bsp': q2_bsp})
-            self.assertIn(ibsp_path.name, str(ctx_an.exception))
-            self.assertIn('IBSP:38', str(ctx_an.exception))
+                    m = rep['metrics']
+                    self.assertEqual(m['dm_spawns'], 3)
+                    self.assertEqual(m['resolved_dm_spawns'], 3)
+                    self.assertEqual(m['info_player_start_count'], 1)
+                    # S0 (192u) and S1 (1040u) are <= 1080u from BA; S2 (1472u) is beyond 1080u
+                    self.assertEqual(m['audible_from_ra_count'], 2)
+                    self.assertEqual(m['direct_los_from_ctrl_count'], 1)
 
-            # CLI exits 2 with clear file + version message on stderr
-            proc = subprocess.run(
-                [sys.executable, str(QMAP_DIR / 'duelprofile.py'), str(ibsp_path), '--no-rj'],
-                capture_output=True,
-                text=True,
-                timeout=60,
+                    by_id = {s['id']: s for s in rep['spawns']}
+                    self.assertTrue(by_id['S0']['direct_los_from_ra'])
+                    self.assertTrue(by_id['S0']['audible_from_ra'])
+                    self.assertEqual(by_id['S0']['sound_band_ra'], 'within 1080u')
+                    self.assertTrue(by_id['S0']['hot_spawn'])
+
+                    # S1 is 1040u from BA (> 1000u QW, <= 1080u Q2 ATTN_IDLE) and behind wall
+                    self.assertFalse(by_id['S1']['direct_los_from_ra'])
+                    self.assertTrue(by_id['S1']['audible_from_ra'])
+                    self.assertEqual(by_id['S1']['sound_band_ra'], 'near 1080u clip')
+                    self.assertEqual(by_id['S1']['recovery_viable_weapon']['id'], 'RG1')
+                    self.assertEqual(by_id['S1']['recovery_strong_weapon']['id'], 'RG1')
+                    self.assertEqual(by_id['S1']['recovery_armor']['id'], 'JA1')
+
+                    # S2 is 1472u from BA (beyond 1080u ATTN_IDLE, even though <= 2080u ATTN_NORM)
+                    self.assertFalse(by_id['S2']['audible_from_ra'])
+                    self.assertEqual(by_id['S2']['sound_band_ra'], 'beyond 1080u')
+                    self.assertEqual(by_id['S2']['recovery_viable_weapon']['id'], 'RL1')
+                    self.assertEqual(by_id['S2']['recovery_armor']['id'], 'CA1')
+                    # S2 (1600,128) -> RL1 (1600,384) = 256u at Q2 300 u/s (~0.85s, vs 0.80s at QW 320 u/s)
+                    self.assertGreater(by_id['S2']['recovery_viable_weapon']['walk_s'], 0.82)
+
+                    # CA1 <-> MH1 comeback loop resolves and computes ratio vs BA1 <-> CA1;
+                    # sparse Q2 ratio (<5 ref maps) stays ungraded ('n/a') even when > 0.71
+                    self.assertEqual(len(rep['ya_mh_loops']), 1)
+                    lp = rep['ya_mh_loops'][0]
+                    self.assertEqual(lp['ya_id'], 'CA1')
+                    self.assertEqual(lp['mh_id'], 'MH1')
+                    self.assertIsNotNone(lp['shortest_cycle_s'])
+                    self.assertIsNotNone(lp['ra_ya_cycle_s'])
+                    self.assertIsNotNone(lp['ya_mh_to_ra_ya_ratio'])
+                    self.assertGreater(lp['ya_mh_to_ra_ya_ratio'], 0.71)
+                    self.assertEqual(rep['grades']['ya_mh_to_ra_ya_ratio'], 'n/a')
+
+    def test_q2_rj_cli_header_json_png_missing_refs_and_bad_version(self):
+        # Room split by a 160u wall-ledge: BA on west floor (z=0) cannot walk up to the
+        # z=160 overlook deck, so gaining LOS onto east spawn S0 requires a Q2 RJ hop.
+        with tempfile.TemporaryDirectory() as td:
+            bsp_path = _write_synthetic_q2_duel_bsp(
+                pathlib.Path(td) / 'q2_rj_tlos.bsp',
+                room=(0.0, 0.0, 0.0, 896.0, 384.0, 384.0),
+                world_boxes=[(288.0, 0.0, 0.0, 448.0, 384.0, 160.0)],
+                spawns=[
+                    (704.0, 192.0, 24.0),   # S0: east floor, hidden from BA
+                    (368.0, 192.0, 184.0),  # S1: z=160 overlook deck
+                    (128.0, 192.0, 24.0),   # S2: west floor
+                ],
+                extra_ents=[
+                    '{\n"classname" "info_player_start"\n"origin" "128 96 24"\n}',
+                ],
+                items=[
+                    ('item_armor_body', 192.0, 192.0, 0.0),
+                    ('item_armor_combat', 704.0, 96.0, 0.0),
+                    ('item_health_mega', 128.0, 288.0, 0.0),
+                    ('weapon_railgun', 640.0, 192.0, 0.0),
+                ],
             )
-            self.assertEqual(proc.returncode, 2, msg=f'stdout={proc.stdout!r}\nstderr={proc.stderr!r}')
-            self.assertIn(ibsp_path.name, proc.stderr)
-            self.assertIn('IBSP:38', proc.stderr)
-            self.assertNotIn('Traceback', proc.stderr)
+            rep_rj, prep_rj = duelprofile.duel_profile(bsp_path, rj=True)
+            rep_no_rj, _ = duelprofile.duel_profile(bsp_path, rj=False)
+
+            self.assertTrue(rep_rj['rj_enabled'])
+            self.assertFalse(rep_no_rj['rj_enabled'])
+            # Q2-calibrated RJ defaults come from games.Q2.rj_defaults() (48.7 HP, 244.5u max_z)
+            q2_rj_def = games.Q2.rj_defaults()
+            self.assertAlmostEqual(prep_rj['navigation']['rj_config']['max_z'], q2_rj_def['max_z'], places=1)
+            self.assertAlmostEqual(prep_rj['navigation']['rj_config']['health_cost'], q2_rj_def['health_cost'], places=1)
+            # With Q2 RJ enabled, BA reaches the z=160 ledge to gain LOS on S0; without RJ it cannot
+            t_rj = {s['id']: s['time_to_los_s'] for s in rep_rj['spawns']}['S0']
+            t_no = {s['id']: s['time_to_los_s'] for s in rep_no_rj['spawns']}['S0']
+            self.assertIsNotNone(t_rj)
+            self.assertGreater(t_rj, 0.0)
+            self.assertIsNone(t_no)
+
+            # CLI prints one-line `game: q2` header, Q2 labels, and writes JSON + PNG cleanly
+            out_json = pathlib.Path(td) / 'q2_rj.duel.json'
+            out_png = pathlib.Path(td) / 'q2_rj.duel.png'
+            cmd = [
+                sys.executable, str(QMAP_DIR / 'duelprofile.py'), str(bsp_path),
+                '--json', str(out_json),
+            ]
+            if HAS_MATPLOTLIB:
+                cmd += ['--png', str(out_png)]
+            proc = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=120)
+            self.assertTrue(proc.stdout.startswith('game: q2\n'), msg=proc.stdout[:200])
+            self.assertIn('<=1080u', proc.stdout)
+            self.assertIn('BA/MH (1080u ATTN_IDLE proxy, PVS-gated)', proc.stdout)
+            self.assertIn('CA/JA med/max', proc.stdout)
+            self.assertIn('11 Q2 duel reference maps', proc.stdout)
+            self.assertIn('ref sparse    n/a', proc.stdout)
+            payload = json.loads(out_json.read_text(encoding='utf-8'))
+            self.assertEqual(payload['maps'][0]['game'], 'q2')
+            self.assertEqual(payload['maps'][0]['grades']['ya_mh_to_ra_ya_ratio'], 'n/a')
+            if HAS_MATPLOTLIB:
+                self.assertTrue(out_png.is_file() and out_png.stat().st_size > 1000)
+
+            # Standalone qmap/ copy without gallery/profiles/q2_duel_refs.json degrades cleanly
+            import contextlib
+            import io
+            orig_path = duelprofile.Q2_DUEL_REFS_PATH
+            try:
+                duelprofile.Q2_DUEL_REFS_PATH = str(pathlib.Path(td) / '__missing_q2_duel_refs__.json')
+                rep_missing = duelprofile.analyze(prep_rj)
+                self.assertTrue(all(v == 'n/a' for v in rep_missing['grades'].values()))
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    duelprofile.print_report(rep_missing)
+                out_missing = buf.getvalue()
+                self.assertIn('game: q2\n', out_missing)
+                self.assertIn('Q2 reference bands unavailable', out_missing)
+            finally:
+                duelprofile.Q2_DUEL_REFS_PATH = orig_path
+
+            # Unsupported BSP version (e.g. version 30) still fails cleanly with exit 2
+            bad_path = pathlib.Path(td) / 'bad_v30.bsp'
+            bad_path.write_bytes((30).to_bytes(4, 'little') + b'\x00' * 124)
+            with self.assertRaises(bsp.UnsupportedBSPVersionError):
+                duelprofile.prepare(bad_path, rj=False)
+            proc_bad = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'duelprofile.py'), str(bad_path), '--no-rj'],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(proc_bad.returncode, 2)
+            self.assertIn(bad_path.name, proc_bad.stderr)
+            self.assertNotIn('Traceback', proc_bad.stderr)
 
 
 if __name__ == '__main__':

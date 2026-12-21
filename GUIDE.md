@@ -1263,8 +1263,8 @@ arena traps or spawn sightlines.
   - **BSP2 (`BSP2=1 bash build.sh`, `qbsp -bsp2`)** lifts BSP29's structural table limits (32k
     clipnodes, 64k faces/edges/vertices/nodes) for large or geometry-heavy maps — it does *not*
     lift QuakeWorld's `±4096` network coordinate limit. `vprofile.py`, `render.py`, and
-    `texcheck.py` all read BSP29, BSP2, and BSP2rmq natively (`itemprofile.py`, `duelprofile.py`,
-    and `trafficprofile.py` still require BSP29).
+    `texcheck.py`, `itemprofile.py`, `duelprofile.py`, `combatprofile.py`, and `trafficprofile.py`
+    all read BSP29, BSP2, and BSP2rmq natively (`ctfprofile.py` still requires BSP29).
 
 ### Single-player map design & vanilla Quake 1 workflow
 
@@ -1993,9 +1993,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   rooms from blind-pocket false positives. Stay within `±4096` world coordinates for default
   QuakeWorld servers (larger extents require `sv_bigcoords 1`), and use `BSP2=1 bash build.sh`
   when a large map hits BSP29 clipnode or geometry limits (see section 3, *Race map design &
-  KTX `/race` workflow*; note that `itemprofile.py`, `duelprofile.py`, and `trafficprofile.py`
-  currently require BSP29, while `vprofile.py`, `render.py`, and `texcheck.py` read BSP2/BSP2rmq
-  natively).
+  KTX `/race` workflow*; `vprofile.py`, `render.py`, `texcheck.py`, `itemprofile.py`,
+  `duelprofile.py`, `combatprofile.py`, and `trafficprofile.py` all read BSP2/BSP2rmq natively,
+  while `ctfprofile.py` still requires BSP29).
 * **Single-player mode (`--mode sp [--gravity 800]`)**: for vanilla Quake 1 single-player maps (`MODE = 'sp'` in
   `_core.py`), `check.py map.json --mode sp` and `vprofile.py map.bsp --check --mode sp` validate
   directed `info_player_start` → `trigger_changelevel` progression independently across Easy,
