@@ -378,6 +378,7 @@ class TestMvd2Reader(unittest.TestCase):
         self.assertEqual(unknown, {})
         self.assertNotIn(7, players)
         self.assertEqual(players[0]['name'], 'Zed')
+        self.assertEqual(players[0]['team'], 'male/grunt')
         self.assertEqual(players[0]['weapon'], 'railgun')
         self.assertEqual(players[0]['health'], 125)
         self.assertEqual(players[0]['armor'], 100)
@@ -596,6 +597,76 @@ class TestMvd2Reader(unittest.TestCase):
             with self.subTest(bad_prints=bad_prints):
                 with self.assertRaisesRegex(ValueError, 'no complete match/round windows.*--whole-demo'):
                     demo_traffic.play_windows(bad_prints, 60.0, 'OpenTDM')
+
+    @unittest.skipUnless(HAS_TRAFFIC_DEPS, 'numba and scipy required for Q2 OpenTDM occupancy integration')
+    def test_opentdm_skin_teams_default_and_explicit_filter(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            brushes = _room_shell(0, 0, 0, 512, 512, 256)
+            ents = [
+                {'classname': 'worldspawn', 'message': 'q2_tdm'},
+                {'classname': 'info_player_start', 'origin': '64 64 24', 'angle': '0'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 448 24', 'angle': '0'},
+                {'classname': 'weapon_rocketlauncher', 'origin': '128 128 16'},
+                {'classname': 'weapon_railgun', 'origin': '384 128 16'},
+                {'classname': 'item_armor_body', 'origin': '384 384 16'},
+                {'classname': 'item_health_mega', 'origin': '128 384 16'},
+            ]
+            bsp = _write_q2_bsp(d, 'q2_tdm.bsp', brushes, ents)
+            csr = mvd2.CS_REMAP_OLD
+            cs = {
+                csr.maxclients: '4',
+                csr.models + 1: 'maps/q2_tdm.bsp',
+                csr.playerskins + 0: 'Alice\\male/grunt',
+                csr.playerskins + 1: 'Bob\\female/jezebel',
+            }
+            msgs = [
+                _pack_serverdata(
+                    version=2010,
+                    configstrings=cs,
+                    baseline_players=[
+                        _pack_player_block(
+                            0, pm_type=mvd2.PM_NORMAL,
+                            origin_xy=(96 * 8, 96 * 8), origin_z=24 * 8,
+                            stats={mvd2.STAT_HEALTH: 100},
+                        ),
+                        _pack_player_block(
+                            1, pm_type=mvd2.PM_NORMAL,
+                            origin_xy=(384 * 8, 96 * 8), origin_z=24 * 8,
+                            stats={mvd2.STAT_HEALTH: 100},
+                        ),
+                    ],
+                ) + _pack_print('Fight!\n'),
+            ]
+            for step in range(1, 8):
+                msgs.append(bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
+                    _pack_player_block(0, origin_xy=((96 + step * 16) * 8, 96 * 8), origin_z=24 * 8),
+                    _pack_player_block(1, origin_xy=((384 - step * 16) * 8, 96 * 8), origin_z=24 * 8),
+                ]))
+            msgs[-1] += _pack_print('Timelimit hit. Match ended.\n')
+
+            demo = d / 'opentdm.mvd2'
+            demo.write_bytes(_build_mvd2(msgs))
+            report = trafficprofile.traffic_profile(bsp, mode='OpenTDM')
+
+            # Default OpenTDM includes all named players regardless of team skin
+            res_all = demo_traffic.validate(report, [demo])
+            cov_all = res_all['demos'][0]['coverage']
+            self.assertIsNone(res_all['team_filter'])
+            self.assertEqual(cov_all['included_players'], 2)
+            self.assertEqual(cov_all['excluded_players'], 0)
+            self.assertGreater(cov_all['matched_player_seconds'], 0.0)
+
+            # Explicit --teams selects specific OpenTDM skins
+            res_one = demo_traffic.validate(report, [demo], teams='male/grunt')
+            cov_one = res_one['demos'][0]['coverage']
+            self.assertEqual(res_one['team_filter'], ['male/grunt'])
+            self.assertEqual(cov_one['included_players'], 1)
+            self.assertEqual(cov_one['excluded_teams'], {'female/jezebel': 1})
+
+            res_both = demo_traffic.validate(report, [demo], teams='male/grunt,female/jezebel')
+            self.assertEqual(res_both['team_filter'], ['female/jezebel', 'male/grunt'])
+            self.assertEqual(res_both['demos'][0]['coverage']['included_players'], 2)
 
 
 if __name__ == '__main__':

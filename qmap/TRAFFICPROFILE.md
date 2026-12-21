@@ -154,10 +154,12 @@ origins are converted to feet (-24 units) and projected to nearby supported floo
 matched fractions are reported. Duplicate demo bytes are refused; filename map
 tags, when present, must match the BSP stem. This does not prove the recorded
 build matches the BSP. Final roster team/name state and unknown message-block
-tails remain limitations of the minimal MVD reader. CA/CTF/TDM select named
-red/blue players by default, matching names case-insensitively after trimming
-whitespace. Use `--teams clan1,clan2` for other rosters; FFA includes all named
-players unless a filter is supplied. Coverage reports included/excluded player
+tails remain limitations of the minimal MVD reader. CA, CTF, and QW TDM select named red/blue players by default, matching names
+case-insensitively after trimming whitespace (on Q2 `.mvd2`, `ctf_r`/`ctf_b`
+skins normalize to `red`/`blue` while other skins are exposed as their skin name
+such as `male/grunt` or `female/jezebel`). Use `--teams clan1,clan2` (or
+`--teams male/grunt,female/jezebel` on Q2 OpenTDM) for custom rosters; FFA,
+OpenFFA, and OpenTDM include all named players unless a filter is supplied. Coverage reports included/excluded player
 counts and excluded team names, with CLI warnings for exclusions or empty runs.
 
 Spearman rank correlation is tie-aware, over patches with at least four cells,

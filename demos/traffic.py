@@ -93,7 +93,10 @@ def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False)
 
 def normalize_teams(mode, teams=None):
     if teams is None:
-        return None if str(mode).casefold() in ('ffa', 'openffa') else ('blue', 'red')
+        # Q2 OpenTDM identifies teams via configurable skins (e.g. male/grunt,
+        # female/jezebel) and Q2PRO MVD never records spectators, so default to
+        # all named players unless --teams is explicitly supplied.
+        return None if str(mode).casefold() in ('ffa', 'openffa', 'opentdm') else ('blue', 'red')
     values = teams.split(',') if isinstance(teams, str) else list(teams)
     if not values or any(not isinstance(team, str) or not team.strip() for team in values):
         raise ValueError('teams must be a nonempty list of nonempty names')
@@ -277,7 +280,10 @@ def main(argv=None):
     parser.add_argument('bsp')
     parser.add_argument('demos', nargs='+')
     parser.add_argument('--mode', required=True, help='ca|tdm|ffa|ctf (QW) or OpenTDM|OpenFFA|CTF (Q2)')
-    parser.add_argument('--teams', help='comma-separated case-insensitive teams (default red,blue; FFA all named players)')
+    parser.add_argument(
+        '--teams',
+        help='comma-separated case-insensitive teams (default red,blue for CA/CTF/QW TDM; FFA/OpenFFA/OpenTDM include all named players)',
+    )
     parser.add_argument('--start', type=float)
     parser.add_argument('--end', type=float)
     parser.add_argument('--whole-demo', action='store_true')

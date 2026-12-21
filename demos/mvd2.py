@@ -400,15 +400,16 @@ class _EntityState:
 
 
 def _team_from_skin(skin):
-    """Infer team name from standard Q2 CTF / team skins when present, else ''."""
-    if not skin:
+    """Infer team name from standard Q2 CTF skins, falling back to the skin string itself."""
+    cleaned = skin.strip() if skin else ''
+    if not cleaned:
         return ''
-    tail = skin.rsplit('/', 1)[-1].strip().casefold()
+    tail = cleaned.rsplit('/', 1)[-1].strip().casefold()
     if tail in ('ctf_r', 'red'):
         return 'red'
     if tail in ('ctf_b', 'blue'):
         return 'blue'
-    return ''
+    return cleaned
 
 
 def _parse_playerskin(value):
