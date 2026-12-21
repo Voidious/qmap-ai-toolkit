@@ -664,10 +664,19 @@ class TestMvd2Reader(unittest.TestCase):
             self.assertEqual(caught.exception.code, 2)
             self.assertIn('--whole-demo', err_buf.getvalue())
 
+            # --mode auto is rejected by demos/traffic.py (explicit mode required)
+            auto_err = io.StringIO()
+            with redirect_stderr(auto_err), self.assertRaises(SystemExit) as caught:
+                demo_traffic.main([
+                    str(bsp), str(demo), '--mode', 'auto', '--whole-demo', '--json', str(out_json),
+                ])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("invalid mode 'auto'", auto_err.getvalue())
+
             buf = io.StringIO()
             with redirect_stdout(buf):
                 rc = demo_traffic.main([
-                    str(bsp), str(demo), '--mode', 'OpenFFA', '--whole-demo', '--json', str(out_json),
+                    str(bsp), str(demo), '--mode', 'openffa', '--whole-demo', '--json', str(out_json),
                 ])
             self.assertEqual(rc, 0)
             payload = json.loads(out_json.read_text(encoding='utf-8'))

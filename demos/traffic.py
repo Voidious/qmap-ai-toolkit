@@ -354,11 +354,28 @@ def validate(report, paths, *, start=None, end=None, whole_demo=False, skip_inco
                         'Projection excludes unsupported positions, large jumps, swim/hook-only space.'])
 
 
+_EXPLICIT_CLI_MODES = frozenset({'ca', 'tdm', 'ffa', 'ctf', 'opentdm', 'openffa'})
+
+
+def _parse_cli_mode(value):
+    cleaned = value.strip()
+    if cleaned.lower() not in _EXPLICIT_CLI_MODES:
+        raise argparse.ArgumentTypeError(
+            f"invalid mode {value!r} (choose from ca, tdm, ffa, ctf, OpenTDM, OpenFFA, CTF)"
+        )
+    return cleaned
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bsp')
     parser.add_argument('demos', nargs='+')
-    parser.add_argument('--mode', required=True, help='ca|tdm|ffa|ctf (QW) or OpenTDM|OpenFFA|CTF (Q2)')
+    parser.add_argument(
+        '--mode',
+        required=True,
+        type=_parse_cli_mode,
+        help='explicit mode (case-insensitive): ca|tdm|ffa|ctf (QW) or OpenTDM|OpenFFA|CTF (Q2)',
+    )
     parser.add_argument(
         '--teams',
         help='comma-separated case-insensitive teams (default red,blue for CA/CTF/QW TDM; FFA/OpenFFA/OpenTDM include all named players)',
