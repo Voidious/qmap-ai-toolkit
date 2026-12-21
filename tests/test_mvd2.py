@@ -433,6 +433,10 @@ class TestMvd2Reader(unittest.TestCase):
             res = mvd2.parse_mvd2(p)
 
         self.assertEqual([seg['map'] for seg in res['segments']], ['q2dm1', 'q2dm2'])
+        self.assertEqual([seg['t'] for seg in res['segments']], [0.0, 0.1])
+        self.assertEqual([seg['t_end'] for seg in res['segments']], [0.0, 0.1])
+        self.assertEqual(res['segments'][0]['players'][0]['name'], 'First')
+        self.assertEqual(res['segments'][1]['players'][0]['name'], 'Second')
         self.assertEqual(res['players'][0]['name'], 'Second')
         self.assertEqual(res['players'][0]['weapon'], 'unknown')
         self.assertIsNone(res['players'][0]['health'])

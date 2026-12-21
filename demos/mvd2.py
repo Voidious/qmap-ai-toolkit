@@ -725,6 +725,10 @@ def parse_mvd2(path):
                 players[num]['name'] = name
                 players[num]['skin'] = skin
                 players[num]['team'] = team
+            if segments and num in segments[-1]['players']:
+                segments[-1]['players'][num]['name'] = name
+                segments[-1]['players'][num]['skin'] = skin
+                segments[-1]['players'][num]['team'] = team
 
     def _parse_frame(r):
         nonlocal frame_count, t, msg_t
@@ -771,6 +775,8 @@ def parse_mvd2(path):
 
         # Snapshot every active non-dummy player for this frame
         t_round = round(t, 3)
+        if segments:
+            segments[-1]['t_end'] = t_round
         for num, slot in enumerate(live_players):
             if not slot.inuse or num == client_num:
                 continue
@@ -779,7 +785,7 @@ def parse_mvd2(path):
             armor = slot.stats.get(STAT_ARMOR)
             dead = (slot.pm_type != PM_NORMAL) or (health is not None and health <= 0)
             weapon = weapon_from_gunindex(slot.gunindex, configstrings, csr)
-            players[num] = {
+            player_info = {
                 'name': slot.name,
                 'team': slot.team,
                 'skin': slot.skin,
@@ -791,6 +797,9 @@ def parse_mvd2(path):
                 'weapon': weapon,
                 'gunindex': slot.gunindex,
             }
+            players[num] = player_info
+            if segments:
+                segments[-1]['players'][num] = dict(player_info)
             track.append((t_round, num, pos[0], pos[1], pos[2], dead))
 
         frame_count += 1
@@ -855,14 +864,12 @@ def parse_mvd2(path):
         if client_num != -1 and not (0 <= client_num < maxclients):
             raise ValueError(f'invalid dummy clientNum: {client_num}')
 
-        live_players = [_PlayerSlot() for _ in range(maxclients)]
-        for i in range(maxclients):
-            _sync_player_meta(i)
-
         has_serverdata = True
         map_model = configstrings.get(csr.models + 1, '')
+        seg_t = round(frame_count / BASE_FRAMERATE, 3)
         segments.append({
-            't': round(t, 3),
+            't': seg_t,
+            't_end': seg_t,
             'version': version,
             'flags': flags,
             'extended': csr.extended,
@@ -871,7 +878,12 @@ def parse_mvd2(path):
             'client_num': client_num,
             'maxclients': maxclients,
             'map': Path(map_model).stem if map_model else '',
+            'players': {},
         })
+
+        live_players = [_PlayerSlot() for _ in range(maxclients)]
+        for i in range(maxclients):
+            _sync_player_meta(i)
 
         # Baseline frame immediately follows configstrings inside mvd_serverdata
         _parse_frame(r)
