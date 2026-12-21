@@ -16,6 +16,7 @@ python3 qmap/trafficprofile.py q2map_b1.bsp --mode OpenTDM --json traffic.json -
 python3 qmap/trafficprofile.py map_b1.bsp map_b2.bsp --mode tdm --png-dir figures/
 python3 qmap/trafficprofile.py --diff map_b1.bsp map_b2.bsp --mode ffa --json diff.json --png shift.png
 python3 demos/traffic.py dm6.bsp match1.mvd match2.mvd --mode ca --json validation.json --png observed.png
+python3 demos/traffic.py q2dm1.bsp match1.mvd2.gz --mode OpenFFA --whole-demo --json validation.json --png observed.png
 ```
 
 Diagnostics exit **0** (advisory). Input/configuration errors and explicit budget
@@ -135,23 +136,32 @@ the comparison when `difference` is omitted, with the same compatibility checks.
 ## Human MVD comparison
 
 `demos/traffic.py` compares alive **player-seconds**, not raw update counts, with
-the prediction on the same reachable floor patches. CA uses complete KTX round
-windows (countdown + 5 through round stats); other modes use match-begun/over
-prints. Aborted starts are never paired with an end after the next match restart.
-There is no silent whole-demo fallback: incomplete recordings refuse
-unless `--skip-incomplete` explicitly records/omits them. `--start` / `--end`
-select explicit seconds; `--whole-demo` opts into possible warmup contamination.
+the prediction on the same reachable floor patches (auto-dispatching QuakeWorld
+`.mvd` to `demos/mvd.py` and Q2PRO `.mvd2` / `.mvd2.gz` to `demos/mvd2.py`). On
+QuakeWorld demos, CA uses complete KTX round windows (countdown + 5 through round
+stats) and other modes use match-begun/over prints. On Quake 2 demos, OpenTDM
+uses `Fight!` through `Match ended.` (including `Timelimit hit. Match ended.`);
+plain DM, OpenFFA, and CTF recordings without text start/end prints require
+`--start`/`--end` or `--whole-demo`. Aborted starts are never paired with an end
+after the next match restart. There is no silent whole-demo fallback: incomplete
+recordings refuse unless `--skip-incomplete` explicitly records/omits them.
+`--start` / `--end` select explicit seconds; `--whole-demo` opts into possible
+warmup contamination.
 
 Player intervals require alive endpoints and a gap at most 0.25 seconds. Player
 origins are converted to feet (-24 units) and projected to nearby supported floor
 (within 32 XY, floor at most 8 above / 96 below the feet). Rejected time and
 matched fractions are reported. Duplicate demo bytes are refused; filename map
-tags, when present, must match the BSP stem. This does not prove the recorded
-build matches the BSP. Final roster team/name state and unknown message-block
-tails remain limitations of the minimal MVD reader. CA/CTF/TDM select named
-red/blue players by default, matching names case-insensitively after trimming
-whitespace. Use `--teams clan1,clan2` for other rosters; FFA includes all named
-players unless a filter is supplied. Coverage reports included/excluded player
+tags, when present, must match the BSP stem, and `.mvd2` demos additionally check
+embedded `mvd_serverdata` map names against the BSP stem (refusing wrong-map
+demos and restricting multi-map recordings to segments matching the BSP). This
+does not prove the recorded build matches the BSP. Final roster team/name state and unknown message-block
+tails remain limitations of the minimal MVD reader. CA, CTF, and QW TDM select named red/blue players by default, matching names
+case-insensitively after trimming whitespace (on Q2 `.mvd2`, `ctf_r`/`ctf_b`
+skins normalize to `red`/`blue` while other skins are exposed as their skin name
+such as `male/grunt` or `female/jezebel`). Use `--teams clan1,clan2` (or
+`--teams male/grunt,female/jezebel` on Q2 OpenTDM) for custom rosters; FFA,
+OpenFFA, and OpenTDM include all named players unless a filter is supplied. Coverage reports included/excluded player
 counts and excluded team names, with CLI warnings for exclusions or empty runs.
 
 Spearman rank correlation is tie-aware, over patches with at least four cells,

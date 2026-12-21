@@ -177,9 +177,9 @@ The targets and pacing numbers in [`GUIDE.md`](GUIDE.md) came from one QuakeWorl
 - **Item economy (`itemprofile.py`)** — Inspect embedded inventories, directed RL/LG/armor/MH route matrices and walk-time / major-resource transit diagnostics (with `func_plat` lifts, water swim edges, and optional `--rj` shortcut deltas & RJ-only perch resolution), and pickup layouts across your favourite TDM/FFA maps, or test hypothetical moves on your own builds with `--move` (see [`qmap/ITEMS.md`](qmap/ITEMS.md) and [`gallery/items/README.md`](gallery/items/README.md)).
 - **Topology traffic (`trafficprofile.py`)** — Inspect mode-specific route concentration, predicted dead wings and overloaded-choke candidates with floor-sliced figures and build diffs. Compare against alive MVD occupancy using [`demos/traffic.py`](demos/traffic.py); the [measured validation](gallery/traffic/VALIDATION.md) shows weak/mixed predictive agreement, not a reliable balance gate (see [`qmap/TRAFFICPROFILE.md`](qmap/TRAFFICPROFILE.md)).
 
-### Analyzing Your Group's Match Demos (`.mvd`)
+### Analyzing Your Group's Match Demos (`.mvd` / `.mvd2`)
 
-The [`demos/`](demos) folder provides a minimal QuakeWorld MVD parser ([`demos/mvd.py`](demos/mvd.py)) plus working analyzers for Clan Arena ([`demos/ca_run.py`](demos/ca_run.py)), CTF ([`demos/ctf_run.py`](demos/ctf_run.py)), in-play movement verticality ([`demos/vert.py`](demos/vert.py)), and alive player-time occupancy vs. topology traffic ([`demos/traffic.py`](demos/traffic.py)):
+The [`demos/`](demos) folder provides a minimal QuakeWorld MVD parser ([`demos/mvd.py`](demos/mvd.py)) and a Q2PRO `.mvd2` / `.mvd2.gz` parser ([`demos/mvd2.py`](demos/mvd2.py)) plus working analyzers for Clan Arena ([`demos/ca_run.py`](demos/ca_run.py)), CTF ([`demos/ctf_run.py`](demos/ctf_run.py)), in-play movement verticality ([`demos/vert.py`](demos/vert.py)), and alive player-time occupancy vs. topology traffic ([`demos/traffic.py`](demos/traffic.py), auto-dispatching `.mvd` and `.mvd2`/`.mvd2.gz`):
 
 - **What you get**: top-down heatmaps of player positions, kill lines by weapon, round lengths, time to first contact, 1vX endgame share, flag-carry paths, carrier pace and capture conversion, death zones, and in-play floor height change per 1,000 units (`floor_change_per_1000` and `airborne` share).
 - **Best way to use them**: `ca_run.py` and `ctf_run.py` are **reference scripts** written around the original group's KTX demo filenames and directory layout rather than turn-key CLIs (and `mvd.py` expects standard short/8 coordinates). Drop a folder of your group's `.mvd` recordings into your workspace and ask your AI agent to run or adapt the scripts for your filenames, server mod, and questions — both on classic maps before designing and on your own custom maps after playtest nights.
@@ -207,7 +207,7 @@ qmap-ai-toolkit/
 ├── qmap/             Shared checks, verticality/duel/combat/traffic/item analytics, renderer, texture lint & WAD tools
 ├── examples/         Four finished maps that rebuild byte-identical from source
 ├── gallery/          Plans, preview renders, height/duel/CTF/combat/lighting benchmarks, item study, and traffic validation
-├── demos/            QuakeWorld MVD demo parser and match / verticality / occupancy analysis
+├── demos/            QuakeWorld .mvd and Q2PRO .mvd2 demo parsers and match / verticality / occupancy analysis
 └── tests/            Self-contained regression test suite (stdlib + NumPy + Pillow; full suite adds Numba/SciPy/Matplotlib)
 ```
 
@@ -271,7 +271,7 @@ Each folder rebuilds **byte-identical** `.map` source from this repository — u
 ### `gallery/` & `demos/`
 
 - **`gallery/`** — Top-down plans and preview contact sheets for all nine maps (`ca_agora`, `ca_vigil`, `ca_crucible`, `relay`, `ca_cistern`, `ctf_bastion`, `ca_lyceum`, `ctf_circuit`, `ctf_strata`) documented in [`gallery/GALLERY.md`](gallery/GALLERY.md), plus the compact/large verticality, duel spawn/comeback, classic CTF, 15-classic combat, and 15-classic lighting-contrast benchmarks (`gallery/profiles/`), five-classic item-placement survey (`gallery/items/`), and MVD traffic-correlation validation (`gallery/traffic/`).
-- **`demos/`** — Minimal QuakeWorld MVD reader (`mvd.py`), Clan Arena (`ca_run.py`) and CTF (`ctf_run.py`) analysis scripts, `vert.py` for measuring in-play floor height change per 1,000 units travelled and airborne share, and `traffic.py` for comparing topology traffic predictions against alive in-play player-seconds.
+- **`demos/`** — Minimal QuakeWorld `.mvd` reader (`mvd.py`), Q2PRO `.mvd2` / `.mvd2.gz` reader (`mvd2.py`), Clan Arena (`ca_run.py`) and CTF (`ctf_run.py`) analysis scripts, `vert.py` for measuring in-play floor height change per 1,000 units travelled and airborne share, and `traffic.py` for comparing topology traffic predictions against alive in-play player-seconds on both QW `.mvd` and Q2 `.mvd2`/`.mvd2.gz` demos.
 
 ---
 

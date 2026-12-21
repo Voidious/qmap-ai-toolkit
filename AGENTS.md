@@ -33,8 +33,9 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
     `test_vprofile_bsp_pockets_exempts_touch_button_front_only` in `tests/test_mechanics.py`,
     `test_warm_numba_cache_succeeds_with_real_vprofile` in `tests/test_run_parallel.py`,
     `tests/test_numba_cache.py` (`TestNumbaCrossModuleCache`),
-    `tests/test_rj_plat.py`, and traffic tests in
-    `tests/test_trafficprofile.py` are skipped rather than failing. Traffic analysis also
+    `tests/test_rj_plat.py`, traffic tests in
+    `tests/test_trafficprofile.py`, and the Q2 `demos/traffic.py` integration tests in
+    `tests/test_mvd2.py` are skipped rather than failing. Traffic analysis also
     needs SciPy, and PNG tests require Matplotlib (the full toolkit environment).
     Run in a Python environment with `numba` installed whenever you touch `numba_cache.py`, `trace.py`, `vprofile.py`,
     `ctfprofile.py`, `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, or `gallery/profiles/`.
@@ -273,13 +274,14 @@ surrounding file and keep diffs clean and scoped.
 | `texgen.py`, `texgen_cistern.py`, `texgen_runic.py` | Reusable procedural texture generators (`--game q1` palette-quantized PNGs; `--game q2` unquantized 24-bit RGB PNGs + `.wal_json` sidecars) and palette quantization helpers. |
 | `strip_ill.py` | Legacy helper for stripping illusionary entities from `.map` files. |
 
-### `demos/` -- QuakeWorld MVD analysis
+### `demos/` -- QuakeWorld `.mvd` & Quake 2 `.mvd2` analysis
 
 | Module | Responsibility |
 | --- | --- |
 | `mvd.py` | Minimal QuakeWorld `.mvd` reader (standard short/8 coordinates, player positions, frags, flag prints). |
-| `vert.py` | In-play movement verticality (`floor_change_per_1000`, `airborne` share) from parsed demos. |
-| `traffic.py` | Alive player-time occupancy, complete play windows, bounded floor projection and per-demo/pooled rank comparison with topology traffic. |
+| `mvd2.py` | Q2PRO `.mvd2` / `.mvd2.gz` reader (MVD protocol 37, versions 2009–2013, legacy and `MVF_EXTLIMITS`/`MVF_EXTLIMITS_2` wire layouts, `mvd_serverdata` state reset, `svc_playerinfo` positions/health/armor/dead/weapon `gunindex`, full entity-delta consumption for message sync), returning the same 6-tuple shape as `mvd.py`. |
+| `vert.py` | In-play movement verticality (`floor_change_per_1000`, `airborne` share) from parsed `.mvd` / `.mvd2` demos. |
+| `traffic.py` | Alive player-time occupancy, complete play windows, bounded floor projection and per-demo/pooled rank comparison with topology traffic (auto-dispatches QW `.mvd` and Q2 `.mvd2`/`.mvd2.gz`). |
 | `ca_run.py`, `ctf_run.py` | Reference Clan Arena and CTF match analysis scripts (written around KTX demo naming; meant to be adapted per group). |
 
 ## Tests
@@ -391,6 +393,7 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   `func_plat` lift edges, `func_train` + `path_corner` timed edges, Q2 `--rj` (`games.Q2` rocket
   physics + `trace.py` ceiling checks), opt-in `--double-jump` (off in `--check`), water swim-out
   edges, pending Q2 benchmark `--targets` exit-0 notice, and `--mode race` / `--mode sp` refusal.
+- `tests/test_mvd2.py` -- synthetic in-memory Q2PRO `.mvd2` / `.mvd2.gz` tests covering MVD versions 2009–2013 across legacy, `MVF_EXTLIMITS`-only (`2011`/`2012`), and full extended (`MVF_EXTLIMITS`/`MVF_EXTLIMITS_2`, 23-bit delta coords, varint64 stats, 3-byte `PPS_MOREBITS`/`PPS_FOG`, extended entity deltas) layouts, `mvd_serverdata` state reset and segment timing on map changes, `sv_mvd_nogun` `'unknown'` vs. `gunindex` weapon resolution, `demos/vert.py` unchanged, and `numba`/`scipy`-gated Q2 BSP38 `demos/traffic.py` integration (OpenTDM match windows & skin-based teams, multi-map segment filtering, wrong-map rejection, and `--mode auto` refusal).
 - `tests/test_version.py` -- `VERSION` SemVer format, `CHANGES.md` heading alignment, absence of
   hardcoded version numbers or `qmap-toolkit` in doc titles and `template/` banners, and
   `README.md` local link/anchor validation.
