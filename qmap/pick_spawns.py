@@ -1,13 +1,19 @@
 """Spawn solver on generator JSON: finds mutually invisible, well-spaced dry-floor spots.
 
+Supports both QuakeWorld (default) and Quake 2 (`game='q2'`, auto-detected via `check.py`'s
+`resolve_game`): in Q2 mode enforces `66u` spawn headroom (`+10u` `PutClientInServer` offset),
+`64x64` `dmspot` floor-pad footprint clearance, and Q2 physics/audio/item roles in `--mode duel`
+(`300 u/s` walk, `1,080u` `ATTN_IDLE` respawn sound, `BA`/`MH` control, `CA`/`JA` recovery armor,
+`RL`/`RG`/`SSG`/`CG`/`HB`/`GL` viable weapons, `H10`/`H25`/`MH` health).
+
 Modes:
   --mode max   (default) Maximizes spawn count (up to ~16+) with zero mutual eye-level
                LOS, zone coverage, and minimum spacing (MIND=224, ITEMR=192).
   --mode duel  Selects a classic duel set (default --count 7, matching the 5-7 DM spawns
                of classic duel maps) balancing zero mutual LOS, wide 3D/zone/height spread,
-               fast worst-case viable weapon, YA/GA, and weapon+armor recovery (avoiding
-               stranded recovery corners), positive weapon-race margins, and soft RA/MH LOS
-               / hot-spawn limits matching the five classics (1-3 hot spawns).
+               fast worst-case viable weapon, YA/GA (Q2: CA/JA), and weapon+armor recovery
+               (avoiding stranded recovery corners), positive weapon-race margins, and soft
+               RA/MH (Q2: BA/MH) LOS / hot-spawn limits matching the five classics (1-3 hot).
 
 Usage:
     python3 qmap/pick_spawns.py map.json
@@ -24,9 +30,21 @@ import os
 import random
 import sys
 
-WALK_SPEED = 320.0
-SOUND_HEAR_DIST = 1000.0
-TELE_COST = 48.0  # 0.15s teleporter transit equivalent in walk units
+_QMAP_DIR = os.path.dirname(os.path.abspath(__file__))
+if _QMAP_DIR not in sys.path:
+    sys.path.insert(0, _QMAP_DIR)
+import games
+
+WALK_SPEED = float(games.QW.max_speed)       # 320.0 u/s (QW default)
+SOUND_HEAR_DIST = float(games.QW.sound_hear_dist)  # 1000.0 u (QW ATTN_NORM)
+# Q2 respawn() sets self->s.event = EV_PLAYER_TELEPORT (q2pro src/game/p_client.c:936),
+# played at ATTN_IDLE = 2 (src/client/entities.c:219) -> 80 + 1/(2*0.0005) = 1080u
+# (src/client/sound/main.c:638,854), aligned with qmap/duelprofile.py Q2_RESPAWN_HEAR_DIST.
+Q2_RESPAWN_HEAR_DIST = 1080.0
+Q2_SPAWN_Z_OFFSET = 10
+Q2_DMSPOT_HALF = 32.0
+Q2_DMSPOT_HEIGHT = 8.0
+TELE_COST = 48.0  # 0.15s QW / 0.16s Q2 (160 ms hold) teleporter transit equivalent in walk units
 
 # Shared spawn-flag thresholds (kept identical in qmap/duelprofile.py)
 HOT_INTERCEPT_S = 1.0
@@ -49,6 +67,63 @@ VIABLE_WEAPON_CLASSES = frozenset({
 })
 RECOVERY_ARMOR_CLASSES = frozenset({'item_armor2', 'item_armor1'})
 
+Q2_VIABLE_WEAPON_CLASSES = frozenset({
+    'weapon_rocketlauncher',
+    'weapon_railgun',
+    'weapon_supershotgun',
+    'weapon_chaingun',
+    'weapon_hyperblaster',
+    'weapon_grenadelauncher',
+})
+Q2_RECOVERY_ARMOR_CLASSES = frozenset({'item_armor_combat', 'item_armor_jacket'})
+Q2_HEALTH_CLASSES = frozenset({'item_health', 'item_health_large', 'item_health_mega'})
+
+
+def duel_model(game=games.QW):
+    """Return per-game movement, respawn-audio, and item-role settings for pick_spawns.py."""
+    if isinstance(game, str):
+        game = games.get_game(game)
+    if game.name == 'q2':
+        return dict(
+            game='q2',
+            eye=float(game.eye_height),
+            body=float(game.body_height),
+            walk_speed=float(game.max_speed),              # 300.0 u/s
+            respawn_hear_dist=Q2_RESPAWN_HEAR_DIST,        # 1080.0 u (ATTN_IDLE EV_PLAYER_TELEPORT)
+            top_armor_class='item_armor_body',
+            top_armor_label='BA',
+            recovery_armor_label='CA/JA',
+            viable_weapon_classes=Q2_VIABLE_WEAPON_CLASSES,
+            recovery_armor_classes=Q2_RECOVERY_ARMOR_CLASSES,
+            health_classes=Q2_HEALTH_CLASSES,
+        )
+    return dict(
+        game='qw',
+        eye=float(game.eye_height),
+        body=float(game.body_height),
+        walk_speed=float(game.max_speed),                  # 320.0 u/s
+        respawn_hear_dist=float(game.sound_hear_dist),     # 1000.0 u (ATTN_NORM)
+        top_armor_class='item_armorInv',
+        top_armor_label='RA',
+        recovery_armor_label='YA/GA',
+        viable_weapon_classes=VIABLE_WEAPON_CLASSES,
+        recovery_armor_classes=RECOVERY_ARMOR_CLASSES,
+        health_classes=frozenset({'item_health'}),
+    )
+
+
+def _resolve_game_spec(g):
+    """Return `(game_name, GameSpec)` via check.py's `resolve_game`."""
+    resolve = g.get('resolve_game')
+    if callable(resolve):
+        gname, gspec = resolve(g['d'])
+    else:
+        gname = 'q2' if (g.get('d', {}).get('game') == 'q2') else 'qw'
+        gspec = None
+    if gspec is None:
+        gspec = games.get_game(gname)
+    return gname, gspec
+
 
 def _load_check_env(json_path):
     """Load check.py via exec() into a clean namespace (preserves check.py exec contract)."""
@@ -65,6 +140,207 @@ def _load_check_env(json_path):
     return g
 
 
+def _is_major_item(it, is_q2=False):
+    """Return True when an item uses the full `item_radius` clearance rather than 96u."""
+    cls = it[0]
+    flags = it[4] if len(it) > 4 else 0
+    if cls.startswith('weapon') or cls == 'item_health_mega':
+        return True
+    if cls.startswith('item_armor'):
+        return (cls != 'item_armor_shard') if is_q2 else True
+    return (not is_q2) and bool(flags & 2)
+
+
+def _parse_misc_teleporter(entry, g=None):
+    parser = g.get('_parse_misc_teleporter') if g else None
+    if callable(parser):
+        return parser(entry)
+    if isinstance(entry, dict):
+        ox, oy, oz = entry['origin'][:3]
+        dest = entry['dest']
+        dx, dy, dz = dest[:3]
+        ang = dest[3] if len(dest) > 3 else entry.get('angle', 0)
+        return float(ox), float(oy), float(oz), float(dx), float(dy), float(dz), float(ang)
+    tx, ty, tz, dx, dy, dz = entry[:6]
+    ang = entry[6] if len(entry) > 6 else 0
+    return float(tx), float(ty), float(tz), float(dx), float(dy), float(dz), float(ang)
+
+
+def _collect_q2_dmspot_pads(d, g=None):
+    """Return `(x, y, z)` centers of all Q2 64x64 dmspot pads from teleporters and destinations."""
+    pads = []
+    fixture_by_index = {fx['index']: fx for fx in d.get('tele_fixtures', ()) if 'index' in fx}
+    for tidx, entry in enumerate(d.get('teleports', ())):
+        trect, tfloor, dx, dy, dz = entry[0], entry[1], entry[2], entry[3], entry[4]
+        fx = fixture_by_index.get(tidx)
+        if fx is not None and fx.get('shape', 'wall') == 'wall' and not fx.get('recess'):
+            n_axis = 0 if fx['side'].endswith('x') else 1
+            n_sign = -1 if fx['side'].startswith('-') else 1
+            pad_n = fx['center'][n_axis] - n_sign * 32
+            along_n = fx['center'][1 - n_axis]
+            tx, ty = (float(pad_n), float(along_n)) if n_axis == 0 else (float(along_n), float(pad_n))
+        else:
+            tx, ty = (trect[0] + trect[2]) / 2.0, (trect[1] + trect[3]) / 2.0
+        pads.append((tx, ty, float(tfloor)))
+        pads.append((float(dx), float(dy), float(dz)))
+    for entry in d.get('misc_teleporters', ()):
+        tx, ty, tz, dx, dy, dz, _ang = _parse_misc_teleporter(entry, g)
+        pads.append((tx, ty, tz))
+        pads.append((dx, dy, dz))
+    return pads
+
+
+def _tele_push_too_close(d, x, y, z, *, is_q2=False, pad_centers=()):
+    """Return True when `(x, y, z)` is within 96u of a teleporter, push pad, or Q2 dmspot pad."""
+    if any(
+        math.dist((x, y), ((t[0][0] + t[0][2]) / 2, (t[0][1] + t[0][3]) / 2)) < 96
+        or math.dist((x, y), (t[2], t[3])) < 96
+        for t in d.get('teleports', ()) + d.get('pushes', ())
+    ):
+        return True
+    if is_q2:
+        for px, py, pz in pad_centers:
+            if abs(z - pz) < 64 and math.dist((x, y), (px, py)) < 96:
+                return True
+    return False
+
+
+def _rect_overlaps(a, b, eps=1e-3):
+    return (
+        a[0] + eps < b[2] and b[0] + eps < a[2]
+        and a[1] + eps < b[3] and b[1] + eps < a[3]
+    )
+
+
+def _slope_clips_box(d, box, z_lo, z_hi):
+    for sc in d.get('sloped_ceils', ()):
+        sr, s_axis, s_sg, s_zlo, s_zhi, s_topz = sc[:6]
+        ov_x0, ov_x1 = max(box[0], sr[0]), min(box[2], sr[2])
+        ov_y0, ov_y1 = max(box[1], sr[1]), min(box[3], sr[3])
+        if ov_x0 >= ov_x1 - 1e-6 or ov_y0 >= ov_y1 - 1e-6:
+            continue
+        su0, su1 = (sr[0], sr[2]) if s_axis == 'x' else (sr[1], sr[3])
+        ov_u0, ov_u1 = (ov_x0, ov_x1) if s_axis == 'x' else (ov_y0, ov_y1)
+        run = su1 - su0
+        if run <= 1e-6:
+            continue
+        if s_sg > 0:
+            z_min = s_zlo + (s_zhi - s_zlo) * (ov_u0 - su0) / run
+        else:
+            z_min = s_zlo + (s_zhi - s_zlo) * (su1 - ov_u1) / run
+        if s_topz > z_lo + 0.01 and z_min < z_hi - 0.01:
+            return True
+    return False
+
+
+def _poly_hits_box(g, poly, box):
+    clip_fn = g.get('poly_clip_area')
+    if callable(clip_fn):
+        pbox = [(box[0], box[1]), (box[2], box[1]), (box[2], box[3]), (box[0], box[3])]
+        return clip_fn(pbox, poly) > 1e-6
+    xs = [p[0] for p in poly]
+    ys = [p[1] for p in poly]
+    return _rect_overlaps(box, (min(xs), min(ys), max(xs), max(ys)))
+
+
+def _q2_spawn_clearance_ok(g, i, j, x, y, z, pad_centers=()):
+    """Verify Q2 66u spawn headroom (+10u PutClientInServer offset) and 64x64 dmspot clearance."""
+    d = g['d']
+    C = g['C']
+    NX, NY = g['NX'], g['NY']
+    cols = g['cols']
+    air = g['AIR']
+    player_air = g.get('PLAYER_AIR', air)
+    spawn_head = int(games.Q2.standing_height) + int(g.get('Q2_SPAWN_Z_OFFSET', Q2_SPAWN_Z_OFFSET))
+
+    # 1. Q2 66u spawn headroom over the 32x32 player footprint [x-16, x+16] x [y-16, y+16]
+    h_cells = max(1, int(round(16 / C)))
+    for di in range(-h_cells, h_cells):
+        for dj in range(-h_cells, h_cells):
+            ci, cj = i + di, j + dj
+            if not (0 <= ci < NX and 0 <= cj < NY):
+                return False
+            if not any(a == z and b - a >= spawn_head for a, b in player_air[ci][cj]):
+                return False
+
+    # 2. Q2 64x64 dmspot floor-pad footprint ([x-32, x+32] x [y-32, y+32], [z, z+8]):
+    #    must sit on real solid flat floor in cols/AIR (not a clip-only bridge over a gap).
+    p_cells = max(1, int(round(Q2_DMSPOT_HALF / C)))
+    for di in range(-p_cells, p_cells):
+        for dj in range(-p_cells, p_cells):
+            ci, cj = i + di, j + dj
+            if not (0 <= ci < NX and 0 <= cj < NY):
+                return False
+            if not any(b == z and m in (None, 'ledge') for _a, b, m in cols[ci][cj]):
+                return False
+            if not any(a == z and b - a >= Q2_DMSPOT_HEIGHT for a, b in air[ci][cj]):
+                return False
+
+    stand_box = (x - 16.0, y - 16.0, x + 16.0, y + 16.0)
+    pad_box = (x - Q2_DMSPOT_HALF, y - Q2_DMSPOT_HALF, x + Q2_DMSPOT_HALF, y + Q2_DMSPOT_HALF)
+
+    if _slope_clips_box(d, stand_box, z, z + spawn_head) or _slope_clips_box(d, pad_box, z, z + Q2_DMSPOT_HEIGHT):
+        return False
+
+    for p_entry in d.get('prisms', ()):
+        pts, pz0, pz1 = p_entry[0], p_entry[1], p_entry[2]
+        if pz0 + 1e-3 < z + spawn_head and z + 1e-3 < pz1 and _poly_hits_box(g, pts, stand_box):
+            return False
+        if pz0 + 1e-3 < z + Q2_DMSPOT_HEIGHT and z + 1e-3 < pz1 and _poly_hits_box(g, pts, pad_box):
+            return False
+
+    for entry in d.get('ramps', ()):
+        if not isinstance(entry, (list, tuple)) or len(entry) < 5:
+            continue
+        rr = entry[0]
+        rz0, rz1 = min(float(entry[3]), float(entry[4])), max(float(entry[3]), float(entry[4]))
+        if rz0 + 1e-3 < z + Q2_DMSPOT_HEIGHT and z + 1e-3 < rz1 and _rect_overlaps(pad_box, rr):
+            return False
+        if rz0 + 1e-3 < z + spawn_head and z + 1e-3 < rz1 and _rect_overlaps(stand_box, rr):
+            return False
+
+    for dr in d.get('diag_ramps', ()):
+        if len(dr) < 7:
+            continue
+        ax0, ay0, ax1, ay1, w = (float(v) for v in dr[:5])
+        rz0, rz1 = min(float(dr[5]), float(dr[6])), max(float(dr[5]), float(dr[6]))
+        if not (rz0 + 1e-3 < z + spawn_head and z + 1e-3 < rz1):
+            continue
+        length = math.hypot(ax1 - ax0, ay1 - ay0)
+        if length <= 1e-6:
+            continue
+        fx, fy = (ax1 - ax0) / length, (ay1 - ay0) / length
+        lx, ly = -fy * (w / 2.0), fx * (w / 2.0)
+        poly = [
+            (ax0 - lx, ay0 - ly),
+            (ax1 - lx, ay1 - ly),
+            (ax1 + lx, ay1 + ly),
+            (ax0 + lx, ay0 + ly),
+        ]
+        if rz0 + 1e-3 < z + Q2_DMSPOT_HEIGHT and _poly_hits_box(g, poly, pad_box):
+            return False
+        if _poly_hits_box(g, poly, stand_box):
+            return False
+
+    for mv in d.get('movers', ()):
+        mr = mv.get('rect')
+        if not mr:
+            continue
+        mz0, mz1 = float(mv.get('z0', 0)), float(mv.get('z1', 0))
+        if mz0 + 1e-3 < z + Q2_DMSPOT_HEIGHT and z + 1e-3 < mz1 and _rect_overlaps(pad_box, mr):
+            return False
+        if mz0 + 1e-3 < z + spawn_head and z + 1e-3 < mz1 and _rect_overlaps(stand_box, mr):
+            return False
+
+    for px, py, pz in pad_centers:
+        if (abs(x - px) < 2.0 * Q2_DMSPOT_HALF - 1e-6
+                and abs(y - py) < 2.0 * Q2_DMSPOT_HALF - 1e-6
+                and abs(z - pz) < Q2_DMSPOT_HEIGHT - 1e-6):
+            return False
+
+    return True
+
+
 def _build_candidates(g, item_radius, *, sort_candidates=False):
     """Collect dry, level, obstacle-free candidate spawn spots from check.py globals."""
     d = g['d']
@@ -72,9 +348,12 @@ def _build_candidates(g, item_radius, *, sort_candidates=False):
     XMIN, YMIN = g['XMIN'], g['YMIN']
     cols = g['cols']
     water_nodes = g['water_nodes']
+    gname, _gspec = _resolve_game_spec(g)
+    is_q2 = (gname == 'q2')
     reach = g['bfs'](g['snodes'][0], step=18)
     items_ = d['items']
     theme = d['theme']
+    pad_centers = _collect_q2_dmspot_pads(d, g) if is_q2 else ()
 
     def mat_under(i, j, z):
         return next((m for a, b, m in cols[i][j] if b == z), None)
@@ -94,17 +373,15 @@ def _build_candidates(g, item_radius, *, sort_candidates=False):
         if not ok:
             continue
         x, y = XMIN + i * C, YMIN + j * C
+        if is_q2 and not _q2_spawn_clearance_ok(g, i, j, x, y, z, pad_centers):
+            continue
         if any(
-            math.dist((x, y), it[1:3]) < (item_radius if it[0].startswith(('weapon', 'item_armor')) or it[0] == 'item_health_mega' or it[4] & 2 else 96)
+            math.dist((x, y), it[1:3]) < (item_radius if _is_major_item(it, is_q2=is_q2) else 96)
             and abs(it[3] - z) < 64
             for it in items_
         ):
             continue
-        if any(
-            math.dist((x, y), ((t[0][0] + t[0][2]) / 2, (t[0][1] + t[0][3]) / 2)) < 96
-            or math.dist((x, y), (t[2], t[3])) < 96
-            for t in d.get('teleports', []) + d.get('pushes', [])
-        ):
+        if _tele_push_too_close(d, x, y, z, is_q2=is_q2, pad_centers=pad_centers):
             continue
         cand.append((x, y, z, theme[i][j] or 'passage', (i, j, z)))
     return cand, reach
@@ -210,7 +487,14 @@ def _snap_item_node(g, reach, it):
     return best[1] if best is not None else None
 
 
-def _item_label(cls, flags):
+def _item_label(cls, flags=0, game='qw'):
+    gname = game.name if hasattr(game, 'name') else str(game).strip().lower()
+    if gname in ('q2', 'quake2'):
+        if cls in games.Q2.item_kinds:
+            return games.Q2.item_kinds[cls]
+        if cls in games.Q2.ctf_items:
+            return games.Q2.ctf_items[cls].label
+        return cls
     if cls == 'item_armorInv':
         return 'RA'
     if cls == 'item_armor2':
@@ -231,6 +515,18 @@ def _item_label(cls, flags):
 
 def _evaluate_duel_candidates(g, cand, reach, los):
     """Compute per-candidate duel vulnerability and recovery metrics on check.py's grid."""
+    gname, gspec = _resolve_game_spec(g)
+    dmodel = duel_model(gspec)
+    is_q2 = (gname == 'q2')
+    walk_speed = dmodel['walk_speed']
+    respawn_hear_dist = dmodel['respawn_hear_dist']
+    eye_h = dmodel['eye']
+    body_h = dmodel['body']
+    top_armor_cls = dmodel['top_armor_class']
+    viable_weapon_classes = dmodel['viable_weapon_classes']
+    recovery_armor_classes = dmodel['recovery_armor_classes']
+    health_classes = dmodel['health_classes']
+
     fwd, rev = _build_weighted_graph(g, reach)
     items_ = g['d']['items']
     C, XMIN, YMIN = g['C'], g['XMIN'], g['YMIN']
@@ -238,27 +534,28 @@ def _evaluate_duel_candidates(g, cand, reach, los):
     # Classify items and snap to reachable nodes
     ra_items, mh_items, weap_items, armor_items, health_items = [], [], [], [], []
     for idx, it in enumerate(items_):
-        cls, ix, iy, iz, flags = it[0], it[1], it[2], it[3], it[4]
+        cls, ix, iy, iz = it[0], it[1], it[2], it[3]
+        flags = it[4] if len(it) > 4 else 0
         if flags & 2048:
             continue
         node = _snap_item_node(g, reach, it)
         if node is None:
             continue
         pos = (XMIN + node[0] * C, YMIN + node[1] * C, node[2])
-        rec = dict(idx=idx, cls=cls, label=_item_label(cls, flags), node=node, pos=pos)
-        if cls == 'item_armorInv':
+        rec = dict(idx=idx, cls=cls, label=_item_label(cls, flags, game=gname), node=node, pos=pos)
+        if cls == top_armor_cls:
             ra_items.append(rec)
-        elif cls == 'item_health' and (flags & 2) and not (flags & 1):
+        elif (cls == 'item_health_mega') if is_q2 else (cls == 'item_health' and (flags & 2) and not (flags & 1)):
             mh_items.append(rec)
-        if cls in VIABLE_WEAPON_CLASSES:
+        if cls in viable_weapon_classes:
             weap_items.append(rec)
-        if cls in RECOVERY_ARMOR_CLASSES:
+        if cls in recovery_armor_classes:
             armor_items.append(rec)
-        if cls == 'item_health':
+        if cls in health_classes:
             health_items.append(rec)
 
     ctrl_items = ra_items + mh_items
-    # Forward Dijkstra from RA and MH (interception times to candidates & recovery items)
+    # Forward Dijkstra from top armor (RA/BA) and MH (interception times to candidates & recovery items)
     ctrl_fwd = {r['idx']: _dijkstra(fwd, r['node']) for r in ctrl_items}
     # Reverse Dijkstra from every viable weapon, recovery armor, and health (candidate -> item times)
     weap_rev = {r['idx']: _dijkstra(rev, r['node']) for r in weap_items}
@@ -270,19 +567,19 @@ def _evaluate_duel_candidates(g, cand, reach, los):
     if weap_items and armor_items:
         for w in weap_items:
             wf = _dijkstra(fwd, w['node'])
-            arr = [wf[a['node']] / WALK_SPEED for a in armor_items if a['node'] in wf]
+            arr = [wf[a['node']] / walk_speed for a in armor_items if a['node'] in wf]
             weap_to_best_armor[w['idx']] = min(arr) if arr else None
     armor_to_best_weap = {}
     if weap_items and armor_items:
         for a in armor_items:
             af = _dijkstra(fwd, a['node'])
-            arr = [af[w['node']] / WALK_SPEED for w in weap_items if w['node'] in af]
+            arr = [af[w['node']] / walk_speed for w in weap_items if w['node'] in af]
             armor_to_best_weap[a['idx']] = min(arr) if arr else None
 
     # Controller arrival times at each viable weapon (for weapon-race margin)
     ctrl_to_weap = {}
     for w in weap_items:
-        arr = [ctrl_fwd[c['idx']][w['node']] / WALK_SPEED
+        arr = [ctrl_fwd[c['idx']][w['node']] / walk_speed
                for c in ctrl_items if w['node'] in ctrl_fwd[c['idx']]]
         ctrl_to_weap[w['idx']] = min(arr) if arr else None
 
@@ -296,11 +593,11 @@ def _evaluate_duel_candidates(g, cand, reach, los):
         cnode = c[4]
         d_ra = min((math.dist(cpos, r['pos']) for r in ra_items), default=None)
         d_mh = min((math.dist(cpos, r['pos']) for r in mh_items), default=None)
-        los_ra = any(math.dist(cpos, r['pos']) <= 1200.0 and los(r['pos'], cpos, 46, 32) for r in ra_items)
-        los_mh = any(math.dist(cpos, r['pos']) <= 1200.0 and los(r['pos'], cpos, 46, 32) for r in mh_items)
+        los_ra = any(math.dist(cpos, r['pos']) <= 1200.0 and los(r['pos'], cpos, eye_h, body_h) for r in ra_items)
+        los_mh = any(math.dist(cpos, r['pos']) <= 1200.0 and los(r['pos'], cpos, eye_h, body_h) for r in mh_items)
 
-        int_ra = min((ctrl_fwd[r['idx']][cnode] / WALK_SPEED for r in ra_items if cnode in ctrl_fwd[r['idx']]), default=None)
-        int_mh = min((ctrl_fwd[r['idx']][cnode] / WALK_SPEED for r in mh_items if cnode in ctrl_fwd[r['idx']]), default=None)
+        int_ra = min((ctrl_fwd[r['idx']][cnode] / walk_speed for r in ra_items if cnode in ctrl_fwd[r['idx']]), default=None)
+        int_mh = min((ctrl_fwd[r['idx']][cnode] / walk_speed for r in mh_items if cnode in ctrl_fwd[r['idx']]), default=None)
         int_vals = [t for t in (int_ra, int_mh) if t is not None]
         int_min = min(int_vals) if int_vals else None
 
@@ -308,7 +605,7 @@ def _evaluate_duel_candidates(g, cand, reach, los):
         best_w = None
         for w in weap_items:
             if cnode in weap_rev[w['idx']]:
-                t_w = weap_rev[w['idx']][cnode] / WALK_SPEED
+                t_w = weap_rev[w['idx']][cnode] / walk_speed
                 if best_w is None or t_w < best_w[0]:
                     best_w = (t_w, w)
         if best_w is not None:
@@ -319,11 +616,11 @@ def _evaluate_duel_candidates(g, cand, reach, los):
         else:
             rec_w_s, rec_w_lbl, w_margin = None, None, None
 
-        # Nearest recovery armor (YA/GA)
+        # Nearest recovery armor (YA/GA in QW, CA/JA in Q2)
         best_a = None
         for a in armor_items:
             if cnode in armor_rev[a['idx']]:
-                t_a = armor_rev[a['idx']][cnode] / WALK_SPEED
+                t_a = armor_rev[a['idx']][cnode] / walk_speed
                 if best_a is None or t_a < best_a[0]:
                     best_a = (t_a, a['label'])
         rec_a_s, rec_a_lbl = best_a if best_a is not None else (None, None)
@@ -333,13 +630,13 @@ def _evaluate_duel_candidates(g, cand, reach, los):
         for w in weap_items:
             wt = weap_to_best_armor.get(w['idx'])
             if wt is not None and cnode in weap_rev[w['idx']]:
-                tot = weap_rev[w['idx']][cnode] / WALK_SPEED + wt
+                tot = weap_rev[w['idx']][cnode] / walk_speed + wt
                 if combo_s is None or tot < combo_s:
                     combo_s = tot
         for a in armor_items:
             at = armor_to_best_weap.get(a['idx'])
             if at is not None and cnode in armor_rev[a['idx']]:
-                tot = armor_rev[a['idx']][cnode] / WALK_SPEED + at
+                tot = armor_rev[a['idx']][cnode] / walk_speed + at
                 if combo_s is None or tot < combo_s:
                     combo_s = tot
 
@@ -347,7 +644,7 @@ def _evaluate_duel_candidates(g, cand, reach, los):
         best_h = None
         for h in health_items:
             if cnode in health_rev[h['idx']]:
-                t_h = health_rev[h['idx']][cnode] / WALK_SPEED
+                t_h = health_rev[h['idx']][cnode] / walk_speed
                 if best_h is None or t_h < best_h[0]:
                     best_h = (t_h, h['label'])
         rec_h_s, rec_h_lbl = best_h if best_h is not None else (None, None)
@@ -372,7 +669,7 @@ def _evaluate_duel_candidates(g, cand, reach, los):
         )
 
         # Scalar individual quality score (higher = healthier duel spawn).
-        # Direct RA/MH LOS and hot-spawn pressure are soft penalties (the five classics
+        # Direct control LOS and hot-spawn pressure are soft penalties (the five classics
         # have 0-3 RA/MH LOS spawns and 1-3 hot spawns), while slow armor and weapon+armor
         # recovery carry stronger weight because those separate dm4 from the classics.
         score = 0.0
@@ -401,7 +698,7 @@ def _evaluate_duel_candidates(g, cand, reach, los):
             score += max(-6.0, 3.8 - combo_s) * 1.2
         elif missing_combo:
             score -= 7.2
-        if d_ra is not None and d_ra > SOUND_HEAR_DIST:
+        if d_ra is not None and d_ra > respawn_hear_dist:
             score += 0.35
 
         metrics.append(dict(
@@ -457,6 +754,10 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         raise ValueError('--count must be >= 1')
 
     g = _load_check_env(json_path)
+    gname, gspec = _resolve_game_spec(g)
+    dmodel = duel_model(gspec)
+    respawn_hear_dist = dmodel['respawn_hear_dist']
+    rec_arm_label = dmodel['recovery_armor_label']
     if item_radius is None:
         item_radius = int(os.environ.get('ITEMR', 192))
     if min_dist is None:
@@ -470,12 +771,15 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         if mode == 'duel':
             return dict(
                 mode='duel',
+                game=gname,
+                walk_speed=dmodel['walk_speed'],
+                respawn_hear_dist=respawn_hear_dist,
                 count=0,
                 candidates=0,
                 spawns=[],
                 summary=_empty_duel_summary(count),
             )
-        return dict(mode=mode, count=0, candidates=0, spawns=[], metrics_summary={})
+        return dict(mode=mode, game=gname, count=0, candidates=0, spawns=[], metrics_summary={})
 
     if mode == 'max':
         conf = [set() for _ in range(n)]
@@ -508,6 +812,7 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         ]
         return dict(
             mode='max',
+            game=gname,
             best_key=best[0],
             count=len(sel),
             candidates=n,
@@ -537,13 +842,16 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         n = len(cand)
         if n == 0:
             if avail['has_weapon'] and avail['has_armor']:
-                req = 'both a viable weapon and YA/GA'
+                req = f'both a viable weapon and {rec_arm_label}'
             elif avail['has_weapon']:
                 req = 'a viable weapon'
             else:
-                req = 'YA/GA'
+                req = rec_arm_label
             return dict(
                 mode='duel',
+                game=gname,
+                walk_speed=dmodel['walk_speed'],
+                respawn_hear_dist=respawn_hear_dist,
                 count=0,
                 candidates=0,
                 spawns=[],
@@ -731,7 +1039,7 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         stranded_recovery=sum(1 for s in spawns_out if s['duel']['stranded']),
         trapped_recovery=sum(1 for s in spawns_out if s['duel']['trapped']),
         dropped_unreachable_recovery=dropped_unreachable,
-        audible_from_ra=sum(1 for s in spawns_out if s['duel']['dist_ra_3d'] is not None and s['duel']['dist_ra_3d'] <= SOUND_HEAR_DIST),
+        audible_from_ra=sum(1 for s in spawns_out if s['duel']['dist_ra_3d'] is not None and s['duel']['dist_ra_3d'] <= respawn_hear_dist),
         safe_weapon_race=sum(1 for s in spawns_out if s['duel']['weapon_race_margin_s'] is not None and s['duel']['weapon_race_margin_s'] > 0.0),
         intercept_min_s=min(int_vals) if int_vals else None,
         rec_weapon_max_s=rec_weapon_max_s,
@@ -741,6 +1049,9 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
     )
     return dict(
         mode='duel',
+        game=gname,
+        walk_speed=dmodel['walk_speed'],
+        respawn_hear_dist=respawn_hear_dist,
         count=len(spawns_out),
         candidates=n,
         spawns=spawns_out,
@@ -774,22 +1085,27 @@ def main():
         seeds=args.seeds,
     )
 
+    is_q2 = (res.get('game') == 'q2')
+    if is_q2:
+        print('game: q2')
     if res['mode'] == 'max':
         print('best (count, zones, min spacing):', res.get('best_key'), 'from', res['candidates'], 'candidates')
         for s in res['spawns']:
             print(f"    ({s['x']}, {s['y']}, {s['z']}, {s['angle']}, '{s['zone']}'),")
     else:
         sm = res['summary']
+        top_lbl = 'BA' if is_q2 else 'RA'
+        rec_arm_lbl = 'CA/JA' if is_q2 else 'YA/GA'
         print(f"duel spawns: {sm['selected_count']}/{sm['target_count']} selected from {res['candidates']} candidates "
               f"(zones {sm['zones_hit']}, min 3D {sm['min_spacing_3d']}u, "
-              f"RA/MH LOS {sm['direct_los_ctrl']}, hot {sm['hot_spawns']}, "
+              f"{top_lbl}/MH LOS {sm['direct_los_ctrl']}, hot {sm['hot_spawns']}, "
               f"stranded {sm['stranded_recovery']}, trapped {sm['trapped_recovery']}, "
-              f"audible RA {sm['audible_from_ra']}/{sm['selected_count']}, "
+              f"audible {top_lbl} {sm['audible_from_ra']}/{sm['selected_count']}, "
               f"safe weapon race {sm['safe_weapon_race']}/{sm['selected_count']}, "
               f"max rec weap {sm['rec_weapon_max_s']}s / arm {sm['rec_armor_max_s']}s / combo {sm['weapon_plus_armor_max_s']}s)")
         if sm.get('recovery_warnings'):
             print(f"WARNING: worst-spawn recovery exceeds classic duel ceiling "
-                  f"({'; '.join(sm['recovery_warnings'])}; check YA/GA/weapon placement)")
+                  f"({'; '.join(sm['recovery_warnings'])}; check {rec_arm_lbl}/weapon placement)")
         for s in res['spawns']:
             print(f"    ({s['x']}, {s['y']}, {s['z']}, {s['angle']}, '{s['zone']}'),")
         print("duel per-spawn diagnostics:")
@@ -799,8 +1115,8 @@ def main():
             dra_str = f"{dm['dist_ra_3d']}u" if dm['dist_ra_3d'] is not None else 'n/a'
             dmh_str = f"{dm['dist_mh_3d']}u" if dm['dist_mh_3d'] is not None else 'n/a'
             print(f"  {s['id']} ({s['x']}, {s['y']}, {s['z']}) [{s['zone']}]: "
-                  f"dRA={dra_str} dMH={dmh_str} "
-                  f"los(RA={dm['los_ra']},MH={dm['los_mh']}) int={dm['intercept_min_s']}s | "
+                  f"d{top_lbl}={dra_str} dMH={dmh_str} "
+                  f"los({top_lbl}={dm['los_ra']},MH={dm['los_mh']}) int={dm['intercept_min_s']}s | "
                   f"weap={dm['rec_weapon']}({dm['rec_weapon_s']}s, race {m_str}) "
                   f"arm={dm['rec_armor']}({dm['rec_armor_s']}s) combo={dm['weapon_plus_armor_s']}s "
                   f"hp={dm['rec_health']}({dm['rec_health_s']}s)")
