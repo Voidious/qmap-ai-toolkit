@@ -641,6 +641,26 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             log_file.unlink()
 
+            # 3b. Q2 VPROFILE_REF values (q2duel, q2dm) pass through build.sh in GAME=q2 mode
+            for q2_ref in ('q2duel', 'q2dm'):
+                res_q2ref = self._run_build(
+                    root,
+                    [],
+                    {
+                        'GAME': 'q2',
+                        'ERICW_Q2': _tools_q2.as_posix(),
+                        'QMAP_CORE': qmap_dir.as_posix(),
+                        'VPROFILE_REF': q2_ref,
+                        'PAK': '0',
+                    },
+                )
+                self.assertEqual(res_q2ref.returncode, 0, msg=f'ref={q2_ref} stderr={res_q2ref.stderr!r}')
+                self.assertEqual(
+                    self._read_calls(log_file)[-1],
+                    ['qmap', 'vprofile.py', 'demo_b1.bsp', '--check', '--targets', '--ref', q2_ref],
+                )
+                log_file.unlink()
+
             # 4. Invalid VPROFILE_REF fails fast when --targets runs (Q1 arena and Q2), before qbsp
             for label, extra_env in (
                 ('q1_arena', {'ERICW': tools_q1.as_posix()}),

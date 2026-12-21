@@ -60,8 +60,8 @@ MODE=${MODE:-${MODE_FILE:-arena}}
 VPROFILE_REF=${VPROFILE_REF:-${REF_FILE:-auto}}
 if [ "${VPROFILE:-1}" != "0" ] && { [ "$GAME" = "q2" ] || { [ "$MODE" != "race" ] && [ "$MODE" != "sp" ]; }; }; then
     case "$VPROFILE_REF" in
-        auto|duel|large) ;;
-        *) echo "Unsupported VPROFILE_REF='$VPROFILE_REF' (expected auto, duel, or large)" >&2; exit 1 ;;
+        auto|duel|large|q2duel|q2dm) ;;
+        *) echo "Unsupported VPROFILE_REF='$VPROFILE_REF' (expected auto, duel, large, q2duel, or q2dm)" >&2; exit 1 ;;
     esac
 fi
 

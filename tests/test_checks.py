@@ -187,6 +187,93 @@ class TestCheckDocstring(unittest.TestCase):
             self.assertGreaterEqual(r['eff_levels'], 4.3)
             self.assertGreaterEqual(r['teleporters'], 2)
 
+    def test_q2_reference_profiles_dataset(self):
+        p = REPO_ROOT / 'gallery' / 'profiles' / 'q2_refs.json'
+        self.assertTrue(p.is_file(), 'Missing gallery/profiles/q2_refs.json')
+        doc = json.loads(p.read_text(encoding='utf-8'))
+        self.assertEqual(doc['schema_version'], 1)
+        self.assertEqual(doc['game'], 'q2')
+
+        expected_q2duel = {f'q2duel{i}' for i in range(1, 9)} | {'koldduel1'}
+        expected_q2dm = {'q2dm1', 'q2dm3', 'q2rdm2'}
+        expected_all = expected_q2duel | expected_q2dm
+
+        maps = doc['maps']
+        self.assertEqual(len(maps), 12)
+        self.assertEqual({m['map'] for m in maps}, expected_all)
+        self.assertEqual({m['map'] for m in maps if m['pool'] == 'q2duel'}, expected_q2duel)
+        self.assertEqual({m['map'] for m in maps if m['pool'] == 'q2dm'}, expected_q2dm)
+
+        qh_table = doc['quakehub_mode_splits']
+        self.assertEqual(qh_table['date_taken'], '2026-11-30')
+        self.assertIn('quakehub.net', qh_table['source'])
+        qh_by_map = {r['map']: r for r in qh_table['rows']}
+        self.assertEqual(set(qh_by_map), expected_all)
+        self.assertEqual(qh_by_map['q2dm1']['rank'], 1)
+        self.assertEqual(qh_by_map['q2dm1']['share_pct'], 25.7)
+        self.assertEqual(qh_by_map['q2dm1']['mode_split'], {'tdm': 56, 'dm': 31, 'duel': 13})
+        self.assertEqual(qh_by_map['q2duel5']['rank'], 2)
+        self.assertEqual(qh_by_map['koldduel1']['rank'], 10)
+
+        for entry in maps:
+            name = entry['map']
+            self.assertEqual(entry['bsp_format'], 'ibsp38', name)
+            self.assertIsInstance(entry['bsp_bytes'], int, name)
+            self.assertGreater(entry['bsp_bytes'], 100_000, name)
+            self.assertEqual(len(entry['bsp_sha256']), 64, name)
+            int(entry['bsp_sha256'], 16)
+
+            spw = entry['spawns']
+            self.assertGreaterEqual(spw['deathmatch'], 5, name)
+            self.assertEqual(spw['deathmatch'] + spw['player_start'], spw['total'], name)
+
+            b = entry['bounds']
+            self.assertEqual(len(b['mins']), 3, name)
+            self.assertEqual(len(b['maxs']), 3, name)
+            self.assertEqual(len(b['size']), 3, name)
+            for i in range(3):
+                self.assertAlmostEqual(b['size'][i], b['maxs'][i] - b['mins'][i], places=1, msg=name)
+                self.assertGreater(b['size'][i], 0, name)
+
+            fc = entry['floor_count']
+            self.assertGreaterEqual(fc['bands_64u'], 3, name)
+            self.assertEqual(fc['eff_levels'], entry['verticality']['eff_levels'], name)
+            self.assertGreaterEqual(fc['combat_slices'], 2, name)
+            self.assertGreater(fc['floor_cells'], 0, name)
+
+            note = entry['player_count_note']
+            self.assertIsInstance(note, str, name)
+            self.assertIn(f"{spw['deathmatch']} DM spawns", note, name)
+            self.assertIn(f"{entry['verticality']['floor_area_k']}k", note, name)
+
+            self.assertEqual(entry['quakehub']['date_taken'], qh_table['date_taken'], name)
+            self.assertEqual(entry['quakehub']['mode_split'], qh_by_map[name]['mode_split'], name)
+
+            cm = entry['combat']['metrics']
+            for k in ('sightline_3d_p50', 'exposure_median', 'disengage_p90_s', 'rail_sightline_share'):
+                self.assertIn(k, cm, f'{name} missing combat metric {k}')
+
+            items = entry['items']
+            self.assertIn('supply', items, name)
+            self.assertIn('route_matrix', items, name)
+            self.assertIn('rl_rg_resource_groups', items, name)
+            rm = items['route_matrix']
+            self.assertGreater(len(rm), 0, name)
+            for src, targets_map in rm.items():
+                self.assertNotIn(src, targets_map, f'{name} self-pair in route_matrix')
+                for dst, cell in targets_map.items():
+                    self.assertIn('model_cost', cell, f'{name} {src}->{dst}')
+                    self.assertIn('est_walk_s', cell, f'{name} {src}->{dst}')
+
+        # Verify pools.*.targets match exact min/max of maps entries
+        for pool in ('q2duel', 'q2dm'):
+            pool_rows = [m for m in maps if m['pool'] == pool]
+            self.assertEqual(doc['pools'][pool]['maps'], [m['map'] for m in pool_rows])
+            for metric, spec in doc['pools'][pool]['targets'].items():
+                vals = [m['verticality'][metric] for m in pool_rows]
+                self.assertEqual(spec['min'], min(vals), f'{pool} {metric} min')
+                self.assertEqual(spec['max'], max(vals), f'{pool} {metric} max')
+
 
 class TestPrismSeparation(unittest.TestCase):
     def _arena(self):
@@ -647,11 +734,40 @@ class TestVprofilePassageWidth(unittest.TestCase):
             vprofile.targets(compact, ref='auto')
         self.assertIn('five compact QW classics, auto-selected --ref duel', buf_auto_duel.getvalue())
 
-        # Q2 BSP38 still prints the pending 5.0.0 notice under ref='auto'
-        buf_q2 = io.StringIO()
-        with contextlib.redirect_stdout(buf_q2):
-            vprofile.targets({'map': 'q2_auto', 'game': 'q2', 'travel_median': 1800}, ref='auto')
-        self.assertIn('planned for 5.0.0', buf_q2.getvalue())
+        # Q2 reference pools: default (None -> q2duel), explicit q2duel/q2dm, and auto
+        q2_doc = json.loads((REPO_ROOT / 'gallery' / 'profiles' / 'q2_refs.json').read_text(encoding='utf-8'))
+        q2_by_map = {m['map']: m['verticality'] for m in q2_doc['maps']}
+
+        self.assertEqual(vprofile.resolve_ref({'travel_median': 900}, None), 'duel')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 900}, None), 'q2duel')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 900}, 'auto'), 'q2duel')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': vprofile.AUTO_REF_Q2DM_TRAVEL}, 'auto'), 'q2duel')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': vprofile.AUTO_REF_Q2DM_TRAVEL + 1}, 'auto'), 'q2dm')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 1800}, 'q2duel'), 'q2duel')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 800}, 'q2dm'), 'q2dm')
+
+        buf_q2_duel = io.StringIO()
+        with contextlib.redirect_stdout(buf_q2_duel):
+            vprofile.targets(q2_by_map['q2duel5'], ref='q2duel')
+        self.assertIn('nine Q2 duel reference maps', buf_q2_duel.getvalue())
+        self.assertNotIn('LOW', buf_q2_duel.getvalue())
+        self.assertNotIn('HIGH', buf_q2_duel.getvalue())
+
+        buf_q2_dm = io.StringIO()
+        with contextlib.redirect_stdout(buf_q2_dm):
+            vprofile.targets(q2_by_map['q2dm1'], ref='q2dm')
+        self.assertIn('three Q2 DM/TDM reference maps', buf_q2_dm.getvalue())
+        self.assertNotIn('LOW', buf_q2_dm.getvalue())
+        self.assertNotIn('HIGH', buf_q2_dm.getvalue())
+
+        buf_q2_auto = io.StringIO()
+        with contextlib.redirect_stdout(buf_q2_auto):
+            vprofile.targets(q2_by_map['q2dm1'], ref='auto')
+        self.assertIn(
+            'three Q2 DM/TDM reference maps (q2dm1, q2dm3, q2rdm2), auto-selected --ref q2dm',
+            buf_q2_auto.getvalue(),
+        )
+        self.assertNotIn('planned for 5.0.0', buf_q2_auto.getvalue())
 
         with self.assertRaises(ValueError):
             vprofile.targets(sample, ref='unknown')
@@ -672,9 +788,20 @@ class TestVprofilePassageWidth(unittest.TestCase):
         )
         self.assertEqual(len(large_rows), 10)
 
+        q2_doc = json.loads(
+            (REPO_ROOT / 'gallery' / 'profiles' / 'q2_refs.json').read_text(encoding='utf-8')
+        )
+        q2_tables = vprofile.load_q2_ref_targets()
+        q2duel_rows = [m['verticality'] for m in q2_doc['maps'] if m['pool'] == 'q2duel']
+        q2dm_rows = [m['verticality'] for m in q2_doc['maps'] if m['pool'] == 'q2dm']
+        self.assertEqual(len(q2duel_rows), 9)
+        self.assertEqual(len(q2dm_rows), 3)
+
         for ref, rows, table in (
             ('duel', duel_rows, vprofile.REFERENCE),
             ('large', large_rows, vprofile.REFERENCE_LARGE),
+            ('q2duel', q2duel_rows, q2_tables['q2duel'][0]),
+            ('q2dm', q2dm_rows, q2_tables['q2dm'][0]),
         ):
             for metric, (lo, hi, _, _) in table.items():
                 vals = [r[metric] for r in rows]
