@@ -4328,15 +4328,33 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
 
     cols = defaultdict(list)
     haz_cols = defaultdict(list)
+    haz_raw = []
+    all_fl = defaultdict(list)
     feet_probe = hull_z - 4.0
     for i, j, oz in raw:
         x, y = x0 + i * C + 8 + xy_ofs, y0 + j * C + 8 + xy_ofs
+        fz = oz - hull_z
+        all_fl[(i, j)].append(fz)
         c = LC(x, y, oz - feet_probe)             # contents at the feet
         if is_hazard(c):                          # slime, lava: not floor, but a real solid slab underneath blocks drops
-            if S0(x, y, oz - hull_z - 2.0):       # true slab under the pool, not an overhanging shaft lip
-                haz_cols[(i, j)].append(oz - hull_z)
+            haz_raw.append((i, j, x, y, fz))
             continue
-        cols[(i, j)].append(oz - hull_z)
+        cols[(i, j)].append(fz)
+    for i, j, x, y, hf in haz_raw:
+        # True slab under the pool (not an overhanging shaft lip): require hull-0/MASK_SOLID
+        # solid directly under the cell center somewhere between hf and the next scanned floor
+        # down in the same column, so deep pools with a solid bottom slab still block drops
+        # while slab-free hanging lava shafts (e.g. ctf5 Quad room) remain droppable.
+        below = [g for g in all_fl[(i, j)] if g < hf - 0.5]
+        if not below:
+            continue
+        zlo = max(below)
+        z = hf - 0.5
+        while z > zlo + 1.0:
+            if S0(x, y, z):
+                haz_cols[(i, j)].append(hf)
+                break
+            z -= 1.0
     nodes = []
     nid = {}
     colof = {}

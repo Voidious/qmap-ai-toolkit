@@ -1462,6 +1462,27 @@ class TestVprofileQ2(unittest.TestCase):
                 'Flush Q2 lava pool slab (hf == f) must block drop into lower dry room',
             )
 
+            # 1c) Deep flush lava pool (pool bottom 8u and 48u below rim z=128, lava surface at
+            #     z=144 above rim feet probe, solid pool bottom slab above a closed lower dry room
+            #     at z=0). On the lip column x=120, S0(120, y, 126) is still in lava, so a single
+            #     probe 2u below hf would miss the deeper bottom slab and allow phantom drops into
+            #     the room below.
+            for depth, slab_h in ((8, 2), (48, 16)):
+                bot_z = 128 - depth
+                deep_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                    _solid(0, 0, 112, 112, 128, 128),
+                    _solid(112, 0, bot_z - slab_h, 256, 128, bot_z),
+                    _solid(112, 0, bot_z, 256, 128, 144, trace.CONTENTS_LAVA),
+                ]
+                p_deep_haz = _write_q2_bsp(td, f'q2_drop_deep_flush_lava_{depth}.bsp', deep_brushes, ents_128)
+                G_dh = vprofile.build_floor_graph(str(p_deep_haz))
+                lower_dh = _nodes_in(G_dh, 0, 256, 0.0)
+                self.assertTrue(lower_dh, f'depth={depth}: expected scanned lower dry room nodes')
+                self.assertFalse(
+                    any(G_dh['R'][n] for n in lower_dh),
+                    f'Deep flush Q2 lava pool (depth={depth}u, slab={slab_h}u) must block drop into lower dry room',
+                )
+
             # 2) Shallow lava trough (f=64, 64u wide x in [96, 160], slab z=60..64, lava z=64..72)
             #    above lower dry room (z=0..60, f - F[m] == 64 <= drop_lo) with far dry ledge at x>=160:
             #    neither 1-cell drop nor s=2 gap landing may enter lower room, while jumping over the
@@ -1556,9 +1577,9 @@ class TestVprofileQ2(unittest.TestCase):
             )
 
             # 3d) Positive control: slab-free lava shaft hanging directly over a lower dry room
-            #     (ctf5 Quad room / e1m7 pattern). The 32u hull catches the rim wall lip at x=120
-            #     inside lava, but there is no MASK_SOLID slab beneath (x=120, y, 126) so dropping
-            #     through the lava shaft into the lower room must remain reachable.
+            #     (ctf5 Quad room pattern). The 32u hull catches the rim wall lip at x=120 inside
+            #     lava, but there is no MASK_SOLID slab under (x=120, y) between the lip and lower
+            #     floor so dropping through the lava shaft into the lower room must remain reachable.
             shaft_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
                 _solid(0, 0, 112, 112, 128, 128),
                 _solid(112, 0, 96, 256, 128, 144, trace.CONTENTS_LAVA),
