@@ -994,7 +994,22 @@ class TestVprofileQ2(unittest.TestCase):
                 'Low overhanging lintel clipping the descending parabola must block the drop-off',
             )
 
-            # 2b) Blocked by thin 8u mid-shaft vertical wall (verifies swept box trace vs discrete sampling)
+            # 2b) Parabola vs straight-line discriminator: overhang bottom at z=-56 clears a straight
+            #     line from rim (x_off=136, z=0) to alcove (x=232, z=-256) by >30u, but clips the
+            #     higher v_z0=0 parabola f - u^2 * drop (head reaches z=-31 at x=192).
+            p_parab = _write_q2_bsp(
+                td, 'drop_parabola_lintel.bsp',
+                base_brushes + [_solid(208, 0, -56, 240, 192, 128)],
+                ents,
+            )
+            G_parab = vprofile.build_floor_graph(str(p_parab))
+            self.assertTrue(_alcove_nodes(G_parab))
+            self.assertFalse(
+                any(G_parab['R'][n] for n in _alcove_nodes(G_parab)),
+                'Overhang clearing a straight line but clipping the v_z0=0 parabola must block',
+            )
+
+            # 2c) Blocked by thin 8u mid-shaft vertical wall (verifies swept box trace vs discrete sampling)
             p_wall = _write_q2_bsp(
                 td, 'drop_thin_wall.bsp',
                 base_brushes + [_solid(176, 0, -320, 184, 192, 128)],
@@ -1004,6 +1019,19 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertFalse(
                 any(G_wall['R'][n] for n in _alcove_nodes(G_wall)),
                 'Thin 8u mid-shaft wall must block the swept descending drop arc',
+            )
+
+            # 2d) Blocked by suspended mid-air lava volume in shaft above a dry lower alcove
+            p_mid_lava = _write_q2_bsp(
+                td, 'drop_mid_lava.bsp',
+                base_brushes + [_solid(160, 0, -128, 224, 192, -32, trace.CONTENTS_LAVA)],
+                ents,
+            )
+            G_mid_lava = vprofile.build_floor_graph(str(p_mid_lava))
+            self.assertTrue(_alcove_nodes(G_mid_lava))
+            self.assertFalse(
+                any(G_mid_lava['R'][n] for n in _alcove_nodes(G_mid_lava)),
+                'Suspended mid-air lava in drop shaft must block drop onto dry alcove',
             )
 
             # 3) Over-wide horizontal gap beyond drop physics (drop=256u, pit x=128..384 => h>=256u > 208u)

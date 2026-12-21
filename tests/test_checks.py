@@ -1740,7 +1740,7 @@ def _wedge_ramp_hulls(x0, y0, x1, y1, z0, z1, *, axis='x', rev=False):
 
 
 def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), solid_hulls=(), spawns=(),
-                          liquid_boxes=(), extra_ents=()):
+                          liquid_boxes=(), extra_ents=(), submodel_boxes=()):
     """Write a self-contained BSP29 room `bounds=(bx0,by0,bz0,bx1,by1,bz1)` containing axis-aligned
     `solid_boxes=[(x0,y0,z0,x1,y1,z1), ...]`, optional convex `solid_hulls=[(h0_faces, h1_faces), ...]`,
     and optional `liquid_boxes=[(box, contents), ...]` (contents: -3 water, -4 slime, -5 lava; hull 0 only),
@@ -1816,14 +1816,25 @@ def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), solid_hulls=(), spawn
         struct.pack('<ii3h3hHH4B', cont, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         for cont in (-1, -2, -3, -4, -5)
     )
-    lump_models = struct.pack(
+    model_recs = [struct.pack(
         '<3f3f3f4i3i',
         float(bx0), float(by0), float(bz0),
         float(bx1), float(by1), float(bz1),
         0.0, 0.0, 0.0,
         0, 0, 0, 0,
         5, 0, 0,
-    )
+    )]
+    for sb in submodel_boxes:
+        sx0, sy0, sz0, sx1, sy1, sz1 = sb
+        model_recs.append(struct.pack(
+            '<3f3f3f4i3i',
+            float(sx0), float(sy0), float(sz0),
+            float(sx1), float(sy1), float(sz1),
+            0.0, 0.0, 0.0,
+            -1, -1, -1, -1,
+            0, 0, 0,
+        ))
+    lump_models = b''.join(model_recs)
 
     lumps = [b''] * 15
     lumps[0] = lump_ents
@@ -4093,7 +4104,7 @@ class TestVprofileWaterSwim(unittest.TestCase):
                 'Q1 deep horizontal drop-off under -128 lintel must reach lower z=-256 alcove',
             )
 
-            # 2) Blocked by low lintel clipping descending arc
+            # 2a) Blocked by low lintel clipping descending arc
             p_blk = pathlib.Path(td) / 'q1_drop_blocked.bsp'
             _write_boxes_room_bsp(
                 p_blk, bounds=(0, 0, -320, 512, 192, 128),
@@ -4104,6 +4115,76 @@ class TestVprofileWaterSwim(unittest.TestCase):
             self.assertFalse(
                 any(G_blk['R'][n] for n in _alcove_nodes(G_blk)),
                 'Q1 low lintel clipping descending arc must block the drop-off',
+            )
+
+            # 2b) Parabola vs straight-line discriminator: overhang bottom at z=-56 clears a straight
+            # line from rim (x_off=136, z=0) to alcove (x=232, z=-256) by >30u, but clips the higher
+            # v_z0=0 parabola f - u^2 * drop (head reaches z=-31 at x=192).
+            p_parab = pathlib.Path(td) / 'q1_drop_parabola_lintel.bsp'
+            _write_boxes_room_bsp(
+                p_parab, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids + [(208, 0, -56, 240, 192, 128)],
+                liquid_boxes=lava, spawns=spawns,
+            )
+            G_parab = vprofile.build_floor_graph(str(p_parab))
+            self.assertTrue(_alcove_nodes(G_parab))
+            self.assertFalse(
+                any(G_parab['R'][n] for n in _alcove_nodes(G_parab)),
+                'Q1 overhang clearing a straight line but clipping the v_z0=0 parabola must block',
+            )
+
+            # 2c) Blocked by thin 8u mid-shaft wall (verifies swept hull-1 trace vs discrete samples)
+            p_wall = pathlib.Path(td) / 'q1_drop_thin_wall.bsp'
+            _write_boxes_room_bsp(
+                p_wall, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids + [(176, 0, -320, 184, 192, 128)],
+                liquid_boxes=lava, spawns=spawns,
+            )
+            G_wall = vprofile.build_floor_graph(str(p_wall))
+            self.assertFalse(
+                any(G_wall['R'][n] for n in _alcove_nodes(G_wall)),
+                'Q1 thin 8u mid-shaft wall must block the swept descending drop arc',
+            )
+
+            # 2d) Blocked by suspended mid-air lava volume in shaft above a dry lower alcove
+            p_mid_lava = pathlib.Path(td) / 'q1_drop_mid_lava.bsp'
+            _write_boxes_room_bsp(
+                p_mid_lava, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids,
+                liquid_boxes=lava + [((160, 0, -128, 224, 192, -32), -5)],
+                spawns=spawns,
+            )
+            G_mid_lava = vprofile.build_floor_graph(str(p_mid_lava))
+            self.assertTrue(_alcove_nodes(G_mid_lava))
+            self.assertFalse(
+                any(G_mid_lava['R'][n] for n in _alcove_nodes(G_mid_lava)),
+                'Q1 suspended mid-air lava in drop shaft must block drop onto dry alcove',
+            )
+
+            # 2e) Blocked by lethal trigger_hurt (dmg=200), allowed by non-lethal (dmg=20) & NOT_DEATHMATCH
+            p_hurt = pathlib.Path(td) / 'q1_drop_lethal_hurt.bsp'
+            _write_boxes_room_bsp(
+                p_hurt, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids, liquid_boxes=lava, spawns=spawns,
+                extra_ents=[{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200'}],
+                submodel_boxes=[(160, 0, -192, 224, 192, -64)],
+            )
+            G_hurt = vprofile.build_floor_graph(str(p_hurt))
+            self.assertFalse(
+                any(G_hurt['R'][n] for n in _alcove_nodes(G_hurt)),
+                'Q1 lethal trigger_hurt in drop shaft must block horizontal drop-off edge',
+            )
+            p_hurt_nodm = pathlib.Path(td) / 'q1_drop_nodm_hurt.bsp'
+            _write_boxes_room_bsp(
+                p_hurt_nodm, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids, liquid_boxes=lava, spawns=spawns,
+                extra_ents=[{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200', 'spawnflags': '2048'}],
+                submodel_boxes=[(160, 0, -192, 224, 192, -64)],
+            )
+            G_hurt_nodm = vprofile.build_floor_graph(str(p_hurt_nodm))
+            self.assertTrue(
+                any(G_hurt_nodm['R'][n] for n in _alcove_nodes(G_hurt_nodm)),
+                'Q1 NOT_DEATHMATCH trigger_hurt must not block arena horizontal drop-off',
             )
 
             # 3) Over-wide gap beyond QW drop physics (drop=256u, h>=256u > 220.8u)
