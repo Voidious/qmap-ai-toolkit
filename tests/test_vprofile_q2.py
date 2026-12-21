@@ -1445,9 +1445,11 @@ class TestVprofileQ2(unittest.TestCase):
                     f'{tag}: enclosed dry room beneath hazard pool must stay unreachable',
                 )
 
-            # 1b) Flush lava pool (pool floor hf == rim f == 128, slab z=112..128)
+            # 1b) Flush lava pool (pool floor hf == rim f == 128, slab z=112..128) above a lower dry
+            #     room extending beneath the rim slab so column x=120 has both the lower dry floor
+            #     (z=0) and the flush lava floor (z=128) adjacent to the rim node at x=104.
             flush_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
-                _solid(0, 0, 0, 112, 128, 128),
+                _solid(0, 0, 112, 112, 128, 128),
                 _solid(112, 0, 112, 256, 128, 128),
                 _solid(112, 0, 128, 256, 128, 144, trace.CONTENTS_LAVA),
             ]

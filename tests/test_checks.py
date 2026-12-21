@@ -4279,13 +4279,15 @@ class TestVprofileWaterSwim(unittest.TestCase):
                     f'{tag}: enclosed dry room beneath {tag} pool must stay unreachable',
                 )
 
-            # 1b) Flush lava pool (pool floor hf == rim f == 128, slab z=112..128)
+            # 1b) Flush lava pool (pool floor hf == rim f == 128, slab z=112..128) above a lower dry
+            #     room extending beneath the rim slab so column x=120 has both the lower dry floor
+            #     (z=0) and the flush lava floor (z=128) adjacent to the rim node at x=104.
             p_flush = pathlib.Path(td) / 'q1_drop_flush_lava_slab.bsp'
             _write_boxes_room_bsp(
                 p_flush,
                 bounds=(0, 0, 0, 256, 128, 256),
                 solid_boxes=[
-                    (0, 0, 0, 112, 128, 128),
+                    (0, 0, 112, 112, 128, 128),
                     (112, 0, 112, 256, 128, 128),
                 ],
                 liquid_boxes=[((112, 0, 128, 256, 128, 144), -5)],
