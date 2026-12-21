@@ -4667,6 +4667,10 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                         drop_arc_s.append(s)
                         drop_arc_band.append(int(round(lf / 16.0)))
                         drop_arc_nseg.append(nseg)
+                        # Physical fall-time cost: max(h_dist, walk_speed * t_fall).
+                        # Note: legacy 1-cell drops (line ~4423) still charge step-length `h` without
+                        # fall time so calibrated route/disengage/duel baselines stay stable; unifying
+                        # 1-cell drop costs is intentionally left for a separate follow-up.
                         drop_arc_meta.append((n, nid[(ti, tj, k_t)], max(h_dist, walk_speed * t_fall)))
     if drop_arc_meta:
         _ray_src_arr = np.array(drop_ray_src, np.float64)
