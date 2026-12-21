@@ -1044,7 +1044,8 @@ class TestVprofileQ2(unittest.TestCase):
                 'Drop exceeding ARENA_DROP_MAX (512u) must not create a horizontal drop-off edge',
             )
 
-            # 5) Lethal trigger_hurt spanning the drop shaft blocks the drop-off
+            # 5) Q2 trigger_hurt semantics along the drop shaft:
+            # 5a) Instant-lethal trigger_hurt (dmg=200) blocks the drop-off
             p_hurt = _write_q2_bsp(
                 td, 'drop_lethal_hurt.bsp',
                 base_brushes,
@@ -1055,6 +1056,58 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertFalse(
                 any(G_hurt['R'][n] for n in _alcove_nodes(G_hurt)),
                 'Lethal trigger_hurt in drop shaft must block horizontal drop-off edge',
+            )
+
+            # 5b) Sub-100 dmg=50 at default 0.1s Q2 hurt_touch rate across shaft deals >= 2 ticks (>= 100 HP) -> blocks
+            p_hurt_rep = _write_q2_bsp(
+                td, 'drop_hurt_repeat_50.bsp',
+                base_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '50'}],
+                submodels=[[_solid(160, 0, -192, 224, 192, -64)]],
+            )
+            G_hurt_rep = vprofile.build_floor_graph(str(p_hurt_rep))
+            self.assertFalse(
+                any(G_hurt_rep['R'][n] for n in _alcove_nodes(G_hurt_rep)),
+                'Q2 dmg=50 trigger_hurt without SLOW repeats every 0.1s and must block a shaft fall',
+            )
+
+            # 5c) Same dmg=50 trigger_hurt with SLOW (spawnflags=16, 1.0s interval) hits once (50 HP < 100) -> allows
+            p_hurt_slow = _write_q2_bsp(
+                td, 'drop_hurt_slow_50.bsp',
+                base_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '50', 'spawnflags': '16'}],
+                submodels=[[_solid(160, 0, -192, 224, 192, -64)]],
+            )
+            G_hurt_slow = vprofile.build_floor_graph(str(p_hurt_slow))
+            self.assertTrue(
+                any(G_hurt_slow['R'][n] for n in _alcove_nodes(G_hurt_slow)),
+                'Q2 dmg=50 trigger_hurt with SLOW (1.0s interval) deals only 50 HP on a 0.8s drop and must allow',
+            )
+
+            # 5d) START_OFF (spawnflags=1) trigger_hurt is SOLID_NOT at spawn -> allows
+            p_hurt_off = _write_q2_bsp(
+                td, 'drop_hurt_start_off.bsp',
+                base_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200', 'spawnflags': '1'}],
+                submodels=[[_solid(160, 0, -192, 224, 192, -64)]],
+            )
+            G_hurt_off = vprofile.build_floor_graph(str(p_hurt_off))
+            self.assertTrue(
+                any(G_hurt_off['R'][n] for n in _alcove_nodes(G_hurt_off)),
+                'Q2 START_OFF (spawnflags=1) trigger_hurt is inactive at spawn and must not block',
+            )
+
+            # 5e) NOT_DEATHMATCH (spawnflags=2048) trigger_hurt does not spawn in DM/arena -> allows
+            p_hurt_nodm = _write_q2_bsp(
+                td, 'drop_hurt_nodm.bsp',
+                base_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200', 'spawnflags': '2048'}],
+                submodels=[[_solid(160, 0, -192, 224, 192, -64)]],
+            )
+            G_hurt_nodm = vprofile.build_floor_graph(str(p_hurt_nodm))
+            self.assertTrue(
+                any(G_hurt_nodm['R'][n] for n in _alcove_nodes(G_hurt_nodm)),
+                'NOT_DEATHMATCH (spawnflags=2048) trigger_hurt must not block in arena mode',
             )
 
 

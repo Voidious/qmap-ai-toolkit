@@ -175,9 +175,14 @@ MONSTER_SPECS = {
 }
 SP_SKILL_BITS = (('easy', 256), ('normal', 512), ('hard', 1024))
 SP_NO_USE_CLASSES = frozenset({'trigger_hurt', 'trigger_changelevel', 'trigger_setskill'})
-SP_TRIGGER_HURT_DEFAULT_DMG = 5.0   # vanilla QuakeC triggers.qc: if (!self.dmg) self.dmg = 5
-SP_TRIGGER_HURT_LETHAL_DMG = 100.0  # lethal on one touch for an unarmored 100 HP Quake 1 player
+SP_TRIGGER_HURT_DEFAULT_DMG = 5.0   # vanilla QuakeC triggers.qc & Q2 g_trigger.c: if (!self.dmg) self.dmg = 5
+SP_TRIGGER_HURT_LETHAL_DMG = 100.0  # lethal threshold for an unarmored 100 HP player
 SP_TRIGGER_HURT_Z_PAD = 2.0         # Quake SV_LinkEdict expands player & trigger absbox by 1u each on Z
+Q2_TRIGGER_HURT_START_OFF = 1       # Q2 g_trigger.c:SP_trigger_hurt inactive at spawn until triggered
+Q2_TRIGGER_HURT_SLOW = 16           # Q2 g_trigger.c:hurt_touch 1.0s repeat interval instead of FRAMETIME (0.1s)
+Q2_TRIGGER_HURT_FRAMETIME = 0.1     # Q2 g_trigger.c:hurt_touch default repeat interval (10 Hz)
+Q2_TRIGGER_HURT_SLOW_PERIOD = 1.0   # Q2 g_trigger.c:hurt_touch SLOW repeat interval (1 Hz)
+SPAWNFLAG_NOT_DEATHMATCH = 2048     # Q1 & Q2 entity filter bit: stripped in deathmatch/arena mode
 
 
 def _parse_trigger_hurt_dmg(val):
@@ -1105,43 +1110,48 @@ def _sp_gap_arc_clear(roots, cplane, cchild, pn, pd, x, y, f, lx, ly, lf, g_eff,
 
 
 @njit(cache=True)
-def _seg_aabb_hit_any(x0, y0, z0, x1, y1, z1, hurt_mn, hurt_mx):
-    """True when 3D segment (x0,y0,z0)->(x1,y1,z1) intersects the open interior of any AABB."""
-    nh = hurt_mn.shape[0]
+def _seg_aabb_overlap(x0, y0, z0, x1, y1, z1, lo0, lo1, lo2, hi0, hi1, hi2):
+    """Fraction in [0, 1] of segment (x0,y0,z0)->(x1,y1,z1) inside the open interior of AABB [lo, hi]."""
     dx = x1 - x0
     dy = y1 - y0
     dz = z1 - z0
+    t0 = 0.0
+    t1 = 1.0
+    for k in range(3):
+        if k == 0:
+            a, d, lo, hi = x0, dx, lo0, hi0
+        elif k == 1:
+            a, d, lo, hi = y0, dy, lo1, hi1
+        else:
+            a, d, lo, hi = z0, dz, lo2, hi2
+        if abs(d) < 1e-12:
+            if not (lo < a < hi):
+                return 0.0
+        else:
+            inv = 1.0 / d
+            u0 = (lo - a) * inv
+            u1 = (hi - a) * inv
+            if u0 > u1:
+                u0, u1 = u1, u0
+            if u0 > t0:
+                t0 = u0
+            if u1 < t1:
+                t1 = u1
+            if t0 >= t1:
+                return 0.0
+    return t1 - t0 if t1 > t0 else 0.0
+
+
+@njit(cache=True)
+def _seg_aabb_hit_any(x0, y0, z0, x1, y1, z1, hurt_mn, hurt_mx):
+    """True when 3D segment (x0,y0,z0)->(x1,y1,z1) intersects the open interior of any AABB."""
+    nh = hurt_mn.shape[0]
     for h in range(nh):
-        t0 = 0.0
-        t1 = 1.0
-        ok = True
-        for k in range(3):
-            if k == 0:
-                a, d = x0, dx
-            elif k == 1:
-                a, d = y0, dy
-            else:
-                a, d = z0, dz
-            lo = hurt_mn[h, k]
-            hi = hurt_mx[h, k]
-            if abs(d) < 1e-12:
-                if not (lo < a < hi):
-                    ok = False
-                    break
-            else:
-                inv = 1.0 / d
-                u0 = (lo - a) * inv
-                u1 = (hi - a) * inv
-                if u0 > u1:
-                    u0, u1 = u1, u0
-                if u0 > t0:
-                    t0 = u0
-                if u1 < t1:
-                    t1 = u1
-                if t0 >= t1:
-                    ok = False
-                    break
-        if ok and t0 < t1:
+        if _seg_aabb_overlap(
+            x0, y0, z0, x1, y1, z1,
+            hurt_mn[h, 0], hurt_mn[h, 1], hurt_mn[h, 2],
+            hurt_mx[h, 0], hurt_mx[h, 1], hurt_mx[h, 2],
+        ) > 0.0:
             return True
     return False
 
@@ -1261,12 +1271,14 @@ def _q2_check_drop_arcs(headnodes, model_origins, node_planes, node_children,
                         brushside_planes, brushside_texinfo, texinfo_flags,
                         plane_normals, plane_dists, plane_types,
                         ray_src, arc_ray, arc_dst, arc_s, arc_band, arc_nseg,
-                        hurt_mn, hurt_mx, hull_z, feet_probe,
+                        hurt_mn, hurt_mx, hurt_dmg, hurt_period, hurt_lethal,
+                        walk_speed, gravity, hull_z, feet_probe,
                         bminx, bminy, bminz, bmaxx, bmaxy, bmaxz,
                         contentmask, haz_mask):
     """Batch-verify Q2 swept standing-box descending drop arcs (step 1 cell off rim at takeoff
     height, then sweep v_z0 = 0 parabola z(u) = f - u^2 * drop), suppressing consecutive
-    same-height-band cells along a continuous lower floor."""
+    same-height-band cells along a continuous lower floor. Active Q2 trigger_hurt volumes
+    accumulate repeat ticks per Q2 g_trigger.c:hurt_touch (0.1s FRAMETIME or 1.0s SLOW)."""
     n_rays = ray_src.shape[0]
     n_arcs = arc_ray.shape[0]
     ok_mask = np.zeros(n_arcs, np.bool_)
@@ -1274,7 +1286,9 @@ def _q2_check_drop_arcs(headnodes, model_origins, node_planes, node_children,
         return ok_mask
     single = len(headnodes) == 1
     h0 = headnodes[0]
-    has_hurt = hurt_mn.shape[0] > 0
+    nh = hurt_mn.shape[0]
+    has_hurt = nh > 0
+    hurt_tin = np.zeros(nh if has_hurt else 1, np.float64)
     ray_z0 = np.full(n_rays, -1e30, np.float64)
     for r in range(n_rays):
         x, y, f, x_off, y_off = ray_src[r, 0], ray_src[r, 1], ray_src[r, 2], ray_src[r, 3], ray_src[r, 4]
@@ -1316,7 +1330,23 @@ def _q2_check_drop_arcs(headnodes, model_origins, node_planes, node_children,
                 bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, contentmask,
             )
         if not ss and frac >= 1.0:
-            if not has_hurt or not _seg_aabb_hit_any(x, y, f, x_off, y_off, f, hurt_mn, hurt_mx):
+            rim_lethal = False
+            if has_hurt:
+                dt_rim = math.hypot(x_off - x, y_off - y) / walk_speed
+                rim_dmg = 0.0
+                for h in range(nh):
+                    ov = _seg_aabb_overlap(
+                        x, y, f, x_off, y_off, f,
+                        hurt_mn[h, 0], hurt_mn[h, 1], hurt_mn[h, 2],
+                        hurt_mx[h, 0], hurt_mx[h, 1], hurt_mx[h, 2],
+                    )
+                    if ov > 0.0:
+                        tin = ov * dt_rim
+                        ticks = 1 + int(math.floor(tin / hurt_period[h] + 1e-9))
+                        rim_dmg += hurt_dmg[h] * ticks
+                if rim_dmg >= hurt_lethal:
+                    rim_lethal = True
+            if not rim_lethal:
                 ray_z0[r] = z0
 
     prev_b = np.empty(32, np.int32)
@@ -1386,6 +1416,19 @@ def _q2_check_drop_arcs(headnodes, model_origins, node_planes, node_children,
                 z_end = lf + hull_z
         drop = f - lf
         nseg = arc_nseg[a]
+        dt_seg = 0.0
+        if has_hurt:
+            x_src = ray_src[r, 0]
+            y_src = ray_src[r, 1]
+            dt_rim = math.hypot(x_off - x_src, y_off - y_src) / walk_speed
+            dt_seg = math.sqrt(2.0 * drop / gravity) / nseg
+            for h in range(nh):
+                ov = _seg_aabb_overlap(
+                    x_src, y_src, f, x_off, y_off, f,
+                    hurt_mn[h, 0], hurt_mn[h, 1], hurt_mn[h, 2],
+                    hurt_mx[h, 0], hurt_mx[h, 1], hurt_mx[h, 2],
+                )
+                hurt_tin[h] = ov * dt_rim
         qx0, qy0, qz0 = x_off, y_off, z0
         hfz0 = f
         arc_ok = True
@@ -1438,9 +1481,23 @@ def _q2_check_drop_arcs(headnodes, model_origins, node_planes, node_children,
             if (c & haz_mask) != 0:
                 arc_ok = False
                 break
-            if has_hurt and _seg_aabb_hit_any(qx0, qy0, hfz0, qx1, qy1, hfz1, hurt_mn, hurt_mx):
-                arc_ok = False
-                break
+            if has_hurt:
+                total_dmg = 0.0
+                for h in range(nh):
+                    ov = _seg_aabb_overlap(
+                        qx0, qy0, hfz0, qx1, qy1, hfz1,
+                        hurt_mn[h, 0], hurt_mn[h, 1], hurt_mn[h, 2],
+                        hurt_mx[h, 0], hurt_mx[h, 1], hurt_mx[h, 2],
+                    )
+                    if ov > 0.0:
+                        hurt_tin[h] += ov * dt_seg
+                    tin = hurt_tin[h]
+                    if tin > 0.0:
+                        ticks = 1 + int(math.floor(tin / hurt_period[h] + 1e-9))
+                        total_dmg += hurt_dmg[h] * ticks
+                if total_dmg >= hurt_lethal:
+                    arc_ok = False
+                    break
             qx0, qy0, qz0 = qx1, qy1, qz1
             hfz0 = hfz1
         if arc_ok:
@@ -4311,6 +4368,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     drop_speed_max = ARENA_DROP_SPEED_FRAC * float(walk_speed)
     q2_haz_mask = np.int32(trace.CONTENTS_SLIME | trace.CONTENTS_LAVA) if B.is_q2 else np.int32(0)
     lethal_hurt_boxes = []
+    q2_hurt_boxes = []
     if arena_drop_mode:
         for _he in B.ents:
             if _he.get('classname') != 'trigger_hurt':
@@ -4318,7 +4376,24 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             _hmi = model_index(_he)
             if _hmi is None or _hmi < 0 or _hmi >= len(B.models):
                 continue
-            if _parse_trigger_hurt_dmg(_he.get('dmg')) >= SP_TRIGGER_HURT_LETHAL_DMG:
+            _hsf = trace._parse_spawnflags(_he)
+            if _hsf & SPAWNFLAG_NOT_DEATHMATCH:
+                continue
+            _hdmg = _parse_trigger_hurt_dmg(_he.get('dmg'))
+            if B.is_q2:
+                # Q2 g_trigger.c: START_OFF (1) starts SOLID_NOT until triggered;
+                # active volumes repeat every 0.1s (1.0s with SLOW = 16).
+                if (_hsf & Q2_TRIGGER_HURT_START_OFF) or _hdmg <= 0.0:
+                    continue
+                _hM = B.models[_hmi]
+                _hperiod = Q2_TRIGGER_HURT_SLOW_PERIOD if (_hsf & Q2_TRIGGER_HURT_SLOW) else Q2_TRIGGER_HURT_FRAMETIME
+                q2_hurt_boxes.append((
+                    (float(_hM['mn'][0]) - hull_half, float(_hM['mn'][1]) - hull_half, float(_hM['mn'][2]) - head),
+                    (float(_hM['mx'][0]) + hull_half, float(_hM['mx'][1]) + hull_half, float(_hM['mx'][2])),
+                    float(_hdmg),
+                    float(_hperiod),
+                ))
+            elif _hdmg >= SP_TRIGGER_HURT_LETHAL_DMG:
                 _hM = B.models[_hmi]
                 lethal_hurt_boxes.append((
                     (float(_hM['mn'][0]) - hull_half, float(_hM['mn'][1]) - hull_half, float(_hM['mn'][2]) - head),
@@ -4679,13 +4754,17 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         _arc_s_arr = np.array(drop_arc_s, np.int32)
         _arc_band_arr = np.array(drop_arc_band, np.int32)
         _arc_nseg_arr = np.array(drop_arc_nseg, np.int32)
-        if lethal_hurt_boxes:
-            _hurt_mn_arr = np.array([b0 for b0, _ in lethal_hurt_boxes], np.float64)
-            _hurt_mx_arr = np.array([b1 for _, b1 in lethal_hurt_boxes], np.float64)
-        else:
-            _hurt_mn_arr = np.empty((0, 3), np.float64)
-            _hurt_mx_arr = np.empty((0, 3), np.float64)
         if B.is_q2:
+            if q2_hurt_boxes:
+                _hurt_mn_arr = np.array([b0 for b0, _, _, _ in q2_hurt_boxes], np.float64)
+                _hurt_mx_arr = np.array([b1 for _, b1, _, _ in q2_hurt_boxes], np.float64)
+                _hurt_dmg_arr = np.array([d_ for _, _, d_, _ in q2_hurt_boxes], np.float64)
+                _hurt_per_arr = np.array([p_ for _, _, _, p_ in q2_hurt_boxes], np.float64)
+            else:
+                _hurt_mn_arr = np.empty((0, 3), np.float64)
+                _hurt_mx_arr = np.empty((0, 3), np.float64)
+                _hurt_dmg_arr = np.empty(0, np.float64)
+                _hurt_per_arr = np.empty(0, np.float64)
             _drop_ok = _q2_check_drop_arcs(
                 roots, tr.model_origins, col.node_planes, col.node_children,
                 col.leaf_contents, col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
@@ -4693,11 +4772,19 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
                 col.plane_normals, col.plane_dists, col.plane_types,
                 _ray_src_arr, _arc_ray_arr, _arc_dst_arr, _arc_s_arr, _arc_band_arr, _arc_nseg_arr,
-                _hurt_mn_arr, _hurt_mx_arr, hull_z, feet_probe,
+                _hurt_mn_arr, _hurt_mx_arr, _hurt_dmg_arr, _hurt_per_arr,
+                float(SP_TRIGGER_HURT_LETHAL_DMG), float(walk_speed), float(g_eff),
+                hull_z, feet_probe,
                 bminx, bminy, bminz, bmaxx, bmaxy, bmaxz,
                 q2_mask_player, q2_haz_mask,
             )
         else:
+            if lethal_hurt_boxes:
+                _hurt_mn_arr = np.array([b0 for b0, _ in lethal_hurt_boxes], np.float64)
+                _hurt_mx_arr = np.array([b1 for _, b1 in lethal_hurt_boxes], np.float64)
+            else:
+                _hurt_mn_arr = np.empty((0, 3), np.float64)
+                _hurt_mx_arr = np.empty((0, 3), np.float64)
             _drop_ok = _q1_check_drop_arcs(
                 roots, B.cplane, B.cchild, B.pn, B.pd,
                 root0, B.nplane, B.nchild, B.lcont,
