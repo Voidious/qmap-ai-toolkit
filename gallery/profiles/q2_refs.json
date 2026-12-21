@@ -324,7 +324,7 @@
     "condition": "floor_area_k < 1500"
    }
   ],
-  "note": "Deterministic suitability rule combining measured DM spawn count with walkable floor area and median travel distance."
+  "note": "Deterministic suitability rule combining measured DM spawn count with walkable floor area and median travel distance. The space_cap tiers are hand-picked geometry thresholds, not empirically fitted to play data (quakehub.net mode splits record match mode only, not player counts)."
  },
  "maps": [
   {
