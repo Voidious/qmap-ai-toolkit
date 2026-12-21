@@ -1138,6 +1138,25 @@ class TestVprofileQ2(unittest.TestCase):
                 'NOT_DEATHMATCH (spawnflags=2048) trigger_hurt must not block in arena mode',
             )
 
+            # 5f) Rim-step dwell carry-over: dmg=50 trigger_hurt straddling the rim step
+            #     (x in [128, 144], z in [0, 64] -> expanded x in [112, 160]) covers the rim
+            #     step from x=136.125 to x_off=152.125 (~0.053-0.075s < 0.1s, 1 tick) and only
+            #     7.875u of the descending arc (~0.066-0.079s < 0.1s into x in [240, 272]),
+            #     but combined dwell (~0.119-0.154s >= 0.1s) deals 2 ticks (100 HP) -> blocks.
+            rim_alcove_brushes = base_brushes + [_solid(272, 0, -320, 384, 192, 128)]
+            p_hurt_rim = _write_q2_bsp(
+                td, 'drop_hurt_rim_carryover.bsp',
+                rim_alcove_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '50'}],
+                submodels=[[_solid(128, 0, 0, 144, 192, 64)]],
+            )
+            G_hurt_rim = vprofile.build_floor_graph(str(p_hurt_rim))
+            self.assertTrue(_alcove_nodes(G_hurt_rim))
+            self.assertFalse(
+                any(G_hurt_rim['R'][n] for n in _alcove_nodes(G_hurt_rim)),
+                'Rim-step dwell carry-over into descending arc must push dmg=50 trigger_hurt over 0.1s (100 HP)',
+            )
+
 
 if __name__ == '__main__':
     unittest.main()
