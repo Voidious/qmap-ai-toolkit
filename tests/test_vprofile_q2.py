@@ -918,6 +918,145 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertIn('BSP38', proc.stderr)
             self.assertNotIn('Traceback', proc.stderr)
 
+    def test_q2_deep_horizontal_dropoff_under_lintel_and_blocked_cases(self):
+        # Room x in [0, 512], y in [0, 192], z in [-320, 128]:
+        # - Upper balcony x in [0, 128], floor z=0 (spawn at (64, 96, 24))
+        # - Lava-bottomed pit x in [128, 240], floor z=-320 (prevents walking across pit bottom)
+        # - Lower recessed alcove x in [240, 384], floor z=-256 (drop=256u, h=112u from x=120 to x=232/248)
+        #   under an overhanging lintel ceiling x in [240, 384], z in [-128, 128] (q2dm8 BA/MH/PSHIELD geometry).
+        #   Also place an enclosed, unreachable stacked floor at z=-112 above the lintel (x in [256, 384])
+        #   behind a solid front wall x in [240, 256], z in [-128, 128] to verify multi-floor column scanning.
+        def _alcove_nodes(G, x_min=224.0, z_target=-256.0):
+            return [
+                n for n, (i, j, f) in enumerate(G['nodes'])
+                if G['cxy'](i, j)[0] >= x_min and abs(f - z_target) < 2.0
+            ]
+
+        base_brushes = _room_shell(0, 0, -320, 512, 192, 128) + [
+            _solid(0, 0, -320, 128, 192, 0),                            # upper balcony
+            _solid(128, 0, -320, 240, 192, -304, trace.CONTENTS_LAVA),  # lava pit bottom
+            _solid(240, 0, -320, 384, 192, -256),                       # lower alcove floor
+            _solid(384, 0, -320, 512, 192, 128),                        # back wall sealing east end
+            # Lintel ceiling over lower alcove + enclosed stacked room above z=-112
+            _solid(240, 0, -128, 384, 192, -112),                       # lintel slab
+            _solid(240, 0, -112, 256, 192, 128),                        # solid front wall sealing stacked room
+        ]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_deathmatch', 'origin': '64 96 24'},
+            {'classname': 'item_armor_body', 'origin': '312 96 -240'},
+            {'classname': 'item_health_mega', 'origin': '312 96 -240'},
+            {'classname': 'item_power_shield', 'origin': '312 96 -240'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Valid drop-in under overhanging -128 lintel (with stacked room above it)
+            p_ok = _write_q2_bsp(td, 'drop_ok.bsp', base_brushes, ents)
+            G_ok = vprofile.build_floor_graph(str(p_ok))
+            alc_ok = _alcove_nodes(G_ok)
+            self.assertTrue(alc_ok, 'Expected scanned floor nodes inside lower alcove')
+            self.assertTrue(
+                any(G_ok['R'][n] for n in alc_ok),
+                'Deep horizontal drop-off under -128 lintel must reach lower z=-256 alcove',
+            )
+            # Confirm stacked upper room behind solid wall remains unreachable
+            upper_enc = [
+                n for n, (i, j, f) in enumerate(G_ok['nodes'])
+                if G_ok['cxy'](i, j)[0] >= 256.0 and abs(f - (-112.0)) < 2.0
+            ]
+            self.assertTrue(upper_enc, 'Expected scanned floor in enclosed upper room')
+            self.assertFalse(
+                any(G_ok['R'][n] for n in upper_enc),
+                'Solid front wall must keep stacked upper room unreachable',
+            )
+            # Confirm edge kind is 'drop' and cost reflects fall time >= max_speed * sqrt(2*256/800)
+            drop_edges = [
+                (u, v, c, k) for u, el in G_ok['adj'].items()
+                if G_ok['nodes'][u][2] > -10.0
+                for v, c, k in el
+                if v in alc_ok
+            ]
+            self.assertTrue(drop_edges)
+            self.assertTrue(all(k == 'drop' for _, _, _, k in drop_edges))
+            min_fall_cost = games.Q2.max_speed * (2.0 * 256.0 / games.Q2.gravity) ** 0.5
+            self.assertTrue(all(c >= min_fall_cost - 1.0 for _, _, c, _ in drop_edges))
+            res_ok = vprofile.profile(str(p_ok), map_json=False)
+            self.assertEqual(res_ok['_check']['items_unreached'], [])
+
+            # 2a) Blocked by overly low lintel clipping descending arc (extends to x=208, bottom z=-160)
+            p_lintel = _write_q2_bsp(
+                td, 'drop_low_lintel.bsp',
+                base_brushes + [_solid(208, 0, -160, 240, 192, 128)],
+                ents,
+            )
+            G_lintel = vprofile.build_floor_graph(str(p_lintel))
+            self.assertFalse(
+                any(G_lintel['R'][n] for n in _alcove_nodes(G_lintel)),
+                'Low overhanging lintel clipping the descending parabola must block the drop-off',
+            )
+
+            # 2b) Blocked by thin 8u mid-shaft vertical wall (verifies swept box trace vs discrete sampling)
+            p_wall = _write_q2_bsp(
+                td, 'drop_thin_wall.bsp',
+                base_brushes + [_solid(176, 0, -320, 184, 192, 128)],
+                ents,
+            )
+            G_wall = vprofile.build_floor_graph(str(p_wall))
+            self.assertFalse(
+                any(G_wall['R'][n] for n in _alcove_nodes(G_wall)),
+                'Thin 8u mid-shaft wall must block the swept descending drop arc',
+            )
+
+            # 3) Over-wide horizontal gap beyond drop physics (drop=256u, pit x=128..384 => h>=256u > 208u)
+            wide_brushes = _room_shell(0, 0, -320, 512, 192, 128) + [
+                _solid(0, 0, -320, 128, 192, 0),
+                _solid(128, 0, -320, 384, 192, -304, trace.CONTENTS_LAVA),
+                _solid(384, 0, -320, 512, 192, -256),
+            ]
+            p_wide = _write_q2_bsp(td, 'drop_too_wide.bsp', wide_brushes, [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 96 24'},
+            ])
+            G_wide = vprofile.build_floor_graph(str(p_wide))
+            wide_alc = _alcove_nodes(G_wide, x_min=384.0, z_target=-256.0)
+            self.assertTrue(wide_alc)
+            self.assertFalse(
+                any(G_wide['R'][n] for n in wide_alc),
+                'Over-wide horizontal gap exceeding run-off drop physics must remain unreachable',
+            )
+
+            # 4) Vertical drop exceeding ARENA_DROP_MAX (576u > 512u fall-damage cap),
+            #    kept within build_synthetic_q2_world's [-512, 512] coordinate box.
+            deep_brushes = _room_shell(0, 0, -384, 512, 192, 384) + [
+                _solid(0, 0, -384, 128, 192, 256),
+                _solid(128, 0, -384, 240, 192, -368, trace.CONTENTS_LAVA),
+                _solid(240, 0, -384, 384, 192, -320),
+                _solid(384, 0, -384, 512, 192, 384),
+            ]
+            p_deep = _write_q2_bsp(td, 'drop_too_deep.bsp', deep_brushes, [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 96 280'},
+            ])
+            G_deep = vprofile.build_floor_graph(str(p_deep))
+            deep_alc = _alcove_nodes(G_deep, x_min=224.0, z_target=-320.0)
+            self.assertTrue(deep_alc)
+            self.assertFalse(
+                any(G_deep['R'][n] for n in deep_alc),
+                'Drop exceeding ARENA_DROP_MAX (512u) must not create a horizontal drop-off edge',
+            )
+
+            # 5) Lethal trigger_hurt spanning the drop shaft blocks the drop-off
+            p_hurt = _write_q2_bsp(
+                td, 'drop_lethal_hurt.bsp',
+                base_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200'}],
+                submodels=[[_solid(160, 0, -192, 224, 192, -64)]],
+            )
+            G_hurt = vprofile.build_floor_graph(str(p_hurt))
+            self.assertFalse(
+                any(G_hurt['R'][n] for n in _alcove_nodes(G_hurt)),
+                'Lethal trigger_hurt in drop shaft must block horizontal drop-off edge',
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

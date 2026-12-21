@@ -81,6 +81,10 @@ GRAVITY = _GAME.gravity
 E1M8_GRAVITY = 100.0
 SP_FALL_DAMAGE_SPEED = 650.0   # vanilla Quake 1 client.qc 5 HP fall-damage threshold (dry floor)
 SP_DROP_NOTE_MIN = 64.0        # report SP drop notes at/above 64u (or water drop >= 32u, or fall damage > 0)
+ARENA_DROP_MIN = 64.0          # deep arena horizontal drop-offs begin below level gap drop_lo (64u)
+ARENA_DROP_MAX = 512.0         # conservative non-lethal dry drop cap (Q2 p_view.c: 25 HP vs 1437.5u lethal; Q1: 5 HP)
+ARENA_DROP_MAX_H = 256.0       # max horizontal reach (16 cardinal / 11 diagonal cells) for arena drop-offs
+ARENA_DROP_SPEED_FRAC = 0.8    # conservative run-off speed fraction of game.max_speed (no jump/strafe-jump required)
 MAX_VELOCITY = _GAME.max_velocity
 PUSH_DEFAULT_SPEED = _GAME.push_default_speed
 
@@ -1098,6 +1102,353 @@ def _sp_gap_arc_clear(roots, cplane, cchild, pn, pd, x, y, f, lx, ly, lf, g_eff,
             return False
         qx0, qy0, qz0 = qx1, qy1, qz1
     return True
+
+
+@njit(cache=True)
+def _seg_aabb_hit_any(x0, y0, z0, x1, y1, z1, hurt_mn, hurt_mx):
+    """True when 3D segment (x0,y0,z0)->(x1,y1,z1) intersects the open interior of any AABB."""
+    nh = hurt_mn.shape[0]
+    dx = x1 - x0
+    dy = y1 - y0
+    dz = z1 - z0
+    for h in range(nh):
+        t0 = 0.0
+        t1 = 1.0
+        ok = True
+        for k in range(3):
+            if k == 0:
+                a, d = x0, dx
+            elif k == 1:
+                a, d = y0, dy
+            else:
+                a, d = z0, dz
+            lo = hurt_mn[h, k]
+            hi = hurt_mx[h, k]
+            if abs(d) < 1e-12:
+                if not (lo < a < hi):
+                    ok = False
+                    break
+            else:
+                inv = 1.0 / d
+                u0 = (lo - a) * inv
+                u1 = (hi - a) * inv
+                if u0 > u1:
+                    u0, u1 = u1, u0
+                if u0 > t0:
+                    t0 = u0
+                if u1 < t1:
+                    t1 = u1
+                if t0 >= t1:
+                    ok = False
+                    break
+        if ok and t0 < t1:
+            return True
+    return False
+
+
+@njit(cache=True)
+def _q1_check_drop_arcs(roots, cplane, cchild, pn, pd,
+                        root0, nplane, nchild, lcont,
+                        ray_src, arc_ray, arc_dst, arc_s, arc_band, arc_nseg,
+                        hurt_mn, hurt_mx, hull_z, feet_probe):
+    """Batch-verify Q1 hull-1 swept descending drop arcs (step 1 cell off rim at takeoff
+    height, then sweep v_z0 = 0 parabola z(u) = f - u^2 * drop), suppressing consecutive
+    same-height-band cells along a continuous lower floor."""
+    n_rays = ray_src.shape[0]
+    n_arcs = arc_ray.shape[0]
+    ok_mask = np.zeros(n_arcs, np.bool_)
+    if n_arcs == 0:
+        return ok_mask
+    has_hurt = hurt_mn.shape[0] > 0
+    ray_z0 = np.full(n_rays, -1e30, np.float64)
+    for r in range(n_rays):
+        x, y, f, x_off, y_off = ray_src[r, 0], ray_src[r, 1], ray_src[r, 2], ray_src[r, 3], ray_src[r, 4]
+        z0 = f + hull_z + 0.5
+        if _solid1(roots, cplane, cchild, pn, pd, x, y, z0):
+            z0 = f + hull_z
+        if _trace_clear1(roots, cplane, cchild, pn, pd, x, y, z0, x_off, y_off, z0):
+            if not has_hurt or not _seg_aabb_hit_any(x, y, f, x_off, y_off, f, hurt_mn, hurt_mx):
+                ray_z0[r] = z0
+
+    prev_b = np.empty(32, np.int32)
+    cur_b = np.empty(32, np.int32)
+    prev_n = 0
+    cur_n = 0
+    last_r = -1
+    last_s = -1
+
+    for a in range(n_arcs):
+        r = arc_ray[a]
+        z0 = ray_z0[r]
+        if z0 < -1e20:
+            continue
+        s = arc_s[a]
+        if r != last_r:
+            last_r = r
+            last_s = s
+            prev_n = 0
+            cur_n = 0
+        elif s != last_s:
+            if s == last_s + 1:
+                for k in range(cur_n):
+                    prev_b[k] = cur_b[k]
+                prev_n = cur_n
+            else:
+                prev_n = 0
+            cur_n = 0
+            last_s = s
+
+        band = arc_band[a]
+        in_prev = False
+        for k in range(prev_n):
+            if prev_b[k] == band:
+                in_prev = True
+                break
+        if in_prev:
+            if cur_n < 32:
+                cur_b[cur_n] = band
+                cur_n += 1
+            continue
+
+        f = ray_src[r, 2]
+        x_off = ray_src[r, 3]
+        y_off = ray_src[r, 4]
+        lx = arc_dst[a, 0]
+        ly = arc_dst[a, 1]
+        lf = arc_dst[a, 2]
+        z_end = lf + hull_z + 0.5
+        if _solid1(roots, cplane, cchild, pn, pd, lx, ly, z_end):
+            z_end = lf + hull_z
+        drop = f - lf
+        nseg = arc_nseg[a]
+        qx0, qy0, qz0 = x_off, y_off, z0
+        hfz0 = f
+        arc_ok = True
+        for seg in range(1, nseg + 1):
+            u_s = seg / nseg
+            qx1 = x_off + (lx - x_off) * u_s
+            qy1 = y_off + (ly - y_off) * u_s
+            if seg == nseg:
+                qz1 = z_end
+                hfz1 = lf
+            else:
+                hfz1 = f - (u_s * u_s) * drop
+                qz1 = hfz1 + hull_z + 0.5
+            if not _trace_clear1(roots, cplane, cchild, pn, pd, qx0, qy0, qz0, qx1, qy1, qz1):
+                arc_ok = False
+                break
+            c = _leaf(root0, nplane, nchild, lcont, pn, pd, qx1, qy1, qz1 - feet_probe)
+            if c == -4 or c == -5:
+                arc_ok = False
+                break
+            if has_hurt and _seg_aabb_hit_any(qx0, qy0, hfz0, qx1, qy1, hfz1, hurt_mn, hurt_mx):
+                arc_ok = False
+                break
+            qx0, qy0, qz0 = qx1, qy1, qz1
+            hfz0 = hfz1
+        if arc_ok:
+            ok_mask[a] = True
+            if cur_n < 32:
+                cur_b[cur_n] = band
+                cur_n += 1
+    return ok_mask
+
+
+@njit(cache=True)
+def _q2_check_drop_arcs(headnodes, model_origins, node_planes, node_children,
+                        leaf_contents, leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                        brush_firstside, brush_numsides, brush_contents,
+                        brushside_planes, brushside_texinfo, texinfo_flags,
+                        plane_normals, plane_dists, plane_types,
+                        ray_src, arc_ray, arc_dst, arc_s, arc_band, arc_nseg,
+                        hurt_mn, hurt_mx, hull_z, feet_probe,
+                        bminx, bminy, bminz, bmaxx, bmaxy, bmaxz,
+                        contentmask, haz_mask):
+    """Batch-verify Q2 swept standing-box descending drop arcs (step 1 cell off rim at takeoff
+    height, then sweep v_z0 = 0 parabola z(u) = f - u^2 * drop), suppressing consecutive
+    same-height-band cells along a continuous lower floor."""
+    n_rays = ray_src.shape[0]
+    n_arcs = arc_ray.shape[0]
+    ok_mask = np.zeros(n_arcs, np.bool_)
+    if n_arcs == 0:
+        return ok_mask
+    single = len(headnodes) == 1
+    h0 = headnodes[0]
+    has_hurt = hurt_mn.shape[0] > 0
+    ray_z0 = np.full(n_rays, -1e30, np.float64)
+    for r in range(n_rays):
+        x, y, f, x_off, y_off = ray_src[r, 0], ray_src[r, 1], ray_src[r, 2], ray_src[r, 3], ray_src[r, 4]
+        z0 = f + hull_z + 0.5
+        if single:
+            if trace.q2_box_solid(
+                h0, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, plane_normals, plane_dists, plane_types,
+                x, y, z0, bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, contentmask,
+            ):
+                z0 = f + hull_z
+            _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace(
+                h0, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                x, y, z0, x_off, y_off, z0,
+                bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, contentmask,
+            )
+        else:
+            if trace.q2_box_solid_multi(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, plane_normals, plane_dists, plane_types,
+                x, y, z0, bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, contentmask,
+            ):
+                z0 = f + hull_z
+            _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace_multi(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                x, y, z0, x_off, y_off, z0,
+                bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, contentmask,
+            )
+        if not ss and frac >= 1.0:
+            if not has_hurt or not _seg_aabb_hit_any(x, y, f, x_off, y_off, f, hurt_mn, hurt_mx):
+                ray_z0[r] = z0
+
+    prev_b = np.empty(32, np.int32)
+    cur_b = np.empty(32, np.int32)
+    prev_n = 0
+    cur_n = 0
+    last_r = -1
+    last_s = -1
+
+    for a in range(n_arcs):
+        r = arc_ray[a]
+        z0 = ray_z0[r]
+        if z0 < -1e20:
+            continue
+        s = arc_s[a]
+        if r != last_r:
+            last_r = r
+            last_s = s
+            prev_n = 0
+            cur_n = 0
+        elif s != last_s:
+            if s == last_s + 1:
+                for k in range(cur_n):
+                    prev_b[k] = cur_b[k]
+                prev_n = cur_n
+            else:
+                prev_n = 0
+            cur_n = 0
+            last_s = s
+
+        band = arc_band[a]
+        in_prev = False
+        for k in range(prev_n):
+            if prev_b[k] == band:
+                in_prev = True
+                break
+        if in_prev:
+            if cur_n < 32:
+                cur_b[cur_n] = band
+                cur_n += 1
+            continue
+
+        f = ray_src[r, 2]
+        x_off = ray_src[r, 3]
+        y_off = ray_src[r, 4]
+        lx = arc_dst[a, 0]
+        ly = arc_dst[a, 1]
+        lf = arc_dst[a, 2]
+        z_end = lf + hull_z + 0.5
+        if single:
+            if trace.q2_box_solid(
+                h0, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, plane_normals, plane_dists, plane_types,
+                lx, ly, z_end, bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, contentmask,
+            ):
+                z_end = lf + hull_z
+        else:
+            if trace.q2_box_solid_multi(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, plane_normals, plane_dists, plane_types,
+                lx, ly, z_end, bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, contentmask,
+            ):
+                z_end = lf + hull_z
+        drop = f - lf
+        nseg = arc_nseg[a]
+        qx0, qy0, qz0 = x_off, y_off, z0
+        hfz0 = f
+        arc_ok = True
+        for seg in range(1, nseg + 1):
+            u_s = seg / nseg
+            qx1 = x_off + (lx - x_off) * u_s
+            qy1 = y_off + (ly - y_off) * u_s
+            if seg == nseg:
+                qz1 = z_end
+                hfz1 = lf
+            else:
+                hfz1 = f - (u_s * u_s) * drop
+                qz1 = hfz1 + hull_z + 0.5
+            if single:
+                _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace(
+                    h0, node_planes, node_children,
+                    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                    brush_firstside, brush_numsides, brush_contents,
+                    brushside_planes, brushside_texinfo, texinfo_flags,
+                    plane_normals, plane_dists, plane_types,
+                    qx0, qy0, qz0, qx1, qy1, qz1,
+                    bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, contentmask,
+                )
+                if ss or frac < 1.0:
+                    arc_ok = False
+                    break
+                c = trace.q2_point_contents(
+                    h0, node_planes, node_children, leaf_contents,
+                    plane_normals, plane_dists, plane_types,
+                    qx1, qy1, qz1 - feet_probe,
+                )
+            else:
+                _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace_multi(
+                    headnodes, model_origins, node_planes, node_children,
+                    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                    brush_firstside, brush_numsides, brush_contents,
+                    brushside_planes, brushside_texinfo, texinfo_flags,
+                    plane_normals, plane_dists, plane_types,
+                    qx0, qy0, qz0, qx1, qy1, qz1,
+                    bminx, bminy, bminz, bmaxx, bmaxy, bmaxz, contentmask,
+                )
+                if ss or frac < 1.0:
+                    arc_ok = False
+                    break
+                c = trace.q2_point_contents_multi(
+                    headnodes, model_origins, node_planes, node_children, leaf_contents,
+                    plane_normals, plane_dists, plane_types,
+                    qx1, qy1, qz1 - feet_probe,
+                )
+            if (c & haz_mask) != 0:
+                arc_ok = False
+                break
+            if has_hurt and _seg_aabb_hit_any(qx0, qy0, hfz0, qx1, qy1, hfz1, hurt_mn, hurt_mx):
+                arc_ok = False
+                break
+            qx0, qy0, qz0 = qx1, qy1, qz1
+            hfz0 = hfz1
+        if arc_ok:
+            ok_mask[a] = True
+            if cur_n < 32:
+                cur_b[cur_n] = band
+                cur_n += 1
+    return ok_mask
 
 
 @njit(cache=True)
@@ -3794,6 +4145,10 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
 
     Shared by profile() and downstream BSP analyzers (combatprofile.py, etc.) so movement rules
     (walk/step/jump/drop/gap/tele/pad/plat/train/swim) and reachable floor nodes stay identical across tools.
+    In arena mode, also models deep horizontal run-off drop-offs (`ARENA_DROP_MIN < f - lf <= ARENA_DROP_MAX`,
+    up to `ARENA_DROP_MAX_H` within `ARENA_DROP_SPEED_FRAC * max_speed * sqrt(2 * drop / g)`) by sweeping
+    the descending `v_z0 = 0` parabola after stepping 1 cell off a rim ledge so lower rooms/balconies under
+    overhanging lintels resolve without clipping walls, ceilings, hazards, or lethal `trigger_hurt` volumes.
     When max_gap > 128 (e.g. --mode race), adds 'momentum_gap' edges up to max_gap units.
     When exclusive_tele is True (race mode), floor inside a trigger_teleport has only its teleport
     edge(s) as outgoing transitions so players cannot walk or jump across a reset zone.
@@ -3951,6 +4306,24 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     jump_h = _sp_jump_height(g_eff) if custom_g else float(jump)
     max_gap_f = float(max_gap)
     race_gap_mode = exclusive_tele or max_gap_f > 128.0
+    arena_drop_mode = not race_gap_mode and not gated_tele and not allow_spawn_drop and not custom_g
+    max_drop_s = int(math.floor(ARENA_DROP_MAX_H / C))
+    drop_speed_max = ARENA_DROP_SPEED_FRAC * float(walk_speed)
+    q2_haz_mask = np.int32(trace.CONTENTS_SLIME | trace.CONTENTS_LAVA) if B.is_q2 else np.int32(0)
+    lethal_hurt_boxes = []
+    if arena_drop_mode:
+        for _he in B.ents:
+            if _he.get('classname') != 'trigger_hurt':
+                continue
+            _hmi = model_index(_he)
+            if _hmi is None or _hmi < 0 or _hmi >= len(B.models):
+                continue
+            if _parse_trigger_hurt_dmg(_he.get('dmg')) >= SP_TRIGGER_HURT_LETHAL_DMG:
+                _hM = B.models[_hmi]
+                lethal_hurt_boxes.append((
+                    (float(_hM['mn'][0]) - hull_half, float(_hM['mn'][1]) - hull_half, float(_hM['mn'][2]) - head),
+                    (float(_hM['mx'][0]) + hull_half, float(_hM['mx'][1]) + hull_half, float(_hM['mx'][2])),
+                ))
     if race_gap_mode:
         # Hull-1 floor overhangs each 16u-aligned pit edge by 8u (16u total), so a pit of clear
         # width W has center-to-center distance h_dist = W - C, i.e. (s + 1) * C == W.
@@ -3999,6 +4372,13 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                         and _M['mn'][1] - 16 < _y < _M['mx'][1] + 16
                         and _M['mn'][2] - 56 < _f < _M['mx'][2]):
                     race_tele_nodes.add(_n)
+    drop_ray_src = []
+    drop_arc_ray = []
+    drop_arc_dst = []
+    drop_arc_s = []
+    drop_arc_band = []
+    drop_arc_nseg = []
+    drop_arc_meta = []
     for n, (i, j, f) in enumerate(nodes):
         x, y = cxy_col(i, j)
         for di, dj in D8:
@@ -4240,6 +4620,90 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                         break
                 else:
                     break
+        if arena_drop_mode:
+            # Collect candidate deep horizontal drop-offs (s >= 2, ARENA_DROP_MIN < f - lf <= ARENA_DROP_MAX)
+            # for one batched @njit swept-parabola verification pass right after the node loop.
+            for di, dj in D8:
+                mm1 = floor_at(i + di, j + dj, f + 8.0)
+                if mm1 is not None and F[mm1] > f - 24.0:
+                    continue
+                step_h = C * math.hypot(di, dj)
+                ray_id = -1
+                for s in range(2, max_drop_s + 1):
+                    h_dist = step_h * s
+                    if h_dist > ARENA_DROP_MAX_H + 1e-6:
+                        break
+                    if s > 2:
+                        mm_p = floor_at(i + di * (s - 1), j + dj * (s - 1), f + 8.0)
+                        if mm_p is not None and F[mm_p] > f - 24.0:
+                            break
+                    ti, tj = i + di * s, j + dj * s
+                    tfl = colof.get((ti, tj))
+                    if not tfl:
+                        continue
+                    h_flight = h_dist - step_h
+                    lx = ly = 0.0
+                    have_lxy = False
+                    for k_t in range(len(tfl) - 1, -1, -1):
+                        lf = tfl[k_t]
+                        drop = f - lf
+                        if drop <= ARENA_DROP_MIN:
+                            continue
+                        if drop > ARENA_DROP_MAX:
+                            break
+                        t_fall = math.sqrt(2.0 * drop / g_eff)
+                        if h_flight > drop_speed_max * t_fall + 1e-6:
+                            continue
+                        if ray_id < 0:
+                            ray_id = len(drop_ray_src)
+                            x_off, y_off = cxy_col(i + di, j + dj)
+                            drop_ray_src.append((x, y, f, x_off, y_off))
+                        if not have_lxy:
+                            lx, ly = cxy_col(ti, tj)
+                            have_lxy = True
+                        nseg = max(6, min(10, max(s, int(math.ceil(drop / 64.0)))))
+                        drop_arc_ray.append(ray_id)
+                        drop_arc_dst.append((lx, ly, lf))
+                        drop_arc_s.append(s)
+                        drop_arc_band.append(int(round(lf / 16.0)))
+                        drop_arc_nseg.append(nseg)
+                        drop_arc_meta.append((n, nid[(ti, tj, k_t)], max(h_dist, walk_speed * t_fall)))
+    if drop_arc_meta:
+        _ray_src_arr = np.array(drop_ray_src, np.float64)
+        _arc_ray_arr = np.array(drop_arc_ray, np.int32)
+        _arc_dst_arr = np.array(drop_arc_dst, np.float64)
+        _arc_s_arr = np.array(drop_arc_s, np.int32)
+        _arc_band_arr = np.array(drop_arc_band, np.int32)
+        _arc_nseg_arr = np.array(drop_arc_nseg, np.int32)
+        if lethal_hurt_boxes:
+            _hurt_mn_arr = np.array([b0 for b0, _ in lethal_hurt_boxes], np.float64)
+            _hurt_mx_arr = np.array([b1 for _, b1 in lethal_hurt_boxes], np.float64)
+        else:
+            _hurt_mn_arr = np.empty((0, 3), np.float64)
+            _hurt_mx_arr = np.empty((0, 3), np.float64)
+        if B.is_q2:
+            _drop_ok = _q2_check_drop_arcs(
+                roots, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_contents, col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                _ray_src_arr, _arc_ray_arr, _arc_dst_arr, _arc_s_arr, _arc_band_arr, _arc_nseg_arr,
+                _hurt_mn_arr, _hurt_mx_arr, hull_z, feet_probe,
+                bminx, bminy, bminz, bmaxx, bmaxy, bmaxz,
+                q2_mask_player, q2_haz_mask,
+            )
+        else:
+            _drop_ok = _q1_check_drop_arcs(
+                roots, B.cplane, B.cchild, B.pn, B.pd,
+                root0, B.nplane, B.nchild, B.lcont,
+                _ray_src_arr, _arc_ray_arr, _arc_dst_arr, _arc_s_arr, _arc_band_arr, _arc_nseg_arr,
+                _hurt_mn_arr, _hurt_mx_arr, hull_z, feet_probe,
+            )
+        for _a_idx in np.nonzero(_drop_ok)[0]:
+            _dn, _dm, _dcost = drop_arc_meta[int(_a_idx)]
+            adj[_dn].append((_dm, _dcost, 'drop'))
+            drops.add(_dn)
     # teleporters
     tele = 0
     tele_nodes = set()
