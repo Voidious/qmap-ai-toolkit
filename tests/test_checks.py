@@ -827,10 +827,14 @@ class TestVprofilePassageWidth(unittest.TestCase):
         self.assertNotIn('planned for 5.0.0', buf_q2_auto.getvalue())
 
         # Every Q2 reference map should land in the Q2_SIZE_BANDS label that names it
-        # (regression: q2duel8 at 1451u previously overflowed the 1450u band into q2dm1's band).
+        # (regression: q2duel8 at 1451u previously overflowed the 1450u band into q2dm1's band),
+        # and Q2_SIZE_BANDS stays travel-size-only without player-count claims that could disagree
+        # with per-map spawn/area player_count_note values in q2_refs.json.
         for name, row in q2_by_map.items():
             line = vprofile.size_line(row)
             self.assertIn(name, line, f'{name} (travel_median={row["travel_median"]}) mislabeled: {line}')
+            self.assertNotIn('FFA', line)
+            self.assertNotIn('TDM', line)
 
         # Standalone qmap/ copies without gallery/profiles/q2_refs.json degrade gracefully
         # instead of crashing build.sh with FileNotFoundError.

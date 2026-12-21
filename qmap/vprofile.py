@@ -13016,12 +13016,13 @@ SIZE_BANDS = [   # (travel median up to, label)
     (10 ** 9, 'large 4v4 TDM or CTF (like schloss, cmt4, dm3, e2m2tdm, cmt3, e1m2, bastion, strata, circuit)'),
 ]
 
-# Measured Dec 2026 on the 12 Quake 2 reference maps in gallery/profiles/q2_refs.json:
+# Measured Dec 2026 on the 12 Quake 2 reference maps in gallery/profiles/q2_refs.json.
+# Travel-distance size bands only (per-map player counts depend on DM spawn count and floor area; see q2_refs.json):
 Q2_SIZE_BANDS = [   # (travel median up to, label)
-    (950,  'compact Q2 duel / small FFA 2-4 (like q2duel3, koldduel1, q2duel5, q2duel1, q2duel7)'),
-    (1160, 'medium Q2 duel / FFA 2-6 (like q2duel2)'),
-    (1500, 'large Q2 duel / FFA 4-8 / 2v2-4v4 TDM (like q2rdm2, q2duel4, q2dm3, q2duel6, q2duel8)'),
-    (10 ** 9, 'large Q2 FFA / 4v4 TDM (like q2dm1)'),
+    (950,  'compact Q2 arena (like q2duel3, koldduel1, q2duel5, q2duel1, q2duel7)'),
+    (1160, 'medium Q2 arena (like q2duel2)'),
+    (1500, 'large Q2 arena (like q2rdm2, q2duel4, q2dm3, q2duel6, q2duel8)'),
+    (10 ** 9, 'extra-large Q2 arena (like q2dm1)'),
 ]
 
 VALID_REFS = ('duel', 'large', 'q2duel', 'q2dm', 'auto')
