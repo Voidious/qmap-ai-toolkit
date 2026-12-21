@@ -846,8 +846,29 @@ class TestMvd2Reader(unittest.TestCase):
                 'OpenTDM',
             )
 
-        # Empty-server cancel during timeout resume clears resuming so next Fight! counts
+        # Real OpenTDM empty-server cancel (with countdown before the next Fight!) excludes
+        # the canceled match and keeps the subsequent completed match; standalone cancel refuses.
         cancel_prints = [
+            (10.0, 'Fight!\n'),
+            (40.0, 'Game resuming in 10 seconds. Match time remaining: 9:30\n'),
+            (45.0, 'Match canceled, no players remaining.\n'),
+            (80.0, 'All players ready! Starting countdown (10 secs)...\n'),
+            (90.0, 'Fight!\n'),
+            (190.0, 'Timelimit hit. Match ended.\n'),
+        ]
+        self.assertEqual(
+            demo_traffic.play_windows(cancel_prints, 200.0, 'OpenTDM')[0],
+            [(90.0, 190.0)],
+        )
+        with self.assertRaisesRegex(ValueError, 'no complete match/round windows'):
+            demo_traffic.play_windows(
+                [(10.0, 'Fight!\n'), (45.0, 'Match canceled, no players remaining.\n')],
+                50.0,
+                'OpenTDM',
+            )
+        # Defensive check: even without a countdown print (e.g. truncated/non-standard stream),
+        # empty-server cancel clears both active_start and resuming on its own.
+        cancel_no_countdown = [
             (10.0, 'Fight!\n'),
             (40.0, 'Game resuming in 10 seconds. Match time remaining: 9:30\n'),
             (45.0, 'Match canceled, no players remaining.\n'),
@@ -855,7 +876,7 @@ class TestMvd2Reader(unittest.TestCase):
             (190.0, 'Timelimit hit. Match ended.\n'),
         ]
         self.assertEqual(
-            demo_traffic.play_windows(cancel_prints, 200.0, 'OpenTDM')[0],
+            demo_traffic.play_windows(cancel_no_countdown, 200.0, 'OpenTDM')[0],
             [(90.0, 190.0)],
         )
 
