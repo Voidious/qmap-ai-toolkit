@@ -304,6 +304,28 @@
   "coverage_pct": 69.1,
   "note": "Model-limits note: 126 of 408 directed item route_matrix cells are null under walk-only Q2 itemprofile.py modeling. Most gaps come from unresolved key-item stances (\"support has no modeled reachable center\") on q2dm3 (4/56; RG1/INVULN1/MH1/QUAD1/CA1 unresolved), q2rdm2 (4/20; CA1/MH1), koldduel1 (12/30; RG1/CA2), and MH1 on q2dm1/q2duel4/q2duel7; the remaining gaps are resolved items with no modeled incoming walk route (BA1 on q2duel1, CA3 on q2duel2, RL1 on q2dm3, RG1 on q2rdm2). Improving Q2 item stance resolution on q2dm3/q2rdm2/koldduel1 is tracked as a follow-up."
  },
+ "player_count_heuristic": {
+  "formula": "recommended_max = min(spawns.deathmatch, space_cap); tdm_max_per_team = min(4, recommended_max // 2)",
+  "space_cap_tiers": [
+   {
+    "space_cap": 10,
+    "condition": "floor_area_k >= 3000 and travel_median >= 1500"
+   },
+   {
+    "space_cap": 8,
+    "condition": "floor_area_k >= 2000 or travel_median >= 1400"
+   },
+   {
+    "space_cap": 6,
+    "condition": "floor_area_k >= 1500"
+   },
+   {
+    "space_cap": 4,
+    "condition": "floor_area_k < 1500"
+   }
+  ],
+  "note": "Deterministic suitability rule combining measured DM spawn count with walkable floor area and median travel distance."
+ },
  "maps": [
   {
    "map": "q2duel1",
@@ -343,7 +365,7 @@
     "distinct_z": 37,
     "floor_cells": 5268
    },
-   "player_count_note": "Duel (1v1) or compact FFA 2-4: 6 DM spawns across 1349k sq u floor (1129k footprint, 881u travel median); too tight for 4v4 TDM.",
+   "player_count_note": "Duel (1v1), FFA 2-4, or 2v2 TDM: 6 DM spawns, 1349k sq u floor, 881u travel median (space cap 4, space-limited).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": 13,
@@ -1159,6 +1181,13 @@
       "BA1"
      ]
     }
+   },
+   "player_count": {
+    "spawn_cap": 6,
+    "space_cap": 4,
+    "recommended_max": 4,
+    "tdm_max_per_team": 2,
+    "limiting_factor": "space"
    }
   },
   {
@@ -1199,7 +1228,7 @@
     "distinct_z": 63,
     "floor_cells": 6760
    },
-   "player_count_note": "Duel (1v1), FFA 2-6, or 2v2 TDM: 6 DM spawns across 1731k sq u stacked floor (1255k footprint, 1027u travel median); spawn count caps 4v4 TDM.",
+   "player_count_note": "Duel (1v1), FFA 2-6, or 2v2-3v3 TDM: 6 DM spawns, 1731k sq u floor, 1027u travel median (space cap 6, spawns and space matched).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": null,
@@ -1958,6 +1987,13 @@
       "CA3"
      ]
     }
+   },
+   "player_count": {
+    "spawn_cap": 6,
+    "space_cap": 6,
+    "recommended_max": 6,
+    "tdm_max_per_team": 3,
+    "limiting_factor": "matched"
    }
   },
   {
@@ -1998,7 +2034,7 @@
     "distinct_z": 27,
     "floor_cells": 4650
    },
-   "player_count_note": "Tight duel (1v1) or micro-FFA 2-4: 6 DM spawns across 1190k sq u floor (895k footprint, shortest travel median at 765u); too small for TDM.",
+   "player_count_note": "Duel (1v1), FFA 2-4, or 2v2 TDM: 6 DM spawns, 1190k sq u floor, 765u travel median (space cap 4, space-limited).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": 67,
@@ -2968,6 +3004,13 @@
      "unresolved_key_items": [],
      "unreachable_targets": []
     }
+   },
+   "player_count": {
+    "spawn_cap": 6,
+    "space_cap": 4,
+    "recommended_max": 4,
+    "tdm_max_per_team": 2,
+    "limiting_factor": "space"
    }
   },
   {
@@ -3008,7 +3051,7 @@
     "distinct_z": 16,
     "floor_cells": 8409
    },
-   "player_count_note": "Larger duel (1v1), FFA 4-6, or 2v2 TDM: 2153k sq u unstacked floor and 1254u travel median fit 4-6 players, though 6 DM spawns limit larger FFA/4v4 TDM.",
+   "player_count_note": "Duel (1v1), FFA 2-6, or 2v2-3v3 TDM: 6 DM spawns, 2153k sq u floor, 1254u travel median (space cap 8, spawn-limited).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": null,
@@ -3889,6 +3932,13 @@
      ],
      "unreachable_targets": []
     }
+   },
+   "player_count": {
+    "spawn_cap": 6,
+    "space_cap": 8,
+    "recommended_max": 6,
+    "tdm_max_per_team": 3,
+    "limiting_factor": "spawns"
    }
   },
   {
@@ -3929,7 +3979,7 @@
     "distinct_z": 50,
     "floor_cells": 3999
    },
-   "player_count_note": "Compact duel (1v1), FFA 2-4, or fast 2v2 TDM: 8 DM spawns allow up to 4-6 players despite the smallest q2duel floor (1024k sq u, 851u travel median).",
+   "player_count_note": "Duel (1v1), FFA 2-4, or 2v2 TDM: 8 DM spawns, 1024k sq u floor, 851u travel median (space cap 4, space-limited).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": 2,
@@ -4517,6 +4567,13 @@
      "unresolved_key_items": [],
      "unreachable_targets": []
     }
+   },
+   "player_count": {
+    "spawn_cap": 8,
+    "space_cap": 4,
+    "recommended_max": 4,
+    "tdm_max_per_team": 2,
+    "limiting_factor": "space"
    }
   },
   {
@@ -4557,7 +4614,7 @@
     "distinct_z": 63,
     "floor_cells": 10446
    },
-   "player_count_note": "Large-footprint duel (1v1) or FFA 2-4 / 2v2 TDM: biggest q2duel floor at 2674k sq u (1367u travel median), but only 5 DM spawns restrict player count.",
+   "player_count_note": "Duel (1v1), FFA 2-5, or 2v2 TDM: 5 DM spawns, 2674k sq u floor, 1367u travel median (space cap 8, spawn-limited).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": null,
@@ -5692,6 +5749,13 @@
      "unresolved_key_items": [],
      "unreachable_targets": []
     }
+   },
+   "player_count": {
+    "spawn_cap": 5,
+    "space_cap": 8,
+    "recommended_max": 5,
+    "tdm_max_per_team": 2,
+    "limiting_factor": "spawns"
    }
   },
   {
@@ -5732,7 +5796,7 @@
     "distinct_z": 47,
     "floor_cells": 6737
    },
-   "player_count_note": "Duel (1v1), FFA 4-6, or 2v2 TDM: 8 DM spawns across 1725k sq u heavily stacked floor (1100k footprint, 934u travel median); compact for 4v4 TDM.",
+   "player_count_note": "Duel (1v1), FFA 2-6, or 2v2-3v3 TDM: 8 DM spawns, 1725k sq u floor, 934u travel median (space cap 6, space-limited).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": null,
@@ -6129,6 +6193,13 @@
      ],
      "unreachable_targets": []
     }
+   },
+   "player_count": {
+    "spawn_cap": 8,
+    "space_cap": 6,
+    "recommended_max": 6,
+    "tdm_max_per_team": 3,
+    "limiting_factor": "space"
    }
   },
   {
@@ -6169,7 +6240,7 @@
     "distinct_z": 30,
     "floor_cells": 7279
    },
-   "player_count_note": "Large duel (1v1), FFA 4-6, or 2v2-4v4 TDM: 8 DM spawns across 1863k sq u floor with the longest q2duel travel median (1451u) and 5.69 effective levels.",
+   "player_count_note": "Duel (1v1), FFA 2-8, or 2v2-4v4 TDM: 8 DM spawns, 1863k sq u floor, 1451u travel median (space cap 8, spawns and space matched).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": 84,
@@ -7174,6 +7245,13 @@
      "unresolved_key_items": [],
      "unreachable_targets": []
     }
+   },
+   "player_count": {
+    "spawn_cap": 8,
+    "space_cap": 8,
+    "recommended_max": 8,
+    "tdm_max_per_team": 4,
+    "limiting_factor": "matched"
    }
   },
   {
@@ -7214,7 +7292,7 @@
     "distinct_z": 35,
     "floor_cells": 5391
    },
-   "player_count_note": "Compact duel (1v1), FFA 2-4, or 2v2 TDM: 6 DM spawns across 1380k sq u stacked floor (981k footprint, 829u travel median).",
+   "player_count_note": "Duel (1v1), FFA 2-4, or 2v2 TDM: 6 DM spawns, 1380k sq u floor, 829u travel median (space cap 4, space-limited).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": 10,
@@ -7858,6 +7936,13 @@
      ],
      "unreachable_targets": []
     }
+   },
+   "player_count": {
+    "spawn_cap": 6,
+    "space_cap": 4,
+    "recommended_max": 4,
+    "tdm_max_per_team": 2,
+    "limiting_factor": "space"
    }
   },
   {
@@ -7898,7 +7983,7 @@
     "distinct_z": 373,
     "floor_cells": 14033
    },
-   "player_count_note": "All-rounder for 4v4 TDM, FFA 4-8+, and duel: 10 DM spawns across 3592k sq u floor (2984k footprint, 1627u travel median, 10.14 effective levels).",
+   "player_count_note": "Duel (1v1), FFA 2-10, or 2v2-4v4 TDM: 10 DM spawns, 3592k sq u floor, 1627u travel median (space cap 10, spawns and space matched).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": 1,
@@ -8897,6 +8982,13 @@
      ],
      "unreachable_targets": []
     }
+   },
+   "player_count": {
+    "spawn_cap": 10,
+    "space_cap": 10,
+    "recommended_max": 10,
+    "tdm_max_per_team": 4,
+    "limiting_factor": "matched"
    }
   },
   {
@@ -8937,7 +9029,7 @@
     "distinct_z": 34,
     "floor_cells": 6740
    },
-   "player_count_note": "Medium FFA 4-6 or 2v2-3v3 TDM: 7 DM spawns across 1725k sq u floor (1358k footprint, 1287u travel median).",
+   "player_count_note": "Duel (1v1), FFA 2-6, or 2v2-3v3 TDM: 7 DM spawns, 1725k sq u floor, 1287u travel median (space cap 6, space-limited).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": 3,
@@ -9752,6 +9844,13 @@
       "RL1"
      ]
     }
+   },
+   "player_count": {
+    "spawn_cap": 7,
+    "space_cap": 6,
+    "recommended_max": 6,
+    "tdm_max_per_team": 3,
+    "limiting_factor": "space"
    }
   },
   {
@@ -9792,7 +9891,7 @@
     "distinct_z": 77,
     "floor_cells": 7920
    },
-   "player_count_note": "Duel (1v1), FFA 4-8, or 2v2-4v4 TDM: 10 DM spawns across 2028k sq u floor (1821k footprint, 1226u travel median).",
+   "player_count_note": "Duel (1v1), FFA 2-8, or 2v2-4v4 TDM: 10 DM spawns, 2028k sq u floor, 1226u travel median (space cap 8, space-limited).",
    "quakehub": {
     "date_taken": "2026-11-30",
     "rank": 6,
@@ -10285,6 +10384,13 @@
       "RG1"
      ]
     }
+   },
+   "player_count": {
+    "spawn_cap": 10,
+    "space_cap": 8,
+    "recommended_max": 8,
+    "tdm_max_per_team": 4,
+    "limiting_factor": "space"
    }
   }
  ]

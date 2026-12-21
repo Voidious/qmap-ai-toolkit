@@ -245,6 +245,20 @@ class TestCheckDocstring(unittest.TestCase):
             self.assertIsInstance(note, str, name)
             self.assertIn(f"{spw['deathmatch']} DM spawns", note, name)
             self.assertIn(f"{entry['verticality']['floor_area_k']}k", note, name)
+            self.assertIn(f"{entry['verticality']['travel_median']}u travel median", note, name)
+
+            pc = entry['player_count']
+            area_k = entry['verticality']['floor_area_k']
+            tm = entry['verticality']['travel_median']
+            expected_sc = 10 if (area_k >= 3000 and tm >= 1500) else (8 if (area_k >= 2000 or tm >= 1400) else (6 if area_k >= 1500 else 4))
+            expected_max = min(spw['deathmatch'], expected_sc)
+            expected_lim = 'spawns' if spw['deathmatch'] < expected_sc else ('space' if expected_sc < spw['deathmatch'] else 'matched')
+            self.assertEqual(pc['spawn_cap'], spw['deathmatch'], name)
+            self.assertEqual(pc['space_cap'], expected_sc, name)
+            self.assertEqual(pc['recommended_max'], expected_max, name)
+            self.assertEqual(pc['tdm_max_per_team'], min(4, expected_max // 2), name)
+            self.assertEqual(pc['limiting_factor'], expected_lim, name)
+            self.assertIn(f'FFA 2-{expected_max}', note, name)
 
             self.assertEqual(entry['quakehub']['date_taken'], qh_table['date_taken'], name)
             self.assertEqual(entry['quakehub']['mode_split'], qh_by_map[name]['mode_split'], name)
