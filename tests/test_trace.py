@@ -1244,10 +1244,20 @@ class TestTrace(unittest.TestCase):
                 'non_splitting': True,
             },
         ]
-        tr_low = trace.BSPTracer.from_bsp(build_synthetic_q2_world(low_clip_brushes, void_outside=void_box))
-        low_floors = {(ci, cj): oz for ci, cj, oz in tr_low.scan_floors(0.0, 0.0, 16, 16, -32.0, 224.0)}
-        self.assertAlmostEqual(low_floors[(4, 7)], 24.0 + eps, places=5)
-        self.assertAlmostEqual(low_floors[(12, 7)], 56.0 + eps, places=5)
+        for qbism in (False, True):
+            with self.subTest(detail='playerclip_low', qbism=qbism):
+                tr_low = trace.BSPTracer.from_bsp(
+                    build_synthetic_q2_world(low_clip_brushes, void_outside=void_box, qbism=qbism)
+                )
+                raw_low = tr_low.scan_floors(0.0, 0.0, 16, 16, -32.0, 224.0, box='standing')
+                low_by_col = {}
+                for ci, cj, oz in raw_low:
+                    low_by_col.setdefault((ci, cj), []).append(oz)
+                self.assertEqual(len(low_by_col[(4, 7)]), 1)
+                self.assertAlmostEqual(low_by_col[(4, 7)][0], 24.0 + eps, places=5)
+                self.assertEqual(len(low_by_col[(12, 7)]), 1)
+                self.assertAlmostEqual(low_by_col[(12, 7)][0], 56.0 + eps, places=5)
+                self.assertTrue(all(oz < 128.0 for _i, _j, oz in raw_low))
 
 
 if __name__ == '__main__':
