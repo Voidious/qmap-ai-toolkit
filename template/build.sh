@@ -60,8 +60,8 @@ MODE=${MODE:-${MODE_FILE:-arena}}
 VPROFILE_REF=${VPROFILE_REF:-${REF_FILE:-auto}}
 if [ "${VPROFILE:-1}" != "0" ] && { [ "$GAME" = "q2" ] || { [ "$MODE" != "race" ] && [ "$MODE" != "sp" ]; }; }; then
     case "$VPROFILE_REF" in
-        auto|duel|large) ;;
-        *) echo "Unsupported VPROFILE_REF='$VPROFILE_REF' (expected auto, duel, or large)" >&2; exit 1 ;;
+        auto|duel|large|q2duel|q2dm) ;;
+        *) echo "Unsupported VPROFILE_REF='$VPROFILE_REF' (expected auto, duel, large, q2duel, or q2dm)" >&2; exit 1 ;;
     esac
 fi
 
@@ -141,8 +141,8 @@ else
             echo "SKIP: check.py (no $N.json alongside explicit .map)"
         fi
         # v3: player-hull check (connectivity and traps on the real collision) + how vertical is it,
-        # auto-selecting the duel or large classic QW reference pool from travel_median (override via
-        # VPROFILE_REF=duel|large|auto or REF in _core.py; VPROFILE=0 skips both)
+        # auto-selecting the QW (duel/large) or Q2 (q2duel/q2dm) reference pool from travel_median
+        # (override via VPROFILE_REF=duel|large|q2duel|q2dm|auto or REF in _core.py; VPROFILE=0 skips both)
         [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets --ref "$VPROFILE_REF"
     fi
     if [ "${TEXCHECK:-0}" = "1" ]; then

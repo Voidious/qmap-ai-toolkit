@@ -539,7 +539,7 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertIn('rj_routing', res_rj)
             self.assertIn('high_ground_counterability', res_rj)
 
-            # 3. CLI: --check --targets exits 0 with pending Q2 targets note and no plat refusal
+            # 3. CLI: --check --targets exits 0 with Q2 reference targets and no plat refusal
             proc_ct = subprocess.run(
                 [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--check', '--targets'],
                 capture_output=True,
@@ -547,8 +547,25 @@ class TestVprofileQ2(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(proc_ct.returncode, 0, msg=f'stdout={proc_ct.stdout!r}\nstderr={proc_ct.stderr!r}')
-            self.assertIn('planned for 5.0.0', proc_ct.stdout)
+            self.assertIn('nine Q2 duel reference maps', proc_ct.stdout)
+            self.assertNotIn('planned for 5.0.0', proc_ct.stdout)
             self.assertNotIn('refused on BSP38', proc_ct.stdout)
+
+            # 3b. CLI: explicit --ref q2duel, --ref q2dm, and --ref auto print Q2 targets from q2_refs.json
+            for ref_arg, expected_hdr in (
+                ('q2duel', 'nine Q2 duel reference maps'),
+                ('q2dm', 'three Q2 DM/TDM reference maps'),
+                ('auto', 'auto-selected --ref q2duel'),
+            ):
+                proc_ref = subprocess.run(
+                    [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--targets', '--ref', ref_arg],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(proc_ref.returncode, 0, msg=f'ref={ref_arg} stderr={proc_ref.stderr!r}')
+                self.assertIn(expected_hdr, proc_ref.stdout)
+                self.assertIn('plats', proc_ref.stdout)
 
             # 4. CLI: --rj exits 0 and emits valid JSON with rj_routing
             proc_rj = subprocess.run(

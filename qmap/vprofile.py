@@ -1,15 +1,17 @@
 """Verticality profile of a compiled Quake map (BSP29 / BSP2 / BSP2rmq or Quake 2 BSP38),
 from its collision geometry alone, so any map can be measured the same way - ours and the classics.
 
-    python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large|auto] [--check] [--min-passage 64]
+    python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large|q2duel|q2dm|auto] [--check] [--min-passage 64]
                         [--mode arena|race|sp] [--race-max-gap 256] [--route-file map.route]
                         [--gravity 800] [--map-json map.json]
                         [--rj] [--rj-max-z 240] [--rj-max-horiz 192] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0]
                         [--json out.json] [--png out.png | --png-dir figs/]
 
---targets prints each measure against the reference range of classic QW maps (--ref duel, the CLI default,
-uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics; --ref auto
-picks duel for travel_median <= 1160 or large for > 1160);
+--targets prints each measure against the reference range of classic QW or Q2 maps (--ref duel, the QW CLI
+default, uses five compact duel/FFA classics; --ref large uses ten larger custom and 4v4 TDM classics;
+--ref q2duel and --ref q2dm load the Quake 2 reference ranges from gallery/profiles/q2_refs.json — q2duel
+is the Q2 CLI default; --ref auto picks duel/large on QW at travel_median <= 1160 or q2duel/q2dm on Q2
+at travel_median <= 1500);
 --check reports cut-off spawns, one-way traps, narrow passages (where the player fits with less than
 --min-passage effective width, default 64 = 32 spare on axial walls), deceptive sub-hull vertical
 openings (wide >= 48u gaps in the 38..56u band open in hull 0 but blocked in Q1 hull 1, exempting
@@ -12984,6 +12986,26 @@ REFERENCE_LARGE = {
 }
 
 
+Q2_REFS_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    'gallery', 'profiles', 'q2_refs.json',
+)
+
+Q2_TARGET_METRIC_SPECS = (
+    ('stacked_share',       'up',   'floor with another floor directly over or under it'),
+    ('eff_levels',          'up',   'effective number of levels (64-unit bands)'),
+    ('dominant_level',      'down', 'share of floor on the single biggest level'),
+    ('overlook_share',      'up',   'floor that can see floor >= 64 below it'),
+    ('cross_level_sight',   'up',   'of what you can see, share >= 64 above or below'),
+    ('route_vert_per_1000', 'up',   'height changed per 1000 units, item to item'),
+    ('route_level_pairs',   'up',   'item pairs whose route changes level'),
+    ('angled_walls',        'up',   'wall area that is not axis-aligned'),
+    ('teleporters',         'up',   'teleporters'),
+    ('plats',               'up',   'func_plat lifts'),
+)
+
+_Q2_REFS_CACHE = {}
+
 # v3.3: SIZE BY TRAVEL - median and 90th-percentile walking distance between random spots (teleporters,
 # pads, lifts and drops included). Floor area overrates vertical maps; travel is what players feel. Measured
 # Nov 2026 on maps with a known player count (see GUIDE, 'Sizing a map'):
@@ -12994,47 +13016,108 @@ SIZE_BANDS = [   # (travel median up to, label)
     (10 ** 9, 'large 4v4 TDM or CTF (like schloss, cmt4, dm3, e2m2tdm, cmt3, e1m2, bastion, strata, circuit)'),
 ]
 
+# Measured Dec 2026 on the 12 Quake 2 reference maps in gallery/profiles/q2_refs.json.
+# Travel-distance size bands only (per-map player counts depend on DM spawn count and floor area; see q2_refs.json):
+Q2_SIZE_BANDS = [   # (travel median up to, label)
+    (950,  'compact Q2 arena (like q2duel3, koldduel1, q2duel5, q2duel1, q2duel7)'),
+    (1160, 'medium Q2 arena (like q2duel2)'),
+    (1500, 'large Q2 arena (like q2rdm2, q2duel4, q2dm3, q2duel6, q2duel8)'),
+    (10 ** 9, 'extra-large Q2 arena (like q2dm1)'),
+]
 
-AUTO_REF_LARGE_TRAVEL = SIZE_BANDS[1][0]   # travel_median > 1160 -> 'large', <= 1160 -> 'duel'
+VALID_REFS = ('duel', 'large', 'q2duel', 'q2dm', 'auto')
+AUTO_REF_LARGE_TRAVEL = SIZE_BANDS[1][0]    # travel_median > 1160 -> 'large', <= 1160 -> 'duel'
+AUTO_REF_Q2DM_TRAVEL = Q2_SIZE_BANDS[2][0]  # travel_median > 1500 -> 'q2dm', <= 1500 -> 'q2duel'
 
 
-def size_line(res):
-    label = next(l for t, l in SIZE_BANDS if res['travel_median'] <= t)
+def load_q2_ref_targets(path=None):
+    """Load Q2 --targets reference ranges ('q2duel', 'q2dm') from gallery/profiles/q2_refs.json.
+    Returns {pool: (table_dict, label_str)} where table_dict maps metric -> (lo, hi, way, desc)."""
+    ref_path = os.path.abspath(path or Q2_REFS_PATH)
+    st = os.stat(ref_path)
+    cache_key = (ref_path, st.st_mtime_ns, st.st_size)
+    cached = _Q2_REFS_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    with open(ref_path, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+    maps = data.get('maps', [])
+    pools_meta = data.get('pools', {})
+    by_pool = defaultdict(list)
+    for entry in maps:
+        pool = entry.get('pool')
+        if pool in ('q2duel', 'q2dm'):
+            by_pool[pool].append(entry)
+    out = {}
+    for pool in ('q2duel', 'q2dm'):
+        rows = by_pool.get(pool, [])
+        if not rows:
+            raise ValueError(f'{ref_path}: missing reference entries for pool {pool!r}')
+        table = {}
+        for metric, way, desc in Q2_TARGET_METRIC_SPECS:
+            vals = [row['verticality'][metric] for row in rows]
+            table[metric] = (min(vals), max(vals), way, desc)
+        default_label = (f'{len(rows)} Q2 duel reference maps' if pool == 'q2duel'
+                         else f'{len(rows)} Q2 DM/TDM reference maps')
+        label = pools_meta.get(pool, {}).get('label') or default_label
+        out[pool] = (table, label)
+    _Q2_REFS_CACHE.clear()
+    _Q2_REFS_CACHE[cache_key] = out
+    return out
+
+
+def size_line(res, ref=None):
+    use_q2 = (ref in ('q2duel', 'q2dm')) or (ref is None and res.get('game') == 'q2')
+    bands = Q2_SIZE_BANDS if use_q2 else SIZE_BANDS
+    label = next(l for t, l in bands if res['travel_median'] <= t)
     return (f"   size: travel median {res['travel_median']}, 90% {res['travel_p90']} units "
             f"(floor {res['floor_area_k']}k sq units) -> {label}")
 
 
-def resolve_ref(res, ref='duel'):
-    """Resolve reference pool ('duel', 'large', or 'auto') for a profile result dict.
-    With ref='auto', selects 'large' when travel_median exceeds the compact duel/FFA
-    SIZE_BANDS threshold (1160u), else 'duel'."""
+def resolve_ref(res, ref=None):
+    """Resolve reference pool ('duel', 'large', 'q2duel', 'q2dm', or 'auto') for a profile result dict.
+    When ref is None, defaults to 'q2duel' for Q2 results and 'duel' for QW. With ref='auto', selects
+    'large'/'duel' on QW at 1160u and 'q2dm'/'q2duel' on Q2 at 1500u travel_median."""
+    is_q2 = (res.get('game') == 'q2')
+    if ref is None:
+        return 'q2duel' if is_q2 else 'duel'
     if ref == 'auto':
         tm = res.get('travel_median')
+        if is_q2:
+            return 'q2dm' if (tm is not None and tm > AUTO_REF_Q2DM_TRAVEL) else 'q2duel'
         return 'large' if (tm is not None and tm > AUTO_REF_LARGE_TRAVEL) else 'duel'
-    if ref in ('duel', 'large'):
+    if ref in ('duel', 'large', 'q2duel', 'q2dm'):
         return ref
-    raise ValueError(f"unknown --ref {ref!r} (expected 'duel', 'large', or 'auto')")
+    raise ValueError(f"unknown --ref {ref!r} (expected 'duel', 'large', 'q2duel', 'q2dm', or 'auto')")
 
 
-def targets(res, ref='duel'):
+def targets(res, ref=None):
     """Print each measure against the reference range: ok / LOW / HIGH.
     ref='duel' compares against the five compact QW classics; ref='large' compares against
-    the ten larger custom and 4v4 TDM classics; ref='auto' selects 'duel' or 'large' from
-    travel_median (<= 1160 -> 'duel', > 1160 -> 'large'). On Quake 2 BSP38, reports that Q2
-    reference targets are not available until 5.0.0."""
+    the ten larger custom and 4v4 TDM classics; ref='q2duel' and ref='q2dm' compare against
+    the Quake 2 reference pools in gallery/profiles/q2_refs.json; ref='auto' selects from
+    game and travel_median (QW: <= 1160 -> duel, > 1160 -> large; Q2: <= 1500 -> q2duel,
+    > 1500 -> q2dm). When ref is None, defaults to 'q2duel' on Q2 BSP38 and 'duel' on QW."""
     resolved = resolve_ref(res, ref)
     if resolved == 'large':
         table, label = REFERENCE_LARGE, 'ten larger QW classics'
-    else:
+    elif resolved == 'duel':
         table, label = REFERENCE, 'five compact QW classics'
-    if res.get('game') == 'q2':
-        print(f"verticality profile of {res['map']}: Quake 2 --targets benchmark is not available yet (planned for 5.0.0).")
-        return
+    else:
+        try:
+            table, label = load_q2_ref_targets()[resolved]
+        except FileNotFoundError:
+            print(
+                f"verticality profile of {res['map']}: Q2 --ref {resolved} targets unavailable "
+                f"(missing {Q2_REFS_PATH}); skipping reference comparison."
+            )
+            print(size_line(res, ref=resolved))
+            return
     suffix = f', auto-selected --ref {resolved}' if ref == 'auto' else ''
     print(f"verticality profile of {res['map']} (reference range from {label}{suffix}):")
-    print(size_line(res))
+    print(size_line(res, ref=resolved))
     for k, (lo, hi, way, desc) in table.items():
-        v = res[k]
+        v = res.get(k, 0) if k == 'plats' else res[k]
         verdict = 'ok' if lo <= v <= hi else ('LOW' if v < lo else 'HIGH')
         if verdict == 'HIGH' and way == 'up' or verdict == 'LOW' and way == 'down':
             verdict = 'ok+'                    # past the range in the good direction
@@ -13301,9 +13384,10 @@ def main(argv=None):
     )
     ap.add_argument('maps', nargs='+', help='Compiled BSP map file(s) (BSP29/BSP2/BSP2rmq or Q2 BSP38)')
     ap.add_argument('--check', action='store_true', help='Run player-hull connectivity, trap, passage, and item checks')
-    ap.add_argument('--targets', action='store_true', help='Compare verticality metrics against classic QW reference ranges')
-    ap.add_argument('--ref', choices=('duel', 'large', 'auto'), default='duel',
-                    help='Reference pool for --targets: duel (default), large, or auto (select from travel_median)')
+    ap.add_argument('--targets', action='store_true', help='Compare verticality metrics against classic QW or Q2 reference ranges')
+    ap.add_argument('--ref', choices=VALID_REFS, default=None,
+                    help='Reference pool for --targets: duel, large, q2duel, q2dm, or auto '
+                         '(default: duel for QW, q2duel for Q2)')
     ap.add_argument('--min-passage', type=float, default=DEFAULT_MIN_PASSAGE,
                     help=f'Minimum effective passage width in units (default: {DEFAULT_MIN_PASSAGE})')
     ap.add_argument('--mode', choices=('arena', 'race', 'sp'), default='arena',
