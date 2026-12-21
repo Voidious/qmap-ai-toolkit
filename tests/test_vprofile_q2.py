@@ -1282,7 +1282,10 @@ class TestVprofileQ2(unittest.TestCase):
             G_ramp_blk = vprofile.build_floor_graph(str(p_ramp_blk))
             issues_blk, checked_blk = vprofile._check_diag_ramps(G_ramp_blk, diag_entry)
             self.assertEqual(checked_blk, 1)
-            self.assertTrue(issues_blk, 'Low CONTENTS_WINDOW brush actually blocking ramp headroom must still flag')
+            self.assertEqual(len(issues_blk), 1, f'Expected 1 blocked-head issue, got {issues_blk}')
+            blk_reason = issues_blk[0]['reason']
+            self.assertIn('head blocked at z=48', blk_reason)
+            self.assertNotIn('foot blocked', blk_reason)
 
             # Same leaf, but pull the upper deck back 32u (x=256) so the ramp head edge (x=224..228)
             # overhangs a 48u open gap inside the CONTENTS_WINDOW-tagged leaf -> must flag gap, not
@@ -1314,10 +1317,10 @@ class TestVprofileQ2(unittest.TestCase):
             )
             issues_gap, checked_gap = vprofile._check_diag_ramps(G_ramp_gap, diag_entry)
             self.assertEqual(checked_gap, 1)
-            self.assertTrue(
-                any('gap' in str(it).lower() for it in issues_gap),
-                f'Unsupported ramp head gap in CONTENTS_WINDOW-tagged leaf must be flagged, got {issues_gap}',
-            )
+            self.assertEqual(len(issues_gap), 1, f'Expected 1 unsupported-gap issue, got {issues_gap}')
+            gap_reason = issues_gap[0]['reason']
+            self.assertIn('head unsupported/gap at z=48', gap_reason)
+            self.assertNotIn('blocked', gap_reason)
 
             # 3) End-to-end _check_items_solid_q2() thin_floor probe in a CONTENTS_WINDOW-tagged leaf:
             #    Pickup at x=81.5 has pickup box [66.5..96.5], catching the 0.5u lip of ledge x in [96, 160]
