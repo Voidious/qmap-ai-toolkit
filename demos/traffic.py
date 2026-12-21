@@ -28,11 +28,16 @@ _Q2_START_RE = re.compile(r'^\s*fight!\s*$', re.IGNORECASE | re.MULTILINE)
 # OpenTDM prints Fight! again when a timeout ends (TDM_ResumeGame announces it first).
 _Q2_RESUME_RE = re.compile(r'^\s*game\s+resuming\s+in\s', re.IGNORECASE | re.MULTILINE)
 _Q2_COUNTDOWN_RE = re.compile(r'^\s*all\s+players\s+ready!\s+starting\s+countdown', re.IGNORECASE | re.MULTILINE)
-# OpenTDM vote abort prints "Match aborted." immediately before TDM_EndMatch() (which still
-# prints "Tie game, ..." or "Timelimit hit. Match ended."), and empty-server endings print
-# "Match canceled, no players remaining.".
+# OpenTDM vote abort ("Match aborted.", g_tdm_vote.c:289) and admin break
+# ("<name> has ended the match.", g_tdm_cmds.c:449) print immediately before
+# TDM_EndMatch() (which still prints "Tie game, ..." or "Timelimit hit. Match ended."),
+# and empty-server endings print "Match canceled, no players remaining.".
+# Forfeits ("Match ended." + "<team> wins by forfeit!") intentionally remain complete
+# windows, matching QuakeWorld early-surrender matches.
 _Q2_ABORT_RE = re.compile(
-    r'^\s*(?:match\s+aborted\.|match\s+canceled,\s+no\s+players\s+remaining\.)\s*$',
+    r'^\s*(?:match\s+aborted\.'
+    r'|match\s+canceled,\s+no\s+players\s+remaining\.'
+    r'|[^:\s\r\n][^:\r\n]*\s+has\s+ended\s+the\s+match\.)\s*$',
     re.IGNORECASE | re.MULTILINE,
 )
 _Q2_END_RE = re.compile(

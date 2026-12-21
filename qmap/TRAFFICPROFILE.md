@@ -144,9 +144,10 @@ uses `Fight!` through `Match ended.` (including `Timelimit hit. Match ended.` an
 `Tie game, N to M.`): overtime (`adding ... overtime.`) and sudden death keep the
 window unbroken, timeout resumes (`Game resuming in ...` followed by `Fight!`) do not
 split the match, timeout-paused frames (`PM_FREEZE`) are marked non-alive by
-`demos/mvd2.py` and excluded from `eligible_player_seconds`, and aborted/empty matches
-(`Match aborted.` from `vote abort` or `Match canceled, no players remaining.`) are
-excluded rather than paired with their trailing end print. Plain DM, OpenFFA, and CTF
+`demos/mvd2.py` and excluded from `eligible_player_seconds`, and aborted/empty matches (`Match aborted.` from `vote abort`, `<name> has ended
+the match.` from admin `break`, or `Match canceled, no players remaining.`) are
+excluded rather than paired with their trailing end print (forfeit endings with
+`Match ended.` remain complete windows). Plain DM, OpenFFA, and CTF
 recordings without text start/end prints require `--start`/`--end` or `--whole-demo`.
 Aborted starts are never paired with an end after the next match restart. There is no silent whole-demo fallback: incomplete
 recordings refuse unless `--skip-incomplete` explicitly records/omits them.

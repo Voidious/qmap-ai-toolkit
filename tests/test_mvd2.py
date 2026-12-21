@@ -823,6 +823,29 @@ class TestMvd2Reader(unittest.TestCase):
                 'OpenTDM',
             )
 
+        # OpenTDM admin break prints "<admin> has ended the match." immediately before TDM_EndMatch();
+        # excluded consistently with vote abort, while player chat spoofing is ignored.
+        break_prints = [
+            (10.0, 'Fight!\n'),
+            (40.0, 'Admin has ended the match.\n'),
+            (40.0, 'Timelimit hit. Match ended.\n'),
+            (70.0, 'All players ready! Starting countdown (10 secs)...\n'),
+            (80.0, 'Fight!\n'),
+            (95.0, 'Alice: Admin has ended the match.\n'),
+            (96.0, 'Alice: has ended the match.\n'),
+            (200.0, 'Timelimit hit. Match ended.\n'),
+        ]
+        self.assertEqual(
+            demo_traffic.play_windows(break_prints, 210.0, 'OpenTDM')[0],
+            [(80.0, 200.0)],
+        )
+        with self.assertRaisesRegex(ValueError, 'no complete match/round windows'):
+            demo_traffic.play_windows(
+                [(10.0, 'Fight!\n'), (25.0, 'Admin Bob has ended the match.\n'), (25.0, 'Tie game, 0 to 0.\n')],
+                30.0,
+                'OpenTDM',
+            )
+
         # Empty-server cancel during timeout resume clears resuming so next Fight! counts
         cancel_prints = [
             (10.0, 'Fight!\n'),
