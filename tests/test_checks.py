@@ -832,6 +832,21 @@ class TestVprofilePassageWidth(unittest.TestCase):
             line = vprofile.size_line(row)
             self.assertIn(name, line, f'{name} (travel_median={row["travel_median"]}) mislabeled: {line}')
 
+        # Standalone qmap/ copies without gallery/profiles/q2_refs.json degrade gracefully
+        # instead of crashing build.sh with FileNotFoundError.
+        orig_q2_refs = vprofile.Q2_REFS_PATH
+        try:
+            vprofile.Q2_REFS_PATH = str(REPO_ROOT / 'gallery' / 'profiles' / '__missing_q2_refs__.json')
+            buf_missing = io.StringIO()
+            with contextlib.redirect_stdout(buf_missing):
+                vprofile.targets(q2_by_map['q2duel5'], ref='q2duel')
+            out_missing = buf_missing.getvalue()
+            self.assertIn('targets unavailable', out_missing)
+            self.assertIn('__missing_q2_refs__.json', out_missing)
+            self.assertIn('size: travel median', out_missing)
+        finally:
+            vprofile.Q2_REFS_PATH = orig_q2_refs
+
         with self.assertRaises(ValueError):
             vprofile.targets(sample, ref='unknown')
 

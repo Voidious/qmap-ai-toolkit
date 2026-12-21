@@ -13103,7 +13103,15 @@ def targets(res, ref=None):
     elif resolved == 'duel':
         table, label = REFERENCE, 'five compact QW classics'
     else:
-        table, label = load_q2_ref_targets()[resolved]
+        try:
+            table, label = load_q2_ref_targets()[resolved]
+        except FileNotFoundError:
+            print(
+                f"verticality profile of {res['map']}: Q2 --ref {resolved} targets unavailable "
+                f"(missing {Q2_REFS_PATH}); skipping reference comparison."
+            )
+            print(size_line(res, ref=resolved))
+            return
     suffix = f', auto-selected --ref {resolved}' if ref == 'auto' else ''
     print(f"verticality profile of {res['map']} (reference range from {label}{suffix}):")
     print(size_line(res, ref=resolved))
