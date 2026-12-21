@@ -295,6 +295,13 @@
    }
   ]
  },
+ "route_coverage_summary": {
+  "resolved_cells": 282,
+  "total_cells": 408,
+  "null_cells": 126,
+  "coverage_pct": 69.1,
+  "note": "Model-limits note: 126 of 408 directed item route_matrix cells are null under walk-only Q2 itemprofile.py modeling. Most gaps come from unresolved key-item stances (\"support has no modeled reachable center\") on q2dm3 (4/56; RG1/INVULN1/MH1/QUAD1/CA1 unresolved), q2rdm2 (4/20; CA1/MH1), koldduel1 (12/30; RG1/CA2), and MH1 on q2dm1/q2duel4/q2duel7; the remaining gaps are resolved items with no modeled incoming walk route (BA1 on q2duel1, CA3 on q2duel2, RL1 on q2dm3, RG1 on q2rdm2). Improving Q2 item stance resolution on q2dm3/q2rdm2/koldduel1 is tracked as a follow-up."
+ },
  "maps": [
   {
    "map": "q2duel1",
@@ -1140,7 +1147,16 @@
       ]
      }
     ],
-    "unresolved_stances": []
+    "unresolved_stances": [],
+    "route_coverage": {
+     "resolved_cells": 25,
+     "total_cells": 30,
+     "coverage_pct": 83.3,
+     "unresolved_key_items": [],
+     "unreachable_targets": [
+      "BA1"
+     ]
+    }
    }
   },
   {
@@ -1930,7 +1946,16 @@
       "example_common_vantages": []
      }
     ],
-    "unresolved_stances": []
+    "unresolved_stances": [],
+    "route_coverage": {
+     "resolved_cells": 25,
+     "total_cells": 30,
+     "coverage_pct": 83.3,
+     "unresolved_key_items": [],
+     "unreachable_targets": [
+      "CA3"
+     ]
+    }
    }
   },
   {
@@ -2933,7 +2958,14 @@
       "example_common_vantages": []
      }
     ],
-    "unresolved_stances": []
+    "unresolved_stances": [],
+    "route_coverage": {
+     "resolved_cells": 42,
+     "total_cells": 42,
+     "coverage_pct": 100.0,
+     "unresolved_key_items": [],
+     "unreachable_targets": []
+    }
    }
   },
   {
@@ -3845,7 +3877,16 @@
     ],
     "unresolved_stances": [
      "MH1"
-    ]
+    ],
+    "route_coverage": {
+     "resolved_cells": 30,
+     "total_cells": 42,
+     "coverage_pct": 71.4,
+     "unresolved_key_items": [
+      "MH1"
+     ],
+     "unreachable_targets": []
+    }
    }
   },
   {
@@ -4466,7 +4507,14 @@
       "example_common_vantages": []
      }
     ],
-    "unresolved_stances": []
+    "unresolved_stances": [],
+    "route_coverage": {
+     "resolved_cells": 20,
+     "total_cells": 20,
+     "coverage_pct": 100.0,
+     "unresolved_key_items": [],
+     "unreachable_targets": []
+    }
    }
   },
   {
@@ -5634,7 +5682,14 @@
       ]
      }
     ],
-    "unresolved_stances": []
+    "unresolved_stances": [],
+    "route_coverage": {
+     "resolved_cells": 42,
+     "total_cells": 42,
+     "coverage_pct": 100.0,
+     "unresolved_key_items": [],
+     "unreachable_targets": []
+    }
    }
   },
   {
@@ -6062,7 +6117,16 @@
     ],
     "unresolved_stances": [
      "MH1"
-    ]
+    ],
+    "route_coverage": {
+     "resolved_cells": 6,
+     "total_cells": 12,
+     "coverage_pct": 50.0,
+     "unresolved_key_items": [
+      "MH1"
+     ],
+     "unreachable_targets": []
+    }
    }
   },
   {
@@ -7100,7 +7164,14 @@
       "example_common_vantages": []
      }
     ],
-    "unresolved_stances": []
+    "unresolved_stances": [],
+    "route_coverage": {
+     "resolved_cells": 42,
+     "total_cells": 42,
+     "coverage_pct": 100.0,
+     "unresolved_key_items": [],
+     "unreachable_targets": []
+    }
    }
   },
   {
@@ -7774,7 +7845,17 @@
      "slugs1",
      "ADREN1",
      "CA2"
-    ]
+    ],
+    "route_coverage": {
+     "resolved_cells": 12,
+     "total_cells": 30,
+     "coverage_pct": 40.0,
+     "unresolved_key_items": [
+      "RG1",
+      "CA2"
+     ],
+     "unreachable_targets": []
+    }
    }
   },
   {
@@ -8804,7 +8885,16 @@
     "unresolved_stances": [
      "rockets3",
      "MH1"
-    ]
+    ],
+    "route_coverage": {
+     "resolved_cells": 30,
+     "total_cells": 42,
+     "coverage_pct": 71.4,
+     "unresolved_key_items": [
+      "MH1"
+     ],
+     "unreachable_targets": []
+    }
    }
   },
   {
@@ -9644,7 +9734,22 @@
      "QUAD1",
      "slugs2",
      "CA1"
-    ]
+    ],
+    "route_coverage": {
+     "resolved_cells": 4,
+     "total_cells": 56,
+     "coverage_pct": 7.1,
+     "unresolved_key_items": [
+      "RG1",
+      "INVULN1",
+      "MH1",
+      "QUAD1",
+      "CA1"
+     ],
+     "unreachable_targets": [
+      "RL1"
+     ]
+    }
    }
   },
   {
@@ -10165,7 +10270,19 @@
      "H24",
      "CA1",
      "MH1"
-    ]
+    ],
+    "route_coverage": {
+     "resolved_cells": 4,
+     "total_cells": 20,
+     "coverage_pct": 20.0,
+     "unresolved_key_items": [
+      "CA1",
+      "MH1"
+     ],
+     "unreachable_targets": [
+      "RG1"
+     ]
+    }
    }
   }
  ]

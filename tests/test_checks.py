@@ -259,11 +259,35 @@ class TestCheckDocstring(unittest.TestCase):
             self.assertIn('rl_rg_resource_groups', items, name)
             rm = items['route_matrix']
             self.assertGreater(len(rm), 0, name)
+            ok_cells = 0
+            tot_cells = 0
             for src, targets_map in rm.items():
                 self.assertNotIn(src, targets_map, f'{name} self-pair in route_matrix')
                 for dst, cell in targets_map.items():
                     self.assertIn('model_cost', cell, f'{name} {src}->{dst}')
                     self.assertIn('est_walk_s', cell, f'{name} {src}->{dst}')
+                    tot_cells += 1
+                    if cell['model_cost'] is not None:
+                        ok_cells += 1
+
+            rc = items['route_coverage']
+            self.assertEqual(rc['resolved_cells'], ok_cells, name)
+            self.assertEqual(rc['total_cells'], tot_cells, name)
+            self.assertEqual(rc['coverage_pct'], round(100.0 * ok_cells / tot_cells, 1), name)
+            unr_set = set(items.get('unresolved_stances', []))
+            self.assertEqual(rc['unresolved_key_items'], [k for k in rm if k in unr_set], name)
+            self.assertEqual(
+                rc['unreachable_targets'],
+                [k for k in rm if k not in unr_set and all(rm[s][k]['model_cost'] is None for s in rm if s != k)],
+                name,
+            )
+
+        rcs = doc['route_coverage_summary']
+        self.assertEqual(rcs['resolved_cells'], sum(m['items']['route_coverage']['resolved_cells'] for m in maps))
+        self.assertEqual(rcs['total_cells'], sum(m['items']['route_coverage']['total_cells'] for m in maps))
+        self.assertEqual(rcs['null_cells'], rcs['total_cells'] - rcs['resolved_cells'])
+        self.assertEqual(rcs['coverage_pct'], round(100.0 * rcs['resolved_cells'] / rcs['total_cells'], 1))
+        self.assertIn('q2dm3', rcs['note'])
 
         # Verify pools.*.targets match exact min/max of maps entries
         for pool in ('q2duel', 'q2dm'):
