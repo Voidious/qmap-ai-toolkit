@@ -739,6 +739,19 @@ class TestMvd2Reader(unittest.TestCase):
             [(20.0, 100.0), (120.0, 200.0)],
         )
 
+        # g_tie_mode 0 ends with "Tie game, N to M." and no "Match ended."
+        tie_prints = [
+            (15.0, 'Fight!\n'),
+            (500.0, 'Alice: Tie game, 10 to 10.\n'),
+            (1215.0, 'Tie game, 42 to 42.\n'),
+            (1300.0, 'Fight!\n'),
+            (1400.0, 'Tie game, -1 to -1.\n'),
+        ]
+        self.assertEqual(
+            demo_traffic.play_windows(tie_prints, 1410.0, 'OpenTDM')[0],
+            [(15.0, 1215.0), (1300.0, 1400.0)],
+        )
+
         # QW KTX strings do not produce Q2 windows; player chat does not trigger windows
         for bad_prints in (
             [(5.0, 'Match has begun\n'), (50.0, 'Match is over\n')],

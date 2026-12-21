@@ -31,6 +31,7 @@ _Q2_COUNTDOWN_RE = re.compile(r'^\s*all\s+players\s+ready!\s+starting\s+countdow
 _Q2_END_RE = re.compile(
     r'^\s*(?:(?:(?:timelimit|fraglimit|capturelimit)\s+hit\.\s*)?match\s+ended\.'
     r'|match\s+completed!'
+    r'|tie\s+game,\s+-?\d+\s+to\s+-?\d+\.'
     r'|(?:timelimit|fraglimit|capturelimit)\s+hit\.)\s*$',
     re.IGNORECASE | re.MULTILINE,
 )
