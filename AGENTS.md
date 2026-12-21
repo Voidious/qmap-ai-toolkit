@@ -318,7 +318,7 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   warnings, `pick_spawns*.py` dry-floor filtering, `exec()` globals compatibility,
   docstring coverage), `gallery/profiles/large_refs.json` invariants, CLI `allow_abbrev=False` & `--png`/`--png-dir` contracts, and `numba`-gated
   `vprofile.py` checks (synthetic clipnode passage width, deceptive sub-hull vertical openings incl. 2D rotated/wide ramp taper exemption, real-hull blind pockets, water swim-out
-  edges, push-pad landing, blocked-stair, axial-ramp & `diag_ramp` continuity checks, compiled-BSP item
+  edges, deep horizontal drop-offs, hazard-floor solid-slab drop/gap blocking, push-pad landing, blocked-stair, axial-ramp & `diag_ramp` continuity checks, compiled-BSP item
   hull-1/hull-0 clearance, slab drop-through & corner-origin accuracy, batch overlook kernel &
   `check_only` parity, `--targets --ref duel|large|auto`).
 - `tests/test_combatprofile.py` -- `gallery/profiles/combat_refs.json` schema, classic-only
@@ -393,7 +393,7 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   `func_plat` lift edges, `func_train` + `path_corner` timed edges, Q2 `--rj` (`games.Q2` rocket
   physics + `trace.py` ceiling checks), opt-in `--double-jump` (off in `--check`), water swim-out
   edges, deep horizontal drop-offs under overhanging lintels (plus blocked/over-wide/deep/lethal
-  controls), exact `MASK_SOLID` brush point probes in non-splitting `CONTENTS_WINDOW`-tagged leaves
+  controls), hazard-floor solid-slab drop/gap blocking, exact `MASK_SOLID` brush point probes in non-splitting `CONTENTS_WINDOW`-tagged leaves
   (`S0`, `_check_diag_ramps`, and `_check_items_solid_q2` `thin_floor`), pending Q2 benchmark
   `--targets` exit-0 notice, and `--mode race` / `--mode sp` refusal.
 - `tests/test_mvd2.py` -- synthetic in-memory Q2PRO `.mvd2` / `.mvd2.gz` tests covering MVD versions 2009–2013 across legacy, `MVF_EXTLIMITS`-only (`2011`/`2012`), and full extended (`MVF_EXTLIMITS`/`MVF_EXTLIMITS_2`, 23-bit delta coords, varint64 stats, 3-byte `PPS_MOREBITS`/`PPS_FOG`, extended entity deltas) layouts, `mvd_serverdata` state reset and segment timing on map changes, `sv_mvd_nogun` `'unknown'` vs. `gunindex` weapon resolution, `demos/vert.py` 10 Hz boundary precision and `win=` parameter, and `numba`/`scipy`-gated Q2 BSP38 `demos/traffic.py` integration (OpenTDM match windows incl. timeout `PM_FREEZE`/resume/overtime/sudden-death/`vote abort`/cancel, skin-based teams, multi-map segment filtering, wrong-map rejection, and `--mode auto` refusal).
