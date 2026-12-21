@@ -1553,6 +1553,23 @@ class TestVprofileQ2(unittest.TestCase):
                 'Q2 drop inside lower room beneath overhead lava pool (hf > f) must still succeed',
             )
 
+            # 3d) Positive control: slab-free lava shaft hanging directly over a lower dry room
+            #     (ctf5 Quad room / e1m7 pattern). The 32u hull catches the rim wall lip at x=120
+            #     inside lava, but there is no MASK_SOLID slab beneath (x=120, y, 126) so dropping
+            #     through the lava shaft into the lower room must remain reachable.
+            shaft_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                _solid(0, 0, 112, 112, 128, 128),
+                _solid(112, 0, 96, 256, 128, 144, trace.CONTENTS_LAVA),
+            ]
+            p_shaft = _write_q2_bsp(td, 'q2_drop_lava_shaft_no_slab.bsp', shaft_brushes, ents_128)
+            G_sh = vprofile.build_floor_graph(str(p_shaft))
+            low_sh = _nodes_in(G_sh, 0, 256, 0.0)
+            self.assertTrue(low_sh, 'Expected scanned lower room under slab-free Q2 lava shaft')
+            self.assertTrue(
+                any(G_sh['R'][n] for n in low_sh),
+                'Slab-free Q2 lava shaft hanging over lower room must stay reachable via drop',
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

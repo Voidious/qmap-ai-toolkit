@@ -4332,8 +4332,9 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     for i, j, oz in raw:
         x, y = x0 + i * C + 8 + xy_ofs, y0 + j * C + 8 + xy_ofs
         c = LC(x, y, oz - feet_probe)             # contents at the feet
-        if is_hazard(c):                          # slime, lava: not floor, but its solid slab still blocks drops
-            haz_cols[(i, j)].append(oz - hull_z)
+        if is_hazard(c):                          # slime, lava: not floor, but a real solid slab underneath blocks drops
+            if S0(x, y, oz - hull_z - 2.0):       # true slab under the pool, not an overhanging shaft lip
+                haz_cols[(i, j)].append(oz - hull_z)
             continue
         cols[(i, j)].append(oz - hull_z)
     nodes = []
