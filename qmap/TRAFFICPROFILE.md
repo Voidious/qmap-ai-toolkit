@@ -142,35 +142,39 @@ QuakeWorld demos, CA uses complete KTX round windows (countdown + 5 through roun
 stats) and other modes use match-begun/over prints. On Quake 2 demos, OpenTDM
 uses `Fight!` through `Match ended.` (including `Timelimit hit. Match ended.` and
 `Tie game, N to M.`): overtime (`adding ... overtime.`) and sudden death keep the
-window unbroken, timeout resumes (`Game resuming in ...` followed by `Fight!`) do not
-split the match, timeout-paused frames (`PM_FREEZE`) are marked non-alive by
-`demos/mvd2.py` and excluded from `eligible_player_seconds`, and aborted/empty matches (`Match aborted.` from `vote abort`, `<name> has ended
-the match.` from admin `break`, or `Match canceled, no players remaining.`) are
-excluded rather than paired with their trailing end print (forfeit endings with
-`Match ended.` remain complete windows). Plain DM, OpenFFA, and CTF
-recordings without text start/end prints require `--start`/`--end` or `--whole-demo`.
-Aborted starts are never paired with an end after the next match restart. There is no silent whole-demo fallback: incomplete
-recordings refuse unless `--skip-incomplete` explicitly records/omits them.
-`--start` / `--end` select explicit seconds; `--whole-demo` opts into possible
-warmup contamination.
+window unbroken, timeout resumes (`Game resuming in ...` followed by `Fight!`) do
+not split the match, timeout-paused frames (`PM_FREEZE`) are marked non-alive by
+`demos/mvd2.py` and excluded from `eligible_player_seconds`, and aborted/empty
+matches (`Match aborted.` from `vote abort`, `<name> has ended the match.` from
+admin `break`, or `Match canceled, no players remaining.`) are excluded rather
+than paired with their trailing end print (forfeit endings with `Match ended.`
+remain complete windows). Plain DM, OpenFFA, and CTF recordings without text
+start/end prints require `--start`/`--end` or `--whole-demo`. Unfinished starts
+are never paired with an end after the next match restart. There is no silent
+whole-demo fallback: incomplete recordings refuse unless `--skip-incomplete`
+explicitly records/omits them. `--start` / `--end` select explicit seconds;
+`--whole-demo` opts into possible warmup contamination.
 
 Player intervals require alive endpoints and a gap at most 0.25 seconds (matching
 both QuakeWorld and Quake 2's fixed 10 Hz / 0.1 s MVD2 frame cadence). Player
 origins are converted to feet (-24 units) and projected to nearby supported floor
-(within 32 XY, floor at most 8 above / 96 below the feet). Rejected time and matched fractions are reported; on Quake 2 demos, unmatched
-time typically comes from high-airborne drops or grapple arcs (`dz > 96u`),
-mid-shaft `func_plat` lift travel, and water/slime swimming. Duplicate demo bytes are refused; filename map
+(within 32 XY, floor at most 8 above / 96 below the feet). Rejected time and
+matched fractions are reported; on Quake 2 demos, unmatched time typically comes
+from high-airborne drops or grapple arcs (`dz > 96u`), mid-shaft `func_plat` lift
+travel, and water/slime swimming. Duplicate demo bytes are refused; filename map
 tags, when present, must match the BSP stem, and `.mvd2` demos additionally check
 embedded `mvd_serverdata` map names against the BSP stem (refusing wrong-map
 demos and restricting multi-map recordings to segments matching the BSP). This
-does not prove the recorded build matches the BSP. Final roster team/name state and unknown message-block
-tails remain limitations of the minimal MVD reader. CA, CTF, and QW TDM select named red/blue players by default, matching names
+does not prove the recorded build matches the BSP. Final roster team/name state
+and unknown message-block tails remain limitations of the minimal MVD reader. CA,
+CTF, and QW TDM select named red/blue players by default, matching names
 case-insensitively after trimming whitespace (on Q2 `.mvd2`, `ctf_r`/`ctf_b`
 skins normalize to `red`/`blue` while other skins are exposed as their skin name
 such as `male/grunt` or `female/jezebel`). Use `--teams clan1,clan2` (or
 `--teams male/grunt,female/jezebel` on Q2 OpenTDM) for custom rosters; FFA,
-OpenFFA, and OpenTDM include all named players unless a filter is supplied. Coverage reports included/excluded player
-counts and excluded team names, with CLI warnings for exclusions or empty runs.
+OpenFFA, and OpenTDM include all named players unless a filter is supplied.
+Coverage reports included/excluded player counts and excluded team names, with
+CLI warnings for exclusions or empty runs.
 
 For movement verticality (`demos/vert.py`) on 10 Hz Q2 `.mvd2` tracks, a standard
 Q2 jump (`2 * 270 / 800 = 0.675 s`) spans 6–7 airborne samples (7 samples 75% of the
