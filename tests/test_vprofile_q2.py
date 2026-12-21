@@ -1397,6 +1397,162 @@ class TestVprofileQ2(unittest.TestCase):
                 f'Expected thin_floor note on perched item_health (not on solid/window-supported items), got {notes_it}',
             )
 
+    def test_q2_drop_does_not_penetrate_hazard_floor_slab(self):
+        # Verify adjacent 1-cell drops and running gap landings in Q2 BSP38 (IBSP:38 & QBSP:38)
+        # cannot pass through the solid slab underneath an excluded CONTENTS_LAVA or CONTENTS_SLIME
+        # floor into a stacked dry room below, while normal drops, drops onto dry bridges over lava,
+        # drops inside a lower room under an overhead lava pool, and gap jumps over lava still work.
+        def _nodes_in(G, x0, x1, z_target):
+            return [
+                n for n, (i, j, f) in enumerate(G['nodes'])
+                if x0 <= G['cxy'](i, j)[0] <= x1 and abs(f - z_target) < 2.0
+            ]
+
+        ents_128 = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_deathmatch', 'origin': '48 64 152'},
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Stacked dry room (z=0..80) directly beneath lava (IBSP:38 & QBSP:38) and slime (IBSP:38)
+            #    pools (solid pool floor slab z=80..96, liquid z=96..120), adjacent to dry rim z=128.
+            for contents, qbism, tag in (
+                (trace.CONTENTS_LAVA, False, 'lava_ibsp38'),
+                (trace.CONTENTS_LAVA, True, 'lava_qbsp38'),
+                (trace.CONTENTS_SLIME, False, 'slime_ibsp38'),
+            ):
+                brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                    _solid(0, 0, 0, 112, 128, 128),          # west rim floor at z=128
+                    _solid(112, 0, 80, 256, 128, 96),        # solid slab beneath hazard pool
+                    _solid(112, 0, 96, 256, 128, 120, contents),
+                ]
+                p_blk = _write_q2_bsp(td, f'q2_drop_{tag}.bsp', brushes, ents_128, qbism=qbism)
+                G_blk = vprofile.build_floor_graph(str(p_blk))
+                lower = _nodes_in(G_blk, 0, 256, 0.0)
+                upper = _nodes_in(G_blk, 0, 256, 128.0)
+                self.assertTrue(lower, f'{tag}: expected scanned lower dry room nodes')
+                self.assertTrue(any(G_blk['R'][n] for n in upper), f'{tag}: upper rim must be reachable')
+                lower_set = set(lower)
+                cross = [
+                    (u, v, k) for u in upper for v, _c, k in G_blk['adj'][u] if v in lower_set
+                ]
+                self.assertEqual(
+                    cross, [],
+                    f'{tag}: no edge may penetrate solid hazard pool floor into lower room: {cross}',
+                )
+                self.assertFalse(
+                    any(G_blk['R'][n] for n in lower),
+                    f'{tag}: enclosed dry room beneath hazard pool must stay unreachable',
+                )
+
+            # 1b) Flush lava pool (pool floor hf == rim f == 128, slab z=112..128)
+            flush_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                _solid(0, 0, 0, 112, 128, 128),
+                _solid(112, 0, 112, 256, 128, 128),
+                _solid(112, 0, 128, 256, 128, 144, trace.CONTENTS_LAVA),
+            ]
+            p_flush = _write_q2_bsp(td, 'q2_drop_flush_lava.bsp', flush_brushes, ents_128)
+            G_flush = vprofile.build_floor_graph(str(p_flush))
+            lower_fl = _nodes_in(G_flush, 120, 248, 0.0)
+            self.assertTrue(lower_fl)
+            self.assertFalse(
+                any(G_flush['R'][n] for n in lower_fl),
+                'Flush Q2 lava pool slab (hf == f) must block drop into lower dry room',
+            )
+
+            # 2) Shallow lava trough (f=64, 64u wide x in [96, 160], slab z=60..64, lava z=64..72)
+            #    above lower dry room (z=0..60, f - F[m] == 64 <= drop_lo) with far dry ledge at x>=160:
+            #    neither 1-cell drop nor s=2 gap landing may enter lower room, while jumping over the
+            #    lava trough onto the far dry ledge must still succeed.
+            gap_brushes = _room_shell(0, 0, 0, 288, 128, 256) + [
+                _solid(0, 0, 0, 96, 128, 64),
+                _solid(96, 0, 60, 160, 128, 64),
+                _solid(160, 0, 0, 288, 128, 64),
+                _solid(96, 0, 64, 160, 128, 72, trace.CONTENTS_LAVA),
+            ]
+            gap_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '48 64 88'},
+            ]
+            p_gap = _write_q2_bsp(td, 'q2_gap_over_lava.bsp', gap_brushes, gap_ents)
+            G_gap = vprofile.build_floor_graph(str(p_gap))
+            lower_gap = _nodes_in(G_gap, 104, 152, 0.0)
+            far_gap = _nodes_in(G_gap, 168, 280, 64.0)
+            self.assertTrue(lower_gap, 'Expected scanned lower dry room under 64u Q2 lava trough')
+            self.assertTrue(far_gap, 'Expected scanned far dry ledge across Q2 lava trough')
+            self.assertFalse(
+                any(G_gap['R'][n] for n in lower_gap),
+                'Neither drop nor gap landing may penetrate shallow Q2 lava trough floor into room below',
+            )
+            self.assertTrue(
+                any(G_gap['R'][n] for n in far_gap),
+                'Gap jump over Q2 lava trough onto far dry ledge must still succeed',
+            )
+
+            # 3a) Positive control: normal open drop (no hazard slab) reaches lower floor via 'drop'
+            open_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                _solid(0, 0, 0, 112, 128, 128),
+            ]
+            p_open = _write_q2_bsp(td, 'q2_drop_open.bsp', open_brushes, ents_128)
+            G_open = vprofile.build_floor_graph(str(p_open))
+            lower_open = _nodes_in(G_open, 0, 256, 0.0)
+            upper_open = _nodes_in(G_open, 0, 256, 128.0)
+            self.assertTrue(lower_open)
+            self.assertTrue(
+                any(G_open['R'][n] for n in lower_open),
+                'Normal Q2 open drop without hazard slab must still reach lower floor',
+            )
+            lower_open_set = set(lower_open)
+            self.assertTrue(
+                any(
+                    k == 'drop' and v in lower_open_set
+                    and max(
+                        abs(G_open['nodes'][v][0] - G_open['nodes'][u][0]),
+                        abs(G_open['nodes'][v][1] - G_open['nodes'][u][1]),
+                    ) == 1
+                    for u in upper_open for v, _c, k in G_open['adj'][u]
+                ),
+                'Expected Q2 1-cell drop edge into open lower floor',
+            )
+
+            # 3b) Positive control: dropping onto a dry bridge (z=96) above a lava pit (z=0..16)
+            bridge_brushes = _room_shell(0, 0, 0, 256, 128, 288) + [
+                _solid(0, 0, 0, 112, 128, 192),
+                _solid(112, 0, 80, 256, 128, 96),
+                _solid(112, 0, 0, 256, 128, 16, trace.CONTENTS_LAVA),
+            ]
+            bridge_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '48 64 216'},
+            ]
+            p_br = _write_q2_bsp(td, 'q2_drop_bridge_over_lava.bsp', bridge_brushes, bridge_ents)
+            G_br = vprofile.build_floor_graph(str(p_br))
+            bridge_nodes = _nodes_in(G_br, 120, 248, 96.0)
+            self.assertTrue(bridge_nodes)
+            self.assertTrue(
+                any(G_br['R'][n] for n in bridge_nodes),
+                'Q2 drop onto dry bridge above lava pit (hf < F[m]) must still succeed',
+            )
+
+            # 3c) Positive control: dropping inside lower room (z=48 -> z=0) under overhead lava pool (z=144)
+            under_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                _solid(0, 0, 0, 112, 128, 48),
+                _solid(0, 0, 128, 256, 128, 144),
+                _solid(0, 0, 144, 256, 128, 160, trace.CONTENTS_LAVA),
+            ]
+            under_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '48 64 72'},
+            ]
+            p_un = _write_q2_bsp(td, 'q2_drop_under_overhead_lava.bsp', under_brushes, under_ents)
+            G_un = vprofile.build_floor_graph(str(p_un))
+            low_un = _nodes_in(G_un, 120, 248, 0.0)
+            self.assertTrue(low_un)
+            self.assertTrue(
+                any(G_un['R'][n] for n in low_un),
+                'Q2 drop inside lower room beneath overhead lava pool (hf > f) must still succeed',
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

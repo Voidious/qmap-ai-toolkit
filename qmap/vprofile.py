@@ -4327,11 +4327,13 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         raw = _scan(roots, B.cplane, B.cchild, B.pn, B.pd, float(x0), float(y0), nx, ny, float(mn[2]) - 8, float(mx[2]) + 40)
 
     cols = defaultdict(list)
+    haz_cols = defaultdict(list)
     feet_probe = hull_z - 4.0
     for i, j, oz in raw:
         x, y = x0 + i * C + 8 + xy_ofs, y0 + j * C + 8 + xy_ofs
         c = LC(x, y, oz - feet_probe)             # contents at the feet
-        if is_hazard(c):                          # slime, lava: not floor
+        if is_hazard(c):                          # slime, lava: not floor, but its solid slab still blocks drops
+            haz_cols[(i, j)].append(oz - hull_z)
             continue
         cols[(i, j)].append(oz - hull_z)
     nodes = []
@@ -4362,6 +4364,16 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
             if f <= zmax + 0.5:
                 best = k
         return None if best is None else nid[(i, j, best)]
+
+    def hazard_between(i, j, zlo, zhi):
+        """True if an excluded hazard floor (slime/lava solid slab) in column (i,j) lies in (zlo, zhi]."""
+        hfl = haz_cols.get((i, j))
+        if not hfl:
+            return False
+        for hf in hfl:
+            if zlo < hf <= zhi:
+                return True
+        return False
 
     def node_near(x, y, z):
         i, j = int((x - x0) // C), int((y - y0) // C)
@@ -4508,9 +4520,10 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                         adj[n].append((m, h + 32, 'jump'))
                         jumps.add(n)
             # drop: walk off the edge at our height, fall to the first floor below
+            # (cannot pass through a solid slab underneath an excluded slime/lava floor)
             if not S1(nx_, ny_, f + hull_z + 1):
                 m = floor_at(i + di, j + dj, f)
-                if m is not None and F[m] < f - step:
+                if m is not None and F[m] < f - step and not hazard_between(i + di, j + dj, F[m], f + 1.5):
                     adj[n].append((m, h, 'drop'))
                     if F[m] < f - 40:
                         drops.add(n)
@@ -4607,7 +4620,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 rise_hi = 32 if is_momentum else 8
                 drop_lo = 256 if is_momentum else 64
                 m = floor_at(ti, tj, f + rise_hi)
-                if m is None or F[m] < f - drop_lo:
+                if m is None or F[m] < f - drop_lo or hazard_between(ti, tj, F[m], f + rise_hi + 0.5):
                     continue
                 lx, ly = cxy(ti, tj)
                 lf = F[m]
