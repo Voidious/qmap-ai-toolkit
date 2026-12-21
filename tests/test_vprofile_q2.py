@@ -1157,6 +1157,209 @@ class TestVprofileQ2(unittest.TestCase):
                 'Rim-step dwell carry-over into descending arc must push dmg=50 trigger_hurt over 0.1s (100 HP)',
             )
 
+    def test_q2_mask_solid_point_probes_handle_non_splitting_window_leaves(self):
+        # Verify S0 in build_floor_graph() (both single-headnode and multi-submodel func_wall,
+        # IBSP:38 and QBSP:38), _check_diag_ramps(), and _check_items_solid_q2() thin_floor
+        # probes test exact brush containment against MASK_SOLID + CONTENTS_SOLID void check
+        # rather than leaf-level point_contents & MASK_SOLID.
+        win_brush = {
+            'mins': (176.0, 176.0, 0.0),
+            'maxs': (240.0, 240.0, 128.0),
+            'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+            'texinfo': -1,
+            'non_splitting': True,
+        }
+        clip_brush = {
+            'mins': (16.0, 176.0, 0.0),
+            'maxs': (64.0, 240.0, 128.0),
+            'contents': trace.CONTENTS_PLAYERCLIP | trace.CONTENTS_DETAIL,
+            'texinfo': -1,
+            'non_splitting': True,
+        }
+        void_box = ((-16.0, -16.0, -16.0), (272.0, 272.0, 144.0))
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Direct S0 point checks on IBSP:38 and QBSP:38 (single-headnode and func_wall)
+            for qbism, tag in ((False, 'ibsp38'), (True, 'qbsp38')):
+                p_world = _write_q2_bsp(
+                    td, f'window_leaf_{tag}.bsp',
+                    _room_shell(0, 0, 0, 256, 256, 128) + [win_brush, clip_brush],
+                    [
+                        {'classname': 'worldspawn'},
+                        {'classname': 'info_player_start', 'origin': '64 64 24'},
+                    ],
+                    void_outside=void_box,
+                    qbism=qbism,
+                )
+                tr = trace.BSPTracer.from_bsp(str(p_world))
+                # Confirm the open leaf itself carries CONTENTS_WINDOW (without CONTENTS_SOLID)
+                open_pc = tr.point_contents((96.0, 96.0, 48.0))
+                self.assertTrue(open_pc & trace.CONTENTS_WINDOW)
+                self.assertFalse(open_pc & trace.CONTENTS_SOLID)
+                self.assertEqual(tr.point_contents((96.0, 96.0, 160.0)), trace.CONTENTS_SOLID)
+
+                G = vprofile.build_floor_graph(str(p_world))
+                S0 = G['S0']
+                self.assertFalse(S0(96.0, 96.0, 48.0), f'{tag}: open point outside window brush must be non-solid')
+                self.assertTrue(S0(208.0, 208.0, 48.0), f'{tag}: point inside CONTENTS_WINDOW brush must be solid')
+                self.assertTrue(S0(-8.0, 96.0, 48.0), f'{tag}: point inside CONTENTS_SOLID wall must be solid')
+                self.assertTrue(S0(96.0, 96.0, -8.0), f'{tag}: point inside CONTENTS_SOLID floor must be solid')
+                self.assertTrue(S0(96.0, 96.0, 160.0), f'{tag}: point in brush-free CONTENTS_SOLID void leaf 0 must be solid')
+                self.assertFalse(S0(40.0, 208.0, 48.0), f'{tag}: point inside PLAYERCLIP must be non-solid for MASK_SOLID')
+                self.assertTrue(G['S1'](40.0, 208.0, 48.0), f'{tag}: S1 (MASK_PLAYERSOLID) must still see PLAYERCLIP')
+
+            # 1b) Multi-headnode path: static func_wall submodel with CONTENTS_WINDOW brush
+            p_sub = _write_q2_bsp(
+                td, 'window_leaf_funcwall.bsp',
+                _room_shell(0, 0, 0, 256, 256, 128) + [win_brush],
+                [
+                    {'classname': 'worldspawn'},
+                    {'classname': 'info_player_start', 'origin': '64 64 24'},
+                    {'classname': 'func_wall', 'model': '*1'},
+                ],
+                submodels=[[_solid(112, 16, 0, 144, 64, 128, trace.CONTENTS_WINDOW)]],
+                void_outside=void_box,
+            )
+            G_sub = vprofile.build_floor_graph(str(p_sub))
+            self.assertGreater(len(G_sub['roots0']), 1)
+            self.assertFalse(G_sub['S0'](96.0, 96.0, 48.0), 'Open point outside window & func_wall must be non-solid')
+            self.assertTrue(G_sub['S0'](128.0, 40.0, 48.0), 'Point inside func_wall CONTENTS_WINDOW submodel must be solid')
+            self.assertTrue(G_sub['S0'](208.0, 208.0, 48.0), 'Point inside world CONTENTS_WINDOW brush must be solid')
+            self.assertTrue(G_sub['S0'](96.0, 96.0, 160.0), 'Exterior void leaf 0 must remain solid in multi-headnode path')
+
+            # 2) End-to-end _check_diag_ramps() in a CONTENTS_WINDOW-tagged open leaf:
+            #    Lower deck z=0 (x in [0, 128]), stepped ramp x in [128, 224] (3 steps of 16u up to z=48),
+            #    upper deck z=48 (x in [224, 384]), non-splitting CONTENTS_WINDOW glass off to the side
+            #    (y in [224, 272]). Leaf-level MASK_SOLID falsely flagged headroom blocked on the clear ramp.
+            ramp_brushes = _room_shell(0, 0, 0, 384, 288, 192) + [
+                _solid(128, 48, 0, 160, 176, 16),
+                _solid(160, 48, 0, 192, 176, 32),
+                _solid(192, 48, 0, 224, 176, 48),
+                _solid(224, 0, 0, 384, 288, 48),
+                {
+                    'mins': (16.0, 96.0, 0.0),
+                    'maxs': (40.0, 128.0, 192.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+                {
+                    'mins': (344.0, 96.0, 48.0),
+                    'maxs': (368.0, 128.0, 192.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+            ]
+            ramp_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 112 24'},
+                {'classname': 'info_player_deathmatch', 'origin': '304 112 72'},
+            ]
+            diag_entry = [[128, 112, 224, 112, 128, 0, 48, 0, None]]
+            p_ramp_ok = _write_q2_bsp(td, 'window_ramp_ok.bsp', ramp_brushes, ramp_ents)
+            G_ramp_ok = vprofile.build_floor_graph(str(p_ramp_ok))
+            # Confirm both foot and head ramp headroom probe points sit in CONTENTS_WINDOW-tagged open leaves
+            self.assertTrue(
+                G_ramp_ok['bsp'].tracer.point_contents((124.0, 112.0, 38.0)) & trace.CONTENTS_WINDOW
+            )
+            self.assertTrue(
+                G_ramp_ok['bsp'].tracer.point_contents((228.0, 112.0, 86.0)) & trace.CONTENTS_WINDOW
+            )
+            issues_ok, checked_ok = vprofile._check_diag_ramps(G_ramp_ok, diag_entry)
+            self.assertEqual(checked_ok, 1)
+            self.assertEqual(issues_ok, [], f'Clear ramp in CONTENTS_WINDOW-tagged leaf must not false-flag: {issues_ok}')
+
+            # Same leaf, but add a genuine low CONTENTS_WINDOW pane blocking ramp headroom at the head edge
+            low_win = {
+                'mins': (208.0, 48.0, 64.0),
+                'maxs': (248.0, 176.0, 192.0),
+                'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                'texinfo': -1,
+                'non_splitting': True,
+            }
+            p_ramp_blk = _write_q2_bsp(td, 'window_ramp_blocked.bsp', ramp_brushes + [low_win], ramp_ents)
+            G_ramp_blk = vprofile.build_floor_graph(str(p_ramp_blk))
+            issues_blk, checked_blk = vprofile._check_diag_ramps(G_ramp_blk, diag_entry)
+            self.assertEqual(checked_blk, 1)
+            self.assertTrue(issues_blk, 'Low CONTENTS_WINDOW brush actually blocking ramp headroom must still flag')
+
+            # Same leaf, but pull the upper deck back 32u (x=256) so the ramp head edge (x=224..228)
+            # overhangs a 48u open gap inside the CONTENTS_WINDOW-tagged leaf -> must flag gap, not
+            # falsely treat the window-tagged open air as floor support.
+            gap_brushes = _room_shell(0, 0, 0, 384, 288, 192) + [
+                _solid(128, 48, 0, 160, 176, 16),
+                _solid(160, 48, 0, 192, 176, 32),
+                _solid(192, 48, 0, 224, 176, 48),
+                _solid(256, 0, 0, 384, 288, 48),
+                {
+                    'mins': (16.0, 96.0, 0.0),
+                    'maxs': (40.0, 128.0, 192.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+                {
+                    'mins': (240.0, 96.0, 0.0),
+                    'maxs': (252.0, 128.0, 192.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+            ]
+            p_ramp_gap = _write_q2_bsp(td, 'window_ramp_gap.bsp', gap_brushes, ramp_ents)
+            G_ramp_gap = vprofile.build_floor_graph(str(p_ramp_gap))
+            self.assertTrue(
+                G_ramp_gap['bsp'].tracer.point_contents((228.0, 112.0, 46.0)) & trace.CONTENTS_WINDOW
+            )
+            issues_gap, checked_gap = vprofile._check_diag_ramps(G_ramp_gap, diag_entry)
+            self.assertEqual(checked_gap, 1)
+            self.assertTrue(
+                any('gap' in str(it).lower() for it in issues_gap),
+                f'Unsupported ramp head gap in CONTENTS_WINDOW-tagged leaf must be flagged, got {issues_gap}',
+            )
+
+            # 3) End-to-end _check_items_solid_q2() thin_floor probe in a CONTENTS_WINDOW-tagged leaf:
+            #    Pickup at x=81.5 has pickup box [66.5..96.5], catching the 0.5u lip of ledge x in [96, 160]
+            #    at z=32 while all 9 floor_z-2 probes at x in {67.5, 81.5, 95.5} sit in open air (< 96).
+            #    Leaf-level MASK_SOLID previously suppressed the legitimate thin_floor note!
+            thin_brushes = _room_shell(0, 0, 0, 256, 256, 128) + [
+                _solid(96, 0, 0, 160, 128, 32),
+                {
+                    'mins': (16.0, 48.0, 0.0),
+                    'maxs': (40.0, 80.0, 32.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+                # Also a solid glass slab floor to verify resting squarely on CONTENTS_WINDOW is NOT thin_floor
+                {
+                    'mins': (16.0, 144.0, 0.0),
+                    'maxs': (96.0, 224.0, 32.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+            ]
+            thin_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '48 64 24'},
+                {'classname': 'item_health', 'origin': '81.5 64 48'},          # 0.5u lip -> thin_floor!
+                {'classname': 'weapon_railgun', 'origin': '128 64 48'},        # squarely on solid ledge -> clean
+                {'classname': 'item_armor_combat', 'origin': '56 184 48'},     # squarely on window slab -> clean
+            ]
+            p_thin = _write_q2_bsp(td, 'window_thin_floor.bsp', thin_brushes, thin_ents)
+            B_thin = vprofile.BSP(str(p_thin))
+            # Confirm open-air probe under the perched item carries CONTENTS_WINDOW in leaf_contents
+            self.assertTrue(B_thin.tracer.point_contents((81.5, 64.0, 30.0)) & trace.CONTENTS_WINDOW)
+            issues_it, notes_it = vprofile._check_items_solid_q2(B_thin)
+            self.assertEqual(issues_it, [], issues_it)
+            thin_cls = [n['classname'] for n in notes_it if n.get('thin_floor')]
+            self.assertEqual(
+                thin_cls, ['item_health'],
+                f'Expected thin_floor note on perched item_health (not on solid/window-supported items), got {notes_it}',
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

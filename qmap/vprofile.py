@@ -4196,6 +4196,22 @@ def _resolve_bsp_spawn_drop(
     )
 
 
+def _q2_point_mask_solid(tr_inst, x, y, z):
+    """Exact Q2 point solidity test against MASK_SOLID (CONTENTS_SOLID | CONTENTS_WINDOW).
+
+    In Q2 BSP38, a non-splitting CONTENTS_WINDOW detail brush ORs CONTENTS_WINDOW into its
+    enclosing open leaf's leaf_contents everywhere in that leaf, so testing leaf-level
+    `point_contents & MASK_SOLID` falsely reports solid outside the brush. Combine a
+    world-only `CONTENTS_SOLID` leaf check (catching brush-free exterior void leaf 0 and
+    world solid leaves) with exact zero-size brush containment across world + static
+    submodels (`box_solid(..., box='point', mask=MASK_SOLID)`).
+    """
+    pt = (x, y, z)
+    if (tr_inst.point_contents(pt, include_submodels=False) & trace.CONTENTS_SOLID) != 0:
+        return True
+    return tr_inst.box_solid(pt, box='point', mask=trace.MASK_SOLID)
+
+
 def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_tele=False,
                       allow_spawn_drop=False, gravity=None, double_jump=False):
     """Build the 16-unit player-hull walkable floor graph and spawn reachability from BSP29/BSP2/BSP2rmq or BSP38.
@@ -4280,7 +4296,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
                 roots, tr.model_origins, col.node_planes, col.node_children, col.leaf_contents,
                 col.plane_normals, col.plane_dists, col.plane_types, x, y, z,
             ))
-        S0 = lambda x, y, z: (LC(x, y, z) & trace.MASK_SOLID) != 0
+        S0 = lambda x, y, z: _q2_point_mask_solid(tr, x, y, z)
         is_water = lambda c: (c & trace.CONTENTS_WATER) != 0
         is_hazard = lambda c: (c & (trace.CONTENTS_SLIME | trace.CONTENTS_LAVA)) != 0
         raw = tr.scan_floors(
@@ -6099,7 +6115,7 @@ def _check_items_solid_q2(B):
         thin_floor = (
             floor_z is not None
             and not any(
-                (tr_inst.point_contents((cx + dx, cy + dy, floor_z - 2.0)) & trace.MASK_SOLID) != 0
+                _q2_point_mask_solid(tr_inst, cx + dx, cy + dy, floor_z - 2.0)
                 for dx in probe_offsets
                 for dy in probe_offsets
             )
@@ -6793,7 +6809,10 @@ def _check_diag_ramps(G, json_diag_ramps):
     roots0 = G['roots0']
     S0 = G.get('S0')
     if S0 is None:
-        S0 = lambda x, y, z: _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x, y, z)
+        if getattr(B, 'is_q2', False):
+            S0 = lambda x, y, z: _q2_point_mask_solid(B.tracer, x, y, z)
+        else:
+            S0 = lambda x, y, z: _solid0(roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, x, y, z)
     x0, y0, nx, ny = G['x0'], G['y0'], G['nx'], G['ny']
     colof, nid, cxy = G['colof'], G['nid'], G['cxy']
     walk_adj = [[(m, c) for m, c, k in G['adj'][u] if k == 'walk'] for u in range(G['N'])]
