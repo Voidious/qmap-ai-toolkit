@@ -9,7 +9,7 @@
   "trace.py": "ade856f9ae58d1b30d9d35eddeb93456a617c4e38afa4d36f5871e7a9f17f152",
   "vprofile.py": "c14b2bce4cdbbcc7aeffbb894db010c5bb929abd41263ec8de2ef4709ee4bd85",
   "itemprofile.py": "c3b0e838e1dae24251ee1d0aceb7193fe65946f10ed31b595262ad910cf72133",
-  "duelprofile.py": "8df8e9f273e9031382307bcc6150e351a03093900ad5ee607ec4d5dccc3872f1"
+  "duelprofile.py": "e51c837c8ae275b609670f6fb0538fd0f87eb8a96711444cca9bdd6f00ffc8fa"
  },
  "reference_bands": {
   "dm_spawns": {
@@ -17,73 +17,83 @@
    "max": 10,
    "n_maps": 11,
    "direction": "range",
-   "description": "info_player_deathmatch count"
+   "description": "info_player_deathmatch count",
+   "graded": true
   },
   "spawn_mutual_los_pairs": {
    "min": 0,
    "max": 2,
    "n_maps": 11,
    "direction": "down",
-   "description": "DM spawn pairs with mutual eye LOS"
+   "description": "DM spawn pairs with mutual eye LOS",
+   "graded": true
   },
   "intercept_min_median_s": {
    "min": 1.66,
    "max": 6.4,
    "n_maps": 10,
    "direction": "range",
-   "description": "median BA/MH interception time to spawns (s)"
+   "description": "median BA/MH interception time to spawns (s)",
+   "graded": true
   },
   "time_to_los_median_s": {
    "min": 0.43,
    "max": 3.44,
    "n_maps": 10,
    "direction": "range",
-   "description": "median BA/MH time to gain LOS on spawns (s)"
+   "description": "median BA/MH time to gain LOS on spawns (s)",
+   "graded": true
   },
   "recovery_weapon_max_s": {
    "min": 1.81,
    "max": 6.59,
    "n_maps": 11,
    "direction": "down",
-   "description": "worst-spawn time to a viable weapon (s)"
+   "description": "worst-spawn time to a viable weapon (s)",
+   "graded": true
   },
   "recovery_armor_max_s": {
    "min": 2.35,
    "max": 12.78,
    "n_maps": 10,
    "direction": "down",
-   "description": "worst-spawn time to CA or JA (s)"
+   "description": "worst-spawn time to CA or JA (s)",
+   "graded": true
   },
   "weapon_plus_armor_max_s": {
    "min": 3.26,
    "max": 12.92,
    "n_maps": 10,
    "direction": "down",
-   "description": "worst-spawn time to viable weapon + CA/JA (s)"
+   "description": "worst-spawn time to viable weapon + CA/JA (s)",
+   "graded": true
   },
   "safe_weapon_race_share": {
    "min": 0.4,
    "max": 1.0,
    "n_maps": 10,
    "direction": "up",
-   "description": "spawns beating BA/MH to nearest viable weapon"
+   "description": "spawns beating BA/MH to nearest viable weapon",
+   "graded": true
   },
   "ya_mh_best_cycle_s": {
    "min": 2.78,
    "max": 9.46,
    "n_maps": 7,
    "direction": "down",
-   "description": "fastest CA <-> MH comeback loop cycle (s)"
+   "description": "fastest CA <-> MH comeback loop cycle (s)",
+   "graded": true
   },
   "ya_mh_to_ra_ya_ratio": {
    "min": 0.25,
    "max": 0.71,
    "n_maps": 2,
    "direction": "down",
-   "description": "CA <-> MH cycle divided by BA <-> CA cycle"
+   "description": "CA <-> MH cycle divided by BA <-> CA cycle",
+   "graded": false
   }
  },
- "notes": "Measured with duelprofile.py (Q2 mode, walk_speed=300 u/s, sound_hear_dist=1080 u ATTN_IDLE EV_PLAYER_TELEPORT, Q2-calibrated RJ enabled) across the 11 duel-tagged Q2 benchmark maps: q2duel1..8, koldduel1 (60% duel on quakehub.net), q2dm1 (13% duel, #1 overall), and q2rdm2 (27% duel, #6 overall). Six of the 11 maps (q2duel2, q2duel3, q2duel5, koldduel1, q2dm1, q2rdm2) omit Body Armor (BA) in favor of Combat Armor (CA) + Mega Health (MH) layouts, so ya_mh_to_ra_ya_ratio (CA<->MH / BA<->CA) is populated on only 2 maps (q2duel6 0.71, q2duel8 0.25; q2duel4 MH1 is unresolved under current stance modeling). q2duel5 omits both BA and MH (2 CA + Quad), so control-spot intercept/time-to-LOS/weapon-race metrics are null there. q2duel7 omits CA and JA (BA + MH only), so recovery_armor_max_s and weapon_plus_armor_max_s are null there. q2duel6 (2674k floor, single CA) sets the high edge on recovery_armor_max_s (12.78s) and weapon_plus_armor_max_s (12.92s), and 10-spawn multi-mode maps q2dm1/q2rdm2 widen dm_spawns (up to 10) and recovery_weapon_max_s (up to 6.59s on q2dm1).",
+ "notes": "Measured with duelprofile.py (Q2 mode, walk_speed=300 u/s, sound_hear_dist=1080 u ATTN_IDLE EV_PLAYER_TELEPORT, Q2-calibrated RJ enabled) across the 11 duel-tagged Q2 benchmark maps: q2duel1..8, koldduel1 (60% duel on quakehub.net), q2dm1 (13% duel, #1 overall), and q2rdm2 (27% duel, #6 overall). reference_bands is an informational summary verified by tests; load_q2_reference() derives runtime bands from maps and skips grading metrics with fewer than 5 reference maps (reporting n/a / sparse). Six of the 11 maps (q2duel2, q2duel3, q2duel5, koldduel1, q2dm1, q2rdm2) omit Body Armor (BA) in favor of Combat Armor (CA) + Mega Health (MH) layouts, so ya_mh_to_ra_ya_ratio (CA<->MH / BA<->CA) is populated on only 2 maps (q2duel6 0.71, q2duel8 0.25; q2duel4 MH1 is unresolved under current stance modeling) and stays ungraded (graded=false). q2duel5 omits both BA and MH (2 CA + Quad), so control-spot intercept/time-to-LOS/weapon-race metrics are null there. q2duel7 omits CA and JA (BA + MH only), so recovery_armor_max_s and weapon_plus_armor_max_s are null there. q2duel6 (2674k floor, single CA) sets the high edge on recovery_armor_max_s (12.78s) and weapon_plus_armor_max_s (12.92s), and 10-spawn multi-mode maps q2dm1/q2rdm2 widen dm_spawns (up to 10) and recovery_weapon_max_s (up to 6.59s on q2dm1).",
  "maps": [
   {
    "map": "q2duel1",

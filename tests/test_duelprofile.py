@@ -179,11 +179,16 @@ class TestDuelRefsSchema(unittest.TestCase):
             self.assertEqual(spec['n_maps'], len(vals), metric)
             self.assertEqual(spec['min'], min(vals), metric)
             self.assertEqual(spec['max'], max(vals), metric)
+            self.assertEqual(spec.get('graded'), len(vals) >= 5, metric)
 
         if HAS_NUMBA:
             loaded_table, loaded_label = duelprofile.load_q2_reference(refs_path)
             self.assertEqual(loaded_label, payload['reference_label'])
-            self.assertEqual(set(loaded_table.keys()), set(ref_bands.keys()))
+            expected_graded = {
+                m for m, spec in ref_bands.items() if spec['n_maps'] >= duelprofile.Q2_MIN_REF_MAPS
+            }
+            self.assertEqual(set(loaded_table.keys()), expected_graded)
+            self.assertNotIn('ya_mh_to_ra_ya_ratio', loaded_table)
             for key, (lo, hi, direction, _desc) in loaded_table.items():
                 self.assertEqual(lo, ref_bands[key]['min'], key)
                 self.assertEqual(hi, ref_bands[key]['max'], key)
@@ -878,7 +883,8 @@ class TestDuelProfile(unittest.TestCase):
                     # S2 (1600,128) -> RL1 (1600,384) = 256u at Q2 300 u/s (~0.85s, vs 0.80s at QW 320 u/s)
                     self.assertGreater(by_id['S2']['recovery_viable_weapon']['walk_s'], 0.82)
 
-                    # CA1 <-> MH1 comeback loop resolves and computes ratio vs BA1 <-> CA1
+                    # CA1 <-> MH1 comeback loop resolves and computes ratio vs BA1 <-> CA1;
+                    # sparse Q2 ratio (<5 ref maps) stays ungraded ('n/a') even when > 0.71
                     self.assertEqual(len(rep['ya_mh_loops']), 1)
                     lp = rep['ya_mh_loops'][0]
                     self.assertEqual(lp['ya_id'], 'CA1')
@@ -886,6 +892,8 @@ class TestDuelProfile(unittest.TestCase):
                     self.assertIsNotNone(lp['shortest_cycle_s'])
                     self.assertIsNotNone(lp['ra_ya_cycle_s'])
                     self.assertIsNotNone(lp['ya_mh_to_ra_ya_ratio'])
+                    self.assertGreater(lp['ya_mh_to_ra_ya_ratio'], 0.71)
+                    self.assertEqual(rep['grades']['ya_mh_to_ra_ya_ratio'], 'n/a')
 
     def test_q2_rj_cli_header_json_png_missing_refs_and_bad_version(self):
         # Room split by a 160u wall-ledge: BA on west floor (z=0) cannot walk up to the
@@ -941,8 +949,10 @@ class TestDuelProfile(unittest.TestCase):
             self.assertIn('BA/MH (1080u ATTN_IDLE proxy, PVS-gated)', proc.stdout)
             self.assertIn('CA/JA med/max', proc.stdout)
             self.assertIn('11 Q2 duel reference maps', proc.stdout)
+            self.assertIn('ref sparse    n/a', proc.stdout)
             payload = json.loads(out_json.read_text(encoding='utf-8'))
             self.assertEqual(payload['maps'][0]['game'], 'q2')
+            self.assertEqual(payload['maps'][0]['grades']['ya_mh_to_ra_ya_ratio'], 'n/a')
             if HAS_MATPLOTLIB:
                 self.assertTrue(out_png.is_file() and out_png.stat().st_size > 1000)
 

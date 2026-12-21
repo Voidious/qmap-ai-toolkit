@@ -156,6 +156,7 @@ Q2_DUEL_REFS_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     'gallery', 'profiles', 'q2_duel_refs.json',
 )
+Q2_MIN_REF_MAPS = 5
 Q2_REFERENCE_METRIC_SPECS = (
     ('dm_spawns',               'range', 'info_player_deathmatch count'),
     ('spawn_mutual_los_pairs',  'down',  'DM spawn pairs with mutual eye LOS'),
@@ -174,9 +175,13 @@ _Q2_DUEL_REFS_CACHE = {}
 def load_q2_reference(path=None):
     """Load Q2 duel reference bands from gallery/profiles/q2_duel_refs.json.
 
-    Returns `(ref_table, ref_label)` where `ref_table` maps each metric key to
-    `(lo, hi, direction, description)` across non-negative-control maps with
-    measured values for that metric.
+    Returns `(ref_table, ref_label)` where `ref_table` maps each metric key with
+    at least `Q2_MIN_REF_MAPS` measured non-negative-control maps to
+    `(lo, hi, direction, description)`. Sparse metrics with fewer than
+    `Q2_MIN_REF_MAPS` maps are omitted so they report `n/a` (sparse) instead of
+    grading against an under-sampled band. The JSON's `reference_bands` block is
+    an informational summary verified by tests; runtime bands are always derived
+    from `maps`.
     """
     ref_path = os.path.abspath(path or Q2_DUEL_REFS_PATH)
     st = os.stat(ref_path)
@@ -192,7 +197,7 @@ def load_q2_reference(path=None):
     table = {}
     for metric, direction, desc in Q2_REFERENCE_METRIC_SPECS:
         vals = [r['metrics'][metric] for r in rows if r.get('metrics', {}).get(metric) is not None]
-        if vals:
+        if len(vals) >= Q2_MIN_REF_MAPS:
             table[metric] = (min(vals), max(vals), direction, desc)
     label = data.get('reference_label') or (
         f"Q2 duel reference band ({', '.join(r['map'] for r in rows)})"
@@ -1250,7 +1255,12 @@ def analyze(prepared):
             ref_label = None
             ref_unavailable = Q2_DUEL_REFS_PATH
 
-    if ref_table:
+    if is_q2:
+        grades = {}
+        for k, _dir, _desc in Q2_REFERENCE_METRIC_SPECS:
+            spec = ref_table.get(k)
+            grades[k] = _grade(metrics.get(k), spec[0], spec[1], spec[2]) if spec is not None else 'n/a'
+    elif ref_table:
         grades = {
             k: _grade(metrics.get(k), lo, hi, direction)
             for k, (lo, hi, direction, _desc) in ref_table.items()
@@ -1344,11 +1354,23 @@ def print_report(report):
 
     if ref_table:
         print(f"  duel metrics vs. {ref_label}:")
-        for key, (lo, hi, _dir, desc) in ref_table.items():
-            val = m.get(key)
-            gr = g.get(key, 'n/a')
-            val_str = f"{val:g}" if isinstance(val, (int, float)) else str(val)
-            print(f"    {key:28s} {val_str:>7s}   ref {lo:g}..{hi:g}   {gr:4s}  {desc}")
+        if is_q2:
+            for key, _dir, desc in Q2_REFERENCE_METRIC_SPECS:
+                val = m.get(key)
+                val_str = f"{val:g}" if isinstance(val, (int, float)) else str(val)
+                spec = ref_table.get(key)
+                if spec is not None:
+                    lo, hi, _sdir, sdesc = spec
+                    gr = g.get(key, 'n/a')
+                    print(f"    {key:28s} {val_str:>7s}   ref {lo:g}..{hi:g}   {gr:4s}  {sdesc}")
+                else:
+                    print(f"    {key:28s} {val_str:>7s}   ref sparse    n/a   {desc} (<{Q2_MIN_REF_MAPS} ref maps)")
+        else:
+            for key, (lo, hi, _dir, desc) in ref_table.items():
+                val = m.get(key)
+                gr = g.get(key, 'n/a')
+                val_str = f"{val:g}" if isinstance(val, (int, float)) else str(val)
+                print(f"    {key:28s} {val_str:>7s}   ref {lo:g}..{hi:g}   {gr:4s}  {desc}")
     else:
         print(f"  duel metrics (Q2 reference bands unavailable: {ref_unavailable} not found):")
         for key, _dir, desc in Q2_REFERENCE_METRIC_SPECS:
