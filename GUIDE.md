@@ -672,10 +672,12 @@ plays without item incentives, so item-route height cannot validate CA circulati
 
 **Reference variance & deliberate metric trade-offs.** Keep in mind how `--targets` bands are built:
 each row is simply the **min–max of a small sample** (5 compact classics for `--ref duel`, 10 larger
-classics for `--ref large`). On a 5-map sample, one classic often sets a tight boundary — for
+classics for `--ref large`, 9 Q2 duel references for `--ref q2duel`, 3 Q2 DM/TDM references for
+`--ref q2dm`). On a small sample, one map often sets a tight boundary — for
 example, `dapak12` defines the low/worse edge of **5 of the 9** duel bands, and duel `stacked_share`
 happens to cluster at `0.19–0.21` (so a `0.18` prints `LOW` despite sitting right next to the
-classics). Across `gallery/profiles/profiles.json`, `large_refs.json`, and `ctf_refs.json`, beloved
+classics). Across `gallery/profiles/profiles.json`, `large_refs.json`, `ctf_refs.json`, and
+`q2_refs.json`, beloved
 classics routinely trade off individual measures for a clear spatial identity:
 * **5 compact duel classics:** `dapak12` sets the low/worse edge on 5 metrics (`eff_levels 3.88`,
   `dominant_level 0.41`, `overlook_share 0.46`, `cross_level_sight 0.31`, `route_vert_per_1000
@@ -694,6 +696,16 @@ classics routinely trade off individual measures for a clear spatial identity:
   `dominant_level 0.51`; `ctf1` has `angled_walls 0.0` and `teleporters 1`; `ctf2m3` has
   `eff_levels 3.88`), while `ctf2m1` itself sits above `large_refs` on
   `stacked_share` (`0.34`) and `teleporters` (`12`).
+* **Quake 2 reference pools (`q2_refs.json`):** the 9-map `q2duel` pool spans wide structural
+  diversity (from unstacked `q2duel4` at `stacked_share 0.0` and flatter `q2duel6` at `eff_levels
+  2.45` / `dominant_level 0.57` up to `q2duel8` at `eff_levels 5.69` / `travel_median 1451`), and
+  accepts all three `q2dm` references with no flags. In the 3-map `q2dm` pool (`q2dm1`, `q2dm3`,
+  `q2rdm2`), **`q2dm3` (The Frag Pipe) is a weak anchor**: its `travel_p90 / travel_median` ratio is
+  `3.29` (`4234u` vs. `1287u`, compared to `1.57–2.32` across every other Q2 reference) and
+  `vprofile.py` places only 5 of its key items, yet it sets the low/worse edge on **6 of 10** `q2dm`
+  metrics (`eff_levels 2.94`, `dominant_level 0.52`, `overlook_share 0.29`, `cross_level_sight 0.15`,
+  `route_vert_per_1000 71`, `route_level_pairs 0.57`). Treat `q2dm` lower bounds as loose floors and
+  compare against `q2dm1` and `q2rdm2` directly when tuning 4v4 TDM layouts.
 
 **Use that freedom deliberately.** You do not need 9/9 `ok` / `ok+` verdicts to ship a great map.
 Compromising on one metric — or a small number of them — is often *how* a layout achieves a

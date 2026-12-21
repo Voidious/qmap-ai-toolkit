@@ -85,7 +85,8 @@
      "direction": "up",
      "description": "func_plat lifts"
     }
-   }
+   },
+   "note": "Nine Q2 duel reference maps spanning 765-1451u travel_median and 1024-2674k floor area; wide structural diversity (from unstacked q2duel4 to 5.69-level q2duel8) means the q2duel bands also accept all three q2dm references without flags."
   },
   "q2dm": {
    "label": "three Q2 DM/TDM reference maps (q2dm1, q2dm3, q2rdm2)",
@@ -155,7 +156,8 @@
      "direction": "up",
      "description": "func_plat lifts"
     }
-   }
+   },
+   "note": "Small 3-map pool caveat: q2dm3 (The Frag Pipe) is a weak anchor \u2014 its travel_p90/median ratio is 3.29 (4234u vs 1287u, compared to 1.57-2.32 on all other 11 Q2 references) and vprofile places only 5 of its key items, yet it sets the low/worse edge on 6 of 10 q2dm metrics (eff_levels 2.94, dominant_level 0.52, overlook_share 0.29, cross_level_sight 0.15, route_vert_per_1000 71, route_level_pairs 0.57). Treat q2dm lower bounds as loose floors and compare against q2dm1 and q2rdm2 individually when tuning 4v4 TDM layouts."
   }
  },
  "quakehub_mode_splits": {

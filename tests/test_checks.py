@@ -289,14 +289,16 @@ class TestCheckDocstring(unittest.TestCase):
         self.assertEqual(rcs['coverage_pct'], round(100.0 * rcs['resolved_cells'] / rcs['total_cells'], 1))
         self.assertIn('q2dm3', rcs['note'])
 
-        # Verify pools.*.targets match exact min/max of maps entries
+        # Verify pools.*.targets match exact min/max of maps entries and carry pool notes
         for pool in ('q2duel', 'q2dm'):
             pool_rows = [m for m in maps if m['pool'] == pool]
             self.assertEqual(doc['pools'][pool]['maps'], [m['map'] for m in pool_rows])
+            self.assertTrue(doc['pools'][pool].get('note'), f'{pool} missing pool note')
             for metric, spec in doc['pools'][pool]['targets'].items():
                 vals = [m['verticality'][metric] for m in pool_rows]
                 self.assertEqual(spec['min'], min(vals), f'{pool} {metric} min')
                 self.assertEqual(spec['max'], max(vals), f'{pool} {metric} max')
+        self.assertIn('q2dm3', doc['pools']['q2dm']['note'])
 
 
 class TestPrismSeparation(unittest.TestCase):
