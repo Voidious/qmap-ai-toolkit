@@ -395,6 +395,109 @@ class TestMvd2Reader(unittest.TestCase):
         self.assertFalse(any(s[1] == 7 for s in stats))
         self.assertAlmostEqual(duration, 0.3)
 
+    def test_extended_v2011_v2012_extlimits_without_extlimits2(self):
+        csr = mvd2.CS_REMAP_NEW
+        ps_flags = mvd2.MSG_PS_EXTENSIONS
+        for version in (2011, 2012):
+            with self.subTest(version=version):
+                cs = {
+                    csr.maxclients: '4',
+                    csr.models + 1: 'maps/q2dm1.bsp',
+                    csr.models + 310: 'models/weapons/v_hyperb/tris.md2',
+                    csr.playerskins + 0: 'ExtOne\\male/grunt',
+                }
+                base_players = [
+                    _pack_player_block(
+                        0,
+                        ps_flags=ps_flags,
+                        pm_type=mvd2.PM_NORMAL,
+                        origin_xy=(200 * 8, -100 * 8),
+                        origin_z=32 * 8,
+                        gunindex=310,
+                        blend=b'\x01\x02\x03\x04',
+                        stats={mvd2.STAT_HEALTH: 95, mvd2.STAT_ARMOR: 40},
+                    ),
+                ]
+                # MVF_EXTLIMITS without MVF_EXTLIMITS_2: 16-bit model/gun/angles, 32-bit solid,
+                # extended U_SOUND/U_ALPHA/U_SCALE, but int16 coords and uint32 stat masks.
+                ent_bits = (
+                    mvd2.U_ORIGIN1
+                    | mvd2.U_ANGLE1
+                    | mvd2.U_ANGLE16
+                    | mvd2.U_MODEL
+                    | mvd2.U_MODEL16
+                    | mvd2.U_SOUND
+                    | mvd2.U_SOLID
+                    | mvd2.U_ALPHA
+                    | mvd2.U_SCALE
+                    | mvd2.U_MOREBITS1
+                    | mvd2.U_MOREBITS2
+                    | mvd2.U_MOREBITS3
+                    | mvd2.U_MOREBITS4
+                )
+                ent_bytes = (
+                    bytes([
+                        ent_bits & 0xFF,
+                        (ent_bits >> 8) & 0xFF,
+                        (ent_bits >> 16) & 0xFF,
+                        (ent_bits >> 24) & 0xFF,
+                        (ent_bits >> 32) & 0xFF,
+                        15,  # entity 15
+                    ])
+                    + struct.pack('<H', 310)         # U_MODEL with U_MODEL16
+                    + struct.pack('<h', 128 * 8)     # U_ORIGIN1 (int16, not int23)
+                    + struct.pack('<h', 16384)       # U_ANGLE1 with U_ANGLE16 (short angle)
+                    + struct.pack('<HBB', 0xC005, 180, 64)  # extended U_SOUND + vol + atten
+                    + struct.pack('<I', 0x12345678)  # U_SOLID (MSG_ES_LONGSOLID)
+                    + bytes([200, 16])               # U_ALPHA, U_SCALE
+                )
+                sd = _pack_serverdata(
+                    version=version,
+                    flags=mvd2.MVF_EXTLIMITS,
+                    configstrings=cs,
+                    baseline_players=base_players,
+                    baseline_entities=ent_bytes,
+                )
+                mvd_sound = (
+                    bytes([mvd2.MVD_SOUND, mvd2.SND_INDEX16 | mvd2.SND_VOLUME])
+                    + struct.pack('<H', 300)
+                    + bytes([200])
+                    + struct.pack('<H', 1)
+                )
+                frame1 = (
+                    bytes([mvd2.MVD_FRAME])
+                    + _pack_frame_body([
+                        _pack_player_block(
+                            0,
+                            ps_flags=ps_flags,
+                            origin_xy=(232 * 8, -100 * 8),
+                            origin_z=40 * 8,
+                        ),
+                    ])
+                    + mvd_sound
+                    + _pack_print('Ext1 sync ok.\n')
+                )
+                frame2 = bytes([mvd2.MVD_FRAME]) + _pack_frame_body([
+                    _pack_player_block(0, ps_flags=ps_flags, remove=True),
+                ])
+                with tempfile.TemporaryDirectory() as td:
+                    p = Path(td) / f'ext1_{version}.mvd2'
+                    p.write_bytes(_build_mvd2([sd, frame1, frame2]))
+                    res = mvd2.parse_mvd2(p)
+
+                self.assertEqual(res['unknown'], {})
+                self.assertEqual(res['segments'][0]['version'], version)
+                self.assertEqual(res['segments'][0]['flags'], mvd2.MVF_EXTLIMITS)
+                self.assertTrue(res['segments'][0]['extended'])
+                self.assertEqual(res['players'][0]['weapon'], 'hyperblaster')
+                self.assertEqual(res['players'][0]['health'], 95)
+                self.assertEqual(res['players'][0]['armor'], 40)
+                self.assertEqual(res['track'], [
+                    (0.0, 0, 200.0, -100.0, 32.0, False),
+                    (0.1, 0, 232.0, -100.0, 40.0, False),
+                ])
+                self.assertEqual(res['prints'], [(0.1, 'Ext1 sync ok.\n')])
+
     def test_serverdata_resets_state_and_nogun_reports_unknown(self):
         csr = mvd2.CS_REMAP_OLD
         sd1 = _pack_serverdata(
