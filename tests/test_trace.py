@@ -143,6 +143,7 @@ def build_synthetic_q2_world(
         cell_mins: tuple[float, float, float],
         cell_maxs: tuple[float, float, float],
         forced_splits: list[tuple[int, float]],
+        apply_void: bool = True,
     ) -> int:
         # Filter brushes whose AABB overlaps this cell (including boundary touch)
         active = []
@@ -165,13 +166,13 @@ def build_synthetic_q2_world(
                 rem = [(a, c) for (a, c) in forced_splits if not (a == axis and c == coord)]
                 nidx = len(nodes)
                 nodes.append((pidx, -1, -1))
-                c0 = _build_bsp_tree(active, tuple(front_mins), cell_maxs, rem)
-                c1 = _build_bsp_tree(active, cell_mins, tuple(back_maxs), rem)
+                c0 = _build_bsp_tree(active, tuple(front_mins), cell_maxs, rem, apply_void)
+                c1 = _build_bsp_tree(active, cell_mins, tuple(back_maxs), rem, apply_void)
                 nodes[nidx] = (pidx, c0, c1)
                 return nidx
 
         # Exterior void outside `void_outside` bounds routes directly to leaf 0 (CONTENTS_SOLID, 0 brushes)
-        if void_outside is not None:
+        if apply_void and void_outside is not None:
             vmn, vmx = void_outside
             cx = 0.5 * (cell_mins[0] + cell_maxs[0])
             cy = 0.5 * (cell_mins[1] + cell_maxs[1])
@@ -207,8 +208,8 @@ def build_synthetic_q2_world(
             back_maxs[axis] = coord
             nidx = len(nodes)
             nodes.append((pidx, -1, -1))
-            c0 = _build_bsp_tree(active, tuple(front_mins), cell_maxs, forced_splits)
-            c1 = _build_bsp_tree(active, cell_mins, tuple(back_maxs), forced_splits)
+            c0 = _build_bsp_tree(active, tuple(front_mins), cell_maxs, forced_splits, apply_void)
+            c1 = _build_bsp_tree(active, cell_mins, tuple(back_maxs), forced_splits, apply_void)
             nodes[nidx] = (pidx, c0, c1)
             return nidx
 
@@ -300,6 +301,7 @@ def build_synthetic_q2_world(
             world_bounds_min,
             world_bounds_max,
             forced if mi == 0 else [],
+            apply_void=(mi == 0),
         )
         if m_brushes:
             mmn = [min(br['mins'][a] for br in m_brushes) for a in range(3)]
