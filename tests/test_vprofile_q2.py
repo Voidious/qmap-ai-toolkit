@@ -1322,6 +1322,40 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertIn('head unsupported/gap at z=48', gap_reason)
             self.assertNotIn('blocked', gap_reason)
 
+            # Isolated missed-gap case: 16u trench (x in [224, 240]) where headroom probes above z=48
+            # and foot probes sit in clean leaves, while ONLY the below-deck support probes (z < 48)
+            # sit in a CONTENTS_WINDOW-tagged open leaf. Leaf-level MASK_SOLID passed headroom,
+            # falsely treated window-tagged pit air as floor support, and missed the gap completely ([]).
+            missed_gap_brushes = _room_shell(0, 0, 0, 384, 288, 192) + [
+                _solid(128, 48, 0, 160, 176, 16),
+                _solid(160, 48, 0, 192, 176, 32),
+                _solid(192, 48, 0, 224, 176, 48),
+                _solid(240, 0, 0, 384, 288, 48),
+                {
+                    'mins': (236.0, 48.0, 0.0),
+                    'maxs': (239.0, 176.0, 44.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+            ]
+            p_ramp_missed = _write_q2_bsp(td, 'window_ramp_missed_gap.bsp', missed_gap_brushes, ramp_ents)
+            G_ramp_missed = vprofile.build_floor_graph(str(p_ramp_missed))
+            tr_missed = G_ramp_missed['bsp'].tracer
+            self.assertFalse(tr_missed.point_contents((230.0, 112.0, 68.0)) & trace.CONTENTS_WINDOW)
+            self.assertFalse(tr_missed.point_contents((230.0, 112.0, 102.0)) & trace.CONTENTS_WINDOW)
+            self.assertFalse(tr_missed.point_contents((122.0, 112.0, 20.0)) & trace.CONTENTS_WINDOW)
+            for sup_z in (46.0, 30.0):
+                sup_pc = tr_missed.point_contents((230.0, 112.0, sup_z))
+                self.assertTrue(sup_pc & trace.CONTENTS_WINDOW)
+                self.assertFalse(sup_pc & trace.CONTENTS_SOLID)
+            issues_missed, checked_missed = vprofile._check_diag_ramps(G_ramp_missed, diag_entry)
+            self.assertEqual(checked_missed, 1)
+            self.assertEqual(len(issues_missed), 1, f'Expected 1 isolated unsupported-gap issue, got {issues_missed}')
+            missed_reason = issues_missed[0]['reason']
+            self.assertIn('head unsupported/gap at z=48', missed_reason)
+            self.assertNotIn('blocked', missed_reason)
+
             # 3) End-to-end _check_items_solid_q2() thin_floor probe in a CONTENTS_WINDOW-tagged leaf:
             #    Pickup at x=81.5 has pickup box [66.5..96.5], catching the 0.5u lip of ledge x in [96, 160]
             #    at z=32 while all 9 floor_z-2 probes at x in {67.5, 81.5, 95.5} sit in open air (< 96).
