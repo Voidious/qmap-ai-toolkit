@@ -74,7 +74,7 @@ When given a compiled Quake 2 BSP (`IBSP:38` or `QBSP:38`), `duelprofile.py` swi
 | Concept | QuakeWorld (`BSP29`) | Quake 2 (`IBSP38` / `QBSP38`) | Source (`qmap/games.py`) |
 | --- | --- | --- | --- |
 | Walk speed | `320 u/s` | `300 u/s` | `games.Q2.max_speed` (`pmp->maxspeed`) |
-| `ATTN_NORM` sound radius | `1,000u` | `2,080u` (`±100u` edge band) | `games.Q2.sound_hear_dist` (`SOUND_FULLVOLUME 80 + 1/0.0005`) |
+| Respawn sound radius | `1,000u` (`ATTN_NORM`, PHS-gated) | `1,080u` (`ATTN_IDLE`, PVS-gated; `±100u` edge band) | `EV_PLAYER_TELEPORT` (`misc/tele1.wav`, `80 + 1/(2×0.0005)`; item pickups use `2,080u` `ATTN_NORM` in `games.Q2`) |
 | LOS kernel | Hull-0 + `func_wall` (`vprofile._los_multi_exact`) | Brush trace `MASK_SOLID` (`trace.q2_box_trace*`) | `qmap/trace.py` |
 | Rocket-jump defaults | `240u` max Z, `40 HP` | `244.5u` max Z, `48.7 HP` | `games.Q2.rj_defaults()` |
 | Control items (top armor + mega) | `RA`, `MH` | `BA` (`item_armor_body`), `MH` (`item_health_mega`) | `duel_model(games.Q2)` |
@@ -103,7 +103,7 @@ Measured across the 11 duel-tagged Q2 benchmark maps (`q2duel1`..`8`, `koldduel1
 | `q2rdm2` (Chastity Belt) | `2 CA`, `MH` | 10 | 1 | 3.31s | 2.15s | 3.96s | 8.62s | 8.66s | 6/10 (60%) | 5.26s *(5.26s, 3 RJ)* | n/a *(no BA)* |
 
 Key Q2 caveats when reading these bands:
-- **2,080u sound radius covers nearly the whole duel arena in 3D:** `80–100%` of spawn-to-spawn pairs and `90–100%` of spawns from `BA`/`MH` sit within `2,080u` across all 11 Q2 references (`100%` on 9 of 10 maps with `BA`/`MH`, `9/10` on `q2dm1`). Treat the `2,080u` 3D proxy as an upper bound; in Q2, server **PHS** (leaf visibility/hearability) gates sound far more than raw distance.
+- **Q2 respawn sound is `ATTN_IDLE` (`1,080u`), PVS-gated (unlike `2,080u` `ATTN_NORM` item pickups):** Q2's `respawn()` sets `EV_PLAYER_TELEPORT`, which plays `misc/tele1.wav` client-side at `ATTN_IDLE` (`dist_mult = 2 × 0.0005 = 0.001`, `SOUND_FULLVOLUME = 80` → `1,080u` linear clip) and is only transmitted when the respawning player is in the listener's **PVS** (whereas item pickups use `ATTN_NORM` `2,080u` PHS-gated, as in `itemprofile.py`). Across the 11 Q2 references at `1,080u`, `10–96%` of spawn-to-spawn pairs and `17–100%` of spawns from `BA`/`MH` sit within linear clip (`q2duel4` 1/6, `q2dm1` 3/10, `q2duel6` 4/5, `q2duel8` 8/8). Treat the 3D distance proxy as an upper bound because PVS culls further.
 - **Classic Q2 `2 CA + MH` layouts omit `BA`:** 6 of the 11 reference maps (`q2duel2`, `q2duel3`, `q2duel5`, `koldduel1`, `q2dm1`, `q2rdm2`) have no `BA`, so `ya_mh_to_ra_ya_ratio` (`CA <-> MH` / `BA <-> CA`) is populated on only 2 maps (`q2duel6` `0.71×`, `q2duel8` `0.25×`).
 - **Sparse/outlier edges:** `q2duel5` has neither `BA` nor `MH` (so control-spot metrics are `n/a`); `q2duel7` has no `CA`/`JA`; `q2duel4` and `q2duel7` have unresolved `MH1` stances under current stance modeling; `q2duel6` (`2,674k` floor with a single `CA`) sets the high ceiling on `recovery_armor_max_s` (`12.78s`) and `weapon_plus_armor_max_s` (`12.92s`), while 10-spawn multi-mode maps (`q2dm1`, `q2rdm2`) widen `dm_spawns` (`10`) and `recovery_weapon_max_s` (`6.59s` on `q2dm1`).
 

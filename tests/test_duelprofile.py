@@ -163,7 +163,7 @@ class TestDuelRefsSchema(unittest.TestCase):
             self.assertEqual(rec.get('game'), 'q2', name)
             self.assertEqual(rec.get('role'), 'q2duel', name)
             self.assertEqual(rec.get('walk_speed'), 300.0, name)
-            self.assertEqual(rec.get('sound_hear_dist'), 2080.0, name)
+            self.assertEqual(rec.get('sound_hear_dist'), 1080.0, name)
             self.assertGreater(rec.get('bsp_bytes', 0), 0, name)
             bh = rec.get('bsp_sha256', '')
             self.assertEqual(len(bh), 64, f'Invalid bsp_sha256 for {name}')
@@ -801,39 +801,40 @@ class TestDuelProfile(unittest.TestCase):
         self.assertEqual(rep['metrics']['trapped_recovery_count'], 1)
 
     def test_q2_bsp38_ibsp_and_qbsp_duel_profile_sound_los_and_items(self):
-        # Long Q2 room x in [0, 2688], y in [0, 512], z in [0, 256]
+        # Long Q2 room x in [0, 1792], y in [0, 512], z in [0, 256]
         # Divider wall at x in [512, 576], y in [0, 384] leaving a doorway at y in [384, 512].
         # BA at (128, 128, 0):
-        #   - S0 at (320, 128, 24): direct LOS from BA, within 2080u (d=192u), hot spawn
-        #   - S1 at (1600, 128, 24): behind divider wall -> NO direct LOS, >1000u QW radius
-        #     but within Q2 2080u ATTN_NORM radius (d=1472u) -> MUST be audible in Q2!
-        #   - S2 at (2560, 128, 24): far east -> beyond 2080u from BA (d=2432u) -> NOT audible!
+        #   - S0 at (320, 128, 24): direct LOS from BA, within 1080u (d=192u), hot spawn
+        #   - S1 at (1168, 128, 24): behind divider wall -> NO direct LOS, >1000u QW radius
+        #     but <=1080u Q2 ATTN_IDLE respawn radius (d=1040u) -> MUST be audible in Q2!
+        #   - S2 at (1600, 128, 24): far east -> beyond 1080u ATTN_IDLE from BA (d=1472u,
+        #     even though <=2080u ATTN_NORM) -> NOT audible!
         # Includes Q2 items: BA, CA, JA, MH, RL, RG, CG, H10, H25, plus info_player_start.
         with tempfile.TemporaryDirectory() as td:
             for qbism, fname in ((False, 'q2_duel_ibsp.bsp'), (True, 'q2_duel_qbsp.bsp')):
                 with self.subTest(qbism=qbism):
                     bsp_path = _write_synthetic_q2_duel_bsp(
                         pathlib.Path(td) / fname,
-                        room=(0.0, 0.0, 0.0, 2688.0, 512.0, 256.0),
+                        room=(0.0, 0.0, 0.0, 1792.0, 512.0, 256.0),
                         world_boxes=[(512.0, 0.0, 0.0, 576.0, 384.0, 256.0)],
                         spawns=[
                             (320.0, 128.0, 24.0),
+                            (1168.0, 128.0, 24.0),
                             (1600.0, 128.0, 24.0),
-                            (2560.0, 128.0, 24.0),
                         ],
                         extra_ents=[
                             '{\n"classname" "info_player_start"\n"origin" "128 384 24"\n}',
                         ],
                         items=[
                             ('item_armor_body', 128.0, 128.0, 0.0),
-                            ('item_armor_combat', 2432.0, 256.0, 0.0),
-                            ('item_armor_jacket', 1600.0, 384.0, 0.0),
+                            ('item_armor_combat', 1536.0, 256.0, 0.0),
+                            ('item_armor_jacket', 1168.0, 384.0, 0.0),
                             ('item_health_mega', 128.0, 256.0, 0.0),
-                            ('weapon_rocketlauncher', 2560.0, 384.0, 0.0),
-                            ('weapon_railgun', 1600.0, 256.0, 0.0),
-                            ('weapon_chaingun', 1024.0, 256.0, 0.0),
-                            ('item_health', 1280.0, 128.0, 0.0),
-                            ('item_health_large', 2048.0, 256.0, 0.0),
+                            ('weapon_rocketlauncher', 1600.0, 384.0, 0.0),
+                            ('weapon_railgun', 1168.0, 256.0, 0.0),
+                            ('weapon_chaingun', 832.0, 256.0, 0.0),
+                            ('item_health', 960.0, 128.0, 0.0),
+                            ('item_health_large', 1344.0, 256.0, 0.0),
                         ],
                         qbism=qbism,
                     )
@@ -841,7 +842,7 @@ class TestDuelProfile(unittest.TestCase):
 
                     self.assertEqual(rep['game'], 'q2')
                     self.assertEqual(rep['walk_speed'], 300.0)
-                    self.assertEqual(rep['sound_hear_dist'], 2080.0)
+                    self.assertEqual(rep['sound_hear_dist'], 1080.0)
 
                     inv = rep['inventory_counts']
                     for k in ('BA', 'CA', 'JA', 'MH', 'RL', 'RG', 'CG', 'H10', 'H25'):
@@ -851,30 +852,30 @@ class TestDuelProfile(unittest.TestCase):
                     self.assertEqual(m['dm_spawns'], 3)
                     self.assertEqual(m['resolved_dm_spawns'], 3)
                     self.assertEqual(m['info_player_start_count'], 1)
-                    # S0 (192u) and S1 (1472u) are <= 2080u from BA; S2 (2432u) is beyond 2080u
+                    # S0 (192u) and S1 (1040u) are <= 1080u from BA; S2 (1472u) is beyond 1080u
                     self.assertEqual(m['audible_from_ra_count'], 2)
                     self.assertEqual(m['direct_los_from_ctrl_count'], 1)
 
                     by_id = {s['id']: s for s in rep['spawns']}
                     self.assertTrue(by_id['S0']['direct_los_from_ra'])
                     self.assertTrue(by_id['S0']['audible_from_ra'])
-                    self.assertEqual(by_id['S0']['sound_band_ra'], 'within 2080u')
+                    self.assertEqual(by_id['S0']['sound_band_ra'], 'within 1080u')
                     self.assertTrue(by_id['S0']['hot_spawn'])
 
-                    # S1 is 1472u from BA (> 1000u QW, <= 2080u Q2) and behind wall
+                    # S1 is 1040u from BA (> 1000u QW, <= 1080u Q2 ATTN_IDLE) and behind wall
                     self.assertFalse(by_id['S1']['direct_los_from_ra'])
                     self.assertTrue(by_id['S1']['audible_from_ra'])
-                    self.assertEqual(by_id['S1']['sound_band_ra'], 'within 2080u')
+                    self.assertEqual(by_id['S1']['sound_band_ra'], 'near 1080u clip')
                     self.assertEqual(by_id['S1']['recovery_viable_weapon']['id'], 'RG1')
                     self.assertEqual(by_id['S1']['recovery_strong_weapon']['id'], 'RG1')
                     self.assertEqual(by_id['S1']['recovery_armor']['id'], 'JA1')
 
-                    # S2 is 2432u from BA (beyond 2080u) and right next to RL1 & CA1
+                    # S2 is 1472u from BA (beyond 1080u ATTN_IDLE, even though <= 2080u ATTN_NORM)
                     self.assertFalse(by_id['S2']['audible_from_ra'])
-                    self.assertEqual(by_id['S2']['sound_band_ra'], 'beyond 2080u')
+                    self.assertEqual(by_id['S2']['sound_band_ra'], 'beyond 1080u')
                     self.assertEqual(by_id['S2']['recovery_viable_weapon']['id'], 'RL1')
                     self.assertEqual(by_id['S2']['recovery_armor']['id'], 'CA1')
-                    # S2 (2560,128) -> RL1 (2560,384) = 256u at Q2 300 u/s (~0.85s, vs 0.80s at QW 320 u/s)
+                    # S2 (1600,128) -> RL1 (1600,384) = 256u at Q2 300 u/s (~0.85s, vs 0.80s at QW 320 u/s)
                     self.assertGreater(by_id['S2']['recovery_viable_weapon']['walk_s'], 0.82)
 
                     # CA1 <-> MH1 comeback loop resolves and computes ratio vs BA1 <-> CA1
@@ -936,8 +937,8 @@ class TestDuelProfile(unittest.TestCase):
                 cmd += ['--png', str(out_png)]
             proc = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=120)
             self.assertTrue(proc.stdout.startswith('game: q2\n'), msg=proc.stdout[:200])
-            self.assertIn('<=2080u', proc.stdout)
-            self.assertIn('BA/MH (2080u ATTN_NORM proxy', proc.stdout)
+            self.assertIn('<=1080u', proc.stdout)
+            self.assertIn('BA/MH (1080u ATTN_IDLE proxy, PVS-gated)', proc.stdout)
             self.assertIn('CA/JA med/max', proc.stdout)
             self.assertIn('11 Q2 duel reference maps', proc.stdout)
             payload = json.loads(out_json.read_text(encoding='utf-8'))

@@ -5,10 +5,11 @@ and IBSP38 / QBSP38 (Quake 2) maps (sharing vprofile.py's player-hull movement g
 and exact LOS raycasting via hull-0 + func_wall in QW or trace.py brush tracing in Q2):
   - Spawn inventory & spacing: info_player_deathmatch count (separate from
     info_player_start), mutual eye-level LOS pairs, 3D spacing, and inter-spawn
-    ATTN_NORM sound exposure (1,000u in QW, 2,080u in Q2).
-  - Respawn vulnerability (from RA/MH in QW or BA/MH in Q2 control spots): ATTN_NORM
-    3D sound exposure (PHS-gated proxy), direct eye-to-body LOS from top-armor/MH and
-    top-armor's dominant overlook, directed interception time, and time-to-LOS.
+    respawn sound exposure (1,000u ATTN_NORM in QW, 1,080u ATTN_IDLE in Q2).
+  - Respawn vulnerability (from RA/MH in QW or BA/MH in Q2 control spots): respawn
+    3D sound exposure (1,000u ATTN_NORM PHS-gated proxy in QW; 1,080u ATTN_IDLE
+    PVS-gated EV_PLAYER_TELEPORT proxy in Q2), direct eye-to-body LOS from top-armor/MH
+    and top-armor's dominant overlook, directed interception time, and time-to-LOS.
   - Out-of-control recovery (from each spawn): walk time (320 u/s QW, 300 u/s Q2),
     race margin vs. the control-item holder, and top-armor-overlook path exposure to
     reach a viable weapon, strong weapon, recovery armor (YA/GA in QW, CA/JA in Q2),
@@ -57,6 +58,12 @@ BODY = float(vprofile.BODY)     # 32u above feet
 WALK_SPEED = float(vprofile.WALK_SPEED)  # 320 u/s (QW default)
 
 SOUND_HEAR_DIST = float(itemprofile.SOUND_HEAR_DIST)  # 1000u QW ATTN_NORM linear clip
+# Q2 respawn() sets self->s.event = EV_PLAYER_TELEPORT (q2pro src/game/p_client.c:936),
+# which plays misc/tele1.wav at ATTN_IDLE = 2 (src/client/entities.c:219):
+# dist_mult = 2 * 0.0005 = 0.001, SOUND_FULLVOLUME = 80 -> 80 + 1/0.001 = 1080u
+# (src/client/sound/main.c:638,854), PVS-gated as an entity event (src/server/entities.c:619,678).
+# (games.Q2.sound_hear_dist = 2080u remains ATTN_NORM for item pickups in itemprofile.py.)
+Q2_RESPAWN_HEAR_DIST = 1080.0
 SOUND_EDGE_BAND = float(itemprofile.SOUND_EDGE_BAND)  # +/- 100u uncertainty band
 LOS_RANGE = 1200.0
 RA_LEDGE_RADIUS = 160.0
@@ -90,7 +97,10 @@ def duel_model(game=games.QW):
             eye=float(game.eye_height),
             body=float(game.body_height),
             walk_speed=float(game.max_speed),              # 300.0 u/s
-            sound_hear_dist=float(game.sound_hear_dist),   # 2080.0 u
+            sound_hear_dist=float(game.sound_hear_dist),   # 2080.0 u (ATTN_NORM item pickups)
+            respawn_hear_dist=Q2_RESPAWN_HEAR_DIST,        # 1080.0 u (ATTN_IDLE EV_PLAYER_TELEPORT)
+            respawn_sound_attn='ATTN_IDLE',
+            respawn_sound_gate='PVS-gated',
             sound_edge_band=SOUND_EDGE_BAND,
             top_armor='BA',
             mid_armor='CA',
@@ -106,7 +116,10 @@ def duel_model(game=games.QW):
         eye=float(game.eye_height),
         body=float(game.body_height),
         walk_speed=float(game.max_speed),                  # 320.0 u/s
-        sound_hear_dist=float(game.sound_hear_dist),       # 1000.0 u
+        sound_hear_dist=float(game.sound_hear_dist),       # 1000.0 u (ATTN_NORM)
+        respawn_hear_dist=float(game.sound_hear_dist),     # 1000.0 u (KTX play_teleport ATTN_NORM)
+        respawn_sound_attn='ATTN_NORM',
+        respawn_sound_gate='PHS-gated',
         sound_edge_band=SOUND_EDGE_BAND,
         top_armor='RA',
         mid_armor='YA',
@@ -633,7 +646,7 @@ def analyze(prepared):
     is_q2 = (game.name == 'q2') or bool(getattr(bsp, 'is_q2', False))
     dmodel = duel_model(games.Q2 if is_q2 else games.QW)
     walk_speed = dmodel['walk_speed']
-    sound_hear_dist = dmodel['sound_hear_dist']
+    sound_hear_dist = dmodel['respawn_hear_dist']
     sound_edge_band = dmodel['sound_edge_band']
     eye_h = dmodel['eye']
     body_h = dmodel['body']
@@ -1301,7 +1314,9 @@ def print_report(report):
     top_a = dmodel['top_armor']
     mid_a = dmodel['mid_armor']
     low_a = dmodel['low_armor']
-    hear_u = int(round(float(report.get('sound_hear_dist', dmodel['sound_hear_dist']))))
+    hear_u = int(round(float(report.get('sound_hear_dist', dmodel['respawn_hear_dist']))))
+    attn_lbl = dmodel['respawn_sound_attn']
+    gate_lbl = dmodel['respawn_sound_gate']
 
     if is_q2:
         print('game: q2')
@@ -1341,7 +1356,7 @@ def print_report(report):
             val_str = f"{val:g}" if isinstance(val, (int, float)) else str(val)
             print(f"    {key:28s} {val_str:>7s}   ref n/a       n/a   {desc}")
 
-    print(f"  respawn vulnerability from {top_a}/MH ({hear_u}u ATTN_NORM proxy, PHS-gated): "
+    print(f"  respawn vulnerability from {top_a}/MH ({hear_u}u {attn_lbl} proxy, {gate_lbl}): "
           f"audible {top_a} {m['audible_from_ra_count']}/{m['resolved_dm_spawns']}, "
           f"MH {m['audible_from_mh_count']}/{m['resolved_dm_spawns']}, "
           f"either {m['audible_from_either_count']}/{m['resolved_dm_spawns']} | "
@@ -1412,7 +1427,7 @@ def draw(report, prepared, destination):
     top_a = dmodel['top_armor']
     mid_a = dmodel['mid_armor']
     low_a = dmodel['low_armor']
-    hear_dist = float(report.get('sound_hear_dist', dmodel['sound_hear_dist']))
+    hear_dist = float(report.get('sound_hear_dist', dmodel['respawn_hear_dist']))
     hear_u = int(round(hear_dist))
     walk_u = int(round(float(report.get('walk_speed', dmodel['walk_speed']))))
 
@@ -1425,7 +1440,7 @@ def draw(report, prepared, destination):
     axes[0].scatter(pts[:, 0], pts[:, 1], c=pts[:, 2], cmap='viridis', marker='s', s=3, alpha=0.55)
 
     meta = report.get('_draw_meta', {})
-    # ATTN_NORM sound range circles around top armor (RA/BA) and MH
+    # Respawn sound range circles (1000u QW ATTN_NORM / 1080u Q2 ATTN_IDLE) around top armor (RA/BA) and MH
     for p in meta.get('ra_pos', []):
         axes[0].add_patch(Circle((p[0], p[1]), hear_dist, fill=False, ec='#ff6b6b', ls='--', lw=1.0, alpha=0.55))
         axes[0].scatter([p[0]], [p[1]], marker='D', c='#ff5252', s=75, edgecolors='white', lw=0.8, zorder=5, label=top_a)
