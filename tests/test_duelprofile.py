@@ -766,10 +766,13 @@ class TestDuelProfile(unittest.TestCase):
             self.assertEqual(payload['schema_version'], 1)
             self.assertEqual(len(payload['maps']), 1)
             m = payload['maps'][0]['metrics']
+            g = payload['maps'][0]['grades']
             self.assertEqual(m['dm_spawns'], 2)
             self.assertEqual(m['trapped_recovery_count'], 0)
             self.assertIsNone(m['ya_mh_best_cycle_s'])
             self.assertIsNone(m['intercept_min_median_s'])
+            self.assertIsNone(m['safe_weapon_race_share'])
+            self.assertEqual(g['safe_weapon_race_share'], 'n/a')
             if HAS_MATPLOTLIB:
                 self.assertTrue(out_png.is_file() and out_png.stat().st_size > 1000)
 
