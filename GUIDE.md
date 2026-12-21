@@ -85,8 +85,8 @@ qmap/                   shared tools - reuse or extend as needed
                         plus JSON-backed push-pad landing, blocked-stair, axial-ramp & diag_ramp continuity checks),
                         Q1-only --mode race directed course & reset-teleporter checks & --mode sp [--gravity 800] directed
                         progression/gravity-scaled jumps & drops/trigger_hurt/lock-and-key/counter/targeted-plat/
-                        per-skill/run-off/order-timing/wiring checks, water swim edges, Q1 func_plat lifts & opt-in --rj
-                        routing & high-ground counterability, verticality & travel-distance profile (--targets --ref duel|large|auto; pending Q2 benchmark notice on BSP38)
+                        per-skill/run-off/order-timing/wiring checks, water swim edges, Q1/Q2 func_plat lifts, Q2 func_train edges,
+                        & opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets --ref duel|large|q2duel|q2dm|auto; Q2 pools from gallery/profiles/q2_refs.json)
   ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
                         (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
   duelprofile.py, DUELPROFILE.md   compiled BSP29 duel spawn vulnerability (1,000u sound/LOS & RA/MH
@@ -111,7 +111,7 @@ examples/               four finished maps whose Python sources rebuild cleanly 
   ctf_strata/           CTF, rotation; two stacked levels, covered side lanes, light wells;
                         stratified walls, team lights by half, direction signs, a sun
 gallery/                plan + preview sheet of the nine maps, GALLERY.md; profiles/: height, duel, CTF,
-                        combat & lighting surveys (JSON + comparison figures); items/: reference
+                        combat, lighting & Quake 2 surveys (JSON + comparison figures); items/: reference
                         item-placement survey; traffic/: MVD occupancy correlation evidence
 demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), occupancy vs.
                         topology traffic (traffic.py), and reference CA / CTF scripts
@@ -125,8 +125,8 @@ LICENSE                 MIT License (covers the repository, except qmap/quake_pa
 Requirements: Python 3 with numpy, pillow, scipy, matplotlib, numba; **ericw-tools** (qbsp, vis, light;
 2.0 for Quake 2 `-q2bsp`) built from source; a QuakeWorld client (`ezQuake`) for Q1 multiplayer/race
 maps, a vanilla Quake 1 single-player engine (`Ironwail`, `QuakeSpasm`, or `vkQuake`) for Q1 SP maps,
-or `Q2PRO` / `Yamagi Quake II` for Quake 2 Milestone 1 builds (full Q2 design chapter and benchmarks
-are targeted for `5.0.0`).
+or `Q2PRO` / `Yamagi Quake II` for Quake 2 builds (Q2 reference benchmarks live in
+`gallery/profiles/q2_refs.json`; the full Q2 design chapter and example maps are targeted for `5.0.0`).
 
 Verify the Python checks and test suite first (no `qbsp` required):
 
@@ -655,12 +655,16 @@ hook back up) were the feature the group singled out.
 
 **Targets.** `build.sh` runs `vprofile.py --check --targets --ref "$VPROFILE_REF"` (`VPROFILE=0`
 skips it), defaulting `VPROFILE_REF` to `REF` in `_core.py` or `auto` — which picks `--ref duel`
-for compact maps (`travel_median <= 1160`) and `--ref large` for larger CA, 4v4 TDM, and CTF maps
-(`travel_median > 1160`). Note that `auto` chooses strictly by travel-distance size, not game mode,
-so compact CTF or Clan Arena maps with `travel_median <= 1160` select `duel` unless pinned. You can
-pin a pool per map via `REF = 'duel' | 'large' | 'auto'` in `_core.py`, override it on the command
-line via `VPROFILE_REF=large bash build.sh`, or invoke `vprofile.py map.bsp --targets --ref duel|large|auto`
-directly (direct CLI invocations still default to `--ref duel`). Treat both reference tables as
+for compact QW maps (`travel_median <= 1160`) and `--ref large` for larger QW CA, 4v4 TDM, and CTF
+maps (`travel_median > 1160`), or on Quake 2 BSP38 picks `--ref q2duel` (`travel_median <= 1500`)
+and `--ref q2dm` (`travel_median > 1500`) from `gallery/profiles/q2_refs.json`. Note that `auto`
+chooses strictly by game and travel-distance size, not game mode, so compact CTF/CA maps on QW
+(`travel_median <= 1160`) select `duel` and medium DM/TDM maps on Q2 (`travel_median <= 1500`)
+select `q2duel` unless pinned. You can pin a pool per map via
+`REF = 'duel' | 'large' | 'q2duel' | 'q2dm' | 'auto'` in `_core.py`, override it on the command
+line via `VPROFILE_REF=large bash build.sh` (or `VPROFILE_REF=q2dm`), or invoke
+`vprofile.py map.bsp --targets --ref duel|large|q2duel|q2dm|auto` directly (direct CLI invocations
+default to `--ref duel` on QW and `--ref q2duel` on Q2). Treat all reference tables as
 **diagnostics and comparisons, not release gates, proof of gameplay quality, or a 9/9 checklist** —
 report where a map sits, and never add token
 teleporters or move good items solely to push a metric across a threshold. In particular, Clan Arena
@@ -2135,12 +2139,13 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   so it cannot see a gap narrower than 32 next to an angled brush, a tight pinch between two solids
   where a 32×32 body barely fits, or a ceiling that catches a player still half on the step above.
   Hook-only perches and thin-edge/clip item support are listed as notes, not errors.
-* **Height** (`vprofile.py map.bsp --targets [--ref duel|large|auto]`, run by `build.sh` with
+* **Height** (`vprofile.py map.bsp --targets [--ref duel|large|q2duel|q2dm|auto]`, run by `build.sh` with
   `--ref "$VPROFILE_REF"`, defaulting to `_core.py`'s `REF` or `auto`): each measure against the
-  selected classic QW range (five compact duel classics or ten larger classics) — `ok`, `LOW`,
-  `HIGH`, or `ok+` (past the range in the good direction). Works on any BSP29, so you can profile
-  a map the group names as a reference. `--json` writes the numbers; `--png FILE` or `--png-dir DIR`
-  writes a height map.
+  selected reference range (five compact QW duel classics, ten larger QW classics, nine Q2 duel
+  references, or three Q2 DM/TDM references in `gallery/profiles/q2_refs.json`) — `ok`, `LOW`,
+  `HIGH`, or `ok+` (past the range in the good direction). Works on any BSP29/BSP2/BSP2rmq or Q2
+  BSP38, so you can profile a map the group names as a reference. `--json` writes the numbers;
+  `--png FILE` or `--png-dir DIR` writes a height map.
 * **Look at it side-on** every layout round: `section.py map.json out.png y=0 x=1200` (slices;
   floor you can stand on in white, air coloured by height, items and spawns near the cut) and
   `iso.py map.json out.png cut=200 cut=470 view=sw` (an isometric cutaway, one panel per cut
