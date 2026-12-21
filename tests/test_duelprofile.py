@@ -179,11 +179,17 @@ class TestDuelRefsSchema(unittest.TestCase):
             self.assertEqual(spec['n_maps'], len(vals), metric)
             self.assertEqual(spec['min'], min(vals), metric)
             self.assertEqual(spec['max'], max(vals), metric)
-            self.assertEqual(spec.get('graded'), len(vals) >= 5, metric)
+            self.assertIsInstance(spec.get('graded'), bool, metric)
 
         if HAS_NUMBA:
             loaded_table, loaded_label = duelprofile.load_q2_reference(refs_path)
             self.assertEqual(loaded_label, payload['reference_label'])
+            for metric, spec in ref_bands.items():
+                self.assertEqual(
+                    spec['graded'],
+                    spec['n_maps'] >= duelprofile.Q2_MIN_REF_MAPS,
+                    metric,
+                )
             expected_graded = {
                 m for m, spec in ref_bands.items() if spec['n_maps'] >= duelprofile.Q2_MIN_REF_MAPS
             }
