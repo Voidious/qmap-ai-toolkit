@@ -302,7 +302,7 @@
   "total_cells": 408,
   "null_cells": 126,
   "coverage_pct": 69.1,
-  "note": "Model-limits note: 126 of 408 directed item route_matrix cells are null under walk-only Q2 itemprofile.py modeling. Most gaps come from unresolved key-item stances (\"support has no modeled reachable center\") on q2dm3 (4/56; RG1/INVULN1/MH1/QUAD1/CA1 unresolved), q2rdm2 (4/20; CA1/MH1), koldduel1 (12/30; RG1/CA2), and MH1 on q2dm1/q2duel4/q2duel7; the remaining gaps are resolved items with no modeled incoming walk route (BA1 on q2duel1, CA3 on q2duel2, RL1 on q2dm3, RG1 on q2rdm2). Improving Q2 item stance resolution on q2dm3/q2rdm2/koldduel1 is tracked as a follow-up."
+  "note": "Model-limits note: 126 of 408 directed item route_matrix cells are null under walk-only Q2 itemprofile.py modeling. Most gaps come from unresolved key-item stances (\"support has no modeled reachable center\") on q2dm3 (52/56 null; RG1/INVULN1/MH1/QUAD1/CA1 unresolved), q2rdm2 (16/20 null; CA1/MH1), koldduel1 (18/30 null; RG1/CA2), and MH1 on q2dm1/q2duel4/q2duel7; the remaining gaps are resolved items with no modeled incoming walk route (BA1 on q2duel1, CA3 on q2duel2, RL1 on q2dm3, RG1 on q2rdm2). Improving Q2 item stance resolution on q2dm3/q2rdm2/koldduel1 is tracked as a follow-up."
  },
  "player_count_heuristic": {
   "formula": "recommended_max = min(spawns.deathmatch, space_cap); tdm_max_per_team = min(4, recommended_max // 2)",
