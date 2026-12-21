@@ -39,6 +39,7 @@ import numpy as np
 from numba import njit
 
 import bsp as bspfile
+import combatprofile
 import games
 import itemprofile
 import numba_cache
@@ -210,6 +211,7 @@ def load_q2_reference(path=None):
 
 # ------------------------------------------------------------------ numba kernels
 _los_multi_exact = vprofile._los_multi_exact
+_q2_los_clear = combatprofile._q2_los_clear
 
 
 @njit(cache=True)
@@ -281,39 +283,6 @@ def _observers_seeing_target(roots0, nplane, nchild, lcont, pn, pd,
                                 ox, oy, oz + eye_h, tx, ty, tbz):
                 out[k] = True
     return out
-
-
-@njit(cache=True)
-def _q2_los_clear(
-    headnodes, model_origins, node_planes, node_children,
-    leaf_firstbrush, leaf_numbrushes, leafbrushes,
-    brush_firstside, brush_numsides, brush_contents,
-    brushside_planes, brushside_texinfo, texinfo_flags,
-    plane_normals, plane_dists, plane_types,
-    ax, ay, az, bx, by, bz, contentmask,
-):
-    """Exact Q2 BSP38 point-trace LOS across world + static submodels."""
-    if len(headnodes) == 1:
-        _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace(
-            headnodes[0], node_planes, node_children,
-            leaf_firstbrush, leaf_numbrushes, leafbrushes,
-            brush_firstside, brush_numsides, brush_contents,
-            brushside_planes, brushside_texinfo, texinfo_flags,
-            plane_normals, plane_dists, plane_types,
-            ax, ay, az, bx, by, bz,
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, contentmask,
-        )
-    else:
-        _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace_multi(
-            headnodes, model_origins, node_planes, node_children,
-            leaf_firstbrush, leaf_numbrushes, leafbrushes,
-            brush_firstside, brush_numsides, brush_contents,
-            brushside_planes, brushside_texinfo, texinfo_flags,
-            plane_normals, plane_dists, plane_types,
-            ax, ay, az, bx, by, bz,
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, contentmask,
-        )
-    return (not ss) and (frac >= 1.0)
 
 
 @njit(cache=True)
@@ -1549,7 +1518,7 @@ def _strip_private(report):
 
 def main(argv=None):
     source_hashes = {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                     for name in ('bsp.py', 'games.py', 'trace.py', 'vprofile.py', 'itemprofile.py', 'duelprofile.py')}
+                     for name in ('bsp.py', 'games.py', 'trace.py', 'vprofile.py', 'combatprofile.py', 'itemprofile.py', 'duelprofile.py')}
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('maps', type=Path, nargs='+')
     parser.add_argument('--no-rj', action='store_true', help='disable RJ-augmented resolution/routing (walk+lifts only)')

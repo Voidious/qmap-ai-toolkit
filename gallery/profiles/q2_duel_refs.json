@@ -8,8 +8,9 @@
   "games.py": "e72e6aa47e75ce4cf37c01a239c1694abd9b7c49ab7f284ff3d264bd14980b5f",
   "trace.py": "ade856f9ae58d1b30d9d35eddeb93456a617c4e38afa4d36f5871e7a9f17f152",
   "vprofile.py": "c14b2bce4cdbbcc7aeffbb894db010c5bb929abd41263ec8de2ef4709ee4bd85",
+  "combatprofile.py": "9c79750f58bcea1d257f7f2e94d8b1d55b8a450a44104ba168ba2fa60f26af23",
   "itemprofile.py": "c3b0e838e1dae24251ee1d0aceb7193fe65946f10ed31b595262ad910cf72133",
-  "duelprofile.py": "e51c837c8ae275b609670f6fb0538fd0f87eb8a96711444cca9bdd6f00ffc8fa"
+  "duelprofile.py": "8dbc0950ff805802fdb315257544c16e04f7cd04ba9a1613a86ae7e08c8442e2"
  },
  "reference_bands": {
   "dm_spawns": {

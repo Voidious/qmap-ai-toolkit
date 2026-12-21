@@ -145,7 +145,7 @@ class TestDuelRefsSchema(unittest.TestCase):
 
         tool_hashes = payload.get('tool_sha256')
         self.assertIsInstance(tool_hashes, dict)
-        for tool_name in ('bsp.py', 'games.py', 'trace.py', 'vprofile.py', 'itemprofile.py', 'duelprofile.py'):
+        for tool_name in ('bsp.py', 'games.py', 'trace.py', 'vprofile.py', 'combatprofile.py', 'itemprofile.py', 'duelprofile.py'):
             h = tool_hashes.get(tool_name, '')
             self.assertEqual(len(h), 64, f'Invalid tool_sha256 for {tool_name}')
             int(h, 16)

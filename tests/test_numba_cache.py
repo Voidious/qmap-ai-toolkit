@@ -552,16 +552,22 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
         for name in ('_los_mask_from_observers', '_overlook_counts', '_observers_seeing_target'):
             self.assertEqual(_stamp_dep_keys(getattr(duelprofile, name)), ('vprofile.py',), name)
         for name in (
-            '_q2_los_clear', '_los_mask_from_observers_q2',
+            '_los_mask_from_observers_q2',
             '_overlook_counts_q2', '_observers_seeing_target_q2',
         ):
-            self.assertEqual(_stamp_dep_keys(getattr(duelprofile, name)), ('trace.py',), name)
+            self.assertEqual(
+                _stamp_dep_keys(getattr(duelprofile, name)),
+                ('combatprofile.py', 'trace.py'),
+                name,
+            )
 
         # Imported dispatcher aliases in combatprofile/duelprofile must NOT have their
-        # vprofile-owned cache stamp overwritten with vprofile.py.
+        # owning module's cache stamp overwritten.
         self.assertIs(combatprofile._los_multi_exact, vprofile._los_multi_exact)
         self.assertIs(duelprofile._los_multi_exact, vprofile._los_multi_exact)
         self.assertEqual(_stamp_dep_keys(vprofile._los_multi_exact), ())
+        self.assertIs(duelprofile._q2_los_clear, combatprofile._q2_los_clear)
+        self.assertEqual(_stamp_dep_keys(combatprofile._q2_los_clear), ('trace.py',))
 
         # Generic invariant across EVERY Numba-importing module in qmap/:
         discovered_mods = []
