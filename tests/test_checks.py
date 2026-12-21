@@ -4174,6 +4174,18 @@ class TestVprofileWaterSwim(unittest.TestCase):
                 any(G_hurt['R'][n] for n in _alcove_nodes(G_hurt)),
                 'Q1 lethal trigger_hurt in drop shaft must block horizontal drop-off edge',
             )
+            p_hurt_nonlethal = pathlib.Path(td) / 'q1_drop_nonlethal_hurt.bsp'
+            _write_boxes_room_bsp(
+                p_hurt_nonlethal, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids, liquid_boxes=lava, spawns=spawns,
+                extra_ents=[{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '20'}],
+                submodel_boxes=[(160, 0, -192, 224, 192, -64)],
+            )
+            G_hurt_nonlethal = vprofile.build_floor_graph(str(p_hurt_nonlethal))
+            self.assertTrue(
+                any(G_hurt_nonlethal['R'][n] for n in _alcove_nodes(G_hurt_nonlethal)),
+                'Q1 non-lethal trigger_hurt (dmg=20 < 100) must not block horizontal drop-off',
+            )
             p_hurt_nodm = pathlib.Path(td) / 'q1_drop_nodm_hurt.bsp'
             _write_boxes_room_bsp(
                 p_hurt_nodm, bounds=(0, 0, -320, 512, 192, 128),
