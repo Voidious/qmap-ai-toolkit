@@ -221,9 +221,16 @@ def _sample_group(dist_matrix, indices, player_counts, walk_speed, trials, rng):
             half = eff // 2
             team_a = picked[:half]
             team_b = picked[half:]
-            ts.append(min(dist_matrix[a][b] for a in team_a for b in team_b))
-        med = float(statistics.median(ts))
-        mean = float(statistics.mean(ts))
+            # Contact occurs as soon as either opposing player can reach the other (handles one-way drop ledges)
+            ts.append(min(min(dist_matrix[a][b], dist_matrix[b][a]) for a in team_a for b in team_b))
+        finite = [d for d in ts if d < UNREACHABLE_DIST]
+        unreachable = len(ts) - len(finite)
+        if finite:
+            med = float(statistics.median(finite))
+            mean = float(statistics.mean(finite))
+        else:
+            med = float(UNREACHABLE_DIST)
+            mean = float(UNREACHABLE_DIST)
         rows.append(dict(
             players=int(players),
             effective_players=eff,
@@ -231,6 +238,7 @@ def _sample_group(dist_matrix, indices, player_counts, walk_speed, trials, rng):
             mean_u=round(mean, 1),
             median_s=round(med / walk_speed, 2) if med < UNREACHABLE_DIST else None,
             mean_s=round(mean / walk_speed, 2) if mean < UNREACHABLE_DIST else None,
+            unreachable_trials=unreachable,
         ))
     return rows
 
@@ -317,16 +325,20 @@ def format_report(res):
             continue
         for row in grp['rows']:
             cap_note = f" [capped at {row['effective_players']}]" if row['effective_players'] < row['players'] else ''
+            unreach_note = (
+                f" [{row['unreachable_trials']}/{res['trials']} unreachable]"
+                if row.get('unreachable_trials') else ''
+            )
             if show_time:
                 t_str = f" ({row['median_s']:.1f} s at {ws:g} u/s)" if row['median_s'] is not None else ' (unreachable)'
                 lines.append(
                     f"{row['players']:2d} players{cap_note}: closest opposing pair, walking distance: "
-                    f"median {row['median_u']:.0f}{t_str}, mean {row['mean_u']:.0f} units"
+                    f"median {row['median_u']:.0f}{t_str}, mean {row['mean_u']:.0f} units{unreach_note}"
                 )
             else:
                 lines.append(
                     f"{row['players']:2d} players: closest opposing pair, walking distance: "
-                    f"median {row['median_u']:.0f}, mean {row['mean_u']:.0f} units"
+                    f"median {row['median_u']:.0f}, mean {row['mean_u']:.0f} units{unreach_note}"
                 )
     return '\n'.join(lines)
 

@@ -749,6 +749,13 @@ class TestQ2ModesBsp(unittest.TestCase):
                 r_ledge['warnings'],
             )
 
+            # contact.py 2-player mean stays finite and realistic on one-way drop-in ledge spawns
+            c_ledge = contact.contact_proxy(str(bp_ledge), players=(2,), trials=200, seed=5)
+            row2 = c_ledge['arenas'][0]['rows'][0]
+            self.assertEqual(row2['unreachable_trials'], 0)
+            self.assertLess(row2['mean_u'], 1500.0)
+            self.assertIsNotNone(row2['mean_s'])
+
     def test_q2modes_freezetag_blocked_spawn_los_wall_and_long_grapple(self):
         with tempfile.TemporaryDirectory() as td:
             # 1. Blocked spawn inside unthawable sniper cubby -> spawns_without_thaw_spot > 0 & hard problem
