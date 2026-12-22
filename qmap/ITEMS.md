@@ -240,7 +240,7 @@ Key structural differences from QuakeWorld:
 | `item_silencer` | powerup | `SILENCER` | Silencer | 60 s | `g_items.c:1592-1602`, `:166` |
 | `item_power_screen` | powerup | `PSCREEN` | Power Screen | 60 s | `g_items.c:1115-1124`, `:694` |
 | `item_power_shield` | powerup | `PSHIELD` | Power Shield | 60 s | `g_items.c:1136-1145`, `:694` |
-| `item_adrenaline` | utility | `ADREN` | +1 max HP, full heal | 60 s | `g_items.c:1667-1675`, `:186-198` |
+| `item_adrenaline` | utility | `ADREN` | full heal in DM (+1 max HP when `!deathmatch`) | 60 s | `g_items.c:1667-1675`, `:186-198` |
 | `item_bandolier` | utility | `BANDO` | raised ammo caps + 50 bullets, 10 shells | 60 s | `g_items.c:1681-1689`, `:210-244` |
 | `item_pack` | utility | `PACK` | raised ammo caps + 1 box of all 6 ammos | 180 s | `g_items.c:1695-1703`, `:246-315` |
 

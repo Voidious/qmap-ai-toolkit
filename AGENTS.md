@@ -4,8 +4,8 @@ Instructions for coding agents working *in* the `qmap-ai-toolkit` repository.
 
 - **`README.md`** is the human-facing overview (workflow, example prompts, model notes, licensing).
 - **`GUIDE.md`** is the field guide for **designing, building, verifying, and texturing Quake 1 /
-  QuakeWorld maps** with this toolkit. If your task is building a map, read `GUIDE.md` first
-  (especially Section 3 before designing and Section 9 before texturing).
+  QuakeWorld and Quake 2 maps** with this toolkit. If your task is building a map, read `GUIDE.md` first
+  (especially Section 3 before designing, Section 9 before texturing, and Section 14 for Quake 2).
 - **This file (`AGENTS.md`)** is about how to maintain, test, and extend the toolkit codebase
   itself.
 
@@ -205,7 +205,8 @@ surrounding file and keep diffs clean and scoped.
   Reference benchmarks in `gallery/profiles/`, `gallery/items/`, and `gallery/traffic/` store
   aggregate measurement JSON/tables only -- never redistribute reference BSPs.
 - **Keep `examples/` reproducible**: `examples/ca_lyceum`, `examples/ctf_circuit`,
-  `examples/ctf_strata`, and `examples/ctf_bastion` are frozen reference snapshots that rebuild
+  `examples/ctf_strata`, `examples/ctf_bastion`, `examples/q2_duel_turbine`,
+  `examples/q2_ffa_silo`, and `examples/q2_ctf_conduit` are frozen reference snapshots that rebuild
   cleanly (with byte-identical `.map` output) from this repo. Do not edit `examples/` when
   evolving `template/` unless intentionally fixing a broken example build.
 - **`qmap/collide_cmp.py` matches live `ericw-tools qbsp`**: `WORLD_ENTITY_TYPES`, brush/comment
@@ -223,12 +224,12 @@ surrounding file and keep diffs clean and scoped.
 | Path | Responsibility |
 | --- | --- |
 | `README.md` | Human-facing overview, example prompts, workflow summary, model table, licensing. |
-| `GUIDE.md` | End-to-end map-making field guide (process, design, verticality, sizing, item economy, gotchas). |
+| `GUIDE.md` | End-to-end map-making field guide (process, design, verticality, sizing, item economy, Q2 mode profiles, gotchas, and Quake 2 design/pipeline chapter). |
 | `VERSION` | Single source of truth for toolkit SemVer (`MAJOR.MINOR.PATCH`). |
 | `LICENSE` | MIT License (covers the repository, except `qmap/quake_palette.lmp`). |
 | `CHANGES.md` | Release changelog (top heading must match `VERSION`). |
-| `gallery/` | Plans and renders for the nine gallery maps (`GALLERY.md`), verticality, duel, CTF, combat, lighting & Quake 2 benchmarks (`profiles/profiles.json`, `profiles/large_refs.json`, `profiles/duel_refs.json`, `profiles/ctf_refs.json`, `profiles/combat_refs.json`, `profiles/render_refs.json`, `profiles/q2_refs.json`, `profiles/q2_duel_refs.json`, `profiles/q2_ctf_refs.json`), item-placement study (`items/`), and traffic MVD validation (`traffic/`). |
-| `examples/` | Four frozen, reproducible reference maps (`ca_lyceum`, `ctf_circuit`, `ctf_strata`, `ctf_bastion`). |
+| `gallery/` | Plans and renders for the nine Q1 maps and three Q2 examples (`GALLERY.md`), verticality, duel, CTF, combat, lighting & Quake 2 benchmarks (`profiles/profiles.json`, `profiles/large_refs.json`, `profiles/duel_refs.json`, `profiles/ctf_refs.json`, `profiles/combat_refs.json`, `profiles/render_refs.json`, `profiles/q2_refs.json`, `profiles/q2_duel_refs.json`, `profiles/q2_ctf_refs.json`), item-placement study (`items/`), and traffic MVD validation (`traffic/`). |
+| `examples/` | Seven frozen, reproducible reference maps: four Q1 (`ca_lyceum`, `ctf_circuit`, `ctf_strata`, `ctf_bastion`) and three Q2 (`q2_duel_turbine`, `q2_ffa_silo`, `q2_ctf_conduit`). |
 
 ### `template/` -- starting point for each new map
 
@@ -239,7 +240,7 @@ surrounding file and keep diffs clean and scoped.
 | `_itemh.py`, `_items.py` | Pickup placement helper and item list (supports Q1 items — incl. `H15` health, `BIG_AMMO_SHORT` `flags=1` crate labels `r10`/`c12`/`n50`/`s40`, and all four Q1 powerups — and centered Q2 multiplayer items under `GAME=q2`, `Q2_SHORT`, rejecting `weapon_blaster`, Q1 `item_health` `flags=3`, and non-zero Q2 item `spawnflags`). |
 | `_out.py` | `.map` + `.json` (+ opt-in KTX `.route`) writer: per-face texturing, opt-in wall-grammar presets (`banded`, `ashlar`, `ribbed`, `courtyard`, `fortress`) with vertical non-solid ribs, Valve 220 axes (and full Valve 220 + `.wal_json`-preserving `MIST\|DETAIL` overrides, Q2 worldspawn/lights/movers/teleporters/spawns/items under `GAME=q2`), Q1 `clip` / Q2 `PLAYERCLIP\|DETAIL`+`NODRAW` movement-smoothing brushes, `ambient_*`/`target_speaker` soundscapes, sloped/vaulted ceilings, pendant lamps, arch trims, trusses, buttresses, axial & diagonal ramps, runtime movers (including `func_door_secret`, `func_episodegate`, `func_bossgate`), aligned non-solid slipgate fixtures, `tele_pit` pads & shared `tele_dest` entities, SP/episode entities (`worldtype`, explicit `info_player_start`, `info_player_start2`, `info_player_coop`, Quake 1 monsters, keys & sigils with `z + 32` origin, brush & point triggers incl. `trigger_setskill`, target/targetname wiring warnings), KTX `race_route_start`/`race_route_marker` chains, off-grid floor/ceiling inlays, resolved `surface_textures` JSON export, and 16-unit floor minlight skins. |
 | `texgen_blockout.py` | Procedural zone-coloured blockout textures with 32/64/128-unit height marks (`--game q1` WAD PNGs + `wad_args.txt`; `--game q2` 24-bit RGB PNGs + `.wal_json` sidecars covering walls, floors, sky, lights, `MIST`, liquids, `PLAYERCLIP`, and sidecar-linked animations). |
-| `build.sh` | Concatenates `_core.._out` -> `gen_map.py` (or compiles an explicit `.map` arg / `BUILD_MAP=`) -> `qbsp` (`BSP2=1` for `-bsp2`) -> `vis` -> `light` -> `check.py` -> `vprofile.py` (`--mode race` when `MODE=race`, `--mode sp` when `MODE=sp`, else `--check --targets --ref "$VPROFILE_REF"` defaulting to `_core.py`'s `REF` or `auto`; plus optional `TEXCHECK=1` `texcheck.py` lint). Accepts `GAME=q1` (default) or `GAME=q2` (`ERICW_Q2` fallback to `ERICW`, `-q2bsp -path ... -nodefaultpaths`, `0..1` `-minlight`, runs `check.py --game q2` when JSON is present, `vprofile.py --check --targets --ref "$VPROFILE_REF"`, optional `TEXCHECK=1` `texcheck.py --bsp ... --path "$Q2_SEARCH_PATH"`, and emits a deterministic drop-in `<NAME>.pak` via `qmap/pak.py` by default with per-map `TEXSET` and optional `env/<SKY>*`; pass `PAK=0` to skip). |
+| `build.sh` | Concatenates `_core.._out` -> `gen_map.py` (or compiles an explicit `.map` arg / `BUILD_MAP=`) -> `qbsp` (`BSP2=1` for `-bsp2`) -> `vis` -> `light` -> `check.py` -> `vprofile.py` (`--mode race` when `MODE=race`, `--mode sp` when `MODE=sp`, else `--check --targets --ref "$VPROFILE_REF"` defaulting to `_core.py`'s `REF` or `auto`; plus optional `TEXCHECK=1` `texcheck.py` lint). Accepts `GAME=q1` (default) or `GAME=q2` (`ERICW_Q2` fallback to `ERICW`, `-q2bsp -path ... -nodefaultpaths`, `0..1` `-minlight`, runs `check.py --game q2` when JSON is present, `vprofile.py --check --targets --ref "$VPROFILE_REF"`, optional `TEXCHECK=1` `texcheck.py <N>.map --bsp <N>.bsp --path "$Q2_SEARCH_PATH"`, and emits a deterministic drop-in `<NAME>.pak` via `qmap/pak.py` by default with per-map `TEXSET` and optional `env/<SKY>*`; pass `PAK=0` to skip). |
 | `q2smoke/` | Hand-written one-room Q2 smoke harness (`maps/smoke.map`, procedural 24-bit PNGs + `.wal_json` sidecars under `textures/bktex/`, and `gen_textures.py` with zero id assets) covering `IBSP` v38 compile, `info_player_start` + `info_player_deathmatch`, `SURF_LIGHT`, `SURF_SKY`, non-solid `CONTENTS_MIST`, and 1:1 scale on a non-square 128x32 PNG. |
 | `plan.py`, `views.py` | Top-down multi-level floor plan (with race route, SP overlays/legend, and Q2 liquid/Mega/powerup styling) and software-rendered preview sheet with ezQuake & Q2PRO (`--preset q2pro`) brightness, dynamic-range, and floor-shadow diagnostics. |
 
@@ -391,6 +392,12 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   `q2modes.py` BSP38 checks (OpenTDM/OpenFFA, RA2 multi-arena & single-arena fallback, Instagib
   cross-arena rail sightlines, and Freeze Tag unthawable perch / single-file thaw-spot & non-sky
   `1000u` grapple-route checks).
+- `tests/test_q2_examples.py` -- regression tests verifying the three Quake 2 example
+  maps (`examples/q2_duel_turbine`, `examples/q2_ffa_silo`, `examples/q2_ctf_conduit`) run their
+  procedural `texgen_*.py`, rebuild byte-identical `.map` files matching `profile.json`
+  SHA-256/MD5, pass `check.py --game q2` cleanly, maintain unique per-map `TEXSET` and clean
+  directories with gallery renders, and stay documented in `GUIDE.md` Section 14,
+  `gallery/GALLERY.md`, `README.md`, and `AGENTS.md`.
 - `tests/test_numba_cache.py` -- `numba`-gated subprocess & structural regression tests for
   `qmap/numba_cache.py`: automatic invalidation of direct, transitive intra-module, aliased,
   `parallel=True`, and 3-hop cross-module `@njit(cache=True)` callers (including stdlib-shadowing

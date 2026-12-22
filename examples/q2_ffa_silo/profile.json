@@ -1,0 +1,472 @@
+{
+ "schema_version": 1,
+ "map": "q2_ffa_silo_b1",
+ "game": "q2",
+ "mode": "ffa",
+ "texset": "q2_ffa_silo",
+ "map_sha256": "931a46b4be016e8b5ea0401f40aeb05c783bb7454c776664ca192b38b45c8313",
+ "map_md5": "3e078e43d4be2b59276c2d8384d3bf27",
+ "verticality": {
+  "map": "q2_ffa_silo_b1",
+  "bsp_format": "ibsp38",
+  "spawns": 11,
+  "floor_area_k": 1683,
+  "footprint_k": 1508,
+  "stacking": 1.12,
+  "stacked_share": 0.12,
+  "height_span": 384,
+  "height_full": 400,
+  "eff_levels": 4.4,
+  "dominant_level": 0.4,
+  "graded_share": 0.12,
+  "sloped_floor_faces": 0.0,
+  "angled_walls": 0.09,
+  "overlook_share": 0.41,
+  "cross_level_sight": 0.3,
+  "stair_runs": 6,
+  "drop_sites": 12,
+  "jump_sites": 6,
+  "teleporters": 2,
+  "pads": 0,
+  "plats": 2,
+  "route_vert_per_1000": 365,
+  "route_level_pairs": 0.86,
+  "item_height_spread": 0.29,
+  "key_items": 14,
+  "skill_floor_share": 0.014,
+  "unreached_share": 0.0,
+  "travel_median": 955,
+  "travel_p90": 1622,
+  "game": "q2",
+  "trains": 0
+ },
+ "q2mode": {
+  "map": "q2_ffa_silo_b1",
+  "game": "q2",
+  "mode": "ffa",
+  "label": "FFA",
+  "server_mod": "OpenFFA (q2pro/openffa 92e680e)",
+  "floor_area_k": 1683,
+  "travel_median_u": 955.2,
+  "reachable_cells": 6574,
+  "unresolved_spawns": 0,
+  "counts": {
+   "info_player_deathmatch": 10,
+   "info_player_start": 1,
+   "info_player_intermission": 1,
+   "info_player_team1": 0,
+   "info_player_team2": 0
+  },
+  "spawn_spacing": {
+   "pairs": 45,
+   "min_3d_u": 392.6,
+   "median_3d_u": 978.2
+  },
+  "targets": {
+   "typical_players": "4\u201312 (small 4\u20136, full 6\u201312)",
+   "spawn_count": [
+    8,
+    16
+   ],
+   "spawn_min_spacing_u": 200,
+   "spawn_median_spacing_u": [
+    800,
+    1250
+   ],
+   "area_k": [
+    1350,
+    3600
+   ],
+   "travel_median_u": [
+    880,
+    1650
+   ]
+  },
+  "problems": [],
+  "warnings": [],
+  "elapsed_s": 2.0
+ },
+ "contact": {
+  "map": "q2_ffa_silo_b1",
+  "source": "bsp",
+  "game": "q2",
+  "walk_speed": 300.0,
+  "spawns": 10,
+  "trials": 4000,
+  "multi_arena": false,
+  "arenas": [
+   {
+    "arena": null,
+    "name": null,
+    "spawns": 10,
+    "rows": [
+     {
+      "players": 4,
+      "effective_players": 4,
+      "median_u": 504.9,
+      "mean_u": 565.0,
+      "median_s": 1.68,
+      "mean_s": 1.88,
+      "unreachable_trials": 0
+     },
+     {
+      "players": 6,
+      "effective_players": 6,
+      "median_u": 414.4,
+      "mean_u": 449.2,
+      "median_s": 1.38,
+      "mean_s": 1.5,
+      "unreachable_trials": 0
+     },
+     {
+      "players": 8,
+      "effective_players": 8,
+      "median_u": 401.1,
+      "mean_u": 410.7,
+      "median_s": 1.34,
+      "mean_s": 1.37,
+      "unreachable_trials": 0
+     }
+    ]
+   }
+  ]
+ },
+ "combat": {
+  "metrics": {
+   "sightline_3d_p50": 917,
+   "sightline_3d_p90": 1293,
+   "sightline_3d_max": 1507,
+   "exposure_median": 0.173,
+   "exposure_p90": 0.262,
+   "exposure_area_k_p90": 440.8,
+   "overlook_share": 0.381,
+   "overlooked_share": 0.808,
+   "overlooked_by_p90": 0.066,
+   "overlooks_p90": 0.108,
+   "overlooked_by_area_k_p90": 110.8,
+   "overlooks_area_k_p90": 181.5,
+   "overlook_net_p05": -0.07,
+   "overlook_net_p95": 0.128,
+   "overlook_net_area_k_p05": -118.3,
+   "overlook_net_area_k_p95": 215.1,
+   "killbox_share": 0.181,
+   "perch_share": 0.122,
+   "disengage_p50_u": 123,
+   "disengage_p90_u": 404,
+   "disengage_p50_s": 0.41,
+   "disengage_p90_s": 1.35,
+   "disengage_max_s": 2.37,
+   "disengage_exposed_p50_s": 0.41,
+   "disengage_exposed_p90_s": 1.35,
+   "disengage_overlooked_p90_s": 0.68,
+   "disengage_sheltered_share": 0.003,
+   "disengage_uncovered_share": 0.0,
+   "rail_sightline_share": 0.394
+  },
+  "hotspots": null
+ },
+ "items": {
+  "supply": {
+   "counts": {
+    "QUAD": 1,
+    "MH": 1,
+    "RG": 1,
+    "ADREN": 1,
+    "BA": 1,
+    "PSHIELD": 1,
+    "PACK": 1,
+    "RL": 2,
+    "SSG": 2,
+    "CG": 2,
+    "GL": 2,
+    "HB": 2,
+    "CA": 2,
+    "JA": 2,
+    "SHARD": 8,
+    "H2": 6,
+    "H25": 4,
+    "H10": 10,
+    "rockets": 4,
+    "slugs": 2,
+    "shells": 2,
+    "bullets": 2,
+    "grenades": 2,
+    "cells": 3
+   },
+   "regular_health": 212,
+   "loose_ammo": {
+    "shells": 20,
+    "bullets": 100,
+    "cells": 150,
+    "grenades": 10,
+    "rockets": 20,
+    "slugs": 20
+   },
+   "loose_ammo_boxes": {
+    "shells": {
+     "boxes": 2
+    },
+    "bullets": {
+     "boxes": 2
+    },
+    "cells": {
+     "boxes": 3
+    },
+    "grenades": {
+     "boxes": 2
+    },
+    "rockets": {
+     "boxes": 4
+    },
+    "slugs": {
+     "boxes": 2
+    }
+   },
+   "unknown_kinds": [],
+   "overrides_present": []
+  },
+  "unresolved": [],
+  "rl_rg_resource_groups": [
+   {
+    "ids": [
+     "RL1",
+     "RG1",
+     "MH1"
+    ],
+    "minimum_visit_cost": 1327.52,
+    "minimum_visit_walk_s": 4.43,
+    "visit_order": [
+     "RG1",
+     "RL1",
+     "MH1"
+    ],
+    "cycle_cost": 2602.7,
+    "cycle_walk_s": 8.68,
+    "visit_relative_to_map_median": 1.39,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL1",
+     "RG1",
+     "BA1"
+    ],
+    "minimum_visit_cost": 907.64,
+    "minimum_visit_walk_s": 3.03,
+    "visit_order": [
+     "BA1",
+     "RG1",
+     "RL1"
+    ],
+    "cycle_cost": 1628.78,
+    "cycle_walk_s": 5.43,
+    "visit_relative_to_map_median": 0.95,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL1",
+     "RG1",
+     "CA1"
+    ],
+    "minimum_visit_cost": 738.27,
+    "minimum_visit_walk_s": 2.46,
+    "visit_order": [
+     "RG1",
+     "CA1",
+     "RL1"
+    ],
+    "cycle_cost": 1655.29,
+    "cycle_walk_s": 5.52,
+    "visit_relative_to_map_median": 0.773,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL1",
+     "RG1",
+     "CA2"
+    ],
+    "minimum_visit_cost": 1796.54,
+    "minimum_visit_walk_s": 5.99,
+    "visit_order": [
+     "CA2",
+     "RG1",
+     "RL1"
+    ],
+    "cycle_cost": 3360.19,
+    "cycle_walk_s": 11.2,
+    "visit_relative_to_map_median": 1.881,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL1",
+     "RG1",
+     "JA1"
+    ],
+    "minimum_visit_cost": 1167.52,
+    "minimum_visit_walk_s": 3.89,
+    "visit_order": [
+     "RG1",
+     "RL1",
+     "JA1"
+    ],
+    "cycle_cost": 2282.7,
+    "cycle_walk_s": 7.61,
+    "visit_relative_to_map_median": 1.223,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL1",
+     "RG1",
+     "JA2"
+    ],
+    "minimum_visit_cost": 1487.52,
+    "minimum_visit_walk_s": 4.96,
+    "visit_order": [
+     "RG1",
+     "RL1",
+     "JA2"
+    ],
+    "cycle_cost": 2885.21,
+    "cycle_walk_s": 9.62,
+    "visit_relative_to_map_median": 1.558,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL2",
+     "RG1",
+     "MH1"
+    ],
+    "minimum_visit_cost": 1685.68,
+    "minimum_visit_walk_s": 5.62,
+    "visit_order": [
+     "RG1",
+     "MH1",
+     "RL2"
+    ],
+    "cycle_cost": 3083.37,
+    "cycle_walk_s": 10.28,
+    "visit_relative_to_map_median": 1.765,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL2",
+     "RG1",
+     "BA1"
+    ],
+    "minimum_visit_cost": 1628.31,
+    "minimum_visit_walk_s": 5.43,
+    "visit_order": [
+     "RL2",
+     "BA1",
+     "RG1"
+    ],
+    "cycle_cost": 3171.13,
+    "cycle_walk_s": 10.57,
+    "visit_relative_to_map_median": 1.705,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL2",
+     "RG1",
+     "CA1"
+    ],
+    "minimum_visit_cost": 1672.43,
+    "minimum_visit_walk_s": 5.57,
+    "visit_order": [
+     "RG1",
+     "CA1",
+     "RL2"
+    ],
+    "cycle_cost": 3070.12,
+    "cycle_walk_s": 10.23,
+    "visit_relative_to_map_median": 1.751,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL2",
+     "RG1",
+     "CA2"
+    ],
+    "minimum_visit_cost": 1547.17,
+    "minimum_visit_walk_s": 5.16,
+    "visit_order": [
+     "RL2",
+     "CA2",
+     "RG1"
+    ],
+    "cycle_cost": 3067.37,
+    "cycle_walk_s": 10.22,
+    "visit_relative_to_map_median": 1.62,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL2",
+     "RG1",
+     "JA1"
+    ],
+    "minimum_visit_cost": 1685.68,
+    "minimum_visit_walk_s": 5.62,
+    "visit_order": [
+     "RG1",
+     "JA1",
+     "RL2"
+    ],
+    "cycle_cost": 3083.37,
+    "cycle_walk_s": 10.28,
+    "visit_relative_to_map_median": 1.765,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL2",
+     "RG1",
+     "JA2"
+    ],
+    "minimum_visit_cost": 1648.19,
+    "minimum_visit_walk_s": 5.49,
+    "visit_order": [
+     "RG1",
+     "JA2",
+     "RL2"
+    ],
+    "cycle_cost": 3045.88,
+    "cycle_walk_s": 10.15,
+    "visit_relative_to_map_median": 1.726,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   }
+  ]
+ }
+}

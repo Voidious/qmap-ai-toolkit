@@ -1,0 +1,746 @@
+{
+ "schema_version": 1,
+ "map": "q2_duel_turbine_b1",
+ "game": "q2",
+ "mode": "duel",
+ "texset": "q2_duel_turbine",
+ "map_sha256": "f0cde2912aa34e55a4b9477711f4390952960efb284e291613ca39392c8654e8",
+ "map_md5": "c137a906cfb399491881f49be4cd7bb1",
+ "verticality": {
+  "map": "q2_duel_turbine_b1",
+  "bsp_format": "ibsp38",
+  "spawns": 7,
+  "floor_area_k": 1752,
+  "footprint_k": 1514,
+  "stacking": 1.16,
+  "stacked_share": 0.16,
+  "height_span": 352,
+  "height_full": 368,
+  "eff_levels": 3.95,
+  "dominant_level": 0.5,
+  "graded_share": 0.13,
+  "sloped_floor_faces": 0.0,
+  "angled_walls": 0.03,
+  "overlook_share": 0.48,
+  "cross_level_sight": 0.29,
+  "stair_runs": 6,
+  "drop_sites": 12,
+  "jump_sites": 7,
+  "teleporters": 2,
+  "pads": 0,
+  "plats": 1,
+  "route_vert_per_1000": 249,
+  "route_level_pairs": 0.86,
+  "item_height_spread": 0.29,
+  "key_items": 8,
+  "skill_floor_share": 0.013,
+  "unreached_share": 0.0,
+  "travel_median": 821,
+  "travel_p90": 1307,
+  "game": "q2",
+  "trains": 0
+ },
+ "q2mode": {
+  "map": "q2_duel_turbine_b1",
+  "game": "q2",
+  "mode": "duel",
+  "label": "Duel (1v1)",
+  "server_mod": "OpenTDM (packetflinger/opentdm e8fe97f)",
+  "floor_area_k": 1752,
+  "travel_median_u": 820.5,
+  "reachable_cells": 6842,
+  "unresolved_spawns": 0,
+  "counts": {
+   "info_player_deathmatch": 6,
+   "info_player_start": 1,
+   "info_player_intermission": 1,
+   "info_player_team1": 0,
+   "info_player_team2": 0
+  },
+  "spawn_spacing": {
+   "pairs": 15,
+   "min_3d_u": 445.7,
+   "median_3d_u": 835.2
+  },
+  "targets": {
+   "typical_players": "2 (1v1)",
+   "spawn_count": [
+    5,
+    8
+   ],
+   "spawn_min_spacing_u": 200,
+   "spawn_median_spacing_u": [
+    600,
+    1250
+   ],
+   "area_k": [
+    1000,
+    2200
+   ],
+   "travel_median_u": [
+    760,
+    1350
+   ]
+  },
+  "problems": [],
+  "warnings": [],
+  "elapsed_s": 1.85
+ },
+ "duel": {
+  "map": "q2_duel_turbine_b1",
+  "game": "q2",
+  "bsp_sha256": "32c3faa03212b6f2a5fee7a7088088c5f11d78bfb052e865b499c262b04317ce",
+  "rj_enabled": true,
+  "walk_speed": 300.0,
+  "respawn_hear_dist": 1080.0,
+  "floor_area_k": 1752,
+  "travel_median": 821,
+  "inventory_counts": {
+   "RL": 1,
+   "RG": 1,
+   "BA": 1,
+   "CA": 1,
+   "MH": 1,
+   "SSG": 1,
+   "CG": 1,
+   "GL": 1,
+   "HB": 1,
+   "JA": 1,
+   "SHARD": 6,
+   "H2": 4,
+   "H25": 2,
+   "H10": 6,
+   "rockets": 3,
+   "slugs": 2,
+   "shells": 2,
+   "bullets": 2,
+   "grenades": 1,
+   "cells": 2
+  },
+  "metrics": {
+   "dm_spawns": 6,
+   "resolved_dm_spawns": 6,
+   "info_player_start_count": 1,
+   "spawn_mutual_los_pairs": 1,
+   "spawn_min_3d_u": 445.7,
+   "spawn_median_3d_u": 835.2,
+   "spawn_to_spawn_hear_share": 0.733,
+   "spawn_to_spawn_walk_median_s": 2.93,
+   "audible_from_ra_count": 4,
+   "audible_from_mh_count": 4,
+   "audible_from_either_count": 6,
+   "audible_from_either_share": 1.0,
+   "direct_los_from_ctrl_count": 1,
+   "direct_los_from_ra_overlook_count": 0,
+   "hot_spawns_count": 1,
+   "trapped_recovery_count": 0,
+   "intercept_min_s": 1.64,
+   "intercept_min_median_s": 2.19,
+   "intercept_min_max_s": 2.6,
+   "time_to_los_min_s": 0.0,
+   "time_to_los_median_s": 0.72,
+   "time_to_los_max_s": 0.9,
+   "recovery_weapon_median_s": 0.94,
+   "recovery_weapon_max_s": 1.25,
+   "recovery_strong_weapon_median_s": 1.91,
+   "recovery_strong_weapon_max_s": 2.53,
+   "recovery_armor_median_s": 1.54,
+   "recovery_armor_max_s": 2.31,
+   "recovery_health_median_s": 1.1,
+   "recovery_health_max_s": 1.37,
+   "weapon_plus_armor_median_s": 2.17,
+   "weapon_plus_armor_max_s": 2.69,
+   "safe_weapon_race_count": 6,
+   "safe_weapon_race_share": 1.0,
+   "ya_mh_best_cycle_s": 7.6,
+   "ya_mh_sheltered_overlook_cycle_s": 7.76,
+   "ya_mh_sheltered_stance_cycle_s": 8.41,
+   "ya_mh_sheltered_available": true,
+   "ya_mh_to_ra_ya_ratio": 1.09,
+   "ra_ya_best_cycle_s": 6.99
+  },
+  "grades": {
+   "dm_spawns": "ok",
+   "spawn_mutual_los_pairs": "ok",
+   "intercept_min_median_s": "ok",
+   "time_to_los_median_s": "ok",
+   "recovery_weapon_max_s": "ok+",
+   "recovery_armor_max_s": "ok+",
+   "weapon_plus_armor_max_s": "ok+",
+   "safe_weapon_race_share": "ok",
+   "ya_mh_best_cycle_s": "ok",
+   "ya_mh_to_ra_ya_ratio": "n/a"
+  },
+  "ra_overlooks": [
+   {
+    "ra_id": "BA1",
+    "ra_pos": [
+     600.0,
+     328.0,
+     256.0
+    ],
+    "dom_overlook_pos": [
+     488.0,
+     424.0,
+     256.0
+    ],
+    "dom_overlook_floor_share": 0.1212
+   }
+  ],
+  "spawns": [
+   {
+    "id": "S0",
+    "origin": [
+     -640.0,
+     -128.0,
+     24.0
+    ],
+    "pos": [
+     -648.0,
+     -136.0,
+     0.0
+    ],
+    "angle": 45.0,
+    "dist_ra_3d": 1355.9,
+    "dist_mh_3d": 566.4,
+    "min_ctrl_dist_3d": 566.4,
+    "sound_band_ra": "beyond 1080u",
+    "sound_band_mh": "within 1080u",
+    "audible_from_ra": false,
+    "audible_from_mh": true,
+    "audible_from_either": true,
+    "direct_los_from_ra": true,
+    "direct_los_from_ra_overlook": false,
+    "direct_los_from_mh": true,
+    "intercept_ra_s": 4.59,
+    "intercept_ra_walk_s": 4.59,
+    "intercept_mh_s": 2.01,
+    "intercept_mh_walk_s": 2.01,
+    "intercept_min_s": 2.01,
+    "time_to_los_s": 0.0,
+    "recovery_viable_weapon": {
+     "id": "RL1",
+     "walk_s": 0.87,
+     "race_margin_s": 1.7,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_strong_weapon": {
+     "id": "RL1",
+     "walk_s": 0.87,
+     "race_margin_s": 1.7,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_armor": {
+     "id": "JA1",
+     "walk_s": 2.31,
+     "race_margin_s": 0.22,
+     "exposed_to_ra_overlook": 0.415
+    },
+    "recovery_health": {
+     "id": "H251",
+     "walk_s": 0.98,
+     "race_margin_s": 1.96,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "weapon_plus_armor_s": 2.69,
+    "hot_spawn": true,
+    "trapped_recovery": false
+   },
+   {
+    "id": "S1",
+    "origin": [
+     -384.0,
+     624.0,
+     152.0
+    ],
+    "pos": [
+     -392.0,
+     616.0,
+     128.0
+    ],
+    "angle": 315.0,
+    "dist_ra_3d": 1040.9,
+    "dist_mh_3d": 1267.9,
+    "min_ctrl_dist_3d": 1040.9,
+    "sound_band_ra": "near 1080u clip",
+    "sound_band_mh": "beyond 1080u",
+    "audible_from_ra": true,
+    "audible_from_mh": false,
+    "audible_from_either": true,
+    "direct_los_from_ra": false,
+    "direct_los_from_ra_overlook": false,
+    "direct_los_from_mh": false,
+    "intercept_ra_s": 2.6,
+    "intercept_ra_walk_s": 2.6,
+    "intercept_mh_s": 3.51,
+    "intercept_mh_walk_s": 3.51,
+    "intercept_min_s": 2.6,
+    "time_to_los_s": 0.5,
+    "recovery_viable_weapon": {
+     "id": "HB1",
+     "walk_s": 0.57,
+     "race_margin_s": 2.55,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_strong_weapon": {
+     "id": "RL1",
+     "walk_s": 1.99,
+     "race_margin_s": 0.58,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_armor": {
+     "id": "CA1",
+     "walk_s": 0.8,
+     "race_margin_s": 2.38,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_health": {
+     "id": "H106",
+     "walk_s": 1.08,
+     "race_margin_s": 2.17,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "weapon_plus_armor_s": 1.35,
+    "hot_spawn": false,
+    "trapped_recovery": false
+   },
+   {
+    "id": "S2",
+    "origin": [
+     32.0,
+     464.0,
+     152.0
+    ],
+    "pos": [
+     24.0,
+     456.0,
+     128.0
+    ],
+    "angle": 270.0,
+    "dist_ra_3d": 603.8,
+    "dist_mh_3d": 1186.2,
+    "min_ctrl_dist_3d": 603.8,
+    "sound_band_ra": "within 1080u",
+    "sound_band_mh": "beyond 1080u",
+    "audible_from_ra": true,
+    "audible_from_mh": false,
+    "audible_from_either": true,
+    "direct_los_from_ra": false,
+    "direct_los_from_ra_overlook": false,
+    "direct_los_from_mh": false,
+    "intercept_ra_s": 2.32,
+    "intercept_ra_walk_s": 2.32,
+    "intercept_mh_s": 2.35,
+    "intercept_mh_walk_s": 2.35,
+    "intercept_min_s": 2.32,
+    "time_to_los_s": 0.9,
+    "recovery_viable_weapon": {
+     "id": "HB1",
+     "walk_s": 1.07,
+     "race_margin_s": 2.05,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_strong_weapon": {
+     "id": "RL1",
+     "walk_s": 2.53,
+     "race_margin_s": 0.04,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_armor": {
+     "id": "CA1",
+     "walk_s": 1.5,
+     "race_margin_s": 1.68,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_health": {
+     "id": "H106",
+     "walk_s": 1.11,
+     "race_margin_s": 2.13,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "weapon_plus_armor_s": 1.86,
+    "hot_spawn": false,
+    "trapped_recovery": false
+   },
+   {
+    "id": "S3",
+    "origin": [
+     32.0,
+     -624.0,
+     24.0
+    ],
+    "pos": [
+     24.0,
+     -632.0,
+     0.0
+    ],
+    "angle": 45.0,
+    "dist_ra_3d": 1148.4,
+    "dist_mh_3d": 426.9,
+    "min_ctrl_dist_3d": 426.9,
+    "sound_band_ra": "near 1080u clip",
+    "sound_band_mh": "within 1080u",
+    "audible_from_ra": false,
+    "audible_from_mh": true,
+    "audible_from_either": true,
+    "direct_los_from_ra": false,
+    "direct_los_from_ra_overlook": false,
+    "direct_los_from_mh": false,
+    "intercept_ra_s": 4.18,
+    "intercept_ra_walk_s": 4.18,
+    "intercept_mh_s": 1.64,
+    "intercept_mh_walk_s": 1.64,
+    "intercept_min_s": 1.64,
+    "time_to_los_s": 0.81,
+    "recovery_viable_weapon": {
+     "id": "SSG1",
+     "walk_s": 0.77,
+     "race_margin_s": 0.91,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_strong_weapon": {
+     "id": "RG1",
+     "walk_s": 1.81,
+     "race_margin_s": 1.43,
+     "exposed_to_ra_overlook": 0.371
+    },
+    "recovery_armor": {
+     "id": "JA1",
+     "walk_s": 2.12,
+     "race_margin_s": 0.4,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_health": {
+     "id": "H103",
+     "walk_s": 1.15,
+     "race_margin_s": 1.11,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "weapon_plus_armor_s": 2.12,
+    "hot_spawn": false,
+    "trapped_recovery": false
+   },
+   {
+    "id": "S4",
+    "origin": [
+     576.0,
+     -256.0,
+     24.0
+    ],
+    "pos": [
+     568.0,
+     -264.0,
+     0.0
+    ],
+    "angle": 90.0,
+    "dist_ra_3d": 645.8,
+    "dist_mh_3d": 1032.6,
+    "min_ctrl_dist_3d": 645.8,
+    "sound_band_ra": "within 1080u",
+    "sound_band_mh": "near 1080u clip",
+    "audible_from_ra": true,
+    "audible_from_mh": true,
+    "audible_from_either": true,
+    "direct_los_from_ra": false,
+    "direct_los_from_ra_overlook": false,
+    "direct_los_from_mh": false,
+    "intercept_ra_s": 2.06,
+    "intercept_ra_walk_s": 2.06,
+    "intercept_mh_s": 3.55,
+    "intercept_mh_walk_s": 3.55,
+    "intercept_min_s": 2.06,
+    "time_to_los_s": 0.63,
+    "recovery_viable_weapon": {
+     "id": "CG1",
+     "walk_s": 1.25,
+     "race_margin_s": 1.27,
+     "exposed_to_ra_overlook": 0.5
+    },
+    "recovery_strong_weapon": {
+     "id": "RL1",
+     "walk_s": 2.34,
+     "race_margin_s": 0.23,
+     "exposed_to_ra_overlook": 0.093
+    },
+    "recovery_armor": {
+     "id": "CA1",
+     "walk_s": 1.59,
+     "race_margin_s": 1.59,
+     "exposed_to_ra_overlook": 0.143
+    },
+    "recovery_health": {
+     "id": "H104",
+     "walk_s": 0.79,
+     "race_margin_s": 1.96,
+     "exposed_to_ra_overlook": 0.385
+    },
+    "weapon_plus_armor_s": 2.36,
+    "hot_spawn": false,
+    "trapped_recovery": false
+   },
+   {
+    "id": "S5",
+    "origin": [
+     -128.0,
+     -208.0,
+     24.0
+    ],
+    "pos": [
+     -136.0,
+     -216.0,
+     0.0
+    ],
+    "angle": 45.0,
+    "dist_ra_3d": 950.4,
+    "dist_mh_3d": 497.8,
+    "min_ctrl_dist_3d": 497.8,
+    "sound_band_ra": "within 1080u",
+    "sound_band_mh": "within 1080u",
+    "audible_from_ra": true,
+    "audible_from_mh": true,
+    "audible_from_either": true,
+    "direct_los_from_ra": false,
+    "direct_los_from_ra_overlook": false,
+    "direct_los_from_mh": false,
+    "intercept_ra_s": 3.27,
+    "intercept_ra_walk_s": 3.27,
+    "intercept_mh_s": 2.54,
+    "intercept_mh_walk_s": 2.54,
+    "intercept_min_s": 2.54,
+    "time_to_los_s": 0.81,
+    "recovery_viable_weapon": {
+     "id": "SSG1",
+     "walk_s": 1.0,
+     "race_margin_s": 0.68,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_strong_weapon": {
+     "id": "RL1",
+     "walk_s": 1.83,
+     "race_margin_s": 0.73,
+     "exposed_to_ra_overlook": 0.433
+    },
+    "recovery_armor": {
+     "id": "JA1",
+     "walk_s": 0.87,
+     "race_margin_s": 1.66,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "recovery_health": {
+     "id": "H103",
+     "walk_s": 1.37,
+     "race_margin_s": 0.88,
+     "exposed_to_ra_overlook": 0.0
+    },
+    "weapon_plus_armor_s": 2.23,
+    "hot_spawn": false,
+    "trapped_recovery": false
+   }
+  ],
+  "unresolved_spawns": [],
+  "ya_mh_loops": [
+   {
+    "ya_id": "CA1",
+    "mh_id": "MH1",
+    "ya_to_mh_s": 3.76,
+    "mh_to_ya_s": 3.84,
+    "shortest_cycle_s": 7.6,
+    "walk_cycle_s": 7.6,
+    "rj_hops": 0,
+    "ya_seen_by_ra_stance": false,
+    "mh_seen_by_ra_stance": false,
+    "ya_seen_by_ra_overlook": false,
+    "mh_seen_by_ra_overlook": false,
+    "shortest_exposure_ra_stance": {
+     "ya_to_mh": 0.094,
+     "mh_to_ya": 0.328
+    },
+    "shortest_exposure_ra_overlook": {
+     "ya_to_mh": 0.094,
+     "mh_to_ya": 0.358
+    },
+    "sheltered_cycle_ra_stance_s": 8.41,
+    "sheltered_cycle_ra_overlook_s": 7.76,
+    "sheltered_without_ra_overlook": true,
+    "ra_ya_cycle_s": 6.99,
+    "ya_mh_to_ra_ya_ratio": 1.09,
+    "sheltered_to_ra_ya_ratio": 1.11
+   }
+  ],
+  "quad_placement": []
+ },
+ "combat": {
+  "metrics": {
+   "sightline_3d_p50": 1059,
+   "sightline_3d_p90": 1342,
+   "sightline_3d_max": 1522,
+   "exposure_median": 0.2,
+   "exposure_p90": 0.305,
+   "exposure_area_k_p90": 534.8,
+   "overlook_share": 0.476,
+   "overlooked_share": 0.805,
+   "overlooked_by_p90": 0.066,
+   "overlooks_p90": 0.111,
+   "overlooked_by_area_k_p90": 114.9,
+   "overlooks_area_k_p90": 194.8,
+   "overlook_net_p05": -0.082,
+   "overlook_net_p95": 0.126,
+   "overlook_net_area_k_p05": -143.6,
+   "overlook_net_area_k_p95": 221.2,
+   "killbox_share": 0.156,
+   "perch_share": 0.094,
+   "disengage_p50_u": 128,
+   "disengage_p90_u": 358,
+   "disengage_p50_s": 0.43,
+   "disengage_p90_s": 1.19,
+   "disengage_max_s": 5.12,
+   "disengage_exposed_p50_s": 0.43,
+   "disengage_exposed_p90_s": 1.19,
+   "disengage_overlooked_p90_s": 0.78,
+   "disengage_sheltered_share": 0.0,
+   "disengage_uncovered_share": 0.001,
+   "rail_sightline_share": 0.634
+  },
+  "hotspots": null
+ },
+ "items": {
+  "supply": {
+   "counts": {
+    "RL": 1,
+    "RG": 1,
+    "BA": 1,
+    "CA": 1,
+    "MH": 1,
+    "SSG": 1,
+    "CG": 1,
+    "GL": 1,
+    "HB": 1,
+    "JA": 1,
+    "SHARD": 6,
+    "H2": 4,
+    "H25": 2,
+    "H10": 6,
+    "rockets": 3,
+    "slugs": 2,
+    "shells": 2,
+    "bullets": 2,
+    "grenades": 1,
+    "cells": 2
+   },
+   "regular_health": 118,
+   "loose_ammo": {
+    "shells": 20,
+    "bullets": 100,
+    "cells": 100,
+    "grenades": 5,
+    "rockets": 15,
+    "slugs": 20
+   },
+   "loose_ammo_boxes": {
+    "shells": {
+     "boxes": 2
+    },
+    "bullets": {
+     "boxes": 2
+    },
+    "cells": {
+     "boxes": 2
+    },
+    "grenades": {
+     "boxes": 1
+    },
+    "rockets": {
+     "boxes": 3
+    },
+    "slugs": {
+     "boxes": 2
+    }
+   },
+   "unknown_kinds": [],
+   "overrides_present": []
+  },
+  "unresolved": [],
+  "rl_rg_resource_groups": [
+   {
+    "ids": [
+     "RL1",
+     "RG1",
+     "BA1"
+    ],
+    "minimum_visit_cost": 1957.01,
+    "minimum_visit_walk_s": 6.52,
+    "visit_order": [
+     "RL1",
+     "BA1",
+     "RG1"
+    ],
+    "cycle_cost": 2980.54,
+    "cycle_walk_s": 9.94,
+    "visit_relative_to_map_median": 2.384,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL1",
+     "RG1",
+     "CA1"
+    ],
+    "minimum_visit_cost": 1153.8,
+    "minimum_visit_walk_s": 3.85,
+    "visit_order": [
+     "RG1",
+     "CA1",
+     "RL1"
+    ],
+    "cycle_cost": 2631.01,
+    "cycle_walk_s": 8.77,
+    "visit_relative_to_map_median": 1.405,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL1",
+     "RG1",
+     "MH1"
+    ],
+    "minimum_visit_cost": 1793.8,
+    "minimum_visit_walk_s": 5.98,
+    "visit_order": [
+     "RG1",
+     "RL1",
+     "MH1"
+    ],
+    "cycle_cost": 2820.07,
+    "cycle_walk_s": 9.4,
+    "visit_relative_to_map_median": 2.185,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   },
+   {
+    "ids": [
+     "RL1",
+     "RG1",
+     "JA1"
+    ],
+    "minimum_visit_cost": 1548.32,
+    "minimum_visit_walk_s": 5.16,
+    "visit_order": [
+     "RG1",
+     "JA1",
+     "RL1"
+    ],
+    "cycle_cost": 2650.71,
+    "cycle_walk_s": 8.84,
+    "visit_relative_to_map_median": 1.886,
+    "common_world_eye_samples": 0,
+    "tested_samples": 256,
+    "example_common_vantages": []
+   }
+  ]
+ }
+}
