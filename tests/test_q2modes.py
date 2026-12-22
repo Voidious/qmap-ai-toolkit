@@ -186,6 +186,17 @@ class TestQ2ModeProfilesAndEntities(unittest.TestCase):
         self.assertTrue(any('weapon_blaster' in p for p in r_bad['problems']))
         self.assertTrue(any('64' in w for w in r_bad['warnings']))
 
+        # Excess DM spawns above recommended band (<=64 cap) warns too
+        many_ents = [
+            {'classname': 'worldspawn', 'message': 'Crowded Duel'},
+            {'classname': 'info_player_start', 'origin': '64 64 24'},
+            {'classname': 'info_player_intermission', 'origin': '0 0 128', 'angles': '0 0 0'},
+            *[{'classname': 'info_player_deathmatch', 'origin': f'{i * 32} 64 24'} for i in range(14)],
+        ]
+        r_many = q2modes.check_mode_entities(many_ents, 'duel')
+        self.assertEqual(r_many['problems'], [])
+        self.assertTrue(any('above recommended 5..8' in w for w in r_many['warnings']), r_many['warnings'])
+
     def test_ra2_entity_single_arena_fallback_and_multi_arena_validation(self):
         # 1. No `arena` key -> OpenRA2 emulates single arena #1 cleanly
         single_ents = [
@@ -551,6 +562,9 @@ class TestQ2ModesBsp(unittest.TestCase):
             self.assertEqual(r_duel['game'], 'q2')
             self.assertEqual(r_duel['problems'], [])
             self.assertIn('OpenTDM', r_duel['server_mod'])
+            self.assertIsNotNone(r_duel['travel_median_u'])
+            self.assertTrue(any('median travel' in w for w in r_duel['warnings']), r_duel['warnings'])
+            self.assertTrue(any('tight median spawn spacing' in w for w in r_duel['warnings']), r_duel['warnings'])
 
             r_ig = q2modes.check_q2_mode(str(bp), mode='instagib')
             self.assertEqual(r_ig['problems'], [])

@@ -324,6 +324,10 @@ def check_mode_entities(ents, mode):
                 warnings.append(
                     f'single-arena RA2 has {len(dm_spawns)} DM spawn(s) (recommended {lo_sp}..{hi_sp} per arena)'
                 )
+            elif len(dm_spawns) > hi_sp and len(dm_spawns) <= max_cap:
+                warnings.append(
+                    f'single-arena RA2 has {len(dm_spawns)} DM spawns (above recommended {lo_sp}..{hi_sp} per arena)'
+                )
         else:
             if not declared:
                 problems.append(
@@ -379,6 +383,10 @@ def check_mode_entities(ents, mode):
                     warnings.append(
                         f'RA2 arena {num} ({declared[num]!r}) has {cnt} DM spawns (recommended {lo_sp}..{hi_sp})'
                     )
+                elif cnt > hi_sp:
+                    warnings.append(
+                        f'RA2 arena {num} ({declared[num]!r}) has {cnt} DM spawns (above recommended {lo_sp}..{hi_sp})'
+                    )
             ra2_info = dict(
                 variant='multi_arena_native',
                 arena_count=len(declared),
@@ -390,6 +398,8 @@ def check_mode_entities(ents, mode):
         eff_spawns = len(dm_spawns) if dm_spawns else (len(team1_spawns) + len(team2_spawns))
         if eff_spawns < lo_sp:
             warnings.append(f'{eff_spawns} DM spawns is below recommended {lo_sp}..{hi_sp} for {prof["label"]}')
+        elif eff_spawns > hi_sp and len(dm_spawns) <= max_cap:
+            warnings.append(f'{eff_spawns} DM spawns is above recommended {lo_sp}..{hi_sp} for {prof["label"]}')
 
     res = dict(
         mode=m,
@@ -505,6 +515,23 @@ def _dijkstra_weighted(adj, start):
                 dist[v] = nd
                 heapq.heappush(pq, (nd, v))
     return dist
+
+
+def _median_travel_u(adj, node_ids):
+    """Deterministic median pairwise walking distance (matches vprofile.py's 60-node sample)."""
+    ids = sorted(int(u) for u in node_ids)
+    if len(ids) < 2:
+        return None
+    rng = np.random.default_rng(7)
+    smp = rng.choice(ids, min(60, len(ids)), replace=False) if len(ids) > 60 else np.array(ids, np.int64)
+    smp_list = [int(x) for x in smp]
+    dd = []
+    for a_ in smp_list:
+        dist_, _ = vprofile._dijkstra(adj, a_)
+        for b_ in smp_list:
+            if b_ != a_ and b_ in dist_:
+                dd.append(dist_[b_])
+    return round(float(np.median(dd)), 1) if dd else None
 
 
 def _snap_spawns_to_nodes(dm_ents, nodes, x0, y0, cell, *, return_unresolved=False):
@@ -852,6 +879,9 @@ def check_q2_mode(path, *, mode='duel', name=None):
     )
 
     area_lo, area_hi = prof['area_k']
+    med_lo, med_hi = prof['spawn_median_spacing_u']
+    trav_lo, trav_hi = prof['travel_median_u']
+    travel_median_u = None if is_ra2_multi else _median_travel_u(adj, reach_ids)
     if not is_ra2_multi:
         if unresolved_dm:
             problems.append(
@@ -863,10 +893,30 @@ def check_q2_mode(path, *, mode='duel', name=None):
                 f"tight spawn spacing: min 3D {spawn_spacing['min_3d_u']}u < {prof['spawn_min_spacing_u']}u "
                 f"target for {prof['label']}"
             )
+        if spawn_spacing['median_3d_u'] is not None:
+            if spawn_spacing['median_3d_u'] < med_lo:
+                warnings.append(
+                    f"tight median spawn spacing: {spawn_spacing['median_3d_u']}u < {med_lo}..{med_hi}u "
+                    f"target for {prof['label']}"
+                )
+            elif spawn_spacing['median_3d_u'] > med_hi:
+                warnings.append(
+                    f"wide median spawn spacing: {spawn_spacing['median_3d_u']}u > {med_lo}..{med_hi}u "
+                    f"target for {prof['label']}"
+                )
         if floor_area_k < area_lo:
             warnings.append(f'floor area {floor_area_k}k sq u below recommended {area_lo}k..{area_hi}k for {prof["label"]}')
         elif floor_area_k > area_hi:
             warnings.append(f'floor area {floor_area_k}k sq u above recommended {area_lo}k..{area_hi}k for {prof["label"]}')
+        if travel_median_u is not None:
+            if travel_median_u < trav_lo:
+                warnings.append(
+                    f'median travel {travel_median_u}u below recommended {trav_lo}..{trav_hi}u for {prof["label"]}'
+                )
+            elif travel_median_u > trav_hi:
+                warnings.append(
+                    f'median travel {travel_median_u}u above recommended {trav_lo}..{trav_hi}u for {prof["label"]}'
+                )
 
     res = dict(
         map=map_name,
@@ -875,6 +925,7 @@ def check_q2_mode(path, *, mode='duel', name=None):
         label=prof['label'],
         server_mod=prof['server_mod'],
         floor_area_k=floor_area_k,
+        travel_median_u=travel_median_u,
         reachable_cells=N_reach,
         unresolved_spawns=len(unresolved_dm),
         counts=ent_check['counts'],
@@ -916,6 +967,7 @@ def check_q2_mode(path, *, mode='duel', name=None):
                 arena_cells.update(dmap.keys())
             row['reachable_cells'] = len(arena_cells)
             row['floor_area_k'] = round(len(arena_cells) * cell * cell / 1000.0)
+            row['travel_median_u'] = _median_travel_u(adj, arena_cells) if is_ra2_multi else travel_median_u
             disconnected_pairs = 0
             if len(sp_sub) >= 2:
                 for a_idx, dmap in enumerate(dmaps):
@@ -944,12 +996,34 @@ def check_q2_mode(path, *, mode='duel', name=None):
                             f"RA2 arena {anum} ({row['message']!r}) floor area {row['floor_area_k']}k sq u "
                             f"above recommended {area_lo}k..{area_hi}k"
                         )
+                    if row['travel_median_u'] is not None:
+                        if row['travel_median_u'] < trav_lo:
+                            warnings.append(
+                                f"RA2 arena {anum} ({row['message']!r}) median travel {row['travel_median_u']}u "
+                                f"below recommended {trav_lo}..{trav_hi}u"
+                            )
+                        elif row['travel_median_u'] > trav_hi:
+                            warnings.append(
+                                f"RA2 arena {anum} ({row['message']!r}) median travel {row['travel_median_u']}u "
+                                f"above recommended {trav_lo}..{trav_hi}u"
+                            )
                 asp = row['spacing']
                 if asp['min_3d_u'] is not None and asp['min_3d_u'] < prof['spawn_min_spacing_u']:
                     warnings.append(
                         f"RA2 arena {anum} ({row['message']!r}) tight spawn spacing: "
                         f"min 3D {asp['min_3d_u']}u < {prof['spawn_min_spacing_u']}u target"
                     )
+                if asp['median_3d_u'] is not None:
+                    if asp['median_3d_u'] < med_lo:
+                        warnings.append(
+                            f"RA2 arena {anum} ({row['message']!r}) tight median spawn spacing: "
+                            f"{asp['median_3d_u']}u < {med_lo}..{med_hi}u target"
+                        )
+                    elif asp['median_3d_u'] > med_hi:
+                        warnings.append(
+                            f"RA2 arena {anum} ({row['message']!r}) wide median spawn spacing: "
+                            f"{asp['median_3d_u']}u > {med_lo}..{med_hi}u target"
+                        )
         res['ra2'] = ra2_res
 
     elif m == 'instagib':
@@ -1011,11 +1085,16 @@ def format_report(res):
         if is_ra2_multi
         else f"{res['floor_area_k']}k sq u (target {res['targets']['area_k'][0]}k..{res['targets']['area_k'][1]}k)"
     )
+    trav_txt = (
+        f" | travel med: {res['travel_median_u']}u (target {res['targets']['travel_median_u'][0]}..{res['targets']['travel_median_u'][1]}u)"
+        if res.get('travel_median_u') is not None
+        else ''
+    )
     lines = [
         'game: q2',
         f"Q2 mode profile [{res['mode']}] of {res['map']} — {res['label']} ({res['elapsed_s']}s):",
         f"   server mod: {res['server_mod']}",
-        f"   floor area: {area_tgt_txt} | "
+        f"   floor area: {area_tgt_txt}{trav_txt} | "
         f"spawns: {res['counts']['info_player_deathmatch']} DM "
         f"(target {res['targets']['spawn_count'][0]}..{res['targets']['spawn_count'][1]}), "
         f"{res['counts']['info_player_start']} start, {res['counts']['info_player_intermission']} intermission",
@@ -1035,9 +1114,10 @@ def format_report(res):
             asp = ar.get('spacing') or {}
             sp_txt = f", min {asp['min_3d_u']}u / med {asp['median_3d_u']}u" if asp.get('min_3d_u') is not None else ''
             area_txt = f", floor {ar['floor_area_k']}k sq u" if 'floor_area_k' in ar else ''
+            tr_txt = f", travel {ar['travel_median_u']}u" if ar.get('travel_median_u') is not None else ''
             lines.append(
                 f"     arena {ar['arena']} ({ar['message']!r}): {ar['dm_spawns']} DM spawns "
-                f"({ar.get('resolved_spawns', ar['dm_spawns'])} resolved{area_txt}{sp_txt}, "
+                f"({ar.get('resolved_spawns', ar['dm_spawns'])} resolved{area_txt}{tr_txt}{sp_txt}, "
                 f"{ar.get('disconnected_spawn_pairs', 0)} disconnected pairs)"
             )
     elif res['mode'] == 'instagib' and 'instagib' in res:
