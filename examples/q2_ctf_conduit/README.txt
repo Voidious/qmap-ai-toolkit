@@ -72,6 +72,10 @@ Q2PRO PLAYTEST
   .pak with crisp 24-bit PNG textures, RGB lightmaps, mid conduit atrium overhead
   grapple trusses and +128 Quad island, and ThreeWave team flags mounted on the
   +128 base mezzanines (see ../../gallery/q2_ctf_conduit_q2pro.jpg).
+  Functional playtest confirmed ThreeWave grapple swings on the mid atrium
+  ceiling/trusses, South Undercroft -128 -> +128 func_plat lifts and tele_pad
+  warps, clipped stairs, team flag pickups, and dynamic ThreeWave tech spawns
+  all work cleanly in-client.
 
 FILES
   _core.py, _layout.py, _itemh.py, _items.py, _out.py, texgen_conduit.py,

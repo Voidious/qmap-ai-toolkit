@@ -61,6 +61,10 @@ Q2PRO PLAYTEST
   armor shard catwalk trails, dmspot pads, and clear multi-tier color coding
   between the slate-blue upper catwalks, olive cargo bays, and emerald-lit
   undercroft entries (see ../../gallery/q2_ffa_silo_q2pro.jpg).
+  Functional playtest confirmed the -128 -> +128 Conduit Undercroft func_plat
+  lifts, -128 -> +256 tele_pad warps, clipped stairs, armor shard trails, and
+  secondary Q2 DM pickups (item_adrenaline, item_power_shield, item_pack, and
+  repositioned NW Conduit ammo_cells) all work cleanly in-client.
 
 FILES
   _core.py, _layout.py, _itemh.py, _items.py, _out.py, texgen_silo.py,
