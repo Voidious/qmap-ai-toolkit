@@ -14,7 +14,12 @@ REBUILD (byte-identical .map verified)
   q2_ctf_conduit_b1.map md5:    3e529aed748951b13d3eb5a410299947
   q2_ctf_conduit_b1.map sha256: 46bb9a1e6f80550fe5cdbedceb0b31131d55f0acf1bc92776a79a5d7c1a20679
 
-DESIGN (mirror-symmetric 3-lane Q2 CTF calibrated to q2_ctf_refs.json)
+DESIGN (deliberately compact mirror-symmetric 3-lane 4v4-6v6 Q2 CTF)
+  - Intentionally more compact than stock q2ctf1-q2ctf5 in q2_ctf_refs.json
+    (11.8s walk / 11.4s grapple flag run and 1,548u median travel vs. 19.1-28.8s
+    walk and 2,213-3,190u median travel on q2ctf1-q2ctf5) to favor brisk 4v4-6v6
+    pacing while testing full 3-lane route independence; adjust length after
+    in-client playtesting if slower flag runs are preferred.
   - Three completely separate, solid-walled midfield lanes across x = 0 so no
     single mid vantage cuts all flag routes (walk OR ThreeWave grapple):
       1. Center Conduit Atrium (0..448): solid coffered ceiling + overhead
