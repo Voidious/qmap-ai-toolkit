@@ -941,6 +941,39 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
   - **Quake 2 (`GAME=q2`):** ammo boxes are single-size (`ammo_shells` 10, `ammo_bullets` 50,
     `ammo_cells` 50, `ammo_grenades` 5, `ammo_rockets` 5, `ammo_slugs` 10) and `item()` rejects
     non-zero `flags` in Q2 mode.
+* **Quake 2 armor shards (`item_armor_shard`) and secondary DM pickups (`item_adrenaline`,
+  `item_power_shield`, `item_pack`, `weapon_bfg`):** across stock `q2dm1`–`q2dm8`,
+  `item_armor_shard` appears on **7 of 8 (`88%`)** maps (and across 6 of 11 maps in
+  `gallery/profiles/q2_duel_refs.json`, e.g., `q2duel2` `9`, `q2duel3` `4`, `q2duel4` `11`,
+  `q2duel5` `4`, `q2duel6` `15`), while `item_pack`, `item_adrenaline`, `item_power_shield`, and
+  `weapon_bfg` each appear on **3–4 of 8 (`38–50%`)** stock DM maps:
+  - **Armor shards (`item_armor_shard`, +2 AP, 20 s respawn):** Q2's closest spatial analogue to
+    Q1 `H15` trails, except shards **overstack past armor caps** (`g_items.c:589-594`, `:1100` —
+    even an unarmored player picks up 2 AP of Jacket-tier armor, and a player holding BA/CA/JA
+    stacks +2 AP on top with no hard cap). Place shards in **readable runs or pockets of 3–6**
+    spaced `48–64u` along secondary connectors, ledge edges, stair landings, or flank alcoves
+    (`template/_items.py` demos a 4-shard `+8 AP` trail in its Q2 branch) — never scatter isolated
+    single shards in open fight rooms, and keep total shard counts modest (`4–12` in duel/small
+    FFA, `8–16` in larger TDM/FFA) so shard runs reward smart rotations without replacing full
+    armor timing.
+  - **Adrenaline (`item_adrenaline`, 60 s respawn):** refills health to max and permanently raises
+    `max_health` by `+1` until death (`g_items.c:186-198`). Place at most **1** per duel/FFA map
+    in an off-loop commitment pocket, elevated ledge, or side drop where a surviving player must
+    route off the main armor cycle to claim it (seen in `q2duel2`, `q2duel4`, `q2duel5`, `q2dm1`,
+    `q2rdm2`).
+  - **Power Shield (`item_power_shield`, 60 s respawn):** toggleable energy shield absorbing 66%
+    of incoming damage at the cost of `ammo_cells` (`g_items.c:1136-1145`), creating strong
+    cross-resource tension with the Hyperblaster and BFG. Best reserved for **FFA, TDM, and CTF**
+    (placed away from large cell caches so holding it requires managing cell economy) rather than
+    tight 1v1 duel loops.
+  - **Ammo Pack (`item_pack`, 180 s respawn) & Bandolier (`item_bandolier`, 60 s):** `item_pack`
+    raises all ammo caps and grants one box of every ammo type (`g_items.c:246-315`) on a long
+    3-minute timer — useful as a single secondary contest point in a quiet wing on FFA/TDM maps
+    (and occasionally duel, e.g., `q2duel2`).
+  - **BFG10K (`weapon_bfg`, 30 s respawn, 50 cells/shot):** massive-area power weapon (`200 dmg`
+    DM blast, `1,000u` laser radius, `400 u/s` projectile). Omit from duel; in FFA, 4v4 TDM, or
+    large CTF (`q2ctf1`, `q2ctf4`), place at most **1** on an exposed or risky commitment spot
+    separated from major cell clusters.
 * **Give dead ends and quiet corners a real commitment reward.** Tucking a paired health/ammo
   cache (`2×H15`, `H15 + H25`, `H15`/`H25 + rockets/cells`, `2×H25`, or `GA`) into a side alcove
   turns an otherwise dead corner into a meaningful risk-reward dip (and both `check.py` and

@@ -43,6 +43,7 @@ Q2_SHORT = {
     'item_power_screen': 'PSCREEN', 'item_power_shield': 'PSHIELD',
     'item_adrenaline': 'ADREN', 'item_bandolier': 'BANDO', 'item_pack': 'PACK',
     'item_flag_team1': 'RED', 'item_flag_team2': 'BLUE',
+    'item_tech1': 'TECH1', 'item_tech2': 'TECH2', 'item_tech3': 'TECH3', 'item_tech4': 'TECH4',
 }
 
 

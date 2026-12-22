@@ -362,6 +362,12 @@ class TestCenteredQ2ItemsAndWriter(unittest.TestCase):
         exec(compile('\n'.join([core_src, "GAME = 'q2'", layout, itemh_src, demo_items_src]), '<demo_q2>', 'exec'), ns_q2)
         q2_health_cls = {it[0] for it in ns_q2['items'] if it[0].startswith('item_health')}
         self.assertTrue({'item_health', 'item_health_large', 'item_health_mega'}.issubset(q2_health_cls), q2_health_cls)
+        q2_shards = [it for it in ns_q2['items'] if it[0] == 'item_armor_shard']
+        self.assertGreaterEqual(len(q2_shards), 3, 'template/_items.py Q2 branch should demo an item_armor_shard trail')
+        self.assertTrue(all(it[5] == 'SHARD' for it in q2_shards), q2_shards)
+        guide_txt = (REPO_ROOT / 'GUIDE.md').read_text(encoding='utf-8')
+        for tok in ('item_armor_shard', 'item_adrenaline', 'item_power_shield', 'item_pack', 'weapon_bfg'):
+            self.assertIn(tok, guide_txt, f'GUIDE.md missing Q2 pickup guidance for {tok}')
 
         # pick_spawns._item_label matches QuakeC precedence (H_ROTTEN before H_MEGA)
         import pick_spawns
