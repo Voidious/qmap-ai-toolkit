@@ -8,8 +8,8 @@ Install: drop q2_duel_turbine_b1.pak into baseq2/ (Q2PRO or Yamagi with r_retext
 REBUILD (byte-identical .map verified)
   export ERICW_Q2=/path/to/ericw-tools/build
   bash build.sh
-  q2_duel_turbine_b1.map md5:    47c3cce5da1644120103f41b7aac5531
-  q2_duel_turbine_b1.map sha256: ca45424911430550bd8b17721ae9a8c6c5928c5493732b480f964393d0bde595
+  q2_duel_turbine_b1.map md5:    c137a906cfb399491881f49be4cd7bb1
+  q2_duel_turbine_b1.map sha256: f0cde2912aa34e55a4b9477711f4390952960efb284e291613ca39392c8654e8
 
 DESIGN (sized from gallery/profiles/q2_refs.json q2duel & q2_duel_refs.json)
   - Four interconnected elevation tiers (-96, 0, +128, +256) around an octagonal
@@ -34,15 +34,15 @@ CHECKED IN THIS BUILD (profile.json)
   - IBSP:38 compiles with 0 leaks, 0 qbsp/vis/light warnings; TEXSET='q2_duel_turbine'
   - check.py --game q2: 0 spawn/item/trap/stair/prism/mechanics/blockout issues
   - vprofile.py --check --targets --ref q2duel: 10/10 ok
-      floor 1748k sq u (q2duel med 1725k), travel median 823u (p90 1323u),
-      stacked 0.15, eff_levels 3.95, dominant 0.50, overlook 0.46,
-      cross_level_sight 0.26, route_vert 248, route_level_pairs 0.86,
+      floor 1752k sq u (q2duel med 1725k), travel median 821u (p90 1307u),
+      stacked 0.16, eff_levels 3.95, dominant 0.50, overlook 0.48,
+      cross_level_sight 0.29, route_vert 249, route_level_pairs 0.86,
       angled_walls 0.03, teleporters 2, plats 1
   - q2modes.py --mode duel: 0 problems, 0 warnings
   - duelprofile.py: 9/9 graded metrics ok/ok+ (6 spawns, 1 mutual LOS pair,
       intercept med 2.19s, time-to-LOS med 0.72s, safe weapon race 6/6,
       trapped 0, CA <-> MH cycle 7.60s, sheltered 7.76s vs BA overlook)
-  - texcheck.py --bsp: 0 findings across 3,206 faces & 6,295 standable cells
+  - texcheck.py --bsp: 0 findings across 3,220 faces & 6,318 standable cells
   - render.py --preset q2pro --strict-cameras: 6/6 safe cameras, mean brightness
       95.9, 0 lighting flags, 0.0% dark floor
   - pak.py: q2_duel_turbine_b1.pak (40 entries: 1 BSP + 39 PNGs, no .wal_json)

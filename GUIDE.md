@@ -2796,8 +2796,8 @@ single-file `<NAME>.pak` packaging), follow the Q2 pipeline in
   `texsheet.py` for a texture contact sheet.
 * `q2_duel_turbine` (**Quake 2 Duel / OpenTDM 1v1**, asymmetric `SYM='none'`, `TEXSET='q2_duel_turbine'`):
   `python3 texgen_turbine.py textures/q2_duel_turbine && GAME=q2 bash build.sh`
-  (byte-identical `.map` md5 `47c3cce5da1644120103f41b7aac5531`, sha256 `ca45424911430550bd8b17721ae9a8c6c5928c5493732b480f964393d0bde595`).
-  Sized from `gallery/profiles/q2_refs.json` & `q2_duel_refs.json` (`1,748k` sq u, `travel_median 823u`,
+  (byte-identical `.map` md5 `c137a906cfb399491881f49be4cd7bb1`, sha256 `f0cde2912aa34e55a4b9477711f4390952960efb284e291613ca39392c8654e8`).
+  Sized from `gallery/profiles/q2_refs.json` & `q2_duel_refs.json` (`1,752k` sq u, `travel_median 821u`,
   `10/10` `vprofile --ref q2duel` ok, `9/9` `duelprofile` ok/ok+, `0` `q2modes --mode duel` problems/warnings,
   `0` `texcheck` findings). Demonstrates `tele_pad()` framed around Q2's `64×64×8` `dmspot` pad,
   `func_plat` lift, 6-shard `item_armor_shard` catwalk run, 4-pack `H2` stimpack run, and `qmap/pak.py` drop-in `.pak` packaging.
