@@ -31,6 +31,7 @@ HAS_NUMBA = importlib.util.find_spec('numba') is not None
 if HAS_NUMBA:
     import combatprofile  # noqa: E402
     import trace  # noqa: E402
+    import vprofile  # noqa: E402
     from test_trace import build_synthetic_q2_world  # noqa: E402
 
 
@@ -282,6 +283,72 @@ class TestQ2ModeProfilesAndEntities(unittest.TestCase):
                 res_bad = mapcheck.check_map(data, game='q2')
             self.assertTrue(any('undeclared arena 4' in p for p in res_bad['problems']), res_bad['problems'])
 
+    def test_check_py_multi_arena_ra2_connectivity_and_traps_are_per_arena(self):
+        # Two completely sealed RA2 arenas in one template map:
+        # Arena 1: x in [16, 496], y in [16, 496]; Arena 2: x in [528, 1008], y in [16, 496]
+        core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+        out_src = (TEMPLATE_DIR / '_out.py').read_text(encoding='utf-8')
+
+        def _build_two_arena(*, extra_trap=False, extra_isolated_spawn=False):
+            ns = {'__name__': 'gen_ra2_two'}
+            exec(compile(core_src, str(TEMPLATE_DIR / '_core.py'), 'exec'), ns)
+            ns['GAME'] = 'q2'
+            ns['NAME'] = 'ra2_two'
+            ns['TITLE'] = 'RA2 Two Arenas'
+            ns['SYM'] = 'none'
+            ns['XMIN'] = 0
+            ns['YMIN'] = 0
+            ns['XMAX'] = 1024
+            ns['YMAX'] = 512
+            ns['NX'] = 64
+            ns['NY'] = 32
+            ns['BOT'] = -160
+            ns['TOP'] = 224
+            ns['cols'] = [[[[ -160, 224, None ]] for _ in range(32)] for _ in range(64)]
+            ns['theme'] = [[None] * 32 for _ in range(64)]
+            ns['carve']((16, 16, 496, 496), 0, 192, 'a1')
+            ns['carve']((528, 16, 1008, 496), 0, 192, 'a2')
+            if extra_trap:
+                # 128u-deep pit inside arena 2 (cannot jump out: Q2 jump = 56u)
+                ns['carve']((704, 192, 832, 320), -128, 192, 'a2')
+            if extra_isolated_spawn:
+                # Tiny sealed pocket carved inside wall space, tagged arena=2
+                ns['carve']((528, 400, 624, 496), 0, 192, 'a2')
+                ns['fill']((528, 384, 640, 400), 0, 192, None)
+                ns['fill']((624, 384, 640, 496), 0, 192, None)
+            ns['ra2_arena'](1, 'Arena One', (256, 256, 128), '0 0 0', default=True)
+            ns['ra2_arena'](2, 'Arena Two', (768, 256, 128), '0 180 0')
+            ns['spawn'](80, 80, 0, 0, 'a1_s1', sym=False, arena=1)
+            ns['spawn'](432, 432, 0, 180, 'a1_s2', sym=False, arena=1)
+            ns['spawn'](592, 80, 0, 0, 'a2_s1', sym=False, arena=2)
+            ns['spawn'](944, 432, 0, 180, 'a2_s2', sym=False, arena=2)
+            if extra_isolated_spawn:
+                ns['spawn'](576, 448, 0, 0, 'a2_iso', sym=False, arena=2)
+            exec(compile(out_src, str(TEMPLATE_DIR / '_out.py'), 'exec'), ns)
+            with tempfile.TemporaryDirectory() as td:
+                return ns['dump_data'](str(pathlib.Path(td) / 'ra2_two.map'))
+
+        data_ok = _build_two_arena()
+        with redirect_stdout(io.StringIO()):
+            res_ok = mapcheck.check_map(data_ok, game='q2')
+        self.assertEqual(res_ok['problems'], [], res_ok['problems'])
+        self.assertEqual(res_ok['traps'], [], res_ok['traps'])
+
+        # An actual pit trap inside arena 2 is still caught
+        data_trap = _build_two_arena(extra_trap=True)
+        with redirect_stdout(io.StringIO()):
+            res_trap = mapcheck.check_map(data_trap, game='q2')
+        self.assertGreater(len(res_trap['traps']), 0)
+
+        # An isolated spawn tagged arena=2 is still caught within arena 2
+        data_iso = _build_two_arena(extra_isolated_spawn=True)
+        with redirect_stdout(io.StringIO()):
+            res_iso = mapcheck.check_map(data_iso, game='q2')
+        self.assertTrue(
+            any('cannot walk to' in p and 'arena 2' in p for p in res_iso['problems']),
+            res_iso['problems'],
+        )
+
     def test_contact_py_works_on_q2_generator_json_and_ra2_multi_arena(self):
         spawns = [
             (64, 64, 0, 0, 'a1'), (64, 448, 0, 0, 'a2'),
@@ -378,6 +445,37 @@ class TestQ2ModesBsp(unittest.TestCase):
                     self.assertEqual(mres['ra2']['default_arena'], 1)
                     for ar in mres['ra2']['arenas']:
                         self.assertEqual(ar['disconnected_spawn_pairs'], 0)
+
+                    # Verify vprofile --check also scopes connectivity & traps per RA2 arena
+                    vres = vprofile.profile(str(bp), check_only=True)
+                    self.assertEqual(vres['_check']['spawn_pairs_cut'], [])
+                    self.assertEqual(vres['_check']['trapped'], [])
+
+    def test_vprofile_check_catches_intra_arena_cut_spawn_and_trap_on_multi_arena_ra2(self):
+        with tempfile.TemporaryDirectory() as td:
+            # Arena 1: [-448, -64] x [-192, 192]
+            # Arena 2: [64, 448] x [-192, 192] with a sealed closet [64, 224] x [240, 384] holding a cut-off arena-2 spawn
+            bp = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'ra2_bad_a2.bsp',
+                rooms=[
+                    (-448.0, -192.0, 0.0, -64.0, 192.0, 192.0),
+                    (64.0, -192.0, 0.0, 448.0, 192.0, 192.0),
+                    (64.0, 240.0, 0.0, 224.0, 384.0, 192.0),
+                ],
+                dm_spawns=[
+                    (-384, -128, 24, 1), (-128, 128, 24, 1),
+                    (128, -128, 24, 2), (384, 128, 24, 2),
+                    (144, 312, 24, 2),  # sealed off from arena 2's main room
+                ],
+                player_starts=[(-384, 0, 24)],
+                intermissions=[
+                    {'origin': '-256 0 128', 'angles': '0 0 0', 'arena': 1, 'message': 'West'},
+                    {'origin': '256 0 128', 'angles': '0 180 0', 'arena': 2, 'message': 'East'},
+                ],
+                world_keys={'arena': '1'},
+            )
+            vres = vprofile.profile(str(bp), check_only=True)
+            self.assertEqual(vres['_check']['spawn_pairs_cut'], [(144, 312, 24)])
 
     def test_q2modes_instagib_and_opentdm_on_q2_bsp38(self):
         with tempfile.TemporaryDirectory() as td:

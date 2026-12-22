@@ -12553,11 +12553,45 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     if reach_of or (mode in ('race', 'sp') and np.any(R)):
         if mode not in ('race', 'sp'):
             back_of = {n: bfs1(n, rev) for n in reach_of}  # every spot from which that spawn can be reached
-            main = max(reach_of, key=lambda n: (reach_of[n] & back_of[n]).sum())   # spawn in the biggest two-way area
-            back = back_of[main]
-            for o, n in sp_nodes:
-                if n is not None and not (reach_of[main][n] and back[n]):
-                    chk['spawn_pairs_cut'].append(tuple(int(v) for v in o))
+            ra2_sp_groups = {}
+            ra2_untagged = []
+            if B.is_q2:
+                for e_, (o_, n_) in zip(spawn_ents, sp_nodes):
+                    anum = None
+                    if e_.get('classname') == 'info_player_deathmatch' and 'arena' in e_:
+                        try:
+                            av = int(str(e_.get('arena')).strip())
+                            if av > 0:
+                                anum = av
+                        except (TypeError, ValueError):
+                            pass
+                    if anum is not None:
+                        ra2_sp_groups.setdefault(anum, []).append((o_, n_))
+                    else:
+                        ra2_untagged.append((o_, n_))
+            if len(ra2_sp_groups) > 1:
+                back = np.zeros(N, bool)
+                arena_mains = {}
+                for anum, grp in sorted(ra2_sp_groups.items()):
+                    grp_valid = [n for _, n in grp if n is not None and n in reach_of]
+                    if not grp_valid:
+                        continue
+                    main_a = max(grp_valid, key=lambda n: (reach_of[n] & back_of[n]).sum())
+                    arena_mains[anum] = main_a
+                    back |= back_of[main_a]
+                    for o, n in grp:
+                        if n is not None and not (reach_of[main_a][n] and back_of[main_a][n]):
+                            chk['spawn_pairs_cut'].append(tuple(int(v) for v in o))
+                for o, n in ra2_untagged:
+                    if n is not None and arena_mains:
+                        if not any(reach_of[m][n] and back_of[m][n] for m in arena_mains.values()):
+                            chk['spawn_pairs_cut'].append(tuple(int(v) for v in o))
+            else:
+                main = max(reach_of, key=lambda n: (reach_of[n] & back_of[n]).sum())   # spawn in the biggest two-way area
+                back = back_of[main]
+                for o, n in sp_nodes:
+                    if n is not None and not (reach_of[main][n] and back[n]):
+                        chk['spawn_pairs_cut'].append(tuple(int(v) for v in o))
         trapped = [n for n in np.nonzero((R_check if has_dj else R) & ~back)[0]]
         seen_t = set()
         tset = {(nodes[n][0], nodes[n][1], round(F[n])): n for n in trapped}

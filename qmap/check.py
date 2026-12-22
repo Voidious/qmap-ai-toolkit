@@ -4657,6 +4657,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             isinstance(v, dict) and v.get('arena') is not None
             for v in spawn_meta.values()
         )
+        ra2_arena_groups = {}
         if ra2_arenas or has_spawn_arena or ra2_default is not None:
             declared = {}
             for ar_idx, ar in enumerate(ra2_arenas):
@@ -4685,12 +4686,16 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     problems.append(f'RA2 spawn #{s_idx} references undeclared arena {s_arena} (declared: {sorted(declared)})')
                 elif s_arena in per_arena_counts:
                     per_arena_counts[s_arena] += 1
+                    ra2_arena_groups.setdefault(s_arena, []).append(s_idx)
             for num, cnt in sorted(per_arena_counts.items()):
                 if cnt < 2:
                     problems.append(f'RA2 arena {num} ({declared[num]!r}) has only {cnt} deathmatch spawn(s) (need >= 2)')
             if ra2_default is not None:
                 if isinstance(ra2_default, bool) or not isinstance(ra2_default, int) or ra2_default not in declared:
                     problems.append(f'RA2 worldspawn default arena {ra2_default!r} not in declared arenas {sorted(declared)}')
+    else:
+        ra2_arena_groups = {}
+    is_ra2_multi = (is_q2 and mode == 'arena' and len(ra2_arena_groups) > 1)
     snodes = []
     for x, y, z, ang, lab in check_spawns:
         i, j = int((x - XMIN) // C), int((y - YMIN) // C)
@@ -10197,12 +10202,26 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             out('  note:', n)
     else:
         reach_list = [bfs(s) for s in snodes]
-        for (s, lab), r in zip(zip(snodes, [s[4] for s in check_spawns]), reach_list):
-            missing = [check_spawns[k][4] for k, t in enumerate(snodes) if t not in r]
-            if missing:
-                problems.append(f'from {lab} cannot walk to: {missing}')
-
-        r0 = reach_list[0] if reach_list else {}
+        ra2_spawn_to_arena = {k: anum for anum, idxs in ra2_arena_groups.items() for k in idxs}
+        if is_ra2_multi:
+            for s_idx, (s, lab) in enumerate(zip(snodes, [sp_[4] for sp_ in check_spawns])):
+                anum = ra2_spawn_to_arena.get(s_idx)
+                if anum is None:
+                    continue
+                r = reach_list[s_idx]
+                missing = [check_spawns[k][4] for k in ra2_arena_groups[anum] if snodes[k] not in r]
+                if missing:
+                    problems.append(f'from {lab} (arena {anum}) cannot walk to: {missing}')
+            ra2_walk_seeds = [
+                snodes[idxs[0]] for _, idxs in sorted(ra2_arena_groups.items()) if idxs
+            ]
+            r0 = _bfs_multi(ra2_walk_seeds, neighbours, step=18) if ra2_walk_seeds else {}
+        else:
+            for (s, lab), r in zip(zip(snodes, [s[4] for s in check_spawns]), reach_list):
+                missing = [check_spawns[k][4] for k, t in enumerate(snodes) if t not in r]
+                if missing:
+                    problems.append(f'from {lab} cannot walk to: {missing}')
+            r0 = reach_list[0] if reach_list else {}
         if is_q2 and d.get('team_spawns'):
             for idx_ts, ts in enumerate(d['team_spawns']):
                 tx, ty, tz = ts[:3]
@@ -10249,7 +10268,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
 
         # sightlines between spawns (eye = origin+22 = floor+46)
         vis_pairs = []
-        for (a, b) in itertools.combinations(range(len(spawns)), 2):
+        spawn_pairs = (
+            [(a, b) for a, b in itertools.combinations(range(len(spawns)), 2)
+             if ra2_spawn_to_arena.get(a) == ra2_spawn_to_arena.get(b)]
+            if is_ra2_multi else list(itertools.combinations(range(len(spawns)), 2))
+        )
+        for (a, b) in spawn_pairs:
             xa, ya, za = spawns[a][:3]
             xb, yb, zb = spawns[b][:3]
             za += 46
@@ -10260,8 +10284,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         for t in range(1, steps))
             if clear:
                 vis_pairs.append((spawns[a][4], spawns[b][4], int(dist)))
-        if len(spawns) >= 2:
-            min_d = min((math.dist(p[:2], q[:2]), p[4], q[4]) for p, q in itertools.combinations(spawns, 2))
+        if spawn_pairs:
+            min_d = min((math.dist(spawns[a][:2], spawns[b][:2]), spawns[a][4], spawns[b][4]) for a, b in spawn_pairs)
             out(f'spawns: {len(spawns)}; closest pair {min_d[1]} / {min_d[2]} at {min_d[0]:.0f} units')
         else:
             out(f'spawns: {len(spawns)}')
@@ -10276,7 +10300,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     items = d.get('items', [])
     iprob = []
     if items and (snodes or (mode == 'sp' and r0)):
-        jump = r0 if mode in ('race', 'sp') else bfs(snodes[0], step=jump_h)
+        if mode in ('race', 'sp'):
+            jump = r0
+        elif is_ra2_multi:
+            ra2_item_seeds = [snodes[idxs[0]] for _, idxs in sorted(ra2_arena_groups.items()) if idxs]
+            jump = _bfs_multi(ra2_item_seeds, neighbours, step=jump_h) if ra2_item_seeds else {}
+        else:
+            jump = bfs(snodes[0], step=jump_h)
         prisms_ = d.get('prisms', [])
         item_floor_nodes = (nodes | set(r0.keys())) if mode == 'sp' else nodes
         resolved_items = []
@@ -10380,6 +10410,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     active_neigh = race_neighbours if mode == 'race' else (sp_active_neigh if mode == 'sp' else neighbours)
     if mode in ('race', 'sp'):
         reach = r0
+    elif is_ra2_multi:
+        ra2_all_seeds = [snodes[k] for _, idxs in sorted(ra2_arena_groups.items()) for k in idxs]
+        reach = _bfs_multi(ra2_all_seeds, neighbours, step=jump_h) if ra2_all_seeds else {}
     else:
         reach = bfs(snodes[0], step=jump_h) if snodes else {}
     trap_groups = []
@@ -10396,6 +10429,29 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             live_seeds = [g for g in sp_live_goals if g in reach]
         elif mode == 'sp':
             live_seeds = [sp_eff_start] if (sp_eff_start is not None and sp_eff_start in reach) else []
+        elif is_ra2_multi:
+            # One representative main-floor spawn per RA2 arena (largest reverse-reachable set)
+            live_seeds = []
+            for _, idxs in sorted(ra2_arena_groups.items()):
+                best_seed = None
+                best_size = -1
+                for k in idxs:
+                    cand = snodes[k]
+                    if cand not in reach:
+                        continue
+                    b_seen = {cand}
+                    bq = deque([cand])
+                    while bq:
+                        u_ = bq.popleft()
+                        for v_ in radj.get(u_, []):
+                            if v_ not in b_seen:
+                                b_seen.add(v_)
+                                bq.append(v_)
+                    if len(b_seen) > best_size:
+                        best_size = len(b_seen)
+                        best_seed = cand
+                if best_seed is not None:
+                    live_seeds.append(best_seed)
         else:
             live_seeds = [snodes[0]] if (snodes and snodes[0] in reach) else []
         back = set(live_seeds)
