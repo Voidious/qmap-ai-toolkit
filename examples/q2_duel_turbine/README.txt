@@ -54,9 +54,13 @@ TEXTURES
 Q2PRO PLAYTEST
   Drop q2_duel_turbine_b1.pak into baseq2/ and launch:
     q2pro64.exe +set deathmatch 1 +map q2_duel_turbine_b1
-  Manual Q2PRO playtest note & in-client screenshot pending owner verification.
+  Verified in Q2PRO 64-bit: loads directly from the single-file .pak with crisp
+  24-bit PNG textures and RGB lightmaps across the central turbine atrium, sky
+  oculus, +128 6-shard catwalk, teal coolant sump, and recessed tele_pad dmspot
+  fixtures (see ../../gallery/q2_duel_turbine_q2pro.jpg).
 
 FILES
   _core.py, _layout.py, _itemh.py, _items.py, _out.py, texgen_turbine.py,
   build.sh, plan.py, views.py, profile.json, README.txt
-  Renders: ../../gallery/q2_duel_turbine_plan.jpg, ../../gallery/q2_duel_turbine_views.jpg
+  Renders: ../../gallery/q2_duel_turbine_plan.jpg, ../../gallery/q2_duel_turbine_views.jpg,
+           ../../gallery/q2_duel_turbine_q2pro.jpg

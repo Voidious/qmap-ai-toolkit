@@ -56,9 +56,14 @@ TEXTURES
 Q2PRO PLAYTEST
   Drop q2_ffa_silo_b1.pak into baseq2/ and launch:
     q2pro64.exe +set deathmatch 1 +map q2_ffa_silo_b1
-  Manual Q2PRO playtest note & in-client screenshot pending owner verification.
+  Verified in Q2PRO 64-bit: loads directly from the single-file .pak with clean
+  24-bit PNG textures, RGB lightmaps, octagonal silo Quad cross-bridge, +128
+  armor shard catwalk trails, dmspot pads, and clear multi-tier color coding
+  between the slate-blue upper catwalks, olive cargo bays, and emerald-lit
+  undercroft entries (see ../../gallery/q2_ffa_silo_q2pro.jpg).
 
 FILES
   _core.py, _layout.py, _itemh.py, _items.py, _out.py, texgen_silo.py,
   build.sh, plan.py, views.py, profile.json, README.txt
-  Renders: ../../gallery/q2_ffa_silo_plan.jpg, ../../gallery/q2_ffa_silo_views.jpg
+  Renders: ../../gallery/q2_ffa_silo_plan.jpg, ../../gallery/q2_ffa_silo_views.jpg,
+           ../../gallery/q2_ffa_silo_q2pro.jpg

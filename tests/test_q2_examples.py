@@ -91,8 +91,8 @@ class TestQ2ExampleMaps(unittest.TestCase):
                         f'Stray build artifact {entry}',
                     )
 
-            # Gallery renders exist
-            for suffix in ('_plan.jpg', '_views.jpg'):
+            # Gallery renders & live Q2PRO screenshots exist
+            for suffix in ('_plan.jpg', '_views.jpg', '_q2pro.jpg'):
                 img = REPO_ROOT / 'gallery' / f'{folder}{suffix}'
                 self.assertTrue(img.is_file(), f'Missing gallery render: {img}')
                 self.assertGreater(img.stat().st_size, 10_000, f'Render too small: {img}')

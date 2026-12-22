@@ -6,7 +6,7 @@ Spawns: Both ThreeWave CTF spawn sets:
           - 12 info_player_deathmatch respawns across forecourts and all 3 lanes
           - 1 info_player_start (Yamagi) + 1 info_player_intermission
 Install: drop q2_ctf_conduit_b1.pak into baseq2/ (or ctf/) and launch Q2PRO
-         with +set game ctf +map q2_ctf_conduit_b1.
+         with +set game ctf +set ctf 1 +set deathmatch 1 +map q2_ctf_conduit_b1.
 
 REBUILD (byte-identical .map verified)
   export ERICW_Q2=/path/to/ericw-tools/build
@@ -65,11 +65,16 @@ TEXTURES
   (texgen_conduit.py) under textures/q2_ctf_conduit/. Zero id Software assets.
 
 Q2PRO PLAYTEST
-  Drop q2_ctf_conduit_b1.pak into ctf/ (or baseq2/) and launch:
-    q2pro64.exe +set game ctf +map q2_ctf_conduit_b1
-  Manual Q2PRO playtest note & in-client screenshot pending owner verification.
+  Drop q2_ctf_conduit_b1.pak into ctf/ (or baseq2/) and launch with a 64-bit
+  ThreeWave CTF server game library (ctf/gamex86_64.dll + ctf/pak0.pak):
+    q2pro64.exe +set game ctf +set ctf 1 +set deathmatch 1 +map q2_ctf_conduit_b1
+  Verified in Q2PRO 64-bit with ThreeWave CTF: loads cleanly from the single-file
+  .pak with crisp 24-bit PNG textures, RGB lightmaps, mid conduit atrium overhead
+  grapple trusses and +128 Quad island, and ThreeWave team flags mounted on the
+  +128 base mezzanines (see ../../gallery/q2_ctf_conduit_q2pro.jpg).
 
 FILES
   _core.py, _layout.py, _itemh.py, _items.py, _out.py, texgen_conduit.py,
   build.sh, plan.py, views.py, profile.json, README.txt
-  Renders: ../../gallery/q2_ctf_conduit_plan.jpg, ../../gallery/q2_ctf_conduit_views.jpg
+  Renders: ../../gallery/q2_ctf_conduit_plan.jpg, ../../gallery/q2_ctf_conduit_views.jpg,
+           ../../gallery/q2_ctf_conduit_q2pro.jpg
