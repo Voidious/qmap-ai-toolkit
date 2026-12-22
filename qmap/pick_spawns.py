@@ -58,6 +58,13 @@ CLASSIC_WEAPON_MAX_S = 2.01
 CLASSIC_ARMOR_MAX_S = 3.43
 CLASSIC_COMBO_MAX_S = 3.89
 
+# Dedicated Q2 duel worst-spawn recovery ceilings (max across q2duel1-8 and koldduel1 in
+# gallery/profiles/q2_duel_refs.json, excluding q2duel6's 12.78s/12.92s single-CA outliers
+# and the 10-spawn multi-mode maps q2dm1/q2rdm2)
+Q2_DUEL_WEAPON_MAX_S = 3.05
+Q2_DUEL_ARMOR_MAX_S = 4.36
+Q2_DUEL_COMBO_MAX_S = 5.05
+
 VIABLE_WEAPON_CLASSES = frozenset({
     'weapon_rocketlauncher',
     'weapon_lightning',
@@ -96,6 +103,15 @@ def duel_model(game=games.QW):
             viable_weapon_classes=Q2_VIABLE_WEAPON_CLASSES,
             recovery_armor_classes=Q2_RECOVERY_ARMOR_CLASSES,
             health_classes=Q2_HEALTH_CLASSES,
+            rec_weapon_ceiling_s=Q2_DUEL_WEAPON_MAX_S,     # 3.05s (q2duel7)
+            rec_armor_ceiling_s=Q2_DUEL_ARMOR_MAX_S,       # 4.36s (q2duel2)
+            rec_combo_ceiling_s=Q2_DUEL_COMBO_MAX_S,       # 5.05s (q2duel4)
+            rec_weapon_cutoff_s=3.1,
+            rec_armor_cutoff_s=4.4,
+            rec_combo_cutoff_s=5.1,
+            stranded_weapon_s=3.5,
+            stranded_armor_s=4.9,
+            stranded_combo_s=5.6,
         )
     return dict(
         game='qw',
@@ -109,6 +125,15 @@ def duel_model(game=games.QW):
         viable_weapon_classes=VIABLE_WEAPON_CLASSES,
         recovery_armor_classes=RECOVERY_ARMOR_CLASSES,
         health_classes=frozenset({'item_health'}),
+        rec_weapon_ceiling_s=CLASSIC_WEAPON_MAX_S,         # 2.01s
+        rec_armor_ceiling_s=CLASSIC_ARMOR_MAX_S,           # 3.43s
+        rec_combo_ceiling_s=CLASSIC_COMBO_MAX_S,           # 3.89s
+        rec_weapon_cutoff_s=2.1,
+        rec_armor_cutoff_s=3.5,
+        rec_combo_cutoff_s=4.0,
+        stranded_weapon_s=TRAPPED_WEAPON_S,                # 2.5s
+        stranded_armor_s=TRAPPED_ARMOR_S,                  # 4.0s
+        stranded_combo_s=TRAPPED_COMBO_S,                  # 4.5s
     )
 
 
@@ -774,9 +799,9 @@ def _evaluate_duel_candidates(g, cand, reach, los):
         hot = bool(los_ra or los_mh or (int_min is not None and int_min < HOT_INTERCEPT_S))
         stranded = bool(
             missing_armor or missing_weap or missing_combo
-            or (rec_a_s is not None and rec_a_s > TRAPPED_ARMOR_S)
-            or (rec_w_s is not None and rec_w_s > TRAPPED_WEAPON_S)
-            or (combo_s is not None and combo_s > TRAPPED_COMBO_S)
+            or (rec_a_s is not None and rec_a_s > dmodel['stranded_armor_s'])
+            or (rec_w_s is not None and rec_w_s > dmodel['stranded_weapon_s'])
+            or (combo_s is not None and combo_s > dmodel['stranded_combo_s'])
         )
         trapped = bool(
             missing_armor or missing_weap
@@ -1009,11 +1034,12 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         worst_arm = max(arm_vals) if arm_vals else 0.0
         worst_combo = max(combo_vals) if combo_vals else 0.0
         worst_weap = max(weap_vals) if weap_vals else 0.0
-        # Excess above five-classic ceilings (3.43s armor, 3.89s weapon+armor, 2.01s weapon)
+        # Excess above per-game duel ceilings (QW: 3.43/3.89/2.01s -> 3.5/4.0/2.1s;
+        # Q2: 4.36/5.05/3.05s -> 4.4/5.1/3.1s)
         rec_ceiling_excess = (
-            max(0.0, worst_arm - 3.5)
-            + max(0.0, worst_combo - 4.0)
-            + max(0.0, worst_weap - 2.1)
+            max(0.0, worst_arm - dmodel['rec_armor_cutoff_s'])
+            + max(0.0, worst_combo - dmodel['rec_combo_cutoff_s'])
+            + max(0.0, worst_weap - dmodel['rec_weapon_cutoff_s'])
         )
         safe_races = sum(
             1 for v in sel
@@ -1128,24 +1154,27 @@ def solve_spawns(json_path, *, mode='max', count=7, min_dist=None, item_radius=N
         if avail['has_weapon'] and avail['has_armor']
         and s['duel']['weapon_plus_armor_s'] is None
     )
+    rec_w_ceil = dmodel['rec_weapon_ceiling_s']
+    rec_a_ceil = dmodel['rec_armor_ceiling_s']
+    rec_c_ceil = dmodel['rec_combo_ceiling_s']
     recovery_warnings = []
     if unreach_w:
         recovery_warnings.append(f'weapon unreachable ({unreach_w} spawn{"s" if unreach_w != 1 else ""})')
-    if rec_weapon_max_s is not None and rec_weapon_max_s > CLASSIC_WEAPON_MAX_S:
+    if rec_weapon_max_s is not None and rec_weapon_max_s > rec_w_ceil:
         recovery_warnings.append(
-            f'weapon {rec_weapon_max_s:.2f}s > {CLASSIC_WEAPON_MAX_S:.2f}s'
+            f'weapon {rec_weapon_max_s:.2f}s > {rec_w_ceil:.2f}s'
         )
     if unreach_a:
         recovery_warnings.append(f'armor unreachable ({unreach_a} spawn{"s" if unreach_a != 1 else ""})')
-    if rec_armor_max_s is not None and rec_armor_max_s > CLASSIC_ARMOR_MAX_S:
+    if rec_armor_max_s is not None and rec_armor_max_s > rec_a_ceil:
         recovery_warnings.append(
-            f'armor {rec_armor_max_s:.2f}s > {CLASSIC_ARMOR_MAX_S:.2f}s'
+            f'armor {rec_armor_max_s:.2f}s > {rec_a_ceil:.2f}s'
         )
     if unreach_c:
         recovery_warnings.append(f'weapon+armor unreachable ({unreach_c} spawn{"s" if unreach_c != 1 else ""})')
-    if weapon_plus_armor_max_s is not None and weapon_plus_armor_max_s > CLASSIC_COMBO_MAX_S:
+    if weapon_plus_armor_max_s is not None and weapon_plus_armor_max_s > rec_c_ceil:
         recovery_warnings.append(
-            f'weapon+armor {weapon_plus_armor_max_s:.2f}s > {CLASSIC_COMBO_MAX_S:.2f}s'
+            f'weapon+armor {weapon_plus_armor_max_s:.2f}s > {rec_c_ceil:.2f}s'
         )
     summary = dict(
         target_count=count,
@@ -1222,7 +1251,8 @@ def main():
               f"safe weapon race {sm['safe_weapon_race']}/{sm['selected_count']}, "
               f"max rec weap {sm['rec_weapon_max_s']}s / arm {sm['rec_armor_max_s']}s / combo {sm['weapon_plus_armor_max_s']}s)")
         if sm.get('recovery_warnings'):
-            print(f"WARNING: worst-spawn recovery exceeds classic duel ceiling "
+            ceil_lbl = 'Q2 duel ceiling' if is_q2 else 'classic duel ceiling'
+            print(f"WARNING: worst-spawn recovery exceeds {ceil_lbl} "
                   f"({'; '.join(sm['recovery_warnings'])}; check {rec_arm_lbl}/weapon placement)")
         for s in res['spawns']:
             print(f"    ({s['x']}, {s['y']}, {s['z']}, {s['angle']}, '{s['zone']}'),")

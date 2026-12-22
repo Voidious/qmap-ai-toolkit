@@ -953,6 +953,104 @@ class TestQ2PickSpawnsAndRoutes(unittest.TestCase):
             res_pit['summary']['recovery_warnings'],
         )
 
+    def test_q2_duel_recovery_ceilings_match_q2_refs_and_warn_above_q2_bounds(self):
+        # Verify pick_spawns Q2 recovery ceilings match the dedicated Q2 duel references
+        # (q2duel1-8 and koldduel1, excluding q2duel6's single-CA 12.78/12.92 outlier).
+        q2_refs = json.loads((REPO_ROOT / 'gallery' / 'profiles' / 'q2_duel_refs.json').read_text(encoding='utf-8'))
+        ded_maps = [m for m in q2_refs['maps'] if m['map'] not in ('q2dm1', 'q2rdm2')]
+        self.assertEqual(max(m['metrics']['recovery_weapon_max_s'] for m in ded_maps), pick_spawns.Q2_DUEL_WEAPON_MAX_S)
+        no_d6 = [m for m in ded_maps if m['map'] != 'q2duel6']
+        self.assertEqual(
+            max(m['metrics']['recovery_armor_max_s'] for m in no_d6 if m['metrics']['recovery_armor_max_s'] is not None),
+            pick_spawns.Q2_DUEL_ARMOR_MAX_S,
+        )
+        self.assertEqual(
+            max(m['metrics']['weapon_plus_armor_max_s'] for m in no_d6 if m['metrics']['weapon_plus_armor_max_s'] is not None),
+            pick_spawns.Q2_DUEL_COMBO_MAX_S,
+        )
+        q2m = pick_spawns.duel_model('q2')
+        self.assertEqual((q2m['rec_weapon_ceiling_s'], q2m['rec_armor_ceiling_s'], q2m['rec_combo_ceiling_s']),
+                         (3.05, 4.36, 5.05))
+        self.assertEqual((q2m['rec_weapon_cutoff_s'], q2m['rec_armor_cutoff_s'], q2m['rec_combo_cutoff_s']),
+                         (3.1, 4.4, 5.1))
+
+        # Single valid pocket at x in [64..160] (x>=192 has 64u ceiling so Q2 only allows x<=160):
+        # - Case A (between QW and Q2 ceilings): RG at x=896 (2.45s > 2.01s QW, <= 3.05s Q2),
+        #   CA at x=1376 (4.05s > 3.43s QW, <= 4.36s Q2; combo 4.05s > 3.89s QW, <= 5.05s Q2) -> ZERO warnings!
+        # - Case B (above Q2 ceilings): RG at x=1152 (3.31s > 3.05s Q2),
+        #   CA at x=1728 (5.23s > 4.36s Q2; combo 5.23s > 5.05s Q2) -> warns against 3.05/4.36/5.05s!
+        with tempfile.TemporaryDirectory() as td:
+            g_ok = MiniGrid(0, 1536, -128, 128, bot=-64, top=256)
+            g_ok.carve((64, -96, 1472, 96), 0, 192)
+            g_ok.fill((192, -96, 1472, 96), 64, 192)
+            g_ok.spawn(128, 0, 0, 'west')
+            g_ok.item('weapon_railgun', 896, 0, 0, 'RG')
+            g_ok.item('item_armor_combat', 1376, 0, 0, 'CA')
+            jp_ok = pathlib.Path(td) / 'q2_within_ceil.json'
+            jp_ok.write_text(json.dumps(self._q2_dict(g_ok)), encoding='utf-8')
+            res_ok = pick_spawns.solve_spawns(str(jp_ok), mode='duel', count=1, min_dist=64, seeds=20)
+            self.assertEqual(res_ok['count'], 1)
+            sm_ok = res_ok['summary']
+            self.assertGreater(sm_ok['rec_weapon_max_s'], pick_spawns.CLASSIC_WEAPON_MAX_S)
+            self.assertLessEqual(sm_ok['rec_weapon_max_s'], pick_spawns.Q2_DUEL_WEAPON_MAX_S)
+            self.assertGreater(sm_ok['rec_armor_max_s'], pick_spawns.CLASSIC_ARMOR_MAX_S)
+            self.assertLessEqual(sm_ok['rec_armor_max_s'], pick_spawns.Q2_DUEL_ARMOR_MAX_S)
+            self.assertGreater(sm_ok['weapon_plus_armor_max_s'], pick_spawns.CLASSIC_COMBO_MAX_S)
+            self.assertLessEqual(sm_ok['weapon_plus_armor_max_s'], pick_spawns.Q2_DUEL_COMBO_MAX_S)
+            self.assertEqual(sm_ok['stranded_recovery'], 0)
+            self.assertEqual(sm_ok['recovery_warnings'], [])
+
+            g_hi = MiniGrid(0, 1920, -128, 128, bot=-64, top=256)
+            g_hi.carve((64, -96, 1856, 96), 0, 192)
+            g_hi.fill((192, -96, 1856, 96), 64, 192)
+            g_hi.spawn(128, 0, 0, 'west')
+            g_hi.item('weapon_railgun', 1152, 0, 0, 'RG')
+            g_hi.item('item_armor_combat', 1728, 0, 0, 'CA')
+            jp_hi = pathlib.Path(td) / 'q2_over_ceil.json'
+            jp_hi.write_text(json.dumps(self._q2_dict(g_hi)), encoding='utf-8')
+            proc_hi = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'pick_spawns.py'), str(jp_hi),
+                 '--mode', 'duel', '--count', '1', '--min-dist', '64', '--seeds', '20'],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn('exceeds Q2 duel ceiling', proc_hi.stdout)
+            self.assertIn('> 3.05s', proc_hi.stdout)
+            self.assertIn('> 4.36s', proc_hi.stdout)
+            self.assertIn('> 5.05s', proc_hi.stdout)
+            self.assertIn('check CA/JA/weapon placement', proc_hi.stdout)
+
+            # Case C (_set_key cutoffs): west zone (x < 640) has fast recovery (<1.8s) and a baffle
+            # allowing two mutually invisible west spawns; east zone (x >= 1088, with 64u ceiling
+            # across x in [640..1088]) has ~2.5s weapon / ~3.8s armor recovery (above QW's 2.1/3.5
+            # cutoffs, inside Q2's 3.1/4.4 cutoffs). With Q2 cutoffs, excess=0 so zone diversity
+            # wins (zones_hit == 2) instead of packing both spawns into west.
+            g_sk = MiniGrid(0, 1408, -256, 256, bot=-64, top=256)
+            g_sk.carve((64, -192, 1344, 192), 0, 192)
+            # 64u ceiling across mid corridor so Q2 east candidates exist only at x >= 1120
+            g_sk.fill((640, -192, 1088, 192), 64, 192)
+            # Baffle in west so two mutually invisible west spawns exist near RG/CA
+            g_sk.fill((256, -192, 320, 64), 0, 192)
+            # Sightline baffle between west and east
+            g_sk.fill((832, -64, 896, 192), 0, 192)
+            g_sk.spawn(128, -128, 0, 'west')
+            g_sk.item('weapon_railgun', 448, 128, 0, 'RG')
+            g_sk.item('item_armor_combat', 128, 128, 0, 'CA')
+            d_sk = self._q2_dict(g_sk)
+            for i in range(d_sk['NX']):
+                x_cell = d_sk['XMIN'] + i * d_sk['C']
+                zname = 'east' if x_cell >= 640 else 'west'
+                for j in range(d_sk['NY']):
+                    d_sk['theme'][i][j] = zname
+            jp_sk = pathlib.Path(td) / 'q2_setkey.json'
+            jp_sk.write_text(json.dumps(d_sk), encoding='utf-8')
+            res_sk = pick_spawns.solve_spawns(str(jp_sk), mode='duel', count=2, min_dist=256, seeds=80)
+            self.assertEqual(res_sk['count'], 2)
+            self.assertEqual(res_sk['summary']['zones_hit'], 2,
+                             f'Q2 _set_key cutoffs should allow east zone (~2.5s weap / ~3.8s arm): {res_sk["spawns"]}')
+            self.assertGreater(res_sk['summary']['rec_weapon_max_s'], pick_spawns.CLASSIC_WEAPON_MAX_S)
+            self.assertGreater(res_sk['summary']['rec_armor_max_s'], pick_spawns.CLASSIC_ARMOR_MAX_S)
+            self.assertEqual(res_sk['summary']['recovery_warnings'], [])
+
     def test_routes_py_q2_and_qw_speeds(self):
         # Straight corridor [-384..384] x [-128..128], CTF flags at (-320, 0, 0) and (320, 0, 0) -> 640u
         g = MiniGrid(-448, 448, -192, 192, bot=-64, top=256)
