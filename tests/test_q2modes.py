@@ -665,6 +665,127 @@ class TestQ2ModesBsp(unittest.TestCase):
             self.assertIn('freeze tag grapple', buf.getvalue())
             self.assertEqual(json.loads(out_json.read_text(encoding='utf-8'))['mode'], 'freezetag')
 
+    def test_q2modes_spacing_area_and_travel_warnings_both_directions(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Small room (384x384 -> ~147k < 1000k) with spawns 128u apart (< 200u min & < 600u median)
+            p_small = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'small.bsp',
+                rooms=[(-192.0, -192.0, 0.0, 192.0, 192.0, 192.0)],
+                dm_spawns=[
+                    (-64, 0, 24), (64, 0, 24),
+                    (-64, 128, 24), (64, 128, 24),
+                    (0, -128, 24),
+                ],
+                player_starts=[(-64, 0, 24)],
+                intermissions=[{'origin': '0 0 128', 'angles': '0 0 0'}],
+            )
+            r_small = q2modes.check_q2_mode(str(p_small), mode='duel')
+            self.assertTrue(any('tight spawn spacing' in w for w in r_small['warnings']), r_small['warnings'])
+            self.assertTrue(any('tight median spawn spacing' in w for w in r_small['warnings']), r_small['warnings'])
+            self.assertTrue(any('floor area' in w and 'below recommended' in w for w in r_small['warnings']), r_small['warnings'])
+            self.assertTrue(any('median travel' in w and 'below recommended' in w for w in r_small['warnings']), r_small['warnings'])
+
+            # 2. Oversized hall (2880x1024 -> ~2,949k > 2,200k duel max; corner spawns median > 1250u; travel > 1350u?
+            #    Use 3200x800 -> area ~2,560k > 2,200k and median travel ~1100u; for travel > 1350u use 3600x768 -> ~2,764k,
+            #    average random 1D distance on 3600 is 1200u, median ~1055u; use 4800x512 -> ~2,457k > 2,200k, travel med ~1405u > 1350u!)
+            p_big = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'big.bsp',
+                rooms=[(-2400.0, -256.0, 0.0, 2400.0, 256.0, 192.0)],
+                dm_spawns=[
+                    (-2304, -192, 24), (-2304, 192, 24),
+                    (2304, -192, 24), (2304, 192, 24),
+                    (0, 0, 24),
+                ],
+                player_starts=[(0, 0, 24)],
+                intermissions=[{'origin': '0 0 128', 'angles': '0 0 0'}],
+            )
+            r_big = q2modes.check_q2_mode(str(p_big), mode='duel')
+            self.assertGreater(r_big['floor_area_k'], 2200)
+            self.assertTrue(any('floor area' in w and 'above recommended' in w for w in r_big['warnings']), r_big['warnings'])
+            self.assertTrue(any('wide median spawn spacing' in w for w in r_big['warnings']), r_big['warnings'])
+            self.assertGreater(r_big['travel_median_u'], 1350.0)
+            self.assertTrue(any('median travel' in w and 'above recommended' in w for w in r_big['warnings']), r_big['warnings'])
+
+    def test_q2modes_ra2_unreachable_spawn_within_arena_flagged_as_problem(self):
+        with tempfile.TemporaryDirectory() as td:
+            # Two spawns tagged arena=1 placed in separate sealed rooms -> mutually unreachable -> problem!
+            bp = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'ra2_unreach.bsp',
+                rooms=[
+                    (-448.0, -192.0, 0.0, -64.0, 192.0, 192.0),
+                    (64.0, -192.0, 0.0, 448.0, 192.0, 192.0),
+                ],
+                dm_spawns=[
+                    (-256, 0, 24, 1), (256, 0, 24, 1),
+                ],
+                player_starts=[(-256, 0, 24)],
+                intermissions=[{'origin': '-256 0 128', 'angles': '0 0 0', 'arena': 1, 'message': 'Split'}],
+                world_keys={'arena': '1'},
+            )
+            mres = q2modes.check_q2_mode(str(bp), mode='ra2')
+            a1 = mres['ra2']['arenas'][0]
+            self.assertGreater(a1['disconnected_spawn_pairs'], 0)
+            self.assertTrue(
+                any('arena 1' in p and 'unreachable spawn' in p for p in mres['problems']),
+                mres['problems'],
+            )
+
+    def test_q2modes_freezetag_blocked_spawn_los_wall_and_long_grapple(self):
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Blocked spawn inside unthawable sniper cubby -> spawns_without_thaw_spot > 0 & hard problem
+            p_bspawn = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'ft_blocked_spawn.bsp',
+                rooms=[(-384.0, -192.0, 0.0, 384.0, 192.0, 224.0)],
+                world_boxes=[
+                    (-24.0, 156.0, 0.0, 24.0, 192.0, 48.0),
+                    (-64.0, 156.0, 0.0, -24.0, 192.0, 224.0),
+                    (24.0, 156.0, 0.0, 64.0, 192.0, 224.0),
+                ],
+                dm_spawns=[(-320, 0, 24), (320, 0, 24), (0, 168, 72)],  # (0, 168, 72) sits on z=48 cubby!
+                player_starts=[(-320, 0, 24)],
+                intermissions=[{'origin': '0 0 160', 'angles': '0 0 0'}],
+            )
+            r_bs = q2modes.check_q2_mode(str(p_bspawn), mode='freezetag')
+            self.assertGreaterEqual(r_bs['freezetag']['thaw']['spawns_without_thaw_spot'], 1)
+            self.assertTrue(
+                any('lack clear thaw space' in p for p in r_bs['problems']),
+                r_bs['problems'],
+            )
+
+            # 2. LOS wall rule: two side-by-side narrow raised booths at x=-24 and x=+24 (dx=48u <= 50u
+            #    MELEE_DISTANCE) separated by a thin 12u solid divider wall x in [-6, 6]. Without the
+            #    MASK_SOLID LOS check each booth would count the other as a thaw spot; with LOS, 0 spots.
+            p_los = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'ft_thaw_los.bsp',
+                rooms=[(-384.0, -192.0, 0.0, 384.0, 192.0, 224.0)],
+                world_boxes=[
+                    (-50.0, 156.0, 0.0, 50.0, 192.0, 48.0),      # raised floor for both booths
+                    (-80.0, 156.0, 0.0, -50.0, 192.0, 224.0),    # outer west wall
+                    (-6.0, 156.0, 0.0, 6.0, 192.0, 224.0),       # thin 12u solid wall between booths (dx=48u)
+                    (50.0, 156.0, 0.0, 80.0, 192.0, 224.0),      # outer east wall
+                ],
+                dm_spawns=[(-320, 0, 24), (320, 0, 24)],
+                player_starts=[(-320, 0, 24)],
+                intermissions=[{'origin': '0 0 160', 'angles': '0 0 0'}],
+            )
+            r_los = q2modes.check_q2_mode(str(p_los), mode='freezetag')
+            self.assertGreaterEqual(r_los['freezetag']['thaw']['no_thaw_spot_cells'], 2)
+
+            # 3. Long 896u hall with spawns 800u apart: verifies hook_max_len=1000u (fails if cut to 300u)
+            #    and 40 Hz fast pull (800u grapple takes ~1.4s vs ~2.7s walk -> speedup > 1.6x; fails at 500 u/s).
+            p_long = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'ft_long_hook.bsp',
+                rooms=[(-448.0, -128.0, 0.0, 448.0, 128.0, 224.0)],
+                dm_spawns=[(-400, 0, 24), (400, 0, 24)],
+                player_starts=[(-400, 0, 24)],
+                intermissions=[{'origin': '0 0 160', 'angles': '0 0 0'}],
+            )
+            r_long = q2modes.check_q2_mode(str(p_long), mode='freezetag')
+            gr_long = r_long['freezetag']['grapple']
+            self.assertGreater(gr_long['max_edge_pull_u'], 550.0)
+            self.assertLess(gr_long['spawn_grapple_median_s'], 1.75)
+            self.assertGreater(gr_long['grapple_speedup'], 1.60)
+
 
 if __name__ == '__main__':
     unittest.main()

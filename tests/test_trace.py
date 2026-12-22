@@ -272,8 +272,16 @@ def build_synthetic_q2_world(
         leaves.append((leaf_cont, -1 if (leaf_cont & 1) else 0, area, first_lb, len(active)))
         return -(lidx + 1)
 
-    world_bounds_min = (-512.0, -512.0, -512.0)
-    world_bounds_max = (512.0, 512.0, 512.0)
+    world_bounds_min = tuple(
+        min(-512.0, min(br['mins'][a] for br in brushes) - 64.0)
+        if any(br['mins'][a] < -512.0 for br in brushes) else -512.0
+        for a in range(3)
+    )
+    world_bounds_max = tuple(
+        max(512.0, max(br['maxs'][a] for br in brushes) + 64.0)
+        if any(br['maxs'][a] > 512.0 for br in brushes) else 512.0
+        for a in range(3)
+    )
     forced = list(split_planes or [])
     if void_outside is not None:
         vmn, vmx = void_outside
