@@ -392,6 +392,12 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
   `q2modes.py` BSP38 checks (OpenTDM/OpenFFA, RA2 multi-arena & single-arena fallback, Instagib
   cross-arena rail sightlines, and Freeze Tag unthawable perch / single-file thaw-spot & non-sky
   `1000u` grapple-route checks).
+- `tests/test_q2_examples.py` -- regression tests verifying the three Quake 2 example
+  maps (`examples/q2_duel_turbine`, `examples/q2_ffa_silo`, `examples/q2_ctf_conduit`) run their
+  procedural `texgen_*.py`, rebuild byte-identical `.map` files matching `profile.json`
+  SHA-256/MD5, pass `check.py --game q2` cleanly, maintain unique per-map `TEXSET` and clean
+  directories with gallery renders, and stay documented in `GUIDE.md` Section 14,
+  `gallery/GALLERY.md`, `README.md`, and `AGENTS.md`.
 - `tests/test_numba_cache.py` -- `numba`-gated subprocess & structural regression tests for
   `qmap/numba_cache.py`: automatic invalidation of direct, transitive intra-module, aliased,
   `parallel=True`, and 3-hop cross-module `@njit(cache=True)` callers (including stdlib-shadowing
