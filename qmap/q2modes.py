@@ -273,7 +273,10 @@ def check_mode_entities(ents, mode):
     if not pstarts:
         problems.append('missing info_player_start (required by Yamagi Quake II)')
     if not intermissions:
-        warnings.append('missing info_player_intermission (scoreboard/end-of-match camera falls back to origin)')
+        warnings.append(
+            'missing info_player_intermission (scoreboard/end-of-match camera falls back to '
+            'info_player_start, then info_player_deathmatch)'
+        )
     if not dm_spawns and not (m == 'freezetag' and team1_spawns and team2_spawns):
         problems.append('no info_player_deathmatch spawns')
 
