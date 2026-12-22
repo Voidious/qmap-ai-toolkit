@@ -4,8 +4,8 @@ Instructions for coding agents working *in* the `qmap-ai-toolkit` repository.
 
 - **`README.md`** is the human-facing overview (workflow, example prompts, model notes, licensing).
 - **`GUIDE.md`** is the field guide for **designing, building, verifying, and texturing Quake 1 /
-  QuakeWorld maps** with this toolkit. If your task is building a map, read `GUIDE.md` first
-  (especially Section 3 before designing and Section 9 before texturing).
+  QuakeWorld and Quake 2 maps** with this toolkit. If your task is building a map, read `GUIDE.md` first
+  (especially Section 3 before designing, Section 9 before texturing, and Section 14 for Quake 2).
 - **This file (`AGENTS.md`)** is about how to maintain, test, and extend the toolkit codebase
   itself.
 
@@ -205,7 +205,8 @@ surrounding file and keep diffs clean and scoped.
   Reference benchmarks in `gallery/profiles/`, `gallery/items/`, and `gallery/traffic/` store
   aggregate measurement JSON/tables only -- never redistribute reference BSPs.
 - **Keep `examples/` reproducible**: `examples/ca_lyceum`, `examples/ctf_circuit`,
-  `examples/ctf_strata`, and `examples/ctf_bastion` are frozen reference snapshots that rebuild
+  `examples/ctf_strata`, `examples/ctf_bastion`, `examples/q2_duel_turbine`,
+  `examples/q2_ffa_silo`, and `examples/q2_ctf_conduit` are frozen reference snapshots that rebuild
   cleanly (with byte-identical `.map` output) from this repo. Do not edit `examples/` when
   evolving `template/` unless intentionally fixing a broken example build.
 - **`qmap/collide_cmp.py` matches live `ericw-tools qbsp`**: `WORLD_ENTITY_TYPES`, brush/comment
@@ -223,12 +224,12 @@ surrounding file and keep diffs clean and scoped.
 | Path | Responsibility |
 | --- | --- |
 | `README.md` | Human-facing overview, example prompts, workflow summary, model table, licensing. |
-| `GUIDE.md` | End-to-end map-making field guide (process, design, verticality, sizing, item economy, gotchas). |
+| `GUIDE.md` | End-to-end map-making field guide (process, design, verticality, sizing, item economy, Q2 mode profiles, gotchas, and Quake 2 design/pipeline chapter). |
 | `VERSION` | Single source of truth for toolkit SemVer (`MAJOR.MINOR.PATCH`). |
 | `LICENSE` | MIT License (covers the repository, except `qmap/quake_palette.lmp`). |
 | `CHANGES.md` | Release changelog (top heading must match `VERSION`). |
-| `gallery/` | Plans and renders for the nine gallery maps (`GALLERY.md`), verticality, duel, CTF, combat, lighting & Quake 2 benchmarks (`profiles/profiles.json`, `profiles/large_refs.json`, `profiles/duel_refs.json`, `profiles/ctf_refs.json`, `profiles/combat_refs.json`, `profiles/render_refs.json`, `profiles/q2_refs.json`, `profiles/q2_duel_refs.json`, `profiles/q2_ctf_refs.json`), item-placement study (`items/`), and traffic MVD validation (`traffic/`). |
-| `examples/` | Four frozen, reproducible reference maps (`ca_lyceum`, `ctf_circuit`, `ctf_strata`, `ctf_bastion`). |
+| `gallery/` | Plans and renders for the nine Q1 maps and three Q2 examples (`GALLERY.md`), verticality, duel, CTF, combat, lighting & Quake 2 benchmarks (`profiles/profiles.json`, `profiles/large_refs.json`, `profiles/duel_refs.json`, `profiles/ctf_refs.json`, `profiles/combat_refs.json`, `profiles/render_refs.json`, `profiles/q2_refs.json`, `profiles/q2_duel_refs.json`, `profiles/q2_ctf_refs.json`), item-placement study (`items/`), and traffic MVD validation (`traffic/`). |
+| `examples/` | Seven frozen, reproducible reference maps: four Q1 (`ca_lyceum`, `ctf_circuit`, `ctf_strata`, `ctf_bastion`) and three Q2 (`q2_duel_turbine`, `q2_ffa_silo`, `q2_ctf_conduit`). |
 
 ### `template/` -- starting point for each new map
 
