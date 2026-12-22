@@ -12,7 +12,7 @@ REBUILD (byte-identical .map verified)
   q2_ffa_silo_b1.map md5:    c3dbd1b85df9acdcaa8bdb87fdf4bc08
   q2_ffa_silo_b1.map sha256: 96d6a08ea508d38ec5b454152f35498aaaf233920ab84766533e4ecda78a1f5a
 
-DESIGN (4-6p Q2 FFA profile + CDEFG-162 Q2 pickup showcase)
+DESIGN (4-6p Q2 FFA profile + Q2 armor shard & secondary DM pickup showcase)
   - Rotational four-tier layout (-128, 0, +128, +256) around a central octagonal
     concrete silo with a sky oculus and a stacked +128 Quad cross-bridge directly
     above a ground-level Megahealth (MH) at (0, 0, 0):

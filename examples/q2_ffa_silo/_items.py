@@ -1,5 +1,5 @@
 # =========================================================================
-# q2_ffa_silo items — 4-6 Player Quake 2 FFA Economy (showcasing CDEFG-162)
+# q2_ffa_silo items — 4-6 Player Quake 2 FFA Economy (armor shards & secondary pickups)
 #
 # Contested central stack:
 #   QUAD  : Central Silo +128 cross-bridge (sym=False)
