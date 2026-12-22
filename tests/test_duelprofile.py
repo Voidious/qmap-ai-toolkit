@@ -1133,10 +1133,10 @@ class TestQ2PickSpawnsAndRoutes(unittest.TestCase):
             self.assertIn('1.4 s at 460 u/s', proc_qw.stdout)
             self.assertNotIn('grapple', proc_qw.stdout)
 
-            # Q2 output: 300 u/s walk (640/300 = 2.1s) and 650 u/s grapple (640/650 = 1.0s)
+            # Q2 output: 300 u/s walk (640/300 = 2.1s) and 650 u/s best-case grapple pull (640/650 = 1.0s)
             self.assertIn('640 units', proc_q2.stdout)
             self.assertIn('2.1 s at 300 u/s', proc_q2.stdout)
-            self.assertIn('1.0 s at 650 u/s (grapple)', proc_q2.stdout)
+            self.assertIn('1.0 s at 650 u/s (grapple, best case)', proc_q2.stdout)
             self.assertNotIn('320 u/s', proc_q2.stdout)
             self.assertNotIn('460 u/s', proc_q2.stdout)
 
