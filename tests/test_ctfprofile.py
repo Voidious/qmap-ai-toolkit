@@ -983,6 +983,87 @@ class TestCtfRouteIndependence(unittest.TestCase):
             )
             self.assertEqual([t for v, t, k in adj_sky[0] if v == 1 and k == 'hook'], [])
 
+    def test_q2_grapple_enforces_64u_limit_on_short_solid_hit(self):
+        # Same open room x in [0, 480], y in [-128, 128], z in [0, 256], A=(64,0,0), B=(320,0,0)
+        # where east wall and ceiling are out of reach, so only the floor ray hits solid geometry.
+        # A 15u-high solid curb is cleared by the standing-box pull (z_fly=40 -> box bottom z=16),
+        # but intercepts the floor ray before B:
+        # - Curb at x in [224, 240]: ray hits top at (234.7, 0, 15), 87.0u from B's torso (> 64u)
+        #   -> rejected solely by the 64u hang-distance limit.
+        # - Curb at x in [264, 280]: ray hits west face at (264, 0, 9.7), 60.3u from B's torso (<= 64u)
+        #   -> accepted with flight (~203.3u) + pull (256u) cost.
+        cm = ctfprofile.ctf_model(games.Q2)
+        sbox = games.Q2.standing_box
+        pts = [[64.0, 0.0, 0.0], [320.0, 0.0, 0.0]]
+        P = np.array(pts, dtype=np.float64)
+        fake_nodes = [(k, 0, float(pt[2])) for k, pt in enumerate(pts)]
+        with tempfile.TemporaryDirectory() as td:
+            p_short_curb = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_curb_short.bsp',
+                room=(0.0, -128.0, 0.0, 480.0, 128.0, 256.0),
+                world_boxes=[(224.0, -128.0, 0.0, 240.0, 128.0, 15.0)],
+                flags=[('item_flag_team1', 64, 0, 24), ('item_flag_team2', 320, 0, 24)],
+            )
+            p_near_curb = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_curb_near.bsp',
+                room=(0.0, -128.0, 0.0, 480.0, 128.0, 256.0),
+                world_boxes=[(264.0, -128.0, 0.0, 280.0, 128.0, 15.0)],
+                flags=[('item_flag_team1', 64, 0, 24), ('item_flag_team2', 320, 0, 24)],
+            )
+
+            B_short = ctfprofile.vprofile.BSP(str(p_short_curb))
+            tr = B_short.tracer
+            col = tr.col
+            # Confirm the player standing box clears the 15u curb (rejection is purely the 64u anchor limit)
+            self.assertTrue(bool(ctfprofile._q2_box_clear(
+                tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                P[0, 0], P[0, 1], P[0, 2] + 40.0, P[1, 0], P[1, 1], P[1, 2] + 40.0,
+                sbox.mins[0], sbox.mins[1], sbox.mins[2],
+                sbox.maxs[0], sbox.maxs[1], sbox.maxs[2],
+                np.int32(trace.MASK_PLAYERSOLID),
+            )))
+            fd_short = float(ctfprofile._q2_grapple_flight_dist(
+                tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                P[0, 0], P[0, 1], P[0, 2], P[1, 0], P[1, 1], P[1, 2],
+                cm['hook_max_range'], cm['eye'], cm['body'], cm['hook_hang_dist'],
+                np.int32(trace.MASK_SOLID), np.int32(trace.SURF_SKY),
+            ))
+            self.assertEqual(fd_short, -1.0)
+            adj_short, _ = ctfprofile._build_hook_time_graph_q2(
+                defaultdict(list), fake_nodes, P, 0, 1, B_short, cm,
+            )
+            self.assertEqual([t for v, t, k in adj_short[0] if v == 1 and k == 'hook'], [])
+
+            B_near = ctfprofile.vprofile.BSP(str(p_near_curb))
+            tr_n = B_near.tracer
+            col_n = tr_n.col
+            fd_near = float(ctfprofile._q2_grapple_flight_dist(
+                tr_n.headnodes, tr_n.model_origins, col_n.node_planes, col_n.node_children,
+                col_n.leaf_firstbrush, col_n.leaf_numbrushes, col_n.leafbrushes,
+                col_n.brush_firstside, col_n.brush_numsides, col_n.brush_contents,
+                col_n.brushside_planes, col_n.brushside_texinfo, col_n.texinfo_flags,
+                col_n.plane_normals, col_n.plane_dists, col_n.plane_types,
+                P[0, 0], P[0, 1], P[0, 2], P[1, 0], P[1, 1], P[1, 2],
+                cm['hook_max_range'], cm['eye'], cm['body'], cm['hook_hang_dist'],
+                np.int32(trace.MASK_SOLID), np.int32(trace.SURF_SKY),
+            ))
+            # Floor ray from (64,0,46) to (320,0,-0.5) hits curb west face at (264,0,9.7) -> flight ~= 203.3u
+            self.assertAlmostEqual(fd_near, 203.3, delta=3.0)
+            adj_near, _ = ctfprofile._build_hook_time_graph_q2(
+                defaultdict(list), fake_nodes, P, 0, 1, B_near, cm,
+            )
+            near_edges = [t for v, t, k in adj_near[0] if v == 1 and k == 'hook']
+            self.assertEqual(len(near_edges), 1)
+            self.assertAlmostEqual(near_edges[0], (fd_near + 256.0) / 650.0, places=6)
+
     def test_q2_grapple_rejects_blocked_pull_and_non_straight_ledge_climb(self):
         # 1. Low lintel z in [50, 192] leaves a 50u gap (< 56u Q2 standing box):
         #    eye (z=46) to torso (z=32) hook ray still reaches solid anchor within 64u of B,
