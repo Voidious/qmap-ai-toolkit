@@ -2893,8 +2893,11 @@ in ways that must shape a map from the concept step onward.
     `10–20` `info_player_deathmatch` respawns across the map (`examples/q2_ctf_conduit` uses `8v8`
     team spawns + `12` DM respawns).
   - **Tech runes (`item_tech1..4`, `60s` respawn):** Disruptor Shield, Power Amplifier, Time Accel,
-    AutoDoc. Placing static `item_tech1..4` in mid/side wings gives explicit control points (stock
-    `q2ctf1`–`q2ctf5` spawn techs dynamically on DM spawns if omitted).
+    AutoDoc. In ThreeWave CTF (`ctf/g_ctf.c`), `SpawnTechs()` unconditionally spawns all four
+    techs at deathmatch spawns unless the server disables techs and never checks for pre-placed
+    `item_tech1..4`, so placing static techs in a map spawns extra duplicate copies. **Omit static
+    `item_tech1..4`** on ThreeWave CTF maps (matching stock `q2ctf1`–`q2ctf5` and
+    `examples/q2_ctf_conduit`).
 
 ### Built-in `64×64×8` `dmspot` floor pads (teleporters & spawns)
 
