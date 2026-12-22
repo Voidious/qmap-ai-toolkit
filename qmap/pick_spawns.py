@@ -324,12 +324,24 @@ def _mover_swept_boxes(d, mv, g=None):
         else:
             t0 = (mkeys.get('target') or '').strip()
             if t0:
-                pc_by_name = {}
-                for pc in d.get('path_corners', ()):
-                    if isinstance(pc, dict):
-                        tn = (pc.get('targetname') or '').strip()
-                        if tn:
-                            pc_by_name[tn] = pc
+                idx_fn = g.get('_q2_index_path_corners') if g else None
+                if callable(idx_fn):
+                    pc_by_name = idx_fn(d)
+                else:
+                    raw_pc = d.get('path_corners')
+                    pc_by_name = {}
+                    if isinstance(raw_pc, dict):
+                        for k, v in raw_pc.items():
+                            if isinstance(v, dict):
+                                tn = str(k).strip()
+                                if tn:
+                                    pc_by_name[tn] = v
+                    elif isinstance(raw_pc, (list, tuple)):
+                        for pc in raw_pc:
+                            if isinstance(pc, dict):
+                                tn = str(pc.get('targetname') or '').strip()
+                                if tn:
+                                    pc_by_name[tn] = pc
                 seen = set()
                 cur = t0
                 while cur and cur not in seen:

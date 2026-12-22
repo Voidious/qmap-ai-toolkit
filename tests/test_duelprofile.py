@@ -813,6 +813,51 @@ class TestQ2PickSpawnsAndRoutes(unittest.TestCase):
                 # No z=0 spots overlapping leg 2 of the func_train [-192..-128] x [64..256]
                 self.assertFalse(-224 < x < -96 and 32 < y < 288, f'dmspot overlapped train leg 2: ({x},{y})')
 
+    def test_q2_func_train_dict_path_corners_reuses_check_indexer(self):
+        # Hand-written JSON may pass path_corners as a {targetname: dict} mapping (supported by
+        # check.py's _q2_index_path_corners) rather than a list of dicts. Verify both env-backed
+        # candidate filtering and direct _mover_swept_boxes(..., g=None) handle dict path_corners.
+        g = MiniGrid(-384, 384, -320, 320, bot=-64, top=320)
+        g.carve((-320, -256, 320, 256), 0, 256)
+        g.spawn(-256, -192, 0, 'main')
+        train_mv = dict(
+            classname='func_train',
+            rect=(-256, 64, -192, 128),
+            z0=0,
+            z1=16,
+            delta=(64, 0, 0),
+            keys=dict(target='pc0', speed=100),
+        )
+        d_q2 = self._q2_dict(
+            g,
+            movers=[train_mv],
+            path_corners={
+                'pc0': dict(origin=(-256, 64, 0), target='pc1', spawnflags=0),
+                'pc1': dict(origin=(-192, 64, 0), target='pc2', spawnflags=0),
+                'pc2': dict(origin=(-192, 192, 0), target='pc0', spawnflags=0),
+            },
+        )
+        # Fallback path (g=None) also covers leg 2 [-192..-128] x [64..256]
+        boxes_no_env = pick_spawns._mover_swept_boxes(d_q2, train_mv, g=None)
+        self.assertTrue(
+            any(r[0] <= -192 and r[2] >= -128 and r[1] <= 64 and r[3] >= 256 for r, _z0, _z1 in boxes_no_env),
+            f'Expected leg 2 box in {boxes_no_env}',
+        )
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'q2_train_dict_pc.json'
+            jp.write_text(json.dumps(d_q2), encoding='utf-8')
+            env = pick_spawns._load_check_env(str(jp))
+            cand, reach = pick_spawns._build_candidates(env, item_radius=192)
+            leg2_i = (-160 - d_q2['XMIN']) // d_q2['C']
+            leg2_j = (192 - d_q2['YMIN']) // d_q2['C']
+            self.assertIn((leg2_i, leg2_j, 0), reach)
+            self.assertTrue(cand)
+            for x, y, _z, _th, _n in cand:
+                self.assertFalse(
+                    -224 < x < -96 and 32 < y < 288,
+                    f'dmspot overlapped dict-path_corners train leg 2: ({x},{y})',
+                )
+
     def test_q2_duel_mode_walk_speed_respawn_sound_items_and_cli(self):
         # 1. Exact 300 u/s walk speed & 1,080u respawn sound radius comparison against QW
         g_cor = MiniGrid(-128, 1728, -192, 192, bot=-64, top=256)
