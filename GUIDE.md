@@ -952,10 +952,11 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
     non-zero `flags` in Q2 mode.
 * **Quake 2 armor shards (`item_armor_shard`) and secondary DM pickups (`item_adrenaline`,
   `item_power_shield`, `item_pack`, `weapon_bfg`):** across stock `q2dm1`–`q2dm8`,
-  `item_armor_shard` appears on **7 of 8 (`88%`)** maps (and across 6 of 11 maps in
-  `gallery/profiles/q2_duel_refs.json`, e.g., `q2duel2` `9`, `q2duel3` `4`, `q2duel4` `11`,
-  `q2duel5` `4`, `q2duel6` `15`), while `item_pack`, `item_adrenaline`, `item_power_shield`, and
-  `weapon_bfg` each appear on **3–4 of 8 (`38–50%`)** stock DM maps:
+  `item_armor_shard` appears on **7 of 8 (`88%`)** maps (and on **10 of 11** maps in
+  `gallery/profiles/q2_duel_refs.json` — every map except `q2duel1`, e.g., `q2duel2` `9`,
+  `q2duel3` `4`, `q2duel4` `11`, `q2duel5` `4`, `q2duel6` `15`, `q2dm1` `15`, `q2rdm2` `8`),
+  while across stock `q2dm1`–`q2dm8` `weapon_bfg` appears on **4 of 8**, `item_pack` on **3 of 8**,
+  `item_adrenaline` on **1 of 8** (`q2dm5`), and `item_power_shield` on **1 of 8** (`q2dm8`):
   - **Armor shards (`item_armor_shard`, +2 AP, 20 s respawn):** Q2's closest spatial analogue to
     Q1 `H15` trails, except shards **overstack past armor caps** (`g_items.c:589-594`, `:1100` —
     even an unarmored player picks up 2 AP of Jacket-tier armor, and a player holding BA/CA/JA
