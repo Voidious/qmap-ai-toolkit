@@ -16,6 +16,9 @@ python3 qmap/combatprofile.py map_b1.bsp --ref large --png-dir figs/
 # Batch multiple maps (or compare against all 15 classics)
 python3 qmap/combatprofile.py map_b1.bsp map_b2.bsp --ref all --png-dir figs/ --json batch.json
 
+# Instagib rail-only sightline report (longest hitscan lines, cross-arena LOS, spawn exposure)
+python3 qmap/combatprofile.py map_b1.bsp --instagib --json map_b1.instagib.json
+
 # Layout review diff mode (_b1 vs _b2) with metric deltas and spatial diff PNG
 python3 qmap/combatprofile.py --diff map_b1.bsp map_b2.bsp --ref duel \
   --json diff.json --png map_b1_vs_b2.diff.png
@@ -121,6 +124,10 @@ When given a Quake 2 BSP38, `combatprofile.py` automatically switches to Q2 trac
 
 - **From `games.Q2`**: `walk_speed = 300 u/s`, `eye_height = 46u`, `body_height = 32u`, rocket `650 u/s` / `120u` splash, railgun `100 dmg` unlimited-range hitscan, and `shelter_max_sightline = 1.5 × rocket.speed = 975u` (keeping narrow corridors on `>= 975u` rail lanes from counting as already sheltered, and reporting `rail_sightline_share`).
 - **Uncalibrated initial defaults**: CLI-overridable `--overlook-range` (`2000u`), `--exposure-cut-ratio` (`0.35`, i.e. 65% visible-floor/watcher cut), and `--shelter-area-k` (`48k` sq u), plus fixed hotspot thresholds `killbox_disengage_s` (`0.25s`) and `slow_zone_disengage_s` (`1.5s`). Pass `--shelter-max-sightline 0` to disable the railgun sightline shelter rule.
+
+### Instagib Rail-Only Sightline Report (`--instagib`)
+
+Pass `--instagib` for a focused rail-only hitscan sightline report (`res['instagib']`). Because Instagib eliminates weapon/armor control and rocket splash, the report highlights the longest unobstructed 3D/2D hitscan lines, **cross-arena sightlines** spanning `>= 60%` of the arena diagonal (`--cross-arena-ratio`, plus the floor share exposed to cross-arena lines), `>= 975u` / `>= 1500u` rail lane shares, and pairwise `info_player_deathmatch` spawn-to-spawn instant-rail LOS.
 
 ## Heatmaps and Diff Mode
 
