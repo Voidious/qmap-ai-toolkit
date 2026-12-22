@@ -1051,6 +1051,60 @@ class TestQ2PickSpawnsAndRoutes(unittest.TestCase):
             self.assertGreater(res_sk['summary']['rec_armor_max_s'], pick_spawns.CLASSIC_ARMOR_MAX_S)
             self.assertEqual(res_sk['summary']['recovery_warnings'], [])
 
+    def test_q2_mega_counts_as_control_item_in_duel_mode(self):
+        # MH-only Q2 duel room (no BA): verify item_health_mega drives dist_mh_3d,
+        # intercept_mh_s, intercept_min_s, los_mh, hot, and weapon_race_margin_s.
+        g = MiniGrid(-128, 1024, -192, 192, bot=-64, top=256)
+        g.carve((0, -128, 896, 128), 0, 192)
+        g.spawn(128, 0, 0, 'west')
+        g.item('item_health_mega', 128, 0, 0, 'MH')
+        g.item('weapon_railgun', 768, 0, 0, 'RG')
+        g.item('item_armor_combat', 768, 64, 0, 'CA')
+
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'q2_mh_ctrl.json'
+            jp.write_text(json.dumps(self._q2_dict(g)), encoding='utf-8')
+            env = pick_spawns._load_check_env(str(jp))
+            cand, reach = pick_spawns._build_candidates(env, 192, sort_candidates=True)
+            cm, _ = pick_spawns._evaluate_duel_candidates(env, cand, reach, pick_spawns._los_fn(env))
+            by_xy = {(int(c[0]), int(c[1])): m for c, m in zip(cand, cm)}
+            m = by_xy[(448, 0)]  # 320u east of MH (128,0), 320u west of RG (768,0), open LOS
+            self.assertIsNone(m['dist_ra_3d'])
+            self.assertEqual(m['dist_mh_3d'], 320.0)
+            self.assertAlmostEqual(m['intercept_mh_s'], round(320.0 / 300.0, 2), places=2)
+            self.assertEqual(m['intercept_min_s'], m['intercept_mh_s'])
+            self.assertTrue(m['los_mh'])
+            self.assertTrue(m['hot'])
+            # Controller at MH is 640u from RG vs spawn 320u from RG -> positive race margin
+            self.assertIsNotNone(m['weapon_race_margin_s'])
+            self.assertGreater(m['weapon_race_margin_s'], 0.9)
+
+    def test_pick_spawns_sym_rejects_all_spots_when_only_64u_ceiling_exists_in_q2(self):
+        import pick_spawns_sym
+
+        # Entire symmetric arena has a 64u ceiling: valid in QW, rejected completely in Q2 (< 66u).
+        g = MiniGrid(-512, 512, -384, 384, bot=-64, top=256)
+        g.carve((-448, -320, 448, 320), 0, 64)
+        # Center sightline baffle so symmetric halves don't see each other
+        g.fill((-32, -320, 32, 320), 0, 64)
+        g.carve((-32, -64, 32, 64), 0, 64)
+        g.spawn(-256, 0, 0, 'west')
+
+        with tempfile.TemporaryDirectory() as td:
+            jp_qw = pathlib.Path(td) / 'sym_64u_qw.json'
+            jp_qw.write_text(json.dumps(g.to_dict()), encoding='utf-8')
+            jp_q2 = pathlib.Path(td) / 'sym_64u_q2.json'
+            jp_q2.write_text(json.dumps(self._q2_dict(g)), encoding='utf-8')
+
+            res_qw = pick_spawns_sym.solve_sym_spawns(str(jp_qw), sym='rotate', seeds=40)
+            res_q2 = pick_spawns_sym.solve_sym_spawns(str(jp_q2), sym='rotate', seeds=40)
+
+        self.assertGreater(res_qw['candidates'], 0)
+        self.assertGreater(res_qw['count'], 0)
+        self.assertEqual(res_q2['game'], 'q2')
+        self.assertEqual(res_q2['candidates'], 0)
+        self.assertEqual(res_q2['count'], 0)
+
     def test_routes_py_q2_and_qw_speeds(self):
         # Straight corridor [-384..384] x [-128..128], CTF flags at (-320, 0, 0) and (320, 0, 0) -> 640u
         g = MiniGrid(-448, 448, -192, 192, bot=-64, top=256)
