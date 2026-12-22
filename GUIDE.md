@@ -965,11 +965,12 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
     single shards in open fight rooms, and keep total shard counts modest (`4–12` in duel/small
     FFA, `8–16` in larger TDM/FFA) so shard runs reward smart rotations without replacing full
     armor timing.
-  - **Adrenaline (`item_adrenaline`, 60 s respawn):** refills health to max and permanently raises
-    `max_health` by `+1` until death (`g_items.c:186-198`). Place at most **1** per duel/FFA map
+  - **Adrenaline (`item_adrenaline`, 60 s respawn):** in deathmatch, refills health to
+    `max_health` (`100 HP`) without raising the cap (`g_items.c:186-198` only increments
+    `max_health` by `+1` when `deathmatch` is off). Place at most **1** per duel/FFA map
     in an off-loop commitment pocket, elevated ledge, or side drop where a surviving player must
-    route off the main armor cycle to claim it (seen in `q2duel2`, `q2duel4`, `q2duel5`, `q2dm1`,
-    `q2rdm2`).
+    route off the main armor cycle to claim it (seen in `q2duel2`, `q2duel4`, `q2duel5`, `q2duel8`,
+    `koldduel1`, and `q2dm5`).
   - **Power Shield (`item_power_shield`, 60 s respawn):** toggleable energy shield absorbing 66%
     of incoming damage at the cost of `ammo_cells` (`g_items.c:1136-1145`), creating strong
     cross-resource tension with the Hyperblaster and BFG. Best reserved for **FFA, TDM, and CTF**

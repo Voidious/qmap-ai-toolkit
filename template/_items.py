@@ -12,7 +12,7 @@ if _is_q2_mode():
     for _sx in (-96, -32, 32, 96):                             # 4-shard (+8 AP) overstackable trail across hall north lane
         item('item_armor_shard', _sx, 256, 0, sym=False)
     # Secondary Q2 DM pickups (see GUIDE.md "Quake 2" & Item economy):
-    #   item('item_adrenaline', x, y, z, sym=False)            # ADREN (60 s) — full heal + permanent +1 max HP
+    #   item('item_adrenaline', x, y, z, sym=False)            # ADREN (60 s) — full heal to max HP in DM (+1 max HP in SP/coop only)
     #   item('item_power_shield', x, y, z, sym=False)          # PSHIELD (60 s) — cell-draining 66% energy armor
     #   item('item_pack', x, y, z, sym=False)                  # PACK (180 s) — raised ammo caps + 1 box of all 6 ammos
     #   item('weapon_bfg', x, y, z, sym=False)                 # BFG (30 s) — contested heavy power weapon in FFA/TDM/CTF
