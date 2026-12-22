@@ -109,7 +109,7 @@ MODE_PROFILES = {
         'typical_players': '2 (1v1)',
         'spawn_count': (5, 8),
         'spawn_max_cap': OPENTDM_MAX_SPAWNS,
-        'spawn_min_spacing_u': 205,
+        'spawn_min_spacing_u': 200,
         'spawn_median_spacing_u': (600, 1250),
         'area_k': (1000, 2200),
         'travel_median_u': (765, 1350),
