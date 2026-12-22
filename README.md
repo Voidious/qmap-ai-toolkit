@@ -28,7 +28,7 @@ The toolkit and [`GUIDE.md`](GUIDE.md) grew out of building **nine multiplayer m
   <tr>
     <td width="50%" valign="top">
       <a href="gallery/q2_duel_turbine_views.jpg"><img src="gallery/q2_duel_turbine_views.jpg" alt="q2_duel_turbine preview renders: Quake 2 industrial turbine hall, ochre catwalks, and teal condenser sump"></a><br>
-      <sub><b><code>q2_duel_turbine</code></b> (Quake 2 Duel / OpenTDM 1v1) — 24-bit RGB industrial turbine hall, 3-tier asymmetric BA/CA/MH loop, lift &amp; <code>tele_pad</code>. <a href="examples/q2_duel_turbine">Source</a></sub>
+      <sub><b><code>q2_duel_turbine</code></b> (Quake 2 Duel / OpenTDM 1v1) — 24-bit RGB industrial turbine hall, 4-tier asymmetric BA/CA/MH loop, lift &amp; <code>tele_pad</code>. <a href="examples/q2_duel_turbine">Source</a></sub>
     </td>
     <td width="50%" valign="top">
       <a href="gallery/q2_ctf_conduit_views.jpg"><img src="gallery/q2_ctf_conduit_views.jpg" alt="q2_ctf_conduit preview renders: Quake 2 ThreeWave CTF cobalt and crimson bases, gold central atrium, and grapple routes"></a><br>
@@ -279,8 +279,8 @@ Each folder rebuilds **byte-identical** `.map` source from this repository — u
 - **`examples/ctf_circuit`** — Q1 Mirror-symmetric CTF (8–12); "theta" racetrack around a solid core; sandstone + masked glazed team tile, light strips climbing stairs (`strip_ramp_pos`), banners, floor inlays, gilded cupola, route-timing figures (`routes_fig.py`).
 - **`examples/ctf_strata`** — Q1 Rotational CTF (8–12); two stacked levels linked by light wells; `split_halves` team lighting, `SPLIT_Z`/`TRIM_Z` stratified walls, sunlight (`SUN`), two-ended direction signs with visibility checker (`signcheck.py`), texture contact sheet (`texsheet.py`).
 - **`examples/ctf_bastion`** — Q1 Rotational CTF (8–12); rival forts with black-and-gold mid, undercroft, high route, emblems, and hook-only perches (early v1-era generator kept intact for reproducibility).
-- **`examples/q2_duel_turbine`** — Quake 2 Asymmetric Duel (OpenTDM 1v1); 3-tier industrial turbine hall sized from `q2duel` benchmarks (`1,748k` sq u, `10/10` `vprofile`, `9/9` `duelprofile`); 24-bit RGB PNG + `.wal_json`, `tele_pad`, `func_plat`, 6-shard `item_armor_shard` run, and drop-in `.pak`.
-- **`examples/q2_ffa_silo`** — Quake 2 Rotational FFA (OpenFFA 4–6p); brutalist silo court + upper catwalks + sump (`1,683k` sq u, `10` DM spawns, `0` `q2modes` issues); dual lifts, `tele_pad` return, 8-shard armor runs, and secondary Q2 DM pickups (`Adrenaline`, `Power Shield`, `Pack`).
+- **`examples/q2_duel_turbine`** — Quake 2 Asymmetric Duel (OpenTDM 1v1); 4-tier (`-96/0/+128/+256`) industrial turbine hall sized from `q2duel` benchmarks (`1,748k` sq u, `10/10` `vprofile`, `9/9` `duelprofile`); 24-bit RGB PNG + `.wal_json`, `tele_pad`, `func_plat`, 6-shard `item_armor_shard` run, and drop-in `.pak`.
+- **`examples/q2_ffa_silo`** — Quake 2 Rotational FFA (OpenFFA 4–6p); 4-tier (`-128/0/+128/+256`) brutalist octagonal silo + Quad cross-bridge + upper control lofts + conduit undercrofts (`1,683k` sq u, `10` DM spawns, `0` `q2modes` issues); dual lifts, `tele_pad` return, 8-shard armor runs, and secondary Q2 DM pickups (`Adrenaline`, `Power Shield`, `Pack`).
 - **`examples/q2_ctf_conduit`** — Quake 2 Mirror-symmetric ThreeWave CTF (4v4–6v6); cobalt vs. crimson turbine bases, 3 LOS-independent midfield lanes (`11.8s` walk / `11.4s` non-sky ThreeWave grapple), `8v8` `info_player_team1`/`2` + `12` DM spawns, and `Power Shield` / `Quad` / 8-shard runs.
 
 ### `gallery/` & `demos/`

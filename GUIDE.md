@@ -115,10 +115,10 @@ examples/               seven finished maps (4 Q1 + 3 Q2) whose Python sources r
                         diffusion, a sky oculus, columns with bases and capitals
   ctf_strata/           Q1 CTF, rotation; two stacked levels, covered side lanes, light wells;
                         stratified walls, team lights by half, direction signs, a sun
-  q2_duel_turbine/      Q2 Duel (OpenTDM 1v1), asymmetric; industrial turbine hall + 3-tier asymmetric
+  q2_duel_turbine/      Q2 Duel (OpenTDM 1v1), asymmetric; industrial turbine hall + 4-tier (-96/0/+128/+256)
                         BA/CA/MH loop, lift, tele_pad loop, 24-bit RGB PNG + .wal_json + drop-in .pak
-  q2_ffa_silo/          Q2 FFA (OpenFFA 4-6p), 180-degree rotation; brutalist silo court + upper catwalks,
-                        sunken sump, shard trails & secondary Q2 DM pickups (Adrenaline, Power Shield, Pack)
+  q2_ffa_silo/          Q2 FFA (OpenFFA 4-6p), 180-degree rotation; 4-tier (-128/0/+128/+256) brutalist silo + Quad bridge,
+                        control lofts, conduit undercrofts, shard trails & secondary Q2 DM pickups (Adrenaline, Power Shield, Pack)
   q2_ctf_conduit/       Q2 CTF (ThreeWave 4v4-6v6), mirror symmetry; cobalt vs crimson turbine bases,
                         3-lane mid with non-sky grapple routes, dual team1/2 + DM spawns & dynamic ThreeWave techs
 gallery/                plans + preview sheets for the 9 Q1 maps and 3 Q2 example maps (GALLERY.md); profiles/: height, duel, CTF,
