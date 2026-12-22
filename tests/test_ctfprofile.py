@@ -37,6 +37,7 @@ def _write_synthetic_q2_ctf_bsp(
     *,
     room,
     world_boxes=(),
+    extra_brushes=(),
     flags=(),
     team1_spawns=(),
     team2_spawns=(),
@@ -74,6 +75,7 @@ def _write_synthetic_q2_ctf_bsp(
             brushes.append(_box(*box[:6], is_sky=bool(box[6])))
         else:
             brushes.append(_box(*box))
+    brushes.extend(extra_brushes)
 
     ent_blocks = [f'{{\n"classname" "worldspawn"\n"message" "{title}"\n}}']
     for cls, fx, fy, fz in flags:
@@ -879,31 +881,157 @@ class TestCtfRouteIndependence(unittest.TestCase):
                     sbox.maxs[0], sbox.maxs[1], sbox.maxs[2],
                     np.int32(trace.MASK_PLAYERSOLID), np.int32(trace.MASK_SOLID), np.int32(trace.SURF_SKY),
                 )
-                return fd, list(hu), list(hv), list(hp), list(hf)
+                fake_nodes = [(k, 0, float(pt[2])) for k, pt in enumerate(pts)]
+                adj_hook, _ = ctfprofile._build_hook_time_graph_q2(
+                    defaultdict(list), fake_nodes, P, 0, 1, B, cm,
+                )
+                return fd, list(hu), list(hv), list(hp), list(hf), adj_hook
 
-            fd_s, hu_s, hv_s, hp_s, hf_s = _run_hook(p_solid, [[64.0, 0.0, 0.0], [480.0, 0.0, 0.0]])
+            fd_s, hu_s, hv_s, hp_s, hf_s, adj_s = _run_hook(p_solid, [[64.0, 0.0, 0.0], [480.0, 0.0, 0.0]])
             self.assertGreater(fd_s, 400.0)
             self.assertLessEqual(fd_s, 452.0)
             self.assertIn((0, 1), set(zip(hu_s, hv_s)))
             idx01 = list(zip(hu_s, hv_s)).index((0, 1))
             self.assertAlmostEqual(hp_s[idx01], 416.0, delta=0.5)
             self.assertAlmostEqual(hf_s[idx01], fd_s, delta=0.5)
-            edge_cost = hf_s[idx01] / 650.0 + hp_s[idx01] / 650.0
-            self.assertAlmostEqual(edge_cost, (fd_s + 416.0) / 650.0, places=6)
+            hook_edges_01 = [t for v, t, kind in adj_s[0] if v == 1 and kind == 'hook']
+            self.assertEqual(len(hook_edges_01), 1)
+            self.assertAlmostEqual(hook_edges_01[0], (fd_s + 416.0) / 650.0, places=6)
+            # Must strictly include flight time (pull alone is 416/650 ~= 0.64s, flight adds > 0.6s)
+            self.assertGreater(hook_edges_01[0], 416.0 / 650.0 + 0.6)
 
             # Sky surfaces release the hook -> rejected (-1.0) and zero edges landing on B
-            fd_sky, hu_sky, hv_sky, _, _ = _run_hook(p_sky, [[64.0, 0.0, 0.0], [480.0, 0.0, 0.0]])
+            fd_sky, hu_sky, hv_sky, _, _, adj_sky = _run_hook(p_sky, [[64.0, 0.0, 0.0], [480.0, 0.0, 0.0]])
             self.assertEqual(fd_sky, -1.0)
             self.assertNotIn((0, 1), set(zip(hu_sky, hv_sky)))
+            self.assertEqual([t for v, t, k in adj_sky[0] if v == 1 and k == 'hook'], [])
 
             # > 64u from solid anchor (192u away) -> rejected; <= 64u (48u away) -> accepted
-            fd_far, hu_far, hv_far, _, _ = _run_hook(p_far_wall, [[64.0, 0.0, 0.0], [320.0, 0.0, 0.0]])
+            fd_far, hu_far, hv_far, _, _, adj_far = _run_hook(p_far_wall, [[64.0, 0.0, 0.0], [320.0, 0.0, 0.0]])
             self.assertEqual(fd_far, -1.0)
             self.assertNotIn((0, 1), set(zip(hu_far, hv_far)))
+            self.assertEqual([t for v, t, k in adj_far[0] if v == 1 and k == 'hook'], [])
 
-            fd_near, hu_near, hv_near, _, _ = _run_hook(p_near_wall, [[64.0, 0.0, 0.0], [320.0, 0.0, 0.0]])
+            fd_near, hu_near, hv_near, _, _, adj_near = _run_hook(p_near_wall, [[64.0, 0.0, 0.0], [320.0, 0.0, 0.0]])
             self.assertGreater(fd_near, 290.0)
             self.assertIn((0, 1), set(zip(hu_near, hv_near)))
+            near_01 = [t for v, t, k in adj_near[0] if v == 1 and k == 'hook']
+            self.assertEqual(len(near_01), 1)
+            self.assertAlmostEqual(near_01[0], (fd_near + 256.0) / 650.0, places=6)
+
+    def test_q2_grapple_rejects_blocked_pull_and_non_straight_ledge_climb(self):
+        # 1. Low lintel z in [50, 192] leaves a 50u gap (< 56u Q2 standing box):
+        #    eye (z=46) to torso (z=32) hook ray still reaches solid anchor within 64u of B,
+        #    but the player standing box cannot fit along the pull -> rejected.
+        # 2. High ledge [160, 384] x [0, 96] under ceiling z=184:
+        #    hook ray to ceiling above B clears the ledge lip and lands within 64u of B,
+        #    and an up-and-across path would clear, but a straight pull hits the ledge -> rejected.
+        cm = ctfprofile.ctf_model(games.Q2)
+        with tempfile.TemporaryDirectory() as td:
+            p_lintel = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_lintel.bsp',
+                room=(0.0, -128.0, 0.0, 512.0, 128.0, 192.0),
+                world_boxes=[(240.0, -128.0, 50.0, 272.0, 128.0, 192.0)],
+                flags=[('item_flag_team1', 64, 0, 24), ('item_flag_team2', 480, 0, 24)],
+            )
+            p_ledge = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_ledge.bsp',
+                room=(0.0, -128.0, 0.0, 384.0, 128.0, 184.0),
+                world_boxes=[(160.0, -128.0, 0.0, 384.0, 128.0, 96.0)],
+                flags=[('item_flag_team1', 64, 0, 24), ('item_flag_team2', 256, 0, 120)],
+            )
+            for label, bsp_path, pts in (
+                ('low_lintel', p_lintel, [[64.0, 0.0, 0.0], [480.0, 0.0, 0.0]]),
+                ('blocked_ledge_climb', p_ledge, [[64.0, 0.0, 0.0], [256.0, 0.0, 96.0]]),
+            ):
+                with self.subTest(case=label):
+                    B = ctfprofile.vprofile.BSP(str(bsp_path))
+                    tr = B.tracer
+                    col = tr.col
+                    P = np.array(pts, dtype=np.float64)
+                    fd = float(ctfprofile._q2_grapple_flight_dist(
+                        tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                        col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                        col.brush_firstside, col.brush_numsides, col.brush_contents,
+                        col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                        col.plane_normals, col.plane_dists, col.plane_types,
+                        P[0, 0], P[0, 1], P[0, 2], P[1, 0], P[1, 1], P[1, 2],
+                        cm['hook_max_range'], cm['eye'], cm['body'], cm['hook_hang_dist'],
+                        np.int32(trace.MASK_SOLID), np.int32(trace.SURF_SKY),
+                    ))
+                    self.assertGreater(fd, 0.0, f'{label}: hook ray must still find a valid anchor')
+                    fake_nodes = [(k, 0, float(pt[2])) for k, pt in enumerate(pts)]
+                    adj_hook, _ = ctfprofile._build_hook_time_graph_q2(
+                        defaultdict(list), fake_nodes, P, 0, 1, B, cm,
+                    )
+                    self.assertEqual(
+                        [t for v, t, k in adj_hook[0] if v == 1 and k == 'hook'],
+                        [],
+                        f'{label}: obstructed straight pull must not produce a grapple edge',
+                    )
+
+    def test_q2_ctf_profile_swim_and_teleporter_times_end_to_end(self):
+        # 1. Deep water trench (256u wide, 360u deep, CONTENTS_WATER) forces a 360u swim-up
+        #    edge (cost = 16 + 360*1.2 = 448u): Q2 150 u/s swim takes +1.49s over 300 u/s walk,
+        #    whereas QW 220 u/s swim would take only +0.54s (~0.95s gap).
+        # 2. Two rooms separated by a solid wall linked bidirectionally by Q2 misc_teleporter ->
+        #    misc_teleporter_dest verify Q2 0.16s teleporter hold time through ctf_profile().
+        with tempfile.TemporaryDirectory() as td:
+            p_swim = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_swim.bsp',
+                room=(-320.0, -96.0, -360.0, 320.0, 96.0, 128.0),
+                world_boxes=[
+                    (-320.0, -96.0, -360.0, -128.0, 96.0, 0.0),
+                    (128.0, -96.0, -360.0, 320.0, 96.0, 0.0),
+                ],
+                extra_brushes=[{
+                    'mins': (-128.0, -96.0, -360.0),
+                    'maxs': (128.0, 96.0, 0.0),
+                    'contents': trace.CONTENTS_WATER | trace.CONTENTS_TRANSLUCENT,
+                    'texinfo': 0,
+                }],
+                flags=[
+                    ('item_flag_team1', -224.0, 0.0, 24.0),
+                    ('item_flag_team2', 224.0, 0.0, 24.0),
+                ],
+                team1_spawns=[(-256.0, 0.0, 24.0)],
+                team2_spawns=[(256.0, 0.0, 24.0)],
+            )
+            res_swim = ctfprofile.ctf_profile(str(p_swim), with_hook=False, vantage_grid=128.0)
+            self.assertEqual(res_swim['game'], 'q2')
+            self.assertGreater(res_swim['swim_edges'], 0)
+            self.assertTrue(res_swim['walk']['connected'])
+            L12 = res_swim['walk']['f1_to_f2']
+            # 360u swim-up climb = 448u on a 'swim' edge: extra time over 300 u/s walk is
+            # 448 * (1/150 - 1/300) = +1.493s (vs +0.543s if QW 220 u/s swim were used).
+            expected_q2_swim_s = L12 / 300.0 + 448.0 * (1.0 / 150.0 - 1.0 / 300.0)
+            self.assertAlmostEqual(res_swim['walk']['f1_to_f2_s'], expected_q2_swim_s, delta=0.25)
+
+            p_tele = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_tele.bsp',
+                room=(-384.0, -128.0, 0.0, 384.0, 128.0, 160.0),
+                world_boxes=[(-64.0, -128.0, 0.0, 64.0, 128.0, 160.0)],
+                flags=[
+                    ('item_flag_team1', -288.0, 0.0, 24.0),
+                    ('item_flag_team2', 288.0, 0.0, 24.0),
+                ],
+                team1_spawns=[(-320.0, 64.0, 24.0)],
+                team2_spawns=[(320.0, 64.0, 24.0)],
+                extra_ents=[
+                    '{\n"classname" "misc_teleporter"\n"origin" "-160 0 24"\n"target" "to_east"\n}',
+                    '{\n"classname" "misc_teleporter_dest"\n"origin" "160 0 24"\n"targetname" "to_east"\n}',
+                    '{\n"classname" "misc_teleporter"\n"origin" "160 64 24"\n"target" "to_west"\n}',
+                    '{\n"classname" "misc_teleporter_dest"\n"origin" "-160 64 24"\n"targetname" "to_west"\n}',
+                ],
+            )
+            res_tele = ctfprofile.ctf_profile(str(p_tele), with_hook=False, vantage_grid=128.0)
+            self.assertEqual(res_tele['game'], 'q2')
+            self.assertEqual(res_tele['teleporters'], 2)
+            self.assertTrue(res_tele['walk']['connected'])
+            expected_t12 = res_tele['walk']['f1_to_f2'] / 300.0 + 0.16
+            expected_t21 = res_tele['walk']['f2_to_f1'] / 300.0 + 0.16
+            self.assertAlmostEqual(res_tele['walk']['f1_to_f2_s'], expected_t12, delta=0.15)
+            self.assertAlmostEqual(res_tele['walk']['f2_to_f1_s'], expected_t21, delta=0.15)
 
     def test_q2_bsp38_ibsp_and_qbsp_ctf_profile_end_to_end_with_techs_lanes_and_chokes(self):
         # Symmetric two-lane Q2 CTF arena inside build_synthetic_q2_world's [-512, 512]^3 bounds:
