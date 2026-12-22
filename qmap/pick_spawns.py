@@ -53,6 +53,13 @@ TRAPPED_WEAPON_S = 2.5
 TRAPPED_COMBO_S = 4.5
 TRAPPED_RACE_INTERCEPT_S = 1.5
 
+# Q2 spawn-flag thresholds (+0.4s weapon / +0.5s armor & combo cushion above Q2 duel
+# cutoffs 3.1s / 4.4s / 5.1s over dedicated Q2 ceilings 3.05s / 4.36s / 5.05s, matching
+# QW's 2.1->2.5s / 3.5->4.0s / 4.0->4.5s margins; kept identical in qmap/duelprofile.py)
+Q2_TRAPPED_ARMOR_S = 4.9
+Q2_TRAPPED_WEAPON_S = 3.5
+Q2_TRAPPED_COMBO_S = 5.6
+
 # Five-classic worst-spawn recovery ceilings (kept identical to duelprofile.REFERENCE)
 CLASSIC_WEAPON_MAX_S = 2.01
 CLASSIC_ARMOR_MAX_S = 3.43
@@ -109,9 +116,13 @@ def duel_model(game=games.QW):
             rec_weapon_cutoff_s=3.1,
             rec_armor_cutoff_s=4.4,
             rec_combo_cutoff_s=5.1,
-            stranded_weapon_s=3.5,
-            stranded_armor_s=4.9,
-            stranded_combo_s=5.6,
+            hot_intercept_s=HOT_INTERCEPT_S,               # 1.0s
+            trapped_weapon_s=Q2_TRAPPED_WEAPON_S,          # 3.5s
+            trapped_armor_s=Q2_TRAPPED_ARMOR_S,            # 4.9s
+            trapped_race_intercept_s=TRAPPED_RACE_INTERCEPT_S,  # 1.5s
+            stranded_weapon_s=Q2_TRAPPED_WEAPON_S,         # 3.5s
+            stranded_armor_s=Q2_TRAPPED_ARMOR_S,           # 4.9s
+            stranded_combo_s=Q2_TRAPPED_COMBO_S,           # 5.6s
         )
     return dict(
         game='qw',
@@ -131,6 +142,10 @@ def duel_model(game=games.QW):
         rec_weapon_cutoff_s=2.1,
         rec_armor_cutoff_s=3.5,
         rec_combo_cutoff_s=4.0,
+        hot_intercept_s=HOT_INTERCEPT_S,                   # 1.0s
+        trapped_weapon_s=TRAPPED_WEAPON_S,                 # 2.5s
+        trapped_armor_s=TRAPPED_ARMOR_S,                   # 4.0s
+        trapped_race_intercept_s=TRAPPED_RACE_INTERCEPT_S, # 1.5s
         stranded_weapon_s=TRAPPED_WEAPON_S,                # 2.5s
         stranded_armor_s=TRAPPED_ARMOR_S,                  # 4.0s
         stranded_combo_s=TRAPPED_COMBO_S,                  # 4.5s
@@ -808,7 +823,7 @@ def _evaluate_duel_candidates(g, cand, reach, los):
         missing_armor = has_armor and rec_a_s is None
         missing_combo = has_combo and combo_s is None
 
-        hot = bool(los_ra or los_mh or (int_min is not None and int_min < HOT_INTERCEPT_S))
+        hot = bool(los_ra or los_mh or (int_min is not None and int_min < dmodel['hot_intercept_s']))
         stranded = bool(
             missing_armor or missing_weap or missing_combo
             or (rec_a_s is not None and rec_a_s > dmodel['stranded_armor_s'])
@@ -817,10 +832,10 @@ def _evaluate_duel_candidates(g, cand, reach, los):
         )
         trapped = bool(
             missing_armor or missing_weap
-            or (rec_a_s is not None and rec_a_s > TRAPPED_ARMOR_S)
-            or (rec_w_s is not None and rec_w_s > TRAPPED_WEAPON_S)
+            or (rec_a_s is not None and rec_a_s > dmodel['trapped_armor_s'])
+            or (rec_w_s is not None and rec_w_s > dmodel['trapped_weapon_s'])
             or (w_margin is not None and w_margin < 0.0
-                and int_min is not None and int_min < TRAPPED_RACE_INTERCEPT_S)
+                and int_min is not None and int_min < dmodel['trapped_race_intercept_s'])
         )
 
         # Scalar individual quality score (higher = healthier duel spawn).
@@ -833,7 +848,7 @@ def _evaluate_duel_candidates(g, cand, reach, los):
         if int_min is not None:
             if int_min < 0.5:
                 score -= 3.0
-            elif int_min < HOT_INTERCEPT_S:
+            elif int_min < dmodel['hot_intercept_s']:
                 score -= 1.0
             elif 1.5 <= int_min <= 3.5:
                 score += 1.5

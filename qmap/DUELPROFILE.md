@@ -37,7 +37,7 @@ python3 qmap/pick_spawns.py map_b1.json --mode duel --count 7
    - A freshly respawned player has no Rocket Launcher to rocket-jump, so all spawn recovery paths run on the walk/step/jump/drop/lift/swim/teleporter graph:
      - **Nearest viable weapon** (`RL`, `LG`, `GL`, `SNG`, `SSG`), **nearest strong weapon** (`RL`, `LG`), **nearest recovery armor** (`YA`, `GA`), **nearest health** (`H15`, `H25`, `MH`), and **combined viable weapon + recovery armor** (`weapon_plus_armor_s`, in either order).
      - **Weapon-race margin (`race_margin_s`):** `min(RA -> W, MH -> W) - (spawn -> W)` in seconds. Positive values mean the freshly respawned player reaches their nearest viable weapon before the controller at `RA` or `MH` can beat them to it.
-     - **Hot / trapped flags (shared thresholds with `pick_spawns.py --mode duel`):** `hot_spawn` flags spawns under immediate threat (`intercept_min_s < 1.0s` or direct LOS from `RA`/`MH`); `trapped_recovery` flags spawns stranded `> 4.0s` from `YA`/`GA`, `> 2.5s` from a viable weapon, unable to walk to any `YA`/`GA` or viable weapon walk-reachable from at least one spawn, or losing the weapon race while under `< 1.5s` controller pressure. All five classics have `1–3` hot spawns (`0–3` with direct `RA`/`MH` LOS) and `0–2` `trapped_recovery` flags (from contested weapon races near control items), whereas none exceeds `3.43s` armor or `3.89s` weapon+armor recovery.
+     - **Hot / trapped flags (shared thresholds with `pick_spawns.py --mode duel`):** `hot_spawn` flags spawns under immediate threat (`intercept_min_s < 1.0s` or direct LOS from `RA`/`MH` or Q2 `BA`/`MH`); `trapped_recovery` flags spawns stranded `> 4.0s` from `YA`/`GA` (`> 4.9s` from `CA`/`JA` in Q2), `> 2.5s` from a viable weapon (`> 3.5s` in Q2), unable to walk to any recovery armor or viable weapon walk-reachable from at least one spawn, or losing the weapon race while under `< 1.5s` controller pressure. All five QW classics have `1–3` hot spawns (`0–3` with direct `RA`/`MH` LOS) and `0–2` `trapped_recovery` flags (from contested weapon races near control items), whereas none exceeds `3.43s` armor or `3.89s` weapon+armor recovery.
 
 4. **Trailing-Player `YA + MH` Comeback Loop vs. `RA`'s Dominant Overlook**
    - Locates `RA`'s **dominant local overlook**: the reachable vantage on `RA`'s connected room/ledge (within `160u` XY, `±32u` Z, and mutual eye LOS to `RA`) that overlooks the largest floor area `>= 64u` below within `1,200u`.
@@ -82,6 +82,7 @@ When given a compiled Quake 2 BSP (`IBSP:38` or `QBSP:38`), `duelprofile.py` swi
 | Viable weapons | `RL`, `LG`, `GL`, `SNG`, `SSG` | `RL`, `RG`, `SSG`, `CG`, `HB`, `GL` | `Q2_VIABLE_WEAPONS` |
 | Strong weapons | `RL`, `LG` | `RL`, `RG` | `Q2_STRONG_WEAPONS` |
 | Health | `H15`, `H25`, `MH` | `H10`, `H25`, `MH` | `Q2_HEALTH_KINDS` |
+| `trapped_recovery` thresholds | `> 2.5s` weapon, `> 4.0s` `YA`/`GA`, `< 1.5s` lost race | `> 3.5s` weapon, `> 4.9s` `CA`/`JA`, `< 1.5s` lost race | `duel_model()` (shared with `pick_spawns.py`) |
 | Comeback loop | `YA <-> MH` vs. `RA <-> YA` (`RA` overlook) | `CA <-> MH` vs. `BA <-> CA` (`BA` overlook) | JSON metric keys stay unified with QW |
 
 ### Q2 Reference Bands (`gallery/profiles/q2_duel_refs.json`)

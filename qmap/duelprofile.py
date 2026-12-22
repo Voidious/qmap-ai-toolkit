@@ -77,6 +77,12 @@ TRAPPED_ARMOR_S = 4.0
 TRAPPED_WEAPON_S = 2.5
 TRAPPED_RACE_INTERCEPT_S = 1.5
 
+# Q2 spawn-flag thresholds (+0.4s weapon / +0.5s armor cushion above Q2 duel cutoffs
+# 3.1s / 4.4s over dedicated Q2 ceilings 3.05s / 4.36s, matching QW's 2.1->2.5s and
+# 3.5->4.0s margins; kept identical in qmap/pick_spawns.py --mode duel)
+Q2_TRAPPED_ARMOR_S = 4.9
+Q2_TRAPPED_WEAPON_S = 3.5
+
 VIABLE_WEAPONS = frozenset({'RL', 'LG', 'GL', 'SNG', 'SSG'})
 STRONG_WEAPONS = frozenset({'RL', 'LG'})
 RECOVERY_ARMOR = frozenset({'YA', 'GA'})
@@ -110,6 +116,10 @@ def duel_model(game=games.QW):
             recovery_armor=Q2_RECOVERY_ARMOR,
             health_kinds=Q2_HEALTH_KINDS,
             major_duel_kinds=frozenset({'BA', 'CA', 'MH', 'RL', 'RG'}),
+            hot_intercept_s=HOT_INTERCEPT_S,               # 1.0s
+            trapped_weapon_s=Q2_TRAPPED_WEAPON_S,          # 3.5s
+            trapped_armor_s=Q2_TRAPPED_ARMOR_S,            # 4.9s
+            trapped_race_intercept_s=TRAPPED_RACE_INTERCEPT_S,  # 1.5s
         )
     return dict(
         game='qw',
@@ -128,6 +138,10 @@ def duel_model(game=games.QW):
         recovery_armor=RECOVERY_ARMOR,
         health_kinds=HEALTH_KINDS,
         major_duel_kinds=frozenset({'RA', 'YA', 'MH', 'RL'}),
+        hot_intercept_s=HOT_INTERCEPT_S,                   # 1.0s
+        trapped_weapon_s=TRAPPED_WEAPON_S,                 # 2.5s
+        trapped_armor_s=TRAPPED_ARMOR_S,                   # 4.0s
+        trapped_race_intercept_s=TRAPPED_RACE_INTERCEPT_S, # 1.5s
     )
 
 
@@ -630,6 +644,10 @@ def analyze(prepared):
     recovery_armor = dmodel['recovery_armor']
     health_kinds = dmodel['health_kinds']
     major_duel_kinds = dmodel['major_duel_kinds']
+    hot_intercept_s = dmodel['hot_intercept_s']
+    trapped_armor_s = dmodel['trapped_armor_s']
+    trapped_weapon_s = dmodel['trapped_weapon_s']
+    trapped_race_intercept_s = dmodel['trapped_race_intercept_s']
 
     pts = prepared['points']
     reach = prepared['reachable']
@@ -950,14 +968,14 @@ def analyze(prepared):
                     if combo_best is None or tot < combo_best:
                         combo_best = tot
 
-        hot_spawn = bool((int_min_s is not None and int_min_s < HOT_INTERCEPT_S) or los_ra or los_mh)
+        hot_spawn = bool((int_min_s is not None and int_min_s < hot_intercept_s) or los_ra or los_mh)
         trapped_recovery = bool(
-            (rec_armor['walk_s'] is not None and rec_armor['walk_s'] > TRAPPED_ARMOR_S)
-            or (rec_viable['walk_s'] is not None and rec_viable['walk_s'] > TRAPPED_WEAPON_S)
+            (rec_armor['walk_s'] is not None and rec_armor['walk_s'] > trapped_armor_s)
+            or (rec_viable['walk_s'] is not None and rec_viable['walk_s'] > trapped_weapon_s)
             or (bool(rec_armor_items) and rec_armor['walk_s'] is None)
             or (bool(viable_items) and rec_viable['walk_s'] is None)
             or (rec_viable['race_margin_s'] is not None and rec_viable['race_margin_s'] < 0.0
-                and int_min_s is not None and int_min_s < TRAPPED_RACE_INTERCEPT_S)
+                and int_min_s is not None and int_min_s < trapped_race_intercept_s)
         )
 
         spawn_reports.append(dict(

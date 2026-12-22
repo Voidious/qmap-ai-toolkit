@@ -1122,6 +1122,7 @@ class TestQ2PickSpawnsAndRoutes(unittest.TestCase):
             self.assertGreater(sm_ok['weapon_plus_armor_max_s'], pick_spawns.CLASSIC_COMBO_MAX_S)
             self.assertLessEqual(sm_ok['weapon_plus_armor_max_s'], pick_spawns.Q2_DUEL_COMBO_MAX_S)
             self.assertEqual(sm_ok['stranded_recovery'], 0)
+            self.assertEqual(sm_ok['trapped_recovery'], 0)
             self.assertEqual(sm_ok['recovery_warnings'], [])
 
             g_hi = MiniGrid(0, 1920, -128, 128, bot=-64, top=256)
@@ -1174,6 +1175,96 @@ class TestQ2PickSpawnsAndRoutes(unittest.TestCase):
             self.assertGreater(res_sk['summary']['rec_weapon_max_s'], pick_spawns.CLASSIC_WEAPON_MAX_S)
             self.assertGreater(res_sk['summary']['rec_armor_max_s'], pick_spawns.CLASSIC_ARMOR_MAX_S)
             self.assertEqual(res_sk['summary']['recovery_warnings'], [])
+
+    def test_q2_trapped_recovery_thresholds_and_duelprofile_parity(self):
+        # 1. Verify Q2 and QW spawn-flag thresholds match between pick_spawns and duelprofile
+        q2_ps = pick_spawns.duel_model('q2')
+        qw_ps = pick_spawns.duel_model('qw')
+        self.assertEqual(
+            (q2_ps['hot_intercept_s'], q2_ps['trapped_weapon_s'], q2_ps['trapped_armor_s'], q2_ps['trapped_race_intercept_s']),
+            (1.0, 3.5, 4.9, 1.5),
+        )
+        self.assertEqual(
+            (qw_ps['hot_intercept_s'], qw_ps['trapped_weapon_s'], qw_ps['trapped_armor_s'], qw_ps['trapped_race_intercept_s']),
+            (1.0, 2.5, 4.0, 1.5),
+        )
+        if HAS_NUMBA:
+            self.assertEqual(pick_spawns.Q2_TRAPPED_WEAPON_S, duelprofile.Q2_TRAPPED_WEAPON_S)
+            self.assertEqual(pick_spawns.Q2_TRAPPED_ARMOR_S, duelprofile.Q2_TRAPPED_ARMOR_S)
+            for gname in ('qw', 'q2'):
+                pm = pick_spawns.duel_model(gname)
+                dm = duelprofile.duel_model(gname)
+                for key in ('hot_intercept_s', 'trapped_weapon_s', 'trapped_armor_s', 'trapped_race_intercept_s'):
+                    self.assertEqual(pm[key], dm[key], f'{gname} mismatch on {key}')
+
+        def _eval_spot(grid_dict, xy=(128, 0)):
+            with tempfile.TemporaryDirectory() as td:
+                jp = pathlib.Path(td) / 'trap.json'
+                jp.write_text(json.dumps(grid_dict), encoding='utf-8')
+                env = pick_spawns._load_check_env(str(jp))
+                cand, reach = pick_spawns._build_candidates(env, 192, sort_candidates=True)
+                cm, _ = pick_spawns._evaluate_duel_candidates(env, cand, reach, pick_spawns._los_fn(env))
+                by_xy = {(int(c[0]), int(c[1])): m for c, m in zip(cand, cm)}
+                return by_xy[xy]
+
+        def _corridor(items, *, q2=True):
+            g = MiniGrid(-64, 1920, -128, 128, bot=-64, top=256)
+            g.carve((0, -96, 1856, 96), 0, 192)
+            g.spawn(128, 0, 0, 'west')
+            for cls, ix, iy, lbl in items:
+                g.item(cls, ix, iy, 0, lbl)
+            return self._q2_dict(g) if q2 else g.to_dict()
+
+        # 2. Between QW (2.5/4.0s) and Q2 (3.5/4.9s) thresholds:
+        #    RG at x=960 -> 832u/300 = 2.77s; CA at x=1472 -> 1344u/300 = 4.48s -> NOT trapped in Q2
+        m_q2_ok = _eval_spot(_corridor([
+            ('weapon_railgun', 960, 0, 'RG'),
+            ('item_armor_combat', 1472, 0, 'CA'),
+        ], q2=True))
+        self.assertGreater(m_q2_ok['rec_weapon_s'], pick_spawns.TRAPPED_WEAPON_S)
+        self.assertLessEqual(m_q2_ok['rec_weapon_s'], pick_spawns.Q2_TRAPPED_WEAPON_S)
+        self.assertGreater(m_q2_ok['rec_armor_s'], pick_spawns.TRAPPED_ARMOR_S)
+        self.assertLessEqual(m_q2_ok['rec_armor_s'], pick_spawns.Q2_TRAPPED_ARMOR_S)
+        self.assertFalse(m_q2_ok['trapped'])
+        self.assertFalse(m_q2_ok['stranded'])
+
+        # 3. Same distances in QW (832u/320 = 2.60s > 2.5s, 1344u/320 = 4.20s > 4.0s) -> still trapped
+        m_qw_trap = _eval_spot(_corridor([
+            ('weapon_rocketlauncher', 960, 0, 'RL'),
+            ('item_armor2', 1472, 0, 'YA'),
+        ], q2=False))
+        self.assertTrue(m_qw_trap['trapped'])
+        self.assertTrue(m_qw_trap['stranded'])
+
+        # 4. Q2 weapon-only > 3.5s (1088u/300 = 3.63s) -> trapped
+        m_q2_weap = _eval_spot(_corridor([
+            ('weapon_railgun', 1216, 0, 'RG'),
+            ('item_armor_combat', 640, 0, 'CA'),
+        ], q2=True))
+        self.assertGreater(m_q2_weap['rec_weapon_s'], pick_spawns.Q2_TRAPPED_WEAPON_S)
+        self.assertLessEqual(m_q2_weap['rec_armor_s'], pick_spawns.Q2_TRAPPED_ARMOR_S)
+        self.assertTrue(m_q2_weap['trapped'])
+
+        # 5. Q2 armor-only > 4.9s (1536u/300 = 5.12s) -> trapped
+        m_q2_arm = _eval_spot(_corridor([
+            ('weapon_railgun', 640, 0, 'RG'),
+            ('item_armor_combat', 1664, 0, 'CA'),
+        ], q2=True))
+        self.assertLessEqual(m_q2_arm['rec_weapon_s'], pick_spawns.Q2_TRAPPED_WEAPON_S)
+        self.assertGreater(m_q2_arm['rec_armor_s'], pick_spawns.Q2_TRAPPED_ARMOR_S)
+        self.assertTrue(m_q2_arm['trapped'])
+
+        # 6. Q2 contested weapon race (margin < 0) under < 1.5s intercept -> still trapped
+        m_q2_race = _eval_spot(_corridor([
+            ('item_armor_body', 448, 0, 'BA'),
+            ('weapon_railgun', 576, 0, 'RG'),
+            ('item_armor_combat', 352, 0, 'CA'),
+        ], q2=True))
+        self.assertLessEqual(m_q2_race['rec_weapon_s'], pick_spawns.Q2_TRAPPED_WEAPON_S)
+        self.assertLessEqual(m_q2_race['rec_armor_s'], pick_spawns.Q2_TRAPPED_ARMOR_S)
+        self.assertLess(m_q2_race['weapon_race_margin_s'], 0.0)
+        self.assertLess(m_q2_race['intercept_min_s'], pick_spawns.TRAPPED_RACE_INTERCEPT_S)
+        self.assertTrue(m_q2_race['trapped'])
 
     def test_q2_mega_counts_as_control_item_in_duel_mode(self):
         # MH-only Q2 duel room (no BA): verify item_health_mega drives dist_mh_3d,
@@ -1703,6 +1794,103 @@ class TestDuelProfile(unittest.TestCase):
             self.assertEqual(proc_bad.returncode, 2)
             self.assertIn(bad_path.name, proc_bad.stderr)
             self.assertNotIn('Traceback', proc_bad.stderr)
+
+    def test_q2_and_qw_trapped_recovery_thresholds(self):
+        # Verify duelprofile.py uses Q2 trapped thresholds (3.5s weapon / 4.9s CA/JA) on BSP38
+        # while keeping QW trapped thresholds (2.5s weapon / 4.0s YA/GA) unchanged on BSP29.
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Q2 room: S0 at x=288 has ~2.88s to RG (x=1152) and ~4.59s to CA (x=1664) —
+            #    above QW's 2.5/4.0s thresholds but inside Q2's 3.5/4.9s thresholds -> NOT trapped.
+            #    S1 at x=64 has ~3.63s to RG and ~5.33s to CA -> trapped.
+            q2_ok_path = _write_synthetic_q2_duel_bsp(
+                pathlib.Path(td) / 'q2_trapped_ok.bsp',
+                room=(0.0, 0.0, 0.0, 1856.0, 384.0, 256.0),
+                spawns=[
+                    (288.0, 192.0, 24.0),
+                    (64.0, 192.0, 24.0),
+                ],
+                items=[
+                    ('weapon_railgun', 1152.0, 192.0, 0.0),
+                    ('item_armor_combat', 1664.0, 192.0, 0.0),
+                ],
+            )
+            rep_q2, _ = duelprofile.duel_profile(q2_ok_path, rj=False)
+            by_q2 = {s['id']: s for s in rep_q2['spawns']}
+            self.assertGreater(by_q2['S0']['recovery_viable_weapon']['walk_s'], duelprofile.TRAPPED_WEAPON_S)
+            self.assertLessEqual(by_q2['S0']['recovery_viable_weapon']['walk_s'], duelprofile.Q2_TRAPPED_WEAPON_S)
+            self.assertGreater(by_q2['S0']['recovery_armor']['walk_s'], duelprofile.TRAPPED_ARMOR_S)
+            self.assertLessEqual(by_q2['S0']['recovery_armor']['walk_s'], duelprofile.Q2_TRAPPED_ARMOR_S)
+            self.assertFalse(by_q2['S0']['trapped_recovery'])
+            self.assertTrue(by_q2['S1']['trapped_recovery'])
+            self.assertEqual(rep_q2['metrics']['trapped_recovery_count'], 1)
+
+            # 2. Q2 separate weapon-only (>3.5s) and armor-only (>4.9s) triggers
+            q2_split_path = _write_synthetic_q2_duel_bsp(
+                pathlib.Path(td) / 'q2_trapped_split.bsp',
+                room=(0.0, 0.0, 0.0, 2048.0, 384.0, 256.0),
+                spawns=[
+                    (96.0, 192.0, 24.0),    # S0: ~1.8s to RG (ok), ~5.87s to CA (> 4.9s -> trapped)
+                    (1856.0, 192.0, 24.0),  # S1: ~4.05s to RG (> 3.5s -> trapped), ~0s to CA (ok)
+                ],
+                items=[
+                    ('weapon_railgun', 640.0, 192.0, 0.0),
+                    ('item_armor_combat', 1856.0, 192.0, 0.0),
+                ],
+            )
+            rep_split, _ = duelprofile.duel_profile(q2_split_path, rj=False)
+            by_sp = {s['id']: s for s in rep_split['spawns']}
+            self.assertLessEqual(by_sp['S0']['recovery_viable_weapon']['walk_s'], duelprofile.Q2_TRAPPED_WEAPON_S)
+            self.assertGreater(by_sp['S0']['recovery_armor']['walk_s'], duelprofile.Q2_TRAPPED_ARMOR_S)
+            self.assertTrue(by_sp['S0']['trapped_recovery'])
+            self.assertGreater(by_sp['S1']['recovery_viable_weapon']['walk_s'], duelprofile.Q2_TRAPPED_WEAPON_S)
+            self.assertLessEqual(by_sp['S1']['recovery_armor']['walk_s'], duelprofile.Q2_TRAPPED_ARMOR_S)
+            self.assertTrue(by_sp['S1']['trapped_recovery'])
+
+            # 3. Q2 lost weapon race (margin < 0) under < 1.5s intercept pressure triggers trapped_recovery
+            #    even when walk times to weapon & armor are fast; losing the race at >= 1.5s does not.
+            q2_race_path = _write_synthetic_q2_duel_bsp(
+                pathlib.Path(td) / 'q2_trapped_race.bsp',
+                room=(0.0, 0.0, 0.0, 1280.0, 384.0, 256.0),
+                spawns=[
+                    (192.0, 192.0, 24.0),   # S0: ~1.07s from BA (< 1.5s), loses race to RG -> trapped
+                    (1152.0, 192.0, 24.0),  # S1: ~2.13s from BA (>= 1.5s), loses race to RG -> NOT trapped
+                ],
+                items=[
+                    ('item_armor_body', 512.0, 192.0, 0.0),
+                    ('weapon_railgun', 640.0, 192.0, 0.0),
+                    ('item_armor_combat', 384.0, 192.0, 0.0),
+                ],
+            )
+            rep_race, _ = duelprofile.duel_profile(q2_race_path, rj=False)
+            by_rc = {s['id']: s for s in rep_race['spawns']}
+            self.assertLessEqual(by_rc['S0']['recovery_viable_weapon']['walk_s'], duelprofile.Q2_TRAPPED_WEAPON_S)
+            self.assertLessEqual(by_rc['S0']['recovery_armor']['walk_s'], duelprofile.Q2_TRAPPED_ARMOR_S)
+            self.assertLess(by_rc['S0']['recovery_viable_weapon']['race_margin_s'], 0.0)
+            self.assertLess(by_rc['S0']['intercept_min_s'], duelprofile.TRAPPED_RACE_INTERCEPT_S)
+            self.assertTrue(by_rc['S0']['trapped_recovery'])
+            self.assertLessEqual(by_rc['S1']['recovery_viable_weapon']['walk_s'], duelprofile.Q2_TRAPPED_WEAPON_S)
+            self.assertLessEqual(by_rc['S1']['recovery_armor']['walk_s'], duelprofile.Q2_TRAPPED_ARMOR_S)
+            self.assertLess(by_rc['S1']['recovery_viable_weapon']['race_margin_s'], 0.0)
+            self.assertGreaterEqual(by_rc['S1']['intercept_min_s'], duelprofile.TRAPPED_RACE_INTERCEPT_S)
+            self.assertFalse(by_rc['S1']['trapped_recovery'])
+            self.assertEqual(rep_race['metrics']['trapped_recovery_count'], 1)
+
+            # 4. Same geometry in QW BSP29: S0 (~2.70s to RL > 2.5s, ~4.30s to YA > 4.0s) is still trapped
+            qw_path = pathlib.Path(td) / 'qw_trapped.bsp'
+            _write_synthetic_bsp(
+                qw_path,
+                room=(0.0, 0.0, 0.0, 1856.0, 384.0, 256.0),
+                spawns=[(288.0, 192.0, 24.0)],
+                items=[
+                    ('weapon_rocketlauncher', 1152.0, 192.0, 0.0),
+                    ('item_armor2', 1664.0, 192.0, 0.0),
+                ],
+            )
+            rep_qw, _ = duelprofile.duel_profile(qw_path, rj=False)
+            self.assertGreater(rep_qw['spawns'][0]['recovery_viable_weapon']['walk_s'], duelprofile.TRAPPED_WEAPON_S)
+            self.assertGreater(rep_qw['spawns'][0]['recovery_armor']['walk_s'], duelprofile.TRAPPED_ARMOR_S)
+            self.assertTrue(rep_qw['spawns'][0]['trapped_recovery'])
+            self.assertEqual(rep_qw['metrics']['trapped_recovery_count'], 1)
 
 
 if __name__ == '__main__':

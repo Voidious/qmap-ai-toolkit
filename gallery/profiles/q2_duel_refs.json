@@ -10,7 +10,7 @@
   "vprofile.py": "c14b2bce4cdbbcc7aeffbb894db010c5bb929abd41263ec8de2ef4709ee4bd85",
   "combatprofile.py": "9c79750f58bcea1d257f7f2e94d8b1d55b8a450a44104ba168ba2fa60f26af23",
   "itemprofile.py": "c3b0e838e1dae24251ee1d0aceb7193fe65946f10ed31b595262ad910cf72133",
-  "duelprofile.py": "674f91c2ca3e70440d569fe053ea32261440639254586c570a1bbe6178716bfa"
+  "duelprofile.py": "ae5003224a96335d74a11625b044ca459cf1355df82a769fb565aaaf6df8527c"
  },
  "reference_bands": {
   "dm_spawns": {
@@ -244,7 +244,7 @@
     "direct_los_from_ctrl_count": 0,
     "direct_los_from_ra_overlook_count": 0,
     "hot_spawns_count": 1,
-    "trapped_recovery_count": 1,
+    "trapped_recovery_count": 0,
     "intercept_min_s": 0.73,
     "intercept_min_median_s": 3.84,
     "intercept_min_max_s": 6.45,
@@ -560,7 +560,7 @@
     "direct_los_from_ctrl_count": 1,
     "direct_los_from_ra_overlook_count": 1,
     "hot_spawns_count": 1,
-    "trapped_recovery_count": 1,
+    "trapped_recovery_count": 0,
     "intercept_min_s": 1.84,
     "intercept_min_median_s": 6.4,
     "intercept_min_max_s": 7.29,
@@ -866,7 +866,7 @@
     "direct_los_from_ctrl_count": 0,
     "direct_los_from_ra_overlook_count": 0,
     "hot_spawns_count": 0,
-    "trapped_recovery_count": 3,
+    "trapped_recovery_count": 0,
     "intercept_min_s": 3.69,
     "intercept_min_median_s": 4.62,
     "intercept_min_max_s": 5.53,
@@ -1249,7 +1249,7 @@
     "direct_los_from_ctrl_count": 0,
     "direct_los_from_ra_overlook_count": 0,
     "hot_spawns_count": 0,
-    "trapped_recovery_count": 8,
+    "trapped_recovery_count": 6,
     "intercept_min_s": 2.18,
     "intercept_min_median_s": 6.28,
     "intercept_min_max_s": 8.71,
@@ -1392,7 +1392,7 @@
     "direct_los_from_ctrl_count": 1,
     "direct_los_from_ra_overlook_count": 0,
     "hot_spawns_count": 1,
-    "trapped_recovery_count": 7,
+    "trapped_recovery_count": 5,
     "intercept_min_s": 2.2,
     "intercept_min_median_s": 3.31,
     "intercept_min_max_s": 4.31,
