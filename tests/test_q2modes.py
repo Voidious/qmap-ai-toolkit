@@ -730,6 +730,25 @@ class TestQ2ModesBsp(unittest.TestCase):
                 mres['problems'],
             )
 
+            # One-way drop-in ledge spawn (z=128 dropping to z=0 ground floor): warning naming spawn, NOT a problem
+            bp_ledge = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'ra2_ledge.bsp',
+                rooms=[(-384.0, -192.0, 0.0, 384.0, 192.0, 288.0)],
+                world_boxes=[(-384.0, -128.0, 0.0, -192.0, 128.0, 128.0)],  # 128u-high drop-in ledge
+                dm_spawns=[(192, -128, 24), (192, 128, 24), (-288, 0, 152)],
+                player_starts=[(192, 0, 24)],
+                intermissions=[{'origin': '0 0 192', 'angles': '0 0 0'}],
+            )
+            r_ledge = q2modes.check_q2_mode(str(bp_ledge), mode='ra2')
+            self.assertEqual(r_ledge['problems'], [], r_ledge['problems'])
+            a1_l = r_ledge['ra2']['arenas'][0]
+            self.assertEqual(a1_l['disconnected_spawn_pairs'], 0)
+            self.assertEqual(len(a1_l['one_way_spawns']), 1)
+            self.assertTrue(
+                any('one-way ledge spawn' in w and '-288' in w for w in r_ledge['warnings']),
+                r_ledge['warnings'],
+            )
+
     def test_q2modes_freezetag_blocked_spawn_los_wall_and_long_grapple(self):
         with tempfile.TemporaryDirectory() as td:
             # 1. Blocked spawn inside unthawable sniper cubby -> spawns_without_thaw_spot > 0 & hard problem

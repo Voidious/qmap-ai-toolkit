@@ -969,12 +969,30 @@ def check_q2_mode(path, *, mode='duel', name=None):
             row['floor_area_k'] = round(len(arena_cells) * cell * cell / 1000.0)
             row['travel_median_u'] = _median_travel_u(adj, arena_cells) if is_ra2_multi else travel_median_u
             disconnected_pairs = 0
+            one_way_spawns = []
             if len(sp_sub) >= 2:
-                for a_idx, dmap in enumerate(dmaps):
-                    for b_idx, sb in enumerate(sp_sub):
-                        if a_idx != b_idx and sb['node'] not in dmap:
-                            disconnected_pairs += 1
+                # Pick the arena's main floor component spawn (most two-way peers, then most incoming spawns)
+                twoway_cnt = []
+                in_cnt = []
+                for i_ in range(len(sp_sub)):
+                    ni = sp_sub[i_]['node']
+                    tw = sum(1 for j_ in range(len(sp_sub)) if sp_sub[j_]['node'] in dmaps[i_] and ni in dmaps[j_])
+                    inc = sum(1 for j_ in range(len(sp_sub)) if ni in dmaps[j_])
+                    twoway_cnt.append(tw)
+                    in_cnt.append(inc)
+                main_idx = max(range(len(sp_sub)), key=lambda i_: (twoway_cnt[i_], in_cnt[i_], len(dmaps[i_])))
+                main_node = sp_sub[main_idx]['node']
+                for i_, sa in enumerate(sp_sub):
+                    if i_ == main_idx:
+                        continue
+                    can_reach_main = (main_node in dmaps[i_])
+                    main_can_reach = (sa['node'] in dmaps[main_idx])
+                    if not can_reach_main:
+                        disconnected_pairs += 1
+                    elif not main_can_reach:
+                        one_way_spawns.append(sa['origin'])
             row['disconnected_spawn_pairs'] = disconnected_pairs
+            row['one_way_spawns'] = one_way_spawns
             if is_ra2_multi and unresolved_cnt > 0:
                 problems.append(
                     f"RA2 arena {anum} ({row['message']!r}): {unresolved_cnt} of {row['dm_spawns']} "
@@ -982,7 +1000,12 @@ def check_q2_mode(path, *, mode='duel', name=None):
                 )
             if disconnected_pairs:
                 problems.append(
-                    f"RA2 arena {anum} ({row['message']!r}) has {disconnected_pairs} unreachable spawn pair(s)"
+                    f"RA2 arena {anum} ({row['message']!r}) has {disconnected_pairs} unreachable spawn(s)"
+                )
+            for ow_org in one_way_spawns:
+                warnings.append(
+                    f"RA2 arena {anum} ({row['message']!r}): one-way ledge spawn at {tuple(ow_org)} "
+                    f"can drop into the arena but cannot be walked back to"
                 )
             if is_ra2_multi:
                 if row['resolved_spawns'] > 0:
