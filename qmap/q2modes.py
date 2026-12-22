@@ -16,8 +16,9 @@ verified against primary upstream mod sources:
 - Freeze Tag: `dbircsak/freeze-tag-quake2-rerelease` 4ea4325 — thaw spots
   (`MELEE_DISTANCE = 50u`, `3s` thaw beside frozen body, `180s` auto-thaw) and
   off-hand grapple routes (`hook_max_len = 1000u`, `hook_min_len = 40u`,
-  `hook_speed = 1000 u/s`, `hook_rpf = 50` = `500 u/s` at 10 Hz, `SURF_SKY`
-  rejected, `MASK_SHOT` point trace).
+  `hook_speed = 1000 u/s`, `hook_rpf = 50` at the 2023 re-release `40 Hz` tick
+  rate = `2000 u/s` reel-in limit with `(chainlen - angle) * 5` pull
+  acceleration, `SURF_SKY` rejected, `MASK_SHOT` point trace).
 
 Usage:
     python3 qmap/q2modes.py map.bsp --mode duel|tdm|ffa|ra2|instagib|freezetag
@@ -68,7 +69,9 @@ FREEZETAG_HOOK_MAX_LEN = 1000.0     # src/g_freeze.cpp:1154 (hook_max_len = 1000
 FREEZETAG_HOOK_MIN_LEN = 40.0       # src/g_freeze.cpp:1156 (hook_min_len = 40)
 FREEZETAG_HOOK_SPEED = 1000.0       # src/g_freeze.cpp:1157 (hook_speed = 1000 u/s)
 FREEZETAG_HOOK_RPF = 50.0           # src/g_freeze.cpp:1155 (hook_rpf = 50 u/frame)
-FREEZETAG_HOOK_PULL_SPEED = 500.0   # 50 u/frame * 10 Hz base Q2 tick rate
+FREEZETAG_TICK_RATE_HZ = 40.0       # Quake II 2023 re-release server tick rate (FRAME_TIME_S = 25ms)
+FREEZETAG_HOOK_PULL_GAIN = 5.0      # src/g_freeze.cpp:930 (force = (chainlen - ent->angle) * 5)
+FREEZETAG_HOOK_PULL_SPEED = FREEZETAG_HOOK_RPF * FREEZETAG_TICK_RATE_HZ  # 2000 u/s reel-in limit (= sv_maxvelocity)
 
 _Q2_BSP_FORMATS = (bspfile.FORMAT_IBSP38, bspfile.FORMAT_QBSP38)
 
@@ -642,6 +645,45 @@ def _check_freezetag_thaw_spots(B, nodes_reach, pts, spawn_reach_indices):
     )
 
 
+def freezetag_hook_pull_time(pull_dist, anchor_dist=None):
+    """Simulate straight-line Freeze Tag grapple pull time from rest at 40 Hz.
+
+    Follows `dbircsak/freeze-tag-quake2-rerelease` (`src/g_freeze.cpp:877-962`):
+    - On attach (`hooktouch`, `:975, :999-1000`), initial chain target `angle = anchor_dist`
+      and player velocity is cleared (`!old_hook`).
+    - Each 40 Hz re-release server tick (`dt = 0.025s`), `angle` shortens by
+      `hook_rpf = 50u` down to `hook_min_len = 40u` (`2000 u/s` reel-in limit), and
+      `force = (chainlen - angle) * 5` raises player velocity along the chain up to
+      `sv_maxvelocity = 2000 u/s` while cancelling gravity during shrink.
+    """
+    dist = float(pull_dist)
+    if dist <= 0.0:
+        return 0.0
+    anchor = max(dist, float(anchor_dist)) if anchor_dist is not None else dist
+    dt = 1.0 / FREEZETAG_TICK_RATE_HZ
+    vmax = float(games.Q2.max_velocity)
+    angle = anchor
+    pos = 0.0
+    vel = 0.0
+    t = 0.0
+    for _ in range(400):  # 10s safety cap
+        if angle > FREEZETAG_HOOK_MIN_LEN:
+            angle = max(FREEZETAG_HOOK_MIN_LEN, angle - FREEZETAG_HOOK_RPF)
+        chainlen = max(0.0, anchor - pos)
+        if chainlen > angle:
+            force = (chainlen - angle) * FREEZETAG_HOOK_PULL_GAIN
+            if vel < force:
+                vel = min(vmax, force)
+        if vel > 0.0:
+            step = vel * dt
+            if pos + step >= dist:
+                t += (dist - pos) / vel
+                return t
+            pos += step
+        t += dt
+    return t
+
+
 def _check_freezetag_grapple_routes(B, nodes_reach, pts, adj_reach, spawn_reach_indices):
     """Evaluate Freeze Tag off-hand grapple routes using dbircsak/freeze-tag-quake2-rerelease constants."""
     N = len(nodes_reach)
@@ -650,9 +692,12 @@ def _check_freezetag_grapple_routes(B, nodes_reach, pts, adj_reach, spawn_reach_
             hook_max_len_u=FREEZETAG_HOOK_MAX_LEN,
             hook_min_len_u=FREEZETAG_HOOK_MIN_LEN,
             hook_speed_u_s=FREEZETAG_HOOK_SPEED,
+            hook_rpf=FREEZETAG_HOOK_RPF,
+            tick_rate_hz=FREEZETAG_TICK_RATE_HZ,
             hook_pull_speed_u_s=FREEZETAG_HOOK_PULL_SPEED,
             waypoints=0,
             grapple_edges=0,
+            max_edge_pull_u=0.0,
             spawn_walk_median_s=None,
             spawn_grapple_median_s=None,
             spawn_walk_max_s=None,
@@ -719,7 +764,7 @@ def _check_freezetag_grapple_routes(B, nodes_reach, pts, adj_reach, spawn_reach_
 
     adj_grap_s = defaultdict(list, {u: list(es) for u, es in adj_walk_s.items()})
     for u_i, v_i, pull_d, flight_d in zip(hu, hv, hp, hf):
-        t_h = float(flight_d) / FREEZETAG_HOOK_SPEED + float(pull_d) / FREEZETAG_HOOK_PULL_SPEED
+        t_h = float(flight_d) / FREEZETAG_HOOK_SPEED + freezetag_hook_pull_time(float(pull_d), float(flight_d))
         adj_grap_s[int(u_i)].append((int(v_i), max(t_h, 1e-4)))
 
     walk_times = []
@@ -746,9 +791,12 @@ def _check_freezetag_grapple_routes(B, nodes_reach, pts, adj_reach, spawn_reach_
         hook_max_len_u=FREEZETAG_HOOK_MAX_LEN,
         hook_min_len_u=FREEZETAG_HOOK_MIN_LEN,
         hook_speed_u_s=FREEZETAG_HOOK_SPEED,
+        hook_rpf=FREEZETAG_HOOK_RPF,
+        tick_rate_hz=FREEZETAG_TICK_RATE_HZ,
         hook_pull_speed_u_s=FREEZETAG_HOOK_PULL_SPEED,
         waypoints=len(wp_list),
         grapple_edges=len(hu),
+        max_edge_pull_u=round(float(max(hp)), 1) if len(hp) else 0.0,
         spawn_walk_median_s=w_med,
         spawn_grapple_median_s=g_med,
         spawn_walk_max_s=w_max,
@@ -1014,7 +1062,8 @@ def format_report(res):
         wt = f"{gr['spawn_walk_median_s']}s" if gr['spawn_walk_median_s'] is not None else 'n/a'
         gt = f"{gr['spawn_grapple_median_s']}s" if gr['spawn_grapple_median_s'] is not None else 'n/a'
         lines.append(
-            f"   freeze tag grapple (max {gr['hook_max_len_u']:g}u, {gr['hook_speed_u_s']:g}/{gr['hook_pull_speed_u_s']:g} u/s): "
+            f"   freeze tag grapple (max {gr['hook_max_len_u']:g}u, {gr['hook_speed_u_s']:g} u/s flight, "
+            f"{gr['tick_rate_hz']:g} Hz sim up to {gr['hook_pull_speed_u_s']:g} u/s): "
             f"{gr['grapple_edges']} edges over {gr['waypoints']} waypoints | "
             f"spawn median walk {wt} -> grapple {gt} ({gr['grapple_speedup']:.2f}x)"
         )

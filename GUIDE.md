@@ -1242,7 +1242,8 @@ upstream source (`qmap/q2modes.py` enforces them on compiled Q2 BSP38 maps):
   clear non-overlapping standing thaw space (`max(|dx|, |dy|) ≥ 32u` within `MELEE_DISTANCE = 50u`
   with clear body-height `MASK_SOLID` LOS, flagging unthawable `< 64u` perches/alcoves and
   single-file corridors), and evaluates off-hand grapple routes (`hook_max_len 1000u`,
-  `hook_min_len 40u`, `hook_speed 1000 u/s`, `hook_rpf 50` = `500 u/s` pull, `MASK_SHOT`,
+  `hook_min_len 40u`, `hook_speed 1000 u/s`, `hook_rpf 50` at the 2023 re-release `40 Hz` tick rate
+  = `2,000 u/s` reel-in limit with `(chainlen - angle) * 5` pull acceleration, `MASK_SHOT`,
   `SURF_SKY` rejected) against walking spawn-to-spawn transit times.
 
 ### Race map design & KTX `/race` workflow
