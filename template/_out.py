@@ -2511,13 +2511,21 @@ def write_map(path):
         else:
             parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(wl)))
     if q2:
+        if 'RA2_DEFAULT_ARENA' in globals() and RA2_DEFAULT_ARENA is not None:
+            world['arena'] = int(RA2_DEFAULT_ARENA)
         parts[0] = ent(world, '\n'.join(world_brushes + q2_mist_brushes))
     for x, y, z, ang, team in team_spawns:      # CTF: match-start spawns in each base (+ KTX based-spawn mode 2)
         team_classes = (f'info_player_team{team}',) if q2 else (f'info_player_team{team}', f'info_player_team{team}_deathmatch')
         for cls in team_classes:
             parts.append(ent({'classname': cls, 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
+    spawn_meta = SPAWN_META if 'SPAWN_META' in globals() else {}
     for n, (x, y, z, ang, lab) in enumerate(spawns):
-        parts.append(ent({'classname': 'info_player_deathmatch', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
+        skv = {'classname': 'info_player_deathmatch', 'origin': f'{x} {y} {z + 24}', 'angle': ang}
+        if q2:
+            smeta = spawn_meta.get(n) or spawn_meta.get(str(n))
+            if smeta and smeta.get('arena') is not None:
+                skv['arena'] = int(smeta['arena'])
+        parts.append(ent(skv))
     for x, y, z, ang in (coop_spawns if 'coop_spawns' in globals() else ()):
         parts.append(ent({'classname': 'info_player_coop', 'origin': f'{x} {y} {z + 24}', 'angle': ang}))
     for mon in (MONSTERS if 'MONSTERS' in globals() else ()):
@@ -2560,7 +2568,18 @@ def write_map(path):
         x2, y2, z2, ang2 = PLAYER_START2[:4]
         parts.append(ent({'classname': 'info_player_start2', 'origin': f'{x2} {y2} {z2 + 24}', 'angle': ang2}))
     if q2:
-        parts.append(ent({'classname': 'info_player_intermission', 'origin': INTERMISSION[0], 'angles': INTERMISSION[1]}))
+        ra2_list = RA2_ARENAS if 'RA2_ARENAS' in globals() else []
+        if ra2_list:
+            for ar in ra2_list:
+                parts.append(ent({
+                    'classname': 'info_player_intermission',
+                    'origin': ar['origin'],
+                    'angles': ar['angles'],
+                    'arena': int(ar['arena']),
+                    'message': ar['message'],
+                }))
+        else:
+            parts.append(ent({'classname': 'info_player_intermission', 'origin': INTERMISSION[0], 'angles': INTERMISSION[1]}))
     else:
         parts.append(ent({'classname': 'info_intermission', 'origin': INTERMISSION[0], 'mangle': INTERMISSION[1]}))
     with open(path, 'w') as fh:
@@ -2796,6 +2815,13 @@ def dump_data(path=None):
             tm: _q2_tex_contents(tm)
             for tm in sorted({entry[3] for entry in q2_liquids})
         }
+        smeta = {str(k): v for k, v in (SPAWN_META.items() if 'SPAWN_META' in globals() else ())}
+        if smeta:
+            payload['spawn_meta'] = smeta
+        if 'RA2_ARENAS' in globals() and RA2_ARENAS:
+            payload['ra2_arenas'] = list(RA2_ARENAS)
+        if 'RA2_DEFAULT_ARENA' in globals() and RA2_DEFAULT_ARENA is not None:
+            payload['ra2_default_arena'] = int(RA2_DEFAULT_ARENA)
     return payload
 
 

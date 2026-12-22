@@ -4650,6 +4650,47 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} lacks floor/clearance{reason}')
                     elif ps_sub:
                         problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} is submerged in water')
+        ra2_arenas = d.get('ra2_arenas') or []
+        spawn_meta = d.get('spawn_meta') or {}
+        ra2_default = d.get('ra2_default_arena')
+        has_spawn_arena = any(
+            isinstance(v, dict) and v.get('arena') is not None
+            for v in spawn_meta.values()
+        )
+        if ra2_arenas or has_spawn_arena or ra2_default is not None:
+            declared = {}
+            for ar_idx, ar in enumerate(ra2_arenas):
+                raw_num = ar.get('arena') if isinstance(ar, dict) else None
+                msg = (ar.get('message') or '').strip() if isinstance(ar, dict) else ''
+                if isinstance(raw_num, bool) or not isinstance(raw_num, int) or not (1 <= raw_num <= 8):
+                    problems.append(f'RA2 arena entry #{ar_idx} has invalid arena key {raw_num!r} (expected int 1..8)')
+                    continue
+                if raw_num in declared:
+                    problems.append(f'RA2 duplicate arena number {raw_num} on info_player_intermission')
+                declared[raw_num] = msg
+                if not msg:
+                    problems.append(f'RA2 arena {raw_num} info_player_intermission missing non-empty message name')
+            if has_spawn_arena and not declared:
+                problems.append('RA2 spawns set arena key without matching info_player_intermission arena entries')
+            per_arena_counts = {num: 0 for num in declared}
+            for s_idx in range(len(spawns)):
+                smeta = spawn_meta.get(str(s_idx)) or spawn_meta.get(s_idx) or {}
+                s_arena = smeta.get('arena')
+                if s_arena is None:
+                    if declared:
+                        problems.append(f'RA2 spawn #{s_idx} missing arena key (declared arenas: {sorted(declared)})')
+                elif isinstance(s_arena, bool) or not isinstance(s_arena, int) or not (1 <= s_arena <= 8):
+                    problems.append(f'RA2 spawn #{s_idx} has invalid arena key {s_arena!r} (expected int 1..8)')
+                elif declared and s_arena not in declared:
+                    problems.append(f'RA2 spawn #{s_idx} references undeclared arena {s_arena} (declared: {sorted(declared)})')
+                elif s_arena in per_arena_counts:
+                    per_arena_counts[s_arena] += 1
+            for num, cnt in sorted(per_arena_counts.items()):
+                if cnt < 2:
+                    problems.append(f'RA2 arena {num} ({declared[num]!r}) has only {cnt} deathmatch spawn(s) (need >= 2)')
+            if ra2_default is not None:
+                if isinstance(ra2_default, bool) or not isinstance(ra2_default, int) or ra2_default not in declared:
+                    problems.append(f'RA2 worldspawn default arena {ra2_default!r} not in declared arenas {sorted(declared)}')
     snodes = []
     for x, y, z, ang, lab in check_spawns:
         i, j = int((x - XMIN) // C), int((y - YMIN) // C)

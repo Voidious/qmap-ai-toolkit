@@ -755,11 +755,70 @@ def _lamp_spot(r, x, y, ceil, reach=160):
     return None
 
 
-def spawn(x, y, z, angle, label='', sym=True):
-    """info_player_deathmatch at (x, y) standing on floor z, facing angle."""
+SPAWN_META = {}        # optional per-spawn metadata keyed by index in `spawns` (e.g. {'arena': 1} for Q2 RA2)
+RA2_ARENAS = []        # optional Rocket Arena 2 arenas: [{'arena': int, 'message': str, 'origin': str, 'angles': str}]
+RA2_DEFAULT_ARENA = None  # optional integer `arena` key on Q2 worldspawn (openra2 g_spawn.c:910-915)
+
+
+def _validate_ra2_arena_num(arena):
+    if isinstance(arena, bool) or not isinstance(arena, int) or not (1 <= arena <= 8):
+        raise ValueError(f'RA2 arena must be an integer in 1..8 (MAX_ARENAS=9), got {arena!r}')
+    return arena
+
+
+def _fmt_vec3_str(val, name):
+    if isinstance(val, str):
+        parts = val.split()
+        if len(parts) != 3:
+            raise ValueError(f'{name} must have 3 numeric components, got {val!r}')
+        nums = [float(p) for p in parts]
+    elif isinstance(val, (tuple, list)) and len(val) == 3:
+        nums = [float(v) for v in val]
+    else:
+        raise ValueError(f'{name} must be a 3-number tuple/list or space-separated string, got {val!r}')
+    if not all(math.isfinite(v) for v in nums):
+        raise ValueError(f'{name} components must be finite, got {val!r}')
+    return ' '.join(f'{v:g}' for v in nums)
+
+
+def ra2_arena(num, name, origin, angles='0 0 0', default=False):
+    """Declare a Quake 2 Rocket Arena 2 sub-arena (`info_player_intermission` with `arena` + `message`).
+
+    OpenRA2 (`packetflinger/openra2` g_spawn.c:870-935) scans `info_player_intermission` entities
+    for integer `arena` in 1..8 (`< MAX_ARENAS = 9`) and reads `message` as the arena name; maps
+    without any `arena` key automatically run as a single arena (#1).
+    """
+    global RA2_DEFAULT_ARENA
+    anum = _validate_ra2_arena_num(num)
+    if not isinstance(name, str) or not name.strip() or any(ch in name for ch in ('"', '\n', '\r')):
+        raise ValueError(f'RA2 arena name must be a non-empty string without quotes/newlines, got {name!r}')
+    if any(entry['arena'] == anum for entry in RA2_ARENAS):
+        raise ValueError(f'duplicate RA2 arena number {anum}')
+    RA2_ARENAS.append({
+        'arena': anum,
+        'message': name.strip(),
+        'origin': _fmt_vec3_str(origin, 'origin'),
+        'angles': _fmt_vec3_str(angles, 'angles'),
+    })
+    if default:
+        RA2_DEFAULT_ARENA = anum
+
+
+def spawn(x, y, z, angle, label='', sym=True, arena=None):
+    """info_player_deathmatch at (x, y) standing on floor z, facing angle.
+
+    Pass `arena=1..8` on Quake 2 multi-arena Rocket Arena 2 maps to bind this spawn to that arena.
+    """
+    anum = _validate_ra2_arena_num(arena) if arena is not None else None
+    idx0 = len(spawns)
     spawns.append((x, y, z, angle, label))
+    if anum is not None:
+        SPAWN_META[idx0] = {'arena': anum}
     if symmetric(sym):
+        idx1 = len(spawns)
         spawns.append((*sym_pt(x, y), z, sym_ang(angle), label + "'"))
+        if anum is not None:
+            SPAWN_META[idx1] = {'arena': anum}
 
 
 PLAYER_START = None    # optional explicit (x, y, floor_z, angle) for info_player_start
