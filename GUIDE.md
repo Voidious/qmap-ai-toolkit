@@ -2966,7 +2966,7 @@ directly by `ericw-tools` 2.0 (`-q2bsp -path ... -nodefaultpaths`) — no WAD2, 
    - Duel: `qmap/duelprofile.py <NAME>.bsp` + `qmap/itemprofile.py <NAME>.bsp --rj`.
    - CTF: `qmap/ctfprofile.py <NAME>.bsp`.
    - FFA / TDM / RA2: `qmap/contact.py <NAME>.bsp`, `qmap/itemprofile.py <NAME>.bsp`, `qmap/combatprofile.py <NAME>.bsp [--instagib]`, `qmap/trafficprofile.py <NAME>.bsp`.
-   - Visual pass: `qmap/texcheck.py --bsp <NAME>.bsp --path .` (or `TEXCHECK=1 GAME=q2 bash build.sh`), `qmap/collide_cmp.py --game q2 --path . prev.map cur.map`, and `views.py <NAME>.bsp views.png --preset q2pro --strict-cameras`.
+   - Visual pass: `qmap/texcheck.py <NAME>.map --bsp <NAME>.bsp --path .` (or `TEXCHECK=1 GAME=q2 bash build.sh`), `qmap/collide_cmp.py --game q2 --path . prev.map cur.map`, and `views.py <NAME>.bsp views.png --preset q2pro --strict-cameras`.
    - Playtest demos: `demos/mvd2.py` + `demos/vert.py` + `demos/traffic.py` on recorded Q2PRO `.mvd2` / `.mvd2.gz` matches.
 
 ### Quake 2 gotchas (lessons learned in M1 & M2)
