@@ -11058,7 +11058,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,
             cols=cols, AIR=AIR, PLAYER_AIR=PLAYER_AIR, solid_at=solid_at, nodes=nodes, water_nodes=water_nodes,
             neighbours=neighbours, bfs=bfs, spawns=spawns, snodes=snodes,
-            reach=reach, r0=r0, TELEPORTS=TELEPORTS, game=gname,
+            reach=reach, r0=r0, TELEPORTS=TELEPORTS,
         ),
     )
 
