@@ -81,7 +81,6 @@ if [ "$GAME" = "q2" ]; then
         Q2_SEARCH_PATH="."
     fi
     if [ -n "${Q2_PATH:-}" ] && [ -d "$MAP_DIR/textures" ] \
-        && ! [ "$MAP_DIR" -ef "$Q2_SEARCH_PATH" ] \
         && ! [ "$MAP_DIR/textures" -ef "$Q2_SEARCH_PATH/textures" ]; then
         echo "warning: Q2_PATH='$Q2_SEARCH_PATH' is set while local '$MAP_DIR/textures' exists; ericw-tools resolves local textures/ before -path while generator/texcheck/pak use Q2_PATH" >&2
     fi
