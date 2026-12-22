@@ -520,7 +520,10 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             self.assertEqual(ignored.returncode, 0, msg=f'stdout={ignored.stdout!r}\nstderr={ignored.stderr!r}')
             calls_ign = self._read_calls(log_file)
-            self.assertEqual(calls_ign[0][-1], 'demo_b1.map', 'Unrelated MAP env var must be ignored')
+            self.assertTrue(
+                calls_ign[0][-1].startswith('/') and calls_ign[0][-1].endswith('/template/demo_b1.map'),
+                f'Unrelated MAP env var must be ignored (expected absolute template/demo_b1.map), got {calls_ign[0][-1]!r}',
+            )
             log_file.unlink()
 
             # BUILD_MAP env var is honored explicitly
@@ -537,7 +540,10 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertEqual(ok.returncode, 0, msg=f'stdout={ok.stdout!r}\nstderr={ok.stderr!r}')
             calls_ok = self._read_calls(log_file)
             self.assertEqual(len(calls_ok), 5)
-            self.assertEqual(calls_ok[0][-1], 'smoke.map')
+            self.assertTrue(
+                calls_ok[0][-1].startswith('/') and calls_ok[0][-1].endswith('/template/q2smoke/maps/smoke.map'),
+                f'Expected absolute smoke.map path, got {calls_ok[0][-1]!r}',
+            )
             self.assertEqual(calls_ok[3], ['qmap', 'vprofile.py', 'smoke.bsp', '--check', '--targets', '--ref', 'auto'])
             self.assertEqual(calls_ok[4], ['qmap', 'pak.py', 'pack', 'smoke.bsp', '--path', '..'])
 
@@ -1024,6 +1030,182 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertNotIn('env/dusk_rt.tga', names)
             self.assertFalse(any(n.startswith('textures/other/') for n in names))
             self.assertTrue(any(n.startswith('textures/bktex/') for n in names))
+
+    def test_q2_passes_absolute_map_and_bsp_paths_preventing_vfs_path_shadowing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
+            # Replace the stub qbsp with one modeling ericw-tools' fs::where(p, prefer_loose=false):
+            # non-absolute map paths resolve against -path before cwd, while absolute paths open directly.
+            resolved_log = root / 'resolved.txt'
+            qbsp_script = tools_q2 / 'qbsp' / 'qbsp'
+            qbsp_script.write_text(
+                '#!/bin/bash\n'
+                f'printf "q2tools\\tqbsp" >> "{log_file.as_posix()}"\n'
+                f'for a in "$@"; do printf "\\t%s" "$a" >> "{log_file.as_posix()}"; done\n'
+                f'printf "\\n" >> "{log_file.as_posix()}"\n'
+                'search_path=""\n'
+                'prev=""\n'
+                'for a in "$@"; do\n'
+                '    if [ "$prev" = "-path" ]; then search_path="$a"; fi\n'
+                '    prev="$a"\n'
+                'done\n'
+                'map_arg="${!#}"\n'
+                'resolved="$map_arg"\n'
+                'case "$map_arg" in\n'
+                '    /*|[A-Za-z]:/*|[A-Za-z]:\\\\*) ;;\n'
+                '    *)\n'
+                '        if [ -n "$search_path" ] && [ -f "$search_path/$map_arg" ]; then\n'
+                '            resolved="$search_path/$map_arg"\n'
+                '        fi\n'
+                '        ;;\n'
+                'esac\n'
+                f'grep -oE "(LOCAL|SHADOW)_[A-Z_]+" "$resolved" | head -n 1 > "{resolved_log.as_posix()}"\n'
+                'base="${map_arg%.map}"\n'
+                'printf "IBSP\\x26\\x00\\x00\\x00" > "${base}.bsp"\n',
+                encoding='utf-8',
+                newline='\n',
+            )
+            qbsp_script.chmod(qbsp_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+            smoke_dir = root / 'template' / 'q2smoke'
+            local_smoke = smoke_dir / 'maps' / 'smoke.map'
+            local_smoke.write_text(
+                local_smoke.read_text(encoding='utf-8').replace('Q2 Smoke Room', 'LOCAL_SUB_MAP'),
+                encoding='utf-8',
+            )
+            # 1. Auto-selected -path ".." with a same-named shadowing ../smoke.map
+            (smoke_dir / 'smoke.map').write_text('{\n"classname" "worldspawn"\n"message" "SHADOW_PARENT_MAP"\n}\n', encoding='utf-8')
+            res_parent = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'PAK': '0',
+                },
+            )
+            self.assertEqual(res_parent.returncode, 0, msg=f'stdout={res_parent.stdout!r}\nstderr={res_parent.stderr!r}')
+            qbsp_call, vis_call, light_call, _vp_call = self._read_calls(log_file)
+            self.assertEqual(qbsp_call[qbsp_call.index('-path') + 1], '..')
+            self.assertTrue(
+                qbsp_call[-1].startswith('/') and qbsp_call[-1].endswith('/template/q2smoke/maps/smoke.map'),
+                f'qbsp must receive absolute local .map path, got {qbsp_call[-1]!r}',
+            )
+            self.assertTrue(
+                vis_call[-1].startswith('/') and vis_call[-1].endswith('/template/q2smoke/maps/smoke.bsp'),
+                f'vis must receive absolute local .bsp path, got {vis_call[-1]!r}',
+            )
+            self.assertTrue(
+                light_call[-1].startswith('/') and light_call[-1].endswith('/template/q2smoke/maps/smoke.bsp'),
+                f'light must receive absolute local .bsp path, got {light_call[-1]!r}',
+            )
+            self.assertEqual(resolved_log.read_text(encoding='utf-8').strip(), 'LOCAL_SUB_MAP')
+            log_file.unlink()
+
+            # 2. Explicit Q2_PATH containing a same-named shadowing smoke.map
+            ext_assets = root / 'custom_assets'
+            ext_assets.mkdir()
+            (ext_assets / 'smoke.map').write_text('{\n"classname" "worldspawn"\n"message" "SHADOW_EXT_MAP"\n}\n', encoding='utf-8')
+            res_ext = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'Q2_PATH': 'custom_assets',
+                    'PAK': '0',
+                },
+            )
+            self.assertEqual(res_ext.returncode, 0, msg=f'stdout={res_ext.stdout!r}\nstderr={res_ext.stderr!r}')
+            qbsp_ext, vis_ext, light_ext, _vp_ext = self._read_calls(log_file)
+            self.assertTrue(qbsp_ext[-1].startswith('/') and qbsp_ext[-1].endswith('/template/q2smoke/maps/smoke.map'))
+            self.assertTrue(vis_ext[-1].startswith('/') and vis_ext[-1].endswith('/template/q2smoke/maps/smoke.bsp'))
+            self.assertTrue(light_ext[-1].startswith('/') and light_ext[-1].endswith('/template/q2smoke/maps/smoke.bsp'))
+            self.assertEqual(resolved_log.read_text(encoding='utf-8').strip(), 'LOCAL_SUB_MAP')
+            log_file.unlink()
+
+            # 3. Generator mode with explicit Q2_PATH containing a same-named shadowing demo_b1.map
+            tpl = root / 'template'
+            (tpl / '_core.py').write_text("NAME = 'demo_b1'\n", encoding='utf-8')
+            for part in ('_layout.py', '_itemh.py', '_items.py'):
+                (tpl / part).write_text('', encoding='utf-8')
+            (tpl / '_out.py').write_text(
+                'import pathlib\n'
+                'pathlib.Path(NAME + ".map").write_text(\'{\\n"classname" "worldspawn"\\n"message" "LOCAL_GEN_MAP"\\n}\\n\', encoding="utf-8")\n'
+                'pathlib.Path(NAME + ".json").write_text("{\\"game\\": \\"q2\\"}", encoding="utf-8")\n',
+                encoding='utf-8',
+            )
+            (ext_assets / 'demo_b1.map').write_text('{\n"classname" "worldspawn"\n"message" "SHADOW_GEN_MAP"\n}\n', encoding='utf-8')
+            res_gen = self._run_build(
+                root,
+                [],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'Q2_PATH': 'custom_assets',
+                    'PAK': '0',
+                },
+            )
+            self.assertEqual(res_gen.returncode, 0, msg=f'stdout={res_gen.stdout!r}\nstderr={res_gen.stderr!r}')
+            qbsp_gen, vis_gen, light_gen, _check_gen, _vp_gen = self._read_calls(log_file)
+            self.assertTrue(qbsp_gen[-1].startswith('/') and qbsp_gen[-1].endswith('/template/demo_b1.map'))
+            self.assertTrue(vis_gen[-1].startswith('/') and vis_gen[-1].endswith('/template/demo_b1.bsp'))
+            self.assertTrue(light_gen[-1].startswith('/') and light_gen[-1].endswith('/template/demo_b1.bsp'))
+            self.assertEqual(resolved_log.read_text(encoding='utf-8').strip(), 'LOCAL_GEN_MAP')
+
+    def test_q2_warns_when_q2_path_conflicts_with_local_textures_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp)
+            flat = root / 'flatmap'
+            (flat / 'textures' / 'bktex').mkdir(parents=True)
+            shutil.copy(Q2SMOKE_DIR / 'maps' / 'smoke.map', flat / 'demo.map')
+            ext_assets = root / 'ext_assets'
+            (ext_assets / 'textures' / 'bktex').mkdir(parents=True)
+
+            base_env = {
+                'GAME': 'q2',
+                'ERICW_Q2': tools_q2.as_posix(),
+                'QMAP_CORE': qmap_dir.as_posix(),
+                'PAK': '0',
+            }
+
+            # 1. Explicit Q2_PATH to a different dir while local textures/ exists -> warn on stderr
+            res_conflict = self._run_build(
+                root,
+                ['flatmap/demo.map'],
+                {**base_env, 'Q2_PATH': 'ext_assets'},
+            )
+            self.assertEqual(res_conflict.returncode, 0, msg=f'stdout={res_conflict.stdout!r}\nstderr={res_conflict.stderr!r}')
+            self.assertIn('warning: Q2_PATH=', res_conflict.stderr)
+            self.assertIn('local textures/ before -path', res_conflict.stderr)
+
+            # 2. Explicit Q2_PATH pointing to the same dir as MAP_DIR -> no warning
+            for same_path in ('flatmap', flat.as_posix()):
+                with self.subTest(same_path=same_path):
+                    res_same = self._run_build(
+                        root,
+                        ['flatmap/demo.map'],
+                        {**base_env, 'Q2_PATH': same_path},
+                    )
+                    self.assertEqual(res_same.returncode, 0, msg=f'stdout={res_same.stdout!r}\nstderr={res_same.stderr!r}')
+                    self.assertNotIn('local textures/ before -path', res_same.stderr)
+
+            # 3. Q2_PATH unset while local textures/ exists -> no warning
+            res_default = self._run_build(root, ['flatmap/demo.map'], base_env)
+            self.assertEqual(res_default.returncode, 0, msg=f'stdout={res_default.stdout!r}\nstderr={res_default.stderr!r}')
+            self.assertNotIn('local textures/ before -path', res_default.stderr)
+
+            # 4. Explicit Q2_PATH when MAP_DIR has no local textures/ -> no warning
+            res_no_local = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {**base_env, 'Q2_PATH': 'ext_assets'},
+            )
+            self.assertEqual(res_no_local.returncode, 0, msg=f'stdout={res_no_local.stdout!r}\nstderr={res_no_local.stderr!r}')
+            self.assertNotIn('local textures/ before -path', res_no_local.stderr)
 
 
 def _make_minimal_q2_bsp(path, *, magic=b'IBSP', sky='unit1_', textures=('bktex/wall',)):

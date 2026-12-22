@@ -80,10 +80,15 @@ if [ "$GAME" = "q2" ]; then
     else
         Q2_SEARCH_PATH="."
     fi
-    "$T/qbsp/qbsp" -q2bsp -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent "$N.map" > qbsp.log 2>&1
+    if [ -n "${Q2_PATH:-}" ] && [ -d "$MAP_DIR/textures" ] \
+        && ! [ "$MAP_DIR/textures" -ef "$Q2_SEARCH_PATH/textures" ]; then
+        echo "warning: Q2_PATH='$Q2_SEARCH_PATH' is set while local '$MAP_DIR/textures' exists; ericw-tools resolves local textures/ before -path while generator/texcheck/pak use Q2_PATH" >&2
+    fi
+    # Pass absolute "$MAP_DIR/$N.{map,bsp}" so ericw-tools' VFS (-path) cannot shadow a local file
+    "$T/qbsp/qbsp" -q2bsp -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent "$MAP_DIR/$N.map" > qbsp.log 2>&1
     [ -f "$N.pts" ] && { echo "LEAK - see $N.pts (a line from the void into the map)"; exit 1; }
-    "$T/vis/vis" -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent "$N.bsp" > vis.log 2>&1
-    "$T/light/light" -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent -extra4 -minlight "$Q2_MINLIGHT" -minlight_dirt 0 "$N.bsp" > light.log 2>&1
+    "$T/vis/vis" -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent "$MAP_DIR/$N.bsp" > vis.log 2>&1
+    "$T/light/light" -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent -extra4 -minlight "$Q2_MINLIGHT" -minlight_dirt 0 "$MAP_DIR/$N.bsp" > light.log 2>&1
     Q2_WARN_OUT=$(grep -hiE "warn|error" qbsp.log vis.log light.log | grep -v "texture skip" | grep -v "texture for skip" | grep -v "invalid size data for $" || true)
     if grep -q "PLAYERCLIP" qbsp.log; then
         Q2_WARN_OUT=$(printf '%s\n' "$Q2_WARN_OUT" | grep -v "sides not found (use -verbose to display)" || true)
