@@ -18,13 +18,82 @@ from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 QMAP_DIR = REPO_ROOT / 'qmap'
-if str(QMAP_DIR) not in sys.path:
-    sys.path.insert(0, str(QMAP_DIR))
+TESTS_DIR = REPO_ROOT / 'tests'
+for _d in (str(QMAP_DIR), str(TESTS_DIR)):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
 HAS_NUMBA = importlib.util.find_spec('numba') is not None
 if HAS_NUMBA:
     import numpy as np  # noqa: E402
     import ctfprofile  # noqa: E402
+    import games  # noqa: E402
+    import trace  # noqa: E402
+    from test_trace import build_synthetic_q2_world  # noqa: E402
+
+
+def _write_synthetic_q2_ctf_bsp(
+    path,
+    *,
+    room,
+    world_boxes=(),
+    flags=(),
+    team1_spawns=(),
+    team2_spawns=(),
+    dm_spawns=(),
+    items=(),
+    extra_ents=(),
+    title='Synthetic Q2 CTF',
+    sky_ceil=False,
+    sky_east=False,
+    sky_floor=False,
+    qbism=False,
+):
+    """Write a self-contained synthetic Q2 IBSP:38 or QBSP:38 CTF map for ctfprofile tests."""
+    x0, y0, z0, x1, y1, z1 = [float(v) for v in room]
+    wall = 16.0
+
+    def _box(ax, ay, az, bx, by, bz, *, is_sky=False):
+        return {
+            'mins': (float(ax), float(ay), float(az)),
+            'maxs': (float(bx), float(by), float(bz)),
+            'contents': trace.CONTENTS_SOLID,
+            'texinfo': 1 if is_sky else 0,
+        }
+
+    brushes = [
+        _box(x0 - wall, y0 - wall, z0 - wall, x1 + wall, y1 + wall, z0, is_sky=sky_floor),
+        _box(x0 - wall, y0 - wall, z1, x1 + wall, y1 + wall, z1 + wall, is_sky=sky_ceil),
+        _box(x0 - wall, y0 - wall, z0, x0, y1 + wall, z1),
+        _box(x1, y0 - wall, z0, x1 + wall, y1 + wall, z1, is_sky=sky_east),
+        _box(x0, y0 - wall, z0, x1, y0, z1),
+        _box(x0, y1, z0, x1, y1 + wall, z1),
+    ]
+    for box in world_boxes:
+        if len(box) == 7:
+            brushes.append(_box(*box[:6], is_sky=bool(box[6])))
+        else:
+            brushes.append(_box(*box))
+
+    ent_blocks = [f'{{\n"classname" "worldspawn"\n"message" "{title}"\n}}']
+    for cls, fx, fy, fz in flags:
+        ent_blocks.append(f'{{\n"classname" "{cls}"\n"origin" "{fx:g} {fy:g} {fz:g}"\n}}')
+    for sx, sy, sz in team1_spawns:
+        ent_blocks.append(f'{{\n"classname" "info_player_team1"\n"origin" "{sx:g} {sy:g} {sz:g}"\n}}')
+    for sx, sy, sz in team2_spawns:
+        ent_blocks.append(f'{{\n"classname" "info_player_team2"\n"origin" "{sx:g} {sy:g} {sz:g}"\n}}')
+    for sx, sy, sz in dm_spawns:
+        ent_blocks.append(f'{{\n"classname" "info_player_deathmatch"\n"origin" "{sx:g} {sy:g} {sz:g}"\n}}')
+    for cls, ix, iy, floor_z in items:
+        oz = float(floor_z) + 16.0
+        ent_blocks.append(f'{{\n"classname" "{cls}"\n"origin" "{ix:g} {iy:g} {oz:g}"\n}}')
+    for ent_str in extra_ents:
+        ent_blocks.append(ent_str.strip())
+    ents_text = '\n'.join(ent_blocks) + '\n\x00'
+    texinfos = [('bktex/solid', 0), ('bktex/sky', trace.SURF_SKY)]
+    bf = build_synthetic_q2_world(brushes, texinfos=texinfos, entities_text=ents_text, qbism=qbism)
+    pathlib.Path(path).write_bytes(bytes(bf._data))
+    return pathlib.Path(path)
 
 
 class TestCtfReferenceDataset(unittest.TestCase):
@@ -50,6 +119,50 @@ class TestCtfReferenceDataset(unittest.TestCase):
             self.assertEqual(row['vantage_grid'], 128)
             self.assertIn('connected', row['walk'])
             self.assertIn('connected', row['hook'])
+
+    def test_q2_ctf_refs_json_schema_and_five_id_maps(self):
+        p = REPO_ROOT / 'gallery' / 'profiles' / 'q2_ctf_refs.json'
+        self.assertTrue(p.is_file(), 'Missing gallery/profiles/q2_ctf_refs.json')
+        payload = json.loads(p.read_text(encoding='utf-8'))
+        self.assertIsInstance(payload, dict)
+        self.assertEqual(payload.get('schema_version'), 1)
+        self.assertEqual(payload.get('game'), 'q2')
+        self.assertTrue(payload.get('measured_date'))
+        self.assertTrue(payload.get('notes'))
+
+        tool_hashes = payload.get('tool_sha256')
+        self.assertIsInstance(tool_hashes, dict)
+        for tool_name in ('bsp.py', 'games.py', 'trace.py', 'vprofile.py', 'ctfprofile.py'):
+            h = tool_hashes.get(tool_name, '')
+            self.assertEqual(len(h), 64, f'Invalid tool_sha256 for {tool_name}')
+            int(h, 16)
+
+        rows = payload.get('maps')
+        self.assertIsInstance(rows, list)
+        self.assertEqual([r['map'] for r in rows], ['q2ctf1', 'q2ctf2', 'q2ctf3', 'q2ctf4', 'q2ctf5'])
+        for row in rows:
+            self.assertEqual(row.get('game'), 'q2', row['map'])
+            self.assertEqual(row.get('walk_speed'), 300.0, row['map'])
+            self.assertEqual(row.get('bsp_format'), 'ibsp38', row['map'])
+            self.assertGreater(row.get('bsp_bytes', 0), 0, row['map'])
+            bh = row.get('bsp_sha256', '')
+            self.assertEqual(len(bh), 64, row['map'])
+            int(bh, 16)
+            self.assertTrue(row.get('source'), row['map'])
+            self.assertEqual(row.get('vantage_grid'), 128, row['map'])
+            self.assertGreater(row['spawns']['team1'], 0, row['map'])
+            self.assertGreater(row['spawns']['team2'], 0, row['map'])
+            self.assertGreater(row['spawns']['dm'], 0, row['map'])
+            self.assertEqual(row['techs']['respawn_s'], 60.0, row['map'])
+            self.assertTrue(row['walk']['connected'], row['map'])
+            self.assertTrue(row['hook']['connected'], row['map'])
+            self.assertEqual(row['hook'].get('model'), 'q2_grapple', row['map'])
+            self.assertGreaterEqual(row['hook']['speedup_vs_walk'], 1.0, row['map'])
+            if HAS_NUMBA:
+                txt = ctfprofile.format_report(row)
+                self.assertTrue(txt.startswith('game: q2\n'), row['map'])
+                self.assertIn('grapple (Q2):', txt)
+                self.assertIn('(60s respawn)', txt)
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for ctfprofile geometry/graph tests')
@@ -673,6 +786,215 @@ class TestCtfRouteIndependence(unittest.TestCase):
         res.pop('_draw')
         payload = json.dumps(res)
         self.assertEqual(json.loads(payload)['map'], 'synth_ctf')
+
+    def test_q2_walk_time_graph_uses_q2_speeds(self):
+        cm_q2 = ctfprofile.ctf_model(games.Q2)
+        cm_qw = ctfprofile.ctf_model(games.QW)
+        self.assertEqual(cm_q2['walk_speed'], 300.0)
+        self.assertEqual(cm_q2['swim_speed'], 150.0)
+        self.assertEqual(cm_q2['tele_cost_s'], 0.16)
+        self.assertEqual(cm_q2['hook_flight_speed'], 650.0)
+        self.assertEqual(cm_q2['hook_pull_speed'], 650.0)
+        self.assertEqual(cm_q2['hook_hang_dist'], 64.0)
+        self.assertEqual(cm_q2['tech_respawn_s'], 60.0)
+        self.assertEqual(cm_qw['walk_speed'], 320.0)
+
+        adj_walk = {
+            0: [(1, 300.0, 'walk')],
+            1: [(2, 150.0, 'swim')],
+            2: [(3, 0.0, 'tele')],
+            3: [],
+        }
+        adj_t = ctfprofile._build_walk_time_graph(
+            adj_walk,
+            walk_speed=cm_q2['walk_speed'],
+            swim_speed=cm_q2['swim_speed'],
+            tele_cost_s=cm_q2['tele_cost_s'],
+        )
+        wt, _, _ = ctfprofile._dijk_single(adj_t, 0, 3)
+        self.assertAlmostEqual(wt, 1.0 + 1.0 + 0.16, places=6)
+
+    def test_q2_grapple_rejects_sky_and_enforces_64u_hang_and_flight_plus_pull_cost(self):
+        # 1. Room x in [0, 512], y in [-128, 128], z in [0, 192]:
+        #    A at (64, 0, 0), B at (480, 0, 0) (32u from east wall at x=512, <= 64u hang dist).
+        #    When east wall and floor are solid: hook flies from A eye (64,0,46) to solid anchor
+        #    within 64u of B torso (480,0,32) and produces an edge costing flight/650 + pull/650.
+        # 2. When east wall, ceiling, AND floor are SURF_SKY: hook hits sky and releases -> -1.0!
+        # 3. 64u hang-distance check: place B at (320, 0, 0) in a tall open room (x_max=512 is 192u
+        #    beyond B, z_max=256 is 224u above B's torso) with sky floor: nearest solid along ray is
+        #    192u > 64u from B -> rejected (-1.0); bringing east wall to x=368 (48u <= 64u) -> accepted!
+        with tempfile.TemporaryDirectory() as td:
+            p_solid = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_solid.bsp',
+                room=(0.0, -128.0, 0.0, 512.0, 128.0, 192.0),
+                flags=[('item_flag_team1', 64, 0, 24), ('item_flag_team2', 480, 0, 24)],
+            )
+            p_sky = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_sky.bsp',
+                room=(0.0, -128.0, 0.0, 512.0, 128.0, 192.0),
+                flags=[('item_flag_team1', 64, 0, 24), ('item_flag_team2', 480, 0, 24)],
+                sky_ceil=True, sky_east=True, sky_floor=True,
+            )
+            p_far_wall = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_far.bsp',
+                room=(0.0, -128.0, 0.0, 512.0, 128.0, 256.0),
+                flags=[('item_flag_team1', 64, 0, 24), ('item_flag_team2', 320, 0, 24)],
+                sky_floor=True,
+            )
+            p_near_wall = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_near.bsp',
+                room=(0.0, -128.0, 0.0, 368.0, 128.0, 256.0),
+                flags=[('item_flag_team1', 64, 0, 24), ('item_flag_team2', 320, 0, 24)],
+                sky_floor=True,
+            )
+
+            cm = ctfprofile.ctf_model(games.Q2)
+            sbox = games.Q2.standing_box
+
+            def _run_hook(bsp_path, pts):
+                B = ctfprofile.vprofile.BSP(str(bsp_path))
+                tr = B.tracer
+                col = tr.col
+                P = np.array(pts, dtype=np.float64)
+                wp = np.arange(len(pts), dtype=np.int64)
+                fd = float(ctfprofile._q2_grapple_flight_dist(
+                    tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                    col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                    col.brush_firstside, col.brush_numsides, col.brush_contents,
+                    col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                    col.plane_normals, col.plane_dists, col.plane_types,
+                    P[0, 0], P[0, 1], P[0, 2], P[1, 0], P[1, 1], P[1, 2],
+                    cm['hook_max_range'], cm['eye'], cm['body'], cm['hook_hang_dist'],
+                    np.int32(trace.MASK_SOLID), np.int32(trace.SURF_SKY),
+                ))
+                hu, hv, hp, hf = ctfprofile._build_hook_edges_q2(
+                    tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                    col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                    col.brush_firstside, col.brush_numsides, col.brush_contents,
+                    col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                    col.plane_normals, col.plane_dists, col.plane_types,
+                    P, wp, cm['hook_min_range'], cm['hook_max_range'],
+                    cm['eye'], cm['body'], cm['hook_hang_dist'],
+                    sbox.mins[0], sbox.mins[1], sbox.mins[2],
+                    sbox.maxs[0], sbox.maxs[1], sbox.maxs[2],
+                    np.int32(trace.MASK_PLAYERSOLID), np.int32(trace.MASK_SOLID), np.int32(trace.SURF_SKY),
+                )
+                return fd, list(hu), list(hv), list(hp), list(hf)
+
+            fd_s, hu_s, hv_s, hp_s, hf_s = _run_hook(p_solid, [[64.0, 0.0, 0.0], [480.0, 0.0, 0.0]])
+            self.assertGreater(fd_s, 400.0)
+            self.assertLessEqual(fd_s, 452.0)
+            self.assertIn((0, 1), set(zip(hu_s, hv_s)))
+            idx01 = list(zip(hu_s, hv_s)).index((0, 1))
+            self.assertAlmostEqual(hp_s[idx01], 416.0, delta=0.5)
+            self.assertAlmostEqual(hf_s[idx01], fd_s, delta=0.5)
+            edge_cost = hf_s[idx01] / 650.0 + hp_s[idx01] / 650.0
+            self.assertAlmostEqual(edge_cost, (fd_s + 416.0) / 650.0, places=6)
+
+            # Sky surfaces release the hook -> rejected (-1.0) and zero edges landing on B
+            fd_sky, hu_sky, hv_sky, _, _ = _run_hook(p_sky, [[64.0, 0.0, 0.0], [480.0, 0.0, 0.0]])
+            self.assertEqual(fd_sky, -1.0)
+            self.assertNotIn((0, 1), set(zip(hu_sky, hv_sky)))
+
+            # > 64u from solid anchor (192u away) -> rejected; <= 64u (48u away) -> accepted
+            fd_far, hu_far, hv_far, _, _ = _run_hook(p_far_wall, [[64.0, 0.0, 0.0], [320.0, 0.0, 0.0]])
+            self.assertEqual(fd_far, -1.0)
+            self.assertNotIn((0, 1), set(zip(hu_far, hv_far)))
+
+            fd_near, hu_near, hv_near, _, _ = _run_hook(p_near_wall, [[64.0, 0.0, 0.0], [320.0, 0.0, 0.0]])
+            self.assertGreater(fd_near, 290.0)
+            self.assertIn((0, 1), set(zip(hu_near, hv_near)))
+
+    def test_q2_bsp38_ibsp_and_qbsp_ctf_profile_end_to_end_with_techs_lanes_and_chokes(self):
+        # Symmetric two-lane Q2 CTF arena inside build_synthetic_q2_world's [-512, 512]^3 bounds:
+        # room x in [-480, 480], y in [-384, 384], z in [0, 256], with solid midfield divider
+        # x in [-224, 224], y in [-128, 128], z in [0, 256] separating north (y in [128, 384])
+        # and south (y in [-384, -128]) lanes -> 2 flag exits, >= 2 LOS-independent midfield
+        # lanes, and no single-vantage choke for both walk and Q2 grapple.
+        with tempfile.TemporaryDirectory() as td:
+            for qbism, fname in ((False, 'q2_ctf_ibsp.bsp'), (True, 'q2_ctf_qbsp.bsp')):
+                with self.subTest(qbism=qbism):
+                    bsp_path = _write_synthetic_q2_ctf_bsp(
+                        pathlib.Path(td) / fname,
+                        room=(-480.0, -384.0, 0.0, 480.0, 384.0, 256.0),
+                        world_boxes=[(-224.0, -128.0, 0.0, 224.0, 128.0, 256.0)],
+                        flags=[
+                            ('item_flag_team1', -416.0, 0.0, 24.0),
+                            ('item_flag_team2', 416.0, 0.0, 24.0),
+                        ],
+                        team1_spawns=[(-416.0, -192.0, 24.0), (-416.0, 192.0, 24.0)],
+                        team2_spawns=[(416.0, -192.0, 24.0), (416.0, 192.0, 24.0)],
+                        dm_spawns=[
+                            (-320.0, -256.0, 24.0), (-320.0, 256.0, 24.0),
+                            (320.0, -256.0, 24.0), (320.0, 256.0, 24.0),
+                        ],
+                        extra_ents=['{\n"classname" "info_player_start"\n"origin" "-416 -256 24"\n}'],
+                        items=[
+                            ('weapon_rocketlauncher', 0.0, 256.0, 0.0),
+                            ('weapon_railgun', 0.0, -256.0, 0.0),
+                            ('item_armor_body', -320.0, 0.0, 0.0),
+                            ('item_armor_combat', 320.0, 0.0, 0.0),
+                            ('item_armor_jacket', -64.0, 256.0, 0.0),
+                            ('item_health_mega', 64.0, -256.0, 0.0),
+                            ('item_quad', 0.0, 192.0, 0.0),
+                            ('item_tech1', -128.0, 256.0, 0.0),
+                            ('item_tech2', 128.0, 256.0, 0.0),
+                            ('item_tech3', -128.0, -256.0, 0.0),
+                            ('item_tech4', 128.0, -256.0, 0.0),
+                        ],
+                        qbism=qbism,
+                    )
+                    res = ctfprofile.ctf_profile(str(bsp_path), with_hook=True, vantage_grid=128.0)
+
+                    self.assertEqual(res['game'], 'q2')
+                    self.assertEqual(res['walk_speed'], 300.0)
+                    self.assertEqual(res['spawns'], {'team1': 2, 'team2': 2, 'dm': 4})
+                    self.assertEqual(res['items']['RL'], 1)
+                    self.assertEqual(res['items']['RG'], 1)
+                    self.assertEqual(res['items']['BA'], 1)
+                    self.assertEqual(res['items']['CA'], 1)
+                    self.assertEqual(res['items']['JA'], 1)
+                    self.assertEqual(res['items']['MH'], 1)
+                    self.assertEqual(res['items']['Quad'], 1)
+                    for ti in range(1, 5):
+                        self.assertEqual(res['items'][f'TECH{ti}'], 1)
+                    self.assertEqual(res['techs'], {
+                        'placed': 4,
+                        'respawn_s': 60.0,
+                        'counts': {'TECH1': 1, 'TECH2': 1, 'TECH3': 1, 'TECH4': 1},
+                    })
+                    self.assertFalse(res['flags_mutual_los'])
+                    self.assertGreaterEqual(res['flag_exits'][0], 2)
+                    self.assertGreaterEqual(res['flag_exits'][1], 2)
+                    self.assertGreater(res['flag_max_los'][0], 200)
+                    self.assertGreater(res['flag_max_los'][1], 200)
+
+                    # Walk route: connected, 300 u/s speed, 2 LOS-separated midfield lanes, no single-vantage choke
+                    w = res['walk']
+                    self.assertTrue(w['connected'])
+                    self.assertGreaterEqual(w['mid_los_route_count'], 2)
+                    self.assertFalse(w['mid_single_vantage_cuts_all'])
+                    self.assertAlmostEqual(w['f1_to_f2_s'], round(w['f1_to_f2'] / 300.0, 1), delta=0.2)
+
+                    # Grapple route: connected, Q2 model, >= 2 LOS-separated midfield lanes
+                    h = res['hook']
+                    self.assertTrue(h['connected'])
+                    self.assertEqual(h['model'], 'q2_grapple')
+                    self.assertGreater(h['hook_edges'], 0)
+                    self.assertGreaterEqual(h['mid_los_route_count'], 2)
+                    self.assertFalse(h['mid_single_vantage_cuts_all'])
+
+                    txt = ctfprofile.format_report(res)
+                    self.assertTrue(txt.startswith('game: q2\n'), txt[:120])
+                    self.assertIn('2v2 initial + 4 dm respawns', txt)
+                    self.assertIn('TECH1=1 TECH2=1 TECH3=1 TECH4=1 (60s respawn)', txt)
+                    self.assertIn('grapple (Q2):', txt)
+
+                    if not qbism and importlib.util.find_spec('matplotlib') is not None:
+                        out_png = pathlib.Path(td) / 'q2_ctf.png'
+                        ctfprofile.draw(res, str(out_png))
+                        self.assertTrue(out_png.is_file())
+                        self.assertEqual(out_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
 
 
 if __name__ == '__main__':

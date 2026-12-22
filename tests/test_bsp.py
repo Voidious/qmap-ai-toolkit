@@ -730,12 +730,8 @@ class TestBSPReader(unittest.TestCase):
                 import itemprofile
                 import vprofile
 
-                bsp29_only_loaders.extend([
-                    ('ctfprofile.ctf_profile', lambda p: ctfprofile.ctf_profile(str(p))),
-                ])
-
-                # vprofile.BSP, itemprofile, duelprofile, combatprofile, and trafficprofile support
-                # BSP29/BSP2/BSP2-RMQ and IBSP:38/QBSP:38, rejecting unknown versions
+                # vprofile.BSP, itemprofile, duelprofile, combatprofile, ctfprofile, and
+                # trafficprofile support BSP29/BSP2/BSP2-RMQ and IBSP:38/QBSP:38, rejecting unknown versions
                 for target_path, expected_fmt in ((bsp2_path, 'bsp2'), (bsp2rmq_path, 'bsp2rmq')):
                     vb = vprofile.BSP(str(target_path))
                     self.assertFalse(vb.is_q2)
@@ -747,6 +743,10 @@ class TestBSPReader(unittest.TestCase):
                     self.assertEqual(dp_rep['game'], 'qw')
                     self.assertEqual(dp_rep['metrics']['dm_spawns'], 1)
                     self.assertEqual(dp_rep['metrics']['resolved_dm_spawns'], 1)
+                    with self.assertRaises(ValueError) as ctx:
+                        ctfprofile.ctf_profile(str(target_path))
+                    self.assertNotIsInstance(ctx.exception, bsp.UnsupportedBSPVersionError)
+                    self.assertIn('item_flag_team', str(ctx.exception))
                 for target_path, expected_fmt in ((q2_path, 'ibsp38'), (qbsp_path, 'qbsp38')):
                     vb = vprofile.BSP(str(target_path))
                     self.assertTrue(vb.is_q2)
@@ -754,12 +754,17 @@ class TestBSPReader(unittest.TestCase):
                     self.assertIs(vb.game, games.Q2)
                     ip = itemprofile.prepare(target_path, inventory_only=True)
                     self.assertIs(ip['game'], games.Q2)
+                    with self.assertRaises(ValueError) as ctx:
+                        ctfprofile.ctf_profile(str(target_path))
+                    self.assertNotIsInstance(ctx.exception, bsp.UnsupportedBSPVersionError)
+                    self.assertIn('item_flag_team', str(ctx.exception))
 
                 bad_ver_loaders = [
                     ('vprofile.BSP', lambda p: vprofile.BSP(str(p))),
                     ('itemprofile.prepare', lambda p: itemprofile.prepare(p, inventory_only=True)),
                     ('duelprofile.prepare', lambda p: duelprofile.prepare(p, rj=False)),
                     ('combatprofile.load_walkable_floor', lambda p: combatprofile.load_walkable_floor(str(p))),
+                    ('ctfprofile.ctf_profile', lambda p: ctfprofile.ctf_profile(str(p))),
                 ]
                 if HAS_SCIPY:
                     import trafficprofile

@@ -543,6 +543,12 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
             '_has_hook_anchor', '_build_hook_edges',
         ):
             self.assertEqual(_stamp_dep_keys(getattr(ctfprofile, name)), ('vprofile.py',), name)
+        for name in (
+            '_q2_los_clear', '_los_mask_from_point_q2', '_los_mask_from_points_q2',
+            '_max_los_to_target_q2', '_q2_box_clear', '_q2_grapple_flight_dist',
+            '_build_hook_edges_q2',
+        ):
+            self.assertEqual(_stamp_dep_keys(getattr(ctfprofile, name)), ('trace.py',), name)
 
         for name in ('_rep_overlook_power', '_compute_visibility_metrics'):
             self.assertEqual(_stamp_dep_keys(getattr(combatprofile, name)), ('vprofile.py',), name)

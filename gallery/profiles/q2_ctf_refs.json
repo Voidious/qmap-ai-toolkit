@@ -1,0 +1,647 @@
+{
+ "schema_version": 1,
+ "game": "q2",
+ "measured_date": "2026-12-21",
+ "reference_label": "five id Software Q2 CTF reference maps (q2ctf1..5)",
+ "tool_sha256": {
+  "bsp.py": "8707738ec12b2cf72bc3f577f707a600c488e65248b83926d0d86993e5e96b28",
+  "games.py": "e72e6aa47e75ce4cf37c01a239c1694abd9b7c49ab7f284ff3d264bd14980b5f",
+  "trace.py": "ade856f9ae58d1b30d9d35eddeb93456a617c4e38afa4d36f5871e7a9f17f152",
+  "vprofile.py": "c14b2bce4cdbbcc7aeffbb894db010c5bb929abd41263ec8de2ef4709ee4bd85",
+  "ctfprofile.py": "23e1c9f0f7fe7e88a2cc028917725f639e827f083fe27993355c953dc686d32c"
+ },
+ "notes": "Measured with ctfprofile.py (Q2 mode: 300 u/s walk, 150 u/s swim, 0.16 s teleporter hold, ThreeWave grapple 650 u/s straight-line flight to non-sky solid within 64 u of destination + 650 u/s pull, 128 u single-vantage grid) across the five id Software ThreeWave CTF maps (q2ctf1..q2ctf5). Stock q2ctf1..5 omit static item_tech1..4 entities because ThreeWave CTF spawns techs dynamically at deathmatch points when none are placed (60 s respawn).",
+ "maps": [
+  {
+   "map": "q2ctf1",
+   "bsp_format": "ibsp38",
+   "bsp_bytes": 1351704,
+   "bsp_sha256": "5d38793d2b31f975878d6f539a6b8451cbc346c3cfc204cb4021543234e2a507",
+   "source": "Quake II ctf/pak0.pak (ThreeWave CTF)",
+   "game": "q2",
+   "walk_speed": 300.0,
+   "title": "McKinley Revival",
+   "floor_area_k": 5236,
+   "travel_median": 2740,
+   "travel_p90": 6447,
+   "eff_levels": 5.45,
+   "dominant_level": 0.39,
+   "stacked_share": 0.3,
+   "overlook_share": 0.23,
+   "cross_level_sight": 0.25,
+   "route_vert_per_1000": 256,
+   "angled_walls": 0.04,
+   "teleporters": 1,
+   "pads": 0,
+   "swim_edges": 232,
+   "func_doors": 1,
+   "func_plats": 2,
+   "spawns": {
+    "team1": 14,
+    "team2": 16,
+    "dm": 19
+   },
+   "items": {
+    "RL": 2,
+    "RG": 2,
+    "GL": 1,
+    "HB": 1,
+    "CG": 2,
+    "BFG": 1,
+    "BA": 1,
+    "CA": 2,
+    "JA": 2,
+    "MH": 2,
+    "Quad": 1,
+    "Invuln": 0,
+    "PShield": 2,
+    "PScreen": 0,
+    "TECH1": 0,
+    "TECH2": 0,
+    "TECH3": 0,
+    "TECH4": 0
+   },
+   "flag_gap_2d": 3041,
+   "flag_gap_3d": 3041,
+   "flag_exits": [
+    4,
+    2
+   ],
+   "flag_max_los": [
+    1635,
+    1646
+   ],
+   "flags_mutual_los": false,
+   "mid_sees_flag": false,
+   "vantage_grid": 128,
+   "walk": {
+    "connected": true,
+    "f1_to_f2": 7116,
+    "f2_to_f1": 6945,
+    "f1_to_f2_s": 24.3,
+    "f2_to_f1_s": 23.7,
+    "asymmetry_ratio": 1.02,
+    "winding": 2.28,
+    "mid_los_route_count": 1,
+    "mid_los_route_lens": [
+     7116
+    ],
+    "mid_los_route_ratios": [
+     1.0
+    ],
+    "mid_sp384_route_count": 1,
+    "mid_sp384_route_lens": [
+     7116
+    ],
+    "mid_single_vantage_cuts_all": true,
+    "mid_single_vantage_bypass_L": null,
+    "mid_single_vantage_bypass_ratio": null,
+    "mid_lat_sep": 0,
+    "mid_vert_sep": 0,
+    "full_los_route_count": 1,
+    "full_los_route_lens": [
+     7116
+    ],
+    "full_single_vantage_cuts_all": true,
+    "full_single_vantage_bypass_ratio": null
+   },
+   "hook": {
+    "connected": true,
+    "unlocks_flags": false,
+    "hook_edges": 1666,
+    "f1_to_f2_s": 20.5,
+    "f2_to_f1_s": 21.5,
+    "f1_to_f2_units": 7220,
+    "swings_on_shortest": 7,
+    "speedup_vs_walk": 1.18,
+    "mid_los_route_count": 1,
+    "mid_los_route_s": [
+     20.5
+    ],
+    "mid_los_route_ratios": [
+     1.0
+    ],
+    "mid_single_vantage_cuts_all": true,
+    "mid_single_vantage_bypass_s": null,
+    "mid_single_vantage_bypass_ratio": null,
+    "model": "q2_grapple"
+   },
+   "techs": {
+    "placed": 0,
+    "respawn_s": 60.0,
+    "counts": {
+     "TECH1": 0,
+     "TECH2": 0,
+     "TECH3": 0,
+     "TECH4": 0
+    }
+   }
+  },
+  {
+   "map": "q2ctf2",
+   "bsp_format": "ibsp38",
+   "bsp_bytes": 1978544,
+   "bsp_sha256": "52f7c6b6fa029f078139602f79aca27a1bf286f1b48b502dab0050296e030dd8",
+   "source": "Quake II ctf/pak0.pak (ThreeWave CTF)",
+   "game": "q2",
+   "walk_speed": 300.0,
+   "title": "Stronghold Opposition",
+   "floor_area_k": 7149,
+   "travel_median": 3190,
+   "travel_p90": 5800,
+   "eff_levels": 5.55,
+   "dominant_level": 0.48,
+   "stacked_share": 0.18,
+   "overlook_share": 0.29,
+   "cross_level_sight": 0.26,
+   "route_vert_per_1000": 126,
+   "angled_walls": 0.04,
+   "teleporters": 0,
+   "pads": 0,
+   "swim_edges": 719,
+   "func_doors": 8,
+   "func_plats": 2,
+   "spawns": {
+    "team1": 10,
+    "team2": 9,
+    "dm": 15
+   },
+   "items": {
+    "RL": 2,
+    "RG": 2,
+    "GL": 2,
+    "HB": 2,
+    "CG": 2,
+    "BFG": 0,
+    "BA": 0,
+    "CA": 2,
+    "JA": 2,
+    "MH": 2,
+    "Quad": 1,
+    "Invuln": 0,
+    "PShield": 2,
+    "PScreen": 0,
+    "TECH1": 0,
+    "TECH2": 0,
+    "TECH3": 0,
+    "TECH4": 0
+   },
+   "flag_gap_2d": 5675,
+   "flag_gap_3d": 5675,
+   "flag_exits": [
+    3,
+    3
+   ],
+   "flag_max_los": [
+    1240,
+    1240
+   ],
+   "flags_mutual_los": false,
+   "mid_sees_flag": false,
+   "vantage_grid": 128,
+   "walk": {
+    "connected": true,
+    "f1_to_f2": 6758,
+    "f2_to_f1": 6752,
+    "f1_to_f2_s": 22.5,
+    "f2_to_f1_s": 22.5,
+    "asymmetry_ratio": 1.0,
+    "winding": 1.19,
+    "mid_los_route_count": 1,
+    "mid_los_route_lens": [
+     6758
+    ],
+    "mid_los_route_ratios": [
+     1.0
+    ],
+    "mid_sp384_route_count": 2,
+    "mid_sp384_route_lens": [
+     6758,
+     10699
+    ],
+    "mid_single_vantage_cuts_all": true,
+    "mid_single_vantage_bypass_L": null,
+    "mid_single_vantage_bypass_ratio": null,
+    "mid_lat_sep": 0,
+    "mid_vert_sep": 0,
+    "full_los_route_count": 1,
+    "full_los_route_lens": [
+     6758
+    ],
+    "full_single_vantage_cuts_all": true,
+    "full_single_vantage_bypass_ratio": null
+   },
+   "hook": {
+    "connected": true,
+    "unlocks_flags": false,
+    "hook_edges": 2160,
+    "f1_to_f2_s": 20.7,
+    "f2_to_f1_s": 20.9,
+    "f1_to_f2_units": 6766,
+    "swings_on_shortest": 7,
+    "speedup_vs_walk": 1.09,
+    "mid_los_route_count": 2,
+    "mid_los_route_s": [
+     20.7,
+     30.6
+    ],
+    "mid_los_route_ratios": [
+     1.0,
+     1.47
+    ],
+    "mid_single_vantage_cuts_all": false,
+    "mid_single_vantage_bypass_s": 30.8,
+    "mid_single_vantage_bypass_ratio": 1.48,
+    "model": "q2_grapple"
+   },
+   "techs": {
+    "placed": 0,
+    "respawn_s": 60.0,
+    "counts": {
+     "TECH1": 0,
+     "TECH2": 0,
+     "TECH3": 0,
+     "TECH4": 0
+    }
+   }
+  },
+  {
+   "map": "q2ctf3",
+   "bsp_format": "ibsp38",
+   "bsp_bytes": 1331860,
+   "bsp_sha256": "b4c303e06d34d765b3b41be4a8c62cfcc23557a63813d2e63d82fcf942c5a390",
+   "source": "Quake II ctf/pak0.pak (ThreeWave CTF)",
+   "game": "q2",
+   "walk_speed": 300.0,
+   "title": "The Smelter",
+   "floor_area_k": 3271,
+   "travel_median": 2213,
+   "travel_p90": 4610,
+   "eff_levels": 4.46,
+   "dominant_level": 0.42,
+   "stacked_share": 0.07,
+   "overlook_share": 0.24,
+   "cross_level_sight": 0.16,
+   "route_vert_per_1000": 67,
+   "angled_walls": 0.0,
+   "teleporters": 0,
+   "pads": 0,
+   "swim_edges": 0,
+   "func_doors": 8,
+   "func_plats": 2,
+   "spawns": {
+    "team1": 9,
+    "team2": 9,
+    "dm": 18
+   },
+   "items": {
+    "RL": 2,
+    "RG": 1,
+    "GL": 2,
+    "HB": 1,
+    "CG": 2,
+    "BFG": 0,
+    "BA": 0,
+    "CA": 2,
+    "JA": 2,
+    "MH": 2,
+    "Quad": 2,
+    "Invuln": 0,
+    "PShield": 1,
+    "PScreen": 0,
+    "TECH1": 0,
+    "TECH2": 0,
+    "TECH3": 0,
+    "TECH4": 0
+   },
+   "flag_gap_2d": 4551,
+   "flag_gap_3d": 4553,
+   "flag_exits": [
+    2,
+    2
+   ],
+   "flag_max_los": [
+    997,
+    1624
+   ],
+   "flags_mutual_los": false,
+   "mid_sees_flag": false,
+   "vantage_grid": 128,
+   "walk": {
+    "connected": true,
+    "f1_to_f2": 5741,
+    "f2_to_f1": 5617,
+    "f1_to_f2_s": 19.1,
+    "f2_to_f1_s": 18.7,
+    "asymmetry_ratio": 1.02,
+    "winding": 1.23,
+    "mid_los_route_count": 1,
+    "mid_los_route_lens": [
+     5741
+    ],
+    "mid_los_route_ratios": [
+     1.0
+    ],
+    "mid_sp384_route_count": 1,
+    "mid_sp384_route_lens": [
+     5741
+    ],
+    "mid_single_vantage_cuts_all": true,
+    "mid_single_vantage_bypass_L": null,
+    "mid_single_vantage_bypass_ratio": null,
+    "mid_lat_sep": 0,
+    "mid_vert_sep": 0,
+    "full_los_route_count": 1,
+    "full_los_route_lens": [
+     5741
+    ],
+    "full_single_vantage_cuts_all": true,
+    "full_single_vantage_bypass_ratio": null
+   },
+   "hook": {
+    "connected": true,
+    "unlocks_flags": false,
+    "hook_edges": 858,
+    "f1_to_f2_s": 16.3,
+    "f2_to_f1_s": 17.6,
+    "f1_to_f2_units": 5470,
+    "swings_on_shortest": 5,
+    "speedup_vs_walk": 1.17,
+    "mid_los_route_count": 1,
+    "mid_los_route_s": [
+     16.3
+    ],
+    "mid_los_route_ratios": [
+     1.0
+    ],
+    "mid_single_vantage_cuts_all": true,
+    "mid_single_vantage_bypass_s": null,
+    "mid_single_vantage_bypass_ratio": null,
+    "model": "q2_grapple"
+   },
+   "techs": {
+    "placed": 0,
+    "respawn_s": 60.0,
+    "counts": {
+     "TECH1": 0,
+     "TECH2": 0,
+     "TECH3": 0,
+     "TECH4": 0
+    }
+   }
+  },
+  {
+   "map": "q2ctf4",
+   "bsp_format": "ibsp38",
+   "bsp_bytes": 1917960,
+   "bsp_sha256": "500bfa4ced35bf4aeb211100d966a703fcdeb25f5f7f3ca8ae34baed17d12517",
+   "source": "Quake II ctf/pak0.pak (ThreeWave CTF)",
+   "game": "q2",
+   "walk_speed": 300.0,
+   "title": "Outlands",
+   "floor_area_k": 6128,
+   "travel_median": 3183,
+   "travel_p90": 5988,
+   "eff_levels": 13.22,
+   "dominant_level": 0.21,
+   "stacked_share": 0.11,
+   "overlook_share": 0.59,
+   "cross_level_sight": 0.53,
+   "route_vert_per_1000": 210,
+   "angled_walls": 0.76,
+   "teleporters": 4,
+   "pads": 0,
+   "swim_edges": 3347,
+   "func_doors": 0,
+   "func_plats": 0,
+   "spawns": {
+    "team1": 12,
+    "team2": 10,
+    "dm": 7
+   },
+   "items": {
+    "RL": 3,
+    "RG": 1,
+    "GL": 0,
+    "HB": 2,
+    "CG": 2,
+    "BFG": 1,
+    "BA": 2,
+    "CA": 2,
+    "JA": 0,
+    "MH": 0,
+    "Quad": 1,
+    "Invuln": 0,
+    "PShield": 1,
+    "PScreen": 0,
+    "TECH1": 0,
+    "TECH2": 0,
+    "TECH3": 0,
+    "TECH4": 0
+   },
+   "flag_gap_2d": 7299,
+   "flag_gap_3d": 7328,
+   "flag_exits": [
+    1,
+    1
+   ],
+   "flag_max_los": [
+    650,
+    1689
+   ],
+   "flags_mutual_los": false,
+   "mid_sees_flag": false,
+   "vantage_grid": 128,
+   "walk": {
+    "connected": true,
+    "f1_to_f2": 8369,
+    "f2_to_f1": 9864,
+    "f1_to_f2_s": 28.8,
+    "f2_to_f1_s": 33.1,
+    "asymmetry_ratio": 1.18,
+    "winding": 1.15,
+    "mid_los_route_count": 1,
+    "mid_los_route_lens": [
+     8369
+    ],
+    "mid_los_route_ratios": [
+     1.0
+    ],
+    "mid_sp384_route_count": 1,
+    "mid_sp384_route_lens": [
+     8369
+    ],
+    "mid_single_vantage_cuts_all": true,
+    "mid_single_vantage_bypass_L": null,
+    "mid_single_vantage_bypass_ratio": null,
+    "mid_lat_sep": 0,
+    "mid_vert_sep": 0,
+    "full_los_route_count": 1,
+    "full_los_route_lens": [
+     8369
+    ],
+    "full_single_vantage_cuts_all": true,
+    "full_single_vantage_bypass_ratio": null
+   },
+   "hook": {
+    "connected": true,
+    "unlocks_flags": false,
+    "hook_edges": 2348,
+    "f1_to_f2_s": 27.1,
+    "f2_to_f1_s": 32.5,
+    "f1_to_f2_units": 8877,
+    "swings_on_shortest": 10,
+    "speedup_vs_walk": 1.06,
+    "mid_los_route_count": 1,
+    "mid_los_route_s": [
+     27.1
+    ],
+    "mid_los_route_ratios": [
+     1.0
+    ],
+    "mid_single_vantage_cuts_all": true,
+    "mid_single_vantage_bypass_s": null,
+    "mid_single_vantage_bypass_ratio": null,
+    "model": "q2_grapple"
+   },
+   "techs": {
+    "placed": 0,
+    "respawn_s": 60.0,
+    "counts": {
+     "TECH1": 0,
+     "TECH2": 0,
+     "TECH3": 0,
+     "TECH4": 0
+    }
+   }
+  },
+  {
+   "map": "q2ctf5",
+   "bsp_format": "ibsp38",
+   "bsp_bytes": 3151072,
+   "bsp_sha256": "5b306fdbf6c8e5a63307b2a847168ecc409024b9919846ece76b1ad8b32c268e",
+   "source": "Quake II ctf/pak0.pak (ThreeWave CTF)",
+   "game": "q2",
+   "walk_speed": 300.0,
+   "title": "Capture Showdown",
+   "floor_area_k": 4696,
+   "travel_median": 2338,
+   "travel_p90": 4706,
+   "eff_levels": 4.18,
+   "dominant_level": 0.47,
+   "stacked_share": 0.12,
+   "overlook_share": 0.17,
+   "cross_level_sight": 0.15,
+   "route_vert_per_1000": 152,
+   "angled_walls": 0.08,
+   "teleporters": 4,
+   "pads": 0,
+   "swim_edges": 0,
+   "func_doors": 0,
+   "func_plats": 4,
+   "spawns": {
+    "team1": 14,
+    "team2": 14,
+    "dm": 22
+   },
+   "items": {
+    "RL": 2,
+    "RG": 2,
+    "GL": 2,
+    "HB": 2,
+    "CG": 4,
+    "BFG": 0,
+    "BA": 2,
+    "CA": 2,
+    "JA": 0,
+    "MH": 0,
+    "Quad": 0,
+    "Invuln": 0,
+    "PShield": 0,
+    "PScreen": 0,
+    "TECH1": 0,
+    "TECH2": 0,
+    "TECH3": 0,
+    "TECH4": 0
+   },
+   "flag_gap_2d": 1664,
+   "flag_gap_3d": 1664,
+   "flag_exits": [
+    3,
+    3
+   ],
+   "flag_max_los": [
+    1134,
+    1149
+   ],
+   "flags_mutual_los": false,
+   "mid_sees_flag": false,
+   "vantage_grid": 128,
+   "walk": {
+    "connected": true,
+    "f1_to_f2": 5697,
+    "f2_to_f1": 5726,
+    "f1_to_f2_s": 19.3,
+    "f2_to_f1_s": 19.4,
+    "asymmetry_ratio": 1.01,
+    "winding": 3.42,
+    "mid_los_route_count": 1,
+    "mid_los_route_lens": [
+     5697
+    ],
+    "mid_los_route_ratios": [
+     1.0
+    ],
+    "mid_sp384_route_count": 2,
+    "mid_sp384_route_lens": [
+     5697,
+     5995
+    ],
+    "mid_single_vantage_cuts_all": true,
+    "mid_single_vantage_bypass_L": null,
+    "mid_single_vantage_bypass_ratio": null,
+    "mid_lat_sep": 0,
+    "mid_vert_sep": 0,
+    "full_los_route_count": 1,
+    "full_los_route_lens": [
+     5697
+    ],
+    "full_single_vantage_cuts_all": true,
+    "full_single_vantage_bypass_ratio": null
+   },
+   "hook": {
+    "connected": true,
+    "unlocks_flags": false,
+    "hook_edges": 2222,
+    "f1_to_f2_s": 18.9,
+    "f2_to_f1_s": 19.1,
+    "f1_to_f2_units": 5914,
+    "swings_on_shortest": 5,
+    "speedup_vs_walk": 1.02,
+    "mid_los_route_count": 2,
+    "mid_los_route_s": [
+     18.9,
+     21.6
+    ],
+    "mid_los_route_ratios": [
+     1.0,
+     1.14
+    ],
+    "mid_single_vantage_cuts_all": false,
+    "mid_single_vantage_bypass_s": 22.0,
+    "mid_single_vantage_bypass_ratio": 1.17,
+    "model": "q2_grapple"
+   },
+   "techs": {
+    "placed": 0,
+    "respawn_s": 60.0,
+    "counts": {
+     "TECH1": 0,
+     "TECH2": 0,
+     "TECH3": 0,
+     "TECH4": 0
+    }
+   }
+  }
+ ]
+}
