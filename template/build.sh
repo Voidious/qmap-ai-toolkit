@@ -80,6 +80,11 @@ if [ "$GAME" = "q2" ]; then
     else
         Q2_SEARCH_PATH="."
     fi
+    if [ -n "${Q2_PATH:-}" ] && [ -d "$MAP_DIR/textures" ] \
+        && ! [ "$MAP_DIR" -ef "$Q2_SEARCH_PATH" ] \
+        && ! [ "$MAP_DIR/textures" -ef "$Q2_SEARCH_PATH/textures" ]; then
+        echo "warning: Q2_PATH='$Q2_SEARCH_PATH' is set while local '$MAP_DIR/textures' exists; ericw-tools resolves local textures/ before -path while generator/texcheck/pak use Q2_PATH" >&2
+    fi
     # Pass absolute "$MAP_DIR/$N.{map,bsp}" so ericw-tools' VFS (-path) cannot shadow a local file
     "$T/qbsp/qbsp" -q2bsp -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent "$MAP_DIR/$N.map" > qbsp.log 2>&1
     [ -f "$N.pts" ] && { echo "LEAK - see $N.pts (a line from the void into the map)"; exit 1; }
