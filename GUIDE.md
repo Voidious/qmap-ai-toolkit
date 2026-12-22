@@ -87,8 +87,9 @@ qmap/                   shared tools - reuse or extend as needed
                         progression/gravity-scaled jumps & drops/trigger_hurt/lock-and-key/counter/targeted-plat/
                         per-skill/run-off/order-timing/wiring checks, water swim edges, Q1/Q2 func_plat lifts, Q2 func_train edges,
                         & opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets --ref duel|large|q2duel|q2dm|auto; Q2 pools from gallery/profiles/q2_refs.json)
-  ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
-                        (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
+  ctfprofile.py         compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38) CTF route-independence
+                        diagnostics: walk (hook-off) & grapple (hook-on; ThreeWave Q2 650/650 u/s) flag routes,
+                        LOS-separated lanes, single-vantage chokes, flag exits, Q2 techs (gallery/profiles/q2_ctf_refs.json)
   duelprofile.py, DUELPROFILE.md   compiled BSP29 duel spawn vulnerability (1,000u sound/LOS & RA/MH
                         interception), out-of-control recovery & race margin, and YA+MH comeback loop vs.
                         RA dominant overlook (classic bands + dm4 negative control in gallery/profiles/duel_refs.json)
@@ -1263,9 +1264,9 @@ arena traps or spawn sightlines.
     prints a note whenever map bounds exceed `±4096`.
   - **BSP2 (`BSP2=1 bash build.sh`, `qbsp -bsp2`)** lifts BSP29's structural table limits (32k
     clipnodes, 64k faces/edges/vertices/nodes) for large or geometry-heavy maps — it does *not*
-    lift QuakeWorld's `±4096` network coordinate limit. `vprofile.py`, `render.py`, and
-    `texcheck.py`, `itemprofile.py`, `duelprofile.py`, `combatprofile.py`, and `trafficprofile.py`
-    all read BSP29, BSP2, and BSP2rmq natively (`ctfprofile.py` still requires BSP29).
+    lift QuakeWorld's `±4096` network coordinate limit. `vprofile.py`, `render.py`, `texcheck.py`,
+    `itemprofile.py`, `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, and `ctfprofile.py`
+    all read BSP29, BSP2, and BSP2rmq natively (`ctfprofile.py` also reads Q2 BSP38 `IBSP:38`/`QBSP:38`).
 
 ### Single-player map design & vanilla Quake 1 workflow
 
@@ -1995,8 +1996,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   QuakeWorld servers (larger extents require `sv_bigcoords 1`), and use `BSP2=1 bash build.sh`
   when a large map hits BSP29 clipnode or geometry limits (see section 3, *Race map design &
   KTX `/race` workflow*; `vprofile.py`, `render.py`, `texcheck.py`, `itemprofile.py`,
-  `duelprofile.py`, `combatprofile.py`, and `trafficprofile.py` all read BSP2/BSP2rmq natively,
-  while `ctfprofile.py` still requires BSP29).
+  `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, and `ctfprofile.py` all read
+  BSP2/BSP2rmq natively).
 * **Single-player mode (`--mode sp [--gravity 800]`)**: for vanilla Quake 1 single-player maps (`MODE = 'sp'` in
   `_core.py`), `check.py map.json --mode sp` and `vprofile.py map.bsp --check --mode sp` validate
   directed `info_player_start` → `trigger_changelevel` progression independently across Easy,
