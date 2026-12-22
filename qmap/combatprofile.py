@@ -14,7 +14,7 @@ elevations:
 
 Usage:
     python3 qmap/combatprofile.py map.bsp [more.bsp ...] [--ref duel|large|all]
-        [--json out.json] [--png out.png | --png-dir figs/] [--slices N]
+        [--instagib] [--json out.json] [--png out.png | --png-dir figs/] [--slices N]
     python3 qmap/combatprofile.py --diff map_b1.bsp map_b2.bsp [--ref duel|large|all]
         [--json diff.json] [--png diff.png | --png-dir figs/]
 
@@ -64,6 +64,7 @@ DEFAULT_EXPOSURE_CUT_RATIO = 0.50
 DEFAULT_KILLBOX_DISENGAGE_S = 0.35
 DEFAULT_SAMPLE_CAP = 1400
 DEFAULT_MAX_SLICES = 4
+DEFAULT_CROSS_ARENA_RATIO = 0.60  # hitscan line >= 60% of arena diagonal counts as cross-arena
 
 
 DEFAULT_Q2_SLOW_ZONE_DISENGAGE_S = 1.5  # uncalibrated Q2 slow-zone floor (stock q2dm1-8 p90 ~1.2-1.6s)
@@ -1030,6 +1031,183 @@ def classify_metric(value, spec):
     return 'ok'
 
 
+def _parse_origin_vec(ent):
+    raw = ent.get('origin')
+    if not raw:
+        return None
+    parts = str(raw).split()
+    if len(parts) < 3:
+        return None
+    try:
+        return float(parts[0]), float(parts[1]), float(parts[2])
+    except ValueError:
+        return None
+
+
+def _build_instagib_report(
+    pts, max_sl_3d_raw, max_sl_2d, max_sl_dz, max_sl_tgt, sl_capped,
+    B, roots0, is_q2, eff_eye, eff_body, cross_arena_ratio=DEFAULT_CROSS_ARENA_RATIO,
+):
+    """Build a rail-only Instagib hitscan sightline report from traced 3D LOS data.
+
+    Focuses on the geometry that governs Instagib (1-hit-kill unlimited-range hitscan railgun):
+    longest hitscan lines, cross-arena sightlines (>= cross_arena_ratio of arena diagonal),
+    long-range rail exposure shares, and spawn-to-spawn instant-rail LOS pairs.
+    """
+    span_x = float(pts[:, 0].max() - pts[:, 0].min()) if len(pts) else 0.0
+    span_y = float(pts[:, 1].max() - pts[:, 1].min()) if len(pts) else 0.0
+    span_z = float(pts[:, 2].max() - pts[:, 2].min()) if len(pts) else 0.0
+    arena_diag_2d = math.hypot(span_x, span_y)
+    arena_diag_3d = math.sqrt(span_x * span_x + span_y * span_y + span_z * span_z)
+    thresh_2d = cross_arena_ratio * arena_diag_2d
+    thresh_3d = cross_arena_ratio * arena_diag_3d
+
+    dedup_r = min(256.0, 0.25 * max(arena_diag_2d, 1.0))
+    longest_lines = []
+    order_sl = np.argsort(-max_sl_3d_raw)
+    for idx in order_sl:
+        L = float(max_sl_3d_raw[idx])
+        tgt = int(max_sl_tgt[idx])
+        if L <= 0.0 or tgt < 0:
+            break
+        p1 = pts[idx]
+        p2 = pts[tgt]
+        dup = False
+        for prev in longest_lines:
+            q1, q2 = prev['_p1'], prev['_p2']
+            if ((np.linalg.norm(p1 - q1) < dedup_r and np.linalg.norm(p2 - q2) < dedup_r)
+                    or (np.linalg.norm(p1 - q2) < dedup_r and np.linalg.norm(p2 - q1) < dedup_r)):
+                dup = True
+                break
+        if dup:
+            continue
+        d2 = float(max_sl_2d[idx])
+        dz = float(max_sl_dz[idx])
+        elev = math.degrees(math.atan2(abs(dz), max(d2, 1e-6)))
+        sr2 = round(d2 / arena_diag_2d, 3) if arena_diag_2d > 1e-6 else 0.0
+        sr3 = round(L / arena_diag_3d, 3) if arena_diag_3d > 1e-6 else 0.0
+        is_cross = bool(arena_diag_2d > 1e-6 and (d2 >= thresh_2d or L >= thresh_3d))
+        longest_lines.append(dict(
+            length_3d=round(L),
+            length_2d=round(d2),
+            dz=round(dz),
+            elev_deg=round(elev, 1),
+            span_ratio_2d=sr2,
+            span_ratio_3d=sr3,
+            cross_arena=is_cross,
+            capped=bool(sl_capped[idx]),
+            start=[round(float(p1[0])), round(float(p1[1])), round(float(p1[2]))],
+            end=[round(float(p2[0])), round(float(p2[1])), round(float(p2[2]))],
+            _p1=p1, _p2=p2,
+        ))
+        if len(longest_lines) >= 8:
+            break
+    for sl in longest_lines:
+        sl.pop('_p1', None)
+        sl.pop('_p2', None)
+
+    cross_arena_lines = [sl for sl in longest_lines if sl['cross_arena']]
+    if arena_diag_2d > 1e-6:
+        cross_mask = (max_sl_2d >= thresh_2d) | (max_sl_3d_raw >= thresh_3d)
+        cross_share = round(float(cross_mask.mean()), 3)
+    else:
+        cross_share = 0.0
+
+    # Pairwise spawn-to-spawn hitscan LOS (critical in Instagib: instant spawn-kill lines)
+    dm_spawns = []
+    for ent in getattr(B, 'ents', ()):
+        if ent.get('classname') != 'info_player_deathmatch':
+            continue
+        org = _parse_origin_vec(ent)
+        if org is None:
+            continue
+        ox, oy, oz = org
+        dxy = np.hypot(pts[:, 0] - ox, pts[:, 1] - oy)
+        dz_arr = np.abs(pts[:, 2] - (oz - 24.0))
+        score = dxy + 0.5 * dz_arr
+        best_i = int(np.argmin(score))
+        if dxy[best_i] <= 64.0 and dz_arr[best_i] <= 96.0:
+            floor_pt = pts[best_i]
+            node_idx = best_i
+        else:
+            floor_pt = np.array([ox, oy, oz - 24.0], dtype=np.float64)
+            node_idx = -1
+        dm_spawns.append((floor_pt, node_idx))
+
+    if is_q2:
+        tr = B.tracer
+        col = tr.col
+        q2_mask = np.int32(trace.MASK_SOLID)
+
+        def _hitscan_clear(ax, ay, az, bx, by, bz):
+            return bool(_q2_los_clear(
+                tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                ax, ay, az, bx, by, bz, q2_mask,
+            ))
+    else:
+        def _hitscan_clear(ax, ay, az, bx, by, bz):
+            return bool(_los_multi_exact(
+                roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                ax, ay, az, bx, by, bz,
+            ))
+
+    spawn_pairs = []
+    exposed_spawn_ids = set()
+    for a in range(len(dm_spawns)):
+        pa = dm_spawns[a][0]
+        for b in range(a + 1, len(dm_spawns)):
+            pb = dm_spawns[b][0]
+            see_ab = _hitscan_clear(pa[0], pa[1], pa[2] + eff_eye, pb[0], pb[1], pb[2] + eff_body)
+            see_ba = _hitscan_clear(pb[0], pb[1], pb[2] + eff_eye, pa[0], pa[1], pa[2] + eff_body)
+            if see_ab or see_ba:
+                exposed_spawn_ids.add(a)
+                exposed_spawn_ids.add(b)
+                d2 = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
+                dz = float(pb[2] - pa[2])
+                d3 = math.hypot(d2, dz)
+                sr2 = round(d2 / arena_diag_2d, 3) if arena_diag_2d > 1e-6 else 0.0
+                spawn_pairs.append(dict(
+                    a=a, b=b,
+                    length_3d=round(d3),
+                    length_2d=round(d2),
+                    dz=round(dz),
+                    span_ratio_2d=sr2,
+                    cross_arena=bool(arena_diag_2d > 1e-6 and (d2 >= thresh_2d or d3 >= thresh_3d)),
+                    start=[round(float(pa[0])), round(float(pa[1])), round(float(pa[2]))],
+                    end=[round(float(pb[0])), round(float(pb[1])), round(float(pb[2]))],
+                ))
+    spawn_pairs.sort(key=lambda p: p['length_3d'], reverse=True)
+    snapped_sls = [float(max_sl_3d_raw[idx]) for _, idx in dm_spawns if idx >= 0]
+    spawn_max_sl = round(max(snapped_sls)) if snapped_sls else 0
+
+    return dict(
+        mode='instagib',
+        arena_span_xy=[round(span_x), round(span_y)],
+        arena_diag_2d=round(arena_diag_2d),
+        arena_diag_3d=round(arena_diag_3d),
+        cross_arena_ratio=float(cross_arena_ratio),
+        cross_arena_threshold_u=round(thresh_2d),
+        cross_arena_share=cross_share,
+        cross_arena_count=len(cross_arena_lines),
+        max_span_ratio_3d=round(float(max_sl_3d_raw.max()) / arena_diag_3d, 3) if arena_diag_3d > 1e-6 else 0.0,
+        rail_sightline_975_share=round(float((max_sl_3d_raw >= 975.0).mean()), 3),
+        rail_sightline_1500_share=round(float((max_sl_3d_raw >= 1500.0).mean()), 3),
+        longest_hitscan_lines=longest_lines,
+        cross_arena_sightlines=cross_arena_lines,
+        spawn_sightlines=dict(
+            dm_spawns=len(dm_spawns),
+            exposed_pairs=len(spawn_pairs),
+            exposed_spawns=len(exposed_spawn_ids),
+            spawn_max_sightline_3d=spawn_max_sl,
+            pairs=spawn_pairs[:8],
+        ),
+    )
+
+
 # ------------------------------------------------------------------ core analyzer
 def combat_profile(path, name=None, *,
                    overlook_range=None,
@@ -1041,16 +1219,23 @@ def combat_profile(path, name=None, *,
                    shelter_max_sightline=None,
                    sample_cap=DEFAULT_SAMPLE_CAP,
                    max_slices=DEFAULT_MAX_SLICES,
-                   ref='duel'):
-    """Run 3D combat visibility, overlook asymmetry, and disengage-time analysis on a BSP29/BSP38."""
+                   ref='duel',
+                   instagib=False,
+                   cross_arena_ratio=DEFAULT_CROSS_ARENA_RATIO):
+    """Run 3D combat visibility, overlook asymmetry, and disengage-time analysis on a BSP29/BSP38.
+
+    Pass `instagib=True` to attach a rail-only hitscan sightline report (`res['instagib']`:
+    longest hitscan lines, cross-arena sightlines, and spawn-to-spawn rail LOS).
+    """
     if ((overlook_range is not None and overlook_range <= 0)
             or max_sightline <= 0 or max_disengage <= 0
             or overlook_dz <= 0
             or (shelter_area_k is not None and shelter_area_k < 0)
             or (exposure_cut_ratio is not None and not (0.0 < exposure_cut_ratio < 1.0))
             or (shelter_max_sightline is not None and shelter_max_sightline < 0)
+            or not (0.0 < cross_arena_ratio <= 1.0)
             or sample_cap <= 0 or max_slices <= 0):
-        raise ValueError('range, overlook_dz, sample_cap, and max_slices must be positive; shelter_area_k >= 0; 0 < exposure_cut_ratio < 1')
+        raise ValueError('range, overlook_dz, sample_cap, and max_slices must be positive; shelter_area_k >= 0; 0 < exposure_cut_ratio < 1; 0 < cross_arena_ratio <= 1')
     ref_table, _ = get_reference_table(ref)
 
     t0 = time.perf_counter()
@@ -1384,6 +1569,13 @@ def combat_profile(path, name=None, *,
                 ))
 
     elapsed = time.perf_counter() - t0
+    instagib_report = (
+        _build_instagib_report(
+            pts, max_sl_3d_raw, max_sl_2d, max_sl_dz, max_sl_tgt, sl_capped,
+            B, roots0, is_q2, eff_eye, eff_body, cross_arena_ratio=float(cross_arena_ratio),
+        )
+        if instagib else None
+    )
     res = dict(
         map=loaded['map'],
         game=game.name,
@@ -1414,6 +1606,7 @@ def combat_profile(path, name=None, *,
             shelter_max_sightline=eff_shelter_max_sl,
             walk_speed=eff_walk_speed,
             sample_cap=int(sample_cap),
+            instagib=bool(instagib),
         ),
         metrics=metrics,
         verdicts=verdicts,
@@ -1425,6 +1618,8 @@ def combat_profile(path, name=None, *,
         slices=slice_summaries,
         elapsed_s=round(elapsed, 2),
     )
+    if instagib_report is not None:
+        res['instagib'] = instagib_report
     res['_draw'] = dict(
         x0=x0, y0=y0, nx=nx, ny=ny,
         nodes_reach=nodes_reach,
@@ -1524,8 +1719,80 @@ def compare_profiles(before, after, ref=None):
     )
 
 
+def format_instagib_report(res):
+    """Format a rail-only Instagib sightline report (longest hitscan lines & cross-arena LOS)."""
+    ig = res['instagib']
+    m = res['metrics']
+    is_q2 = (res.get('game') == 'q2')
+    lines = []
+    if is_q2:
+        lines.append('game: q2')
+    lines.append(
+        f"instagib rail-only sightline report of {res['map']} ("
+        f"{res['floor_area_k']}k sq u, span {ig['arena_span_xy'][0]}x{ig['arena_span_xy'][1]}u, "
+        f"diag {ig['arena_diag_2d']}u 2D / {ig['arena_diag_3d']}u 3D, {res['elapsed_s']}s):"
+    )
+    pct_thr = int(round(100 * ig['cross_arena_ratio']))
+    lines.append(
+        f"   hitscan sightlines: p50={m['sightline_3d_p50']}u p90={m['sightline_3d_p90']}u "
+        f"max={m['sightline_3d_max']}u ({int(round(100 * ig['max_span_ratio_3d']))}% of 3D diag) | "
+        f">=975u: {100 * ig['rail_sightline_975_share']:.1f}% | "
+        f">=1500u: {100 * ig['rail_sightline_1500_share']:.1f}%"
+    )
+    lines.append(
+        f"   cross-arena (>={pct_thr}% diag = {ig['cross_arena_threshold_u']}u): "
+        f"{100 * ig['cross_arena_share']:.1f}% floor ({ig['cross_arena_count']} distinct lines) | "
+        f"exposure med={int(round(100 * m['exposure_median']))}% p90={int(round(100 * m['exposure_p90']))}% | "
+        f"disengage p50={m['disengage_p50_s']}s p90={m['disengage_p90_s']}s"
+    )
+    if res.get('sightline_capped'):
+        cap_u = int(round(res['settings']['max_sightline']))
+        lines.append(
+            f"   note: sightline cap hit ({cap_u}u) on {res['sightline_capped_cells']} cells — "
+            f"raise --max-sightline to measure full unobstructed rail lines"
+        )
+    cap_u = int(round(res['settings']['max_sightline']))
+    if ig['longest_hitscan_lines']:
+        lines.append('   longest hitscan lines:')
+        for sl in ig['longest_hitscan_lines'][:5]:
+            tags = []
+            if sl.get('cross_arena'):
+                tags.append('CROSS-ARENA')
+            if sl.get('capped'):
+                tags.append(f'capped >{cap_u}u')
+            suffix = f" [{' | '.join(tags)}]" if tags else ''
+            lines.append(
+                f"     {sl['length_3d']}u 3D ({sl['length_2d']}u 2D, {int(round(100 * sl['span_ratio_2d']))}% diag, "
+                f"dz={sl['dz']:+d}u, {sl['elev_deg']} deg){suffix}: {tuple(sl['start'])} -> {tuple(sl['end'])}"
+            )
+    if ig['cross_arena_sightlines']:
+        lines.append(f"   cross-arena sightlines (>={pct_thr}% of arena diagonal):")
+        for sl in ig['cross_arena_sightlines'][:5]:
+            lines.append(
+                f"     {sl['length_3d']}u 3D ({sl['length_2d']}u 2D, {int(round(100 * sl['span_ratio_2d']))}% diag, "
+                f"dz={sl['dz']:+d}u): {tuple(sl['start'])} -> {tuple(sl['end'])}"
+            )
+    else:
+        lines.append(f"   cross-arena sightlines (>={pct_thr}% of arena diagonal): none")
+    sp = ig['spawn_sightlines']
+    lines.append(
+        f"   spawn rail exposure: {sp['exposed_pairs']} mutual-LOS pair(s) across {sp['dm_spawns']} DM spawns "
+        f"({sp['exposed_spawns']} exposed spawns, worst spawn hitscan {sp['spawn_max_sightline_3d']}u)"
+    )
+    for pair in sp['pairs'][:3]:
+        tag = ' [CROSS-ARENA]' if pair.get('cross_arena') else ''
+        lines.append(
+            f"     spawn {pair['a']} <-> spawn {pair['b']}: {pair['length_3d']}u 3D "
+            f"({pair['length_2d']}u 2D, {int(round(100 * pair['span_ratio_2d']))}% diag){tag}: "
+            f"{tuple(pair['start'])} -> {tuple(pair['end'])}"
+        )
+    return '\n'.join(lines)
+
+
 # ------------------------------------------------------------------ formatting
 def format_report(res):
+    if res.get('instagib'):
+        return format_instagib_report(res)
     is_q2 = (res.get('game') == 'q2')
     ref_table, ref_label = get_reference_table(res['ref'])
     m = res['metrics']
@@ -1712,7 +1979,12 @@ def draw(res, out):
     extent = [D['x0'], D['x0'] + D['nx'] * C, D['y0'], D['y0'] + D['ny'] * C]
 
     m = res['metrics']
-    game_tag = f" [{res['game']}]" if res.get('game') and res['game'] != 'qw' else ''
+    tags = []
+    if res.get('game') and res['game'] != 'qw':
+        tags.append(res['game'])
+    if res.get('instagib'):
+        tags.append('instagib')
+    game_tag = f" [{' / '.join(tags)}]" if tags else ''
     fig.suptitle(
         f"{res['map']}{game_tag} — 3D Combat Profile  |  sightline p90 {m['sightline_3d_p90']}u (max {m['sightline_3d_max']}u)  |  "
         f"overlook net [{m['overlook_net_p05']:+.2f}, {m['overlook_net_p95']:+.2f}]  |  "
@@ -1941,6 +2213,10 @@ def main(argv=None):
                     help='Max 3D sightline (u) allowed for sheltered cover; 0 disables (default: per-game; QW 0, Q2 975 = 1.5x rocket speed)')
     ap.add_argument('--sample-cap', type=int, default=DEFAULT_SAMPLE_CAP,
                     help=f'Maximum 3D observer sample buckets (default: {DEFAULT_SAMPLE_CAP})')
+    ap.add_argument('--instagib', action='store_true',
+                    help='Rail-only Instagib sightline report (longest hitscan lines, cross-arena sightlines, spawn rail LOS)')
+    ap.add_argument('--cross-arena-ratio', type=float, default=DEFAULT_CROSS_ARENA_RATIO,
+                    help=f'Minimum fraction of arena diagonal for cross-arena sightlines in --instagib (default: {DEFAULT_CROSS_ARENA_RATIO})')
     args = ap.parse_args(argv)
 
     if args.slices <= 0:
@@ -1959,6 +2235,8 @@ def main(argv=None):
         sample_cap=args.sample_cap,
         max_slices=args.slices,
         ref=args.ref,
+        instagib=args.instagib,
+        cross_arena_ratio=args.cross_arena_ratio,
     )
 
     try:

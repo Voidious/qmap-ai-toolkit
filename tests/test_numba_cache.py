@@ -523,6 +523,7 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
         import ctfprofile
         import duelprofile
         import numba_cache
+        import q2modes
         import vprofile
 
         def _stamp_dep_keys(disp):
@@ -567,6 +568,8 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
                 name,
             )
 
+        self.assertEqual(_stamp_dep_keys(q2modes._freezetag_thaw_spots_q2), ('trace.py',))
+
         # Imported dispatcher aliases in combatprofile/duelprofile must NOT have their
         # owning module's cache stamp overwritten.
         self.assertIs(combatprofile._los_multi_exact, vprofile._los_multi_exact)
@@ -589,7 +592,7 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
             if imports_numba:
                 discovered_mods.append(path.stem)
         self.assertTrue(
-            {'trace', 'vprofile', 'ctfprofile', 'combatprofile', 'duelprofile', 'trafficprofile'}.issubset(discovered_mods),
+            {'trace', 'vprofile', 'ctfprofile', 'combatprofile', 'duelprofile', 'trafficprofile', 'q2modes'}.issubset(discovered_mods),
             f'Unexpected Numba module inventory: {discovered_mods}',
         )
 
