@@ -3,8 +3,8 @@
 #
 # Four interconnected tiers (exact 128u upper intervals for clean wall courses):
 #   -96 : SW Coolant Sump (MH, tele_pad up to NE +256, stairs to West 0 & South 0)
-#     0 : Central Turbine Atrium (sky oculus, stepped plinth), West Boiler Bay (RL),
-#         South Generator Hall (SSG/CG/JA), East Reactor Shaft (GL, func_plat 0->256,
+#     0 : Central Turbine Atrium (sky oculus, stepped plinth w/ JA), West Boiler Bay (RL),
+#         South Generator Hall (SSG/CG), East Reactor Shaft (GL, func_plat 0->256,
 #         tele_pad 0->NW 128), plus stacked North Underpass under the +128 Gallery
 #  +128 : NW Catwalk Gallery (CA/HB, sheltered CA<->MH comeback loop behind central
 #         baffle walls), Hub north overlook bridge, 6-shard catwalk, SE Rail Balcony (RG)
@@ -141,7 +141,7 @@ tele_pad(-544, -592, -96, 512, 624, 256, 225, plinth=0, mat='pad_mat', frame='ha
 # Teleporter 2: East Reactor Shaft (0) -> NW Catwalk Gallery (+128)
 tele_pad(448, -224, 0, -592, 624, 128, 0, plinth=0, mat='pad_mat', frame='haz_trim', warp='pad_mat')
 
-# 9. Spawns (6 DM spawns + mandatory Yamagi info_player_start; 0 mutual LOS, buffered from BA/MH)
+# 9. Spawns (6 DM spawns + mandatory Yamagi info_player_start; 1 mutual LOS pair, buffered from BA/MH)
 player_start(-640, -128, 0, 45)
 spawn(-640, -128, 0, 45, 'boiler_s')       # West Boiler Bay south (fast RL/Sump recovery)
 spawn(-384, 624, 128, 315, 'nw_gal')       # NW Gallery west (fast CA/HB recovery)
