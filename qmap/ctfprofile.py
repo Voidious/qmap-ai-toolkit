@@ -580,8 +580,7 @@ def _build_hook_edges_q2(
     """Compute Q2 ThreeWave grapple edges between waypoint floor nodes.
 
     Each edge `(u, v, pull_dist, flight_dist)` requires:
-    - Clear Q2 standing-box flight path from A to B (straight pull, or vertical climb+over
-      when `dz > 24u`).
+    - Clear Q2 standing-box straight-line pull path from A to B.
     - A straight-line hook ray from A's eye hitting a non-sky solid surface within
       `hang_dist` (64u) of B's body center.
     Keeps up to one longest clear edge per (12 azimuth x 3 elevation) sector plus all
@@ -665,7 +664,7 @@ def _build_hook_edges_q2(
             )
             if flight_d < 0.0:
                 continue
-            flight_ok = _q2_box_clear(
+            if not _q2_box_clear(
                 headnodes, model_origins, node_planes, node_children,
                 leaf_firstbrush, leaf_numbrushes, leafbrushes,
                 brush_firstside, brush_numsides, brush_contents,
@@ -673,28 +672,7 @@ def _build_hook_edges_q2(
                 plane_normals, plane_dists, plane_types,
                 ax, ay, az_fly, bx, by, bz_fly,
                 minx, miny, minz, maxx, maxy, maxz, player_mask,
-            )
-            if not flight_ok and dz > 24.0:
-                hi_z = bz_fly
-                if (_q2_box_clear(
-                    headnodes, model_origins, node_planes, node_children,
-                    leaf_firstbrush, leaf_numbrushes, leafbrushes,
-                    brush_firstside, brush_numsides, brush_contents,
-                    brushside_planes, brushside_texinfo, texinfo_flags,
-                    plane_normals, plane_dists, plane_types,
-                    ax, ay, az + 25.0, ax, ay, hi_z,
-                    minx, miny, minz, maxx, maxy, maxz, player_mask,
-                ) and _q2_box_clear(
-                    headnodes, model_origins, node_planes, node_children,
-                    leaf_firstbrush, leaf_numbrushes, leafbrushes,
-                    brush_firstside, brush_numsides, brush_contents,
-                    brushside_planes, brushside_texinfo, texinfo_flags,
-                    plane_normals, plane_dists, plane_types,
-                    ax, ay, hi_z, bx, by, hi_z,
-                    minx, miny, minz, maxx, maxy, maxz, player_mask,
-                )):
-                    flight_ok = True
-            if not flight_ok:
+            ):
                 continue
             if b < 2:
                 out_u.append(u)

@@ -1,14 +1,14 @@
 {
  "schema_version": 1,
  "game": "q2",
- "measured_date": "2026-12-21",
+ "measured_date": "2026-12-22",
  "reference_label": "five id Software Q2 CTF reference maps (q2ctf1..5)",
  "tool_sha256": {
   "bsp.py": "8707738ec12b2cf72bc3f577f707a600c488e65248b83926d0d86993e5e96b28",
   "games.py": "e72e6aa47e75ce4cf37c01a239c1694abd9b7c49ab7f284ff3d264bd14980b5f",
   "trace.py": "ade856f9ae58d1b30d9d35eddeb93456a617c4e38afa4d36f5871e7a9f17f152",
   "vprofile.py": "c14b2bce4cdbbcc7aeffbb894db010c5bb929abd41263ec8de2ef4709ee4bd85",
-  "ctfprofile.py": "23e1c9f0f7fe7e88a2cc028917725f639e827f083fe27993355c953dc686d32c"
+  "ctfprofile.py": "86ba8def6201be13bbb0c7e3b3c855aad8f2c5eb6e1d319dc718e3105439aa6a"
  },
  "notes": "Measured with ctfprofile.py (Q2 mode: 300 u/s walk, 150 u/s swim, 0.16 s teleporter hold, ThreeWave grapple 650 u/s straight-line flight to non-sky solid within 64 u of destination + 650 u/s pull, 128 u single-vantage grid) across the five id Software ThreeWave CTF maps (q2ctf1..q2ctf5). Stock q2ctf1..5 omit static item_tech1..4 entities because ThreeWave CTF spawns techs dynamically at deathmatch points when none are placed (60 s respawn).",
  "maps": [
@@ -108,15 +108,15 @@
    "hook": {
     "connected": true,
     "unlocks_flags": false,
-    "hook_edges": 1666,
-    "f1_to_f2_s": 20.5,
-    "f2_to_f1_s": 21.5,
-    "f1_to_f2_units": 7220,
+    "hook_edges": 1483,
+    "f1_to_f2_s": 23.7,
+    "f2_to_f1_s": 22.5,
+    "f1_to_f2_units": 8006,
     "swings_on_shortest": 7,
-    "speedup_vs_walk": 1.18,
+    "speedup_vs_walk": 1.02,
     "mid_los_route_count": 1,
     "mid_los_route_s": [
-     20.5
+     23.7
     ],
     "mid_los_route_ratios": [
      1.0
@@ -234,7 +234,7 @@
    "hook": {
     "connected": true,
     "unlocks_flags": false,
-    "hook_edges": 2160,
+    "hook_edges": 1990,
     "f1_to_f2_s": 20.7,
     "f2_to_f1_s": 20.9,
     "f1_to_f2_units": 6766,
@@ -243,15 +243,15 @@
     "mid_los_route_count": 2,
     "mid_los_route_s": [
      20.7,
-     30.6
+     33.3
     ],
     "mid_los_route_ratios": [
      1.0,
-     1.47
+     1.61
     ],
     "mid_single_vantage_cuts_all": false,
-    "mid_single_vantage_bypass_s": 30.8,
-    "mid_single_vantage_bypass_ratio": 1.48,
+    "mid_single_vantage_bypass_s": 33.5,
+    "mid_single_vantage_bypass_ratio": 1.62,
     "model": "q2_grapple"
    },
    "techs": {
@@ -361,15 +361,15 @@
    "hook": {
     "connected": true,
     "unlocks_flags": false,
-    "hook_edges": 858,
-    "f1_to_f2_s": 16.3,
-    "f2_to_f1_s": 17.6,
-    "f1_to_f2_units": 5470,
-    "swings_on_shortest": 5,
-    "speedup_vs_walk": 1.17,
+    "hook_edges": 796,
+    "f1_to_f2_s": 18.4,
+    "f2_to_f1_s": 17.7,
+    "f1_to_f2_units": 5764,
+    "swings_on_shortest": 4,
+    "speedup_vs_walk": 1.04,
     "mid_los_route_count": 1,
     "mid_los_route_s": [
-     16.3
+     18.4
     ],
     "mid_los_route_ratios": [
      1.0
@@ -486,15 +486,15 @@
    "hook": {
     "connected": true,
     "unlocks_flags": false,
-    "hook_edges": 2348,
-    "f1_to_f2_s": 27.1,
-    "f2_to_f1_s": 32.5,
-    "f1_to_f2_units": 8877,
-    "swings_on_shortest": 10,
-    "speedup_vs_walk": 1.06,
+    "hook_edges": 2213,
+    "f1_to_f2_s": 28.3,
+    "f2_to_f1_s": 32.8,
+    "f1_to_f2_units": 8923,
+    "swings_on_shortest": 9,
+    "speedup_vs_walk": 1.02,
     "mid_los_route_count": 1,
     "mid_los_route_s": [
-     27.1
+     28.3
     ],
     "mid_los_route_ratios": [
      1.0
@@ -612,7 +612,7 @@
    "hook": {
     "connected": true,
     "unlocks_flags": false,
-    "hook_edges": 2222,
+    "hook_edges": 2107,
     "f1_to_f2_s": 18.9,
     "f2_to_f1_s": 19.1,
     "f1_to_f2_units": 5914,
