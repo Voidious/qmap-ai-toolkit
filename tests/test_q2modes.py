@@ -435,6 +435,48 @@ class TestQ2ModeProfilesAndEntities(unittest.TestCase):
             self.assertIn('game: q2', proc.stdout)
             self.assertIn('arena 2 (East)', proc.stdout)
 
+    def test_contact_py_excludes_unreachable_pairs_from_averages(self):
+        # Split the 512x512 Q2 room into two completely sealed halves with a solid wall at column i=16 (x in [256, 272]).
+        def _split_arena(spawns):
+            data = _minimal_q2_json_arena(spawns)
+            for j in range(data['NY']):
+                data['cols'][16][j] = [[-32, 224, None]]
+            return data
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Mixed reachable + unreachable splits: 2 spawns in West (256u apart) + 1 sealed spawn in East.
+            #    With 2 players, ~1/3 of splits pit West vs West (256u) and ~2/3 cross the wall (unreachable).
+            jp_mix = pathlib.Path(td) / 'q2_unreach_mix.json'
+            jp_mix.write_text(json.dumps(_split_arena([
+                (64, 64, 0, 0, 'w1'), (64, 320, 0, 0, 'w2'), (400, 192, 0, 180, 'e1'),
+            ])), encoding='utf-8')
+            r_mix = contact.contact_proxy(str(jp_mix), players=(2,), trials=200, seed=7)
+            row_mix = r_mix['arenas'][0]['rows'][0]
+            self.assertGreater(row_mix['unreachable_trials'], 0)
+            self.assertLess(row_mix['unreachable_trials'], 200)
+            self.assertEqual(row_mix['median_u'], 256.0)
+            self.assertEqual(row_mix['mean_u'], 256.0)
+            self.assertAlmostEqual(row_mix['median_s'], round(256.0 / 300.0, 2), places=2)
+            self.assertAlmostEqual(row_mix['mean_s'], round(256.0 / 300.0, 2), places=2)
+            txt_mix = contact.format_report(r_mix)
+            self.assertIn(f"[{row_mix['unreachable_trials']}/200 unreachable]", txt_mix)
+
+            # 2. All splits unreachable: 1 spawn in West, 1 spawn in East.
+            jp_all = pathlib.Path(td) / 'q2_unreach_all.json'
+            jp_all.write_text(json.dumps(_split_arena([
+                (64, 192, 0, 0, 'w1'), (400, 192, 0, 180, 'e1'),
+            ])), encoding='utf-8')
+            r_all = contact.contact_proxy(str(jp_all), players=(2,), trials=50, seed=7)
+            row_all = r_all['arenas'][0]['rows'][0]
+            self.assertEqual(row_all['unreachable_trials'], 50)
+            self.assertEqual(row_all['median_u'], float(contact.UNREACHABLE_DIST))
+            self.assertEqual(row_all['mean_u'], float(contact.UNREACHABLE_DIST))
+            self.assertIsNone(row_all['median_s'])
+            self.assertIsNone(row_all['mean_s'])
+            txt_all = contact.format_report(r_all)
+            self.assertIn('(unreachable)', txt_all)
+            self.assertIn('[50/50 unreachable]', txt_all)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for compiled Q2 BSP38 mode checks')
 class TestQ2ModesBsp(unittest.TestCase):
@@ -811,6 +853,75 @@ class TestQ2ModesBsp(unittest.TestCase):
             self.assertGreater(gr_long['max_edge_pull_u'], 550.0)
             self.assertLess(gr_long['spawn_grapple_median_s'], 1.75)
             self.assertGreater(gr_long['grapple_speedup'], 1.60)
+
+    def test_q2modes_non_ra2_unresolved_off_map_spawns_reported_as_problem(self):
+        with tempfile.TemporaryDirectory() as td:
+            bp = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'duel_offmap.bsp',
+                rooms=[(-192.0, -192.0, 0.0, 192.0, 192.0, 192.0)],
+                dm_spawns=[
+                    (-128, -128, 24), (-128, 128, 24),
+                    (128, -128, 24), (128, 128, 24),
+                    (800, 800, 24),  # outside any walkable floor -> unresolved
+                ],
+                player_starts=[(-128, 0, 24)],
+                intermissions=[{'origin': '0 0 128', 'angles': '0 0 0'}],
+            )
+            for mode in ('duel', 'ffa'):
+                with self.subTest(mode=mode):
+                    res = q2modes.check_q2_mode(str(bp), mode=mode)
+                    self.assertEqual(res['unresolved_spawns'], 1)
+                    self.assertTrue(
+                        any('1 of 5 info_player_deathmatch spawn(s) could not be resolved' in p for p in res['problems']),
+                        res['problems'],
+                    )
+
+    def test_q2modes_ra2_per_arena_area_travel_and_spacing_warnings(self):
+        # Two sealed RA2 arenas exercising all per-arena warning paths in both directions:
+        # - Arena 1 ('Small Box'): 384x384 (~147k < 1200k), travel < 850u, spawns 128u apart (< 256u min & < 800u med)
+        # - Arena 2 ('Huge Hall'): 4800x640 (~2899k walkable > 2600k), travel > 1350u, end-spawns > 1200u med (min 384u >= 256u)
+        with tempfile.TemporaryDirectory() as td:
+            bp = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'ra2_per_arena_warn.bsp',
+                rooms=[
+                    (-512.0, -192.0, 0.0, -128.0, 192.0, 192.0),
+                    (128.0, -320.0, 0.0, 4928.0, 320.0, 192.0),
+                ],
+                dm_spawns=[
+                    (-448, -64, 24, 1), (-320, -64, 24, 1), (-448, 64, 24, 1), (-320, 64, 24, 1),
+                    (224, -192, 24, 2), (224, 192, 24, 2), (4832, -192, 24, 2), (4832, 192, 24, 2),
+                ],
+                player_starts=[(-448, 0, 24)],
+                intermissions=[
+                    {'origin': '-320 0 128', 'angles': '0 0 0', 'arena': 1, 'message': 'Small Box'},
+                    {'origin': '2528 0 128', 'angles': '0 180 0', 'arena': 2, 'message': 'Huge Hall'},
+                ],
+                world_keys={'arena': '1'},
+            )
+            res = q2modes.check_q2_mode(str(bp), mode='ra2')
+            self.assertEqual(res['problems'], [], res['problems'])
+            warns = res['warnings']
+            by_num = {ar['arena']: ar for ar in res['ra2']['arenas']}
+
+            # Arena 1: below area, below travel, tight min spacing, tight median spacing
+            self.assertLess(by_num[1]['floor_area_k'], 1200)
+            self.assertLess(by_num[1]['travel_median_u'], 850.0)
+            self.assertLess(by_num[1]['spacing']['min_3d_u'], 256.0)
+            self.assertLess(by_num[1]['spacing']['median_3d_u'], 800.0)
+            self.assertTrue(any('RA2 arena 1' in w and 'floor area' in w and 'below recommended' in w for w in warns), warns)
+            self.assertTrue(any('RA2 arena 1' in w and 'median travel' in w and 'below recommended' in w for w in warns), warns)
+            self.assertTrue(any('RA2 arena 1' in w and 'tight spawn spacing' in w for w in warns), warns)
+            self.assertTrue(any('RA2 arena 1' in w and 'tight median spawn spacing' in w for w in warns), warns)
+
+            # Arena 2: above area, above travel, wide median spacing (and no tight min spacing warning)
+            self.assertGreater(by_num[2]['floor_area_k'], 2600)
+            self.assertGreater(by_num[2]['travel_median_u'], 1350.0)
+            self.assertGreaterEqual(by_num[2]['spacing']['min_3d_u'], 256.0)
+            self.assertGreater(by_num[2]['spacing']['median_3d_u'], 1200.0)
+            self.assertTrue(any('RA2 arena 2' in w and 'floor area' in w and 'above recommended' in w for w in warns), warns)
+            self.assertTrue(any('RA2 arena 2' in w and 'median travel' in w and 'above recommended' in w for w in warns), warns)
+            self.assertTrue(any('RA2 arena 2' in w and 'wide median spawn spacing' in w for w in warns), warns)
+            self.assertFalse(any('RA2 arena 2' in w and 'tight spawn spacing' in w for w in warns), warns)
 
 
 if __name__ == '__main__':
