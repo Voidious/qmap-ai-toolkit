@@ -982,9 +982,9 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
     3-minute timer — useful as a single secondary contest point in a quiet wing on FFA/TDM maps
     (and occasionally duel, e.g., `q2duel2`).
   - **BFG10K (`weapon_bfg`, 30 s respawn, 50 cells/shot):** massive-area power weapon (`200 dmg`
-    DM blast, `1,000u` laser radius, `400 u/s` projectile). Omit from duel; in FFA, 4v4 TDM, or
-    large CTF (`q2ctf1`, `q2ctf4`), place at most **1** on an exposed or risky commitment spot
-    separated from major cell clusters.
+    DM blast, `256u` in-flight laser radius in `g_weapon.c:770`, `1,000u` final explosion radius,
+    `400 u/s` projectile). Omit from duel; in FFA, 4v4 TDM, or large CTF (`q2ctf1`, `q2ctf4`),
+    place at most **1** on an exposed or risky commitment spot separated from major cell clusters.
 * **Give dead ends and quiet corners a real commitment reward.** Tucking a paired health/ammo
   cache (`2×H15`, `H15 + H25`, `H15`/`H25 + rockets/cells`, `2×H25`, or `GA`) into a side alcove
   turns an otherwise dead corner into a meaningful risk-reward dip (and both `check.py` and
