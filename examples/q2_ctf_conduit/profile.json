@@ -1,0 +1,179 @@
+{
+ "schema_version": 1,
+ "map": "q2_ctf_conduit_b1",
+ "game": "q2",
+ "mode": "ctf",
+ "texset": "q2_ctf_conduit",
+ "map_sha256": "46bb9a1e6f80550fe5cdbedceb0b31131d55f0acf1bc92776a79a5d7c1a20679",
+ "map_md5": "3e529aed748951b13d3eb5a410299947",
+ "verticality": {
+  "map": "q2_ctf_conduit_b1",
+  "bsp_format": "ibsp38",
+  "spawns": 29,
+  "floor_area_k": 3705,
+  "footprint_k": 3333,
+  "stacking": 1.11,
+  "stacked_share": 0.11,
+  "height_span": 256,
+  "height_full": 272,
+  "eff_levels": 3.32,
+  "dominant_level": 0.41,
+  "graded_share": 0.09,
+  "sloped_floor_faces": 0.01,
+  "angled_walls": 0.05,
+  "overlook_share": 0.38,
+  "cross_level_sight": 0.2,
+  "stair_runs": 8,
+  "drop_sites": 20,
+  "jump_sites": 16,
+  "teleporters": 2,
+  "pads": 0,
+  "plats": 2,
+  "route_vert_per_1000": 91,
+  "route_level_pairs": 0.77,
+  "item_height_spread": 0.39,
+  "key_items": 17,
+  "skill_floor_share": 0.008,
+  "unreached_share": 0.0,
+  "travel_median": 1548,
+  "travel_p90": 2921,
+  "game": "q2",
+  "trains": 0
+ },
+ "ctf": [
+  {
+   "map": "q2_ctf_conduit_b1",
+   "game": "q2",
+   "walk_speed": 300.0,
+   "title": "Power Conduit (Q2 CTF)",
+   "floor_area_k": 3705,
+   "travel_median": 1548,
+   "travel_p90": 2921,
+   "eff_levels": 3.32,
+   "dominant_level": 0.41,
+   "stacked_share": 0.11,
+   "overlook_share": 0.38,
+   "cross_level_sight": 0.2,
+   "route_vert_per_1000": 91,
+   "angled_walls": 0.05,
+   "teleporters": 2,
+   "pads": 0,
+   "swim_edges": 0,
+   "func_doors": 0,
+   "func_plats": 2,
+   "spawns": {
+    "team1": 8,
+    "team2": 8,
+    "dm": 12
+   },
+   "items": {
+    "RL": 2,
+    "RG": 2,
+    "GL": 2,
+    "HB": 2,
+    "CG": 2,
+    "BFG": 0,
+    "BA": 1,
+    "CA": 2,
+    "JA": 2,
+    "MH": 1,
+    "Quad": 1,
+    "Invuln": 0,
+    "PShield": 1,
+    "PScreen": 0,
+    "TECH1": 0,
+    "TECH2": 0,
+    "TECH3": 0,
+    "TECH4": 0
+   },
+   "flag_gap_2d": 3392,
+   "flag_gap_3d": 3392,
+   "flag_exits": [
+    4,
+    5
+   ],
+   "flag_max_los": [
+    1130,
+    1114
+   ],
+   "flags_mutual_los": false,
+   "mid_sees_flag": false,
+   "vantage_grid": 128,
+   "walk": {
+    "connected": true,
+    "f1_to_f2": 3551,
+    "f2_to_f1": 3551,
+    "f1_to_f2_s": 11.8,
+    "f2_to_f1_s": 11.8,
+    "asymmetry_ratio": 1.0,
+    "winding": 1.05,
+    "mid_los_route_count": 3,
+    "mid_los_route_lens": [
+     3551,
+     3877,
+     4057
+    ],
+    "mid_los_route_ratios": [
+     1.0,
+     1.09,
+     1.14
+    ],
+    "mid_sp384_route_count": 3,
+    "mid_sp384_route_lens": [
+     3551,
+     3877,
+     3962
+    ],
+    "mid_single_vantage_cuts_all": false,
+    "mid_single_vantage_bypass_L": 4068,
+    "mid_single_vantage_bypass_ratio": 1.15,
+    "mid_lat_sep": 532,
+    "mid_vert_sep": 128,
+    "full_los_route_count": 2,
+    "full_los_route_lens": [
+     3551,
+     3877
+    ],
+    "full_single_vantage_cuts_all": true,
+    "full_single_vantage_bypass_ratio": null
+   },
+   "hook": {
+    "connected": true,
+    "unlocks_flags": false,
+    "hook_edges": 794,
+    "f1_to_f2_s": 11.4,
+    "f2_to_f1_s": 11.3,
+    "f1_to_f2_units": 3636,
+    "swings_on_shortest": 3,
+    "speedup_vs_walk": 1.04,
+    "mid_los_route_count": 2,
+    "mid_los_route_s": [
+     11.4,
+     11.4
+    ],
+    "mid_los_route_ratios": [
+     1.0,
+     1.0
+    ],
+    "mid_single_vantage_cuts_all": false,
+    "mid_single_vantage_bypass_s": 11.4,
+    "mid_single_vantage_bypass_ratio": 1.0,
+    "model": "q2_grapple"
+   },
+   "techs": {
+    "placed": 0,
+    "respawn_s": 60.0,
+    "counts": {
+     "TECH1": 0,
+     "TECH2": 0,
+     "TECH3": 0,
+     "TECH4": 0
+    }
+   }
+  }
+ ],
+ "items": {
+  "supply": null,
+  "unresolved": []
+ }
+}
