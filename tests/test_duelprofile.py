@@ -1846,7 +1846,36 @@ class TestDuelProfile(unittest.TestCase):
             self.assertLessEqual(by_sp['S1']['recovery_armor']['walk_s'], duelprofile.Q2_TRAPPED_ARMOR_S)
             self.assertTrue(by_sp['S1']['trapped_recovery'])
 
-            # 3. Same geometry in QW BSP29: S0 (~2.70s to RL > 2.5s, ~4.30s to YA > 4.0s) is still trapped
+            # 3. Q2 lost weapon race (margin < 0) under < 1.5s intercept pressure triggers trapped_recovery
+            #    even when walk times to weapon & armor are fast; losing the race at >= 1.5s does not.
+            q2_race_path = _write_synthetic_q2_duel_bsp(
+                pathlib.Path(td) / 'q2_trapped_race.bsp',
+                room=(0.0, 0.0, 0.0, 1280.0, 384.0, 256.0),
+                spawns=[
+                    (192.0, 192.0, 24.0),   # S0: ~1.07s from BA (< 1.5s), loses race to RG -> trapped
+                    (1152.0, 192.0, 24.0),  # S1: ~2.13s from BA (>= 1.5s), loses race to RG -> NOT trapped
+                ],
+                items=[
+                    ('item_armor_body', 512.0, 192.0, 0.0),
+                    ('weapon_railgun', 640.0, 192.0, 0.0),
+                    ('item_armor_combat', 384.0, 192.0, 0.0),
+                ],
+            )
+            rep_race, _ = duelprofile.duel_profile(q2_race_path, rj=False)
+            by_rc = {s['id']: s for s in rep_race['spawns']}
+            self.assertLessEqual(by_rc['S0']['recovery_viable_weapon']['walk_s'], duelprofile.Q2_TRAPPED_WEAPON_S)
+            self.assertLessEqual(by_rc['S0']['recovery_armor']['walk_s'], duelprofile.Q2_TRAPPED_ARMOR_S)
+            self.assertLess(by_rc['S0']['recovery_viable_weapon']['race_margin_s'], 0.0)
+            self.assertLess(by_rc['S0']['intercept_min_s'], duelprofile.TRAPPED_RACE_INTERCEPT_S)
+            self.assertTrue(by_rc['S0']['trapped_recovery'])
+            self.assertLessEqual(by_rc['S1']['recovery_viable_weapon']['walk_s'], duelprofile.Q2_TRAPPED_WEAPON_S)
+            self.assertLessEqual(by_rc['S1']['recovery_armor']['walk_s'], duelprofile.Q2_TRAPPED_ARMOR_S)
+            self.assertLess(by_rc['S1']['recovery_viable_weapon']['race_margin_s'], 0.0)
+            self.assertGreaterEqual(by_rc['S1']['intercept_min_s'], duelprofile.TRAPPED_RACE_INTERCEPT_S)
+            self.assertFalse(by_rc['S1']['trapped_recovery'])
+            self.assertEqual(rep_race['metrics']['trapped_recovery_count'], 1)
+
+            # 4. Same geometry in QW BSP29: S0 (~2.70s to RL > 2.5s, ~4.30s to YA > 4.0s) is still trapped
             qw_path = pathlib.Path(td) / 'qw_trapped.bsp'
             _write_synthetic_bsp(
                 qw_path,
