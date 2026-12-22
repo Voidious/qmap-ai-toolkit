@@ -66,7 +66,8 @@ qmap/                   shared tools - reuse or extend as needed
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
   routes.py             walking routes and times between flags (or any two points), per run
   sightlines.py         longest straight sightline per floor level
-  contact.py            Clan Arena pacing proxy (compare against a map the group likes)
+  contact.py            CA / RA2 / team-mode spawn-spread pacing proxy (Q1 & Q2 JSON or compiled BSP29/BSP2/BSP38, with per-arena RA2 grouping)
+  q2modes.py            Quake 2 mode profiles & validators (Duel/TDM OpenTDM, FFA OpenFFA, RA2 arena keys, Instagib rail sightlines, Freeze Tag thaw spots & grapple routes)
   collide_cmp.py        audit Q1 & Q2 visual-pass collision diffs (player, projectile, sky, liquids, Q2 ladder) and
                         report excluded Q1/Q2 runtime movers, triggers, monsters, keys, area portals & teleport wiring
   texcheck.py, TEXCHECK.md   Q1 & Q2 texture course/seam/portal alignment, func_plat / --panel-texture fractional panel tiling,
@@ -93,8 +94,8 @@ qmap/                   shared tools - reuse or extend as needed
   duelprofile.py, DUELPROFILE.md   compiled BSP29 duel spawn vulnerability (1,000u sound/LOS & RA/MH
                         interception), out-of-control recovery & race margin, and YA+MH comeback loop vs.
                         RA dominant overlook (classic bands + dm4 negative control in gallery/profiles/duel_refs.json)
-  combatprofile.py, COMBATPROFILE.md   compiled BSP29 3D sightlines, overlook asymmetry (kill boxes &
-                        perches), disengage / time-to-cover heatmaps, classic bands, and --diff mode
+  combatprofile.py, COMBATPROFILE.md   compiled BSP29/BSP2 & Q2 BSP38 3D sightlines, overlook asymmetry (kill boxes &
+                        perches), disengage / time-to-cover heatmaps, --instagib rail-only sightline report, classic bands, and --diff mode
   trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness, predicted dead
                         wings/chokes, floor-sliced heatmaps & build diffs (MVD evidence in gallery/traffic/)
   itemprofile.py, itemcheck.py, ITEMS.md   BSP29 item-economy diagnostics (inventories incl. H15/H25 & small/big ammo crate splits, directed
@@ -1192,6 +1193,57 @@ ca_agora; players were airborne 17–26% of the time. These are lower than the r
 (players linger and fight on a level), so compare in-play numbers only with in-play numbers.
 Measure our new maps the same way once the group has played them.
 
+### Quake 2 mode profiles (Duel, TDM, FFA, RA2, Instagib, Freeze Tag)
+
+Every Quake 2 mode uses the same `300 u/s` movement, `32×32×56` standing box (`28u` ducked), and
+`100 dmg` hitscan railgun, but differs sharply in target scale, spawn count, and special entity or
+geometry needs. Area and spawn-spacing bands below are measured from the Q2-11 reference benchmarks
+(`gallery/profiles/q2_refs.json`, `gallery/profiles/q2_duel_refs.json`; CTF benchmarks live in
+`gallery/profiles/q2_ctf_refs.json`), and server-mod entity rules were verified directly against
+upstream source (`qmap/q2modes.py` enforces them on compiled Q2 BSP38 maps):
+
+| Mode | Reference server mod | Live player counts | Recommended DM spawns & spacing | Recommended area & travel (Q2-11) | Special entities & mode checks |
+|---|---|---|---|---|---|
+| **Duel** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `2` (1v1) | `5–8` DM spawns; min 3D `≥ 205u` (typical `240–330u`), median `600–1,250u`, `≤ 1` mutual-LOS pair | `1,000k–2,200k` sq u (`q2duel` med `1,725k`), travel `765–1,350u` | None beyond vanilla baseq2 (`info_player_deathmatch`, `info_player_start` for Yamagi, `info_player_intermission`; OpenTDM cap `64` spawns). Run `duelprofile.py`. |
+| **TDM** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `4–8` (2v2–4v4) | `8–12` DM spawns (`6–8` for 2v2, `8–12` for 4v4); min 3D `≥ 200u`, median `900–1,250u` (`q2dm1` `1,048u`, `q2rdm2` `1,018u`) | `1,700k–3,600k` sq u (`q2rdm2` `2,028k`, `q2dm1` `3,592k`), travel `1,200–1,650u` | None beyond vanilla baseq2 (OpenTDM cap `64` spawns; match lock, ready-up, overtime, and item bans are server cvars/votes, not map keys). |
+| **FFA** | **OpenFFA** (`q2pro/openffa` `92e680e`) | `4–12` (small `4–6`, full `6–12`) | `8–16` DM spawns (`≥` peak player count to avoid telefrags); min 3D `≥ 200u`, median `800–1,250u` | `1,350k–3,600k` sq u (`1,350k–2,100k` 4–6p; `2,000k–3,600k` 6–12p), travel `880–1,650u` | None beyond vanilla baseq2 (OpenFFA cap `64` spawns; farthest / avoid-two-closest / telefrag-avoidance spawn selection). |
+| **Rocket Arena 2** ("Clan Arena") | **OpenRA2** (`packetflinger/openra2` `c718a59`) | `2–12` per arena (1v1–6v6; mod cap `10`/team, `5` teams, `8` arenas) | `8–12` DM spawns per arena; min 3D `≥ 256u`, median `800–1,200u` (check team split spread with `contact.py`) | `1,200k–2,600k` sq u per arena, travel `850–1,350u` | Multi-arena: integer `arena` (`1..8`, `< MAX_ARENAS=9`) + `message` (arena name) on each `info_player_intermission` and matching `arena` on each arena's `info_player_deathmatch` (optional `worldspawn` `arena` sets default). **No `arena` key** runs cleanly as a single arena (`#1`). Items ignored. |
+| **Instagib** | OpenFFA / OpenTDM rail-only config | `4–12` (FFA or 2v2–4v4) | `8–16` DM spawns; min 3D `≥ 256u`, median `800–1,200u`, **0 mutual-LOS spawn pairs** | `1,350k–2,700k` sq u, travel `850–1,400u` | None beyond vanilla baseq2 (items ignored). Run `combatprofile.py map.bsp --instagib` (or `q2modes.py --mode instagib`) for the rail-only sightline report (longest hitscan lines, cross-arena LOS, spawn exposure). |
+| **Freeze Tag** | **Freeze Tag** (`dbircsak/freeze-tag-quake2-rerelease` `4ea4325`) | `4–16` (2v2–8v8; `freeze.cfg` `maxclients 20`) | `10–16` DM spawns (optional `info_player_team1`/`2` fallback); min 3D `≥ 256u`, median `900–1,350u` | `1,700k–3,600k` sq u (`q2rdm2`/`q2dm1` to compact `q2ctf3` `3,271k`), travel `1,150–1,650u` | Vanilla spawns; geometry must leave clear **thaw spots** (`≥ 64u` space so a teammate can stand next to a frozen body within `MELEE_DISTANCE = 50u` for `3s`, `180s` auto-thaw) and non-sky (`!SURF_SKY`) **grapple routes** (`hook_max_len 1000u`, `hook_min_len 40u`, `hook_speed 1000 u/s`, `hook_rpf 50`). Run `q2modes.py --mode freezetag`. |
+
+*(Quake 2 CTF is covered separately in the CTF section and `gallery/profiles/q2_ctf_refs.json`: `q2ctf1`–`q2ctf5` span `3,271k–7,149k` sq u, travel `2,213–3,190u`, `9–14` `info_player_team1`/`2` initial spawns + `7–22` `info_player_deathmatch` respawns, `item_flag_team1`/`2`, and `item_tech1..4`.)*
+
+* **OpenTDM & OpenFFA source audit (Duel / TDM / FFA):** Checked directly against
+  `packetflinger/opentdm` (`e8fe97f`: `src/g_spawn.c:103-179`, `src/g_save.c:30-79`,
+  `src/g_local.h:410`, `src/g_tdm_core.c:1302-1700, 2145-2167`) and `q2pro/openffa` (`92e680e`:
+  `g_spawn.c:127-267, 604-611`, `g_local.h:405`, `p_client.c:682-915`). Neither mod adds any
+  custom map entity classname or worldspawn/entity key — both read standard vanilla baseq2
+  entities (`info_player_deathmatch`, `info_player_start`, `info_player_intermission`, standard
+  items/movers/teleporters) and cap `info_player_deathmatch` at **64** spawns
+  (`TDM_MAX_MAP_SPAWNPOINTS` / `MAX_SPAWNS`). OpenTDM's match lock, ready-up, and overtime
+  (`g_overtime` / `g_tie_mode`) and OpenFFA's spawn selectors are purely server-configured.
+* **Rocket Arena 2 (`arena` keys in `template/` and `check.py`):** In `packetflinger/openra2`
+  (`c718a59`: `g_spawn.c:243, 868-957`, `g_arena.h:24-26`, `p_client.c:741`), there are no
+  `arena_*` entities. A standard Q2 map with **no `arena` key** automatically emulates a single
+  arena (`#1`). For multi-arena maps, declare each sub-arena in `template/_layout.py` with
+  `ra2_arena(num, name, origin, angles, default=False)` (emitting `info_player_intermission` with
+  integer `arena` `1..8` and `message`, plus optional `worldspawn` `arena`) and bind spawns with
+  `spawn(x, y, z, angle, ..., arena=num)`. Both `check.py` (JSON) and `qmap/q2modes.py --mode ra2`
+  (BSP38) validate `arena` ranges, arena names, and per-arena spawn coverage/connectivity.
+* **Instagib rail-only sightlines (`combatprofile.py --instagib`):** Because Instagib removes
+  weapon/armor control and rocket splash, run `python3 qmap/combatprofile.py map.bsp --instagib`
+  (or `python3 qmap/q2modes.py map.bsp --mode instagib`) to inspect longest unobstructed hitscan
+  lines, **cross-arena sightlines** (`≥ 60%` of the arena diagonal), `≥ 975u` / `≥ 1500u` rail
+  floor shares, and pairwise `info_player_deathmatch` instant-rail spawn LOS.
+* **Freeze Tag thaw spots & grapple routes (`qmap/q2modes.py --mode freezetag`):** Models
+  `dbircsak/freeze-tag-quake2-rerelease` (`4ea4325`: `src/g_freeze.cpp:422-462, 852-1073,
+  1152-1162`, `src/g_local.h:622`, `freeze.cfg`). Checks every reachable floor cell and spawn for
+  clear non-overlapping standing thaw space (`max(|dx|, |dy|) ≥ 32u` within `MELEE_DISTANCE = 50u`
+  with clear body-height `MASK_SOLID` LOS, flagging unthawable `< 64u` perches/alcoves and
+  single-file corridors), and evaluates off-hand grapple routes (`hook_max_len 1000u`,
+  `hook_min_len 40u`, `hook_speed 1000 u/s`, `hook_rpf 50` = `500 u/s` pull, `MASK_SHOT`,
+  `SURF_SKY` rejected) against walking spawn-to-spawn transit times.
+
 ### Race map design & KTX `/race` workflow
 
 Race and jump maps are **directed `start → checkpoint → finish` movement courses**, not
@@ -2072,7 +2124,14 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   (`~1,080k–1,600k` sq u), and `--ref large` for Clan Arena 6–12, 4v4 TDM, and larger multi-player
   maps (`~1,400k–4,710k` sq u; running `--ref duel` on 3,000–4,200k CA maps trips sightline and
   overlooked-by bands from size alone). See [3D combat exposure](qmap/COMBATPROFILE.md).
-* **Pacing** (`contact.py`, CA): compare the spawn spread against a map the group likes.
+* **Pacing** (`contact.py`, CA / RA2 / team modes): compare the spawn spread against a map the
+  group likes. Works on Q1 and Q2 generator JSONs (`300 u/s` walk timing and `game: q2` header on
+  Q2) as well as compiled BSP29/BSP2/BSP38 maps (e.g. `python3 qmap/contact.py q2dm1.bsp`), with
+  automatic per-arena grouping and `--arena N` filtering for multi-arena Rocket Arena 2 maps.
+* **Quake 2 mode profiles** (`qmap/q2modes.py map.bsp --mode duel|tdm|ffa|ra2|instagib|freezetag`):
+  checks compiled Q2 BSP38 maps against mode-specific entity, spawn-count/spacing, and Q2-11 area
+  targets (OpenTDM, OpenFFA, OpenRA2 `arena` keys, Instagib rail-only sightlines via
+  `combatprofile.py --instagib`, and Freeze Tag thaw spots & grapple routes).
 * **Visual-pass collision audit** (`collide_cmp.py old.map new.map`): the old "zero collision
   change" rule protected three real things — keeping the playtested layout intact, preventing
   movement snags from solid detail, and catching silent contents changes (retexturing to `clip`,

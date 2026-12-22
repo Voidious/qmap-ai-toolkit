@@ -1,0 +1,492 @@
+"""Tests for Quake 2 mode profiles (Duel, TDM, FFA, RA2, Instagib, Freeze Tag),
+OpenTDM/OpenFFA/OpenRA2/Freeze Tag entity & geometry checks, template RA2 emission,
+and Q2 support in qmap/contact.py.
+
+Run from the repository root:
+    python3 -m unittest tests/test_q2modes.py -v
+"""
+import importlib.util
+import io
+import json
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+QMAP_DIR = REPO_ROOT / 'qmap'
+TEMPLATE_DIR = REPO_ROOT / 'template'
+TESTS_DIR = REPO_ROOT / 'tests'
+for _d in (str(QMAP_DIR), str(TESTS_DIR)):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+import check as mapcheck  # noqa: E402
+import contact  # noqa: E402
+import q2modes  # noqa: E402
+
+HAS_NUMBA = importlib.util.find_spec('numba') is not None
+if HAS_NUMBA:
+    import combatprofile  # noqa: E402
+    import trace  # noqa: E402
+    from test_trace import build_synthetic_q2_world  # noqa: E402
+
+
+def _write_synthetic_q2_bsp(
+    path,
+    *,
+    rooms,
+    world_boxes=(),
+    dm_spawns=(),
+    player_starts=(),
+    intermissions=(),
+    extra_ents=(),
+    world_keys=None,
+    sky_all=False,
+    qbism=False,
+):
+    """Build a self-contained synthetic Q2 IBSP:38 or QBSP:38 map with one or more rooms."""
+    wall = 16.0
+
+    def _box(ax, ay, az, bx, by, bz, *, is_sky=False):
+        return {
+            'mins': (float(ax), float(ay), float(az)),
+            'maxs': (float(bx), float(by), float(bz)),
+            'contents': trace.CONTENTS_SOLID,
+            'texinfo': 1 if is_sky else 0,
+        }
+
+    brushes = []
+    for room in rooms:
+        x0, y0, z0, x1, y1, z1 = [float(v) for v in room]
+        brushes.extend([
+            _box(x0 - wall, y0 - wall, z0 - wall, x1 + wall, y1 + wall, z0, is_sky=sky_all),
+            _box(x0 - wall, y0 - wall, z1, x1 + wall, y1 + wall, z1 + wall, is_sky=sky_all),
+            _box(x0 - wall, y0 - wall, z0, x0, y1 + wall, z1, is_sky=sky_all),
+            _box(x1, y0 - wall, z0, x1 + wall, y1 + wall, z1, is_sky=sky_all),
+            _box(x0, y0 - wall, z0, x1, y0, z1, is_sky=sky_all),
+            _box(x0, y1, z0, x1, y1 + wall, z1, is_sky=sky_all),
+        ])
+    for box in world_boxes:
+        if len(box) == 7:
+            brushes.append(_box(*box[:6], is_sky=bool(box[6])))
+        else:
+            brushes.append(_box(*box))
+
+    ws = {'classname': 'worldspawn', 'message': 'Synthetic Q2 Mode Map'}
+    if world_keys:
+        ws.update(world_keys)
+
+    def _ent_str(kv):
+        body = '\n'.join(f'"{k}" "{v}"' for k, v in kv.items())
+        return '{\n' + body + '\n}'
+
+    ent_blocks = [_ent_str(ws)]
+    for sp in dm_spawns:
+        kv = {'classname': 'info_player_deathmatch', 'origin': f'{sp[0]:g} {sp[1]:g} {sp[2]:g}'}
+        if len(sp) > 3 and sp[3] is not None:
+            kv['arena'] = str(sp[3])
+        ent_blocks.append(_ent_str(kv))
+    for ps in player_starts:
+        ent_blocks.append(_ent_str({'classname': 'info_player_start', 'origin': f'{ps[0]:g} {ps[1]:g} {ps[2]:g}'}))
+    for im in intermissions:
+        kv = {'classname': 'info_player_intermission', 'origin': im['origin'], 'angles': im.get('angles', '0 0 0')}
+        if 'arena' in im and im['arena'] is not None:
+            kv['arena'] = str(im['arena'])
+        if 'message' in im and im['message'] is not None:
+            kv['message'] = str(im['message'])
+        ent_blocks.append(_ent_str(kv))
+    for raw in extra_ents:
+        ent_blocks.append(raw.strip())
+
+    ents_text = '\n'.join(ent_blocks) + '\n\x00'
+    texinfos = [('bktex/solid', 0), ('bktex/sky', trace.SURF_SKY)]
+    bf = build_synthetic_q2_world(brushes, texinfos=texinfos, entities_text=ents_text, qbism=qbism)
+    pathlib.Path(path).write_bytes(bytes(bf._data))
+    return pathlib.Path(path)
+
+
+def _minimal_q2_json_arena(spawns, *, ra2_arenas=None, spawn_meta=None, ra2_default_arena=None):
+    """Build a small valid Q2 generator JSON dict (512x512x192 open room) for check/contact tests."""
+    C = 16
+    nx, ny = 32, 32
+    xmin, ymin = 0, 0
+    # cols stores SOLID z-intervals: floor slab [-32, 0] + ceiling slab [192, 224], solid walls on border
+    cols = [
+        [
+            [[-32, 224, None]] if (i in (0, nx - 1) or j in (0, ny - 1)) else [[-32, 0, None], [192, 224, None]]
+            for j in range(ny)
+        ]
+        for i in range(nx)
+    ]
+    theme = [['room' for _ in range(ny)] for _ in range(nx)]
+    payload = {
+        'game': 'q2',
+        'mode': 'arena',
+        'C': C, 'XMIN': xmin, 'YMIN': ymin, 'NX': nx, 'NY': ny, 'BOT': -32, 'TOP': 224,
+        'cols': cols, 'theme': theme,
+        'feet': [], 'stairs': [],
+        'spawns': list(spawns),
+        'team_spawns': [],
+        'player_starts': [(spawns[0][0], spawns[0][1], spawns[0][2], spawns[0][3])] if spawns else [],
+        'perches': [], 'items': [], 'item_meta': {},
+        'monsters': [], 'triggers': [], 'ambients': [],
+        'lights': [], 'labels': [],
+        'teleports': [], 'tele_meta': {}, 'tele_dests': {},
+        'race_routes': [], 'liquids': [], 'liquid_contents': {},
+        'decals': [], 'ramps': [], 'prisms': [], 'movers': [], 'tele_fixtures': [],
+        'path_corners': [], 'prism_groups': [], 'sloped_ceils': [],
+        'arch_trims': [], 'trusses': [], 'buttresses': [], 'diag_ramps': [], 'clips': [],
+        'pushes': [],
+    }
+    if ra2_arenas is not None:
+        payload['ra2_arenas'] = ra2_arenas
+    if spawn_meta is not None:
+        payload['spawn_meta'] = spawn_meta
+    if ra2_default_arena is not None:
+        payload['ra2_default_arena'] = ra2_default_arena
+    return payload
+
+
+class TestQ2ModeProfilesAndEntities(unittest.TestCase):
+    def test_guide_md_documents_all_six_q2_modes_and_reference_mods(self):
+        guide = (REPO_ROOT / 'GUIDE.md').read_text(encoding='utf-8')
+        self.assertIn('### Quake 2 mode profiles (Duel, TDM, FFA, RA2, Instagib, Freeze Tag)', guide)
+        for token in (
+            'OpenTDM', 'OpenFFA', 'OpenRA2', 'Rocket Arena 2',
+            'Instagib', 'Freeze Tag', 'dbircsak/freeze-tag-quake2-rerelease',
+            'MELEE_DISTANCE = 50u', 'combatprofile.py', 'contact.py', 'qmap/q2modes.py',
+        ):
+            self.assertIn(token, guide, f'GUIDE.md missing {token!r}')
+        self.assertEqual(set(q2modes.MODE_PROFILES.keys()), {'duel', 'tdm', 'ffa', 'ra2', 'instagib', 'freezetag'})
+
+    def test_opentdm_and_openffa_entity_checks(self):
+        base_ents = [
+            {'classname': 'worldspawn', 'message': 'Test DM'},
+            {'classname': 'info_player_start', 'origin': '64 64 24'},
+            {'classname': 'info_player_intermission', 'origin': '0 0 128', 'angles': '0 0 0'},
+            *[{'classname': 'info_player_deathmatch', 'origin': f'{64 + i * 64} 64 24'} for i in range(8)],
+        ]
+        for mode in ('duel', 'tdm', 'ffa', 'instagib'):
+            r = q2modes.check_mode_entities(base_ents, mode)
+            self.assertEqual(r['problems'], [], f'{mode}: {r["problems"]}')
+            self.assertEqual(r['warnings'], [], f'{mode}: {r["warnings"]}')
+
+        # Missing info_player_start & weapon_blaster are hard problems; >64 spawns warns
+        bad_ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'weapon_blaster', 'origin': '64 64 16'},
+            *[{'classname': 'info_player_deathmatch', 'origin': f'{i} 0 24'} for i in range(65)],
+        ]
+        r_bad = q2modes.check_mode_entities(bad_ents, 'tdm')
+        self.assertTrue(any('info_player_start' in p for p in r_bad['problems']))
+        self.assertTrue(any('weapon_blaster' in p for p in r_bad['problems']))
+        self.assertTrue(any('64' in w for w in r_bad['warnings']))
+
+    def test_ra2_entity_single_arena_fallback_and_multi_arena_validation(self):
+        # 1. No `arena` key -> OpenRA2 emulates single arena #1 cleanly
+        single_ents = [
+            {'classname': 'worldspawn', 'message': 'Plain Q2 Arena'},
+            {'classname': 'info_player_start', 'origin': '64 64 24'},
+            {'classname': 'info_player_intermission', 'origin': '0 0 128', 'angles': '0 0 0'},
+            *[{'classname': 'info_player_deathmatch', 'origin': f'{64 + i * 32} 64 24'} for i in range(8)],
+        ]
+        r_single = q2modes.check_mode_entities(single_ents, 'ra2')
+        self.assertEqual(r_single['problems'], [])
+        self.assertEqual(r_single['ra2']['variant'], 'single_arena_emulated')
+        self.assertEqual(r_single['ra2']['arena_count'], 1)
+        self.assertEqual(r_single['ra2']['arenas'][0]['dm_spawns'], 8)
+
+        # 2. Native multi-arena RA2 map (arenas 1 & 2, worldspawn default=1)
+        multi_ents = [
+            {'classname': 'worldspawn', 'message': 'Dual RA2', 'arena': '1'},
+            {'classname': 'info_player_start', 'origin': '64 64 24'},
+            {'classname': 'info_player_intermission', 'origin': '0 0 128', 'angles': '0 0 0', 'arena': '1', 'message': 'Pit'},
+            {'classname': 'info_player_intermission', 'origin': '500 0 128', 'angles': '0 0 0', 'arena': '2', 'message': 'Tower'},
+            *[{'classname': 'info_player_deathmatch', 'origin': f'{i * 32} 0 24', 'arena': '1'} for i in range(8)],
+            *[{'classname': 'info_player_deathmatch', 'origin': f'{500 + i * 32} 0 24', 'arena': '2'} for i in range(8)],
+        ]
+        r_multi = q2modes.check_mode_entities(multi_ents, 'ra2')
+        self.assertEqual(r_multi['problems'], [])
+        self.assertEqual(r_multi['warnings'], [])
+        self.assertEqual(r_multi['ra2']['variant'], 'multi_arena_native')
+        self.assertEqual(r_multi['ra2']['arena_count'], 2)
+        self.assertEqual(r_multi['ra2']['default_arena'], 1)
+
+        # 3. Invalid arena keys: out-of-range (>=9), missing message, undeclared spawn arena, bad worldspawn
+        broken_ents = [
+            {'classname': 'worldspawn', 'arena': '5'},
+            {'classname': 'info_player_start', 'origin': '64 64 24'},
+            {'classname': 'info_player_intermission', 'origin': '0 0 128', 'arena': '1'},  # missing message
+            {'classname': 'info_player_intermission', 'origin': '0 0 128', 'arena': '9', 'message': 'Too High'},
+            {'classname': 'info_player_deathmatch', 'origin': '64 64 24', 'arena': '1'},
+            {'classname': 'info_player_deathmatch', 'origin': '96 64 24', 'arena': '3'},  # undeclared
+            {'classname': 'info_player_deathmatch', 'origin': '128 64 24'},  # missing arena
+        ]
+        r_bad = q2modes.check_mode_entities(broken_ents, 'ra2')
+        joined = '\n'.join(r_bad['problems'])
+        self.assertIn('missing non-empty message', joined)
+        self.assertIn('invalid arena key', joined)
+        self.assertIn('undeclared RA2 arena 3', joined)
+        self.assertIn('missing arena key', joined)
+        self.assertIn('worldspawn arena key', joined)
+
+    def test_template_ra2_arena_emission_and_check_py_validation(self):
+        # Run concatenated template/_core.py + _out.py in Q2 mode with ra2_arena() & spawn(..., arena=...)
+        core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+        out_src = (TEMPLATE_DIR / '_out.py').read_text(encoding='utf-8')
+        ns = {'__name__': 'gen_ra2_test'}
+        exec(compile(core_src, str(TEMPLATE_DIR / '_core.py'), 'exec'), ns)
+        ns['GAME'] = 'q2'
+        ns['NAME'] = 'ra2_test'
+        ns['TITLE'] = 'RA2 Test'
+        ns['SYM'] = 'none'
+        ns['XMIN'] = 0
+        ns['YMIN'] = 0
+        ns['XMAX'] = 512
+        ns['YMAX'] = 512
+        ns['NX'] = 32
+        ns['NY'] = 32
+        ns['BOT'] = -32
+        ns['TOP'] = 224
+        ns['cols'] = [[[[ -32, 224, None ]] for _ in range(32)] for _ in range(32)]
+        ns['theme'] = [[None] * 32 for _ in range(32)]
+        ns['carve']((16, 16, 496, 496), 0, 192, 'room')
+        ns['ra2_arena'](1, 'Main Pit', (256, 256, 128), '15 0 0', default=True)
+        ns['spawn'](64, 64, 0, 0, 's1', sym=False, arena=1)
+        ns['spawn'](448, 448, 0, 180, 's2', sym=False, arena=1)
+        exec(compile(out_src, str(TEMPLATE_DIR / '_out.py'), 'exec'), ns)
+
+        with tempfile.TemporaryDirectory() as td:
+            map_path = pathlib.Path(td) / 'ra2_test.map'
+            ns['write_map'](str(map_path))
+            map_txt = map_path.read_text(encoding='utf-8')
+            self.assertIn('"classname" "info_player_intermission"', map_txt)
+            self.assertIn('"message" "Main Pit"', map_txt)
+            self.assertIn('"arena" "1"', map_txt)
+
+            data = ns['dump_data'](str(map_path))
+            self.assertEqual(data['ra2_default_arena'], 1)
+            self.assertEqual(len(data['ra2_arenas']), 1)
+            self.assertEqual(data['spawn_meta']['0']['arena'], 1)
+            with redirect_stdout(io.StringIO()):
+                res_ok = mapcheck.check_map(data, game='q2')
+            ra2_probs = [p for p in res_ok['problems'] if 'RA2' in p]
+            self.assertEqual(ra2_probs, [])
+
+            # Corrupt a spawn's arena to an undeclared ID -> check.py flags it
+            data['spawn_meta']['1']['arena'] = 4
+            with redirect_stdout(io.StringIO()):
+                res_bad = mapcheck.check_map(data, game='q2')
+            self.assertTrue(any('undeclared arena 4' in p for p in res_bad['problems']), res_bad['problems'])
+
+    def test_contact_py_works_on_q2_generator_json_and_ra2_multi_arena(self):
+        spawns = [
+            (64, 64, 0, 0, 'a1'), (64, 448, 0, 0, 'a2'),
+            (448, 64, 0, 180, 'a3'), (448, 448, 0, 180, 'a4'),
+        ]
+        # Single-arena Q2 JSON
+        data_single = _minimal_q2_json_arena(spawns)
+        # Multi-arena RA2 JSON (arena 1 on west wall, arena 2 on east wall)
+        data_ra2 = _minimal_q2_json_arena(
+            spawns,
+            ra2_arenas=[
+                {'arena': 1, 'message': 'West', 'origin': '64 256 128', 'angles': '0 0 0'},
+                {'arena': 2, 'message': 'East', 'origin': '448 256 128', 'angles': '0 180 0'},
+            ],
+            spawn_meta={'0': {'arena': 1}, '1': {'arena': 1}, '2': {'arena': 2}, '3': {'arena': 2}},
+            ra2_default_arena=1,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            jp1 = pathlib.Path(td) / 'q2_single.json'
+            jp2 = pathlib.Path(td) / 'q2_ra2.json'
+            jp1.write_text(json.dumps(data_single), encoding='utf-8')
+            jp2.write_text(json.dumps(data_ra2), encoding='utf-8')
+
+            r1 = contact.contact_proxy(str(jp1), players=(4,), trials=200, seed=7)
+            self.assertEqual(r1['game'], 'q2')
+            self.assertEqual(r1['walk_speed'], 300.0)
+            self.assertFalse(r1['multi_arena'])
+            row = r1['arenas'][0]['rows'][0]
+            self.assertGreater(row['median_u'], 300.0)
+            self.assertAlmostEqual(row['median_s'], round(row['median_u'] / 300.0, 2), places=2)
+            txt1 = contact.format_report(r1)
+            self.assertTrue(txt1.startswith('game: q2\n'))
+            self.assertIn('at 300 u/s', txt1)
+
+            # Multi-arena grouping reports arena 1 and arena 2 separately
+            r2 = contact.contact_proxy(str(jp2), players=(2,), trials=50, seed=7)
+            self.assertTrue(r2['multi_arena'])
+            self.assertEqual([a['arena'] for a in r2['arenas']], [1, 2])
+            self.assertEqual([a['name'] for a in r2['arenas']], ['West', 'East'])
+
+            # CLI subprocess with --arena 2 and --seed
+            proc = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'contact.py'), str(jp2), '--arena', '2', '--players', '2', '--trials', '50', '--seed', '7'],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn('game: q2', proc.stdout)
+            self.assertIn('arena 2 (East)', proc.stdout)
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for compiled Q2 BSP38 mode checks')
+class TestQ2ModesBsp(unittest.TestCase):
+    def test_contact_py_works_on_compiled_q2_bsp38_and_multi_arena_ra2(self):
+        # Two completely sealed disconnected RA2 arenas in one IBSP:38:
+        # Arena 1: x in [-448, -64], y in [-192, 192], z in [0, 192]
+        # Arena 2: x in [64, 448],   y in [-192, 192], z in [0, 192]
+        with tempfile.TemporaryDirectory() as td:
+            for qbism, fname in ((False, 'ra2_ibsp.bsp'), (True, 'ra2_qbsp.bsp')):
+                with self.subTest(qbism=qbism):
+                    bp = _write_synthetic_q2_bsp(
+                        pathlib.Path(td) / fname,
+                        rooms=[
+                            (-448.0, -192.0, 0.0, -64.0, 192.0, 192.0),
+                            (64.0, -192.0, 0.0, 448.0, 192.0, 192.0),
+                        ],
+                        dm_spawns=[
+                            (-384, -128, 24, 1), (-384, 128, 24, 1), (-128, -128, 24, 1), (-128, 128, 24, 1),
+                            (128, -128, 24, 2), (128, 128, 24, 2), (384, -128, 24, 2), (384, 128, 24, 2),
+                        ],
+                        player_starts=[(-384, 0, 24)],
+                        intermissions=[
+                            {'origin': '-256 0 128', 'angles': '0 0 0', 'arena': 1, 'message': 'West Box'},
+                            {'origin': '256 0 128', 'angles': '0 180 0', 'arena': 2, 'message': 'East Box'},
+                        ],
+                        world_keys={'arena': '1'},
+                        qbism=qbism,
+                    )
+                    res = contact.contact_proxy(str(bp), players=(4,), trials=200, seed=11)
+                    self.assertEqual(res['source'], 'bsp')
+                    self.assertEqual(res['game'], 'q2')
+                    self.assertEqual(res['walk_speed'], 300.0)
+                    self.assertTrue(res['multi_arena'])
+                    self.assertEqual(len(res['arenas']), 2)
+                    for ar in res['arenas']:
+                        self.assertEqual(ar['spawns'], 4)
+                        row = ar['rows'][0]
+                        self.assertLess(row['median_u'], 500.0)
+                        self.assertGreater(row['median_u'], 200.0)
+                        self.assertIsNotNone(row['median_s'])
+
+                    # Verify q2modes RA2 check passes with zero disconnected pairs inside each arena
+                    mres = q2modes.check_q2_mode(str(bp), mode='ra2')
+                    self.assertEqual(mres['problems'], [])
+                    self.assertEqual(mres['ra2']['arena_count'], 2)
+                    self.assertEqual(mres['ra2']['default_arena'], 1)
+                    for ar in mres['ra2']['arenas']:
+                        self.assertEqual(ar['disconnected_spawn_pairs'], 0)
+
+    def test_q2modes_instagib_and_opentdm_on_q2_bsp38(self):
+        with tempfile.TemporaryDirectory() as td:
+            bp = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'q2_insta.bsp',
+                rooms=[(-384.0, -192.0, 0.0, 384.0, 192.0, 192.0)],
+                dm_spawns=[
+                    (-320, -128, 24), (-320, 128, 24),
+                    (320, -128, 24), (320, 128, 24),
+                    (0, -128, 24), (0, 128, 24),
+                ],
+                player_starts=[(-320, 0, 24)],
+                intermissions=[{'origin': '0 0 128', 'angles': '0 0 0'}],
+            )
+            r_duel = q2modes.check_q2_mode(str(bp), mode='duel')
+            self.assertEqual(r_duel['game'], 'q2')
+            self.assertEqual(r_duel['problems'], [])
+            self.assertIn('OpenTDM', r_duel['server_mod'])
+
+            r_ig = q2modes.check_q2_mode(str(bp), mode='instagib')
+            self.assertEqual(r_ig['problems'], [])
+            self.assertGreater(r_ig['instagib']['cross_arena_count'], 0)
+            self.assertGreater(r_ig['instagib']['spawn_sightlines']['exposed_pairs'], 0)
+            txt = q2modes.format_report(r_ig)
+            self.assertTrue(txt.startswith('game: q2\n'))
+            self.assertIn('instagib rail sightlines:', txt)
+
+            # Direct combatprofile --instagib on Q2 BSP38 prints game: q2 header + rail-only report
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = combatprofile.main([str(bp), '--instagib'])
+            self.assertEqual(rc, 0)
+            self.assertTrue(buf.getvalue().startswith('game: q2\n'))
+            self.assertIn('instagib rail-only sightline report', buf.getvalue())
+
+    def test_q2modes_freezetag_thaw_spots_and_grapple_routes(self):
+        # 1. Open solid-wall room: every cell has open thaw space (thaw_spot_share == 1.0,
+        #    no_thaw_spot_cells == 0), and non-sky solid walls/floor produce grapple edges.
+        # 2. Room with an isolated 32x32 jumpable pillar (48u high -> within Q2 56u jump,
+        #    surrounded by > 64u gap from other platforms on top, wait: floor is 48u below so
+        #    dz_thaw = 48 - 4 = 44u, sqrt(32^2 + 44^2) = 54.4u > 50u MELEE_DISTANCE!):
+        #    anyone frozen on top of that 32x32 pillar has ZERO valid standing thaw spots within 50u!
+        # 3. Same open room with all-sky surfaces (`sky_all=True`): grapple_edges drops to 0!
+        with tempfile.TemporaryDirectory() as td:
+            p_open = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'ft_open.bsp',
+                rooms=[(-384.0, -192.0, 0.0, 384.0, 192.0, 224.0)],
+                dm_spawns=[(-320, 0, 24), (320, 0, 24), (0, -128, 24), (0, 128, 24)],
+                player_starts=[(-320, 0, 24)],
+                intermissions=[{'origin': '0 0 160', 'angles': '0 0 0'}],
+            )
+            p_pillar = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'ft_pillar.bsp',
+                rooms=[(-384.0, -192.0, 0.0, 384.0, 192.0, 224.0)],
+                # Walled 48u x 36u raised sniper cubby at z=48 (reachable by Q2 56u jump):
+                # side walls at x <= -24 and x >= 24 confine lateral centers to -8/+8 (16u < 32u);
+                # back wall at y=192 & lip at y=156 confine depth to y=152/168 (16u < 32u), while
+                # ground cells at y <= 136 (z=0) are >= sqrt(32^2 + 44^2) = 54.4u > 50u MELEE_DISTANCE.
+                world_boxes=[
+                    (-24.0, 156.0, 0.0, 24.0, 192.0, 48.0),
+                    (-64.0, 156.0, 0.0, -24.0, 192.0, 224.0),
+                    (24.0, 156.0, 0.0, 64.0, 192.0, 224.0),
+                ],
+                dm_spawns=[(-320, 0, 24), (320, 0, 24), (0, -128, 24), (0, 64, 24)],
+                player_starts=[(-320, 0, 24)],
+                intermissions=[{'origin': '0 0 160', 'angles': '0 0 0'}],
+            )
+            p_sky = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'ft_sky.bsp',
+                rooms=[(-384.0, -192.0, 0.0, 384.0, 192.0, 224.0)],
+                dm_spawns=[(-320, 0, 24), (320, 0, 24), (0, -128, 24), (0, 128, 24)],
+                player_starts=[(-320, 0, 24)],
+                intermissions=[{'origin': '0 0 160', 'angles': '0 0 0'}],
+                sky_all=True,
+            )
+
+            r_open = q2modes.check_q2_mode(str(p_open), mode='freezetag')
+            self.assertEqual(r_open['problems'], [])
+            th_open = r_open['freezetag']['thaw']
+            gr_open = r_open['freezetag']['grapple']
+            self.assertEqual(th_open['thaw_dist_u'], 50.0)
+            self.assertEqual(th_open['no_thaw_spot_cells'], 0)
+            self.assertEqual(th_open['thaw_spot_share'], 1.0)
+            self.assertEqual(th_open['spawns_without_thaw_spot'], 0)
+            self.assertGreater(gr_open['grapple_edges'], 0)
+            self.assertGreater(gr_open['grapple_speedup'], 1.0)
+            self.assertLess(gr_open['spawn_grapple_median_s'], gr_open['spawn_walk_median_s'])
+
+            r_pil = q2modes.check_q2_mode(str(p_pillar), mode='freezetag')
+            th_pil = r_pil['freezetag']['thaw']
+            self.assertGreater(th_pil['no_thaw_spot_cells'], 0)
+            self.assertGreater(len(th_pil['no_thaw_clusters']), 0)
+            self.assertTrue(any('no standing thaw spot' in w for w in r_pil['warnings']), r_pil['warnings'])
+
+            r_sky = q2modes.check_q2_mode(str(p_sky), mode='freezetag')
+            self.assertEqual(r_sky['freezetag']['grapple']['grapple_edges'], 0)
+            self.assertTrue(any('0 valid grapple edges' in w for w in r_sky['warnings']), r_sky['warnings'])
+
+            # CLI smoke test + JSON output
+            out_json = pathlib.Path(td) / 'ft.json'
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = q2modes.main([str(p_open), '--mode', 'freezetag', '--json', str(out_json)])
+            self.assertEqual(rc, 0)
+            self.assertTrue(buf.getvalue().startswith('game: q2\n'))
+            self.assertIn('freeze tag thaw spots', buf.getvalue())
+            self.assertIn('freeze tag grapple', buf.getvalue())
+            self.assertEqual(json.loads(out_json.read_text(encoding='utf-8'))['mode'], 'freezetag')
+
+
+if __name__ == '__main__':
+    unittest.main()
