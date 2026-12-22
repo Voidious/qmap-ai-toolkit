@@ -2803,7 +2803,7 @@ single-file `<NAME>.pak` packaging), follow the Q2 pipeline in
   `func_plat` lift, 6-shard `item_armor_shard` catwalk run, 4-pack `H2` stimpack run, and `qmap/pak.py` drop-in `.pak` packaging.
 * `q2_ffa_silo` (**Quake 2 FFA / OpenFFA 4–6p**, `SYM='rotate'`, `TEXSET='q2_ffa_silo'`):
   `python3 texgen_silo.py textures/q2_ffa_silo && GAME=q2 bash build.sh`
-  (byte-identical `.map` md5 `c3dbd1b85df9acdcaa8bdb87fdf4bc08`, sha256 `96d6a08ea508d38ec5b454152f35498aaaf233920ab84766533e4ecda78a1f5a`).
+  (byte-identical `.map` md5 `3e078e43d4be2b59276c2d8384d3bf27`, sha256 `931a46b4be016e8b5ea0401f40aeb05c783bb7454c776664ca192b38b45c8313`).
   `1,683k` sq u, `travel_median 955u`, `10` DM spawns (`min 3D 392.6u`, `med 978.2u`), `10/10`
   `vprofile --ref auto` ok, `0` `q2modes --mode ffa` problems/warnings, `contact.py` `4p 505u (1.7s)` /
   `6p 414u (1.4s)` / `8p 401u (1.3s)`. Demonstrates 24-bit RGB industrial brutalist textures, dual

@@ -9,8 +9,8 @@ Install: drop q2_ffa_silo_b1.pak into baseq2/ (Q2PRO or Yamagi with r_retexturin
 REBUILD (byte-identical .map verified)
   export ERICW_Q2=/path/to/ericw-tools/build
   bash build.sh
-  q2_ffa_silo_b1.map md5:    c3dbd1b85df9acdcaa8bdb87fdf4bc08
-  q2_ffa_silo_b1.map sha256: 96d6a08ea508d38ec5b454152f35498aaaf233920ab84766533e4ecda78a1f5a
+  q2_ffa_silo_b1.map md5:    3e078e43d4be2b59276c2d8384d3bf27
+  q2_ffa_silo_b1.map sha256: 931a46b4be016e8b5ea0401f40aeb05c783bb7454c776664ca192b38b45c8313
 
 DESIGN (4-6p Q2 FFA profile + Q2 armor shard & secondary DM pickup showcase)
   - Rotational four-tier layout (-128, 0, +128, +256) around a central octagonal

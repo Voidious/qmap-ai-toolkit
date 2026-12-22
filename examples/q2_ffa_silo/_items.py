@@ -56,4 +56,4 @@ item('ammo_shells', 528, 176, 0)                        # beside SSG
 item('ammo_bullets', 560, 496, 256)                     # beside CG on Control Loft
 item('ammo_grenades', 240, -704, -128)                  # beside GL
 item('ammo_cells', -64, 640, 128)                       # beside HB on Catwalk north landing
-item('ammo_cells', -192, 640, -128, sym=False)          # NW Conduit cell reserve near Power Shield
+item('ammo_cells', -352, 576, -128, sym=False)          # NW Conduit cell reserve beside Power Shield (clear of tele_pad)
