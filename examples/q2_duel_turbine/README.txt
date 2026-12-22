@@ -44,7 +44,7 @@ CHECKED IN THIS BUILD (profile.json)
       trapped 0, CA <-> MH cycle 7.60s, sheltered 7.76s vs BA overlook)
   - texcheck.py --bsp: 0 findings across 3,220 faces & 6,318 standable cells
   - render.py --preset q2pro --strict-cameras: 6/6 safe cameras, mean brightness
-      95.9, 0 lighting flags, 0.0% dark floor
+      96.2, 0 lighting flags, 0.0% dark floor
   - pak.py: q2_duel_turbine_b1.pak (40 entries: 1 BSP + 39 PNGs, no .wal_json)
 
 TEXTURES

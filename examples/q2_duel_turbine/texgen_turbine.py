@@ -154,6 +154,22 @@ def sky_industrial(seed):
     return np.clip(rgb, 0, 255)
 
 
+def water_coolant(seed):
+    """Seamless 64x64 industrial coolant water with layered ripples and cyan caustics."""
+    a = fbm(64, 64, seed, base=3, octaves=4)
+    b = fbm(64, 64, seed + 11, base=6, octaves=3)
+    caustic = (
+        np.exp(-((np.abs(a - 0.5) * 9.0) ** 2)) * 0.55
+        + np.exp(-((np.abs(b - 0.5) * 8.0) ** 2)) * 0.45
+    )
+    base = np.clip(0.62 * a + 0.38 * b, 0.0, 1.0)
+    deep = np.array([14.0, 44.0, 62.0])
+    mid = np.array([34.0, 96.0, 118.0])
+    foam = np.array([118.0, 206.0, 224.0])
+    rgb = deep + (mid - deep) * base[..., None] + (foam - mid) * np.clip(caustic * 0.55, 0.0, 1.0)[..., None]
+    return np.clip(rgb, 0, 255)
+
+
 def main(outdir=None):
     if outdir is None:
         outdir = os.path.join(_HERE, 'textures', TEXSET)
@@ -213,7 +229,7 @@ def main(outdir=None):
     put('lamp_box', floor_diamond((56, 58, 62), 171))
     put('lamp_glow', lamp_panel((56, 58, 62), (232, 174, 96), (254, 232, 174)), preset='light', value=280)
     put('sky_dusk', sky_industrial(172), preset='sky')
-    put('cool_water', floor_diamond((36, 86, 104), 173), preset='water')
+    put('cool_water', water_coolant(173), preset='water')
     put('bk_clip', floor_diamond((156, 64, 124), 174), preset='player_clip')
 
     print(f'{len(names)} Q2 textures written to {outdir}')
