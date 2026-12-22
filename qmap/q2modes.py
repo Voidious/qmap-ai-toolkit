@@ -326,6 +326,14 @@ def check_mode_entities(ents, mode):
                 problems.append(
                     'RA2 arena key used on spawns/worldspawn without any valid info_player_intermission arena entry'
                 )
+            else:
+                actual_nums = sorted(declared)
+                expected_nums = list(range(1, len(declared) + 1))
+                if actual_nums != expected_nums:
+                    problems.append(
+                        f'RA2 arena numbers must be contiguous 1..{len(declared)} without gaps '
+                        f'(got {actual_nums}; OpenRA2 g_spawn.c loads slots 1..arena_count)'
+                    )
             per_arena = {num: 0 for num in declared}
             for s_idx, ent in enumerate(dm_spawns):
                 if 'arena' not in ent:
@@ -496,12 +504,15 @@ def _dijkstra_weighted(adj, start):
     return dist
 
 
-def _snap_spawns_to_nodes(dm_ents, nodes, x0, y0, cell):
+def _snap_spawns_to_nodes(dm_ents, nodes, x0, y0, cell, *, return_unresolved=False):
     coords = [(x0 + gi * cell + 8.0, y0 + gj * cell + 8.0, float(f)) for gi, gj, f in nodes]
     snapped = []
+    unresolved = []
     for ent in dm_ents:
+        aval, aok = _parse_strict_int(ent.get('arena'))
         org = _parse_origin(ent)
         if org is None:
+            unresolved.append(dict(origin=None, arena=aval if aok else None))
             continue
         ox, oy, oz = org
         floor_guess = oz - 24.0
@@ -519,13 +530,19 @@ def _snap_spawns_to_nodes(dm_ents, nodes, x0, y0, cell):
                 best_score = sc
                 best_u = u
         if best_u >= 0:
-            aval, aok = _parse_strict_int(ent.get('arena'))
             snapped.append(dict(
                 node=best_u,
                 origin=[round(ox, 1), round(oy, 1), round(oz, 1)],
                 floor=coords[best_u],
                 arena=aval if aok else None,
             ))
+        else:
+            unresolved.append(dict(
+                origin=[round(ox, 1), round(oy, 1), round(oz, 1)],
+                arena=aval if aok else None,
+            ))
+    if return_unresolved:
+        return snapped, unresolved
     return snapped
 
 
@@ -778,19 +795,30 @@ def check_q2_mode(path, *, mode='duel', name=None):
     ) if N_reach else np.empty((0, 3), np.float64)
 
     dm_ents = [e for e in B.ents if e.get('classname') == 'info_player_deathmatch']
-    snapped_dm = _snap_spawns_to_nodes(dm_ents, nodes, x0, y0, cell)
+    snapped_dm, unresolved_dm = _snap_spawns_to_nodes(dm_ents, nodes, x0, y0, cell, return_unresolved=True)
     spawn_spacing = _spawn_spacing_stats(snapped_dm)
-    if spawn_spacing['min_3d_u'] is not None and spawn_spacing['min_3d_u'] < prof['spawn_min_spacing_u']:
-        warnings.append(
-            f"tight spawn spacing: min 3D {spawn_spacing['min_3d_u']}u < {prof['spawn_min_spacing_u']}u "
-            f"target for {prof['label']}"
-        )
+    is_ra2_multi = (
+        m == 'ra2'
+        and ent_check['ra2']['variant'] == 'multi_arena_native'
+        and len(ent_check['ra2']['arenas']) > 1
+    )
 
     area_lo, area_hi = prof['area_k']
-    if floor_area_k < area_lo:
-        warnings.append(f'floor area {floor_area_k}k sq u below recommended {area_lo}k..{area_hi}k for {prof["label"]}')
-    elif floor_area_k > area_hi:
-        warnings.append(f'floor area {floor_area_k}k sq u above recommended {area_lo}k..{area_hi}k for {prof["label"]}')
+    if not is_ra2_multi:
+        if unresolved_dm:
+            problems.append(
+                f'{len(unresolved_dm)} of {len(dm_ents)} info_player_deathmatch spawn(s) '
+                f'could not be resolved onto walkable floor'
+            )
+        if spawn_spacing['min_3d_u'] is not None and spawn_spacing['min_3d_u'] < prof['spawn_min_spacing_u']:
+            warnings.append(
+                f"tight spawn spacing: min 3D {spawn_spacing['min_3d_u']}u < {prof['spawn_min_spacing_u']}u "
+                f"target for {prof['label']}"
+            )
+        if floor_area_k < area_lo:
+            warnings.append(f'floor area {floor_area_k}k sq u below recommended {area_lo}k..{area_hi}k for {prof["label"]}')
+        elif floor_area_k > area_hi:
+            warnings.append(f'floor area {floor_area_k}k sq u above recommended {area_lo}k..{area_hi}k for {prof["label"]}')
 
     res = dict(
         map=map_name,
@@ -800,6 +828,7 @@ def check_q2_mode(path, *, mode='duel', name=None):
         server_mod=prof['server_mod'],
         floor_area_k=floor_area_k,
         reachable_cells=N_reach,
+        unresolved_spawns=len(unresolved_dm),
         counts=ent_check['counts'],
         spawn_spacing=spawn_spacing,
         targets=dict(
@@ -816,7 +845,7 @@ def check_q2_mode(path, *, mode='duel', name=None):
 
     if m == 'ra2':
         ra2_res = dict(ent_check['ra2'])
-        # Per-arena connectivity & spacing on the full floor graph (supports isolated multi-arena boxes)
+        # Per-arena area, connectivity & spacing on the full floor graph (supports isolated multi-arena boxes)
         adj_unit = defaultdict(list)
         for u, edges in adj.items():
             for v, cost, kind in edges:
@@ -828,19 +857,51 @@ def check_q2_mode(path, *, mode='duel', name=None):
             else:
                 sp_sub = [s for s in snapped_dm if s['arena'] == anum]
             row['resolved_spawns'] = len(sp_sub)
+            unresolved_cnt = max(0, row['dm_spawns'] - len(sp_sub))
+            row['unresolved_spawns'] = unresolved_cnt
             row['spacing'] = _spawn_spacing_stats(sp_sub)
+            arena_cells = set()
+            dmaps = []
+            for sa in sp_sub:
+                dmap = _dijkstra_weighted(adj_unit, sa['node'])
+                dmaps.append(dmap)
+                arena_cells.update(dmap.keys())
+            row['reachable_cells'] = len(arena_cells)
+            row['floor_area_k'] = round(len(arena_cells) * cell * cell / 1000.0)
             disconnected_pairs = 0
             if len(sp_sub) >= 2:
-                for a_idx, sa in enumerate(sp_sub):
-                    dmap = _dijkstra_weighted(adj_unit, sa['node'])
+                for a_idx, dmap in enumerate(dmaps):
                     for b_idx, sb in enumerate(sp_sub):
                         if a_idx != b_idx and sb['node'] not in dmap:
                             disconnected_pairs += 1
             row['disconnected_spawn_pairs'] = disconnected_pairs
+            if is_ra2_multi and unresolved_cnt > 0:
+                problems.append(
+                    f"RA2 arena {anum} ({row['message']!r}): {unresolved_cnt} of {row['dm_spawns']} "
+                    f"DM spawn(s) could not be resolved onto walkable floor"
+                )
             if disconnected_pairs:
                 problems.append(
                     f"RA2 arena {anum} ({row['message']!r}) has {disconnected_pairs} unreachable spawn pair(s)"
                 )
+            if is_ra2_multi:
+                if row['resolved_spawns'] > 0:
+                    if row['floor_area_k'] < area_lo:
+                        warnings.append(
+                            f"RA2 arena {anum} ({row['message']!r}) floor area {row['floor_area_k']}k sq u "
+                            f"below recommended {area_lo}k..{area_hi}k"
+                        )
+                    elif row['floor_area_k'] > area_hi:
+                        warnings.append(
+                            f"RA2 arena {anum} ({row['message']!r}) floor area {row['floor_area_k']}k sq u "
+                            f"above recommended {area_lo}k..{area_hi}k"
+                        )
+                asp = row['spacing']
+                if asp['min_3d_u'] is not None and asp['min_3d_u'] < prof['spawn_min_spacing_u']:
+                    warnings.append(
+                        f"RA2 arena {anum} ({row['message']!r}) tight spawn spacing: "
+                        f"min 3D {asp['min_3d_u']}u < {prof['spawn_min_spacing_u']}u target"
+                    )
         res['ra2'] = ra2_res
 
     elif m == 'instagib':
@@ -896,17 +957,23 @@ def check_q2_mode(path, *, mode='duel', name=None):
 
 
 def format_report(res):
+    is_ra2_multi = (res['mode'] == 'ra2' and res.get('ra2', {}).get('arena_count', 1) > 1)
+    area_tgt_txt = (
+        f"{res['floor_area_k']}k sq u total (target {res['targets']['area_k'][0]}k..{res['targets']['area_k'][1]}k per arena)"
+        if is_ra2_multi
+        else f"{res['floor_area_k']}k sq u (target {res['targets']['area_k'][0]}k..{res['targets']['area_k'][1]}k)"
+    )
     lines = [
         'game: q2',
         f"Q2 mode profile [{res['mode']}] of {res['map']} — {res['label']} ({res['elapsed_s']}s):",
         f"   server mod: {res['server_mod']}",
-        f"   floor area: {res['floor_area_k']}k sq u (target {res['targets']['area_k'][0]}k..{res['targets']['area_k'][1]}k) | "
+        f"   floor area: {area_tgt_txt} | "
         f"spawns: {res['counts']['info_player_deathmatch']} DM "
         f"(target {res['targets']['spawn_count'][0]}..{res['targets']['spawn_count'][1]}), "
         f"{res['counts']['info_player_start']} start, {res['counts']['info_player_intermission']} intermission",
     ]
     sp = res['spawn_spacing']
-    if sp['min_3d_u'] is not None:
+    if sp['min_3d_u'] is not None and not is_ra2_multi:
         lines.append(
             f"   spawn spacing: min 3D {sp['min_3d_u']}u (target >= {res['targets']['spawn_min_spacing_u']}u), "
             f"median 3D {sp['median_3d_u']}u (target {res['targets']['spawn_median_spacing_u'][0]}..{res['targets']['spawn_median_spacing_u'][1]}u)"
@@ -919,9 +986,10 @@ def format_report(res):
         for ar in ra['arenas']:
             asp = ar.get('spacing') or {}
             sp_txt = f", min {asp['min_3d_u']}u / med {asp['median_3d_u']}u" if asp.get('min_3d_u') is not None else ''
+            area_txt = f", floor {ar['floor_area_k']}k sq u" if 'floor_area_k' in ar else ''
             lines.append(
                 f"     arena {ar['arena']} ({ar['message']!r}): {ar['dm_spawns']} DM spawns "
-                f"({ar.get('resolved_spawns', ar['dm_spawns'])} resolved{sp_txt}, "
+                f"({ar.get('resolved_spawns', ar['dm_spawns'])} resolved{area_txt}{sp_txt}, "
                 f"{ar.get('disconnected_spawn_pairs', 0)} disconnected pairs)"
             )
     elif res['mode'] == 'instagib' and 'instagib' in res:

@@ -4673,6 +4673,14 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     problems.append(f'RA2 arena {raw_num} info_player_intermission missing non-empty message name')
             if has_spawn_arena and not declared:
                 problems.append('RA2 spawns set arena key without matching info_player_intermission arena entries')
+            elif declared:
+                actual_nums = sorted(declared)
+                expected_nums = list(range(1, len(declared) + 1))
+                if actual_nums != expected_nums:
+                    problems.append(
+                        f'RA2 arena numbers must be contiguous 1..{len(declared)} without gaps '
+                        f'(got {actual_nums}; OpenRA2 g_spawn.c loads slots 1..arena_count)'
+                    )
             per_arena_counts = {num: 0 for num in declared}
             for s_idx in range(len(spawns)):
                 smeta = spawn_meta.get(str(s_idx)) or spawn_meta.get(s_idx) or {}

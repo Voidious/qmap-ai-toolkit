@@ -234,6 +234,33 @@ class TestQ2ModeProfilesAndEntities(unittest.TestCase):
         self.assertIn('missing arena key', joined)
         self.assertIn('worldspawn arena key', joined)
 
+        # 4. Gaps in arena numbers (1 and 3, skipping 2) -> rejected by both q2modes and check.py
+        gapped_ents = [
+            {'classname': 'worldspawn', 'message': 'Gapped RA2', 'arena': '1'},
+            {'classname': 'info_player_start', 'origin': '64 64 24'},
+            {'classname': 'info_player_intermission', 'origin': '0 0 128', 'arena': '1', 'message': 'One'},
+            {'classname': 'info_player_intermission', 'origin': '500 0 128', 'arena': '3', 'message': 'Three'},
+            {'classname': 'info_player_deathmatch', 'origin': '32 0 24', 'arena': '1'},
+            {'classname': 'info_player_deathmatch', 'origin': '64 0 24', 'arena': '1'},
+            {'classname': 'info_player_deathmatch', 'origin': '532 0 24', 'arena': '3'},
+            {'classname': 'info_player_deathmatch', 'origin': '564 0 24', 'arena': '3'},
+        ]
+        r_gap = q2modes.check_mode_entities(gapped_ents, 'ra2')
+        self.assertTrue(any('contiguous' in p for p in r_gap['problems']), r_gap['problems'])
+
+        gapped_json = _minimal_q2_json_arena(
+            [(64, 64, 0, 0, 's1'), (128, 64, 0, 0, 's2'), (320, 64, 0, 0, 's3'), (384, 64, 0, 0, 's4')],
+            ra2_arenas=[
+                {'arena': 1, 'message': 'One', 'origin': '64 256 128', 'angles': '0 0 0'},
+                {'arena': 3, 'message': 'Three', 'origin': '384 256 128', 'angles': '0 180 0'},
+            ],
+            spawn_meta={'0': {'arena': 1}, '1': {'arena': 1}, '2': {'arena': 3}, '3': {'arena': 3}},
+            ra2_default_arena=1,
+        )
+        with redirect_stdout(io.StringIO()):
+            chk_gap = mapcheck.check_map(gapped_json, game='q2')
+        self.assertTrue(any('contiguous' in p for p in chk_gap['problems']), chk_gap['problems'])
+
     def test_template_ra2_arena_emission_and_check_py_validation(self):
         # Run concatenated template/_core.py + _out.py in Q2 mode with ra2_arena() & spawn(..., arena=...)
         core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
@@ -438,18 +465,48 @@ class TestQ2ModesBsp(unittest.TestCase):
                         self.assertGreater(row['median_u'], 200.0)
                         self.assertIsNotNone(row['median_s'])
 
-                    # Verify q2modes RA2 check passes with zero disconnected pairs inside each arena
+                    # Verify q2modes RA2 check passes with zero disconnected pairs and reports per-arena area
                     mres = q2modes.check_q2_mode(str(bp), mode='ra2')
                     self.assertEqual(mres['problems'], [])
                     self.assertEqual(mres['ra2']['arena_count'], 2)
                     self.assertEqual(mres['ra2']['default_arena'], 1)
                     for ar in mres['ra2']['arenas']:
                         self.assertEqual(ar['disconnected_spawn_pairs'], 0)
+                        self.assertGreater(ar['floor_area_k'], 100)
+                        self.assertLess(ar['floor_area_k'], mres['floor_area_k'])
+                    rtxt = q2modes.format_report(mres)
+                    self.assertIn('per arena)', rtxt)
+                    self.assertIn('floor ', rtxt)
 
                     # Verify vprofile --check also scopes connectivity & traps per RA2 arena
                     vres = vprofile.profile(str(bp), check_only=True)
                     self.assertEqual(vres['_check']['spawn_pairs_cut'], [])
                     self.assertEqual(vres['_check']['trapped'], [])
+
+    def test_q2modes_ra2_unresolved_off_map_spawns_reported_as_problem(self):
+        with tempfile.TemporaryDirectory() as td:
+            bp = _write_synthetic_q2_bsp(
+                pathlib.Path(td) / 'ra2_offmap.bsp',
+                rooms=[(-448.0, -192.0, 0.0, -64.0, 192.0, 192.0)],
+                dm_spawns=[
+                    (-384, -128, 24, 1), (-128, 128, 24, 1),
+                    (300, -100, 24, 2), (350, 100, 24, 2),  # outside any carved room -> 0 resolved
+                ],
+                player_starts=[(-384, 0, 24)],
+                intermissions=[
+                    {'origin': '-256 0 128', 'angles': '0 0 0', 'arena': 1, 'message': 'Inside'},
+                    {'origin': '300 0 128', 'angles': '0 180 0', 'arena': 2, 'message': 'Void'},
+                ],
+                world_keys={'arena': '1'},
+            )
+            mres = q2modes.check_q2_mode(str(bp), mode='ra2')
+            a2 = [a for a in mres['ra2']['arenas'] if a['arena'] == 2][0]
+            self.assertEqual(a2['resolved_spawns'], 0)
+            self.assertEqual(a2['unresolved_spawns'], 2)
+            self.assertTrue(
+                any('arena 2' in p and 'could not be resolved' in p for p in mres['problems']),
+                mres['problems'],
+            )
 
     def test_vprofile_check_catches_intra_arena_cut_spawn_and_trap_on_multi_arena_ra2(self):
         with tempfile.TemporaryDirectory() as td:
