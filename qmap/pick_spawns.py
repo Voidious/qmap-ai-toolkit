@@ -243,6 +243,127 @@ def _poly_hits_box(g, poly, box):
     return _rect_overlaps(box, (min(xs), min(ys), max(xs), max(ys)))
 
 
+def _parse_vec3(val):
+    if isinstance(val, (list, tuple)) and len(val) >= 3:
+        try:
+            return (float(val[0]), float(val[1]), float(val[2]))
+        except (TypeError, ValueError):
+            return None
+    if isinstance(val, str):
+        parts = val.split()
+        if len(parts) >= 3:
+            try:
+                return (float(parts[0]), float(parts[1]), float(parts[2]))
+            except ValueError:
+                return None
+    return None
+
+
+def _mover_swept_boxes(d, mv, g=None):
+    """Return `[(rect, z0, z1), ...]` covering a mover's authored and swept travel bounds."""
+    mr = mv.get('rect')
+    if not mr or len(mr) < 4:
+        return []
+    x0, y0, x1, y1 = float(mr[0]), float(mr[1]), float(mr[2]), float(mr[3])
+    mz0, mz1 = float(mv.get('z0', 0)), float(mv.get('z1', 0))
+    sx, sy, sz = x1 - x0, y1 - y0, mz1 - mz0
+    cls = mv.get('classname', '')
+    mkeys = mv.get('keys') or {}
+
+    if cls == 'func_door_secret' and 'delta1' in mv and 'delta2' in mv:
+        d1x, d1y, d1z = (float(v) for v in mv['delta1'])
+        d2x, d2y, d2z = (float(v) for v in mv['delta2'])
+        mid = (x0 + d1x, y0 + d1y, x1 + d1x, y1 + d1y)
+        mlo, mhi = mz0 + d1z, mz1 + d1z
+        return [
+            ((min(x0, mid[0]), min(y0, mid[1]), max(x1, mid[2]), max(y1, mid[3])),
+             min(mz0, mlo), max(mz1, mhi)),
+            ((min(mid[0], mid[0] + d2x), min(mid[1], mid[1] + d2y),
+              max(mid[2], mid[2] + d2x), max(mid[3], mid[3] + d2y)),
+             min(mlo, mlo + d2z), max(mhi, mhi + d2z)),
+        ]
+
+    if cls == 'func_train':
+        chain = []
+        waypoints_raw = mv.get('waypoints')
+        if isinstance(waypoints_raw, (list, tuple)) and waypoints_raw:
+            for wp in waypoints_raw:
+                if isinstance(wp, dict):
+                    wo = _parse_vec3(wp.get('origin'))
+                    if wo is not None:
+                        chain.append((wo, int(wp.get('spawnflags', 0) or 0)))
+                else:
+                    wo = _parse_vec3(wp)
+                    if wo is not None:
+                        chain.append((wo, 0))
+        else:
+            t0 = (mkeys.get('target') or '').strip()
+            if t0:
+                pc_by_name = {}
+                for pc in d.get('path_corners', ()):
+                    if isinstance(pc, dict):
+                        tn = (pc.get('targetname') or '').strip()
+                        if tn:
+                            pc_by_name[tn] = pc
+                seen = set()
+                cur = t0
+                while cur and cur not in seen:
+                    seen.add(cur)
+                    pc = pc_by_name.get(cur)
+                    if pc is None:
+                        break
+                    po = _parse_vec3(pc.get('origin'))
+                    if po is None:
+                        break
+                    chain.append((po, int(pc.get('spawnflags', 0) or 0)))
+                    nxt = (pc.get('target') or '').strip()
+                    if nxt and nxt in seen:
+                        p_close = pc_by_name.get(nxt)
+                        p_co = _parse_vec3(p_close.get('origin')) if p_close else None
+                        if p_co is not None:
+                            chain.append((p_co, int(p_close.get('spawnflags', 0) or 0)))
+                        break
+                    cur = nxt
+        if chain:
+            boxes = [((x0, y0, x1, y1), mz0, mz1)]
+            for wi in range(len(chain) - 1):
+                (ax, ay, az), _sf_a = chain[wi]
+                (bx, by, bz), sf_b = chain[wi + 1]
+                if sf_b & 1:  # PATH_CORNER_TELEPORT
+                    boxes.append(((ax, ay, ax + sx, ay + sy), az, az + sz))
+                    boxes.append(((bx, by, bx + sx, by + sy), bz, bz + sz))
+                    continue
+                boxes.append((
+                    (min(ax, bx), min(ay, by), max(ax, bx) + sx, max(ay, by) + sy),
+                    min(az, bz), max(az, bz) + sz,
+                ))
+            if len(chain) == 1:
+                (ax, ay, az), _ = chain[0]
+                boxes.append(((ax, ay, ax + sx, ay + sy), az, az + sz))
+            return boxes
+
+    if cls == 'func_door_rotating' and g is not None:
+        rot_fn = g.get('_q2_rotated_sweep_aabb')
+        pivot = _parse_vec3(mv.get('origin')) or _parse_vec3(mkeys.get('origin'))
+        if callable(rot_fn) and pivot is not None:
+            sf_int = int(mkeys.get('spawnflags', 0) or 0)
+            rot_axis = 'x' if (sf_int & 64) else ('y' if (sf_int & 128) else 'z')
+            dist_deg = float(mkeys.get('distance') or 90.0)
+            rot_deg = (-dist_deg) if (sf_int & 2) else dist_deg
+            swept, bottom, top = rot_fn((x0, y0, x1, y1), mz0, mz1, pivot, rot_axis, rot_deg)
+            return [(swept, bottom, top)]
+
+    delta = mv.get('delta')
+    if delta and len(delta) >= 3:
+        dx, dy, dz = float(delta[0]), float(delta[1]), float(delta[2])
+    elif cls == 'func_plat' and mkeys.get('height'):
+        dx, dy, dz = 0.0, 0.0, -float(mkeys['height'])
+    else:
+        dx, dy, dz = 0.0, 0.0, 0.0
+    swept = (min(x0, x0 + dx), min(y0, y0 + dy), max(x1, x1 + dx), max(y1, y1 + dy))
+    return [(swept, min(mz0, mz0 + dz), max(mz1, mz1 + dz))]
+
+
 def _q2_spawn_clearance_ok(g, i, j, x, y, z, pad_centers=()):
     """Verify Q2 66u spawn headroom (+10u PutClientInServer offset) and 64x64 dmspot clearance."""
     d = g['d']
@@ -323,14 +444,11 @@ def _q2_spawn_clearance_ok(g, i, j, x, y, z, pad_centers=()):
             return False
 
     for mv in d.get('movers', ()):
-        mr = mv.get('rect')
-        if not mr:
-            continue
-        mz0, mz1 = float(mv.get('z0', 0)), float(mv.get('z1', 0))
-        if mz0 + 1e-3 < z + Q2_DMSPOT_HEIGHT and z + 1e-3 < mz1 and _rect_overlaps(pad_box, mr):
-            return False
-        if mz0 + 1e-3 < z + spawn_head and z + 1e-3 < mz1 and _rect_overlaps(stand_box, mr):
-            return False
+        for mr, mz0, mz1 in _mover_swept_boxes(d, mv, g):
+            if mz0 + 1e-3 < z + Q2_DMSPOT_HEIGHT and z + 1e-3 < mz1 and _rect_overlaps(pad_box, mr):
+                return False
+            if mz0 + 1e-3 < z + spawn_head and z + 1e-3 < mz1 and _rect_overlaps(stand_box, mr):
+                return False
 
     for px, py, pz in pad_centers:
         if (abs(x - px) < 2.0 * Q2_DMSPOT_HALF - 1e-6

@@ -757,6 +757,62 @@ class TestQ2PickSpawnsAndRoutes(unittest.TestCase):
             if z == 0:
                 self.assertFalse(32 < x < 224, f'Q2 dmspot overlapped clip-only pit bridge at x={x}')
 
+    def test_q2_mover_swept_bounds_reject_lowered_plat_and_multistop_train(self):
+        # 1. func_plat authored raised at z 112..128 with delta=(0, 0, -128) rests lowered
+        #    at z -16..0 inside the pit (mirroring template/_layout.py's lift): Q2 must reject
+        #    every candidate overlapping the pit floor [64..192] x [-64..64] at z=-16 (plus
+        #    64x64 dmspot padding), even though the authored brush z0=112 sits >66u overhead.
+        # 2. 3-waypoint func_train (leg 1: x -256->-192, leg 2: y 64->192 at x=-192) sweeps
+        #    across [-192..-128] x [64..256] on its second leg (beyond delta): Q2 must reject
+        #    candidates under both legs.
+        g = MiniGrid(-384, 384, -320, 320, bot=-64, top=320)
+        g.carve((-320, -256, 320, 256), 0, 256)
+        g.carve((64, -64, 192, 64), -16, 256)  # shallow 16u lift pit (walkable step=16)
+        g.spawn(-256, -192, 0, 'main')
+        d_q2 = self._q2_dict(
+            g,
+            movers=[
+                dict(
+                    classname='func_plat',
+                    rect=(64, -64, 192, 64),
+                    z0=112,
+                    z1=128,
+                    delta=(0, 0, -128),
+                    keys=dict(height=128, speed=200),
+                ),
+                dict(
+                    classname='func_train',
+                    rect=(-256, 64, -192, 128),
+                    z0=0,
+                    z1=16,
+                    delta=(64, 0, 0),
+                    keys=dict(target='pc0', speed=100),
+                ),
+            ],
+            path_corners=[
+                dict(targetname='pc0', origin=(-256, 64, 0), target='pc1', spawnflags=0),
+                dict(targetname='pc1', origin=(-192, 64, 0), target='pc2', spawnflags=0),
+                dict(targetname='pc2', origin=(-192, 192, 0), target='pc0', spawnflags=0),
+            ],
+        )
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'q2_movers.json'
+            jp.write_text(json.dumps(d_q2), encoding='utf-8')
+            env = pick_spawns._load_check_env(str(jp))
+            cand, reach = pick_spawns._build_candidates(env, item_radius=192)
+            # Confirm the pit floor itself is reachable at z=-16
+            pit_i = (128 - d_q2['XMIN']) // d_q2['C']
+            pit_j = (0 - d_q2['YMIN']) // d_q2['C']
+            self.assertIn((pit_i, pit_j, -16), reach)
+            self.assertTrue(cand)
+            for x, y, z, _th, _n in cand:
+                # No pit spots inside the lowered lift (z=-16..0)
+                self.assertNotEqual(z, -16, f'Picked spot inside lowered func_plat pit: ({x},{y},{z})')
+                # No z=0 spots whose 64x64 dmspot overlaps the lift shaft [64..192] x [-64..64]
+                self.assertFalse(32 < x < 224 and -96 < y < 96, f'dmspot overlapped lowered plat: ({x},{y})')
+                # No z=0 spots overlapping leg 2 of the func_train [-192..-128] x [64..256]
+                self.assertFalse(-224 < x < -96 and 32 < y < 288, f'dmspot overlapped train leg 2: ({x},{y})')
+
     def test_q2_duel_mode_walk_speed_respawn_sound_items_and_cli(self):
         # 1. Exact 300 u/s walk speed & 1,080u respawn sound radius comparison against QW
         g_cor = MiniGrid(-128, 1728, -192, 192, bot=-64, top=256)
