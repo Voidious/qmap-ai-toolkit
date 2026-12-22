@@ -112,7 +112,7 @@ MODE_PROFILES = {
         'spawn_min_spacing_u': 200,
         'spawn_median_spacing_u': (600, 1250),
         'area_k': (1000, 2200),
-        'travel_median_u': (765, 1350),
+        'travel_median_u': (760, 1350),
         'special_entities': 'None (vanilla info_player_deathmatch, info_player_start, info_player_intermission)',
     },
     'tdm': {
