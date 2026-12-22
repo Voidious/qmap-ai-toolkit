@@ -495,7 +495,7 @@ class TestAnalyzerParityAndDocs(unittest.TestCase):
             'STEP', 'JUMP', 'EYE', 'BODY', 'HULL_Z', 'HULL_TOP', 'HULL_HALF',
             'HEAD', 'WALK_SPEED', 'GRAVITY', 'MAX_VELOCITY', 'PUSH_DEFAULT_SPEED',
         }
-        for fname in ('vprofile.py', 'combatprofile.py'):
+        for fname in ('vprofile.py', 'combatprofile.py', 'ctfprofile.py'):
             tree = ast.parse((QMAP_DIR / fname).read_text(encoding='utf-8'))
             for node in tree.body:
                 if not isinstance(node, ast.FunctionDef):

@@ -28,14 +28,15 @@ import numpy as np
 from numba import njit
 
 import bsp as bspfile
+import games
 import numba_cache
 import vprofile
 
-EYE = vprofile.EYE
-BODY = vprofile.BODY
+EYE = float(games.QW.eye_height)
+BODY = float(games.QW.body_height)
 C = vprofile.C
 
-WALK_SPEED = 320.0
+WALK_SPEED = float(games.QW.max_speed)
 SWIM_SPEED = 220.0
 HOOK_SPEED = 650.0
 HOOK_LATCH_S = 0.35
