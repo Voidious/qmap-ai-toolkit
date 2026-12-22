@@ -919,6 +919,70 @@ class TestCtfRouteIndependence(unittest.TestCase):
             self.assertEqual(len(near_01), 1)
             self.assertAlmostEqual(near_01[0], (fd_near + 256.0) / 650.0, places=6)
 
+    def test_q2_grapple_hooks_target_floor_when_walls_and_ceiling_out_of_range(self):
+        # Open room x in [0, 480], y in [-128, 128], z in [0, 256], A=(64,0,0), B=(320,0,0):
+        # east wall (160u past B), side walls (128u away), and ceiling (224u above B torso)
+        # are all outside the 64u hang radius. Only hooking the solid floor at B succeeds.
+        cm = ctfprofile.ctf_model(games.Q2)
+        pts = [[64.0, 0.0, 0.0], [320.0, 0.0, 0.0]]
+        P = np.array(pts, dtype=np.float64)
+        fake_nodes = [(k, 0, float(pt[2])) for k, pt in enumerate(pts)]
+        with tempfile.TemporaryDirectory() as td:
+            p_solid_floor = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_floor_anchor.bsp',
+                room=(0.0, -128.0, 0.0, 480.0, 128.0, 256.0),
+                flags=[('item_flag_team1', 64, 0, 24), ('item_flag_team2', 320, 0, 24)],
+                sky_floor=False,
+            )
+            p_sky_floor = _write_synthetic_q2_ctf_bsp(
+                pathlib.Path(td) / 'q2_floor_anchor_sky.bsp',
+                room=(0.0, -128.0, 0.0, 480.0, 128.0, 256.0),
+                flags=[('item_flag_team1', 64, 0, 24), ('item_flag_team2', 320, 0, 24)],
+                sky_floor=True,
+            )
+
+            B_solid = ctfprofile.vprofile.BSP(str(p_solid_floor))
+            tr = B_solid.tracer
+            col = tr.col
+            fd = float(ctfprofile._q2_grapple_flight_dist(
+                tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                P[0, 0], P[0, 1], P[0, 2], P[1, 0], P[1, 1], P[1, 2],
+                cm['hook_max_range'], cm['eye'], cm['body'], cm['hook_hang_dist'],
+                np.int32(trace.MASK_SOLID), np.int32(trace.SURF_SKY),
+            ))
+            # Floor ray from (64,0,46) to (320,0,-0.5) hits z=0 near x=317.2 -> flight ~= 257.3u
+            self.assertAlmostEqual(fd, 257.3, delta=3.0)
+            adj_solid, _ = ctfprofile._build_hook_time_graph_q2(
+                defaultdict(list), fake_nodes, P, 0, 1, B_solid, cm,
+            )
+            hook_edges = [t for v, t, k in adj_solid[0] if v == 1 and k == 'hook']
+            self.assertEqual(len(hook_edges), 1)
+            self.assertAlmostEqual(hook_edges[0], (fd + 256.0) / 650.0, places=6)
+
+            # Control: turning only the floor into SURF_SKY removes the sole valid anchor
+            B_sky = ctfprofile.vprofile.BSP(str(p_sky_floor))
+            tr_s = B_sky.tracer
+            col_s = tr_s.col
+            fd_sky = float(ctfprofile._q2_grapple_flight_dist(
+                tr_s.headnodes, tr_s.model_origins, col_s.node_planes, col_s.node_children,
+                col_s.leaf_firstbrush, col_s.leaf_numbrushes, col_s.leafbrushes,
+                col_s.brush_firstside, col_s.brush_numsides, col_s.brush_contents,
+                col_s.brushside_planes, col_s.brushside_texinfo, col_s.texinfo_flags,
+                col_s.plane_normals, col_s.plane_dists, col_s.plane_types,
+                P[0, 0], P[0, 1], P[0, 2], P[1, 0], P[1, 1], P[1, 2],
+                cm['hook_max_range'], cm['eye'], cm['body'], cm['hook_hang_dist'],
+                np.int32(trace.MASK_SOLID), np.int32(trace.SURF_SKY),
+            ))
+            self.assertEqual(fd_sky, -1.0)
+            adj_sky, _ = ctfprofile._build_hook_time_graph_q2(
+                defaultdict(list), fake_nodes, P, 0, 1, B_sky, cm,
+            )
+            self.assertEqual([t for v, t, k in adj_sky[0] if v == 1 and k == 'hook'], [])
+
     def test_q2_grapple_rejects_blocked_pull_and_non_straight_ledge_climb(self):
         # 1. Low lintel z in [50, 192] leaves a 50u gap (< 56u Q2 standing box):
         #    eye (z=46) to torso (z=32) hook ray still reaches solid anchor within 64u of B,
