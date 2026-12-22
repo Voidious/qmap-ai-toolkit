@@ -1,17 +1,22 @@
-"""CTF layout and route-independence diagnostics on compiled Quake maps (BSP29).
+"""CTF layout and route-independence diagnostics on compiled Quake 1 & Quake 2 maps (BSP29/BSP2/BSP38).
 
 Measures flag-to-flag distance/symmetry, visually independent (LOS-separated) routes
 across midfield (0.30..0.70) and base-to-base (0.15..0.85) geodesic bands, sampled
 single-vantage midfield chokes, heuristic flag-room exits, flag sightline exposure, and
-both hook-off (walk/jump/lift/tele/pad/swim) and hook-on (grapple swing/climb) flag routes on
-the compiled BSP29 collision hulls.
+both hook-off (walk/jump/lift/tele/pad/swim) and hook-on / grapple flag routes on
+compiled BSP29/BSP2 (QuakeWorld) and IBSP:38/QBSP:38 (Quake 2 ThreeWave CTF) maps.
 
     python3 ctfprofile.py map.bsp [more.bsp ...] [--json out.json] [--png out.png | --png-dir figs/] [--no-hook] [--vantage-grid 128]
 
-Treats outputs as design diagnostics, not release gates. Movement model: walk/step 18,
-jump 44, running gaps up to 128, drops, standard func_plat lifts (untriggered), teleporters
-(0.15 s), push pads, and water swimming (220 u/s) for hook-off, plus uncalibrated kinematic
-grapple swings/climbs anchored to solid or sky (650 u/s pull + 0.35 s latch) for hook-on.
+Treats outputs as design diagnostics, not release gates.
+- QuakeWorld (BSP29/BSP2): walk 320 u/s (step 18, jump 44, gaps 128, drops, untriggered
+  func_plat lifts, teleporters 0.15 s, push pads, swim 220 u/s) plus uncalibrated kinematic
+  grapple swings/climbs anchored to solid or sky (650 u/s pull + 0.35 s latch).
+- Quake 2 (IBSP38/QBSP38): walk 300 u/s (step 18, jump 56, drops, func_plat/func_train,
+  misc_teleporter & CTF trigger_teleport 0.16 s, trigger_push, swim 150 u/s) plus ThreeWave
+  grapple model (650 u/s straight-line hook flight to any non-sky solid surface within 64 u
+  of the target, then 650 u/s straight pull; cost = flight_dist / 650 + pull_dist / 650) and
+  Q2 CTF tech inventory (`item_tech1..4`, 60 s respawn).
 Moving brush entities are omitted from static collision (matching vprofile.py): func_door
 brushes count as always open (optimistic for button-locked doors), while standard func_plat
 lift climbs are modeled via vprofile.py's shared floor graph (triggered targetname lifts omitted).
@@ -28,14 +33,24 @@ import numpy as np
 from numba import njit
 
 import bsp as bspfile
+import games
 import numba_cache
+import trace
 import vprofile
 
-EYE = vprofile.EYE
-BODY = vprofile.BODY
+_ALLOWED_BSP_FORMATS = (
+    bspfile.FORMAT_BSP29,
+    bspfile.FORMAT_BSP2,
+    bspfile.FORMAT_BSP2RMQ,
+    bspfile.FORMAT_IBSP38,
+    bspfile.FORMAT_QBSP38,
+)
+
+EYE = float(games.QW.eye_height)
+BODY = float(games.QW.body_height)
 C = vprofile.C
 
-WALK_SPEED = 320.0
+WALK_SPEED = float(games.QW.max_speed)
 SWIM_SPEED = 220.0
 HOOK_SPEED = 650.0
 HOOK_LATCH_S = 0.35
@@ -44,6 +59,53 @@ HOOK_MIN_RANGE = 96.0
 HOOK_MAX_RANGE = 1024.0
 LOS_ROUTE_RANGE = 1200.0
 VANTAGE_LOS_RANGE = 1500.0
+
+# Quake 2 ThreeWave CTF constants (id-Software/Quake-2 ctf/g_ctf.c:1211-1452,
+# ctf/g_ctf.h:84-101, q2pro src/common/pmove/common.c:28-29, games.Q2)
+Q2_SWIM_SPEED = float(games.Q2.max_speed) * 0.5                                       # 150.0 u/s (watermult 0.5)
+Q2_GRAPPLE_SPEED = 650.0                                                              # CTF_GRAPPLE_SPEED
+Q2_GRAPPLE_PULL_SPEED = 650.0                                                         # CTF_GRAPPLE_PULL_SPEED
+Q2_GRAPPLE_HANG_DIST = 64.0                                                           # HANG state within 64u
+Q2_GRAPPLE_MIN_RANGE = 96.0
+Q2_GRAPPLE_MAX_RANGE = 2048.0
+Q2_TELE_COST_S = float(games.Q2.entities['misc_teleporter_dest'].hold_ms) / 1000.0    # 0.16 s
+Q2_TECH_RESPAWN_S = float(games.Q2.ctf_items['item_tech1'].respawn)                   # 60.0 s
+Q2_TECH_CLASSES = ('item_tech1', 'item_tech2', 'item_tech3', 'item_tech4')
+
+
+def ctf_model(game=games.QW):
+    """Return per-game movement, grapple, and CTF entity/item settings."""
+    if isinstance(game, str):
+        game = games.get_game(game)
+    if game.name == 'q2':
+        return dict(
+            game='q2',
+            eye=float(game.eye_height),
+            body=float(game.body_height),
+            walk_speed=float(game.max_speed),              # 300.0 u/s
+            swim_speed=Q2_SWIM_SPEED,                      # 150.0 u/s
+            tele_cost_s=Q2_TELE_COST_S,                    # 0.16 s
+            hook_model='q2_grapple',
+            hook_flight_speed=Q2_GRAPPLE_SPEED,            # 650.0 u/s
+            hook_pull_speed=Q2_GRAPPLE_PULL_SPEED,         # 650.0 u/s
+            hook_hang_dist=Q2_GRAPPLE_HANG_DIST,           # 64.0 u
+            hook_min_range=Q2_GRAPPLE_MIN_RANGE,           # 96.0 u
+            hook_max_range=Q2_GRAPPLE_MAX_RANGE,           # 2048.0 u
+            tech_respawn_s=Q2_TECH_RESPAWN_S,              # 60.0 s
+        )
+    return dict(
+        game='qw',
+        eye=float(game.eye_height),
+        body=float(game.body_height),
+        walk_speed=float(game.max_speed),                  # 320.0 u/s
+        swim_speed=SWIM_SPEED,                             # 220.0 u/s
+        tele_cost_s=TELE_COST_S,                           # 0.15 s
+        hook_model='qw_latch',
+        hook_speed=HOOK_SPEED,                             # 650.0 u/s
+        hook_latch_s=HOOK_LATCH_S,                         # 0.35 s
+        hook_min_range=HOOK_MIN_RANGE,                     # 96.0 u
+        hook_max_range=HOOK_MAX_RANGE,                     # 1024.0 u
+    )
 
 
 # ------------------------------------------------------------------ numba kernels
@@ -248,6 +310,386 @@ def _build_hook_edges(roots, cplane, cchild, roots0, nplane, nchild, lcont, pn, 
                 out_v.append(best_v[k])
                 out_d.append(best_d[k])
     return out_u, out_v, out_d
+
+
+# ------------------------------------------------------------------ Q2 numba kernels
+@njit(cache=True)
+def _q2_los_clear(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    ax, ay, az, bx, by, bz, contentmask,
+):
+    """Exact Q2 BSP38 point-trace LOS across world + static submodels."""
+    if len(headnodes) == 1:
+        _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace(
+            headnodes[0], node_planes, node_children,
+            leaf_firstbrush, leaf_numbrushes, leafbrushes,
+            brush_firstside, brush_numsides, brush_contents,
+            brushside_planes, brushside_texinfo, texinfo_flags,
+            plane_normals, plane_dists, plane_types,
+            ax, ay, az, bx, by, bz,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, contentmask,
+        )
+    else:
+        _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace_multi(
+            headnodes, model_origins, node_planes, node_children,
+            leaf_firstbrush, leaf_numbrushes, leafbrushes,
+            brush_firstside, brush_numsides, brush_contents,
+            brushside_planes, brushside_texinfo, texinfo_flags,
+            plane_normals, plane_dists, plane_types,
+            ax, ay, az, bx, by, bz,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, contentmask,
+        )
+    return (not ss) and (frac == 1.0)
+
+
+@njit(cache=True)
+def _los_mask_from_point_q2(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    vx, vy, vz, P, idx_arr, max_range, eye, body, contentmask,
+):
+    """Q2 BSP38 boolean mask over idx_arr where (vx, vy, vz+eye) sees P[m]+(0,0,body)."""
+    M = len(idx_arr)
+    out = np.zeros(M, np.bool_)
+    r2 = max_range * max_range
+    ez = vz + eye
+    for k in range(M):
+        m = idx_arr[k]
+        mx, my, mz = P[m, 0], P[m, 1], P[m, 2]
+        dx = mx - vx
+        dy = my - vy
+        dz = mz - vz
+        if dx * dx + dy * dy + dz * dz <= r2:
+            if _q2_los_clear(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                vx, vy, ez, mx, my, mz + body, contentmask,
+            ):
+                out[k] = True
+    return out
+
+
+@njit(cache=True)
+def _los_mask_from_points_q2(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    src_pts, P, idx_arr, max_range, eye, body, contentmask,
+):
+    """Q2 BSP38 boolean mask over idx_arr where ANY point in src_pts sees P[m]."""
+    M = len(idx_arr)
+    S = len(src_pts)
+    out = np.zeros(M, np.bool_)
+    r2 = max_range * max_range
+    for k in range(M):
+        m = idx_arr[k]
+        mx, my, mz = P[m, 0], P[m, 1], P[m, 2]
+        tbz = mz + body
+        for s in range(S):
+            sx, sy, sz = src_pts[s, 0], src_pts[s, 1], src_pts[s, 2]
+            dx = mx - sx
+            dy = my - sy
+            dz = mz - sz
+            if dx * dx + dy * dy + dz * dz <= r2:
+                if _q2_los_clear(
+                    headnodes, model_origins, node_planes, node_children,
+                    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                    brush_firstside, brush_numsides, brush_contents,
+                    brushside_planes, brushside_texinfo, texinfo_flags,
+                    plane_normals, plane_dists, plane_types,
+                    sx, sy, sz + eye, mx, my, tbz, contentmask,
+                ):
+                    out[k] = True
+                    break
+    return out
+
+
+@njit(cache=True)
+def _max_los_to_target_q2(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    P, idx_arr, tx, ty, tz, eye, body, contentmask,
+):
+    """Longest 2D distance from any node in idx_arr with Q2 eye-to-body LOS to (tx, ty, tz)."""
+    best = 0.0
+    tbz = tz + body
+    for k in range(len(idx_arr)):
+        m = idx_arr[k]
+        mx, my, mz = P[m, 0], P[m, 1], P[m, 2]
+        d = math.sqrt((mx - tx) ** 2 + (my - ty) ** 2)
+        if d <= best:
+            continue
+        if _q2_los_clear(
+            headnodes, model_origins, node_planes, node_children,
+            leaf_firstbrush, leaf_numbrushes, leafbrushes,
+            brush_firstside, brush_numsides, brush_contents,
+            brushside_planes, brushside_texinfo, texinfo_flags,
+            plane_normals, plane_dists, plane_types,
+            mx, my, mz + eye, tx, ty, tbz, contentmask,
+        ):
+            best = d
+    return best
+
+
+@njit(cache=True)
+def _q2_box_clear(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    sx, sy, sz, ex, ey, ez, minx, miny, minz, maxx, maxy, maxz, contentmask,
+):
+    """True when Q2 standing box can sweep linearly from (sx,sy,sz) to (ex,ey,ez) cleanly."""
+    if len(headnodes) == 1:
+        _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace(
+            headnodes[0], node_planes, node_children,
+            leaf_firstbrush, leaf_numbrushes, leafbrushes,
+            brush_firstside, brush_numsides, brush_contents,
+            brushside_planes, brushside_texinfo, texinfo_flags,
+            plane_normals, plane_dists, plane_types,
+            sx, sy, sz, ex, ey, ez,
+            minx, miny, minz, maxx, maxy, maxz, contentmask,
+        )
+    else:
+        _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace_multi(
+            headnodes, model_origins, node_planes, node_children,
+            leaf_firstbrush, leaf_numbrushes, leafbrushes,
+            brush_firstside, brush_numsides, brush_contents,
+            brushside_planes, brushside_texinfo, texinfo_flags,
+            plane_normals, plane_dists, plane_types,
+            sx, sy, sz, ex, ey, ez,
+            minx, miny, minz, maxx, maxy, maxz, contentmask,
+        )
+    return (not ss) and (frac == 1.0)
+
+
+@njit(cache=True)
+def _q2_grapple_flight_dist(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    ax, ay, az, bx, by, bz, max_range, eye, body, hang_dist, hook_mask, surf_sky,
+):
+    """Return shortest valid Q2 grapple hook flight distance (u) from A's eye to a non-sky
+    solid anchor within `hang_dist` (64u) of B's body center `(bx, by, bz + body)`, or -1.0.
+
+    Matches ThreeWave Q2 CTF (`ctf/g_ctf.c:1211-1452`):
+    - Hook projectile flies in a straight line (point trace against `MASK_SOLID`).
+    - Hitting `SURF_SKY` releases the hook (rejected).
+    - Valid anchor must be within `hang_dist` (64u, where grapple enters HANG state) of B.
+    """
+    ex, ey, ez = ax, ay, az + eye
+    tx, ty, tz = bx, by, bz + body
+    dx = tx - ex
+    dy = ty - ey
+    dz = tz - ez
+    L = math.sqrt(dx * dx + dy * dy + dz * dz)
+    if L <= 1.0 or L > max_range:
+        return -1.0
+
+    best_flight = -1.0
+    hang2 = (hang_dist + 1e-3) * (hang_dist + 1e-3)
+    max_r = max_range + 1e-3
+    ux, uy, uz = dx / L, dy / L, dz / L
+    ext_len = L + hang_dist
+    if ext_len > max_range:
+        ext_len = max_range
+
+    # 3 candidate straight-line aim rays from A's eye:
+    # 0: through B's torso up to +hang_dist past B (walls, columns, ledge lips)
+    # 1: onto B's floor surface (bz - 0.5 pierces floor plane at bz without early flat-floor clip)
+    # 2: onto ceiling/overhang directly above B (up to +hang_dist above B's torso; +0.5 pierces exact plane)
+    for ray_k in range(3):
+        if ray_k == 0:
+            rx = ex + ux * ext_len
+            ry = ey + uy * ext_len
+            rz = ez + uz * ext_len
+        elif ray_k == 1:
+            rx = bx
+            ry = by
+            rz = bz - 0.5
+        else:
+            rx = bx
+            ry = by
+            rz = tz + hang_dist + 0.5
+
+        if len(headnodes) == 1:
+            _, ss, frac, hx, hy, hz, _, _, _, _, _, sflags, _ = trace.q2_box_trace(
+                headnodes[0], node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                ex, ey, ez, rx, ry, rz,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, hook_mask,
+            )
+        else:
+            _, ss, frac, hx, hy, hz, _, _, _, _, _, sflags, _ = trace.q2_box_trace_multi(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                ex, ey, ez, rx, ry, rz,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, hook_mask,
+            )
+        if ss or frac >= 1.0:
+            continue
+        if (sflags & surf_sky) != 0:
+            continue
+        # Anchor must be within hang_dist (64u) of target B's body center
+        hd2 = (hx - tx) ** 2 + (hy - ty) ** 2 + (hz - tz) ** 2
+        if hd2 > hang2:
+            continue
+        fd = math.sqrt((hx - ex) ** 2 + (hy - ey) ** 2 + (hz - ez) ** 2)
+        if fd > max_r:
+            continue
+        if best_flight < 0.0 or fd < best_flight:
+            best_flight = fd
+    return best_flight
+
+
+@njit(cache=True)
+def _build_hook_edges_q2(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    P, wp_ids, min_range, max_range, eye, body, hang_dist,
+    minx, miny, minz, maxx, maxy, maxz, player_mask, hook_mask, surf_sky,
+):
+    """Compute Q2 ThreeWave grapple edges between waypoint floor nodes.
+
+    Each edge `(u, v, pull_dist, flight_dist)` requires:
+    - Clear Q2 standing-box straight-line pull path from A to B.
+    - A straight-line hook ray from A's eye hitting a non-sky solid surface within
+      `hang_dist` (64u) of B's body center.
+    Keeps up to one longest clear edge per (12 azimuth x 3 elevation) sector plus all
+    edges landing on the flags (indices 0 and 1).
+    """
+    W = len(wp_ids)
+    min2 = min_range * min_range
+    max2 = max_range * max_range
+    out_u = []
+    out_v = []
+    out_pull = []
+    out_flight = []
+    NBINS = 36
+    best_v = np.full(NBINS, -1, np.int64)
+    best_pull = np.zeros(NBINS, np.float64)
+    best_flight = np.zeros(NBINS, np.float64)
+
+    # Pre-filter waypoint takeoff/landing z offsets (prefer +40u lift, fallback +25u for low ceilings)
+    wp_z = np.full(W, -1e9, np.float64)
+    for k in range(W):
+        idx = wp_ids[k]
+        px, py, pz = P[idx, 0], P[idx, 1], P[idx, 2]
+        if _q2_box_clear(
+            headnodes, model_origins, node_planes, node_children,
+            leaf_firstbrush, leaf_numbrushes, leafbrushes,
+            brush_firstside, brush_numsides, brush_contents,
+            brushside_planes, brushside_texinfo, texinfo_flags,
+            plane_normals, plane_dists, plane_types,
+            px, py, pz + 25.0, px, py, pz + 40.0,
+            minx, miny, minz, maxx, maxy, maxz, player_mask,
+        ):
+            wp_z[k] = pz + 40.0
+        elif _q2_box_clear(
+            headnodes, model_origins, node_planes, node_children,
+            leaf_firstbrush, leaf_numbrushes, leafbrushes,
+            brush_firstside, brush_numsides, brush_contents,
+            brushside_planes, brushside_texinfo, texinfo_flags,
+            plane_normals, plane_dists, plane_types,
+            px, py, pz + 25.0, px, py, pz + 25.0,
+            minx, miny, minz, maxx, maxy, maxz, player_mask,
+        ):
+            wp_z[k] = pz + 25.0
+
+    for a in range(W):
+        az_fly = wp_z[a]
+        if az_fly < -1e8:
+            continue
+        u = wp_ids[a]
+        ax, ay, az = P[u, 0], P[u, 1], P[u, 2]
+        for k in range(NBINS):
+            best_v[k] = -1
+            best_pull[k] = 0.0
+            best_flight[k] = 0.0
+        for b in range(W):
+            if a == b:
+                continue
+            bz_fly = wp_z[b]
+            if bz_fly < -1e8:
+                continue
+            v = wp_ids[b]
+            bx, by, bz = P[v, 0], P[v, 1], P[v, 2]
+            dx = bx - ax
+            dy = by - ay
+            dz = bz - az
+            d2 = dx * dx + dy * dy + dz * dz
+            if d2 < min2 or d2 > max2:
+                continue
+            d = math.sqrt(d2)
+            az_bin = int(math.floor((math.atan2(dy, dx) + math.pi) / (2.0 * math.pi) * 12.0)) % 12
+            el_bin = 0 if dz < -32.0 else (2 if dz > 32.0 else 1)
+            sec = az_bin * 3 + el_bin
+            if b >= 2 and d <= best_pull[sec]:
+                continue
+            flight_d = _q2_grapple_flight_dist(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                ax, ay, az, bx, by, bz, max_range, eye, body, hang_dist, hook_mask, surf_sky,
+            )
+            if flight_d < 0.0:
+                continue
+            if not _q2_box_clear(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                ax, ay, az_fly, bx, by, bz_fly,
+                minx, miny, minz, maxx, maxy, maxz, player_mask,
+            ):
+                continue
+            if b < 2:
+                out_u.append(u)
+                out_v.append(v)
+                out_pull.append(d)
+                out_flight.append(flight_d)
+            elif d > best_pull[sec]:
+                best_pull[sec] = d
+                best_flight[sec] = flight_d
+                best_v[sec] = v
+        for k in range(NBINS):
+            if best_v[k] >= 0:
+                out_u.append(u)
+                out_v.append(best_v[k])
+                out_pull.append(best_pull[k])
+                out_flight.append(best_flight[k])
+    return out_u, out_v, out_pull, out_flight
 
 
 # ------------------------------------------------------------------ graph helpers
@@ -574,26 +1016,28 @@ def _find_flag_node(B, cl, P, R_mask):
     return None, None
 
 
-def _build_walk_time_graph(adj_walk):
-    """Build a time-weighted (seconds) graph for walk/jump/drop/pad (320 u/s),
-    water swimming (220 u/s), and teleporters (0.15 s)."""
+def _build_walk_time_graph(adj_walk, *, walk_speed=WALK_SPEED, swim_speed=SWIM_SPEED,
+                           tele_cost_s=TELE_COST_S):
+    """Build a time-weighted (seconds) graph for walk/jump/drop/pad, swimming, and teleporters."""
     adj_t = defaultdict(list)
     for u, edges in adj_walk.items():
         for v, c, k in edges:
             if k == 'tele':
-                t = TELE_COST_S
+                t = tele_cost_s
             elif k == 'swim':
-                t = c / SWIM_SPEED
+                t = c / swim_speed
             else:
-                t = c / WALK_SPEED
+                t = c / walk_speed
             adj_t[u].append((v, t, k))
     return adj_t
 
 
 def _build_hook_time_graph(adj_walk_t, nodes, P, R_walk, f1, f2,
-                           roots, B, roots0):
-    """Extend a walk+swim+tele time graph (seconds) with grapple hook swings/climbs
+                           roots, B, roots0, *, cmodel=None):
+    """Extend a walk+swim+tele time graph (seconds) with QW grapple hook swings/climbs
     between spatial waypoints."""
+    if cmodel is None:
+        cmodel = ctf_model(games.QW)
     adj_t = defaultdict(list, {u: list(edges) for u, edges in adj_walk_t.items()})
 
     # Select waypoints: ~128u spatial stride across all floor nodes (including ledges
@@ -607,19 +1051,59 @@ def _build_hook_time_graph(adj_walk_t, nodes, P, R_walk, f1, f2,
 
     hu, hv, hd = _build_hook_edges(
         roots, B.cplane, B.cchild, roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-        P, wp_ids, HOOK_MIN_RANGE, HOOK_MAX_RANGE, float(EYE),
+        P, wp_ids, cmodel['hook_min_range'], cmodel['hook_max_range'], float(cmodel['eye']),
     )
+    hook_latch_s = float(cmodel['hook_latch_s'])
+    hook_speed = float(cmodel['hook_speed'])
     for u, v, d in zip(hu, hv, hd):
-        t = HOOK_LATCH_S + d / HOOK_SPEED
+        t = hook_latch_s + d / hook_speed
+        adj_t[int(u)].append((int(v), t, 'hook'))
+
+    return adj_t, len(hu)
+
+
+def _build_hook_time_graph_q2(adj_walk_t, nodes, P, f1, f2, B, cmodel):
+    """Extend a Q2 walk+swim+tele time graph (seconds) with ThreeWave grapple pull edges.
+
+    Each edge costs `flight_dist / 650 + pull_dist / 650`, where the hook flies in a
+    straight line to a non-sky solid surface within 64u of the destination.
+    """
+    adj_t = defaultdict(list, {u: list(edges) for u, edges in adj_walk_t.items()})
+    wp_extra = set()
+    for n, (i, j, _f) in enumerate(nodes):
+        if (i % 8 == 0) and (j % 8 == 0) and n not in (f1, f2):
+            wp_extra.add(n)
+    wp_ids = np.array([f1, f2] + sorted(wp_extra), dtype=np.int64)
+
+    tr = B.tracer
+    col = tr.col
+    sbox = games.Q2.standing_box
+    hu, hv, hpull, hflight = _build_hook_edges_q2(
+        tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+        col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+        col.brush_firstside, col.brush_numsides, col.brush_contents,
+        col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+        col.plane_normals, col.plane_dists, col.plane_types,
+        P, wp_ids,
+        float(cmodel['hook_min_range']), float(cmodel['hook_max_range']),
+        float(cmodel['eye']), float(cmodel['body']), float(cmodel['hook_hang_dist']),
+        float(sbox.mins[0]), float(sbox.mins[1]), float(sbox.mins[2]),
+        float(sbox.maxs[0]), float(sbox.maxs[1]), float(sbox.maxs[2]),
+        np.int32(trace.MASK_PLAYERSOLID), np.int32(trace.MASK_SOLID), np.int32(trace.SURF_SKY),
+    )
+    flight_speed = float(cmodel['hook_flight_speed'])
+    pull_speed = float(cmodel['hook_pull_speed'])
+    for u, v, dp, df in zip(hu, hv, hpull, hflight):
+        t = df / flight_speed + dp / pull_speed
         adj_t[int(u)].append((int(v), t, 'hook'))
 
     return adj_t, len(hu)
 
 
 def _bsp_has_ctf_flags(path):
-    """Fast BSP29 entity-lump pre-check so non-CTF maps fail before running vprofile."""
+    """Fast BSP entity-lump pre-check so non-CTF maps fail before running vprofile."""
     try:
-        entities = bspfile.read_entities(path, allowed=(bspfile.FORMAT_BSP29,))
+        entities = bspfile.read_entities(path, allowed=_ALLOWED_BSP_FORMATS)
     except bspfile.UnsupportedBSPVersionError:
         raise
     except bspfile.BSPError:
@@ -630,7 +1114,7 @@ def _bsp_has_ctf_flags(path):
 
 # ------------------------------------------------------------------ main profile
 def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
-    """Profile a compiled CTF BSP29 map for route topology, flag exposure, and hook/walk travel."""
+    """Profile a compiled CTF BSP (BSP29/BSP2/IBSP38/QBSP38) for route topology, flag exposure, and walk/hook travel."""
     if vantage_grid <= 0:
         raise ValueError(f'vantage_grid must be positive, got {vantage_grid}')
     if os.path.isfile(path) and not _bsp_has_ctf_flags(path):
@@ -641,6 +1125,10 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
     draw_d = vp.pop('_draw')
     vp.pop('_check')
     B = nav['bsp']
+    is_q2 = bool(getattr(B, 'is_q2', False))
+    cmodel = ctf_model(games.Q2 if is_q2 else games.QW)
+    eye_h = float(cmodel['eye'])
+    body_h = float(cmodel['body'])
     adj_walk = nav['adjacency']
     nodes = draw_d['nodes']
     x0, y0 = draw_d['x0'], draw_d['y0']
@@ -653,19 +1141,26 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
         P[n, 1] = y0 + j * C + 8.0
         P[n, 2] = f
 
-    # Collect hull-1 and hull-0 roots for LOS and hook kernels (swim edges are already in nav)
-    m0 = B.models[0]
-    roots = [int(m0['h'][1])]
-    roots0 = [int(m0['h'][0])]
-    for e in B.ents:
-        if e.get('classname') == 'func_wall' and vprofile.model_index(e):
-            mi = vprofile.model_index(e)
-            roots.append(int(B.models[mi]['h'][1]))
-            orig_s = e.get('origin', '').strip()
-            if not orig_s or all(abs(float(t)) < 1e-6 for t in orig_s.split()[:3]):
-                roots0.append(int(B.models[mi]['h'][0]))
-    roots = np.array(roots, np.int64)
-    roots0 = np.array(roots0, np.int64)
+    if is_q2:
+        tr = B.tracer
+        col = tr.col
+        q2_mask = np.int32(trace.MASK_SOLID)
+        roots = None
+        roots0 = None
+    else:
+        # Collect hull-1 and hull-0 roots for LOS and hook kernels (swim edges are already in nav)
+        m0 = B.models[0]
+        roots = [int(m0['h'][1])]
+        roots0 = [int(m0['h'][0])]
+        for e in B.ents:
+            if e.get('classname') == 'func_wall' and vprofile.model_index(e):
+                mi = vprofile.model_index(e)
+                roots.append(int(B.models[mi]['h'][1]))
+                orig_s = e.get('origin', '').strip()
+                if not orig_s or all(abs(float(t)) < 1e-6 for t in orig_s.split()[:3]):
+                    roots0.append(int(B.models[mi]['h'][0]))
+        roots = np.array(roots, np.int64)
+        roots0 = np.array(roots0, np.int64)
     swim_edges = int(nav['swim_edges'])
 
     f1, o1 = _find_flag_node(B, 'item_flag_team1', P, R_init)
@@ -709,7 +1204,12 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
     L21, path21, _ = _dijk_single(adj_walk, f2, f1)
     walk_connected = (L12 is not None) and (L21 is not None)
 
-    adj_walk_t = _build_walk_time_graph(adj_walk)
+    adj_walk_t = _build_walk_time_graph(
+        adj_walk,
+        walk_speed=cmodel['walk_speed'],
+        swim_speed=cmodel['swim_speed'],
+        tele_cost_s=cmodel['tele_cost_s'],
+    )
     WT12, _, _ = _dijk_single(adj_walk_t, f1, f2)
     WT21, _, _ = _dijk_single(adj_walk_t, f2, f1)
 
@@ -717,33 +1217,81 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
     exits2 = _count_flag_exits(adj_u_notele, f2, target_node=f1)
 
     reach_idx = np.nonzero(R_walk)[0].astype(np.int64)
-    flag1_los = float(_max_los_to_target(
-        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P, reach_idx,
-        P[f1, 0], P[f1, 1], P[f1, 2], float(EYE), float(BODY),
-    ))
-    flag2_los = float(_max_los_to_target(
-        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P, reach_idx,
-        P[f2, 0], P[f2, 1], P[f2, 2], float(EYE), float(BODY),
-    ))
-    flags_mut_los = bool(_los_multi(
-        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-        P[f1, 0], P[f1, 1], P[f1, 2] + EYE,
-        P[f2, 0], P[f2, 1], P[f2, 2] + BODY,
-    ))
+    if is_q2:
+        flag1_los = float(_max_los_to_target_q2(
+            tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+            col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+            col.brush_firstside, col.brush_numsides, col.brush_contents,
+            col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+            col.plane_normals, col.plane_dists, col.plane_types,
+            P, reach_idx, P[f1, 0], P[f1, 1], P[f1, 2], eye_h, body_h, q2_mask,
+        ))
+        flag2_los = float(_max_los_to_target_q2(
+            tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+            col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+            col.brush_firstside, col.brush_numsides, col.brush_contents,
+            col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+            col.plane_normals, col.plane_dists, col.plane_types,
+            P, reach_idx, P[f2, 0], P[f2, 1], P[f2, 2], eye_h, body_h, q2_mask,
+        ))
+        flags_mut_los = bool(_q2_los_clear(
+            tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+            col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+            col.brush_firstside, col.brush_numsides, col.brush_contents,
+            col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+            col.plane_normals, col.plane_dists, col.plane_types,
+            P[f1, 0], P[f1, 1], P[f1, 2] + eye_h,
+            P[f2, 0], P[f2, 1], P[f2, 2] + body_h, q2_mask,
+        ))
 
-    # Fast numba LOS closures (world + func_wall hull 0; func_door remains open/transparent)
-    def los_pts(src_pts, b_arr):
-        return _los_mask_from_points(
-            roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, src_pts, P, b_arr,
-            LOS_ROUTE_RANGE, float(EYE), float(BODY),
-        )
+        def los_pts(src_pts, b_arr):
+            return _los_mask_from_points_q2(
+                tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                src_pts, P, b_arr, LOS_ROUTE_RANGE, eye_h, body_h, q2_mask,
+            )
 
-    def los_one(v_pt, b_arr):
-        return _los_mask_from_point(
+        def los_one(v_pt, b_arr):
+            return _los_mask_from_point_q2(
+                tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                float(v_pt[0]), float(v_pt[1]), float(v_pt[2]), P, b_arr,
+                VANTAGE_LOS_RANGE, eye_h, body_h, q2_mask,
+            )
+    else:
+        flag1_los = float(_max_los_to_target(
+            roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P, reach_idx,
+            P[f1, 0], P[f1, 1], P[f1, 2], eye_h, body_h,
+        ))
+        flag2_los = float(_max_los_to_target(
+            roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, P, reach_idx,
+            P[f2, 0], P[f2, 1], P[f2, 2], eye_h, body_h,
+        ))
+        flags_mut_los = bool(_los_multi(
             roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-            float(v_pt[0]), float(v_pt[1]), float(v_pt[2]), P, b_arr,
-            VANTAGE_LOS_RANGE, float(EYE), float(BODY),
-        )
+            P[f1, 0], P[f1, 1], P[f1, 2] + eye_h,
+            P[f2, 0], P[f2, 1], P[f2, 2] + body_h,
+        ))
+
+        # Fast numba LOS closures (world + func_wall hull 0; func_door remains open/transparent)
+        def los_pts(src_pts, b_arr):
+            return _los_mask_from_points(
+                roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd, src_pts, P, b_arr,
+                LOS_ROUTE_RANGE, eye_h, body_h,
+            )
+
+        def los_one(v_pt, b_arr):
+            return _los_mask_from_point(
+                roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                float(v_pt[0]), float(v_pt[1]), float(v_pt[2]), P, b_arr,
+                VANTAGE_LOS_RANGE, eye_h, body_h,
+            )
 
     g_walk = _geodesic_progress(adj_u_all, f1, f2, N)
     mid_nodes_walk = np.nonzero(R_walk & (g_walk >= 0.30) & (g_walk <= 0.70))[0]
@@ -751,14 +1299,36 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
 
     # Check if any central-mid node (0.35..0.65) can see either flag
     center_mid = np.nonzero(R_walk & (g_walk >= 0.35) & (g_walk <= 0.65))[0].astype(np.int64)
-    mid_sees_f1 = bool(np.any(_los_mask_from_point(
-        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-        P[f1, 0], P[f1, 1], P[f1, 2], P, center_mid, 4096.0, float(EYE), float(BODY),
-    ))) if len(center_mid) else False
-    mid_sees_f2 = bool(np.any(_los_mask_from_point(
-        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-        P[f2, 0], P[f2, 1], P[f2, 2], P, center_mid, 4096.0, float(EYE), float(BODY),
-    ))) if len(center_mid) else False
+    if len(center_mid):
+        if is_q2:
+            mid_sees_f1 = bool(np.any(_los_mask_from_point_q2(
+                tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                P[f1, 0], P[f1, 1], P[f1, 2], P, center_mid, 4096.0, eye_h, body_h, q2_mask,
+            )))
+            mid_sees_f2 = bool(np.any(_los_mask_from_point_q2(
+                tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                P[f2, 0], P[f2, 1], P[f2, 2], P, center_mid, 4096.0, eye_h, body_h, q2_mask,
+            )))
+        else:
+            mid_sees_f1 = bool(np.any(_los_mask_from_point(
+                roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                P[f1, 0], P[f1, 1], P[f1, 2], P, center_mid, 4096.0, eye_h, body_h,
+            )))
+            mid_sees_f2 = bool(np.any(_los_mask_from_point(
+                roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                P[f2, 0], P[f2, 1], P[f2, 2], P, center_mid, 4096.0, eye_h, body_h,
+            )))
+    else:
+        mid_sees_f1 = False
+        mid_sees_f2 = False
 
     walk_mid = None
     walk_full = None
@@ -770,13 +1340,18 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
             adj_walk, f1, f2, P, full_nodes_walk, los_pts, los_one, vantage_grid=vantage_grid
         )
 
-    # Hook-assisted analysis
+    # Hook / grapple-assisted analysis
     hook_info = None
     hook_draw = None
     if with_hook:
-        adj_hook, hook_edge_count = _build_hook_time_graph(
-            adj_walk_t, nodes, P, R_walk, f1, f2, roots, B, roots0
-        )
+        if is_q2:
+            adj_hook, hook_edge_count = _build_hook_time_graph_q2(
+                adj_walk_t, nodes, P, f1, f2, B, cmodel,
+            )
+        else:
+            adj_hook, hook_edge_count = _build_hook_time_graph(
+                adj_walk_t, nodes, P, R_walk, f1, f2, roots, B, roots0, cmodel=cmodel,
+            )
         T12, hpath12, hkinds12 = _dijk_single(adj_hook, f1, f2)
         T21, hpath21, hkinds21 = _dijk_single(adj_hook, f2, f1)
         hook_connected = (T12 is not None) and (T21 is not None)
@@ -852,8 +1427,47 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
             )
 
     ents = Counter(e.get('classname', '') for e in B.ents)
-    mh = sum(1 for e in B.ents if e.get('classname') == 'item_health' and (int(e.get('spawnflags', 0)) & 2))
     title = next((e.get('message', '') for e in B.ents if e.get('classname') == 'worldspawn'), '')
+    if is_q2:
+        items_dict = dict(
+            RL=ents['weapon_rocketlauncher'],
+            RG=ents['weapon_railgun'],
+            GL=ents['weapon_grenadelauncher'],
+            HB=ents['weapon_hyperblaster'],
+            CG=ents['weapon_chaingun'],
+            BFG=ents['weapon_bfg'],
+            BA=ents['item_armor_body'],
+            CA=ents['item_armor_combat'],
+            JA=ents['item_armor_jacket'],
+            MH=ents['item_health_mega'],
+            Quad=ents['item_quad'],
+            Invuln=ents['item_invulnerability'],
+            PShield=ents['item_power_shield'],
+            PScreen=ents['item_power_screen'],
+            TECH1=ents['item_tech1'],
+            TECH2=ents['item_tech2'],
+            TECH3=ents['item_tech3'],
+            TECH4=ents['item_tech4'],
+        )
+        tech_counts = {games.Q2.ctf_items[cls].label: ents[cls] for cls in Q2_TECH_CLASSES}
+        techs_summary = dict(
+            placed=sum(tech_counts.values()),
+            respawn_s=cmodel['tech_respawn_s'],
+            counts=tech_counts,
+        )
+        func_doors = ents['func_door'] + ents['func_door_rotating']
+    else:
+        mh = sum(1 for e in B.ents if e.get('classname') == 'item_health' and (int(e.get('spawnflags', 0)) & 2))
+        items_dict = dict(
+            RL=ents['weapon_rocketlauncher'], LG=ents['weapon_lightning'],
+            GL=ents['weapon_grenadelauncher'], RA=ents['item_armorInv'],
+            YA=ents['item_armor2'], GA=ents['item_armor1'], MH=mh,
+            Quad=ents['item_artifact_super_damage'],
+            Pent=ents['item_artifact_invulnerability'],
+            Ring=ents['item_artifact_invisibility'],
+        )
+        techs_summary = None
+        func_doors = ents['func_door']
 
     walk_summary = dict(
         connected=walk_connected,
@@ -892,6 +1506,8 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
 
     res = dict(
         map=name,
+        game=cmodel['game'],
+        walk_speed=cmodel['walk_speed'],
         title=title,
         # Scale & verticality from vprofile
         floor_area_k=vp['floor_area_k'],
@@ -907,17 +1523,12 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
         teleporters=vp['teleporters'],
         pads=vp['pads'],
         swim_edges=swim_edges,
-        func_doors=ents['func_door'],
+        func_doors=func_doors,
         func_plats=ents['func_plat'],
         # Spawns & items
         spawns=dict(team1=ents['info_player_team1'], team2=ents['info_player_team2'],
                     dm=ents['info_player_deathmatch']),
-        items=dict(RL=ents['weapon_rocketlauncher'], LG=ents['weapon_lightning'],
-                   GL=ents['weapon_grenadelauncher'], RA=ents['item_armorInv'],
-                   YA=ents['item_armor2'], GA=ents['item_armor1'], MH=mh,
-                   Quad=ents['item_artifact_super_damage'],
-                   Pent=ents['item_artifact_invulnerability'],
-                   Ring=ents['item_artifact_invisibility']),
+        items=items_dict,
         # Flags
         flag_gap_2d=round(gap2d),
         flag_gap_3d=round(gap3d),
@@ -930,6 +1541,10 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
         walk=walk_summary,
         hook=hook_info,
     )
+    if is_q2:
+        res['techs'] = techs_summary
+        if res['hook'] is not None:
+            res['hook']['model'] = cmodel['hook_model']
     res['_draw'] = dict(
         P=P, R_walk=R_walk, f1=f1, f2=f2,
         walk_mid=walk_mid, hook_draw=hook_draw,
@@ -939,11 +1554,15 @@ def ctf_profile(path, name=None, with_hook=True, vantage_grid=128.0):
 
 def format_report(res, vantage_grid=None):
     """Human-readable diagnostic summary for one CTF map."""
+    is_q2 = (res.get('game') == 'q2')
     w = res['walk']
     h = res.get('hook')
     vg = res.get('vantage_grid', 128) if vantage_grid is None else vantage_grid
     vg_lbl = f'{int(vg) if float(vg).is_integer() else round(float(vg), 2)}u grid'
-    lines = [f"CTF profile of {res['map']}" + (f" ({res['title']})" if res['title'] else '') + ':']
+    lines = []
+    if is_q2:
+        lines.append('game: q2')
+    lines.append(f"CTF profile of {res['map']}" + (f" ({res['title']})" if res['title'] else '') + ':')
     lines.append(
         f"   scale: travel med {res['travel_median']} (p90 {res['travel_p90']}), "
         f"floor {res['floor_area_k']}k, eff_levels {res['eff_levels']}, "
@@ -952,11 +1571,30 @@ def format_report(res, vantage_grid=None):
     )
     sp = res['spawns']
     it = res['items']
-    lines.append(
-        f"   spawns: {sp['team1']}v{sp['team2']} base + {sp['dm']} dm  |  "
-        f"items: RL={it['RL']} LG={it['LG']} GL={it['GL']} RA={it['RA']} YA={it['YA']} "
-        f"GA={it['GA']} MH={it['MH']} Quad={it['Quad']}"
-    )
+    if is_q2:
+        techs = res.get('techs') or {}
+        tc = techs.get('counts') or {f'TECH{i}': it.get(f'TECH{i}', 0) for i in range(1, 5)}
+        t_placed = techs.get('placed', sum(tc.values()))
+        t_respawn = int(round(techs.get('respawn_s', Q2_TECH_RESPAWN_S)))
+        t_detail = (
+            f"TECH1={tc.get('TECH1', 0)} TECH2={tc.get('TECH2', 0)} "
+            f"TECH3={tc.get('TECH3', 0)} TECH4={tc.get('TECH4', 0)}"
+            if t_placed else '0 placed (runtime dm spawn)'
+        )
+        lines.append(
+            f"   spawns: {sp['team1']}v{sp['team2']} initial + {sp['dm']} dm respawns  |  "
+            f"items: RL={it.get('RL', 0)} RG={it.get('RG', 0)} GL={it.get('GL', 0)} "
+            f"HB={it.get('HB', 0)} CG={it.get('CG', 0)} BFG={it.get('BFG', 0)} "
+            f"BA={it.get('BA', 0)} CA={it.get('CA', 0)} JA={it.get('JA', 0)} "
+            f"MH={it.get('MH', 0)} Quad={it.get('Quad', 0)}"
+        )
+        lines.append(f"   techs: {t_detail} ({t_respawn}s respawn)")
+    else:
+        lines.append(
+            f"   spawns: {sp['team1']}v{sp['team2']} base + {sp['dm']} dm  |  "
+            f"items: RL={it['RL']} LG={it['LG']} GL={it['GL']} RA={it['RA']} YA={it['YA']} "
+            f"GA={it['GA']} MH={it['MH']} Quad={it['Quad']}"
+        )
     lines.append(
         f"   flags: gap {res['flag_gap_2d']}u, exits (shell) {res['flag_exits'][0]}/{res['flag_exits'][1]}, "
         f"max sightline {res['flag_max_los'][0]}u/{res['flag_max_los'][1]}u, "
@@ -986,13 +1624,15 @@ def format_report(res, vantage_grid=None):
             f"doors={res['func_doors']}, plats={res['func_plats']})"
         )
     if h is not None:
+        hook_lbl = 'grapple (Q2):    ' if is_q2 else 'hook (model):    '
+        hook_off_lbl = 'grapple (Q2):    ' if is_q2 else 'hook (hook on):  '
         if h['connected']:
             hv = ('CUTS ALL' if h['mid_single_vantage_cuts_all']
                   else f"bypass {h['mid_single_vantage_bypass_s']}s ({h['mid_single_vantage_bypass_ratio']}x)")
             note = ' [HOOK UNLOCKS FLAGS - check hook-off playability!]' if h['unlocks_flags'] else ''
             sp_txt = f", {h['speedup_vs_walk']}x faster than walk" if h['speedup_vs_walk'] else ''
             lines.append(
-                f"   hook (model):    {h['f1_to_f2_s']}s / {h['f2_to_f1_s']}s "
+                f"   {hook_lbl}{h['f1_to_f2_s']}s / {h['f2_to_f1_s']}s "
                 f"({h['f1_to_f2_units']}u, {h['swings_on_shortest']} swings{sp_txt}){note}"
             )
             lines.append(
@@ -1003,17 +1643,19 @@ def format_report(res, vantage_grid=None):
             t12 = 'None' if h['f1_to_f2_s'] is None else f"{h['f1_to_f2_s']}s"
             t21 = 'None' if h['f2_to_f1_s'] is None else f"{h['f2_to_f1_s']}s"
             lines.append(
-                f"   hook (hook on):  DISCONNECTED (f1->f2={t12}, f2->f1={t21})"
+                f"   {hook_off_lbl}DISCONNECTED (f1->f2={t12}, f2->f1={t21})"
             )
     return '\n'.join(lines)
 
 
 def draw(res, out):
-    """Render two-panel CTF route-independence diagnostic figure (walk vs. hook)."""
+    """Render two-panel CTF route-independence diagnostic figure (walk vs. hook/grapple)."""
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
+    is_q2 = (res.get('game') == 'q2')
+    walk_speed = float(res.get('walk_speed', games.Q2.max_speed if is_q2 else WALK_SPEED))
     D = res['_draw']
     P = D['P']
     f1, f2 = D['f1'], D['f2']
@@ -1046,7 +1688,7 @@ def draw(res, out):
         for idx, (cost, path, _kinds) in enumerate(walk_mid['los_routes']):
             pts = P[path]
             ax.plot(pts[:, 0], pts[:, 1], '-', color=colors[idx % len(colors)],
-                    lw=2.3 if idx == 0 else 1.7, label=f'LOS #{idx + 1}: {round(cost)}u ({cost / WALK_SPEED:.1f}s)')
+                    lw=2.3 if idx == 0 else 1.7, label=f'LOS #{idx + 1}: {round(cost)}u ({cost / walk_speed:.1f}s)')
         if walk_mid['worst_vantage_pos']:
             vx, vy, _ = walk_mid['worst_vantage_pos']
             vlab = ('worst mid vantage (CUTS ALL)' if walk_mid['vantage_cuts_all']
@@ -1063,7 +1705,7 @@ def draw(res, out):
           if w['connected'] else 'Walk (hook off): DISCONNECTED')
     ax.set_title(wt, color='white', fontsize=9)
 
-    # Panel 2: hook-on midfield LOS-independent routes
+    # Panel 2: hook-on / grapple midfield LOS-independent routes
     if hook_draw is not None:
         bx = axes[1]
         bx.set_facecolor('#0d0d0e')
@@ -1073,8 +1715,9 @@ def draw(res, out):
             col = colors[idx % len(colors)]
             # Draw walk segments solid, hook swings dashed cyan/highlight
             pts = P[path]
+            lbl_pref = 'Grapple' if is_q2 else 'Hook'
             bx.plot(pts[:, 0], pts[:, 1], '-', color=col, lw=1.6 if idx > 0 else 2.0,
-                    alpha=0.85, label=f'Hook LOS #{idx + 1}: {cost_s:.1f}s')
+                    alpha=0.85, label=f'{lbl_pref} LOS #{idx + 1}: {cost_s:.1f}s')
             for k, kd in enumerate(kinds):
                 if kd == 'hook':
                     bx.plot([P[path[k], 0], P[path[k + 1], 0]],
@@ -1091,12 +1734,14 @@ def draw(res, out):
         bx.tick_params(colors='#888', labelsize=7)
         bx.legend(loc='best', fontsize=7, facecolor='#222', edgecolor='#555', labelcolor='white')
         h = res['hook']
+        hp_title = 'Grapple (Q2 650/650 u/s)' if is_q2 else 'Hook (hook on)'
         bx.set_title(
-            f"Hook (hook on): {h['f1_to_f2_s']}s ({h['swings_on_shortest']} swings, cyan dashed) | mid LOS-sep={h['mid_los_route_count']}",
+            f"{hp_title}: {h['f1_to_f2_s']}s ({h['swings_on_shortest']} swings, cyan dashed) | mid LOS-sep={h['mid_los_route_count']}",
             color='white', fontsize=9,
         )
 
-    fig.suptitle(f"{res['map']} — {res['title']} (midfield geodesic band 0.30..0.70)", color='white', fontsize=10.5)
+    game_tag = ' [Q2]' if is_q2 else ''
+    fig.suptitle(f"{res['map']}{game_tag} — {res['title']} (midfield geodesic band 0.30..0.70)", color='white', fontsize=10.5)
     plt.tight_layout()
     fig.savefig(out, dpi=110, facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -1104,10 +1749,10 @@ def draw(res, out):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description='CTF layout and route-independence diagnostics on BSP29 maps.',
+        description='CTF layout and route-independence diagnostics on BSP29/BSP2/Q2 BSP38 maps.',
         allow_abbrev=False,
     )
-    ap.add_argument('maps', nargs='+', help='Compiled BSP29 map file(s) containing item_flag_team1/2')
+    ap.add_argument('maps', nargs='+', help='Compiled BSP29/BSP2/BSP38 map file(s) containing item_flag_team1/2')
     ap.add_argument('--json', dest='json_out', help='Write structured JSON report to path')
     ap.add_argument('--png', dest='png_out', help='Write route-independence diagnostic figure to explicit file path (single map)')
     ap.add_argument('--png-dir', dest='png_dir', help='Write route-independence diagnostic figures to directory')
