@@ -67,7 +67,7 @@ Note what separates `dm4` from the five classics — and what does **not**:
 
 ## Quake 2 (`IBSP38` / `QBSP38`) Mode & Reference Bands
 
-When given a compiled Quake 2 BSP (`IBSP:38` or `QBSP:38`), `duelprofile.py` switches automatically to Q2 physics, audio, LOS tracing, item roles, and Q2 duel reference bands, printing a one-line `game: q2` header at the top of the report. On generator JSON with `game='q2'`, `pick_spawns.py --mode duel` uses the same Q2 speed (`300 u/s`), respawn sound radius (`1,080u` `ATTN_IDLE`), control/recovery item classes, and spawn-flag thresholds while also enforcing Q2's `66u` spawn headroom and `64×64` `dmspot` floor-pad footprint clearance.
+When given a compiled Quake 2 BSP (`IBSP:38` or `QBSP:38`), `duelprofile.py` switches automatically to Q2 physics, audio, LOS tracing, item roles, and Q2 duel reference bands, printing a one-line `game: q2` header at the top of the report. On generator JSON with `game='q2'`, `pick_spawns.py --mode duel` uses the same Q2 speed (`300 u/s`), respawn sound radius (`1,080u` `ATTN_IDLE`), control/recovery item classes, and spawn-flag thresholds, checks Q2 duel recovery ceilings (`3.05s` weapon / `4.36s` CA/JA / `5.05s` combo from `q2duel1`–`q2duel8` and `koldduel1`), and enforces Q2's `66u` spawn headroom and `64×64` `dmspot` floor-pad footprint clearance.
 
 ### Q2 Parameter & Item Mapping
 

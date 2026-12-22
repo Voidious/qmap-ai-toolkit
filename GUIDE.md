@@ -1033,9 +1033,10 @@ Place*) as a negative control makes the failure modes concrete.
     every hot or RA/MH-visible spawn; instead avoid stranding any spawn far from armor/weapon
     recovery (like `dm4`'s MH spawn at `5.34 s` to nearest armor and `5.76 s` to weapon + armor).
     `pick_spawns.py --mode duel` checks these three classic ceilings (`2.01 s` weapon, `3.43 s`
-    armor, `3.89 s` weapon + armor) automatically and prints a `WARNING:` line (also recorded in
-    `summary.recovery_warnings` with `--json`) whenever the selected set's worst spawn exceeds any
-    of them.
+    armor, `3.89 s` weapon + armor) automatically — or the Q2 duel ceilings (`3.05 s` weapon,
+    `4.36 s` CA/JA, `5.05 s` weapon + armor from `gallery/profiles/q2_duel_refs.json`) on Q2
+    JSONs — and prints a `WARNING:` line (also recorded in `summary.recovery_warnings` with
+    `--json`) whenever the selected set's worst spawn exceeds any of them.
 * **Dual-purpose Quad placement (great for FFA/TDM, invisible in duel):** because KTX `/1on1`
   suppresses powerups, including a **Quad** makes a duel map double cleanly for FFA and 2v2/4v4 TDM
   — **provided Quad is never central to the duel layout.** Both profiled duel classics that ship
@@ -2052,8 +2053,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   2+ bands), and surface pistol-start fallback notes; package with
   `python3 qmap/episode.py package episode.json --out dist --format dir|pak`. See section 3,
   *Multi-map episodes & hub campaigns*.
-* **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
-  units and seconds at 320 u/s (real carriers in our demos) and 460 u/s (a solo hook run).
+* **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Reports
+  units and seconds at `320 u/s` (real carriers in our demos) and `460 u/s` (a solo hook run) on
+  QuakeWorld JSONs, or `300 u/s` (walk) and `650 u/s` (grapple, best case) on Quake 2 JSONs.
 * **CTF route independence & hook/walk travel** (`ctfprofile.py map.bsp --png-dir figs/`): on
   compiled CTF BSPs, checks bidirectional flag-to-flag time with **hook off** (walk/jump/tele/pad/swim)
   and **hook on** (grapple swings/climbs), counts visually independent (LOS-separated) midfield
