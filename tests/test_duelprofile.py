@@ -858,6 +858,85 @@ class TestQ2PickSpawnsAndRoutes(unittest.TestCase):
                     f'dmspot overlapped dict-path_corners train leg 2: ({x},{y})',
                 )
 
+    def test_q2_mover_swept_bounds_reject_secret_door_and_rotating_door(self):
+        # 1. func_door_secret authored at [-256..-224] x [128..192] with delta1=(0,32,0) and
+        #    delta2=(128,0,0) sweeps leg 2 across [-256..-96] x [160..224]; spots like (-128,192)
+        #    are clear of the authored rect but must be rejected for overlapping leg 2.
+        # 2. func_door_rotating leaf [128..224] x [-80..-64] pivoting +90 deg around (128,-64,0)
+        #    sweeps across [128..224] x [-80..32]; spots like (160,0) are clear of the authored
+        #    leaf (y=-80..-64) but must be rejected for overlapping the rotated sweep.
+        # 3. With REVERSE (spawnflags=2), the same rotating door sweeps -90 deg into y=-160..-64,
+        #    rejecting (160,-128) while leaving (160,0) clear.
+        g = MiniGrid(-384, 384, -320, 320, bot=-64, top=320)
+        g.carve((-320, -256, 320, 256), 0, 256)
+        g.spawn(-256, -192, 0, 'main')
+        d_q2 = self._q2_dict(
+            g,
+            movers=[
+                dict(
+                    classname='func_door_secret',
+                    rect=(-256, 128, -224, 192),
+                    z0=0,
+                    z1=96,
+                    delta1=(0, 32, 0),
+                    delta2=(128, 0, 0),
+                    keys=dict(speed=100),
+                ),
+                dict(
+                    classname='func_door_rotating',
+                    rect=(128, -80, 224, -64),
+                    z0=0,
+                    z1=96,
+                    origin=(128, -64, 0),
+                    keys=dict(distance=90, spawnflags=0),
+                ),
+            ],
+        )
+        d_q2_rev = self._q2_dict(
+            g,
+            movers=[
+                dict(
+                    classname='func_door_rotating',
+                    rect=(128, -80, 224, -64),
+                    z0=0,
+                    z1=96,
+                    origin=(128, -64, 0),
+                    keys=dict(distance=90, spawnflags=2),
+                ),
+            ],
+        )
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'q2_doors.json'
+            jp.write_text(json.dumps(d_q2), encoding='utf-8')
+            env = pick_spawns._load_check_env(str(jp))
+            cand, reach = pick_spawns._build_candidates(env, item_radius=192)
+            self.assertIn(((-128 - d_q2['XMIN']) // d_q2['C'], (192 - d_q2['YMIN']) // d_q2['C'], 0), reach)
+            self.assertIn(((160 - d_q2['XMIN']) // d_q2['C'], (0 - d_q2['YMIN']) // d_q2['C'], 0), reach)
+            self.assertTrue(cand)
+            cand_xy = {(int(c[0]), int(c[1])) for c in cand}
+            self.assertIn((-128, -192), cand_xy)
+            self.assertNotIn((-128, 192), cand_xy)
+            self.assertNotIn((160, 0), cand_xy)
+            for x, y, _z, _th, _n in cand:
+                # Secret door leg 2 [-256..-96] x [160..224] + 32u dmspot half-width
+                self.assertFalse(
+                    -288 < x < -64 and 128 < y < 256,
+                    f'dmspot overlapped func_door_secret leg 2: ({x},{y})',
+                )
+                # Rotating door +90 deg sweep [128..224] x [-80..32] + 32u dmspot half-width
+                self.assertFalse(
+                    96 < x < 256 and -112 < y < 64,
+                    f'dmspot overlapped func_door_rotating +90 sweep: ({x},{y})',
+                )
+
+            jp_rev = pathlib.Path(td) / 'q2_rot_rev.json'
+            jp_rev.write_text(json.dumps(d_q2_rev), encoding='utf-8')
+            env_rev = pick_spawns._load_check_env(str(jp_rev))
+            cand_rev, _ = pick_spawns._build_candidates(env_rev, item_radius=192)
+            cand_rev_xy = {(int(c[0]), int(c[1])) for c in cand_rev}
+            self.assertIn((160, 0), cand_rev_xy)
+            self.assertNotIn((160, -128), cand_rev_xy)
+
     def test_q2_duel_mode_walk_speed_respawn_sound_items_and_cli(self):
         # 1. Exact 300 u/s walk speed & 1,080u respawn sound radius comparison against QW
         g_cor = MiniGrid(-128, 1728, -192, 192, bot=-64, top=256)
