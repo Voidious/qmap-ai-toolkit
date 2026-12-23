@@ -4,7 +4,7 @@ from its collision geometry alone, so any map can be measured the same way - our
     python3 vprofile.py map.bsp [more.bsp ...] [--targets] [--ref duel|large|q2duel|q2dm|auto] [--check] [--min-passage 64]
                         [--mode arena|race|sp] [--race-max-gap 256] [--route-file map.route]
                         [--gravity 800] [--map-json map.json]
-                        [--rj] [--rj-max-z 240] [--rj-max-horiz 192] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0]
+                        [--rj] [--rj-max-z 240] [--rj-max-horiz 192] [--rj-time-cost 0.25] [--rj-health-cost 40] [--rj-health-weight 4.0] [--double-jump]
                         [--json out.json] [--png out.png | --png-dir figs/]
 
 --targets prints each measure against the reference range of classic QW or Q2 maps (--ref duel, the QW CLI
@@ -12,10 +12,11 @@ default, uses five compact duel/FFA classics; --ref large uses ten larger custom
 --ref q2duel and --ref q2dm load the Quake 2 reference ranges from gallery/profiles/q2_refs.json — q2duel
 is the Q2 CLI default; --ref auto picks duel/large on QW at travel_median <= 1160 or q2duel/q2dm on Q2
 at travel_median <= 1500);
---check reports cut-off spawns, one-way traps, narrow passages (where the player fits with less than
+--check reports cut-off spawns (scoped per arena on multi-arena OpenRA2 maps), MP spawns overlapping brush movers (lowered func_plat pits/shafts, closed/swept doors, trains, gates, buttons, and Q2 dmspot pads) or active trigger_hurt submodels, one-way traps, narrow passages (where the player fits with less than
 --min-passage effective width, default 64 = 32 spare on axial walls), deceptive sub-hull vertical
 openings (wide >= 48u gaps in the 38..56u band open in hull 0 but blocked in Q1 hull 1, exempting
-freestanding >= ~1:4 ramp tapers), blind pockets (floor with one way
+freestanding >= ~1:4 ramp tapers), invisible floating CLIP / PLAYERCLIP floors (> 24u over visual air,
+checked across hull 0 vs. hull 1 in Q1 and MASK_SOLID vs. MASK_PLAYERSOLID in Q2), blind pockets (floor with one way
 in/out, no item/spawn, and depth > opening width, exempting SP secret alcoves and touch
 `func_button` alcoves), solid-trapped/wall-clipping items (hull-1
 droptofloor/solid + hull-0 box footprint & floor support), push-pad landing misses (comparing each
@@ -42,8 +43,10 @@ What it measures (all on floor a player can stand on and reach from the spawns):
   ROUTES between the main items: height changed per 1000 units travelled, share of item pairs whose
   shortest route changes level, and how spread out in height the items are,
   SKILL FLOOR: floor reachable only with a rocket jump (or not at all).
-Movement model: walk/step 18, standing jump-up 44, running gap jumps up to 128, drops, teleporters,
-push pads (simulated), func_plat lifts (height / bbox travel & speed), and optional --rj rocket jumps.
+Movement model: walk/step 18, standing jump-up 44 (56 in Q2), running gap jumps up to 128, 1-cell and
+arena deep horizontal drop-offs (64..512u, blocked across hazard-floor slabs), water swim-outs,
+teleporters, push pads (simulated), Q1/Q2 func_plat lifts, Q2 func_train + path_corner edges, optional
+Q2 --double-jump (excluded from --check), and optional --rj rocket jumps.
 Doors count as open; func_wall counts as solid.
 """
 import argparse
