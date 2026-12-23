@@ -36,7 +36,7 @@ def _run_py(args, *, env):
     return proc.stdout.strip()
 
 
-def _base_env(temp_dir, *, cache_dir=None):
+def _base_env(temp_dir, *, cache_dir=None, write_bytecode=False):
     env = dict(os.environ)
     # Put temp_dir first so isolated test modules take priority over repo/stdlib names,
     # and include QMAP_DIR so they can `import numba_cache`.
@@ -45,6 +45,12 @@ def _base_env(temp_dir, *, cache_dir=None):
         py_paths.append(env['PYTHONPATH'])
     env['PYTHONPATH'] = os.pathsep.join(py_paths)
     env['NUMBA_NUM_THREADS'] = '1'
+    if write_bytecode:
+        env.pop('PYTHONDONTWRITEBYTECODE', None)
+    else:
+        # Avoid CPython's 1-second (mtime, size) `.pyc` cache serving stale bytecode
+        # after fast in-place module rewrites in isolated test directories.
+        env['PYTHONDONTWRITEBYTECODE'] = '1'
     if cache_dir is None:
         env.pop('NUMBA_CACHE_DIR', None)
     else:
@@ -321,6 +327,7 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
                 'def helper(x):\n'
                 '    return x + 17\n'
             )
+            self.assertNotEqual(len(dep_v1.encode('utf-8')), len(dep_v2.encode('utf-8')))
             dep_path.write_text(dep_v1, encoding='utf-8')
 
             caller_path.write_text(
@@ -378,7 +385,9 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
                 '}\n'
                 'print(json.dumps(res))\n'
             )
-            env = _base_env(td_p, cache_dir=None)
+            # Keep `.pyc` writes enabled here to verify in-tree `__pycache__`
+            # coexistence between CPython bytecode and Numba `.nbi`/`.nbc` files.
+            env = _base_env(td_p, cache_dir=None, write_bytecode=True)
 
             # Run 1 (cold): populates in-tree td/__pycache__
             r1 = json.loads(_run_py(['-c', probe], env=env))
@@ -391,6 +400,7 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
                 self.assertEqual(r1['stats'][name], [0, 1], f'cold run stats for {name}')
             pycache = td_p / '__pycache__'
             self.assertTrue(any(pycache.glob('caller_kernels.*.nbi')))
+            self.assertTrue(any(pycache.glob('dep_helper.*.pyc')))
 
             # Run 2 (warm): every kernel hits cache with zero recompilation
             r2 = json.loads(_run_py(['-c', probe], env=env))
@@ -450,13 +460,22 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
             mid_path = td_p / 'mid_mod.py'
             top_path = td_p / 'top_mod.py'
 
-            leaf_path.write_text(
+            leaf_v1 = (
                 'from numba import njit\n'
                 '@njit(cache=True)\n'
                 'def leaf_fn(x):\n'
-                '    return x + 10\n',
-                encoding='utf-8',
+                '    return x + 10\n'
             )
+            # Distinct byte length (paired with bumped mtime and PYTHONDONTWRITEBYTECODE=1)
+            # prevents same-second (mtime, size) collisions in either `.pyc` or native Numba caches.
+            leaf_v2 = (
+                'from numba import njit\n'
+                '@njit(cache=True)\n'
+                'def leaf_fn(x):\n'
+                '    return x + 100\n'
+            )
+            self.assertNotEqual(len(leaf_v1.encode('utf-8')), len(leaf_v2.encode('utf-8')))
+            leaf_path.write_text(leaf_v1, encoding='utf-8')
             mid_path.write_text(
                 'from numba import njit\n'
                 'import numba_cache\n'
@@ -500,21 +519,18 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
             self.assertEqual(r2, [27, 1, 0])
 
             # Edit ONLY leaf `trace.py` (neither mid_mod.py nor top_mod.py touched)
-            leaf_path.write_text(
-                'from numba import njit\n'
-                '@njit(cache=True)\n'
-                'def leaf_fn(x):\n'
-                '    return x + 50\n',
-                encoding='utf-8',
-            )
+            st_leaf = leaf_path.stat()
+            leaf_path.write_text(leaf_v2, encoding='utf-8')
+            new_mtime_ns = max(leaf_path.stat().st_mtime_ns, st_leaf.st_mtime_ns + 2_000_000_000)
+            os.utime(leaf_path, ns=(st_leaf.st_atime_ns, new_mtime_ns))
 
             # Run 3 via import: top_mod automatically invalidates across the 2-hop chain
             r3 = json.loads(_run_py(['-c', probe], env=env))
-            self.assertEqual(r3, [107, 0, 1])
+            self.assertEqual(r3, [207, 0, 1])
 
             # Run 4 as script: hits the newly compiled cache
             r4 = json.loads(_run_py([str(top_path)], env=env))
-            self.assertEqual(r4, [107, 1, 0])
+            self.assertEqual(r4, [207, 1, 0])
 
     def test_all_qmap_cross_module_njit_callers_are_stamped(self):
         """Structural invariant: every cross-module @njit(cache=True) kernel in qmap/
@@ -818,6 +834,7 @@ class TestNumbaCacheImportWithoutNumba(unittest.TestCase):
             mid_real = os.path.realpath(mid_p)
             mod_names = ('_ast_attr_defs', '_ast_attr_mid', '_ast_attr_caller')
             sys.path.insert(0, str(td_p))
+            importlib.invalidate_caches()
             try:
                 caller_mod = importlib.import_module('_ast_attr_caller')
                 parse_cache = {}
@@ -854,8 +871,10 @@ class TestNumbaCacheImportWithoutNumba(unittest.TestCase):
             finally:
                 if str(td_p) in sys.path:
                     sys.path.remove(str(td_p))
+                sys.path_importer_cache.pop(str(td_p), None)
                 for mn in mod_names:
                     sys.modules.pop(mn, None)
+                importlib.invalidate_caches()
 
 
 if __name__ == '__main__':
