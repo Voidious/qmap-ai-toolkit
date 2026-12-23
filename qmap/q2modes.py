@@ -1,6 +1,6 @@
 """Quake 2 mode profiles and map validators (Duel, TDM, FFA, RA2, Instagib, Freeze Tag).
 
-Defines per-mode target bands grounded in the Q2-11 reference benchmarks
+Defines per-mode target bands grounded in the Quake 2 reference benchmarks
 (`gallery/profiles/q2_refs.json`, `gallery/profiles/q2_duel_refs.json`) and
 verified against primary upstream mod sources:
 
