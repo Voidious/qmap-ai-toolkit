@@ -342,13 +342,20 @@ class TestQ2TexCore(unittest.TestCase):
             with self.assertRaises(ValueError):
                 q2tex.extract_skybox_edge(np.zeros((4, 4, 3)), 'diagonal')
 
-            # Reject normalized [0, 1] float RGB and non-finite floats without writing partial files
+            # Reject normalized [0, 1] float RGB (including slight overshoot/undershoot) and non-finite floats
             unit_dir = pathlib.Path(td) / 'env_unit'
             with self.assertRaises(ValueError):
                 q2tex.save_q2_skybox(
                     unit_dir,
                     'norm_',
                     lambda dx, dy, dz: np.stack([0.5 + 0.4 * dx, 0.5 + 0.4 * dy, 0.5 + 0.4 * dz], axis=-1),
+                    size=8,
+                )
+            with self.assertRaises(ValueError):
+                q2tex.save_q2_skybox(
+                    unit_dir,
+                    'hdr_',
+                    lambda dx, dy, dz: np.stack([0.6 + 0.8 * dx, -0.05 + 0.5 * dy, 0.3 + 0.9 * dz], axis=-1),
                     size=8,
                 )
             self.assertFalse(unit_dir.exists())

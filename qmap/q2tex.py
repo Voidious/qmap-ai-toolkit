@@ -721,12 +721,11 @@ def save_q2_skybox(
         raw_faces.append((face, arr))
 
     if all(np.issubdtype(arr.dtype, np.floating) for _, arr in raw_faces):
-        global_min = min(float(arr.min()) for _, arr in raw_faces)
         global_max = max(float(arr.max()) for _, arr in raw_faces)
-        if 0.0 < global_max <= 1.0 and global_min >= 0.0:
+        if 0.0 < global_max <= 4.0:
             raise ValueError(
-                f'Q2 skybox {clean_prefix!r} sample_dir_fn returned floating-point RGB in [0, 1] '
-                f'(max={global_max:.4g}); return 0..255 values instead'
+                f'Q2 skybox {clean_prefix!r} sample_dir_fn returned tiny floating-point RGB '
+                f'(max={global_max:.4g} <= 4); return 0..255 values instead of 0..1 normalized floats'
             )
 
     out_path = pathlib.Path(env_dir)
