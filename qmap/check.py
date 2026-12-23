@@ -1033,12 +1033,21 @@ def check_floating_clips(d, AIR, reach, *, step_h=STEP, max_gap=FLOATING_CLIP_MA
     """
     if not d.get('clips') or not reach:
         return []
-    C, XMIN, YMIN = d['C'], d['XMIN'], d['YMIN']
+    C, XMIN, YMIN, NX, NY = d['C'], d['XMIN'], d['YMIN'], d['NX'], d['NY']
     flagged = {}
     for node in reach:
         i, j, z = node
         vis_spans = AIR[i][j]
         if any(a == z for a, _b in vis_spans):
+            continue
+        # A 32-wide player centered on a 16u cell overlaps orthogonally adjacent cells, so a
+        # flush CLIP over 16u planks with 16u gaps (or a 1-cell ledge rim) is supported whenever
+        # an orthogonal neighbor has a visible floor at the same height z (matching vprofile.py).
+        if any(
+            0 <= i + di < NX and 0 <= j + dj < NY
+            and any(a == z for a, _b in AIR[i + di][j + dj])
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1))
+        ):
             continue
         # Only flag if visual geometry at z - 0.5 is open air extending > max_gap below z.
         gap = None

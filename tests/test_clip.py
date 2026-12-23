@@ -831,6 +831,40 @@ spawn(160, 0, 0, 180, 's2', sym=False)
         chk_ls = check.check_map(_load_template('none', layout_src=layout_low_shelf, items_src='')['dump_data'](), quiet=True)
         self.assertEqual(chk_ls['floating_clips'], [])
 
+        # 6. Plank bridge: flush CLIP over 16u-wide visible planks with 16u-wide gaps passes
+        #    (a 32-wide player always overlaps an adjacent plank at the same height), while a
+        #    wider 48u gap between planks leaves an unsupported center strip and IS flagged.
+        layout_planks_ok = """
+carve((-256, -128, 256, 128), 0, 256, 'hall', sym=False)
+fill((-256, -128, -64, 128), BOT, 64, None, sym=False)
+fill((64, -128, 256, 128), BOT, 64, None, sym=False)
+fill((-48, -64, -32, 64), 48, 64, None, sym=False)
+fill((-16, -64, 0, 64), 48, 64, None, sym=False)
+fill((16, -64, 32, 64), 48, 64, None, sym=False)
+fill((48, -64, 64, 64), 48, 64, None, sym=False)
+clip((-64, -64, 64, 64), 48, 64, sym=False)
+spawn(-160, 0, 64, 0, 's1', sym=False)
+spawn(160, 0, 64, 180, 's2', sym=False)
+"""
+        chk_planks = check.check_map(_load_template('none', layout_src=layout_planks_ok, items_src='')['dump_data'](), quiet=True)
+        self.assertEqual(chk_planks['floating_clips'], [])
+
+        layout_planks_wide_gap = """
+carve((-256, -128, 256, 128), 0, 256, 'hall', sym=False)
+fill((-256, -128, -64, 128), BOT, 64, None, sym=False)
+fill((64, -128, 256, 128), BOT, 64, None, sym=False)
+fill((-48, -64, -16, 64), 48, 64, None, sym=False)
+fill((32, -64, 64, 64), 48, 64, None, sym=False)
+clip((-64, -64, 64, 64), 48, 64, sym=False)
+spawn(-160, 0, 64, 0, 's1', sym=False)
+spawn(160, 0, 64, 180, 's2', sym=False)
+"""
+        chk_wide = check.check_map(_load_template('none', layout_src=layout_planks_wide_gap, items_src='')['dump_data'](), quiet=True)
+        self.assertEqual(len(chk_wide['floating_clips']), 1, chk_wide['floating_clips'])
+        self.assertEqual(chk_wide['floating_clips'][0]['x0'], 0)
+        self.assertEqual(chk_wide['floating_clips'][0]['x1'], 16)
+        self.assertEqual(chk_wide['floating_clips'][0]['max_gap'], 64.0)
+
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile Q1/Q2 CLIP tests')
 class TestClipVprofileQ2(unittest.TestCase):
