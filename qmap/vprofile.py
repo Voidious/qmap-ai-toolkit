@@ -2086,9 +2086,9 @@ def _scan_floating_clip_q2_numba(
     brush_firstside, brush_numsides, brush_contents,
     brushside_planes, brushside_texinfo, texinfo_flags,
     plane_normals, plane_dists, plane_types,
-    xs, ys, fs, max_gap, hull_inset, xy_ofs, contentmask,
+    xs, ys, fs, max_gap, hull_half, xy_ofs, contentmask,
 ):
-    """Return indices of reachable Q2 MASK_PLAYERSOLID floor nodes whose inset 32x32 footprint
+    """Return indices of reachable Q2 MASK_PLAYERSOLID floor nodes whose full 32x32 player footprint
     sweeps `max_gap` units downward through MASK_SOLID without hitting any visible solid/window."""
     M = len(xs)
     out = []
@@ -2104,8 +2104,8 @@ def _scan_floating_clip_q2_numba(
             plane_normals, plane_dists, plane_types,
             x, y, f + 1.0,
             x, y, f - max_gap,
-            -hull_inset, -hull_inset, 0.0,
-            hull_inset, hull_inset, 1.0,
+            -hull_half, -hull_half, 0.0,
+            hull_half, hull_half, 1.0,
             contentmask,
         )
         if not allsolid and not startsolid and frac >= 1.0:
@@ -2117,15 +2117,17 @@ def _scan_floating_clip_floors(B, nodes, R, x0, y0, roots0, S0, *, game=None, ma
     """Detect reachable player-hull walkable floors supported only by invisible CLIP / PLAYERCLIP
     brushes over > `max_gap` units of open visual air (hull 0 in Q1; MASK_SOLID in Q2).
 
-    Uses an inset 31.5x31.5 footprint (`hull_half - 0.25`) so flush side walls never count as
-    floor support while balcony overhangs, 45-degree solid ramps, and valid `stairs(..., clip=True)`
-    (<= 16u above visible treads) pass cleanly.
+    On Q2, sweeps the full player width (`hull_half = 16.0`) matching `scan_floors`: flush side
+    walls still cannot count as floor support because vertical brushes strictly outside the
+    standing player box have `d1 == d2 > 0` in `CM_ClipBoxToBrush`, while angled pillars, ledge
+    edges, 45-degree ramps, glass (`CONTENTS_WINDOW`), and valid `stairs(..., clip=True)` pass.
     """
     reach_ids = np.nonzero(R)[0]
     if not len(reach_ids):
         return []
     g = (games.Q2 if B.is_q2 else games.QW) if game is None else game
-    hull_inset = float(g.standing_box.width) / 2.0 - 0.25
+    hull_half = float(g.standing_box.width) / 2.0
+    hull_inset = hull_half - 0.25
     rxs = np.array([x0 + nodes[n][0] * C + 8.0 for n in reach_ids], np.float64)
     rys = np.array([y0 + nodes[n][1] * C + 8.0 for n in reach_ids], np.float64)
     rfs = np.array([float(nodes[n][2]) for n in reach_ids], np.float64)
@@ -2139,7 +2141,7 @@ def _scan_floating_clip_floors(B, nodes, R, x0, y0, roots0, S0, *, game=None, ma
             col.brush_firstside, col.brush_numsides, col.brush_contents,
             col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
             col.plane_normals, col.plane_dists, col.plane_types,
-            rxs, rys, rfs, float(max_gap), hull_inset,
+            rxs, rys, rfs, float(max_gap), hull_half,
             float(trace.Q2_SCAN_XY_OFFSET), np.int32(trace.MASK_SOLID),
         )
     else:
@@ -2171,7 +2173,7 @@ def _scan_floating_clip_floors(B, nodes, R, x0, y0, roots0, S0, *, game=None, ma
             tr_drop = B.tracer.box_trace(
                 (cx + trace.Q2_SCAN_XY_OFFSET, cy + trace.Q2_SCAN_XY_OFFSET, f + 1.0),
                 (cx + trace.Q2_SCAN_XY_OFFSET, cy + trace.Q2_SCAN_XY_OFFSET, z_world_min),
-                box=((-hull_inset, -hull_inset, 0.0), (hull_inset, hull_inset, 1.0)),
+                box=((-hull_half, -hull_half, 0.0), (hull_half, hull_half, 1.0)),
                 mask=trace.MASK_SOLID,
             )
             gap = max(float(max_gap), f - float(tr_drop.endpos[2]))

@@ -7,6 +7,7 @@ Run from the repository root:
 import contextlib
 import importlib.util
 import io
+import math
 import os
 import pathlib
 import re
@@ -915,6 +916,69 @@ class TestClipVprofileQ2(unittest.TestCase):
             )
             chk_backed = vprofile.profile(str(bp_backed), check_only=True, map_json=False)['_check']
             self.assertEqual(chk_backed['floating_clips'], [])
+
+    def test_vprofile_q2_allows_angled_pillar_edge_and_catches_flush_wall_clip(self):
+        # 1. 45-degree chamfered solid pillar x in [192..320], y in [64..192], z in [0..64]
+        #    with cut x + y >= 320 and NO clip brushes. Because Q2 scan_floors uses the full
+        #    32x32 player box at +1/32 XY offset, the 4 cells on the diagonal edge x+y=288
+        #    sit 0.0625u inside the 32u box boundary (which a 31.5u inset box falsely misses).
+        inv = math.sqrt(0.5)
+        pillar = {
+            'mins': (192.0, 64.0, 0.0),
+            'maxs': (320.0, 192.0, 64.0),
+            'contents': trace.CONTENTS_SOLID,
+            'sides': [
+                ((-1.0, 0.0, 0.0), -192.0, 0),
+                ((1.0, 0.0, 0.0), 320.0, 0),
+                ((0.0, -1.0, 0.0), -64.0, 0),
+                ((0.0, 1.0, 0.0), 192.0, 0),
+                ((0.0, 0.0, -1.0), 0.0, 0),
+                ((0.0, 0.0, 1.0), 64.0, 0),
+                ((-inv, -inv, 0.0), -320.0 * inv, 0),
+            ],
+        }
+        ents_pillar = [
+            {'classname': 'worldspawn', 'message': 'q2 angled pillar'},
+            {'classname': 'info_player_start', 'origin': '272 144 88', 'angle': '0'},
+            {'classname': 'info_player_deathmatch', 'origin': '272 144 88', 'angle': '0'},
+            {'classname': 'info_player_deathmatch', 'origin': '96 128 24', 'angle': '0'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            bp_pillar = _write_q2_bsp(
+                td, 'angled_pillar.bsp',
+                _room_shell(0, 0, 0, 512, 256, 256) + [pillar],
+                ents_pillar,
+            )
+            G = vprofile.build_floor_graph(str(bp_pillar))
+            diag_nodes = [
+                n for n, (i, j, f) in enumerate(G['nodes'])
+                if G['R'][n] and 60.0 < f < 68.0 and (G['cxy'](i, j)[0] + G['cxy'](i, j)[1]) == 288
+            ]
+            self.assertGreaterEqual(len(diag_nodes), 4, 'expected reachable cells right on the 45-deg edge')
+            chk_pillar = vprofile.profile(str(bp_pillar), check_only=True, map_json=False)['_check']
+            self.assertEqual(chk_pillar['floating_clips'], [])
+
+            # 2. Positive control: full 32u box must STILL flag a floating PLAYERCLIP bridge
+            #    running flush against a solid side wall at y=8 (1/32u from player -y face at y=8.03125).
+            bp_flush = _write_q2_bsp(
+                td, 'flush_wall_clip.bsp',
+                _room_shell(0, 0, 0, 512, 256, 256) + [
+                    _solid(0, 0, 0, 512, 8, 256),        # side wall flush with y=24 cell's -y box face
+                    _solid(0, 8, 0, 192, 256, 64),       # west balcony
+                    _solid(320, 8, 0, 512, 256, 64),     # east balcony
+                    _solid(192, 8, 48, 320, 48, 64, contents=_Q2_CLIP_CONTENTS),  # narrow clip strip flush along y=8 wall
+                ],
+                [
+                    {'classname': 'worldspawn', 'message': 'q2 flush wall clip'},
+                    {'classname': 'info_player_start', 'origin': '96 128 88', 'angle': '0'},
+                    {'classname': 'info_player_deathmatch', 'origin': '96 128 88', 'angle': '0'},
+                    {'classname': 'info_player_deathmatch', 'origin': '416 128 88', 'angle': '180'},
+                ],
+            )
+            fc_flush = vprofile.profile(str(bp_flush), check_only=True, map_json=False)['_check']['floating_clips']
+            self.assertEqual(len(fc_flush), 1, fc_flush)
+            self.assertGreaterEqual(fc_flush[0]['max_gap'], 64.0)
+            self.assertLessEqual(fc_flush[0]['y0'], 16)
 
     def test_vprofile_q1_flags_floating_clip_bridge_and_allows_ledges_and_backed_clips(self):
         room = (0.0, 0.0, 0.0, 512.0, 256.0, 256.0)
