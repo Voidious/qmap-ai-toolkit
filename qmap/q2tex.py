@@ -23,6 +23,7 @@ import os
 import pathlib
 import re
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+import warnings
 
 # `q2_texinfo_t::texture` is `std::array<char, 32>` (31 chars + NUL)
 # (`ericw-tools` `include/common/bspfile_q2.hh:209`).
@@ -730,6 +731,25 @@ def save_q2_skybox(
 
     out_path = pathlib.Path(env_dir)
     out_path.mkdir(parents=True, exist_ok=True)
+
+    target_ext = f'.{ext}'
+    target_rank = Q2_SKY_EXTS.index(target_ext)
+    sky_stems = {f'{clean_prefix.lower()}{face}' for face in Q2_SKY_FACES}
+    shadowing = sorted(
+        entry.name
+        for entry in out_path.iterdir()
+        if entry.is_file()
+        and entry.stem.lower() in sky_stems
+        and entry.suffix.lower() in Q2_SKY_EXTS
+        and Q2_SKY_EXTS.index(entry.suffix.lower()) < target_rank
+    )
+    if shadowing:
+        warnings.warn(
+            f"Q2 skybox {clean_prefix!r}: existing higher-priority file(s) in {out_path} "
+            f"({', '.join(shadowing)}) will shadow newly written {target_ext} faces in Q2PRO and Yamagi",
+            UserWarning,
+            stacklevel=2,
+        )
 
     written: List[str] = []
     for face, arr in raw_faces:

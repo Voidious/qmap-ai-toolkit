@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import warnings
 
 import numpy as np
 from PIL import Image
@@ -368,6 +369,22 @@ class TestQ2TexCore(unittest.TestCase):
                 lambda dx, dy, dz: np.stack([np.where(dz > 0, 200.0, 0.5)] * 3, axis=-1),
                 size=8,
             )
+
+            # Switching from TGA to PNG warns when existing higher-priority .tga files will shadow .png
+            sw_dir = pathlib.Path(td) / 'env_switch'
+            q2tex.save_q2_skybox(sw_dir, 'sw_', ok_fn, size=8, fmt='tga')
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                q2tex.save_q2_skybox(sw_dir, 'sw_', ok_fn, size=8, fmt='png')
+            self.assertEqual(len(caught), 1)
+            self.assertIn('shadow', str(caught[0].message))
+            self.assertIn('sw_rt.tga', str(caught[0].message))
+
+            # Overwriting same format or writing higher-priority .tga over .png stays silent
+            with warnings.catch_warnings(record=True) as caught_ok:
+                warnings.simplefilter('always')
+                q2tex.save_q2_skybox(sw_dir, 'sw_', ok_fn, size=8, fmt='tga')
+            self.assertEqual(caught_ok, [])
 
 
 class TestTexgenQ2Modes(unittest.TestCase):
