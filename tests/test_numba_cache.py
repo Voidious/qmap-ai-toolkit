@@ -45,6 +45,7 @@ def _base_env(temp_dir, *, cache_dir=None, write_bytecode=False):
         py_paths.append(env['PYTHONPATH'])
     env['PYTHONPATH'] = os.pathsep.join(py_paths)
     env['NUMBA_NUM_THREADS'] = '1'
+    env.pop('PYTHONPYCACHEPREFIX', None)
     if write_bytecode:
         env.pop('PYTHONDONTWRITEBYTECODE', None)
     else:
