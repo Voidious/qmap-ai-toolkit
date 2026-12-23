@@ -5393,7 +5393,6 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
     # (Q2 g_func.c defaults: speed=200, accel=500, decel=500, lip=8; Q1 plats.qc: speed=150, lip=8),
     # verify player-box shaft clearance and boarding/landing access, and add upward 'plat' edges.
     plats = 0
-    plats_unsupported = 0
     plat_specs = []
     q2_plat_spec = game.movers.get('func_plat') if B.is_q2 else None
     for e in B.ents:
@@ -5881,7 +5880,7 @@ def build_floor_graph(bsp_or_path, max_gap=128.0, exclusive_tele=False, gated_te
         tele=tele, tele_nodes=tele_nodes, tele_vols=tele_vols, gated_teles=gated_teles,
         exclusive_tele=exclusive_tele,
         pads=pads, pad_specs=pad_specs,
-        plats=plats, plat_specs=plat_specs, plats_unsupported=plats_unsupported,
+        plats=plats, plat_specs=plat_specs,
         trains=trains, train_specs=train_specs,
         double_jumps=len(double_jump_edges), double_jump_edges=double_jump_edges,
         swim_edges=swim_edges,
@@ -7896,8 +7895,6 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         pockets=[],
         min_passage=float(min_passage),
     )
-    if B.is_q2:
-        chk['plats_unsupported'] = G['plats_unsupported']
     extra_poi_nodes = set()
     adj_pockets = adj_check
     if mode == 'race':
@@ -13863,11 +13860,6 @@ def check_report(res):
     if rj:
         print(f'   note: {len(rj)} item(s) need the hook or a rocket jump (fine on perches): '
               + ', '.join(f"{cl.split('_', 1)[1]} {o}" for cl, o in rj[:6]) + (' ...' if len(rj) > 6 else ''))
-    n_plats_unsup = c.get('plats_unsupported', 0)
-    if n_plats_unsup:
-        noun = 'entity' if n_plats_unsup == 1 else 'entities'
-        print(f'   note: func_plat lift edges are refused on BSP38 until 5.0.0 '
-              f'({n_plats_unsup} func_plat {noun} skipped)')
     if not bad:
         extras = []
         if c.get('pads_checked'):
@@ -14049,11 +14041,6 @@ def main(argv=None):
             r['_check'] = chk_data
             check_report(r)
             r.pop('_check')
-        elif chk_data.get('plats_unsupported'):
-            n_plats_unsup = chk_data['plats_unsupported']
-            noun = 'entity' if n_plats_unsup == 1 else 'entities'
-            print(f'note: func_plat lift edges are refused on BSP38 until 5.0.0 '
-                  f'({n_plats_unsup} func_plat {noun} skipped)', file=sys.stderr)
         if args.targets:
             targets(r, ref=args.ref)
             if args.rj:

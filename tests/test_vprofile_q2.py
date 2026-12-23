@@ -106,7 +106,6 @@ class TestVprofileQ2(unittest.TestCase):
                     self.assertEqual(chk['pockets'], [])
                     self.assertEqual(chk['items_clipped'], [])
                     self.assertEqual(chk['items_unreached'], [])
-                    self.assertEqual(chk['plats_unsupported'], 0)
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
                         vprofile.check_report(res)
@@ -475,7 +474,6 @@ class TestVprofileQ2(unittest.TestCase):
             # 1. Q2 func_plat lift edges work on BSP38 (Q2 defaults: speed=200, key accel/decel=50 -> 500 u/s^2, lip=8)
             G = vprofile.build_floor_graph(str(p))
             self.assertEqual(G['plats'], 1)
-            self.assertEqual(G['plats_unsupported'], 0)
             self.assertEqual(len(G['plat_specs']), 1)
             ps = G['plat_specs'][0]
             self.assertFalse(ps['blocked'])
