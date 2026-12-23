@@ -1166,11 +1166,134 @@ def blockout_texture_checks(faces, *, owner_class=None):
     return findings
 
 
+def _resolve_q2_skybox_files(sky, search_paths):
+    """Locate local `env/<sky>{rt,bk,lf,ft,up,dn}.{tga,png,pcx,jpg,jpeg}` files in Q2 search paths."""
+    if not isinstance(sky, str):
+        return None, {}
+    clean = sky.strip()
+    if not clean or '/' in clean or '\\' in clean or '..' in clean or any(ch.isspace() for ch in clean):
+        return None, {}
+    sky_lower = clean.lower()
+    stem_to_face = {f'{sky_lower}{face}': face for face in q2tex.Q2_SKY_FACES}
+    ext_rank = {ext: idx for idx, ext in enumerate(q2tex.Q2_SKY_EXTS)}
+    for root in search_paths:
+        if not root:
+            continue
+        env_dir = Path(root) / 'env'
+        if not env_dir.is_dir():
+            continue
+        found = {}
+        try:
+            entries = sorted(env_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file():
+                continue
+            ext = entry.suffix.lower()
+            if ext not in ext_rank:
+                continue
+            face = stem_to_face.get(entry.stem.lower())
+            if face is None:
+                continue
+            prev = found.get(face)
+            if prev is None or ext_rank[ext] < ext_rank[prev.suffix.lower()]:
+                found[face] = entry
+        if found:
+            return env_dir, found
+    return None, {}
+
+
+def _resample_edge_strip(strip, target_len):
+    """Linearly resample an `(N, 3)` RGB edge strip to `(target_len, 3)`."""
+    if len(strip) == target_len:
+        return strip
+    if len(strip) == 1:
+        return np.repeat(strip, target_len, axis=0)
+    src_x = np.linspace(0.0, 1.0, len(strip))
+    dst_x = np.linspace(0.0, 1.0, target_len)
+    return np.stack([np.interp(dst_x, src_x, strip[:, c]) for c in range(strip.shape[1])], axis=-1)
+
+
+def skybox_seam_checks(sky, search_paths, *, tolerance=16.0):
+    """Audit Quake 2 local custom skybox cube-edge continuity across all 12 edges.
+
+    Uses Quake 2's `gl1_warp.c` / `gl3_warp.c` `st_to_vec` + `skytexorder` + `t = 1 - t`
+    orientation (`q2tex.Q2_SKY_EDGES`). Returns `(findings, checked_edges)`. When `sky`
+    does not resolve to any local `env/<sky>*` files under `search_paths` (e.g. stock Q2
+    skyboxes such as `unit1_`), returns `([], 0)` without warning.
+    """
+    env_dir, files = _resolve_q2_skybox_files(sky, search_paths)
+    if env_dir is None:
+        return [], 0
+    clean_sky = sky.strip()
+    findings = []
+    missing_faces = [face for face in q2tex.Q2_SKY_FACES if face not in files]
+    if missing_faces:
+        findings.append(finding(
+            'missing-texture',
+            f"Q2 custom skybox '{clean_sky}' missing face(s): {', '.join(missing_faces)}",
+            sky=clean_sky,
+            missing_faces=missing_faces,
+            env_dir=str(env_dir),
+        ))
+    images = {}
+    for face, fpath in sorted(files.items()):
+        try:
+            with Image.open(fpath) as im:
+                images[face] = np.asarray(im.convert('RGB'), dtype=np.float64)
+        except OSError:
+            findings.append(finding(
+                'missing-texture',
+                f"Q2 custom skybox '{clean_sky}' unreadable face {face}: {fpath.name}",
+                sky=clean_sky,
+                face=face,
+                file=str(fpath),
+                env_dir=str(env_dir),
+            ))
+    checked = 0
+    for edge_name, face_a, border_a, face_b, border_b, flip_b in q2tex.Q2_SKY_EDGES:
+        if face_a not in images or face_b not in images:
+            continue
+        checked += 1
+        edge_a = q2tex.extract_skybox_edge(images[face_a], border_a, flip=False)
+        edge_b = q2tex.extract_skybox_edge(images[face_b], border_b, flip=flip_b)
+        if len(edge_a) != len(edge_b):
+            target_len = max(len(edge_a), len(edge_b))
+            edge_a = _resample_edge_strip(edge_a, target_len)
+            edge_b = _resample_edge_strip(edge_b, target_len)
+        diff = np.abs(edge_a - edge_b)
+        max_diff = float(diff.max())
+        mean_diff = float(diff.mean())
+        p95_diff = float(np.percentile(diff, 95))
+        if max_diff > tolerance:
+            findings.append(finding(
+                'skybox-seam',
+                f"Q2 skybox '{clean_sky}' edge {edge_name} RGB discontinuity "
+                f"max={max_diff:.1f}, mean={mean_diff:.1f} (tolerance {tolerance:g})",
+                sky=clean_sky,
+                edge=edge_name,
+                face_a=face_a,
+                face_b=face_b,
+                file_a=str(files[face_a]),
+                file_b=str(files[face_b]),
+                max_diff=round(max_diff, 4),
+                mean_diff=round(mean_diff, 4),
+                p95_diff=round(p95_diff, 4),
+                tolerance=tolerance,
+            ))
+    return findings, checked
+
+
 def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, search_paths=None, game='auto',
           wall_textures=(), portal_textures=(), panel_textures=(), band_gap=32, sky_gap=8,
-          floor_step=16, dark_threshold=0, max_floor_cells=1000000, corner_u=False):
-    if not np.isfinite([band_gap, sky_gap, floor_step, dark_threshold]).all() or min(band_gap, sky_gap, dark_threshold) < 0 or dark_threshold > 255 or floor_step <= 0 or max_floor_cells <= 0:
-        raise ValueError('require finite nonnegative gaps, 0 <= dark threshold <= 255, and positive floor step/budget')
+          floor_step=16, dark_threshold=0, max_floor_cells=1000000, corner_u=False,
+          skybox_tolerance=16.0):
+    if (not np.isfinite([band_gap, sky_gap, floor_step, dark_threshold, skybox_tolerance]).all()
+            or min(band_gap, sky_gap, dark_threshold, skybox_tolerance) < 0
+            or dark_threshold > 255 or skybox_tolerance > 255
+            or floor_step <= 0 or max_floor_cells <= 0):
+        raise ValueError('require finite nonnegative gaps, 0 <= dark/skybox thresholds <= 255, and positive floor step/budget')
     path = Path(path)
     if path.suffix.lower() not in ('.map', '.bsp'):
         raise ValueError('input must be a .map or BSP29/BSP2/BSP2rmq/BSP38 .bsp')
@@ -1325,16 +1448,37 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, search_paths=No
                                    curtain_faces=compiled_faces))
     else:
         findings.extend(sky_checks(sky_faces, sky_gap, curtain_faces=sky_faces, brushes=brushes))
+    skybox_edges = 0
+    if is_q2:
+        world_sky = None
+        if bsp_path.is_file():
+            world_ent = next((e for e in bsp.bsp.entities if e.get('classname', '').lower() == 'worldspawn'), {})
+            world_sky = world_ent.get('sky')
+        if not world_sky and properties:
+            world_ent = next((e for e in properties if e.get('classname', '').lower() == 'worldspawn'), {})
+            world_sky = world_ent.get('sky')
+        sky_paths = list(q2_paths)
+        if bsp_path.is_file():
+            seen_sp = {str(p) for p in sky_paths}
+            bp = bsp_path.resolve()
+            for extra_root in (bp.parent, bp.parent.parent):
+                if str(extra_root) not in seen_sp:
+                    seen_sp.add(str(extra_root))
+                    sky_paths.append(extra_root)
+        skybox_findings, skybox_edges = skybox_seam_checks(world_sky, sky_paths, tolerance=skybox_tolerance)
+        findings.extend(skybox_findings)
     return {'input': str(path), 'game': resolved_game,
             'map': str(map_path) if map_path.is_file() else None,
             'bsp': str(bsp_path) if bsp_path.is_file() else None, 'wads': wads,
             'findings': findings, 'counts': dict(sorted(Counter(item['code'] for item in findings).items())),
             'coverage': {'geometry': 'compiled BSP faces' if bsp_path.is_file() else 'source faces with sampled exposure',
-                         'faces': len(geometry), 'standable_floor_cells': checked, 'skipped': skipped},
+                         'faces': len(geometry), 'standable_floor_cells': checked,
+                         'skybox_edges': skybox_edges, 'skipped': skipped},
             'settings': dict(game=resolved_game, band_gap=band_gap, sky_gap=sky_gap, floor_step=floor_step,
                              dark_threshold=dark_threshold, max_floor_cells=max_floor_cells,
                              wall_textures=list(wall_textures), portal_textures=list(portal_textures),
-                             panel_textures=list(panel_textures), corner_u=corner_u)}
+                             panel_textures=list(panel_textures), corner_u=corner_u,
+                             skybox_tolerance=skybox_tolerance)}
 
 
 def main(argv=None):
@@ -1354,6 +1498,7 @@ def main(argv=None):
     parser.add_argument('--sky-gap', type=float, default=8, help='maximum decal clearance from sky')
     parser.add_argument('--floor-step', type=float, default=16, help='floor sample grid spacing in world units')
     parser.add_argument('--dark-threshold', type=float, default=0, help='maximum lightmap luminance, 0..255 (default: exact black)')
+    parser.add_argument('--skybox-tolerance', type=float, default=16.0, help='maximum Q2 custom skybox cube-edge RGB channel discontinuity, 0..255 (default: 16)')
     parser.add_argument('--max-floor-cells', type=int, default=1000000)
     parser.add_argument('--ignore', action='append', default=[], help='ignore a finding code (repeatable)')
     parser.add_argument('--limit', type=int, default=40, help='maximum findings printed; JSON retains all')
@@ -1366,7 +1511,8 @@ def main(argv=None):
                        wall_textures=args.wall_texture, portal_textures=args.portal_texture,
                        panel_textures=args.panel_texture,
                        band_gap=args.band_gap, sky_gap=args.sky_gap, floor_step=args.floor_step,
-                       dark_threshold=args.dark_threshold, max_floor_cells=args.max_floor_cells, corner_u=args.corner_u)
+                       dark_threshold=args.dark_threshold, max_floor_cells=args.max_floor_cells,
+                       corner_u=args.corner_u, skybox_tolerance=args.skybox_tolerance)
         report['ignored_codes'] = args.ignore
         active = [item for item in report['findings'] if item['code'] not in args.ignore]
         if args.report:
@@ -1377,8 +1523,9 @@ def main(argv=None):
             if report_path in {Path(value).resolve() for value in inputs if value}:
                 raise ValueError('report must not overwrite an input map, BSP, WAD, or .lit')
             report_path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+        sky_note = f'; {report["coverage"]["skybox_edges"]} skybox edges' if report['coverage'].get('skybox_edges') else ''
         print(f'{args.input}: {len(active)} findings; {report["coverage"]["faces"]} faces; '
-              f'{report["coverage"]["standable_floor_cells"]} standable floor cells')
+              f'{report["coverage"]["standable_floor_cells"]} standable floor cells{sky_note}')
         for item in active[:max(0, args.limit)]:
             locations = '; '.join(f'{face["face"]} [{face["texture"]}] at {face["position"]}' for face in item['faces'][:2])
             print(f'  {item["code"]}: {item["message"]}' + (f' — {locations}' if locations else ''))

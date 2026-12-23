@@ -798,6 +798,7 @@ def _write_q2_test_bsp(
     floor_value=0,
     extra_faces=(),
     extra_brushes=(),
+    sky='unit1_',
     qbism=False,
 ):
     """Build a valid synthetic Q2 BSP38 (`IBSP:38` or `QBSP:38`) with real collision brushes & RGB lightmap.
@@ -809,7 +810,8 @@ def _write_q2_test_bsp(
     `extra_brushes`: iterable of `(lo, hi, contents)` AABBs placed in the single leaf.
     """
     lumps = [b''] * 19
-    lumps[0] = b'{"classname" "worldspawn" "sky" "unit1_"}\0'
+    sky_prop = f' "sky" "{sky}"' if sky else ''
+    lumps[0] = f'{{"classname" "worldspawn"{sky_prop}}}\0'.encode('latin1')
 
     planes = []
 
@@ -1153,6 +1155,194 @@ class TestQuake2Texcheck(unittest.TestCase):
             self.assertEqual(rep['game'], 'q1')
             self.assertIn('wall-course', rep['counts'])
             self.assertFalse(any('Q2 textures/' in s for s in rep['coverage']['skipped']))
+
+    def test_q2_skybox_cube_edge_seam_checks(self):
+        from PIL import Image
+        import q2tex
+
+        def sample_sky(dx, dy, dz):
+            r = 127.5 + 85.0 * dx + 25.0 * dy * dz + 15.0 * dz
+            g = 127.5 + 85.0 * dy + 25.0 * dz * dx - 15.0 * dx
+            b = 127.5 + 85.0 * dz + 25.0 * dx * dy + 15.0 * dy
+            return np.stack([r, g, b], axis=-1)
+
+        def write_q2_map(path, sky_value):
+            def vface(p1, p2, p3, tex, uax, vax):
+                return (f'( {p1[0]} {p1[1]} {p1[2]} ) ( {p2[0]} {p2[1]} {p2[2]} ) ( {p3[0]} {p3[1]} {p3[2]} ) '
+                        f'{tex} {uax} {vax} 0 1 1 1 0 0')
+            box = brush_block([
+                vface((0, 0, 0), (0, 64, 0), (0, 0, 64), 'custom/wall', '[ 0 1 0 0 ]', '[ 0 0 -1 0 ]'),
+                vface((64, 0, 0), (64, 0, 64), (64, 64, 0), 'custom/wall', '[ 0 1 0 0 ]', '[ 0 0 -1 0 ]'),
+                vface((0, 0, 0), (0, 0, 64), (64, 0, 0), 'custom/wall', '[ 1 0 0 0 ]', '[ 0 0 -1 0 ]'),
+                vface((0, 64, 0), (64, 64, 0), (0, 64, 64), 'custom/wall', '[ 1 0 0 0 ]', '[ 0 0 -1 0 ]'),
+                vface((0, 0, 0), (64, 0, 0), (0, 64, 0), 'custom/wall', '[ 1 0 0 0 ]', '[ 0 -1 0 0 ]'),
+                vface((0, 0, 64), (0, 64, 64), (64, 0, 64), 'custom/wall', '[ 1 0 0 0 ]', '[ 0 -1 0 0 ]'),
+            ])
+            sky_line = f'"sky" "{sky_value}"\n' if sky_value else ''
+            Path(path).write_text(f'{{\n"classname" "worldspawn"\n{sky_line}{box}\n}}\n', encoding='utf-8')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_png(root / 'textures' / 'custom' / 'wall.png', 64, 64)
+            env_dir = root / 'env'
+
+            # 1. Stock skybox absent locally -> quiet no-op (0 findings, 0 edges checked)
+            map_stock = root / 'stock.map'
+            write_q2_map(map_stock, 'unit1_')
+            rep_stock = texcheck.audit(map_stock, search_paths=[root])
+            self.assertEqual(rep_stock['counts'], {})
+            self.assertEqual(rep_stock['coverage']['skybox_edges'], 0)
+
+            # 2. Seamless local custom TGA skybox -> 0 findings, all 12 edges verified
+            q2tex.save_q2_skybox(env_dir, 'good_', sample_sky, size=32)
+            map_good = root / 'good.map'
+            write_q2_map(map_good, 'good_')
+            rep_good = texcheck.audit(map_good, search_paths=[root])
+            self.assertEqual(rep_good['counts'], {})
+            self.assertEqual(rep_good['coverage']['skybox_edges'], 12)
+            self.assertEqual(rep_good['settings']['skybox_tolerance'], 16.0)
+
+            # 3. Seamless PNG and PCX skyboxes also pass cleanly
+            q2tex.save_q2_skybox(env_dir, 'goodpng_', sample_sky, size=32, fmt='png')
+            map_png = root / 'goodpng.map'
+            write_q2_map(map_png, 'goodpng_')
+            rep_png = texcheck.audit(map_png, search_paths=[root])
+            self.assertEqual(rep_png['counts'], {})
+            self.assertEqual(rep_png['coverage']['skybox_edges'], 12)
+
+            # PCX skybox using uniform/gradual palette (PIL saves P-mode PCX cleanly)
+            for face in q2tex.Q2_SKY_FACES:
+                src = Image.open(env_dir / f'good_{face}.tga')
+                src.quantize(colors=256).save(env_dir / f'goodpcx_{face}.pcx', format='PCX')
+            map_pcx = root / 'goodpcx.map'
+            write_q2_map(map_pcx, 'goodpcx_')
+            rep_pcx = texcheck.audit(map_pcx, search_paths=[root], skybox_tolerance=20.0)
+            self.assertEqual(rep_pcx['counts'], {})
+            self.assertEqual(rep_pcx['coverage']['skybox_edges'], 12)
+
+            # 4. Compiled BSP38-only audit (no .map) reads worldspawn "sky" from BSP entities
+            bsp_good = _write_q2_test_bsp(
+                root / 'bsp_good.bsp',
+                sky='good_',
+                lighting=bytes([120, 120, 120] * 9),
+            )
+            self._write_png(root / 'textures' / 'custom' / 'floor.png', 64, 64)
+            rep_bsp = texcheck.audit(bsp_good, search_paths=[root])
+            self.assertEqual(rep_bsp['counts'], {})
+            self.assertEqual(rep_bsp['coverage']['skybox_edges'], 12)
+
+            # 5. Misoriented `up` face (classic up=(-v,-u,+1) vertical flip) flags all 4 top edges
+            q2tex.save_q2_skybox(env_dir, 'badup_', sample_sky, size=32)
+            up_path = env_dir / 'badup_up.tga'
+            up_arr = np.asarray(Image.open(up_path))
+            Image.fromarray(up_arr[::-1, :], 'RGB').save(up_path, format='TGA')
+            map_badup = root / 'badup.map'
+            write_q2_map(map_badup, 'badup_')
+            rep_badup = texcheck.audit(map_badup, search_paths=[root])
+            self.assertEqual(rep_badup['coverage']['skybox_edges'], 12)
+            self.assertEqual(rep_badup['counts'].get('skybox-seam'), 4)
+            bad_edges = {f['edge'] for f in rep_badup['findings'] if f['code'] == 'skybox-seam'}
+            self.assertEqual(bad_edges, {'rt-up', 'lf-up', 'bk-up', 'ft-up'})
+            for item in rep_badup['findings']:
+                self.assertEqual(item['sky'], 'badup_')
+                self.assertGreater(item['max_diff'], 50.0)
+                self.assertGreater(item['mean_diff'], 10.0)
+
+            # 6. Misoriented `dn` face flags all 4 bottom edges
+            q2tex.save_q2_skybox(env_dir, 'baddn_', sample_sky, size=32)
+            dn_path = env_dir / 'baddn_dn.tga'
+            dn_arr = np.asarray(Image.open(dn_path))
+            Image.fromarray(dn_arr[::-1, :], 'RGB').save(dn_path, format='TGA')
+            findings_dn, checked_dn = texcheck.skybox_seam_checks('baddn_', [root])
+            self.assertEqual(checked_dn, 12)
+            self.assertEqual({f['edge'] for f in findings_dn}, {'rt-dn', 'lf-dn', 'bk-dn', 'ft-dn'})
+
+            # 7. Swapped side faces (`rt` <-> `lf`) flags all 8 edges touching `rt` or `lf`
+            q2tex.save_q2_skybox(env_dir, 'swap_', sample_sky, size=32)
+            rt_bytes = (env_dir / 'swap_rt.tga').read_bytes()
+            lf_bytes = (env_dir / 'swap_lf.tga').read_bytes()
+            (env_dir / 'swap_rt.tga').write_bytes(lf_bytes)
+            (env_dir / 'swap_lf.tga').write_bytes(rt_bytes)
+            findings_swap, checked_swap = texcheck.skybox_seam_checks('swap_', [root])
+            self.assertEqual(checked_swap, 12)
+            self.assertEqual(
+                {f['edge'] for f in findings_swap},
+                {'rt-bk', 'rt-ft', 'lf-bk', 'lf-ft', 'rt-up', 'lf-up', 'rt-dn', 'lf-dn'},
+            )
+
+            # 8. Incomplete local skybox (missing `up`) reports missing-texture & checks remaining 8 edges
+            q2tex.save_q2_skybox(env_dir, 'partial_', sample_sky, size=32)
+            (env_dir / 'partial_up.tga').unlink()
+            findings_partial, checked_partial = texcheck.skybox_seam_checks('partial_', [root])
+            self.assertEqual(checked_partial, 8)
+            self.assertEqual([f['code'] for f in findings_partial], ['missing-texture'])
+            self.assertEqual(findings_partial[0]['missing_faces'], ['up'])
+
+            # 9. Mismatched face resolution (64x64 `up` vs 32x32 sides) resamples cleanly
+            q2tex.save_q2_skybox(env_dir, 'mixed_', sample_sky, size=32)
+            dx, dy, dz = q2tex.skybox_face_dirs('up', 64, normalize=True)
+            up64 = np.clip(np.rint(sample_sky(dx, dy, dz)), 0, 255).astype(np.uint8)
+            Image.fromarray(up64, 'RGB').save(env_dir / 'mixed_up.tga', format='TGA')
+            findings_mixed, checked_mixed = texcheck.skybox_seam_checks('mixed_', [root])
+            self.assertEqual(checked_mixed, 12)
+            self.assertEqual(findings_mixed, [])
+
+            # 10. Extension precedence: .tga takes priority over .png when both exist
+            q2tex.save_q2_skybox(env_dir, 'prio_', sample_sky, size=16)
+            Image.new('RGB', (16, 16), (0, 0, 0)).save(env_dir / 'prio_up.png', format='PNG')
+            findings_prio, checked_prio = texcheck.skybox_seam_checks('prio_', [root])
+            self.assertEqual(checked_prio, 12)
+            self.assertEqual(findings_prio, [])
+
+            # 11. CLI --strict, --ignore skybox-seam, --skybox-tolerance, and invalid tolerance exit 2
+            rep_json = root / 'sky_report.json'
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc_strict = texcheck.main([str(map_badup), '--path', str(root), '--strict', '--report', str(rep_json)])
+                rc_ignored = texcheck.main([str(map_badup), '--path', str(root), '--strict', '--ignore', 'skybox-seam'])
+                rc_loose = texcheck.main([str(map_badup), '--path', str(root), '--strict', '--skybox-tolerance', '255'])
+            self.assertEqual(rc_strict, 1, buf.getvalue())
+            self.assertEqual(rc_ignored, 0, buf.getvalue())
+            self.assertEqual(rc_loose, 0, buf.getvalue())
+            self.assertIn('12 skybox edges', buf.getvalue())
+            written = json.loads(rep_json.read_text(encoding='utf-8'))
+            self.assertEqual(written['coverage']['skybox_edges'], 12)
+            self.assertEqual(written['counts']['skybox-seam'], 4)
+            with self.assertRaises(SystemExit) as cm, contextlib.redirect_stderr(io.StringIO()):
+                texcheck.main([str(map_good), '--path', str(root), '--skybox-tolerance', '-1'])
+            self.assertEqual(cm.exception.code, 2)
+
+            # 12. Case-insensitive filenames & unreadable skybox face handled cleanly without crashing
+            q2tex.save_q2_skybox(env_dir, 'CaseSky_', sample_sky, size=16)
+            for face in q2tex.Q2_SKY_FACES:
+                src_p = env_dir / f'CaseSky_{face}.tga'
+                src_p.rename(env_dir / f'CaseSky_{face.upper()}.TGA')
+            findings_ci, checked_ci = texcheck.skybox_seam_checks('casesky_', [root])
+            self.assertEqual(checked_ci, 12)
+            self.assertEqual(findings_ci, [])
+
+            (env_dir / 'CaseSky_DN.TGA').write_bytes(b'not-a-valid-tga')
+            findings_corrupt, checked_corrupt = texcheck.skybox_seam_checks('casesky_', [root])
+            self.assertEqual(checked_corrupt, 8)
+            self.assertEqual([f['code'] for f in findings_corrupt], ['missing-texture'])
+            self.assertEqual(findings_corrupt[0]['face'], 'dn')
+
+            # 13. Q1 mode ignores worldspawn "sky" / env/ cleanly
+            q1_dir = root / 'q1_sky'
+            q1_dir.mkdir()
+            write_wad(q1_dir / 'q1.wad', {'stone': (64, 64)})
+            q2tex.save_q2_skybox(q1_dir / 'env', 'badup_', sample_sky, size=16)
+            bad_up_q1 = q1_dir / 'env' / 'badup_up.tga'
+            Image.fromarray(np.asarray(Image.open(bad_up_q1))[::-1, :], 'RGB').save(bad_up_q1, format='TGA')
+            q1_map = q1_dir / 'q1.map'
+            q1_map.write_text(
+                entity_block('worldspawn', brush_block(box_faces(0, 0, 0, 64, 64, 64, 'stone')), extra_epairs='"wad" "q1.wad"\n"sky" "badup_"\n'),
+                encoding='utf-8',
+            )
+            rep_q1 = texcheck.audit(q1_map)
+            self.assertEqual(rep_q1['game'], 'q1')
+            self.assertEqual(rep_q1['coverage']['skybox_edges'], 0)
+            self.assertNotIn('skybox-seam', rep_q1['counts'])
 
 
 if __name__ == '__main__':

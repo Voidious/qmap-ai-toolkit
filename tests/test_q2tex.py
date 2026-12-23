@@ -241,6 +241,106 @@ class TestQ2TexCore(unittest.TestCase):
             with self.assertRaises(ValueError):
                 q2tex.save_q2_anim(out_dir, [('only_one', f0)])
 
+    def test_save_q2_skybox_st_to_vec_all_12_edges_and_formats(self):
+        # Verify raw st_to_vec directions and unit normalization for every face
+        u_lin = np.linspace(-1.0, 1.0, 8, dtype=np.float64)
+        v_lin = np.linspace(-1.0, 1.0, 8, dtype=np.float64)
+        uu, vv = np.meshgrid(u_lin, v_lin)
+        ones = np.ones_like(uu)
+        expected_raw = {
+            'rt': (ones, -uu, -vv),
+            'lf': (-ones, uu, -vv),
+            'bk': (uu, ones, -vv),
+            'ft': (-uu, -ones, -vv),
+            'up': (vv, -uu, ones),
+            'dn': (-vv, -uu, -ones),
+        }
+        for face, (ex, ey, ez) in expected_raw.items():
+            rx, ry, rz = q2tex.skybox_face_dirs(face, 8, normalize=False)
+            np.testing.assert_allclose(rx, ex)
+            np.testing.assert_allclose(ry, ey)
+            np.testing.assert_allclose(rz, ez)
+            ux, uy, uz = q2tex.skybox_face_dirs(face, 8, normalize=True)
+            np.testing.assert_allclose(ux * ux + uy * uy + uz * uz, 1.0, atol=1e-12)
+
+        # Asymmetric 3D directional sky color (breaks all mirror/rotation symmetries)
+        def sample_dir(dx, dy, dz):
+            r = 127.5 + 85.0 * dx + 25.0 * dy * dz + 15.0 * dz
+            g = 127.5 + 85.0 * dy + 25.0 * dz * dx - 15.0 * dx
+            b = 127.5 + 85.0 * dz + 25.0 * dx * dy + 15.0 * dy
+            return np.stack([r, g, b], axis=-1)
+
+        with tempfile.TemporaryDirectory() as td:
+            for fmt in ('tga', 'png'):
+                with self.subTest(fmt=fmt):
+                    env_dir = pathlib.Path(td) / f'env_{fmt}'
+                    paths = q2tex.save_q2_skybox(env_dir, 'dusk_', sample_dir, size=32, fmt=fmt)
+                    self.assertEqual(len(paths), 6)
+                    self.assertEqual(
+                        [pathlib.Path(p).name for p in paths],
+                        [f'dusk_{face}.{fmt}' for face in q2tex.Q2_SKY_FACES],
+                    )
+                    imgs = {}
+                    for face, fpath in zip(q2tex.Q2_SKY_FACES, paths):
+                        p = pathlib.Path(fpath)
+                        self.assertTrue(p.is_file())
+                        if fmt == 'png':
+                            self.assertEqual(_png_ihdr(p), (32, 32, 8, 2))
+                        else:
+                            # Uncompressed 24-bit true-color TGA (image_type=2, bpp=24)
+                            hdr = p.read_bytes()[:18]
+                            self.assertEqual(hdr[2], 2)
+                            self.assertEqual(hdr[16], 24)
+                        with Image.open(p) as im:
+                            self.assertEqual(im.mode, 'RGB')
+                            self.assertEqual(im.size, (32, 32))
+                            imgs[face] = np.asarray(im, dtype=np.float64)
+
+                    # Every one of the 12 cube edges must match pixel-for-pixel (max diff == 0)
+                    self.assertEqual(len(q2tex.Q2_SKY_EDGES), 12)
+                    for edge_name, fa, ba, fb, bb, flip_b in q2tex.Q2_SKY_EDGES:
+                        ea = q2tex.extract_skybox_edge(imgs[fa], ba, flip=False)
+                        eb = q2tex.extract_skybox_edge(imgs[fb], bb, flip=flip_b)
+                        max_diff = float(np.abs(ea - eb).max())
+                        self.assertEqual(max_diff, 0.0, f'Edge {edge_name} mismatch ({fmt}): {max_diff}')
+
+                    # Negative control: flipping `up` vertically (wrong {-v,-u,+1} sign) breaks top edges
+                    bad_imgs = dict(imgs, up=imgs['up'][::-1, :])
+                    top_diffs = {}
+                    for edge_name, fa, ba, fb, bb, flip_b in q2tex.Q2_SKY_EDGES:
+                        if fb == 'up':
+                            ea = q2tex.extract_skybox_edge(bad_imgs[fa], ba, flip=False)
+                            eb = q2tex.extract_skybox_edge(bad_imgs[fb], bb, flip=flip_b)
+                            top_diffs[edge_name] = float(np.abs(ea - eb).max())
+                    self.assertTrue(all(d > 50.0 for d in top_diffs.values()), top_diffs)
+
+    def test_save_q2_skybox_validation_guards(self):
+        def ok_fn(dx, dy, dz):
+            return np.full(dx.shape + (3,), 128, dtype=np.uint8)
+
+        with tempfile.TemporaryDirectory() as td:
+            env_dir = pathlib.Path(td) / 'env'
+            for bad_prefix in ('', '   ', ' lead', 'sub/sky', 'sub\\sky', '..sky', 'a b', 'sky*', 'sky.tga', 'a' * 46, 'skÿ'):
+                with self.subTest(prefix=bad_prefix):
+                    with self.assertRaises(ValueError):
+                        q2tex.save_q2_skybox(env_dir, bad_prefix, ok_fn, size=8)
+            for bad_size in (0, 1, -16, True, '16'):
+                with self.subTest(size=bad_size):
+                    with self.assertRaises(ValueError):
+                        q2tex.save_q2_skybox(env_dir, 'ok_', ok_fn, size=bad_size)
+            with self.assertRaises(ValueError):
+                q2tex.save_q2_skybox(env_dir, 'ok_', 'not_callable', size=8)
+            with self.assertRaises(ValueError):
+                q2tex.save_q2_skybox(env_dir, 'ok_', ok_fn, size=8, fmt='jpg')
+            with self.assertRaises(ValueError):
+                q2tex.save_q2_skybox(env_dir, 'ok_', lambda dx, dy, dz: np.zeros(dx.shape, dtype=np.uint8), size=8)
+            with self.assertRaises(ValueError):
+                q2tex.save_q2_skybox(env_dir, 'ok_', lambda dx, dy, dz: np.zeros((4, 4, 3), dtype=np.uint8), size=8)
+            with self.assertRaises(ValueError):
+                q2tex.skybox_face_dirs('invalid', 8)
+            with self.assertRaises(ValueError):
+                q2tex.extract_skybox_edge(np.zeros((4, 4, 3)), 'diagonal')
+
 
 class TestTexgenQ2Modes(unittest.TestCase):
     def _assert_valid_q2_output_dir(self, out_dir, expected_texset, min_count):
