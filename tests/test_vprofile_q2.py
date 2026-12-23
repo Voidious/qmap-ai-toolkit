@@ -1610,6 +1610,57 @@ class TestVprofileQ2(unittest.TestCase):
                 'Slab-free Q2 lava shaft hanging over lower room must stay reachable via drop',
             )
 
+    def test_q2_vprofile_flags_spawns_in_func_plat_pit_func_door_and_trigger_hurt(self):
+        brushes = _room_shell(0, 0, 0, 512, 384, 256)
+        submodels = [
+            # *1: untargeted func_plat raised at (128..224, 128..224, 112..128), height=128 -> lowered pit z=-16..0
+            [_solid(128, 128, 112, 224, 224, 128)],
+            # *2: func_door closed at (320..336, 128..256, 0..128), angle=90
+            [_solid(320, 128, 0, 336, 256, 128)],
+            # *3: active trigger_hurt at (384..464, 48..128, 0..96)
+            [_solid(384, 48, 0, 464, 128, 96)],
+            # *4: START_OFF (spawnflags=1) trigger_hurt at (48..112, 48..112, 0..96)
+            [_solid(48, 48, 0, 112, 112, 96)],
+        ]
+        ents = [
+            {'classname': 'worldspawn', 'message': 'Q2 Spawn Mover Test'},
+            {'classname': 'func_plat', 'model': '*1', 'height': '128'},
+            {'classname': 'func_door', 'model': '*2', 'angle': '90'},
+            {'classname': 'trigger_hurt', 'model': '*3', 'dmg': '25'},
+            {'classname': 'trigger_hurt', 'model': '*4', 'dmg': '25', 'spawnflags': '1'},
+            {'classname': 'info_player_start', 'origin': '80 80 24', 'angle': '0'},           # clean (START_OFF hurt ignored)
+            {'classname': 'info_player_deathmatch', 'origin': '176 176 24', 'angle': '0'},    # inside func_plat *1 pit/shaft
+            {'classname': 'info_player_deathmatch', 'origin': '296 192 24', 'angle': '180'},  # 64x64 dmspot hits func_door *2
+            {'classname': 'info_player_team1', 'origin': '296 160 24', 'angle': '180'},       # 24u from door: no dmspot pad -> clean
+            {'classname': 'info_player_team2', 'origin': '312 224 24', 'angle': '180'},       # player hull hits func_door *2
+            {'classname': 'info_player_deathmatch', 'origin': '424 88 24', 'angle': '180'},   # inside active trigger_hurt *3
+            {'classname': 'info_player_deathmatch', 'origin': '80 304 24', 'angle': '0'},     # clean
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_q2_bsp(td, 'q2_spawn_mover_bad.bsp', brushes, ents, submodels=submodels)
+            res = vprofile.profile(str(p), map_json=False)
+            obs = res['_check']['spawns_obstructed']
+            by_orig = {o['origin']: ' ; '.join(o['reasons']) for o in obs}
+            self.assertIn((176, 176, 24), by_orig, obs)
+            self.assertIn('func_plat *1', by_orig[(176, 176, 24)])
+            self.assertIn((296, 192, 24), by_orig, obs)
+            self.assertIn('dmspot', by_orig[(296, 192, 24)])
+            self.assertIn('func_door *2', by_orig[(296, 192, 24)])
+            self.assertNotIn((296, 160, 24), by_orig, obs)
+            self.assertIn((312, 224, 24), by_orig, obs)
+            self.assertIn('player hull overlaps func_door *2', by_orig[(312, 224, 24)])
+            self.assertIn((424, 88, 24), by_orig, obs)
+            self.assertIn('trigger_hurt', by_orig[(424, 88, 24)])
+            self.assertNotIn((80, 80, 24), by_orig, obs)
+            self.assertNotIn((80, 304, 24), by_orig, obs)
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                vprofile.check_report(res)
+            out = buf.getvalue()
+            self.assertIn('SPAWN info_player_deathmatch at (176, 176, 24)', out)
+            self.assertNotIn('every spawn reaches every other; no traps', out)
+
 
 if __name__ == '__main__':
     unittest.main()

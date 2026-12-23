@@ -6504,6 +6504,285 @@ def _check_monsters_solid(B, roots, roots2, roots0):
     return issues, len(active)
 
 
+def _check_spawns_movers_and_hazards(B, spawn_ents, game, *, mode='arena'):
+    """Check BSP player spawns against brush movers (closed/resting/swept AABBs and untargeted
+    func_plat pit/shafts) and active MP trigger_hurt submodels.
+
+    Static BSP `roots` omit runtime movers (and compile `func_plat` in its raised position), so
+    `spawns_off_floor` alone cannot catch MP spawns buried inside lowered lifts, closed doors, or
+    hurt triggers. In `--mode sp`, `_sp_resolve_spawn` already models skill-filtered initial doors
+    and lethal `trigger_hurt` volumes, so this helper returns `[]` for `mode == 'sp'`.
+    """
+    if mode == 'sp' or not spawn_ents:
+        return []
+    is_q2 = bool(getattr(B, 'is_q2', False))
+    hull_z = abs(float(game.standing_box.mins[2]))
+    head = float(game.standing_box.height)
+    spawn_head = head + (10.0 if is_q2 else 0.0)
+    spread = 2.0 if is_q2 else 0.0
+
+    # Index path_corner entities for func_train sweep computation
+    pc_by_name = {}
+    for e in B.ents:
+        if e.get('classname') == 'path_corner':
+            tn = (e.get('targetname') or '').strip()
+            if tn:
+                try:
+                    pc_sf = int(float(e.get('spawnflags', 0) or 0))
+                except ValueError:
+                    pc_sf = 0
+                pc_by_name[tn] = (origin(e), (e.get('target') or '').strip(), pc_sf)
+
+    def _submodel_aabb(ent):
+        mi = model_index(ent)
+        if mi is None or mi <= 0 or mi >= len(B.models):
+            return None
+        bmn, bmx = B.model_bounds[mi]
+        mo = origin(ent)
+        return (
+            float(bmn[0] + mo[0]), float(bmn[1] + mo[1]), float(bmn[2] + mo[2]),
+            float(bmx[0] + mo[0]), float(bmx[1] + mo[1]), float(bmx[2] + mo[2]),
+        )
+
+    def _rot_sweep_aabb(box, pivot, axis, deg):
+        bx0, by0, bz0, bx1, by1, bz1 = box
+        px, py, pz = float(pivot[0]), float(pivot[1]), float(pivot[2])
+        corners = [
+            (cx - px, cy - py, cz - pz)
+            for cx in (bx0, bx1) for cy in (by0, by1) for cz in (bz0, bz1)
+        ]
+        n_steps = max(2, int(math.ceil(abs(deg) / 15.0)) + 1)
+        xs, ys, zs = [], [], []
+        for step_i in range(n_steps):
+            ang = math.radians(deg * step_i / (n_steps - 1))
+            ca, sa = math.cos(ang), math.sin(ang)
+            for rx, ry, rz in corners:
+                if axis == 'x':
+                    nx_, ny_, nz_ = rx, ry * ca - rz * sa, ry * sa + rz * ca
+                elif axis == 'y':
+                    nx_, ny_, nz_ = rx * ca + rz * sa, ry, -rx * sa + rz * ca
+                else:
+                    nx_, ny_, nz_ = rx * ca - ry * sa, rx * sa + ry * ca, rz
+                xs.append(px + nx_)
+                ys.append(py + ny_)
+                zs.append(pz + nz_)
+        return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
+
+    mover_vols = []  # (label, sf, [(x0, y0, z0, x1, y1, z1), ...])
+    hurt_vols = []   # (label, sf, dmg, (x0, y0, z0, x1, y1, z1))
+    mover_classes = (
+        'func_plat', 'func_door', 'func_door_secret', 'func_door_rotating',
+        'func_train', 'func_episodegate', 'func_bossgate', 'func_button',
+    )
+    for eidx, e in enumerate(B.ents):
+        mcl = e.get('classname', '')
+        if mcl == 'trigger_hurt':
+            box = _submodel_aabb(e)
+            if box is None:
+                continue
+            try:
+                sf = int(float(e.get('spawnflags', 0) or 0))
+            except ValueError:
+                sf = 0
+            if is_q2 and (sf & Q2_TRIGGER_HURT_START_OFF):
+                continue
+            dmg = _parse_trigger_hurt_dmg(e.get('dmg'))
+            if dmg <= 0.0:
+                continue
+            hurt_vols.append((f'trigger_hurt #{eidx}', sf, dmg, box))
+            continue
+        if mcl not in mover_classes:
+            continue
+        box = _submodel_aabb(e)
+        if box is None:
+            continue
+        try:
+            sf = int(float(e.get('spawnflags', 0) or 0))
+        except ValueError:
+            sf = 0
+        bx0, by0, bz0, bx1, by1, bz1 = box
+        sx, sy, sz = bx1 - bx0, by1 - by0, bz1 - bz0
+        mi = model_index(e)
+        label = f'{mcl} *{mi}'
+        boxes = [box]
+
+        if mcl == 'func_plat':
+            try:
+                h_raw = float(e.get('height', 0) or 0)
+            except ValueError:
+                h_raw = 0.0
+            try:
+                lip = float(e.get('lip', 0) or 0)
+            except ValueError:
+                lip = 0.0
+            if lip == 0.0:
+                lip = 8.0
+            travel = h_raw if h_raw > 0 else max(0.0, (sz + spread) - lip)
+            z_top = bz1 + (0.0 if (e.get('targetname') or '').strip() else head)
+            boxes = [(bx0, by0, bz0 - travel, bx1, by1, z_top)]
+        elif mcl in ('func_door', 'func_button'):
+            try:
+                ang = float(e.get('angle', 0) or 0)
+            except ValueError:
+                ang = 0.0
+            try:
+                lip = float(e.get('lip', 0) or 0)
+            except ValueError:
+                lip = 0.0
+            if lip == 0.0:
+                lip = 4.0 if mcl == 'func_button' else 8.0
+            if ang == -1.0:
+                vx, vy, vz = 0.0, 0.0, 1.0
+            elif ang == -2.0:
+                vx, vy, vz = 0.0, 0.0, -1.0
+            else:
+                rad = math.radians(ang)
+                vx, vy, vz = math.cos(rad), math.sin(rad), 0.0
+            travel = abs(vx) * (sx + spread) + abs(vy) * (sy + spread) + abs(vz) * (sz + spread) - lip
+            if travel > 0:
+                dx, dy, dz = vx * travel, vy * travel, vz * travel
+                boxes = [(
+                    min(bx0, bx0 + dx), min(by0, by0 + dy), min(bz0, bz0 + dz),
+                    max(bx1, bx1 + dx), max(by1, by1 + dy), max(bz1, bz1 + dz),
+                )]
+        elif mcl == 'func_door_secret':
+            try:
+                ang = math.radians(float(e.get('angle', 0) or 0))
+            except ValueError:
+                ang = 0.0
+            fx, fy = math.cos(ang), math.sin(ang)
+            rx, ry = math.sin(ang), -math.cos(ang)
+            sx_e, sy_e, sz_e = sx + spread, sy + spread, sz + spread
+            if sf & 4:  # SECRET_1ST_DOWN
+                try:
+                    t_w = float(e.get('t_width', 0) or 0) if not is_q2 else 0.0
+                except ValueError:
+                    t_w = 0.0
+                w1 = t_w if t_w > 0 else sz_e
+                d1x, d1y, d1z = 0.0, 0.0, -w1
+            else:
+                side_s = -1.0 if (sf & 2) else 1.0  # SECRET_1ST_LEFT
+                try:
+                    t_w = float(e.get('t_width', 0) or 0) if not is_q2 else 0.0
+                except ValueError:
+                    t_w = 0.0
+                w1 = t_w if t_w > 0 else (abs(rx * sx_e) + abs(ry * sy_e))
+                d1x, d1y, d1z = side_s * w1 * rx, side_s * w1 * ry, 0.0
+            try:
+                t_l = float(e.get('t_length', 0) or 0) if not is_q2 else 0.0
+            except ValueError:
+                t_l = 0.0
+            l2 = t_l if t_l > 0 else (abs(fx * sx_e) + abs(fy * sy_e))
+            d2x, d2y, d2z = l2 * fx, l2 * fy, 0.0
+            mx0, my0, mz0 = bx0 + d1x, by0 + d1y, bz0 + d1z
+            mx1, my1, mz1 = bx1 + d1x, by1 + d1y, bz1 + d1z
+            boxes = [
+                (min(bx0, mx0), min(by0, my0), min(bz0, mz0), max(bx1, mx1), max(by1, my1), max(bz1, mz1)),
+                (min(mx0, mx0 + d2x), min(my0, my0 + d2y), min(mz0, mz0 + d2z),
+                 max(mx1, mx1 + d2x), max(my1, my1 + d2y), max(mz1, mz1 + d2z)),
+            ]
+        elif mcl == 'func_door_rotating':
+            rot_axis = 'x' if (sf & 64) else ('y' if (sf & 128) else 'z')
+            try:
+                dist_deg = float(e.get('distance', 90) or 90)
+            except ValueError:
+                dist_deg = 90.0
+            rot_deg = (-dist_deg) if (sf & 2) else dist_deg
+            boxes = [_rot_sweep_aabb(box, origin(e), rot_axis, rot_deg)]
+        elif mcl == 'func_train':
+            t0 = (e.get('target') or '').strip()
+            chain = []
+            seen = set()
+            cur = t0
+            while cur and cur not in seen:
+                seen.add(cur)
+                pc = pc_by_name.get(cur)
+                if pc is None:
+                    break
+                po, nxt, pc_sf = pc
+                chain.append((po, pc_sf))
+                if nxt and nxt in seen:
+                    p_close = pc_by_name.get(nxt)
+                    if p_close is not None:
+                        chain.append((p_close[0], p_close[2]))
+                    break
+                cur = nxt
+            for wi in range(len(chain) - 1):
+                (ax, ay, az), _sf_a = chain[wi]
+                (bx, by, bz), sf_b = chain[wi + 1]
+                if sf_b & 1:  # PATH_CORNER_TELEPORT
+                    boxes.append((float(ax), float(ay), float(az), float(ax) + sx, float(ay) + sy, float(az) + sz))
+                    boxes.append((float(bx), float(by), float(bz), float(bx) + sx, float(by) + sy, float(bz) + sz))
+                else:
+                    boxes.append((
+                        min(float(ax), float(bx)), min(float(ay), float(by)), min(float(az), float(bz)),
+                        max(float(ax), float(bx)) + sx, max(float(ay), float(by)) + sy, max(float(az), float(bz)) + sz,
+                    ))
+            if len(chain) == 1:
+                (ax, ay, az), _ = chain[0]
+                boxes.append((float(ax), float(ay), float(az), float(ax) + sx, float(ay) + sy, float(az) + sz))
+
+        mover_vols.append((label, sf, boxes))
+
+    if not mover_vols and not hurt_vols:
+        return []
+
+    dm_classes = frozenset({
+        'info_player_deathmatch', 'info_player_team1', 'info_player_team2',
+        'info_player_team1_deathmatch', 'info_player_team2_deathmatch',
+    })
+    eps = 1e-3
+    zpad = SP_TRIGGER_HURT_Z_PAD + eps
+    issues = []
+    for se in spawn_ents:
+        scl = se.get('classname', '')
+        o = origin(se)
+        ox, oy, oz = float(o[0]), float(o[1]), float(o[2])
+        feet_z = oz - hull_z
+        is_dm_sp = scl in dm_classes
+        # Only Q2 info_player_deathmatch spawns a 64x64 dmspot pad; SP_info_player_team1/2 do not.
+        has_dmspot = is_q2 and scl == 'info_player_deathmatch'
+        reasons = []
+        for label, msf, mboxes in mover_vols:
+            if is_dm_sp and (msf & SPAWNFLAG_NOT_DEATHMATCH):
+                continue
+            if not is_dm_sp and (msf & 1792) == 1792:
+                continue
+            hull_hit = False
+            pad_hit = False
+            for mb in mboxes:
+                if (mb[0] + eps < ox + 16.0 and ox - 16.0 < mb[3] - eps
+                        and mb[1] + eps < oy + 16.0 and oy - 16.0 < mb[4] - eps
+                        and mb[2] + eps < feet_z + spawn_head and feet_z + eps < mb[5]):
+                    hull_hit = True
+                    break
+                if (has_dmspot
+                        and mb[0] + eps < ox + 32.0 and ox - 32.0 < mb[3] - eps
+                        and mb[1] + eps < oy + 32.0 and oy - 32.0 < mb[4] - eps
+                        and mb[2] + eps < feet_z + 8.0 and feet_z + eps < mb[5]):
+                    pad_hit = True
+            if hull_hit:
+                reasons.append(f'player hull overlaps {label} rest/swept volume')
+            elif pad_hit:
+                reasons.append(f'64x64 Q2 dmspot pad overlaps {label} rest/swept volume')
+        for hlabel, hsf, hdmg, hb in hurt_vols:
+            if is_dm_sp and (hsf & SPAWNFLAG_NOT_DEATHMATCH):
+                continue
+            if not is_dm_sp and (hsf & 1792) == 1792:
+                continue
+            if (hb[0] + eps < ox + 16.0 and ox - 16.0 < hb[3] - eps
+                    and hb[1] + eps < oy + 16.0 and oy - 16.0 < hb[4] - eps
+                    and hb[2] - zpad < feet_z + spawn_head and feet_z < hb[5] + zpad):
+                reasons.append(f'overlaps {hlabel} (dmg={hdmg:g})')
+        if reasons:
+            issues.append(dict(
+                classname=scl,
+                origin=(int(round(ox)), int(round(oy)), int(round(oz))),
+                reasons=reasons,
+            ))
+    return issues
+
+
 def _check_bsp_sp_wiring(B):
     """Standalone BSP entity target/targetname lint matching template/_core.py wiring_warnings()."""
     warns = []
@@ -7300,6 +7579,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
     spawn_classes = set(game.spawn_classes) | ({'info_player_start2'} if not B.is_q2 else set())
     spawn_ents = [e for e in B.ents if e.get('classname') in spawn_classes]
     sp_nodes = [(origin(e), node_near(*origin(e)[:3])) for e in spawn_ents]
+    spawns_obstructed = _check_spawns_movers_and_hazards(B, spawn_ents, game, mode=mode)
     reach_of = {n: bfs1(n, fwd) for _, n in sp_nodes if n is not None}
     items_clipped, items_notes = _check_items_solid(B, roots, roots0)
     if B.is_q2:
@@ -7319,6 +7599,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         bsp_format=B.bsp_format,
         race_max_gap=float(race_max_gap) if mode == 'race' else 128.0,
         spawns_off_floor=[tuple(int(v) for v in o) for o, n in sp_nodes if n is None],
+        spawns_obstructed=spawns_obstructed,
         spawn_pairs_cut=[],
         trapped=[],
         race_routes=[],
@@ -13181,6 +13462,10 @@ def check_report(res):
     for o in c['spawns_off_floor']:
         bad = True
         print(f'   SPAWN {o} is not standing on reachable floor')
+    for sp_err in c.get('spawns_obstructed', []):
+        bad = True
+        detail = '; '.join(sp_err['reasons'])
+        print(f"   SPAWN {sp_err['classname']} at {sp_err['origin']}: {detail}")
     if mode == 'race':
         rroutes = c.get('race_routes', [])
         if rroutes:
