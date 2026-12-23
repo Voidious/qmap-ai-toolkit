@@ -706,10 +706,7 @@ def save_q2_skybox(
             f'({len(sample_pak_entry)} bytes)'
         )
 
-    out_path = pathlib.Path(env_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
-
-    written: List[str] = []
+    raw_faces: List[Tuple[str, object]] = []
     for face in Q2_SKY_FACES:
         dx, dy, dz = skybox_face_dirs(face, size, normalize=True)
         arr = np.asarray(sample_dir_fn(dx, dy, dz))
@@ -718,6 +715,24 @@ def save_q2_skybox(
                 f'Q2 skybox {clean_prefix}{face} sample_dir_fn must return shape '
                 f'({size}, {size}, 3) RGB array (got shape {arr.shape})'
             )
+        if np.issubdtype(arr.dtype, np.floating) and not np.isfinite(arr).all():
+            raise ValueError(f'Q2 skybox {clean_prefix}{face} sample_dir_fn returned non-finite RGB values')
+        raw_faces.append((face, arr))
+
+    if all(np.issubdtype(arr.dtype, np.floating) for _, arr in raw_faces):
+        global_min = min(float(arr.min()) for _, arr in raw_faces)
+        global_max = max(float(arr.max()) for _, arr in raw_faces)
+        if 0.0 < global_max <= 1.0 and global_min >= 0.0:
+            raise ValueError(
+                f'Q2 skybox {clean_prefix!r} sample_dir_fn returned floating-point RGB in [0, 1] '
+                f'(max={global_max:.4g}); return 0..255 values instead'
+            )
+
+    out_path = pathlib.Path(env_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    written: List[str] = []
+    for face, arr in raw_faces:
         if arr.dtype != np.uint8:
             arr = np.clip(np.rint(arr), 0, 255).astype(np.uint8)
         out_file = out_path / f'{clean_prefix}{face}.{ext}'

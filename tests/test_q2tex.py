@@ -341,6 +341,34 @@ class TestQ2TexCore(unittest.TestCase):
             with self.assertRaises(ValueError):
                 q2tex.extract_skybox_edge(np.zeros((4, 4, 3)), 'diagonal')
 
+            # Reject normalized [0, 1] float RGB and non-finite floats without writing partial files
+            unit_dir = pathlib.Path(td) / 'env_unit'
+            with self.assertRaises(ValueError):
+                q2tex.save_q2_skybox(
+                    unit_dir,
+                    'norm_',
+                    lambda dx, dy, dz: np.stack([0.5 + 0.4 * dx, 0.5 + 0.4 * dy, 0.5 + 0.4 * dz], axis=-1),
+                    size=8,
+                )
+            self.assertFalse(unit_dir.exists())
+            with self.assertRaises(ValueError):
+                q2tex.save_q2_skybox(
+                    unit_dir,
+                    'nan_',
+                    lambda dx, dy, dz: np.full(dx.shape + (3,), np.nan, dtype=np.float64),
+                    size=8,
+                )
+
+            # Allowed controls: all-zero float void, uint8 [0, 1], and float 0..255 with one dark face
+            q2tex.save_q2_skybox(env_dir, 'void_', lambda dx, dy, dz: np.zeros(dx.shape + (3,), dtype=np.float64), size=8)
+            q2tex.save_q2_skybox(env_dir, 'darku8_', lambda dx, dy, dz: np.ones(dx.shape + (3,), dtype=np.uint8), size=8)
+            q2tex.save_q2_skybox(
+                env_dir,
+                'night_',
+                lambda dx, dy, dz: np.stack([np.where(dz > 0, 200.0, 0.5)] * 3, axis=-1),
+                size=8,
+            )
+
 
 class TestTexgenQ2Modes(unittest.TestCase):
     def _assert_valid_q2_output_dir(self, out_dir, expected_texset, min_count):
