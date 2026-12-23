@@ -2914,7 +2914,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
         return False
 
     sweeps = []
-    spawn_mover_volumes = []  # (index, name, cls, sf_int, [(rect, z0, z1), ...])
+    spawn_mover_volumes = []  # (index, name, cls, sf_int, swept_boxes, init_boxes)
     q2_path_corners = _q2_index_path_corners(d) if is_q2 else {}
     for index, mover in enumerate(d.get('movers', [])):
         cls = mover['classname']
@@ -3146,7 +3146,32 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
             # Untargeted func_plat starts lowered and sweeps up through its shaft; exclude full
             # pit + rider shaft [z_low - thickness, z_high + HEAD] from player spawns.
             m_spawn_boxes = [(bounds, min(lower, lower + dz), max(upper, upper + dz) + HEAD)]
-        spawn_mover_volumes.append((index, name, cls, sf_int, m_spawn_boxes))
+            m_init_boxes = [(bounds, lower + dz, upper + dz)]
+        elif cls == 'func_door' and (sf_int & 1):
+            # START_OPEN func_door begins at its moved/open position at map load.
+            ddx, ddy, ddz = float(dx), float(dy), float(dz)
+            if not (ddx or ddy or ddz) and 'delta' not in mover:
+                ang_d = float(mkeys.get('angle', 0) or 0)
+                lip_d = float(mkeys.get('lip', 8) or 8)
+                if lip_d == 0:
+                    lip_d = 8.0
+                if ang_d == -1:
+                    vx_d, vy_d, vz_d = 0.0, 0.0, 1.0
+                elif ang_d == -2:
+                    vx_d, vy_d, vz_d = 0.0, 0.0, -1.0
+                else:
+                    rad_d = math.radians(ang_d)
+                    vx_d, vy_d, vz_d = math.cos(rad_d), math.sin(rad_d), 0.0
+                travel_d = abs(vx_d) * sx + abs(vy_d) * sy + abs(vz_d) * sz - lip_d
+                if travel_d > 0:
+                    ddx, ddy, ddz = vx_d * travel_d, vy_d * travel_d, vz_d * travel_d
+            m_init_boxes = [(
+                (bounds[0] + ddx, bounds[1] + ddy, bounds[2] + ddx, bounds[3] + ddy),
+                lower + ddz, upper + ddz,
+            )]
+        else:
+            m_init_boxes = [(bounds, lower, upper)]
+        spawn_mover_volumes.append((index, name, cls, sf_int, m_spawn_boxes, m_init_boxes))
         if cls == 'func_button':
             raw_ang = mkeys.get('angle', 0)
             if raw_ang in (-1, -2):
@@ -3236,28 +3261,33 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
             if len(ts) >= 3:
                 # Q2 CTF SP_info_player_team1/team2 are empty (no 64x64 dmspot pad; only info_player_deathmatch spawns it)
                 spawn_entries.append((f'team spawn #{ts_idx}', float(ts[0]), float(ts[1]), float(ts[2]), True, False))
-        if mode != 'sp':
-            for ps_idx, ps in enumerate(d.get('player_starts') or ()):
-                if len(ps) >= 3:
-                    spawn_entries.append((f'player_start #{ps_idx}', float(ps[0]), float(ps[1]), float(ps[2]), False, False))
-            if d.get('player_start') is not None and len(d['player_start']) >= 3:
-                ps0 = d['player_start']
-                spawn_entries.append(('player_start', float(ps0[0]), float(ps0[1]), float(ps0[2]), False, False))
-            if d.get('player_start2') is not None and len(d['player_start2']) >= 3:
-                ps2 = d['player_start2']
-                spawn_entries.append(('player_start2', float(ps2[0]), float(ps2[1]), float(ps2[2]), False, False))
-            for cp_idx, cp in enumerate(d.get('coop_spawns') or ()):
-                if len(cp) >= 3:
-                    spawn_entries.append((f'coop_spawn #{cp_idx}', float(cp[0]), float(cp[1]), float(cp[2]), False, False))
-        for m_idx, m_name, _m_cls, m_sf, m_boxes in spawn_mover_volumes:
+        for ps_idx, ps in enumerate(d.get('player_starts') or ()):
+            if len(ps) >= 3:
+                spawn_entries.append((f'player_start #{ps_idx}', float(ps[0]), float(ps[1]), float(ps[2]), False, False))
+        if d.get('player_start') is not None and len(d['player_start']) >= 3:
+            ps0 = d['player_start']
+            spawn_entries.append(('player_start', float(ps0[0]), float(ps0[1]), float(ps0[2]), False, False))
+        if d.get('player_start2') is not None and len(d['player_start2']) >= 3:
+            ps2 = d['player_start2']
+            spawn_entries.append(('player_start2', float(ps2[0]), float(ps2[1]), float(ps2[2]), False, False))
+        for cp_idx, cp in enumerate(d.get('coop_spawns') or ()):
+            if len(cp) >= 3:
+                spawn_entries.append((f'coop_spawn #{cp_idx}', float(cp[0]), float(cp[1]), float(cp[2]), False, False))
+        for m_idx, m_name, _m_cls, m_sf, m_boxes, m_init_boxes in spawn_mover_volumes:
             for s_desc, sx, sy, sz, is_dm_sp, has_dmspot in spawn_entries:
                 if is_dm_sp and (m_sf & 2048):
                     continue  # NOT_DEATHMATCH mover absent in DM
                 if not is_dm_sp and (m_sf & 1792) == 1792:
                     continue  # DM-only mover absent in SP
+                # In --mode sp, SP starts only spawn at map load (t=0): check against the
+                # mover's initial solid brush so standing on a lowered func_plat / rising-lift
+                # func_door (or in a START_OPEN doorway) passes while a start buried inside
+                # a lowered lift slab or closed door is still flagged.
+                sp_init_only = (mode == 'sp' and not is_dm_sp)
+                check_boxes = m_init_boxes if sp_init_only else m_boxes
                 hull_hit = False
                 pad_hit = False
-                for br, bz0, bz1 in m_boxes:
+                for br, bz0, bz1 in check_boxes:
                     if (br[0] + eps_m < sx + 16.0 and sx - 16.0 < br[2] - eps_m
                             and br[1] + eps_m < sy + 16.0 and sy - 16.0 < br[3] - eps_m
                             and bz0 + eps_m < sz + spawn_head_m and sz + eps_m < bz1):
@@ -3269,9 +3299,10 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                             and bz0 + eps_m < sz + 8.0 and sz + eps_m < bz1):
                         pad_hit = True
                 if hull_hit:
+                    vol_desc = 'mover initial solid volume' if sp_init_only else 'mover rest/swept volume'
                     findings.append(
                         f'{m_name}: overlaps {s_desc} at ({sx:g},{sy:g},{sz:g}) '
-                        f'(player hull intersects mover rest/swept volume)'
+                        f'(player hull intersects {vol_desc})'
                     )
                 elif pad_hit:
                     findings.append(

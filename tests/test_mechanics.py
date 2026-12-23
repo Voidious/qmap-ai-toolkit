@@ -2346,6 +2346,35 @@ trigger_changelevel((128, -64, 192, 64), 0, 96, map='e1m2', sym=False)
         self.assertTrue(any('dm_on_plat' in f for f in res_hybrid['mechanics']), res_hybrid['mechanics'])
         self.assertFalse(any('player_start' in f or 'coop_spawn' in f for f in res_hybrid['mechanics']), res_hybrid['mechanics'])
 
+        # SP start buried INSIDE a lowered func_plat slab (pit floor z=-16, slab -16..0)
+        # or inside a closed func_door (-128..0) must still be flagged in --mode sp, while
+        # standing in the cleared doorway of a START_OPEN func_door passes.
+        d_buried_plat = _dump_template_data(_load_template('none', layout_src=layout_plat_start, items_src='', bounds='auto'))
+        d_buried_plat['player_start'] = [0, 0, -16, 0]
+        f_bp = check.check_mechanics(d_buried_plat, mode='sp')
+        self.assertTrue(any('func_plat #0' in f and 'player_start at (0,0,-16)' in f for f in f_bp), f_bp)
+        self.assertFalse(any('player_start2' in f or 'coop_spawn' in f for f in f_bp), f_bp)
+        res_bp = check.check_map(d_buried_plat, mode='sp', quiet=True)
+        self.assertTrue(any('func_plat #0' in f and 'player_start at (0,0,-16)' in f for f in res_bp['mechanics']), res_bp['mechanics'])
+
+        d_buried_door = _dump_template_data(_load_template('none', layout_src=layout_door_lift, items_src='', bounds='auto'))
+        d_buried_door['player_start'] = [0, 0, -64, 0]
+        f_bd = check.check_mechanics(d_buried_door, mode='sp')
+        self.assertTrue(any('func_door #0' in f and 'player_start at (0,0,-64)' in f for f in f_bd), f_bd)
+        self.assertFalse(any('coop_spawn' in f for f in f_bd), f_bd)
+
+        layout_start_open = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+door((-32, -32, 32, 32), 0, 96, angle=-1, lip=8, spawnflags=1, sym=False)
+player_start(0, 0, 0, 0)
+trigger_changelevel((128, -64, 192, 64), 0, 96, map='e1m2', sym=False)
+"""
+        d_open = _dump_template_data(_load_template('none', layout_src=layout_start_open, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_open, mode='sp'), [])
+        d_open['player_start'] = [0, 0, 112, 0]  # inside START_OPEN door's initial open position (88..184)
+        f_open_bad = check.check_mechanics(d_open, mode='sp')
+        self.assertTrue(any('func_door #0' in f and 'player_start at (0,0,112)' in f for f in f_open_bad), f_open_bad)
+
     def test_pick_spawns_and_sym_exclude_movers_trigger_hurt_and_tele_runway(self):
         import json
         import pathlib
