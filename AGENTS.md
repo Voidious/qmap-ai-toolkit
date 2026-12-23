@@ -16,10 +16,10 @@ scripts run directly from the repo (`python3 qmap/<tool>.py ...`).
 
 - **Unit tests**: Python 3 stdlib + `numpy` + `pillow` (renderer tests). `collide_cmp.py`
   needs only stdlib + `numpy`. No `ericw-tools` or external `.bsp` files are required for tests.
-- **Full toolkit** (`vprofile.py`, `ctfprofile.py`, `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, `texcheck.py`, `render.py`, `view_sheet.py`, `section.py`,
+- **Full toolkit** (`vprofile.py`, `ctfprofile.py`, `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, `itemprofile.py`, `q2modes.py`, `texcheck.py`, `render.py`, `view_sheet.py`, `section.py`,
   `iso.py`, `makewad.py`, `texgen*.py`, `plan.py`, `views.py`, `demos/`): `numpy`, `pillow`,
   `scipy`, `matplotlib`, `numba`.
-  - `qmap/trace.py` and `qmap/vprofile.py` (and `qmap/ctfprofile.py` / `qmap/duelprofile.py` / `qmap/combatprofile.py` / `qmap/itemprofile.py` / `qmap/trafficprofile.py`, which import `vprofile`) require
+  - `qmap/trace.py` and `qmap/vprofile.py` (and `qmap/ctfprofile.py` / `qmap/duelprofile.py` / `qmap/combatprofile.py` / `qmap/itemprofile.py` / `qmap/trafficprofile.py` / `qmap/q2modes.py` BSP38 checks, which import `vprofile`/`trace`) require
     `numba`. Without `numba`, the `TestVprofile*` tests in `tests/test_checks.py`,
     `tests/test_trace.py`, `tests/test_vprofile_q2.py`, the analyzer/kernel tests in `tests/test_games.py`,
     the Numba collision-array & BSP29-analyzer sub-checks in `tests/test_bsp.py`,
