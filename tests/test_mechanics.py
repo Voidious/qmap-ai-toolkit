@@ -2213,6 +2213,7 @@ carve((-256, -64, -128, 64), -16, 320, 'pit', sym=False)
 plat((-256, -64, -128, 64), 0, 192, thickness=16, sym=False)
 door((64, -64, 80, 64), 0, 128, angle=90, sym=False)
 spawn(-192, 0, -16, 0, 'in_plat_pit', sym=False)
+spawn(-192, 0, 208, 0, 'in_plat_headroom', sym=False)
 spawn(64, 0, 0, 180, 'in_closed_door', sym=False)
 spawn(64, 96, 0, 180, 'in_door_sweep', sym=False)
 spawn(-416, -256, 0, 0, 'clean_a', sym=False)
@@ -2221,18 +2222,21 @@ spawn(384, -256, 0, 180, 'clean_b', sym=False)
         d_q1_bad = _dump_template_data(_load_template('none', layout_src=layout_q1_bad, items_src='', bounds='auto'))
         f_q1 = check.check_mechanics(d_q1_bad)
         self.assertTrue(any('func_plat #0' in f and 'in_plat_pit' in f for f in f_q1), f_q1)
+        self.assertTrue(any('func_plat #0' in f and 'in_plat_headroom' in f for f in f_q1), f_q1)
         self.assertTrue(any('func_door #1' in f and 'in_closed_door' in f for f in f_q1), f_q1)
         self.assertTrue(any('func_door #1' in f and 'in_door_sweep' in f for f in f_q1), f_q1)
         self.assertFalse(any('clean_a' in f or 'clean_b' in f for f in f_q1), f_q1)
 
-        # Clean spawns sitting 16u outside mover bounds (touching edge cleanly) and standing
-        # directly ON TOP of a horizontal closed func_door (sz == z1) must NOT be falsely flagged.
+        # Clean spawns sitting 16u outside mover bounds (touching edge cleanly), cleanly above an
+        # untargeted func_plat rider shaft (sz == z_high + 56), and standing directly ON TOP of a
+        # horizontal closed func_door (sz == z1) must NOT be falsely flagged.
         layout_q1_ok = """
 carve((-512, -384, 512, 384), 0, 320, 'hall', sym=False)
 carve((-256, -64, -128, 64), -16, 320, 'pit', sym=False)
 plat((-256, -64, -128, 64), 0, 192, thickness=16, sym=False)
 door((64, -64, 80, 64), 0, 128, angle=90, sym=False)
 spawn(-112, 0, 0, 0, 'beside_plat', sym=False)
+spawn(-192, 0, 248, 0, 'above_plat_headroom', sym=False)
 spawn(48, 0, 0, 180, 'beside_door', sym=False)
 spawn(72, 0, 128, 180, 'on_top_of_door', sym=False)
 """
@@ -2430,6 +2434,40 @@ spawn(-320, 160, 0, 0, 'seed', sym=False)
                     chk2 = check.check_map(d_t2, game='q2', quiet=True)
                     self.assertEqual(chk2['problems'], [], chk2['problems'])
                     self.assertEqual(chk2['mechanics'], [], chk2['mechanics'])
+
+            # Mirrored-copy check in pick_spawns_sym.py: when the written +x half is clear
+            # but an asymmetric mover/hurt sits on the mirrored -x half, candidates whose
+            # mirror copy would land in it must be rejected.
+            layout_asym_base = """
+carve((-256, -128, 256, 128), 0, 256, 'hall', sym=False)
+fill((-16, -128, 16, 64), 0, 256, None, sym=False)
+spawn(128, 0, 0, 180, 'seed', sym=False)
+"""
+            d_asym_clean = _dump_template_data(_load_template('none', layout_src=layout_asym_base, items_src='', bounds='auto'))
+            jp_asym_clean = pathlib.Path(td) / 'asym_clean.json'
+            jp_asym_clean.write_text(json.dumps(d_asym_clean), encoding='utf-8')
+            res_asym_clean = pick_spawns_sym.solve_sym_spawns(
+                str(jp_asym_clean), sym='mirror', mind=128, half_x0=64, half_x1=224,
+                exclude=[(64, 32, 256, 128)], seeds=10,
+            )
+            self.assertGreater(res_asym_clean['candidates'], 0, res_asym_clean)
+            self.assertGreaterEqual(len(res_asym_clean['spawns']), 1, res_asym_clean)
+
+            d_asym_blocked = json.loads(json.dumps(d_asym_clean))
+            # Asymmetric func_door on the mirrored -x half only (written +x half stays untouched)
+            d_asym_blocked['movers'] = [{
+                'classname': 'func_door',
+                'rect': [-224, -128, -64, 64],
+                'z0': 0, 'z1': 128, 'delta': [0, 0, 120], 'keys': {},
+            }]
+            jp_asym_blocked = pathlib.Path(td) / 'asym_blocked.json'
+            jp_asym_blocked.write_text(json.dumps(d_asym_blocked), encoding='utf-8')
+            res_asym_blocked = pick_spawns_sym.solve_sym_spawns(
+                str(jp_asym_blocked), sym='mirror', mind=128, half_x0=64, half_x1=224,
+                exclude=[(64, 32, 256, 128)], seeds=10,
+            )
+            self.assertEqual(res_asym_blocked['candidates'], 0, res_asym_blocked)
+            self.assertEqual(res_asym_blocked['spawns'], [], res_asym_blocked)
 
 
 if __name__ == '__main__':
