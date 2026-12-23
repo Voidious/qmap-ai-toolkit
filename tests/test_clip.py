@@ -1022,6 +1022,83 @@ class TestClipVprofileQ2(unittest.TestCase):
             chk_backed = vprofile.profile(p_backed, check_only=True, map_json=False)['_check']
             self.assertEqual(chk_backed['floating_clips'], [])
 
+    def test_vprofile_q1_allows_angled_pillar_edge_and_thin_beam_and_catches_flush_wall_clip(self):
+        room = (0.0, 0.0, 0.0, 512.0, 256.0, 256.0)
+        inv = math.sqrt(0.5)
+        with tempfile.TemporaryDirectory() as td:
+            # 1. 45-degree rotated diamond pillar |x-256| + |y-128| <= 64, z in [0..64],
+            #    with axial corner bevels and NO clip brushes. Hull-1 bevel expansion produces
+            #    reachable cells along the diagonal edge (e.g. (296, 184)) whose nearest strictly
+            #    interior hull-0 point sits >16u away (~16.5u, within 20u).
+            cx, cy, r = 256.0, 128.0, 64.0
+            diamond = [
+                (-1.0, 0.0, 0.0, -(cx - r)),
+                (1.0, 0.0, 0.0, cx + r),
+                (0.0, -1.0, 0.0, -(cy - r)),
+                (0.0, 1.0, 0.0, cy + r),
+                (0.0, 0.0, -1.0, 0.0),
+                (0.0, 0.0, 1.0, 64.0),
+                (inv, inv, 0.0, (cx + cy + r) * inv),
+                (inv, -inv, 0.0, (cx - cy + r) * inv),
+                (-inv, inv, 0.0, (-cx + cy + r) * inv),
+                (-inv, -inv, 0.0, (-cx - cy + r) * inv),
+            ]
+            p_ang = os.path.join(td, 'q1_angled.bsp')
+            _write_synthetic_bsp(
+                p_ang, room=room, world_brushes=[diamond],
+                spawns=[(256.0, 128.0, 88.0), (64.0, 128.0, 24.0)],
+            )
+            G_ang = vprofile.build_floor_graph(p_ang)
+            diag_edge = [
+                n for n, (i, j, f) in enumerate(G_ang['nodes'])
+                if G_ang['R'][n] and 60.0 < f < 68.0
+                and abs(G_ang['cxy'](i, j)[0] - cx) + abs(G_ang['cxy'](i, j)[1] - cy) >= 96.0
+            ]
+            self.assertGreater(len(diag_edge), 0, 'expected reachable cells at the diamond hull-1 edge')
+            chk_ang = vprofile.profile(p_ang, check_only=True, map_json=False)['_check']
+            self.assertEqual(chk_ang['floating_clips'], [])
+
+            # 2. Thin 4u-wide visible solid beam (y=122..126, z=48..64, NO clip brushes) bridging
+            #    west/east decks at z=64: falls strictly between coarse 8u sample points but must
+            #    pass under the 2u-stepped search.
+            p_beam = os.path.join(td, 'q1_thin_beam.bsp')
+            _write_synthetic_bsp(
+                p_beam, room=room,
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 128.0, 256.0, 64.0),
+                    (384.0, 0.0, 0.0, 512.0, 256.0, 64.0),
+                    (128.0, 122.0, 48.0, 384.0, 126.0, 64.0),
+                ],
+                spawns=[(64.0, 128.0, 88.0), (448.0, 128.0, 88.0)],
+            )
+            G_beam = vprofile.build_floor_graph(p_beam)
+            beam_nodes = [
+                n for n, (i, j, f) in enumerate(G_beam['nodes'])
+                if G_beam['R'][n] and 60.0 < f < 68.0 and 160.0 <= G_beam['cxy'](i, j)[0] <= 352.0
+            ]
+            self.assertGreater(len(beam_nodes), 10, 'expected reachable cells spanning the 4u beam')
+            chk_beam = vprofile.profile(p_beam, check_only=True, map_json=False)['_check']
+            self.assertEqual(chk_beam['floating_clips'], [])
+
+            # 3. Positive control: a floating CLIP strip running flush along a full-height side wall
+            #    (wall at y=0..8, clip at y=8..48 -> wall sits within 16u..20u of the player center)
+            #    must STILL be flagged because points solid at f + 1.0 are excluded as walls.
+            p_wall = os.path.join(td, 'q1_flush_wall_clip.bsp')
+            _write_synthetic_bsp(
+                p_wall, room=room,
+                world_boxes=[
+                    (0.0, 0.0, 0.0, 512.0, 8.0, 256.0),
+                    (0.0, 8.0, 0.0, 192.0, 256.0, 64.0),
+                    (320.0, 8.0, 0.0, 512.0, 256.0, 64.0),
+                ],
+                clip_boxes=[(192.0, 8.0, 48.0, 320.0, 48.0, 64.0)],
+                spawns=[(96.0, 128.0, 88.0), (416.0, 128.0, 88.0)],
+            )
+            fc_wall = vprofile.profile(p_wall, check_only=True, map_json=False)['_check']['floating_clips']
+            self.assertEqual(len(fc_wall), 1, fc_wall)
+            self.assertGreaterEqual(fc_wall[0]['max_gap'], 63.0)
+            self.assertLessEqual(fc_wall[0]['y0'], 16)
+
 
 if __name__ == '__main__':
     unittest.main()

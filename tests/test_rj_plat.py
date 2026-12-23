@@ -26,10 +26,13 @@ if HAS_NUMBA:
 
 
 def _write_synthetic_bsp(path, *, room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
-                         world_boxes=(), clip_boxes=(), spawns=(), team_spawns=(), items=(),
-                         plats=(), extra_ents=()):
+                         world_boxes=(), world_brushes=(), clip_boxes=(), spawns=(), team_spawns=(),
+                         items=(), plats=(), extra_ents=()):
     """Write a self-contained BSP29 with exact hull-0 nodes, hull-1 clipnodes, and optional func_plat submodels.
 
+    world_brushes: optional sequence of convex brushes, each a sequence of outward planes
+      (nx, ny, nz, d) where interior points satisfy nx*x + ny*y + nz*z < d (expanded in hull 1
+      by |nx|*16 + |ny|*16 + (24 if nz > 0 else 32 if nz < 0 else 0)).
     plats: list of dicts with keys:
       box: (x0, y0, z0, x1, y1, z1) authored raised brush AABB
       height: optional numeric height key (omit if None)
@@ -48,7 +51,8 @@ def _write_synthetic_bsp(path, *, room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
     nodes = []
     clipnodes = []
 
-    def _box_bsp(boxes, is_hull0, expand_xy=0.0, expand_z_lo=0.0, expand_z_hi=0.0, outer_empty=True):
+    def _box_bsp(boxes, is_hull0, expand_xy=0.0, expand_z_lo=0.0, expand_z_hi=0.0,
+                 outer_empty=True, brushes=()):
         adj_boxes = [
             (b[0] - expand_xy, b[1] - expand_xy, b[2] - expand_z_lo,
              b[3] + expand_xy, b[4] + expand_xy, b[5] + expand_z_hi)
@@ -78,7 +82,23 @@ def _write_synthetic_bsp(path, *, room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
                 cur = add_node(p, fallback_leaf, cur) if inside_is_back else add_node(p, cur, fallback_leaf)
             return cur
 
+        def brush_chain(brush_planes, fallback_leaf):
+            cur = solid_leaf
+            for nx, ny, nz, d in brush_planes:
+                ed = float(d)
+                if not is_hull0:
+                    ed += abs(nx) * expand_xy + abs(ny) * expand_xy
+                    if nz > 0.0:
+                        ed += nz * expand_z_hi
+                    elif nz < 0.0:
+                        ed += (-nz) * expand_z_lo
+                p = add_plane(nx, ny, nz, ed)
+                cur = add_node(p, fallback_leaf, cur)
+            return cur
+
         cur = empty_leaf
+        for br in reversed(brushes):
+            cur = brush_chain(br, cur)
         for box in reversed(adj_boxes):
             cur = solid_chain(box, cur)
         if outer_empty:
@@ -98,10 +118,11 @@ def _write_synthetic_bsp(path, *, room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
             cur = add_node(p, solid_leaf, cur) if inside_is_back else add_node(p, cur, solid_leaf)
         return cur
 
-    w_h0 = _box_bsp(world_boxes, is_hull0=True, outer_empty=False)
+    w_h0 = _box_bsp(world_boxes, is_hull0=True, outer_empty=False, brushes=world_brushes)
     w_h1 = _box_bsp(
         tuple(world_boxes) + tuple(clip_boxes),
         is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=False,
+        brushes=world_brushes,
     )
 
     verts = []

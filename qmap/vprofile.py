@@ -2014,9 +2014,14 @@ def _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
 
 @njit(cache=True)
 def _scan_floating_clip_q1_numba(roots0, nplane, nchild, lcont, pn, pd, xs, ys, fs, max_gap, hull_inset):
-    """Return indices of reachable Q1 hull-1 floor nodes whose 32x32 footprint has zero hull-0
-    visual solid support within `max_gap` units below `f` (catches carved-away clipped stairs
-    and invisible floating CLIP bridges over open visual air)."""
+    """Return indices of reachable Q1 hull-1 floor nodes with no hull-0 visible floor support
+    within `max_gap` units below `f` (catches carved-away clipped stairs and invisible floating
+    CLIP bridges over open visual air).
+
+    After fast center and coarse 5x5 checks, searches every 2u out to 20u horizontally before
+    flagging so angled-pillar hull-1 corner overhangs and thin visible beams/rails pass, while
+    ignoring any point still solid just above floor height (`f + 1.0`) so side walls never count
+    as floor support."""
     M = len(xs)
     offs = np.array((-hull_inset, -8.0, 0.0, 8.0, hull_inset), dtype=np.float64)
     z_depths = np.array((3.0, 5.0, 8.0, 11.0, 14.0, 17.0, 20.0, 22.0, 24.0), dtype=np.float64)
@@ -2041,33 +2046,47 @@ def _scan_floating_clip_q1_numba(roots0, nplane, nchild, lcont, pn, pd, xs, ys, 
             continue
         if max_gap > 24.0 and _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x, y, f - max_gap):
             continue
-        # Fast path 3: balcony/ledge overhang at z = f - 1.0 across inset 32x32 footprint.
+        # Fast path 3: ordinary balcony/ledge overhang at z = f - 1.0 across coarse 5x5 footprint.
         for xi in range(5):
             dx = offs[xi]
             for yi in range(5):
                 dy = offs[yi]
                 if dx == 0.0 and dy == 0.0:
                     continue
-                if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x + dx, y + dy, f - 1.0):
+                if (_solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x + dx, y + dy, f - 1.0)
+                        and not _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x + dx, y + dy, f + 1.0)):
                     hit = True
                     break
             if hit:
                 break
         if hit:
             continue
-        # Full footprint x depth check (catches clipped stair edges & sloped ledges).
-        for zi in range(len(z_depths)):
-            dz = z_depths[zi]
-            if dz > max_gap:
+        # Dense fallback: search every 2u out to 20u horizontally, ignoring points still solid
+        # just above floor height (walls). Pass 1 checks flat floor height (f - 1.0) for angled
+        # pillars/ledges and narrow visible beams; Pass 2 checks lower depths up to max_gap.
+        for ix in range(-10, 11):
+            px = x + ix * 2.0
+            for iy in range(-10, 11):
+                py = y + iy * 2.0
+                if (_solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, f - 1.0)
+                        and not _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, f + 1.0)):
+                    hit = True
+                    break
+            if hit:
                 break
-            zf = f - dz
-            for xi in range(5):
-                dx = offs[xi]
-                for yi in range(5):
-                    dy = offs[yi]
-                    if dx == 0.0 and dy == 0.0:
-                        continue
-                    if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x + dx, y + dy, zf):
+        if hit:
+            continue
+        for ix in range(-10, 11):
+            px = x + ix * 2.0
+            for iy in range(-10, 11):
+                py = y + iy * 2.0
+                if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, f + 1.0):
+                    continue
+                for zi in range(len(z_depths)):
+                    dz = z_depths[zi]
+                    if dz > max_gap:
+                        break
+                    if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, f - dz):
                         hit = True
                         break
                 if hit:
