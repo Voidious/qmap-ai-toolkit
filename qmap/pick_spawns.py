@@ -231,13 +231,26 @@ def _collect_q2_dmspot_pads(d, g=None):
 
 
 def _tele_push_too_close(d, x, y, z, *, is_q2=False, pad_centers=()):
-    """Return True when `(x, y, z)` is within 96u of a teleporter, push pad, or Q2 dmspot pad."""
+    """Return True when `(x, y, z)` is within 96u of a teleporter, push pad, Q2 dmspot pad,
+    or a Quake 1 teleporter destination's forward exit runway (96u along `angle`)."""
     if any(
         math.dist((x, y), ((t[0][0] + t[0][2]) / 2, (t[0][1] + t[0][3]) / 2)) < 96
         or math.dist((x, y), (t[2], t[3])) < 96
         for t in d.get('teleports', ()) + d.get('pushes', ())
     ):
         return True
+    if not is_q2:
+        for t in d.get('teleports', ()):
+            if len(t) < 6:
+                continue
+            dx, dy, dz, ang = float(t[2]), float(t[3]), float(t[4]), float(t[5])
+            if dz < z + 56.0 and z < dz + 56.0:
+                rad = math.radians(ang)
+                fx, fy = math.cos(rad), math.sin(rad)
+                along = (x - dx) * fx + (y - dy) * fy
+                perp = abs(-(x - dx) * fy + (y - dy) * fx)
+                if -16.0 < along < 128.0 and perp < 32.0:
+                    return True
     if is_q2:
         for px, py, pz in pad_centers:
             if abs(z - pz) < 64 and math.dist((x, y), (px, py)) < 96:
@@ -299,8 +312,8 @@ def _parse_vec3(val):
     return None
 
 
-def _mover_swept_boxes(d, mv, g=None):
-    """Return `[(rect, z0, z1), ...]` covering a mover's authored and swept travel bounds."""
+def _mover_swept_boxes(d, mv, g=None, *, is_q2=False, head=56.0):
+    """Return `[(rect, z0, z1), ...]` covering a mover's authored, resting, and swept travel bounds."""
     mr = mv.get('rect')
     if not mr or len(mr) < 4:
         return []
@@ -408,12 +421,100 @@ def _mover_swept_boxes(d, mv, g=None):
     delta = mv.get('delta')
     if delta and len(delta) >= 3:
         dx, dy, dz = float(delta[0]), float(delta[1]), float(delta[2])
-    elif cls == 'func_plat' and mkeys.get('height'):
-        dx, dy, dz = 0.0, 0.0, -float(mkeys['height'])
     else:
         dx, dy, dz = 0.0, 0.0, 0.0
+    if cls == 'func_plat':
+        if not dz:
+            h_raw = float(mkeys.get('height') or 0.0)
+            lip = float(mkeys.get('lip') or 8.0)
+            travel = h_raw if h_raw > 0 else max(0.0, (sz + (2.0 if is_q2 else 0.0)) - lip)
+            dz = -travel
+        z_top = max(mz1, mz1 + dz)
+        if not (mkeys.get('targetname') or '').strip():
+            # Untargeted func_plat starts lowered and sweeps up through its shaft;
+            # exclude pit + rider headroom [z_low - thickness, z_high + head].
+            z_top += float(head)
+        return [((x0, y0, x1, y1), min(mz0, mz0 + dz), z_top)]
+    if cls in ('func_door', 'func_button') and not (dx or dy or dz):
+        raw_ang = mkeys.get('angle', 0)
+        try:
+            ang_f = float(raw_ang if raw_ang is not None else 0.0)
+        except (TypeError, ValueError):
+            ang_f = 0.0
+        if ang_f == -1.0:
+            vx, vy, vz = 0.0, 0.0, 1.0
+        elif ang_f == -2.0:
+            vx, vy, vz = 0.0, 0.0, -1.0
+        else:
+            rad = math.radians(ang_f)
+            vx, vy, vz = math.cos(rad), math.sin(rad), 0.0
+        default_lip = 4.0 if cls == 'func_button' else 8.0
+        lip = float(mkeys.get('lip') or default_lip)
+        spread = 2.0 if is_q2 else 0.0
+        travel = abs(vx) * (sx + spread) + abs(vy) * (sy + spread) + abs(vz) * (sz + spread) - lip
+        if travel > 0:
+            dx, dy, dz = vx * travel, vy * travel, vz * travel
     swept = (min(x0, x0 + dx), min(y0, y0 + dy), max(x1, x1 + dx), max(y1, y1 + dy))
     return [(swept, min(mz0, mz0 + dz), max(mz1, mz1 + dz))]
+
+
+def _collect_mp_mover_and_hurt_boxes(g, d, *, is_q2=False):
+    """Precompute active MP mover AABBs and trigger_hurt AABBs for candidate spawn filtering."""
+    head = float(games.Q2.standing_height) if is_q2 else float(games.QW.standing_height)
+    mover_boxes = []
+    for mv in d.get('movers', ()):
+        mkeys = mv.get('keys') or {}
+        sf = int(mkeys.get('spawnflags', 0) or 0)
+        if sf & 2048:  # NOT_DEATHMATCH
+            continue
+        mover_boxes.extend(_mover_swept_boxes(d, mv, g, is_q2=is_q2, head=head))
+    hurt_boxes = []
+    parse_dmg = g.get('_parse_trigger_hurt_dmg') if g else None
+    for tr in d.get('triggers', ()):
+        if tr.get('classname', '') != 'trigger_hurt' or 'rect' not in tr:
+            continue
+        tkeys = tr.get('keys') or {}
+        tsf = int(tkeys.get('spawnflags', 0) or 0)
+        if tsf & 2048:  # NOT_DEATHMATCH
+            continue
+        if is_q2 and (tsf & 1):  # Q2 TRIGGER_HURT START_OFF
+            continue
+        if callable(parse_dmg):
+            dmg = parse_dmg(tkeys.get('dmg'))
+        else:
+            raw_d = tkeys.get('dmg')
+            try:
+                dmg = float(raw_d) if raw_d not in (None, '') else 5.0
+            except (TypeError, ValueError):
+                dmg = 5.0
+            if dmg == 0.0:
+                dmg = 5.0
+        if dmg <= 0.0:
+            continue
+        hr = tr['rect']
+        hurt_boxes.append((
+            (float(hr[0]), float(hr[1]), float(hr[2]), float(hr[3])),
+            float(tr['z0']),
+            float(tr['z1']),
+        ))
+    return mover_boxes, hurt_boxes
+
+
+def _spawn_blocked_by_mover_or_hurt(x, y, z, mover_boxes, hurt_boxes, *, is_q2=False, margin=8.0):
+    """Return True when a candidate spawn's player hull (+ margin) intersects any MP mover or trigger_hurt."""
+    spawn_head = float(games.Q2.standing_height + Q2_SPAWN_Z_OFFSET) if is_q2 else float(games.QW.standing_height)
+    hull_box = (x - 16.0 - margin, y - 16.0 - margin, x + 16.0 + margin, y + 16.0 + margin)
+    pad_box = (x - Q2_DMSPOT_HALF, y - Q2_DMSPOT_HALF, x + Q2_DMSPOT_HALF, y + Q2_DMSPOT_HALF) if is_q2 else None
+    for mr, mz0, mz1 in mover_boxes:
+        if mz0 + 1e-3 < z + spawn_head and z + 1e-3 < mz1 and _rect_overlaps(hull_box, mr):
+            return True
+        if pad_box is not None and mz0 + 1e-3 < z + Q2_DMSPOT_HEIGHT and z + 1e-3 < mz1 and _rect_overlaps(pad_box, mr):
+            return True
+    zpad = 2.0 + 1e-3
+    for hr, hz0, hz1 in hurt_boxes:
+        if hz0 - zpad < z + spawn_head and z < hz1 + zpad and _rect_overlaps(hull_box, hr):
+            return True
+    return False
 
 
 def _q2_spawn_clearance_ok(g, i, j, x, y, z, pad_centers=()):
@@ -496,7 +597,10 @@ def _q2_spawn_clearance_ok(g, i, j, x, y, z, pad_centers=()):
             return False
 
     for mv in d.get('movers', ()):
-        for mr, mz0, mz1 in _mover_swept_boxes(d, mv, g):
+        mkeys = mv.get('keys') or {}
+        if int(mkeys.get('spawnflags', 0) or 0) & 2048:
+            continue
+        for mr, mz0, mz1 in _mover_swept_boxes(d, mv, g, is_q2=True, head=float(games.Q2.standing_height)):
             if mz0 + 1e-3 < z + Q2_DMSPOT_HEIGHT and z + 1e-3 < mz1 and _rect_overlaps(pad_box, mr):
                 return False
             if mz0 + 1e-3 < z + spawn_head and z + 1e-3 < mz1 and _rect_overlaps(stand_box, mr):
@@ -524,6 +628,7 @@ def _build_candidates(g, item_radius, *, sort_candidates=False):
     items_ = d['items']
     theme = d['theme']
     pad_centers = _collect_q2_dmspot_pads(d, g) if is_q2 else ()
+    mover_boxes, hurt_boxes = _collect_mp_mover_and_hurt_boxes(g, d, is_q2=is_q2)
 
     def mat_under(i, j, z):
         return next((m for a, b, m in cols[i][j] if b == z), None)
@@ -544,6 +649,8 @@ def _build_candidates(g, item_radius, *, sort_candidates=False):
             continue
         x, y = XMIN + i * C, YMIN + j * C
         if is_q2 and not _q2_spawn_clearance_ok(g, i, j, x, y, z, pad_centers):
+            continue
+        if _spawn_blocked_by_mover_or_hurt(x, y, z, mover_boxes, hurt_boxes, is_q2=is_q2):
             continue
         if any(
             math.dist((x, y), it[1:3]) < (item_radius if _is_major_item(it, is_q2=is_q2) else 96)

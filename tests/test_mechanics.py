@@ -2204,6 +2204,187 @@ teleporter((-320, -32, -256, 32), 0, 256, 0, 256, 0, drop_in=True, sym=False)
         d_sh_safe = _dump_template_data(_load_template('none', layout_src=layout_shallow_safe, items_src='', bounds='auto'))
         self.assertEqual(check.check_mechanics(d_sh_safe), [])
 
+    def test_check_mechanics_and_check_map_catch_spawns_in_movers_and_trigger_hurt(self):
+        # 1. Q1 MP spawns inside an untargeted func_plat pit/shaft, straddling a closed func_door,
+        #    and inside a swept door pocket must be flagged by check_mechanics().
+        layout_q1_bad = """
+carve((-512, -384, 512, 384), 0, 320, 'hall', sym=False)
+carve((-256, -64, -128, 64), -16, 320, 'pit', sym=False)
+plat((-256, -64, -128, 64), 0, 192, thickness=16, sym=False)
+door((64, -64, 80, 64), 0, 128, angle=90, sym=False)
+spawn(-192, 0, -16, 0, 'in_plat_pit', sym=False)
+spawn(64, 0, 0, 180, 'in_closed_door', sym=False)
+spawn(64, 96, 0, 180, 'in_door_sweep', sym=False)
+spawn(-416, -256, 0, 0, 'clean_a', sym=False)
+spawn(384, -256, 0, 180, 'clean_b', sym=False)
+"""
+        d_q1_bad = _dump_template_data(_load_template('none', layout_src=layout_q1_bad, items_src='', bounds='auto'))
+        f_q1 = check.check_mechanics(d_q1_bad)
+        self.assertTrue(any('func_plat #0' in f and 'in_plat_pit' in f for f in f_q1), f_q1)
+        self.assertTrue(any('func_door #1' in f and 'in_closed_door' in f for f in f_q1), f_q1)
+        self.assertTrue(any('func_door #1' in f and 'in_door_sweep' in f for f in f_q1), f_q1)
+        self.assertFalse(any('clean_a' in f or 'clean_b' in f for f in f_q1), f_q1)
+
+        # Clean spawns sitting 16u outside mover bounds (touching edge cleanly) and standing
+        # directly ON TOP of a horizontal closed func_door (sz == z1) must NOT be falsely flagged.
+        layout_q1_ok = """
+carve((-512, -384, 512, 384), 0, 320, 'hall', sym=False)
+carve((-256, -64, -128, 64), -16, 320, 'pit', sym=False)
+plat((-256, -64, -128, 64), 0, 192, thickness=16, sym=False)
+door((64, -64, 80, 64), 0, 128, angle=90, sym=False)
+spawn(-112, 0, 0, 0, 'beside_plat', sym=False)
+spawn(48, 0, 0, 180, 'beside_door', sym=False)
+spawn(72, 0, 128, 180, 'on_top_of_door', sym=False)
+"""
+        d_q1_ok = _dump_template_data(_load_template('none', layout_src=layout_q1_ok, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_q1_ok), [])
+
+        # NOT_DEATHMATCH (2048) mover is ignored for DM spawns, while DM-only (1792) mover is ignored for player_start.
+        d_sf = _dump_template_data(_load_template('none', layout_src=layout_q1_ok, items_src='', bounds='auto'))
+        d_sf['movers'] = [
+            {'classname': 'func_door', 'rect': [-128, -16, -96, 16], 'z0': 0, 'z1': 96,
+             'delta': [0, 96, 0], 'keys': {'spawnflags': 2048}},
+            {'classname': 'func_door', 'rect': [32, -16, 64, 16], 'z0': 0, 'z1': 96,
+             'delta': [0, 96, 0], 'keys': {'spawnflags': 1792}},
+        ]
+        d_sf['spawns'] = [(-112, 0, 0, 0, 'dm_ok')]
+        d_sf['player_start'] = (48, 0, 0, 0)
+        self.assertEqual(check.check_mechanics(d_sf), [])
+
+        # 2. Q1 & Q2 MP trigger_hurt overlap flagged in check_map() problems (respecting NOT_DEATHMATCH & Q2 START_OFF).
+        layout_hurt = """
+carve((-384, -256, 384, 256), 0, 256, 'hall', sym=False)
+trigger_hurt((-64, -64, 64, 64), 0, 96, dmg=20, sym=False)
+trigger_hurt((128, -64, 256, 64), 0, 96, dmg=50, spawnflags=2048, sym=False)
+spawn(0, 0, 0, 0, 'in_hurt', sym=False)
+spawn(192, 0, 0, 180, 'in_nodm_hurt', sym=False)
+spawn(-256, 0, 0, 0, 'safe_s', sym=False)
+"""
+        d_hurt = _dump_template_data(_load_template('none', layout_src=layout_hurt, items_src='', bounds='auto'))
+        res_hurt = check.check_map(d_hurt, quiet=True)
+        self.assertTrue(any('in_hurt' in p and 'trigger_hurt' in p for p in res_hurt['problems']), res_hurt['problems'])
+        self.assertFalse(any('in_nodm_hurt' in p or 'safe_s' in p for p in res_hurt['problems']), res_hurt['problems'])
+
+        # 3. Q2: spawns, team_spawns, and player_starts in mover volumes + Q2 64x64 dmspot pad overlap + START_OFF hurt.
+        d_q2 = _dump_template_data(_load_template('none', layout_src=layout_q1_ok, items_src='', bounds='auto'))
+        d_q2['game'] = 'q2'
+        d_q2['spawns'] = [
+            (-192, 0, -16, 0, 'q2_pit'),
+            (40, 0, 0, 180, 'q2_pad_only'),  # 24u from door x=64 -> 32x32 hull clear, 64x64 dmspot hits [8..72]
+            (-416, -256, 0, 0, 'q2_ok'),
+        ]
+        d_q2['team_spawns'] = [(64, 0, 0, 180, 1)]
+        d_q2['player_starts'] = [
+            (40, 0, 0, 180),    # info_player_start has no dmspot pad -> 24u from door is clear
+            (-192, 0, -16, 0),  # inside plat pit -> flagged
+        ]
+        d_q2['triggers'] = [
+            {'classname': 'trigger_hurt', 'rect': [-448, -288, -384, -224], 'z0': 0, 'z1': 64,
+             'keys': {'dmg': 25, 'spawnflags': 1}},  # Q2 START_OFF -> ignored
+            {'classname': 'trigger_hurt', 'rect': [-256, -64, -128, 64], 'z0': -16, 'z1': 64,
+             'keys': {'dmg': 25, 'spawnflags': 0}},  # active -> flagged
+        ]
+        f_q2 = check.check_mechanics(d_q2, game='q2')
+        self.assertTrue(any('func_plat #0' in f and 'q2_pit' in f for f in f_q2), f_q2)
+        self.assertTrue(any('func_door #1' in f and 'q2_pad_only' in f and 'dmspot' in f for f in f_q2), f_q2)
+        self.assertTrue(any('func_door #1' in f and 'team spawn #0' in f for f in f_q2), f_q2)
+        self.assertTrue(any('func_plat #0' in f and 'player_start #1' in f for f in f_q2), f_q2)
+        self.assertFalse(any('player_start #0' in f or 'q2_ok' in f for f in f_q2), f_q2)
+
+        res_q2 = check.check_map(d_q2, game='q2', quiet=True)
+        self.assertTrue(any('q2_pit' in p and 'trigger_hurt' in p for p in res_q2['problems']), res_q2['problems'])
+        self.assertTrue(any('info_player_start #1' in p and 'trigger_hurt' in p for p in res_q2['problems']), res_q2['problems'])
+        self.assertFalse(any('q2_ok' in p and 'trigger_hurt' in p for p in res_q2['problems']), res_q2['problems'])
+
+    def test_pick_spawns_and_sym_exclude_movers_trigger_hurt_and_tele_runway(self):
+        import json
+        import pathlib
+        import tempfile
+        import pick_spawns
+        import pick_spawns_sym
+
+        # Compact symmetric Q1 map with untargeted func_plat pits, closed/swept func_door shutters,
+        # active trigger_hurt zones, and a teleporter whose forward 96u exit runway extends to +128u.
+        layout = """
+carve((-448, -320, 448, 320), 0, 320, 'arena', sym=False)
+# Sightline-blocking baffles so both pick_spawns and pick_spawns_sym find multiple spawns quickly
+fill((-64, -320, 64, -96), 0, 320, None, sym=False)
+fill((-64, 96, 64, 320), 0, 320, None, sym=False)
+fill((160, -32, 384, 32), 0, 320, None, sym=False)
+fill((-384, -32, -160, 32), 0, 320, None, sym=False)
+# Symmetric func_plat pits on both halves (reproducing CDEFG-176 / CDEFG-183)
+carve((128, 128, 224, 224), -16, 320, 'lift', sym=True)
+plat((128, 128, 224, 224), 0, 192, thickness=16, sym=True)
+# Symmetric closed/swept func_door shutters
+door((160, -256, 176, -160), 0, 128, angle=90, sym=True)
+# Symmetric active trigger_hurt volumes
+trigger_hurt((288, 128, 416, 256), 0, 96, dmg=20, sym=True)
+# Teleporter exiting at (-96, 0, 0) facing +X (angle=0) -> runway extends along x=-96..32, y=-32..32
+teleporter((-416, -288, -352, -224), 0, -96, 0, 0, 0, sym=False)
+spawn(-320, 160, 0, 0, 'seed', sym=False)
+"""
+        d = _dump_template_data(_load_template('rotate', layout_src=layout, items_src='', bounds='auto'))
+        with tempfile.TemporaryDirectory() as td:
+            jp = pathlib.Path(td) / 'movers_map.json'
+            jp.write_text(json.dumps(d), encoding='utf-8')
+
+            res_max = pick_spawns.solve_spawns(str(jp), mode='max', min_dist=160, seeds=20)
+            res_sym = pick_spawns_sym.solve_sym_spawns(str(jp), sym='rotate', mind=160, seeds=20)
+            self.assertGreaterEqual(len(res_max['spawns']), 2, res_max)
+            self.assertGreaterEqual(len(res_sym['spawns']), 2, res_sym)
+
+            # Verify every single emitted candidate from _build_candidates avoids movers, hurt, and runway
+            g = pick_spawns._load_check_env(str(jp))
+            cands, _ = pick_spawns._build_candidates(g, item_radius=192)
+            self.assertTrue(cands)
+            for cx, cy, cz, _th, _node in cands:
+                # Never inside either plat pit (z=-16) or plat XY + 8u margin
+                self.assertEqual(cz, 0, f'candidate landed in plat pit at ({cx},{cy},{cz})')
+                self.assertFalse(104 < cx < 248 and 104 < cy < 248, f'candidate hit +X plat: ({cx},{cy})')
+                self.assertFalse(-248 < cx < -104 and -248 < cy < -104, f'candidate hit -X plat: ({cx},{cy})')
+                # Never inside +X trigger_hurt (288..416, 128..256) or rotated copy (-416..-288, -256..-128)
+                self.assertFalse(272 < cx < 432 and 112 < cy < 272, f'candidate hit +X trigger_hurt: ({cx},{cy})')
+                # Never in the Q1 teleporter forward exit runway (x=-96..32, y=-32..32)
+                self.assertFalse(-112 < cx < 32 and -32 < cy < 32, f'candidate hit tele runway: ({cx},{cy})')
+
+            # Pasting solver-emitted spawns back into the map must pass check_map() with 0 problems & 0 mechanics findings
+            for label, sp_list in (
+                ('pick_spawns', res_max['spawns']),
+                ('pick_spawns_sym', res_sym['spawns']),
+            ):
+                with self.subTest(solver=label):
+                    d_test = json.loads(json.dumps(d))
+                    d_test['spawns'] = [
+                        (s['x'], s['y'], s['z'], s['angle'], f"{label}_{idx}")
+                        for idx, s in enumerate(sp_list)
+                    ]
+                    chk = check.check_map(d_test, quiet=True)
+                    self.assertEqual(chk['problems'], [], chk['problems'])
+                    self.assertEqual(chk['mechanics'], [], chk['mechanics'])
+
+            # Q2 mode: pick_spawns & pick_spawns_sym exclude Q2 movers & active trigger_hurt
+            d_q2 = json.loads(json.dumps(d))
+            d_q2['game'] = 'q2'
+            d_q2['teleports'] = []
+            d_q2['tele_fixtures'] = []
+            d_q2['player_starts'] = [(-320, 160, 0, 0)]
+            jp_q2 = pathlib.Path(td) / 'movers_q2.json'
+            jp_q2.write_text(json.dumps(d_q2), encoding='utf-8')
+            res_q2_max = pick_spawns.solve_spawns(str(jp_q2), mode='max', min_dist=160, seeds=20)
+            res_q2_sym = pick_spawns_sym.solve_sym_spawns(str(jp_q2), sym='rotate', mind=160, seeds=20)
+            self.assertGreaterEqual(len(res_q2_max['spawns']), 2, res_q2_max)
+            self.assertGreaterEqual(len(res_q2_sym['spawns']), 2, res_q2_sym)
+            for label, sp_list in (('q2_max', res_q2_max['spawns']), ('q2_sym', res_q2_sym['spawns'])):
+                with self.subTest(solver=label):
+                    d_t2 = json.loads(json.dumps(d_q2))
+                    d_t2['spawns'] = [
+                        (s['x'], s['y'], s['z'], s['angle'], f"{label}_{idx}")
+                        for idx, s in enumerate(sp_list)
+                    ]
+                    chk2 = check.check_map(d_t2, game='q2', quiet=True)
+                    self.assertEqual(chk2['problems'], [], chk2['problems'])
+                    self.assertEqual(chk2['mechanics'], [], chk2['mechanics'])
+
 
 if __name__ == '__main__':
     unittest.main()

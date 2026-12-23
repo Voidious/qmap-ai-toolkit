@@ -2914,6 +2914,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
         return False
 
     sweeps = []
+    spawn_mover_volumes = []  # (index, name, cls, sf_int, [(rect, z0, z1), ...])
     q2_path_corners = _q2_index_path_corners(d) if is_q2 else {}
     for index, mover in enumerate(d.get('movers', [])):
         cls = mover['classname']
@@ -2927,6 +2928,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
         rot_axis = None
         rot_deg = 0.0
         train_legs_meta = []
+        extra_spawn_boxes = []
         if is_q2 and cls == 'func_plat':
             lip = float(mkeys.get('lip') or 8.0)
             h_raw = float(mkeys.get('height') or 0.0)
@@ -3061,6 +3063,8 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                 (ax, ay, az), _sf_a = chain[wi]
                 (bx, by, bz), sf_b = chain[wi + 1]
                 if sf_b & 1:  # PATH_CORNER_TELEPORT
+                    extra_spawn_boxes.append(((ax, ay, ax + sx, ay + sy), az, az + sz))
+                    extra_spawn_boxes.append(((bx, by, bx + sx, by + sy), bz, bz + sz))
                     continue
                 lrect = (min(ax, bx), min(ay, by), max(ax, bx) + sx, max(ay, by) + sy)
                 lbot, ltop = min(az, bz), max(az, bz) + sz
@@ -3071,6 +3075,48 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                 legs = [((ax, ay, ax + sx, ay + sy), az, az + sz)]
             elif not legs:
                 legs = [(bounds, lower, upper)]
+            extra_spawn_boxes.append((bounds, lower, upper))
+        elif cls == 'func_train':
+            swept = (min(bounds[0], bounds[0] + dx), min(bounds[1], bounds[1] + dy),
+                     max(bounds[2], bounds[2] + dx), max(bounds[3], bounds[3] + dy))
+            bottom, top = min(lower, lower + dz), max(upper, upper + dz)
+            legs = [(swept, bottom, top)]
+            q1_chain = []
+            for wp in (mover.get('waypoints') or ()):
+                wo = _q2_parse_vec3(wp.get('origin') if isinstance(wp, dict) else wp)
+                if wo is not None:
+                    q1_chain.append(wo)
+            if not q1_chain:
+                t0_q1 = (mkeys.get('target') or '').strip()
+                if t0_q1:
+                    pc_map = _q2_index_path_corners(d)
+                    seen_q1 = set()
+                    cur_q1 = t0_q1
+                    while cur_q1 and cur_q1 not in seen_q1:
+                        seen_q1.add(cur_q1)
+                        pc_q1 = pc_map.get(cur_q1)
+                        if pc_q1 is None:
+                            break
+                        po_q1 = _q2_parse_vec3(pc_q1.get('origin'))
+                        if po_q1 is None:
+                            break
+                        q1_chain.append(po_q1)
+                        nxt_q1 = (pc_q1.get('target') or '').strip()
+                        if nxt_q1 and nxt_q1 in seen_q1:
+                            pc_c = pc_map.get(nxt_q1)
+                            po_c = _q2_parse_vec3(pc_c.get('origin')) if pc_c else None
+                            if po_c is not None:
+                                q1_chain.append(po_c)
+                            break
+                        cur_q1 = nxt_q1
+            for wi in range(len(q1_chain) - 1):
+                ax, ay, az = q1_chain[wi]
+                bx, by, bz = q1_chain[wi + 1]
+                extra_spawn_boxes.append(((min(ax, bx), min(ay, by), max(ax, bx) + sx, max(ay, by) + sy),
+                                          min(az, bz), max(az, bz) + sz))
+            if len(q1_chain) == 1:
+                ax, ay, az = q1_chain[0]
+                extra_spawn_boxes.append(((ax, ay, ax + sx, ay + sy), az, az + sz))
         elif cls == 'func_door_secret' and 'delta1' in mover and 'delta2' in mover:
             d1x, d1y, d1z = mover['delta1']
             d2x, d2y, d2z = mover['delta2']
@@ -3084,12 +3130,23 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                  min(mlo, mlo + d2z), max(mhi, mhi + d2z)),
             ]
         else:
+            if cls == 'func_plat' and not dz:
+                h_q1 = float(mkeys.get('height') or 0.0)
+                lip_q1 = float(mkeys.get('lip') or 8.0)
+                travel_q1 = h_q1 if h_q1 > 0 else max(0.0, sz - lip_q1)
+                dz = -travel_q1
             swept = (min(bounds[0], bounds[0] + dx), min(bounds[1], bounds[1] + dy),
                      max(bounds[2], bounds[2] + dx), max(bounds[3], bounds[3] + dy))
             bottom, top = min(lower, lower + dz), max(upper, upper + dz)
             legs = [(swept, bottom, top)]
         for leg_rect, leg_bot, leg_top in legs:
             sweeps.append((index, name, leg_rect, leg_bot, leg_top))
+        m_spawn_boxes = list(legs) + extra_spawn_boxes
+        if cls == 'func_plat' and not (mkeys.get('targetname') or '').strip():
+            # Untargeted func_plat starts lowered and sweeps up through its shaft; exclude full
+            # pit + rider shaft [z_low - thickness, z_high + HEAD] from player spawns.
+            m_spawn_boxes = [(bounds, min(lower, lower + dz), max(upper, upper + dz) + HEAD)]
+        spawn_mover_volumes.append((index, name, cls, sf_int, m_spawn_boxes))
         if cls == 'func_button':
             raw_ang = mkeys.get('angle', 0)
             if raw_ang in (-1, -2):
@@ -3167,6 +3224,58 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                 lower_a < upper_b and upper_a > lower_b):
             seen_overlaps.add((idx_a, idx_b))
             findings.append(f'{name_a} / {name_b}: swept mover volumes overlap')
+    if spawn_mover_volumes:
+        spawn_head_m = float(HEAD + Q2_SPAWN_Z_OFFSET) if is_q2 else float(HEAD)
+        eps_m = 1e-3
+        spawn_entries = []  # (desc, sx, sy, sz, is_dm, has_dmspot)
+        for s_idx, sp in enumerate(d.get('spawns') or ()):
+            if len(sp) >= 3:
+                lab = sp[4] if len(sp) > 4 and sp[4] else f'#{s_idx}'
+                spawn_entries.append((f'spawn {lab}', float(sp[0]), float(sp[1]), float(sp[2]), True, is_q2))
+        for ts_idx, ts in enumerate(d.get('team_spawns') or ()):
+            if len(ts) >= 3:
+                spawn_entries.append((f'team spawn #{ts_idx}', float(ts[0]), float(ts[1]), float(ts[2]), True, is_q2))
+        for ps_idx, ps in enumerate(d.get('player_starts') or ()):
+            if len(ps) >= 3:
+                spawn_entries.append((f'player_start #{ps_idx}', float(ps[0]), float(ps[1]), float(ps[2]), False, False))
+        if d.get('player_start') is not None and len(d['player_start']) >= 3:
+            ps0 = d['player_start']
+            spawn_entries.append(('player_start', float(ps0[0]), float(ps0[1]), float(ps0[2]), False, False))
+        if d.get('player_start2') is not None and len(d['player_start2']) >= 3:
+            ps2 = d['player_start2']
+            spawn_entries.append(('player_start2', float(ps2[0]), float(ps2[1]), float(ps2[2]), False, False))
+        for cp_idx, cp in enumerate(d.get('coop_spawns') or ()):
+            if len(cp) >= 3:
+                spawn_entries.append((f'coop_spawn #{cp_idx}', float(cp[0]), float(cp[1]), float(cp[2]), False, False))
+        for m_idx, m_name, _m_cls, m_sf, m_boxes in spawn_mover_volumes:
+            for s_desc, sx, sy, sz, is_dm_sp, has_dmspot in spawn_entries:
+                if is_dm_sp and (m_sf & 2048):
+                    continue  # NOT_DEATHMATCH mover absent in DM
+                if not is_dm_sp and (m_sf & 1792) == 1792:
+                    continue  # DM-only mover absent in SP
+                hull_hit = False
+                pad_hit = False
+                for br, bz0, bz1 in m_boxes:
+                    if (br[0] + eps_m < sx + 16.0 and sx - 16.0 < br[2] - eps_m
+                            and br[1] + eps_m < sy + 16.0 and sy - 16.0 < br[3] - eps_m
+                            and bz0 + eps_m < sz + spawn_head_m and sz + eps_m < bz1):
+                        hull_hit = True
+                        break
+                    if (has_dmspot
+                            and br[0] + eps_m < sx + 32.0 and sx - 32.0 < br[2] - eps_m
+                            and br[1] + eps_m < sy + 32.0 and sy - 32.0 < br[3] - eps_m
+                            and bz0 + eps_m < sz + 8.0 and sz + eps_m < bz1):
+                        pad_hit = True
+                if hull_hit:
+                    findings.append(
+                        f'{m_name}: overlaps {s_desc} at ({sx:g},{sy:g},{sz:g}) '
+                        f'(player hull intersects mover rest/swept volume)'
+                    )
+                elif pad_hit:
+                    findings.append(
+                        f'{m_name}: overlaps {s_desc} at ({sx:g},{sy:g},{sz:g}) '
+                        f'(64x64 Q2 dmspot pad intersects mover rest/swept volume)'
+                    )
     for fixture in d.get('tele_fixtures', []):
         index = fixture['index']
         if fixture.get('shape') == 'pit':
@@ -3953,14 +4062,14 @@ def _parse_trigger_hurt_dmg(val):
     return d
 
 
-def _hull_swept_hits_hurt(x, y, z_floor_lo, z_floor_hi, hurt_boxes):
+def _hull_swept_hits_hurt(x, y, z_floor_lo, z_floor_hi, hurt_boxes, head=HEAD):
     """Return matching `dmg` (or None) if hull-1 swept vertically over floor-z [z_floor_lo, z_floor_hi]
     touches any `(box, dmg)` trigger_hurt AABB (including Quake's +/-2u vertical SV_LinkEdict touch margin)."""
     zpad = SP_TRIGGER_HURT_Z_PAD + 1e-3
     for hbox, hdmg in hurt_boxes:
         if (hbox[0] + 1e-3 < x + 16.0 and x - 16.0 < hbox[3] - 1e-3
                 and hbox[1] + 1e-3 < y + 16.0 and y - 16.0 < hbox[4] - 1e-3
-                and hbox[2] - zpad < z_floor_hi + HEAD and z_floor_lo < hbox[5] + zpad):
+                and hbox[2] - zpad < z_floor_hi + head and z_floor_lo < hbox[5] + zpad):
             return hdmg
     return None
 
@@ -4614,6 +4723,27 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return True
         return any(a == cz and b - a >= spawn_head for a, b in PLAYER_AIR[ci][cj])
 
+    mp_hurt_boxes = []
+    if mode != 'sp':
+        for tr_h in (d.get('triggers') or ()):
+            if tr_h.get('classname', '') != 'trigger_hurt' or 'rect' not in tr_h:
+                continue
+            hkeys_ = tr_h.get('keys') or {}
+            hsf_ = int(hkeys_.get('spawnflags', 0) or 0)
+            if hsf_ & 2048:  # NOT_DEATHMATCH
+                continue
+            if is_q2 and (hsf_ & 1):  # Q2 TRIGGER_HURT START_OFF
+                continue
+            hdmg_ = _parse_trigger_hurt_dmg(hkeys_.get('dmg'))
+            if hdmg_ <= 0.0:
+                continue
+            hr_ = tr_h['rect']
+            mp_hurt_boxes.append((
+                (float(hr_[0]), float(hr_[1]), float(tr_h['z0']),
+                 float(hr_[2]), float(hr_[3]), float(tr_h['z1'])),
+                hdmg_,
+            ))
+
     if is_q2:
         if not spawns:
             problems.append('no info_player_deathmatch spawns')
@@ -4650,6 +4780,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} lacks floor/clearance{reason}')
                     elif ps_sub:
                         problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} is submerged in water')
+                    if mp_hurt_boxes:
+                        ps_hdmg = _hull_swept_hits_hurt(sx, sy, sz, sz, mp_hurt_boxes, head=spawn_head)
+                        if ps_hdmg is not None:
+                            problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} overlaps trigger_hurt (dmg={ps_hdmg:g})')
         ra2_arenas = d.get('ra2_arenas') or []
         spawn_meta = d.get('spawn_meta') or {}
         ra2_default = d.get('ra2_default_arena')
@@ -4732,6 +4866,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             problems.append(f'spawn {lab} at {x},{y},{z} lacks floor/clearance{reason}')
         elif submerged:
             problems.append(f'spawn {lab} at {x},{y},{z} is submerged in water')
+        if mp_hurt_boxes:
+            sp_hdmg = _hull_swept_hits_hurt(x, y, z, z, mp_hurt_boxes, head=spawn_head)
+            if sp_hdmg is not None:
+                problems.append(f'spawn {lab} at {x},{y},{z} overlaps trigger_hurt (dmg={sp_hdmg:g})')
         if (i, j, z) not in nodes:                    # v2: inside solid / off the floor - report, don't crash
             alt = [(i + di, j + dj, z) for di in (-1, 0) for dj in (-1, 0) if (i + di, j + dj, z) in nodes]
             problems.append(f'spawn {lab} at {x},{y},{z} is not on a floor cell' + (' (using a neighbour)' if alt else ''))
@@ -10262,6 +10400,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} is submerged in water')
                 elif r0 and (ti, tj, tz) not in r0:
                     problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} is unreachable from deathmatch spawns')
+        if mp_hurt_boxes and d.get('team_spawns'):
+            for idx_ts, ts in enumerate(d['team_spawns']):
+                tx, ty, tz = ts[:3]
+                team_id = ts[4] if len(ts) > 4 else idx_ts
+                ts_hdmg = _hull_swept_hits_hurt(tx, ty, tz, tz, mp_hurt_boxes, head=spawn_head)
+                if ts_hdmg is not None:
+                    problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} overlaps trigger_hurt (dmg={ts_hdmg:g})')
         area = len(r0) * C * C
         _perch = lambda n: any(r[0] <= XMIN + n[0] * C < r[2] and r[1] <= YMIN + n[1] * C < r[3] and n[2] == pz
                                for r, pz in d.get('perches', []))

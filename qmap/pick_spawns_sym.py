@@ -38,6 +38,7 @@ def solve_sym_spawns(json_path, *, sym=None, mind=None, item_radius=None,
     items_ = d['items']
     theme = d['theme']
     pad_centers = pick_spawns._collect_q2_dmspot_pads(d, g) if is_q2 else ()
+    mover_boxes, hurt_boxes = pick_spawns._collect_mp_mover_and_hurt_boxes(g, d, is_q2=is_q2)
 
     def mat_under(i, j, z):
         return next((m for a, b, m in cols[i][j] if b == z), None)
@@ -71,6 +72,11 @@ def solve_sym_spawns(json_path, *, sym=None, mind=None, item_radius=None,
             continue
         x, y = XMIN + i * C, YMIN + j * C
         if is_q2 and not pick_spawns._q2_spawn_clearance_ok(g, i, j, x, y, z, pad_centers):
+            continue
+        if pick_spawns._spawn_blocked_by_mover_or_hurt(x, y, z, mover_boxes, hurt_boxes, is_q2=is_q2):
+            continue
+        cx_s, cy_s, cz_s = copy_fn((x, y, z))
+        if pick_spawns._spawn_blocked_by_mover_or_hurt(cx_s, cy_s, cz_s, mover_boxes, hurt_boxes, is_q2=is_q2):
             continue
         if any(
             math.dist((x, y), it[1:3]) < (itemr if pick_spawns._is_major_item(it, is_q2=is_q2) else 96)
