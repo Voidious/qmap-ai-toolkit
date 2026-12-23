@@ -3234,7 +3234,8 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                 spawn_entries.append((f'spawn {lab}', float(sp[0]), float(sp[1]), float(sp[2]), True, is_q2))
         for ts_idx, ts in enumerate(d.get('team_spawns') or ()):
             if len(ts) >= 3:
-                spawn_entries.append((f'team spawn #{ts_idx}', float(ts[0]), float(ts[1]), float(ts[2]), True, is_q2))
+                # Q2 CTF SP_info_player_team1/team2 are empty (no 64x64 dmspot pad; only info_player_deathmatch spawns it)
+                spawn_entries.append((f'team spawn #{ts_idx}', float(ts[0]), float(ts[1]), float(ts[2]), True, False))
         if mode != 'sp':
             for ps_idx, ps in enumerate(d.get('player_starts') or ()):
                 if len(ps) >= 3:

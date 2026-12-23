@@ -2273,7 +2273,10 @@ spawn(-256, 0, 0, 0, 'safe_s', sym=False)
             (40, 0, 0, 180, 'q2_pad_only'),  # 24u from door x=64 -> 32x32 hull clear, 64x64 dmspot hits [8..72]
             (-416, -256, 0, 0, 'q2_ok'),
         ]
-        d_q2['team_spawns'] = [(64, 0, 0, 180, 1)]
+        d_q2['team_spawns'] = [
+            (64, 0, 0, 180, 1),   # player hull overlaps closed door -> flagged
+            (40, 0, 0, 180, 2),   # 24u from door: info_player_team1/2 have NO 64x64 dmspot pad -> clean
+        ]
         d_q2['player_starts'] = [
             (40, 0, 0, 180),    # info_player_start has no dmspot pad -> 24u from door is clear
             (-192, 0, -16, 0),  # inside plat pit -> flagged
@@ -2289,7 +2292,7 @@ spawn(-256, 0, 0, 0, 'safe_s', sym=False)
         self.assertTrue(any('func_door #1' in f and 'q2_pad_only' in f and 'dmspot' in f for f in f_q2), f_q2)
         self.assertTrue(any('func_door #1' in f and 'team spawn #0' in f for f in f_q2), f_q2)
         self.assertTrue(any('func_plat #0' in f and 'player_start #1' in f for f in f_q2), f_q2)
-        self.assertFalse(any('player_start #0' in f or 'q2_ok' in f for f in f_q2), f_q2)
+        self.assertFalse(any('player_start #0' in f or 'team spawn #1' in f or 'q2_ok' in f for f in f_q2), f_q2)
 
         res_q2 = check.check_map(d_q2, game='q2', quiet=True)
         self.assertTrue(any('q2_pit' in p and 'trigger_hurt' in p for p in res_q2['problems']), res_q2['problems'])

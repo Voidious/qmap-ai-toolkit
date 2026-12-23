@@ -6740,7 +6740,8 @@ def _check_spawns_movers_and_hazards(B, spawn_ents, game, *, mode='arena'):
         ox, oy, oz = float(o[0]), float(o[1]), float(o[2])
         feet_z = oz - hull_z
         is_dm_sp = scl in dm_classes
-        has_dmspot = is_q2 and is_dm_sp
+        # Only Q2 info_player_deathmatch spawns a 64x64 dmspot pad; SP_info_player_team1/2 do not.
+        has_dmspot = is_q2 and scl == 'info_player_deathmatch'
         reasons = []
         for label, msf, mboxes in mover_vols:
             if is_dm_sp and (msf & SPAWNFLAG_NOT_DEATHMATCH):

@@ -1631,6 +1631,8 @@ class TestVprofileQ2(unittest.TestCase):
             {'classname': 'info_player_start', 'origin': '80 80 24', 'angle': '0'},           # clean (START_OFF hurt ignored)
             {'classname': 'info_player_deathmatch', 'origin': '176 176 24', 'angle': '0'},    # inside func_plat *1 pit/shaft
             {'classname': 'info_player_deathmatch', 'origin': '296 192 24', 'angle': '180'},  # 64x64 dmspot hits func_door *2
+            {'classname': 'info_player_team1', 'origin': '296 160 24', 'angle': '180'},       # 24u from door: no dmspot pad -> clean
+            {'classname': 'info_player_team2', 'origin': '312 224 24', 'angle': '180'},       # player hull hits func_door *2
             {'classname': 'info_player_deathmatch', 'origin': '424 88 24', 'angle': '180'},   # inside active trigger_hurt *3
             {'classname': 'info_player_deathmatch', 'origin': '80 304 24', 'angle': '0'},     # clean
         ]
@@ -1644,6 +1646,9 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertIn((296, 192, 24), by_orig, obs)
             self.assertIn('dmspot', by_orig[(296, 192, 24)])
             self.assertIn('func_door *2', by_orig[(296, 192, 24)])
+            self.assertNotIn((296, 160, 24), by_orig, obs)
+            self.assertIn((312, 224, 24), by_orig, obs)
+            self.assertIn('player hull overlaps func_door *2', by_orig[(312, 224, 24)])
             self.assertIn((424, 88, 24), by_orig, obs)
             self.assertIn('trigger_hurt', by_orig[(424, 88, 24)])
             self.assertNotIn((80, 80, 24), by_orig, obs)
