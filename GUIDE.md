@@ -75,10 +75,10 @@ qmap/                   shared tools - reuse or extend as needed
   collide_cmp.py        audit Q1 & Q2 visual-pass collision diffs (player, projectile, sky, liquids, Q2 ladder) and
                         report excluded Q1/Q2 runtime movers, triggers, monsters, keys, area portals & teleport wiring
   texcheck.py, TEXCHECK.md   Q1 & Q2 texture course/seam/portal alignment, func_plat / --panel-texture fractional panel tiling,
-                        leftover bk_* blockout texture detection (leftover-blockout), WAD/PNG/content/sky hazards (incl. Q2 SURF_SKY & vertical sky drop-curtains), and compiled standable-floor lightmap lint (BSP29/BSP2/BSP2rmq & Q2 BSP38)
+                        leftover bk_* blockout texture detection (leftover-blockout), WAD/PNG/content/sky hazards (incl. Q2 SURF_SKY, vertical sky drop-curtains & Q2 custom skybox 12-edge continuity `skybox-seam`), and compiled standable-floor lightmap lint (BSP29/BSP2/BSP2rmq & Q2 BSP38)
   render.py, view_sheet.py, RENDERING.md   BSP29/BSP2/BSP2rmq (.lit) & Q2 BSP38 (in-BSP RGB + PNG) previews with
                         ezQuake & --preset q2pro calibration, contrast/floor-shadow diagnostics, camera checks & before/after sheets
-  q2tex.py              Quake 2 unquantized 24-bit RGB PNG + .wal_json sidecar writer, surface-role presets & animation chains
+  q2tex.py              Quake 2 unquantized 24-bit RGB PNG + .wal_json sidecar writer, surface-role presets, animation chains & seamless `save_q2_skybox()` writer
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers (--game q1 palette-quantised; --game q2 24-bit PNG + .wal_json)
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
@@ -2962,13 +2962,17 @@ directly by `ericw-tools` 2.0 (`-q2bsp -path ... -nodefaultpaths`) — no WAD2, 
    copying needed. Because Quake `PACK` is uncompressed, it works unconditionally in **Q2PRO** (even
    builds compiled without `zlib`/`.pkz` support) and **Yamagi Quake II** (`r_retexturing 1`, the
    default). Pass `PAK=0` to `build.sh` to skip `.pak` packaging during fast local iterations.
-4. **Always use a map-specific `TEXSET`:** Quake 2 mounts every `.pak` in `baseq2/` into one merged
+4. **Always use a map-specific `TEXSET` (and avoid beta `.pak` VFS shadowing):** Quake 2 mounts every `.pak` in `baseq2/` into one merged
    virtual filesystem. If two different maps both ship `textures/bktex/wall_a.png` (or
    `textures/custom/floor.png`), the later `.pak` silently overwrites the earlier map's textures for
    every player who has both installed. Always set `TEXSET` in `_core.py` to a unique per-map folder
    name (e.g., matching the map shortname like `q2_duel_turbine`, or `TEXSET = None` to default to
    `NAME`), and keep `<TEXSET>/<texname>` `<= 31` characters (`q2_texinfo_t::texture[32]` limit) and
-   `textures/<TEXSET>/<texname>.png` `<= 55` bytes (the Quake `PACK` `name[56]` limit).
+   `textures/<TEXSET>/<texname>.png` `<= 55` bytes (the Quake `PACK` `name[56]` limit). Similarly,
+   when testing iterative betas (`mymap_b1.pak`, `mymap_b2.pak`, `mymap_b3.pak`) side-by-side in
+   `baseq2/`, reusing the same `TEXSET` or `SKY` prefix across beta `.pak`s can let an older `.pak`
+   shadow updated textures or skyboxes in Q2's VFS — either set `TEXSET = None` (defaults to `NAME`)
+   and version `SKY` during iteration, or remove superseded beta `.pak`s from `baseq2/`.
 5. **Run the mode-appropriate Q2 verifiers every build:**
    - Always (`build.sh` runs these): `check.py <NAME>.json --game q2` and `vprofile.py <NAME>.bsp --check --targets --ref "$VPROFILE_REF"`.
    - Mode checks: `qmap/q2modes.py <NAME>.bsp --mode duel|tdm|ffa|ra2|instagib|freezetag`.
@@ -3031,3 +3035,14 @@ directly by `ericw-tools` 2.0 (`-q2bsp -path ... -nodefaultpaths`) — no WAD2, 
     `1..level.arena_count` (`g_spawn.c:904`), so numbering arenas `1, 3` skips arena 3. Both
     `check.py --game q2` and `q2modes.py --mode ra2` catch gaps, and both `check.py` and
     `vprofile.py` scope reachability, traps, and spawn checks per arena automatically.
+15. **Custom Q2 skyboxes — use `q2tex.save_q2_skybox()` and verify with `texcheck.py`:** Quake 2's
+    `gl1_warp.c` / `gl3_warp.c` `st_to_vec` + `skytexorder` + `t = 1 - t` skybox convention uses
+    non-obvious axis signs on `up` (`(+v, -u, +1)`) and `dn` (`(-v, -u, -1)`) relative to the four
+    horizontal faces (`rt=(+1,-u,-v)`, `lf=(-1,+u,-v)`, `bk=(+u,+1,-v)`, `ft=(-u,-1,-v)` with
+    image `u` left-to-right and `v` top-to-bottom). Flipping an `up`/`dn` sign produces glaring
+    cube-edge seams in Q2PRO and Yamagi. Author procedural skyboxes with
+    `q2tex.save_q2_skybox(env_dir, prefix, sample_dir_fn, size=256)` — pass a function
+    `sample_dir_fn(dx, dy, dz)` taking unit 3D direction arrays and returning `(size, size, 3)` RGB —
+    which writes seamless `env/<SKY>{rt,bk,lf,ft,up,dn}.tga` files (automatically bundled by
+    `qmap/pak.py`). `qmap/texcheck.py` also inspects all 12 cube edges (`skybox-seam`, configurable
+    via `--skybox-tolerance`) whenever worldspawn `"sky"` resolves to local `env/<SKY>*` files.
