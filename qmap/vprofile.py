@@ -76,6 +76,7 @@ HULL_HALF = _GAME.standing_box.width / 2.0  # 16.0u player half-width
 HEAD = _GAME.standing_height              # 56.0u standing player height
 DECEPTIVE_VOPEN_MIN = 38.0                # sub-hull vertical opening lower bound (above <=32-36u sight windows)
 DECEPTIVE_VOPEN_MIN_SPAN = 48.0           # minimum horizontal opening width (>=3 grid cells) to flag as deceptive
+FLOATING_CLIP_MAX_GAP = 24.0              # max vertical visual-air gap below a hull-1/PLAYERCLIP floor before flagging
 WATERJUMP_HEADROOM_EXTRA = 8.0            # conservative +8u headroom margin (>=64u for 56u hull) over dry swim-out lips
 WALK_SPEED = _GAME.max_speed
 JUMP_SPEED = 270.0             # vanilla Quake 1 SV_Jump upward velocity (u/s)
@@ -1997,6 +1998,268 @@ def _scan_hull0_spans_numba(roots0, nplane, nchild, lcont, pn, pd, x0, y0, col_i
                 in_open = False
             prev = s
     return out_i, out_j, out_a, out_b, out_haz
+
+
+@njit(cache=True)
+def _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x, y, z):
+    """True when hull-0 visual geometry supports (x, y, z): world solid/sky or func_wall/illusionary solid."""
+    c0 = _leaf(roots0[0], nplane, nchild, lcont, pn, pd, x, y, z)
+    if c0 == -2 or c0 == -6:
+        return True
+    for k in range(1, len(roots0)):
+        if _leaf(roots0[k], nplane, nchild, lcont, pn, pd, x, y, z) == -2:
+            return True
+    return False
+
+
+@njit(cache=True)
+def _scan_floating_clip_q1_numba(roots0, nplane, nchild, lcont, pn, pd, xs, ys, fs, max_gap, hull_inset):
+    """Return indices of reachable Q1 hull-1 floor nodes with no hull-0 visible floor support
+    within `max_gap` units below `f` (catches carved-away clipped stairs and invisible floating
+    CLIP bridges over open visual air).
+
+    After fast center and coarse 5x5 checks, searches every 2u out to 20u horizontally before
+    flagging so angled-pillar hull-1 corner overhangs and thin visible beams/rails pass, while
+    ignoring any point still solid above floor height (`f + 1.5`) so side walls never count as
+    floor support without misclassifying gently sloped visible ledges."""
+    M = len(xs)
+    offs = np.array((-hull_inset, -8.0, 0.0, 8.0, hull_inset), dtype=np.float64)
+    # Sample every 2u strictly below max_gap plus max_gap + 0.25 so a visible floor
+    # sitting exactly max_gap below f (plane boundary d == 0 -> empty in _leaf, plus up to
+    # 0.125u bisection slack from _scan) counts as solid, matching strict `> max_gap`.
+    n_z = int(max_gap // 2.0)
+    if n_z < 0:
+        n_z = 0
+    z_depths = np.empty(n_z + 1, dtype=np.float64)
+    n_zd = 0
+    for zi in range(1, n_z + 1):
+        dz_v = zi * 2.0
+        if dz_v < max_gap:
+            z_depths[n_zd] = dz_v
+            n_zd += 1
+    z_depths[n_zd] = max_gap + 0.25
+    n_zd += 1
+    out = []
+    for k in range(M):
+        x = xs[k]
+        y = ys[k]
+        f = fs[k]
+        wall_z = f + 1.5
+        # Fast path 1: flat visible floor directly under cell center.
+        if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x, y, f - 1.0):
+            continue
+        # Fast path 2: stairs(..., clip=True) step directly under center within max_gap.
+        hit = False
+        for zi in range(n_zd):
+            dz = z_depths[zi]
+            if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x, y, f - dz):
+                hit = True
+                break
+        if hit:
+            continue
+        # Fast path 3: ordinary balcony/ledge overhang at z = f - 1.0 across coarse 5x5 footprint.
+        for xi in range(5):
+            dx = offs[xi]
+            for yi in range(5):
+                dy = offs[yi]
+                if dx == 0.0 and dy == 0.0:
+                    continue
+                if (_solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x + dx, y + dy, f - 1.0)
+                        and not _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x + dx, y + dy, wall_z)):
+                    hit = True
+                    break
+            if hit:
+                break
+        if hit:
+            continue
+        # Dense fallback: search every 2u out to 20u horizontally, ignoring points still solid
+        # above floor height (walls). Pass 1 checks flat floor height (f - 1.0) for angled
+        # pillars/ledges and narrow visible beams; Pass 2 checks lower depths up to max_gap.
+        for ix in range(-10, 11):
+            px = x + ix * 2.0
+            for iy in range(-10, 11):
+                py = y + iy * 2.0
+                if (_solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, f - 1.0)
+                        and not _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, wall_z)):
+                    hit = True
+                    break
+            if hit:
+                break
+        if hit:
+            continue
+        for ix in range(-10, 11):
+            px = x + ix * 2.0
+            for iy in range(-10, 11):
+                py = y + iy * 2.0
+                if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, wall_z):
+                    continue
+                for zi in range(n_zd):
+                    dz = z_depths[zi]
+                    if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, f - dz):
+                        hit = True
+                        break
+                if hit:
+                    break
+            if hit:
+                break
+        if not hit:
+            out.append(k)
+    return out
+
+
+@njit(cache=True)
+def _scan_floating_clip_q2_numba(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    xs, ys, fs, max_gap, hull_half, xy_ofs, contentmask,
+):
+    """Return indices of reachable Q2 MASK_PLAYERSOLID floor nodes whose full 32x32 player footprint
+    sweeps `> max_gap` units downward through MASK_SOLID without hitting any visible solid/window."""
+    M = len(xs)
+    out = []
+    for k in range(M):
+        x = xs[k] + xy_ofs
+        y = ys[k] + xy_ofs
+        f = fs[k]
+        # Sweep 0.25u past max_gap to absorb q2_scan_floors' +DIST_EPSILON floor offset and
+        # CM_ClipBoxToBrush's DIST_EPSILON plane margin so an exact max_gap (24u) gap passes.
+        allsolid, startsolid, frac, _ex, _ey, _ez, _nx, _ny, _nz, _d, _pl, _sf, _ct = trace.q2_box_trace_multi(
+            headnodes, model_origins, node_planes, node_children,
+            leaf_firstbrush, leaf_numbrushes, leafbrushes,
+            brush_firstside, brush_numsides, brush_contents,
+            brushside_planes, brushside_texinfo, texinfo_flags,
+            plane_normals, plane_dists, plane_types,
+            x, y, f + 1.0,
+            x, y, f - max_gap - 0.25,
+            -hull_half, -hull_half, 0.0,
+            hull_half, hull_half, 1.0,
+            contentmask,
+        )
+        if not allsolid and not startsolid and frac >= 1.0:
+            out.append(k)
+    return out
+
+
+def _scan_floating_clip_floors(B, nodes, R, x0, y0, roots0, S0, *, game=None, max_gap=FLOATING_CLIP_MAX_GAP):
+    """Detect reachable player-hull walkable floors supported only by invisible CLIP / PLAYERCLIP
+    brushes over > `max_gap` units of open visual air (hull 0 in Q1; MASK_SOLID in Q2).
+
+    On Q2, sweeps the full player width (`hull_half = 16.0`) matching `scan_floors`: flush side
+    walls still cannot count as floor support because vertical brushes strictly outside the
+    standing player box have `d1 == d2 > 0` in `CM_ClipBoxToBrush`, while angled pillars, ledge
+    edges, 45-degree ramps, glass (`CONTENTS_WINDOW`), and valid `stairs(..., clip=True)` pass.
+    """
+    reach_ids = np.nonzero(R)[0]
+    if not len(reach_ids):
+        return []
+    g = (games.Q2 if B.is_q2 else games.QW) if game is None else game
+    hull_half = float(g.standing_box.width) / 2.0
+    hull_inset = hull_half - 0.25
+    rxs = np.array([x0 + nodes[n][0] * C + 8.0 for n in reach_ids], np.float64)
+    rys = np.array([y0 + nodes[n][1] * C + 8.0 for n in reach_ids], np.float64)
+    rfs = np.array([float(nodes[n][2]) for n in reach_ids], np.float64)
+
+    if B.is_q2:
+        col = B.col
+        tr = B.tracer
+        bad_idx = _scan_floating_clip_q2_numba(
+            tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+            col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+            col.brush_firstside, col.brush_numsides, col.brush_contents,
+            col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+            col.plane_normals, col.plane_dists, col.plane_types,
+            rxs, rys, rfs, float(max_gap), hull_half,
+            float(trace.Q2_SCAN_XY_OFFSET), np.int32(trace.MASK_SOLID),
+        )
+    else:
+        vis_roots = list(roots0)
+        for e in B.ents:
+            if e.get('classname') == 'func_illusionary':
+                mi = model_index(e)
+                if mi and mi < len(B.models):
+                    h0 = int(B.models[mi]['h'][0])
+                    if h0 not in vis_roots:
+                        vis_roots.append(h0)
+        vis_roots_arr = np.array(vis_roots, np.int64)
+        bad_idx = _scan_floating_clip_q1_numba(
+            vis_roots_arr, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+            rxs, rys, rfs, float(max_gap), hull_inset,
+        )
+    if not len(bad_idx):
+        return []
+
+    z_world_min = float(B.models[0]['mn'][2]) - 8.0
+    flagged = {}
+    by_col = defaultdict(list)
+    for ri in bad_idx:
+        n_id = int(reach_ids[int(ri)])
+        gi, gj, f = nodes[n_id]
+        f = float(f)
+        cx, cy = float(rxs[int(ri)]), float(rys[int(ri)])
+        if B.is_q2:
+            tr_drop = B.tracer.box_trace(
+                (cx + trace.Q2_SCAN_XY_OFFSET, cy + trace.Q2_SCAN_XY_OFFSET, f + 1.0),
+                (cx + trace.Q2_SCAN_XY_OFFSET, cy + trace.Q2_SCAN_XY_OFFSET, z_world_min),
+                box=((-hull_half, -hull_half, 0.0), (hull_half, hull_half, 1.0)),
+                mask=trace.MASK_SOLID,
+            )
+            gap = max(float(max_gap), f - float(tr_drop.endpos[2]))
+        else:
+            gap = float(max_gap)
+            z_probe = f - float(max_gap) - 0.5
+            while z_probe >= z_world_min:
+                if _solid0_visual_support(
+                    vis_roots_arr, B.nplane, B.nchild, B.lcont, B.pn, B.pd, cx, cy, z_probe,
+                ):
+                    gap = max(float(max_gap), f - (z_probe + 0.5))
+                    break
+                z_probe -= 1.0
+            else:
+                gap = max(float(max_gap), f - z_world_min)
+        gz = round(f)
+        key = (int(gi), int(gj), gz)
+        prev = flagged.get(key)
+        if prev is None or gap > prev[1]:
+            flagged[key] = (f, gap)
+        if gz not in by_col[(int(gi), int(gj))]:
+            by_col[(int(gi), int(gj))].append(gz)
+
+    seen = set()
+    comps = []
+    for key in sorted(flagged):
+        if key in seen:
+            continue
+        comp = []
+        st = [key]
+        seen.add(key)
+        while st:
+            ci, cj, cz = st.pop()
+            f_val, g_val = flagged[(ci, cj, cz)]
+            comp.append((ci, cj, f_val, g_val))
+            for di in (-1, 0, 1):
+                for dj in (-1, 0, 1):
+                    for nz in by_col.get((ci + di, cj + dj), ()):
+                        nk = (ci + di, cj + dj, nz)
+                        if nk not in seen and abs(nz - cz) <= 24:
+                            seen.add(nk)
+                            st.append(nk)
+        xs_c = [x0 + ci * C for ci, _cj, _fv, _gv in comp]
+        ys_c = [y0 + cj * C for _ci, cj, _fv, _gv in comp]
+        zs_c = [fv for _ci, _cj, fv, _gv in comp]
+        max_g = max(gv for _ci, _cj, _fv, gv in comp)
+        comps.append(dict(
+            x0=round(min(xs_c)), x1=round(max(xs_c) + C),
+            y0=round(min(ys_c)), y1=round(max(ys_c) + C),
+            zlo=round(min(zs_c), 1) + 0.0, zhi=round(max(zs_c), 1) + 0.0,
+            cells=len(comp),
+            area=len(comp) * C * C,
+            max_gap=round(max_g, 1) + 0.0,
+        ))
+    comps.sort(key=lambda c_: (-c_['area'], c_['x0'], c_['y0'], c_['zlo']))
+    return comps
 
 
 def _scan_vertical_openings(B, nodes, R, adj, x0, y0, nx, ny, roots0, S1, LC, *,
@@ -7626,6 +7889,7 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
         diag_ramps_checked=diag_ramps_checked,
         narrow_passages=[],
         vertical_openings=[],
+        floating_clips=[],
         pockets=[],
         min_passage=float(min_passage),
     )
@@ -12990,6 +13254,11 @@ def profile(path, name=None, with_navigation=False, min_passage=DEFAULT_MIN_PASS
             B, nodes, R, adj_pockets, x0, y0, nx, ny, roots0, G['S1'], G['LC'], game=game,
         )
 
+        # Invisible floating CLIP / PLAYERCLIP floors over > 24u visual air
+        chk['floating_clips'] = _scan_floating_clip_floors(
+            B, nodes, (R_check if has_dj else R), x0, y0, roots0, G['S0'], game=game,
+        )
+
     # --- metrics on reachable floor
     reach = np.nonzero(R)[0]
     A = len(reach) * C * C
@@ -13525,6 +13794,12 @@ def check_report(res):
         print(f"   VERTICAL OPENING ({vo['clearance']:g}u clear <= {int(sbox.height)}u hull): "
               f"{loc} ({vo['span']:g}u wide, z {vo['z0']:g}..{vo['z1']:g}, {vo['kind']}) — "
               f"raise headroom to >=64u or lower lintel/sill to <=36u")
+    for fc in c.get('floating_clips', []):
+        bad = True
+        zr = f"{fc['zlo']:g}" if fc['zlo'] == fc['zhi'] else f"{fc['zlo']:g}..{fc['zhi']:g}"
+        print(f"   FLOATING CLIP FLOOR: {fc['area']} sq units at z={zr}, "
+              f"x {fc['x0']}..{fc['x1']}, y {fc['y0']}..{fc['y1']} "
+              f"(max {fc['max_gap']:g}u over visual air — carved-away stair or unsupported CLIP brush)")
     for pk in c.get('pockets', []):
         bad = True
         zr = f"{pk['zlo']}" if pk['zlo'] == pk['zhi'] else f"{pk['zlo']}..{pk['zhi']}"

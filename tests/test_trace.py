@@ -213,9 +213,13 @@ def build_synthetic_q2_world(
             nodes[nidx] = (pidx, c0, c1)
             return nidx
 
-        # Check if any active splitting brush has a non-axial plane that cuts through this cell
-        for _, _, _, _, sides, non_splitting in active:
+        # Check if any active splitting brush strictly inside this cell has a non-axial plane cutting it
+        for _, bmn, bmx, bcont, sides, non_splitting in active:
             if non_splitting:
+                continue
+            if not (bmx[0] > cell_mins[0] + 1e-6 and bmn[0] < cell_maxs[0] - 1e-6
+                    and bmx[1] > cell_mins[1] + 1e-6 and bmn[1] < cell_maxs[1] - 1e-6
+                    and bmx[2] > cell_mins[2] + 1e-6 and bmn[2] < cell_maxs[2] - 1e-6):
                 continue
             for (nx, ny, nz), dist, _ in sides:
                 if _plane_type(nx, ny, nz) >= 3 and (abs(nx) < 0.999 and abs(ny) < 0.999 and abs(nz) < 0.999 or (
@@ -236,9 +240,7 @@ def build_synthetic_q2_world(
                             leafbrushes.append(bidx)
                         l_front = len(leaves)
                         leaves.append((0, 0, 1, first_lb, len(active)))
-                        l_back_cont = 0
-                        for _, _, _, cont, _, _ in active:
-                            l_back_cont |= cont
+                        l_back_cont = bcont
                         l_back = len(leaves)
                         leaves.append((l_back_cont, -1 if (l_back_cont & 1) else 0, 0 if (l_back_cont & 1) else 1, first_lb, len(active)))
                         nidx = len(nodes)

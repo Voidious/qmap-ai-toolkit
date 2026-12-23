@@ -44,6 +44,7 @@ STEP = _GAME.step_height if _GAME is not None else 18
 HEAD = int(_GAME.standing_height) if _GAME is not None else 56
 DECEPTIVE_VOPEN_MIN = 38      # sub-hull vertical opening lower bound (above <=32-36u sight/grenade windows)
 DECEPTIVE_VOPEN_MIN_SPAN = 48  # minimum horizontal opening width (>=3 grid cells) to flag as deceptive
+FLOATING_CLIP_MAX_GAP = 24    # max vertical air gap below an invisible CLIP floor before flagging as floating
 WATERJUMP_HEADROOM_EXTRA = 8  # conservative +8u headroom margin (>=64u for 56u hull) over dry swim-out lips
 Q2_SPAWN_Z_OFFSET = 10     # Q2 PutClientInServer (+9+1) & misc_teleporter_dest (+10) place player 10u above floor
 ITEM_HALF = int(_GAME.pickup_box.width // 2) if _GAME is not None else 16
@@ -1020,6 +1021,78 @@ def build_player_air(AIR, clips, XMIN, YMIN, C, NX, NY):
                     if h > zb:
                         out[i][j] = _subtract_air_spans(out[i][j], zb, h)
     return out
+
+
+def check_floating_clips(d, AIR, reach, *, step_h=STEP, max_gap=FLOATING_CLIP_MAX_GAP):
+    """Detect reachable walkable floors created by invisible `clips` (`CLIP` / `PLAYERCLIP`)
+    sitting over `> max_gap` units of open visual air in pre-clip `AIR`.
+
+    Legitimate `stairs(..., clip=True)` ramps hover at most 16u above their visible step treads
+    (`<= 24u`), while carved-away clipped stairs or floating clip bridges leave reachable floors
+    spanning open visual air and are grouped into contiguous components.
+    """
+    if not d.get('clips') or not reach:
+        return []
+    C, XMIN, YMIN, NX, NY = d['C'], d['XMIN'], d['YMIN'], d['NX'], d['NY']
+    flagged = {}
+    for node in reach:
+        i, j, z = node
+        vis_spans = AIR[i][j]
+        if any(a == z for a, _b in vis_spans):
+            continue
+        # A 32-wide player centered on a 16u cell overlaps orthogonally adjacent cells, so a
+        # flush CLIP over 16u planks with 16u gaps (or a 1-cell ledge rim) is supported whenever
+        # an orthogonal neighbor has a visible floor at the same height z (matching vprofile.py).
+        if any(
+            0 <= i + di < NX and 0 <= j + dj < NY
+            and any(a == z for a, _b in AIR[i + di][j + dj])
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1))
+        ):
+            continue
+        # Only flag if visual geometry at z - 0.5 is open air extending > max_gap below z.
+        gap = None
+        for a, b in vis_spans:
+            if a < z - 0.5 and b > z - 0.5:
+                gap = z - a
+                break
+        if gap is not None and gap > max_gap:
+            flagged[(i, j, z)] = float(gap)
+    if not flagged:
+        return []
+    seen = set()
+    by_col = {}
+    for i, j, z in flagged:
+        by_col.setdefault((i, j), []).append(z)
+    comps = []
+    for key in sorted(flagged):
+        if key in seen:
+            continue
+        comp = []
+        st = [key]
+        seen.add(key)
+        while st:
+            ci, cj, cz = st.pop()
+            comp.append((ci, cj, cz, flagged[(ci, cj, cz)]))
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1), (0, 0)):
+                for nz in by_col.get((ci + di, cj + dj), ()):
+                    nk = (ci + di, cj + dj, nz)
+                    if nk not in seen and abs(nz - cz) <= step_h + 1:
+                        seen.add(nk)
+                        st.append(nk)
+        xs = [XMIN + ci * C for ci, _cj, _cz, _g in comp]
+        ys = [YMIN + cj * C for _ci, cj, _cz, _g in comp]
+        zs = [cz for _ci, _cj, cz, _g in comp]
+        max_g = max(g for _ci, _cj, _cz, g in comp)
+        comps.append(dict(
+            x0=min(xs), x1=max(xs) + C,
+            y0=min(ys), y1=max(ys) + C,
+            zlo=min(zs), zhi=max(zs),
+            cells=len(comp),
+            area=len(comp) * C * C,
+            max_gap=round(max_g, 1) + 0.0,
+        ))
+    comps.sort(key=lambda c_: (-c_['area'], c_['x0'], c_['y0'], c_['zlo']))
+    return comps
 
 
 # ------------------------------------------------------------------ prism separation
@@ -10971,6 +11044,47 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         up_dist = _stair_bfs_dist(foot_nodes, top_nodes)
         down_dist = _stair_bfs_dist(top_nodes, foot_nodes)
         reasons = []
+        # Verify every step cell across the stair's full width still has visible solid
+        # tread geometry in pre-CLIP `AIR` (catches later `carve()` overlapping earlier
+        # `stairs(..., clip=True)` or carving holes inside flanking uncarved steps).
+        dz_s = z_to - z_from
+        n_steps = dz_s // 16 if (dz_s > 0 and dz_s % 16 == 0) else 0
+        if n_steps > 0 and stair_len == n_steps * run:
+            carved_cells = []
+            carved_steps = set()
+            total_step_cells = 0
+            for k in range(n_steps):
+                h_step = z_from + 16 * ((n_steps - k) if rev else (k + 1))
+                if axis == 'x':
+                    sx0, sy0, sx1, sy1 = x0s + run * k, y0s, x0s + run * (k + 1), y1s
+                else:
+                    sx0, sy0, sx1, sy1 = x0s, y0s + run * k, x1s, y0s + run * (k + 1)
+                ci0 = max(0, int(math.floor((sx0 - XMIN) / C)))
+                ci1 = min(NX, int(math.ceil((sx1 - XMIN) / C)))
+                cj0 = max(0, int(math.floor((sy0 - YMIN) / C)))
+                cj1 = min(NY, int(math.ceil((sy1 - YMIN) / C)))
+                for ci in range(ci0, ci1):
+                    cx_m = XMIN + ci * C + 0.5 * C
+                    if not (sx0 <= cx_m < sx1):
+                        continue
+                    for cj in range(cj0, cj1):
+                        cy_m = YMIN + cj * C + 0.5 * C
+                        if not (sy0 <= cy_m < sy1):
+                            continue
+                        total_step_cells += 1
+                        if any(a < h_step - 0.5 and b > h_step - 0.5 for a, b in AIR[ci][cj]):
+                            carved_cells.append((XMIN + ci * C, YMIN + cj * C, k, h_step))
+                            carved_steps.add(k)
+            if carved_cells:
+                step_list = sorted(carved_steps)
+                step_s = (f'{step_list[0]}..{step_list[-1]}'
+                          if len(step_list) > 2 and step_list[-1] - step_list[0] + 1 == len(step_list)
+                          else ','.join(str(s) for s in step_list[:6]) + ('...' if len(step_list) > 6 else ''))
+                ex_x, ex_y, _ex_k, ex_h = carved_cells[0]
+                reasons.append(
+                    f'{len(carved_cells)}/{total_step_cells} step cell(s) carved away in visual geometry '
+                    f'(step(s) {step_s}; e.g. ({ex_x},{ex_y}) missing solid at z={ex_h})'
+                )
         if not foot_nodes:
             reasons.append(f'no walkable floor at foot (z={z_from})')
         if not top_nodes:
@@ -11181,6 +11295,18 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             out(f"  - x {fs['x0']}..{fs['x1']}, y {fs['y0']}..{fs['y1']}, "
                 f"z {fs['z0']}..{fs['z1']} ({fs['cells']} cells, mat={mlabel})")
 
+    # ---------------------------------------------------------------- invisible floating CLIP floors
+    floating_clips = check_floating_clips(d, AIR, reach, step_h=step_h)
+    if d.get('clips'):
+        if not floating_clips:
+            out('floating clip floors: none')
+        else:
+            out(f'FLOATING CLIP FLOORS: {len(floating_clips)} invisible walkable CLIP floor(s) over >{FLOATING_CLIP_MAX_GAP}u visual air:')
+            for fc in floating_clips:
+                zr = f"{fc['zlo']}" if fc['zlo'] == fc['zhi'] else f"{fc['zlo']}..{fc['zhi']}"
+                out(f"  - z {zr}: x {fc['x0']}..{fc['x1']}, y {fc['y0']}..{fc['y1']} "
+                    f"({fc['area']} sq units, max {fc['max_gap']:g}u over visual air)")
+
     # ---------------------------------------------------------------- trusses & buttresses backing
     arch_backing_bad = check_arch_backing(d)
     if d.get('trusses') or d.get('buttresses'):
@@ -11330,6 +11456,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         prism_separation=prism_bad,
         pockets=pockets,
         floating_solids=floating_solids,
+        floating_clips=floating_clips,
         arch_backing=arch_backing_bad,
         arch_trims=arch_trim_bad,
         panel_problems=panel_problems,
