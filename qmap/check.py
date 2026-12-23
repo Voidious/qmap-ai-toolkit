@@ -2777,7 +2777,7 @@ def _parse_misc_teleporter(entry):
 
 
 # ------------------------------------------------------------------ main check runner
-def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air=None):
+def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air=None, mode='arena'):
     """Conservative swept-box, rider headroom, button backing/activation and teleporter enclosure/landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Player-hull checks (teleporter stance/runway/drop-in, tele_pit opening headroom, touch-button
@@ -3235,18 +3235,19 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
         for ts_idx, ts in enumerate(d.get('team_spawns') or ()):
             if len(ts) >= 3:
                 spawn_entries.append((f'team spawn #{ts_idx}', float(ts[0]), float(ts[1]), float(ts[2]), True, is_q2))
-        for ps_idx, ps in enumerate(d.get('player_starts') or ()):
-            if len(ps) >= 3:
-                spawn_entries.append((f'player_start #{ps_idx}', float(ps[0]), float(ps[1]), float(ps[2]), False, False))
-        if d.get('player_start') is not None and len(d['player_start']) >= 3:
-            ps0 = d['player_start']
-            spawn_entries.append(('player_start', float(ps0[0]), float(ps0[1]), float(ps0[2]), False, False))
-        if d.get('player_start2') is not None and len(d['player_start2']) >= 3:
-            ps2 = d['player_start2']
-            spawn_entries.append(('player_start2', float(ps2[0]), float(ps2[1]), float(ps2[2]), False, False))
-        for cp_idx, cp in enumerate(d.get('coop_spawns') or ()):
-            if len(cp) >= 3:
-                spawn_entries.append((f'coop_spawn #{cp_idx}', float(cp[0]), float(cp[1]), float(cp[2]), False, False))
+        if mode != 'sp':
+            for ps_idx, ps in enumerate(d.get('player_starts') or ()):
+                if len(ps) >= 3:
+                    spawn_entries.append((f'player_start #{ps_idx}', float(ps[0]), float(ps[1]), float(ps[2]), False, False))
+            if d.get('player_start') is not None and len(d['player_start']) >= 3:
+                ps0 = d['player_start']
+                spawn_entries.append(('player_start', float(ps0[0]), float(ps0[1]), float(ps0[2]), False, False))
+            if d.get('player_start2') is not None and len(d['player_start2']) >= 3:
+                ps2 = d['player_start2']
+                spawn_entries.append(('player_start2', float(ps2[0]), float(ps2[1]), float(ps2[2]), False, False))
+            for cp_idx, cp in enumerate(d.get('coop_spawns') or ()):
+                if len(cp) >= 3:
+                    spawn_entries.append((f'coop_spawn #{cp_idx}', float(cp[0]), float(cp[1]), float(cp[2]), False, False))
         for m_idx, m_name, _m_cls, m_sf, m_boxes in spawn_mover_volumes:
             for s_desc, sx, sy, sz, is_dm_sp, has_dmspot in spawn_entries:
                 if is_dm_sp and (m_sf & 2048):
@@ -11233,6 +11234,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         d, game=gname,
         sp_elevated_tele_ok=(sp_elevated_tele_ok if mode == 'sp' else None),
         air=AIR, player_air=PLAYER_AIR,
+        mode=mode,
     )
     out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
     for finding in mechanics_bad:

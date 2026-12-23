@@ -2296,6 +2296,49 @@ spawn(-256, 0, 0, 0, 'safe_s', sym=False)
         self.assertTrue(any('info_player_start #1' in p and 'trigger_hurt' in p for p in res_q2['problems']), res_q2['problems'])
         self.assertFalse(any('q2_ok' in p and 'trigger_hurt' in p for p in res_q2['problems']), res_q2['problems'])
 
+    def test_check_mechanics_sp_mode_allows_sp_starts_on_lifts_but_checks_dm_spawns(self):
+        # Single-player maps that open on a lowered func_plat or on top of a rising-lift
+        # func_door (angle=-1) are valid SP starts (handled by SP spawn resolution), while
+        # deathmatch spawns on hybrid SP+DM maps must still be checked against movers.
+        layout_plat_start = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+carve((-64, -64, 64, 64), -16, 256, 'pit', sym=False)
+plat((-64, -64, 64, 64), 0, 128, thickness=16, sym=False)
+player_start(0, 0, 0, 0)
+player_start2(16, 16, 0, 0)
+coop_spawn(-16, -16, 0, 0)
+trigger_changelevel((128, -64, 192, 64), 0, 96, map='e1m2', sym=False)
+"""
+        d_plat = _dump_template_data(_load_template('none', layout_src=layout_plat_start, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_plat, mode='sp'), [])
+        res_plat = check.check_map(d_plat, mode='sp', quiet=True)
+        self.assertEqual(res_plat['mechanics'], [], res_plat['mechanics'])
+
+        layout_door_lift = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+carve((-64, -64, 64, 64), -128, 256, 'shaft', sym=False)
+door((-64, -64, 64, 64), -128, 0, angle=-1, lip=8, sym=False)
+player_start(0, 0, 0, 0)
+coop_spawn(16, 0, 0, 0)
+trigger_changelevel((128, -64, 192, 64), 0, 96, map='e1m2', sym=False)
+"""
+        d_door = _dump_template_data(_load_template('none', layout_src=layout_door_lift, items_src='', bounds='auto'))
+        self.assertEqual(check.check_mechanics(d_door, mode='sp'), [])
+        res_door = check.check_map(d_door, mode='sp', quiet=True)
+        self.assertEqual(res_door['mechanics'], [], res_door['mechanics'])
+        self.assertEqual(res_door['sp_problems'], [], res_door['sp_problems'])
+
+        # Hybrid SP+DM map: player_start on the lowered plat is exempt in --mode sp,
+        # but a DM spawn overlapping the same plat is still flagged.
+        d_hybrid = _dump_template_data(_load_template('none', layout_src=layout_plat_start, items_src='', bounds='auto'))
+        d_hybrid['spawns'] = [(0, 0, 0, 0, 'dm_on_plat'), (-176, 0, 0, 0, 'dm_clean')]
+        f_sp = check.check_mechanics(d_hybrid, mode='sp')
+        self.assertTrue(any('func_plat #0' in f and 'dm_on_plat' in f for f in f_sp), f_sp)
+        self.assertFalse(any('player_start' in f or 'coop_spawn' in f or 'dm_clean' in f for f in f_sp), f_sp)
+        res_hybrid = check.check_map(d_hybrid, mode='sp', quiet=True)
+        self.assertTrue(any('dm_on_plat' in f for f in res_hybrid['mechanics']), res_hybrid['mechanics'])
+        self.assertFalse(any('player_start' in f or 'coop_spawn' in f for f in res_hybrid['mechanics']), res_hybrid['mechanics'])
+
     def test_pick_spawns_and_sym_exclude_movers_trigger_hurt_and_tele_runway(self):
         import json
         import pathlib
