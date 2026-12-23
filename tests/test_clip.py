@@ -4,7 +4,9 @@ Self-contained: no ericw-tools/qbsp binaries or external BSPs required.
 Run from the repository root:
     python3 -m unittest tests/test_clip.py -v
 """
+import contextlib
 import importlib.util
+import io
 import os
 import pathlib
 import re
@@ -34,6 +36,7 @@ HAS_NUMBA = importlib.util.find_spec('numba') is not None
 if HAS_NUMBA:
     import trace  # noqa: E402
     import vprofile  # noqa: E402
+    from test_rj_plat import _write_synthetic_bsp  # noqa: E402
     from test_vprofile_q2 import _room_shell, _solid, _write_q2_bsp  # noqa: E402
 
 
@@ -437,6 +440,7 @@ spawn(160, 0, 0, 180, 'e', sym=False)
                         chk = check.check_map(data, game=game, quiet=True)
                         self.assertEqual(chk['problems'], [])
                         self.assertEqual(chk['blocked_stairs'], [])
+                        self.assertEqual(chk['floating_clips'], [])
                         self.assertEqual(chk['pockets'], [])
                         self.assertEqual(chk['mechanics'], [])
 
@@ -734,8 +738,100 @@ spawn(-128, 0, 0, 0, 's1', sym=False)
             d_shoot = _load_template('none', layout_src=layout_shoot, items_src='')['dump_data']()
             self.assertEqual(check.check_mechanics(d_shoot), [])
 
+    def test_carved_away_stairs_and_floating_clip_floors_detected(self):
+        # 1. Clean upper-floor clipped stair with a lower room carved strictly beneath the stair
+        #    (up to base=64 under steps [64..80]..[64..192], leaving the landing slab 48..64 intact)
+        layout_clean = """
+carve((-256, -128, 384, 128), 64, 320, 'upper', sym=False)
+carve((-256, -128, 384, 128), -64, 48, 'lower', sym=False)
+fill((256, -128, 384, 128), 64, 192, None, sym=False)
+stairs(0, -128, 256, 128, 'x', 64, 192, run=32, base=64, sym=False, clip=True)
+carve((0, -128, 256, 128), -64, 64, 'lower', sym=False)
+spawn(-128, 0, 64, 0, 's1', sym=False)
+spawn(320, 0, 192, 180, 's2', sym=False)
+"""
+        chk_clean = check.check_map(_load_template('none', layout_src=layout_clean, items_src='')['dump_data'](), quiet=True)
+        self.assertEqual(chk_clean['blocked_stairs'], [])
+        self.assertEqual(chk_clean['floating_clips'], [])
 
-@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile Q2 PLAYERCLIP tests')
+        # 2. Later carve() overlapping the middle of an earlier stairs(..., clip=True) removes
+        #    visible step solids while leaving the CLIP ramp intact and flanking steps walkable.
+        #    Both blocked_stairs (carved-away step cells in visual AIR) and floating_clips must flag it.
+        layout_carved_clip = """
+carve((-256, -128, 384, 128), 0, 256, 'hall', sym=False)
+fill((256, -128, 384, 128), BOT, 128, None, sym=False)
+stairs(0, -128, 256, 128, 'x', 0, 128, run=32, sym=False, clip=True)
+carve((64, -64, 192, 64), 0, 256, 'hall', sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(320, 0, 128, 180, 's2', sym=False)
+"""
+        chk_cc = check.check_map(_load_template('none', layout_src=layout_carved_clip, items_src='')['dump_data'](), quiet=True)
+        self.assertTrue(
+            any('step cell(s) carved away in visual geometry' in s and 'step(s) 2..5' in s
+                for s in chk_cc['blocked_stairs']),
+            chk_cc['blocked_stairs'],
+        )
+        self.assertEqual(len(chk_cc['floating_clips']), 1, chk_cc['floating_clips'])
+        self.assertGreater(chk_cc['floating_clips'][0]['max_gap'], 24.0)
+        self.assertEqual(chk_cc['floating_clips'][0]['x0'], 64)
+        self.assertEqual(chk_cc['floating_clips'][0]['x1'], 192)
+
+        # 3. Carved-away unclipped stair (clip=False) with flanking uncarved steps still satisfying BFS
+        layout_carved_noclip = """
+carve((-256, -128, 384, 128), 0, 256, 'hall', sym=False)
+fill((256, -128, 384, 128), BOT, 128, None, sym=False)
+stairs(0, -128, 256, 128, 'x', 0, 128, run=32, sym=False, clip=False)
+carve((96, -32, 160, 32), 0, 256, 'hall', sym=False)
+spawn(-128, 0, 0, 0, 's1', sym=False)
+spawn(320, 0, 128, 180, 's2', sym=False)
+"""
+        chk_nc = check.check_map(_load_template('none', layout_src=layout_carved_noclip, items_src='')['dump_data'](), quiet=True)
+        self.assertTrue(
+            any('step cell(s) carved away in visual geometry' in s for s in chk_nc['blocked_stairs']),
+            chk_nc['blocked_stairs'],
+        )
+        self.assertEqual(chk_nc['floating_clips'], [])
+
+        # 4. Reversed Y-axis carved stair reports accurate step index
+        layout_rev_y = """
+carve((-128, -256, 128, 384), 0, 256, 'hall', sym=False)
+fill((-128, -256, 128, 0), BOT, 64, None, sym=False)
+stairs(-128, 0, 128, 128, 'y', 0, 64, run=32, rev=True, sym=False, clip=True)
+carve((-64, 32, 64, 64), 0, 256, 'hall', sym=False)
+spawn(0, 256, 0, 270, 's1', sym=False)
+spawn(0, -128, 64, 90, 's2', sym=False)
+"""
+        chk_ry = check.check_map(_load_template('none', layout_src=layout_rev_y, items_src='')['dump_data'](), quiet=True)
+        self.assertTrue(
+            any('step cell(s) carved away in visual geometry' in s and 'missing solid at z=48' in s
+                for s in chk_ry['blocked_stairs']),
+            chk_ry['blocked_stairs'],
+        )
+        self.assertGreater(len(chk_ry['floating_clips']), 0)
+
+        # 5. Standalone floating CLIP bridge over >24u open visual air vs <=24u low clip shelf
+        layout_bridge = """
+carve((-256, -128, 256, 128), 0, 256, 'hall', sym=False)
+fill((-256, -128, -64, 128), BOT, 64, None, sym=False)
+clip((-64, -64, 64, 64), 48, 64, sym=False)
+spawn(-160, 0, 64, 0, 's1', sym=False)
+spawn(160, 0, 0, 180, 's2', sym=False)
+"""
+        chk_br = check.check_map(_load_template('none', layout_src=layout_bridge, items_src='')['dump_data'](), quiet=True)
+        self.assertEqual(len(chk_br['floating_clips']), 1, chk_br['floating_clips'])
+        self.assertEqual(chk_br['floating_clips'][0]['max_gap'], 64.0)
+
+        layout_low_shelf = """
+carve((-256, -128, 256, 128), 0, 256, 'hall', sym=False)
+clip((-64, -64, 64, 64), 0, 16, sym=False)
+spawn(-160, 0, 0, 0, 's1', sym=False)
+spawn(160, 0, 0, 180, 's2', sym=False)
+"""
+        chk_ls = check.check_map(_load_template('none', layout_src=layout_low_shelf, items_src='')['dump_data'](), quiet=True)
+        self.assertEqual(chk_ls['floating_clips'], [])
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile Q1/Q2 CLIP tests')
 class TestClipVprofileQ2(unittest.TestCase):
     def test_playerclip_blocks_player_reachability_but_allows_shots_and_item_drop(self):
         # Room [0..512] x [0..256] x [0..256] split at x=240..272 by a PLAYERCLIP|DETAIL brush
@@ -763,6 +859,104 @@ class TestClipVprofileQ2(unittest.TestCase):
             chk = vprofile.profile(str(bsp_path), map_json=False)['_check']
             self.assertGreater(len(chk['spawn_pairs_cut']), 0, chk)
             self.assertGreater(len(chk['items_unreached']), 0, chk)
+            self.assertEqual(chk['floating_clips'], [])
+
+    def test_vprofile_q2_flags_floating_playerclip_bridge_and_allows_ledges_and_glass(self):
+        # West & east solid balconies at z=64 spanning x=0..192 and x=320..512 over open floor z=0
+        base_brushes = _room_shell(0, 0, 0, 512, 256, 256) + [
+            _solid(0, 0, 0, 192, 256, 64),
+            _solid(320, 0, 0, 512, 256, 64),
+        ]
+        ents = [
+            {'classname': 'worldspawn', 'message': 'q2 floating clip test'},
+            {'classname': 'info_player_start', 'origin': '96 128 88', 'angle': '0'},
+            {'classname': 'info_player_deathmatch', 'origin': '96 128 88', 'angle': '0'},
+            {'classname': 'info_player_deathmatch', 'origin': '416 128 88', 'angle': '180'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Bare balconies with no clip bridge -> balcony edge overhangs must NOT false-positive
+            bp_clean = _write_q2_bsp(td, 'balconies_clean.bsp', base_brushes, ents)
+            chk_clean = vprofile.profile(str(bp_clean), check_only=True, map_json=False)['_check']
+            self.assertEqual(chk_clean['floating_clips'], [])
+
+            # 2. Invisible PLAYERCLIP bridge (flush along y=0 wall!) spanning 64u over open visual air
+            bp_float = _write_q2_bsp(
+                td, 'floating_bridge.bsp',
+                base_brushes + [_solid(192, 0, 48, 320, 128, 64, contents=_Q2_CLIP_CONTENTS)],
+                ents,
+            )
+            res_float = vprofile.profile(str(bp_float), check_only=True, map_json=False)
+            fc = res_float['_check']['floating_clips']
+            self.assertEqual(len(fc), 1, fc)
+            self.assertGreaterEqual(fc[0]['max_gap'], 64.0)
+            self.assertGreaterEqual(fc[0]['area'], 4 * 16 * 16)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                vprofile.check_report(res_float)
+            self.assertIn('FLOATING CLIP FLOOR:', buf.getvalue())
+
+            # 3. Visible CONTENTS_WINDOW (glass) bridge across the same gap -> supported in MASK_SOLID
+            bp_glass = _write_q2_bsp(
+                td, 'glass_bridge.bsp',
+                base_brushes + [_solid(192, 0, 48, 320, 128, 64, contents=trace.CONTENTS_WINDOW)],
+                ents,
+            )
+            chk_glass = vprofile.profile(str(bp_glass), check_only=True, map_json=False)['_check']
+            self.assertEqual(chk_glass['floating_clips'], [])
+
+            # 4. PLAYERCLIP hovering <=16u over a solid visible step deck (as in stairs(..., clip=True))
+            bp_backed = _write_q2_bsp(
+                td, 'backed_clip.bsp',
+                base_brushes + [
+                    _solid(192, 0, 32, 320, 128, 48),
+                    _solid(192, 0, 48, 320, 128, 64, contents=_Q2_CLIP_CONTENTS),
+                ],
+                ents,
+            )
+            chk_backed = vprofile.profile(str(bp_backed), check_only=True, map_json=False)['_check']
+            self.assertEqual(chk_backed['floating_clips'], [])
+
+    def test_vprofile_q1_flags_floating_clip_bridge_and_allows_ledges_and_backed_clips(self):
+        room = (0.0, 0.0, 0.0, 512.0, 256.0, 256.0)
+        balconies = [
+            (0.0, 0.0, 0.0, 192.0, 256.0, 64.0),
+            (320.0, 0.0, 0.0, 512.0, 256.0, 64.0),
+        ]
+        spawns = [(96.0, 128.0, 88.0), (416.0, 128.0, 88.0)]
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Bare balconies without clip -> overhang cells must NOT false-positive
+            p_clean = os.path.join(td, 'q1_clean.bsp')
+            _write_synthetic_bsp(p_clean, room=room, world_boxes=balconies, spawns=spawns)
+            chk_clean = vprofile.profile(p_clean, check_only=True, map_json=False)['_check']
+            self.assertEqual(chk_clean['floating_clips'], [])
+
+            # 2. Invisible hull-1-only CLIP bridge (flush against y=0 wall) 64u over open hull-0 air
+            p_float = os.path.join(td, 'q1_float.bsp')
+            _write_synthetic_bsp(
+                p_float, room=room, world_boxes=balconies,
+                clip_boxes=[(192.0, 0.0, 48.0, 320.0, 128.0, 64.0)],
+                spawns=spawns,
+            )
+            res_float = vprofile.profile(p_float, check_only=True, map_json=False)
+            fc = res_float['_check']['floating_clips']
+            self.assertEqual(len(fc), 1, fc)
+            self.assertGreaterEqual(fc[0]['max_gap'], 63.0)
+            self.assertGreaterEqual(fc[0]['area'], 4 * 16 * 16)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                vprofile.check_report(res_float)
+            self.assertIn('FLOATING CLIP FLOOR:', buf.getvalue())
+
+            # 3. Hull-1 CLIP <=16u over hull-0 solid deck (as in stairs(..., clip=True)) -> clean
+            p_backed = os.path.join(td, 'q1_backed.bsp')
+            _write_synthetic_bsp(
+                p_backed, room=room,
+                world_boxes=balconies + [(192.0, 0.0, 32.0, 320.0, 128.0, 48.0)],
+                clip_boxes=[(192.0, 0.0, 48.0, 320.0, 128.0, 64.0)],
+                spawns=spawns,
+            )
+            chk_backed = vprofile.profile(p_backed, check_only=True, map_json=False)['_check']
+            self.assertEqual(chk_backed['floating_clips'], [])
 
 
 if __name__ == '__main__':

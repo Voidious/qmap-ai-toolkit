@@ -26,7 +26,7 @@ if HAS_NUMBA:
 
 
 def _write_synthetic_bsp(path, *, room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
-                         world_boxes=(), spawns=(), team_spawns=(), items=(),
+                         world_boxes=(), clip_boxes=(), spawns=(), team_spawns=(), items=(),
                          plats=(), extra_ents=()):
     """Write a self-contained BSP29 with exact hull-0 nodes, hull-1 clipnodes, and optional func_plat submodels.
 
@@ -99,7 +99,10 @@ def _write_synthetic_bsp(path, *, room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
         return cur
 
     w_h0 = _box_bsp(world_boxes, is_hull0=True, outer_empty=False)
-    w_h1 = _box_bsp(world_boxes, is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=False)
+    w_h1 = _box_bsp(
+        tuple(world_boxes) + tuple(clip_boxes),
+        is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=False,
+    )
 
     verts = []
     edges = [(0, 0)]  # edge 0 unused in BSP29
