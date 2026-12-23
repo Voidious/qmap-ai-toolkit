@@ -466,15 +466,15 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
                 'def leaf_fn(x):\n'
                 '    return x + 10\n'
             )
-            # Distinct byte length (paired with bumped mtime and PYTHONDONTWRITEBYTECODE=1)
-            # prevents same-second (mtime, size) collisions in either `.pyc` or native Numba caches.
+            # Keep identical byte length so this test catches size-only cache regressions;
+            # PYTHONDONTWRITEBYTECODE=1 (plus the mtime bump below) prevents stale `.pyc` hits.
             leaf_v2 = (
                 'from numba import njit\n'
                 '@njit(cache=True)\n'
                 'def leaf_fn(x):\n'
-                '    return x + 100\n'
+                '    return x + 50\n'
             )
-            self.assertNotEqual(len(leaf_v1.encode('utf-8')), len(leaf_v2.encode('utf-8')))
+            self.assertEqual(len(leaf_v1.encode('utf-8')), len(leaf_v2.encode('utf-8')))
             leaf_path.write_text(leaf_v1, encoding='utf-8')
             mid_path.write_text(
                 'from numba import njit\n'
@@ -526,11 +526,11 @@ class TestNumbaCrossModuleCache(unittest.TestCase):
 
             # Run 3 via import: top_mod automatically invalidates across the 2-hop chain
             r3 = json.loads(_run_py(['-c', probe], env=env))
-            self.assertEqual(r3, [207, 0, 1])
+            self.assertEqual(r3, [107, 0, 1])
 
             # Run 4 as script: hits the newly compiled cache
             r4 = json.loads(_run_py([str(top_path)], env=env))
-            self.assertEqual(r4, [207, 1, 0])
+            self.assertEqual(r4, [107, 1, 0])
 
     def test_all_qmap_cross_module_njit_callers_are_stamped(self):
         """Structural invariant: every cross-module @njit(cache=True) kernel in qmap/
