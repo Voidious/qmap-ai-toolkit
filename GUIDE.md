@@ -65,7 +65,7 @@ qmap/                   shared tools - reuse or extend as needed
                         locked-door bypass detection, bounded multi-key &
                         one-way bridge order/timing search, hybrid SP+DM deathmatch item-overlap & 2048 notes,
                         per-skill monster HP vs. non-secret ammo budget audit, and secret-alcove exemptions)
-  pick_spawns.py        spawn solver (Q1 & Q2: 66u headroom, 64x64 dmspot, mover/trigger_hurt/Q1 tele-runway exclusion):
+  pick_spawns.py        spawn solver (Q1 & Q2; excludes movers, trigger_hurt & Q1 tele-runways; Q2 adds 66u headroom & 64x64 dmspot):
                         largest set (--mode max) or duel-scored 5-7 spot set (--mode duel) with zero mutual line of sight on dry floor
   pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror, Q1 & Q2)
   routes.py             walking & hook/grapple routes and times between flags or any two points (320/460 u/s QW; 300/650 u/s Q2), per run
