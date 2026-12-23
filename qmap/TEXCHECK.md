@@ -47,7 +47,7 @@ the existing build/check exit-code conventions.
 | `illusionary-contents` | A `func_detail_illusionary` brush containing Q1 `*`/`sky*` faces or Q2 `WINDOW`/`PLAYERCLIP`/liquid contents that retain real collision or liquid contents. |
 | `sky-overlap` | Positive-area overlap of an ordinary face with a same-facing sky polygon (`sky*` in Q1, `SURF_SKY` in Q2) within the decal clearance. |
 | `sky-curtain` | Visible non-horizontal sky face (`sky*` in Q1, `SURF_SKY` in Q2) hanging below an adjacent room's ceiling (occluding taller indoor ceilings or structures behind it). |
-| `skybox-seam` | Q2 local custom skybox (`env/<SKY>{rt,bk,lf,ft,up,dn}.{tga,png,pcx,jpg}`) whose adjacent faces disagree across any of the 12 cube edges by more than `--skybox-tolerance` RGB levels under Q2's `st_to_vec` orientation. |
+| `skybox-seam` | Q2 local custom skybox (`env/<SKY>{rt,bk,lf,ft,up,dn}.{tga,png,pcx,jpg}`) whose adjacent faces disagree across any of the 12 cube edges by a mean per-channel RGB difference above `--skybox-tolerance` (default `8`) under Q2's `st_to_vec` orientation. |
 | `dark-floor` | Exactly black lightmap illumination at grid centers on standable upward-facing floor polygons. |
 
 ### Courses and seams
@@ -229,8 +229,8 @@ no `wad`); pass `--game q2` to force Q2 mode on minimal test maps.
   local `env/<SKY>{rt,bk,lf,ft,up,dn}.{tga,png,pcx,jpg}` files under the Q2 search paths (`--path`,
   `Q2_PATH`, map/BSP dir, and parent dir), `texcheck.py` checks pixel continuity across all 12 cube
   edges under Quake 2's exact `gl1_warp.c` / `gl3_warp.c` `st_to_vec` + `skytexorder` + `t = 1 - t`
-  orientation (`q2tex.Q2_SKY_EDGES`) and flags any edge whose max RGB channel discontinuity exceeds
-  `--skybox-tolerance` (default `16`). Absent stock skyboxes (e.g. `unit1_`) are skipped quietly;
+  orientation (`q2tex.Q2_SKY_EDGES`) and flags any edge whose mean per-channel RGB discontinuity exceeds
+  `--skybox-tolerance` (default `8`; max discontinuity is also printed and recorded in JSON). Absent stock skyboxes (e.g. `unit1_`) are skipped quietly;
   partial or unreadable local skybox face sets report `missing-texture` while still auditing all
   remaining edges. Generate seamless procedural skyboxes with `q2tex.save_q2_skybox()`.
 - **Dark floors without `.lit` or `numba`:** Standable upward-facing floor polygons (`normal.z >= 0.7`,

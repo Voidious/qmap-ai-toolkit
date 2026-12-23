@@ -1215,13 +1215,14 @@ def _resample_edge_strip(strip, target_len):
     return np.stack([np.interp(dst_x, src_x, strip[:, c]) for c in range(strip.shape[1])], axis=-1)
 
 
-def skybox_seam_checks(sky, search_paths, *, tolerance=16.0):
+def skybox_seam_checks(sky, search_paths, *, tolerance=8.0):
     """Audit Quake 2 local custom skybox cube-edge continuity across all 12 edges.
 
     Uses Quake 2's `gl1_warp.c` / `gl3_warp.c` `st_to_vec` + `skytexorder` + `t = 1 - t`
-    orientation (`q2tex.Q2_SKY_EDGES`). Returns `(findings, checked_edges)`. When `sky`
-    does not resolve to any local `env/<sky>*` files under `search_paths` (e.g. stock Q2
-    skyboxes such as `unit1_`), returns `([], 0)` without warning.
+    orientation (`q2tex.Q2_SKY_EDGES`) and flags edges whose mean per-channel RGB difference
+    exceeds `tolerance`. Returns `(findings, checked_edges)`. When `sky` does not resolve to
+    any local `env/<sky>*` files under `search_paths` (e.g. stock Q2 skyboxes such as
+    `unit1_`), returns `([], 0)` without warning.
     """
     env_dir, files = _resolve_q2_skybox_files(sky, search_paths)
     if env_dir is None:
@@ -1266,11 +1267,11 @@ def skybox_seam_checks(sky, search_paths, *, tolerance=16.0):
         max_diff = float(diff.max())
         mean_diff = float(diff.mean())
         p95_diff = float(np.percentile(diff, 95))
-        if max_diff > tolerance:
+        if mean_diff > tolerance:
             findings.append(finding(
                 'skybox-seam',
                 f"Q2 skybox '{clean_sky}' edge {edge_name} RGB discontinuity "
-                f"max={max_diff:.1f}, mean={mean_diff:.1f} (tolerance {tolerance:g})",
+                f"mean={mean_diff:.1f}, max={max_diff:.1f} (tolerance {tolerance:g})",
                 sky=clean_sky,
                 edge=edge_name,
                 face_a=face_a,
@@ -1288,7 +1289,7 @@ def skybox_seam_checks(sky, search_paths, *, tolerance=16.0):
 def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, search_paths=None, game='auto',
           wall_textures=(), portal_textures=(), panel_textures=(), band_gap=32, sky_gap=8,
           floor_step=16, dark_threshold=0, max_floor_cells=1000000, corner_u=False,
-          skybox_tolerance=16.0):
+          skybox_tolerance=8.0):
     if (not np.isfinite([band_gap, sky_gap, floor_step, dark_threshold, skybox_tolerance]).all()
             or min(band_gap, sky_gap, dark_threshold, skybox_tolerance) < 0
             or dark_threshold > 255 or skybox_tolerance > 255
@@ -1498,7 +1499,7 @@ def main(argv=None):
     parser.add_argument('--sky-gap', type=float, default=8, help='maximum decal clearance from sky')
     parser.add_argument('--floor-step', type=float, default=16, help='floor sample grid spacing in world units')
     parser.add_argument('--dark-threshold', type=float, default=0, help='maximum lightmap luminance, 0..255 (default: exact black)')
-    parser.add_argument('--skybox-tolerance', type=float, default=16.0, help='maximum Q2 custom skybox cube-edge RGB channel discontinuity, 0..255 (default: 16)')
+    parser.add_argument('--skybox-tolerance', type=float, default=8.0, help='maximum Q2 custom skybox cube-edge mean RGB channel discontinuity, 0..255 (default: 8)')
     parser.add_argument('--max-floor-cells', type=int, default=1000000)
     parser.add_argument('--ignore', action='append', default=[], help='ignore a finding code (repeatable)')
     parser.add_argument('--limit', type=int, default=40, help='maximum findings printed; JSON retains all')

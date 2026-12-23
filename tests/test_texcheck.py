@@ -1200,9 +1200,9 @@ class TestQuake2Texcheck(unittest.TestCase):
             rep_good = texcheck.audit(map_good, search_paths=[root])
             self.assertEqual(rep_good['counts'], {})
             self.assertEqual(rep_good['coverage']['skybox_edges'], 12)
-            self.assertEqual(rep_good['settings']['skybox_tolerance'], 16.0)
+            self.assertEqual(rep_good['settings']['skybox_tolerance'], 8.0)
 
-            # 3. Seamless PNG and PCX skyboxes also pass cleanly
+            # 3. Seamless PNG and PCX skyboxes also pass cleanly at default tolerance
             q2tex.save_q2_skybox(env_dir, 'goodpng_', sample_sky, size=32, fmt='png')
             map_png = root / 'goodpng.map'
             write_q2_map(map_png, 'goodpng_')
@@ -1216,9 +1216,25 @@ class TestQuake2Texcheck(unittest.TestCase):
                 src.quantize(colors=256).save(env_dir / f'goodpcx_{face}.pcx', format='PCX')
             map_pcx = root / 'goodpcx.map'
             write_q2_map(map_pcx, 'goodpcx_')
-            rep_pcx = texcheck.audit(map_pcx, search_paths=[root], skybox_tolerance=20.0)
+            rep_pcx = texcheck.audit(map_pcx, search_paths=[root])
             self.assertEqual(rep_pcx['counts'], {})
             self.assertEqual(rep_pcx['coverage']['skybox_edges'], 12)
+
+            # 3b. Detailed/starry sky with isolated mismatched bright pixels along an edge (high max, low mean) passes
+            q2tex.save_q2_skybox(env_dir, 'starry_', sample_sky, size=64)
+            rt_star_path = env_dir / 'starry_rt.tga'
+            rt_star = np.asarray(Image.open(rt_star_path)).copy()
+            # Two bright mismatched star pixels on rt's top border (max diff > 100, mean diff < 8)
+            rt_star[0, 10] = [255, 255, 255]
+            rt_star[0, 42] = [0, 0, 0]
+            Image.fromarray(rt_star, 'RGB').save(rt_star_path, format='TGA')
+            findings_star_default, checked_star = texcheck.skybox_seam_checks('starry_', [root])
+            self.assertEqual(checked_star, 12)
+            self.assertEqual(findings_star_default, [])
+            findings_star_zero, _ = texcheck.skybox_seam_checks('starry_', [root], tolerance=0.0)
+            self.assertEqual([f['edge'] for f in findings_star_zero], ['rt-up'])
+            self.assertGreater(findings_star_zero[0]['max_diff'], 100.0)
+            self.assertLess(findings_star_zero[0]['mean_diff'], 8.0)
 
             # 4. Compiled BSP38-only audit (no .map) reads worldspawn "sky" from BSP entities
             bsp_good = _write_q2_test_bsp(
