@@ -2024,7 +2024,21 @@ def _scan_floating_clip_q1_numba(roots0, nplane, nchild, lcont, pn, pd, xs, ys, 
     as floor support."""
     M = len(xs)
     offs = np.array((-hull_inset, -8.0, 0.0, 8.0, hull_inset), dtype=np.float64)
-    z_depths = np.array((3.0, 5.0, 8.0, 11.0, 14.0, 17.0, 20.0, 22.0, 24.0), dtype=np.float64)
+    # Sample every 2u strictly below max_gap plus max_gap + 0.25 so a visible floor
+    # sitting exactly max_gap below f (plane boundary d == 0 -> empty in _leaf, plus up to
+    # 0.125u bisection slack from _scan) counts as solid, matching strict `> max_gap`.
+    n_z = int(max_gap // 2.0)
+    if n_z < 0:
+        n_z = 0
+    z_depths = np.empty(n_z + 1, dtype=np.float64)
+    n_zd = 0
+    for zi in range(1, n_z + 1):
+        dz_v = zi * 2.0
+        if dz_v < max_gap:
+            z_depths[n_zd] = dz_v
+            n_zd += 1
+    z_depths[n_zd] = max_gap + 0.25
+    n_zd += 1
     out = []
     for k in range(M):
         x = xs[k]
@@ -2035,16 +2049,12 @@ def _scan_floating_clip_q1_numba(roots0, nplane, nchild, lcont, pn, pd, xs, ys, 
             continue
         # Fast path 2: stairs(..., clip=True) step directly under center within max_gap.
         hit = False
-        for zi in range(len(z_depths)):
+        for zi in range(n_zd):
             dz = z_depths[zi]
-            if dz > max_gap:
-                break
             if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x, y, f - dz):
                 hit = True
                 break
         if hit:
-            continue
-        if max_gap > 24.0 and _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x, y, f - max_gap):
             continue
         # Fast path 3: ordinary balcony/ledge overhang at z = f - 1.0 across coarse 5x5 footprint.
         for xi in range(5):
@@ -2082,10 +2092,8 @@ def _scan_floating_clip_q1_numba(roots0, nplane, nchild, lcont, pn, pd, xs, ys, 
                 py = y + iy * 2.0
                 if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, f + 1.0):
                     continue
-                for zi in range(len(z_depths)):
+                for zi in range(n_zd):
                     dz = z_depths[zi]
-                    if dz > max_gap:
-                        break
                     if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, f - dz):
                         hit = True
                         break
@@ -2108,13 +2116,15 @@ def _scan_floating_clip_q2_numba(
     xs, ys, fs, max_gap, hull_half, xy_ofs, contentmask,
 ):
     """Return indices of reachable Q2 MASK_PLAYERSOLID floor nodes whose full 32x32 player footprint
-    sweeps `max_gap` units downward through MASK_SOLID without hitting any visible solid/window."""
+    sweeps `> max_gap` units downward through MASK_SOLID without hitting any visible solid/window."""
     M = len(xs)
     out = []
     for k in range(M):
         x = xs[k] + xy_ofs
         y = ys[k] + xy_ofs
         f = fs[k]
+        # Sweep 0.25u past max_gap to absorb q2_scan_floors' +DIST_EPSILON floor offset and
+        # CM_ClipBoxToBrush's DIST_EPSILON plane margin so an exact max_gap (24u) gap passes.
         allsolid, startsolid, frac, _ex, _ey, _ez, _nx, _ny, _nz, _d, _pl, _sf, _ct = trace.q2_box_trace_multi(
             headnodes, model_origins, node_planes, node_children,
             leaf_firstbrush, leaf_numbrushes, leafbrushes,
@@ -2122,7 +2132,7 @@ def _scan_floating_clip_q2_numba(
             brushside_planes, brushside_texinfo, texinfo_flags,
             plane_normals, plane_dists, plane_types,
             x, y, f + 1.0,
-            x, y, f - max_gap,
+            x, y, f - max_gap - 0.25,
             -hull_half, -hull_half, 0.0,
             hull_half, hull_half, 1.0,
             contentmask,
@@ -2198,12 +2208,12 @@ def _scan_floating_clip_floors(B, nodes, R, x0, y0, roots0, S0, *, game=None, ma
             gap = max(float(max_gap), f - float(tr_drop.endpos[2]))
         else:
             gap = float(max_gap)
-            z_probe = f - float(max_gap) - 1.0
+            z_probe = f - float(max_gap) - 0.5
             while z_probe >= z_world_min:
                 if _solid0_visual_support(
                     vis_roots_arr, B.nplane, B.nchild, B.lcont, B.pn, B.pd, cx, cy, z_probe,
                 ):
-                    gap = max(float(max_gap), f - (z_probe + 1.0))
+                    gap = max(float(max_gap), f - (z_probe + 0.5))
                     break
                 z_probe -= 1.0
             else:

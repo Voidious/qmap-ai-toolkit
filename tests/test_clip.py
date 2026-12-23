@@ -1096,8 +1096,55 @@ class TestClipVprofileQ2(unittest.TestCase):
             )
             fc_wall = vprofile.profile(p_wall, check_only=True, map_json=False)['_check']['floating_clips']
             self.assertEqual(len(fc_wall), 1, fc_wall)
-            self.assertGreaterEqual(fc_wall[0]['max_gap'], 63.0)
+            self.assertGreaterEqual(fc_wall[0]['max_gap'], 64.0)
             self.assertLessEqual(fc_wall[0]['y0'], 16)
+
+    def test_vprofile_exact_24u_gap_passes_and_25u_gap_flags_in_q1_and_q2(self):
+        # Threshold is strictly `> 24u` (matching check.py and docs): a CLIP/PLAYERCLIP floor
+        # sitting exactly 24u above a visible deck must pass, while 25u must be flagged.
+        room = (0.0, 0.0, 0.0, 512.0, 256.0, 256.0)
+        balconies = [(0.0, 0.0, 0.0, 192.0, 256.0, 64.0), (320.0, 0.0, 0.0, 512.0, 256.0, 64.0)]
+        q1_spawns = [(96.0, 128.0, 88.0), (416.0, 128.0, 88.0)]
+        q2_ents = [
+            {'classname': 'worldspawn', 'message': 'exact 24u boundary'},
+            {'classname': 'info_player_start', 'origin': '96 128 88', 'angle': '0'},
+            {'classname': 'info_player_deathmatch', 'origin': '96 128 88', 'angle': '0'},
+            {'classname': 'info_player_deathmatch', 'origin': '416 128 88', 'angle': '180'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            for gap, expect_flag in ((24, False), (25, True)):
+                deck_z = 64.0 - gap
+                with self.subTest(game='q1', gap=gap):
+                    p1 = os.path.join(td, f'q1_gap_{gap}.bsp')
+                    _write_synthetic_bsp(
+                        p1, room=room,
+                        world_boxes=balconies + [(192.0, 0.0, 0.0, 320.0, 256.0, deck_z)],
+                        clip_boxes=[(192.0, 0.0, 48.0, 320.0, 128.0, 64.0)],
+                        spawns=q1_spawns,
+                    )
+                    fc1 = vprofile.profile(p1, check_only=True, map_json=False)['_check']['floating_clips']
+                    if expect_flag:
+                        self.assertEqual(len(fc1), 1, fc1)
+                        self.assertAlmostEqual(fc1[0]['max_gap'], 25.0, places=0)
+                    else:
+                        self.assertEqual(fc1, [])
+                with self.subTest(game='q2', gap=gap):
+                    p2 = _write_q2_bsp(
+                        td, f'q2_gap_{gap}.bsp',
+                        _room_shell(0, 0, 0, 512, 256, 256) + [
+                            _solid(0, 0, 0, 192, 256, 64),
+                            _solid(320, 0, 0, 512, 256, 64),
+                            _solid(192, 0, 0, 320, 256, deck_z),
+                            _solid(192, 0, 48, 320, 128, 64, contents=_Q2_CLIP_CONTENTS),
+                        ],
+                        q2_ents,
+                    )
+                    fc2 = vprofile.profile(str(p2), check_only=True, map_json=False)['_check']['floating_clips']
+                    if expect_flag:
+                        self.assertEqual(len(fc2), 1, fc2)
+                        self.assertAlmostEqual(fc2[0]['max_gap'], 25.0, places=0)
+                    else:
+                        self.assertEqual(fc2, [])
 
 
 if __name__ == '__main__':
