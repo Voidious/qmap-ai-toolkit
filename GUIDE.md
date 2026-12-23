@@ -28,15 +28,15 @@ template/               START HERE for a new map
   _core.py              settings (name, mode, REF, worldtype, route format, symmetry, wall grammar, EDGE_TEX, MOVER_TEX_CENTER, Q2 texset/sky, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps, clip() / PLAYERCLIP & stairs(..., clip=True),
-                        aligned one-way & two-way slipgates, tele_pit()/tele_dest()/Q1 drop_in exits, lifts/single- & multi-switch doors with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
+                        aligned one-way & two-way slipgates, tele_pit()/tele_pad()/tele_dest()/Q1 drop_in exits, ra2_arena()/spawn(..., arena=), lifts/single- & multi-switch doors/Q2 train() with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
                         keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays, team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box, clip(), ambient() & mechanics primitives
   _itemh.py, _items.py  item helper / your items (supports Q1 incl. H15/big ammo crates/powerups and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
                         ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes (and GAME=q2 Valve 220 /
-                        MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns & centered items), Q1 clip / Q2 PLAYERCLIP|DETAIL+NODRAW brushes,
-                        ambient_*/target_speaker soundscapes, runtime movers (incl. func_door_secret, func_episodegate, func_bossgate),
-                        aligned slipgates / tele_pit pads / shared tele_dest entities, SP/episode entities & wiring
+                        MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns, OpenRA2 arena & centered items), Q1 clip / Q2 PLAYERCLIP|DETAIL+NODRAW brushes,
+                        ambient_*/target_speaker soundscapes, runtime movers (incl. func_door_secret, func_train/path_corner, func_episodegate, func_bossgate),
+                        aligned slipgates / tele_pit & Q2 tele_pad pads / shared tele_dest entities, SP/episode entities & wiring
                         warnings, KTX race_route_start/marker chains, off-grid inlays, surface_textures JSON export, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat; --game q2 for PNG + .wal_json)
   build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp) -> pak.py (GAME=q2 default <NAME>.pak; PAK=0 skips)
@@ -45,16 +45,17 @@ template/               START HERE for a new map
 qmap/                   shared tools - reuse or extend as needed
   games.py              stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats & QW/Q2 item tables
   bsp.py                shared binary BSP reader for Q1 (BSP29, BSP2, BSP2-RMQ) and Q2 (IBSP:38, QBSP:38) with Numba-ready collision arrays
+  numba_cache.py        content-addressed cross-module @njit(cache=True) dependency stamping so helper edits invalidate caller caches automatically
   trace.py              Numba @njit collision tracer (BSPTracer, box_trace, point_contents, scan_floors) for Q2 brush planes and Q1 clipnodes/hull-0
-  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, clip() PLAYER_AIR separation, Q2 56u jump & 66u headroom),
+  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, clip() PLAYER_AIR separation, Q2 56u jump & 66u headroom, OpenRA2 per-arena scoping),
                         liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures / Q2 .wal_json contents),
-                        Q1 & Q2 items/spawns/misc_teleporter, one-way traps, blind pockets (with secret-alcove & touch-button exemptions),
+                        Q1 & Q2 items/spawns (incl. MP spawns vs. brush movers, trigger_hurt & Q2 dmspot pads) / misc_teleporter & tele_pad(), one-way traps, blind pockets (with secret-alcove & touch-button exemptions),
                         floating structural solids (incl. unanchored slabs & floating/open-sky lamps), truss/buttress backing,
                         arch_door trim protrusion, clipped panel() decals, sky curtains, cross-team symmetry leaks,
                         leftover blockout texture (bk_* / *_bk) warnings on custom-textured maps,
-                        spawn sightlines, item placement, perches, stair & axial-ramp walkability, diagonal-ramp continuity,
+                        spawn sightlines, item placement, perches, stair (incl. carved-away pre-CLIP step solids) & axial-ramp walkability, invisible floating CLIP floors (> 24u over visual air), diagonal-ramp continuity,
                         16-unit slots, deceptive 38..56u sub-hull vertical openings, grouped prism separation (< 64),
-                        mover/button backing & teleporter enclosure/backing/tele_pit/frame-mat/runway/ledge/drop_in/loop clearances,
+                        mover (incl. Q2 g_func.c keys & func_train)/button backing & teleporter enclosure/backing/tele_pit/frame-mat/runway/ledge/drop_in/loop clearances,
                         ZONE_FLOOR, stacked-room stair & wiring warnings, hull-1/hull-2 monster clearance & crucified zombie wall-backing,
                         and Q1-only --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
                         reset-teleporter validation & QuakeWorld +/-4096 notes) & --mode sp [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]
@@ -64,10 +65,10 @@ qmap/                   shared tools - reuse or extend as needed
                         locked-door bypass detection, bounded multi-key &
                         one-way bridge order/timing search, hybrid SP+DM deathmatch item-overlap & 2048 notes,
                         per-skill monster HP vs. non-secret ammo budget audit, and secret-alcove exemptions)
-  pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
-                        with zero mutual line of sight on dry floor
-  pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
-  routes.py             walking routes and times between flags (or any two points), per run
+  pick_spawns.py        spawn solver (Q1 & Q2: 66u headroom, 64x64 dmspot, mover/trigger_hurt/Q1 tele-runway exclusion):
+                        largest set (--mode max) or duel-scored 5-7 spot set (--mode duel) with zero mutual line of sight on dry floor
+  pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror, Q1 & Q2)
+  routes.py             walking & hook/grapple routes and times between flags or any two points (320/460 u/s QW; 300/650 u/s Q2), per run
   sightlines.py         longest straight sightline per floor level
   contact.py            CA / RA2 / team-mode spawn-spread pacing proxy (Q1 & Q2 JSON or compiled BSP29/BSP2/BSP38, with per-arena RA2 grouping)
   q2modes.py            Quake 2 mode profiles & validators (Duel/TDM OpenTDM, FFA OpenFFA, RA2 arena keys, Instagib rail sightlines, Freeze Tag thaw spots & grapple routes)
@@ -84,13 +85,13 @@ qmap/                   shared tools - reuse or extend as needed
   pak.py                stdlib-only Q1/Q2 PACK (.pak) reader/writer & GAME=q2 drop-in <NAME>.pak packager (maps/<NAME>.bsp, textures/<TEXSET>/*.png omitting .wal_json, local custom env/<SKY>*)
   episode.py            multi-map Q1 SP episode scaffolding (init incl. fallback hub DM spawns), trigger_changelevel chain,
                         start.bsp hub / DM spawn coverage & per-skill SP ammo budget validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
-  vprofile.py           compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38 via trace.py) player-hull check (--check: connectivity, traps, narrow
-                        passages, deceptive 38..56u sub-hull vertical openings, blind pockets with secret-alcove & touch-button exemptions, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
+  vprofile.py           compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38 via trace.py) player-hull check (--check: connectivity, OpenRA2 per-arena scoping, traps, MP spawns vs. brush movers/dmspot/trigger_hurt, narrow
+                        passages, deceptive 38..56u sub-hull vertical openings, invisible floating CLIP/PLAYERCLIP floors (> 24u over visual air), blind pockets with secret-alcove & touch-button exemptions, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
                         plus JSON-backed push-pad landing, blocked-stair, axial-ramp & diag_ramp continuity checks),
                         Q1-only --mode race directed course & reset-teleporter checks & --mode sp [--gravity 800] directed
                         progression/gravity-scaled jumps & drops/trigger_hurt/lock-and-key/counter/targeted-plat/
-                        per-skill/run-off/order-timing/wiring checks, water swim edges, Q1/Q2 func_plat lifts, Q2 func_train edges,
-                        & opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets --ref duel|large|q2duel|q2dm|auto; Q2 pools from gallery/profiles/q2_refs.json)
+                        per-skill/run-off/order-timing/wiring checks, arena deep horizontal drop-offs & hazard-floor slab guards, water swim edges, Q1/Q2 func_plat lifts, Q2 func_train edges,
+                        opt-in Q2 --double-jump, & opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets --ref duel|large|q2duel|q2dm|auto; Q2 pools from gallery/profiles/q2_refs.json)
   ctfprofile.py         compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38) CTF route-independence
                         diagnostics: walk (hook-off) & grapple (hook-on; ThreeWave Q2 650/650 u/s) flag routes,
                         LOS-separated lanes, single-vantage chokes, flag exits, Q2 techs (gallery/profiles/q2_ctf_refs.json)
@@ -128,7 +129,7 @@ demos/                  QuakeWorld MVD (mvd.py) & Q2PRO .mvd2/.mvd2.gz (mvd2.py)
                         occupancy vs. topology traffic (traffic.py), and reference CA / CTF scripts
 tests/                  checked-in unit & regression tests + parallel runner (run_parallel.py;
                         primitives, clip, mechanics, rj/plat, render, texcheck, duel/combat/traffic/ctf/vprofile,
-                        race, sp, episode, collide_cmp, check, games, bsp, trace, mvd2, q2_build/q2tex/q2_writer_check/vprofile_q2/q2modes/q2_examples, versioning)
+                        race, sp, episode, collide_cmp, check, games, bsp, numba_cache, trace, mvd2, profilers_q2, q2_build/q2tex/q2_writer_check/vprofile_q2/q2modes/q2_examples, versioning)
 VERSION                 canonical SemVer version file
 LICENSE                 MIT License (covers the repository, except qmap/quake_palette.lmp)
 ```
@@ -2722,6 +2723,14 @@ the group plays them — that is the best feedback there is.
 floor under each player — a rolling minimum of height over 0.6 s, so jumps don't count — changed
 per 1000 units travelled), `z_range`, and `airborne` (share of time off the floor). Numbers for
 the group's games are in section 3.
+
+For **Quake 2** matches, `demos/mvd2.py` reads Q2PRO `.mvd2` and `.mvd2.gz` recordings (MVD protocol
+37, versions 2009–2013, legacy and `MVF_EXTLIMITS`/`MVF_EXTLIMITS_2` wire layouts, multi-map
+`mvd_serverdata` resets) in `demos/mvd.py`'s exact 6-tuple shape. `demos/traffic.py` auto-dispatches
+`.mvd2`/`.mvd2.gz` inputs, validates embedded map segments against the BSP, and parses OpenTDM match
+windows (handling timeouts/`PM_FREEZE`, overtime, forfeits, and excluding `vote abort` / admin
+`break` / empty-server cancellations); `demos/vert.py` runs directly on `.mvd2` tracks and exposes
+`win=0.8` for 10 Hz Q2 flat-jump audits (see [`qmap/TRAFFICPROFILE.md`](qmap/TRAFFICPROFILE.md)).
 
 ---
 
