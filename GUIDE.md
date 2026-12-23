@@ -1242,12 +1242,12 @@ Measure our new maps the same way once the group has played them.
 
 Every Quake 2 mode uses the same `300 u/s` movement, `32×32×56` standing box (`28u` ducked), and
 `100 dmg` hitscan railgun, but differs sharply in target scale, spawn count, and special entity or
-geometry needs. Area and spawn-spacing bands below are measured from the Q2-11 reference benchmarks
+geometry needs. Area and spawn-spacing bands below are measured from the Quake 2 reference benchmarks
 (`gallery/profiles/q2_refs.json`, `gallery/profiles/q2_duel_refs.json`; CTF benchmarks live in
 `gallery/profiles/q2_ctf_refs.json`), and server-mod entity rules were verified directly against
 upstream source (`qmap/q2modes.py` enforces them on compiled Q2 BSP38 maps):
 
-| Mode | Reference server mod | Typical players | Recommended DM spawns & spacing | Recommended area & travel (Q2-11) | Special entities & mode checks |
+| Mode | Reference server mod | Typical players | Recommended DM spawns & spacing | Recommended area & travel (Q2 refs) | Special entities & mode checks |
 |---|---|---|---|---|---|
 | **Duel** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `2` (1v1) | `5–8` DM spawns; min 3D `≥ 200u` (typical `240–330u`), median `600–1,250u`, `≤ 1` mutual-LOS pair | `1,000k–2,200k` sq u (`q2duel` med `1,725k`), travel `760–1,350u` | None beyond vanilla baseq2 (`info_player_deathmatch`, `info_player_start` for Yamagi, `info_player_intermission`; OpenTDM cap `64` spawns). Run `duelprofile.py`. |
 | **TDM** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `4–8` (2v2–4v4) | `8–12` DM spawns (`6–8` for 2v2, `8–12` for 4v4); min 3D `≥ 200u`, median `900–1,250u` (`q2dm1` `1,048u`, `q2rdm2` `1,018u`) | `1,700k–3,600k` sq u (`q2rdm2` `2,028k`, `q2dm1` `3,592k`), travel `1,200–1,650u` | None beyond vanilla baseq2 (OpenTDM cap `64` spawns; match lock, ready-up, overtime, and item bans are server cvars/votes, not map keys). |
@@ -2176,7 +2176,7 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   Q2) as well as compiled BSP29/BSP2/BSP38 maps (e.g. `python3 qmap/contact.py q2dm1.bsp`), with
   automatic per-arena grouping and `--arena N` filtering for multi-arena Rocket Arena 2 maps.
 * **Quake 2 mode profiles** (`qmap/q2modes.py map.bsp --mode duel|tdm|ffa|ra2|instagib|freezetag`):
-  checks compiled Q2 BSP38 maps against mode-specific entity, spawn-count/spacing, and Q2-11 area
+  checks compiled Q2 BSP38 maps against mode-specific entity, spawn-count/spacing, and Quake 2 reference area
   targets (OpenTDM, OpenFFA, OpenRA2 `arena` keys, Instagib rail-only sightlines via
   `combatprofile.py --instagib`, and Freeze Tag thaw spots & grapple routes).
 * **Visual-pass collision audit** (`collide_cmp.py old.map new.map`): the old "zero collision
@@ -2885,7 +2885,7 @@ in ways that must shape a map from the concept step onward.
     `weapon_shotgun`, `weapon_machinegun`, `weapon_bfg`; single-size ammo boxes `ammo_rockets` 5,
     `ammo_slugs` 10, `ammo_shells` 10, `ammo_bullets` 50, `ammo_cells` 50, `ammo_grenades` 5).
 * **Mode profiles & scale:** See the **Quake 2 mode profiles** table in Section 3 for
-  source-verified entity rules, typical player counts, spawn counts/spacing, and Q2-11 area/travel
+  source-verified entity rules, typical player counts, spawn counts/spacing, and Quake 2 reference area/travel
   targets across **Duel (OpenTDM)**, **TDM (OpenTDM)**, **FFA (OpenFFA)**, **Rocket Arena 2
   (OpenRA2)**, **Instagib**, and **Freeze Tag**, enforced by `qmap/q2modes.py`.
 * **ThreeWave CTF grapple, dual spawns & techs:**
@@ -2978,7 +2978,7 @@ directly by `ericw-tools` 2.0 (`-q2bsp -path ... -nodefaultpaths`) — no WAD2, 
    - Visual pass: `qmap/texcheck.py <NAME>.map --bsp <NAME>.bsp --path .` (or `TEXCHECK=1 GAME=q2 bash build.sh`), `qmap/collide_cmp.py --game q2 --path . prev.map cur.map`, and `views.py <NAME>.bsp views.png --preset q2pro --strict-cameras`.
    - Playtest demos: `demos/mvd2.py` + `demos/vert.py` + `demos/traffic.py` on recorded Q2PRO `.mvd2` / `.mvd2.gz` matches.
 
-### Quake 2 gotchas (lessons learned in M1 & M2)
+### Quake 2 gotchas
 
 1. **`info_player_start` is mandatory for Yamagi Quake II:** Q2PRO falls back to
    `info_player_deathmatch` when loading a map locally, but Yamagi aborts with
