@@ -1114,9 +1114,40 @@ class TestClipVprofileQ2(unittest.TestCase):
             chk_beam = vprofile.profile(p_beam, check_only=True, map_json=False)['_check']
             self.assertEqual(chk_beam['floating_clips'], [])
 
-            # 3. Positive control: a floating CLIP strip running flush along a full-height side wall
+            # 3. Sloped-top corbeled visible ledge (NO clip brushes): top rises 0.65:1 inward
+            #    from (x=184, z=64) over a slightly tapered 1:20 face so the nearest 2u interior
+            #    hull-0 column at x=182 has top z=65.3 (~f + 1.18u), which wall exclusion at
+            #    f + 1.5 accepts as floor support rather than misclassifying as a side wall.
+            s_top = 0.65
+            n_top = math.sqrt(s_top * s_top + 1.0)
+            t_face = 0.05
+            n_face = math.sqrt(1.0 + t_face * t_face)
+            corbel_ledge = [
+                (-1.0, 0.0, 0.0, 0.0),
+                (1.0 / n_face, 0.0, -t_face / n_face, (184.0 - t_face * 64.0) / n_face),
+                (0.0, -1.0, 0.0, 0.0),
+                (0.0, 1.0, 0.0, 256.0),
+                (0.0, 0.0, -1.0, 0.0),
+                (0.0, 0.0, 1.0, 128.0),
+                (s_top / n_top, 0.0, 1.0 / n_top, (64.0 + s_top * 184.0) / n_top),
+            ]
+            p_slope = os.path.join(td, 'q1_sloped_ledge.bsp')
+            _write_synthetic_bsp(
+                p_slope, room=room, world_brushes=[corbel_ledge],
+                spawns=[(64.0, 128.0, 152.0), (320.0, 128.0, 24.0)],
+            )
+            G_slope = vprofile.build_floor_graph(p_slope)
+            slope_edge = [
+                n for n, (i, j, f) in enumerate(G_slope['nodes'])
+                if G_slope['R'][n] and 60.0 < f < 68.0 and G_slope['cxy'](i, j)[0] == 200
+            ]
+            self.assertGreaterEqual(len(slope_edge), 10, 'expected reachable cells along the sloped ledge edge')
+            chk_slope = vprofile.profile(p_slope, check_only=True, map_json=False)['_check']
+            self.assertEqual(chk_slope['floating_clips'], [])
+
+            # 4. Positive control: a floating CLIP strip running flush along a full-height side wall
             #    (wall at y=0..8, clip at y=8..48 -> wall sits within 16u..20u of the player center)
-            #    must STILL be flagged because points solid at f + 1.0 are excluded as walls.
+            #    must STILL be flagged because points solid at f + 1.5 are excluded as walls.
             p_wall = os.path.join(td, 'q1_flush_wall_clip.bsp')
             _write_synthetic_bsp(
                 p_wall, room=room,

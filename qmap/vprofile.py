@@ -2020,8 +2020,8 @@ def _scan_floating_clip_q1_numba(roots0, nplane, nchild, lcont, pn, pd, xs, ys, 
 
     After fast center and coarse 5x5 checks, searches every 2u out to 20u horizontally before
     flagging so angled-pillar hull-1 corner overhangs and thin visible beams/rails pass, while
-    ignoring any point still solid just above floor height (`f + 1.0`) so side walls never count
-    as floor support."""
+    ignoring any point still solid above floor height (`f + 1.5`) so side walls never count as
+    floor support without misclassifying gently sloped visible ledges."""
     M = len(xs)
     offs = np.array((-hull_inset, -8.0, 0.0, 8.0, hull_inset), dtype=np.float64)
     # Sample every 2u strictly below max_gap plus max_gap + 0.25 so a visible floor
@@ -2044,6 +2044,7 @@ def _scan_floating_clip_q1_numba(roots0, nplane, nchild, lcont, pn, pd, xs, ys, 
         x = xs[k]
         y = ys[k]
         f = fs[k]
+        wall_z = f + 1.5
         # Fast path 1: flat visible floor directly under cell center.
         if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x, y, f - 1.0):
             continue
@@ -2064,7 +2065,7 @@ def _scan_floating_clip_q1_numba(roots0, nplane, nchild, lcont, pn, pd, xs, ys, 
                 if dx == 0.0 and dy == 0.0:
                     continue
                 if (_solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x + dx, y + dy, f - 1.0)
-                        and not _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x + dx, y + dy, f + 1.0)):
+                        and not _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, x + dx, y + dy, wall_z)):
                     hit = True
                     break
             if hit:
@@ -2072,14 +2073,14 @@ def _scan_floating_clip_q1_numba(roots0, nplane, nchild, lcont, pn, pd, xs, ys, 
         if hit:
             continue
         # Dense fallback: search every 2u out to 20u horizontally, ignoring points still solid
-        # just above floor height (walls). Pass 1 checks flat floor height (f - 1.0) for angled
+        # above floor height (walls). Pass 1 checks flat floor height (f - 1.0) for angled
         # pillars/ledges and narrow visible beams; Pass 2 checks lower depths up to max_gap.
         for ix in range(-10, 11):
             px = x + ix * 2.0
             for iy in range(-10, 11):
                 py = y + iy * 2.0
                 if (_solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, f - 1.0)
-                        and not _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, f + 1.0)):
+                        and not _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, wall_z)):
                     hit = True
                     break
             if hit:
@@ -2090,7 +2091,7 @@ def _scan_floating_clip_q1_numba(roots0, nplane, nchild, lcont, pn, pd, xs, ys, 
             px = x + ix * 2.0
             for iy in range(-10, 11):
                 py = y + iy * 2.0
-                if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, f + 1.0):
+                if _solid0_visual_support(roots0, nplane, nchild, lcont, pn, pd, px, py, wall_z):
                     continue
                 for zi in range(n_zd):
                     dz = z_depths[zi]
