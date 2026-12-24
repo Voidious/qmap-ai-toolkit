@@ -362,7 +362,7 @@ Unit and regression tests live in `tests/` using Python's stdlib `unittest`:
 - `tests/test_q2_build.py` -- `template/q2smoke/` fixture integrity (valid Q2 worldspawn/spawn/item
   entities, `.wal_json` sidecars, deterministic procedural PNGs, pure `MIST` brush, 128x32
   non-square PNG), stubbed `template/build.sh` plumbing (`GAME=q2`, `ERICW_Q2`/`ERICW`
-  selection, `-q2bsp`/`-path`/`-nodefaultpaths`, `0..1` `-minlight` validation, `VPROFILE_REF`/`REF` resolution, `PAK=0` opt-out, clear Q2 skip
+  selection, `-q2bsp`/`-path`/`-nodefaultpaths`, `0..1` `-minlight` validation, `VPROFILE_REF`/`REF` resolution, Q2 `PLAYERCLIP` / `bk_clip` warning filtering, `PAK=0` opt-out, clear Q2 skip
   messages, and unchanged Q1 defaults), and `qmap/pak.py` + `build.sh` `.pak` packaging regression tests (`read_pak()` validation of `maps/<NAME>.bsp`, per-map `TEXSET` PNGs via `_core.py`/`None`/env/BSP38, optional local `env/<SKY>*` skyboxes, `.wal_json` exclusion, byte-for-byte determinism, duplicate rejection, and 55-byte `name[56]` limit enforcement).
 - `tests/test_q2tex.py` -- `qmap/q2tex.py` presets, `.wal_json` schema/validation, `textures/`-relative
   `.map` naming, sidecar `"animation"` chains (rejecting Q1 `+0..+9` prefixes), `save_q2_skybox()`

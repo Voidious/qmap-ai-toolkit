@@ -555,7 +555,8 @@ high-speed strafejumping and wall-hugging never snag.
     `map_tex('bk_clip')` into `worldspawn` in Q2 (inheriting on-disk `PLAYERCLIP` + `NODRAW`
     `.wal_json` when present, or emitting explicit `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL`
     (`134283264`) and `SURF_NODRAW` (`128`) so it still works when a custom Q2 `TEXSET` omits
-    `bk_clip.wal_json`).
+    `bk_clip.wal_json`, with the resulting harmless `qbsp` missing-texture warning filtered by
+    `build.sh`).
   - A clipped stair rises up to `16u` higher than the back of each underlying tread — ensure
     ceilings stay `> 56u` above the slope (`vprofile.py --check` is authoritative near the `56u`
     limit, since `check.py`'s coarse 16u low-edge ramp grid overstates headroom by up to one
