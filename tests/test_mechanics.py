@@ -2794,6 +2794,93 @@ item('item_health', 224, 0, 0, sym=False)        # [208, 240] flush outside Q1 3
         res_q1_ok = check.check_map(_dump_template_data(ns_q1_ok), game='q1', quiet=True)
         self.assertEqual(res_q1_ok['item_problems'], [], res_q1_ok['item_problems'])
 
+    def test_replacing_textures_block_eliminates_all_primitive_blockout_defaults(self):
+        # Replacing only the top TEXTURES block (textures(), fixture_tex(), EDGE_TEX, LIQUID_TEX,
+        # TELE_WARP_TEX, TELE_MAT_TEX, PLAT_TEX, BUTTON_TEX, DOOR_TEX) must leave zero bk_* /
+        # *water_bk defaults on any primitive even when _layout.py uses default texture args.
+        custom_textures = """
+EDGE_TEX = 'st_trim'
+LIQUID_TEX = '*water_st'
+TELE_WARP_TEX = '*st_tele'
+TELE_MAT_TEX = 'st_telemat'
+PLAT_TEX = 'st_plat'
+BUTTON_TEX = 'st_button'
+DOOR_TEX = 'st_door'
+
+def textures(kind, th, role):
+    trio = ('st_flr', 'st_ceil', 'st_wall') if kind != 'sky' else ('sky_st',) * 3
+    return tuple(map_tex(t) for t in trio)
+
+def fixture_tex(th):
+    return map_tex('st_wlamp')
+"""
+        q1_layout = custom_textures + """
+carve((-512, -512, 512, 512), -64, 384, 'hall', sym=False)
+liquid((-448, -448, -320, -320), -64, -16, sym=False)
+tele_gate(-512, 32, 0, 0, 0, 0, 0, side='-x', sym=False)
+tele_recess(512, 32, 0, 0, 64, 0, 180, side='+x', sym=False)
+tele_pit((-192, -320, -96, -224), 0, 0, 128, 0, 0, depth=32, sym=False)
+tele_pad(160, -256, 0, 0, 192, 0, 0, sym=False)
+tele_pair((-512, -160, 0, '-x'), (512, -160, 0, '+x'), recess=False, sym=False)
+plat((-256, 128, -128, 256), 0, 128, sym=False)
+button((-512, 224, -504, 256), 32, 64, 180, 'd_btn', sym=False)
+door((128, 128, 256, 144), 0, 128, targetname='d_btn',
+     button={'rect': (256, 160, 264, 192), 'z0': 32, 'z1': 64, 'angle': 0}, sym=False)
+secret_door((-64, 496, 64, 512), 0, 128, angle=0, sym=False)
+episode_gate((-320, 320, -192, 336), 0, 128, episode=1, sym=False)
+boss_gate((192, 320, 320, 336), 0, 128, sym=False)
+# Explicit None opt-outs (frame=None / mat=None) and explicit per-call overrides still work
+tele_pit((288, -320, 384, -224), 0, 0, 256, 0, 0, depth=0, frame=None, mat=None, sym=False)
+door((-320, -128, -192, -112), 0, 128, tex='st_override', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        ns_q1 = _load_template('none', layout_src=q1_layout, items_src='', bounds='auto')
+        with tempfile.TemporaryDirectory() as td:
+            mp, _, data = _build_and_dump(ns_q1, td, 'custom_b2_q1')
+            faces, brushes, _ = texcheck.map_data(mp)
+        owner_cls = {idx: b['classname'] for idx, b in enumerate(brushes)}
+        self.assertEqual(check.check_blockout_textures(data), [])
+        self.assertEqual(texcheck.blockout_texture_checks(faces, owner_class=owner_cls), [])
+        # Confirm every primitive picked up its custom default and explicit opt-outs/overrides held
+        self.assertEqual(data['liquids'][0][3], '*water_st')
+        pit_no_collar = [fx for fx in data['tele_fixtures'] if fx.get('shape') == 'pit' and fx['depth'] == 0][0]
+        self.assertIsNone(pit_no_collar['frame'])
+        mover_texs = {(m['classname'], m['tex']) for m in data['movers']}
+        self.assertIn(('func_plat', 'st_plat'), mover_texs)
+        self.assertIn(('func_button', 'st_button'), mover_texs)
+        self.assertIn(('func_door', 'st_door'), mover_texs)
+        self.assertIn(('func_door', 'st_override'), mover_texs)
+        self.assertIn(('func_door_secret', 'st_door'), mover_texs)
+        self.assertIn(('func_episodegate', 'st_door'), mover_texs)
+        self.assertIn(('func_bossgate', 'st_door'), mover_texs)
+        self.assertTrue(all(
+            fx['frame'] in (None, 'st_trim') and fx['warp'] == '*st_tele'
+            for fx in data['tele_fixtures']
+        ), data['tele_fixtures'])
+
+        # Q2 mode: train() uses PLAT_TEX, tele_gate(..., warp=None) still omits backdrop cleanly
+        q2_layout = "GAME = 'q2'\nTEXSET = 'sttex'\n" + custom_textures + """
+carve((-512, -512, 512, 512), -64, 384, 'hall', sym=False)
+liquid((-448, -448, -320, -320), -64, -16, sym=False)
+tele_gate(-512, 32, 0, 0, 0, 0, 0, side='-x', warp=None, sym=False)
+tele_pad(160, -256, 0, 0, 192, 0, 0, frame=None, sym=False)
+train((-128, -128, -64, -64), 0, 16, [(-128, -128, 0), (128, -128, 0)], sym=False)
+plat((-256, 128, -128, 256), 0, 128, sym=False)
+door((128, 128, 256, 144), 0, 128, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        ns_q2 = _load_template('none', layout_src=q2_layout, items_src='', bounds='auto')
+        with tempfile.TemporaryDirectory() as td:
+            mp2, _, data2 = _build_and_dump(ns_q2, td, 'custom_b2_q2')
+            faces2, brushes2, _ = texcheck.map_data(mp2, game='q2')
+        owner_cls2 = {idx: b['classname'] for idx, b in enumerate(brushes2)}
+        self.assertEqual(check.check_blockout_textures(data2), [])
+        self.assertEqual(texcheck.blockout_texture_checks(faces2, owner_class=owner_cls2), [])
+        self.assertIsNone(data2['tele_fixtures'][0]['warp'])
+        self.assertIsNone(data2['tele_fixtures'][1]['frame'])
+        train_movers = [m for m in data2['movers'] if m['classname'] == 'func_train']
+        self.assertEqual([m['tex'] for m in train_movers], ['st_plat'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -2282,7 +2282,7 @@ def write_map(path):
             if not q2:
                 pad = profile_brush(
                     [(x0, pad_z), (x1, pad_z), (x1, pad_z + 4), (x0, pad_z + 4)],
-                    'x', y0, y1, fixture.get('warp', '*bk_tele'), local=False, mist=True,
+                    'x', y0, y1, fixture.get('warp', globals().get('TELE_WARP_TEX', '*bk_tele')), local=False, mist=True,
                 )
                 parts.append(ent({'classname': 'func_illusionary'}, pad))
             if fixture.get('frame') and not fixture.get('plinth', 0):

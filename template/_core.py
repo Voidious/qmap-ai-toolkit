@@ -138,8 +138,15 @@ def textures(kind, th, role):
     return tuple(map_tex(t) for t in trio)
 
 
-EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes, mover housings/skirts
+EDGE_TEX = 'bk_trim'              # edges of non-solid panels, trigger brushes, mover housings/skirts, teleporter frames
+LIQUID_TEX = '*water_bk'          # default liquid() texture ('*water..', '*slime..', '*lava..' in Q1; map_tex strips '*' in Q2)
+TELE_WARP_TEX = '*bk_tele'        # default tele_gate/tele_recess/tele_pit/tele_pad/tele_pair warp curtain/pad
+TELE_MAT_TEX = 'bk_telemat'       # default tele_* threshold & exit mat inlay
+PLAT_TEX = 'bk_tread'             # default plat() and train() deck texture
+BUTTON_TEX = 'bk_wlamp'           # default button() and door(button=...) activation face texture
+DOOR_TEX = 'bk_base'              # default door(), secret_door(), episode_gate(), and boss_gate() face texture
 MOVER_TEX_CENTER = {}             # optional {tex: (w, h)} map-wide centering sizes for single-slab movers
+_DEFAULT = object()               # sentinel distinguishing omitted tele_* texture args from explicit None (omit)
 
 
 def fixture_tex(th):
@@ -1491,13 +1498,15 @@ def ambient(kind, x, y, z, sym=True, *,
         AMBIENTS.append(dict(classname=cls, origin=[px, py, nz], keys=dict(keys)))
 
 
-def liquid(r, z0, z1, tex='*water_bk', sym=True, open_sides=None, waterfall=False):
-    """Water / slime / lava volume.
+def liquid(r, z0, z1, tex=None, sym=True, open_sides=None, waterfall=False):
+    """Water / slime / lava volume (`tex` defaults to `LIQUID_TEX`).
     In Q1, the texture name decides ('*water..', '*slime..', '*lava..').
     In Q2, the texture's .wal_json contents (WATER/SLIME/LAVA) decides; map_tex() strips any leading '*'.
     Span wall-to-wall across a sealed basin (letting qbsp clip against solid islands/stairs) rather than
     splitting into partial sub-boxes. Pass open_sides=('-x', ...) or waterfall=True to opt out of
     check.py / texcheck.py uncontained-liquid vertical-face checks for intentional waterfalls."""
+    if tex is None:
+        tex = LIQUID_TEX
     if not isinstance(waterfall, bool):
         raise ValueError(f'waterfall must be bool, got {waterfall!r}')
     norm_sides = None
@@ -1879,28 +1888,40 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
 
 
 def tele_gate(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
-              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
+              warp=_DEFAULT, frame=_DEFAULT, mat=_DEFAULT, sym=True, dest=None, drop_in=False):
     """64u slipgate against a wall: non-solid arch, mats, beacon, plus an aligned swirl curtain
     and trigger in Q1 or a flush centered 64x64 `misc_teleporter` `dmspot` pad backed by a 2u
     non-solid back-wall `warp` panel starting at `z + 8` (clear of the 8u pad; pass `warp=None`
-    in Q2 to omit) in Q2.
+    in Q2 to omit) in Q2. `warp`/`frame`/`mat` default to `TELE_WARP_TEX`/`EDGE_TEX`/`TELE_MAT_TEX`.
     side points INTO the wall; the across-wall centre snaps to 32 mod 64. Returns actual centres.
     Pass `dest=name` to target a shared `tele_dest()` or `drop_in=True` (Q1) for an elevated exit.
     Place before lamps. Source/destination floors and room clearance must already exist."""
+    if warp is _DEFAULT:
+        warp = TELE_WARP_TEX
+    if frame is _DEFAULT:
+        frame = EDGE_TEX
+    if mat is _DEFAULT:
+        mat = TELE_MAT_TEX
     return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, False, height, warp, frame, mat, sym,
                          dest=dest, drop_in=drop_in)
 
 
 def tele_recess(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
-                warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
+                warp=_DEFAULT, frame=_DEFAULT, mat=_DEFAULT, sym=True, dest=None, drop_in=False):
     """As tele_gate(), carving a sealed 64-deep recess into the named wall (plus an interior
     recess light centered over the pad in Q2). No automatic exit carving."""
+    if warp is _DEFAULT:
+        warp = TELE_WARP_TEX
+    if frame is _DEFAULT:
+        frame = EDGE_TEX
+    if mat is _DEFAULT:
+        mat = TELE_MAT_TEX
     return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, True, height, warp, frame, mat, sym,
                          dest=dest, drop_in=drop_in)
 
 
 def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None,
-             warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True,
+             warp=_DEFAULT, frame=_DEFAULT, mat=_DEFAULT, sym=True,
              dest=None, drop_in=False, exit_mat=True, inset=0):
     """Floor or recessed pit teleporter pad: horizontal turbulent warp pad, matched trigger,
     optional 16u non-solid rim collar (`frame=None` omits the collar for tight shafts or lava
@@ -1925,6 +1946,12 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
     - Pass `dest=name` to target a shared `tele_dest()`, and/or `drop_in=True` (Q1 only) for an
       elevated mid-air arrival. Returns a list of placed pit rects."""
     bounds = _mechanic_rect(rect)
+    if warp is _DEFAULT:
+        warp = TELE_WARP_TEX
+    if frame is _DEFAULT:
+        frame = EDGE_TEX
+    if mat is _DEFAULT:
+        mat = TELE_MAT_TEX
     if (bounds[2] - bounds[0]) < 64 or (bounds[3] - bounds[1]) < 64:
         raise ValueError(f'tele_pit rect must be at least 64x64, got {bounds!r}')
     if isinstance(z, bool) or not isinstance(z, (int, float)) or not math.isfinite(z) or z % 16 != 0:
@@ -2028,8 +2055,8 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
 
 
 def tele_pad(cx, cy, z, dx=None, dy=None, dz=None, ang=None, *,
-             plinth=0, mat='bk_telemat', frame='bk_trim',
-             warp='*bk_tele', sym=True, dest=None, exit_mat=True):
+             plinth=0, mat=_DEFAULT, frame=_DEFAULT,
+             warp=_DEFAULT, sym=True, dest=None, exit_mat=True):
     """Q2-native freestanding teleporter pad / plinth helper.
 
     Centers a 64x64 `misc_teleporter` `dmspot` pad cleanly on a 64x64 floor mat (or stepped
@@ -2038,7 +2065,14 @@ def tele_pad(cx, cy, z, dx=None, dy=None, dz=None, ang=None, *,
     24u climb) with optional 16u non-solid rim collar (`frame=None` to omit), beacon light, and
     centered 64x64 exit mat under `misc_teleporter_dest`. Under Q1, emits a matching flush/plinth
     horizontal pad using `warp` (unused in Q2, where `misc_teleporter` renders its own `dmspot`
-    model and particles). Returns a list of placed `(cx, cy)` centers."""
+    model and particles). `mat`/`frame`/`warp` default to `TELE_MAT_TEX`/`EDGE_TEX`/`TELE_WARP_TEX`.
+    Returns a list of placed `(cx, cy)` centers."""
+    if mat is _DEFAULT:
+        mat = TELE_MAT_TEX
+    if frame is _DEFAULT:
+        frame = EDGE_TEX
+    if warp is _DEFAULT:
+        warp = TELE_WARP_TEX
     if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v % 16 != 0 for v in (cx, cy, z)):
         raise ValueError(f'tele_pad (cx, cy, z) must be finite multiples of 16, got {(cx, cy, z)!r}')
     cx, cy, z = int(cx), int(cy), int(z)
@@ -2134,16 +2168,23 @@ def _sym_tele_end(spec):
 
 
 def tele_pair(a, b=None, recess=True, th='room', height=128,
-              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True):
+              warp=_DEFAULT, frame=_DEFAULT, mat=_DEFAULT, sym=True):
     """Two-way slipgate linking portal `a` <-> portal `b` (recessed by default, or flush with recess=False).
     Each endpoint is `(cx, cy, z, side)`, `(cx, cy, z, side, th)`, or a dict with required
     `cx, cy, z, side` and optional per-end overrides (`th`, `recess`, `height`, `warp`, `frame`,
-    `mat`, `ang`, `exit_offset`). Pass `b=None` under `SYM='rotate'|'mirror'` to pair `a` with
+    `mat`, `ang`, `exit_offset`). `warp`/`frame`/`mat` default to `TELE_WARP_TEX`/`EDGE_TEX`/`TELE_MAT_TEX`.
+    Pass `b=None` under `SYM='rotate'|'mirror'` to pair `a` with
     its own symmetric twin across the map. Snaps both across-wall centres to 32 mod 64 before
     placing each arrival cleanly in front of the partner portal (clear of its trigger/Q2 pad,
     facing outward; optional per-end `ang` overrides the outward arrival angle at that portal)
     and omits separate exit mats (the partner portal's threshold mat marks the arrival at the
     default offsets, and Q2 also places a visible `misc_teleporter_dest` pad). Returns a list of `(center_a, center_b)` pairs."""
+    if warp is _DEFAULT:
+        warp = TELE_WARP_TEX
+    if frame is _DEFAULT:
+        frame = EDGE_TEX
+    if mat is _DEFAULT:
+        mat = TELE_MAT_TEX
     defaults = dict(
         th=th, recess=recess, height=height, warp=warp, frame=frame, mat=mat,
         ang=None, exit_offset=None,
@@ -2249,7 +2290,7 @@ def _mover_tex_options(side_tex=None, fit=False, center=None, tex_px=64,
     return opts
 
 
-def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex='bk_tread', sym=True,
+def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex=None, sym=True,
          targetname=None, low_trigger=False, spawnflags=0, side_tex=None, fit=False,
          center=None, tex_px=64, accel=None, decel=None, lip=None, dmg=None):
     """Automatic func_plat, drawn raised, starting lowered when untargeted; explicit height gives
@@ -2259,13 +2300,15 @@ def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex='bk_tread'
     speed/accel/decel by 0.1 into 10 Hz per-frame units; Q2 refuses effective accel == decel == speed
     because Move_Begin runs unscaled at 0.1 * speed u/s). With `targetname`, the plat starts raised and disabled until
     triggered, then lowers; low_trigger=True sets PLAT_LOW_TRIGGER (1).
-    Only the top deck (+Z) gets `tex`; the 4 vertical skirts and underside default to `EDGE_TEX`
+    Only the top deck (+Z) gets `tex` (defaults to `PLAT_TEX`); the 4 vertical skirts and underside default to `EDGE_TEX`
     (override with `side_tex=`, or pass `side_tex=tex` to wrap all 6 faces). `center=True` (using
     WAD `(width, height)` `tex_px`), `center=128`/`(w, h)`, or `MOVER_TEX_CENTER[tex]` centers a
     single-slab deck texture at 1:1 scale on the top face; `fit=True` stretches a single tile of
     `tex` independently along U and V via Valve 220 (anisotropic scaling — unlike
     `prism(..., fit_u=True)` which rounds to whole tiles, or `panel()` which scales uniformly)."""
     rect = _mechanic_rect(rect)
+    if tex is None:
+        tex = PLAT_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
     q2 = _is_q2_mode()
@@ -2315,8 +2358,10 @@ def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex='bk_tread'
 
 
 def _validate_button_spec(rect, z0, z1, angle, health=0, speed=40, wait=None, lip=4, sounds=2,
-                          tex='bk_wlamp', accel=None, decel=None):
+                          tex=None, accel=None, decel=None):
     bounds = _mechanic_rect(rect, grid=1)
+    if tex is None:
+        tex = BUTTON_TEX
     _solid_fixture_texture(tex)
     direction = _mover_direction(angle)
     assert angle >= 0, 'buttons must face horizontally'
@@ -2349,7 +2394,7 @@ def _validate_button_spec(rect, z0, z1, angle, health=0, speed=40, wait=None, li
 
 
 def button(rect, z0, z1, angle, target, health=0, speed=40, wait=None, lip=4, sounds=2,
-           delay=None, message=None, targetname=None, killtarget=None, tex='bk_wlamp', sym=False,
+           delay=None, message=None, targetname=None, killtarget=None, tex=None, sym=False,
            side_tex=None, fit=False, center=None, tex_px=64, accel=None, decel=None):
     """Standalone func_button firing `target` (a door, secret_door, plat, train, trigger_relay, etc.).
     Set health > 0 for a shootable switch; angle is the horizontal push direction (0/90/180/270).
@@ -2358,10 +2403,12 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=None, lip=4, so
     per-frame Think_AccelMove).
     Mount flush against solid non-sky geometry across the button's full back footprint (check.py
     flags floating or overhanging buttons). Only the front activation face (opposite `angle`) gets
-    `tex`; the 4 housing sides and back default to `EDGE_TEX` (override with `side_tex=`). Optional
+    `tex` (defaults to `BUTTON_TEX`); the 4 housing sides and back default to `EDGE_TEX` (override with `side_tex=`). Optional
     `center=` (or `MOVER_TEX_CENTER`) and `fit=True` (with WAD `(width, height)` `tex_px`) apply to
     the front activation face."""
     target = _check_ent_str(target, 'target', allow_whitespace=False)
+    if tex is None:
+        tex = BUTTON_TEX
     bounds, travel, eff_wait = _validate_button_spec(
         rect, z0, z1, angle, health=health, speed=speed,
         wait=wait, lip=lip, sounds=sounds, tex=tex, accel=accel, decel=decel,
@@ -2387,13 +2434,13 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=None, lip=4, so
         FIXTURE_EXCLUSIONS.append((b_rect, z0 - 16, z1 + 16))
 
 
-def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True,
+def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex=None, button=None, sym=True,
          key=None, target=None, targetname=None, killtarget=None, delay=None, message=None,
          health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0,
          not_dm=False, side_tex=None, fit=False, center=None, tex_px=64, world_u=False, allow_bypass=False,
          accel=None, decel=None, crusher=False, nomonster=False, animated=False, animated_fast=False,
          team=None):
-    """Sliding func_door; default touch-open. Optional button dict (or list/tuple of button dicts for
+    """Sliding func_door (`tex` defaults to `DOOR_TEX`); default touch-open. Optional button dict (or list/tuple of button dicts for
     two-sided / multi-switch MP doors): rect,z0,z1,angle,health (0=touch, >0=shootable).
     Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
@@ -2413,6 +2460,8 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     anisotropically stretch one tile across broad faces, or `world_u=True` for wall-disguised doors
     that keep world-aligned horizontal U (`xo=0`), wall-anchored vertical V, and `tex` on all 6 faces."""
     rect = _mechanic_rect(rect)
+    if tex is None:
+        tex = DOOR_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
                                   world_u=world_u)
@@ -2502,7 +2551,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
                 btn['rect'], btn['z0'], btn['z1'], btn['angle'],
                 health=btn.get('health', 0), speed=btn.get('speed', 40),
                 wait=btn.get('wait'), lip=btn.get('lip', 4),
-                sounds=btn.get('sounds', 2), tex=btn.get('tex', 'bk_wlamp'),
+                sounds=btn.get('sounds', 2), tex=(BUTTON_TEX if btn.get('tex') is None else btn['tex']),
                 accel=btn.get('accel'), decel=btn.get('decel'),
             )
             b_tex_opts = _mover_tex_options(
@@ -2575,7 +2624,8 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
                 switch_keys['health'] = switch['health']
             MOVERS.append(dict(classname='func_button', rect=switch_rect, z0=switch['z0'], z1=switch['z1'],
                                delta=tuple(component * button_travel for component in direction),
-                               tex=switch.get('tex', 'bk_wlamp'), keys=switch_keys, **btn_tex_opts))
+                               tex=(BUTTON_TEX if switch.get('tex') is None else switch['tex']),
+                               keys=switch_keys, **btn_tex_opts))
             FIXTURE_EXCLUSIONS.append((switch_rect, switch['z0'] - 16, switch['z1'] + 16))
 
 
@@ -2583,9 +2633,9 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
                 t_width=None, t_length=None, open_once=False, first_left=False,
                 first_down=False, no_shoot=False, yes_shoot=False, always_shoot=False,
                 spawnflags=0, target=None, targetname=None, killtarget=None, delay=None,
-                message=None, tex='bk_base', sym=False, side_tex=None, fit=False, center=None,
+                message=None, tex=None, sym=False, side_tex=None, fit=False, center=None,
                 tex_px=64, world_u=None):
-    """Two-stage func_door_secret (Q1 & Q2): moves back/sideways (or down) by t_width, then slides
+    """Two-stage func_door_secret (Q1 & Q2, `tex` defaults to `DOOR_TEX`): moves back/sideways (or down) by t_width, then slides
     along horizontal `angle` (0/90/180/270) by t_length (speed is hard-coded to 50 in vanilla
     QuakeC and Q2 g_func.c). Opens only when shot or triggered (touch only displays `message` via
     secret_touch / door_touch). Untargeted doors are always shootable; setting `targetname` disables
@@ -2601,6 +2651,8 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
     wall panels stay flush with surrounding world masonry; pass `world_u=False`, `center=`,
     `fit=True`, or `side_tex=` to override."""
     rect = _mechanic_rect(rect)
+    if tex is None:
+        tex = DOOR_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
                                   world_u=world_u, default_world_u=True)
@@ -2698,7 +2750,7 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
 
 
 def train(rect, z0, z1, waypoints, speed=100, dmg=None, start_on=False, toggle=False,
-          block_stops=False, targetname=None, noise=None, loop=True, tex='bk_tread',
+          block_stops=False, targetname=None, noise=None, loop=True, tex=None,
           sym=False, spawnflags=0, side_tex=None, fit=False, center=None, tex_px=64):
     """Moving `func_train` platform following a chain of `path_corner` waypoints (Q2 g_func.c).
 
@@ -2706,7 +2758,7 @@ def train(rect, z0, z1, waypoints, speed=100, dmg=None, start_on=False, toggle=F
     inline brush-model mins/maxs by +/-1 in bsp_template.c:244-248, so the solid brush sits 1u
     inward at `(x + 1, y + 1, z + 1)`), `(x, y, z, wait)`, or a dict
     `{'origin': (x, y, z), 'wait': 0, 'teleport': False, 'targetname': None}`.
-    Spawnflags (Q2): start_on(1), toggle(2), block_stops(4). Default speed=100.
+    Spawnflags (Q2): start_on(1), toggle(2), block_stops(4). Default speed=100, `tex` defaults to `PLAT_TEX`.
     Currently Quake 2 (`GAME=q2`) only."""
     if not _is_q2_mode():
         raise ValueError(
@@ -2714,6 +2766,8 @@ def train(rect, z0, z1, waypoints, speed=100, dmg=None, start_on=False, toggle=F
             '(Q1 func_train/path_corner do not support Q2 spawnflags and check.py models Q2 trains)'
         )
     bounds = _mechanic_rect(rect)
+    if tex is None:
+        tex = PLAT_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
     z0, z1, speed = _num_val(z0), _num_val(z1), _num_val(speed)
@@ -2802,15 +2856,17 @@ def train(rect, z0, z1, waypoints, speed=100, dmg=None, start_on=False, toggle=F
             ))
 
 
-def episode_gate(rect, z0, z1, episode, tex='bk_base', targetname=None,
+def episode_gate(rect, z0, z1, episode, tex=None, targetname=None,
                  spawnflags=0, not_dm=False, sym=False,
                  side_tex=None, fit=False, center=None, tex_px=64, world_u=False):
-    """Brush func_episodegate for start.bsp hubs: starts OPEN/absent when !(serverflags & bits),
+    """Brush func_episodegate for start.bsp hubs (`tex` defaults to `DOOR_TEX`): starts OPEN/absent when !(serverflags & bits),
     and appears SOLID once the player holds the matching episode rune(s) to block re-entry.
     Pass episode=1..4 (or 'e1'..'e4'), or an iterable of episodes (e.g. (1, 2)).
     Supports the same `side_tex` (defaults to `EDGE_TEX` when `world_u=False`), `center=` /
     `MOVER_TEX_CENTER`, `fit=True` (with `tex_px`), and `world_u=True` options as `door()`."""
     bounds = _mechanic_rect(rect)
+    if tex is None:
+        tex = DOOR_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
                                   world_u=world_u)
@@ -2837,14 +2893,16 @@ def episode_gate(rect, z0, z1, episode, tex='bk_base', targetname=None,
         FIXTURE_EXCLUSIONS.append((rr, z0, z1))
 
 
-def boss_gate(rect, z0, z1, tex='bk_base', targetname=None,
+def boss_gate(rect, z0, z1, tex=None, targetname=None,
               spawnflags=0, not_dm=False, sym=False,
               side_tex=None, fit=False, center=None, tex_px=64, world_u=False):
-    """Brush func_bossgate for start.bsp hubs: starts SOLID blocking the finale portal until all
+    """Brush func_bossgate for start.bsp hubs (`tex` defaults to `DOOR_TEX`): starts SOLID blocking the finale portal until all
     four episode runes are collected ((serverflags & 15) == 15 in vanilla QuakeC), then disappears.
     Supports the same `side_tex` (defaults to `EDGE_TEX` when `world_u=False`), `center=` /
     `MOVER_TEX_CENTER`, `fit=True` (with `tex_px`), and `world_u=True` options as `door()`."""
     bounds = _mechanic_rect(rect)
+    if tex is None:
+        tex = DOOR_TEX
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
                                   world_u=world_u)
