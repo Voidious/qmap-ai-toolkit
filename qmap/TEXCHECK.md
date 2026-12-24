@@ -47,7 +47,7 @@ the existing build/check exit-code conventions.
 | `illusionary-contents` | A `func_detail_illusionary` brush containing Q1 `*`/`sky*` faces or Q2 `WINDOW`/`PLAYERCLIP`/liquid contents that retain real collision or liquid contents. |
 | `sky-overlap` | Positive-area overlap of an ordinary face with a same-facing sky polygon (`sky*` in Q1, `SURF_SKY` in Q2) within the decal clearance. |
 | `sky-curtain` | Visible non-horizontal sky face (`sky*` in Q1, `SURF_SKY` in Q2) hanging below an adjacent room's ceiling (occluding taller indoor ceilings or structures behind it). |
-| `uncontained-liquid` | Near-vertical (`\|nz\| < 0.25`) visible compiled BSP worldspawn liquid face (`*water`/`*lava`/`*slime` in Q1, `CONTENTS_WATER\|LAVA\|SLIME` in Q2) bordering an empty air leaf on the outside (freestanding "aquarium wall"). Opt out intentional waterfalls via `liquid(..., open_sides=...)` / `waterfall=True` or `--ignore uncontained-liquid`. |
+| `uncontained-liquid` | Near-vertical (`\|nz\| < 0.25`) visible compiled BSP worldspawn liquid face (`*water`/`*lava`/`*slime` in Q1, skipping classic `*teleport`/`*portal` curtains; `CONTENTS_WATER\|LAVA\|SLIME` in Q2) bordering an empty air leaf on the outside (freestanding "aquarium wall"). Opt out intentional waterfalls via `liquid(..., open_sides=...)` / `waterfall=True` or `--ignore uncontained-liquid`. |
 | `skybox-seam` | Q2 local custom skybox (`env/<SKY>{rt,bk,lf,ft,up,dn}.{tga,png,pcx,jpg}`) whose adjacent faces disagree across any of the 12 cube edges by a mean per-channel RGB difference above `--skybox-tolerance` (default `8`) under Q2's `st_to_vec` orientation. |
 | `dark-floor` | Exactly black lightmap illumination at grid centers on standable upward-facing floor polygons. |
 

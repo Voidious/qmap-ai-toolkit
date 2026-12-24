@@ -670,16 +670,26 @@ class TestTemplateAnchors(unittest.TestCase):
             )
 
         # Q1: water (-3) on x < 64 bordering empty air (-1) on x > 64 -> flagged.
+        # Classic Q1 worldspawn *teleport / *portal brushes compile to water contents (-3) and must be skipped.
         q1_exposed = _FakeBsp(False, lambda pt, _m: -3 if pt[0] < 64.0 else -1)
         f_water = _vface('model *0 face 1', '*water_bk')
         f_curtain = _vface('model *1 face 2', '*bk_tele', owner=1)
+        f_world_tele = _vface('model *0 face 3', '*teleport', owner=0)
+        f_world_portal = _vface('model *0 face 4', '*portal01', owner=0)
         res_q1 = texcheck.uncontained_liquid_checks(
-            q1_exposed, [f_water, f_curtain],
+            q1_exposed, [f_water, f_curtain, f_world_tele, f_world_portal],
             owner_class=lambda f: 'worldspawn' if f.owner == 0 else 'func_illusionary',
         )
         self.assertEqual(len(res_q1), 1, res_q1)
         self.assertEqual(res_q1[0]['code'], 'uncontained-liquid')
         self.assertEqual(res_q1[0]['liquid_kind'], 'water')
+        self.assertEqual(
+            texcheck.uncontained_liquid_checks(
+                q1_exposed, [f_world_tele, f_world_portal],
+                owner_class=lambda _f: 'worldspawn',
+            ),
+            [],
+        )
 
         # Q1: water bordering solid (-2) or same water (-3) -> clean.
         q1_sealed = _FakeBsp(False, lambda pt, _m: -3 if pt[0] < 64.0 else -2)

@@ -838,8 +838,13 @@ def uncontained_liquid_checks(bsp, faces, *, owner_class=None, liquids=None, liq
             continue
         if _is_tool_or_hidden_face(face) or _is_sky_face(face):
             continue
-        if not is_q2 and not face.texture.startswith('*'):
-            continue
+        if not is_q2:
+            name = face.texture.lower()
+            if not name.startswith('*'):
+                continue
+            stem = name.rsplit('/', 1)[-1]
+            if 'tele' in stem or 'portal' in stem:
+                continue
         center = face.vertices.mean(axis=0)
         probes = np.vstack((center, (face.vertices + center) / 2))
         detected_kind = None
