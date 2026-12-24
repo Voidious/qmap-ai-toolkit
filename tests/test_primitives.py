@@ -1825,6 +1825,77 @@ spawn(256, 0, 0, 180, 's2', sym=False)
             self.assertEqual(ns_manual['zone']('j'), 'z1')
         self.assertIn("reusing blockout zone 'z1'", err_man.getvalue())
 
+    def test_room_lamps_wall_margin_and_manual_wall_adjacent_lamp_cornice(self):
+        import texcheck
+
+        # 1. Narrow room with oculus (CDEFG-175 repro): room_lamps() keeps a 16u wall margin
+        #    rather than nudging the displaced lamp flush against the y=64 / y=224 wall.
+        layout_oculus = """
+carve((-1056, 64, -640, 224), 0, 384, 'overlook', sym=False)
+oculus((-832, 96, -672, 192), 384, sym=False)
+room_lamps((-1056, 64, -640, 224), 384, step=256, value=380, sym=False)
+spawn(-960, 144, 0, 0, 's1', sym=False)
+"""
+        ns_oc = _load_template('none', layout_src=layout_oculus, items_src='')
+        self.assertGreaterEqual(len(ns_oc['lights']), 1)
+        for lx, ly, *_ in ns_oc['lights']:
+            self.assertGreaterEqual(lx, -1056 + 32)
+            self.assertLessEqual(lx, -640 - 32)
+            self.assertGreaterEqual(ly, 64 + 32)
+            self.assertLessEqual(ly, 224 - 32)
+
+        # 2. Full-length oculus leaving only 32u strips along both walls: room_lamps() skips
+        #    placing any lamp rather than shoving one flush against the wall.
+        layout_skip = """
+carve((-256, 0, 256, 160), 0, 256, 'narrow', sym=False)
+oculus((-256, 32, 256, 128), 256, sym=False)
+spawn(0, 80, 0, 0, 's1', sym=False)
+"""
+        ns_skip = _load_template('none', layout_src=layout_skip, items_src='')
+        err_skip = io.StringIO()
+        with contextlib.redirect_stderr(err_skip):
+            ns_skip['room_lamps']((-256, 0, 256, 160), 256, step=256, value=320, sym=False)
+        self.assertEqual(ns_skip['lights'], [])
+        self.assertIn('placed 0 lamps', err_skip.getvalue())
+
+        # 3. Internal pillar/baffle border check: _lamp_spot() rejects a spot flush against a pillar
+        layout_pillar = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+fill((-64, -64, 0, 64), 0, 256, 'pillar', sym=False)
+spawn(128, 0, 0, 0, 's1', sym=False)
+"""
+        ns_pil = _load_template('none', layout_src=layout_pillar, items_src='')
+        # (16, 0) has lamp box [0..32, -16..16], touching pillar at x=0 -> must be rejected at reach=0
+        self.assertIsNone(ns_pil['_lamp_spot']((-256, -256, 256, 256), 16, 0, 256, reach=0))
+        # (32, 0) has lamp box [16..48, -16..16], 16u clear of pillar at x=0 -> accepted
+        self.assertEqual(ns_pil['_lamp_spot']((-256, -256, 256, 256), 32, 0, 256, reach=0), (32, 0))
+
+        # 4. Intentional manual wall-adjacent lamp(): wall cornice anchors above 'lamp' to the
+        #    real room ceiling (384) -> 0 texcheck wall-course findings on bk_trim, and continuous
+        #    rib height under WALL_GRAMMAR='ribbed'.
+        for grammar in ('banded', 'ribbed'):
+            layout_manual = f"""
+WALL_GRAMMAR = {grammar!r}
+carve((-1056, 64, -640, 224), 0, 384, 'overlook', sym=False)
+lamp(-752, 80, 384, value=380, sym=False)
+spawn(-960, 144, 0, 0, 's1', sym=False)
+"""
+            with self.subTest(grammar=grammar):
+                ns_man = _load_template('none', layout_src=layout_manual, items_src='')
+                periods = {
+                    'bk_base': (64, 32), 'bk_trim': (64, 16), 'bk_lampbox': (32, 16),
+                    'bk_light': (32, 32), 'bk_z1_wall': (128, 128), 'bk_z1_flr': (64, 64),
+                    'bk_z1_ceil': (64, 64), 'bk_z1_strp': (64, 16),
+                }
+                with tempfile.TemporaryDirectory() as td:
+                    mp, _, _ = _build_and_dump(ns_man, td, f'manual_wall_lamp_{grammar}')
+                    faces, brushes, _ = texcheck.map_data(mp)
+                for face in faces:
+                    face.period = periods.get(face.texture.lower())
+                vis = texcheck.source_visibility(faces, brushes)
+                course_findings = [f for f in texcheck.alignment_checks(vis) if f['code'] == 'wall-course']
+                self.assertEqual(course_findings, [], course_findings)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -827,10 +827,10 @@ def point_light(x, y, z, value, wait='0.75', color=None, sym=True):
 
 def _lamp_spot(r, x, y, ceil, reach=160):
     """Nearest spot to (x, y) inside r where a ceiling lamp's box and its light are both in air
-    (call room_lamps after the room's pillars, baffles, sloped ceilings, and trusses).
-    None if nothing within reach."""
+    with at least a 16u wall-clearance border (call room_lamps after the room's pillars, baffles,
+    sloped ceilings, and trusses). None if nothing within reach."""
     def clear(px, py):
-        if not (r[0] + 16 <= px <= r[2] - 16 and r[1] + 16 <= py <= r[3] - 16):
+        if not (r[0] + 32 <= px <= r[2] - 32 and r[1] + 32 <= py <= r[3] - 32):
             return False
         z_eff = ceil_height_at(px, py, ceil, half=16)
         z_mount = int(math.floor(z_eff)) if z_eff < ceil - 1e-3 else ceil
@@ -856,6 +856,23 @@ def _lamp_spot(r, x, y, ceil, reach=160):
                     fl_below = [b for a, b, m in cols[i][j] if b <= z_mount - 48]
                     if not fl_below or z_mount - max(fl_below) < 96:
                         return False
+        # Require a 1-cell (16u) non-solid cardinal border around the 32x32 lamp box at
+        # [z_mount - 8, z_mount] so nudged lamps never sit flush against room walls, pillars, or
+        # baffles (preventing cornice interference and jammed ceiling fixtures).
+        for qx, qy in (
+            (px - 32, py - 16), (px - 32, py),
+            (px + 16, py - 16), (px + 16, py),
+            (px - 16, py - 32), (px, py - 32),
+            (px - 16, py + 16), (px, py + 16),
+        ):
+            bi, bj = (qx - XMIN) // C, (qy - YMIN) // C
+            if not (0 <= bi < NX and 0 <= bj < NY):
+                return False
+            for a, b, m in cols[bi][bj]:
+                if m == 'ceil_slope':
+                    continue
+                if a < z_mount and b > z_mount - 8:
+                    return False
         return True
     for d in range(0, reach + 1, 16):
         ring = sorted({(x + dx, y + dy) for dx in range(-d, d + 1, 16) for dy in (-d, d)} |

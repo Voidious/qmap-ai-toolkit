@@ -795,10 +795,13 @@ def detail_pieces():
     # straddling two steps can sit 16u above the lower real tread on part of the cell (run >= C so
     # consecutive steps differ by at most 16u), so lower each 'stair_step' top by 16u in wall_air
     # (dropping empty segments) so exposed wall slivers get room bands instead of ceiling fallbacks.
+    # 'lamp' is an 8u ceiling fixture box: ignore it in wall_air so an intentional wall-adjacent
+    # lamp() still lets the neighbouring wall anchor its 16u cornice to the true room ceiling
+    # above the fixture instead of dropping the cornice 8u out of phase.
     def _wall_col(col):
         out = []
         for a, b, m in col:
-            if m == 'ceil_slope':
+            if m in ('ceil_slope', 'lamp'):
                 continue
             if m == 'stair_step':
                 if b - 16 > a:
@@ -824,7 +827,7 @@ def detail_pieces():
         has_slope = cm == 'ceil_slope' or any(
             m2 == 'ceil_slope' and a2 < c and b2 > f for (a2, b2), m2 in mats.items()
         )
-        nocap = (not g['cornice']) or cm == 'bridge' or has_slope or (p, q, c) in NOCAP
+        nocap = (not g['cornice']) or cm in ('bridge', 'lamp') or has_slope or (p, q, c) in NOCAP
         tz = effective_trim_z(th, f, c)
         cx_, cy_ = XMIN + p * C + C / 2, YMIN + q * C + C / 2
         # Catch the first 16u cell (d=0) of every ramp, where ramp() writes no 'ramp' stand-in
@@ -1919,8 +1922,12 @@ def wall_ribs():
                 bh = g['base_h']
                 has_foot = bh > 0 and (th in STEP_KICK or room_floor(i, j, f) >= f)
                 z0 = f + bh if has_foot else f
-                nocap = (not g['cornice']) or cm in ('bridge', 'ceil_slope') or (i, j, c) in NOCAP
-                z1 = c - 16 if not nocap else c
+                c_eff = c
+                if cm == 'lamp':
+                    c_eff = next((b2 for (a2, b2), m2 in mats.items() if a2 == c and m2 == 'lamp'), c)
+                    cm = next((m2 for (a2, b2), m2 in mats.items() if a2 == c_eff), None)
+                nocap = (not g['cornice']) or cm in ('bridge', 'ceil_slope', 'lamp') or (i, j, c_eff) in NOCAP
+                z1 = c_eff - 16 if not nocap else c_eff
                 if z1 - z0 < 48:
                     continue
                 for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1)):
