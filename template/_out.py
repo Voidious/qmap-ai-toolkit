@@ -2868,6 +2868,13 @@ def dump_data(path=None):
     item_meta = {str(k): v for k, v in (ITEM_META.items() if 'ITEM_META' in globals() else ())}
     pstart = list(PLAYER_START) if ('PLAYER_START' in globals() and PLAYER_START is not None) else None
     pstart2 = list(PLAYER_START2) if ('PLAYER_START2' in globals() and PLAYER_START2 is not None) else None
+    inlays = [
+        {'rect': [x0, y0, x1, y1], 'z': z, 'tex': map_tex(t) if q2 else t, 'ceiling': False}
+        for x0, y0, x1, y1, z, t in (FLOOR_DECALS if 'FLOOR_DECALS' in globals() else ())
+    ] + [
+        {'rect': [x0, y0, x1, y1], 'z': z, 'tex': map_tex(t) if q2 else t, 'ceiling': True}
+        for x0, y0, x1, y1, z, t in (CEIL_DECALS if 'CEIL_DECALS' in globals() else ())
+    ]
     payload = {'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                'mode': MODE if 'MODE' in globals() else 'arena',
                'sym': SYM if 'SYM' in globals() else 'none',
@@ -2890,7 +2897,7 @@ def dump_data(path=None):
                'tele_dests': dict(TELE_DESTS) if 'TELE_DESTS' in globals() else {},
                'race_routes': RACE_ROUTES if 'RACE_ROUTES' in globals() else [],
                'liquids': q2_liquids if q2 else liquids,
-               'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
+               'decals': decals, 'inlays': inlays, 'ramps': RAMPS, 'prisms': PRISMS,
                'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
                'path_corners': PATH_CORNERS if 'PATH_CORNERS' in globals() else [],
                'prism_groups': pgroups,

@@ -719,6 +719,123 @@ class TestTemplateAnchors(unittest.TestCase):
             [],
         )
 
+    def test_inlay_auto_discovery_from_companion_json_and_origin_alignment(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            td = Path(temporary)
+            wad = td / 'inlay.wad'
+            write_wad(wad, {
+                'bk_wall': (64, 64),
+                'bk_flr': (64, 64),
+                'bk_ceil': (64, 64),
+                'bk_trim': (64, 64),
+                'medallion_128': (128, 128),
+                'ceil_rose_64': (64, 64),
+            })
+
+            def _build_inlay_map(stem, layout_extra):
+                env = {'__name__': 'template_inlay_test'}
+                for name in ('_core.py', '_out.py'):
+                    p = ROOT / 'template' / name
+                    exec(compile(p.read_text(encoding='utf-8'), str(p), 'exec'), env)
+                env['NAME'] = stem
+                env['WAD'] = wad.name
+                env['carve']((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+                env['spawn'](-192, -192, 0, 0, 's1', sym=False)
+                exec(compile(layout_extra, '<inlay_layout>', 'exec'), env)
+                mp = td / f'{stem}.map'
+                jp = td / f'{stem}.json'
+                env['write_map'](str(mp))
+                env['dump'](str(jp))
+                return mp, jp, json.loads(jp.read_text(encoding='utf-8'))
+
+            # 1. Exact 128x128 floor medallion + 64x64 ceiling rose -> 0 panel-tile-fraction findings.
+            ok_map, ok_json, ok_data = _build_inlay_map(
+                'inlay_ok',
+                "inlay((-64, -64, 64, 64), 0, 'medallion_128', sym=False)\n"
+                "inlay((-32, -32, 32, 32), 256, 'ceil_rose_64', ceiling=True, sym=False)\n",
+            )
+            self.assertEqual(len(ok_data['inlays']), 2, ok_data['inlays'])
+            self.assertEqual(ok_data['inlays'][0], {'rect': [-64, -64, 64, 64], 'z': 0, 'tex': 'medallion_128', 'ceiling': False})
+            self.assertEqual(ok_data['inlays'][1], {'rect': [-32, -32, 32, 32], 'z': 256, 'tex': 'ceil_rose_64', 'ceiling': True})
+            rep_ok = texcheck.audit(ok_map, wad_paths=[str(wad)])
+            self.assertEqual(rep_ok['json'], str(ok_json))
+            self.assertEqual([f for f in rep_ok['findings'] if f['code'] == 'panel-tile-fraction'], [])
+
+            # 2. Clipped 96x96 inlay with 128x128 medallion -> auto-discovered WITHOUT --panel-texture!
+            bad_map, bad_json, _ = _build_inlay_map(
+                'inlay_bad',
+                "inlay((-48, -48, 48, 48), 0, 'medallion_128', sym=False)\n",
+            )
+            rep_bad = texcheck.audit(bad_map, wad_paths=[str(wad)])
+            frac = [f for f in rep_bad['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac), 1, frac)
+            self.assertEqual(frac[0]['surface'], 'inlay')
+            self.assertAlmostEqual(frac[0]['u_tiles'], 0.75, places=3)
+            self.assertAlmostEqual(frac[0]['v_tiles'], 0.75, places=3)
+
+            # 3. Off-origin UV anchor (128x128 span, but shifted by 32u in U) -> flagged via JSON inlay.
+            shifted_map = td / 'inlay_shifted.map'
+            shifted_json = td / 'inlay_shifted.json'
+            shifted_brush = brush_block(box_faces(0, 0, -16, 128, 128, 0, 'medallion_128')).replace(
+                'medallion_128 0 0 0 1 1', 'medallion_128 32 0 0 1 1'
+            )
+            shifted_map.write_text(
+                entity_block(
+                    'worldspawn',
+                    shifted_brush,
+                    # Unrelated floor outside the inlay rect sharing the same texture must NOT be flagged.
+                    brush_block(box_faces(256, 0, -16, 352, 96, 0, 'medallion_128')),
+                    extra_epairs=f'"wad" "{wad.name}"\n',
+                ),
+                encoding='utf-8',
+            )
+            shifted_json.write_text(json.dumps({
+                'inlays': [{'rect': [0, 0, 128, 128], 'z': 0, 'tex': 'medallion_128', 'ceiling': False}],
+            }), encoding='utf-8')
+            rep_shift = texcheck.audit(shifted_map, wad_paths=[str(wad)])
+            frac_s = [f for f in rep_shift['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac_s), 1, frac_s)
+            self.assertIn('UV origin', frac_s[0]['message'])
+            self.assertAlmostEqual(frac_s[0]['u_origin_mod'], 32.0, places=3)
+
+            # 4. CLI --json flag works, rejects missing explicit --json, and blocks overwriting --json via --report.
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc_bad = texcheck.main([str(bad_map), '--json', str(bad_json), '--wad', str(wad), '--strict'])
+            self.assertEqual(rc_bad, 1)
+            with self.assertRaises(SystemExit) as cm_miss:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    texcheck.main([str(bad_map), '--json', str(td / 'missing.json')])
+            self.assertEqual(cm_miss.exception.code, 2)
+            with self.assertRaises(SystemExit) as cm_ov:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    texcheck.main([str(bad_map), '--json', str(bad_json), '--wad', str(wad), '--report', str(bad_json)])
+            self.assertEqual(cm_ov.exception.code, 2)
+
+            # 5. Two adjacent phase-locked 64x64 inlays (like Q2 tele_recess threshold + recess mats)
+            #    that qbsp splits at an off-grid plane (56u + 72u = 128u) must merge cleanly -> 0 findings.
+            f_left = texcheck.Face(
+                'model *0 face 1', 'bktex/bk_telemat',
+                np.array([[960.0, 128.0, 0.0], [1016.0, 128.0, 0.0],
+                          [1016.0, 192.0, 0.0], [960.0, 192.0, 0.0]]),
+                np.array([0.0, 0.0, 1.0]),
+                np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0]]),
+                np.array([-960.0, 192.0]), period=(64, 64), game='q2',
+            )
+            f_right = texcheck.Face(
+                'model *0 face 2', 'bktex/bk_telemat',
+                np.array([[1016.0, 128.0, 0.0], [1088.0, 128.0, 0.0],
+                          [1088.0, 192.0, 0.0], [1016.0, 192.0, 0.0]]),
+                np.array([0.0, 0.0, 1.0]),
+                np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0]]),
+                np.array([-1024.0, 192.0]), period=(64, 64), game='q2',
+            )
+            adj_inlays = [
+                {'rect': [960, 128, 1024, 192], 'z': 0, 'tex': 'bktex/bk_telemat', 'ceiling': False},
+                {'rect': [1024, 128, 1088, 192], 'z': 0, 'tex': 'bktex/bk_telemat', 'ceiling': False},
+            ]
+            self.assertEqual(texcheck.panel_tile_checks([f_left, f_right], inlays=adj_inlays), [])
+
     def test_leftover_blockout_textures_flagged_in_source_and_compiled_bsp(self):
         with tempfile.TemporaryDirectory() as temporary:
             td = Path(temporary)

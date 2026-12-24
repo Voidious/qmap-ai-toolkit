@@ -40,7 +40,7 @@ the existing build/check exit-code conventions.
 | `wall-u-phase` | U coordinate disagreement modulo texture width along a coplanar seam or across a narrow band. |
 | `corner-u-phase` | Opt-in U phase comparison across independent non-coplanar projections (`--corner-u`). |
 | `portal-alignment` | A 64-unit-wide Q1 `*` or Q2 `SURF_WARP` portal whose projected world-U center is not 32 modulo 64. |
-| `panel-tile-fraction` | A `func_plat` top face (or opt-in `--panel-texture GLOB` horizontal inlay/panel) whose projected UV span is not an integer multiple of its texture period. |
+| `panel-tile-fraction` | A `func_plat` top face, auto-discovered `inlay()` surface from companion `<NAME>.json` (checking both integer tile span and `(0, 0) mod (w, h)` UV origin alignment), or opt-in `--panel-texture GLOB` horizontal inlay/panel whose projected UV span is not an integer multiple of its texture period. |
 | `leftover-blockout` | A leftover `bk_*`, `*bk_tele`, `sky_bk`, `*water_bk`, `*lava_bk`, or `*slime_bk` blockout texture mixed into a map that also uses custom non-blockout textures (tool textures `clip`/`trigger`/`skip`/`hint`/`bk_clip` and pure blockout maps are never flagged). |
 | `missing-wad` | A Q1 source WAD reference that cannot be resolved. |
 | `missing-texture` | Source texture absent from the supplied Q1 WAD set or Q2 `textures/` tree, or a compiled face without texture pixels/dimensions. |
@@ -116,16 +116,16 @@ and GUIDE Gotcha 25. Width and phase refer to the static unwarped projection.
 
 `panel-tile-fraction` is an advisory style lint (not a classic-calibrated pass/fail check —
 classic/id maps such as `e1m1`/`e1m3`/`e2m2` frequently slice `func_plat` tops or use
-multi-brush trim tops). It audits `func_plat` top faces by default (and any horizontal
-floor/ceiling inlays whose texture name matches repeatable `--panel-texture GLOB`) for fractional
-tiling where the connected coplanar UV span `(u_span, v_span)` is not an integer multiple of the
-texture's `(width, height)` period — catching bordered lift decks or medallions sliced mid-tile
-(e.g. a `128×96` lift using a `64×64` bordered deck at `2.0 × 1.5`). Only the UV span is checked,
-not the starting UV phase (texture pixels are not inspected for borders, so 1:1 `center=` on a
-non-multiple footprint still leaves symmetric crops or slivers and is still reported). Plain
-worldspawn floors are not flagged unless selected via `--panel-texture`. Fix by sizing the platform
-to a tile multiple, passing `fit=True` (with `tex_px`) on `plat()` for a clean single tile, or
-ignoring intentionally seamless/centered decks via `--ignore panel-tile-fraction`.
+multi-brush trim tops). It audits `func_plat` top faces and any `inlay()` floor/ceiling decals
+declared in the companion `<NAME>.json` (`inlays`, auto-discovered beside the `.map`/`.bsp` or
+passed via `--json`, checking both integer tile multiples and `(0, 0) mod (w, h)` UV origin
+alignment) by default — plus any additional horizontal surfaces matching repeatable
+`--panel-texture GLOB` — catching bordered lift decks or medallions sliced mid-tile or off-center
+(e.g. a `128×96` lift using a `64×64` bordered deck at `2.0 × 1.5`, or a `128×128` medallion placed
+on a `96×96` `inlay()`). Plain worldspawn floors outside declared `inlay()` rects are not flagged
+unless selected via `--panel-texture`. Fix by sizing the platform or `inlay()` rect to an integer
+multiple of the texture size, passing `fit=True` (with `tex_px`) on `plat()` for a clean single
+tile, or ignoring intentionally seamless/centered decks via `--ignore panel-tile-fraction`.
 
 ### Leftover blockout textures
 

@@ -2242,10 +2242,12 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   per-view means appear on tile captions and in `--report` JSON. Unsafe cameras are excluded.
   Compare with the group's maps using the same explicit render settings.
 * **Texture/visual lint**: `python3 qmap/texcheck.py map.map --bsp map.bsp --report lint.json`
-  checks local wall-course/U seams, 64u `*` portal centers, `func_plat` / `--panel-texture` fractional
-  panel tiling (`panel-tile-fraction`), leftover `bk_*` / `*_bk` blockout textures mixed into
-  custom-textured maps (`leftover-blockout`), WAD textures, illusionary liquid/sky
-  contents, sky overlays/curtains, and compiled pitch-black standable floor samples.
+  checks local wall-course/U seams, 64u `*` portal centers, `func_plat` / auto-discovered `inlay()`
+  (via companion `<NAME>.json` or `--json`) / `--panel-texture` fractional panel tiling and inlay UV
+  origin alignment (`panel-tile-fraction`), uncontained vertical liquid faces (`uncontained-liquid`),
+  leftover `bk_*` / `*_bk` blockout textures mixed into custom-textured maps (`leftover-blockout`),
+  WAD textures, illusionary liquid/sky contents, sky overlays/curtains, and compiled pitch-black
+  standable floor samples.
   `TEXCHECK=1 bash build.sh` adds advisory lint to the template build. Use `--strict` for exit 1 on findings;
   review `NOT CHECKED` coverage and intentional seams. See [texture lint](qmap/TEXCHECK.md).
   `check.py` also automatically prints a `LEFTOVER BLOCKOUT TEXTURES` warning on every `build.sh` run
