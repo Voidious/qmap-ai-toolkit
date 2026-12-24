@@ -10779,6 +10779,129 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             for sp in spawns:
                 if abs(it[3] - sp[2]) < 48 and math.dist(it[1:3], sp[:2]) < 72:
                     iprob.append(f'{it[5]} at {it[1:4]} sits on spawn {sp[4]}')
+        # Item vs teleporter source pads/triggers/collars/frames and destinations
+        tele_src_zones = []
+        tele_dest_map = {}
+        dest_half = 32.0 if is_q2 else 16.0
+        dest_note = '64x64 Q2 dmspot' if is_q2 else '32x32 landing hull'
+        fixture_by_idx = {
+            fx['index']: fx for fx in (d.get('tele_fixtures') or []) if 'index' in fx
+        }
+        for tidx, entry in enumerate(d.get('teleports') or []):
+            tr, tz = entry[0], float(entry[1])
+            tx0, ty0, tx1, ty1 = float(tr[0]), float(tr[1]), float(tr[2]), float(tr[3])
+            fx = fixture_by_idx.get(tidx)
+            gkey = ('tele_src', tidx)
+            if fx is None:
+                zrect = (tx0, ty0, tx1, ty1)
+                if is_q2:
+                    tcx, tcy = (tx0 + tx1) / 2.0, (ty0 + ty1) / 2.0
+                    zrect = (min(tx0, tcx - 32.0), min(ty0, tcy - 32.0),
+                             max(tx1, tcx + 32.0), max(ty1, tcy + 32.0))
+                tele_src_zones.append((
+                    zrect, tz,
+                    f'teleporter #{tidx} source ({tx0:g},{ty0:g})..({tx1:g},{ty1:g})',
+                    gkey,
+                ))
+            elif fx.get('shape') == 'pad':
+                px0, py0, px1, py1 = (float(v) for v in fx['rect'])
+                pad_z = float(fx.get('pad_z', fx['z']))
+                has_collar = bool(fx.get('frame')) and not fx.get('plinth', 0)
+                if has_collar:
+                    crect = (min(tx0, px0 - 16.0), min(ty0, py0 - 16.0),
+                             max(tx1, px1 + 16.0), max(ty1, py1 + 16.0))
+                    desc = f'tele_pad #{tidx} / 16u collar ({px0:g},{py0:g})..({px1:g},{py1:g})'
+                else:
+                    crect = (min(tx0, px0), min(ty0, py0), max(tx1, px1), max(ty1, py1))
+                    desc = f'tele_pad #{tidx} ({px0:g},{py0:g})..({px1:g},{py1:g})'
+                tele_src_zones.append((crect, pad_z, desc, gkey))
+            elif fx.get('shape') == 'pit':
+                px0, py0, px1, py1 = (float(v) for v in fx['rect'])
+                rim_z = float(fx['z'])
+                pit_floor = float(fx.get('pit_floor', rim_z - fx.get('depth', 0)))
+                pit_rect = (min(tx0, px0), min(ty0, py0), max(tx1, px1), max(ty1, py1))
+                tele_src_zones.append((
+                    pit_rect, pit_floor,
+                    f'tele_pit #{tidx} ({px0:g},{py0:g})..({px1:g},{py1:g})',
+                    gkey,
+                ))
+                if fx.get('frame'):
+                    tele_src_zones.append((
+                        (px0 - 16.0, py0 - 16.0, px1 + 16.0, py1 + 16.0), rim_z,
+                        f'tele_pit #{tidx} 16u rim collar ({px0:g},{py0:g})..({px1:g},{py1:g})',
+                        gkey,
+                    ))
+            else:
+                fkind = 'tele_recess' if fx.get('recess') else 'tele_gate'
+                n_axis = 0 if fx['side'].endswith('x') else 1
+                n_sign = -1 if fx['side'].startswith('-') else 1
+                wall = float(fx['center'][n_axis])
+                across = float(fx['center'][1 - n_axis])
+                fz = float(fx['z'])
+                frame_depth = 8.0 if fx.get('recess') else 16.0
+                n0, n1 = sorted((wall, wall - n_sign * frame_depth))
+                frame_rect = (
+                    (n0, across - 48.0, n1, across + 48.0)
+                    if n_axis == 0
+                    else (across - 48.0, n0, across + 48.0, n1)
+                )
+                tele_src_zones.append((frame_rect, fz, f'{fkind} #{tidx} outer frame', gkey))
+                tele_src_zones.append(((tx0, ty0, tx1, ty1), tz, f'{fkind} #{tidx} trigger', gkey))
+                if is_q2 and not fx.get('recess'):
+                    pad_n = wall - n_sign * 32.0
+                    gpx, gpy = (pad_n, across) if n_axis == 0 else (across, pad_n)
+                    tele_src_zones.append((
+                        (gpx - 32.0, gpy - 32.0, gpx + 32.0, gpy + 32.0), fz,
+                        f'{fkind} #{tidx} 64x64 Q2 dmspot pad',
+                        gkey,
+                    ))
+            tdx, tdy, tdz = float(entry[2]), float(entry[3]), float(entry[4])
+            dkey = (round(tdx, 2), round(tdy, 2), round(tdz, 2))
+            tele_dest_map.setdefault(
+                dkey,
+                (tdx, tdy, tdz, f'teleporter #{tidx} destination at ({tdx:g},{tdy:g},{tdz:g}) ({dest_note})'),
+            )
+        for midx, mentry in enumerate(d.get('misc_teleporters') or []):
+            mtx, mty, mtz, mdx, mdy, mdz, _mang = _parse_misc_teleporter(mentry)
+            tele_src_zones.append((
+                (float(mtx) - 32.0, float(mty) - 32.0, float(mtx) + 32.0, float(mty) + 32.0),
+                float(mtz),
+                f'misc_teleporter #{midx} pad ({mtx:g},{mty:g},{mtz:g})',
+                ('misc_src', midx),
+            ))
+            dkey = (round(float(mdx), 2), round(float(mdy), 2), round(float(mdz), 2))
+            tele_dest_map.setdefault(
+                dkey,
+                (float(mdx), float(mdy), float(mdz),
+                 f'misc_teleporter #{midx} destination at ({mdx:g},{mdy:g},{mdz:g}) ({dest_note})'),
+            )
+        for dname, spec in sorted((d.get('tele_dests') or {}).items()):
+            sdx, sdy, sdz = float(spec['dx']), float(spec['dy']), float(spec['dz'])
+            dkey = (round(sdx, 2), round(sdy, 2), round(sdz, 2))
+            tele_dest_map[dkey] = (
+                sdx, sdy, sdz,
+                f"tele_dest '{dname}' at ({sdx:g},{sdy:g},{sdz:g}) ({dest_note})",
+            )
+        tele_dest_zones = list(tele_dest_map.values())
+        if tele_src_zones or tele_dest_zones:
+            for _cls, ix, iy, iz, _flags, eff_lab, _spec in resolved_items:
+                ix0, iy0 = float(ix) - item_half, float(iy) - item_half
+                ix1, iy1 = float(ix) + item_half, float(iy) + item_half
+                iz_f = float(iz)
+                seen_src = set()
+                for (zx0, zy0, zx1, zy1), zz, zdesc, gkey in tele_src_zones:
+                    if gkey in seen_src:
+                        continue
+                    if (abs(iz_f - zz) < 48.0 - 1e-6
+                            and ix0 < zx1 - 1e-6 and ix1 > zx0 + 1e-6
+                            and iy0 < zy1 - 1e-6 and iy1 > zy0 + 1e-6):
+                        seen_src.add(gkey)
+                        iprob.append(f'{eff_lab} at ({ix},{iy},{iz}) overlaps {zdesc}')
+                for dx, dy, dz, ddesc in tele_dest_zones:
+                    if (abs(iz_f - dz) < 48.0 - 1e-6
+                            and ix0 < dx + dest_half - 1e-6 and ix1 > dx - dest_half + 1e-6
+                            and iy0 < dy + dest_half - 1e-6 and iy1 > dy - dest_half + 1e-6):
+                        iprob.append(f'{eff_lab} at ({ix},{iy},{iz}) overlaps {ddesc}')
         out('items:', dict(Counter(it[5] for it in resolved_items)))
         groups = {}
         for cls, x, y, z, flags, eff_lab, item_spec in resolved_items:

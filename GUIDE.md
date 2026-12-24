@@ -2099,7 +2099,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `>= 64u` if passable, or pull the lintel/sill to `<= 36u` so it clearly reads as a sight/grenade
   window.
 * **Items**: clear floor margin (QW servers drop items whose box starts in solid), not on a step
-  edge, not on a spawn. **Perches** must need the hook (not reachable with a plain jump).
+  edge, not on a spawn, and clear of teleporter source triggers/pads (including the `16u` rim collar
+  on `tele_pad`/`tele_pit` and `tele_gate`/`tele_recess` outer frames) and destinations (`64×64`
+  `dmspot` footprint in Q2, `32×32` landing hull in Q1). **Perches** must need the hook (not reachable with a plain jump).
 * **Race mode (`--mode race`)**: for directed movement courses (`MODE = 'race'` in `_core.py`),
   `check.py map.json --mode race` and `vprofile.py map.bsp --check --mode race [--race-max-gap 256] [--rj]`
   replace mutual-spawn connectivity with directed `start → checkpoint → finish` segment checks
