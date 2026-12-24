@@ -658,7 +658,8 @@ def _match_inlay_index(face, inlays):
     cx, cy = float(face.vertices[:, 0].mean()), float(face.vertices[:, 1].mean())
     fx0, fy0 = float(face.vertices[:, 0].min()), float(face.vertices[:, 1].min())
     fx1, fy1 = float(face.vertices[:, 0].max()), float(face.vertices[:, 1].max())
-    for idx, (ix0, iy0, ix1, iy1, iz, itex, iceil) in enumerate(inlays):
+    for idx in range(len(inlays) - 1, -1, -1):
+        ix0, iy0, ix1, iy1, iz, itex, iceil = inlays[idx]
         if iceil != is_ceil or itex != name or abs(fz - iz) > 0.1:
             continue
         if (ix0 - 0.1 <= cx <= ix1 + 0.1 and iy0 - 0.1 <= cy <= iy1 + 0.1
@@ -722,23 +723,29 @@ def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=()):
         owner_key = face.owner if is_plat_top else None
         key = (kind, from_json, owner_key, name, face.period, *np.round(face.normal, 3),
                round(float(face.normal @ face.vertices[0]), 2), *np.round(face.axes.ravel(), 4))
-        groups[key].append(face)
+        groups[key].append((face, inlay_idx))
     findings = []
     for (kind, from_json, _owner, _name, period, *_), group in groups.items():
         remaining = set(range(len(group)))
         index = SpatialIndex()
-        for face_index, face in enumerate(group):
+        by_inlay = defaultdict(list)
+        for face_index, (face, inlay_idx) in enumerate(group):
             index.add(face_index, face.vertices.min(0) - EPSILON, face.vertices.max(0) + EPSILON)
+            if inlay_idx is not None:
+                by_inlay[inlay_idx].append(face_index)
         period_arr = np.asarray(period, dtype=float)
         while remaining:
             seed = remaining.pop()
-            component, pending = [group[seed]], [seed]
+            component, pending = [group[seed][0]], [seed]
             while pending:
-                face = group[pending.pop()]
-                for neighbour in index.query(face.vertices.min(0) - EPSILON, face.vertices.max(0) + EPSILON):
-                    if neighbour in remaining and np.all(phase_error(face.shifts - group[neighbour].shifts, period_arr) <= 0.05):
+                face, inlay_idx = group[pending.pop()]
+                candidates = list(index.query(face.vertices.min(0) - EPSILON, face.vertices.max(0) + EPSILON))
+                if inlay_idx is not None:
+                    candidates.extend(by_inlay[inlay_idx])
+                for neighbour in candidates:
+                    if neighbour in remaining and np.all(phase_error(face.shifts - group[neighbour][0].shifts, period_arr) <= 0.05):
                         remaining.remove(neighbour)
-                        component.append(group[neighbour])
+                        component.append(group[neighbour][0])
                         pending.append(neighbour)
             uv = component[0].uv(np.vstack([face.vertices for face in component]))
             u_min = float(uv[:, 0].min())

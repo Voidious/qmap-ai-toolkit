@@ -846,6 +846,32 @@ class TestTemplateAnchors(unittest.TestCase):
             ]
             self.assertEqual(texcheck.panel_tile_checks([f_left, f_right], inlays=adj_inlays), [])
 
+            # 6. A 128x128 inlay split into disconnected visible fragments by a 16u rail (or diagonal piece
+            #    leaving a 6x9u corner sliver) joins by declared inlay and passes, while an inlay with one
+            #    edge buried still fails.
+            def _inlay_face(ident, verts, shift=(0.0, 128.0)):
+                return texcheck.Face(
+                    ident, 'medallion_128', np.array(verts, dtype=float),
+                    np.array([0.0, 0.0, 1.0]),
+                    np.array([[1.0, 0.0, 0.0], [0.0, -1.0, 0.0]]),
+                    np.array(shift, dtype=float), period=(128, 128),
+                )
+
+            inlay_128 = [{'rect': [0, 0, 128, 128], 'z': 0, 'tex': 'medallion_128', 'ceiling': False}]
+            rail_left = _inlay_face('f_rl', [[0, 0, 0], [48, 0, 0], [48, 128, 0], [0, 128, 0]])
+            rail_right = _inlay_face('f_rr', [[64, 0, 0], [128, 0, 0], [128, 128, 0], [64, 128, 0]])
+            self.assertEqual(texcheck.panel_tile_checks([rail_left, rail_right], inlays=inlay_128), [])
+
+            diag_main = _inlay_face('f_dm', [[24, 0, 0], [128, 0, 0], [128, 128, 0], [0, 128, 0], [0, 32, 0]])
+            diag_sliver = _inlay_face('f_ds', [[0, 0, 0], [6, 0, 0], [0, 9, 0]])
+            self.assertEqual(texcheck.panel_tile_checks([diag_main, diag_sliver], inlays=inlay_128), [])
+
+            buried_left = _inlay_face('f_bl', [[32, 0, 0], [48, 0, 0], [48, 128, 0], [32, 128, 0]])
+            buried_res = texcheck.panel_tile_checks([buried_left, rail_right], inlays=inlay_128)
+            self.assertEqual(len(buried_res), 1, buried_res)
+            self.assertAlmostEqual(buried_res[0]['u_tiles'], 0.75, places=3)
+            self.assertAlmostEqual(buried_res[0]['u_origin_mod'], 32.0, places=3)
+
     def test_leftover_blockout_textures_flagged_in_source_and_compiled_bsp(self):
         with tempfile.TemporaryDirectory() as temporary:
             td = Path(temporary)
