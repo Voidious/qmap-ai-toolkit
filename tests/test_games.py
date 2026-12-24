@@ -362,6 +362,12 @@ class TestCenteredQ2ItemsAndWriter(unittest.TestCase):
         exec(compile('\n'.join([core_src, "GAME = 'q2'", layout, itemh_src, demo_items_src]), '<demo_q2>', 'exec'), ns_q2)
         q2_health_cls = {it[0] for it in ns_q2['items'] if it[0].startswith('item_health')}
         self.assertTrue({'item_health', 'item_health_large', 'item_health_mega'}.issubset(q2_health_cls), q2_health_cls)
+        q2_shards = [it for it in ns_q2['items'] if it[0] == 'item_armor_shard']
+        self.assertGreaterEqual(len(q2_shards), 3, 'template/_items.py Q2 branch should demo an item_armor_shard trail')
+        self.assertTrue(all(it[5] == 'SHARD' for it in q2_shards), q2_shards)
+        guide_txt = (REPO_ROOT / 'GUIDE.md').read_text(encoding='utf-8')
+        for tok in ('item_armor_shard', 'item_adrenaline', 'item_power_shield', 'item_pack', 'weapon_bfg'):
+            self.assertIn(tok, guide_txt, f'GUIDE.md missing Q2 pickup guidance for {tok}')
 
         # pick_spawns._item_label matches QuakeC precedence (H_ROTTEN before H_MEGA)
         import pick_spawns
@@ -495,9 +501,9 @@ class TestAnalyzerParityAndDocs(unittest.TestCase):
             'STEP', 'JUMP', 'EYE', 'BODY', 'HULL_Z', 'HULL_TOP', 'HULL_HALF',
             'HEAD', 'WALK_SPEED', 'GRAVITY', 'MAX_VELOCITY', 'PUSH_DEFAULT_SPEED',
         }
-        for fname in ('vprofile.py', 'combatprofile.py'):
+        for fname in ('vprofile.py', 'combatprofile.py', 'ctfprofile.py', 'q2modes.py'):
             tree = ast.parse((QMAP_DIR / fname).read_text(encoding='utf-8'))
-            for node in tree.body:
+            for node in ast.walk(tree):
                 if not isinstance(node, ast.FunctionDef):
                     continue
                 is_njit = any(
@@ -545,6 +551,33 @@ class TestAnalyzerParityAndDocs(unittest.TestCase):
         self.assertNotIn('| `weapon_blaster` |', text)
         for cls in games.Q2.items:
             self.assertIn(f'`{cls}`', text, f'{cls} missing from qmap/ITEMS.md')
+
+    def test_q2_movers_double_jump_and_rj_defaults(self):
+        # Q2 g_func.c mover defaults & spawnflag bit meanings
+        self.assertEqual(games.Q2.movers['func_plat'].default_speed, 200.0)
+        self.assertEqual(games.Q2.movers['func_plat'].default_accel, 50.0)
+        self.assertEqual(games.Q2.movers['func_plat'].default_decel, 50.0)
+        self.assertEqual(games.Q2.movers['func_plat'].spawnflag_bits, {1: 'PLAT_LOW_TRIGGER'})
+        self.assertEqual(games.Q2.movers['func_door'].spawnflag_bits[4], 'DOOR_CRUSHER')
+        self.assertNotIn(2, games.Q2.movers['func_door'].spawnflag_bits)
+        self.assertEqual(games.Q2.movers['func_door_rotating'].default_distance, 90.0)
+        self.assertEqual(games.Q2.movers['func_door_rotating'].spawnflag_bits[64], 'DOOR_X_AXIS')
+        self.assertEqual(games.Q2.movers['func_door_rotating'].spawnflag_bits[128], 'DOOR_Y_AXIS')
+        self.assertEqual(games.Q2.movers['func_door_secret'].spawnflag_bits[1], 'SECRET_ALWAYS_SHOOT')
+        self.assertEqual(games.Q2.movers['func_train'].spawnflag_bits, {1: 'TRAIN_START_ON', 2: 'TRAIN_TOGGLE', 4: 'TRAIN_BLOCK_STOPS'})
+        self.assertEqual(games.Q2.double_jump_carry_vel, 180.0)
+
+        # Q2 RJ defaults derive from games.Q2.weapons['rocket']
+        q2_rj = games.Q2.rj_defaults()
+        self.assertEqual(q2_rj['rocket_speed'], 650.0)
+        self.assertEqual(q2_rj['splash_damage'], 120.0)
+        self.assertEqual(q2_rj['splash_radius'], 120.0)
+        self.assertGreater(q2_rj['self_damage'], 40.0)
+        self.assertGreater(q2_rj['max_z'], 200.0)
+        # QW defaults stay unchanged
+        qw_rj = games.QW.rj_defaults()
+        self.assertEqual(qw_rj['max_z'], 240.0)
+        self.assertEqual(qw_rj['health_cost'], 40.0)
 
 
 if __name__ == '__main__':

@@ -21,7 +21,7 @@ NAME = 'mymap_b1'                 # every build gets a new name in QW; SP episod
 WAD = None                        # optional WAD override (e.g. '../episode.wad'); default f'{NAME}.wad'
 TITLE = 'My Map (beta 1)'         # worldspawn message
 MODE = 'arena'                    # 'arena' (DM/CA/CTF/duel) | 'race' (directed start->finish course) | 'sp' (single-player)
-REF = 'auto'                      # vprofile --targets reference pool: 'auto' (by travel_median) | 'duel' | 'large'
+REF = 'auto'                      # vprofile --targets reference pool: 'auto' (by game + travel_median) | 'duel' | 'large' | 'q2duel' | 'q2dm'
 WORLDTYPE = 2                     # worldspawn worldtype: 0 medieval | 1 runic | 2 base (controls key models/sounds)
 RACE_ROUTE_FORMAT = 'bsp'         # 'bsp' (in-BSP entities only) | 'route' (<NAME>.route only, preserves start pitch)
                                   # | 'both' (emit both; never install both on the same KTX server)
@@ -49,7 +49,7 @@ INTERMISSION = ('0 0 400', '30 45 0')       # origin, mangle
 ZONE_OF = {}                      # theme -> blockout zone 'z0'..'z7' (blue z0, red z7; others in carve order)
 BK_ZONES = ('z0', 'z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z7')
 GLASS_Z = {}                      # theme -> z of a 96-tall window band (optional)
-TEXSET = 'bktex'                  # Q2 only: texture directory relative to textures/ (e.g. bktex/bk_z0_wall)
+TEXSET = 'bktex'                  # Q2 only: per-map texture dir relative to textures/ (e.g. 'bktex', map shortname, or None -> NAME)
 SKY = 'unit1_'                    # Q2 only: skybox prefix written to worldspawn "sky"
 
 
@@ -57,12 +57,21 @@ def _is_q2_mode():
     return (globals().get('GAME') or os.environ.get('GAME') or 'q1').strip().lower() == 'q2'
 
 
+def _q2_texset():
+    env = os.environ.get('TEXSET', '').strip()
+    raw = env if env else globals().get('TEXSET')
+    val = NAME if raw is None else str(raw).strip()
+    if not val:
+        raise ValueError('TEXSET must be a non-empty texture set name (or None to default to NAME)')
+    return val
+
+
 def map_tex(name):
     """Return the .map texture name for the active game: flat WAD name in Q1, `<TEXSET>/<name>` in Q2."""
     if not _is_q2_mode():
         return name
     clean = name.lstrip('*')
-    return clean if '/' in clean else f'{TEXSET}/{clean}'
+    return clean if '/' in clean else f'{_q2_texset()}/{clean}'
 
 
 def zone(th):
@@ -746,11 +755,70 @@ def _lamp_spot(r, x, y, ceil, reach=160):
     return None
 
 
-def spawn(x, y, z, angle, label='', sym=True):
-    """info_player_deathmatch at (x, y) standing on floor z, facing angle."""
+SPAWN_META = {}        # optional per-spawn metadata keyed by index in `spawns` (e.g. {'arena': 1} for Q2 RA2)
+RA2_ARENAS = []        # optional Rocket Arena 2 arenas: [{'arena': int, 'message': str, 'origin': str, 'angles': str}]
+RA2_DEFAULT_ARENA = None  # optional integer `arena` key on Q2 worldspawn (openra2 g_spawn.c:910-915)
+
+
+def _validate_ra2_arena_num(arena):
+    if isinstance(arena, bool) or not isinstance(arena, int) or not (1 <= arena <= 8):
+        raise ValueError(f'RA2 arena must be an integer in 1..8 (MAX_ARENAS=9), got {arena!r}')
+    return arena
+
+
+def _fmt_vec3_str(val, name):
+    if isinstance(val, str):
+        parts = val.split()
+        if len(parts) != 3:
+            raise ValueError(f'{name} must have 3 numeric components, got {val!r}')
+        nums = [float(p) for p in parts]
+    elif isinstance(val, (tuple, list)) and len(val) == 3:
+        nums = [float(v) for v in val]
+    else:
+        raise ValueError(f'{name} must be a 3-number tuple/list or space-separated string, got {val!r}')
+    if not all(math.isfinite(v) for v in nums):
+        raise ValueError(f'{name} components must be finite, got {val!r}')
+    return ' '.join(f'{v:g}' for v in nums)
+
+
+def ra2_arena(num, name, origin, angles='0 0 0', default=False):
+    """Declare a Quake 2 Rocket Arena 2 sub-arena (`info_player_intermission` with `arena` + `message`).
+
+    OpenRA2 (`packetflinger/openra2` g_spawn.c:870-935) scans `info_player_intermission` entities
+    for integer `arena` in 1..8 (`< MAX_ARENAS = 9`) and reads `message` as the arena name; maps
+    without any `arena` key automatically run as a single arena (#1).
+    """
+    global RA2_DEFAULT_ARENA
+    anum = _validate_ra2_arena_num(num)
+    if not isinstance(name, str) or not name.strip() or any(ch in name for ch in ('"', '\n', '\r')):
+        raise ValueError(f'RA2 arena name must be a non-empty string without quotes/newlines, got {name!r}')
+    if any(entry['arena'] == anum for entry in RA2_ARENAS):
+        raise ValueError(f'duplicate RA2 arena number {anum}')
+    RA2_ARENAS.append({
+        'arena': anum,
+        'message': name.strip(),
+        'origin': _fmt_vec3_str(origin, 'origin'),
+        'angles': _fmt_vec3_str(angles, 'angles'),
+    })
+    if default:
+        RA2_DEFAULT_ARENA = anum
+
+
+def spawn(x, y, z, angle, label='', sym=True, arena=None):
+    """info_player_deathmatch at (x, y) standing on floor z, facing angle.
+
+    Pass `arena=1..8` on Quake 2 multi-arena Rocket Arena 2 maps to bind this spawn to that arena.
+    """
+    anum = _validate_ra2_arena_num(arena) if arena is not None else None
+    idx0 = len(spawns)
     spawns.append((x, y, z, angle, label))
+    if anum is not None:
+        SPAWN_META[idx0] = {'arena': anum}
     if symmetric(sym):
+        idx1 = len(spawns)
         spawns.append((*sym_pt(x, y), z, sym_ang(angle), label + "'"))
+        if anum is not None:
+            SPAWN_META[idx1] = {'arena': anum}
 
 
 PLAYER_START = None    # optional explicit (x, y, floor_z, angle) for info_player_start
@@ -804,13 +872,28 @@ DOOR_GOLD_KEY = 8
 DOOR_SILVER_KEY = 16
 DOOR_TOGGLE = 32
 
+# Quake 2 g_func.c mover spawnflag bits (where they differ from Quake 1)
+Q2_DOOR_REVERSE = 2
+Q2_DOOR_CRUSHER = 4
+Q2_DOOR_NOMONSTER = 8
+Q2_DOOR_ANIMATED = 16
+Q2_DOOR_ANIMATED_FAST = 64
+Q2_DOOR_X_AXIS = 64
+Q2_DOOR_Y_AXIS = 128
+
 SECRET_OPEN_ONCE = 1
 SECRET_1ST_LEFT = 2
 SECRET_1ST_DOWN = 4
 SECRET_NO_SHOOT = 8
 SECRET_YES_SHOOT = 16
+Q2_SECRET_ALWAYS_SHOOT = 1
 
 PLAT_LOW_TRIGGER = 1
+Q2_TRAIN_START_ON = 1
+Q2_TRAIN_TOGGLE = 2
+Q2_TRAIN_BLOCK_STOPS = 4
+Q2_PATH_CORNER_TELEPORT = 1
+Q2_PUSH_ONCE = 1
 TELE_PLAYER_ONLY = 1
 TELE_SILENT = 2
 TRIGGER_NOTOUCH = 1
@@ -1537,6 +1620,7 @@ def race_route(name, nodes, desc='', timeout=60, weapon_mode='no', falsestart='n
 
 TELE_FIXTURES = []
 MOVERS = []
+PATH_CORNERS = []
 FIXTURE_EXCLUSIONS = []
 
 
@@ -1577,6 +1661,10 @@ def _tele_exit_point(center, z, side, recess, exit_offset=None, ang=None):
     sign = -1 if side.startswith('-') else 1
     wall = center[normal_axis]
     along = center[1 - normal_axis]
+    # Keep surface = wall +/- 16 (4.7.0 convention) so explicit exit_offset values remain
+    # backward-compatible in Q2: recess min_ofs=48 lands at wall - sign*32 (cleanly abutting the
+    # centered 64x64 recess pad), and gate min_ofs=80 lands at wall - sign*96 (cleanly abutting
+    # the centered 64x64 flush pad in front of the wall).
     surface = wall + sign * (16 if recess else -16)
     min_ofs = (48 if recess else 80) if _is_q2_mode() else 32
     if exit_offset is None:
@@ -1598,8 +1686,10 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
                   exit_mat=True, dest=None, drop_in=False):
     assert side in SIDE_ROT and height >= 80 and height % 16 == 0, (side, height)
     assert all(math.isfinite(value) and value % 16 == 0 for value in (cx, cy, z)), 'use 16-grid fixture coordinates'
-    if _is_q2_mode():
-        assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
+    q2 = _is_q2_mode()
+    if q2:
+        if warp is not None:
+            assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
     else:
         assert isinstance(warp, str) and warp.startswith('*'), warp
     for tex in (frame, mat):
@@ -1623,32 +1713,50 @@ def _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, recess, height, warp, fr
         if recess:
             recess_rect = _mechanic_rect(rect_at(min(wall, wall + sign * 64), max(wall, wall + sign * 64)))
             carve(recess_rect, z, z + height, th_copy, door=True, nocap=True, noarch=True, sym=False)
-        surface = wall + sign * (16 if recess else -16)
-        trigger_back = surface + sign * 32 if recess else wall
-        trigger = _mechanic_rect(rect_at(min(surface, trigger_back), max(surface, trigger_back)))
+        if q2:
+            # In Q2, misc_teleporter spawns a 64x64x8 octagonal dmspot pad + golden particles:
+            # center both pad and 64x64 floor mat cleanly inside the recess (recess=True) or flush
+            # in front of the wall (recess=False), with no Q1 vertical swirl curtain slicing the pad.
+            surface = wall
+            pad_far = wall + sign * 64 if recess else wall - sign * 64
+            pad_rect = _mechanic_rect(rect_at(min(wall, pad_far), max(wall, pad_far)))
+            trigger = pad_rect
+            threshold = pad_rect
+        else:
+            surface = wall + sign * (16 if recess else -16)
+            trigger_back = surface + sign * 32 if recess else wall
+            trigger = _mechanic_rect(rect_at(min(surface, trigger_back), max(surface, trigger_back)))
+            threshold = rect_at(min(surface, surface - sign * 64), max(surface, surface - sign * 64))
         index = len(teleports)
         if use_dest is not None:
             teleporter(trigger, z, dest=use_dest, sym=False)
         else:
             teleporter(trigger, z, tdx, tdy, tdz, tang, sym=False, drop_in=eff_drop_in)
-        threshold = rect_at(min(surface, surface - sign * 64), max(surface, surface - sign * 64))
         inlay(threshold, z, mat, sym=False)
         if exit_mat and use_dest is None and not eff_drop_in:
             inlay((tdx - 32, tdy - 32, tdx + 32, tdy + 32), tdz, mat, sym=False)
         beacon = wall - sign * 24
         light_point = (beacon, along) if normal_axis == 0 else (along, beacon)
         lights.append((*light_point, z + height - 24, round(260 * LIGHT_SCALE)))
+        if q2 and recess:
+            recess_mid = wall + sign * 32
+            recess_lp = (recess_mid, along) if normal_axis == 0 else (along, recess_mid)
+            lights.append((*recess_lp, z + height - 24, round(200 * LIGHT_SCALE)))
         exclusion = rect_at(min(wall - 48, wall + sign * 64), max(wall + 48, wall + sign * 64), -80, 80)
         FIXTURE_EXCLUSIONS.append((exclusion, z, z + height + 64))
-        TELE_FIXTURES.append(dict(index=index, shape='wall', center=list(point), z=z, side=wall_side,
-                                  height=height, surface=surface, warp=warp, frame=frame, recess=recess))
+        fx_entry = dict(index=index, shape='wall', center=list(point), z=z, side=wall_side,
+                        height=height, surface=surface, warp=warp, frame=frame, recess=recess)
+        TELE_FIXTURES.append(fx_entry)
         placed.append(tuple(point))
     return placed
 
 
 def tele_gate(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
               warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
-    """64u slipgate against a wall: aligned curtain/trigger, non-solid arch, mats, beacon.
+    """64u slipgate against a wall: non-solid arch, mats, beacon, plus an aligned swirl curtain
+    and trigger in Q1 or a flush centered 64x64 `misc_teleporter` `dmspot` pad backed by a 2u
+    non-solid back-wall `warp` panel starting at `z + 8` (clear of the 8u pad; pass `warp=None`
+    in Q2 to omit) in Q2.
     side points INTO the wall; the across-wall centre snaps to 32 mod 64. Returns actual centres.
     Pass `dest=name` to target a shared `tele_dest()` or `drop_in=True` (Q1) for an elevated exit.
     Place before lamps. Source/destination floors and room clearance must already exist."""
@@ -1658,7 +1766,8 @@ def tele_gate(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='roo
 
 def tele_recess(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='room', height=128,
                 warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False):
-    """As tele_gate(), carving a sealed 64-deep recess into the named wall. No automatic exit carving."""
+    """As tele_gate(), carving a sealed 64-deep recess into the named wall (plus an interior
+    recess light centered over the pad in Q2). No automatic exit carving."""
     return _tele_fixture(cx, cy, z, dx, dy, dz, ang, side, th, True, height, warp, frame, mat, sym,
                          dest=dest, drop_in=drop_in)
 
@@ -1739,6 +1848,8 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
         )
         if depth > 0:
             carve(r_copy, pit_floor, z, th_copy, door=True, nocap=True, noarch=True, sym=False)
+        if _is_q2_mode() and mat is not None:
+            inlay(r_copy, pit_floor, mat, sym=False)
         index = len(teleports)
         if use_dest is not None:
             teleporter(r_copy, pit_floor, dest=use_dest, sym=False, height=trig_h)
@@ -1759,6 +1870,72 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
             warp=warp, frame=frame,
         ))
         placed.append(r_copy)
+    return placed
+
+
+def tele_pad(cx, cy, z, dx=None, dy=None, dz=None, ang=None, *,
+             plinth=0, mat='bk_telemat', frame='bk_trim',
+             warp='*bk_tele', sym=True, dest=None, exit_mat=True):
+    """Q2-native freestanding teleporter pad / plinth helper.
+
+    Centers a 64x64 `misc_teleporter` `dmspot` pad cleanly on a 64x64 floor mat (or stepped
+    `plinth` of height `0` or `8`u — Q2's solid 8u `dmspot` pad sits on top, so `plinth=8` yields
+    a 16u walkable step within Q2's 18u step limit, whereas `plinth=16` would create an unwalkable
+    24u climb) with optional 16u non-solid rim collar (`frame=None` to omit), beacon light, and
+    centered 64x64 exit mat under `misc_teleporter_dest`. Under Q1, emits a matching flush/plinth
+    horizontal pad using `warp` (unused in Q2, where `misc_teleporter` renders its own `dmspot`
+    model and particles). Returns a list of placed `(cx, cy)` centers."""
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v % 16 != 0 for v in (cx, cy, z)):
+        raise ValueError(f'tele_pad (cx, cy, z) must be finite multiples of 16, got {(cx, cy, z)!r}')
+    cx, cy, z = int(cx), int(cy), int(z)
+    if isinstance(plinth, bool) or not isinstance(plinth, (int, float)) or not math.isfinite(plinth) or plinth not in (0, 8):
+        raise ValueError(
+            f'tele_pad plinth must be 0 or 8 (Q2 misc_teleporter adds an 8u solid dmspot pad on top, '
+            f'so plinth=8 gives a 16u walkable step <= 18u whereas plinth=16 creates an unwalkable 24u ledge), '
+            f'got {plinth!r}'
+        )
+    plinth = int(plinth)
+    if not _is_q2_mode():
+        assert isinstance(warp, str) and warp.startswith('*'), warp
+    if mat is not None:
+        _solid_fixture_texture(mat)
+    if frame is not None:
+        _solid_fixture_texture(frame)
+    pad_rect = _mechanic_rect((cx - 32, cy - 32, cx + 32, cy + 32))
+    pad_z = z + plinth
+    copies = [(pad_rect, False)]
+    if symmetric(sym):
+        r_sym = rot(pad_rect)
+        if r_sym != pad_rect:
+            copies.append((r_sym, True))
+    placed = []
+    for r_copy, is_copy in copies:
+        tdx, tdy, tdz, tang, use_dest, eff_drop_in = _resolve_tele_dest(
+            dx, dy, dz, ang, dest=dest, drop_in=False, is_copy=is_copy, grid_16=True,
+        )
+        if plinth > 0:
+            fill(r_copy, z, pad_z, None, sym=False)
+        if mat is not None:
+            inlay(r_copy, pad_z, mat, sym=False)
+        index = len(teleports)
+        if use_dest is not None:
+            teleporter(r_copy, pad_z, dest=use_dest, sym=False, height=32)
+        else:
+            teleporter(r_copy, pad_z, tdx, tdy, tdz, tang, sym=False, height=32, drop_in=eff_drop_in)
+        if exit_mat and mat is not None and use_dest is None and not eff_drop_in:
+            inlay((tdx - 32, tdy - 32, tdx + 32, tdy + 32), tdz, mat, sym=False)
+        pcx = (r_copy[0] + r_copy[2]) // 2
+        pcy = (r_copy[1] + r_copy[3]) // 2
+        lights.append((pcx, pcy, pad_z + 32, round(220 * LIGHT_SCALE)))
+        collar = 16 if (frame is not None and plinth == 0) else 0
+        FIXTURE_EXCLUSIONS.append(
+            ((r_copy[0] - collar, r_copy[1] - collar, r_copy[2] + collar, r_copy[3] + collar), z, pad_z + 64)
+        )
+        TELE_FIXTURES.append(dict(
+            index=index, shape='pad', rect=list(r_copy), center=[pcx, pcy],
+            z=z, pad_z=pad_z, plinth=plinth, frame=frame, mat=mat, warp=warp,
+        ))
+        placed.append((pcx, pcy))
     return placed
 
 
@@ -1839,15 +2016,16 @@ def tele_pair(a, b=None, recess=True, th='room', height=128,
     for pa, pb in pairs:
         exit_b = _tele_exit_point(pb['center'], pb['z'], pb['side'], pb['recess'], pb.get('exit_offset'), pb.get('ang'))
         exit_a = _tele_exit_point(pa['center'], pa['z'], pa['side'], pa['recess'], pa.get('exit_offset'), pa.get('ang'))
+        pair_exit_mat = _is_q2_mode()
         _tele_fixture(
             pa['center'][0], pa['center'][1], pa['z'], *exit_b,
             pa['side'], pa['th'], pa['recess'], pa['height'], pa['warp'], pa['frame'], pa['mat'],
-            sym=False, exit_mat=False,
+            sym=False, exit_mat=pair_exit_mat,
         )
         _tele_fixture(
             pb['center'][0], pb['center'][1], pb['z'], *exit_a,
             pb['side'], pb['th'], pb['recess'], pb['height'], pb['warp'], pb['frame'], pb['mat'],
-            sym=False, exit_mat=False,
+            sym=False, exit_mat=pair_exit_mat,
         )
         idx_a = TELE_FIXTURES[-2]['index']
         idx_b = TELE_FIXTURES[-1]['index']
@@ -1917,13 +2095,16 @@ def _mover_tex_options(side_tex=None, fit=False, center=None, tex_px=64,
     return opts
 
 
-def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', sym=True,
+def plat(rect, z_low, z_high, thickness=16, speed=None, sounds=2, tex='bk_tread', sym=True,
          targetname=None, low_trigger=False, spawnflags=0, side_tex=None, fit=False,
-         center=None, tex_px=64):
+         center=None, tex_px=64, accel=None, decel=None, lip=None, dmg=None):
     """Automatic func_plat, drawn raised, starting lowered when untargeted; explicit height gives
     exact floor travel. Carve its pit to z_low-thickness and shaft to at least z_high+64 first.
-    Stock QW dwell is 3s. With `targetname`, Quake starts the plat raised and disabled until
-    triggered, then lowers it (plats.qc:225-233); low_trigger=True sets PLAT_LOW_TRIGGER (1).
+    Stock QW/Q2 dwell is 3s; default speed is 150 in Q1 and 200 in Q2 (with Q2 default key
+    accel=50, decel=50 = 500 u/s^2, lip=8 per id g_func.c: SP_func_plat multiplies
+    speed/accel/decel by 0.1 into 10 Hz per-frame units; Q2 refuses effective accel == decel == speed
+    because Move_Begin runs unscaled at 0.1 * speed u/s). With `targetname`, the plat starts raised and disabled until
+    triggered, then lowers; low_trigger=True sets PLAT_LOW_TRIGGER (1).
     Only the top deck (+Z) gets `tex`; the 4 vertical skirts and underside default to `EDGE_TEX`
     (override with `side_tex=`, or pass `side_tex=tex` to wrap all 6 faces). `center=True` (using
     WAD `(width, height)` `tex_px`), `center=128`/`(w, h)`, or `MOVER_TEX_CENTER[tex]` centers a
@@ -1933,13 +2114,44 @@ def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread',
     rect = _mechanic_rect(rect)
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
+    q2 = _is_q2_mode()
+    if speed is None:
+        speed = 200 if q2 else 150
     assert all(math.isfinite(value) for value in (z_low, z_high, thickness, speed)), 'finite platform dimensions/speed required'
     assert z_low < z_high and thickness >= 8 and speed > 0 and sounds in (1, 2), 'invalid platform settings'
     assert min(rect[2] - rect[0], rect[3] - rect[1]) >= 64, 'platform must be at least 64 wide'
+    if accel is not None:
+        accel = _num_val(accel)
+        assert accel > 0, 'plat accel must be > 0'
+    if decel is not None:
+        decel = _num_val(decel)
+        assert decel > 0, 'plat decel must be > 0'
+    if q2:
+        eff_acc = 50.0 if accel is None else float(accel)
+        eff_dec = 50.0 if decel is None else float(decel)
+        if abs(eff_acc - float(speed)) < 1e-6 and abs(eff_dec - float(speed)) < 1e-6:
+            raise ValueError(
+                f'Q2 func_plat accel == decel == speed ({speed:g}) hits Move_Begin '
+                f'unscaled at {float(speed) * 0.1:g} u/s (10x slower than speed; '
+                f'g_func.c:99,115,485-498) — set accel/decel != speed'
+            )
+    if lip is not None:
+        lip = _num_val(lip)
+    if dmg is not None:
+        dmg = _num_val(dmg)
+        assert dmg >= 0, 'plat dmg must be >= 0'
     pflags = _int_spawnflags(spawnflags) | (PLAT_LOW_TRIGGER if low_trigger else 0)
     extra = _wiring_keys(targetname=targetname)
     for bounds in _both(rect, sym):
         pkeys = dict(height=z_high - z_low, speed=speed, sounds=sounds, **extra)
+        if accel is not None:
+            pkeys['accel'] = accel
+        if decel is not None:
+            pkeys['decel'] = decel
+        if lip is not None:
+            pkeys['lip'] = lip
+        if dmg is not None:
+            pkeys['dmg'] = dmg
         if pflags:
             pkeys['spawnflags'] = pflags
         mover_entry = dict(classname='func_plat', rect=bounds, z0=z_high - thickness, z1=z_high,
@@ -1948,33 +2160,58 @@ def plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread',
         FIXTURE_EXCLUSIONS.append((bounds, z_low - thickness, z_high + 64))
 
 
-def _validate_button_spec(rect, z0, z1, angle, health=0, speed=40, wait=1, lip=4, sounds=2, tex='bk_wlamp'):
+def _validate_button_spec(rect, z0, z1, angle, health=0, speed=40, wait=None, lip=4, sounds=2,
+                          tex='bk_wlamp', accel=None, decel=None):
     bounds = _mechanic_rect(rect, grid=1)
     _solid_fixture_texture(tex)
     direction = _mover_direction(angle)
     assert angle >= 0, 'buttons must face horizontally'
+    if wait is None:
+        wait = 3 if _is_q2_mode() else 1
     assert all(math.isfinite(val) for val in (z0, z1, health, speed, wait, lip)), 'finite button settings required'
     assert z1 > z0 and health >= 0 and speed > 0, 'invalid button settings'
-    assert (wait > 0 or wait == -1) and lip > 0 and sounds in range(4), 'invalid button settings'
+    max_sounds = 6 if _is_q2_mode() else 4
+    assert (wait > 0 or wait == -1) and lip > 0 and sounds in range(max_sounds), 'invalid button settings'
+    if accel is not None:
+        accel = _num_val(accel)
+        assert accel > 0, 'button accel must be > 0'
+        if _is_q2_mode():
+            raise ValueError(
+                'Q2 func_button does not scale accel/decel by 0.1 (g_func.c:731-736): '
+                'any accel != speed flips Move_Calc into unscaled 10x per-frame Think_AccelMove; omit accel'
+            )
+    if decel is not None:
+        decel = _num_val(decel)
+        assert decel > 0, 'button decel must be > 0'
+        if _is_q2_mode():
+            raise ValueError(
+                'Q2 func_button does not scale accel/decel by 0.1 (g_func.c:731-736): '
+                'any decel != speed flips Move_Calc into unscaled 10x per-frame Think_AccelMove; omit decel'
+            )
     size = (bounds[2] - bounds[0], bounds[3] - bounds[1], z1 - z0)
     travel = sum(abs(component) * extent for component, extent in zip(direction, size)) - lip
     assert travel > 0, 'button lip must be smaller than its travel dimension'
-    return bounds, travel
+    return bounds, travel, wait
 
 
-def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sounds=2,
+def button(rect, z0, z1, angle, target, health=0, speed=40, wait=None, lip=4, sounds=2,
            delay=None, message=None, targetname=None, killtarget=None, tex='bk_wlamp', sym=False,
-           side_tex=None, fit=False, center=None, tex_px=64):
-    """Standalone func_button firing `target` (a door, secret_door, plat, trigger_relay, trigger_counter, etc.).
+           side_tex=None, fit=False, center=None, tex_px=64, accel=None, decel=None):
+    """Standalone func_button firing `target` (a door, secret_door, plat, train, trigger_relay, etc.).
     Set health > 0 for a shootable switch; angle is the horizontal push direction (0/90/180/270).
+    Default wait is 1s in Q1 and 3s in Q2 (id g_func.c); accel/decel are refused under Q2
+    because SP_func_button does not scale them by 0.1 (any mismatch with speed triggers 10x
+    per-frame Think_AccelMove).
     Mount flush against solid non-sky geometry across the button's full back footprint (check.py
     flags floating or overhanging buttons). Only the front activation face (opposite `angle`) gets
     `tex`; the 4 housing sides and back default to `EDGE_TEX` (override with `side_tex=`). Optional
     `center=` (or `MOVER_TEX_CENTER`) and `fit=True` (with WAD `(width, height)` `tex_px`) apply to
     the front activation face."""
     target = _check_ent_str(target, 'target', allow_whitespace=False)
-    bounds, travel = _validate_button_spec(rect, z0, z1, angle, health=health, speed=speed,
-                                           wait=wait, lip=lip, sounds=sounds, tex=tex)
+    bounds, travel, eff_wait = _validate_button_spec(
+        rect, z0, z1, angle, health=health, speed=speed,
+        wait=wait, lip=lip, sounds=sounds, tex=tex, accel=accel, decel=decel,
+    )
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
     extra = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
                          delay=delay, message=message)
@@ -1983,7 +2220,11 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sound
         copies.append((rot(bounds), sym_ang(angle)))
     for b_rect, facing in copies:
         direction = _mover_direction(facing)
-        keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds, **extra)
+        keys = dict(angle=facing, speed=speed, lip=lip, wait=eff_wait, sounds=sounds, **extra)
+        if accel is not None:
+            keys['accel'] = _num_val(accel)
+        if decel is not None:
+            keys['decel'] = _num_val(decel)
         if health:
             keys['health'] = health
         MOVERS.append(dict(classname='func_button', rect=b_rect, z0=z0, z1=z1,
@@ -1995,14 +2236,19 @@ def button(rect, z0, z1, angle, target, health=0, speed=40, wait=1, lip=4, sound
 def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, sym=True,
          key=None, target=None, targetname=None, killtarget=None, delay=None, message=None,
          health=0, dmg=None, start_open=False, dont_link=None, toggle=False, spawnflags=0,
-         not_dm=False, side_tex=None, fit=False, center=None, tex_px=64, world_u=False, allow_bypass=False):
+         not_dm=False, side_tex=None, fit=False, center=None, tex_px=64, world_u=False, allow_bypass=False,
+         accel=None, decel=None, crusher=False, nomonster=False, animated=False, animated_fast=False,
+         team=None):
     """Sliding func_door; default touch-open. Optional button dict (or list/tuple of button dicts for
     two-sided / multi-switch MP doors): rect,z0,z1,angle,health (0=touch, >0=shootable).
     Carve its closed opening; it may retract into solid world. Copies get separate targets when button= is used.
     Stock QW zero lip/wait means defaults, so request positive values (or wait=-1) explicitly.
     For Q1/QW MP flow (shutters, button lifts, shoot gates), bump speed to 200..400 and keep wait=2..4.
-    In Q2, sounds=1 is silent (0/2 play the standard door sound) and deathmatch doubles speed (default 100 -> 200).
-    SP options: key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
+    In Q2 (id g_func.c), sounds=1 is silent (0/2/3/4 play the standard door sound), deathmatch doubles
+    speed (default 100 -> 200), optional `team` is emitted, accel/decel are refused (DM speed doubling
+    flips any explicit accel/decel into unscaled 10x per-frame Think_AccelMove), and spawnflags are
+    START_OPEN(1), CRUSHER(4), NOMONSTER(8), ANIMATED(16), TOGGLE(32), ANIMATED_FAST(64).
+    SP options (Q1): key='silver' (flag 16) or 'gold' (flag 8), start_open (1), dont_link (4), toggle (32),
     not_dm (2048), health > 0 (shootable), dmg, plus target/targetname/killtarget/delay/message wiring, and
     allow_bypass=True to opt an intentional one-way/speedrun shortcut door out of check.py --mode sp
     lock-bypass detection (metadata only; not written to .map).
@@ -2016,6 +2262,7 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
                                   world_u=world_u)
+    q2 = _is_q2_mode()
     direction = _mover_direction(angle)
     assert all(math.isfinite(value) for value in (z0, z1, speed, lip, wait, health)), 'finite door settings required'
     assert z1 > z0 and speed > 0 and lip > 0 and (wait > 0 or wait == -1) and sounds in range(5), 'invalid door settings'
@@ -2023,22 +2270,56 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
     if dmg is not None:
         dmg = _num_val(dmg)
         assert dmg >= 0, 'door dmg must be >= 0'
+    if accel is not None:
+        accel = _num_val(accel)
+        assert accel > 0, 'door accel must be > 0'
+        if q2:
+            raise ValueError(
+                'Q2 func_door does not scale accel/decel by 0.1 and doubles speed in deathmatch '
+                'before defaulting accel/decel (g_func.c:1087-1095), so any explicit accel flips '
+                'Move_Calc into unscaled 10x per-frame Think_AccelMove; omit accel'
+            )
+    if decel is not None:
+        decel = _num_val(decel)
+        assert decel > 0, 'door decel must be > 0'
+        if q2:
+            raise ValueError(
+                'Q2 func_door does not scale accel/decel by 0.1 and doubles speed in deathmatch '
+                'before defaulting accel/decel (g_func.c:1087-1095), so any explicit decel flips '
+                'Move_Calc into unscaled 10x per-frame Think_AccelMove; omit decel'
+            )
+    if team is not None:
+        team = _check_ent_str(team, 'team', allow_whitespace=False)
     flags = _skill_spawnflags(spawnflags, not_dm=not_dm)
     if start_open:
         flags |= DOOR_START_OPEN
-    use_dont_link = (bool(button) and not _is_q2_mode()) if dont_link is None else bool(dont_link)
-    if use_dont_link:
-        flags |= DOOR_DONT_LINK
+    if q2:
+        if key is not None:
+            raise ValueError('Quake 1 key= (silver/gold) is not valid on Q2 func_door (bit 8/16 are NOMONSTER/ANIMATED)')
+        if dont_link is True:
+            raise ValueError('dont_link=True (bit 4) is Q1 only; in Q2 bit 4 is DOOR_CRUSHER (use crusher=True or team=)')
+        if crusher:
+            flags |= Q2_DOOR_CRUSHER
+        if nomonster:
+            flags |= Q2_DOOR_NOMONSTER
+        if animated:
+            flags |= Q2_DOOR_ANIMATED
+        if animated_fast:
+            flags |= Q2_DOOR_ANIMATED_FAST
+    else:
+        use_dont_link = bool(button) if dont_link is None else bool(dont_link)
+        if use_dont_link:
+            flags |= DOOR_DONT_LINK
     if toggle:
         flags |= DOOR_TOGGLE
-    if key is not None:
+    if not q2 and key is not None:
         norm_key = key.lower() if isinstance(key, str) else key
         if isinstance(key, bool) or norm_key not in _DOOR_KEY_FLAGS:
             raise ValueError(f"door key must be 'silver'/'gold' (or 1/2/'item_key1'/'item_key2'), got {key!r}")
         flags |= _DOOR_KEY_FLAGS[norm_key]
-    if (flags & (DOOR_SILVER_KEY | DOOR_GOLD_KEY)) == (DOOR_SILVER_KEY | DOOR_GOLD_KEY):
+    if not q2 and (flags & (DOOR_SILVER_KEY | DOOR_GOLD_KEY)) == (DOOR_SILVER_KEY | DOOR_GOLD_KEY):
         raise ValueError('func_door cannot require both Silver (16) and Gold (8) keys at once in Quake 1')
-    if flags & (DOOR_SILVER_KEY | DOOR_GOLD_KEY):
+    if not q2 and (flags & (DOOR_SILVER_KEY | DOOR_GOLD_KEY)):
         if button is not None:
             raise ValueError('key-locked door() cannot also take button= (in Quake, targeted door_use bypasses key checks)')
         if targetname is not None:
@@ -2058,16 +2339,17 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
         else:
             raise AssertionError('button must be a dict or non-empty sequence of dicts')
         allowed_btn = {'rect', 'z0', 'z1', 'angle', 'health', 'speed', 'wait', 'lip', 'sounds', 'tex',
-                       'side_tex', 'fit', 'center', 'tex_px',
+                       'side_tex', 'fit', 'center', 'tex_px', 'accel', 'decel',
                        'message', 'delay', 'killtarget', 'targetname'}
         validated_btns = []
         for btn in raw_buttons:
             assert set(btn) <= allowed_btn, 'unknown button setting'
-            _, b_travel = _validate_button_spec(
+            _, b_travel, b_wait = _validate_button_spec(
                 btn['rect'], btn['z0'], btn['z1'], btn['angle'],
                 health=btn.get('health', 0), speed=btn.get('speed', 40),
-                wait=btn.get('wait', 1), lip=btn.get('lip', 4),
+                wait=btn.get('wait'), lip=btn.get('lip', 4),
                 sounds=btn.get('sounds', 2), tex=btn.get('tex', 'bk_wlamp'),
+                accel=btn.get('accel'), decel=btn.get('decel'),
             )
             b_tex_opts = _mover_tex_options(
                 side_tex=btn.get('side_tex'), fit=btn.get('fit', False),
@@ -2077,19 +2359,19 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
                 targetname=btn.get('targetname'), killtarget=btn.get('killtarget'),
                 delay=btn.get('delay'), message=btn.get('message'),
             )
-            validated_btns.append((btn, b_travel, b_tex_opts, b_wiring))
+            validated_btns.append((btn, b_travel, b_wait, b_tex_opts, b_wiring))
     else:
         validated_btns = []
     copies = [(rect, angle, validated_btns, False)]
     if symmetric(sym):
         twin_btns = [
-            (dict(btn, rect=rot(btn['rect']), angle=sym_ang(btn['angle'])), b_travel, b_tex_opts, b_wiring)
-            for btn, b_travel, b_tex_opts, b_wiring in validated_btns
+            (dict(btn, rect=rot(btn['rect']), angle=sym_ang(btn['angle'])), b_travel, b_wait, b_tex_opts, b_wiring)
+            for btn, b_travel, b_wait, b_tex_opts, b_wiring in validated_btns
         ]
         copies.append((rot(rect), sym_ang(angle) if angle >= 0 else angle, twin_btns, True))
     for bounds, facing, switches, is_copy in copies:
         direction = _mover_direction(facing)
-        if _is_q2_mode():
+        if q2:
             # In Q2, spawnflags 4 is DOOR_CRUSHER (not Q1's DOOR_DONT_LINK); targeted doors
             # already omit the auto-spawned touch trigger (q2pro g_func.c:1138-1229).
             keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds)
@@ -2097,6 +2379,12 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
                 keys['spawnflags'] = flags
         else:
             keys = dict(angle=facing, speed=speed, lip=lip, wait=wait, sounds=sounds, spawnflags=flags)
+        if accel is not None:
+            keys['accel'] = accel
+        if decel is not None:
+            keys['decel'] = decel
+        if team is not None:
+            keys['team'] = f'{team}_sym' if is_copy else team
         keys.update(wiring)
         if health:
             keys['health'] = health
@@ -2111,17 +2399,23 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
         delta = tuple(component * travel for component in direction)
         mover_entry = dict(classname='func_door', rect=bounds, z0=z0, z1=z1,
                            delta=delta, tex=tex, keys=keys, **tex_opts)
+        if not q2 and dont_link is None and bool(button):
+            mover_entry['_q1_auto_dont_link'] = True
         if allow_bypass:
             mover_entry['allow_bypass'] = True
         MOVERS.append(mover_entry)
         swept = (min(bounds[0], bounds[0] + delta[0]), min(bounds[1], bounds[1] + delta[1]),
                  max(bounds[2], bounds[2] + delta[0]), max(bounds[3], bounds[3] + delta[1]))
         FIXTURE_EXCLUSIONS.append((swept, min(z0, z0 + delta[2]), max(z1, z1 + delta[2])))
-        for switch, button_travel, btn_tex_opts, btn_wiring in switches:
+        for switch, button_travel, b_wait, btn_tex_opts, btn_wiring in switches:
             direction = _mover_direction(switch['angle'])
             switch_rect = switch['rect']
             switch_keys = dict(angle=switch['angle'], target=auto_target, speed=switch.get('speed', 40),
-                               lip=switch.get('lip', 4), wait=switch.get('wait', 1), sounds=switch.get('sounds', 2))
+                               lip=switch.get('lip', 4), wait=b_wait, sounds=switch.get('sounds', 2))
+            if switch.get('accel') is not None:
+                switch_keys['accel'] = _num_val(switch['accel'])
+            if switch.get('decel') is not None:
+                switch_keys['decel'] = _num_val(switch['decel'])
             switch_keys.update(btn_wiring)
             if switch.get('health', 0):
                 switch_keys['health'] = switch['health']
@@ -2133,17 +2427,21 @@ def door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_bas
 
 def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
                 t_width=None, t_length=None, open_once=False, first_left=False,
-                first_down=False, no_shoot=False, yes_shoot=False, spawnflags=0,
-                target=None, targetname=None, killtarget=None, delay=None, message=None,
-                tex='bk_base', sym=False, side_tex=None, fit=False, center=None,
+                first_down=False, no_shoot=False, yes_shoot=False, always_shoot=False,
+                spawnflags=0, target=None, targetname=None, killtarget=None, delay=None,
+                message=None, tex='bk_base', sym=False, side_tex=None, fit=False, center=None,
                 tex_px=64, world_u=None):
-    """Two-stage Quake 1 func_door_secret: moves back/sideways (or down) by t_width, then slides
+    """Two-stage func_door_secret (Q1 & Q2): moves back/sideways (or down) by t_width, then slides
     along horizontal `angle` (0/90/180/270) by t_length (speed is hard-coded to 50 in vanilla
-    QuakeC). Opens only when shot or triggered (touch only displays `message` via secret_touch).
-    Untargeted doors are always shootable; setting `targetname` disables shooting unless
-    yes_shoot=True (flag 16). no_shoot (flag 8) is decorative in vanilla QuakeC (ignored on
-    untargeted doors, redundant on targeted doors without yes_shoot), retained for id-era parity.
-    Spawnflags: open_once (1), first_left (2), first_down (4), no_shoot (8), yes_shoot (16).
+    QuakeC and Q2 g_func.c). Opens only when shot or triggered (touch only displays `message` via
+    secret_touch / door_touch). Untargeted doors are always shootable; setting `targetname` disables
+    shooting unless yes_shoot=True (Q1 flag 16) / always_shoot=True (Q2 flag 1). In Q1, no_shoot
+    (flag 8) is decorative in vanilla QuakeC (ignored on untargeted doors, redundant on targeted
+    doors without yes_shoot), retained for id-era parity.
+    Q1 spawnflags: open_once (1), first_left (2), first_down (4), no_shoot (8), yes_shoot (16).
+    Q2 (id g_func.c:1840-1899): spawnflags are always_shoot (1), first_left (2), first_down (4);
+    stay-open uses wait=-1 (open_once/no_shoot are Q1 only), and travel is always computed from
+    brush size (t_width/t_length are rejected under GAME=q2).
     Defaults to `world_u=True` (world-aligned horizontal U `xo=0`, vertical V anchored to
     `wall_anchor(th) % WALL_PERIOD` with `z0 + 32` fallback, and `tex` on all 6 faces) so disguised
     wall panels stay flush with surrounding world masonry; pass `world_u=False`, `center=`,
@@ -2152,6 +2450,7 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
     _solid_fixture_texture(tex)
     tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px,
                                   world_u=world_u, default_world_u=True)
+    q2 = _is_q2_mode()
     if isinstance(angle, bool) or angle not in (0, 90, 180, 270):
         raise ValueError(f'func_door_secret angle must be horizontal cardinal (0/90/180/270), got {angle!r}')
     if not all(math.isfinite(v) for v in (z0, z1, wait, dmg)):
@@ -2159,28 +2458,48 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
     if z1 <= z0 or not (wait > 0 or wait == -1) or sounds not in range(4) or dmg < 0:
         raise ValueError('invalid secret_door settings')
     if t_width is not None:
+        if q2:
+            raise ValueError(
+                't_width is Q1 only; Q2 SP_func_door_secret ignores t_width and computes travel from brush size'
+            )
         t_width = _num_val(t_width)
         if t_width <= 0:
             raise ValueError(f't_width must be > 0, got {t_width!r}')
     if t_length is not None:
+        if q2:
+            raise ValueError(
+                't_length is Q1 only; Q2 SP_func_door_secret ignores t_length and computes travel from brush size'
+            )
         t_length = _num_val(t_length)
         if t_length <= 0:
             raise ValueError(f't_length must be > 0, got {t_length!r}')
     flags = _int_spawnflags(spawnflags)
-    if open_once:
-        flags |= SECRET_OPEN_ONCE
-    if first_left:
-        flags |= SECRET_1ST_LEFT
-    if first_down:
-        flags |= SECRET_1ST_DOWN
-    if no_shoot:
-        flags |= SECRET_NO_SHOOT
-    if yes_shoot:
-        flags |= SECRET_YES_SHOOT
-    if (flags & SECRET_NO_SHOOT) and (flags & SECRET_YES_SHOOT):
-        raise ValueError('secret_door cannot set both no_shoot (8) and yes_shoot (16)')
-    if (flags & SECRET_NO_SHOOT) and targetname is None:
-        raise ValueError('secret_door no_shoot (flag 8) has no effect without targetname= in vanilla QuakeC (untargeted secret doors are always shootable)')
+    if q2:
+        if open_once:
+            raise ValueError('open_once is Q1 only; in Q2 func_door_secret bit 1 is SECRET_ALWAYS_SHOOT (use wait=-1)')
+        if no_shoot:
+            raise ValueError('no_shoot (bit 8) is Q1 only and not valid on Q2 func_door_secret')
+        if always_shoot or yes_shoot:
+            flags |= Q2_SECRET_ALWAYS_SHOOT
+        if first_left:
+            flags |= SECRET_1ST_LEFT
+        if first_down:
+            flags |= SECRET_1ST_DOWN
+    else:
+        if open_once:
+            flags |= SECRET_OPEN_ONCE
+        if first_left:
+            flags |= SECRET_1ST_LEFT
+        if first_down:
+            flags |= SECRET_1ST_DOWN
+        if no_shoot:
+            flags |= SECRET_NO_SHOOT
+        if yes_shoot or always_shoot:
+            flags |= SECRET_YES_SHOOT
+        if (flags & SECRET_NO_SHOOT) and (flags & SECRET_YES_SHOOT):
+            raise ValueError('secret_door cannot set both no_shoot (8) and yes_shoot (16)')
+        if (flags & SECRET_NO_SHOOT) and targetname is None:
+            raise ValueError('secret_door no_shoot (flag 8) has no effect without targetname= in vanilla QuakeC (untargeted secret doors are always shootable)')
     if (flags & SECRET_1ST_LEFT) and (flags & SECRET_1ST_DOWN):
         raise ValueError('secret_door cannot set both first_left (2) and first_down (4)')
     wiring = _wiring_keys(target=target, targetname=targetname, killtarget=killtarget,
@@ -2222,6 +2541,111 @@ def secret_door(rect, z0, z1, angle, wait=5, sounds=3, dmg=2,
                 max(mid[2], mid[2] + delta2[0]), max(mid[3], mid[3] + delta2[1]))
         FIXTURE_EXCLUSIONS.append((leg1, min(z0, mlo), max(z1, mhi)))
         FIXTURE_EXCLUSIONS.append((leg2, min(mlo, mlo + delta2[2]), max(mhi, mhi + delta2[2])))
+
+
+def train(rect, z0, z1, waypoints, speed=100, dmg=None, start_on=False, toggle=False,
+          block_stops=False, targetname=None, noise=None, loop=True, tex='bk_tread',
+          sym=False, spawnflags=0, side_tex=None, fit=False, center=None, tex_px=64):
+    """Moving `func_train` platform following a chain of `path_corner` waypoints (Q2 g_func.c).
+
+    Each waypoint is `(x, y, z)` (the train's runtime `absmin` at that corner — note Q2 spreads
+    inline brush-model mins/maxs by +/-1 in bsp_template.c:244-248, so the solid brush sits 1u
+    inward at `(x + 1, y + 1, z + 1)`), `(x, y, z, wait)`, or a dict
+    `{'origin': (x, y, z), 'wait': 0, 'teleport': False, 'targetname': None}`.
+    Spawnflags (Q2): start_on(1), toggle(2), block_stops(4). Default speed=100.
+    Currently Quake 2 (`GAME=q2`) only."""
+    if not _is_q2_mode():
+        raise ValueError(
+            'train() is currently Quake 2 (GAME=q2) only '
+            '(Q1 func_train/path_corner do not support Q2 spawnflags and check.py models Q2 trains)'
+        )
+    bounds = _mechanic_rect(rect)
+    _solid_fixture_texture(tex)
+    tex_opts = _mover_tex_options(side_tex=side_tex, fit=fit, center=center, tex_px=tex_px)
+    z0, z1, speed = _num_val(z0), _num_val(z1), _num_val(speed)
+    if z1 <= z0 or speed <= 0:
+        raise ValueError(f'invalid train dimensions/speed: z0={z0}, z1={z1}, speed={speed}')
+    if dmg is not None:
+        dmg = _num_val(dmg)
+        if dmg < 0:
+            raise ValueError(f'train dmg must be >= 0, got {dmg!r}')
+    if not isinstance(waypoints, (list, tuple)) or len(waypoints) < 2:
+        raise ValueError('train() requires at least 2 path_corner waypoints')
+    tflags = _int_spawnflags(spawnflags)
+    if start_on:
+        tflags |= Q2_TRAIN_START_ON
+    if toggle:
+        tflags |= Q2_TRAIN_TOGGLE
+    if block_stops:
+        tflags |= Q2_TRAIN_BLOCK_STOPS
+    norm_wps = []
+    for wp in waypoints:
+        if isinstance(wp, dict):
+            ox, oy, oz = map(_num_val, wp['origin'])
+            w_wait = _num_val(wp.get('wait', 0))
+            w_tele = bool(wp.get('teleport', False))
+            w_name = wp.get('targetname')
+        elif isinstance(wp, (list, tuple)) and len(wp) in (3, 4):
+            ox, oy, oz = map(_num_val, wp[:3])
+            w_wait = _num_val(wp[3]) if len(wp) == 4 else 0
+            w_tele = False
+            w_name = None
+        else:
+            raise ValueError(f'invalid train waypoint: {wp!r}')
+        if w_wait < 0 and w_wait != -1:
+            raise ValueError(f'train waypoint wait must be >= 0 or -1, got {w_wait!r}')
+        norm_wps.append((ox, oy, oz, w_wait, w_tele, w_name))
+    sx, sy = bounds[2] - bounds[0], bounds[3] - bounds[1]
+    copies = [(bounds, norm_wps, False)]
+    if symmetric(sym):
+        r_s = rot(bounds)
+        sym_wps = []
+        for ox, oy, oz, w_wait, w_tele, w_name in norm_wps:
+            sr = rot((ox, oy, ox + sx, oy + sy))
+            sym_wps.append((sr[0], sr[1], oz, w_wait, w_tele, f'{w_name}_sym' if w_name else None))
+        copies.append((r_s, sym_wps, True))
+    for t_rect, wps, is_copy in copies:
+        tid = len(MOVERS)
+        names = [
+            _check_ent_str(w_name, 'path_corner targetname', allow_whitespace=False)
+            if w_name else f'qmap_train_{tid}_p{k}'
+            for k, (_, _, _, _, _, w_name) in enumerate(wps)
+        ]
+        for k, (ox, oy, oz, w_wait, w_tele, _) in enumerate(wps):
+            nxt_name = names[(k + 1) % len(names)] if (loop or k + 1 < len(names)) else None
+            pc_entry = dict(
+                targetname=names[k],
+                origin=(ox, oy, oz),
+                wait=w_wait,
+                spawnflags=(Q2_PATH_CORNER_TELEPORT if w_tele else 0),
+            )
+            if nxt_name is not None:
+                pc_entry['target'] = nxt_name
+            PATH_CORNERS.append(pc_entry)
+        tkeys = dict(speed=speed, target=names[0])
+        if dmg is not None:
+            tkeys['dmg'] = dmg
+        if noise is not None:
+            tkeys['noise'] = _check_ent_str(noise, 'noise')
+        if tflags:
+            tkeys['spawnflags'] = tflags
+        if targetname is not None:
+            tn = _check_ent_str(targetname, 'targetname', allow_whitespace=False)
+            tkeys['targetname'] = f'{tn}_sym' if is_copy else tn
+        first_o = wps[0]
+        last_o = wps[1]
+        MOVERS.append(dict(
+            classname='func_train', rect=t_rect, z0=z0, z1=z1,
+            delta=(last_o[0] - first_o[0], last_o[1] - first_o[1], last_o[2] - first_o[2]),
+            tex=tex, keys=tkeys, **tex_opts,
+        ))
+        for k in range(len(wps) - 1):
+            ax, ay, az = wps[k][:3]
+            bx, by, bz = wps[k + 1][:3]
+            FIXTURE_EXCLUSIONS.append((
+                (min(ax, bx), min(ay, by), max(ax, bx) + sx, max(ay, by) + sy),
+                min(az, bz), max(az, bz) + (z1 - z0) + 64,
+            ))
 
 
 def episode_gate(rect, z0, z1, episode, tex='bk_base', targetname=None,
@@ -2500,6 +2924,7 @@ def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True):
 
 
 pushes = []        # (trigger rect, pad top z, dest x, dest y, dest floor z, speed_key, angles)
+PUSH_META = {}     # optional per-push metadata (e.g. spawnflags=PUSH_ONCE)
 
 
 def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=0):
@@ -2680,24 +3105,31 @@ def _jumppad_params(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, setback=
     return push_speed, pitch, yaw
 
 
-def jumppad(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, sym=True, setback=0):
+def jumppad(r, z, dx, dy, dz, speed=None, pitch=None, yaw=None, sym=True, setback=0,
+            push_once=False, spawnflags=0):
     """trigger_push REPLACES velocity while touched, so the push is angled (pitch about -60..-80):
-    it carries you forward as well as up. Pad block top at z.
+    it carries you forward as well as up. Pad block top at z. Works identically in Q1 and Q2
+    (g_trigger.c:595, velocity = movedir * speed * 10; push_once=True sets PUSH_ONCE=1).
 
-    `speed` is launch speed in u/s (written to trigger_push as speed / 10, since id QC and KTX
-    multiply the entity `speed` key by 10). Omit `speed` (None) to compute it automatically from
-    the destination (dx, dy, dz) and pitch (and omit `pitch`/`yaw` to compute those too). The
-    solver assumes the destination is near the target ledge edge; pass `setback` (distance from
-    (dx, dy) back toward the pad to the ledge lip) when aiming onto a recessed ledge, and verify
-    the compiled trajectory with vprofile.py --check. Standalone straight-up launchers (pitch=-90
-    with explicit speed, without an overhead redirect trigger) rely on player air-control, so
-    vprofile's zero-input sim bounces in place and reports them as a `no landing` miss."""
+    `speed` is launch speed in u/s (written to trigger_push as speed / 10, since id QC, KTX, and
+    Q2 g_trigger.c multiply the entity `speed` key by 10). Omit `speed` (None) to compute it
+    automatically from the destination (dx, dy, dz) and pitch (and omit `pitch`/`yaw` to compute
+    those too). The solver assumes the destination is near the target ledge edge; pass `setback`
+    (distance from (dx, dy) back toward the pad to the ledge lip) when aiming onto a recessed
+    ledge, and verify the compiled trajectory with vprofile.py --check."""
+    pflags = _int_spawnflags(spawnflags) | (Q2_PUSH_ONCE if push_once else 0)
     push_speed, pitch, yaw = _jumppad_params(r, z, dx, dy, dz, speed=speed, pitch=pitch, yaw=yaw, setback=setback)
     fill(r, z - 8, z, 'pad', sym=sym)
+    idx0 = len(pushes)
     pushes.append((r, z, dx, dy, dz, push_speed, f'{pitch:g} {yaw:g} 0'))
+    if pflags:
+        PUSH_META[idx0] = {'spawnflags': pflags}
     if symmetric(sym):
         syaw = round(sym_ang(yaw) % 360.0, 1) % 360.0 + 0.0
+        idx1 = len(pushes)
         pushes.append((rot(r), z, *sym_pt(dx, dy), dz, push_speed, f'{pitch:g} {syaw:g} 0'))
+        if pflags:
+            PUSH_META[idx1] = {'spawnflags': pflags}
 
 
 stair_feet = []     # (rect, z): the strip in front of each stair's bottom step must be open floor

@@ -452,7 +452,7 @@ class TestCombatProfile(unittest.TestCase):
         d_dist, d_reason = cp._compute_disengage(
             indptr, indices, weights, exposure_area, overlooked_by_area, dom_obs,
             cell_sees, rep_w, np.ascontiguousarray(rep_pts[:, 2]), pts_z,
-            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0,
+            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0, cell_area,
         )
         # Must walk 32u to node 2 (not stop at 16u node 1 where only 1 point lost LOS)
         self.assertAlmostEqual(float(d_dist[0]), 32.0)
@@ -475,7 +475,7 @@ class TestCombatProfile(unittest.TestCase):
         d_dist2, d_reason2 = cp._compute_disengage(
             indptr, indices, weights, exposure_sh, overlooked_sh, dom_sh,
             sees_sh, rep_w_sh, np.ascontiguousarray(rep_pts[:, 2]), pts_z,
-            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0,
+            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0, cell_area,
         )
         self.assertAlmostEqual(float(d_dist2[0]), 32.0)
         self.assertEqual(int(d_reason2[0]), 5)
@@ -496,7 +496,7 @@ class TestCombatProfile(unittest.TestCase):
         d_dist3, d_reason3 = cp._compute_disengage(
             indptr, indices, weights, exposure_cl, overlooked_cl, dom_cl,
             sees_cl, rep_w_cl, np.ascontiguousarray(rep_pts[:, 2]), pts_z_cl,
-            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0,
+            reg_indptr, reg_indices, 64.0, 64000.0, 1536.0, cell_area,
         )
         self.assertAlmostEqual(float(d_dist3[0]), 32.0)
         self.assertEqual(int(d_reason3[0]), 5)
@@ -736,6 +736,50 @@ class TestCombatProfile(unittest.TestCase):
         with redirect_stderr(err):
             rc = cp.main([str(self.dir / 'nonexistent.bsp')])
         self.assertEqual(rc, 2)
+
+    def test_instagib_rail_only_sightline_report_open_vs_baffled_and_cli(self):
+        # Open arena with two DM spawns (floor at x=384, balcony at x=64) -> long cross-arena
+        # hitscan lines and mutual spawn-to-spawn rail LOS.
+        # Adding a central full-height baffle x in [240, 272], y in [0, 384], z in [0, 320]
+        # breaks the direct cross-arena line between spawns and reduces cross-arena exposure.
+        open_bsp = self.dir / 'insta_open.bsp'
+        baffled_bsp = self.dir / 'insta_baffled.bsp'
+        _write_synthetic_arena_bsp(open_bsp, with_balcony=True, cover_box=None)
+        _write_synthetic_arena_bsp(
+            baffled_bsp,
+            with_balcony=True,
+            cover_box=(240.0, 0.0, 0.0, 272.0, 384.0, 320.0),
+        )
+
+        res_open = cp.combat_profile(str(open_bsp), instagib=True)
+        res_baf = cp.combat_profile(str(baffled_bsp), instagib=True)
+        self.assertIn('instagib', res_open)
+        ig_open = res_open['instagib']
+        ig_baf = res_baf['instagib']
+        self.assertGreater(ig_open['arena_diag_2d'], 500)
+        self.assertGreater(ig_open['cross_arena_count'], 0)
+        self.assertGreater(ig_open['cross_arena_share'], 0.8)
+        self.assertGreater(len(ig_open['longest_hitscan_lines']), 0)
+        self.assertTrue(ig_open['longest_hitscan_lines'][0]['cross_arena'])
+        # Open room has spawns with direct mutual rail LOS; central baffle breaks them
+        self.assertGreater(ig_open['spawn_sightlines']['exposed_pairs'], 0)
+        self.assertLess(ig_baf['cross_arena_share'], ig_open['cross_arena_share'])
+        self.assertEqual(ig_baf['spawn_sightlines']['exposed_pairs'], 0)
+
+        # CLI --instagib emits rail-only sightline report and JSON payload
+        out_json = self.dir / 'insta.json'
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cp.main([str(open_bsp), '--instagib', '--json', str(out_json)])
+        self.assertEqual(rc, 0)
+        txt = buf.getvalue()
+        self.assertIn('instagib rail-only sightline report of insta_open', txt)
+        self.assertIn('longest hitscan lines:', txt)
+        self.assertIn('cross-arena sightlines', txt)
+        self.assertIn('spawn rail exposure:', txt)
+        payload = json.loads(out_json.read_text(encoding='utf-8'))
+        self.assertTrue(payload['settings']['instagib'])
+        self.assertEqual(payload['instagib']['cross_arena_count'], ig_open['cross_arena_count'])
 
 
 if __name__ == '__main__':

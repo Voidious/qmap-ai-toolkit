@@ -1,13 +1,16 @@
-# Building Quake 1 / QuakeWorld maps with an AI model — field guide
+# Building Quake 1 / QuakeWorld & Quake 2 maps with an AI model — field guide
 
 This guide and toolkit grew out of building nine initial multiplayer maps for one QuakeWorld group —
 Clan Arena (Agora, Vigil, Crucible, Cistern, Lyceum), FFA (Relay), and CTF (Bastion, Circuit,
 Strata) — followed by newer vertical layouts, ~85+ delivered builds of playtest and screenshot
-feedback, demo analyses of the group's games, and quantitative height and item surveys against
-classic QuakeWorld maps. Everything here was learned the hard way.
+feedback, demo analyses of the group's games, quantitative height and item surveys against
+classic QuakeWorld maps, and full Quake 2 (`IBSP:38` / `QBSP:38`) map-making, analysis, and
+packaging support benchmarked against 17 classic Q2 duel, DM, and CTF maps. Everything here was
+learned the hard way.
 
-Read section 3 before you design anything (especially *Design for height*) and section 9 before
-you texture anything. Treat the process, style notes, and numeric ranges here as **calibrated
+Read section 3 before you design anything (especially *Design for height*), section 9 before
+you texture anything, and [section 14](#14-quake-2-design-pipeline-and-gotchas) before building a
+Quake 2 map. Treat the process, style notes, and numeric ranges here as **calibrated
 starting points and diagnostics**, not rigid laws — adapt them to your mode, map concept, and
 group's taste.
 
@@ -25,33 +28,34 @@ template/               START HERE for a new map
   _core.py              settings (name, mode, REF, worldtype, route format, symmetry, wall grammar, EDGE_TEX, MOVER_TEX_CENTER, Q2 texset/sky, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
                         buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps, clip() / PLAYERCLIP & stairs(..., clip=True),
-                        aligned one-way & two-way slipgates, tele_pit()/tele_dest()/Q1 drop_in exits, lifts/single- & multi-switch doors with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
+                        aligned one-way & two-way slipgates, tele_pit()/tele_pad()/tele_dest()/Q1 drop_in exits, ra2_arena()/spawn(..., arena=), lifts/single- & multi-switch doors/Q2 train() with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
                         keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays, team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box, clip(), ambient() & mechanics primitives
   _itemh.py, _items.py  item helper / your items (supports Q1 incl. H15/big ammo crates/powerups and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
                         ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes (and GAME=q2 Valve 220 /
-                        MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns & centered items), Q1 clip / Q2 PLAYERCLIP|DETAIL+NODRAW brushes,
-                        ambient_*/target_speaker soundscapes, runtime movers (incl. func_door_secret, func_episodegate, func_bossgate),
-                        aligned slipgates / tele_pit pads / shared tele_dest entities, SP/episode entities & wiring
+                        MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns, OpenRA2 arena & centered items), Q1 clip / Q2 PLAYERCLIP|DETAIL+NODRAW brushes,
+                        ambient_*/target_speaker soundscapes, runtime movers (incl. func_door_secret, func_train/path_corner, func_episodegate, func_bossgate),
+                        aligned slipgates / tele_pit & Q2 tele_pad pads / shared tele_dest entities, SP/episode entities & wiring
                         warnings, KTX race_route_start/marker chains, off-grid inlays, surface_textures JSON export, and 16-unit floor minlight skins
   texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat; --game q2 for PNG + .wal_json)
-  build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp)
+  build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp) -> pak.py (GAME=q2 default <NAME>.pak; PAK=0 skips)
   q2smoke/              standalone zero-asset one-room Quake 2 smoke harness (maps/smoke.map, PNG + .wal_json, gen_textures.py)
   plan.py, views.py     top-down plan image (with race route, SP & Q2 liquid/item overlays/legend); preview renders with brightness/contrast/shadow readouts (ezQuake & --preset q2pro)
 qmap/                   shared tools - reuse or extend as needed
   games.py              stdlib-only per-game constants, physics, standing/ducked/pickup boxes, weapon stats & QW/Q2 item tables
   bsp.py                shared binary BSP reader for Q1 (BSP29, BSP2, BSP2-RMQ) and Q2 (IBSP:38, QBSP:38) with Numba-ready collision arrays
+  numba_cache.py        content-addressed cross-module @njit(cache=True) dependency stamping so helper edits invalidate caller caches automatically
   trace.py              Numba @njit collision tracer (BSPTracer, box_trace, point_contents, scan_floors) for Q2 brush planes and Q1 clipnodes/hull-0
-  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, clip() PLAYER_AIR separation, Q2 56u jump & 66u headroom),
+  check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, clip() PLAYER_AIR separation, Q2 56u jump & 66u headroom, OpenRA2 per-arena scoping),
                         liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures / Q2 .wal_json contents),
-                        Q1 & Q2 items/spawns/misc_teleporter, one-way traps, blind pockets (with secret-alcove & touch-button exemptions),
+                        Q1 & Q2 items/spawns (incl. MP spawns vs. brush movers, trigger_hurt & Q2 dmspot pads) / misc_teleporter & tele_pad(), one-way traps, blind pockets (with secret-alcove & touch-button exemptions),
                         floating structural solids (incl. unanchored slabs & floating/open-sky lamps), truss/buttress backing,
                         arch_door trim protrusion, clipped panel() decals, sky curtains, cross-team symmetry leaks,
                         leftover blockout texture (bk_* / *_bk) warnings on custom-textured maps,
-                        spawn sightlines, item placement, perches, stair & axial-ramp walkability, diagonal-ramp continuity,
+                        spawn sightlines, item placement, perches, stair (incl. carved-away pre-CLIP step solids) & axial-ramp walkability, invisible floating CLIP floors (> 24u over visual air), diagonal-ramp continuity,
                         16-unit slots, deceptive 38..56u sub-hull vertical openings, grouped prism separation (< 64),
-                        mover/button backing & teleporter enclosure/backing/tele_pit/frame-mat/runway/ledge/drop_in/loop clearances,
+                        mover (incl. Q2 g_func.c keys & func_train)/button backing & teleporter enclosure/backing/tele_pit/frame-mat/runway/ledge/drop_in/loop clearances,
                         ZONE_FLOOR, stacked-room stair & wiring warnings, hull-1/hull-2 monster clearance & crucified zombie wall-backing,
                         and Q1-only --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
                         reset-teleporter validation & QuakeWorld +/-4096 notes) & --mode sp [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]
@@ -61,62 +65,71 @@ qmap/                   shared tools - reuse or extend as needed
                         locked-door bypass detection, bounded multi-key &
                         one-way bridge order/timing search, hybrid SP+DM deathmatch item-overlap & 2048 notes,
                         per-skill monster HP vs. non-secret ammo budget audit, and secret-alcove exemptions)
-  pick_spawns.py        spawn solver: largest set (--mode max) or duel-scored 5-7 spot set (--mode duel)
-                        with zero mutual line of sight on dry floor
-  pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror)
-  routes.py             walking routes and times between flags (or any two points), per run
+  pick_spawns.py        spawn solver (Q1 & Q2; excludes movers, trigger_hurt & Q1 tele-runways; Q2 adds 66u headroom & 64x64 dmspot):
+                        largest set (--mode max) or duel-scored 5-7 spot set (--mode duel) with zero mutual line of sight on dry floor
+  pick_spawns_sym.py    the same for symmetric maps (SYM=rotate or SYM=mirror, Q1 & Q2)
+  routes.py             walking & hook/grapple routes and times between flags or any two points (320/460 u/s QW; 300/650 u/s Q2), per run
   sightlines.py         longest straight sightline per floor level
-  contact.py            Clan Arena pacing proxy (compare against a map the group likes)
-  collide_cmp.py        audit Q1 visual-pass collision diffs (player + hull-0 voxel compare) and
-                        report excluded runtime movers, triggers, monsters, keys & teleport wiring
-  texcheck.py, TEXCHECK.md   Q1 texture course/seam/portal alignment, func_plat / --panel-texture fractional panel tiling,
-                        leftover bk_* blockout texture detection (leftover-blockout), WAD/content/sky hazards (incl. vertical sky drop-curtains), and compiled standable-floor lightmap lint
+  contact.py            CA / RA2 / team-mode spawn-spread pacing proxy (Q1 & Q2 JSON or compiled BSP29/BSP2/BSP38, with per-arena RA2 grouping)
+  q2modes.py            Quake 2 mode profiles & validators (Duel/TDM OpenTDM, FFA OpenFFA, RA2 arena keys, Instagib rail sightlines, Freeze Tag thaw spots & grapple routes)
+  collide_cmp.py        audit Q1 & Q2 visual-pass collision diffs (player, projectile, sky, liquids, Q2 ladder) and
+                        report excluded Q1/Q2 runtime movers, triggers, monsters, keys, area portals & teleport wiring
+  texcheck.py, TEXCHECK.md   Q1 & Q2 texture course/seam/portal alignment, func_plat / --panel-texture fractional panel tiling,
+                        leftover bk_* blockout texture detection (leftover-blockout), WAD/PNG/content/sky hazards (incl. Q2 SURF_SKY, vertical sky drop-curtains & Q2 custom skybox 12-edge continuity `skybox-seam`), and compiled standable-floor lightmap lint (BSP29/BSP2/BSP2rmq & Q2 BSP38)
   render.py, view_sheet.py, RENDERING.md   BSP29/BSP2/BSP2rmq (.lit) & Q2 BSP38 (in-BSP RGB + PNG) previews with
                         ezQuake & --preset q2pro calibration, contrast/floor-shadow diagnostics, camera checks & before/after sheets
-  q2tex.py              Quake 2 unquantized 24-bit RGB PNG + .wal_json sidecar writer, surface-role presets & animation chains
+  q2tex.py              Quake 2 unquantized 24-bit RGB PNG + .wal_json sidecar writer, surface-role presets, animation chains & seamless `save_q2_skybox()` writer
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers (--game q1 palette-quantised; --game q2 24-bit PNG + .wal_json)
   fsq.py                error-diffusion quantising for colours the palette lacks (cream, ivory)
   makewad.py            palette PNGs -> WAD2;  quake_palette.lmp (LibreQuake, BSD-3)
+  pak.py                stdlib-only Q1/Q2 PACK (.pak) reader/writer & GAME=q2 drop-in <NAME>.pak packager (maps/<NAME>.bsp, textures/<TEXSET>/*.png omitting .wal_json, local custom env/<SKY>*)
   episode.py            multi-map Q1 SP episode scaffolding (init incl. fallback hub DM spawns), trigger_changelevel chain,
                         start.bsp hub / DM spawn coverage & per-skill SP ammo budget validation (check on JSON/BSP29/BSP2/MAP), and -game <mod>/maps/ or pak0.pak packaging
-  vprofile.py           compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38 via trace.py) player-hull check (--check: connectivity, traps, narrow
-                        passages, deceptive 38..56u sub-hull vertical openings, blind pockets with secret-alcove & touch-button exemptions, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
+  vprofile.py           compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38 via trace.py) player-hull check (--check: connectivity, OpenRA2 per-arena scoping, traps, MP spawns vs. brush movers/dmspot/trigger_hurt, narrow
+                        passages, deceptive 38..56u sub-hull vertical openings, invisible floating CLIP/PLAYERCLIP floors (> 24u over visual air), blind pockets with secret-alcove & touch-button exemptions, item solid/slab-drop clearance, Q1 hull-1/hull-2 monster clearance,
                         plus JSON-backed push-pad landing, blocked-stair, axial-ramp & diag_ramp continuity checks),
                         Q1-only --mode race directed course & reset-teleporter checks & --mode sp [--gravity 800] directed
                         progression/gravity-scaled jumps & drops/trigger_hurt/lock-and-key/counter/targeted-plat/
-                        per-skill/run-off/order-timing/wiring checks, water swim edges, Q1 func_plat lifts & opt-in --rj
-                        routing & high-ground counterability, verticality & travel-distance profile (--targets --ref duel|large|auto; pending Q2 benchmark notice on BSP38)
-  ctfprofile.py         compiled BSP29 CTF route-independence diagnostics: walk (hook-off) & grapple
-                        (hook-on) flag routes, LOS-separated lanes, single-vantage chokes, flag exits
-  duelprofile.py, DUELPROFILE.md   compiled BSP29 duel spawn vulnerability (1,000u sound/LOS & RA/MH
-                        interception), out-of-control recovery & race margin, and YA+MH comeback loop vs.
-                        RA dominant overlook (classic bands + dm4 negative control in gallery/profiles/duel_refs.json)
-  combatprofile.py, COMBATPROFILE.md   compiled BSP29 3D sightlines, overlook asymmetry (kill boxes &
-                        perches), disengage / time-to-cover heatmaps, classic bands, and --diff mode
-  trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness, predicted dead
+                        per-skill/run-off/order-timing/wiring checks, arena deep horizontal drop-offs & hazard-floor slab guards, water swim edges, Q1/Q2 func_plat lifts, Q2 func_train edges,
+                        opt-in Q2 --double-jump, & opt-in --rj routing & high-ground counterability, verticality & travel-distance profile (--targets --ref duel|large|q2duel|q2dm|auto; Q2 pools from gallery/profiles/q2_refs.json)
+  ctfprofile.py         compiled BSP29/BSP2/BSP2rmq & Q2 BSP38 (IBSP:38/QBSP:38) CTF route-independence
+                        diagnostics: walk (hook-off) & grapple (hook-on; ThreeWave Q2 650/650 u/s) flag routes,
+                        LOS-separated lanes, single-vantage chokes, flag exits, Q2 techs (gallery/profiles/q2_ctf_refs.json)
+  duelprofile.py, DUELPROFILE.md   compiled BSP29 (QW) & BSP38 (Q2) duel spawn vulnerability (1,000u QW / 1,080u Q2 sound/LOS & RA/MH or BA/MH
+                        interception), out-of-control recovery & race margin, and YA+MH / CA+MH comeback loop vs.
+                        top-armor dominant overlook (classic bands in gallery/profiles/duel_refs.json & q2_duel_refs.json)
+  combatprofile.py, COMBATPROFILE.md   compiled BSP29/BSP2 & Q2 BSP38 3D sightlines, overlook asymmetry (kill boxes &
+                        perches), disengage / time-to-cover heatmaps, --instagib rail-only sightline report, classic bands, and --diff mode
+  trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness on BSP29 & Q2 BSP38, predicted dead
                         wings/chokes, floor-sliced heatmaps & build diffs (MVD evidence in gallery/traffic/)
-  itemprofile.py, itemcheck.py, ITEMS.md   BSP29 item-economy diagnostics (inventories incl. H15/H25 & small/big ammo crate splits, directed
+  itemprofile.py, itemcheck.py, ITEMS.md   BSP29 & Q2 BSP38 item-economy diagnostics (inventories incl. Q1 H15/H25 & small/big ammo crates, Q2 H2/H10/H25 & shards, directed
                         routes with func_plat lifts, water swim edges, walk-time & major-resource
-                        transit/1000u sound-range summaries, optional --rj deltas, RL/LG/resource
+                        transit/sound-range summaries, optional --rj deltas, RL/LG or RL/RG resource
                         trios, hypothetical --move) and MVDSV edict verification
   section.py, iso.py    side-on slices and isometric cutaways of a map from its JSON
   flagtime.py, strip_ill.py   older CTF timing / visual-build helpers
-examples/               four finished maps whose Python sources rebuild cleanly from this folder
-  ctf_bastion/          CTF, 180-degree rotation; rival forts; emblems, perches, side routes
-  ctf_circuit/          CTF, mirror symmetry; "theta" racetrack; glazed-tile team colours,
+examples/               seven finished maps (4 Q1 + 3 Q2) whose Python sources rebuild byte-identical .map files from this folder
+  ctf_bastion/          Q1 CTF, 180-degree rotation; rival forts; emblems, perches, side routes
+  ctf_circuit/          Q1 CTF, mirror symmetry; "theta" racetrack; glazed-tile team colours,
                         strips that follow stairs, banners, inlays, a cupola, route timing
-  ca_lyceum/            Clan Arena 8-12, asymmetric; hub + satellites; marble with error
+  ca_lyceum/            Q1 Clan Arena 8-12, asymmetric; hub + satellites; marble with error
                         diffusion, a sky oculus, columns with bases and capitals
-  ctf_strata/           CTF, rotation; two stacked levels, covered side lanes, light wells;
+  ctf_strata/           Q1 CTF, rotation; two stacked levels, covered side lanes, light wells;
                         stratified walls, team lights by half, direction signs, a sun
-gallery/                plan + preview sheet of the nine maps, GALLERY.md; profiles/: height, duel, CTF,
-                        combat & lighting surveys (JSON + comparison figures); items/: reference
+  q2_duel_turbine/      Q2 Duel (OpenTDM 1v1), asymmetric; industrial turbine hall + 4-tier (-96/0/+128/+256)
+                        BA/CA/MH loop, lift, tele_pad loop, 24-bit RGB PNG + .wal_json + drop-in .pak
+  q2_ffa_silo/          Q2 FFA (OpenFFA 4-6p), 180-degree rotation; 4-tier (-128/0/+128/+256) brutalist silo + Quad bridge,
+                        control lofts, conduit undercrofts, shard trails & secondary Q2 DM pickups (Adrenaline, Power Shield, Pack)
+  q2_ctf_conduit/       Q2 CTF (ThreeWave 4v4-6v6), mirror symmetry; cobalt vs crimson turbine bases,
+                        3-lane mid with non-sky grapple routes, dual team1/2 + DM spawns & dynamic ThreeWave techs
+gallery/                plans + preview sheets for the 9 Q1 maps and 3 Q2 example maps (GALLERY.md); profiles/: height, duel, CTF,
+                        combat, lighting & Quake 2 surveys (JSON + comparison figures); items/: reference
                         item-placement survey; traffic/: MVD occupancy correlation evidence
-demos/                  MVD demo reader (mvd.py), in-play verticality (vert.py), occupancy vs.
-                        topology traffic (traffic.py), and reference CA / CTF scripts
+demos/                  QuakeWorld MVD (mvd.py) & Q2PRO .mvd2/.mvd2.gz (mvd2.py) readers, in-play verticality (vert.py),
+                        occupancy vs. topology traffic (traffic.py), and reference CA / CTF scripts
 tests/                  checked-in unit & regression tests + parallel runner (run_parallel.py;
                         primitives, clip, mechanics, rj/plat, render, texcheck, duel/combat/traffic/ctf/vprofile,
-                        race, sp, episode, collide_cmp, check, games, bsp, trace, q2_build/q2tex/q2_writer_check/vprofile_q2, versioning)
+                        race, sp, episode, collide_cmp, check, games, bsp, numba_cache, trace, mvd2, profilers_q2, q2_build/q2tex/q2_writer_check/vprofile_q2/q2modes/q2_examples, versioning)
 VERSION                 canonical SemVer version file
 LICENSE                 MIT License (covers the repository, except qmap/quake_palette.lmp)
 ```
@@ -124,8 +137,8 @@ LICENSE                 MIT License (covers the repository, except qmap/quake_pa
 Requirements: Python 3 with numpy, pillow, scipy, matplotlib, numba; **ericw-tools** (qbsp, vis, light;
 2.0 for Quake 2 `-q2bsp`) built from source; a QuakeWorld client (`ezQuake`) for Q1 multiplayer/race
 maps, a vanilla Quake 1 single-player engine (`Ironwail`, `QuakeSpasm`, or `vkQuake`) for Q1 SP maps,
-or `Q2PRO` / `Yamagi Quake II` for Quake 2 Milestone 1 builds (full Q2 design chapter and benchmarks
-are targeted for `5.0.0`).
+or `Q2PRO` / `Yamagi Quake II` for Quake 2 builds (see [section 14](#14-quake-2-design-pipeline-and-gotchas)
+for the Quake 2 workflow, benchmarks, and `.pak` packaging).
 
 Verify the Python checks and test suite first (no `qbsp` required):
 
@@ -170,9 +183,10 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    where the levels are, what looks down on what, which routes climb. A plan alone hides exactly
    the thing our maps were short of (section 3, *Design for height*).
 3. **Layout blockout** with the blockout textures. Deliver `.bsp`, `.map`, `.wad` (for Quake 2
-   builds, deliver `textures/<texset>/*.png` instead of a `.wad` — copy `<name>.bsp` to
-   `baseq2/maps/` and `textures/<texset>/*.png` to `baseq2/textures/<texset>/`; `.wal_json` is
-   compile-time only, and Yamagi needs `r_retexturing 1`, the default), a top-down **plan
+   builds, `GAME=q2 bash build.sh` emits a drop-in `<name>.pak` bundling `maps/<name>.bsp`,
+   `textures/<texset>/*.png` without `.wal_json`, and any local custom `env/<sky>*` — drop
+   `<name>.pak` directly into `baseq2/`; Yamagi needs `r_retexturing 1`, the default, and
+   `PAK=0` skips packaging), a top-down **plan
    image**, **sections** and an **iso cutaway** (`section.py`, `iso.py`), **preview renders**, a
    README. The human runs around in game and reports.
 4. **Layout fix rounds** — structural changes only. Re-run every check and read the height
@@ -193,7 +207,9 @@ ctf_bastion and ctf_strata: see their build notes in section 13.)
    `collide_cmp.py` as an audit (exit 0 on pure texture rounds; otherwise confirm every diff is
    declared and catch silent contents bugs — see section 5 and gotcha 31), list every collision
    change by location in the build notes, and re-run the full check suite whenever collision
-   changes.
+   changes. For Quake 2 builds, switch `TEXSET` in `_core.py` from `'bktex'` to a short per-map
+   name (keeping `<TEXSET>/<name>` within Quake 2's 31-character texinfo limit) before painting
+   custom textures so multiple `.pak` files in `baseq2/` never collide.
 6. **Texture touch-up rounds** driven by the human's in-client screenshots. They find what your
    renderer can't: palette tints, lightmap seams, misaligned edges. Fix the whole *class* of
    problem each time, not just the pictured spot.
@@ -539,7 +555,8 @@ high-speed strafejumping and wall-hugging never snag.
     `map_tex('bk_clip')` into `worldspawn` in Q2 (inheriting on-disk `PLAYERCLIP` + `NODRAW`
     `.wal_json` when present, or emitting explicit `CONTENTS_PLAYERCLIP | CONTENTS_DETAIL`
     (`134283264`) and `SURF_NODRAW` (`128`) so it still works when a custom Q2 `TEXSET` omits
-    `bk_clip.wal_json`).
+    `bk_clip.wal_json`, with the resulting harmless `qbsp` missing-texture warning filtered by
+    `build.sh`).
   - A clipped stair rises up to `16u` higher than the back of each underlying tread — ensure
     ceilings stay `> 56u` above the slope (`vprofile.py --check` is authoritative near the `56u`
     limit, since `check.py`'s coarse 16u low-edge ramp grid overstates headroom by up to one
@@ -595,24 +612,24 @@ spatial, acoustic, or visual idea, not as a new box to tick in every map.
 `vprofile.py` measured all nine against **two classic QuakeWorld reference pools** from their
 collision hulls alone:
 * **Five compact / duel classics** (`aerowalk`, `ztndm3`, `dapak12`, `naked3`, `naked4`;
-  `gallery/profiles/profiles.json`) — 1on1 / small-team maps (`travel_median` 823–1,148).
+  `gallery/profiles/profiles.json`) — 1on1 / small-team maps (`travel_median` 821–1,139).
 * **Ten larger QuakeWorld classics** (`gallery/profiles/large_refs.json`) — six well-regarded
   custom multi-player maps (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`;
-  `travel_median` 905–1,802) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
-  `e1m2`; `travel_median` 2,189–2,301). (`dm2` is omitted from the automated `vprofile` ranges
+  `travel_median` 933–1,802) plus four canonical 4v4 TDM classics (`dm3`, `e2m2tdm`, `cmt3`,
+  `e1m2`; `travel_median` 2,165–2,352). (`dm2` is omitted from the automated `vprofile` ranges
   because significant floor remains button- and rocket-jump-gated in the walk+lift+swim model.)
 
 The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
 
 | measure | 5 compact classics | 10 larger classics | our first nine maps |
 |---|---|---|---|
-| route height change per 1000 units, item to item | **251–551** | **122–254** *(6 customs: 122–254)* | 61–229 |
+| route height change per 1000 units, item to item | **252–552** | **116–253** *(6 customs: 116–253)* | 61–229 |
 | item pairs whose route changes level | 0.89–0.96 | 0.75–0.98 *(8 of 10 ≥ 0.89)* | 0.65–0.95 |
 | effective levels (64-unit bands) | 3.9–5.2 | **4.3–9.0** *(6 customs: 4.3–7.8)* | 2.0–4.1 |
 | share of floor on the biggest level | 0.28–0.41 | **0.22–0.37** | 0.43–0.78 |
 | stacked share (two floors ≥ 64 apart) | 0.19–0.21 | 0.07–0.26 | 0.00–0.32 |
 | floor that can see floor ≥ 64 below it | 0.46–0.62 | 0.25–0.66 | 0.23–0.55 |
-| of what you see, share ≥ 64 above or below | 0.31–0.42 | 0.16–0.47 | 0.17–0.42 |
+| of what you see, share ≥ 64 above or below | 0.31–0.42 | 0.17–0.50 | 0.17–0.42 |
 | wall area that is not axis-aligned | 0.03–0.22 | 0.03–0.30 | 0 |
 | teleporters | 2–5 | 2–7 | 0–2 |
 
@@ -623,23 +640,23 @@ The full per-map tables are in [`gallery/GALLERY.md`](gallery/GALLERY.md).
   Our early maps sat at 0.43–0.78 because they treated one main floor as the default and hung side
   trips off it.
 * **Larger maps add *more* elevation bands, not wider flat slabs.** Effective levels climb from
-  3.9–5.2 on the compact classics to **4.3–7.8** on the six larger customs (`skull` 5.98,
+  3.9–5.2 on the compact classics to **4.3–7.8** on the six larger customs (`skull` 6.02,
   `schloss` 6.67, `cmt4` 7.80) and **5.3–9.0** on `e1m2`/`e2m2tdm`/`dm3`/`cmt3`.
 * **Every reference map uses angled walls (`0.03–0.30`) and active teleporters (`2–7`).**
   Teleporters are also what keep larger multi-level footprints tight to traverse (`skull` has
-  2,031k sq units of floor yet plays at `travel_median` 905).
-* **Route height change per 1,000 units drops naturally with horizontal scale.** Only `cmt4` (`254`,
-  with vertical water shafts) reaches the bottom of the duel cohort's `≥ 250`: height span grows
+  2,050k sq units of floor yet plays at `travel_median` 933).
+* **Route height change per 1,000 units drops naturally with horizontal scale.** Only `cmt4` (`253`,
+  with vertical water shafts) reaches the bottom of the duel cohort's `≥ 252`: height span grows
   slowly (~270–688 units) while horizontal travel between pickups roughly doubles, so the other nine
-  larger classics sit at **122–221** (`skull` 221, `bravado` 216, `e1m2` 210, `schloss` 194, `cmt3`
-  187, `dm3` 180, `spinev2` 133, `e2m2tdm` 128, `ultrav` 122). Crucially, **`route_level_pairs`
+  larger classics sit at **116–216** (`bravado` 216, `e1m2` 210, `skull` 208, `schloss` 194, `cmt3`
+  187, `dm3` 180, `spinev2` 133, `e2m2tdm` 128, `ultrav` 116). Crucially, **`route_level_pairs`
   stays high (0.89–0.98 on 8 of 10)**: routes still change level on almost every item trip, just
   over longer horizontal runs. Do not force duel-scale `≥ 250` onto a large map.
 * **Stacking and overlooks depend on architectural style.** `bravado` and `spinev2` both have
   `stacked_share = 0.07` and still feel strongly vertical through terraced levels and sightlines
   (`bravado`: `overlook 0.66`, `cross_sight 0.38`, `eff_levels 4.30`), while open/atrium-linked
-  larger maps (`skull` 0.55/0.47, `schloss` 0.48/0.36, `dm3` 0.44/0.31, `cmt3` 0.46/0.30) keep
-  high overlooks whereas walled room-and-corridor layouts (`ultrav` 0.25/0.23, `e2m2tdm` 0.26/0.16,
+  larger maps (`skull` 0.56/0.50, `schloss` 0.49/0.37, `dm3` 0.43/0.29, `cmt3` 0.46/0.29) keep
+  high overlooks whereas walled room-and-corridor layouts (`ultrav` 0.25/0.23, `e2m2tdm` 0.27/0.17,
   `cmt4` 0.38/0.30) trade wide sightlines for tighter compartmentalized fights.
 
 **Stacked is not vertical.** Strata stacks more floor than any classic (0.32 of the footprint has
@@ -651,12 +668,16 @@ hook back up) were the feature the group singled out.
 
 **Targets.** `build.sh` runs `vprofile.py --check --targets --ref "$VPROFILE_REF"` (`VPROFILE=0`
 skips it), defaulting `VPROFILE_REF` to `REF` in `_core.py` or `auto` — which picks `--ref duel`
-for compact maps (`travel_median <= 1160`) and `--ref large` for larger CA, 4v4 TDM, and CTF maps
-(`travel_median > 1160`). Note that `auto` chooses strictly by travel-distance size, not game mode,
-so compact CTF or Clan Arena maps with `travel_median <= 1160` select `duel` unless pinned. You can
-pin a pool per map via `REF = 'duel' | 'large' | 'auto'` in `_core.py`, override it on the command
-line via `VPROFILE_REF=large bash build.sh`, or invoke `vprofile.py map.bsp --targets --ref duel|large|auto`
-directly (direct CLI invocations still default to `--ref duel`). Treat both reference tables as
+for compact QW maps (`travel_median <= 1160`) and `--ref large` for larger QW CA, 4v4 TDM, and CTF
+maps (`travel_median > 1160`), or on Quake 2 BSP38 picks `--ref q2duel` (`travel_median <= 1500`)
+and `--ref q2dm` (`travel_median > 1500`) from `gallery/profiles/q2_refs.json`. Note that `auto`
+chooses strictly by game and travel-distance size, not game mode, so compact CTF/CA maps on QW
+(`travel_median <= 1160`) select `duel` and medium DM/TDM maps on Q2 (`travel_median <= 1500`)
+select `q2duel` unless pinned. You can pin a pool per map via
+`REF = 'duel' | 'large' | 'q2duel' | 'q2dm' | 'auto'` in `_core.py`, override it on the command
+line via `VPROFILE_REF=large bash build.sh` (or `VPROFILE_REF=q2dm`), or invoke
+`vprofile.py map.bsp --targets --ref duel|large|q2duel|q2dm|auto` directly (direct CLI invocations
+default to `--ref duel` on QW and `--ref q2duel` on Q2). Treat all reference tables as
 **diagnostics and comparisons, not release gates, proof of gameplay quality, or a 9/9 checklist** —
 report where a map sits, and never add token
 teleporters or move good items solely to push a metric across a threshold. In particular, Clan Arena
@@ -664,28 +685,40 @@ plays without item incentives, so item-route height cannot validate CA circulati
 
 **Reference variance & deliberate metric trade-offs.** Keep in mind how `--targets` bands are built:
 each row is simply the **min–max of a small sample** (5 compact classics for `--ref duel`, 10 larger
-classics for `--ref large`). On a 5-map sample, one classic often sets a tight boundary — for
+classics for `--ref large`, 9 Q2 duel references for `--ref q2duel`, 3 Q2 DM/TDM references for
+`--ref q2dm`). On a small sample, one map often sets a tight boundary — for
 example, `dapak12` defines the low/worse edge of **5 of the 9** duel bands, and duel `stacked_share`
 happens to cluster at `0.19–0.21` (so a `0.18` prints `LOW` despite sitting right next to the
-classics). Across `gallery/profiles/profiles.json`, `large_refs.json`, and `ctf_refs.json`, beloved
+classics). Across `gallery/profiles/profiles.json`, `large_refs.json`, `ctf_refs.json`, and
+`q2_refs.json`, beloved
 classics routinely trade off individual measures for a clear spatial identity:
 * **5 compact duel classics:** `dapak12` sets the low/worse edge on 5 metrics (`eff_levels 3.88`,
   `dominant_level 0.41`, `overlook_share 0.46`, `cross_level_sight 0.31`, `route_vert_per_1000
-  251`) while leaning on **5 teleporters** and tight tiered loops; `ztndm3` sits low on
+  252`) while leaning on **5 teleporters** and tight tiered loops; `ztndm3` sits low on
   `angled_walls` (`0.03`, nearly orthogonal) and `teleporters` (`2`) while leading on `eff_levels`
-  (`5.15`); `naked3` spikes far above the rest on `route_vert_per_1000` (`551` vs. `251–304`).
+  (`5.15`); `naked3` spikes far above the rest on `route_vert_per_1000` (`552` vs. `252–302`).
 * **10 larger classics:** spreads across the pool are wide by design — `stacked_share` spans
   `0.07–0.26` (**3.7×** — `bravado` and `spinev2` feel vertical through open terraces with almost no
   stacking), `overlook_share` spans `0.25–0.66` (**2.6×** — `ultrav` and `e2m2tdm` trade wide
-  sightlines for tighter compartmentalized fights), `cross_level_sight` spans `0.16–0.47` (**2.9×**),
-  `eff_levels` spans `4.30–8.98` (**2.1×**), `route_level_pairs` dips to `0.75` on `spinev2`, and
+  sightlines for tighter compartmentalized fights), `cross_level_sight` spans `0.17–0.50` (**2.9×**),
+  `eff_levels` spans `4.30–8.97` (**2.1×**), `route_level_pairs` dips to `0.75` on `spinev2`, and
   `angled_walls` spans `0.03–0.30` (**10×**).
 * **Playable Threewave CTF classics vs. `large_refs`:** among the four well-regarded playable
   full-scale classics (`ctf1`, `ctf5`, `ctf2m1`, `ctf2m3`), **3 of 4** (`ctf1`, `ctf5`, `ctf2m3`)
-  fall on the low/worse side of `large_refs` on **1–3 metrics** (`ctf5` and `ctf2m3` sit at
+  fall on the low/worse side of `large_refs` on **1–2 metrics** (`ctf5` and `ctf2m3` sit at
   `dominant_level 0.51`; `ctf1` has `angled_walls 0.0` and `teleporters 1`; `ctf2m3` has
-  `eff_levels 3.70` and `cross_level_sight 0.15`), while `ctf2m1` itself sits above `large_refs` on
+  `eff_levels 3.88`), while `ctf2m1` itself sits above `large_refs` on
   `stacked_share` (`0.34`) and `teleporters` (`12`).
+* **Quake 2 reference pools (`q2_refs.json`):** the 9-map `q2duel` pool spans wide structural
+  diversity (from unstacked `q2duel4` at `stacked_share 0.0` and flatter `q2duel6` at `eff_levels
+  2.45` / `dominant_level 0.57` up to `q2duel8` at `eff_levels 5.69` / `travel_median 1451`), and
+  accepts all three `q2dm` references with no flags. In the 3-map `q2dm` pool (`q2dm1`, `q2dm3`,
+  `q2rdm2`), **`q2dm3` (The Frag Pipe) is a weak anchor**: its `travel_p90 / travel_median` ratio is
+  `3.29` (`4234u` vs. `1287u`, compared to `1.57–2.32` across every other Q2 reference) and
+  `vprofile.py` places only 5 of its key items, yet it sets the low/worse edge on **6 of 10** `q2dm`
+  metrics (`eff_levels 2.94`, `dominant_level 0.52`, `overlook_share 0.29`, `cross_level_sight 0.15`,
+  `route_vert_per_1000 71`, `route_level_pairs 0.57`). Treat `q2dm` lower bounds as loose floors and
+  compare against `q2dm1` and `q2rdm2` directly when tuning 4v4 TDM layouts.
 
 **Use that freedom deliberately.** You do not need 9/9 `ok` / `ok+` verdicts to ship a great map.
 Compromising on one metric — or a small number of them — is often *how* a layout achieves a
@@ -919,6 +952,41 @@ routes. Use small health (`H15`/`H25`) and ammo with spatial intent rather than 
   - **Quake 2 (`GAME=q2`):** ammo boxes are single-size (`ammo_shells` 10, `ammo_bullets` 50,
     `ammo_cells` 50, `ammo_grenades` 5, `ammo_rockets` 5, `ammo_slugs` 10) and `item()` rejects
     non-zero `flags` in Q2 mode.
+* **Quake 2 armor shards (`item_armor_shard`) and secondary DM pickups (`item_adrenaline`,
+  `item_power_shield`, `item_pack`, `weapon_bfg`):** across stock `q2dm1`–`q2dm8`,
+  `item_armor_shard` appears on **7 of 8 (`88%`)** maps (and on **10 of 11** maps in
+  `gallery/profiles/q2_duel_refs.json` — every map except `q2duel1`, e.g., `q2duel2` `9`,
+  `q2duel3` `4`, `q2duel4` `11`, `q2duel5` `4`, `q2duel6` `15`, `q2dm1` `15`, `q2rdm2` `8`),
+  while across stock `q2dm1`–`q2dm8` `weapon_bfg` appears on **4 of 8**, `item_pack` on **3 of 8**,
+  `item_adrenaline` on **1 of 8** (`q2dm5`), and `item_power_shield` on **1 of 8** (`q2dm8`):
+  - **Armor shards (`item_armor_shard`, +2 AP, 20 s respawn):** Q2's closest spatial analogue to
+    Q1 `H15` trails, except shards **overstack past armor caps** (`g_items.c:589-594`, `:1100` —
+    even an unarmored player picks up 2 AP of Jacket-tier armor, and a player holding BA/CA/JA
+    stacks +2 AP on top with no hard cap). Place shards in **readable runs or pockets of 3–6**
+    spaced `48–64u` along secondary connectors, ledge edges, stair landings, or flank alcoves
+    (`template/_items.py` demos a 4-shard `+8 AP` trail in its Q2 branch) — never scatter isolated
+    single shards in open fight rooms, and keep total shard counts modest (`4–12` in duel/small
+    FFA, `8–16` in larger TDM/FFA) so shard runs reward smart rotations without replacing full
+    armor timing.
+  - **Adrenaline (`item_adrenaline`, 60 s respawn):** in deathmatch, refills health to
+    `max_health` (`100 HP`) without raising the cap (`g_items.c:186-198` only increments
+    `max_health` by `+1` when `deathmatch` is off). Place at most **1** per duel/FFA map
+    in an off-loop commitment pocket, elevated ledge, or side drop where a surviving player must
+    route off the main armor cycle to claim it (seen in `q2duel2`, `q2duel4`, `q2duel5`, `q2duel8`,
+    `koldduel1`, and `q2dm5`).
+  - **Power Shield (`item_power_shield`, 60 s respawn):** toggleable energy shield absorbing 66%
+    of incoming damage at the cost of `ammo_cells` (`g_items.c:1136-1145`), creating strong
+    cross-resource tension with the Hyperblaster and BFG. Best reserved for **FFA, TDM, and CTF**
+    (placed away from large cell caches so holding it requires managing cell economy) rather than
+    tight 1v1 duel loops.
+  - **Ammo Pack (`item_pack`, 180 s respawn) & Bandolier (`item_bandolier`, 60 s):** `item_pack`
+    raises all ammo caps and grants one box of every ammo type (`g_items.c:246-315`) on a long
+    3-minute timer — useful as a single secondary contest point in a quiet wing on FFA/TDM maps
+    (and occasionally duel, e.g., `q2duel2`).
+  - **BFG10K (`weapon_bfg`, 30 s respawn, 50 cells/shot):** massive-area power weapon (`200 dmg`
+    DM blast, `256u` in-flight laser radius in `g_weapon.c:770`, `1,000u` final explosion radius,
+    `400 u/s` projectile). Omit from duel; in FFA, 4v4 TDM, or large CTF (`q2ctf1`, `q2ctf4`),
+    place at most **1** on an exposed or risky commitment spot separated from major cell clusters.
 * **Give dead ends and quiet corners a real commitment reward.** Tucking a paired health/ammo
   cache (`2×H15`, `H15 + H25`, `H15`/`H25 + rockets/cells`, `2×H25`, or `GA`) into a side alcove
   turns an otherwise dead corner into a meaningful risk-reward dip (and both `check.py` and
@@ -1013,9 +1081,10 @@ Place*) as a negative control makes the failure modes concrete.
     every hot or RA/MH-visible spawn; instead avoid stranding any spawn far from armor/weapon
     recovery (like `dm4`'s MH spawn at `5.34 s` to nearest armor and `5.76 s` to weapon + armor).
     `pick_spawns.py --mode duel` checks these three classic ceilings (`2.01 s` weapon, `3.43 s`
-    armor, `3.89 s` weapon + armor) automatically and prints a `WARNING:` line (also recorded in
-    `summary.recovery_warnings` with `--json`) whenever the selected set's worst spawn exceeds any
-    of them.
+    armor, `3.89 s` weapon + armor) automatically — or the Q2 duel ceilings (`3.05 s` weapon,
+    `4.36 s` CA/JA, `5.05 s` weapon + armor from `gallery/profiles/q2_duel_refs.json`) on Q2
+    JSONs — and prints a `WARNING:` line (also recorded in `summary.recovery_warnings` with
+    `--json`) whenever the selected set's worst spawn exceeds any of them.
 * **Dual-purpose Quad placement (great for FFA/TDM, invisible in duel):** because KTX `/1on1`
   suppresses powerups, including a **Quad** makes a duel map double cleanly for FFA and 2v2/4v4 TDM
   — **provided Quad is never central to the duel layout.** Both profiled duel classics that ship
@@ -1103,9 +1172,10 @@ only valid shape leaves a huge amount of fun CTF design space unexplored.
   (`~13.1–16.7 s` model time) and opens an additional LOS-independent crossing on `ctf2m3` (and
   speeds up lift-heavy `ctf2m4` from `38.5 s` walk to `25.4 s`, `1.51×`). Avoid tiny straight-spine
   runs (`ctf3`: `2,720u` / `8.6 s` walk, `6.8 s` model hook) or accidental one-way asymmetry
-  (`ctf6`: `3.42×`). Aim for real height play rather than flat side tubes: `ctf1`, `ctf5`, `ctf2m1`,
-  and `ctf2m3` span `eff_levels 3.7–5.9`, `stacked_share 0.24–0.34`, and `route_vert_per_1000`
-  `139–333` — with plenty of room for intentional trade-offs on individual measures.
+  (`ctf6`: `1.44×`, `7,121u` vs. `4,950u` across a `3.15×`-winding maze around close `1,572u`
+  flags). Aim for real height play rather than flat side tubes: `ctf1`, `ctf5`, `ctf2m1`,
+  and `ctf2m3` span `eff_levels 3.9–5.9`, `stacked_share 0.24–0.34`, and `route_vert_per_1000`
+  `139–329` — with plenty of room for intentional trade-offs on individual measures.
 * **Place CTF powerups in contested neutral space — and consider Pent, Ring, or Biosuit beyond
   Quad.** Across the ten Threewave CTF classics (`gallery/profiles/ctf_refs.json`, plus local BSP
   audit for Biosuit), **Quad appears on `9/10` (`90%`)**, **Pent on `2/10` (`20%`: `ctf3`,
@@ -1138,26 +1208,26 @@ recording; inspect and playtest findings rather than treating them as a gate. Se
 [traffic definitions and demo comparison](qmap/TRAFFICPROFILE.md).
 
 **Sizing a map: by travel and mode, not by floor area.** Helix (`2,070k` floor) and `skull`
-(`2,031k` floor) both carry more floor than any of the five compact classics (`1,083k–1,600k`) yet
-play at duel/compact travel speed (`797` and `905`): stacked floor adds area, not distance, and
+(`2,050k` floor) both carry more floor than any of the five compact classics (`1,083k–1,600k`) yet
+play at duel/compact travel speed (`797` and `933`): stacked floor adds area, not distance, and
 pads, drops, and teleporters shorten trips. `vprofile.py` measures **travel** — the median and
 90th-percentile walking distance between random spots on reachable floor (teleporters, pads, and
 drops included) — and `build.sh` prints a size line.
 
 | travel median (90%) | reference & toolkit maps | typical mode / player count |
 |---|---|---|
-| 797–950 (1234–1745) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
-| 962–1160 (1466–2283) | bravado, naked4, spinev2, dapak12, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
+| 797–950 (1234–1875) | helix, naked3, relay, skull, aerowalk | duel / FFA 2–6; Clan Arena 4–10 |
+| 961–1160 (1463–2283) | bravado, naked4, spinev2, dapak12, crucible, lyceum, dm6, cistern, ztndm3 | duel / FFA 4–8; Clan Arena 6–12; compact 4v4 TDM |
 | 1200–1400 (2095–3170) | agora, vigil, ultrav | Clan Arena / FFA / TDM 8–12+ |
-| 1600–2350 (2896–4752) | schloss, cmt4, cmt3, e1m2, dm3, e2m2tdm | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
-| 1861–3042 (3436–5785) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
+| 1600–2352 (2917–4566) | schloss, cmt4, cmt3, e1m2, dm3, e2m2tdm | full 4v4 TDM / large FFA (too slow for 8–12p CA) |
+| 1771–3040 (3372–5785) | ctf8, ctf2m3, ctf5, ctf1, ctf2m1; bastion, strata, circuit | CTF (8–12+) |
 
-**Mode changes the right travel band.** `travel_median` 1,600–2,350 is canonical 4v4 TDM territory
-(`schloss` 1,616, `cmt4` 1,802, `cmt3` 2,189, `e1m2` 2,208, `dm3` 2,209, `e2m2tdm` 2,301) because
+**Mode changes the right travel band.** `travel_median` 1,600–2,352 is canonical 4v4 TDM territory
+(`schloss` 1,615, `cmt4` 1,802, `cmt3` 2,165, `e1m2` 2,204, `dm3` 2,206, `e2m2tdm` 2,352) because
 teams hold wings, time items, and regroup. In Clan Arena, where there are no item timers and rounds
 end on elimination, that same scale drags: in our group's demos, 8-player CA on `cmt4` (1,802) ran
 a **74 s** median round (longer than `ctf1` at 70 s), while `spinev2` (1,014), `dm6` (1,097),
-`ztndm3` (1,148), and `ca_agora` (1,273) sat cleanly in the **35–45 s** sweet spot. For an 8–12p
+`ztndm3` (1,139), and `ca_agora` (1,273) sat cleanly in the **35–45 s** sweet spot. For an 8–12p
 CA map with strong verticality, aim travel at ~1,050–1,350 even if total floor area reaches
 2,200k–2,800k, using teleporters, drops, and compact loops to keep transit brisk. For CTF, size
 routes to play well with both hook off (clean on-foot travel) and hook on (big enough that grapple
@@ -1168,6 +1238,59 @@ travelled was ~100–125 on dm6, 148 dm2, 91 dm4, ~150–165 ctf1, 159 ctf3, 138
 ca_agora; players were airborne 17–26% of the time. These are lower than the route measure
 (players linger and fight on a level), so compare in-play numbers only with in-play numbers.
 Measure our new maps the same way once the group has played them.
+
+### Quake 2 mode profiles (Duel, TDM, FFA, RA2, Instagib, Freeze Tag)
+
+Every Quake 2 mode uses the same `300 u/s` movement, `32×32×56` standing box (`28u` ducked), and
+`100 dmg` hitscan railgun, but differs sharply in target scale, spawn count, and special entity or
+geometry needs. Area and spawn-spacing bands below are measured from the Quake 2 reference benchmarks
+(`gallery/profiles/q2_refs.json`, `gallery/profiles/q2_duel_refs.json`; CTF benchmarks live in
+`gallery/profiles/q2_ctf_refs.json`), and server-mod entity rules were verified directly against
+upstream source (`qmap/q2modes.py` enforces them on compiled Q2 BSP38 maps):
+
+| Mode | Reference server mod | Typical players | Recommended DM spawns & spacing | Recommended area & travel (Q2 refs) | Special entities & mode checks |
+|---|---|---|---|---|---|
+| **Duel** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `2` (1v1) | `5–8` DM spawns; min 3D `≥ 200u` (typical `240–330u`), median `600–1,250u`, `≤ 1` mutual-LOS pair | `1,000k–2,200k` sq u (`q2duel` med `1,725k`), travel `760–1,350u` | None beyond vanilla baseq2 (`info_player_deathmatch`, `info_player_start` for Yamagi, `info_player_intermission`; OpenTDM cap `64` spawns). Run `duelprofile.py`. |
+| **TDM** | **OpenTDM** (`packetflinger/opentdm` `e8fe97f`: match lock, ready-up, overtime) | `4–8` (2v2–4v4) | `8–12` DM spawns (`6–8` for 2v2, `8–12` for 4v4); min 3D `≥ 200u`, median `900–1,250u` (`q2dm1` `1,048u`, `q2rdm2` `1,018u`) | `1,700k–3,600k` sq u (`q2rdm2` `2,028k`, `q2dm1` `3,592k`), travel `1,200–1,650u` | None beyond vanilla baseq2 (OpenTDM cap `64` spawns; match lock, ready-up, overtime, and item bans are server cvars/votes, not map keys). |
+| **FFA** | **OpenFFA** (`q2pro/openffa` `92e680e`) | `4–12` (small `4–6`, full `6–12`) | `8–16` DM spawns (`≥` peak player count to avoid telefrags); min 3D `≥ 200u`, median `800–1,250u` | `1,350k–3,600k` sq u (`1,350k–2,100k` 4–6p; `2,000k–3,600k` 6–12p), travel `880–1,650u` | None beyond vanilla baseq2 (OpenFFA cap `64` spawns; farthest / avoid-two-closest / telefrag-avoidance spawn selection). |
+| **Rocket Arena 2** ("Clan Arena") | **OpenRA2** (`packetflinger/openra2` `c718a59`) | `2–12` per arena (1v1–6v6; mod cap `10`/team, `5` teams, `8` arenas) | `8–12` DM spawns per arena; min 3D `≥ 256u`, median `800–1,200u` (check team split spread with `contact.py`) | `1,200k–2,600k` sq u per arena, travel `850–1,350u` | Multi-arena: contiguous integer `arena` (`1..N`, `N ≤ 8`, no gaps) + `message` (arena name) on each `info_player_intermission` and matching `arena` on each arena's `info_player_deathmatch` (optional `worldspawn` `arena` sets default). **No `arena` key** runs cleanly as a single arena (`#1`). Items ignored. |
+| **Instagib** | OpenFFA / OpenTDM rail-only config | `4–12` (FFA or 2v2–4v4) | `8–16` DM spawns; min 3D `≥ 256u`, median `800–1,200u`, **0 mutual-LOS spawn pairs** | `1,350k–2,700k` sq u, travel `850–1,400u` | None beyond vanilla baseq2 (items ignored). Run `combatprofile.py map.bsp --instagib` (or `q2modes.py --mode instagib`) for the rail-only sightline report (longest hitscan lines, cross-arena LOS, spawn exposure). |
+| **Freeze Tag** | **Freeze Tag** (`dbircsak/freeze-tag-quake2-rerelease` `4ea4325`) | `4–16` (2v2–8v8; `freeze.cfg` `maxclients 20`) | `10–16` DM spawns (optional `info_player_team1`/`2` fallback); min 3D `≥ 256u`, median `900–1,350u` | `1,700k–3,600k` sq u (`q2rdm2`/`q2dm1` to compact `q2ctf3` `3,271k`), travel `1,150–1,650u` | Vanilla spawns; geometry must leave clear **thaw spots** (`≥ 64u` space so a teammate can stand next to a frozen body within `MELEE_DISTANCE = 50u` for `3s`, `180s` auto-thaw) and non-sky (`!SURF_SKY`) **grapple routes** (`hook_max_len 1000u`, `hook_min_len 40u`, `hook_speed 1000 u/s`, `hook_rpf 50`). Run `q2modes.py --mode freezetag`. |
+
+*(Player counts above state standard competitive/server formats and source-verified mod caps — OpenRA2 `MAX_TEAM_PLAYERS = 10` in `g_arena.h:26`, Freeze Tag `freeze.cfg` `maxclients 20` — rather than scraped live-server censuses; `quakehub.net` tracks mode share, not per-server player counts, as noted in `gallery/profiles/q2_refs.json`. Quake 2 CTF is covered separately in the CTF section and `gallery/profiles/q2_ctf_refs.json`: `q2ctf1`–`q2ctf5` span `3,271k–7,149k` sq u, travel `2,213–3,190u`, `9–14` `info_player_team1`/`2` initial spawns + `7–22` `info_player_deathmatch` respawns, `item_flag_team1`/`2`, and `item_tech1..4`.)*
+
+* **OpenTDM & OpenFFA source audit (Duel / TDM / FFA):** Checked directly against
+  `packetflinger/opentdm` (`e8fe97f`: `src/g_spawn.c:103-179`, `src/g_save.c:30-79`,
+  `src/g_local.h:410`, `src/g_tdm_core.c:1302-1700, 2145-2167`) and `q2pro/openffa` (`92e680e`:
+  `g_spawn.c:127-267, 604-611`, `g_local.h:405`, `p_client.c:682-915`). Neither mod adds any
+  custom map entity classname or worldspawn/entity key — both read standard vanilla baseq2
+  entities (`info_player_deathmatch`, `info_player_start`, `info_player_intermission`, standard
+  items/movers/teleporters) and cap `info_player_deathmatch` at **64** spawns
+  (`TDM_MAX_MAP_SPAWNPOINTS` / `MAX_SPAWNS`). OpenTDM's match lock, ready-up, and overtime
+  (`g_overtime` / `g_tie_mode`) and OpenFFA's spawn selectors are purely server-configured.
+* **Rocket Arena 2 (`arena` keys in `template/` and `check.py`):** In `packetflinger/openra2`
+  (`c718a59`: `g_spawn.c:243, 868-957`, `g_arena.h:24-26`, `p_client.c:741`), there are no
+  `arena_*` entities. A standard Q2 map with **no `arena` key** automatically emulates a single
+  arena (`#1`). For multi-arena maps, declare each sub-arena in `template/_layout.py` with
+  `ra2_arena(num, name, origin, angles, default=False)` (emitting `info_player_intermission` with
+  contiguous integer `arena` `1..N` (`N ≤ 8`, no gaps — OpenRA2 `g_spawn.c:904` loads slots `1..arena_count`)
+  and `message`, plus optional `worldspawn` `arena`) and bind spawns with
+  `spawn(x, y, z, angle, ..., arena=num)`. Both `check.py` (JSON) and `qmap/q2modes.py --mode ra2`
+  (BSP38) validate `arena` ranges/contiguity, arena names, per-arena floor area, and per-arena spawn coverage/connectivity.
+* **Instagib rail-only sightlines (`combatprofile.py --instagib`):** Because Instagib removes
+  weapon/armor control and rocket splash, run `python3 qmap/combatprofile.py map.bsp --instagib`
+  (or `python3 qmap/q2modes.py map.bsp --mode instagib`) to inspect longest unobstructed hitscan
+  lines, **cross-arena sightlines** (`≥ 60%` of the arena diagonal), `≥ 975u` / `≥ 1500u` rail
+  floor shares, and pairwise `info_player_deathmatch` instant-rail spawn LOS.
+* **Freeze Tag thaw spots & grapple routes (`qmap/q2modes.py --mode freezetag`):** Models
+  `dbircsak/freeze-tag-quake2-rerelease` (`4ea4325`: `src/g_freeze.cpp:422-462, 852-1073,
+  1152-1162`, `src/g_local.h:622`, `freeze.cfg`). Checks every reachable floor cell and spawn for
+  clear non-overlapping standing thaw space (`max(|dx|, |dy|) ≥ 32u` within `MELEE_DISTANCE = 50u`
+  with clear body-height `MASK_SOLID` LOS, flagging unthawable `< 64u` perches/alcoves and
+  single-file corridors), and evaluates off-hand grapple routes (`hook_max_len 1000u`,
+  `hook_min_len 40u`, `hook_speed 1000 u/s`, `hook_rpf 50` at the 2023 re-release `40 Hz` tick rate
+  = `2,000 u/s` reel-in limit with `(chainlen - angle) * 5` pull acceleration, `MASK_SHOT`,
+  `SURF_SKY` rejected) against walking spawn-to-spawn transit times.
 
 ### Race map design & KTX `/race` workflow
 
@@ -1241,9 +1364,9 @@ arena traps or spawn sightlines.
     prints a note whenever map bounds exceed `±4096`.
   - **BSP2 (`BSP2=1 bash build.sh`, `qbsp -bsp2`)** lifts BSP29's structural table limits (32k
     clipnodes, 64k faces/edges/vertices/nodes) for large or geometry-heavy maps — it does *not*
-    lift QuakeWorld's `±4096` network coordinate limit. `vprofile.py`, `render.py`, and
-    `texcheck.py` all read BSP29, BSP2, and BSP2rmq natively (`itemprofile.py`, `duelprofile.py`,
-    and `trafficprofile.py` still require BSP29).
+    lift QuakeWorld's `±4096` network coordinate limit. `vprofile.py`, `render.py`, `texcheck.py`,
+    `itemprofile.py`, `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, and `ctfprofile.py`
+    all read BSP29, BSP2, and BSP2rmq natively (`ctfprofile.py` also reads Q2 BSP38 `IBSP:38`/`QBSP:38`).
 
 ### Single-player map design & vanilla Quake 1 workflow
 
@@ -1972,9 +2095,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   rooms from blind-pocket false positives. Stay within `±4096` world coordinates for default
   QuakeWorld servers (larger extents require `sv_bigcoords 1`), and use `BSP2=1 bash build.sh`
   when a large map hits BSP29 clipnode or geometry limits (see section 3, *Race map design &
-  KTX `/race` workflow*; note that `itemprofile.py`, `duelprofile.py`, and `trafficprofile.py`
-  currently require BSP29, while `vprofile.py`, `render.py`, and `texcheck.py` read BSP2/BSP2rmq
-  natively).
+  KTX `/race` workflow*; `vprofile.py`, `render.py`, `texcheck.py`, `itemprofile.py`,
+  `duelprofile.py`, `combatprofile.py`, `trafficprofile.py`, and `ctfprofile.py` all read
+  BSP2/BSP2rmq natively).
 * **Single-player mode (`--mode sp [--gravity 800]`)**: for vanilla Quake 1 single-player maps (`MODE = 'sp'` in
   `_core.py`), `check.py map.json --mode sp` and `vprofile.py map.bsp --check --mode sp` validate
   directed `info_player_start` → `trigger_changelevel` progression independently across Easy,
@@ -2031,8 +2154,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   2+ bands), and surface pistol-start fallback notes; package with
   `python3 qmap/episode.py package episode.json --out dist --format dir|pak`. See section 3,
   *Multi-map episodes & hub campaigns*.
-* **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Report
-  units and seconds at 320 u/s (real carriers in our demos) and 460 u/s (a solo hook run).
+* **Routes** (`routes.py`): measure every distinct run between the flags with `--run`. Reports
+  units and seconds at `320 u/s` (real carriers in our demos) and `460 u/s` (a solo hook run) on
+  QuakeWorld JSONs, or `300 u/s` (walk) and `650 u/s` (grapple, best case) on Quake 2 JSONs.
 * **CTF route independence & hook/walk travel** (`ctfprofile.py map.bsp --png-dir figs/`): on
   compiled CTF BSPs, checks bidirectional flag-to-flag time with **hook off** (walk/jump/tele/pad/swim)
   and **hook on** (grapple swings/climbs), counts visually independent (LOS-separated) midfield
@@ -2048,7 +2172,14 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   (`~1,080k–1,600k` sq u), and `--ref large` for Clan Arena 6–12, 4v4 TDM, and larger multi-player
   maps (`~1,400k–4,710k` sq u; running `--ref duel` on 3,000–4,200k CA maps trips sightline and
   overlooked-by bands from size alone). See [3D combat exposure](qmap/COMBATPROFILE.md).
-* **Pacing** (`contact.py`, CA): compare the spawn spread against a map the group likes.
+* **Pacing** (`contact.py`, CA / RA2 / team modes): compare the spawn spread against a map the
+  group likes. Works on Q1 and Q2 generator JSONs (`300 u/s` walk timing and `game: q2` header on
+  Q2) as well as compiled BSP29/BSP2/BSP38 maps (e.g. `python3 qmap/contact.py q2dm1.bsp`), with
+  automatic per-arena grouping and `--arena N` filtering for multi-arena Rocket Arena 2 maps.
+* **Quake 2 mode profiles** (`qmap/q2modes.py map.bsp --mode duel|tdm|ffa|ra2|instagib|freezetag`):
+  checks compiled Q2 BSP38 maps against mode-specific entity, spawn-count/spacing, and Quake 2 reference area
+  targets (OpenTDM, OpenFFA, OpenRA2 `arena` keys, Instagib rail-only sightlines via
+  `combatprofile.py --instagib`, and Freeze Tag thaw spots & grapple routes).
 * **Visual-pass collision audit** (`collide_cmp.py old.map new.map`): the old "zero collision
   change" rule protected three real things — keeping the playtested layout intact, preventing
   movement snags from solid detail, and catching silent contents changes (retexturing to `clip`,
@@ -2130,12 +2261,13 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   so it cannot see a gap narrower than 32 next to an angled brush, a tight pinch between two solids
   where a 32×32 body barely fits, or a ceiling that catches a player still half on the step above.
   Hook-only perches and thin-edge/clip item support are listed as notes, not errors.
-* **Height** (`vprofile.py map.bsp --targets [--ref duel|large|auto]`, run by `build.sh` with
+* **Height** (`vprofile.py map.bsp --targets [--ref duel|large|q2duel|q2dm|auto]`, run by `build.sh` with
   `--ref "$VPROFILE_REF"`, defaulting to `_core.py`'s `REF` or `auto`): each measure against the
-  selected classic QW range (five compact duel classics or ten larger classics) — `ok`, `LOW`,
-  `HIGH`, or `ok+` (past the range in the good direction). Works on any BSP29, so you can profile
-  a map the group names as a reference. `--json` writes the numbers; `--png FILE` or `--png-dir DIR`
-  writes a height map.
+  selected reference range (five compact QW duel classics, ten larger QW classics, nine Q2 duel
+  references, or three Q2 DM/TDM references in `gallery/profiles/q2_refs.json`) — `ok`, `LOW`,
+  `HIGH`, or `ok+` (past the range in the good direction). Works on any BSP29/BSP2/BSP2rmq or Q2
+  BSP38, so you can profile a map the group names as a reference. `--json` writes the numbers;
+  `--png FILE` or `--png-dir DIR` writes a height map.
 * **Look at it side-on** every layout round: `section.py map.json out.png y=0 x=1200` (slices;
   floor you can stand on in white, air coloured by height, items and spawns near the cut) and
   `iso.py map.json out.png cut=200 cut=470 view=sw` (an isometric cutaway, one panel per cut
@@ -2593,6 +2725,14 @@ floor under each player — a rolling minimum of height over 0.6 s, so jumps don
 per 1000 units travelled), `z_range`, and `airborne` (share of time off the floor). Numbers for
 the group's games are in section 3.
 
+For **Quake 2** matches, `demos/mvd2.py` reads Q2PRO `.mvd2` and `.mvd2.gz` recordings (MVD protocol
+37, versions 2009–2013, legacy and `MVF_EXTLIMITS`/`MVF_EXTLIMITS_2` wire layouts, multi-map
+`mvd_serverdata` resets) in `demos/mvd.py`'s exact 6-tuple shape. `demos/traffic.py` auto-dispatches
+`.mvd2`/`.mvd2.gz` inputs, validates embedded map segments against the BSP, and parses OpenTDM match
+windows (handling timeouts/`PM_FREEZE`, overtime, forfeits, and excluding `vote abort` / admin
+`break` / empty-server cancellations); `demos/vert.py` runs directly on `.mvd2` tracks and exposes
+`win=0.8` for 10 Hz Q2 flat-jump audits (see [`qmap/TRAFFICPROFILE.md`](qmap/TRAFFICPROFILE.md)).
+
 ---
 
 ## 11. Licensing
@@ -2642,8 +2782,10 @@ textures; don't redraw known emblems, logos or characters. Release maps with the
    changed.
 
 High-leverage habits worth keeping: render and check before delivering; a new filename every build
-(`_bN`) so QW clients don't serve cached copies; and in-client screenshots from the human for every
-visual round.
+(`_bN`) so QW/Q2 clients don't serve cached copies; and in-client screenshots from the human for every
+visual round. For Quake 2 (`GAME=q2`, 24-bit RGB PNG + `.wal_json`, per-map `TEXSET`, and automatic
+single-file `<NAME>.pak` packaging), follow the Q2 pipeline in
+[section 14](#14-quake-2-design-pipeline-and-gotchas).
 
 ---
 
@@ -2662,5 +2804,246 @@ visual round.
   (`signcheck.py` lists what you can see from each spawn), `SUN` for moonlight through the oculus,
   `views_lanes.py` / `views_first.py` / `views_detail.py` for lane, first-person and close-up renders,
   `texsheet.py` for a texture contact sheet.
-* Three of the examples (`ca_lyceum`, `ctf_circuit`, `ctf_strata`) include their shipped
-  `README.txt` with change history (`ctf_bastion` predates that habit).
+* `q2_duel_turbine` (**Quake 2 Duel / OpenTDM 1v1**, asymmetric `SYM='none'`, `TEXSET='q2_duel_turbine'`):
+  `python3 texgen_turbine.py textures/q2_duel_turbine && GAME=q2 bash build.sh`
+  (byte-identical `.map` md5 `c137a906cfb399491881f49be4cd7bb1`, sha256 `f0cde2912aa34e55a4b9477711f4390952960efb284e291613ca39392c8654e8`).
+  Sized from `gallery/profiles/q2_refs.json` & `q2_duel_refs.json` (`1,752k` sq u, `travel_median 821u`,
+  `10/10` `vprofile --ref q2duel` ok, `9/9` `duelprofile` ok/ok+, `0` `q2modes --mode duel` problems/warnings,
+  `0` `texcheck` findings). Demonstrates `tele_pad()` framed around Q2's `64×64×8` `dmspot` pad,
+  `func_plat` lift, 6-shard `item_armor_shard` catwalk run, 4-pack `H2` stimpack run, and `qmap/pak.py` drop-in `.pak` packaging.
+* `q2_ffa_silo` (**Quake 2 FFA / OpenFFA 4–6p**, `SYM='rotate'`, `TEXSET='q2_ffa_silo'`):
+  `python3 texgen_silo.py textures/q2_ffa_silo && GAME=q2 bash build.sh`
+  (byte-identical `.map` md5 `3e078e43d4be2b59276c2d8384d3bf27`, sha256 `931a46b4be016e8b5ea0401f40aeb05c783bb7454c776664ca192b38b45c8313`).
+  `1,683k` sq u, `travel_median 955u`, `10` DM spawns (`min 3D 392.6u`, `med 978.2u`), `10/10`
+  `vprofile --ref auto` ok, `0` `q2modes --mode ffa` problems/warnings, `contact.py` `4p 505u (1.7s)` /
+  `6p 414u (1.4s)` / `8p 401u (1.3s)`. Demonstrates 24-bit RGB industrial brutalist textures, dual
+  `func_plat` lifts, `tele_pad()` exit loop, 8-shard armor runs, and secondary Q2 DM pickups
+  (`item_adrenaline`, `item_power_shield`, `item_pack`, `item_quad`).
+* `q2_ctf_conduit` (**Quake 2 ThreeWave CTF 4v4–6v6**, `SYM='mirror'`, `TEXSET='q2_ctf_conduit'`):
+  `python3 texgen_conduit.py textures/q2_ctf_conduit && GAME=q2 bash build.sh`
+  (byte-identical `.map` md5 `3e529aed748951b13d3eb5a410299947`, sha256 `46bb9a1e6f80550fe5cdbedceb0b31131d55f0acf1bc92776a79a5d7c1a20679`).
+  `3,705k` sq u, `travel_median 1,548u`, `8v8` `info_player_team1`/`2` initial spawns + `12`
+  `info_player_deathmatch` respawns, `item_flag_team1`/`2` (`3,392u` gap, `4/5` exits, `mutual_los=False`,
+  `mid_sees_flag=False`), `3` LOS-independent walk midfield routes (`11.8s`, `1.0 / 1.09 / 1.14×`) and `2`
+  LOS-independent non-sky ThreeWave grapple routes (`11.4s`, `1.0 / 1.0×`), `item_power_shield` +
+  `item_quad` + 8-shard armor runs (omitting static `item_tech1..4` like `q2ctf1`–`q2ctf5` so ThreeWave spawns techs dynamically at DM points), and `split_halves` cobalt/crimson base identity.
+* Six of the examples (`ca_lyceum`, `ctf_circuit`, `ctf_strata`, `q2_duel_turbine`, `q2_ffa_silo`,
+  `q2_ctf_conduit`) include their shipped `README.txt` (`ctf_bastion` predates that habit); all three
+  Quake 2 examples also record their full metrics and checksums in `profile.json`.
+
+---
+
+## 14. Quake 2 design, pipeline, and gotchas
+
+Quake 2 (`IBSP:38` / Qbism `QBSP:38`, targeting **Q2PRO** first with **Yamagi Quake II** as the
+portability check) shares the same Python grid generator (`template/`), verification discipline,
+and zero-third-party-asset rule as Quake 1 — **no `baseq2` install, no palette file, and no `.wal`
+files are needed** — while changing physics, weapons, pickups, teleporters, textures, and packaging
+in ways that must shape a map from the concept step onward.
+
+### What differs from Quake 1 / QuakeWorld in design
+
+* **Movement & player boxes (`qmap/games.py` `games.Q2`):**
+  - Base run speed is **`300 u/s`** (vs. `320 u/s` in QW), `sv_gravity 800`, `sv_airaccelerate 0`
+    by default (Q2 uses forward/diagonal **strafe-jumping**, not QW's tight air-steering), **`18u`
+    step height**, **`56u` jump height** (`velocity[2] = 270`, vs. ~`45u` in QW), **`10 Hz`** server
+    ticks (`40 Hz` in the 2023 re-release), and **crate/stair double-jumping** (touching a step or
+    ledge edge on the way down triggers a second ground jump — opt-in `--double-jump` in
+    `vprofile.py`, always excluded from `--check` so normal walk/jump reachability stays guaranteed).
+  - Standing player box is still `32×32×56` (`-16 -16 -24` to `16 16 32`, eye height **`22u`**),
+    and Q2 also supports **crouching** (`32×32×28`, `-16 -16 -24` to `16 16 4`, `100 u/s` duck
+    speed). Keep normal corridors `>= 64u` wide and ceilings `>= 72u` above floors so players are
+    never forced to crouch unless a duct is deliberate.
+* **Weapon ranges & combat roles:**
+  - **There is no Lightning Gun in Quake 2.** The primary combat triangle is **Rocket Launcher
+    (`weapon_rocketlauncher`) + Railgun (`weapon_railgun`) + Super Shotgun / Hyperblaster /
+    Chaingun**, with Grenade Launcher (`weapon_grenadelauncher`) for area denial and BFG10K
+    (`weapon_bfg`) as a rare FFA/TDM/CTF power weapon.
+  - **Railgun (`100 dmg` DM, unlimited-range hitscan, `1.5s` refire)** reshapes sightlines: long
+    unbaffled corridors and exposed spawns that were tolerable against QW's `600u`-range LG become
+    instant-kill rail galleries in Q2. Break cross-map sightlines with columns, bends, and elevation
+    steps, and check rail lanes with `qmap/combatprofile.py` (or `--instagib` for rail-only maps).
+  - **Rockets fly at `650 u/s`** (vs. `1,000 u/s` in QW; `100 + rand(20)` direct, `120` splash /
+    `120` radius) and **Hyperblaster bolts fly at `1,000 u/s`**, which makes mid-range dodgeable
+    projectile fights slightly wider and rewards height overlooks and corner splash.
+  - **Sound ranges:** respawn sound (`ATTN_IDLE` `EV_PLAYER_TELEPORT`) carries **`1,080u`** (vs.
+    `1,000u` in QW) and standard item pickups carry **`2,080u`** (`duelprofile.py` and
+    `itemprofile.py` switch automatically on Q2 BSP38).
+* **Item set & economy:**
+  - **Four separate health classnames** (not spawnflags): `item_health_small` (`H2`, `+2`
+    overstack), `item_health` (`H10`, `+10`), `item_health_large` (`H25`, `+25`), and
+    `item_health_mega` (`MH`, `+100` overstack, decays `1/s` after `5s`, respawns `20s` after
+    holder drops back to `<= 100`). All other health respawns in `30s`.
+  - **Armour:** `item_armor_body` (`BA`, `100/200`, `80%`), `item_armor_combat` (`CA`, `50/100`,
+    `60%`), `item_armor_jacket` (`JA`, `25/50`, `30%`), and **`item_armor_shard`** (`+2 AP`,
+    overstacks past armor caps). All armor respawns in `20s`. See [Section 3](#3-design-fresh-takes-on-classics)
+    (*Item economy and relative placement*) for `item_armor_shard` trail guidance and secondary Q2 DM
+    pickups (`item_adrenaline`, `item_power_shield`, `item_pack`, `weapon_bfg`).
+  - **Centered pickups:** every Q2 pickup uses a centered `-15 -15 -15` to `15 15 15` box (no Q1
+    `CORNER` `+16,+16` shift) and `template/_itemh.py` writes its origin at **`floor + 16`**.
+  - **Weapons & ammo:** `30s` respawn in DM (`weapon_rocketlauncher`, `weapon_railgun`,
+    `weapon_supershotgun`, `weapon_chaingun`, `weapon_hyperblaster`, `weapon_grenadelauncher`,
+    `weapon_shotgun`, `weapon_machinegun`, `weapon_bfg`; single-size ammo boxes `ammo_rockets` 5,
+    `ammo_slugs` 10, `ammo_shells` 10, `ammo_bullets` 50, `ammo_cells` 50, `ammo_grenades` 5).
+* **Mode profiles & scale:** See the **Quake 2 mode profiles** table in Section 3 for
+  source-verified entity rules, typical player counts, spawn counts/spacing, and Quake 2 reference area/travel
+  targets across **Duel (OpenTDM)**, **TDM (OpenTDM)**, **FFA (OpenFFA)**, **Rocket Arena 2
+  (OpenRA2)**, **Instagib**, and **Freeze Tag**, enforced by `qmap/q2modes.py`.
+* **ThreeWave CTF grapple, dual spawns & techs:**
+  - The Q2 ThreeWave grapple (`weapon_grapple`, owned from spawn — never placed on the map) fires a
+    straight projectile at **`650 u/s`**, latches to the first **non-sky solid surface** (**`SURF_SKY`
+    immediately releases the hook**), and pulls the player at **`650 u/s`** into `HANG` within `64u`.
+    Because sky releases the hook, frame outdoor/open-sky grapple lanes with solid overhead trusses,
+    beams, arches, or side walls so carriers have reliable anchor geometry (verify with
+    `qmap/ctfprofile.py`, which models ThreeWave grapple vs. walk flag times and LOS-independent
+    lanes against `gallery/profiles/q2_ctf_refs.json`).
+  - **Both spawn sets are required:** ThreeWave CTF spawns players on `info_player_team1` (red) /
+    `info_player_team2` (blue) on their first spawn of the round, and on **`info_player_deathmatch`**
+    for every subsequent respawn (`ctf/g_ctf.c:441-509`). Place `8–16` initial spawns per team plus
+    `10–20` `info_player_deathmatch` respawns across the map (`examples/q2_ctf_conduit` uses `8v8`
+    team spawns + `12` DM respawns).
+  - **Tech runes (`item_tech1..4`, `60s` respawn):** Disruptor Shield, Power Amplifier, Time Accel,
+    AutoDoc. In ThreeWave CTF (`ctf/g_ctf.c`), `SpawnTechs()` unconditionally spawns all four
+    techs at deathmatch spawns unless the server disables techs and never checks for pre-placed
+    `item_tech1..4`, so placing static techs in a map spawns extra duplicate copies. **Omit static
+    `item_tech1..4`** on ThreeWave CTF maps (matching stock `q2ctf1`–`q2ctf5` and
+    `examples/q2_ctf_conduit`).
+
+### Built-in `64×64×8` `dmspot` floor pads (teleporters & spawns)
+
+Unlike Quake 1 — where `trigger_teleport` brushes, `info_teleport_destination`, and
+`info_player_deathmatch` are completely invisible in-client — Quake 2 renders a **visible, solid
+`64×64×8` `dmspot` metal floor pad** underneath **`misc_teleporter`**, **`misc_teleporter_dest`**,
+and **`info_player_deathmatch`**:
+
+* **Frame teleporters around the floor pad, not Q1 vertical slipgate curtains.** In Q2,
+  `misc_teleporter` is a point entity (`-32 -32 -24` to `32 32 -16`) that automatically spawns its
+  own glowing particle pad and central touch trigger (`-8 -8 8` to `8 8 24`). Use **`tele_pad()`** in
+  `template/_core.py` (with `plinth=0` for a flush border inlay/recess or `plinth=8` for a low curb
+  around the pad) rather than Q1-style `tele_gate()` / `tele_recess()` vertical `*warp` curtains.
+  **Never set `plinth >= 16`** under a `misc_teleporter` — `16u` plinth + `8u` `dmspot` = `24u`,
+  exceeding Q2's `18u` step height so players can't walk onto the pad without jumping (`check.py`
+  flags this).
+* **Reserve `64×64` clear floor and `66u` headroom** at every `info_player_deathmatch`,
+  `misc_teleporter`, and `misc_teleporter_dest` (`misc_teleporter_dest` materializes the arriving
+  player `+10u` above its origin, requiring `66u` headroom above the pad floor, and clears velocity
+  with a `160 ms` hold). Keep decorative trim, floor inlays, or recesses framed *outside* the
+  `64×64` pad footprint so they don't z-fight with or clip into the built-in `dmspot` model.
+* **Two-way teleporter separation:** keep every `misc_teleporter_dest` at least **`64u`
+  center-to-center** from any return `misc_teleporter` so arriving players don't touch the return
+  pad (`check.py` checks this automatically).
+
+### Q2 build workflow, default `.pak` packaging & per-map `TEXSET`
+
+Quake 2 maps use unquantized **24-bit RGB PNGs + `.wal_json` sidecars** (`qmap/q2tex.py`), compiled
+directly by `ericw-tools` 2.0 (`-q2bsp -path ... -nodefaultpaths`) — no WAD2, no `fsq.py`, no
+`makewad.py`, and no `baseq2` install:
+
+1. Copy `template/` to a new map folder. In `_core.py`, set `NAME`, `TITLE`, `SYM`, `REF`
+   (`'q2duel'`, `'q2dm'`, or `'auto'`), **`SKY`** (e.g. `'unit1_'`, or a custom `env/<SKY>*`
+   skybox), and a **map-specific `TEXSET`** (see below).
+2. Generate blockout textures, compile, verify, and preview:
+   ```bash
+   export ERICW_Q2=/path/to/ericw-tools/build   # optional if ERICW already points to ericw-tools 2.0
+   python3 texgen_blockout.py textures/<TEXSET> --game q2
+   GAME=q2 bash build.sh
+   python3 plan.py <NAME>.json plan.png "<Title>"
+   python3 ../qmap/section.py <NAME>.json section.png y=0 x=0
+   python3 ../qmap/iso.py <NAME>.json iso.png cut=96 cut=256
+   python3 views.py <NAME>.bsp views.png --preset q2pro --strict-cameras
+   ```
+3. **Default single-file `<NAME>.pak` packaging (`qmap/pak.py`):** `GAME=q2 bash build.sh`
+   automatically packages a deterministic Quake `PACK` archive **`<NAME>.pak`** containing:
+   - `maps/<NAME>.bsp`
+   - `textures/<TEXSET>/*.png` (omitting compile-time `.wal_json` sidecars, which `qbsp` already
+     baked into the BSP texinfos)
+   - any local custom `env/<SKY>*` skybox files (if present)
+
+   Playtesters simply **drop `<NAME>.pak` into `baseq2/`** and run `+map <NAME>` — no folder
+   copying needed. Because Quake `PACK` is uncompressed, it works unconditionally in **Q2PRO** (even
+   builds compiled without `zlib`/`.pkz` support) and **Yamagi Quake II** (`r_retexturing 1`, the
+   default). Pass `PAK=0` to `build.sh` to skip `.pak` packaging during fast local iterations.
+4. **Always use a map-specific `TEXSET` (and avoid beta `.pak` VFS shadowing):** Quake 2 mounts every `.pak` in `baseq2/` into one merged
+   virtual filesystem. If two different maps both ship `textures/bktex/wall_a.png` (or
+   `textures/custom/floor.png`), the later `.pak` silently overwrites the earlier map's textures for
+   every player who has both installed. Always set `TEXSET` in `_core.py` to a unique per-map folder
+   name (e.g., matching the map shortname like `q2_duel_turbine`, or `TEXSET = None` to default to
+   `NAME`), and keep `<TEXSET>/<texname>` `<= 31` characters (`q2_texinfo_t::texture[32]` limit) and
+   `textures/<TEXSET>/<texname>.png` `<= 55` bytes (the Quake `PACK` `name[56]` limit). Similarly,
+   when testing iterative betas (`mymap_b1.pak`, `mymap_b2.pak`, `mymap_b3.pak`) side-by-side in
+   `baseq2/`, reusing the same `TEXSET` or `SKY` prefix across beta `.pak`s can let an older `.pak`
+   shadow updated textures or skyboxes in Q2's VFS — either set `TEXSET = None` (defaults to `NAME`)
+   and version `SKY` during iteration, or remove superseded beta `.pak`s from `baseq2/`.
+5. **Run the mode-appropriate Q2 verifiers every build:**
+   - Always (`build.sh` runs these): `check.py <NAME>.json --game q2` and `vprofile.py <NAME>.bsp --check --targets --ref "$VPROFILE_REF"`.
+   - Mode checks: `qmap/q2modes.py <NAME>.bsp --mode duel|tdm|ffa|ra2|instagib|freezetag`.
+   - Duel: `qmap/duelprofile.py <NAME>.bsp` + `qmap/itemprofile.py <NAME>.bsp --rj`.
+   - CTF: `qmap/ctfprofile.py <NAME>.bsp`.
+   - FFA / TDM / RA2: `qmap/contact.py <NAME>.bsp`, `qmap/itemprofile.py <NAME>.bsp`, `qmap/combatprofile.py <NAME>.bsp [--instagib]`, `qmap/trafficprofile.py <NAME>.bsp`.
+   - Visual pass: `qmap/texcheck.py <NAME>.map --bsp <NAME>.bsp --path .` (or `TEXCHECK=1 GAME=q2 bash build.sh`), `qmap/collide_cmp.py --game q2 --path . prev.map cur.map`, and `views.py <NAME>.bsp views.png --preset q2pro --strict-cameras`.
+   - Playtest demos: `demos/mvd2.py` + `demos/vert.py` + `demos/traffic.py` on recorded Q2PRO `.mvd2` / `.mvd2.gz` matches.
+
+### Quake 2 gotchas
+
+1. **`info_player_start` is mandatory for Yamagi Quake II:** Q2PRO falls back to
+   `info_player_deathmatch` when loading a map locally, but Yamagi aborts with
+   `Couldn't find spawn point` unless an `info_player_start` exists. Always emit one (`template/_out.py`
+   does automatically in Q2 mode; `check.py --game q2` enforces it).
+2. **`light -minlight` is `0..1` in Q2, NOT Q1's `5`:** in Q2 mode, `-minlight 1.0` is roughly
+   lightmap byte `128`; passing Q1's `-minlight 5` blew 99.6% of lightmap luxels to pure white in
+   the M1 smoke build. `build.sh` uses `Q2_MINLIGHT` (default `0.04`) and refuses values `> 1.0`.
+3. **Never place `weapon_blaster` as a map pickup:** placing `weapon_blaster` in a `.map` crashes
+   `q2proded` (`template/_itemh.py` rejects it in Q2 mode).
+4. **`SpawnItem()` zeroes item `spawnflags` in Q2:** Q1's `flags=1`/`flags=2` tricks for `H15`,
+   `MH`, or big ammo crates do nothing in Q2 (`g_items.c:985-993`). Use the four distinct health
+   classnames (`item_health_small`, `item_health`, `item_health_large`, `item_health_mega`) and
+   single-size ammo boxes; `template/_itemh.py` rejects non-zero Q2 item `spawnflags`.
+5. **Write Q2 pickups at `floor + 16` (centered `-15..15` box):** Q2 items have no Q1 corner shift.
+   Writing at `floor + 15` risks `startsolid` deletion during `droptofloor`; `template/_itemh.py`
+   writes `floor + 16` so every item settles cleanly 1u down onto the floor.
+6. **`dmspot` pads (`64×64×8`) & `+10u` teleporter exit offset:** see the dedicated section above —
+   use `tele_pad(..., plinth=0|8)` (never `plinth >= 16`), keep `64×64` clear floor + `66u`
+   headroom on all spawns and teleporter pads, and keep return `misc_teleporter_dest` `>= 64u`
+   center-to-center from `misc_teleporter`.
+7. **`CONTENTS_MIST | DETAIL` replaces `func_illusionary`, with two rules:** Q2 has no illusionary
+   entity — decorative non-solid brushes take `CONTENTS_MIST | DETAIL` (verified walk-through and
+   shoot-through in both Q2PRO and Yamagi). Never mix `SOLID` and `MIST` faces on one brush (`qbsp`
+   warns `brush has multiple face contents`), and **keep `MIST` brushes out of open-sky volumes**
+   because Q2PRO's `remove_fake_sky_faces` treats `MIST` leaves as fog volumes and can cull sky
+   faces behind them.
+8. **`SURF_SKY` releases the grapple hook (and never pair `SKY` with `NODRAW`):** in both ThreeWave
+   CTF and Freeze Tag, firing the grapple into a `SURF_SKY` brush immediately detaches it. Always
+   frame sky courts/wells with solid trusses, ledges, or upper walls where players need grapple
+   anchors, and never mark sky faces `SURF_NODRAW` (sky requires `SURF_SKY` alone).
+9. **Never put `"syntax" "valve220"` in `worldspawn`:** `ericw-tools` detects Valve 220 from the
+   face syntax automatically and copies unknown worldspawn keys verbatim into the BSP, causing
+   Q2PRO to log `ED_ParseEdict: syntax is not a field`.
+10. **Animated textures use `.wal_json` `"animation"` chains, not Q1 `+0..+9` prefixes:** use
+    `qmap/q2tex.py`'s `write_anim_chain()` (setting `"animation": "<set>/<next>"` in each frame's
+    `.wal_json`). Q1 `+0..+9` texture names do not animate in Q2.
+11. **31-char texinfo name limit & 55-byte `.pak` path limit:** Q2's `q2_texinfo_t::texture[32]`
+    truncates `<TEXSET>/<name>` past 31 chars, and Quake `PACK` entries fail past 55 bytes
+    (`textures/<TEXSET>/<name>.png`). Keep per-map `TEXSET` and texture names short and descriptive
+    (e.g., `q2_duel_turbine/w_gun` = 21 chars; `textures/q2_duel_turbine/w_gun.png` = 34 bytes).
+12. **Q2 mover & push-pad differences (`g_func.c`, `g_trigger.c`):** in deathmatch, Q2 `func_door`
+    automatically doubles its `speed` and omits Q1's `DOOR_DONT_LINK=4` spawnflag; `trigger_push`
+    is a directional velocity volume (`"pitch yaw 0"` → `movedir * speed * 10`, default `speed 1000`)
+    rather than Q1's target-solving jump pad (`template/_core.py` handles both).
+13. **Non-square PNGs keep 1:1 UV scaling in both Q2PRO and Yamagi:** verified in `template/q2smoke`
+    with a `128×32` PNG — you can freely author trim strips (`128×32`, `128×16`) and exact-height
+    crate textures (`64×48`, `128×64`) without distortion.
+14. **Multi-arena Rocket Arena 2 numbering must be contiguous `1..N` (`N <= 8`):** OpenRA2 loops
+    `1..level.arena_count` (`g_spawn.c:904`), so numbering arenas `1, 3` skips arena 3. Both
+    `check.py --game q2` and `q2modes.py --mode ra2` catch gaps, and both `check.py` and
+    `vprofile.py` scope reachability, traps, and spawn checks per arena automatically.
+15. **Custom Q2 skyboxes — use `q2tex.save_q2_skybox()` and verify with `texcheck.py`:** Quake 2's
+    `gl1_warp.c` / `gl3_warp.c` `st_to_vec` + `skytexorder` + `t = 1 - t` skybox convention uses
+    non-obvious axis signs on `up` (`(+v, -u, +1)`) and `dn` (`(-v, -u, -1)`) relative to the four
+    horizontal faces (`rt=(+1,-u,-v)`, `lf=(-1,+u,-v)`, `bk=(+u,+1,-v)`, `ft=(-u,-1,-v)` with
+    image `u` left-to-right and `v` top-to-bottom). Flipping an `up`/`dn` sign produces glaring
+    cube-edge seams in Q2PRO and Yamagi. Author procedural skyboxes with
+    `q2tex.save_q2_skybox(env_dir, prefix, sample_dir_fn, size=256)` — pass a function
+    `sample_dir_fn(dx, dy, dz)` taking unit 3D direction arrays and returning `(size, size, 3)` RGB —
+    which writes seamless `env/<SKY>{rt,bk,lf,ft,up,dn}.tga` files (automatically bundled by
+    `qmap/pak.py`). `qmap/texcheck.py` also inspects all 12 cube edges (`skybox-seam`, configurable
+    via `--skybox-tolerance`) whenever worldspawn `"sky"` resolves to local `env/<SKY>*` files.

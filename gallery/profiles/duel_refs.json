@@ -1,9 +1,9 @@
 {
  "schema_version": 1,
  "tool_sha256": {
-  "duelprofile.py": "837e48e077f761236476885c4be9ae3a34295c789b185dba174c56368fe7515a",
-  "itemprofile.py": "a93ba76db0cbd5c86afecf3a745665211adf2899a5c561eceb6875cce09c4f65",
-  "vprofile.py": "b1f7e46ba3e280b910b9c36f1a5ca85ecab4c570a6451bd1366ea01178571d22"
+  "duelprofile.py": "b6bd70651c47eb0f2d417a7db288bbdc4d36f94084c8e28dad876fc570dc7aab",
+  "itemprofile.py": "c3b0e838e1dae24251ee1d0aceb7193fe65946f10ed31b595262ad910cf72133",
+  "vprofile.py": "56f7adc7ab43651ef7e1741b9bc5d4dc0bcc13065767def0f3b8c0df267df213"
  },
  "maps": [
   {
@@ -13,7 +13,7 @@
    "source": "local reference BSP (aerowalk.bsp)",
    "rj_enabled": true,
    "floor_area_k": 1339,
-   "travel_median": 918,
+   "travel_median": 915,
    "inventory_counts": {
     "RA": 1,
     "LG": 1,
@@ -108,7 +108,7 @@
    "source": "local reference BSP (Ztndm3.bsp)",
    "rj_enabled": true,
    "floor_area_k": 1600,
-   "travel_median": 1148,
+   "travel_median": 1139,
    "inventory_counts": {
     "H25": 4,
     "RA": 1,
@@ -365,7 +365,7 @@
    "source": "local reference BSP (naked3.bsp)",
    "rj_enabled": true,
    "floor_area_k": 1083,
-   "travel_median": 823,
+   "travel_median": 821,
    "inventory_counts": {
     "RA": 1,
     "MH": 1,
@@ -402,7 +402,7 @@
     "trapped_recovery_count": 0,
     "intercept_min_s": 1.32,
     "intercept_min_median_s": 2.01,
-    "intercept_min_max_s": 2.65,
+    "intercept_min_max_s": 2.48,
     "time_to_los_min_s": 0.0,
     "time_to_los_median_s": 0.0,
     "time_to_los_max_s": 1.26,
@@ -463,7 +463,7 @@
    "source": "local reference BSP (Naked4.bsp)",
    "rj_enabled": true,
    "floor_area_k": 1550,
-   "travel_median": 968,
+   "travel_median": 965,
    "inventory_counts": {
     "RA": 1,
     "LG": 1,
@@ -588,7 +588,7 @@
    "source": "nQuake gpl_maps.pk3 (maps/dm4.bsp)",
    "rj_enabled": true,
    "floor_area_k": 1019,
-   "travel_median": 1044,
+   "travel_median": 1042,
    "inventory_counts": {
     "MH": 1,
     "rockets": 4,

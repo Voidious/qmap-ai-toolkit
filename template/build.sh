@@ -13,6 +13,11 @@ case "$GAME" in
 esac
 
 if [ "$GAME" = "q2" ]; then
+    PAK=${PAK:-1}
+    case "$PAK" in
+        0|1) ;;
+        *) echo "Unsupported PAK='$PAK' (expected 0 or 1)" >&2; exit 1 ;;
+    esac
     T=${ERICW_Q2:-${ERICW:?set ERICW_Q2 or ERICW to your ericw-tools build dir (with qbsp/ vis/ light/)}}
     if [ -n "${Q2_PATH:-}" ]; then
         case "$Q2_PATH" in
@@ -55,8 +60,8 @@ MODE=${MODE:-${MODE_FILE:-arena}}
 VPROFILE_REF=${VPROFILE_REF:-${REF_FILE:-auto}}
 if [ "${VPROFILE:-1}" != "0" ] && { [ "$GAME" = "q2" ] || { [ "$MODE" != "race" ] && [ "$MODE" != "sp" ]; }; }; then
     case "$VPROFILE_REF" in
-        auto|duel|large) ;;
-        *) echo "Unsupported VPROFILE_REF='$VPROFILE_REF' (expected auto, duel, or large)" >&2; exit 1 ;;
+        auto|duel|large|q2duel|q2dm) ;;
+        *) echo "Unsupported VPROFILE_REF='$VPROFILE_REF' (expected auto, duel, large, q2duel, or q2dm)" >&2; exit 1 ;;
     esac
 fi
 
@@ -67,6 +72,7 @@ if [ "$GAME" = "q2" ]; then
         echo "Invalid Q2_MINLIGHT='$Q2_MINLIGHT' (Q2 -minlight must be in 0..1)" >&2
         exit 1
     }
+    rm -f "$N.pak"
     if [ -n "${Q2_PATH:-}" ]; then
         Q2_SEARCH_PATH="$Q2_PATH"
     elif [ ! -d "$MAP_DIR/textures" ] && [ -d "$MAP_DIR/../textures" ]; then
@@ -74,13 +80,18 @@ if [ "$GAME" = "q2" ]; then
     else
         Q2_SEARCH_PATH="."
     fi
-    "$T/qbsp/qbsp" -q2bsp -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent "$N.map" > qbsp.log 2>&1
+    if [ -n "${Q2_PATH:-}" ] && [ -d "$MAP_DIR/textures" ] \
+        && ! [ "$MAP_DIR/textures" -ef "$Q2_SEARCH_PATH/textures" ]; then
+        echo "warning: Q2_PATH='$Q2_SEARCH_PATH' is set while local '$MAP_DIR/textures' exists; ericw-tools resolves local textures/ before -path while generator/texcheck/pak use Q2_PATH" >&2
+    fi
+    # Pass absolute "$MAP_DIR/$N.{map,bsp}" so ericw-tools' VFS (-path) cannot shadow a local file
+    "$T/qbsp/qbsp" -q2bsp -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent "$MAP_DIR/$N.map" > qbsp.log 2>&1
     [ -f "$N.pts" ] && { echo "LEAK - see $N.pts (a line from the void into the map)"; exit 1; }
-    "$T/vis/vis" -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent "$N.bsp" > vis.log 2>&1
-    "$T/light/light" -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent -extra4 -minlight "$Q2_MINLIGHT" -minlight_dirt 0 "$N.bsp" > light.log 2>&1
+    "$T/vis/vis" -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent "$MAP_DIR/$N.bsp" > vis.log 2>&1
+    "$T/light/light" -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent -extra4 -minlight "$Q2_MINLIGHT" -minlight_dirt 0 "$MAP_DIR/$N.bsp" > light.log 2>&1
     Q2_WARN_OUT=$(grep -hiE "warn|error" qbsp.log vis.log light.log | grep -v "texture skip" | grep -v "texture for skip" | grep -v "invalid size data for $" || true)
     if grep -q "PLAYERCLIP" qbsp.log; then
-        Q2_WARN_OUT=$(printf '%s\n' "$Q2_WARN_OUT" | grep -v "sides not found (use -verbose to display)" || true)
+        Q2_WARN_OUT=$(printf '%s\n' "$Q2_WARN_OUT" | grep -v "sides not found (use -verbose to display)" | grep -vE "texture for ([^[:space:]]+/)?bk_clip[[:space:]]*$" || true)
     fi
     if [ -n "$Q2_WARN_OUT" ]; then
         printf '%s\n' "$Q2_WARN_OUT"
@@ -92,7 +103,19 @@ if [ "$GAME" = "q2" ]; then
     fi
     [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets --ref "$VPROFILE_REF"
     if [ "${TEXCHECK:-0}" = "1" ]; then
-        echo "SKIP: texcheck.py does not support GAME=q2 yet"
+        python3 "$QMAP/texcheck.py" "$N.map" --bsp "$N.bsp" --path "$Q2_SEARCH_PATH" --report "$N.texcheck.json"
+    fi
+    if [ "$PAK" != "0" ]; then
+        PAK_ARGS=(pack "$N.bsp" --path "$Q2_SEARCH_PATH")
+        [ -f "$N.json" ] && PAK_ARGS+=(--json "$N.json")
+        if [ -z "$MAP_ARG" ]; then
+            [ -n "${TEXSET:-}" ] && PAK_ARGS+=(--texset "$TEXSET")
+            [ -n "${SKY:-}" ] && PAK_ARGS+=(--sky "$SKY")
+        else
+            [ -n "${SKY:-}" ] && echo "note: ignoring SKY='$SKY' in explicit .map mode (compiled worldspawn sky is unchanged)" >&2
+            [ -n "${TEXSET:-}" ] && echo "note: ignoring TEXSET='$TEXSET' in explicit .map mode (packaging textures referenced by $N.bsp)" >&2
+        fi
+        python3 "$QMAP/pak.py" "${PAK_ARGS[@]}"
     fi
 else
     QBSP_FLAGS="-nopercent"
@@ -123,8 +146,8 @@ else
             echo "SKIP: check.py (no $N.json alongside explicit .map)"
         fi
         # v3: player-hull check (connectivity and traps on the real collision) + how vertical is it,
-        # auto-selecting the duel or large classic QW reference pool from travel_median (override via
-        # VPROFILE_REF=duel|large|auto or REF in _core.py; VPROFILE=0 skips both)
+        # auto-selecting the QW (duel/large) or Q2 (q2duel/q2dm) reference pool from travel_median
+        # (override via VPROFILE_REF=duel|large|q2duel|q2dm|auto or REF in _core.py; VPROFILE=0 skips both)
         [ "${VPROFILE:-1}" = "0" ] || python3 "$QMAP/vprofile.py" "$N.bsp" --check --targets --ref "$VPROFILE_REF"
     fi
     if [ "${TEXCHECK:-0}" = "1" ]; then

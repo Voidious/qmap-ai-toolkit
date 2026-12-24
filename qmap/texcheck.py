@@ -1,8 +1,9 @@
-"""Audit QuakeEd/Valve 220 .map and BSP29/BSP2/BSP2rmq texture alignment and visual hazards.
+"""Audit QuakeEd/Valve 220 .map and BSP29/BSP2/BSP2rmq/BSP38 (IBSP:38, QBSP:38) texture
+alignment and visual hazards.
 
-Usage: python3 qmap/texcheck.py map.map [--bsp map.bsp] [--report lint.json]
+Usage: python3 qmap/texcheck.py map.map [--bsp map.bsp] [--path DIR] [--report lint.json]
 Diagnostics exit 0 by default; --strict exits 1 on findings. Input errors exit 2.
-See TEXCHECK.md for coverage, texture selection, and intentional seams.
+See TEXCHECK.md for coverage, Q1/Q2 behavior, texture selection, and intentional seams.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -16,15 +17,26 @@ import re
 import struct
 
 import numpy as np
+from PIL import Image
 
 import bsp as bspfile
 import check
 import collide_cmp
+import q2tex
 import render
 
 
 EPSILON = 1e-4
 TOOLS = frozenset(('clip', 'skip', 'hint', 'hintskip', 'origin', 'trigger'))
+Q2_MASK_SOLID = collide_cmp.Q2_CONTENTS_SOLID | collide_cmp.Q2_CONTENTS_WINDOW
+Q2_MASK_PLAYERSOLID = Q2_MASK_SOLID | collide_cmp.Q2_CONTENTS_PLAYERCLIP
+Q2_ILLUSIONARY_HAZARD_CONTENTS = (
+    collide_cmp.Q2_CONTENTS_WINDOW
+    | collide_cmp.Q2_CONTENTS_PLAYERCLIP
+    | collide_cmp.Q2_CONTENTS_WATER
+    | collide_cmp.Q2_CONTENTS_SLIME
+    | collide_cmp.Q2_CONTENTS_LAVA
+)
 NUMBER = r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
 POINT = re.compile(r'\(\s*(' + NUMBER + r')\s+(' + NUMBER + r')\s+(' + NUMBER + r')\s*\)')
 
@@ -40,6 +52,10 @@ class Face:
     period: tuple = None
     owner: int = 0
     index: int = -1
+    flags: int = 0
+    value: int = 0
+    contents: int = 0
+    game: str = 'q1'
 
     def uv(self, points):
         return np.asarray(points) @ self.axes.T + self.shifts
@@ -47,6 +63,40 @@ class Face:
     def location(self):
         return {'face': self.ident, 'texture': self.texture,
                 'position': self.vertices.mean(axis=0).round(4).tolist()}
+
+
+def _is_sky_face(face):
+    if face.game == 'q2':
+        return bool(face.flags & collide_cmp.Q2_SURF_SKY)
+    return face.texture.lower().startswith('sky')
+
+
+def _is_tool_or_hidden_face(face):
+    name = face.texture.lower()
+    if face.game == 'q2':
+        if (face.flags & render.Q2_SURF_HIDDEN_MASK) and not (face.flags & collide_cmp.Q2_SURF_SKY):
+            return True
+        if name in TOOLS:
+            return True
+        stem = name.rsplit('/', 1)[-1]
+        if stem in ('skip', 'hint', 'hintskip', 'clip', 'bk_clip', 'trigger', 'origin') and (
+            face.contents & collide_cmp.Q2_CONTENTS_PLAYERCLIP
+        ):
+            return True
+        return False
+    return name in TOOLS
+
+
+def _is_warp_or_liquid_face(face):
+    if face.game == 'q2':
+        return bool(face.flags & collide_cmp.Q2_SURF_WARP) or bool(
+            face.contents & (
+                collide_cmp.Q2_CONTENTS_WATER
+                | collide_cmp.Q2_CONTENTS_SLIME
+                | collide_cmp.Q2_CONTENTS_LAVA
+            )
+        )
+    return face.texture.startswith('*')
 
 
 class SpatialIndex:
@@ -105,11 +155,28 @@ def face_polygon(normal, distance, normals, distances, lower, upper):
     return polygon
 
 
-def texture_axes(normal, tail):
+def parse_face_texdef(normal, tail):
+    """Parse Valve 220 or QuakeEd texture axes/shifts plus optional Q2 `(contents, flags, value)`."""
+    is_valve = tail.lstrip().startswith('[')
+    ext_info = None
+    if is_valve:
+        vm = collide_cmp.VALVE_TEXDEF_RE.match(tail)
+        extra_toks = vm.group(1).split() if vm else []
+    else:
+        qm = collide_cmp.QUAKED_TEXDEF_RE.match(tail)
+        extra_toks = qm.group(1).split() if qm else []
+    if extra_toks:
+        try:
+            c = int(extra_toks[0])
+            f = int(extra_toks[1]) if len(extra_toks) > 1 else 0
+            v = int(extra_toks[2]) if len(extra_toks) > 2 else 0
+            ext_info = (c, f, v)
+        except ValueError:
+            ext_info = None
     values = [float(value) for value in re.findall(NUMBER, tail)]
     if not np.isfinite(values).all():
         raise ValueError('texture coordinates must be finite')
-    if tail.lstrip().startswith('['):
+    if is_valve:
         if len(values) < 11:
             raise ValueError('incomplete Valve 220 texture definition')
         axes = np.array([values[:3], values[4:7]])
@@ -132,10 +199,58 @@ def texture_axes(normal, tail):
         axes[:, vertical] = sine * old_horizontal + cosine * old_vertical
         shifts, scales = np.array(values[:2]), np.array(values[3:5])
     axes /= np.where(scales == 0, 1, scales)[:, None]
+    return axes, shifts, ext_info
+
+
+def texture_axes(normal, tail):
+    axes, shifts, _ = parse_face_texdef(normal, tail)
     return axes, shifts
 
 
-def map_data(path):
+def _q2_search_roots(search_paths):
+    roots = []
+    for p in search_paths:
+        pp = Path(p)
+        roots.append((pp, True))
+        roots.append((pp.parent, False))
+    return roots
+
+
+def _q2_texture_period(name, search_paths, png_cache=None, wal_cache=None):
+    """Resolve Q2 texture `(width, height)` from local `textures/<name>.png` or `.wal_json`."""
+    key = name.lower()
+    if png_cache is not None and key in png_cache:
+        return png_cache[key]
+    period = None
+    roots = _q2_search_roots(search_paths)
+    for cand in render._q2_texture_candidates(name, roots):
+        if cand.is_file():
+            try:
+                with Image.open(cand) as im:
+                    w, h = im.size
+                if w > 0 and h > 0:
+                    period = (int(w), int(h))
+                    break
+            except OSError:
+                continue
+    if period is None and search_paths:
+        cache_key = (name, tuple(str(p) for p in search_paths))
+        if wal_cache is not None and cache_key in wal_cache:
+            meta = wal_cache[cache_key]
+        else:
+            meta = q2tex.load_wal_json(name, search_paths)
+            if wal_cache is not None:
+                wal_cache[cache_key] = meta
+        if isinstance(meta, dict):
+            w, h = meta.get('width'), meta.get('height')
+            if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+                period = (w, h)
+    if png_cache is not None:
+        png_cache[key] = period
+    return period
+
+
+def map_data(path, *, game='auto', search_paths=()):
     def plain_point(match):
         coordinates = np.array([float(value) for value in match.groups()])
         if not np.isfinite(coordinates).all():
@@ -143,6 +258,10 @@ def map_data(path):
         return '( ' + ' '.join(np.format_float_positional(value, trim='-') for value in coordinates) + ' )'
 
     text = Path(path).read_text(encoding='utf-8')
+    resolved_game = collide_cmp.detect_map_game(text) if game == 'auto' else q2tex.resolve_game_mode(game)
+    is_q2 = resolved_game == 'q2'
+    q2_paths = collide_cmp.default_q2_search_paths(path, search_paths) if is_q2 else ()
+    meta_cache = {} if is_q2 else None
     entities = list(collide_cmp.entities(text, spans=True))
     if not entities:
         raise ValueError(f'{path}: no map entities')
@@ -158,12 +277,13 @@ def map_data(path):
                     if token.lastindex] == ['{', '}']:
                 continue
             if 'brushDef' in cleaned or collide_cmp.BP_MAT_RE.search(cleaned):
-                raise ValueError(f'{path}: brush primitives are unsupported; compile to BSP29/BSP2/BSP2rmq or use Valve 220')
+                raise ValueError(f'{path}: brush primitives are unsupported; compile to BSP29/BSP2/BSP2rmq/BSP38 or use Valve 220')
             parsed = collide_cmp.parse_brush(POINT.sub(plain_point, cleaned))
             if parsed is None:
                 raise ValueError(f'{path}: degenerate brush {entity_index}/{brush_index}')
             lower, upper, (normals, distances), *_ = parsed
             brush_faces = []
+            brush_exts = []
             for line in cleaned.splitlines():
                 points = list(POINT.finditer(line))
                 if len(points) < 3:
@@ -179,19 +299,48 @@ def map_data(path):
                 if token is None:
                     raise ValueError(f'{path}: missing face texture')
                 texture = token.group(token.lastindex)
-                axes, shifts = texture_axes(normal, tail[token.end():])
+                axes, shifts, ext_info = parse_face_texdef(normal, tail[token.end():])
                 polygon = face_polygon(normal, np.dot(normal, vertices[0]), normals, distances, lower, upper)
                 if polygon_area(polygon) < EPSILON:
                     continue
-                face = Face(f'entity {entity_index} brush {brush_index} face {len(brush_faces)}', texture,
-                            polygon, normal, axes, shifts, owner=len(brushes))
+                if is_q2:
+                    f_contents, f_flags, f_value = collide_cmp.resolve_q2_face_info(
+                        texture, ext_info, q2_paths, meta_cache,
+                    )
+                    face = Face(
+                        f'entity {entity_index} brush {brush_index} face {len(brush_faces)}',
+                        texture, polygon, normal, axes, shifts, owner=len(brushes),
+                        flags=f_flags, value=f_value, contents=f_contents, game='q2',
+                    )
+                    brush_exts.append(ext_info)
+                else:
+                    face = Face(f'entity {entity_index} brush {brush_index} face {len(brush_faces)}', texture,
+                                polygon, normal, axes, shifts, owner=len(brushes))
                 brush_faces.append(face)
                 faces.append(face)
-            contents, _ = collide_cmp.brush_contents([face.texture for face in brush_faces])
-            occludes = contents in ('solid', 'sky') and (classname in collide_cmp.WORLD_ENTITY_TYPES
-                        and contents in collide_cmp.WORLD_ENTITY_TYPES[classname][1] or classname == 'func_wall')
-            brushes.append({'classname': classname, 'faces': brush_faces, 'lower': lower, 'upper': upper,
-                            'normals': normals, 'distances': distances, 'occludes': occludes})
+            if is_q2:
+                base_c, _has_sky, _all_sky, _mixed, dropped = collide_cmp.q2_brush_info(
+                    [face.texture for face in brush_faces], brush_exts,
+                    search_paths=q2_paths, meta_cache=meta_cache,
+                )
+                kept = collide_cmp.WORLD_ENTITY_TYPES_Q2.get(classname)
+                types = collide_cmp._q2_contents_types(base_c) if dropped is None else set()
+                occludes = (
+                    dropped is None
+                    and bool(types & {'solid', 'window'})
+                    and ((kept is not None and bool(types & kept[1])) or classname == 'func_wall')
+                )
+                brushes.append({
+                    'classname': classname, 'faces': brush_faces, 'lower': lower, 'upper': upper,
+                    'normals': normals, 'distances': distances, 'occludes': occludes,
+                    'base_contents': base_c, 'dropped': dropped, 'game': 'q2',
+                })
+            else:
+                contents, _ = collide_cmp.brush_contents([face.texture for face in brush_faces])
+                occludes = contents in ('solid', 'sky') and (classname in collide_cmp.WORLD_ENTITY_TYPES
+                            and contents in collide_cmp.WORLD_ENTITY_TYPES[classname][1] or classname == 'func_wall')
+                brushes.append({'classname': classname, 'faces': brush_faces, 'lower': lower, 'upper': upper,
+                                'normals': normals, 'distances': distances, 'occludes': occludes, 'game': 'q1'})
     stripped.append(text[cursor:])
     properties, current, key = [], None, None
     for token in collide_cmp.TOKEN_RE.finditer('\n'.join(stripped)):
@@ -242,7 +391,7 @@ def source_visibility(faces, brushes):
     visible = []
     for face in faces:
         classname = brushes[face.owner]['classname']
-        if classname.startswith('trigger') or face.texture.lower() in TOOLS:
+        if classname.startswith('trigger') or _is_tool_or_hidden_face(face):
             continue
         center = face.vertices.mean(axis=0)
         probes = np.vstack((center, (face.vertices + center) / 2)) + face.normal * 0.05
@@ -256,12 +405,18 @@ def source_visibility(faces, brushes):
     return visible
 
 
-def bsp_data(path):
+def bsp_data(path, *, search_paths=()):
     bspfile.require_version(
         path,
-        allowed=(bspfile.FORMAT_BSP29, bspfile.FORMAT_BSP2, bspfile.FORMAT_BSP2RMQ),
+        allowed=(
+            bspfile.FORMAT_BSP29,
+            bspfile.FORMAT_BSP2,
+            bspfile.FORMAT_BSP2RMQ,
+            bspfile.FORMAT_IBSP38,
+            bspfile.FORMAT_QBSP38,
+        ),
     )
-    bsp = render.BSP(path)
+    bsp = render.BSP(path, tex_dirs=search_paths or None)
     if not bsp.models:
         raise ValueError(f'{path}: missing BSP world model')
     raw = bsp.bsp
@@ -278,6 +433,42 @@ def bsp_data(path):
                 bsp.model_classnames[model_index] = cls
                 if cls == 'func_wall':
                     bsp.solid_models.add(model_index)
+    if bsp.is_q2:
+        bsp.q2_col = raw.q2_collision_arrays()
+        clipnodes = []
+        q2_paths = collide_cmp.default_q2_search_paths(path, search_paths)
+        wal_cache = {}
+        raw_ti = raw.texinfo
+        faces = []
+        for model_index, model in enumerate(bsp.models):
+            if model_index in bsp.hidden_models:
+                continue
+            for face_index in range(model[14], model[14] + model[15]):
+                if face_index in bsp.hidden:
+                    continue
+                face = bsp.faces[face_index]
+                vertices = bsp.face_vertices(face)
+                if polygon_area(vertices) < EPSILON:
+                    continue
+                ti_idx = face[4]
+                texinfo = bsp.texinfo[ti_idx]
+                ti_flags = int(raw_ti[ti_idx]['flags'])
+                ti_value = int(raw_ti[ti_idx]['value'])
+                texture = bsp.tex[texinfo[8]]
+                name, pixels = texture or (f'missing_texinfo_{ti_idx}', None)
+                if pixels is not None:
+                    period = (pixels.shape[1], pixels.shape[0])
+                else:
+                    period = _q2_texture_period(name, q2_paths, wal_cache=wal_cache)
+                normal = np.array(bsp.planes[face[0]][:3]) * (-1 if face[1] else 1)
+                faces.append(Face(
+                    f'model *{model_index} face {face_index}', name, vertices, normal,
+                    np.array([texinfo[:3], texinfo[4:7]]), np.array([texinfo[3], texinfo[7]]),
+                    period, model_index, face_index,
+                    flags=ti_flags, value=ti_value, game='q2',
+                ))
+        return bsp, clipnodes, faces
+
     col = raw.q1_collision_arrays()
     clipnodes = [
         (int(p), int(c[0]), int(c[1]))
@@ -313,8 +504,8 @@ def phase_error(values, period):
 
 def alignment_checks(faces, band_gap=32, patterns=(), *, corner_u=False):
     walls = [face for face in faces if abs(face.normal[2]) < EPSILON and face.period
-             and face.texture.lower() not in TOOLS and not face.texture.startswith('*')
-             and not face.texture.lower().startswith('sky')
+             and not _is_tool_or_hidden_face(face) and not _is_warp_or_liquid_face(face)
+             and not _is_sky_face(face)
              and (not patterns or any(fnmatch.fnmatchcase(face.texture.lower(), pattern.lower()) for pattern in patterns))]
     findings, seen = [], set()
 
@@ -393,8 +584,15 @@ def portal_checks(faces, patterns=()):
     groups = defaultdict(list)
     for face in faces:
         name = face.texture.lower()
-        selected = any(fnmatch.fnmatchcase(name, pattern.lower()) for pattern in patterns) if patterns else 'tele' in name or 'portal' in name
-        if name.startswith('*') and selected and abs(face.normal[2]) < EPSILON:
+        stem = name.rsplit('/', 1)[-1]
+        selected = (
+            any(fnmatch.fnmatchcase(name, pattern.lower()) or fnmatch.fnmatchcase(stem, pattern.lower())
+                for pattern in patterns)
+            if patterns
+            else ('tele' in stem or 'portal' in stem)
+        )
+        is_warp = bool(face.flags & collide_cmp.Q2_SURF_WARP) if face.game == 'q2' else name.startswith('*')
+        if is_warp and selected and abs(face.normal[2]) < EPSILON:
             key = (name, *np.round(face.normal, 3), round(float(face.normal @ face.vertices[0]), 2), *np.round(face.axes[0], 4))
             groups[key].append(face)
     findings = []
@@ -433,7 +631,7 @@ def panel_tile_checks(faces, *, owner_class=None, patterns=()):
         if not face.period:
             continue
         name = face.texture.lower()
-        if name in TOOLS or name.startswith('*') or name.startswith('sky'):
+        if _is_tool_or_hidden_face(face) or _is_warp_or_liquid_face(face) or _is_sky_face(face):
             continue
         is_plat_top = (owner_class is not None and owner_class(face) == 'func_plat'
                        and face.normal[2] > 1 - EPSILON)
@@ -515,8 +713,7 @@ def sky_curtain_checks(faces, brushes=None):
     for face in faces:
         if face.normal[2] >= -EPSILON:
             continue
-        name = face.texture.lower()
-        if name in TOOLS or name.startswith('*'):
+        if _is_tool_or_hidden_face(face) or _is_warp_or_liquid_face(face):
             continue
         if brushes is not None and not brushes[face.owner]['occludes']:
             continue
@@ -546,7 +743,7 @@ def sky_curtain_checks(faces, brushes=None):
 
     findings = []
     for sky in faces:
-        if not sky.texture.lower().startswith('sky') or abs(sky.normal[2]) >= 1 - EPSILON:
+        if not _is_sky_face(sky) or abs(sky.normal[2]) >= 1 - EPSILON:
             continue
         if brushes is not None and not brushes[sky.owner]['occludes']:
             continue
@@ -620,7 +817,7 @@ def sky_curtain_checks(faces, brushes=None):
                 if not any_exposed(probes, sky.owner):
                     continue
 
-            adj_sky = ceil.texture.lower().startswith('sky')
+            adj_sky = _is_sky_face(ceil)
             if adj_sky:
                 # A vertical sky face below a taller sky ceiling is a drop-curtain only if
                 # the lower sky brush hangs over air (unlike a perimeter skybox wall sitting
@@ -671,13 +868,13 @@ def sky_curtain_checks(faces, brushes=None):
 
 
 def sky_checks(faces, gap=8, *, curtain_faces=None, brushes=None):
-    skies = [face for face in faces if face.texture.lower().startswith('sky')]
+    skies = [face for face in faces if _is_sky_face(face)]
     index = SpatialIndex()
     for sky_index, sky in enumerate(skies):
         index.add(sky_index, sky.vertices.min(0) - gap, sky.vertices.max(0) + gap)
     findings = []
     for face in faces:
-        if face.texture.lower() in TOOLS or face.texture.lower().startswith('sky') or face.texture.startswith('*'):
+        if _is_tool_or_hidden_face(face) or _is_sky_face(face) or _is_warp_or_liquid_face(face):
             continue
         for sky_index in index.query(face.vertices.min(0), face.vertices.max(0)):
             sky = skies[sky_index]
@@ -759,24 +956,138 @@ def _cell_standable(bsp, clipnodes, models, point, lift):
     return False
 
 
+def _q2_box_intersects(col, models, center, mask, mins=(-16.0, -16.0, -24.0), maxs=(16.0, 16.0, 32.0)):
+    """Pure-NumPy/Python Q2 BSP38 box-vs-brush overlap test (no Numba required)."""
+    lo = np.asarray(center, dtype=np.float64) + np.asarray(mins, dtype=np.float64)
+    hi = np.asarray(center, dtype=np.float64) + np.asarray(maxs, dtype=np.float64)
+    p_norm = col.plane_normals
+    p_dist = col.plane_dists
+    n_plane = col.node_planes
+    n_child = col.node_children
+    l_fb = col.leaf_firstbrush
+    l_nb = col.leaf_numbrushes
+    lbrushes = col.leafbrushes
+    b_fs = col.brush_firstside
+    b_ns = col.brush_numsides
+    b_cont = col.brush_contents
+    bs_plane = col.brushside_planes
+    checked = set()
+    max_nodes = len(n_plane) + 1
+    for model in models:
+        stack = [int(col.model_headnodes[model])]
+        visited_nodes = 0
+        while stack:
+            node = stack.pop()
+            if node < 0:
+                leaf = -node - 1
+                fb = int(l_fb[leaf])
+                nb = int(l_nb[leaf])
+                for k in range(fb, fb + nb):
+                    bi = int(lbrushes[k])
+                    if bi in checked:
+                        continue
+                    checked.add(bi)
+                    if not (int(b_cont[bi]) & mask):
+                        continue
+                    fs = int(b_fs[bi])
+                    ns = int(b_ns[bi])
+                    if ns <= 0:
+                        continue
+                    outside = False
+                    for s in range(fs, fs + ns):
+                        pi = int(bs_plane[s])
+                        n = p_norm[pi]
+                        d = float(p_dist[pi])
+                        min_dot = (
+                            n[0] * (lo[0] if n[0] >= 0.0 else hi[0])
+                            + n[1] * (lo[1] if n[1] >= 0.0 else hi[1])
+                            + n[2] * (lo[2] if n[2] >= 0.0 else hi[2])
+                        )
+                        if min_dot - d >= 0.0:
+                            outside = True
+                            break
+                    if not outside:
+                        return True
+                continue
+            visited_nodes += 1
+            if visited_nodes > max_nodes:
+                raise ValueError('cyclic Q2 BSP node tree')
+            pi = int(n_plane[node])
+            n = p_norm[pi]
+            d = float(p_dist[pi])
+            min_dot = (
+                n[0] * (lo[0] if n[0] >= 0.0 else hi[0])
+                + n[1] * (lo[1] if n[1] >= 0.0 else hi[1])
+                + n[2] * (lo[2] if n[2] >= 0.0 else hi[2])
+            )
+            max_dot = (
+                n[0] * (hi[0] if n[0] >= 0.0 else lo[0])
+                + n[1] * (hi[1] if n[1] >= 0.0 else lo[1])
+                + n[2] * (hi[2] if n[2] >= 0.0 else lo[2])
+            )
+            if max_dot >= d:
+                stack.append(int(n_child[node, 0]))
+            if min_dot < d:
+                stack.append(int(n_child[node, 1]))
+    return False
+
+
+def _q2_cell_standable(col, models, point, lift):
+    origin = point + (0, 0, lift + 0.1)
+    below = origin - (0, 0, 0.2)
+    if (not _q2_box_intersects(col, models, origin, Q2_MASK_PLAYERSOLID)
+            and _q2_box_intersects(col, models, below, Q2_MASK_PLAYERSOLID)):
+        return True
+    # Clipped-stair fallback: an invisible PLAYERCLIP ramp <= 20u above a visible tread
+    if _q2_box_intersects(col, models, point, Q2_MASK_SOLID, mins=(-0.5, -0.5, 0.5), maxs=(0.5, 0.5, 1.5)):
+        return False
+    for extra in (4.0, 8.0, 12.0, 16.0, 20.0):
+        up = origin + (0, 0, extra)
+        if _q2_box_intersects(col, models, up, Q2_MASK_PLAYERSOLID):
+            continue
+        if not _q2_box_intersects(col, models, up - (0, 0, 4.1), Q2_MASK_PLAYERSOLID):
+            return False
+        if _q2_box_intersects(col, models, point, Q2_MASK_SOLID, mins=(-16.0, -16.0, 1.5), maxs=(16.0, 16.0, extra + 0.5)):
+            return False
+        return True
+    return False
+
+
 def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=1000000):
     findings, checked, visited, attempted = [], 0, set(), 0
-    if not clipnodes or not len(bsp.light):
-        return findings, checked
-    samples = render.light_samples(bsp)
+    is_q2 = getattr(bsp, 'is_q2', False)
+    if is_q2:
+        col = getattr(bsp, 'q2_col', None)
+        if col is None or not len(col.brush_contents) or not len(bsp.light):
+            return findings, checked
+        samples = None
+    else:
+        col = None
+        if not clipnodes or not len(bsp.light):
+            return findings, checked
+        samples = render.light_samples(bsp)
     models = sorted(bsp.solid_models)
     for face in faces:
-        if face.owner not in bsp.solid_models or face.normal[2] < 0.7 or face.texture.startswith('*') or face.texture.lower().startswith('sky'):
+        if face.owner not in bsp.solid_models or face.normal[2] < 0.7:
             continue
         stored = bsp.faces[face.index]
-        if bsp.texinfo[stored[4]][9] & 1:
-            continue
+        if is_q2:
+            if face.flags & (render.Q2_SURF_NOLM_MASK | render.Q2_SURF_HIDDEN_MASK):
+                continue
+        else:
+            if face.texture.startswith('*') or face.texture.lower().startswith('sky'):
+                continue
+            if bsp.texinfo[stored[4]][9] & 1:
+                continue
         lightmap = None
         if stored[9] >= 0 and stored[5] != 255:
             ms, mt, lw, lh = render.face_lightmap_extents(face.vertices, bsp.texinfo[stored[4]])
             minimum = np.array([ms, mt])
             size = np.array([lw, lh])
-            lightmap = render.build_lightmap(samples, stored[9], lw, lh, stored[5:9]) * 255
+            if is_q2:
+                lightmap = render.build_q2_lightmap(bsp.light, stored[9], lw, lh, stored[5:9]) * 255.0
+            else:
+                lightmap = render.build_lightmap(samples, stored[9], lw, lh, stored[5:9]) * 255
         lower, upper = face.vertices.min(0), face.vertices.max(0)
         xstart, xend = math.ceil(lower[0] / step - 0.5), math.ceil(upper[0] / step - 0.5)
         ystart, yend = math.ceil(lower[1] / step - 0.5), math.ceil(upper[1] / step - 0.5)
@@ -792,16 +1103,22 @@ def dark_floor_checks(bsp, clipnodes, faces, step=16, threshold=0, budget=100000
             if key in visited or not inside_face(point, face):
                 continue
             lift = 24 + 16 * np.abs(face.normal[:2]).sum() / face.normal[2]
-            if not _cell_standable(bsp, clipnodes, models, point, lift):
+            standable = (
+                _q2_cell_standable(col, models, point, lift)
+                if is_q2
+                else _cell_standable(bsp, clipnodes, models, point, lift)
+            )
+            if not standable:
                 continue
             visited.add(key)
             checked += 1
-            texture = bsp.tex[bsp.texinfo[stored[4]][8]]
             texture_uv = face.uv(point)
-            if texture and texture[1] is not None:
-                pixels = texture[1]
-                if pixels[int(math.floor(texture_uv[1])) % pixels.shape[0], int(math.floor(texture_uv[0])) % pixels.shape[1]] >= 224:
-                    continue
+            if not is_q2:
+                texture = bsp.tex[bsp.texinfo[stored[4]][8]]
+                if texture and texture[1] is not None:
+                    pixels = texture[1]
+                    if pixels[int(math.floor(texture_uv[1])) % pixels.shape[0], int(math.floor(texture_uv[0])) % pixels.shape[1]] >= 224:
+                        continue
             luminance = 0.0
             if lightmap is not None:
                 coordinate = np.clip(texture_uv / 16 - minimum, 0, size - 1)
@@ -849,13 +1166,138 @@ def blockout_texture_checks(faces, *, owner_class=None):
     return findings
 
 
-def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(), portal_textures=(),
-          panel_textures=(), band_gap=32, sky_gap=8, floor_step=16, dark_threshold=0, max_floor_cells=1000000, corner_u=False):
-    if not np.isfinite([band_gap, sky_gap, floor_step, dark_threshold]).all() or min(band_gap, sky_gap, dark_threshold) < 0 or dark_threshold > 255 or floor_step <= 0 or max_floor_cells <= 0:
-        raise ValueError('require finite nonnegative gaps, 0 <= dark threshold <= 255, and positive floor step/budget')
+def _resolve_q2_skybox_files(sky, search_paths):
+    """Locate local `env/<sky>{rt,bk,lf,ft,up,dn}.{tga,png,pcx,jpg,jpeg}` files in Q2 search paths."""
+    if not isinstance(sky, str):
+        return None, {}
+    clean = sky.strip()
+    if not clean or '/' in clean or '\\' in clean or '..' in clean or any(ch.isspace() for ch in clean):
+        return None, {}
+    sky_lower = clean.lower()
+    stem_to_face = {f'{sky_lower}{face}': face for face in q2tex.Q2_SKY_FACES}
+    ext_rank = {ext: idx for idx, ext in enumerate(q2tex.Q2_SKY_EXTS)}
+    for root in search_paths:
+        if not root:
+            continue
+        env_dir = Path(root) / 'env'
+        if not env_dir.is_dir():
+            continue
+        found = {}
+        try:
+            entries = sorted(env_dir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file():
+                continue
+            ext = entry.suffix.lower()
+            if ext not in ext_rank:
+                continue
+            face = stem_to_face.get(entry.stem.lower())
+            if face is None:
+                continue
+            prev = found.get(face)
+            if prev is None or ext_rank[ext] < ext_rank[prev.suffix.lower()]:
+                found[face] = entry
+        if found:
+            return env_dir, found
+    return None, {}
+
+
+def _resample_edge_strip(strip, target_len):
+    """Linearly resample an `(N, 3)` RGB edge strip to `(target_len, 3)`."""
+    if len(strip) == target_len:
+        return strip
+    if len(strip) == 1:
+        return np.repeat(strip, target_len, axis=0)
+    src_x = np.linspace(0.0, 1.0, len(strip))
+    dst_x = np.linspace(0.0, 1.0, target_len)
+    return np.stack([np.interp(dst_x, src_x, strip[:, c]) for c in range(strip.shape[1])], axis=-1)
+
+
+def skybox_seam_checks(sky, search_paths, *, tolerance=8.0):
+    """Audit Quake 2 local custom skybox cube-edge continuity across all 12 edges.
+
+    Uses Quake 2's `gl1_warp.c` / `gl3_warp.c` `st_to_vec` + `skytexorder` + `t = 1 - t`
+    orientation (`q2tex.Q2_SKY_EDGES`) and flags edges whose mean per-channel RGB difference
+    exceeds `tolerance`. Returns `(findings, checked_edges)`. When `sky` does not resolve to
+    any local `env/<sky>*` files under `search_paths` (e.g. stock Q2 skyboxes such as
+    `unit1_`), returns `([], 0)` without warning.
+    """
+    env_dir, files = _resolve_q2_skybox_files(sky, search_paths)
+    if env_dir is None:
+        return [], 0
+    clean_sky = sky.strip()
+    findings = []
+    missing_faces = [face for face in q2tex.Q2_SKY_FACES if face not in files]
+    if missing_faces:
+        findings.append(finding(
+            'missing-texture',
+            f"Q2 custom skybox '{clean_sky}' missing face(s): {', '.join(missing_faces)}",
+            sky=clean_sky,
+            missing_faces=missing_faces,
+            env_dir=str(env_dir),
+        ))
+    images = {}
+    for face, fpath in sorted(files.items()):
+        try:
+            with Image.open(fpath) as im:
+                images[face] = np.asarray(im.convert('RGB'), dtype=np.float64)
+        except OSError:
+            findings.append(finding(
+                'missing-texture',
+                f"Q2 custom skybox '{clean_sky}' unreadable face {face}: {fpath.name}",
+                sky=clean_sky,
+                face=face,
+                file=str(fpath),
+                env_dir=str(env_dir),
+            ))
+    checked = 0
+    for edge_name, face_a, border_a, face_b, border_b, flip_b in q2tex.Q2_SKY_EDGES:
+        if face_a not in images or face_b not in images:
+            continue
+        checked += 1
+        edge_a = q2tex.extract_skybox_edge(images[face_a], border_a, flip=False)
+        edge_b = q2tex.extract_skybox_edge(images[face_b], border_b, flip=flip_b)
+        if len(edge_a) != len(edge_b):
+            target_len = max(len(edge_a), len(edge_b))
+            edge_a = _resample_edge_strip(edge_a, target_len)
+            edge_b = _resample_edge_strip(edge_b, target_len)
+        diff = np.abs(edge_a - edge_b)
+        max_diff = float(diff.max())
+        mean_diff = float(diff.mean())
+        p95_diff = float(np.percentile(diff, 95))
+        if mean_diff > tolerance:
+            findings.append(finding(
+                'skybox-seam',
+                f"Q2 skybox '{clean_sky}' edge {edge_name} RGB discontinuity "
+                f"mean={mean_diff:.1f}, max={max_diff:.1f} (tolerance {tolerance:g})",
+                sky=clean_sky,
+                edge=edge_name,
+                face_a=face_a,
+                face_b=face_b,
+                file_a=str(files[face_a]),
+                file_b=str(files[face_b]),
+                max_diff=round(max_diff, 4),
+                mean_diff=round(mean_diff, 4),
+                p95_diff=round(p95_diff, 4),
+                tolerance=tolerance,
+            ))
+    return findings, checked
+
+
+def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, search_paths=None, game='auto',
+          wall_textures=(), portal_textures=(), panel_textures=(), band_gap=32, sky_gap=8,
+          floor_step=16, dark_threshold=0, max_floor_cells=1000000, corner_u=False,
+          skybox_tolerance=8.0):
+    if (not np.isfinite([band_gap, sky_gap, floor_step, dark_threshold, skybox_tolerance]).all()
+            or min(band_gap, sky_gap, dark_threshold, skybox_tolerance) < 0
+            or dark_threshold > 255 or skybox_tolerance > 255
+            or floor_step <= 0 or max_floor_cells <= 0):
+        raise ValueError('require finite nonnegative gaps, 0 <= dark/skybox thresholds <= 255, and positive floor step/budget')
     path = Path(path)
     if path.suffix.lower() not in ('.map', '.bsp'):
-        raise ValueError('input must be a .map or BSP29/BSP2/BSP2rmq .bsp')
+        raise ValueError('input must be a .map or BSP29/BSP2/BSP2rmq/BSP38 .bsp')
     for supplied in (map_path, bsp_path):
         if supplied is not None and not Path(supplied).is_file():
             raise ValueError(f'explicit input not found: {supplied}')
@@ -863,62 +1305,122 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(
     bsp_path = Path(bsp_path) if bsp_path else path if path.suffix.lower() == '.bsp' else path.with_suffix('.bsp')
     if not path.is_file():
         raise ValueError(f'input not found: {path}')
+    if game != 'auto':
+        resolved_game = q2tex.resolve_game_mode(game)
+    elif bsp_path.is_file():
+        resolved_game = bspfile.detect_version(bsp_path).game
+    elif map_path.is_file():
+        resolved_game = collide_cmp.detect_map_game(map_path.read_text(encoding='utf-8'))
+    else:
+        resolved_game = 'q1'
+    is_q2 = resolved_game == 'q2'
+    q2_paths = (
+        collide_cmp.default_q2_search_paths(
+            map_path if map_path.is_file() else bsp_path,
+            search_paths or (),
+        )
+        if is_q2
+        else ()
+    )
     source_faces, brushes, properties, compiled_faces = [], [], [], []
     findings, skipped, textures, wads = [], [], {}, []
     if map_path.is_file():
-        source_faces, brushes, properties = map_data(map_path)
-        world = next((entity for entity in properties if entity.get('classname', '').lower() == 'worldspawn'), {})
-        references = list(wad_paths) if wad_paths is not None else [value for value in world.get('wad', '').split(';') if value]
-        if not references and map_path.with_suffix('.wad').is_file():
-            references = [str(map_path.with_suffix('.wad').resolve())]
-        for reference in references:
-            requested = Path(reference)
-            candidates = [map_path.parent / requested, requested, map_path.parent / re.split(r'[/\\]', str(reference))[-1]]
-            resolved = next((candidate for candidate in candidates if candidate.is_file()), None)
-            if resolved is None:
-                findings.append(finding('missing-wad', f'WAD not found: {reference}'))
-            else:
-                wads.append(str(resolved))
-                for name, period in wad_textures(resolved).items():
-                    textures.setdefault(name, period)
-        if not references:
-            skipped.append('source texture availability/periods: no WAD specified or found')
-        for face in source_faces:
-            face.period = textures.get(face.texture.lower())
-        if references:
+        source_faces, brushes, properties = map_data(map_path, game=resolved_game, search_paths=q2_paths)
+        if is_q2:
+            png_cache, wal_cache = {}, {}
+            has_tex_root = bool(search_paths) or any((Path(p) / 'textures').is_dir() for p in q2_paths)
             missing = defaultdict(list)
             for face in source_faces:
-                if face.texture.lower() not in textures and face.texture.lower() not in TOOLS:
+                face.period = _q2_texture_period(face.texture, q2_paths, png_cache=png_cache, wal_cache=wal_cache)
+                if (has_tex_root and face.period is None
+                        and not _is_tool_or_hidden_face(face) and not _is_sky_face(face)):
                     missing[face.texture.lower()].append(face)
-            findings.extend(finding('missing-texture', f'texture absent from supplied WADs: {name}', faces)
-                            for name, faces in sorted(missing.items()))
-        for brush in brushes:
-            hazards = [face for face in brush['faces'] if face.texture.startswith('*') or face.texture.lower().startswith('sky')]
-            if brush['classname'] == 'func_detail_illusionary' and hazards:
-                findings.append(finding('illusionary-contents', 'func_detail_illusionary has liquid/sky faces that can retain hull-0 contents', hazards))
+            if not has_tex_root:
+                skipped.append('source texture availability/periods: no Q2 textures/ directory found')
+            else:
+                findings.extend(
+                    finding('missing-texture', f'Q2 texture PNG/.wal_json not found: {name}', faces)
+                    for name, faces in sorted(missing.items())
+                )
+            for brush in brushes:
+                if (brush['classname'] == 'func_detail_illusionary'
+                        and brush.get('dropped') is None
+                        and (brush.get('base_contents', 0) & Q2_ILLUSIONARY_HAZARD_CONTENTS)):
+                    findings.append(finding(
+                        'illusionary-contents',
+                        'func_detail_illusionary has WINDOW/PLAYERCLIP/liquid contents that remain active in Q2',
+                        brush['faces'],
+                    ))
+        else:
+            world = next((entity for entity in properties if entity.get('classname', '').lower() == 'worldspawn'), {})
+            references = list(wad_paths) if wad_paths is not None else [value for value in world.get('wad', '').split(';') if value]
+            if not references and map_path.with_suffix('.wad').is_file():
+                references = [str(map_path.with_suffix('.wad').resolve())]
+            for reference in references:
+                requested = Path(reference)
+                candidates = [map_path.parent / requested, requested, map_path.parent / re.split(r'[/\\]', str(reference))[-1]]
+                resolved = next((candidate for candidate in candidates if candidate.is_file()), None)
+                if resolved is None:
+                    findings.append(finding('missing-wad', f'WAD not found: {reference}'))
+                else:
+                    wads.append(str(resolved))
+                    for name, period in wad_textures(resolved).items():
+                        textures.setdefault(name, period)
+            if not references:
+                skipped.append('source texture availability/periods: no WAD specified or found')
+            for face in source_faces:
+                face.period = textures.get(face.texture.lower())
+            if references:
+                missing = defaultdict(list)
+                for face in source_faces:
+                    if face.texture.lower() not in textures and face.texture.lower() not in TOOLS:
+                        missing[face.texture.lower()].append(face)
+                findings.extend(finding('missing-texture', f'texture absent from supplied WADs: {name}', faces)
+                                for name, faces in sorted(missing.items()))
+            for brush in brushes:
+                hazards = [face for face in brush['faces'] if face.texture.startswith('*') or face.texture.lower().startswith('sky')]
+                if brush['classname'] == 'func_detail_illusionary' and hazards:
+                    findings.append(finding('illusionary-contents', 'func_detail_illusionary has liquid/sky faces that can retain hull-0 contents', hazards))
     else:
-        skipped.append('source-only checks: WAD references and func_detail_illusionary brush classification')
+        skipped.append(
+            'source-only checks: func_detail_illusionary brush classification'
+            if is_q2
+            else 'source-only checks: WAD references and func_detail_illusionary brush classification'
+        )
     if bsp_path.is_file():
-        bsp, clipnodes, compiled_faces = bsp_data(bsp_path)
-        findings.extend(finding('missing-texture', 'compiled texture pixels are missing', (face,))
-                        for face in compiled_faces if face.period is None and face.texture.lower() not in TOOLS)
-        dark, checked = dark_floor_checks(bsp, clipnodes, compiled_faces, floor_step, dark_threshold, max_floor_cells)
-        findings.extend(dark)
-        if not clipnodes:
-            skipped.append('dark floors: compiled player hull is unavailable')
-        elif not len(bsp.light):
-            skipped.append('dark floors: no compiled lighting (fullbright map)')
+        bsp, clipnodes, compiled_faces = bsp_data(bsp_path, search_paths=q2_paths)
+        if bsp.is_q2:
+            findings.extend(
+                finding('missing-texture', f'compiled Q2 PNG texture not found: {face.texture}', (face,))
+                for face in compiled_faces
+                if face.period is None and not _is_tool_or_hidden_face(face) and not _is_sky_face(face)
+            )
+            dark, checked = dark_floor_checks(bsp, clipnodes, compiled_faces, floor_step, dark_threshold, max_floor_cells)
+            findings.extend(dark)
+            if not len(bsp.q2_col.brush_contents):
+                skipped.append('dark floors: compiled Q2 collision brushes are unavailable')
+            elif not len(bsp.light):
+                skipped.append('dark floors: no compiled lighting (fullbright map)')
+        else:
+            findings.extend(finding('missing-texture', 'compiled texture pixels are missing', (face,))
+                            for face in compiled_faces if face.period is None and face.texture.lower() not in TOOLS)
+            dark, checked = dark_floor_checks(bsp, clipnodes, compiled_faces, floor_step, dark_threshold, max_floor_cells)
+            findings.extend(dark)
+            if not clipnodes:
+                skipped.append('dark floors: compiled player hull is unavailable')
+            elif not len(bsp.light):
+                skipped.append('dark floors: no compiled lighting (fullbright map)')
     else:
         checked = 0
         skipped.append('dark floors: no companion BSP')
     geometry = compiled_faces if bsp_path.is_file() else source_visibility(source_faces, brushes)
     owner_class = ((lambda f: bsp.model_classnames.get(f.owner, '')) if bsp_path.is_file()
                    else (lambda f: brushes[f.owner]['classname']))
-    if any(face.period is None and face.texture.lower() not in TOOLS for face in geometry):
+    if any(face.period is None and not _is_tool_or_hidden_face(face) and not _is_sky_face(face) for face in geometry):
         skipped.append('wall alignment: faces with unknown texture periods')
     if any(
-        face.period is None and face.texture.lower() not in TOOLS
-        and not face.texture.startswith('*') and not face.texture.lower().startswith('sky')
+        face.period is None and not _is_tool_or_hidden_face(face)
+        and not _is_warp_or_liquid_face(face) and not _is_sky_face(face)
         and ((owner_class(face) == 'func_plat' and face.normal[2] > 1 - EPSILON)
              or (panel_textures and abs(face.normal[2]) > 1 - EPSILON
                  and any(fnmatch.fnmatchcase(face.texture.lower(), p.lower()) for p in panel_textures)))
@@ -928,6 +1430,7 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(
     findings.extend(alignment_checks(geometry, band_gap, wall_textures, corner_u=corner_u))
     findings.extend(portal_checks(geometry, portal_textures))
     findings.extend(panel_tile_checks(geometry, owner_class=owner_class, patterns=panel_textures))
+    world_ents = collide_cmp.WORLD_ENTITY_TYPES_Q2 if is_q2 else collide_cmp.WORLD_ENTITY_TYPES
     if bsp_path.is_file():
         blockout_faces = compiled_faces
     else:
@@ -937,7 +1440,7 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(
             if id(face) in seen_ids:
                 continue
             cls = brushes[face.owner]['classname']
-            if cls not in collide_cmp.WORLD_ENTITY_TYPES and not cls.startswith('trigger'):
+            if cls not in world_ents and not cls.startswith('trigger'):
                 blockout_faces.append(face)
     findings.extend(blockout_texture_checks(blockout_faces, owner_class=owner_class))
     sky_faces = [face for face in source_faces if not brushes[face.owner]['classname'].startswith('trigger')]
@@ -946,31 +1449,57 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, wall_textures=(
                                    curtain_faces=compiled_faces))
     else:
         findings.extend(sky_checks(sky_faces, sky_gap, curtain_faces=sky_faces, brushes=brushes))
-    return {'input': str(path), 'map': str(map_path) if map_path.is_file() else None,
+    skybox_edges = 0
+    if is_q2:
+        world_sky = None
+        if bsp_path.is_file():
+            world_ent = next((e for e in bsp.bsp.entities if e.get('classname', '').lower() == 'worldspawn'), {})
+            world_sky = world_ent.get('sky')
+        if not world_sky and properties:
+            world_ent = next((e for e in properties if e.get('classname', '').lower() == 'worldspawn'), {})
+            world_sky = world_ent.get('sky')
+        sky_paths = list(q2_paths)
+        if bsp_path.is_file():
+            seen_sp = {str(p) for p in sky_paths}
+            bp = bsp_path.resolve()
+            for extra_root in (bp.parent, bp.parent.parent):
+                if str(extra_root) not in seen_sp:
+                    seen_sp.add(str(extra_root))
+                    sky_paths.append(extra_root)
+        skybox_findings, skybox_edges = skybox_seam_checks(world_sky, sky_paths, tolerance=skybox_tolerance)
+        findings.extend(skybox_findings)
+    return {'input': str(path), 'game': resolved_game,
+            'map': str(map_path) if map_path.is_file() else None,
             'bsp': str(bsp_path) if bsp_path.is_file() else None, 'wads': wads,
             'findings': findings, 'counts': dict(sorted(Counter(item['code'] for item in findings).items())),
             'coverage': {'geometry': 'compiled BSP faces' if bsp_path.is_file() else 'source faces with sampled exposure',
-                         'faces': len(geometry), 'standable_floor_cells': checked, 'skipped': skipped},
-            'settings': dict(band_gap=band_gap, sky_gap=sky_gap, floor_step=floor_step, dark_threshold=dark_threshold,
-                             max_floor_cells=max_floor_cells, wall_textures=list(wall_textures),
-                             portal_textures=list(portal_textures), panel_textures=list(panel_textures),
-                             corner_u=corner_u)}
+                         'faces': len(geometry), 'standable_floor_cells': checked,
+                         'skybox_edges': skybox_edges, 'skipped': skipped},
+            'settings': dict(game=resolved_game, band_gap=band_gap, sky_gap=sky_gap, floor_step=floor_step,
+                             dark_threshold=dark_threshold, max_floor_cells=max_floor_cells,
+                             wall_textures=list(wall_textures), portal_textures=list(portal_textures),
+                             panel_textures=list(panel_textures), corner_u=corner_u,
+                             skybox_tolerance=skybox_tolerance)}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('input')
+    parser.add_argument('--game', choices=('auto', 'q1', 'q2'), default='auto',
+                        help='game mode (default: auto-detected from BSP format or .map syntax)')
     parser.add_argument('--map', dest='map_path', help='corresponding source map (otherwise auto-discovered)')
-    parser.add_argument('--bsp', dest='bsp_path', help='corresponding BSP29/BSP2/BSP2rmq (otherwise auto-discovered)')
-    parser.add_argument('--wad', action='append', dest='wad_paths', help='WAD path; repeat to override worldspawn WAD list')
+    parser.add_argument('--bsp', dest='bsp_path', help='corresponding BSP29/BSP2/BSP2rmq/BSP38 (otherwise auto-discovered)')
+    parser.add_argument('--wad', action='append', dest='wad_paths', help='Q1 WAD path; repeat to override worldspawn WAD list')
+    parser.add_argument('--path', action='append', dest='search_paths', help='Q2 asset root containing textures/ (repeatable; defaults to Q2_PATH, ., ..)')
     parser.add_argument('--wall-texture', action='append', default=[], help='audit only matching wall texture globs')
     parser.add_argument('--corner-u', action='store_true', help='also check U phase across independent corner projections')
-    parser.add_argument('--portal-texture', action='append', default=[], help='portal texture globs (default: * names containing tele/portal)')
+    parser.add_argument('--portal-texture', action='append', default=[], help='portal texture globs (default: Q1 * or Q2 SURF_WARP names containing tele/portal)')
     parser.add_argument('--panel-texture', action='append', default=[], help='horizontal inlay/panel texture globs to check for non-integer tiling (func_plat tops are always checked)')
     parser.add_argument('--band-gap', type=float, default=32, help='maximum intervening wall-band height')
     parser.add_argument('--sky-gap', type=float, default=8, help='maximum decal clearance from sky')
     parser.add_argument('--floor-step', type=float, default=16, help='floor sample grid spacing in world units')
     parser.add_argument('--dark-threshold', type=float, default=0, help='maximum lightmap luminance, 0..255 (default: exact black)')
+    parser.add_argument('--skybox-tolerance', type=float, default=8.0, help='maximum Q2 custom skybox cube-edge mean RGB channel discontinuity, 0..255 (default: 8)')
     parser.add_argument('--max-floor-cells', type=int, default=1000000)
     parser.add_argument('--ignore', action='append', default=[], help='ignore a finding code (repeatable)')
     parser.add_argument('--limit', type=int, default=40, help='maximum findings printed; JSON retains all')
@@ -979,22 +1508,25 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         report = audit(args.input, map_path=args.map_path, bsp_path=args.bsp_path, wad_paths=args.wad_paths,
+                       search_paths=args.search_paths, game=args.game,
                        wall_textures=args.wall_texture, portal_textures=args.portal_texture,
                        panel_textures=args.panel_texture,
                        band_gap=args.band_gap, sky_gap=args.sky_gap, floor_step=args.floor_step,
-                       dark_threshold=args.dark_threshold, max_floor_cells=args.max_floor_cells, corner_u=args.corner_u)
+                       dark_threshold=args.dark_threshold, max_floor_cells=args.max_floor_cells,
+                       corner_u=args.corner_u, skybox_tolerance=args.skybox_tolerance)
         report['ignored_codes'] = args.ignore
         active = [item for item in report['findings'] if item['code'] not in args.ignore]
         if args.report:
             report_path = Path(args.report).resolve()
             inputs = [report['map'], report['bsp'], *report['wads']]
-            if report['bsp']:
+            if report['bsp'] and report.get('game') != 'q2':
                 inputs.append(str(Path(report['bsp']).with_suffix('.lit')))
             if report_path in {Path(value).resolve() for value in inputs if value}:
                 raise ValueError('report must not overwrite an input map, BSP, WAD, or .lit')
             report_path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+        sky_note = f'; {report["coverage"]["skybox_edges"]} skybox edges' if report['coverage'].get('skybox_edges') else ''
         print(f'{args.input}: {len(active)} findings; {report["coverage"]["faces"]} faces; '
-              f'{report["coverage"]["standable_floor_cells"]} standable floor cells')
+              f'{report["coverage"]["standable_floor_cells"]} standable floor cells{sky_note}')
         for item in active[:max(0, args.limit)]:
             locations = '; '.join(f'{face["face"]} [{face["texture"]}] at {face["position"]}' for face in item['faces'][:2])
             print(f'  {item["code"]}: {item["message"]}' + (f' — {locations}' if locations else ''))

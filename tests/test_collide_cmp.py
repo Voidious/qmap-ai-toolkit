@@ -558,5 +558,389 @@ class TestParserHardening(unittest.TestCase):
         self.assertIn('mix face content types', e6)
 
 
+def q2_box_faces(x0, y0, z0, x1, y1, z1, tex='bktex/wall', ext='', fmt='valve'):
+    """Six outward-facing Q2 face lines (Valve 220 or QuakeEd) with optional trailing Q2 ints."""
+    planes = (
+        ((x0, y0, z0), (x0, y1, z0), (x0, y0, z1), '[ 0 1 0 0 ] [ 0 0 -1 0 ]'),
+        ((x1, y0, z0), (x1, y0, z1), (x1, y1, z0), '[ 0 1 0 0 ] [ 0 0 -1 0 ]'),
+        ((x0, y0, z0), (x0, y0, z1), (x1, y0, z0), '[ 1 0 0 0 ] [ 0 0 -1 0 ]'),
+        ((x0, y1, z0), (x1, y1, z0), (x0, y1, z1), '[ 1 0 0 0 ] [ 0 0 -1 0 ]'),
+        ((x0, y0, z0), (x1, y0, z0), (x0, y1, z0), '[ 1 0 0 0 ] [ 0 -1 0 0 ]'),
+        ((x0, y0, z1), (x0, y1, z1), (x1, y0, z1), '[ 1 0 0 0 ] [ 0 -1 0 0 ]'),
+    )
+    suffix = f' {ext}' if ext else ''
+    lines = []
+    for p1, p2, p3, axes in planes:
+        pts = ' '.join(f'( {p[0]} {p[1]} {p[2]} )' for p in (p1, p2, p3))
+        if fmt == 'valve':
+            lines.append(f'{pts} {tex} {axes} 0 1 1{suffix}')
+        else:
+            lines.append(f'{pts} {tex} 0 0 0 1 1{suffix}')
+    return lines
+
+
+def parse_q2_map(txt, *, game='q2', wal_jsons=None):
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        if wal_jsons:
+            for rel, body in wal_jsons.items():
+                p = root / 'textures' / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body, encoding='utf-8')
+        mp = root / 't.map'
+        mp.write_text(txt, encoding='utf-8')
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            res = cc.brushes(str(mp), game=game)
+        return {k: len(v) for k, v in res.items() if v}, buf.getvalue()
+
+
+def run_q2_cli(txt_a, txt_b, extra_args=(), wal_jsons=None):
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        if wal_jsons:
+            for rel, body in wal_jsons.items():
+                p = root / 'textures' / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body, encoding='utf-8')
+        pa, pb = root / 'a.map', root / 'b.map'
+        pa.write_text(txt_a, encoding='utf-8')
+        pb.write_text(txt_b, encoding='utf-8')
+        p = subprocess.run(
+            [sys.executable, str(COLLIDE_CMP), str(pa), str(pb), *extra_args],
+            capture_output=True, text=True, check=False,
+        )
+        return p.returncode, p.stdout, p.stderr
+
+
+class TestQuake2CollisionRules(unittest.TestCase):
+    def setUp(self):
+        self.q2_cube = lambda ext='', tex='bktex/wall', fmt='valve': brush_block(
+            q2_box_faces(-64, -64, -64, 64, 64, 64, tex=tex, ext=ext, fmt=fmt)
+        )
+        self.q2_room = (
+            '{\n"classname" "worldspawn"\n"sky" "unit1_"\n'
+            + brush_block(q2_box_faces(-544, -544, -544, -512, 544, 544)) + '\n'
+            + brush_block(q2_box_faces(512, -544, -544, 544, 544, 544)) + '\n'
+            + '}\n'
+        )
+
+    def test_q2_entity_contents_matrix_matches_live_qbsp(self):
+        """Full 8x16 Q2 (entity x contents/flags) matrix calibrated against live qbsp -q2bsp."""
+        self.assertIn('worldspawn', cc.ENTITY_CLASSIFICATION)
+        self.assertIn('q1', cc.ENTITY_CLASSIFICATION['worldspawn'])
+        self.assertIn('q2', cc.ENTITY_CLASSIFICATION['worldspawn'])
+        self.assertIn('func_areaportal', cc.ENTITY_CLASSIFICATION)
+        self.assertIsNone(cc.ENTITY_CLASSIFICATION['func_areaportal']['q1'])
+        self.assertIsNotNone(cc.ENTITY_CLASSIFICATION['func_areaportal']['q2'])
+
+        cases = (
+            ('solid_default',   ''),
+            ('solid',           '1 0 0'),
+            ('window',          '2 0 0'),
+            ('aux',             '4 0 0'),
+            ('lava',            '8 0 0'),
+            ('slime',           '16 0 0'),
+            ('water',           '32 0 0'),
+            ('mist',            '64 0 0'),
+            ('playerclip',      '65536 0 0'),
+            ('monsterclip',     '131072 0 0'),
+            ('ladder',          '536870912 0 0'),
+            ('sky',             '1 4 0'),
+            ('trans33',         '1 16 0'),
+            ('alphatest',       '1 33554432 0'),
+            ('hint',            '1 256 0'),
+            ('all_skip',        '1 512 0'),
+            ('origin',          '16777216 0 0'),
+            ('water_pclip',     '65568 0 0'),
+        )
+        world_like = {
+            'solid_default': {'solid': 1, 'proj': 1},
+            'solid':         {'solid': 1, 'proj': 1},
+            'window':        {'solid': 1, 'proj': 1},
+            'aux':           {},
+            'lava':          {'lava': 1},
+            'slime':         {'slime': 1},
+            'water':         {'water': 1},
+            'mist':          {},
+            'playerclip':    {'solid': 1},
+            'monsterclip':   {},
+            'ladder':        {'solid': 1, 'proj': 1, 'ladder': 1},
+            'sky':           {'solid': 1, 'sky': 1},
+            'trans33':       {'solid': 1, 'proj': 1},
+            'alphatest':     {'solid': 1, 'proj': 1},
+            'hint':          {},
+            'all_skip':      {'solid': 1, 'proj': 1},
+            'origin':        {},
+            'water_pclip':   {'solid': 1, 'water': 1},
+        }
+        expected = {
+            **{ent: world_like for ent in ('worldspawn', 'func_group', 'func_detail',
+                                           'func_detail_wall', 'func_detail_fence')},
+            'func_detail_illusionary': {
+                'solid_default': {},
+                'solid':         {},
+                'window':        {'solid': 1, 'proj': 1},
+                'aux':           {},
+                'lava':          {'lava': 1},
+                'slime':         {'slime': 1},
+                'water':         {'water': 1},
+                'mist':          {},
+                'playerclip':    {'solid': 1},
+                'monsterclip':   {},
+                'ladder':        {'ladder': 1},
+                'sky':           {},
+                'trans33':       {'solid': 1, 'proj': 1},
+                'alphatest':     {'solid': 1, 'proj': 1},
+                'hint':          {},
+                'all_skip':      {},
+                'origin':        {},
+                'water_pclip':   {'solid': 1, 'water': 1},
+            },
+            'func_illusionary_visblocker': {
+                'solid_default': {},
+                'solid':         {},
+                'window':        {},
+                'aux':           {},
+                'lava':          {},
+                'slime':         {},
+                'water':         {},
+                'mist':          {},
+                'playerclip':    {'solid': 1},
+                'monsterclip':   {},
+                'ladder':        {'ladder': 1},
+                'sky':           {},
+                'trans33':       {},
+                'alphatest':     {},
+                'hint':          {},
+                'all_skip':      {},
+                'origin':        {},
+                'water_pclip':   {'solid': 1},
+            },
+            'func_areaportal': {name: {} for name, _ in cases},
+        }
+        for ent, table in expected.items():
+            for cname, ext in cases:
+                with self.subTest(entity=ent, case=cname):
+                    counts, _err = parse_q2_map(entity_block(ent, self.q2_cube(ext)))
+                    self.assertEqual(counts, table[cname])
+
+    def test_q2_wal_json_precedence_mixed_faces_and_q1_names_ignored(self):
+        wal_jsons = {
+            'custom/water.wal_json': '{"contents": "WATER", "flags": ["WARP"], "value": 0}\n',
+            'custom/sky.wal_json': '{"contents": "SOLID", "flags": ["SKY"], "value": 0}\n',
+            'custom/mist.wal_json': '{"contents": "MIST", "flags": [], "value": 0}\n',
+            'custom/clip.wal_json': '{"contents": "PLAYERCLIP", "flags": ["NODRAW"], "value": 0}\n',
+        }
+        # Omitted ints read from .wal_json
+        self.assertEqual(
+            parse_q2_map(entity_block('worldspawn', self.q2_cube('', 'custom/water')), wal_jsons=wal_jsons)[0],
+            {'water': 1},
+        )
+        self.assertEqual(
+            parse_q2_map(entity_block('worldspawn', self.q2_cube('', 'custom/sky')), wal_jsons=wal_jsons)[0],
+            {'solid': 1, 'sky': 1},
+        )
+        self.assertEqual(
+            parse_q2_map(entity_block('worldspawn', self.q2_cube('', 'custom/mist')), wal_jsons=wal_jsons)[0],
+            {},
+        )
+        self.assertEqual(
+            parse_q2_map(entity_block('worldspawn', self.q2_cube('', 'custom/clip')), wal_jsons=wal_jsons)[0],
+            {'solid': 1},
+        )
+        # Explicit 0 0 0 overrides .wal_json (matching qbsp/map.cc:857-859)
+        self.assertEqual(
+            parse_q2_map(entity_block('worldspawn', self.q2_cube('0 0 0', 'custom/water')), wal_jsons=wal_jsons)[0],
+            {'solid': 1, 'proj': 1},
+        )
+        # Q1 texture names without Q2 ints/.wal_json compile as plain SOLID in Q2
+        for q1_name in ('*water', '*lava', 'clip', 'hint', 'origin', 'sky1'):
+            self.assertEqual(
+                parse_q2_map(entity_block('worldspawn', self.q2_cube('', q1_name)))[0],
+                {'solid': 1, 'proj': 1},
+                msg=f'Q1 texture name {q1_name!r} should be plain SOLID in Q2',
+            )
+        # Mixed face contents: first non-empty face wins and warns; single HINT drops whole brush; single SKIP skipped
+        faces = q2_box_faces(-64, -64, -64, 64, 64, 64, tex='bktex/wall', ext='1 0 0')
+        water_first = [faces[0].replace('1 0 0', '32 0 0')] + faces[1:]
+        c_wf, e_wf = parse_q2_map(entity_block('worldspawn', brush_block(water_first)))
+        self.assertEqual(c_wf, {'water': 1})
+        self.assertIn('mix Q2 face content types', e_wf)
+
+        hint_third = faces[:2] + [faces[2].replace('1 0 0', '1 256 0')] + faces[3:]
+        self.assertEqual(parse_q2_map(entity_block('worldspawn', brush_block(hint_third)))[0], {})
+
+        skip_first = [faces[0].replace('1 0 0', '1 512 0')] + faces[1:]
+        c_sf, e_sf = parse_q2_map(entity_block('worldspawn', brush_block(skip_first)))
+        self.assertEqual(c_sf, {'solid': 1, 'proj': 1})
+        self.assertNotIn('mix Q2 face content types', e_sf)
+
+        # Q2 re-release PROJECTILECLIP (1 << 14) is in ericw-tools EWT_ALL_INVISCONTENTS, so
+        # qbsp does NOT add SOLID to a face that only sets it.
+        pc = cc.q2_face_get_contents(cc.Q2_CONTENTS_PROJECTILECLIP, 0)
+        self.assertEqual(pc, cc.Q2_CONTENTS_PROJECTILECLIP)
+        self.assertFalse(pc & cc.Q2_CONTENTS_SOLID)
+        c_pc, e_pc = parse_q2_map(entity_block('worldspawn', self.q2_cube('16384 0 0')))
+        self.assertEqual(c_pc, {})
+        self.assertIn('projectileclip', e_pc)
+
+    def test_q2_cli_auto_detect_and_runtime_entity_inventory(self):
+        wal_jsons = {
+            'custom/wall_a.wal_json': '{"contents": "SOLID", "flags": [], "value": 0}\n',
+            'custom/wall_b.wal_json': '{"contents": "SOLID", "flags": [], "value": 0}\n',
+            'custom/mist.wal_json': '{"contents": "MIST", "flags": [], "value": 0}\n',
+            'custom/clip.wal_json': '{"contents": "PLAYERCLIP", "flags": ["NODRAW"], "value": 0}\n',
+            'custom/sky.wal_json': '{"contents": "SOLID", "flags": ["SKY"], "value": 0}\n',
+            'custom/water.wal_json': '{"contents": "WATER", "flags": ["WARP"], "value": 0}\n',
+            'custom/lava.wal_json': '{"contents": "LAVA", "flags": ["WARP", "LIGHT"], "value": 150}\n',
+        }
+        # Visual-only Q2 texture swap (wall_a -> wall_b) + Q2 runtime entities unchanged -> exit 0
+        q2_runtime = (
+            '{\n"classname" "misc_teleporter"\n"origin" "0 0 0"\n"target" "t1"\n}\n'
+            '{\n"classname" "misc_teleporter_dest"\n"origin" "128 0 0"\n"targetname" "t1"\n}\n'
+            '{\n"classname" "func_door_rotating"\n"distance" "90"\n' + self.q2_cube('', 'custom/wall_a') + '\n}\n'
+            '{\n"classname" "func_areaportal"\n"style" "1"\n' + self.q2_cube('', 'custom/wall_a') + '\n}\n'
+            '{\n"classname" "key_blue_key"\n"origin" "64 64 0"\n}\n'
+            '{\n"classname" "trigger_push"\n"angle" "90"\n' + self.q2_cube('', 'custom/wall_a') + '\n}\n'
+        )
+        q2_runtime_retex = q2_runtime.replace('custom/wall_a', 'custom/wall_b')
+        map_a = self.q2_room + entity_block('worldspawn', self.q2_cube('', 'custom/wall_a')) + q2_runtime
+        map_b = self.q2_room + entity_block('worldspawn', self.q2_cube('', 'custom/wall_b')) + q2_runtime_retex
+        rc, out, err = run_q2_cli(map_a, map_b, wal_jsons=wal_jsons)
+        self.assertEqual(rc, 0, msg=f'stdout={out}\nstderr={err}')
+        self.assertIn('collision identical', out)
+        self.assertIn('misc_teleporter x1', out)
+        self.assertIn('misc_teleporter_dest x1', out)
+        self.assertIn('func_door_rotating x1', out)
+        self.assertIn('func_areaportal x1', out)
+        self.assertIn('key_blue_key x1', out)
+        self.assertIn('trigger_push x1', out)
+        self.assertIn('RUNTIME DECLARATIONS identical', out)
+
+        # Changing Q2 runtime mover speed surfaces RUNTIME DECLARATIONS CHANGED
+        map_c = map_b.replace('"distance" "90"', '"distance" "120"')
+        rc_rt, out_rt, _ = run_q2_cli(map_a, map_c, wal_jsons=wal_jsons)
+        self.assertEqual(rc_rt, 0)
+        self.assertIn('RUNTIME DECLARATIONS CHANGED', out_rt)
+        self.assertIn('func_door_rotating +1/-1', out_rt)
+
+        # Solid -> MIST, Solid -> PLAYERCLIP, Solid -> SKY, Water -> Lava all caught with exit 1
+        for label, body_a, body_b, expected_banners in (
+            ('solid->mist', self.q2_cube('', 'custom/wall_a'), self.q2_cube('', 'custom/mist'),
+             ('COLLISION DIFFERS', 'PROJECTILE COLLISION DIFFERS')),
+            ('solid->clip', self.q2_cube('', 'custom/wall_a'), self.q2_cube('', 'custom/clip'),
+             ('collision identical', 'PROJECTILE COLLISION DIFFERS')),
+            ('solid->sky', self.q2_cube('', 'custom/wall_a'), self.q2_cube('', 'custom/sky'),
+             ('collision identical', 'PROJECTILE COLLISION DIFFERS', 'SKY CONTENTS DIFFER')),
+            ('water->lava', self.q2_cube('', 'custom/water'), self.q2_cube('', 'custom/lava'),
+             ('WATER CONTENTS DIFFER', 'LAVA CONTENTS DIFFER')),
+            ('ladder_added', self.q2_cube('1 0 0'), self.q2_cube('536870912 0 0'),
+             ('collision identical', 'LADDER CONTENTS DIFFER')),
+        ):
+            with self.subTest(case=label):
+                rc_x, out_x, err_x = run_q2_cli(
+                    self.q2_room + entity_block('worldspawn', body_a),
+                    self.q2_room + entity_block('worldspawn', body_b),
+                    wal_jsons=wal_jsons,
+                )
+                self.assertEqual(rc_x, 1, msg=f'{label}: stdout={out_x}\nstderr={err_x}')
+                for banner in expected_banners:
+                    self.assertIn(banner, out_x, msg=f'{label}: missing {banner!r} in {out_x!r}')
+
+    def test_detect_map_game_and_q1_ctf_regression(self):
+        """Q1 KTX/ThreeWave CTF maps (info_player_team1/2) and worldspawn wad stay Q1."""
+        q1_ctf_spawns = (
+            '{\n"classname" "info_player_team1"\n"origin" "-128 0 0"\n}\n'
+            '{\n"classname" "info_player_team2"\n"origin" "128 0 0"\n}\n'
+        )
+        q1_ctf_with_wad = (
+            entity_block(
+                'worldspawn',
+                brush_block(box_faces(-64, -64, -64, 64, 64, 0, tex='wall1', fmt='valve')),
+                extra_epairs='"wad" "ctf.wad"\n',
+            )
+            + q1_ctf_spawns
+        )
+        q1_ctf_no_wad = (
+            entity_block(
+                'worldspawn',
+                brush_block(box_faces(-64, -64, -64, 64, 64, 0, tex='wall1', fmt='valve')),
+            )
+            + q1_ctf_spawns
+        )
+        self.assertEqual(cc.detect_map_game(q1_ctf_with_wad), 'q1')
+        self.assertEqual(cc.detect_map_game(q1_ctf_no_wad), 'q1')
+
+        # worldspawn wad decides Q1 before any classname/path guess
+        q1_wad_with_overlap_cls = (
+            entity_block(
+                'worldspawn',
+                brush_block(box_faces(-64, -64, -64, 64, 64, 0, tex='wall1', fmt='valve')),
+                extra_epairs='"wad" "custom.wad"\n"sky" "night_"\n',
+            )
+            + '{\n"classname" "func_water"\n}\n'
+        )
+        self.assertEqual(cc.detect_map_game(q1_wad_with_overlap_cls), 'q1')
+
+        # Fitz/QS/ezQuake Q1 skybox key without wad must not misclassify as Q2
+        q1_skybox_no_wad = entity_block(
+            'worldspawn',
+            brush_block(box_faces(-64, -64, -64, 64, 64, 0, tex='wall1', fmt='valve')),
+            brush_block(box_faces(-64, -64, 128, 64, 64, 144, tex='sky1', fmt='valve')),
+            extra_epairs='"sky" "night_"\n',
+        )
+        self.assertEqual(cc.detect_map_game(q1_skybox_no_wad), 'q1')
+
+        # Explicit Q2 signals still detect Q2
+        self.assertEqual(
+            cc.detect_map_game(entity_block('worldspawn', self.q2_cube('1 0 0', tex='wall1'))),
+            'q2',
+        )
+        self.assertEqual(
+            cc.detect_map_game(entity_block('worldspawn', self.q2_cube('', tex='e1u1/wall1'))),
+            'q2',
+        )
+        self.assertEqual(
+            cc.detect_map_game(
+                entity_block('worldspawn', brush_block(box_faces(0, 0, 0, 64, 64, 64, tex='wall1')))
+                + '{\n"classname" "weapon_railgun"\n"origin" "0 0 0"\n}\n'
+            ),
+            'q2',
+        )
+
+        # CLI auto-detect regression: Q1 CTF map swapping *lava_ob -> *water_ob and sky_ob -> wall1
+        room_base = (
+            entity_block(
+                'worldspawn',
+                brush_block(box_faces(-256, -256, -64, 256, 256, -48, tex='wall1', fmt='valve')),
+                brush_block(box_faces(-64, -64, -48, 64, 64, 0, tex='*lava_ob', fmt='valve')),
+                brush_block(box_faces(-64, -64, 128, 64, 64, 144, tex='sky_ob', fmt='valve')),
+                extra_epairs='"wad" "ctf.wad"\n',
+            )
+            + q1_ctf_spawns
+        )
+        room_swapped = (
+            entity_block(
+                'worldspawn',
+                brush_block(box_faces(-256, -256, -64, 256, 256, -48, tex='wall1', fmt='valve')),
+                brush_block(box_faces(-64, -64, -48, 64, 64, 0, tex='*water_ob', fmt='valve')),
+                brush_block(box_faces(-64, -64, 128, 64, 64, 144, tex='wall1', fmt='valve')),
+                extra_epairs='"wad" "ctf.wad"\n',
+            )
+            + q1_ctf_spawns
+        )
+        rc, out, err = run_cli(room_base, room_swapped)
+        self.assertEqual(rc, 1, msg=f'stdout={out}\nstderr={err}')
+        for banner in (
+            'PROJECTILE COLLISION DIFFERS',
+            'SKY CONTENTS DIFFER',
+            'WATER CONTENTS DIFFER',
+            'LAVA CONTENTS DIFFER',
+        ):
+            self.assertIn(banner, out, msg=f'missing {banner!r} in {out!r}')
+        self.assertIn('2 solid brushes', out)  # floor + sky only; lava/water are NOT player-solid
+
+
 if __name__ == '__main__':
     unittest.main()

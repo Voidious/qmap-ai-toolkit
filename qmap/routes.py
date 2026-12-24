@@ -6,7 +6,8 @@
 
 Each --run NAME=RECTS forbids the listed rectangles (x0,y0,x1,y1;...), so you can measure each
 distinct run between the flags: e.g. forbid the south arc and the core to get the north-arc time.
-Prints units and seconds at 320 u/s (a real carrier in our demos) and 460 u/s (a solo hook run).
+Prints units and seconds at 320 u/s (walk) and 460 u/s (solo hook) on QuakeWorld JSONs,
+or 300 u/s (walk) and 650 u/s (grapple, best case) on Quake 2 JSONs.
 Never estimate route times in prose - measure them here, every layout build."""
 import contextlib
 import heapq
@@ -77,10 +78,20 @@ for r in opt('--run'):
     name, rects = r.split('=', 1)
     R = [pt(q) for q in rects.split(';') if q.strip()]
     runs.append((name, (lambda R: lambda m: any(a <= X(m) < c and b <= Y(m) < e for a, b, c, e in R))(R)))
+gname, gspec = resolve_game(d)
+is_q2 = (gname == 'q2')
+walk_speed = int(round(gspec.max_speed)) if gspec is not None else (300 if is_q2 else 320)
+# Q2 ThreeWave CTF grapple pulls at 650 u/s (ctf/g_ctf.c:1315-1452) after outbound flight at
+# 650 u/s (a first shot from standstill averages ~325 u/s), so 650 u/s is the best-case pull pace;
+# QW solo hook is 460 u/s.
+hook_speed = 650 if is_q2 else 460
+
 for name, avoid in runs:
     dist, _ = dij(start, avoid)
     L = min((dist[n] for n in dist if abs(X(n) - B[0]) < 24 and abs(Y(n) - B[1]) < 24), default=1e18)
     if L >= 1e17:
         print(f'{name:40s} unreachable with these rectangles forbidden')
+    elif is_q2:
+        print(f'{name:40s} {L:6.0f} units  {L / walk_speed:5.1f} s at {walk_speed} u/s  {L / hook_speed:5.1f} s at {hook_speed} u/s (grapple, best case)')
     else:
         print(f'{name:40s} {L:6.0f} units  {L / 320:5.1f} s at 320 u/s  {L / 460:5.1f} s at 460 u/s')

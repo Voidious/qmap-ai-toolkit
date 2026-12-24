@@ -1,19 +1,20 @@
-"""3D BSP exposure, overlook asymmetry & disengage-time analyzer (BSP29).
+"""3D BSP exposure, overlook asymmetry & disengage-time analyzer (BSP29 / Q2 BSP38).
 
-Reuses vprofile.py's compiled-BSP hull-0 geometry and walkable 16-unit player-hull
+Reuses vprofile.py's compiled-BSP geometry and walkable 16-unit player-hull
 floor nodes to measure per-cell combat visibility across all 3D azimuths and
 elevations:
   - True 3D combat sightline lengths (replacing 2D axial-only blind spots).
   - Overlook asymmetry: floor area shooting DOWN at a cell (>= 64u above) vs.
     floor area the cell can overlook (>= 64u below), flagging uncountered kill
     boxes and oppressive high-ground perches.
-  - Disengage / time-to-cover: minimum walking distance (and time at 320 u/s)
-    from a cell to break LOS from its dominant overlooker or cut visible-floor
-    exposure by >= 50%.
+  - Disengage / time-to-cover: minimum walking distance (and time at the game's
+    walk speed — 320 u/s in QW, 300 u/s in Q2) from a cell to break LOS from
+    its dominant overlooker or cut visible-floor exposure, parameterised per
+    game from qmap/games.py weapon numbers (including Q2's hitscan railgun).
 
 Usage:
     python3 qmap/combatprofile.py map.bsp [more.bsp ...] [--ref duel|large|all]
-        [--json out.json] [--png out.png | --png-dir figs/] [--slices N]
+        [--instagib] [--json out.json] [--png out.png | --png-dir figs/] [--slices N]
     python3 qmap/combatprofile.py --diff map_b1.bsp map_b2.bsp [--ref duel|large|all]
         [--json diff.json] [--png diff.png | --png-dir figs/]
 
@@ -33,15 +34,24 @@ from numba import njit, prange
 
 import bsp as bspfile
 import games
+import numba_cache
+import trace
 import vprofile
 
 _GAME = games.QW
+_ALLOWED_BSP_FORMATS = (
+    bspfile.FORMAT_BSP29,
+    bspfile.FORMAT_BSP2,
+    bspfile.FORMAT_BSP2RMQ,
+    bspfile.FORMAT_IBSP38,
+    bspfile.FORMAT_QBSP38,
+)
 
 C = vprofile.C
 EYE = float(_GAME.eye_height)       # 46u above feet
 BODY = float(_GAME.body_height)     # 32u above feet (center of 56u player)
 WALK_SPEED = _GAME.max_speed        # QuakeWorld sv_maxspeed (u/s)
-TELE_COST = 48.0                # 0.15s teleporter transit equivalent in walk units
+TELE_COST = 48.0                # 0.15s QW / 0.16s Q2 teleporter hold equivalent in walk units
 
 DEFAULT_OVERLOOK_RANGE = 1200.0
 DEFAULT_MAX_SIGHTLINE = 4096.0
@@ -50,8 +60,88 @@ DEFAULT_OVERLOOK_DZ = 64.0
 DEFAULT_OVERLOOK_REGION_RADIUS = 192.0  # horizontal neighborhood defining a dominant overlooker ledge
 DEFAULT_OVERLOOK_REGION_DZ = 48.0       # max height spread within one overlooker ledge
 DEFAULT_SHELTER_AREA_K = 64.0   # <= 64k sq u (~256x256) with no overlooker counts as sheltered cover
+DEFAULT_EXPOSURE_CUT_RATIO = 0.50
+DEFAULT_KILLBOX_DISENGAGE_S = 0.35
 DEFAULT_SAMPLE_CAP = 1400
 DEFAULT_MAX_SLICES = 4
+DEFAULT_CROSS_ARENA_RATIO = 0.60  # hitscan line >= 60% of arena diagonal counts as cross-arena
+
+
+DEFAULT_Q2_SLOW_ZONE_DISENGAGE_S = 1.5  # uncalibrated Q2 slow-zone floor (stock q2dm1-8 p90 ~1.2-1.6s)
+
+
+def combat_model(game=_GAME):
+    """Build per-game engagement ranges and time-to-cover parameters.
+
+    Movement and weapon properties (`walk_speed`, `eye_height`, `body_height`,
+    `rocket_speed`, `rocket_splash_radius`, `long_hitscan_weapon`/`damage`,
+    `short_hitscan_range`) come directly from `qmap/games.py`.
+
+    Under QuakeWorld (LG caps at 600u, 1000 u/s rockets, no unlimited-range lethal hitscan),
+    returns the classic-calibrated QW defaults (`calibrated=True`: `overlook_range=1200`,
+    `exposure_cut_ratio=0.50`, `shelter_area_k=64`, `shelter_max_sightline=0` [disabled],
+    `killbox_disengage_s=0.35`; slow-zone threshold comes from `ref_table['disengage_p90_s']`).
+
+    Under Quake 2, `weapons['rail']` (100 dmg unlimited-range hitscan) makes long sightlines
+    and elevated perches deadlier than in QW while slower rockets (650 u/s, 120u splash) and
+    slower walk speed (300 u/s) lengthen exposure windows:
+      - Derived from `games.Q2`: `walk_speed` (300 u/s), weapon stats, and
+        `shelter_max_sightline = 1.5 * rocket.speed` (975u; long rail lanes never count as
+        already sheltered even inside narrow corridors with small visible area).
+      - Uncalibrated initial defaults (`calibrated=False`, until a Q2 reference corpus is
+        calibrated): CLI-overridable `overlook_range=2000u`, `exposure_cut_ratio=0.35`
+        (cut visible floor / active watchers by >= 65%), and `shelter_area_k=48k` sq u, plus
+        fixed hotspot thresholds `killbox_disengage_s=0.25s` and `slow_zone_disengage_s=1.5s`.
+    """
+    if isinstance(game, str):
+        game = games.get_game(game)
+    rocket = game.weapons.get('rocket')
+    rocket_speed = float(rocket.speed) if (rocket and rocket.speed) else 1000.0
+    rocket_splash = float(rocket.splash_radius) if rocket else 160.0
+    rail = game.weapons.get('rail')
+    long_hitscan = rail if (rail is not None and rail.speed is None and rail.range_max is None) else None
+    short_hitscan = next(
+        (w for w in game.weapons.values() if w.speed is None and w.range_max is not None),
+        None,
+    )
+    if long_hitscan is not None:
+        rail_lane_range = round(1.5 * rocket_speed, 1)  # Q2: 1.5 * 650 = 975u
+        return dict(
+            game=game.name,
+            calibrated=False,
+            walk_speed=float(game.max_speed),
+            eye_height=float(game.eye_height),
+            body_height=float(game.body_height),
+            overlook_range=2000.0,
+            exposure_cut_ratio=0.35,
+            shelter_area_k=48.0,
+            shelter_max_sightline=rail_lane_range,
+            killbox_disengage_s=0.25,
+            slow_zone_disengage_s=DEFAULT_Q2_SLOW_ZONE_DISENGAGE_S,
+            rocket_speed=rocket_speed,
+            rocket_splash_radius=rocket_splash,
+            long_hitscan_weapon=long_hitscan.name,
+            long_hitscan_damage=float(long_hitscan.damage),
+            short_hitscan_range=float(short_hitscan.range_max) if short_hitscan else None,
+        )
+    return dict(
+        game=game.name,
+        calibrated=True,
+        walk_speed=float(game.max_speed),
+        eye_height=float(game.eye_height),
+        body_height=float(game.body_height),
+        overlook_range=DEFAULT_OVERLOOK_RANGE,
+        exposure_cut_ratio=DEFAULT_EXPOSURE_CUT_RATIO,
+        shelter_area_k=DEFAULT_SHELTER_AREA_K,
+        shelter_max_sightline=0.0,
+        killbox_disengage_s=DEFAULT_KILLBOX_DISENGAGE_S,
+        slow_zone_disengage_s=None,
+        rocket_speed=rocket_speed,
+        rocket_splash_radius=rocket_splash,
+        long_hitscan_weapon=None,
+        long_hitscan_damage=0.0,
+        short_hitscan_range=float(short_hitscan.range_max) if short_hitscan else None,
+    )
 
 
 # ------------------------------------------------------------------ numba kernels
@@ -200,16 +290,230 @@ def _compute_visibility_metrics(roots0, nplane, nchild, lcont, pn, pd,
 
 
 @njit(cache=True)
-def _compute_disengage(indptr, indices, weights, exposure_area, overlooked_by_area, dom_obs,
-                       cell_sees, rep_w, rep_z, pts_z, reg_indptr, reg_indices,
-                       overlook_dz, shelter_area, max_dist):
+def _q2_los_clear(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    ax, ay, az, bx, by, bz, contentmask,
+):
+    """Exact Q2 BSP38 point-trace LOS across world + static submodels."""
+    if len(headnodes) == 1:
+        _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace(
+            headnodes[0], node_planes, node_children,
+            leaf_firstbrush, leaf_numbrushes, leafbrushes,
+            brush_firstside, brush_numsides, brush_contents,
+            brushside_planes, brushside_texinfo, texinfo_flags,
+            plane_normals, plane_dists, plane_types,
+            ax, ay, az, bx, by, bz,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, contentmask,
+        )
+    else:
+        _, ss, frac, _, _, _, _, _, _, _, _, _, _ = trace.q2_box_trace_multi(
+            headnodes, model_origins, node_planes, node_children,
+            leaf_firstbrush, leaf_numbrushes, leafbrushes,
+            brush_firstside, brush_numsides, brush_contents,
+            brushside_planes, brushside_texinfo, texinfo_flags,
+            plane_normals, plane_dists, plane_types,
+            ax, ay, az, bx, by, bz,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, contentmask,
+        )
+    return (not ss) and (frac >= 1.0)
+
+
+@njit(parallel=True, cache=True)
+def _rep_overlook_power_q2(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    rep_pts, rep_w, overlook_range, overlook_dz, eye, body, contentmask,
+):
+    """Q2 BSP38 weighted floor area each observer representative can shoot down at."""
+    M = len(rep_pts)
+    power = np.zeros(M, np.float64)
+    r2 = overlook_range * overlook_range
+    for j in prange(M):
+        jx, jy, jz = rep_pts[j, 0], rep_pts[j, 1], rep_pts[j, 2]
+        jez = jz + eye
+        acc = 0.0
+        for k in range(M):
+            if k == j:
+                continue
+            kz = rep_pts[k, 2]
+            if jz - kz < overlook_dz:
+                continue
+            dx = rep_pts[k, 0] - jx
+            dy = rep_pts[k, 1] - jy
+            if dx * dx + dy * dy > r2:
+                continue
+            if _q2_los_clear(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                jx, jy, jez, rep_pts[k, 0], rep_pts[k, 1], kz + body, contentmask,
+            ):
+                acc += rep_w[k]
+        power[j] = acc
+    return power
+
+
+@njit(parallel=True, cache=True)
+def _compute_visibility_metrics_q2(
+    headnodes, model_origins, node_planes, node_children,
+    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+    brush_firstside, brush_numsides, brush_contents,
+    brushside_planes, brushside_texinfo, texinfo_flags,
+    plane_normals, plane_dists, plane_types,
+    pts, rep_pts, rep_w, rep_node_idx, rep_power,
+    overlook_range, max_sightline, overlook_dz, eye, body, contentmask,
+):
+    """Q2 BSP38 per-cell 3D sightlines, exposure, overlook counts, dominant overlooker, and obs_sees."""
+    N = len(pts)
+    M = len(rep_pts)
+    r_ov2 = overlook_range * overlook_range
+    r_max2 = max_sightline * max_sightline
+
+    max_sl_3d = np.zeros(N, np.float64)
+    max_sl_2d = np.zeros(N, np.float64)
+    max_sl_dz = np.zeros(N, np.float64)
+    max_sl_tgt = np.full(N, -1, np.int64)
+    sl_capped = np.zeros(N, np.uint8)
+
+    exposure_w = np.zeros(N, np.float64)
+    overlooked_by_w = np.zeros(N, np.float64)
+    overlooks_w = np.zeros(N, np.float64)
+    dom_obs = np.full(N, -1, np.int64)
+    obs_sees = np.zeros((M, N), np.uint8)
+
+    for i in prange(N):
+        ix, iy, iz = pts[i, 0], pts[i, 1], pts[i, 2]
+        iez = iz + eye
+        ibz = iz + body
+
+        best_d3 = 0.0
+        best_d2 = 0.0
+        best_dz = 0.0
+        best_tgt = -1
+        capped_i = False
+
+        exp_acc = 0.0
+        ov_by_acc = 0.0
+        ov_acc = 0.0
+        best_threat = -1.0
+        best_dom = -1
+
+        for j in range(M):
+            jx, jy, jz = rep_pts[j, 0], rep_pts[j, 1], rep_pts[j, 2]
+            dx = jx - ix
+            dy = jy - iy
+            dz = jz - iz
+            d2_sq = dx * dx + dy * dy
+            d3_sq = d2_sq + dz * dz
+            if d3_sq > r_max2:
+                if (not capped_i) or (d3_sq > best_d3 * best_d3):
+                    if (_q2_los_clear(
+                            headnodes, model_origins, node_planes, node_children,
+                            leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                            brush_firstside, brush_numsides, brush_contents,
+                            brushside_planes, brushside_texinfo, texinfo_flags,
+                            plane_normals, plane_dists, plane_types,
+                            jx, jy, jz + eye, ix, iy, ibz, contentmask)
+                            or _q2_los_clear(
+                                headnodes, model_origins, node_planes, node_children,
+                                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                                brush_firstside, brush_numsides, brush_contents,
+                                brushside_planes, brushside_texinfo, texinfo_flags,
+                                plane_normals, plane_dists, plane_types,
+                                ix, iy, iez, jx, jy, jz + body, contentmask)):
+                        best_d3 = math.sqrt(d3_sq)
+                        best_d2 = math.sqrt(d2_sq)
+                        best_dz = dz
+                        best_tgt = rep_node_idx[j]
+                        capped_i = True
+                continue
+
+            if rep_node_idx[j] == i:
+                obs_sees[j, i] = 1
+                exp_acc += rep_w[j]
+                continue
+
+            j_sees_i = _q2_los_clear(
+                headnodes, model_origins, node_planes, node_children,
+                leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                brush_firstside, brush_numsides, brush_contents,
+                brushside_planes, brushside_texinfo, texinfo_flags,
+                plane_normals, plane_dists, plane_types,
+                jx, jy, jz + eye, ix, iy, ibz, contentmask,
+            )
+            if j_sees_i:
+                obs_sees[j, i] = 1
+                exp_acc += rep_w[j]
+                d3 = math.sqrt(d3_sq)
+                if d3 > best_d3:
+                    best_d3 = d3
+                    best_d2 = math.sqrt(d2_sq)
+                    best_dz = dz
+                    best_tgt = rep_node_idx[j]
+                if dz >= overlook_dz and d2_sq <= r_ov2:
+                    ov_by_acc += rep_w[j]
+                    threat = (rep_power[j] + rep_w[j]) / (d3 + 128.0)
+                    if threat > best_threat:
+                        best_threat = threat
+                        best_dom = j
+
+            need_rev_ov = (-dz >= overlook_dz) and (d2_sq <= r_ov2)
+            need_rev_sl = (not j_sees_i) and (d3_sq > best_d3 * best_d3)
+            if need_rev_ov or need_rev_sl:
+                i_sees_j = _q2_los_clear(
+                    headnodes, model_origins, node_planes, node_children,
+                    leaf_firstbrush, leaf_numbrushes, leafbrushes,
+                    brush_firstside, brush_numsides, brush_contents,
+                    brushside_planes, brushside_texinfo, texinfo_flags,
+                    plane_normals, plane_dists, plane_types,
+                    ix, iy, iez, jx, jy, jz + body, contentmask,
+                )
+                if i_sees_j:
+                    if need_rev_ov:
+                        ov_acc += rep_w[j]
+                    if d3_sq > best_d3 * best_d3:
+                        best_d3 = math.sqrt(d3_sq)
+                        best_d2 = math.sqrt(d2_sq)
+                        best_dz = dz
+                        best_tgt = rep_node_idx[j]
+
+        max_sl_3d[i] = best_d3
+        max_sl_2d[i] = best_d2
+        max_sl_dz[i] = best_dz
+        max_sl_tgt[i] = best_tgt
+        if capped_i:
+            sl_capped[i] = 1
+        exposure_w[i] = exp_acc
+        overlooked_by_w[i] = ov_by_acc
+        overlooks_w[i] = ov_acc
+        dom_obs[i] = best_dom
+
+    return (max_sl_3d, max_sl_2d, max_sl_dz, max_sl_tgt, sl_capped,
+            exposure_w, overlooked_by_w, overlooks_w, dom_obs, obs_sees)
+
+
+@njit(cache=True)
+def _compute_disengage_kernel(indptr, indices, weights, exposure_area, overlooked_by_area, dom_obs,
+                              cell_sees, rep_w, rep_z, pts_z, reg_indptr, reg_indices,
+                              overlook_dz, shelter_area, max_dist, cell_area,
+                              exposure_cut_ratio, max_sl_3d, shelter_max_sl):
     """Per-cell bounded Dijkstra for minimum walk distance to reach real cover:
       - Break LOS from >= 50% of the dominant overlooker's high-ground region AND cut total
         overlooked-by area by >= 50% without stepping into significantly higher exposure (<= 1.15x),
-      - Cut total visible-floor exposure area by >= 50%,
-      - Break LOS from >= 50% of active watchers without stepping into higher exposure (<= 1.15x)
-        or newly overlooked ground, or
-      - Reach sheltered ground (not overlooked and exposure <= shelter_area).
+      - Cut total visible-floor exposure area to <= exposure_cut_ratio (0.50 in QW, 0.35 in Q2),
+      - Break LOS from active watchers down to <= exposure_cut_ratio without stepping into higher
+        exposure (<= 1.15x) or newly overlooked ground, or
+      - Reach sheltered ground (not overlooked, exposure <= shelter_area, and when
+        shelter_max_sl > 0 [Q2 hitscan railgun], sightline < shelter_max_sl).
     """
     N = len(exposure_area)
     M = len(rep_w)
@@ -222,7 +526,6 @@ def _compute_disengage(indptr, indices, weights, exposure_area, overlooked_by_ar
     vis_idx = np.empty(M, np.int64)
     dom_idx = np.empty(M, np.int64)
     cur_stamp = 0
-    cell_area = float(C * C)
 
     cap = max(4096, N * 2)
     h_d = np.empty(cap, np.float64)
@@ -232,11 +535,12 @@ def _compute_disengage(indptr, indices, weights, exposure_area, overlooked_by_ar
         ea = exposure_area[s]
         ov_s = overlooked_by_area[s]
         dom = dom_obs[s]
-        if dom < 0 and ea <= shelter_area:
+        long_sl_s = (shelter_max_sl > 0.0) and (max_sl_3d[s] >= shelter_max_sl)
+        if dom < 0 and ea <= shelter_area and not long_sl_s:
             out_dist[s] = 0.0
             out_reason[s] = 0
             continue
-        exp_cut = 0.5 * ea
+        exp_cut = exposure_cut_ratio * ea
         nv = 0
         for j in range(M):
             if cell_sees[s, j] != 0:
@@ -312,7 +616,11 @@ def _compute_disengage(indptr, indices, weights, exposure_area, overlooked_by_ar
                     if rem_dom_ok:
                         broke = True
                 cut = (ea > 0.0) and (exposure_area[u] <= exp_cut)
-                sheltered = (dom_obs[u] < 0) and (exposure_area[u] <= shelter_area)
+                sheltered = (
+                    (dom_obs[u] < 0)
+                    and (exposure_area[u] <= shelter_area)
+                    and ((shelter_max_sl <= 0.0) or (max_sl_3d[u] < shelter_max_sl))
+                )
                 if sheltered and dom >= 0 and nd > 0:
                     if not rem_dom_checked:
                         rem_dom = 0.0
@@ -384,6 +692,20 @@ def _compute_disengage(indptr, indices, weights, exposure_area, overlooked_by_ar
     return out_dist, out_reason
 
 
+def _compute_disengage(indptr, indices, weights, exposure_area, overlooked_by_area, dom_obs,
+                       cell_sees, rep_w, rep_z, pts_z, reg_indptr, reg_indices,
+                       overlook_dz, shelter_area, max_dist, cell_area,
+                       exposure_cut_ratio=DEFAULT_EXPOSURE_CUT_RATIO,
+                       max_sl_3d=None, shelter_max_sl=0.0):
+    sl_arr = np.zeros(len(exposure_area), np.float64) if max_sl_3d is None else max_sl_3d
+    return _compute_disengage_kernel(
+        indptr, indices, weights, exposure_area, overlooked_by_area, dom_obs,
+        cell_sees, rep_w, rep_z, pts_z, reg_indptr, reg_indices,
+        overlook_dz, shelter_area, max_dist, cell_area,
+        float(exposure_cut_ratio), sl_arr, float(shelter_max_sl),
+    )
+
+
 def _build_overlook_regions(rep_pts, radius=DEFAULT_OVERLOOK_REGION_RADIUS,
                             dz_max=DEFAULT_OVERLOOK_REGION_DZ):
     """Build CSR adjacency of local high-ground neighborhoods around each observer representative."""
@@ -406,10 +728,11 @@ def load_walkable_floor(path, name=None):
     """Build vprofile's exact reachable 16u walkable floor nodes & movement graph via
     vprofile.build_floor_graph(), skipping passage-width, blind-pocket, and overlook scans."""
     if os.path.isfile(str(path)):
-        bspfile.require_version(str(path), allowed=(bspfile.FORMAT_BSP29,))
+        bspfile.require_version(str(path), allowed=_ALLOWED_BSP_FORMATS)
     G = vprofile.build_floor_graph(str(path))
     name = name or os.path.splitext(os.path.basename(str(path)))[0]
     B = G['bsp']
+    game = G.get('game', games.Q2 if B.is_q2 else games.QW)
     x0, y0, nx, ny = G['x0'], G['y0'], G['nx'], G['ny']
     nodes = G['nodes']
     adj = G['adj']
@@ -445,6 +768,8 @@ def load_walkable_floor(path, name=None):
 
     return dict(
         map=name,
+        game=game,
+        is_q2=bool(B.is_q2),
         bsp=B,
         roots0=G['roots0'],
         x0=float(x0), y0=float(y0), nx=nx, ny=ny,
@@ -639,13 +964,13 @@ REFERENCE_DUEL = {
 
 # Ten larger QW classics (skull, bravado, spinev2, ultrav, schloss, cmt4, dm3, e2m2tdm, cmt3, e1m2).
 REFERENCE_LARGE = {
-    'sightline_3d_p90':           (979,   1312,  1700,  'down', '90th-pct 3D combat sightline (u)'),
+    'sightline_3d_p90':           (979,   1310,  1700,  'down', '90th-pct 3D combat sightline (u)'),
     'sightline_3d_max':           (1298,  1888,  2400,  'down', 'longest 3D combat sightline (u)'),
     'exposure_p90':               (0.095, 0.302, 0.400, 'down', '90th-pct visible-floor exposure share'),
-    'overlooked_by_area_k_p90':   (65.0,  187.6, 250.0, 'down', '90th-pct high-ground area shooting down (k sq u)'),
-    'overlook_net_p05':           (-0.103, -0.022, -0.160, 'up', '5th-pct overlook asymmetry (kill-box tail)'),
-    'overlook_net_p95':           (0.027, 0.147, 0.220, 'down', '95th-pct overlook asymmetry (perch tail)'),
-    'killbox_share':              (0.026, 0.281, 0.380, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
+    'overlooked_by_area_k_p90':   (65.0,  194.1, 250.0, 'down', '90th-pct high-ground area shooting down (k sq u)'),
+    'overlook_net_p05':           (-0.105, -0.022, -0.160, 'up', '5th-pct overlook asymmetry (kill-box tail)'),
+    'overlook_net_p95':           (0.027, 0.148, 0.220, 'down', '95th-pct overlook asymmetry (perch tail)'),
+    'killbox_share':              (0.026, 0.295, 0.380, 'down', 'floor share in kill boxes (high overlook + slow disengage)'),
     'perch_share':                (0.014, 0.098, 0.160, 'down', 'floor share on uncountered perches'),
     'disengage_p50_s':            (0.38,  0.47,  0.68,  'down', 'median disengage time to cover (s)'),
     'disengage_p90_s':            (0.91,  1.35,  1.95,  'down', '90th-pct disengage time to cover (s)'),
@@ -668,7 +993,7 @@ REFERENCE_ALL = {
 # per-classic 'hotspots' records in gallery/profiles/combat_refs.json) so healthy classics
 # emit zero false spatial kill-box or perch warnings while layouts exceeding classics do.
 _HOTSPOT_CEILINGS_DUEL = dict(kb_overlooked_k=249.6, kb_area_k=233.5, pc_overlooks_k=386.0, pc_overlooks_share=0.288)
-_HOTSPOT_CEILINGS_LARGE = dict(kb_overlooked_k=249.9, kb_area_k=440.6, pc_overlooks_k=645.9, pc_overlooks_share=0.252)
+_HOTSPOT_CEILINGS_LARGE = dict(kb_overlooked_k=251.1, kb_area_k=440.6, pc_overlooks_k=645.9, pc_overlooks_share=0.252)
 HOTSPOT_CEILINGS = {
     'duel': _HOTSPOT_CEILINGS_DUEL,
     'large': _HOTSPOT_CEILINGS_LARGE,
@@ -706,25 +1031,228 @@ def classify_metric(value, spec):
     return 'ok'
 
 
+def _parse_origin_vec(ent):
+    raw = ent.get('origin')
+    if not raw:
+        return None
+    parts = str(raw).split()
+    if len(parts) < 3:
+        return None
+    try:
+        return float(parts[0]), float(parts[1]), float(parts[2])
+    except ValueError:
+        return None
+
+
+def _build_instagib_report(
+    pts, max_sl_3d_raw, max_sl_2d, max_sl_dz, max_sl_tgt, sl_capped,
+    B, roots0, is_q2, eff_eye, eff_body, cross_arena_ratio=DEFAULT_CROSS_ARENA_RATIO,
+):
+    """Build a rail-only Instagib hitscan sightline report from traced 3D LOS data.
+
+    Focuses on the geometry that governs Instagib (1-hit-kill unlimited-range hitscan railgun):
+    longest hitscan lines, cross-arena sightlines (>= cross_arena_ratio of arena diagonal),
+    long-range rail exposure shares, and spawn-to-spawn instant-rail LOS pairs.
+    """
+    span_x = float(pts[:, 0].max() - pts[:, 0].min()) if len(pts) else 0.0
+    span_y = float(pts[:, 1].max() - pts[:, 1].min()) if len(pts) else 0.0
+    span_z = float(pts[:, 2].max() - pts[:, 2].min()) if len(pts) else 0.0
+    arena_diag_2d = math.hypot(span_x, span_y)
+    arena_diag_3d = math.sqrt(span_x * span_x + span_y * span_y + span_z * span_z)
+    thresh_2d = cross_arena_ratio * arena_diag_2d
+    thresh_3d = cross_arena_ratio * arena_diag_3d
+
+    dedup_r = min(256.0, 0.25 * max(arena_diag_2d, 1.0))
+    longest_lines = []
+    order_sl = np.argsort(-max_sl_3d_raw)
+    for idx in order_sl:
+        L = float(max_sl_3d_raw[idx])
+        tgt = int(max_sl_tgt[idx])
+        if L <= 0.0 or tgt < 0:
+            break
+        p1 = pts[idx]
+        p2 = pts[tgt]
+        dup = False
+        for prev in longest_lines:
+            q1, q2 = prev['_p1'], prev['_p2']
+            if ((np.linalg.norm(p1 - q1) < dedup_r and np.linalg.norm(p2 - q2) < dedup_r)
+                    or (np.linalg.norm(p1 - q2) < dedup_r and np.linalg.norm(p2 - q1) < dedup_r)):
+                dup = True
+                break
+        if dup:
+            continue
+        d2 = float(max_sl_2d[idx])
+        dz = float(max_sl_dz[idx])
+        elev = math.degrees(math.atan2(abs(dz), max(d2, 1e-6)))
+        sr2 = round(d2 / arena_diag_2d, 3) if arena_diag_2d > 1e-6 else 0.0
+        sr3 = round(L / arena_diag_3d, 3) if arena_diag_3d > 1e-6 else 0.0
+        is_cross = bool(arena_diag_2d > 1e-6 and (d2 >= thresh_2d or L >= thresh_3d))
+        longest_lines.append(dict(
+            length_3d=round(L),
+            length_2d=round(d2),
+            dz=round(dz),
+            elev_deg=round(elev, 1),
+            span_ratio_2d=sr2,
+            span_ratio_3d=sr3,
+            cross_arena=is_cross,
+            capped=bool(sl_capped[idx]),
+            start=[round(float(p1[0])), round(float(p1[1])), round(float(p1[2]))],
+            end=[round(float(p2[0])), round(float(p2[1])), round(float(p2[2]))],
+            _p1=p1, _p2=p2,
+        ))
+        if len(longest_lines) >= 8:
+            break
+    for sl in longest_lines:
+        sl.pop('_p1', None)
+        sl.pop('_p2', None)
+
+    cross_arena_lines = [sl for sl in longest_lines if sl['cross_arena']]
+    if arena_diag_2d > 1e-6:
+        cross_mask = (max_sl_2d >= thresh_2d) | (max_sl_3d_raw >= thresh_3d)
+        cross_share = round(float(cross_mask.mean()), 3)
+    else:
+        cross_share = 0.0
+
+    # Pairwise spawn-to-spawn hitscan LOS (critical in Instagib: instant spawn-kill lines)
+    dm_spawns = []
+    for ent in getattr(B, 'ents', ()):
+        if ent.get('classname') != 'info_player_deathmatch':
+            continue
+        org = _parse_origin_vec(ent)
+        if org is None:
+            continue
+        ox, oy, oz = org
+        dxy = np.hypot(pts[:, 0] - ox, pts[:, 1] - oy)
+        dz_arr = np.abs(pts[:, 2] - (oz - 24.0))
+        score = dxy + 0.5 * dz_arr
+        best_i = int(np.argmin(score))
+        if dxy[best_i] <= 64.0 and dz_arr[best_i] <= 96.0:
+            floor_pt = pts[best_i]
+            node_idx = best_i
+        else:
+            floor_pt = np.array([ox, oy, oz - 24.0], dtype=np.float64)
+            node_idx = -1
+        dm_spawns.append((floor_pt, node_idx))
+
+    if is_q2:
+        tr = B.tracer
+        col = tr.col
+        q2_mask = np.int32(trace.MASK_SOLID)
+
+        def _hitscan_clear(ax, ay, az, bx, by, bz):
+            return bool(_q2_los_clear(
+                tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+                col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+                col.brush_firstside, col.brush_numsides, col.brush_contents,
+                col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+                col.plane_normals, col.plane_dists, col.plane_types,
+                ax, ay, az, bx, by, bz, q2_mask,
+            ))
+    else:
+        def _hitscan_clear(ax, ay, az, bx, by, bz):
+            return bool(_los_multi_exact(
+                roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+                ax, ay, az, bx, by, bz,
+            ))
+
+    spawn_pairs = []
+    exposed_spawn_ids = set()
+    for a in range(len(dm_spawns)):
+        pa = dm_spawns[a][0]
+        for b in range(a + 1, len(dm_spawns)):
+            pb = dm_spawns[b][0]
+            see_ab = _hitscan_clear(pa[0], pa[1], pa[2] + eff_eye, pb[0], pb[1], pb[2] + eff_body)
+            see_ba = _hitscan_clear(pb[0], pb[1], pb[2] + eff_eye, pa[0], pa[1], pa[2] + eff_body)
+            if see_ab or see_ba:
+                exposed_spawn_ids.add(a)
+                exposed_spawn_ids.add(b)
+                d2 = math.hypot(pb[0] - pa[0], pb[1] - pa[1])
+                dz = float(pb[2] - pa[2])
+                d3 = math.hypot(d2, dz)
+                sr2 = round(d2 / arena_diag_2d, 3) if arena_diag_2d > 1e-6 else 0.0
+                spawn_pairs.append(dict(
+                    a=a, b=b,
+                    length_3d=round(d3),
+                    length_2d=round(d2),
+                    dz=round(dz),
+                    span_ratio_2d=sr2,
+                    cross_arena=bool(arena_diag_2d > 1e-6 and (d2 >= thresh_2d or d3 >= thresh_3d)),
+                    start=[round(float(pa[0])), round(float(pa[1])), round(float(pa[2]))],
+                    end=[round(float(pb[0])), round(float(pb[1])), round(float(pb[2]))],
+                ))
+    spawn_pairs.sort(key=lambda p: p['length_3d'], reverse=True)
+    snapped_sls = [float(max_sl_3d_raw[idx]) for _, idx in dm_spawns if idx >= 0]
+    spawn_max_sl = round(max(snapped_sls)) if snapped_sls else 0
+
+    return dict(
+        mode='instagib',
+        arena_span_xy=[round(span_x), round(span_y)],
+        arena_diag_2d=round(arena_diag_2d),
+        arena_diag_3d=round(arena_diag_3d),
+        cross_arena_ratio=float(cross_arena_ratio),
+        cross_arena_threshold_u=round(thresh_2d),
+        cross_arena_share=cross_share,
+        cross_arena_count=len(cross_arena_lines),
+        max_span_ratio_3d=round(float(max_sl_3d_raw.max()) / arena_diag_3d, 3) if arena_diag_3d > 1e-6 else 0.0,
+        rail_sightline_975_share=round(float((max_sl_3d_raw >= 975.0).mean()), 3),
+        rail_sightline_1500_share=round(float((max_sl_3d_raw >= 1500.0).mean()), 3),
+        longest_hitscan_lines=longest_lines,
+        cross_arena_sightlines=cross_arena_lines,
+        spawn_sightlines=dict(
+            dm_spawns=len(dm_spawns),
+            exposed_pairs=len(spawn_pairs),
+            exposed_spawns=len(exposed_spawn_ids),
+            spawn_max_sightline_3d=spawn_max_sl,
+            pairs=spawn_pairs[:8],
+        ),
+    )
+
+
 # ------------------------------------------------------------------ core analyzer
 def combat_profile(path, name=None, *,
-                   overlook_range=DEFAULT_OVERLOOK_RANGE,
+                   overlook_range=None,
                    max_sightline=DEFAULT_MAX_SIGHTLINE,
                    max_disengage=DEFAULT_MAX_DISENGAGE,
                    overlook_dz=DEFAULT_OVERLOOK_DZ,
-                   shelter_area_k=DEFAULT_SHELTER_AREA_K,
+                   shelter_area_k=None,
+                   exposure_cut_ratio=None,
+                   shelter_max_sightline=None,
                    sample_cap=DEFAULT_SAMPLE_CAP,
                    max_slices=DEFAULT_MAX_SLICES,
-                   ref='duel'):
-    """Run 3D combat visibility, overlook asymmetry, and disengage-time analysis on a BSP29."""
-    if (overlook_range <= 0 or max_sightline <= 0 or max_disengage <= 0
-            or overlook_dz <= 0 or shelter_area_k < 0 or sample_cap <= 0 or max_slices <= 0):
-        raise ValueError('range, overlook_dz, sample_cap, and max_slices must be positive; shelter_area_k >= 0')
+                   ref='duel',
+                   instagib=False,
+                   cross_arena_ratio=DEFAULT_CROSS_ARENA_RATIO):
+    """Run 3D combat visibility, overlook asymmetry, and disengage-time analysis on a BSP29/BSP38.
+
+    Pass `instagib=True` to attach a rail-only hitscan sightline report (`res['instagib']`:
+    longest hitscan lines, cross-arena sightlines, and spawn-to-spawn rail LOS).
+    """
+    if ((overlook_range is not None and overlook_range <= 0)
+            or max_sightline <= 0 or max_disengage <= 0
+            or overlook_dz <= 0
+            or (shelter_area_k is not None and shelter_area_k < 0)
+            or (exposure_cut_ratio is not None and not (0.0 < exposure_cut_ratio < 1.0))
+            or (shelter_max_sightline is not None and shelter_max_sightline < 0)
+            or not (0.0 < cross_arena_ratio <= 1.0)
+            or sample_cap <= 0 or max_slices <= 0):
+        raise ValueError('range, overlook_dz, sample_cap, and max_slices must be positive; shelter_area_k >= 0; 0 < exposure_cut_ratio < 1; 0 < cross_arena_ratio <= 1')
     ref_table, _ = get_reference_table(ref)
 
     t0 = time.perf_counter()
     loaded = load_walkable_floor(path, name=name)
     B = loaded['bsp']
+    game = loaded['game']
+    is_q2 = loaded['is_q2']
+    cmodel = combat_model(game)
+    eff_overlook_range = float(cmodel['overlook_range'] if overlook_range is None else overlook_range)
+    eff_shelter_area_k = float(cmodel['shelter_area_k'] if shelter_area_k is None else shelter_area_k)
+    eff_cut_ratio = float(cmodel['exposure_cut_ratio'] if exposure_cut_ratio is None else exposure_cut_ratio)
+    eff_shelter_max_sl = float(cmodel['shelter_max_sightline'] if shelter_max_sightline is None else shelter_max_sightline)
+    eff_walk_speed = float(cmodel['walk_speed'])
+    eff_eye = float(cmodel['eye_height'])
+    eff_body = float(cmodel['body_height'])
+    eff_kb_dis_s = float(cmodel['killbox_disengage_s'])
+
     roots0 = loaded['roots0']
     pts = loaded['pts']
     F = pts[:, 2]
@@ -738,21 +1266,44 @@ def combat_profile(path, name=None, *,
     cell_area = float(C * C)
     total_area = total_w * cell_area
 
-    # 1. Observer overlook power (for identifying each cell's dominant overlooker)
-    rep_power = _rep_overlook_power(
-        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-        rep_pts, rep_w, float(overlook_range), float(overlook_dz),
-        float(EYE), float(BODY),
-    )
-
-    # 2. Full N x M 3D visibility pass
-    (max_sl_3d_raw, max_sl_2d, max_sl_dz, max_sl_tgt, sl_capped,
-     exposure_w, overlooked_by_w, overlooks_w, dom_obs, obs_sees) = _compute_visibility_metrics(
-        roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
-        pts, rep_pts, rep_w, rep_node_idx, rep_power,
-        float(overlook_range), float(max_sightline), float(overlook_dz),
-        float(EYE), float(BODY),
-    )
+    # 1. Observer overlook power & 2. Full N x M 3D visibility pass
+    if is_q2:
+        tr = B.tracer
+        col = tr.col
+        q2_mask = np.int32(trace.MASK_SOLID)
+        rep_power = _rep_overlook_power_q2(
+            tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+            col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+            col.brush_firstside, col.brush_numsides, col.brush_contents,
+            col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+            col.plane_normals, col.plane_dists, col.plane_types,
+            rep_pts, rep_w, eff_overlook_range, float(overlook_dz),
+            eff_eye, eff_body, q2_mask,
+        )
+        (max_sl_3d_raw, max_sl_2d, max_sl_dz, max_sl_tgt, sl_capped,
+         exposure_w, overlooked_by_w, overlooks_w, dom_obs, obs_sees) = _compute_visibility_metrics_q2(
+            tr.headnodes, tr.model_origins, col.node_planes, col.node_children,
+            col.leaf_firstbrush, col.leaf_numbrushes, col.leafbrushes,
+            col.brush_firstside, col.brush_numsides, col.brush_contents,
+            col.brushside_planes, col.brushside_texinfo, col.texinfo_flags,
+            col.plane_normals, col.plane_dists, col.plane_types,
+            pts, rep_pts, rep_w, rep_node_idx, rep_power,
+            eff_overlook_range, float(max_sightline), float(overlook_dz),
+            eff_eye, eff_body, q2_mask,
+        )
+    else:
+        rep_power = _rep_overlook_power(
+            roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+            rep_pts, rep_w, eff_overlook_range, float(overlook_dz),
+            eff_eye, eff_body,
+        )
+        (max_sl_3d_raw, max_sl_2d, max_sl_dz, max_sl_tgt, sl_capped,
+         exposure_w, overlooked_by_w, overlooks_w, dom_obs, obs_sees) = _compute_visibility_metrics(
+            roots0, B.nplane, B.nchild, B.lcont, B.pn, B.pd,
+            pts, rep_pts, rep_w, rep_node_idx, rep_power,
+            eff_overlook_range, float(max_sightline), float(overlook_dz),
+            eff_eye, eff_body,
+        )
     max_sl_3d = np.minimum(max_sl_3d_raw, float(max_sightline))
     sightline_capped_cells = int(sl_capped.sum())
 
@@ -766,7 +1317,7 @@ def combat_profile(path, name=None, *,
     overlook_net_area_k = overlooks_area_k - overlooked_by_area_k
 
     # Effective shelter area capped to 15% of map area so tiny synthetic rooms still test disengage
-    eff_shelter_area = min(float(shelter_area_k) * 1000.0, 0.15 * total_area)
+    eff_shelter_area = min(eff_shelter_area_k * 1000.0, 0.15 * total_area)
 
     # 3. Per-cell bounded Dijkstra disengage distance/time
     overlooked_by_area = overlooked_by_w * cell_area
@@ -777,8 +1328,9 @@ def combat_profile(path, name=None, *,
         exposure_area, overlooked_by_area, dom_obs, cell_sees, rep_w,
         np.ascontiguousarray(rep_pts[:, 2]), np.ascontiguousarray(F),
         reg_indptr, reg_indices, float(overlook_dz), eff_shelter_area, float(max_disengage),
+        cell_area, eff_cut_ratio, max_sl_3d, eff_shelter_max_sl,
     )
-    disengage_time = disengage_dist / WALK_SPEED
+    disengage_time = disengage_dist / eff_walk_speed
 
     # 4. Aggregate map metrics
     overlooked_mask = overlooked_by_share > 0.0
@@ -791,7 +1343,7 @@ def combat_profile(path, name=None, *,
     killbox_mask = (
         ((overlooked_by_area_k >= 80.0) | (overlooked_by_share >= 0.08))
         & ((overlook_net_area_k <= -50.0) | (overlook_net <= -0.05))
-        & (disengage_time >= 0.35)
+        & (disengage_time >= eff_kb_dis_s)
     )
     perch_mask = (
         ((overlooks_area_k >= 160.0) | (overlooks_share >= 0.15))
@@ -889,7 +1441,11 @@ def combat_profile(path, name=None, *,
     perches.sort(key=lambda c_: (c_['max_overlooks_area_k'], c_['area_k']), reverse=True)
     perches = perches[:6]
 
-    slow_thresh = ref_table['disengage_p90_s'][1]
+    slow_thresh = (
+        float(cmodel['slow_zone_disengage_s'])
+        if is_q2 and cmodel.get('slow_zone_disengage_s') is not None
+        else ref_table['disengage_p90_s'][1]
+    )
     slow_mask = (disengage_time >= slow_thresh) & exposed_mask
     slow_zones = []
     for comp in _cluster_cells(np.nonzero(slow_mask)[0], nodes_reach, min_cells=8):
@@ -963,53 +1519,68 @@ def combat_profile(path, name=None, *,
         disengage_sheltered_share=round(float((disengage_reason == 0).mean()), 3),
         disengage_uncovered_share=round(float(capped_mask.mean()), 3),
     )
+    if eff_shelter_max_sl > 0.0:
+        metrics['rail_sightline_share'] = round(float((max_sl_3d >= eff_shelter_max_sl).mean()), 3)
 
-    verdicts = {k: classify_metric(metrics[k], spec) for k, spec in ref_table.items()}
-    warnings = []
-    for k, v in verdicts.items():
-        if v in ('HIGH', 'EXTREME'):
-            lo, hi, ext, _way, desc = ref_table[k]
-            warnings.append(dict(
-                severity=v.lower(),
-                metric=k,
-                value=metrics[k],
-                healthy_band=[lo, hi],
-                extreme_bound=ext,
-                message=f"{k}={metrics[k]} ({v} vs {ref} ref {lo}..{hi}): {desc}",
-            ))
-    hs_ceil = HOTSPOT_CEILINGS[ref]
-    if killboxes:
-        kb = killboxes[0]
-        if (verdicts['killbox_share'] in ('HIGH', 'EXTREME')
-                or kb['max_overlooked_by_area_k'] > hs_ceil['kb_overlooked_k']
-                or kb['area_k'] > hs_ceil['kb_area_k']):
-            warnings.append(dict(
-                severity='high',
-                metric='killbox',
-                value=kb['max_overlooked_by_area_k'],
-                message=(f"uncountered kill box at {kb['center']} ({kb['area_k']}k sq u): "
-                         f"up to {kb['max_overlooked_by_area_k']}k sq u ({int(round(100 * kb['max_overlooked_by']))}% floor) "
-                         f"shoots down from above, disengage {kb['mean_disengage_s']}s..{kb['max_disengage_s']}s"
-                         + (f" (dom overlooker {kb['dominant_overlooker']})" if kb['dominant_overlooker'] else '')),
-            ))
-    if perches:
-        pc = perches[0]
-        if (verdicts['perch_share'] in ('HIGH', 'EXTREME')
-                or pc['max_overlooks_area_k'] > hs_ceil['pc_overlooks_k']
-                or pc['max_overlooks'] > hs_ceil['pc_overlooks_share']):
-            warnings.append(dict(
-                severity='high',
-                metric='oppressive-perch',
-                value=pc['max_overlooks_area_k'],
-                message=(f"oppressive perch at {pc['center']} ({pc['area_k']}k sq u): "
-                         f"overlooks up to {pc['max_overlooks_area_k']}k sq u ({int(round(100 * pc['max_overlooks']))}% floor) "
-                         f"with {int(round(100 * pc['mean_overlooked_by']))}% counter-overlook"),
-            ))
+    if is_q2:
+        verdicts = {}
+        warnings = []
+    else:
+        verdicts = {k: classify_metric(metrics[k], spec) for k, spec in ref_table.items()}
+        warnings = []
+        for k, v in verdicts.items():
+            if v in ('HIGH', 'EXTREME'):
+                lo, hi, ext, _way, desc = ref_table[k]
+                warnings.append(dict(
+                    severity=v.lower(),
+                    metric=k,
+                    value=metrics[k],
+                    healthy_band=[lo, hi],
+                    extreme_bound=ext,
+                    message=f"{k}={metrics[k]} ({v} vs {ref} ref {lo}..{hi}): {desc}",
+                ))
+        hs_ceil = HOTSPOT_CEILINGS[ref]
+        if killboxes:
+            kb = killboxes[0]
+            if (verdicts['killbox_share'] in ('HIGH', 'EXTREME')
+                    or kb['max_overlooked_by_area_k'] > hs_ceil['kb_overlooked_k']
+                    or kb['area_k'] > hs_ceil['kb_area_k']):
+                warnings.append(dict(
+                    severity='high',
+                    metric='killbox',
+                    value=kb['max_overlooked_by_area_k'],
+                    message=(f"uncountered kill box at {kb['center']} ({kb['area_k']}k sq u): "
+                             f"up to {kb['max_overlooked_by_area_k']}k sq u ({int(round(100 * kb['max_overlooked_by']))}% floor) "
+                             f"shoots down from above, disengage {kb['mean_disengage_s']}s..{kb['max_disengage_s']}s"
+                             + (f" (dom overlooker {kb['dominant_overlooker']})" if kb['dominant_overlooker'] else '')),
+                ))
+        if perches:
+            pc = perches[0]
+            if (verdicts['perch_share'] in ('HIGH', 'EXTREME')
+                    or pc['max_overlooks_area_k'] > hs_ceil['pc_overlooks_k']
+                    or pc['max_overlooks'] > hs_ceil['pc_overlooks_share']):
+                warnings.append(dict(
+                    severity='high',
+                    metric='oppressive-perch',
+                    value=pc['max_overlooks_area_k'],
+                    message=(f"oppressive perch at {pc['center']} ({pc['area_k']}k sq u): "
+                             f"overlooks up to {pc['max_overlooks_area_k']}k sq u ({int(round(100 * pc['max_overlooks']))}% floor) "
+                             f"with {int(round(100 * pc['mean_overlooked_by']))}% counter-overlook"),
+                ))
 
     elapsed = time.perf_counter() - t0
+    instagib_report = (
+        _build_instagib_report(
+            pts, max_sl_3d_raw, max_sl_2d, max_sl_dz, max_sl_tgt, sl_capped,
+            B, roots0, is_q2, eff_eye, eff_body, cross_arena_ratio=float(cross_arena_ratio),
+        )
+        if instagib else None
+    )
     res = dict(
         map=loaded['map'],
+        game=game.name,
         ref=ref,
+        ref_calibrated=not is_q2,
         floor_area_k=loaded['floor_area_k'],
         eff_levels=loaded['eff_levels'],
         spawns=loaded['spawns'],
@@ -1018,13 +1589,24 @@ def combat_profile(path, name=None, *,
         sample_grid=sample_grid,
         sightline_capped=bool(sightline_capped_cells > 0),
         sightline_capped_cells=sightline_capped_cells,
+        combat_model=dict(
+            cmodel,
+            overlook_range=eff_overlook_range,
+            shelter_area_k=eff_shelter_area_k,
+            exposure_cut_ratio=eff_cut_ratio,
+            shelter_max_sightline=eff_shelter_max_sl,
+        ),
         settings=dict(
-            overlook_range=float(overlook_range),
+            overlook_range=eff_overlook_range,
             max_sightline=float(max_sightline),
             max_disengage=float(max_disengage),
             overlook_dz=float(overlook_dz),
-            shelter_area_k=float(shelter_area_k),
+            shelter_area_k=eff_shelter_area_k,
+            exposure_cut_ratio=eff_cut_ratio,
+            shelter_max_sightline=eff_shelter_max_sl,
+            walk_speed=eff_walk_speed,
             sample_cap=int(sample_cap),
+            instagib=bool(instagib),
         ),
         metrics=metrics,
         verdicts=verdicts,
@@ -1036,6 +1618,8 @@ def combat_profile(path, name=None, *,
         slices=slice_summaries,
         elapsed_s=round(elapsed, 2),
     )
+    if instagib_report is not None:
+        res['instagib'] = instagib_report
     res['_draw'] = dict(
         x0=x0, y0=y0, nx=nx, ny=ny,
         nodes_reach=nodes_reach,
@@ -1069,17 +1653,32 @@ def _diff_tolerance(metric):
 
 def compare_profiles(before, after, ref=None):
     """Compare two combat_profile() results (_b1 vs _b2) for layout review."""
+    g_before = before.get('game', 'qw')
+    g_after = after.get('game', 'qw')
+    if g_before != g_after:
+        raise ValueError(f'combat diffs require matching games (got {g_before!r} vs {g_after!r})')
+    is_q2 = (g_after == 'q2')
     ref_name = ref or after.get('ref') or before.get('ref') or 'duel'
     ref_table, _ = get_reference_table(ref_name)
     m1, m2 = before['metrics'], after['metrics']
+    dir_map = {k: spec[3] for k, spec in ref_table.items()}
+    dir_map['rail_sightline_share'] = 'down'
 
     deltas = {}
     for k in m1:
+        if k not in m2:
+            continue
         v1, v2 = m1[k], m2[k]
         diff = round(v2 - v1, 4)
         pct = round(100.0 * (v2 - v1) / abs(v1), 1) if abs(v1) > 1e-9 else None
         trend = 'unchanged'
-        if k in ref_table:
+        tol = _diff_tolerance(k)
+        if is_q2:
+            way = dir_map.get(k)
+            if way is not None and abs(diff) > tol:
+                safer = (v2 < v1) if way == 'down' else (v2 > v1)
+                trend = 'tighter' if safer else 'looser'
+        elif k in ref_table:
             lo, hi, _ext, way, _desc = ref_table[k]
             if way == 'down':
                 d1 = max(0.0, v1 - hi)
@@ -1089,7 +1688,6 @@ def compare_profiles(before, after, ref=None):
                 d1 = max(0.0, lo - v1)
                 d2 = max(0.0, lo - v2)
                 safer = v2 > v1
-            tol = _diff_tolerance(k)
             if abs(diff) > tol:
                 if d2 < d1 - 1e-4:
                     trend = 'improved'
@@ -1102,6 +1700,8 @@ def compare_profiles(before, after, ref=None):
         deltas[k] = dict(before=v1, after=v2, delta=diff, pct=pct, trend=trend)
 
     return dict(
+        game=g_after,
+        ref_calibrated=not is_q2,
         before_map=before['map'],
         after_map=after['map'],
         ref=ref_name,
@@ -1112,26 +1712,135 @@ def compare_profiles(before, after, ref=None):
         after_killboxes=len(after['killboxes']),
         before_perches=len(before['perches']),
         after_perches=len(after['perches']),
-        before=dict(map=before['map'], floor_area_k=before['floor_area_k'],
+        before=dict(map=before['map'], game=g_before, floor_area_k=before['floor_area_k'],
                     metrics=m1, verdicts=before['verdicts'], warnings=before['warnings']),
-        after=dict(map=after['map'], floor_area_k=after['floor_area_k'],
+        after=dict(map=after['map'], game=g_after, floor_area_k=after['floor_area_k'],
                    metrics=m2, verdicts=after['verdicts'], warnings=after['warnings']),
     )
 
 
+def format_instagib_report(res):
+    """Format a rail-only Instagib sightline report (longest hitscan lines & cross-arena LOS)."""
+    ig = res['instagib']
+    m = res['metrics']
+    is_q2 = (res.get('game') == 'q2')
+    lines = []
+    if is_q2:
+        lines.append('game: q2')
+    lines.append(
+        f"instagib rail-only sightline report of {res['map']} ("
+        f"{res['floor_area_k']}k sq u, span {ig['arena_span_xy'][0]}x{ig['arena_span_xy'][1]}u, "
+        f"diag {ig['arena_diag_2d']}u 2D / {ig['arena_diag_3d']}u 3D, {res['elapsed_s']}s):"
+    )
+    pct_thr = int(round(100 * ig['cross_arena_ratio']))
+    lines.append(
+        f"   hitscan sightlines: p50={m['sightline_3d_p50']}u p90={m['sightline_3d_p90']}u "
+        f"max={m['sightline_3d_max']}u ({int(round(100 * ig['max_span_ratio_3d']))}% of 3D diag) | "
+        f">=975u: {100 * ig['rail_sightline_975_share']:.1f}% | "
+        f">=1500u: {100 * ig['rail_sightline_1500_share']:.1f}%"
+    )
+    lines.append(
+        f"   cross-arena (>={pct_thr}% diag = {ig['cross_arena_threshold_u']}u): "
+        f"{100 * ig['cross_arena_share']:.1f}% floor ({ig['cross_arena_count']} distinct lines) | "
+        f"exposure med={int(round(100 * m['exposure_median']))}% p90={int(round(100 * m['exposure_p90']))}% | "
+        f"disengage p50={m['disengage_p50_s']}s p90={m['disengage_p90_s']}s"
+    )
+    if res.get('sightline_capped'):
+        cap_u = int(round(res['settings']['max_sightline']))
+        lines.append(
+            f"   note: sightline cap hit ({cap_u}u) on {res['sightline_capped_cells']} cells — "
+            f"raise --max-sightline to measure full unobstructed rail lines"
+        )
+    cap_u = int(round(res['settings']['max_sightline']))
+    if ig['longest_hitscan_lines']:
+        lines.append('   longest hitscan lines:')
+        for sl in ig['longest_hitscan_lines'][:5]:
+            tags = []
+            if sl.get('cross_arena'):
+                tags.append('CROSS-ARENA')
+            if sl.get('capped'):
+                tags.append(f'capped >{cap_u}u')
+            suffix = f" [{' | '.join(tags)}]" if tags else ''
+            lines.append(
+                f"     {sl['length_3d']}u 3D ({sl['length_2d']}u 2D, {int(round(100 * sl['span_ratio_2d']))}% diag, "
+                f"dz={sl['dz']:+d}u, {sl['elev_deg']} deg){suffix}: {tuple(sl['start'])} -> {tuple(sl['end'])}"
+            )
+    if ig['cross_arena_sightlines']:
+        lines.append(f"   cross-arena sightlines (>={pct_thr}% of arena diagonal):")
+        for sl in ig['cross_arena_sightlines'][:5]:
+            lines.append(
+                f"     {sl['length_3d']}u 3D ({sl['length_2d']}u 2D, {int(round(100 * sl['span_ratio_2d']))}% diag, "
+                f"dz={sl['dz']:+d}u): {tuple(sl['start'])} -> {tuple(sl['end'])}"
+            )
+    else:
+        lines.append(f"   cross-arena sightlines (>={pct_thr}% of arena diagonal): none")
+    sp = ig['spawn_sightlines']
+    lines.append(
+        f"   spawn rail exposure: {sp['exposed_pairs']} mutual-LOS pair(s) across {sp['dm_spawns']} DM spawns "
+        f"({sp['exposed_spawns']} exposed spawns, worst spawn hitscan {sp['spawn_max_sightline_3d']}u)"
+    )
+    for pair in sp['pairs'][:3]:
+        tag = ' [CROSS-ARENA]' if pair.get('cross_arena') else ''
+        lines.append(
+            f"     spawn {pair['a']} <-> spawn {pair['b']}: {pair['length_3d']}u 3D "
+            f"({pair['length_2d']}u 2D, {int(round(100 * pair['span_ratio_2d']))}% diag){tag}: "
+            f"{tuple(pair['start'])} -> {tuple(pair['end'])}"
+        )
+    return '\n'.join(lines)
+
+
 # ------------------------------------------------------------------ formatting
 def format_report(res):
+    if res.get('instagib'):
+        return format_instagib_report(res)
+    is_q2 = (res.get('game') == 'q2')
     ref_table, ref_label = get_reference_table(res['ref'])
     m = res['metrics']
-    lines = [
-        f"combat profile of {res['map']} (ref: {ref_label}; "
-        f"{res['floor_area_k']}k sq u, {res['reachable_cells']} cells, "
-        f"{res['observer_samples']} obs @{res['sample_grid']}u, {res['elapsed_s']}s):"
-    ]
-    for k, (lo, hi, ext, _way, desc) in ref_table.items():
-        v = m[k]
-        verd = res['verdicts'][k]
-        lines.append(f"   {k:27s} {str(v):>7s}   ref {lo}..{hi:<6} (ext {ext:<6})  {verd:7s}  {desc}")
+    lines = []
+    if is_q2:
+        lines.append('game: q2')
+        cm = res.get('combat_model') or combat_model(games.Q2)
+        lines.append(
+            f"combat profile of {res['map']} (Q2 weapon/cover model; "
+            f"{res['floor_area_k']}k sq u, {res['reachable_cells']} cells, "
+            f"{res['observer_samples']} obs @{res['sample_grid']}u, {res['elapsed_s']}s):"
+        )
+        base_cm = combat_model(games.Q2)
+        overridden = any(
+            abs(float(cm[k]) - float(base_cm[k])) > 1e-9
+            for k in ('overlook_range', 'exposure_cut_ratio', 'shelter_area_k', 'shelter_max_sightline')
+            if k in cm and cm[k] is not None and base_cm.get(k) is not None
+        )
+        cfg_label = 'custom settings' if overridden else 'uncalibrated defaults'
+        sl_part = (
+            f" & sl < {cm['shelter_max_sightline']:g}u"
+            if cm['shelter_max_sightline'] > 0
+            else " (no sightline cap)"
+        )
+        lines.append(
+            f"   model: walk {cm['walk_speed']:g} u/s, rocket {cm['rocket_speed']:g} u/s "
+            f"({cm['rocket_splash_radius']:g}u splash), rail {cm['long_hitscan_damage']:g} dmg hitscan; "
+            f"{cfg_label}: overlook {cm['overlook_range']:g}u, "
+            f"cover cut {int(round(100 * (1.0 - cm['exposure_cut_ratio'])))}%, "
+            f"shelter <= {cm['shelter_area_k']:g}k{sl_part}"
+        )
+        for k, (_lo, _hi, _ext, _way, desc) in ref_table.items():
+            lines.append(f"   {k:27s} {str(m[k]):>7s}   {desc}")
+        if 'rail_sightline_share' in m:
+            lines.append(
+                f"   {'rail_sightline_share':27s} {str(m['rail_sightline_share']):>7s}   "
+                f"floor share on long rail sightlines (>= {cm['shelter_max_sightline']:g}u)"
+            )
+    else:
+        lines.append(
+            f"combat profile of {res['map']} (ref: {ref_label}; "
+            f"{res['floor_area_k']}k sq u, {res['reachable_cells']} cells, "
+            f"{res['observer_samples']} obs @{res['sample_grid']}u, {res['elapsed_s']}s):"
+        )
+        for k, (lo, hi, ext, _way, desc) in ref_table.items():
+            v = m[k]
+            verd = res['verdicts'][k]
+            lines.append(f"   {k:27s} {str(v):>7s}   ref {lo}..{hi:<6} (ext {ext:<6})  {verd:7s}  {desc}")
     lines.append(
         f"   summary: sightline p50={m['sightline_3d_p50']}u p90={m['sightline_3d_p90']}u max={m['sightline_3d_max']}u | "
         f"exposure med={int(round(100*m['exposure_median']))}% p90={int(round(100*m['exposure_p90']))}% | "
@@ -1170,7 +1879,9 @@ def format_report(res):
                 f"overlooks up to {pc['max_overlooks_area_k']}k sq u ({int(round(100*pc['max_overlooks']))}% floor, "
                 f"counter-overlook {int(round(100*pc['mean_overlooked_by']))}%)"
             )
-    if res['warnings']:
+    if is_q2:
+        lines.append("   note: Quake 2 classic reference bands are not calibrated yet (metrics reported without QW band grades)")
+    elif res['warnings']:
         lines.append("   WARNINGS:")
         for w in res['warnings']:
             lines.append(f"     [{w['severity'].upper()}] {w['message']}")
@@ -1180,14 +1891,24 @@ def format_report(res):
 
 
 def format_diff_report(diff):
+    is_q2 = (diff.get('game') == 'q2')
     ref_table, ref_label = get_reference_table(diff['ref'])
-    lines = [
-        f"combat diff: {diff['before_map']} -> {diff['after_map']} (ref: {ref_label}):",
+    lines = []
+    if is_q2:
+        lines.append('game: q2')
+        header_ref = 'Q2 uncalibrated'
+    else:
+        header_ref = f'ref: {ref_label}'
+    lines.extend([
+        f"combat diff: {diff['before_map']} -> {diff['after_map']} ({header_ref}):",
         f"   warnings: {diff['before_warnings']} -> {diff['after_warnings']} | "
         f"killboxes: {diff['before_killboxes']} -> {diff['after_killboxes']} | "
         f"perches: {diff['before_perches']} -> {diff['after_perches']}",
-    ]
-    for k in ref_table:
+    ])
+    metric_keys = list(ref_table.keys()) + (['rail_sightline_share'] if 'rail_sightline_share' in diff['deltas'] else [])
+    for k in metric_keys:
+        if k not in diff['deltas']:
+            continue
         d = diff['deltas'][k]
         sign = '+' if d['delta'] > 0 else ''
         pct = f" ({d['pct']:+.1f}%)" if d['pct'] is not None else ''
@@ -1258,8 +1979,14 @@ def draw(res, out):
     extent = [D['x0'], D['x0'] + D['nx'] * C, D['y0'], D['y0'] + D['ny'] * C]
 
     m = res['metrics']
+    tags = []
+    if res.get('game') and res['game'] != 'qw':
+        tags.append(res['game'])
+    if res.get('instagib'):
+        tags.append('instagib')
+    game_tag = f" [{' / '.join(tags)}]" if tags else ''
     fig.suptitle(
-        f"{res['map']} — 3D Combat Profile  |  sightline p90 {m['sightline_3d_p90']}u (max {m['sightline_3d_max']}u)  |  "
+        f"{res['map']}{game_tag} — 3D Combat Profile  |  sightline p90 {m['sightline_3d_p90']}u (max {m['sightline_3d_max']}u)  |  "
         f"overlook net [{m['overlook_net_p05']:+.2f}, {m['overlook_net_p95']:+.2f}]  |  "
         f"disengage p50 {m['disengage_p50_s']}s / p90 {m['disengage_p90_s']}s\n"
         f"overlays: cyan dashed = longest 3D sightlines  |  yellow x = kill box  |  green ^ = perch  |  cyan o = slow disengage",
@@ -1413,8 +2140,9 @@ def draw_diff(before, after, diff, out):
     v_ds = max(0.25, float(np.percentile(np.concatenate(d_ds_all), 98))) if d_ds_all else 0.50
 
     dlt = diff['deltas']
+    game_tag = f" [{diff['game']}]" if diff.get('game') and diff['game'] != 'qw' else ''
     fig.suptitle(
-        f"Combat Diff: {diff['before_map']} -> {diff['after_map']}  |  "
+        f"Combat Diff{game_tag}: {diff['before_map']} -> {diff['after_map']}  |  "
         f"sightline p90 {int(round(dlt['sightline_3d_p90']['delta'])):+d}u  |  "
         f"killbox p05 {dlt['overlook_net_p05']['delta']:+.3f}  |  "
         f"disengage p90 {dlt['disengage_p90_s']['delta']:+.2f}s\n"
@@ -1459,7 +2187,7 @@ def main(argv=None):
         description='3D BSP exposure, overlook asymmetry & disengage-time analyzer.',
         allow_abbrev=False,
     )
-    ap.add_argument('maps', nargs='*', help='Compiled BSP29 map file(s)')
+    ap.add_argument('maps', nargs='*', help='Compiled BSP29/BSP38 map file(s)')
     ap.add_argument('--diff', nargs='+', metavar='BSP',
                     help='Compare two builds: --diff b1.bsp b2.bsp (or pass b1.bsp --diff b2.bsp)')
     ap.add_argument('--ref', choices=('duel', 'large', 'all'), default='duel',
@@ -1469,18 +2197,26 @@ def main(argv=None):
     ap.add_argument('--png-dir', dest='png_dir', help='Write heatmap PNG(s) into directory')
     ap.add_argument('--slices', type=int, default=DEFAULT_MAX_SLICES,
                     help=f'Maximum floor Z-slices for heatmaps (default: {DEFAULT_MAX_SLICES})')
-    ap.add_argument('--overlook-range', type=float, default=DEFAULT_OVERLOOK_RANGE,
-                    help=f'Horizontal range for overlook checks in units (default: {int(DEFAULT_OVERLOOK_RANGE)})')
+    ap.add_argument('--overlook-range', type=float, default=None,
+                    help='Horizontal range for overlook checks in units (default: per-game; QW 1200, Q2 2000)')
     ap.add_argument('--overlook-dz', type=float, default=DEFAULT_OVERLOOK_DZ,
                     help=f'Minimum vertical elevation delta for overlook checks in units (default: {int(DEFAULT_OVERLOOK_DZ)})')
     ap.add_argument('--max-sightline', type=float, default=DEFAULT_MAX_SIGHTLINE,
                     help=f'Maximum 3D sightline distance in units (default: {int(DEFAULT_MAX_SIGHTLINE)})')
     ap.add_argument('--max-disengage', type=float, default=DEFAULT_MAX_DISENGAGE,
                     help=f'Disengage search cap in walk units (default: {int(DEFAULT_MAX_DISENGAGE)})')
-    ap.add_argument('--shelter-area-k', type=float, default=DEFAULT_SHELTER_AREA_K,
-                    help=f'Visible area (k sq u) below which un-overlooked floor counts as cover (default: {int(DEFAULT_SHELTER_AREA_K)})')
+    ap.add_argument('--shelter-area-k', type=float, default=None,
+                    help='Visible area (k sq u) below which un-overlooked floor counts as cover (default: per-game; QW 64, Q2 48 uncalibrated)')
+    ap.add_argument('--exposure-cut-ratio', type=float, default=None,
+                    help='Remaining visible-floor / watcher fraction that counts as cover, in (0, 1) (default: per-game; QW 0.50, Q2 0.35 uncalibrated)')
+    ap.add_argument('--shelter-max-sightline', type=float, default=None,
+                    help='Max 3D sightline (u) allowed for sheltered cover; 0 disables (default: per-game; QW 0, Q2 975 = 1.5x rocket speed)')
     ap.add_argument('--sample-cap', type=int, default=DEFAULT_SAMPLE_CAP,
                     help=f'Maximum 3D observer sample buckets (default: {DEFAULT_SAMPLE_CAP})')
+    ap.add_argument('--instagib', action='store_true',
+                    help='Rail-only Instagib sightline report (longest hitscan lines, cross-arena sightlines, spawn rail LOS)')
+    ap.add_argument('--cross-arena-ratio', type=float, default=DEFAULT_CROSS_ARENA_RATIO,
+                    help=f'Minimum fraction of arena diagonal for cross-arena sightlines in --instagib (default: {DEFAULT_CROSS_ARENA_RATIO})')
     args = ap.parse_args(argv)
 
     if args.slices <= 0:
@@ -1494,9 +2230,13 @@ def main(argv=None):
         max_sightline=args.max_sightline,
         max_disengage=args.max_disengage,
         shelter_area_k=args.shelter_area_k,
+        exposure_cut_ratio=args.exposure_cut_ratio,
+        shelter_max_sightline=args.shelter_max_sightline,
         sample_cap=args.sample_cap,
         max_slices=args.slices,
         ref=args.ref,
+        instagib=args.instagib,
+        cross_arena_ratio=args.cross_arena_ratio,
     )
 
     try:
@@ -1545,6 +2285,9 @@ def main(argv=None):
     except (OSError, ValueError, AssertionError) as exc:
         print(f'error: {exc}', file=sys.stderr)
         return 2
+
+
+numba_cache.bind_module_caches(globals())
 
 
 if __name__ == '__main__':

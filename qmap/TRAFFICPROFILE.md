@@ -1,18 +1,22 @@
 # Player-hull traffic and dead-wing analysis
 
 `trafficprofile.py` predicts where mode-specific shortest routes concentrate on
-the same **directed 16-unit player-hull graph** used by `vprofile.py`. It reports
+the same **directed 16-unit player-hull graph** used by `vprofile.py` (supporting
+both Quake 1 BSP29/BSP2 and Quake 2 BSP38 `IBSP:38`/`QBSP:38`). It reports
 approximate demand-weighted betweenness, predicted dead wings and overloaded
-choke candidates, not actual player traffic or a map-balance score.
+choke candidates, not actual player traffic or a map-balance score. On Quake 2
+BSPs, single and `--diff` reports start with a one-line `game: q2` header.
 
 Requires the full toolkit Python environment: NumPy, SciPy, Numba, and Matplotlib
 for PNGs. No engine, reference assets or demos are needed for ordinary analysis.
 
 ```bash
 python3 qmap/trafficprofile.py map_b1.bsp --mode ca --json traffic.json --png traffic.png
+python3 qmap/trafficprofile.py q2map_b1.bsp --mode OpenTDM --json traffic.json --png traffic.png
 python3 qmap/trafficprofile.py map_b1.bsp map_b2.bsp --mode tdm --png-dir figures/
 python3 qmap/trafficprofile.py --diff map_b1.bsp map_b2.bsp --mode ffa --json diff.json --png shift.png
 python3 demos/traffic.py dm6.bsp match1.mvd match2.mvd --mode ca --json validation.json --png observed.png
+python3 demos/traffic.py q2dm1.bsp match1.mvd2.gz --mode OpenFFA --whole-demo --json validation.json --png observed.png
 ```
 
 Diagnostics exit **0** (advisory). Input/configuration errors and explicit budget
@@ -32,13 +36,18 @@ measured seconds: teleports cost 48 units rather than zero, preventing zero-cost
 cycles from making shortest-path counts undefined. Parallel edges to the same
 node use their minimum cost, not extra copies of the same route.
 
-| Mode | Demand families |
-| --- | --- |
-| `ca` | Ordered deathmatch spawn-to-spawn pairs. |
-| `tdm` | Ordered major-item pairs: RL/LG, armor, MH and major powerups, following `itemprofile.KEYS`. |
-| `ffa` | Both spawn and major-item families, each with equal total demand. |
-| `ctf` | Flag-to-flag, each flag to/from its own base exits, and cross-base exit pairs; equal total mass per available family. |
-| `auto` | CTF if team-1 flag exists, otherwise FFA. Use an explicit mode for reproducible comparisons. |
+| Mode | Game | Demand families |
+| --- | --- | --- |
+| `ca` | QW | Ordered deathmatch spawn-to-spawn pairs (rejected on Q2). |
+| `tdm` / `OpenTDM` | QW / Q2 | Ordered major-item pairs: QW RL/LG/armor/MH/powerups; Q2 RL/RG/BA/CA/JA/MH/powerups (`games.*.key_labels`). |
+| `ffa` / `OpenFFA` | QW / Q2 | Both spawn and major-item families, each with equal total demand. |
+| `ctf` / `CTF` | QW / Q2 | Flag-to-flag, each flag to/from its own base exits, and cross-base exit pairs; equal total mass per available family. |
+| `auto` | QW / Q2 | `ctf`/`CTF` if team-1 flag exists, otherwise `ffa`/`OpenFFA`. Use an explicit mode for reproducible comparisons. |
+
+Mode names are matched case-insensitively on the CLI. On Q2 BSPs, `tdm`/`ffa`/`ctf`
+normalize to `OpenTDM`/`OpenFFA`/`CTF`, while QuakeWorld-only `ca` is rejected;
+on Q1 BSPs, Q2-only `OpenTDM`/`OpenFFA` are rejected. Cross-game Q1 vs. Q2
+`--diff` comparisons are also rejected.
 
 Demand is **not** weighted by respawn timers, weapon strength, team strategy,
 player count or observed demo behavior. Missing families are reported, and
@@ -94,7 +103,7 @@ Local floor patches lie within world-aligned `--patch-grid 128` XY squares and
 64-unit height bands. They are split into actual local graph components, so two
 rooms across a wall do not borrow one another's traffic. Diagnostic regions
 join nearby walk/jump/drop cells (XY displacement at most 16 on each axis,
-height change at most 44); teleports, long gaps and pads do not join regions.
+height change at most `44u` in QW / `56u` in Q2); teleports, long gaps and pads do not join regions.
 
 - **Predicted dead wings:** contiguous low-density floor covering at least
   `--min-region-area 16384` square units, with patch density at most
@@ -127,24 +136,54 @@ the comparison when `difference` is omitted, with the same compatibility checks.
 ## Human MVD comparison
 
 `demos/traffic.py` compares alive **player-seconds**, not raw update counts, with
-the prediction on the same reachable floor patches. CA uses complete KTX round
-windows (countdown + 5 through round stats); other modes use match-begun/over
-prints. Aborted starts are never paired with an end after the next match restart.
-There is no silent whole-demo fallback: incomplete recordings refuse
-unless `--skip-incomplete` explicitly records/omits them. `--start` / `--end`
-select explicit seconds; `--whole-demo` opts into possible warmup contamination.
+the prediction on the same reachable floor patches (auto-dispatching QuakeWorld
+`.mvd` to `demos/mvd.py` and Q2PRO `.mvd2` / `.mvd2.gz` to `demos/mvd2.py`). On
+QuakeWorld demos, CA uses complete KTX round windows (countdown + 5 through round
+stats) and other modes use match-begun/over prints. On Quake 2 demos, OpenTDM
+uses `Fight!` through `Match ended.` (including `Timelimit hit. Match ended.` and
+`Tie game, N to M.`): overtime (`adding ... overtime.`) and sudden death keep the
+window unbroken, timeout resumes (`Game resuming in ...` followed by `Fight!`) do
+not split the match, timeout-paused frames (`PM_FREEZE`) are marked non-alive by
+`demos/mvd2.py` and excluded from `eligible_player_seconds`, and aborted/empty
+matches (`Match aborted.` from `vote abort`, `<name> has ended the match.` from
+admin `break`, or `Match canceled, no players remaining.`) are excluded rather
+than paired with their trailing end print (forfeit endings with `Match ended.`
+remain complete windows). Plain DM, OpenFFA, and CTF recordings without text
+start/end prints require `--start`/`--end` or `--whole-demo`. Unfinished starts
+are never paired with an end after the next match restart. There is no silent
+whole-demo fallback: incomplete recordings refuse unless `--skip-incomplete`
+explicitly records/omits them. `--start` / `--end` select explicit seconds;
+`--whole-demo` opts into possible warmup contamination.
 
-Player intervals require alive endpoints and a gap at most 0.25 seconds. Player
+Player intervals require alive endpoints and a gap at most 0.25 seconds (matching
+both QuakeWorld and Quake 2's fixed 10 Hz / 0.1 s MVD2 frame cadence). Player
 origins are converted to feet (-24 units) and projected to nearby supported floor
 (within 32 XY, floor at most 8 above / 96 below the feet). Rejected time and
-matched fractions are reported. Duplicate demo bytes are refused; filename map
-tags, when present, must match the BSP stem. This does not prove the recorded
-build matches the BSP. Final roster team/name state and unknown message-block
-tails remain limitations of the minimal MVD reader. CA/CTF/TDM select named
-red/blue players by default, matching names case-insensitively after trimming
-whitespace. Use `--teams clan1,clan2` for other rosters; FFA includes all named
-players unless a filter is supplied. Coverage reports included/excluded player
-counts and excluded team names, with CLI warnings for exclusions or empty runs.
+matched fractions are reported; on Quake 2 demos, unmatched time typically comes
+from high-airborne drops or grapple arcs (`dz > 96u`), mid-shaft `func_plat` lift
+travel, and water/slime swimming. Duplicate demo bytes are refused; filename map
+tags, when present, must match the BSP stem, and `.mvd2` demos additionally check
+embedded `mvd_serverdata` map names against the BSP stem (refusing wrong-map
+demos and restricting multi-map recordings to segments matching the BSP). This
+does not prove the recorded build matches the BSP. Final roster team/name state
+and unknown message-block tails remain limitations of the minimal MVD reader. CA,
+CTF, and QW TDM select named red/blue players by default, matching names
+case-insensitively after trimming whitespace (on Q2 `.mvd2`, `ctf_r`/`ctf_b`
+skins normalize to `red`/`blue` while other skins are exposed as their skin name
+such as `male/grunt` or `female/jezebel`). Use `--teams clan1,clan2` (or
+`--teams male/grunt,female/jezebel` on Q2 OpenTDM) for custom rosters; FFA,
+OpenFFA, and OpenTDM include all named players unless a filter is supplied.
+Coverage reports included/excluded player counts and excluded team names, with
+CLI warnings for exclusions or empty runs.
+
+For movement verticality (`demos/vert.py`) on 10 Hz Q2 `.mvd2` tracks, a standard
+Q2 jump (`2 * 270 / 800 = 0.675 s`) spans 6–7 airborne samples (7 samples 75% of the
+time, 6 otherwise), so `floor_z(..., win=0.6)` (±0.3 s / 7 samples) can leak small
+apex floor lifts on flat-floor jumps in the 7-sample case while keeping cross-game
+parity with QuakeWorld. Callers auditing flat strafe-jump chains can pass
+`movement_height(per, win=0.8)` (±0.4 s / 9 samples) to suppress flat-jump apex lift
+completely, noting that wider rolling-minimum windows increase stair/ramp/ledge-approach
+lookahead in `airborne`.
 
 Spearman rank correlation is tie-aware, over patches with at least four cells,
 including zero-occupancy patches. A visited-only correlation is also reported.

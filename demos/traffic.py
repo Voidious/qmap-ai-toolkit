@@ -1,6 +1,7 @@
-"""Compare topology traffic with alive, in-play MVD occupancy on the same BSP.
+"""Compare topology traffic with alive, in-play MVD/MVD2 occupancy on the same BSP.
 
 python3 demos/traffic.py map.bsp match.mvd [more.mvd ...] --mode ca --json validation.json
+python3 demos/traffic.py q2dm1.bsp match.mvd2 --mode OpenFFA --whole-demo --json validation.json
 No raw demos or player identities are written to reports. See qmap/TRAFFICPROFILE.md.
 """
 import argparse
@@ -17,8 +18,40 @@ from scipy.spatial import cKDTree
 from scipy.stats import spearmanr
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'qmap'))
+import mvd
+import mvd2
 import trafficprofile
-from mvd import parse
+
+
+_Q2_MODES = frozenset({'OpenTDM', 'OpenFFA', 'CTF'})
+_Q2_START_RE = re.compile(r'^\s*fight!\s*$', re.IGNORECASE | re.MULTILINE)
+# OpenTDM prints Fight! again when a timeout ends (TDM_ResumeGame announces it first).
+_Q2_RESUME_RE = re.compile(r'^\s*game\s+resuming\s+in\s', re.IGNORECASE | re.MULTILINE)
+_Q2_COUNTDOWN_RE = re.compile(r'^\s*all\s+players\s+ready!\s+starting\s+countdown', re.IGNORECASE | re.MULTILINE)
+# OpenTDM vote abort ("Match aborted.", g_tdm_vote.c:289) and admin break
+# ("<name> has ended the match.", g_tdm_cmds.c:449) print immediately before
+# TDM_EndMatch() (which still prints "Tie game, ..." or "Timelimit hit. Match ended."),
+# and empty-server endings print "Match canceled, no players remaining.".
+# Forfeits ("Match ended." + "<team> wins by forfeit!") intentionally remain complete
+# windows, matching QuakeWorld early-surrender matches.
+_Q2_ABORT_RE = re.compile(
+    r'^\s*(?:match\s+aborted\.'
+    r'|match\s+canceled,\s+no\s+players\s+remaining\.'
+    r'|[^:\s\r\n][^:\r\n]*\s+has\s+ended\s+the\s+match\.)\s*$',
+    re.IGNORECASE | re.MULTILINE,
+)
+_Q2_END_RE = re.compile(
+    r'^\s*(?:(?:(?:timelimit|fraglimit|capturelimit)\s+hit\.\s*)?match\s+ended\.'
+    r'|match\s+completed!'
+    r'|tie\s+game,\s+-?\d+\s+to\s+-?\d+\.'
+    r'|(?:timelimit|fraglimit|capturelimit)\s+hit\.)\s*$',
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def parse(path):
+    """Dispatch Q2PRO .mvd2/.mvd2.gz demos to demos/mvd2.py and QW .mvd to demos/mvd.py."""
+    return mvd2.parse(path) if mvd2.is_mvd2(path) else mvd.parse(path)
 
 
 def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False):
@@ -39,6 +72,26 @@ def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False)
             upper = next((time for time in ends if lower < time <= limit), None)
             if upper is not None:
                 windows.append((lower, upper))
+    elif mode in _Q2_MODES:
+        windows = []
+        active_start, resuming = None, False
+        for time, message in sorted(prints, key=lambda item: item[0]):
+            if _Q2_ABORT_RE.search(message):
+                active_start, resuming = None, False
+                continue
+            if _Q2_END_RE.search(message):
+                if active_start is not None and active_start < time <= duration:
+                    windows.append((active_start, time))
+                active_start, resuming = None, False
+                continue
+            if _Q2_COUNTDOWN_RE.search(message):
+                active_start, resuming = None, False
+            if _Q2_RESUME_RE.search(message):
+                resuming = True
+            elif _Q2_START_RE.search(message):
+                if not resuming:
+                    active_start = time
+                resuming = False
     else:
         starts = sorted(set(time for time, message in prints if 'match has begun' in message.lower()))
         ends = sorted(set(time for time, message in prints if 'match is over' in message.lower()))
@@ -49,6 +102,12 @@ def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False)
             if upper is not None:
                 windows.append((lower, upper))
     if not windows:
+        if mode in _Q2_MODES:
+            raise ValueError(
+                'no complete match/round windows (Q2 OpenTDM uses "Fight!" / "Match ended."; '
+                'plain DM, OpenFFA, and CTF demos without start/end prints require '
+                '--start/--end or explicitly --whole-demo)'
+            )
         raise ValueError('no complete match/round windows; specify --start/--end or explicitly --whole-demo')
     merged = []
     for lower, upper in sorted(windows):
@@ -61,7 +120,10 @@ def play_windows(prints, duration, mode, start=None, end=None, whole_demo=False)
 
 def normalize_teams(mode, teams=None):
     if teams is None:
-        return None if mode == 'ffa' else ('blue', 'red')
+        # Q2 OpenTDM identifies teams via configurable skins (e.g. male/grunt,
+        # female/jezebel) and Q2PRO MVD never records spectators, so default to
+        # all named players unless --teams is explicitly supplied.
+        return None if str(mode).casefold() in ('ffa', 'openffa', 'opentdm') else ('blue', 'red')
     values = teams.split(',') if isinstance(teams, str) else list(teams)
     if not values or any(not isinstance(team, str) or not team.strip() for team in values):
         raise ValueError('teams must be a nonempty list of nonempty names')
@@ -192,6 +254,72 @@ def draw_comparison(report, seconds, destination):
     plt.close(figure)
 
 
+def _select_mvd2_for_map(res, map_name, path):
+    """Validate and filter parsed .mvd2 data to segments matching ``map_name``."""
+    segments = res.get('segments', [])
+    named_maps = [seg['map'] for seg in segments if seg.get('map')]
+    if not named_maps:
+        return res['players'], res['track'], res['prints'], None, False
+
+    target = map_name.casefold()
+    matching = [seg for seg in segments if seg.get('map', '').casefold() == target]
+    if not matching:
+        seen_maps = ', '.join(dict.fromkeys(named_maps))
+        raise ValueError(f'{path}: demo map(s) ({seen_maps}) do not match BSP name {map_name}')
+
+    filtered = len(matching) < len(segments)
+    spans = [(seg['t'], seg['t_end']) for seg in matching]
+    track = [sample for sample in res['track'] if any(lo <= sample[0] <= hi for lo, hi in spans)]
+    prints = [item for item in res['prints'] if any(lo <= item[0] <= hi for lo, hi in spans)]
+    players = {}
+    for seg in matching:
+        players.update(seg.get('players', {}))
+    return players, track, prints, spans, filtered
+
+
+def _mvd2_windows(prints, duration, mode, spans, map_name, filtered, start=None, end=None, whole_demo=False):
+    """Compute play windows scoped to matching .mvd2 map segments."""
+    if not spans:
+        return play_windows(prints, duration, mode, start, end, whole_demo)
+    if start is not None or end is not None or whole_demo:
+        base_windows, source = play_windows(prints, duration, mode, start, end, whole_demo)
+        clipped = []
+        for w_lo, w_hi in base_windows:
+            for s_lo, s_hi in spans:
+                lo, hi = max(w_lo, s_lo), min(w_hi, s_hi)
+                if hi > lo:
+                    clipped.append((lo, hi))
+        if not clipped:
+            if start is not None or end is not None:
+                raise ValueError(f'explicit demo interval does not overlap any {map_name} segment')
+            clipped = list(spans)
+        if filtered:
+            source = f'{source} ({map_name} segments only)'
+        return clipped, source
+
+    windows = []
+    source = None
+    last_error = None
+    for s_lo, s_hi in spans:
+        seg_prints = [item for item in prints if s_lo <= item[0] <= s_hi]
+        try:
+            seg_windows, source = play_windows(seg_prints, s_hi, mode)
+        except ValueError as error:
+            last_error = error
+            continue
+        for w_lo, w_hi in seg_windows:
+            lo, hi = max(w_lo, s_lo), min(w_hi, s_hi)
+            if hi > lo:
+                windows.append((lo, hi))
+    if not windows:
+        if last_error is not None:
+            raise last_error
+        return play_windows([], duration, mode)
+    if filtered:
+        source = f'{source} ({map_name} segments only)'
+    return windows, source
+
+
 def validate(report, paths, *, start=None, end=None, whole_demo=False, skip_incomplete=False, png=None, teams=None):
     selected_teams = normalize_teams(report['mode'], teams)
     total = np.zeros(len(report['cells']['points']))
@@ -205,11 +333,24 @@ def validate(report, paths, *, start=None, end=None, whole_demo=False, skip_inco
         labeled_map = re.search(r'\[([^\]]+)\]', Path(path).name)
         if labeled_map and labeled_map.group(1).lower() != report['map'].lower():
             raise ValueError(f'{path}: filename map does not match BSP name {report["map"]}')
-        players, track, prints, _, unknown, duration = parse(str(path))
+        is_q2_demo = mvd2.is_mvd2(str(path))
+        spans, filtered_segments = None, False
+        if is_q2_demo:
+            parsed = mvd2.parse_mvd2(str(path))
+            unknown, duration = parsed['unknown'], parsed['duration']
+            players, track, prints, spans, filtered_segments = _select_mvd2_for_map(parsed, report['map'], path)
+        else:
+            players, track, prints, _, unknown, duration = mvd.parse(str(path))
         if Path(path).read_bytes() != encoded:
             raise ValueError(f'{path}: demo changed while parsing')
         try:
-            windows, source = play_windows(prints, duration, report['mode'], start, end, whole_demo)
+            if is_q2_demo:
+                windows, source = _mvd2_windows(
+                    prints, duration, report['mode'], spans, report['map'], filtered_segments,
+                    start, end, whole_demo,
+                )
+            else:
+                windows, source = play_windows(prints, duration, report['mode'], start, end, whole_demo)
         except ValueError as error:
             if not skip_incomplete:
                 raise ValueError(f'{path}: {error}') from error
@@ -240,12 +381,32 @@ def validate(report, paths, *, start=None, end=None, whole_demo=False, skip_inco
                         'Projection excludes unsupported positions, large jumps, swim/hook-only space.'])
 
 
+_EXPLICIT_CLI_MODES = frozenset({'ca', 'tdm', 'ffa', 'ctf', 'opentdm', 'openffa'})
+
+
+def _parse_cli_mode(value):
+    cleaned = value.strip()
+    if cleaned.lower() not in _EXPLICIT_CLI_MODES:
+        raise argparse.ArgumentTypeError(
+            f"invalid mode {value!r} (choose from ca, tdm, ffa, ctf, OpenTDM, OpenFFA, CTF)"
+        )
+    return cleaned
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('bsp')
     parser.add_argument('demos', nargs='+')
-    parser.add_argument('--mode', choices=('ca', 'tdm', 'ffa', 'ctf'), required=True)
-    parser.add_argument('--teams', help='comma-separated case-insensitive teams (default red,blue; FFA all named players)')
+    parser.add_argument(
+        '--mode',
+        required=True,
+        type=_parse_cli_mode,
+        help='explicit mode (case-insensitive): ca|tdm|ffa|ctf (QW) or OpenTDM|OpenFFA|CTF (Q2)',
+    )
+    parser.add_argument(
+        '--teams',
+        help='comma-separated case-insensitive teams (default red,blue for CA/CTF/QW TDM; FFA/OpenFFA/OpenTDM include all named players)',
+    )
     parser.add_argument('--start', type=float)
     parser.add_argument('--end', type=float)
     parser.add_argument('--whole-demo', action='store_true')

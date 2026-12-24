@@ -26,10 +26,13 @@ if HAS_NUMBA:
 
 
 def _write_synthetic_bsp(path, *, room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
-                         world_boxes=(), spawns=(), team_spawns=(), items=(),
-                         plats=(), extra_ents=()):
+                         world_boxes=(), world_brushes=(), clip_boxes=(), spawns=(), team_spawns=(),
+                         items=(), plats=(), extra_ents=()):
     """Write a self-contained BSP29 with exact hull-0 nodes, hull-1 clipnodes, and optional func_plat submodels.
 
+    world_brushes: optional sequence of convex brushes, each a sequence of outward planes
+      (nx, ny, nz, d) where interior points satisfy nx*x + ny*y + nz*z < d (expanded in hull 1
+      by |nx|*16 + |ny|*16 + (24 if nz > 0 else 32 if nz < 0 else 0)).
     plats: list of dicts with keys:
       box: (x0, y0, z0, x1, y1, z1) authored raised brush AABB
       height: optional numeric height key (omit if None)
@@ -48,7 +51,8 @@ def _write_synthetic_bsp(path, *, room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
     nodes = []
     clipnodes = []
 
-    def _box_bsp(boxes, is_hull0, expand_xy=0.0, expand_z_lo=0.0, expand_z_hi=0.0, outer_empty=True):
+    def _box_bsp(boxes, is_hull0, expand_xy=0.0, expand_z_lo=0.0, expand_z_hi=0.0,
+                 outer_empty=True, brushes=()):
         adj_boxes = [
             (b[0] - expand_xy, b[1] - expand_xy, b[2] - expand_z_lo,
              b[3] + expand_xy, b[4] + expand_xy, b[5] + expand_z_hi)
@@ -78,7 +82,23 @@ def _write_synthetic_bsp(path, *, room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
                 cur = add_node(p, fallback_leaf, cur) if inside_is_back else add_node(p, cur, fallback_leaf)
             return cur
 
+        def brush_chain(brush_planes, fallback_leaf):
+            cur = solid_leaf
+            for nx, ny, nz, d in brush_planes:
+                ed = float(d)
+                if not is_hull0:
+                    ed += abs(nx) * expand_xy + abs(ny) * expand_xy
+                    if nz > 0.0:
+                        ed += nz * expand_z_hi
+                    elif nz < 0.0:
+                        ed += (-nz) * expand_z_lo
+                p = add_plane(nx, ny, nz, ed)
+                cur = add_node(p, fallback_leaf, cur)
+            return cur
+
         cur = empty_leaf
+        for br in reversed(brushes):
+            cur = brush_chain(br, cur)
         for box in reversed(adj_boxes):
             cur = solid_chain(box, cur)
         if outer_empty:
@@ -98,8 +118,12 @@ def _write_synthetic_bsp(path, *, room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
             cur = add_node(p, solid_leaf, cur) if inside_is_back else add_node(p, cur, solid_leaf)
         return cur
 
-    w_h0 = _box_bsp(world_boxes, is_hull0=True, outer_empty=False)
-    w_h1 = _box_bsp(world_boxes, is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=False)
+    w_h0 = _box_bsp(world_boxes, is_hull0=True, outer_empty=False, brushes=world_brushes)
+    w_h1 = _box_bsp(
+        tuple(world_boxes) + tuple(clip_boxes),
+        is_hull0=False, expand_xy=16.0, expand_z_lo=32.0, expand_z_hi=24.0, outer_empty=False,
+        brushes=world_brushes,
+    )
 
     verts = []
     edges = [(0, 0)]  # edge 0 unused in BSP29
@@ -406,11 +430,12 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             p = pathlib.Path(tmp) / 'counterability.bsp'
             # Platform A (west, x=0..160, y=0..384, z=128): walk+rj (stairs at south y=0..64)
-            # Platform B (east, x=480..640, y=256..448, z=128): RJ-only perch (no stairs, holds RA1)
+            # Platform B (southeast, x=480..640, y=0..192, z=128): RJ-only perch (no stairs,
+            # outside horizontal drop-off reach from Platform C at y=384..512, holds RA1)
             # Platform C (north-center, x=240..400, y=384..512, z=384): uncounterable (>240u even from Platform A)
             boxes = [
                 (0.0, 0.0, 0.0, 160.0, 384.0, 128.0),
-                (480.0, 256.0, 0.0, 640.0, 448.0, 128.0),
+                (480.0, 0.0, 0.0, 640.0, 192.0, 128.0),
                 (240.0, 384.0, 0.0, 400.0, 512.0, 384.0),
             ]
             # Stairs up to Platform A at south end y=0..64, climbing from x=384 -> x=160
@@ -426,7 +451,7 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
                 items=[
                     ('weapon_rocketlauncher', 320, 224, 8),
                     ('weapon_lightning', 80, 320, 136),
-                    ('item_armorInv', 560, 352, 136),   # RA1 on RJ-only perch
+                    ('item_armorInv', 560, 96, 136),    # RA1 on RJ-only perch
                     ('item_armor2', 320, 128, 8),       # YA1 on lower floor
                 ],
             )
@@ -725,6 +750,86 @@ class TestRocketJumpRoutingAndCounterability(unittest.TestCase):
             dir_png = out_dir / 'items_cli.items.png'
             self.assertTrue(dir_png.is_file())
             self.assertEqual(dir_png.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+
+
+@unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile spawn-mover checks')
+class TestVprofileSpawnMoverChecks(unittest.TestCase):
+    def test_vprofile_flags_mp_spawns_in_func_plat_pit_func_door_and_trigger_hurt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p_bad = pathlib.Path(tmp) / 'spawn_mover_bad.bsp'
+            p_ok = pathlib.Path(tmp) / 'spawn_mover_ok.bsp'
+            # Room 640x512x384:
+            # - func_plat *1 raised at (192..288, 208..304, 112..128), height=128 -> lowered pit z=-16..0, shaft z=-16..184
+            # - func_door *2 closed at (384..400, 192..320, 0..128), angle=90 -> sweeps y=192..440
+            # - trigger_hurt *3 active at (480..576, 64..160, 0..96), dmg=20
+            # - trigger_hurt *4 NOT_DEATHMATCH (2048) at (64..160, 64..160, 0..96), dmg=50
+            def _make_bsp(out_path, spawns_list):
+                # Build with plat *1, plus extra brush submodels *2..*4 patched into func_door & trigger_hurt.
+                _write_synthetic_bsp(
+                    out_path,
+                    room=(0.0, 0.0, 0.0, 640.0, 512.0, 384.0),
+                    spawns=spawns_list,
+                    plats=[
+                        dict(box=(192.0, 208.0, 112.0, 288.0, 304.0, 128.0), height=128.0, speed=150.0, with_faces=True),
+                        dict(box=(384.0, 192.0, 0.0, 400.0, 320.0, 128.0), height=None, speed=None, with_faces=True, targetname='__DOOR__'),
+                        dict(box=(480.0, 64.0, 0.0, 576.0, 160.0, 96.0), height=None, speed=None, with_faces=True, targetname='__HURT__'),
+                        dict(box=(64.0, 64.0, 0.0, 160.0, 160.0, 96.0), height=None, speed=None, with_faces=True, targetname='__HURT_NODM__'),
+                    ],
+                )
+                # Patch the entity lump for models *2, *3, *4 into func_door and trigger_hurt entities
+                raw = bytearray(out_path.read_bytes())
+                ent_ofs, ent_len = struct.unpack_from('<ii', raw, 4)
+                ent_txt = raw[ent_ofs:ent_ofs + ent_len].rstrip(b'\x00').decode('latin1')
+                ent_txt = ent_txt.replace(
+                    '"classname" "func_plat"\n"model" "*2"\n"targetname" "__DOOR__"',
+                    '"classname" "func_door"\n"model" "*2"\n"angle" "90"',
+                ).replace(
+                    '"classname" "func_plat"\n"model" "*3"\n"targetname" "__HURT__"',
+                    '"classname" "trigger_hurt"\n"model" "*3"\n"dmg" "20"',
+                ).replace(
+                    '"classname" "func_plat"\n"model" "*4"\n"targetname" "__HURT_NODM__"',
+                    '"classname" "trigger_hurt"\n"model" "*4"\n"dmg" "50"\n"spawnflags" "2048"',
+                )
+                new_ent = ent_txt.encode('latin1') + b'\x00'
+                new_ofs = len(raw)
+                pad = (-len(new_ent)) % 4
+                raw.extend(new_ent + b'\x00' * pad)
+                struct.pack_into('<ii', raw, 4, new_ofs, len(new_ent))
+                out_path.write_bytes(bytes(raw))
+
+            _make_bsp(
+                p_bad,
+                [
+                    (240, 256, 24),   # inside func_plat *1 lowered pit/shaft
+                    (384, 256, 24),   # straddling closed func_door *2
+                    (528, 112, 24),   # inside active trigger_hurt *3
+                    (112, 112, 24),   # inside NOT_DEATHMATCH trigger_hurt *4 (clean in MP)
+                    (112, 416, 24),   # completely clear
+                ],
+            )
+            res_bad = vprofile.profile(str(p_bad), map_json=False)
+            obs = res_bad['_check']['spawns_obstructed']
+            by_orig = {o['origin']: ' ; '.join(o['reasons']) for o in obs}
+            self.assertIn((240, 256, 24), by_orig, obs)
+            self.assertIn('func_plat *1', by_orig[(240, 256, 24)])
+            self.assertIn((384, 256, 24), by_orig, obs)
+            self.assertIn('func_door *2', by_orig[(384, 256, 24)])
+            self.assertIn((528, 112, 24), by_orig, obs)
+            self.assertIn('trigger_hurt', by_orig[(528, 112, 24)])
+            self.assertNotIn((112, 112, 24), by_orig, obs)
+            self.assertNotIn((112, 416, 24), by_orig, obs)
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                vprofile.check_report(res_bad)
+            out = buf.getvalue()
+            self.assertIn('SPAWN info_player_deathmatch at (240, 256, 24)', out)
+            self.assertIn('SPAWN info_player_deathmatch at (384, 256, 24)', out)
+            self.assertNotIn('every spawn reaches every other; no traps', out)
+
+            _make_bsp(p_ok, [(112, 112, 24), (112, 416, 24)])
+            res_ok = vprofile.profile(str(p_ok), map_json=False)
+            self.assertEqual(res_ok['_check']['spawns_obstructed'], [])
 
 
 if __name__ == '__main__':

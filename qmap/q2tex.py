@@ -22,7 +22,8 @@ import json
 import os
 import pathlib
 import re
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+import warnings
 
 # `q2_texinfo_t::texture` is `std::array<char, 32>` (31 chars + NUL)
 # (`ericw-tools` `include/common/bspfile_q2.hh:209`).
@@ -140,6 +141,33 @@ for _i in (0, 1):
 # animates via the `.wal_json` `"animation"` key (`qbsp/map.cc:430` vs `:459`).
 _Q1_ANIM_PREFIX_RE = re.compile(r'^\+[0-9a-jA-J]')
 _FORBIDDEN_EXTS = ('.png', '.wal', '.wal_json', '.tga', '.jpg', '.jpeg', '.pcx', '.mip')
+
+# Quake 2 skybox face suffixes (`gl1_warp.c` / `gl3_warp.c` `suf[6]`), supported image
+# extensions (in Q2PRO / Yamagi lookup priority order), and all 12 cube edges under Quake 2's
+# `st_to_vec` + `skytexorder` + `t = 1 - t` convention:
+#   rt = (+1, -u, -v), lf = (-1, +u, -v), bk = (+u, +1, -v),
+#   ft = (-u, -1, -v), up = (+v, -u, +1), dn = (-v, -u, -1),
+# where `u` runs left-to-right `[-1, +1]` (columns) and `v` runs top-to-bottom `[-1, +1]` (rows).
+# Each edge tuple is `(edge_name, face_a, border_a, face_b, border_b, flip_b)`, where `border`
+# is one of `'top'`, `'bottom'`, `'left'`, `'right'` traversed in increasing col/row index order
+# and `flip_b=True` reverses `border_b` so paired samples share identical 3D world directions.
+Q2_SKY_FACES: Tuple[str, ...] = ('rt', 'bk', 'lf', 'ft', 'up', 'dn')
+Q2_SKY_EXTS: Tuple[str, ...] = ('.tga', '.png', '.pcx', '.jpg', '.jpeg')
+Q2_SKY_EDGES: Tuple[Tuple[str, str, str, str, str, bool], ...] = (
+    ('rt-bk', 'rt', 'left', 'bk', 'right', False),
+    ('rt-ft', 'rt', 'right', 'ft', 'left', False),
+    ('lf-bk', 'lf', 'right', 'bk', 'left', False),
+    ('lf-ft', 'lf', 'left', 'ft', 'right', False),
+    ('rt-up', 'rt', 'top', 'up', 'bottom', False),
+    ('lf-up', 'lf', 'top', 'up', 'top', True),
+    ('bk-up', 'bk', 'top', 'up', 'left', False),
+    ('ft-up', 'ft', 'top', 'up', 'right', True),
+    ('rt-dn', 'rt', 'bottom', 'dn', 'top', False),
+    ('lf-dn', 'lf', 'bottom', 'dn', 'bottom', True),
+    ('bk-dn', 'bk', 'bottom', 'dn', 'left', True),
+    ('ft-dn', 'ft', 'bottom', 'dn', 'right', False),
+)
+_Q2_PAK_NAME_MAX = 55
 
 
 @dataclass(frozen=True)
@@ -549,6 +577,186 @@ def save_q2_anim(
                 color=color,
             )
         )
+    return written
+
+
+def validate_sky_prefix(prefix: str) -> str:
+    """Validate a Quake 2 worldspawn `sky` / `env/<prefix>{rt,bk,lf,ft,up,dn}.*` prefix."""
+    if not isinstance(prefix, str) or not prefix.strip():
+        raise ValueError(f'Q2 skybox prefix must be a non-empty string, got {prefix!r}')
+    if prefix != prefix.strip():
+        raise ValueError(f'Q2 skybox prefix must not have leading/trailing whitespace: {prefix!r}')
+    if '/' in prefix or '\\' in prefix or '..' in prefix:
+        raise ValueError(f'Q2 skybox prefix must not contain path separators or "..": {prefix!r}')
+    _validate_path_segment(prefix, 'skybox prefix')
+    try:
+        prefix.encode('ascii')
+    except UnicodeEncodeError as exc:
+        raise ValueError(f'Q2 skybox prefix must be ASCII: {prefix!r}') from exc
+    lower = prefix.lower()
+    for ext in _FORBIDDEN_EXTS:
+        if lower.endswith(ext):
+            raise ValueError(f'Q2 skybox prefix must omit file extension {ext!r}: {prefix!r}')
+    return prefix
+
+
+def skybox_face_dirs(face: str, size: int = 256, *, normalize: bool = True):
+    """Return `(dx, dy, dz)` float64 arrays of shape `(size, size)` for a Q2 skybox face.
+
+    Follows Quake 2's `gl1_warp.c` / `gl3_warp.c` `st_to_vec` + `skytexorder` + `t = 1 - t`
+    convention with image-space `u` in `[-1, +1]` left-to-right (columns) and `v` in `[-1, +1]`
+    top-to-bottom (rows):
+      - `rt`: `(+1, -u, -v)`
+      - `lf`: `(-1, +u, -v)`
+      - `bk`: `(+u, +1, -v)`
+      - `ft`: `(-u, -1, -v)`
+      - `up`: `(+v, -u, +1)`
+      - `dn`: `(-v, -u, -1)`
+    """
+    import numpy as np
+
+    key = face.strip().lower() if isinstance(face, str) else ''
+    if key not in Q2_SKY_FACES:
+        raise ValueError(f'Unknown Q2 skybox face {face!r} (expected one of: {", ".join(Q2_SKY_FACES)})')
+    if isinstance(size, bool) or not isinstance(size, int) or size < 2:
+        raise ValueError(f'Q2 skybox size must be an integer >= 2, got {size!r}')
+
+    u_lin = np.linspace(-1.0, 1.0, size, dtype=np.float64)
+    v_lin = np.linspace(-1.0, 1.0, size, dtype=np.float64)
+    uu, vv = np.meshgrid(u_lin, v_lin)
+    ones = np.ones_like(uu)
+
+    if key == 'rt':
+        dx, dy, dz = ones, -uu, -vv
+    elif key == 'lf':
+        dx, dy, dz = -ones, uu, -vv
+    elif key == 'bk':
+        dx, dy, dz = uu, ones, -vv
+    elif key == 'ft':
+        dx, dy, dz = -uu, -ones, -vv
+    elif key == 'up':
+        dx, dy, dz = vv, -uu, ones
+    else:  # 'dn'
+        dx, dy, dz = -vv, -uu, -ones
+
+    if normalize:
+        inv_len = 1.0 / np.sqrt(dx * dx + dy * dy + dz * dz)
+        dx = dx * inv_len
+        dy = dy * inv_len
+        dz = dz * inv_len
+    return dx, dy, dz
+
+
+def extract_skybox_edge(img, border: str, *, flip: bool = False):
+    """Extract a 1-pixel border strip (`top`, `bottom`, `left`, `right`) from an image array."""
+    if border == 'top':
+        strip = img[0, :]
+    elif border == 'bottom':
+        strip = img[-1, :]
+    elif border == 'left':
+        strip = img[:, 0]
+    elif border == 'right':
+        strip = img[:, -1]
+    else:
+        raise ValueError(f'Unknown skybox border {border!r}')
+    return strip[::-1] if flip else strip
+
+
+def save_q2_skybox(
+    env_dir: Union[str, os.PathLike],
+    prefix: str,
+    sample_dir_fn: Callable,
+    size: int = 256,
+    *,
+    fmt: str = 'tga',
+) -> List[str]:
+    """Write a seamless 6-face Quake 2 skybox (`env/<prefix>{rt,bk,lf,ft,up,dn}.tga`).
+
+    Encodes Quake 2's exact `gl1_warp.c` / `gl3_warp.c` `st_to_vec` + `skytexorder` +
+    `t = 1 - t` face orientations:
+      `rt=(+1,-u,-v)`, `lf=(-1,+u,-v)`, `bk=(+u,+1,-v)`,
+      `ft=(-u,-1,-v)`, `up=(+v,-u,+1)`, `dn=(-v,-u,-1)`.
+
+    `sample_dir_fn(dx, dy, dz)` is called once per face with unit-length 3D world direction
+    arrays `(dx, dy, dz)` of shape `(size, size)` and must return an `(size, size, 3)` RGB
+    array (`uint8` or numeric in `0..255`). Returns the 6 written file paths in `Q2_SKY_FACES`
+    order (`rt`, `bk`, `lf`, `ft`, `up`, `dn`).
+    """
+    import numpy as np
+    from PIL import Image
+
+    clean_prefix = validate_sky_prefix(prefix)
+    if not callable(sample_dir_fn):
+        raise ValueError(f'sample_dir_fn must be callable, got {type(sample_dir_fn).__name__}')
+    if isinstance(size, bool) or not isinstance(size, int) or size < 2:
+        raise ValueError(f'Q2 skybox size must be an integer >= 2, got {size!r}')
+    if not isinstance(fmt, str):
+        raise ValueError(f'Q2 skybox format must be "tga" or "png", got {fmt!r}')
+    ext = fmt.strip().lower().lstrip('.')
+    if ext == 'tga':
+        pil_fmt = 'TGA'
+    elif ext == 'png':
+        pil_fmt = 'PNG'
+    else:
+        raise ValueError(f'Unsupported Q2 skybox format {fmt!r} (expected "tga" or "png")')
+
+    sample_pak_entry = f'env/{clean_prefix}rt.{ext}'
+    if len(sample_pak_entry.encode('ascii')) > _Q2_PAK_NAME_MAX:
+        raise ValueError(
+            f'Q2 skybox archive path {sample_pak_entry!r} exceeds PACK {_Q2_PAK_NAME_MAX}-byte limit '
+            f'({len(sample_pak_entry)} bytes)'
+        )
+
+    raw_faces: List[Tuple[str, object]] = []
+    for face in Q2_SKY_FACES:
+        dx, dy, dz = skybox_face_dirs(face, size, normalize=True)
+        arr = np.asarray(sample_dir_fn(dx, dy, dz))
+        if arr.shape != (size, size, 3):
+            raise ValueError(
+                f'Q2 skybox {clean_prefix}{face} sample_dir_fn must return shape '
+                f'({size}, {size}, 3) RGB array (got shape {arr.shape})'
+            )
+        if np.issubdtype(arr.dtype, np.floating) and not np.isfinite(arr).all():
+            raise ValueError(f'Q2 skybox {clean_prefix}{face} sample_dir_fn returned non-finite RGB values')
+        raw_faces.append((face, arr))
+
+    if all(np.issubdtype(arr.dtype, np.floating) for _, arr in raw_faces):
+        global_max = max(float(arr.max()) for _, arr in raw_faces)
+        if 0.0 < global_max <= 4.0:
+            raise ValueError(
+                f'Q2 skybox {clean_prefix!r} sample_dir_fn returned tiny floating-point RGB '
+                f'(max={global_max:.4g} <= 4); return 0..255 values instead of 0..1 normalized floats'
+            )
+
+    out_path = pathlib.Path(env_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+
+    target_ext = f'.{ext}'
+    target_rank = Q2_SKY_EXTS.index(target_ext)
+    sky_stems = {f'{clean_prefix.lower()}{face}' for face in Q2_SKY_FACES}
+    shadowing = sorted(
+        entry.name
+        for entry in out_path.iterdir()
+        if entry.is_file()
+        and entry.stem.lower() in sky_stems
+        and entry.suffix.lower() in Q2_SKY_EXTS
+        and Q2_SKY_EXTS.index(entry.suffix.lower()) < target_rank
+    )
+    if shadowing:
+        warnings.warn(
+            f"Q2 skybox {clean_prefix!r}: existing higher-priority file(s) in {out_path} "
+            f"({', '.join(shadowing)}) will shadow newly written {target_ext} faces in Q2PRO and Yamagi",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    written: List[str] = []
+    for face, arr in raw_faces:
+        if arr.dtype != np.uint8:
+            arr = np.clip(np.rint(arr), 0, 255).astype(np.uint8)
+        out_file = out_path / f'{clean_prefix}{face}.{ext}'
+        Image.fromarray(arr, 'RGB').save(out_file, format=pil_fmt)
+        written.append(str(out_file))
     return written
 
 

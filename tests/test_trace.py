@@ -97,6 +97,7 @@ def build_synthetic_q2_world(
     area_split_x: float | None = None,
     areas_data: list[tuple[int, int]] | None = None,
     areaportals_data: list[tuple[int, int]] | None = None,
+    void_outside: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
     qbism: bool = False,
 ) -> bsp.BSPFile:
     """Build a valid in-memory IBSP:38 or QBSP:38 world from convex brush specs.
@@ -106,6 +107,9 @@ def build_synthetic_q2_world(
       - `contents`: Q2 CONTENTS_* bitmask (default `CONTENTS_SOLID`)
       - `texinfo`: int texinfo index for default AABB sides (default `0`; `-1` for bevel)
       - `sides`: optional explicit list of `((nx, ny, nz), dist, texinfo_idx)` planes
+      - `non_splitting`: optional bool; if True, brush planes do not split BSP leaves and
+        the brush ORs its `contents` into every overlapping open leaf (modeling Q2 detail
+        PLAYERCLIP/WINDOW leaf tagging)
     """
     if texinfos is None:
         texinfos = [('bktex/solid', 0)]
@@ -115,6 +119,9 @@ def build_synthetic_q2_world(
     plane_pool = _PlanePool()
     nodes: list[tuple[int, int, int]] = []
     leaves: list[tuple[int, int, int, int, int]] = []  # (contents, cluster, area, firstlb, numlb)
+    if void_outside is not None:
+        # Reserve leaf 0 as Q2 exterior void leaf (CONTENTS_SOLID, cluster=-1, numleafbrushes=0)
+        leaves.append((trace.CONTENTS_SOLID, -1, 0, 0, 0))
     leafbrushes: list[int] = []
     packed_brushes: list[tuple[int, int, int]] = []    # (firstside, numsides, contents)
     packed_sides: list[tuple[int, int]] = []           # (planenum, texinfo)
@@ -132,18 +139,19 @@ def build_synthetic_q2_world(
         return bidx
 
     def _build_bsp_tree(
-        model_brushes: list[tuple[int, tuple[float, float, float], tuple[float, float, float], int, list]],
+        model_brushes: list[tuple[int, tuple[float, float, float], tuple[float, float, float], int, list, bool]],
         cell_mins: tuple[float, float, float],
         cell_maxs: tuple[float, float, float],
         forced_splits: list[tuple[int, float]],
+        apply_void: bool = True,
     ) -> int:
         # Filter brushes whose AABB overlaps this cell (including boundary touch)
         active = []
-        for bidx, bmn, bmx, cont, sides in model_brushes:
+        for bidx, bmn, bmx, cont, sides, non_splitting in model_brushes:
             if (bmx[0] >= cell_mins[0] and bmn[0] <= cell_maxs[0]
                     and bmx[1] >= cell_mins[1] and bmn[1] <= cell_maxs[1]
                     and bmx[2] >= cell_mins[2] and bmn[2] <= cell_maxs[2]):
-                active.append((bidx, bmn, bmx, cont, sides))
+                active.append((bidx, bmn, bmx, cont, sides, non_splitting))
 
         # Apply any forced split plane strictly inside this cell first
         for axis, coord in forced_splits:
@@ -158,14 +166,27 @@ def build_synthetic_q2_world(
                 rem = [(a, c) for (a, c) in forced_splits if not (a == axis and c == coord)]
                 nidx = len(nodes)
                 nodes.append((pidx, -1, -1))
-                c0 = _build_bsp_tree(active, tuple(front_mins), cell_maxs, rem)
-                c1 = _build_bsp_tree(active, cell_mins, tuple(back_maxs), rem)
+                c0 = _build_bsp_tree(active, tuple(front_mins), cell_maxs, rem, apply_void)
+                c1 = _build_bsp_tree(active, cell_mins, tuple(back_maxs), rem, apply_void)
                 nodes[nidx] = (pidx, c0, c1)
                 return nidx
 
-        # Find an axial face of an active brush that strictly cuts this cell
+        # Exterior void outside `void_outside` bounds routes directly to leaf 0 (CONTENTS_SOLID, 0 brushes)
+        if apply_void and void_outside is not None:
+            vmn, vmx = void_outside
+            cx = 0.5 * (cell_mins[0] + cell_maxs[0])
+            cy = 0.5 * (cell_mins[1] + cell_maxs[1])
+            cz = 0.5 * (cell_mins[2] + cell_maxs[2])
+            if (cx < vmn[0] or cx > vmx[0]
+                    or cy < vmn[1] or cy > vmx[1]
+                    or cz < vmn[2] or cz > vmx[2]):
+                return -1
+
+        # Find an axial face of an active splitting brush that strictly cuts this cell
         best_split = None
-        for _, bmn, bmx, _, _ in active:
+        for _, bmn, bmx, _, _, non_splitting in active:
+            if non_splitting:
+                continue
             for axis in range(3):
                 for coord in (bmn[axis], bmx[axis]):
                     if cell_mins[axis] < coord < cell_maxs[axis]:
@@ -187,13 +208,19 @@ def build_synthetic_q2_world(
             back_maxs[axis] = coord
             nidx = len(nodes)
             nodes.append((pidx, -1, -1))
-            c0 = _build_bsp_tree(active, tuple(front_mins), cell_maxs, forced_splits)
-            c1 = _build_bsp_tree(active, cell_mins, tuple(back_maxs), forced_splits)
+            c0 = _build_bsp_tree(active, tuple(front_mins), cell_maxs, forced_splits, apply_void)
+            c1 = _build_bsp_tree(active, cell_mins, tuple(back_maxs), forced_splits, apply_void)
             nodes[nidx] = (pidx, c0, c1)
             return nidx
 
-        # Check if any active brush has a non-axial plane that cuts through this cell
-        for _, _, _, _, sides in active:
+        # Check if any active splitting brush strictly inside this cell has a non-axial plane cutting it
+        for _, bmn, bmx, bcont, sides, non_splitting in active:
+            if non_splitting:
+                continue
+            if not (bmx[0] > cell_mins[0] + 1e-6 and bmn[0] < cell_maxs[0] - 1e-6
+                    and bmx[1] > cell_mins[1] + 1e-6 and bmn[1] < cell_maxs[1] - 1e-6
+                    and bmx[2] > cell_mins[2] + 1e-6 and bmn[2] < cell_maxs[2] - 1e-6):
+                continue
             for (nx, ny, nz), dist, _ in sides:
                 if _plane_type(nx, ny, nz) >= 3 and (abs(nx) < 0.999 and abs(ny) < 0.999 and abs(nz) < 0.999 or (
                     (nx != 0.0) + (ny != 0.0) + (nz != 0.0) > 1
@@ -209,30 +236,34 @@ def build_synthetic_q2_world(
                         pidx = plane_pool.add(nx, ny, nz, dist)
                         # Front leaf (outside brush, empty), back leaf (inside brush)
                         first_lb = len(leafbrushes)
-                        for bidx, _, _, _, _ in active:
+                        for bidx, _, _, _, _, _ in active:
                             leafbrushes.append(bidx)
                         l_front = len(leaves)
                         leaves.append((0, 0, 1, first_lb, len(active)))
-                        l_back_cont = 0
-                        for _, _, _, cont, _ in active:
-                            l_back_cont |= cont
+                        l_back_cont = bcont
                         l_back = len(leaves)
                         leaves.append((l_back_cont, -1 if (l_back_cont & 1) else 0, 0 if (l_back_cont & 1) else 1, first_lb, len(active)))
                         nidx = len(nodes)
                         nodes.append((pidx, -(l_front + 1), -(l_back + 1)))
                         return nidx
 
-        # Terminal leaf: only brushes whose interior contains the cell center contribute to leaf_contents,
-        # while all touching brushes are placed in leafbrushes so box traces always see adjacent faces.
+        # Terminal leaf: splitting brushes whose interior contains the cell center contribute
+        # to leaf_contents, plus any non-splitting brush whose volume strictly overlaps the leaf
+        # (matching Q2 detail PLAYERCLIP/WINDOW leaf tagging). All touching brushes go in leafbrushes.
         cx = 0.5 * (cell_mins[0] + cell_maxs[0])
         cy = 0.5 * (cell_mins[1] + cell_maxs[1])
         cz = 0.5 * (cell_mins[2] + cell_maxs[2])
         leaf_cont = 0
-        for _, bmn, bmx, cont, sides in active:
-            if all(nx * cx + ny * cy + nz * cz - dist < -1e-6 for (nx, ny, nz), dist, _ in sides):
+        for _, bmn, bmx, cont, sides, non_splitting in active:
+            if non_splitting:
+                if (bmx[0] > cell_mins[0] + 1e-6 and bmn[0] < cell_maxs[0] - 1e-6
+                        and bmx[1] > cell_mins[1] + 1e-6 and bmn[1] < cell_maxs[1] - 1e-6
+                        and bmx[2] > cell_mins[2] + 1e-6 and bmn[2] < cell_maxs[2] - 1e-6):
+                    leaf_cont |= cont
+            elif all(nx * cx + ny * cy + nz * cz - dist < -1e-6 for (nx, ny, nz), dist, _ in sides):
                 leaf_cont |= cont
         first_lb = len(leafbrushes)
-        for bidx, _, _, _, _ in active:
+        for bidx, _, _, _, _, _ in active:
             leafbrushes.append(bidx)
         area = 1
         if area_split_x is not None:
@@ -243,9 +274,23 @@ def build_synthetic_q2_world(
         leaves.append((leaf_cont, -1 if (leaf_cont & 1) else 0, area, first_lb, len(active)))
         return -(lidx + 1)
 
-    world_bounds_min = (-512.0, -512.0, -512.0)
-    world_bounds_max = (512.0, 512.0, 512.0)
+    world_bounds_min = tuple(
+        min(-512.0, min(br['mins'][a] for br in brushes) - 64.0)
+        if any(br['mins'][a] < -512.0 for br in brushes) else -512.0
+        for a in range(3)
+    )
+    world_bounds_max = tuple(
+        max(512.0, max(br['maxs'][a] for br in brushes) + 64.0)
+        if any(br['maxs'][a] > 512.0 for br in brushes) else 512.0
+        for a in range(3)
+    )
     forced = list(split_planes or [])
+    if void_outside is not None:
+        vmn, vmx = void_outside
+        for axis in range(3):
+            for coord in (vmn[axis], vmx[axis]):
+                if (axis, coord) not in forced:
+                    forced.append((axis, coord))
     if area_split_x is not None and (0, area_split_x) not in forced:
         forced.append((0, area_split_x))
 
@@ -258,12 +303,15 @@ def build_synthetic_q2_world(
             if sides is None:
                 sides = _aabb_sides(br['mins'], br['maxs'], br.get('texinfo', 0))
             bidx = _register_brush(br)
-            registered.append((bidx, br['mins'], br['maxs'], int(br.get('contents', 1)), sides))
+            registered.append((
+                bidx, br['mins'], br['maxs'], int(br.get('contents', 1)), sides, bool(br.get('non_splitting', False)),
+            ))
         head = _build_bsp_tree(
             registered,
             world_bounds_min,
             world_bounds_max,
             forced if mi == 0 else [],
+            apply_void=(mi == 0),
         )
         if m_brushes:
             mmn = [min(br['mins'][a] for br in m_brushes) for a in range(3)]
@@ -1133,6 +1181,95 @@ class TestTrace(unittest.TestCase):
         r_q1 = tr_q1.box_trace((-48, 0, 25), (80, 0, 25), box='standing')
         self.assertTrue(r_q1.hit)
         self.assertAlmostEqual(r_q1.endpos[0], -trace.DIST_EPSILON, places=6)
+
+    def test_q2_scan_floors_playerclip_window_tagged_leaf_and_void_shell(self):
+        # Sealed room [0..256, 0..256, 0..128] bounded by solid 16u shell walls/floor/ceiling,
+        # with void leaf 0 (CONTENTS_SOLID, 0 brushes) outside [-16..272, -16..272, -16..144].
+        # A non-splitting detail PLAYERCLIP or WINDOW brush occupies [160..224, 96..160, 0..128],
+        # tagging the entire open room leaf with CONTENTS_PLAYERCLIP or CONTENTS_WINDOW without
+        # splitting it (matching real Q2 BSP38 compilation).
+        shell = [
+            {'mins': (-16.0, -16.0, -16.0), 'maxs': (272.0, 272.0, 0.0), 'contents': trace.CONTENTS_SOLID},
+            {'mins': (-16.0, -16.0, 128.0), 'maxs': (272.0, 272.0, 144.0), 'contents': trace.CONTENTS_SOLID},
+            {'mins': (-16.0, -16.0, 0.0), 'maxs': (0.0, 272.0, 128.0), 'contents': trace.CONTENTS_SOLID},
+            {'mins': (256.0, -16.0, 0.0), 'maxs': (272.0, 272.0, 128.0), 'contents': trace.CONTENTS_SOLID},
+            {'mins': (0.0, -16.0, 0.0), 'maxs': (256.0, 0.0, 128.0), 'contents': trace.CONTENTS_SOLID},
+            {'mins': (0.0, 256.0, 0.0), 'maxs': (256.0, 272.0, 128.0), 'contents': trace.CONTENTS_SOLID},
+        ]
+        void_box = ((-16.0, -16.0, -16.0), (272.0, 272.0, 144.0))
+        eps = trace.DIST_EPSILON
+
+        for detail_contents, label in (
+            (trace.CONTENTS_PLAYERCLIP | trace.CONTENTS_MONSTERCLIP | trace.CONTENTS_DETAIL, 'playerclip'),
+            (trace.CONTENTS_WINDOW, 'window'),
+        ):
+            brushes = shell + [
+                {
+                    'mins': (160.0, 96.0, 0.0),
+                    'maxs': (224.0, 160.0, 128.0),
+                    'contents': detail_contents,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+            ]
+            for qbism in (False, True):
+                with self.subTest(detail=label, qbism=qbism):
+                    raw = build_synthetic_q2_world(brushes, void_outside=void_box, qbism=qbism)
+                    tr = trace.BSPTracer.from_bsp(raw)
+
+                    # Confirm the open room leaf at (72, 120, 24+eps) carries the detail bit
+                    # even though the standing player box is completely clear of the brush.
+                    pc_open = tr.point_contents((72.0, 120.0, 24.0 + eps))
+                    self.assertTrue(pc_open & detail_contents)
+                    self.assertFalse(pc_open & trace.CONTENTS_SOLID)
+                    self.assertFalse(tr.box_solid((72.0, 120.0, 24.0 + eps), box='standing'))
+
+                    # Confirm the outer shell roof opens into void leaf 0 (CONTENTS_SOLID)
+                    self.assertEqual(tr.point_contents((72.0, 120.0, 168.0 + eps)), trace.CONTENTS_SOLID)
+
+                    # Scan across the whole room + above the outer roof (z up to 224)
+                    floors = tr.scan_floors(0.0, 0.0, 16, 16, -32.0, 224.0, box='standing')
+                    by_col = {}
+                    for ci, cj, oz in floors:
+                        by_col.setdefault((ci, cj), []).append(oz)
+
+                    # 1. Open floor column (i=4, j=7 -> x=72, y=120) inside the tagged leaf MUST survive
+                    self.assertIn((4, 7), by_col)
+                    self.assertEqual(len(by_col[(4, 7)]), 1)
+                    self.assertAlmostEqual(by_col[(4, 7)][0], 24.0 + eps, places=5)
+
+                    # 2. Column (i=12, j=7 -> x=200, y=120) inside the full-height clip/window brush MUST stay blocked
+                    self.assertTrue(tr.box_solid((200.0, 120.0, 24.0 + eps), box='standing'))
+                    self.assertNotIn((12, 7), by_col)
+
+                    # 3. Outer world-shell roof top (z ~ 168 opening into void) MUST be rejected everywhere
+                    self.assertTrue(all(oz < 128.0 for _i, _j, oz in floors))
+
+        # Low non-splitting PLAYERCLIP block (z=0..32): blocks z=24 inside the block,
+        # permits standing on top of the clip block (z=56+eps) and on the surrounding floor (z=24+eps).
+        low_clip_brushes = shell + [
+            {
+                'mins': (160.0, 96.0, 0.0),
+                'maxs': (224.0, 160.0, 32.0),
+                'contents': trace.CONTENTS_PLAYERCLIP | trace.CONTENTS_DETAIL,
+                'texinfo': -1,
+                'non_splitting': True,
+            },
+        ]
+        for qbism in (False, True):
+            with self.subTest(detail='playerclip_low', qbism=qbism):
+                tr_low = trace.BSPTracer.from_bsp(
+                    build_synthetic_q2_world(low_clip_brushes, void_outside=void_box, qbism=qbism)
+                )
+                raw_low = tr_low.scan_floors(0.0, 0.0, 16, 16, -32.0, 224.0, box='standing')
+                low_by_col = {}
+                for ci, cj, oz in raw_low:
+                    low_by_col.setdefault((ci, cj), []).append(oz)
+                self.assertEqual(len(low_by_col[(4, 7)]), 1)
+                self.assertAlmostEqual(low_by_col[(4, 7)][0], 24.0 + eps, places=5)
+                self.assertEqual(len(low_by_col[(12, 7)]), 1)
+                self.assertAlmostEqual(low_by_col[(12, 7)][0], 56.0 + eps, places=5)
+                self.assertTrue(all(oz < 128.0 for _i, _j, oz in raw_low))
 
 
 if __name__ == '__main__':

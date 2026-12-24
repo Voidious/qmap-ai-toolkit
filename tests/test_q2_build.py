@@ -5,7 +5,9 @@ Self-contained: requires no ericw-tools binaries, no external BSPs, and no netwo
 Run from the repository root:
     python3 -m unittest tests/test_q2_build.py -v
 """
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -19,9 +21,15 @@ import tempfile
 import unittest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+QMAP_DIR = REPO_ROOT / 'qmap'
 TEMPLATE_DIR = REPO_ROOT / 'template'
 Q2SMOKE_DIR = TEMPLATE_DIR / 'q2smoke'
 BUILD_SH = TEMPLATE_DIR / 'build.sh'
+if str(QMAP_DIR) not in sys.path:
+    sys.path.insert(0, str(QMAP_DIR))
+
+import episode  # noqa: E402
+import pak  # noqa: E402
 
 FACE_RE = re.compile(
     r'^\(\s*[-\d.]+\s+[-\d.]+\s+[-\d.]+\s*\)\s*'
@@ -236,9 +244,10 @@ class TestBuildShPlumbing(unittest.TestCase):
             script.write_text(body, encoding='utf-8', newline='\n')
             script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    def _make_stub_qmap(self, root, log_file):
+    def _make_stub_qmap(self, root, log_file, real_pak=False):
         root.mkdir(parents=True, exist_ok=True)
-        for name in ('check.py', 'vprofile.py', 'texcheck.py'):
+        names = ('check.py', 'vprofile.py', 'texcheck.py') if real_pak else ('check.py', 'vprofile.py', 'texcheck.py', 'pak.py')
+        for name in names:
             (root / name).write_text(
                 'import sys\n'
                 f'with open({str(log_file)!r}, "a", encoding="utf-8") as f:\n'
@@ -246,10 +255,17 @@ class TestBuildShPlumbing(unittest.TestCase):
                 encoding='utf-8',
                 newline='\n',
             )
+        if real_pak:
+            for dep in ('pak.py', 'q2tex.py'):
+                (root / dep).write_bytes((QMAP_DIR / dep).read_bytes())
 
     def _run_build(self, work_dir, args, env_overrides):
         env = os.environ.copy()
-        for k in ('GAME', 'MODE', 'ERICW', 'ERICW_Q2', 'QMAP_CORE', 'MAP', 'BUILD_MAP', 'Q2_PATH', 'Q2_MINLIGHT', 'VPROFILE', 'VPROFILE_REF', 'REF', 'TEXCHECK'):
+        for k in (
+            'GAME', 'MODE', 'ERICW', 'ERICW_Q2', 'QMAP_CORE', 'MAP', 'BUILD_MAP',
+            'Q2_PATH', 'Q2_MINLIGHT', 'VPROFILE', 'VPROFILE_REF', 'REF', 'TEXCHECK',
+            'PAK', 'TEXSET', 'SKY',
+        ):
             env.pop(k, None)
         # Ensure `python3` resolves to the current interpreter even under Windows Git Bash
         shim_dir = work_dir / '_bin'
@@ -273,7 +289,7 @@ class TestBuildShPlumbing(unittest.TestCase):
             timeout=30,
         )
 
-    def _setup_workspace(self, tmp):
+    def _setup_workspace(self, tmp, real_pak=False):
         root = pathlib.Path(tmp)
         tpl = root / 'template'
         tpl.mkdir()
@@ -286,7 +302,7 @@ class TestBuildShPlumbing(unittest.TestCase):
         qmap_dir = root / 'qmap_stub'
         self._make_stub_tools(tools_q1, 'q1tools', log_file)
         self._make_stub_tools(tools_q2, 'q2tools', log_file)
-        self._make_stub_qmap(qmap_dir, log_file)
+        self._make_stub_qmap(qmap_dir, log_file, real_pak=real_pak)
         return root, tools_q1, tools_q2, qmap_dir, log_file
 
     def _read_calls(self, log_file):
@@ -310,8 +326,8 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
             calls = self._read_calls(log_file)
-            self.assertEqual(len(calls), 4, f'Expected qbsp/vis/light/vprofile in Q2 explicit-map mode, got {calls}')
-            qbsp_call, vis_call, light_call, vp_call = calls
+            self.assertEqual(len(calls), 6, f'Expected qbsp/vis/light/vprofile/texcheck/pak in Q2 explicit-map mode with TEXCHECK=1, got {calls}')
+            qbsp_call, vis_call, light_call, vp_call, tc_call, pak_call = calls
 
             self.assertEqual(qbsp_call[:2], ['q2tools', 'qbsp'])
             self.assertIn('-q2bsp', qbsp_call)
@@ -332,9 +348,11 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertLessEqual(minlight, 1.0)
 
             self.assertEqual(vp_call, ['qmap', 'vprofile.py', 'smoke.bsp', '--check', '--targets', '--ref', 'auto'])
+            self.assertEqual(tc_call, ['qmap', 'texcheck.py', 'smoke.map', '--bsp', 'smoke.bsp', '--path', '..', '--report', 'smoke.texcheck.json'])
+            self.assertEqual(pak_call, ['qmap', 'pak.py', 'pack', 'smoke.bsp', '--path', '..'])
             self.assertIn('SKIP: check.py', res.stdout)
             self.assertNotIn('SKIP: vprofile.py', res.stdout)
-            self.assertIn('SKIP: texcheck.py', res.stdout)
+            self.assertNotIn('SKIP: texcheck.py', res.stdout)
 
     def test_q2_falls_back_to_ericw_when_ericw_q2_unset(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -351,7 +369,8 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
             calls = self._read_calls(log_file)
-            self.assertEqual([c[0] for c in calls], ['q1tools', 'q1tools', 'q1tools'])
+            self.assertEqual([c[0] for c in calls], ['q1tools', 'q1tools', 'q1tools', 'qmap'])
+            self.assertEqual(calls[3][:3], ['qmap', 'pak.py', 'pack'])
             self.assertIn('SKIP: check.py', res.stdout)
             self.assertNotIn('SKIP: vprofile.py', res.stdout)
 
@@ -410,14 +429,15 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
             self.assertTrue((tpl / 'gen_map.py').is_file())
             calls = self._read_calls(log_file)
-            self.assertEqual(len(calls), 5, f'Expected qbsp/vis/light/check.py/vprofile.py in Q2 generator mode, got {calls}')
-            qbsp_call, vis_call, light_call, check_call, vp_call = calls
+            self.assertEqual(len(calls), 6, f'Expected qbsp/vis/light/check.py/vprofile.py/pak.py in Q2 generator mode, got {calls}')
+            qbsp_call, vis_call, light_call, check_call, vp_call, pak_call = calls
             self.assertEqual(qbsp_call[:2], ['q2tools', 'qbsp'])
             self.assertIn('-q2bsp', qbsp_call)
             self.assertEqual(vis_call[:2], ['q2tools', 'vis'])
             self.assertEqual(light_call[:2], ['q2tools', 'light'])
             self.assertEqual(check_call, ['qmap', 'check.py', 'demo_b1.json', '--game', 'q2'])
             self.assertEqual(vp_call, ['qmap', 'vprofile.py', 'demo_b1.bsp', '--check', '--targets', '--ref', 'auto'])
+            self.assertEqual(pak_call, ['qmap', 'pak.py', 'pack', 'demo_b1.bsp', '--path', '.', '--json', 'demo_b1.json'])
             self.assertNotIn('SKIP: vprofile.py', res.stdout)
 
     def test_q2_path_defaults_to_dot_when_textures_beside_map(self):
@@ -456,8 +476,13 @@ class TestBuildShPlumbing(unittest.TestCase):
                 },
             )
             self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
-            qbsp_call, vis_call, light_call, vp_call = self._read_calls(log_file)
+            qbsp_call, vis_call, light_call, vp_call, pak_call = self._read_calls(log_file)
             self.assertEqual(vp_call[:2], ['qmap', 'vprofile.py'])
+            self.assertEqual(pak_call[:3], ['qmap', 'pak.py', 'pack'])
+            self.assertTrue(
+                pak_call[pak_call.index('--path') + 1].replace('\\', '/').endswith('/custom_assets'),
+                f'Expected pak.py --path to resolve to custom_assets, got {pak_call}',
+            )
             self.assertTrue(qbsp_call[qbsp_call.index('-path') + 1].endswith('/custom_assets'))
             self.assertEqual(
                 qbsp_call[qbsp_call.index('-path') + 1],
@@ -495,7 +520,10 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             self.assertEqual(ignored.returncode, 0, msg=f'stdout={ignored.stdout!r}\nstderr={ignored.stderr!r}')
             calls_ign = self._read_calls(log_file)
-            self.assertEqual(calls_ign[0][-1], 'demo_b1.map', 'Unrelated MAP env var must be ignored')
+            self.assertTrue(
+                calls_ign[0][-1].startswith('/') and calls_ign[0][-1].endswith('/template/demo_b1.map'),
+                f'Unrelated MAP env var must be ignored (expected absolute template/demo_b1.map), got {calls_ign[0][-1]!r}',
+            )
             log_file.unlink()
 
             # BUILD_MAP env var is honored explicitly
@@ -511,9 +539,13 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             self.assertEqual(ok.returncode, 0, msg=f'stdout={ok.stdout!r}\nstderr={ok.stderr!r}')
             calls_ok = self._read_calls(log_file)
-            self.assertEqual(len(calls_ok), 4)
-            self.assertEqual(calls_ok[0][-1], 'smoke.map')
+            self.assertEqual(len(calls_ok), 5)
+            self.assertTrue(
+                calls_ok[0][-1].startswith('/') and calls_ok[0][-1].endswith('/template/q2smoke/maps/smoke.map'),
+                f'Expected absolute smoke.map path, got {calls_ok[0][-1]!r}',
+            )
             self.assertEqual(calls_ok[3], ['qmap', 'vprofile.py', 'smoke.bsp', '--check', '--targets', '--ref', 'auto'])
+            self.assertEqual(calls_ok[4], ['qmap', 'pak.py', 'pack', 'smoke.bsp', '--path', '..'])
 
     def test_q1_default_unchanged_and_ignores_ericw_q2(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -615,6 +647,26 @@ class TestBuildShPlumbing(unittest.TestCase):
             )
             log_file.unlink()
 
+            # 3b. Q2 VPROFILE_REF values (q2duel, q2dm) pass through build.sh in GAME=q2 mode
+            for q2_ref in ('q2duel', 'q2dm'):
+                res_q2ref = self._run_build(
+                    root,
+                    [],
+                    {
+                        'GAME': 'q2',
+                        'ERICW_Q2': _tools_q2.as_posix(),
+                        'QMAP_CORE': qmap_dir.as_posix(),
+                        'VPROFILE_REF': q2_ref,
+                        'PAK': '0',
+                    },
+                )
+                self.assertEqual(res_q2ref.returncode, 0, msg=f'ref={q2_ref} stderr={res_q2ref.stderr!r}')
+                self.assertEqual(
+                    self._read_calls(log_file)[-1],
+                    ['qmap', 'vprofile.py', 'demo_b1.bsp', '--check', '--targets', '--ref', q2_ref],
+                )
+                log_file.unlink()
+
             # 4. Invalid VPROFILE_REF fails fast when --targets runs (Q1 arena and Q2), before qbsp
             for label, extra_env in (
                 ('q1_arena', {'ERICW': tools_q1.as_posix()}),
@@ -692,6 +744,787 @@ class TestBuildShPlumbing(unittest.TestCase):
                     ln.endswith(' 134217792 1 555'),
                     f'Relative Q2_PATH lost custom bk_wlamp value=555: {ln!r}',
                 )
+
+    def test_q2_pak_default_includes_bsp_pngs_optional_env_excludes_wal_json_and_is_deterministic(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp, real_pak=True)
+            # Add an unrelated texture directory to confirm only the map's TEXSET is packaged
+            stale_dir = root / 'template' / 'q2smoke' / 'textures' / 'unrelated'
+            stale_dir.mkdir(parents=True)
+            (stale_dir / 'stale.png').write_bytes(b'\x89PNG\r\n\x1a\nSTALE')
+
+            res1 = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                },
+            )
+            self.assertEqual(res1.returncode, 0, msg=f'stdout={res1.stdout!r}\nstderr={res1.stderr!r}')
+            pak_path = root / 'template' / 'q2smoke' / 'maps' / 'smoke.pak'
+            self.assertTrue(pak_path.is_file(), 'Expected GAME=q2 build.sh to emit smoke.pak by default')
+            pak_bytes_1 = pak_path.read_bytes()
+
+            entries = pak.read_pak(pak_path)
+            self.assertEqual(entries, episode.read_pak(pak_path))
+            names = [e['name'] for e in entries]
+            self.assertEqual(names, sorted(names), 'PACK entries must be deterministically sorted')
+            expected_pngs = sorted(
+                f'textures/bktex/{p.name}'
+                for p in (Q2SMOKE_DIR / 'textures' / 'bktex').glob('*.png')
+            )
+            self.assertEqual(names, sorted(['maps/smoke.bsp', *expected_pngs]))
+            self.assertFalse(any(n.endswith('.wal_json') for n in names))
+            self.assertFalse(any('unrelated/' in n for n in names))
+            self.assertFalse(any(n.startswith('env/') for n in names), 'Stock unit1_ skybox must be omitted when absent locally')
+
+            bsp_path = root / 'template' / 'q2smoke' / 'maps' / 'smoke.bsp'
+            self.assertEqual(pak.read_pak_member(pak_path, 'maps/smoke.bsp'), bsp_path.read_bytes())
+            for png_arc in expected_pngs:
+                disk_png = Q2SMOKE_DIR / png_arc
+                self.assertEqual(pak.read_pak_member(pak_path, png_arc), disk_png.read_bytes())
+
+            # Second run must produce byte-for-byte identical .pak output
+            res2 = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                },
+            )
+            self.assertEqual(res2.returncode, 0, msg=f'stdout={res2.stdout!r}\nstderr={res2.stderr!r}')
+            self.assertEqual(pak_path.read_bytes(), pak_bytes_1, 'Repeated Q2 .pak builds must be byte-for-byte identical')
+
+            # Local custom env/<SKY>* skybox files are included while unrelated env/ files are excluded
+            env_dir = root / 'template' / 'q2smoke' / 'env'
+            env_dir.mkdir()
+            for suffix in ('bk', 'dn', 'ft', 'lf', 'rt', 'up'):
+                (env_dir / f'unit1_{suffix}.tga').write_bytes(f'TGA_{suffix}'.encode('ascii'))
+            (env_dir / 'other_bk.tga').write_bytes(b'OTHER_SKY')
+            res3 = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                },
+            )
+            self.assertEqual(res3.returncode, 0, msg=f'stdout={res3.stdout!r}\nstderr={res3.stderr!r}')
+            names_with_sky = [e['name'] for e in pak.read_pak(pak_path)]
+            self.assertEqual(names_with_sky, sorted(names_with_sky))
+            for suffix in ('bk', 'dn', 'ft', 'lf', 'rt', 'up'):
+                self.assertIn(f'env/unit1_{suffix}.tga', names_with_sky)
+                self.assertEqual(
+                    pak.read_pak_member(pak_path, f'env/unit1_{suffix}.tga'),
+                    f'TGA_{suffix}'.encode('ascii'),
+                )
+            self.assertNotIn('env/other_bk.tga', names_with_sky)
+
+    def test_q2_per_map_texset_core_none_and_env_override_in_build_sh(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp, real_pak=True)
+            tpl = root / 'template'
+            for fname in ('_core.py', '_layout.py', '_itemh.py', '_items.py', '_out.py'):
+                (tpl / fname).write_bytes((REPO_ROOT / 'template' / fname).read_bytes())
+
+            # Populate textures for three sets: default bktex, custom per-map 'forge', and map-name 'q2_citadel'
+            for tset, marker in (('bktex', b'BK'), ('forge', b'FG'), ('q2_citadel', b'CT'), ('envset', b'EV')):
+                tdir = tpl / 'textures' / tset
+                tdir.mkdir(parents=True, exist_ok=True)
+                (tdir / 'bk_z0_wall.png').write_bytes(b'\x89PNG\r\n\x1a\n' + marker)
+                (tdir / 'bk_z0_wall.wal_json').write_text('{"contents": "SOLID", "flags": [], "value": 0}\n', encoding='utf-8')
+            env_dir = tpl / 'env'
+            env_dir.mkdir()
+            (env_dir / 'dusk_up.png').write_bytes(b'DUSK_UP')
+            (env_dir / 'other_up.png').write_bytes(b'OTHER_UP')
+
+            # 1. Per-map TEXSET = 'forge' + SKY = 'dusk_' in _core.py
+            orig_core = (tpl / '_core.py').read_text(encoding='utf-8')
+            core_forge = orig_core.replace("NAME = 'mymap_b1'", "NAME = 'q2_citadel'").replace(
+                "TEXSET = 'bktex'", "TEXSET = 'forge'"
+            ).replace("SKY = 'unit1_'", "SKY = 'dusk_'")
+            (tpl / '_core.py').write_text(core_forge, encoding='utf-8')
+            res1 = self._run_build(
+                root,
+                [],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                },
+            )
+            self.assertEqual(res1.returncode, 0, msg=f'stdout={res1.stdout!r}\nstderr={res1.stderr!r}')
+            pak_file = tpl / 'q2_citadel.pak'
+            self.assertTrue(pak_file.is_file())
+            names1 = [e['name'] for e in pak.read_pak(pak_file)]
+            self.assertEqual(names1, ['env/dusk_up.png', 'maps/q2_citadel.bsp', 'textures/forge/bk_z0_wall.png'])
+            self.assertIn('forge/bk_z0_wall', (tpl / 'q2_citadel.map').read_text(encoding='utf-8'))
+            self.assertEqual(json.loads((tpl / 'q2_citadel.json').read_text(encoding='utf-8'))['texset'], 'forge')
+
+            # 2. Per-map TEXSET = None defaults to NAME ('q2_citadel')
+            core_none = orig_core.replace("NAME = 'mymap_b1'", "NAME = 'q2_citadel'").replace(
+                "TEXSET = 'bktex'", "TEXSET = None"
+            )
+            (tpl / '_core.py').write_text(core_none, encoding='utf-8')
+            res2 = self._run_build(
+                root,
+                [],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                },
+            )
+            self.assertEqual(res2.returncode, 0, msg=f'stdout={res2.stdout!r}\nstderr={res2.stderr!r}')
+            names2 = [e['name'] for e in pak.read_pak(pak_file)]
+            self.assertEqual(names2, ['maps/q2_citadel.bsp', 'textures/q2_citadel/bk_z0_wall.png'])
+            self.assertIn('q2_citadel/bk_z0_wall', (tpl / 'q2_citadel.map').read_text(encoding='utf-8'))
+
+            # 3. TEXSET / SKY env overrides apply to both gen_map.py and pak.py
+            res3 = self._run_build(
+                root,
+                [],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'TEXSET': 'envset',
+                    'SKY': 'dusk_',
+                },
+            )
+            self.assertEqual(res3.returncode, 0, msg=f'stdout={res3.stdout!r}\nstderr={res3.stderr!r}')
+            names3 = [e['name'] for e in pak.read_pak(pak_file)]
+            self.assertEqual(names3, ['env/dusk_up.png', 'maps/q2_citadel.bsp', 'textures/envset/bk_z0_wall.png'])
+            self.assertIn('envset/bk_z0_wall', (tpl / 'q2_citadel.map').read_text(encoding='utf-8'))
+
+    def test_q2_pak_opt_out_invalid_flag_and_55_byte_limit_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp, real_pak=True)
+
+            # PAK=0 skips packaging cleanly
+            res_skip = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'PAK': '0',
+                },
+            )
+            self.assertEqual(res_skip.returncode, 0, msg=f'stdout={res_skip.stdout!r}\nstderr={res_skip.stderr!r}')
+            self.assertFalse((root / 'template' / 'q2smoke' / 'maps' / 'smoke.pak').exists())
+            log_file.unlink()
+
+            # Invalid PAK value fails fast before invoking qbsp
+            res_bad_pak = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'PAK': 'maybe',
+                },
+            )
+            self.assertNotEqual(res_bad_pak.returncode, 0)
+            self.assertIn("Unsupported PAK='maybe'", res_bad_pak.stderr)
+            self.assertFalse(log_file.exists(), 'Invalid PAK= should fail before invoking qbsp')
+
+            # Archive path exceeding 55-byte PACK name[56] limit fails build.sh loudly
+            long_png = root / 'template' / 'q2smoke' / 'textures' / 'bktex' / ('a' * 40 + '.png')
+            long_png.write_bytes(b'\x89PNG\r\n\x1a\nLONG')
+            res_long = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                },
+            )
+            self.assertNotEqual(res_long.returncode, 0)
+            self.assertIn('exceeds 55 bytes', res_long.stderr)
+            self.assertFalse((root / 'template' / 'q2smoke' / 'maps' / 'smoke.pak').exists())
+
+    def test_q2_stale_pak_removed_on_pak0_leak_and_pack_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp, real_pak=True)
+            base_env = {
+                'GAME': 'q2',
+                'ERICW_Q2': tools_q2.as_posix(),
+                'QMAP_CORE': qmap_dir.as_posix(),
+            }
+            pak_path = root / 'template' / 'q2smoke' / 'maps' / 'smoke.pak'
+
+            # Seed an initial valid smoke.pak
+            res_init = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_init.returncode, 0, msg=f'stdout={res_init.stdout!r}\nstderr={res_init.stderr!r}')
+            self.assertTrue(pak_path.is_file())
+
+            # 1. PAK=0 must remove the previous smoke.pak
+            res_pak0 = self._run_build(root, ['template/q2smoke/maps/smoke.map'], {**base_env, 'PAK': '0'})
+            self.assertEqual(res_pak0.returncode, 0, msg=f'stdout={res_pak0.stdout!r}\nstderr={res_pak0.stderr!r}')
+            self.assertFalse(pak_path.exists(), 'Stale smoke.pak survived a PAK=0 run')
+
+            # 2. Failed pak.py (55-byte limit) must remove the previous smoke.pak
+            res_reseed = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_reseed.returncode, 0)
+            self.assertTrue(pak_path.is_file())
+            long_png = root / 'template' / 'q2smoke' / 'textures' / 'bktex' / ('a' * 40 + '.png')
+            long_png.write_bytes(b'\x89PNG\r\n\x1a\nLONG')
+            res_fail_pack = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertNotEqual(res_fail_pack.returncode, 0)
+            self.assertIn('exceeds 55 bytes', res_fail_pack.stderr)
+            self.assertFalse(pak_path.exists(), 'Stale smoke.pak survived a failed pak.py run')
+            long_png.unlink()
+
+            # 3. LEAK (.pts produced by qbsp) must remove the previous smoke.pak
+            res_reseed2 = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_reseed2.returncode, 0)
+            self.assertTrue(pak_path.is_file())
+            qbsp_script = tools_q2 / 'qbsp' / 'qbsp'
+            qbsp_script.write_text(
+                qbsp_script.read_text(encoding='utf-8') + 'printf "0 0 0\\n" > "${base}.pts"\n',
+                encoding='utf-8',
+                newline='\n',
+            )
+            res_leak = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertNotEqual(res_leak.returncode, 0)
+            self.assertIn('LEAK', res_leak.stdout)
+            self.assertFalse(pak_path.exists(), 'Stale smoke.pak survived a LEAK build')
+
+    def test_q2_explicit_map_mode_ignores_sky_and_texset_env_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp, real_pak=True)
+            env_dir = root / 'template' / 'q2smoke' / 'env'
+            env_dir.mkdir()
+            (env_dir / 'unit1_rt.tga').write_bytes(b'UNIT1_RT')
+            (env_dir / 'dusk_rt.tga').write_bytes(b'DUSK_RT')
+            other_dir = root / 'template' / 'q2smoke' / 'textures' / 'other'
+            other_dir.mkdir(parents=True)
+            (other_dir / 'extra.png').write_bytes(b'EXTRA')
+
+            res = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'SKY': 'dusk_',
+                    'TEXSET': 'other',
+                },
+            )
+            self.assertEqual(res.returncode, 0, msg=f'stdout={res.stdout!r}\nstderr={res.stderr!r}')
+            self.assertIn("ignoring SKY='dusk_'", res.stderr)
+            self.assertIn("ignoring TEXSET='other'", res.stderr)
+            pak_path = root / 'template' / 'q2smoke' / 'maps' / 'smoke.pak'
+            names = [e['name'] for e in pak.read_pak(pak_path)]
+            self.assertIn('env/unit1_rt.tga', names)
+            self.assertNotIn('env/dusk_rt.tga', names)
+            self.assertFalse(any(n.startswith('textures/other/') for n in names))
+            self.assertTrue(any(n.startswith('textures/bktex/') for n in names))
+
+    def test_q2_passes_absolute_map_and_bsp_paths_preventing_vfs_path_shadowing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, log_file = self._setup_workspace(tmp)
+            # Replace the stub qbsp with one modeling ericw-tools' fs::where(p, prefer_loose=false):
+            # non-absolute map paths resolve against -path before cwd, while absolute paths open directly.
+            resolved_log = root / 'resolved.txt'
+            qbsp_script = tools_q2 / 'qbsp' / 'qbsp'
+            qbsp_script.write_text(
+                '#!/bin/bash\n'
+                f'printf "q2tools\\tqbsp" >> "{log_file.as_posix()}"\n'
+                f'for a in "$@"; do printf "\\t%s" "$a" >> "{log_file.as_posix()}"; done\n'
+                f'printf "\\n" >> "{log_file.as_posix()}"\n'
+                'search_path=""\n'
+                'prev=""\n'
+                'for a in "$@"; do\n'
+                '    if [ "$prev" = "-path" ]; then search_path="$a"; fi\n'
+                '    prev="$a"\n'
+                'done\n'
+                'map_arg="${!#}"\n'
+                'resolved="$map_arg"\n'
+                'case "$map_arg" in\n'
+                '    /*|[A-Za-z]:/*|[A-Za-z]:\\\\*) ;;\n'
+                '    *)\n'
+                '        if [ -n "$search_path" ] && [ -f "$search_path/$map_arg" ]; then\n'
+                '            resolved="$search_path/$map_arg"\n'
+                '        fi\n'
+                '        ;;\n'
+                'esac\n'
+                f'grep -oE "(LOCAL|SHADOW)_[A-Z_]+" "$resolved" | head -n 1 > "{resolved_log.as_posix()}"\n'
+                'base="${map_arg%.map}"\n'
+                'printf "IBSP\\x26\\x00\\x00\\x00" > "${base}.bsp"\n',
+                encoding='utf-8',
+                newline='\n',
+            )
+            qbsp_script.chmod(qbsp_script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+            smoke_dir = root / 'template' / 'q2smoke'
+            local_smoke = smoke_dir / 'maps' / 'smoke.map'
+            local_smoke.write_text(
+                local_smoke.read_text(encoding='utf-8').replace('Q2 Smoke Room', 'LOCAL_SUB_MAP'),
+                encoding='utf-8',
+            )
+            # 1. Auto-selected -path ".." with a same-named shadowing ../smoke.map
+            (smoke_dir / 'smoke.map').write_text('{\n"classname" "worldspawn"\n"message" "SHADOW_PARENT_MAP"\n}\n', encoding='utf-8')
+            res_parent = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'PAK': '0',
+                },
+            )
+            self.assertEqual(res_parent.returncode, 0, msg=f'stdout={res_parent.stdout!r}\nstderr={res_parent.stderr!r}')
+            qbsp_call, vis_call, light_call, _vp_call = self._read_calls(log_file)
+            self.assertEqual(qbsp_call[qbsp_call.index('-path') + 1], '..')
+            self.assertTrue(
+                qbsp_call[-1].startswith('/') and qbsp_call[-1].endswith('/template/q2smoke/maps/smoke.map'),
+                f'qbsp must receive absolute local .map path, got {qbsp_call[-1]!r}',
+            )
+            self.assertTrue(
+                vis_call[-1].startswith('/') and vis_call[-1].endswith('/template/q2smoke/maps/smoke.bsp'),
+                f'vis must receive absolute local .bsp path, got {vis_call[-1]!r}',
+            )
+            self.assertTrue(
+                light_call[-1].startswith('/') and light_call[-1].endswith('/template/q2smoke/maps/smoke.bsp'),
+                f'light must receive absolute local .bsp path, got {light_call[-1]!r}',
+            )
+            self.assertEqual(resolved_log.read_text(encoding='utf-8').strip(), 'LOCAL_SUB_MAP')
+            log_file.unlink()
+
+            # 2. Explicit Q2_PATH containing a same-named shadowing smoke.map
+            ext_assets = root / 'custom_assets'
+            ext_assets.mkdir()
+            (ext_assets / 'smoke.map').write_text('{\n"classname" "worldspawn"\n"message" "SHADOW_EXT_MAP"\n}\n', encoding='utf-8')
+            res_ext = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'Q2_PATH': 'custom_assets',
+                    'PAK': '0',
+                },
+            )
+            self.assertEqual(res_ext.returncode, 0, msg=f'stdout={res_ext.stdout!r}\nstderr={res_ext.stderr!r}')
+            qbsp_ext, vis_ext, light_ext, _vp_ext = self._read_calls(log_file)
+            self.assertTrue(qbsp_ext[-1].startswith('/') and qbsp_ext[-1].endswith('/template/q2smoke/maps/smoke.map'))
+            self.assertTrue(vis_ext[-1].startswith('/') and vis_ext[-1].endswith('/template/q2smoke/maps/smoke.bsp'))
+            self.assertTrue(light_ext[-1].startswith('/') and light_ext[-1].endswith('/template/q2smoke/maps/smoke.bsp'))
+            self.assertEqual(resolved_log.read_text(encoding='utf-8').strip(), 'LOCAL_SUB_MAP')
+            log_file.unlink()
+
+            # 3. Generator mode with explicit Q2_PATH containing a same-named shadowing demo_b1.map
+            tpl = root / 'template'
+            (tpl / '_core.py').write_text("NAME = 'demo_b1'\n", encoding='utf-8')
+            for part in ('_layout.py', '_itemh.py', '_items.py'):
+                (tpl / part).write_text('', encoding='utf-8')
+            (tpl / '_out.py').write_text(
+                'import pathlib\n'
+                'pathlib.Path(NAME + ".map").write_text(\'{\\n"classname" "worldspawn"\\n"message" "LOCAL_GEN_MAP"\\n}\\n\', encoding="utf-8")\n'
+                'pathlib.Path(NAME + ".json").write_text("{\\"game\\": \\"q2\\"}", encoding="utf-8")\n',
+                encoding='utf-8',
+            )
+            (ext_assets / 'demo_b1.map').write_text('{\n"classname" "worldspawn"\n"message" "SHADOW_GEN_MAP"\n}\n', encoding='utf-8')
+            res_gen = self._run_build(
+                root,
+                [],
+                {
+                    'GAME': 'q2',
+                    'ERICW_Q2': tools_q2.as_posix(),
+                    'QMAP_CORE': qmap_dir.as_posix(),
+                    'Q2_PATH': 'custom_assets',
+                    'PAK': '0',
+                },
+            )
+            self.assertEqual(res_gen.returncode, 0, msg=f'stdout={res_gen.stdout!r}\nstderr={res_gen.stderr!r}')
+            qbsp_gen, vis_gen, light_gen, _check_gen, _vp_gen = self._read_calls(log_file)
+            self.assertTrue(qbsp_gen[-1].startswith('/') and qbsp_gen[-1].endswith('/template/demo_b1.map'))
+            self.assertTrue(vis_gen[-1].startswith('/') and vis_gen[-1].endswith('/template/demo_b1.bsp'))
+            self.assertTrue(light_gen[-1].startswith('/') and light_gen[-1].endswith('/template/demo_b1.bsp'))
+            self.assertEqual(resolved_log.read_text(encoding='utf-8').strip(), 'LOCAL_GEN_MAP')
+
+    def test_q2_warns_when_q2_path_conflicts_with_local_textures_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp)
+            flat = root / 'flatmap'
+            (flat / 'textures' / 'bktex').mkdir(parents=True)
+            shutil.copy(Q2SMOKE_DIR / 'maps' / 'smoke.map', flat / 'demo.map')
+            ext_assets = root / 'ext_assets'
+            (ext_assets / 'textures' / 'bktex').mkdir(parents=True)
+
+            base_env = {
+                'GAME': 'q2',
+                'ERICW_Q2': tools_q2.as_posix(),
+                'QMAP_CORE': qmap_dir.as_posix(),
+                'PAK': '0',
+            }
+
+            # 1. Explicit Q2_PATH to a different dir while local textures/ exists -> warn on stderr
+            res_conflict = self._run_build(
+                root,
+                ['flatmap/demo.map'],
+                {**base_env, 'Q2_PATH': 'ext_assets'},
+            )
+            self.assertEqual(res_conflict.returncode, 0, msg=f'stdout={res_conflict.stdout!r}\nstderr={res_conflict.stderr!r}')
+            self.assertIn('warning: Q2_PATH=', res_conflict.stderr)
+            self.assertIn('local textures/ before -path', res_conflict.stderr)
+
+            # 2. Explicit Q2_PATH pointing to the same dir as MAP_DIR -> no warning
+            for same_path in ('flatmap', flat.as_posix()):
+                with self.subTest(same_path=same_path):
+                    res_same = self._run_build(
+                        root,
+                        ['flatmap/demo.map'],
+                        {**base_env, 'Q2_PATH': same_path},
+                    )
+                    self.assertEqual(res_same.returncode, 0, msg=f'stdout={res_same.stdout!r}\nstderr={res_same.stderr!r}')
+                    self.assertNotIn('local textures/ before -path', res_same.stderr)
+
+            # 3. Q2_PATH unset while local textures/ exists -> no warning
+            res_default = self._run_build(root, ['flatmap/demo.map'], base_env)
+            self.assertEqual(res_default.returncode, 0, msg=f'stdout={res_default.stdout!r}\nstderr={res_default.stderr!r}')
+            self.assertNotIn('local textures/ before -path', res_default.stderr)
+
+            # 4. Explicit Q2_PATH when MAP_DIR has no local textures/ -> no warning
+            res_no_local = self._run_build(
+                root,
+                ['template/q2smoke/maps/smoke.map'],
+                {**base_env, 'Q2_PATH': 'ext_assets'},
+            )
+            self.assertEqual(res_no_local.returncode, 0, msg=f'stdout={res_no_local.stdout!r}\nstderr={res_no_local.stderr!r}')
+            self.assertNotIn('local textures/ before -path', res_no_local.stderr)
+
+    def test_q2_filters_harmless_bk_clip_warning_only_with_playerclip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp)
+            qbsp_out = root / 'qbsp_output.txt'
+            qbsp_script = tools_q2 / 'qbsp' / 'qbsp'
+            qbsp_script.write_text(
+                qbsp_script.read_text(encoding='utf-8') + f'cat "{qbsp_out.as_posix()}"\n',
+                encoding='utf-8',
+                newline='\n',
+            )
+            base_env = {
+                'GAME': 'q2',
+                'ERICW_Q2': tools_q2.as_posix(),
+                'QMAP_CORE': qmap_dir.as_posix(),
+                'VPROFILE': '0',
+                'PAK': '0',
+            }
+
+            # 1. With PLAYERCLIP in qbsp.log and only harmless clip/skip warnings -> zero warnings printed
+            qbsp_out.write_bytes(
+                b"       12 PLAYERCLIP | DETAIL brushes\n"
+                b"WARNING: Couldn't locate texture for skip\n"
+                b"WARNING: Couldn't locate texture for mycustom/bk_clip\n"
+                b"WARNING: Couldn't locate texture for nested/set/bk_clip\n"
+                b"WARNING: Couldn't locate texture for bk_clip\n"
+                b"WARNING: Couldn't locate texture for crlf_set/bk_clip\r\n"
+                b"WARNING: 29 sides not found (use -verbose to display)\n"
+            )
+            res_clean = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_clean.returncode, 0, msg=f'stdout={res_clean.stdout!r}\nstderr={res_clean.stderr!r}')
+            self.assertNotIn('WARNING:', res_clean.stdout)
+
+            # 2. With PLAYERCLIP in qbsp.log, unrelated missing textures (including prefix/suffix lookalikes) still warn
+            qbsp_out.write_text(
+                "       12 PLAYERCLIP | DETAIL brushes\n"
+                "WARNING: Couldn't locate texture for mycustom/bk_clip\n"
+                "WARNING: 29 sides not found (use -verbose to display)\n"
+                "WARNING: Couldn't locate texture for mycustom/bk_clip_trim\n"
+                "WARNING: Couldn't locate texture for mycustom/bk_clip2\n"
+                "WARNING: Couldn't locate texture for mycustom/my_bk_clip\n"
+                "WARNING: Couldn't locate texture for mycustom/wall\n",
+                encoding='utf-8',
+                newline='\n',
+            )
+            res_mixed = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_mixed.returncode, 0, msg=f'stdout={res_mixed.stdout!r}\nstderr={res_mixed.stderr!r}')
+            out_lines = [ln.strip() for ln in res_mixed.stdout.splitlines() if ln.strip().startswith('WARNING:')]
+            self.assertEqual(
+                out_lines,
+                [
+                    "WARNING: Couldn't locate texture for mycustom/bk_clip_trim",
+                    "WARNING: Couldn't locate texture for mycustom/bk_clip2",
+                    "WARNING: Couldn't locate texture for mycustom/my_bk_clip",
+                    "WARNING: Couldn't locate texture for mycustom/wall",
+                ],
+            )
+
+            # 3. Without PLAYERCLIP in qbsp.log, bk_clip and sides-not-found warnings are preserved
+            qbsp_out.write_text(
+                "       40 SOLID brushes\n"
+                "WARNING: Couldn't locate texture for skip\n"
+                "WARNING: Couldn't locate texture for mycustom/bk_clip\n"
+                "WARNING: 29 sides not found (use -verbose to display)\n"
+                "WARNING: Couldn't locate texture for mycustom/wall\n",
+                encoding='utf-8',
+                newline='\n',
+            )
+            res_no_clip = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_no_clip.returncode, 0, msg=f'stdout={res_no_clip.stdout!r}\nstderr={res_no_clip.stderr!r}')
+            no_clip_lines = [ln.strip() for ln in res_no_clip.stdout.splitlines() if ln.strip().startswith('WARNING:')]
+            self.assertEqual(
+                no_clip_lines,
+                [
+                    "WARNING: Couldn't locate texture for mycustom/bk_clip",
+                    "WARNING: 29 sides not found (use -verbose to display)",
+                    "WARNING: Couldn't locate texture for mycustom/wall",
+                ],
+            )
+
+
+def _make_minimal_q2_bsp(path, *, magic=b'IBSP', sky='unit1_', textures=('bktex/wall',)):
+    """Build a minimal valid Q2 BSP38 (`IBSP:38`/`QBSP:38`) with entities & texinfo lumps."""
+    ent_lines = ['{', '"classname" "worldspawn"']
+    if sky is not None:
+        ent_lines.append(f'"sky" "{sky}"')
+    ent_lines.append('}')
+    ent_bytes = ('\n'.join(ent_lines) + '\n\x00').encode('ascii')
+
+    ti_buf = bytearray()
+    for tname in textures:
+        ti_buf.extend(struct.pack('<8fii32si', *(0.0,) * 8, 0, 0, tname.encode('ascii')[:31], -1))
+
+    header_size = 8 + 19 * 8
+    lumps = [(0, 0)] * 19
+    ent_ofs = header_size
+    lumps[0] = (ent_ofs, len(ent_bytes))
+    ti_ofs = ent_ofs + len(ent_bytes)
+    lumps[5] = (ti_ofs, len(ti_buf))
+
+    out = bytearray()
+    out.extend(struct.pack('<4sI', magic, 38))
+    for ofs, length in lumps:
+        out.extend(struct.pack('<II', ofs, length))
+    out.extend(ent_bytes)
+    out.extend(ti_buf)
+    pathlib.Path(path).write_bytes(bytes(out))
+
+
+class TestQ2PakPackaging(unittest.TestCase):
+    def test_bsp38_auto_discovery_nested_texset_pruning_and_cli_inspect(self):
+        for magic in (b'IBSP', b'QBSP'):
+            with self.subTest(magic=magic), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                bsp_path = root / 'maps' / 'arena_b1.bsp'
+                bsp_path.parent.mkdir(parents=True)
+                _make_minimal_q2_bsp(
+                    bsp_path,
+                    magic=magic,
+                    sky='nebula_',
+                    textures=('forge/wall', 'forge/sub/trim', 'skip'),
+                )
+                (root / 'textures' / 'forge' / 'sub').mkdir(parents=True)
+                (root / 'textures' / 'forge' / 'wall.png').write_bytes(b'PNG_WALL')
+                (root / 'textures' / 'forge' / 'wall.wal_json').write_text('{}', encoding='utf-8')
+                (root / 'textures' / 'forge' / 'sub' / 'trim.png').write_bytes(b'PNG_TRIM')
+                (root / 'textures' / 'bktex').mkdir(parents=True)
+                (root / 'textures' / 'bktex' / 'unused.png').write_bytes(b'UNUSED')
+                (root / 'env').mkdir()
+                (root / 'env' / 'nebula_rt.tga').write_bytes(b'SKY_RT')
+                (root / 'env' / 'nebula_bk.tga').write_bytes(b'SKY_BK')
+                (root / 'env' / 'unit1_bk.tga').write_bytes(b'OTHER')
+
+                res = pak.package_q2_map(bsp_path)
+                pak_path = pathlib.Path(res['pak_path'])
+                self.assertEqual(res['texsets'], ['forge'])
+                self.assertEqual(res['sky'], 'nebula_')
+                self.assertEqual(res['warnings'], [])
+                entries = pak.read_pak(pak_path)
+                names = [e['name'] for e in entries]
+                self.assertEqual(names, [
+                    'env/nebula_bk.tga',
+                    'env/nebula_rt.tga',
+                    'maps/arena_b1.bsp',
+                    'textures/forge/sub/trim.png',
+                    'textures/forge/wall.png',
+                ])
+
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertEqual(pak.main(['inspect', str(pak_path)]), 0)
+                self.assertIn('maps/arena_b1.bsp', buf.getvalue())
+                self.assertIn('textures/forge/sub/trim.png', buf.getvalue())
+
+    def test_write_pak_sorted_determinism_and_validation_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            p1 = root / 'a.pak'
+            p2 = root / 'b.pak'
+            items = [
+                ('textures/set/z.png', b'ZDATA'),
+                ('maps/demo.bsp', b'BSPDATA'),
+                ('env/sky_bk.tga', b'SKYDATA'),
+                ('textures/set/a.png', b'ADATA'),
+            ]
+            pak.write_pak(p1, items, sort_entries=True)
+            pak.write_pak(p2, list(reversed(items)), sort_entries=True)
+            self.assertEqual(p1.read_bytes(), p2.read_bytes())
+            self.assertEqual(
+                [e['name'] for e in pak.read_pak(p1)],
+                ['env/sky_bk.tga', 'maps/demo.bsp', 'textures/set/a.png', 'textures/set/z.png'],
+            )
+
+            # 55-byte limit passes at 55, fails at 56
+            ok_name = 'maps/' + 'x' * 46 + '.bsp'
+            self.assertEqual(len(ok_name), 55)
+            pak.write_pak(root / 'len55.pak', [(ok_name, b'ok')])
+            too_long = 'maps/' + 'x' * 47 + '.bsp'
+            self.assertEqual(len(too_long), 56)
+            with self.assertRaisesRegex(ValueError, 'exceeds 55 bytes'):
+                pak.write_pak(root / 'len56.pak', [(too_long, b'no')])
+
+            # Case-insensitive duplicate rejection
+            with self.assertRaisesRegex(ValueError, 'duplicate PAK entry path'):
+                pak.write_pak(root / 'dup.pak', [
+                    ('textures/set/Wall.png', b'1'),
+                    ('textures/set/wall.png', b'2'),
+                ])
+
+            # Invalid texset / sky rejection
+            bsp = root / 'demo.bsp'
+            bsp.write_bytes(b'IBSP\x26\x00\x00\x00')
+            for bad_texset in ('../escape', 'textures/bktex', 'bad set', ''):
+                with self.assertRaises(ValueError):
+                    pak.package_q2_map(bsp, texsets=[bad_texset])
+            for bad_sky in ('../evil', 'sub/sky', 'bad sky'):
+                with self.assertRaises(ValueError):
+                    pak.package_q2_map(bsp, sky=bad_sky)
+
+    def test_json_and_explicit_texset_also_pack_local_bsp_referenced_sets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bsp_path = root / 'maps' / 'multi_b1.bsp'
+            bsp_path.parent.mkdir(parents=True)
+            _make_minimal_q2_bsp(
+                bsp_path,
+                sky='unit1_',
+                textures=('bktex/wall', 'bktex/sub/trim', 'shared/metal', 'e1u1/stock_floor'),
+            )
+            (root / 'textures' / 'bktex' / 'sub').mkdir(parents=True)
+            (root / 'textures' / 'bktex' / 'wall.png').write_bytes(b'WALL')
+            (root / 'textures' / 'bktex' / 'sub' / 'trim.png').write_bytes(b'TRIM')
+            (root / 'textures' / 'shared').mkdir(parents=True)
+            (root / 'textures' / 'shared' / 'metal.png').write_bytes(b'METAL')
+            (root / 'textures' / 'unused').mkdir(parents=True)
+            (root / 'textures' / 'unused' / 'skip_me.png').write_bytes(b'UNUSED')
+
+            meta_json = root / 'maps' / 'multi_b1.json'
+            meta_json.write_text(json.dumps({'texset': 'bktex', 'sky': 'unit1_'}), encoding='utf-8')
+
+            for label, kwargs in (
+                ('json_texset', {'json_path': meta_json}),
+                ('explicit_texset', {'texsets': ['bktex']}),
+            ):
+                with self.subTest(case=label):
+                    out_pak = root / f'{label}.pak'
+                    res = pak.package_q2_map(bsp_path, out_path=out_pak, **kwargs)
+                    self.assertEqual(res['texsets'], ['bktex', 'shared'])
+                    self.assertEqual(res['warnings'], [])
+                    names = [e['name'] for e in pak.read_pak(out_pak)]
+                    self.assertEqual(names, [
+                        'maps/multi_b1.bsp',
+                        'textures/bktex/sub/trim.png',
+                        'textures/bktex/wall.png',
+                        'textures/shared/metal.png',
+                    ])
+
+            # Missing explicit primary texset still warns while packing local BSP-referenced sets
+            missing_json = root / 'maps' / 'missing.json'
+            missing_json.write_text(json.dumps({'texset': 'missing_primary'}), encoding='utf-8')
+            res_warn = pak.package_q2_map(bsp_path, out_path=root / 'warn.pak', json_path=missing_json)
+            self.assertEqual(res_warn['texsets'], ['bktex', 'missing_primary', 'shared'])
+            self.assertEqual(len(res_warn['warnings']), 1)
+            self.assertIn("TEXSET='missing_primary'", res_warn['warnings'][0])
+            self.assertIn('textures/shared/metal.png', [e['name'] for e in pak.read_pak(root / 'warn.pak')])
+
+    def test_skybox_matching_requires_exact_face_suffix_and_image_extension(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env_dir = root / 'env'
+            env_dir.mkdir(parents=True)
+
+            # Non-underscored prefix ("sky"): must NOT match sky2_rt.tga or skyline_bk.png
+            for fname in (
+                'skyrt.tga', 'skybk.PNG', 'skylf.jpg', 'skyft.jpeg', 'skyup.pcx', 'skydn.wal',
+                'sky2_rt.tga', 'skyline_bk.png', 'skyrt.psd', 'skyrt.wal_json', 'skyrt.tga.bak',
+            ):
+                (env_dir / fname).write_bytes(fname.encode('ascii'))
+            bsp_a = root / 'maps' / 'a.bsp'
+            bsp_a.parent.mkdir(parents=True)
+            _make_minimal_q2_bsp(bsp_a, sky='sky', textures=())
+            res_a = pak.package_q2_map(bsp_a, asset_root=root)
+            self.assertEqual(
+                [e['name'] for e in pak.read_pak(res_a['pak_path'])],
+                [
+                    'env/skybk.PNG',
+                    'env/skydn.wal',
+                    'env/skyft.jpeg',
+                    'env/skylf.jpg',
+                    'env/skyrt.tga',
+                    'env/skyup.pcx',
+                    'maps/a.bsp',
+                ],
+            )
+
+            # Underscored prefix ("sky_"): must NOT match sky_rt.psd, sky_notes.txt, or sky_2_rt.tga
+            for fname in ('sky_rt.tga', 'sky_bk.png', 'sky_rt.psd', 'sky_notes.txt', 'sky_2_rt.tga'):
+                (env_dir / fname).write_bytes(fname.encode('ascii'))
+            bsp_b = root / 'maps' / 'b.bsp'
+            _make_minimal_q2_bsp(bsp_b, sky='sky_', textures=())
+            res_b = pak.package_q2_map(bsp_b, asset_root=root)
+            self.assertEqual(
+                [e['name'] for e in pak.read_pak(res_b['pak_path'])],
+                ['env/sky_bk.png', 'env/sky_rt.tga', 'maps/b.bsp'],
+            )
+
+    def test_auto_discovered_stock_texture_dirs_omitted_quietly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            bsp_path = root / 'maps' / 'stock_mix.bsp'
+            bsp_path.parent.mkdir(parents=True)
+            _make_minimal_q2_bsp(
+                bsp_path,
+                sky='unit1_',
+                textures=('e1u1/wall', 'base1/floor', 'custom/panel'),
+            )
+            (root / 'textures' / 'custom').mkdir(parents=True)
+            (root / 'textures' / 'custom' / 'panel.png').write_bytes(b'PANEL')
+
+            res = pak.package_q2_map(bsp_path, asset_root=root)
+            self.assertEqual(res['texsets'], ['custom'])
+            self.assertEqual(res['warnings'], [])
+            self.assertEqual(
+                [e['name'] for e in pak.read_pak(res['pak_path'])],
+                ['maps/stock_mix.bsp', 'textures/custom/panel.png'],
+            )
+
+            # Pure stock-texture BSP emits only maps/<NAME>.bsp with no warnings
+            stock_only = root / 'maps' / 'stock_only.bsp'
+            _make_minimal_q2_bsp(stock_only, sky='unit1_', textures=('e1u1/wall', 'ware1/crate'))
+            res_stock = pak.package_q2_map(stock_only, asset_root=root)
+            self.assertEqual(res_stock['texsets'], [])
+            self.assertEqual(res_stock['warnings'], [])
+            self.assertEqual([e['name'] for e in pak.read_pak(res_stock['pak_path'])], ['maps/stock_only.bsp'])
+
+            # Explicit --texset pointing to a missing dir still warns
+            res_explicit = pak.package_q2_map(stock_only, asset_root=root, texsets=['missing_custom'])
+            self.assertEqual(len(res_explicit['warnings']), 1)
+            self.assertIn("TEXSET='missing_custom'", res_explicit['warnings'][0])
 
 
 if __name__ == '__main__':

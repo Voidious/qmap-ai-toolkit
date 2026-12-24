@@ -65,11 +65,12 @@ def _room_shell(x0, y0, z0, x1, y1, z1, wall=16.0):
     ]
 
 
-def _write_q2_bsp(td: str, name: str, brushes, ents, *, submodels=None, qbism=False) -> Path:
+def _write_q2_bsp(td: str, name: str, brushes, ents, *, submodels=None, void_outside=None, qbism=False) -> Path:
     bf = build_synthetic_q2_world(
         brushes,
         submodels=submodels,
         entities_text=_fmt_entities(ents),
+        void_outside=void_outside,
         qbism=qbism,
     )
     out = Path(td) / name
@@ -105,7 +106,6 @@ class TestVprofileQ2(unittest.TestCase):
                     self.assertEqual(chk['pockets'], [])
                     self.assertEqual(chk['items_clipped'], [])
                     self.assertEqual(chk['items_unreached'], [])
-                    self.assertEqual(chk['plats_unsupported'], 0)
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
                         vprofile.check_report(res)
@@ -359,6 +359,53 @@ class TestVprofileQ2(unittest.TestCase):
             unreached_cls = [cl for cl, _orig, _rj in chk['items_unreached']]
             self.assertIn('ammo_slugs', unreached_cls, 'Sealed Q2 ammo_slugs must be reported unreachable')
 
+    def test_q2_playerclip_tagged_leaf_keeps_open_floor_and_item_reachable(self):
+        # Sealed room [0..256, 0..256, 0..128] with a non-splitting detail PLAYERCLIP block
+        # in one corner [160..224, 160..224, 0..128] that tags the entire open leaf with
+        # CONTENTS_PLAYERCLIP. Open floor and RL outside the clip block must remain reachable,
+        # while cells inside the clip block stay blocked and no roof floor leaks into void.
+        brushes = _room_shell(0, 0, 0, 256, 256, 128) + [
+            {
+                'mins': (160.0, 160.0, 0.0),
+                'maxs': (224.0, 224.0, 128.0),
+                'contents': trace.CONTENTS_PLAYERCLIP | trace.CONTENTS_DETAIL,
+                'texinfo': -1,
+                'non_splitting': True,
+            },
+        ]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '64 64 24'},
+            {'classname': 'weapon_rocketlauncher', 'origin': '96 128 16'},
+        ]
+        void_box = ((-16.0, -16.0, -16.0), (272.0, 272.0, 144.0))
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_q2_bsp(td, 'clip_leaf.bsp', brushes, ents, void_outside=void_box)
+            tr = trace.BSPTracer.from_bsp(str(p))
+            self.assertTrue(tr.point_contents((96.0, 128.0, 24.03125)) & trace.CONTENTS_PLAYERCLIP)
+            self.assertEqual(tr.point_contents((96.0, 128.0, 168.03125)), trace.CONTENTS_SOLID)
+
+            G = vprofile.build_floor_graph(str(p))
+            reach_pts = [
+                (G['cxy'](i, j)[0], G['cxy'](i, j)[1], f)
+                for idx, (i, j, f) in enumerate(G['nodes'])
+                if G['R'][idx]
+            ]
+            self.assertTrue(
+                any(abs(x - 96.0) <= 16.0 and abs(y - 128.0) <= 16.0 and abs(f) < 1.0 for x, y, f in reach_pts),
+                'Open floor in PLAYERCLIP-tagged leaf must remain reachable',
+            )
+            self.assertFalse(
+                any(160.0 <= x <= 224.0 and 160.0 <= y <= 224.0 for x, y, _f in reach_pts),
+                'Cells inside the PLAYERCLIP brush must remain blocked',
+            )
+            self.assertFalse(
+                any(f >= 128.0 for _x, _y, f in reach_pts),
+                'Outer shell roof opening into void must remain excluded',
+            )
+            chk = vprofile.profile(str(p), map_json=False)['_check']
+            self.assertEqual(chk['items_unreached'], [])
+
     def test_q2_misc_teleporter_water_swim_and_no_double_jump(self):
         # 1. Pit at z=-64 escaped via Q2 point entity misc_teleporter -> misc_teleporter_dest
         tele_brushes = _room_shell(0, 0, -64, 256, 256, 128) + [
@@ -410,7 +457,7 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertTrue(ledge_nodes, 'Expected floor nodes on 80u ledge')
             self.assertFalse(any(G_dj['R'][n] for n in ledge_nodes), 'Double-jump edges must not be built in CDEFG-82')
 
-    def test_q2_targets_exits_0_and_rj_and_func_plat_refused(self):
+    def test_q2_targets_exits_0_and_func_plat_and_rj_work(self):
         # Room with an upper 128u ledge and a func_plat submodel *1 connecting 0 -> 128
         world_brushes = _room_shell(0, 0, 0, 256, 256, 256) + [
             _solid(160, 0, 0, 256, 256, 128),  # upper ledge at z=128
@@ -424,29 +471,73 @@ class TestVprofileQ2(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             p = _write_q2_bsp(td, 'plat_q2.bsp', world_brushes, ents, submodels=[plat_submodel])
 
-            # 1. func_plat lift edges refused on BSP38 (no 'plat' edges, clear refusal note)
+            # 1. Q2 func_plat lift edges work on BSP38 (Q2 defaults: speed=200, key accel/decel=50 -> 500 u/s^2, lip=8)
             G = vprofile.build_floor_graph(str(p))
-            self.assertEqual(G['plats'], 0)
-            self.assertEqual(G['plats_unsupported'], 1)
+            self.assertEqual(G['plats'], 1)
             self.assertEqual(len(G['plat_specs']), 1)
-            self.assertTrue(G['plat_specs'][0]['unsupported'])
-            self.assertIn('5.0.0', G['plat_specs'][0]['reason'])
-            self.assertFalse(
+            ps = G['plat_specs'][0]
+            self.assertFalse(ps['blocked'])
+            self.assertEqual(ps['speed'], 200.0)
+            self.assertEqual(ps['accel'], 50.0)
+            self.assertEqual(ps['decel'], 50.0)
+            self.assertAlmostEqual(ps['ride_time_s'], 1.04, delta=0.05)
+
+            # Explicit key accel=500 -> 5000 u/s^2 (10x default) gives much faster ride (~0.68s)
+            ents_fast = ents[:-1] + [{'classname': 'func_plat', 'model': '*1', 'height': '128', 'accel': '500', 'decel': '500'}]
+            p_fast = _write_q2_bsp(td, 'plat_q2_fast.bsp', world_brushes, ents_fast, submodels=[plat_submodel])
+            G_fast = vprofile.build_floor_graph(str(p_fast))
+            self.assertAlmostEqual(G_fast['plat_specs'][0]['ride_time_s'], 0.68, delta=0.03)
+
+            # Constant-speed Move_Begin path: SP_func_plat scales speed/accel/decel by 0.1
+            # (g_func.c:485-498), and Move_Begin uses moveinfo.speed directly as u/s without *10
+            # (g_func.c:99,115), so accel == decel == speed crawls at speed * 0.1 u/s.
+            ents_const = ents[:-1] + [{'classname': 'func_plat', 'model': '*1', 'height': '128', 'speed': '200', 'accel': '200', 'decel': '200'}]
+            p_const = _write_q2_bsp(td, 'plat_q2_const.bsp', world_brushes, ents_const, submodels=[plat_submodel])
+            G_const = vprofile.build_floor_graph(str(p_const))
+            self.assertAlmostEqual(G_const['plat_specs'][0]['ride_time_s'], 6.4, delta=0.02)
+
+            # Same Move_Begin trap when speed=50 matches the implicit default accel=50, decel=50 -> 5 u/s
+            ents_s50 = ents[:-1] + [{'classname': 'func_plat', 'model': '*1', 'height': '128', 'speed': '50'}]
+            p_s50 = _write_q2_bsp(td, 'plat_q2_s50.bsp', world_brushes, ents_s50, submodels=[plat_submodel])
+            G_s50 = vprofile.build_floor_graph(str(p_s50))
+            self.assertAlmostEqual(G_s50['plat_specs'][0]['ride_time_s'], 25.6, delta=0.05)
+
+            # Without explicit `height`, Q2 +/-1 brush-model spread yields travel = (size_z + 2) - lip
+            tall_plat = [_solid(96, 96, 64, 160, 160, 128)]  # size_z = 64 -> (64 + 2) - 8 = 58
+            ents_noh = ents[:-1] + [{'classname': 'func_plat', 'model': '*1'}]
+            p_noh = _write_q2_bsp(td, 'plat_q2_noh.bsp', world_brushes, ents_noh, submodels=[tall_plat])
+            G_noh = vprofile.build_floor_graph(str(p_noh))
+            self.assertEqual(G_noh['plat_specs'][0]['travel'], 58.0)
+            self.assertTrue(
                 any(kind == 'plat' for edges in G['adj'].values() for _, _, kind in edges),
-                'No func_plat lift edges may be built on BSP38 until 5.0.0',
+                'Expected func_plat lift edges on BSP38',
             )
+            upper_nodes = [n for n, (i, j, f) in enumerate(G['nodes']) if G['cxy'](i, j)[0] >= 176 and abs(f - 128.0) < 1.0]
+            self.assertTrue(upper_nodes)
+            self.assertTrue(all(G['R'][n] for n in upper_nodes), 'func_plat must make 128u upper ledge reachable')
 
-            # 2. --rj refused via Python API
-            with self.assertRaises(NotImplementedError) as ctx_g:
-                vprofile.build_rj_graph(G)
-            self.assertIn('--rj', str(ctx_g.exception))
-            self.assertIn('5.0.0', str(ctx_g.exception))
+            # Blocked shaft rejects Q2 func_plat lift
+            blocked_world = world_brushes + [_solid(96, 96, 144, 160, 160, 176)]
+            p_blk = _write_q2_bsp(td, 'plat_q2_blocked.bsp', blocked_world, ents, submodels=[plat_submodel])
+            G_blk = vprofile.build_floor_graph(str(p_blk))
+            self.assertEqual(G_blk['plats'], 0)
+            self.assertTrue(G_blk['plat_specs'][0]['blocked'])
 
-            with self.assertRaises(NotImplementedError) as ctx_p:
-                vprofile.profile(str(p), rj=True, map_json=False)
-            self.assertIn('--rj', str(ctx_p.exception))
+            # Targeted Q2 func_plat starts raised/disabled -> excluded from unconditional graph
+            ents_tgt = ents[:-1] + [{'classname': 'func_plat', 'model': '*1', 'height': '128', 'targetname': 'lift1'}]
+            p_tgt = _write_q2_bsp(td, 'plat_q2_tgt.bsp', world_brushes, ents_tgt, submodels=[plat_submodel])
+            G_tgt = vprofile.build_floor_graph(str(p_tgt))
+            self.assertEqual(G_tgt['plats'], 0)
+            self.assertTrue(G_tgt['plat_specs'][0]['triggered'])
 
-            # 3. CLI: --check --targets exits 0, prints func_plat refusal note + pending Q2 targets note
+            # 2. --rj works via Python API on BSP38
+            rjb = vprofile.build_rj_graph(G)
+            self.assertGreater(len(rjb['rj_edges']), 0)
+            res_rj = vprofile.profile(str(p), rj=True, map_json=False)
+            self.assertIn('rj_routing', res_rj)
+            self.assertIn('high_ground_counterability', res_rj)
+
+            # 3. CLI: --check --targets exits 0 with Q2 reference targets and no plat refusal
             proc_ct = subprocess.run(
                 [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--check', '--targets'],
                 capture_output=True,
@@ -454,43 +545,322 @@ class TestVprofileQ2(unittest.TestCase):
                 timeout=60,
             )
             self.assertEqual(proc_ct.returncode, 0, msg=f'stdout={proc_ct.stdout!r}\nstderr={proc_ct.stderr!r}')
-            self.assertIn('func_plat', proc_ct.stdout)
-            self.assertIn('until 5.0.0', proc_ct.stdout)
-            self.assertIn('planned for 5.0.0', proc_ct.stdout)
+            self.assertIn('nine Q2 duel reference maps', proc_ct.stdout)
+            self.assertNotIn('planned for 5.0.0', proc_ct.stdout)
+            self.assertNotIn('refused on BSP38', proc_ct.stdout)
 
-            # 4. CLI: --targets alone exits 0 and explains Q2 benchmark is planned for 5.0.0
-            proc_t = subprocess.run(
-                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--targets'],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            self.assertEqual(proc_t.returncode, 0, msg=f'stdout={proc_t.stdout!r}\nstderr={proc_t.stderr!r}')
-            self.assertIn('planned for 5.0.0', proc_t.stdout)
-            self.assertIn('func_plat', proc_t.stderr)
+            # 3b. CLI: explicit --ref q2duel, --ref q2dm, and --ref auto print Q2 targets from q2_refs.json
+            for ref_arg, expected_hdr in (
+                ('q2duel', 'nine Q2 duel reference maps'),
+                ('q2dm', 'three Q2 DM/TDM reference maps'),
+                ('auto', 'auto-selected --ref q2duel'),
+            ):
+                proc_ref = subprocess.run(
+                    [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--targets', '--ref', ref_arg],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(proc_ref.returncode, 0, msg=f'ref={ref_arg} stderr={proc_ref.stderr!r}')
+                self.assertIn(expected_hdr, proc_ref.stdout)
+                self.assertIn('plats', proc_ref.stdout)
 
-            # 5. CLI: --rj exits non-zero with clear message on stderr
+            # 4. CLI: --rj exits 0 and emits valid JSON with rj_routing
             proc_rj = subprocess.run(
                 [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p), '--rj'],
                 capture_output=True,
                 text=True,
                 timeout=60,
             )
-            self.assertNotEqual(proc_rj.returncode, 0)
-            self.assertIn('--rj', proc_rj.stderr)
-            self.assertIn('5.0.0', proc_rj.stderr)
+            self.assertEqual(proc_rj.returncode, 0, msg=f'stdout={proc_rj.stdout!r}\nstderr={proc_rj.stderr!r}')
+            parsed_rj = json.loads(proc_rj.stdout)
+            self.assertEqual(parsed_rj['game'], 'q2')
+            self.assertEqual(parsed_rj['plats'], 1)
+            self.assertIn('rj_routing', parsed_rj)
+            self.assertEqual(parsed_rj['rj_routing']['rj_config']['rocket_speed'], games.Q2.weapons['rocket'].speed)
 
-            # 6. CLI: plain JSON output stays valid JSON on stdout (notes go to stderr)
-            proc_js = subprocess.run(
-                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p)],
-                capture_output=True,
-                text=True,
-                timeout=60,
+    def test_q2_func_train_path_corner_timed_edges(self):
+        # Two-level hall: lower floor z=0 (x=0..160), upper deck z=128 (x=192..320).
+        # A 64x64x16 func_train shuttles between path_corner p1 (96,96,-16) -> p2 (128,96,112) -> p1.
+        world_brushes = _room_shell(0, 0, -16, 320, 256, 256) + [
+            _solid(0, 0, -16, 96, 256, 0),       # lower floor z=0 west of shaft
+            _solid(192, 0, -16, 320, 256, 128),  # upper deck z=128 east of shaft
+        ]
+        train_submodel = [_solid(0, 0, 0, 64, 64, 16)]
+
+        def _make_ents(*, speed=100, wait1=0, wait2=0, sf_train=0, targetname=None, sf_p2=0):
+            t_ent = {'classname': 'func_train', 'model': '*1', 'target': 'p1', 'speed': str(speed)}
+            if sf_train:
+                t_ent['spawnflags'] = str(sf_train)
+            if targetname:
+                t_ent['targetname'] = targetname
+            p1 = {'classname': 'path_corner', 'targetname': 'p1', 'target': 'p2', 'origin': '96 96 -16'}
+            p2 = {'classname': 'path_corner', 'targetname': 'p2', 'target': 'p1', 'origin': '128 96 112'}
+            if wait1:
+                p1['wait'] = str(wait1)
+            if wait2:
+                p2['wait'] = str(wait2)
+            if sf_p2:
+                p2['spawnflags'] = str(sf_p2)
+            return [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_start', 'origin': '48 128 24'},
+                t_ent, p1, p2,
+            ]
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Active cyclic train connects lower floor to upper deck via timed 'train' edges
+            p_fast = _write_q2_bsp(td, 'train_fast.bsp', world_brushes, _make_ents(speed=200), submodels=[train_submodel])
+            G_fast = vprofile.build_floor_graph(str(p_fast))
+            self.assertEqual(G_fast['trains'], 1)
+            self.assertEqual(len(G_fast['train_specs']), 1)
+            self.assertFalse(G_fast['train_specs'][0]['blocked'])
+            upper_nodes = {n for n, (i, j, f) in enumerate(G_fast['nodes']) if G_fast['cxy'](i, j)[0] >= 208 and abs(f - 128.0) < 1.0}
+            self.assertTrue(upper_nodes)
+            self.assertTrue(all(G_fast['R'][n] for n in upper_nodes), 'Active func_train must reach upper deck')
+            fast_costs = [
+                cost for u, edges in G_fast['adj'].items()
+                for v, cost, kind in edges if kind == 'train' and v in upper_nodes
+            ]
+            self.assertTrue(fast_costs)
+
+            # 2. Slower speed and non-zero path_corner wait strictly increase train edge cost
+            p_slow = _write_q2_bsp(td, 'train_slow.bsp', world_brushes, _make_ents(speed=100, wait1=4), submodels=[train_submodel])
+            G_slow = vprofile.build_floor_graph(str(p_slow))
+            slow_upper = {n for n, (i, j, f) in enumerate(G_slow['nodes']) if G_slow['cxy'](i, j)[0] >= 208 and abs(f - 128.0) < 1.0}
+            slow_costs = [
+                cost for u, edges in G_slow['adj'].items()
+                for v, cost, kind in edges if kind == 'train' and v in slow_upper
+            ]
+            self.assertTrue(slow_costs)
+            self.assertGreater(min(slow_costs), min(fast_costs) + 100.0)
+
+            # 3. Teleport path_corner (spawnflags=1) emits no upward ride edge across the warp p1 -> p2
+            p_tele = _write_q2_bsp(td, 'train_tele.bsp', world_brushes, _make_ents(sf_p2=1), submodels=[train_submodel])
+            G_tele = vprofile.build_floor_graph(str(p_tele))
+            tele_upper = {n for n, (i, j, f) in enumerate(G_tele['nodes']) if G_tele['cxy'](i, j)[0] >= 208 and abs(f - 128.0) < 1.0}
+            self.assertTrue(tele_upper)
+            self.assertFalse(any(G_tele['R'][n] for n in tele_upper), 'Teleport path_corner must not carry player upward across warp')
+            self.assertTrue(G_tele['train_specs'][0]['legs'][0]['teleport'])
+
+            # 4. Targeted train without START_ON stays inactive; with START_ON (1) runs
+            p_off = _write_q2_bsp(td, 'train_off.bsp', world_brushes, _make_ents(targetname='tr1', sf_train=0), submodels=[train_submodel])
+            G_off = vprofile.build_floor_graph(str(p_off))
+            self.assertEqual(G_off['trains'], 0)
+            self.assertTrue(G_off['train_specs'][0]['triggered'])
+
+            p_on = _write_q2_bsp(td, 'train_on.bsp', world_brushes, _make_ents(targetname='tr1', sf_train=1), submodels=[train_submodel])
+            G_on = vprofile.build_floor_graph(str(p_on))
+            self.assertEqual(G_on['trains'], 1)
+            self.assertFalse(G_on['train_specs'][0]['triggered'])
+
+            # 5. Blocked overhead clearance suppresses train ride edges
+            blk_world = world_brushes + [_solid(96, 96, 64, 192, 160, 96)]
+            p_blk = _write_q2_bsp(td, 'train_blk.bsp', blk_world, _make_ents(), submodels=[train_submodel])
+            G_blk = vprofile.build_floor_graph(str(p_blk))
+            self.assertEqual(G_blk['trains'], 0)
+            self.assertTrue(G_blk['train_specs'][0]['blocked'])
+
+    def test_q2_trigger_push_edges_connect_floors_and_rescue_traps(self):
+        # 128u pit rescued by a Q2 trigger_push launching up onto the z=128 deck
+        world_brushes = _room_shell(0, 0, 0, 512, 256, 512) + [
+            _solid(256, 0, 0, 512, 256, 128),  # east upper deck at z=128
+        ]
+        pad_submodel = [_solid(128, 96, 0, 192, 160, 48)]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '384 128 152'},
+            {'classname': 'trigger_push', 'model': '*1', 'angles': '-70 0 0', 'speed': '68'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_q2_bsp(td, 'q2_push.bsp', world_brushes, ents, submodels=[pad_submodel])
+            G = vprofile.build_floor_graph(str(p))
+            self.assertEqual(G['pads'], 1)
+            self.assertEqual(G['pad_specs'][0]['status'], 'landed')
+            self.assertTrue(
+                any(kind == 'pad' for edges in G['adj'].values() for _, _, kind in edges),
+                'Expected trigger_push pad edges in Q2 floor graph',
             )
-            self.assertEqual(proc_js.returncode, 0, msg=f'stderr={proc_js.stderr!r}')
-            parsed = json.loads(proc_js.stdout)
-            self.assertEqual(parsed['game'], 'q2')
-            self.assertEqual(parsed['plats'], 0)
+            res = vprofile.profile(str(p), map_json=False)
+            self.assertEqual(res['_check']['trapped'], [], 'trigger_push must rescue lower floor from trap')
+
+    def test_q2_rj_uses_games_physics_and_trace_ceiling_checks(self):
+        # Hall with a 192u high perch (unreachable on foot, reachable via Q2 --rj when open ceiling)
+        open_brushes = _room_shell(0, 0, 0, 384, 256, 384) + [
+            _solid(224, 0, 0, 384, 256, 192),  # 192u high ledge
+        ]
+        # Low ceiling at z=208 over the launch floor blocks RJ climb (headroom < 192+56)
+        low_ceil_brushes = open_brushes + [
+            _solid(0, 0, 192, 224, 256, 384),  # solid soffit at z=192 over takeoff area
+        ]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '96 128 24'},
+            {'classname': 'weapon_railgun', 'origin': '304 128 208'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p_open = _write_q2_bsp(td, 'rj_q2_open.bsp', open_brushes, ents)
+            G_open = vprofile.build_floor_graph(str(p_open))
+            perch_nodes = [n for n, (i, j, f) in enumerate(G_open['nodes']) if G_open['cxy'](i, j)[0] >= 240 and abs(f - 192.0) < 1.0]
+            self.assertTrue(perch_nodes)
+            self.assertFalse(any(G_open['R'][n] for n in perch_nodes), '192u ledge must not be walk-reachable')
+
+            rjb = vprofile.build_rj_graph(G_open)
+            self.assertTrue(any(rjb['R_rj'][n] for n in perch_nodes), '192u ledge must be reachable via Q2 --rj')
+            cfg = rjb['rj_config']
+            self.assertEqual(cfg['rocket_speed'], games.Q2.weapons['rocket'].speed)
+            self.assertEqual(cfg['splash_damage'], games.Q2.weapons['rocket'].splash_damage)
+            self.assertEqual(cfg['splash_radius'], games.Q2.weapons['rocket'].splash_radius)
+            self.assertAlmostEqual(cfg['self_damage'], games.Q2.rj_defaults()['self_damage'], delta=0.1)
+
+            res_open = vprofile.profile(str(p_open), rj=True, map_json=False)
+            self.assertGreater(res_open['rj_routing']['rj_edges'], 0)
+            self.assertGreaterEqual(res_open['high_ground_counterability']['rj_only'], 1)
+
+            # Mutating games.Q2.weapons['rocket'] alters RJ climb & self-damage (proving games.py source of truth)
+            orig_q2 = vprofile.games.Q2
+            try:
+                weak_rocket = dataclasses.replace(orig_q2.weapons['rocket'], splash_damage=40.0, splash_radius=60.0)
+                weak_weapons = dict(orig_q2.weapons, rocket=weak_rocket)
+                vprofile.games.Q2 = dataclasses.replace(orig_q2, weapons=weak_weapons)
+                G_weak = vprofile.build_floor_graph(str(p_open))
+                rjb_weak = vprofile.build_rj_graph(G_weak)
+                self.assertLess(rjb_weak['rj_config']['self_damage'], cfg['self_damage'])
+                self.assertLess(rjb_weak['rj_config']['max_z'], 192.0)
+                perch_w = [n for n, (i, j, f) in enumerate(G_weak['nodes']) if G_weak['cxy'](i, j)[0] >= 240 and abs(f - 192.0) < 1.0]
+                self.assertFalse(any(rjb_weak['R_rj'][n] for n in perch_w))
+            finally:
+                vprofile.games.Q2 = orig_q2
+
+            # Low ceiling blocks RJ edges through qmap/trace.py
+            p_low = _write_q2_bsp(td, 'rj_q2_low.bsp', low_ceil_brushes, ents)
+            G_low = vprofile.build_floor_graph(str(p_low))
+            rjb_low = vprofile.build_rj_graph(G_low)
+            perch_low = [n for n, (i, j, f) in enumerate(G_low['nodes']) if G_low['cxy'](i, j)[0] >= 240 and abs(f - 192.0) < 1.0]
+            self.assertFalse(any(rjb_low['R_rj'][n] for n in perch_low), 'Low ceiling must block Q2 --rj edge')
+
+    def test_q2_double_jump_edges_optional_and_off_in_check(self):
+        # Real Q2 pmove (pmove/template.c:566,690):
+        # - Steps < 25.3125u (e.g. 16u, 24u) give NO double-jump bonus (v_z > 180 while rising).
+        # - Risers 25.3..63.5u (e.g. 32u, 48u, 56u) carry bonus = min(180, sqrt(270^2 - 1600*(h-18))):
+        #   32u -> +126.6u, 48u -> +114.4u (reaches +112, not +126), 56u -> +90.25u (reaches +80, not +96).
+        # - Always optional (off by default) and NEVER hides a one-way trap in --check.
+        low_ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '48 96 24'},
+        ]
+        # 1. 16u and 24u steps next to a +64u ledge: NO double-jump climb in real Q2
+        step16_brushes = _room_shell(0, 0, 0, 256, 192, 224) + [
+            _solid(96, 0, 0, 144, 192, 16),
+            _solid(144, 0, 0, 256, 192, 80),
+        ]
+        step24_brushes = _room_shell(0, 0, 0, 256, 192, 224) + [
+            _solid(96, 0, 0, 144, 192, 24),
+            _solid(144, 0, 0, 256, 192, 88),
+        ]
+        # 2. 32u step next to +126u ledge (z=158; 32u gives full 180 carry -> 126.56u apex)
+        step32_brushes = _room_shell(0, 0, 0, 256, 192, 288) + [
+            _solid(96, 0, 0, 144, 192, 32),
+            _solid(144, 0, 0, 256, 192, 158),
+        ]
+        trap32_ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_start', 'origin': '200 96 182'},
+        ]
+        # 3. 48u crate: reaches +112u (z=160), does NOT reach +126u (z=174)
+        crate48_ok = _room_shell(0, 0, 0, 256, 192, 288) + [
+            _solid(96, 0, 0, 144, 192, 48),
+            _solid(144, 0, 0, 256, 192, 160),
+        ]
+        crate48_too_high = _room_shell(0, 0, 0, 256, 192, 288) + [
+            _solid(96, 0, 0, 144, 192, 48),
+            _solid(144, 0, 0, 256, 192, 174),
+        ]
+        # 4. 56u crate: reaches +80u (z=136), does NOT reach +96u (z=152)
+        crate56_ok = _room_shell(0, 0, 0, 256, 192, 288) + [
+            _solid(96, 0, 0, 144, 192, 56),
+            _solid(144, 0, 0, 256, 192, 136),
+        ]
+        crate56_too_high = _room_shell(0, 0, 0, 256, 192, 288) + [
+            _solid(96, 0, 0, 144, 192, 56),
+            _solid(144, 0, 0, 256, 192, 152),
+        ]
+        # 5. Low ceiling over 32u step blocks double jump through trace.py
+        ceil32_brushes = step32_brushes + [
+            _solid(0, 0, 176, 144, 192, 288),  # ceiling at z=176 < 158+56=214 needed for 158u ledge
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            # 16u and 24u steps produce NO double-jump edges
+            for label, brushes, ledge_z in (('16u', step16_brushes, 80.0), ('24u', step24_brushes, 88.0)):
+                p_low = _write_q2_bsp(td, f'dj_{label}.bsp', brushes, low_ents)
+                G_low = vprofile.build_floor_graph(str(p_low), double_jump=True)
+                self.assertEqual(G_low['double_jumps'], 0, f'{label} step must not double-jump in Q2')
+                ledge_low = [n for n, (i, j, f) in enumerate(G_low['nodes'])
+                             if G_low['cxy'](i, j)[0] >= 160 and abs(f - ledge_z) < 1.0]
+                self.assertFalse(any(G_low['R'][n] for n in ledge_low))
+
+            # 32u step -> +126u ledge: off by default, reachable with double_jump=True
+            p_s32 = _write_q2_bsp(td, 'dj_step32.bsp', step32_brushes, low_ents)
+            G_off = vprofile.build_floor_graph(str(p_s32))
+            self.assertEqual(G_off['double_jumps'], 0)
+            ledge_off = [n for n, (i, j, f) in enumerate(G_off['nodes'])
+                         if G_off['cxy'](i, j)[0] >= 160 and abs(f - 158.0) < 1.0]
+            self.assertFalse(any(G_off['R'][n] for n in ledge_off))
+
+            G_on = vprofile.build_floor_graph(str(p_s32), double_jump=True)
+            self.assertGreater(G_on['double_jumps'], 0)
+            ledge_on = [n for n, (i, j, f) in enumerate(G_on['nodes'])
+                        if G_on['cxy'](i, j)[0] >= 160 and abs(f - 158.0) < 1.0]
+            self.assertTrue(all(G_on['R'][n] for n in ledge_on), '32u step double jump must reach +126u ledge')
+
+            # 48u crate -> +112u reachable, +126u not reachable
+            p_c48_ok = _write_q2_bsp(td, 'dj_c48_ok.bsp', crate48_ok, low_ents)
+            G_c48_ok = vprofile.build_floor_graph(str(p_c48_ok), double_jump=True)
+            l_c48_ok = [n for n, (i, j, f) in enumerate(G_c48_ok['nodes'])
+                        if G_c48_ok['cxy'](i, j)[0] >= 160 and abs(f - 160.0) < 1.0]
+            self.assertTrue(all(G_c48_ok['R'][n] for n in l_c48_ok), '48u crate double jump must reach +112u')
+
+            p_c48_hi = _write_q2_bsp(td, 'dj_c48_hi.bsp', crate48_too_high, low_ents)
+            G_c48_hi = vprofile.build_floor_graph(str(p_c48_hi), double_jump=True)
+            l_c48_hi = [n for n, (i, j, f) in enumerate(G_c48_hi['nodes'])
+                        if G_c48_hi['cxy'](i, j)[0] >= 160 and abs(f - 174.0) < 1.0]
+            self.assertFalse(any(G_c48_hi['R'][n] for n in l_c48_hi), '48u crate double jump must NOT reach +126u')
+
+            # 56u crate -> +80u reachable, +96u not reachable
+            p_c56_ok = _write_q2_bsp(td, 'dj_c56_ok.bsp', crate56_ok, low_ents)
+            G_c56_ok = vprofile.build_floor_graph(str(p_c56_ok), double_jump=True)
+            l_c56_ok = [n for n, (i, j, f) in enumerate(G_c56_ok['nodes'])
+                        if G_c56_ok['cxy'](i, j)[0] >= 160 and abs(f - 136.0) < 1.0]
+            self.assertTrue(all(G_c56_ok['R'][n] for n in l_c56_ok), '56u crate double jump must reach +80u')
+
+            p_c56_hi = _write_q2_bsp(td, 'dj_c56_hi.bsp', crate56_too_high, low_ents)
+            G_c56_hi = vprofile.build_floor_graph(str(p_c56_hi), double_jump=True)
+            l_c56_hi = [n for n, (i, j, f) in enumerate(G_c56_hi['nodes'])
+                        if G_c56_hi['cxy'](i, j)[0] >= 160 and abs(f - 152.0) < 1.0]
+            self.assertFalse(any(G_c56_hi['R'][n] for n in l_c56_hi), '56u crate double jump must NOT reach +96u')
+
+            # Low ceiling blocks double-jump arc
+            p_ceil = _write_q2_bsp(td, 'dj_ceil.bsp', ceil32_brushes, low_ents)
+            G_cl = vprofile.build_floor_graph(str(p_ceil), double_jump=True)
+            ledge_cl = [n for n, (i, j, f) in enumerate(G_cl['nodes'])
+                        if G_cl['cxy'](i, j)[0] >= 160 and abs(f - 158.0) < 1.0]
+            self.assertFalse(any(G_cl['R'][n] for n in ledge_cl), 'Low ceiling must block Q2 double jump')
+
+            # Critical invariant: double-jump edges NEVER hide a one-way trap in --check
+            p_trap = _write_q2_bsp(td, 'dj_trap.bsp', step32_brushes, trap32_ents)
+            res_trap_dj = vprofile.profile(str(p_trap), double_jump=True, map_json=False)
+            self.assertGreater(res_trap_dj['double_jumps'], 0)
+            self.assertTrue(
+                res_trap_dj['_check']['trapped'],
+                'One-way pit escapable only by double-jump MUST still be flagged as a trap in --check',
+            )
+            proc_dj = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'vprofile.py'), str(p_trap), '--check', '--double-jump'],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(proc_dj.returncode, 0, msg=proc_dj.stderr)
+            self.assertIn('TRAP:', proc_dj.stdout)
 
     def test_q2_race_mode_refused_with_clear_message(self):
         world_brushes = _room_shell(0, 0, 0, 256, 256, 192)
@@ -562,6 +932,732 @@ class TestVprofileQ2(unittest.TestCase):
             self.assertIn('--mode sp', proc.stderr)
             self.assertIn('BSP38', proc.stderr)
             self.assertNotIn('Traceback', proc.stderr)
+
+    def test_q2_deep_horizontal_dropoff_under_lintel_and_blocked_cases(self):
+        # Room x in [0, 512], y in [0, 192], z in [-320, 128]:
+        # - Upper balcony x in [0, 128], floor z=0 (spawn at (64, 96, 24))
+        # - Lava-bottomed pit x in [128, 240], floor z=-320 (prevents walking across pit bottom)
+        # - Lower recessed alcove x in [240, 384], floor z=-256 (drop=256u, h=112u from x=120 to x=232/248)
+        #   under an overhanging lintel ceiling x in [240, 384], z in [-128, 128] (q2dm8 BA/MH/PSHIELD geometry).
+        #   Also place an enclosed, unreachable stacked floor at z=-112 above the lintel (x in [256, 384])
+        #   behind a solid front wall x in [240, 256], z in [-128, 128] to verify multi-floor column scanning.
+        def _alcove_nodes(G, x_min=224.0, z_target=-256.0):
+            return [
+                n for n, (i, j, f) in enumerate(G['nodes'])
+                if G['cxy'](i, j)[0] >= x_min and abs(f - z_target) < 2.0
+            ]
+
+        base_brushes = _room_shell(0, 0, -320, 512, 192, 128) + [
+            _solid(0, 0, -320, 128, 192, 0),                            # upper balcony
+            _solid(128, 0, -320, 240, 192, -304, trace.CONTENTS_LAVA),  # lava pit bottom
+            _solid(240, 0, -320, 384, 192, -256),                       # lower alcove floor
+            _solid(384, 0, -320, 512, 192, 128),                        # back wall sealing east end
+            # Lintel ceiling over lower alcove + enclosed stacked room above z=-112
+            _solid(240, 0, -128, 384, 192, -112),                       # lintel slab
+            _solid(240, 0, -112, 256, 192, 128),                        # solid front wall sealing stacked room
+        ]
+        ents = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_deathmatch', 'origin': '64 96 24'},
+            {'classname': 'item_armor_body', 'origin': '312 96 -240'},
+            {'classname': 'item_health_mega', 'origin': '312 96 -240'},
+            {'classname': 'item_power_shield', 'origin': '312 96 -240'},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Valid drop-in under overhanging -128 lintel (with stacked room above it)
+            p_ok = _write_q2_bsp(td, 'drop_ok.bsp', base_brushes, ents)
+            G_ok = vprofile.build_floor_graph(str(p_ok))
+            alc_ok = _alcove_nodes(G_ok)
+            self.assertTrue(alc_ok, 'Expected scanned floor nodes inside lower alcove')
+            self.assertTrue(
+                any(G_ok['R'][n] for n in alc_ok),
+                'Deep horizontal drop-off under -128 lintel must reach lower z=-256 alcove',
+            )
+            # Confirm stacked upper room behind solid wall remains unreachable
+            upper_enc = [
+                n for n, (i, j, f) in enumerate(G_ok['nodes'])
+                if G_ok['cxy'](i, j)[0] >= 256.0 and abs(f - (-112.0)) < 2.0
+            ]
+            self.assertTrue(upper_enc, 'Expected scanned floor in enclosed upper room')
+            self.assertFalse(
+                any(G_ok['R'][n] for n in upper_enc),
+                'Solid front wall must keep stacked upper room unreachable',
+            )
+            # Confirm edge kind is 'drop' and cost reflects fall time >= max_speed * sqrt(2*256/800)
+            drop_edges = [
+                (u, v, c, k) for u, el in G_ok['adj'].items()
+                if G_ok['nodes'][u][2] > -10.0
+                for v, c, k in el
+                if v in alc_ok
+            ]
+            self.assertTrue(drop_edges)
+            self.assertTrue(all(k == 'drop' for _, _, _, k in drop_edges))
+            min_fall_cost = games.Q2.max_speed * (2.0 * 256.0 / games.Q2.gravity) ** 0.5
+            self.assertTrue(all(c >= min_fall_cost - 1.0 for _, _, c, _ in drop_edges))
+            res_ok = vprofile.profile(str(p_ok), map_json=False)
+            self.assertEqual(res_ok['_check']['items_unreached'], [])
+
+            # 2a) Blocked by overly low lintel clipping descending arc (extends to x=208, bottom z=-160)
+            p_lintel = _write_q2_bsp(
+                td, 'drop_low_lintel.bsp',
+                base_brushes + [_solid(208, 0, -160, 240, 192, 128)],
+                ents,
+            )
+            G_lintel = vprofile.build_floor_graph(str(p_lintel))
+            self.assertFalse(
+                any(G_lintel['R'][n] for n in _alcove_nodes(G_lintel)),
+                'Low overhanging lintel clipping the descending parabola must block the drop-off',
+            )
+
+            # 2b) Parabola vs straight-line discriminator: overhang bottom at z=-56 clears a straight
+            #     line from rim (x_off=136, z=0) to alcove (x=232, z=-256) by >30u, but clips the
+            #     higher v_z0=0 parabola f - u^2 * drop (head reaches z=-31 at x=192).
+            p_parab = _write_q2_bsp(
+                td, 'drop_parabola_lintel.bsp',
+                base_brushes + [_solid(208, 0, -56, 240, 192, 128)],
+                ents,
+            )
+            G_parab = vprofile.build_floor_graph(str(p_parab))
+            self.assertTrue(_alcove_nodes(G_parab))
+            self.assertFalse(
+                any(G_parab['R'][n] for n in _alcove_nodes(G_parab)),
+                'Overhang clearing a straight line but clipping the v_z0=0 parabola must block',
+            )
+
+            # 2c) Blocked by thin 8u mid-shaft vertical wall (verifies swept box trace vs discrete sampling)
+            p_wall = _write_q2_bsp(
+                td, 'drop_thin_wall.bsp',
+                base_brushes + [_solid(176, 0, -320, 184, 192, 128)],
+                ents,
+            )
+            G_wall = vprofile.build_floor_graph(str(p_wall))
+            self.assertFalse(
+                any(G_wall['R'][n] for n in _alcove_nodes(G_wall)),
+                'Thin 8u mid-shaft wall must block the swept descending drop arc',
+            )
+
+            # 2d) Blocked by suspended mid-air lava volume in shaft above a dry lower alcove
+            p_mid_lava = _write_q2_bsp(
+                td, 'drop_mid_lava.bsp',
+                base_brushes + [_solid(160, 0, -128, 224, 192, -32, trace.CONTENTS_LAVA)],
+                ents,
+            )
+            G_mid_lava = vprofile.build_floor_graph(str(p_mid_lava))
+            self.assertTrue(_alcove_nodes(G_mid_lava))
+            self.assertFalse(
+                any(G_mid_lava['R'][n] for n in _alcove_nodes(G_mid_lava)),
+                'Suspended mid-air lava in drop shaft must block drop onto dry alcove',
+            )
+
+            # 3) Over-wide horizontal gap beyond drop physics (drop=256u, pit x=128..384 => h>=256u > 208u)
+            wide_brushes = _room_shell(0, 0, -320, 512, 192, 128) + [
+                _solid(0, 0, -320, 128, 192, 0),
+                _solid(128, 0, -320, 384, 192, -304, trace.CONTENTS_LAVA),
+                _solid(384, 0, -320, 512, 192, -256),
+            ]
+            p_wide = _write_q2_bsp(td, 'drop_too_wide.bsp', wide_brushes, [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 96 24'},
+            ])
+            G_wide = vprofile.build_floor_graph(str(p_wide))
+            wide_alc = _alcove_nodes(G_wide, x_min=384.0, z_target=-256.0)
+            self.assertTrue(wide_alc)
+            self.assertFalse(
+                any(G_wide['R'][n] for n in wide_alc),
+                'Over-wide horizontal gap exceeding run-off drop physics must remain unreachable',
+            )
+
+            # 4) Vertical drop exceeding ARENA_DROP_MAX (576u > 512u fall-damage cap),
+            #    kept within build_synthetic_q2_world's [-512, 512] coordinate box.
+            deep_brushes = _room_shell(0, 0, -384, 512, 192, 384) + [
+                _solid(0, 0, -384, 128, 192, 256),
+                _solid(128, 0, -384, 240, 192, -368, trace.CONTENTS_LAVA),
+                _solid(240, 0, -384, 384, 192, -320),
+                _solid(384, 0, -384, 512, 192, 384),
+            ]
+            p_deep = _write_q2_bsp(td, 'drop_too_deep.bsp', deep_brushes, [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 96 280'},
+            ])
+            G_deep = vprofile.build_floor_graph(str(p_deep))
+            deep_alc = _alcove_nodes(G_deep, x_min=224.0, z_target=-320.0)
+            self.assertTrue(deep_alc)
+            self.assertFalse(
+                any(G_deep['R'][n] for n in deep_alc),
+                'Drop exceeding ARENA_DROP_MAX (512u) must not create a horizontal drop-off edge',
+            )
+
+            # 5) Q2 trigger_hurt semantics along the drop shaft:
+            # 5a) Instant-lethal trigger_hurt (dmg=200) blocks the drop-off
+            p_hurt = _write_q2_bsp(
+                td, 'drop_lethal_hurt.bsp',
+                base_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200'}],
+                submodels=[[_solid(160, 0, -192, 224, 192, -64)]],
+            )
+            G_hurt = vprofile.build_floor_graph(str(p_hurt))
+            self.assertFalse(
+                any(G_hurt['R'][n] for n in _alcove_nodes(G_hurt)),
+                'Lethal trigger_hurt in drop shaft must block horizontal drop-off edge',
+            )
+
+            # 5b) Sub-100 dmg=50 at default 0.1s Q2 hurt_touch rate across shaft deals >= 2 ticks (>= 100 HP) -> blocks
+            p_hurt_rep = _write_q2_bsp(
+                td, 'drop_hurt_repeat_50.bsp',
+                base_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '50'}],
+                submodels=[[_solid(160, 0, -192, 224, 192, -64)]],
+            )
+            G_hurt_rep = vprofile.build_floor_graph(str(p_hurt_rep))
+            self.assertFalse(
+                any(G_hurt_rep['R'][n] for n in _alcove_nodes(G_hurt_rep)),
+                'Q2 dmg=50 trigger_hurt without SLOW repeats every 0.1s and must block a shaft fall',
+            )
+
+            # 5c) Same dmg=50 trigger_hurt with SLOW (spawnflags=16, 1.0s interval) hits once (50 HP < 100) -> allows
+            p_hurt_slow = _write_q2_bsp(
+                td, 'drop_hurt_slow_50.bsp',
+                base_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '50', 'spawnflags': '16'}],
+                submodels=[[_solid(160, 0, -192, 224, 192, -64)]],
+            )
+            G_hurt_slow = vprofile.build_floor_graph(str(p_hurt_slow))
+            self.assertTrue(
+                any(G_hurt_slow['R'][n] for n in _alcove_nodes(G_hurt_slow)),
+                'Q2 dmg=50 trigger_hurt with SLOW (1.0s interval) deals only 50 HP on a 0.8s drop and must allow',
+            )
+
+            # 5d) START_OFF (spawnflags=1) trigger_hurt is SOLID_NOT at spawn -> allows
+            p_hurt_off = _write_q2_bsp(
+                td, 'drop_hurt_start_off.bsp',
+                base_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200', 'spawnflags': '1'}],
+                submodels=[[_solid(160, 0, -192, 224, 192, -64)]],
+            )
+            G_hurt_off = vprofile.build_floor_graph(str(p_hurt_off))
+            self.assertTrue(
+                any(G_hurt_off['R'][n] for n in _alcove_nodes(G_hurt_off)),
+                'Q2 START_OFF (spawnflags=1) trigger_hurt is inactive at spawn and must not block',
+            )
+
+            # 5e) NOT_DEATHMATCH (spawnflags=2048) trigger_hurt does not spawn in DM/arena -> allows
+            p_hurt_nodm = _write_q2_bsp(
+                td, 'drop_hurt_nodm.bsp',
+                base_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200', 'spawnflags': '2048'}],
+                submodels=[[_solid(160, 0, -192, 224, 192, -64)]],
+            )
+            G_hurt_nodm = vprofile.build_floor_graph(str(p_hurt_nodm))
+            self.assertTrue(
+                any(G_hurt_nodm['R'][n] for n in _alcove_nodes(G_hurt_nodm)),
+                'NOT_DEATHMATCH (spawnflags=2048) trigger_hurt must not block in arena mode',
+            )
+
+            # 5f) Rim-step dwell carry-over: dmg=50 trigger_hurt straddling the rim step
+            #     (x in [128, 144], z in [0, 64] -> expanded x in [112, 160]) covers the rim
+            #     step from x=136.125 to x_off=152.125 (~0.053-0.075s < 0.1s, 1 tick) and only
+            #     7.875u of the descending arc (~0.066-0.079s < 0.1s into x in [240, 272]),
+            #     but combined dwell (~0.119-0.154s >= 0.1s) deals 2 ticks (100 HP) -> blocks.
+            rim_alcove_brushes = base_brushes + [_solid(272, 0, -320, 384, 192, 128)]
+            p_hurt_rim = _write_q2_bsp(
+                td, 'drop_hurt_rim_carryover.bsp',
+                rim_alcove_brushes,
+                ents + [{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '50'}],
+                submodels=[[_solid(128, 0, 0, 144, 192, 64)]],
+            )
+            G_hurt_rim = vprofile.build_floor_graph(str(p_hurt_rim))
+            self.assertTrue(_alcove_nodes(G_hurt_rim))
+            self.assertFalse(
+                any(G_hurt_rim['R'][n] for n in _alcove_nodes(G_hurt_rim)),
+                'Rim-step dwell carry-over into descending arc must push dmg=50 trigger_hurt over 0.1s (100 HP)',
+            )
+
+    def test_q2_mask_solid_point_probes_handle_non_splitting_window_leaves(self):
+        # Verify S0 in build_floor_graph() (both single-headnode and multi-submodel func_wall,
+        # IBSP:38 and QBSP:38), _check_diag_ramps(), and _check_items_solid_q2() thin_floor
+        # probes test exact brush containment against MASK_SOLID + CONTENTS_SOLID void check
+        # rather than leaf-level point_contents & MASK_SOLID.
+        win_brush = {
+            'mins': (176.0, 176.0, 0.0),
+            'maxs': (240.0, 240.0, 128.0),
+            'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+            'texinfo': -1,
+            'non_splitting': True,
+        }
+        clip_brush = {
+            'mins': (16.0, 176.0, 0.0),
+            'maxs': (64.0, 240.0, 128.0),
+            'contents': trace.CONTENTS_PLAYERCLIP | trace.CONTENTS_DETAIL,
+            'texinfo': -1,
+            'non_splitting': True,
+        }
+        void_box = ((-16.0, -16.0, -16.0), (272.0, 272.0, 144.0))
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Direct S0 point checks on IBSP:38 and QBSP:38 (single-headnode and func_wall)
+            for qbism, tag in ((False, 'ibsp38'), (True, 'qbsp38')):
+                p_world = _write_q2_bsp(
+                    td, f'window_leaf_{tag}.bsp',
+                    _room_shell(0, 0, 0, 256, 256, 128) + [win_brush, clip_brush],
+                    [
+                        {'classname': 'worldspawn'},
+                        {'classname': 'info_player_start', 'origin': '64 64 24'},
+                    ],
+                    void_outside=void_box,
+                    qbism=qbism,
+                )
+                tr = trace.BSPTracer.from_bsp(str(p_world))
+                # Confirm the open leaf itself carries CONTENTS_WINDOW (without CONTENTS_SOLID)
+                open_pc = tr.point_contents((96.0, 96.0, 48.0))
+                self.assertTrue(open_pc & trace.CONTENTS_WINDOW)
+                self.assertFalse(open_pc & trace.CONTENTS_SOLID)
+                self.assertEqual(tr.point_contents((96.0, 96.0, 160.0)), trace.CONTENTS_SOLID)
+
+                G = vprofile.build_floor_graph(str(p_world))
+                S0 = G['S0']
+                self.assertFalse(S0(96.0, 96.0, 48.0), f'{tag}: open point outside window brush must be non-solid')
+                self.assertTrue(S0(208.0, 208.0, 48.0), f'{tag}: point inside CONTENTS_WINDOW brush must be solid')
+                self.assertTrue(S0(-8.0, 96.0, 48.0), f'{tag}: point inside CONTENTS_SOLID wall must be solid')
+                self.assertTrue(S0(96.0, 96.0, -8.0), f'{tag}: point inside CONTENTS_SOLID floor must be solid')
+                self.assertTrue(S0(96.0, 96.0, 160.0), f'{tag}: point in brush-free CONTENTS_SOLID void leaf 0 must be solid')
+                self.assertFalse(S0(40.0, 208.0, 48.0), f'{tag}: point inside PLAYERCLIP must be non-solid for MASK_SOLID')
+                self.assertTrue(G['S1'](40.0, 208.0, 48.0), f'{tag}: S1 (MASK_PLAYERSOLID) must still see PLAYERCLIP')
+
+            # 1b) Multi-headnode path: static func_wall submodel with CONTENTS_WINDOW brush
+            p_sub = _write_q2_bsp(
+                td, 'window_leaf_funcwall.bsp',
+                _room_shell(0, 0, 0, 256, 256, 128) + [win_brush],
+                [
+                    {'classname': 'worldspawn'},
+                    {'classname': 'info_player_start', 'origin': '64 64 24'},
+                    {'classname': 'func_wall', 'model': '*1'},
+                ],
+                submodels=[[_solid(112, 16, 0, 144, 64, 128, trace.CONTENTS_WINDOW)]],
+                void_outside=void_box,
+            )
+            G_sub = vprofile.build_floor_graph(str(p_sub))
+            self.assertGreater(len(G_sub['roots0']), 1)
+            self.assertFalse(G_sub['S0'](96.0, 96.0, 48.0), 'Open point outside window & func_wall must be non-solid')
+            self.assertTrue(G_sub['S0'](128.0, 40.0, 48.0), 'Point inside func_wall CONTENTS_WINDOW submodel must be solid')
+            self.assertTrue(G_sub['S0'](208.0, 208.0, 48.0), 'Point inside world CONTENTS_WINDOW brush must be solid')
+            self.assertTrue(G_sub['S0'](96.0, 96.0, 160.0), 'Exterior void leaf 0 must remain solid in multi-headnode path')
+
+            # 2) End-to-end _check_diag_ramps() in a CONTENTS_WINDOW-tagged open leaf:
+            #    Lower deck z=0 (x in [0, 128]), stepped ramp x in [128, 224] (3 steps of 16u up to z=48),
+            #    upper deck z=48 (x in [224, 384]), non-splitting CONTENTS_WINDOW glass off to the side
+            #    (y in [224, 272]). Leaf-level MASK_SOLID falsely flagged headroom blocked on the clear ramp.
+            ramp_brushes = _room_shell(0, 0, 0, 384, 288, 192) + [
+                _solid(128, 48, 0, 160, 176, 16),
+                _solid(160, 48, 0, 192, 176, 32),
+                _solid(192, 48, 0, 224, 176, 48),
+                _solid(224, 0, 0, 384, 288, 48),
+                {
+                    'mins': (16.0, 96.0, 0.0),
+                    'maxs': (40.0, 128.0, 192.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+                {
+                    'mins': (344.0, 96.0, 48.0),
+                    'maxs': (368.0, 128.0, 192.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+            ]
+            ramp_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '64 112 24'},
+                {'classname': 'info_player_deathmatch', 'origin': '304 112 72'},
+            ]
+            diag_entry = [[128, 112, 224, 112, 128, 0, 48, 0, None]]
+            p_ramp_ok = _write_q2_bsp(td, 'window_ramp_ok.bsp', ramp_brushes, ramp_ents)
+            G_ramp_ok = vprofile.build_floor_graph(str(p_ramp_ok))
+            # Confirm both foot and head ramp headroom probe points sit in CONTENTS_WINDOW-tagged open leaves
+            self.assertTrue(
+                G_ramp_ok['bsp'].tracer.point_contents((124.0, 112.0, 38.0)) & trace.CONTENTS_WINDOW
+            )
+            self.assertTrue(
+                G_ramp_ok['bsp'].tracer.point_contents((228.0, 112.0, 86.0)) & trace.CONTENTS_WINDOW
+            )
+            issues_ok, checked_ok = vprofile._check_diag_ramps(G_ramp_ok, diag_entry)
+            self.assertEqual(checked_ok, 1)
+            self.assertEqual(issues_ok, [], f'Clear ramp in CONTENTS_WINDOW-tagged leaf must not false-flag: {issues_ok}')
+
+            # Same leaf, but add a genuine low CONTENTS_WINDOW pane blocking ramp headroom at the head edge
+            low_win = {
+                'mins': (208.0, 48.0, 64.0),
+                'maxs': (248.0, 176.0, 192.0),
+                'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                'texinfo': -1,
+                'non_splitting': True,
+            }
+            p_ramp_blk = _write_q2_bsp(td, 'window_ramp_blocked.bsp', ramp_brushes + [low_win], ramp_ents)
+            G_ramp_blk = vprofile.build_floor_graph(str(p_ramp_blk))
+            issues_blk, checked_blk = vprofile._check_diag_ramps(G_ramp_blk, diag_entry)
+            self.assertEqual(checked_blk, 1)
+            self.assertEqual(len(issues_blk), 1, f'Expected 1 blocked-head issue, got {issues_blk}')
+            blk_reason = issues_blk[0]['reason']
+            self.assertIn('head blocked at z=48', blk_reason)
+            self.assertNotIn('foot blocked', blk_reason)
+
+            # Same leaf, but pull the upper deck back 32u (x=256) so the ramp head edge (x=224..228)
+            # overhangs a 48u open gap inside the CONTENTS_WINDOW-tagged leaf -> must flag gap, not
+            # falsely treat the window-tagged open air as floor support.
+            gap_brushes = _room_shell(0, 0, 0, 384, 288, 192) + [
+                _solid(128, 48, 0, 160, 176, 16),
+                _solid(160, 48, 0, 192, 176, 32),
+                _solid(192, 48, 0, 224, 176, 48),
+                _solid(256, 0, 0, 384, 288, 48),
+                {
+                    'mins': (16.0, 96.0, 0.0),
+                    'maxs': (40.0, 128.0, 192.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+                {
+                    'mins': (240.0, 96.0, 0.0),
+                    'maxs': (252.0, 128.0, 192.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+            ]
+            p_ramp_gap = _write_q2_bsp(td, 'window_ramp_gap.bsp', gap_brushes, ramp_ents)
+            G_ramp_gap = vprofile.build_floor_graph(str(p_ramp_gap))
+            self.assertTrue(
+                G_ramp_gap['bsp'].tracer.point_contents((228.0, 112.0, 46.0)) & trace.CONTENTS_WINDOW
+            )
+            issues_gap, checked_gap = vprofile._check_diag_ramps(G_ramp_gap, diag_entry)
+            self.assertEqual(checked_gap, 1)
+            self.assertEqual(len(issues_gap), 1, f'Expected 1 unsupported-gap issue, got {issues_gap}')
+            gap_reason = issues_gap[0]['reason']
+            self.assertIn('head unsupported/gap at z=48', gap_reason)
+            self.assertNotIn('blocked', gap_reason)
+
+            # Isolated missed-gap case: 16u trench (x in [224, 240]) where headroom probes above z=48
+            # and foot probes sit in clean leaves, while ONLY the below-deck support probes (z < 48)
+            # sit in a CONTENTS_WINDOW-tagged open leaf. Leaf-level MASK_SOLID passed headroom,
+            # falsely treated window-tagged pit air as floor support, and missed the gap completely ([]).
+            missed_gap_brushes = _room_shell(0, 0, 0, 384, 288, 192) + [
+                _solid(128, 48, 0, 160, 176, 16),
+                _solid(160, 48, 0, 192, 176, 32),
+                _solid(192, 48, 0, 224, 176, 48),
+                _solid(240, 0, 0, 384, 288, 48),
+                {
+                    'mins': (236.0, 48.0, 0.0),
+                    'maxs': (239.0, 176.0, 44.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+            ]
+            p_ramp_missed = _write_q2_bsp(td, 'window_ramp_missed_gap.bsp', missed_gap_brushes, ramp_ents)
+            G_ramp_missed = vprofile.build_floor_graph(str(p_ramp_missed))
+            tr_missed = G_ramp_missed['bsp'].tracer
+            self.assertFalse(tr_missed.point_contents((230.0, 112.0, 68.0)) & trace.CONTENTS_WINDOW)
+            self.assertFalse(tr_missed.point_contents((230.0, 112.0, 102.0)) & trace.CONTENTS_WINDOW)
+            self.assertFalse(tr_missed.point_contents((122.0, 112.0, 20.0)) & trace.CONTENTS_WINDOW)
+            for sup_z in (46.0, 30.0):
+                sup_pc = tr_missed.point_contents((230.0, 112.0, sup_z))
+                self.assertTrue(sup_pc & trace.CONTENTS_WINDOW)
+                self.assertFalse(sup_pc & trace.CONTENTS_SOLID)
+            issues_missed, checked_missed = vprofile._check_diag_ramps(G_ramp_missed, diag_entry)
+            self.assertEqual(checked_missed, 1)
+            self.assertEqual(len(issues_missed), 1, f'Expected 1 isolated unsupported-gap issue, got {issues_missed}')
+            missed_reason = issues_missed[0]['reason']
+            self.assertIn('head unsupported/gap at z=48', missed_reason)
+            self.assertNotIn('blocked', missed_reason)
+
+            # 3) End-to-end _check_items_solid_q2() thin_floor probe in a CONTENTS_WINDOW-tagged leaf:
+            #    Pickup at x=81.5 has pickup box [66.5..96.5], catching the 0.5u lip of ledge x in [96, 160]
+            #    at z=32 while all 9 floor_z-2 probes at x in {67.5, 81.5, 95.5} sit in open air (< 96).
+            #    Leaf-level MASK_SOLID previously suppressed the legitimate thin_floor note!
+            thin_brushes = _room_shell(0, 0, 0, 256, 256, 128) + [
+                _solid(96, 0, 0, 160, 128, 32),
+                {
+                    'mins': (16.0, 48.0, 0.0),
+                    'maxs': (40.0, 80.0, 32.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+                # Also a solid glass slab floor to verify resting squarely on CONTENTS_WINDOW is NOT thin_floor
+                {
+                    'mins': (16.0, 144.0, 0.0),
+                    'maxs': (96.0, 224.0, 32.0),
+                    'contents': trace.CONTENTS_WINDOW | trace.CONTENTS_DETAIL,
+                    'texinfo': -1,
+                    'non_splitting': True,
+                },
+            ]
+            thin_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '48 64 24'},
+                {'classname': 'item_health', 'origin': '81.5 64 48'},          # 0.5u lip -> thin_floor!
+                {'classname': 'weapon_railgun', 'origin': '128 64 48'},        # squarely on solid ledge -> clean
+                {'classname': 'item_armor_combat', 'origin': '56 184 48'},     # squarely on window slab -> clean
+            ]
+            p_thin = _write_q2_bsp(td, 'window_thin_floor.bsp', thin_brushes, thin_ents)
+            B_thin = vprofile.BSP(str(p_thin))
+            # Confirm open-air probe under the perched item carries CONTENTS_WINDOW in leaf_contents
+            self.assertTrue(B_thin.tracer.point_contents((81.5, 64.0, 30.0)) & trace.CONTENTS_WINDOW)
+            issues_it, notes_it = vprofile._check_items_solid_q2(B_thin)
+            self.assertEqual(issues_it, [], issues_it)
+            thin_cls = [n['classname'] for n in notes_it if n.get('thin_floor')]
+            self.assertEqual(
+                thin_cls, ['item_health'],
+                f'Expected thin_floor note on perched item_health (not on solid/window-supported items), got {notes_it}',
+            )
+
+    def test_q2_drop_does_not_penetrate_hazard_floor_slab(self):
+        # Verify adjacent 1-cell drops and running gap landings in Q2 BSP38 (IBSP:38 & QBSP:38)
+        # cannot pass through the solid slab underneath an excluded CONTENTS_LAVA or CONTENTS_SLIME
+        # floor into a stacked dry room below, while normal drops, drops onto dry bridges over lava,
+        # drops inside a lower room under an overhead lava pool, and gap jumps over lava still work.
+        def _nodes_in(G, x0, x1, z_target):
+            return [
+                n for n, (i, j, f) in enumerate(G['nodes'])
+                if x0 <= G['cxy'](i, j)[0] <= x1 and abs(f - z_target) < 2.0
+            ]
+
+        ents_128 = [
+            {'classname': 'worldspawn'},
+            {'classname': 'info_player_deathmatch', 'origin': '48 64 152'},
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Stacked dry room (z=0..80) directly beneath lava (IBSP:38 & QBSP:38) and slime (IBSP:38)
+            #    pools (solid pool floor slab z=80..96, liquid z=96..120), adjacent to dry rim z=128.
+            for contents, qbism, tag in (
+                (trace.CONTENTS_LAVA, False, 'lava_ibsp38'),
+                (trace.CONTENTS_LAVA, True, 'lava_qbsp38'),
+                (trace.CONTENTS_SLIME, False, 'slime_ibsp38'),
+            ):
+                brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                    _solid(0, 0, 0, 112, 128, 128),          # west rim floor at z=128
+                    _solid(112, 0, 80, 256, 128, 96),        # solid slab beneath hazard pool
+                    _solid(112, 0, 96, 256, 128, 120, contents),
+                ]
+                p_blk = _write_q2_bsp(td, f'q2_drop_{tag}.bsp', brushes, ents_128, qbism=qbism)
+                G_blk = vprofile.build_floor_graph(str(p_blk))
+                lower = _nodes_in(G_blk, 0, 256, 0.0)
+                upper = _nodes_in(G_blk, 0, 256, 128.0)
+                self.assertTrue(lower, f'{tag}: expected scanned lower dry room nodes')
+                self.assertTrue(any(G_blk['R'][n] for n in upper), f'{tag}: upper rim must be reachable')
+                lower_set = set(lower)
+                cross = [
+                    (u, v, k) for u in upper for v, _c, k in G_blk['adj'][u] if v in lower_set
+                ]
+                self.assertEqual(
+                    cross, [],
+                    f'{tag}: no edge may penetrate solid hazard pool floor into lower room: {cross}',
+                )
+                self.assertFalse(
+                    any(G_blk['R'][n] for n in lower),
+                    f'{tag}: enclosed dry room beneath hazard pool must stay unreachable',
+                )
+
+            # 1b) Flush lava pool (pool floor hf == rim f == 128, slab z=112..128) above a lower dry
+            #     room extending beneath the rim slab so column x=120 has both the lower dry floor
+            #     (z=0) and the flush lava floor (z=128) adjacent to the rim node at x=104.
+            flush_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                _solid(0, 0, 112, 112, 128, 128),
+                _solid(112, 0, 112, 256, 128, 128),
+                _solid(112, 0, 128, 256, 128, 144, trace.CONTENTS_LAVA),
+            ]
+            p_flush = _write_q2_bsp(td, 'q2_drop_flush_lava.bsp', flush_brushes, ents_128)
+            G_flush = vprofile.build_floor_graph(str(p_flush))
+            lower_fl = _nodes_in(G_flush, 120, 248, 0.0)
+            self.assertTrue(lower_fl)
+            self.assertFalse(
+                any(G_flush['R'][n] for n in lower_fl),
+                'Flush Q2 lava pool slab (hf == f) must block drop into lower dry room',
+            )
+
+            # 1c) Deep flush lava pool (pool bottom 8u and 48u below rim z=128, lava surface at
+            #     z=144 above rim feet probe, solid pool bottom slab above a closed lower dry room
+            #     at z=0). On the lip column x=120, S0(120, y, 126) is still in lava, so a single
+            #     probe 2u below hf would miss the deeper bottom slab and allow phantom drops into
+            #     the room below.
+            for depth, slab_h in ((8, 2), (48, 16)):
+                bot_z = 128 - depth
+                deep_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                    _solid(0, 0, 112, 112, 128, 128),
+                    _solid(112, 0, bot_z - slab_h, 256, 128, bot_z),
+                    _solid(112, 0, bot_z, 256, 128, 144, trace.CONTENTS_LAVA),
+                ]
+                p_deep_haz = _write_q2_bsp(td, f'q2_drop_deep_flush_lava_{depth}.bsp', deep_brushes, ents_128)
+                G_dh = vprofile.build_floor_graph(str(p_deep_haz))
+                lower_dh = _nodes_in(G_dh, 0, 256, 0.0)
+                self.assertTrue(lower_dh, f'depth={depth}: expected scanned lower dry room nodes')
+                self.assertFalse(
+                    any(G_dh['R'][n] for n in lower_dh),
+                    f'Deep flush Q2 lava pool (depth={depth}u, slab={slab_h}u) must block drop into lower dry room',
+                )
+
+            # 2) Shallow lava trough (f=64, 64u wide x in [96, 160], slab z=60..64, lava z=64..72)
+            #    above lower dry room (z=0..60, f - F[m] == 64 <= drop_lo) with far dry ledge at x>=160:
+            #    neither 1-cell drop nor s=2 gap landing may enter lower room, while jumping over the
+            #    lava trough onto the far dry ledge must still succeed.
+            gap_brushes = _room_shell(0, 0, 0, 288, 128, 256) + [
+                _solid(0, 0, 0, 96, 128, 64),
+                _solid(96, 0, 60, 160, 128, 64),
+                _solid(160, 0, 0, 288, 128, 64),
+                _solid(96, 0, 64, 160, 128, 72, trace.CONTENTS_LAVA),
+            ]
+            gap_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '48 64 88'},
+            ]
+            p_gap = _write_q2_bsp(td, 'q2_gap_over_lava.bsp', gap_brushes, gap_ents)
+            G_gap = vprofile.build_floor_graph(str(p_gap))
+            lower_gap = _nodes_in(G_gap, 104, 152, 0.0)
+            far_gap = _nodes_in(G_gap, 168, 280, 64.0)
+            self.assertTrue(lower_gap, 'Expected scanned lower dry room under 64u Q2 lava trough')
+            self.assertTrue(far_gap, 'Expected scanned far dry ledge across Q2 lava trough')
+            self.assertFalse(
+                any(G_gap['R'][n] for n in lower_gap),
+                'Neither drop nor gap landing may penetrate shallow Q2 lava trough floor into room below',
+            )
+            self.assertTrue(
+                any(G_gap['R'][n] for n in far_gap),
+                'Gap jump over Q2 lava trough onto far dry ledge must still succeed',
+            )
+
+            # 3a) Positive control: normal open drop (no hazard slab) reaches lower floor via 'drop'
+            open_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                _solid(0, 0, 0, 112, 128, 128),
+            ]
+            p_open = _write_q2_bsp(td, 'q2_drop_open.bsp', open_brushes, ents_128)
+            G_open = vprofile.build_floor_graph(str(p_open))
+            lower_open = _nodes_in(G_open, 0, 256, 0.0)
+            upper_open = _nodes_in(G_open, 0, 256, 128.0)
+            self.assertTrue(lower_open)
+            self.assertTrue(
+                any(G_open['R'][n] for n in lower_open),
+                'Normal Q2 open drop without hazard slab must still reach lower floor',
+            )
+            lower_open_set = set(lower_open)
+            self.assertTrue(
+                any(
+                    k == 'drop' and v in lower_open_set
+                    and max(
+                        abs(G_open['nodes'][v][0] - G_open['nodes'][u][0]),
+                        abs(G_open['nodes'][v][1] - G_open['nodes'][u][1]),
+                    ) == 1
+                    for u in upper_open for v, _c, k in G_open['adj'][u]
+                ),
+                'Expected Q2 1-cell drop edge into open lower floor',
+            )
+
+            # 3b) Positive control: dropping onto a dry bridge (z=96) above a lava pit (z=0..16)
+            bridge_brushes = _room_shell(0, 0, 0, 256, 128, 288) + [
+                _solid(0, 0, 0, 112, 128, 192),
+                _solid(112, 0, 80, 256, 128, 96),
+                _solid(112, 0, 0, 256, 128, 16, trace.CONTENTS_LAVA),
+            ]
+            bridge_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '48 64 216'},
+            ]
+            p_br = _write_q2_bsp(td, 'q2_drop_bridge_over_lava.bsp', bridge_brushes, bridge_ents)
+            G_br = vprofile.build_floor_graph(str(p_br))
+            bridge_nodes = _nodes_in(G_br, 120, 248, 96.0)
+            self.assertTrue(bridge_nodes)
+            self.assertTrue(
+                any(G_br['R'][n] for n in bridge_nodes),
+                'Q2 drop onto dry bridge above lava pit (hf < F[m]) must still succeed',
+            )
+
+            # 3c) Positive control: dropping inside lower room (z=48 -> z=0) under overhead lava pool (z=144)
+            under_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                _solid(0, 0, 0, 112, 128, 48),
+                _solid(0, 0, 128, 256, 128, 144),
+                _solid(0, 0, 144, 256, 128, 160, trace.CONTENTS_LAVA),
+            ]
+            under_ents = [
+                {'classname': 'worldspawn'},
+                {'classname': 'info_player_deathmatch', 'origin': '48 64 72'},
+            ]
+            p_un = _write_q2_bsp(td, 'q2_drop_under_overhead_lava.bsp', under_brushes, under_ents)
+            G_un = vprofile.build_floor_graph(str(p_un))
+            low_un = _nodes_in(G_un, 120, 248, 0.0)
+            self.assertTrue(low_un)
+            self.assertTrue(
+                any(G_un['R'][n] for n in low_un),
+                'Q2 drop inside lower room beneath overhead lava pool (hf > f) must still succeed',
+            )
+
+            # 3d) Positive control: slab-free lava shaft hanging directly over a lower dry room
+            #     (ctf5 Quad room pattern). The 32u hull catches the rim wall lip at x=120 inside
+            #     lava, but there is no MASK_SOLID slab under (x=120, y) between the lip and lower
+            #     floor so dropping through the lava shaft into the lower room must remain reachable.
+            shaft_brushes = _room_shell(0, 0, 0, 256, 128, 256) + [
+                _solid(0, 0, 112, 112, 128, 128),
+                _solid(112, 0, 96, 256, 128, 144, trace.CONTENTS_LAVA),
+            ]
+            p_shaft = _write_q2_bsp(td, 'q2_drop_lava_shaft_no_slab.bsp', shaft_brushes, ents_128)
+            G_sh = vprofile.build_floor_graph(str(p_shaft))
+            low_sh = _nodes_in(G_sh, 0, 256, 0.0)
+            self.assertTrue(low_sh, 'Expected scanned lower room under slab-free Q2 lava shaft')
+            self.assertTrue(
+                any(G_sh['R'][n] for n in low_sh),
+                'Slab-free Q2 lava shaft hanging over lower room must stay reachable via drop',
+            )
+
+    def test_q2_vprofile_flags_spawns_in_func_plat_pit_func_door_and_trigger_hurt(self):
+        brushes = _room_shell(0, 0, 0, 512, 384, 256)
+        submodels = [
+            # *1: untargeted func_plat raised at (128..224, 128..224, 112..128), height=128 -> lowered pit z=-16..0
+            [_solid(128, 128, 112, 224, 224, 128)],
+            # *2: func_door closed at (320..336, 128..256, 0..128), angle=90
+            [_solid(320, 128, 0, 336, 256, 128)],
+            # *3: active trigger_hurt at (384..464, 48..128, 0..96)
+            [_solid(384, 48, 0, 464, 128, 96)],
+            # *4: START_OFF (spawnflags=1) trigger_hurt at (48..112, 48..112, 0..96)
+            [_solid(48, 48, 0, 112, 112, 96)],
+        ]
+        ents = [
+            {'classname': 'worldspawn', 'message': 'Q2 Spawn Mover Test'},
+            {'classname': 'func_plat', 'model': '*1', 'height': '128'},
+            {'classname': 'func_door', 'model': '*2', 'angle': '90'},
+            {'classname': 'trigger_hurt', 'model': '*3', 'dmg': '25'},
+            {'classname': 'trigger_hurt', 'model': '*4', 'dmg': '25', 'spawnflags': '1'},
+            {'classname': 'info_player_start', 'origin': '80 80 24', 'angle': '0'},           # clean (START_OFF hurt ignored)
+            {'classname': 'info_player_deathmatch', 'origin': '176 176 24', 'angle': '0'},    # inside func_plat *1 pit/shaft
+            {'classname': 'info_player_deathmatch', 'origin': '296 192 24', 'angle': '180'},  # 64x64 dmspot hits func_door *2
+            {'classname': 'info_player_team1', 'origin': '296 160 24', 'angle': '180'},       # 24u from door: no dmspot pad -> clean
+            {'classname': 'info_player_team2', 'origin': '312 224 24', 'angle': '180'},       # player hull hits func_door *2
+            {'classname': 'info_player_deathmatch', 'origin': '424 88 24', 'angle': '180'},   # inside active trigger_hurt *3
+            {'classname': 'info_player_deathmatch', 'origin': '80 304 24', 'angle': '0'},     # clean
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            p = _write_q2_bsp(td, 'q2_spawn_mover_bad.bsp', brushes, ents, submodels=submodels)
+            res = vprofile.profile(str(p), map_json=False)
+            obs = res['_check']['spawns_obstructed']
+            by_orig = {o['origin']: ' ; '.join(o['reasons']) for o in obs}
+            self.assertIn((176, 176, 24), by_orig, obs)
+            self.assertIn('func_plat *1', by_orig[(176, 176, 24)])
+            self.assertIn((296, 192, 24), by_orig, obs)
+            self.assertIn('dmspot', by_orig[(296, 192, 24)])
+            self.assertIn('func_door *2', by_orig[(296, 192, 24)])
+            self.assertNotIn((296, 160, 24), by_orig, obs)
+            self.assertIn((312, 224, 24), by_orig, obs)
+            self.assertIn('player hull overlaps func_door *2', by_orig[(312, 224, 24)])
+            self.assertIn((424, 88, 24), by_orig, obs)
+            self.assertIn('trigger_hurt', by_orig[(424, 88, 24)])
+            self.assertNotIn((80, 80, 24), by_orig, obs)
+            self.assertNotIn((80, 304, 24), by_orig, obs)
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                vprofile.check_report(res)
+            out = buf.getvalue()
+            self.assertIn('SPAWN info_player_deathmatch at (176, 176, 24)', out)
+            self.assertNotIn('every spawn reaches every other; no traps', out)
 
 
 if __name__ == '__main__':

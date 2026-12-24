@@ -187,6 +187,133 @@ class TestCheckDocstring(unittest.TestCase):
             self.assertGreaterEqual(r['eff_levels'], 4.3)
             self.assertGreaterEqual(r['teleporters'], 2)
 
+    def test_q2_reference_profiles_dataset(self):
+        p = REPO_ROOT / 'gallery' / 'profiles' / 'q2_refs.json'
+        self.assertTrue(p.is_file(), 'Missing gallery/profiles/q2_refs.json')
+        doc = json.loads(p.read_text(encoding='utf-8'))
+        self.assertEqual(doc['schema_version'], 1)
+        self.assertEqual(doc['game'], 'q2')
+
+        expected_q2duel = {f'q2duel{i}' for i in range(1, 9)} | {'koldduel1'}
+        expected_q2dm = {'q2dm1', 'q2dm3', 'q2rdm2'}
+        expected_all = expected_q2duel | expected_q2dm
+
+        maps = doc['maps']
+        self.assertEqual(len(maps), 12)
+        self.assertEqual({m['map'] for m in maps}, expected_all)
+        self.assertEqual({m['map'] for m in maps if m['pool'] == 'q2duel'}, expected_q2duel)
+        self.assertEqual({m['map'] for m in maps if m['pool'] == 'q2dm'}, expected_q2dm)
+
+        qh_table = doc['quakehub_mode_splits']
+        self.assertEqual(qh_table['date_taken'], '2026-11-30')
+        self.assertIn('quakehub.net', qh_table['source'])
+        qh_by_map = {r['map']: r for r in qh_table['rows']}
+        self.assertEqual(set(qh_by_map), expected_all)
+        self.assertEqual(qh_by_map['q2dm1']['rank'], 1)
+        self.assertEqual(qh_by_map['q2dm1']['share_pct'], 25.7)
+        self.assertEqual(qh_by_map['q2dm1']['mode_split'], {'tdm': 56, 'dm': 31, 'duel': 13})
+        self.assertEqual(qh_by_map['q2duel5']['rank'], 2)
+        self.assertEqual(qh_by_map['koldduel1']['rank'], 10)
+
+        for entry in maps:
+            name = entry['map']
+            self.assertEqual(entry['bsp_format'], 'ibsp38', name)
+            self.assertIsInstance(entry['bsp_bytes'], int, name)
+            self.assertGreater(entry['bsp_bytes'], 100_000, name)
+            self.assertEqual(len(entry['bsp_sha256']), 64, name)
+            int(entry['bsp_sha256'], 16)
+
+            spw = entry['spawns']
+            self.assertGreaterEqual(spw['deathmatch'], 5, name)
+            self.assertEqual(spw['deathmatch'] + spw['player_start'], spw['total'], name)
+
+            b = entry['bounds']
+            self.assertEqual(len(b['mins']), 3, name)
+            self.assertEqual(len(b['maxs']), 3, name)
+            self.assertEqual(len(b['size']), 3, name)
+            for i in range(3):
+                self.assertAlmostEqual(b['size'][i], b['maxs'][i] - b['mins'][i], places=1, msg=name)
+                self.assertGreater(b['size'][i], 0, name)
+
+            fc = entry['floor_count']
+            self.assertGreaterEqual(fc['bands_64u'], 3, name)
+            self.assertEqual(fc['eff_levels'], entry['verticality']['eff_levels'], name)
+            self.assertGreaterEqual(fc['combat_slices'], 2, name)
+            self.assertGreater(fc['floor_cells'], 0, name)
+
+            note = entry['player_count_note']
+            self.assertIsInstance(note, str, name)
+            self.assertIn(f"{spw['deathmatch']} DM spawns", note, name)
+            self.assertIn(f"{entry['verticality']['floor_area_k']}k", note, name)
+            self.assertIn(f"{entry['verticality']['travel_median']}u travel median", note, name)
+
+            pc = entry['player_count']
+            area_k = entry['verticality']['floor_area_k']
+            tm = entry['verticality']['travel_median']
+            expected_sc = 10 if (area_k >= 3000 and tm >= 1500) else (8 if (area_k >= 2000 or tm >= 1400) else (6 if area_k >= 1500 else 4))
+            expected_max = min(spw['deathmatch'], expected_sc)
+            expected_lim = 'spawns' if spw['deathmatch'] < expected_sc else ('space' if expected_sc < spw['deathmatch'] else 'matched')
+            self.assertEqual(pc['spawn_cap'], spw['deathmatch'], name)
+            self.assertEqual(pc['space_cap'], expected_sc, name)
+            self.assertEqual(pc['recommended_max'], expected_max, name)
+            self.assertEqual(pc['tdm_max_per_team'], min(4, expected_max // 2), name)
+            self.assertEqual(pc['limiting_factor'], expected_lim, name)
+            self.assertIn(f'FFA 2-{expected_max}', note, name)
+
+            self.assertEqual(entry['quakehub']['date_taken'], qh_table['date_taken'], name)
+            self.assertEqual(entry['quakehub']['mode_split'], qh_by_map[name]['mode_split'], name)
+
+            cm = entry['combat']['metrics']
+            for k in ('sightline_3d_p50', 'exposure_median', 'disengage_p90_s', 'rail_sightline_share'):
+                self.assertIn(k, cm, f'{name} missing combat metric {k}')
+
+            items = entry['items']
+            self.assertIn('supply', items, name)
+            self.assertIn('route_matrix', items, name)
+            self.assertIn('rl_rg_resource_groups', items, name)
+            rm = items['route_matrix']
+            self.assertGreater(len(rm), 0, name)
+            ok_cells = 0
+            tot_cells = 0
+            for src, targets_map in rm.items():
+                self.assertNotIn(src, targets_map, f'{name} self-pair in route_matrix')
+                for dst, cell in targets_map.items():
+                    self.assertIn('model_cost', cell, f'{name} {src}->{dst}')
+                    self.assertIn('est_walk_s', cell, f'{name} {src}->{dst}')
+                    tot_cells += 1
+                    if cell['model_cost'] is not None:
+                        ok_cells += 1
+
+            rc = items['route_coverage']
+            self.assertEqual(rc['resolved_cells'], ok_cells, name)
+            self.assertEqual(rc['total_cells'], tot_cells, name)
+            self.assertEqual(rc['coverage_pct'], round(100.0 * ok_cells / tot_cells, 1), name)
+            unr_set = set(items.get('unresolved_stances', []))
+            self.assertEqual(rc['unresolved_key_items'], [k for k in rm if k in unr_set], name)
+            self.assertEqual(
+                rc['unreachable_targets'],
+                [k for k in rm if k not in unr_set and all(rm[s][k]['model_cost'] is None for s in rm if s != k)],
+                name,
+            )
+
+        rcs = doc['route_coverage_summary']
+        self.assertEqual(rcs['resolved_cells'], sum(m['items']['route_coverage']['resolved_cells'] for m in maps))
+        self.assertEqual(rcs['total_cells'], sum(m['items']['route_coverage']['total_cells'] for m in maps))
+        self.assertEqual(rcs['null_cells'], rcs['total_cells'] - rcs['resolved_cells'])
+        self.assertEqual(rcs['coverage_pct'], round(100.0 * rcs['resolved_cells'] / rcs['total_cells'], 1))
+        self.assertIn('q2dm3', rcs['note'])
+
+        # Verify pools.*.targets match exact min/max of maps entries and carry pool notes
+        for pool in ('q2duel', 'q2dm'):
+            pool_rows = [m for m in maps if m['pool'] == pool]
+            self.assertEqual(doc['pools'][pool]['maps'], [m['map'] for m in pool_rows])
+            self.assertTrue(doc['pools'][pool].get('note'), f'{pool} missing pool note')
+            for metric, spec in doc['pools'][pool]['targets'].items():
+                vals = [m['verticality'][metric] for m in pool_rows]
+                self.assertEqual(spec['min'], min(vals), f'{pool} {metric} min')
+                self.assertEqual(spec['max'], max(vals), f'{pool} {metric} max')
+        self.assertIn('q2dm3', doc['pools']['q2dm']['note'])
+
 
 class TestPrismSeparation(unittest.TestCase):
     def _arena(self):
@@ -647,11 +774,82 @@ class TestVprofilePassageWidth(unittest.TestCase):
             vprofile.targets(compact, ref='auto')
         self.assertIn('five compact QW classics, auto-selected --ref duel', buf_auto_duel.getvalue())
 
-        # Q2 BSP38 still prints the pending 5.0.0 notice under ref='auto'
-        buf_q2 = io.StringIO()
-        with contextlib.redirect_stdout(buf_q2):
-            vprofile.targets({'map': 'q2_auto', 'game': 'q2', 'travel_median': 1800}, ref='auto')
-        self.assertIn('planned for 5.0.0', buf_q2.getvalue())
+        # Q2 reference pools: default (None -> q2duel), explicit q2duel/q2dm, and auto
+        q2_doc = json.loads((REPO_ROOT / 'gallery' / 'profiles' / 'q2_refs.json').read_text(encoding='utf-8'))
+        q2_by_map = {m['map']: m['verticality'] for m in q2_doc['maps']}
+
+        self.assertEqual(vprofile.AUTO_REF_Q2DM_TRAVEL, 1500)
+        self.assertEqual(vprofile.resolve_ref({'travel_median': 900}, None), 'duel')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 900}, None), 'q2duel')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 900}, 'auto'), 'q2duel')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': vprofile.AUTO_REF_Q2DM_TRAVEL}, 'auto'), 'q2duel')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': vprofile.AUTO_REF_Q2DM_TRAVEL + 1}, 'auto'), 'q2dm')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 1800}, 'q2duel'), 'q2duel')
+        self.assertEqual(vprofile.resolve_ref({'game': 'q2', 'travel_median': 800}, 'q2dm'), 'q2dm')
+
+        # All 12 Q2 reference maps grade clean under ref='auto' (no false LOW/HIGH flags on
+        # larger duel maps like q2duel4/q2duel6/q2duel8), with every q2duel map routing to q2duel
+        # and q2dm1 routing to q2dm.
+        for entry in q2_doc['maps']:
+            name = entry['map']
+            row = entry['verticality']
+            resolved = vprofile.resolve_ref(row, 'auto')
+            if entry['pool'] == 'q2duel':
+                self.assertEqual(resolved, 'q2duel', f'{name} should auto-select q2duel')
+            buf_auto = io.StringIO()
+            with contextlib.redirect_stdout(buf_auto):
+                vprofile.targets(row, ref='auto')
+            out_auto = buf_auto.getvalue()
+            self.assertNotIn('LOW', out_auto, f'{name} flagged LOW under ref=auto:\n{out_auto}')
+            self.assertNotIn('HIGH', out_auto, f'{name} flagged HIGH under ref=auto:\n{out_auto}')
+
+        buf_q2_duel = io.StringIO()
+        with contextlib.redirect_stdout(buf_q2_duel):
+            vprofile.targets(q2_by_map['q2duel5'], ref='q2duel')
+        self.assertIn('nine Q2 duel reference maps', buf_q2_duel.getvalue())
+        self.assertNotIn('LOW', buf_q2_duel.getvalue())
+        self.assertNotIn('HIGH', buf_q2_duel.getvalue())
+
+        buf_q2_dm = io.StringIO()
+        with contextlib.redirect_stdout(buf_q2_dm):
+            vprofile.targets(q2_by_map['q2dm1'], ref='q2dm')
+        self.assertIn('three Q2 DM/TDM reference maps', buf_q2_dm.getvalue())
+        self.assertNotIn('LOW', buf_q2_dm.getvalue())
+        self.assertNotIn('HIGH', buf_q2_dm.getvalue())
+
+        buf_q2_auto = io.StringIO()
+        with contextlib.redirect_stdout(buf_q2_auto):
+            vprofile.targets(q2_by_map['q2dm1'], ref='auto')
+        self.assertIn(
+            'three Q2 DM/TDM reference maps (q2dm1, q2dm3, q2rdm2), auto-selected --ref q2dm',
+            buf_q2_auto.getvalue(),
+        )
+        self.assertNotIn('planned for 5.0.0', buf_q2_auto.getvalue())
+
+        # Every Q2 reference map should land in the Q2_SIZE_BANDS label that names it
+        # (regression: q2duel8 at 1451u previously overflowed the 1450u band into q2dm1's band),
+        # and Q2_SIZE_BANDS stays travel-size-only without player-count claims that could disagree
+        # with per-map spawn/area player_count_note values in q2_refs.json.
+        for name, row in q2_by_map.items():
+            line = vprofile.size_line(row)
+            self.assertIn(name, line, f'{name} (travel_median={row["travel_median"]}) mislabeled: {line}')
+            self.assertNotIn('FFA', line)
+            self.assertNotIn('TDM', line)
+
+        # Standalone qmap/ copies without gallery/profiles/q2_refs.json degrade gracefully
+        # instead of crashing build.sh with FileNotFoundError.
+        orig_q2_refs = vprofile.Q2_REFS_PATH
+        try:
+            vprofile.Q2_REFS_PATH = str(REPO_ROOT / 'gallery' / 'profiles' / '__missing_q2_refs__.json')
+            buf_missing = io.StringIO()
+            with contextlib.redirect_stdout(buf_missing):
+                vprofile.targets(q2_by_map['q2duel5'], ref='q2duel')
+            out_missing = buf_missing.getvalue()
+            self.assertIn('targets unavailable', out_missing)
+            self.assertIn('__missing_q2_refs__.json', out_missing)
+            self.assertIn('size: travel median', out_missing)
+        finally:
+            vprofile.Q2_REFS_PATH = orig_q2_refs
 
         with self.assertRaises(ValueError):
             vprofile.targets(sample, ref='unknown')
@@ -672,9 +870,20 @@ class TestVprofilePassageWidth(unittest.TestCase):
         )
         self.assertEqual(len(large_rows), 10)
 
+        q2_doc = json.loads(
+            (REPO_ROOT / 'gallery' / 'profiles' / 'q2_refs.json').read_text(encoding='utf-8')
+        )
+        q2_tables = vprofile.load_q2_ref_targets()
+        q2duel_rows = [m['verticality'] for m in q2_doc['maps'] if m['pool'] == 'q2duel']
+        q2dm_rows = [m['verticality'] for m in q2_doc['maps'] if m['pool'] == 'q2dm']
+        self.assertEqual(len(q2duel_rows), 9)
+        self.assertEqual(len(q2dm_rows), 3)
+
         for ref, rows, table in (
             ('duel', duel_rows, vprofile.REFERENCE),
             ('large', large_rows, vprofile.REFERENCE_LARGE),
+            ('q2duel', q2duel_rows, q2_tables['q2duel'][0]),
+            ('q2dm', q2dm_rows, q2_tables['q2dm'][0]),
         ):
             for metric, (lo, hi, _, _) in table.items():
                 vals = [r[metric] for r in rows]
@@ -1740,7 +1949,7 @@ def _wedge_ramp_hulls(x0, y0, x1, y1, z0, z1, *, axis='x', rev=False):
 
 
 def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), solid_hulls=(), spawns=(),
-                          liquid_boxes=(), extra_ents=()):
+                          liquid_boxes=(), extra_ents=(), submodel_boxes=()):
     """Write a self-contained BSP29 room `bounds=(bx0,by0,bz0,bx1,by1,bz1)` containing axis-aligned
     `solid_boxes=[(x0,y0,z0,x1,y1,z1), ...]`, optional convex `solid_hulls=[(h0_faces, h1_faces), ...]`,
     and optional `liquid_boxes=[(box, contents), ...]` (contents: -3 water, -4 slime, -5 lava; hull 0 only),
@@ -1816,14 +2025,25 @@ def _write_boxes_room_bsp(path, *, bounds, solid_boxes=(), solid_hulls=(), spawn
         struct.pack('<ii3h3hHH4B', cont, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
         for cont in (-1, -2, -3, -4, -5)
     )
-    lump_models = struct.pack(
+    model_recs = [struct.pack(
         '<3f3f3f4i3i',
         float(bx0), float(by0), float(bz0),
         float(bx1), float(by1), float(bz1),
         0.0, 0.0, 0.0,
         0, 0, 0, 0,
         5, 0, 0,
-    )
+    )]
+    for sb in submodel_boxes:
+        sx0, sy0, sz0, sx1, sy1, sz1 = sb
+        model_recs.append(struct.pack(
+            '<3f3f3f4i3i',
+            float(sx0), float(sy0), float(sz0),
+            float(sx1), float(sy1), float(sz1),
+            0.0, 0.0, 0.0,
+            -1, -1, -1, -1,
+            0, 0, 0,
+        ))
+    lump_models = b''.join(model_recs)
 
     lumps = [b''] * 15
     lumps[0] = lump_ents
@@ -4059,6 +4279,381 @@ class TestVprofileWaterSwim(unittest.TestCase):
             self.assertGreater(g['swim_edges'], 0)
             self.assertEqual(res['swim_edges'], g['swim_edges'])
             self.assertTrue(res['walk']['connected'])
+
+    def test_vprofile_q1_deep_horizontal_dropoff_under_lintel_and_blocked(self):
+        # Q1 BSP29 analog of a drop-in alcove under a low lintel:
+        # Upper balcony x in [0, 128] at z=0 -> lava pit x in [128, 240] at z=-320 ->
+        # recessed alcove x in [240, 384] at z=-256 under lintel z in [-128, 128].
+        def _alcove_nodes(G, x_min=240.0, z_target=-256.0):
+            return [
+                n for n, (i, j, f) in enumerate(G['nodes'])
+                if G['cxy'](i, j)[0] >= x_min and abs(f - z_target) < 2.0
+            ]
+
+        base_solids = [
+            (0, 0, -320, 128, 192, 0),       # upper balcony
+            (240, 0, -320, 384, 192, -256),  # lower alcove floor
+            (240, 0, -128, 384, 192, 128),   # overhanging lintel above alcove
+            (384, 0, -320, 512, 192, 128),   # east back wall
+        ]
+        lava = [((128, 0, -320, 240, 192, -304), -5)]
+        spawns = [(64, 96, 24)]
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Valid Q1 horizontal drop-off under -128 lintel
+            p_ok = pathlib.Path(td) / 'q1_drop_ok.bsp'
+            _write_boxes_room_bsp(
+                p_ok, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids, liquid_boxes=lava, spawns=spawns,
+            )
+            G_ok = vprofile.build_floor_graph(str(p_ok))
+            alc_ok = _alcove_nodes(G_ok)
+            self.assertTrue(alc_ok)
+            self.assertTrue(
+                any(G_ok['R'][n] for n in alc_ok),
+                'Q1 deep horizontal drop-off under -128 lintel must reach lower z=-256 alcove',
+            )
+
+            # 2a) Blocked by low lintel clipping descending arc
+            p_blk = pathlib.Path(td) / 'q1_drop_blocked.bsp'
+            _write_boxes_room_bsp(
+                p_blk, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids + [(208, 0, -160, 240, 192, 128)],
+                liquid_boxes=lava, spawns=spawns,
+            )
+            G_blk = vprofile.build_floor_graph(str(p_blk))
+            self.assertFalse(
+                any(G_blk['R'][n] for n in _alcove_nodes(G_blk)),
+                'Q1 low lintel clipping descending arc must block the drop-off',
+            )
+
+            # 2b) Parabola vs straight-line discriminator: overhang bottom at z=-56 clears a straight
+            # line from rim (x_off=136, z=0) to alcove (x=232, z=-256) by >30u, but clips the higher
+            # v_z0=0 parabola f - u^2 * drop (head reaches z=-31 at x=192).
+            p_parab = pathlib.Path(td) / 'q1_drop_parabola_lintel.bsp'
+            _write_boxes_room_bsp(
+                p_parab, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids + [(208, 0, -56, 240, 192, 128)],
+                liquid_boxes=lava, spawns=spawns,
+            )
+            G_parab = vprofile.build_floor_graph(str(p_parab))
+            self.assertTrue(_alcove_nodes(G_parab))
+            self.assertFalse(
+                any(G_parab['R'][n] for n in _alcove_nodes(G_parab)),
+                'Q1 overhang clearing a straight line but clipping the v_z0=0 parabola must block',
+            )
+
+            # 2c) Blocked by thin 8u mid-shaft wall (verifies swept hull-1 trace vs discrete samples)
+            p_wall = pathlib.Path(td) / 'q1_drop_thin_wall.bsp'
+            _write_boxes_room_bsp(
+                p_wall, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids + [(176, 0, -320, 184, 192, 128)],
+                liquid_boxes=lava, spawns=spawns,
+            )
+            G_wall = vprofile.build_floor_graph(str(p_wall))
+            self.assertFalse(
+                any(G_wall['R'][n] for n in _alcove_nodes(G_wall)),
+                'Q1 thin 8u mid-shaft wall must block the swept descending drop arc',
+            )
+
+            # 2d) Blocked by suspended mid-air lava volume in shaft above a dry lower alcove
+            p_mid_lava = pathlib.Path(td) / 'q1_drop_mid_lava.bsp'
+            _write_boxes_room_bsp(
+                p_mid_lava, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids,
+                liquid_boxes=lava + [((160, 0, -128, 224, 192, -32), -5)],
+                spawns=spawns,
+            )
+            G_mid_lava = vprofile.build_floor_graph(str(p_mid_lava))
+            self.assertTrue(_alcove_nodes(G_mid_lava))
+            self.assertFalse(
+                any(G_mid_lava['R'][n] for n in _alcove_nodes(G_mid_lava)),
+                'Q1 suspended mid-air lava in drop shaft must block drop onto dry alcove',
+            )
+
+            # 2e) Blocked by lethal trigger_hurt (dmg=200), allowed by non-lethal (dmg=20) & NOT_DEATHMATCH
+            p_hurt = pathlib.Path(td) / 'q1_drop_lethal_hurt.bsp'
+            _write_boxes_room_bsp(
+                p_hurt, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids, liquid_boxes=lava, spawns=spawns,
+                extra_ents=[{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200'}],
+                submodel_boxes=[(160, 0, -192, 224, 192, -64)],
+            )
+            G_hurt = vprofile.build_floor_graph(str(p_hurt))
+            self.assertFalse(
+                any(G_hurt['R'][n] for n in _alcove_nodes(G_hurt)),
+                'Q1 lethal trigger_hurt in drop shaft must block horizontal drop-off edge',
+            )
+            p_hurt_nonlethal = pathlib.Path(td) / 'q1_drop_nonlethal_hurt.bsp'
+            _write_boxes_room_bsp(
+                p_hurt_nonlethal, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids, liquid_boxes=lava, spawns=spawns,
+                extra_ents=[{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '20'}],
+                submodel_boxes=[(160, 0, -192, 224, 192, -64)],
+            )
+            G_hurt_nonlethal = vprofile.build_floor_graph(str(p_hurt_nonlethal))
+            self.assertTrue(
+                any(G_hurt_nonlethal['R'][n] for n in _alcove_nodes(G_hurt_nonlethal)),
+                'Q1 non-lethal trigger_hurt (dmg=20 < 100) must not block horizontal drop-off',
+            )
+            p_hurt_nodm = pathlib.Path(td) / 'q1_drop_nodm_hurt.bsp'
+            _write_boxes_room_bsp(
+                p_hurt_nodm, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=base_solids, liquid_boxes=lava, spawns=spawns,
+                extra_ents=[{'classname': 'trigger_hurt', 'model': '*1', 'dmg': '200', 'spawnflags': '2048'}],
+                submodel_boxes=[(160, 0, -192, 224, 192, -64)],
+            )
+            G_hurt_nodm = vprofile.build_floor_graph(str(p_hurt_nodm))
+            self.assertTrue(
+                any(G_hurt_nodm['R'][n] for n in _alcove_nodes(G_hurt_nodm)),
+                'Q1 NOT_DEATHMATCH trigger_hurt must not block arena horizontal drop-off',
+            )
+
+            # 3) Over-wide gap beyond QW drop physics (drop=256u, h>=256u > 220.8u)
+            p_wide = pathlib.Path(td) / 'q1_drop_wide.bsp'
+            _write_boxes_room_bsp(
+                p_wide, bounds=(0, 0, -320, 512, 192, 128),
+                solid_boxes=[(0, 0, -320, 128, 192, 0), (384, 0, -320, 512, 192, -256)],
+                liquid_boxes=[((128, 0, -320, 384, 192, -304), -5)],
+                spawns=spawns,
+            )
+            G_wide = vprofile.build_floor_graph(str(p_wide))
+            wide_alc = _alcove_nodes(G_wide, x_min=384.0, z_target=-256.0)
+            self.assertTrue(wide_alc)
+            self.assertFalse(
+                any(G_wide['R'][n] for n in wide_alc),
+                'Q1 over-wide horizontal drop gap must remain unreachable',
+            )
+
+            # 4) Vertical drop exceeding ARENA_DROP_MAX (576u > 512u)
+            p_deep = pathlib.Path(td) / 'q1_drop_deep.bsp'
+            _write_boxes_room_bsp(
+                p_deep, bounds=(0, 0, -640, 512, 192, 128),
+                solid_boxes=[
+                    (0, 0, -640, 128, 192, 0),
+                    (240, 0, -640, 384, 192, -576),
+                    (384, 0, -640, 512, 192, 128),
+                ],
+                liquid_boxes=[((128, 0, -640, 240, 192, -624), -5)],
+                spawns=spawns,
+            )
+            G_deep = vprofile.build_floor_graph(str(p_deep))
+            deep_alc = _alcove_nodes(G_deep, x_min=240.0, z_target=-576.0)
+            self.assertTrue(deep_alc)
+            self.assertFalse(
+                any(G_deep['R'][n] for n in deep_alc),
+                'Q1 drop exceeding ARENA_DROP_MAX (512u) must remain unreachable',
+            )
+
+    def test_vprofile_q1_drop_does_not_penetrate_hazard_floor_slab(self):
+        # Verify adjacent 1-cell drops and running gap landings cannot pass through the solid slab
+        # underneath an excluded slime (-4) or lava (-5) floor into a stacked dry room below,
+        # while normal drops, drops onto dry bridges above lava, drops inside a lower room under
+        # an overhead lava pool, and gap jumps over lava onto a far dry ledge all still work.
+        def _nodes_in(G, x0, x1, z_target):
+            return [
+                n for n, (i, j, f) in enumerate(G['nodes'])
+                if x0 <= G['cxy'](i, j)[0] <= x1 and abs(f - z_target) < 2.0
+            ]
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1) Stacked dry room (z=0..80) directly beneath lava (-5) and slime (-4) pools
+            #    (solid pool floor slab z=80..96, liquid z=96..120), adjacent to dry rim z=128.
+            for contents, tag in ((-5, 'lava'), (-4, 'slime')):
+                p_blk = pathlib.Path(td) / f'q1_drop_{tag}_slab.bsp'
+                _write_boxes_room_bsp(
+                    p_blk,
+                    bounds=(0, 0, 0, 256, 128, 256),
+                    solid_boxes=[
+                        (0, 0, 0, 112, 128, 128),    # west rim floor at z=128
+                        (112, 0, 80, 256, 128, 96),  # solid slab separating pool from lower room
+                    ],
+                    liquid_boxes=[((112, 0, 96, 256, 128, 120), contents)],
+                    spawns=[(48, 64, 152)],
+                )
+                G_blk = vprofile.build_floor_graph(str(p_blk))
+                lower = _nodes_in(G_blk, 0, 256, 0.0)
+                upper = _nodes_in(G_blk, 0, 256, 128.0)
+                self.assertTrue(lower, f'{tag}: expected scanned lower dry room nodes')
+                self.assertTrue(any(G_blk['R'][n] for n in upper), f'{tag}: upper rim must be reachable')
+                lower_set = set(lower)
+                cross = [
+                    (u, v, k) for u in upper for v, _c, k in G_blk['adj'][u] if v in lower_set
+                ]
+                self.assertEqual(
+                    cross, [],
+                    f'{tag}: no edge may penetrate solid {tag} pool floor into lower room: {cross}',
+                )
+                self.assertFalse(
+                    any(G_blk['R'][n] for n in lower),
+                    f'{tag}: enclosed dry room beneath {tag} pool must stay unreachable',
+                )
+
+            # 1b) Flush lava pool (pool floor hf == rim f == 128, slab z=112..128) above a lower dry
+            #     room extending beneath the rim slab so column x=120 has both the lower dry floor
+            #     (z=0) and the flush lava floor (z=128) adjacent to the rim node at x=104.
+            p_flush = pathlib.Path(td) / 'q1_drop_flush_lava_slab.bsp'
+            _write_boxes_room_bsp(
+                p_flush,
+                bounds=(0, 0, 0, 256, 128, 256),
+                solid_boxes=[
+                    (0, 0, 112, 112, 128, 128),
+                    (112, 0, 112, 256, 128, 128),
+                ],
+                liquid_boxes=[((112, 0, 128, 256, 128, 144), -5)],
+                spawns=[(48, 64, 152)],
+            )
+            G_flush = vprofile.build_floor_graph(str(p_flush))
+            lower_fl = _nodes_in(G_flush, 120, 248, 0.0)
+            self.assertTrue(lower_fl)
+            self.assertFalse(
+                any(G_flush['R'][n] for n in lower_fl),
+                'Flush lava pool slab (hf == f) must block drop into lower dry room',
+            )
+
+            # 1c) Deep flush lava pool (pool bottom 8u and 48u below rim z=128, lava surface at
+            #     z=144 above rim feet probe, solid pool bottom slab above a closed lower dry room
+            #     at z=0). On the lip column x=120, S0(120, y, 126) is still in lava, so a single
+            #     probe 2u below hf would miss the deeper bottom slab and allow phantom drops into
+            #     the room below (e1m7 pattern).
+            for depth, slab_h in ((8, 2), (48, 16)):
+                bot_z = 128 - depth
+                p_deep_haz = pathlib.Path(td) / f'q1_drop_deep_flush_lava_{depth}.bsp'
+                _write_boxes_room_bsp(
+                    p_deep_haz,
+                    bounds=(0, 0, 0, 256, 128, 256),
+                    solid_boxes=[
+                        (0, 0, 112, 112, 128, 128),                  # west rim slab z=112..128
+                        (112, 0, bot_z - slab_h, 256, 128, bot_z),   # solid bottom slab of deep pool
+                    ],
+                    liquid_boxes=[((112, 0, bot_z, 256, 128, 144), -5)],
+                    spawns=[(48, 64, 152)],
+                )
+                G_dh = vprofile.build_floor_graph(str(p_deep_haz))
+                lower_dh = _nodes_in(G_dh, 0, 256, 0.0)
+                self.assertTrue(lower_dh, f'depth={depth}: expected scanned lower dry room nodes')
+                self.assertFalse(
+                    any(G_dh['R'][n] for n in lower_dh),
+                    f'Deep flush lava pool (depth={depth}u, slab={slab_h}u) must block drop into lower dry room',
+                )
+
+            # 2) Shallow lava trough (f=64, 64u wide x in [96, 160], slab z=60..64, lava z=64..72)
+            #    above lower dry room (z=0..60, f - F[m] == 64 <= drop_lo) with far dry ledge at x>=160:
+            #    neither 1-cell drop nor s=2 gap landing may enter lower room, while jumping over the
+            #    lava trough onto the far dry ledge must still succeed.
+            p_gap = pathlib.Path(td) / 'q1_gap_over_lava_slab.bsp'
+            _write_boxes_room_bsp(
+                p_gap,
+                bounds=(0, 0, 0, 288, 128, 256),
+                solid_boxes=[
+                    (0, 0, 0, 96, 128, 64),       # west dry rim z=64
+                    (96, 0, 60, 160, 128, 64),    # thin solid slab under 64u lava trough
+                    (160, 0, 0, 288, 128, 64),    # east far dry ledge z=64
+                ],
+                liquid_boxes=[((96, 0, 64, 160, 128, 72), -5)],
+                spawns=[(48, 64, 88)],
+            )
+            G_gap = vprofile.build_floor_graph(str(p_gap))
+            lower_gap = _nodes_in(G_gap, 104, 152, 0.0)
+            far_gap = _nodes_in(G_gap, 168, 280, 64.0)
+            self.assertTrue(lower_gap, 'Expected scanned lower dry room under 64u lava trough')
+            self.assertTrue(far_gap, 'Expected scanned far dry ledge across lava trough')
+            self.assertFalse(
+                any(G_gap['R'][n] for n in lower_gap),
+                'Neither drop nor gap landing may penetrate shallow lava trough floor into room below',
+            )
+            self.assertTrue(
+                any(G_gap['R'][n] for n in far_gap),
+                'Gap jump over lava trough onto far dry ledge must still succeed',
+            )
+
+            # 3a) Positive control: removing the hazard slab restores normal open drop into lower room
+            p_open = pathlib.Path(td) / 'q1_drop_open.bsp'
+            _write_boxes_room_bsp(
+                p_open,
+                bounds=(0, 0, 0, 256, 128, 256),
+                solid_boxes=[(0, 0, 0, 112, 128, 128)],
+                spawns=[(48, 64, 152)],
+            )
+            G_open = vprofile.build_floor_graph(str(p_open))
+            lower_open = _nodes_in(G_open, 0, 256, 0.0)
+            self.assertTrue(lower_open)
+            self.assertTrue(
+                any(G_open['R'][n] for n in lower_open),
+                'Normal open drop without hazard slab must still reach lower floor',
+            )
+            upper_open = _nodes_in(G_open, 0, 256, 128.0)
+            lower_open_set = set(lower_open)
+            self.assertTrue(
+                any(
+                    k == 'drop' and v in lower_open_set
+                    and max(
+                        abs(G_open['nodes'][v][0] - G_open['nodes'][u][0]),
+                        abs(G_open['nodes'][v][1] - G_open['nodes'][u][1]),
+                    ) == 1
+                    for u in upper_open for v, _c, k in G_open['adj'][u]
+                ),
+                'Expected 1-cell drop edge into open lower floor',
+            )
+
+            # 3b) Positive control: dropping onto a dry bridge (z=96) above a lava pit (z=0..16)
+            p_bridge = pathlib.Path(td) / 'q1_drop_bridge_over_lava.bsp'
+            _write_boxes_room_bsp(
+                p_bridge,
+                bounds=(0, 0, 0, 256, 128, 288),
+                solid_boxes=[
+                    (0, 0, 0, 112, 128, 192),     # upper rim z=192
+                    (112, 0, 80, 256, 128, 96),   # dry bridge z=96 over lava pit
+                ],
+                liquid_boxes=[((112, 0, 0, 256, 128, 16), -5)],
+                spawns=[(48, 64, 216)],
+            )
+            G_br = vprofile.build_floor_graph(str(p_bridge))
+            bridge_nodes = _nodes_in(G_br, 120, 248, 96.0)
+            self.assertTrue(bridge_nodes)
+            self.assertTrue(
+                any(G_br['R'][n] for n in bridge_nodes),
+                'Drop onto dry bridge above lava pit (hf < F[m]) must still succeed',
+            )
+
+            # 3c) Positive control: dropping inside lower room (z=48 -> z=0) under overhead lava pool (z=144)
+            p_under = pathlib.Path(td) / 'q1_drop_under_overhead_lava.bsp'
+            _write_boxes_room_bsp(
+                p_under,
+                bounds=(0, 0, 0, 256, 128, 256),
+                solid_boxes=[
+                    (0, 0, 0, 112, 128, 48),       # lower-room ledge z=48
+                    (0, 0, 128, 256, 128, 144),    # overhead slab above lower room
+                ],
+                liquid_boxes=[((0, 0, 144, 256, 128, 160), -5)],
+                spawns=[(48, 64, 72)],
+            )
+            G_un = vprofile.build_floor_graph(str(p_under))
+            low_un = _nodes_in(G_un, 120, 248, 0.0)
+            self.assertTrue(low_un)
+            self.assertTrue(
+                any(G_un['R'][n] for n in low_un),
+                'Drop inside lower room beneath overhead lava pool (hf > f) must still succeed',
+            )
+
+            # 3d) Positive control: slab-free lava shaft hanging directly over a lower dry room
+            #     (ctf5 Quad room pattern). The 32u hull catches the rim wall lip at x=120 inside
+            #     lava, but there is no solid slab under (x=120, y) between the lip and lower floor
+            #     so dropping through the lava shaft into the lower room must remain reachable.
+            p_shaft = pathlib.Path(td) / 'q1_drop_lava_shaft_no_slab.bsp'
+            _write_boxes_room_bsp(
+                p_shaft,
+                bounds=(0, 0, 0, 256, 128, 256),
+                solid_boxes=[(0, 0, 112, 112, 128, 128)],
+                liquid_boxes=[((112, 0, 96, 256, 128, 144), -5)],
+                spawns=[(48, 64, 152)],
+            )
+            G_sh = vprofile.build_floor_graph(str(p_shaft))
+            low_sh = _nodes_in(G_sh, 0, 256, 0.0)
+            self.assertTrue(low_sh, 'Expected scanned lower room under slab-free lava shaft')
+            self.assertTrue(
+                any(G_sh['R'][n] for n in low_sh),
+                'Slab-free lava shaft hanging over lower room must stay reachable via drop',
+            )
 
 
 @unittest.skipUnless(HAS_NUMBA, 'numba required for vprofile tests')

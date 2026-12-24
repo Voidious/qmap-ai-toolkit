@@ -1,6 +1,6 @@
 """Gameplay and layout checks on the generator's column grid and prism list.
 
-- every spawn stands on floor with player clearance, spacing, and mutual sightlines
+- every spawn stands on floor with player clearance, spacing, mutual sightlines, and clearance from active MP brush movers (`func_plat` pits/shafts, closed/swept doors, gates, buttons, `func_train` paths), active `trigger_hurt` volumes, and Q2 `64x64` `dmspot` pads (SP starts checked against initial mover solids only in `--mode sp`)
 - walking/jumping/swimming/teleport/push graph: every spawn reaches every other (`clip()` brushes apply to `PLAYER_AIR` while keeping visual `AIR` / sightlines unblocked)
 - liquid volumes (`liquids`): `*lava*`/`*slime*` excluded from walkable floor and spawns; `*water*` adds swim-out edges and is excluded from spawn placement
 - unreached floor at all heights (excluding hook-only perches)
@@ -8,7 +8,7 @@
 - one-way traps: reachable floor with no walk/jump route back to spawns
 - blind pockets: reachable floor with one way in/out, no item or spawn, and depth > opening width (exempting SP secret alcoves and touch `func_button` alcoves)
 - floating structural solids: unsupported `mat=None`, pillar, or slab (`bridge`/`canopy`/`overhang`/`perch`, skipped in `--mode race`; opt out with `mat='float'`) components with an exposed air bottom neither grounded nor bridged to a wall, plus physical `'lamp'` ceiling fixtures lacking a flush solid non-sky ceiling above every cell
-- stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair and axial ramp walkability (hull-footprint step checks), and 16-unit player-blocking slots
+- stair/ramp foot clearance, diag_ramp head & foot walk-continuity, stair (incl. pre-`CLIP` visible step-solid checks across full width) and axial ramp walkability (hull-footprint step checks), invisible floating `CLIP` floors (> 24u over visual air), and 16-unit player-blocking slots
 - deceptive vertical openings: wide (>= 48u) sub-hull (38..56u) overhangs and lintels between reachable floor/water zones that look passable in hull 0 but block Q1 hull 1
 - prism separation: distance from every prism() footprint to other prisms, fill() rects, and walls (< 64)
 - trusses & buttresses: solid non-sky wall/pillar backing behind buttress() faces and truss() span ends (or continuous ceiling contact for knee=0 ceiling beams)
@@ -20,7 +20,7 @@
 - runtime mechanics: conservative swept storage, clip-aware `PLAYER_AIR` player-hull checks (rider headroom, touch-button stances, `tele_pit` opening headroom, teleporter source/exit stances, exit runways & ledge-drop margins, and Q1 elevated `drop_in` clearance/arc), visual-only structural backing/enclosure (`func_button`, `tele_recess`, `tele_gate`, `tele_pit`) & shootable-button exposure, room-side outer frame and threshold mat clearance, and destination-vs-trigger loop checks
 - race mode (`--mode race [--race-max-gap 256]`): directed start -> checkpoint -> finish route reachability, clustered start spawns, momentum gaps, relaxed one-way drops with dead-pit trap detection, reset-teleporter validation, blind-pocket route POIs, and QuakeWorld +/-4096 network coordinate notices
 - single-player mode (`--mode sp [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]`): explicit `player_start`/`coop_spawns`/`player_start2` validation (including vertical drop-to-floor resolution for elevated / low-gravity / water-drop spawns and elevated teleporter destinations with fall-height awareness), gravity-scaled jump height / ceiling-clipped arcs / gap reach, lethal vs. non-lethal `trigger_hurt` hazard modeling, directed start -> `trigger_changelevel` progression with lock-and-key / target-targetname / trigger_counter / skill-flag / pre-key one-way drop / mid-air run-off softlock detection, lock-and-key / locked-door bypass detection (opt out via `--allow-lock-bypass` or per-door `allow_bypass=True`), bounded multi-key & one-way bridge order/timing search, SP+DM `deathmatch > 0` item-overlap & `NOT_DEATHMATCH (2048)` key/key-door notes when `info_player_deathmatch` spawns are present, per-skill monster HP vs. non-secret usable ammo nominal damage ratio budget audit, relaxed one-way drops with dead-pit traps, secret-alcove blind-pocket exemptions, and hull-1 (`32x32x56`) / hull-2 (`64x64x88`) monster clearance & crucified zombie wall-backing checks
-- Quake 2 mode (`--game q2`, or auto-detected from generator JSON `game='q2'`): Q2 physics (`games.Q2.jump_height` 56u, 66u spawn/teleporter headroom for Q2's `+10u` placement offset), Q2 items/labels (`RL`, `RG`, `BA`, `CA`, `MH`, `QUAD`; no `LG`; rejects `weapon_blaster`, Q1-only items, and non-zero `spawnflags`), Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), `misc_teleporter` reachability/traps/exit checks, and `.wal_json`-backed liquid contents (`--mode race` and `--mode sp` are Quake 1 only)
+- Quake 2 mode (`--game q2`, or auto-detected from generator JSON `game='q2'`): Q2 physics (`games.Q2.jump_height` 56u, 66u spawn/teleporter headroom for Q2's `+10u` placement offset), Q2 items/labels (`RL`, `RG`, `BA`, `CA`, `MH`, `QUAD`; no `LG`; rejects `weapon_blaster`, Q1-only items, and non-zero `spawnflags`), Q2 spawns (`info_player_start` + `info_player_deathmatch` + `info_player_team1/2`), `misc_teleporter` & `tele_pad()` checks, Q2 `g_func.c` mover / `func_train` checks, OpenRA2 per-arena scoping, and `.wal_json`-backed liquid contents (`--mode race` and `--mode sp` are Quake 1 only)
 """
 import heapq
 import itertools
@@ -44,6 +44,7 @@ STEP = _GAME.step_height if _GAME is not None else 18
 HEAD = int(_GAME.standing_height) if _GAME is not None else 56
 DECEPTIVE_VOPEN_MIN = 38      # sub-hull vertical opening lower bound (above <=32-36u sight/grenade windows)
 DECEPTIVE_VOPEN_MIN_SPAN = 48  # minimum horizontal opening width (>=3 grid cells) to flag as deceptive
+FLOATING_CLIP_MAX_GAP = 24    # max vertical air gap below an invisible CLIP floor before flagging as floating
 WATERJUMP_HEADROOM_EXTRA = 8  # conservative +8u headroom margin (>=64u for 56u hull) over dry swim-out lips
 Q2_SPAWN_Z_OFFSET = 10     # Q2 PutClientInServer (+9+1) & misc_teleporter_dest (+10) place player 10u above floor
 ITEM_HALF = int(_GAME.pickup_box.width // 2) if _GAME is not None else 16
@@ -1020,6 +1021,78 @@ def build_player_air(AIR, clips, XMIN, YMIN, C, NX, NY):
                     if h > zb:
                         out[i][j] = _subtract_air_spans(out[i][j], zb, h)
     return out
+
+
+def check_floating_clips(d, AIR, reach, *, step_h=STEP, max_gap=FLOATING_CLIP_MAX_GAP):
+    """Detect reachable walkable floors created by invisible `clips` (`CLIP` / `PLAYERCLIP`)
+    sitting over `> max_gap` units of open visual air in pre-clip `AIR`.
+
+    Legitimate `stairs(..., clip=True)` ramps hover at most 16u above their visible step treads
+    (`<= 24u`), while carved-away clipped stairs or floating clip bridges leave reachable floors
+    spanning open visual air and are grouped into contiguous components.
+    """
+    if not d.get('clips') or not reach:
+        return []
+    C, XMIN, YMIN, NX, NY = d['C'], d['XMIN'], d['YMIN'], d['NX'], d['NY']
+    flagged = {}
+    for node in reach:
+        i, j, z = node
+        vis_spans = AIR[i][j]
+        if any(a == z for a, _b in vis_spans):
+            continue
+        # A 32-wide player centered on a 16u cell overlaps orthogonally adjacent cells, so a
+        # flush CLIP over 16u planks with 16u gaps (or a 1-cell ledge rim) is supported whenever
+        # an orthogonal neighbor has a visible floor at the same height z (matching vprofile.py).
+        if any(
+            0 <= i + di < NX and 0 <= j + dj < NY
+            and any(a == z for a, _b in AIR[i + di][j + dj])
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1))
+        ):
+            continue
+        # Only flag if visual geometry at z - 0.5 is open air extending > max_gap below z.
+        gap = None
+        for a, b in vis_spans:
+            if a < z - 0.5 and b > z - 0.5:
+                gap = z - a
+                break
+        if gap is not None and gap > max_gap:
+            flagged[(i, j, z)] = float(gap)
+    if not flagged:
+        return []
+    seen = set()
+    by_col = {}
+    for i, j, z in flagged:
+        by_col.setdefault((i, j), []).append(z)
+    comps = []
+    for key in sorted(flagged):
+        if key in seen:
+            continue
+        comp = []
+        st = [key]
+        seen.add(key)
+        while st:
+            ci, cj, cz = st.pop()
+            comp.append((ci, cj, cz, flagged[(ci, cj, cz)]))
+            for di, dj in ((1, 0), (-1, 0), (0, 1), (0, -1), (0, 0)):
+                for nz in by_col.get((ci + di, cj + dj), ()):
+                    nk = (ci + di, cj + dj, nz)
+                    if nk not in seen and abs(nz - cz) <= step_h + 1:
+                        seen.add(nk)
+                        st.append(nk)
+        xs = [XMIN + ci * C for ci, _cj, _cz, _g in comp]
+        ys = [YMIN + cj * C for _ci, cj, _cz, _g in comp]
+        zs = [cz for _ci, _cj, cz, _g in comp]
+        max_g = max(g for _ci, _cj, _cz, g in comp)
+        comps.append(dict(
+            x0=min(xs), x1=max(xs) + C,
+            y0=min(ys), y1=max(ys) + C,
+            zlo=min(zs), zhi=max(zs),
+            cells=len(comp),
+            area=len(comp) * C * C,
+            max_gap=round(max_g, 1) + 0.0,
+        ))
+    comps.sort(key=lambda c_: (-c_['area'], c_['x0'], c_['y0'], c_['zlo']))
+    return comps
 
 
 # ------------------------------------------------------------------ prism separation
@@ -2529,6 +2602,240 @@ def check_vertical_openings(d, AIR, reach, water_nodes, *, game=None,
     return findings
 
 
+def _q2_movedir(angle):
+    """Q2 G_SetMovedir (g_utils.c:381): -1=up, -2=down, else horizontal yaw in degrees."""
+    a = float(angle)
+    if a == -1.0:
+        return (0.0, 0.0, 1.0)
+    if a == -2.0:
+        return (0.0, 0.0, -1.0)
+    rad = math.radians(a)
+    cx, cy = math.cos(rad), math.sin(rad)
+    if abs(cx) < 1e-9:
+        cx = 0.0
+    elif abs(abs(cx) - 1.0) < 1e-9:
+        cx = math.copysign(1.0, cx)
+    if abs(cy) < 1e-9:
+        cy = 0.0
+    elif abs(abs(cy) - 1.0) < 1e-9:
+        cy = math.copysign(1.0, cy)
+    return (cx, cy, 0.0)
+
+
+def _q2_parse_vec3(raw):
+    """Parse a 3-vector from a sequence or whitespace-separated string, or return None."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        parts = raw.split()
+        if len(parts) != 3:
+            return None
+        try:
+            vals = tuple(float(p) for p in parts)
+        except ValueError:
+            return None
+    elif isinstance(raw, (list, tuple)) and len(raw) == 3:
+        try:
+            vals = tuple(float(p) for p in raw)
+        except (TypeError, ValueError):
+            return None
+    else:
+        return None
+    return vals if all(math.isfinite(v) for v in vals) else None
+
+
+def _q2_rotated_sweep_aabb(bounds, z0, z1, pivot, axis, deg):
+    """Conservative AABB enclosing box [bounds, z0..z1] swept by `deg` degrees around `pivot` on `axis`."""
+    x0, y0, x1, y1 = bounds
+    px, py, pz = pivot
+    corners = (
+        (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+        (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
+    )
+    steps = max(8, int(math.ceil(abs(deg) / 10.0)))
+    xs, ys, zs = [], [], []
+    for k in range(steps + 1):
+        rad = math.radians(deg * k / steps)
+        c, s = math.cos(rad), math.sin(rad)
+        for cx, cy, cz in corners:
+            rx, ry, rz = cx - px, cy - py, cz - pz
+            if axis == 'x':
+                nx, ny, nz = rx, ry * c - rz * s, ry * s + rz * c
+            elif axis == 'y':
+                nx, ny, nz = rx * c + rz * s, ry, -rx * s + rz * c
+            else:
+                nx, ny, nz = rx * c - ry * s, rx * s + ry * c, rz
+            xs.append(px + nx)
+            ys.append(py + ny)
+            zs.append(pz + nz)
+    return (min(xs), min(ys), max(xs), max(ys)), min(zs), max(zs)
+
+
+def _q2_index_path_corners(d):
+    """Normalize generator JSON `path_corners` (dict or list) into `{targetname: dict}`."""
+    raw = d.get('path_corners')
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                entry = dict(v)
+                entry.setdefault('targetname', str(k))
+                out[str(k)] = entry
+    elif isinstance(raw, (list, tuple)):
+        for v in raw:
+            if isinstance(v, dict) and v.get('targetname'):
+                out[str(v['targetname'])] = dict(v)
+    return out
+
+
+def _q2_validate_mover_keys(mover, name, gspec, findings):
+    """Validate Q2 mover keys (`speed`, `accel`, `decel`, `distance`, `angle`, `lip`, `wait`,
+    `spawnflags`) against id's g_func.c definitions. Returns `(mspec, sf_int)`."""
+    cls = mover['classname']
+    keys = mover.get('keys') or {}
+    mspec = gspec.movers.get(cls)
+    sf_int = 0
+    if 'spawnflags' in keys and keys['spawnflags'] is not None:
+        raw_sf = keys['spawnflags']
+        try:
+            if isinstance(raw_sf, bool):
+                raise ValueError('bool')
+            sf_f = float(raw_sf)
+            if not math.isfinite(sf_f) or not sf_f.is_integer() or sf_f < 0:
+                raise ValueError('bad int')
+            sf_int = int(sf_f)
+        except (TypeError, ValueError):
+            findings.append(f'{name}: invalid Q2 spawnflags value {raw_sf!r}')
+        else:
+            if mspec is not None:
+                valid_mask = sum(mspec.spawnflag_bits) | gspec.entity_filter_spawnflags
+                unknown = sf_int & ~valid_mask
+                if unknown:
+                    known_desc = ', '.join(
+                        f'{bit}={lbl}' for bit, lbl in sorted(mspec.spawnflag_bits.items())
+                    ) or 'none'
+                    findings.append(
+                        f'{name}: unknown Q2 spawnflags bit(s) 0x{unknown:x} ({unknown}) '
+                        f'for {cls} (valid g_func.c bits: {known_desc})'
+                    )
+                if cls == 'func_door_rotating' and (sf_int & 64) and (sf_int & 128):
+                    findings.append(
+                        f'{name}: both DOOR_X_AXIS (64) and DOOR_Y_AXIS (128) set '
+                        f'(g_func.c prioritizes X_AXIS)'
+                    )
+    parsed_kin = {}
+    for kname in ('speed', 'accel', 'decel'):
+        if kname in keys and keys[kname] is not None:
+            raw_v = keys[kname]
+            try:
+                if isinstance(raw_v, bool):
+                    raise ValueError('bool')
+                fv = float(raw_v)
+                if not math.isfinite(fv) or fv < 0:
+                    raise ValueError('negative')
+            except (TypeError, ValueError):
+                findings.append(f'{name}: invalid Q2 {kname}={raw_v!r} (expected finite >= 0)')
+            else:
+                parsed_kin[kname] = fv
+    # In id Q2 g_func.c, only SP_func_plat multiplies speed/accel/decel by 0.1 into 10 Hz
+    # per-frame units. SP_func_door and SP_func_button do NOT scale keys, and SP_func_door
+    # doubles speed in deathmatch before defaulting accel/decel, so any explicit accel/decel on
+    # func_door (or accel/decel != speed on func_button) flips Move_Calc into unscaled 10x
+    # per-frame Think_AccelMove.
+    if cls == 'func_door':
+        bad_ad = [k for k in ('accel', 'decel') if parsed_kin.get(k, 0.0) > 0.0]
+        if bad_ad:
+            findings.append(
+                f"{name}: Q2 func_door explicit {'/'.join(bad_ad)} breaks in deathmatch "
+                f"(g_func.c doubles speed before defaulting accel/decel and omits 0.1x scaling, "
+                f"flipping Move_Calc into 10x per-frame Think_AccelMove; omit accel/decel)"
+            )
+    elif cls == 'func_button':
+        eff_spd = parsed_kin.get('speed') or (mspec.default_speed if mspec else 40.0)
+        bad_ad = [
+            k for k in ('accel', 'decel')
+            if parsed_kin.get(k, 0.0) > 0.0 and abs(parsed_kin[k] - eff_spd) > 1e-6
+        ]
+        if bad_ad:
+            findings.append(
+                f"{name}: Q2 func_button explicit {'/'.join(bad_ad)} != speed ({eff_spd:g}) "
+                f"flips Move_Calc into unscaled 10x per-frame Think_AccelMove (g_func.c; omit accel/decel)"
+            )
+    elif cls == 'func_plat' and all(
+        k not in keys or keys[k] is None or k in parsed_kin
+        for k in ('speed', 'accel', 'decel')
+    ):
+        eff_spd = parsed_kin.get('speed') or (mspec.default_speed if mspec else 200.0)
+        eff_acc = parsed_kin.get('accel') or (mspec.default_accel if mspec else 50.0)
+        eff_dec = parsed_kin.get('decel') or (mspec.default_decel if mspec else 50.0)
+        if abs(eff_acc - eff_spd) < 1e-6 and abs(eff_dec - eff_spd) < 1e-6:
+            findings.append(
+                f"{name}: Q2 func_plat accel == decel == speed ({eff_spd:g}) hits "
+                f"Move_Begin's unscaled constant-speed path at {eff_spd * 0.1:g} u/s "
+                f"(10x slower than speed; g_func.c:99,115,485-498 — set accel/decel != speed)"
+            )
+    if 'wait' in keys and keys['wait'] is not None:
+        raw_w = keys['wait']
+        try:
+            if isinstance(raw_w, bool):
+                raise ValueError('bool')
+            fw = float(raw_w)
+            if not math.isfinite(fw) or (fw < 0 and fw != -1):
+                raise ValueError('bad wait')
+        except (TypeError, ValueError):
+            findings.append(f'{name}: invalid Q2 wait={raw_w!r} (expected finite >= 0 or -1)')
+    if 'lip' in keys and keys['lip'] is not None:
+        raw_l = keys['lip']
+        try:
+            if isinstance(raw_l, bool):
+                raise ValueError('bool')
+            fl = float(raw_l)
+            if not math.isfinite(fl):
+                raise ValueError('non-finite')
+        except (TypeError, ValueError):
+            findings.append(f'{name}: invalid Q2 lip={raw_l!r} (expected finite number)')
+    if 'angle' in keys and keys['angle'] is not None:
+        raw_a = keys['angle']
+        try:
+            if isinstance(raw_a, bool):
+                raise ValueError('bool')
+            fa = float(raw_a)
+            if not math.isfinite(fa):
+                raise ValueError('non-finite')
+        except (TypeError, ValueError):
+            findings.append(f'{name}: invalid Q2 angle={raw_a!r} (expected finite degrees or -1/-2)')
+    if 'distance' in keys and keys['distance'] is not None:
+        raw_d = keys['distance']
+        try:
+            if isinstance(raw_d, bool):
+                raise ValueError('bool')
+            fd = float(raw_d)
+            if not math.isfinite(fd):
+                raise ValueError('non-finite')
+        except (TypeError, ValueError):
+            findings.append(f'{name}: invalid Q2 distance={raw_d!r} (expected finite number)')
+        else:
+            if cls == 'func_door_rotating':
+                if fd < 0 or fd > 360:
+                    findings.append(
+                        f'{name}: invalid Q2 distance={raw_d!r} for func_door_rotating '
+                        f'(expected degrees in 0..360; use DOOR_REVERSE=2 for negative swing)'
+                    )
+            elif cls in ('func_door', 'func_plat', 'func_button'):
+                findings.append(
+                    f'{name}: Q2 {cls} ignores "distance" key in g_func.c '
+                    f'(use lip/height on sliding movers; distance is for func_door_rotating)'
+                )
+    if cls == 'func_door_secret':
+        bad_tw = [k for k in ('t_width', 't_length') if keys.get(k) is not None]
+        if bad_tw:
+            findings.append(
+                f"{name}: Q2 func_door_secret ignores {'/'.join(bad_tw)} in g_func.c "
+                f"(travel is always computed from brush size)"
+            )
+    return mspec, sf_int
+
+
 def _parse_misc_teleporter(entry):
     """Normalize a Q2 `misc_teleporters` entry into `(tx, ty, z, dx, dy, dz, angle)`."""
     if isinstance(entry, dict):
@@ -2543,7 +2850,7 @@ def _parse_misc_teleporter(entry):
 
 
 # ------------------------------------------------------------------ main check runner
-def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air=None):
+def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air=None, mode='arena'):
     """Conservative swept-box, rider headroom, button backing/activation and teleporter enclosure/landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Player-hull checks (teleporter stance/runway/drop-in, tele_pit opening headroom, touch-button
@@ -2680,12 +2987,210 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
         return False
 
     sweeps = []
+    spawn_mover_volumes = []  # (index, name, cls, sf_int, swept_boxes, init_boxes)
+    q2_path_corners = _q2_index_path_corners(d) if is_q2 else {}
     for index, mover in enumerate(d.get('movers', [])):
+        cls = mover['classname']
         bounds = mover['rect']
         lower, upper = mover['z0'], mover['z1']
-        dx, dy, dz = mover['delta']
-        name = f"{mover['classname']} #{index}"
-        if mover['classname'] == 'func_door_secret' and 'delta1' in mover and 'delta2' in mover:
+        sx, sy, sz = bounds[2] - bounds[0], bounds[3] - bounds[1], upper - lower
+        mkeys = mover.get('keys') or {}
+        name = f"{cls} #{index}"
+        mspec, sf_int = _q2_validate_mover_keys(mover, name, _gspec, findings) if is_q2 else (None, int(mkeys.get('spawnflags', 0) or 0))
+        dx, dy, dz = mover.get('delta', (0, 0, 0))
+        rot_axis = None
+        rot_deg = 0.0
+        train_legs_meta = []
+        extra_spawn_boxes = []
+        if is_q2 and cls == 'func_plat':
+            lip = float(mkeys.get('lip') or 8.0)
+            h_raw = float(mkeys.get('height') or 0.0)
+            # Q2 spreads inline brush-model mins/maxs by +/-1 (bsp_template.c:244-248), so
+            # ent->maxs[2] - ent->mins[2] is brush sz + 2 when height is omitted (g_func.c:512).
+            travel = h_raw if h_raw > 0 else ((sz + 2.0) - lip)
+            if travel <= 0:
+                findings.append(f'{name}: Q2 func_plat travel <= 0 (height={h_raw:g}, size_z={sz:g}, lip={lip:g})')
+                travel = max(0.0, -float(dz))
+            dx, dy, dz = 0.0, 0.0, -travel
+            swept = (bounds[0], bounds[1], bounds[2], bounds[3])
+            legs = [(swept, min(lower, lower + dz), max(upper, upper + dz))]
+        elif is_q2 and cls == 'func_door':
+            ang_val = mkeys.get('angle', 0)
+            try:
+                mdir = _q2_movedir(ang_val if ang_val is not None else 0)
+            except (TypeError, ValueError):
+                mdir = (1.0, 0.0, 0.0)
+            lip = float(mkeys.get('lip') or 8.0)
+            # Q2 spreads inline model bounds by +/-1 -> ent->size = brush_size + 2 (g_func.c:1109).
+            travel = abs(mdir[0]) * (sx + 2.0) + abs(mdir[1]) * (sy + 2.0) + abs(mdir[2]) * (sz + 2.0) - lip
+            if travel <= 0:
+                findings.append(f'{name}: Q2 func_door travel <= 0 (lip={lip:g} >= travel axis extent)')
+            dx, dy, dz = mdir[0] * travel, mdir[1] * travel, mdir[2] * travel
+            swept = (min(bounds[0], bounds[0] + dx), min(bounds[1], bounds[1] + dy),
+                     max(bounds[2], bounds[2] + dx), max(bounds[3], bounds[3] + dy))
+            legs = [(swept, min(lower, lower + dz), max(upper, upper + dz))]
+        elif is_q2 and cls == 'func_door_rotating':
+            rot_axis = 'x' if (sf_int & 64) else ('y' if (sf_int & 128) else 'z')
+            dist_deg = float(mkeys.get('distance') or 90.0)
+            rot_sign = -1.0 if (sf_int & 2) else 1.0
+            rot_deg = rot_sign * dist_deg
+            pivot = _q2_parse_vec3(mover.get('origin')) or _q2_parse_vec3(mkeys.get('origin'))
+            if pivot is None:
+                findings.append(f'{name}: Q2 func_door_rotating requires an origin brush/pivot')
+                pivot = (float(bounds[0]), float(bounds[1]), float(lower))
+            swept, bottom, top = _q2_rotated_sweep_aabb(bounds, lower, upper, pivot, rot_axis, rot_deg)
+            legs = [(swept, bottom, top)]
+        elif is_q2 and cls == 'func_door_secret':
+            # Q2 SP_func_door_secret (g_func.c:1873-1885) always computes travel from ent->size
+            # (= brush size + 2 from bsp_template.c:244-248), ignoring Q1 t_width/t_length keys.
+            try:
+                ang_rad = math.radians(float(mkeys.get('angle') or 0.0))
+            except (TypeError, ValueError):
+                ang_rad = 0.0
+            fx, fy = math.cos(ang_rad), math.sin(ang_rad)
+            rx, ry = math.sin(ang_rad), -math.cos(ang_rad)
+            sx_e, sy_e, sz_e = sx + 2.0, sy + 2.0, sz + 2.0
+            if sf_int & 4:  # SECRET_1ST_DOWN
+                d1x, d1y, d1z = 0.0, 0.0, -float(sz_e)
+            else:
+                side_s = -1.0 if (sf_int & 2) else 1.0  # SECRET_1ST_LEFT
+                w1 = abs(rx * sx_e) + abs(ry * sy_e)
+                d1x, d1y, d1z = side_s * w1 * rx, side_s * w1 * ry, 0.0
+            l2 = abs(fx * sx_e) + abs(fy * sy_e)
+            d2x, d2y, d2z = l2 * fx, l2 * fy, 0.0
+            dx, dy, dz = d1x + d2x, d1y + d2y, d1z + d2z
+            mid = (bounds[0] + d1x, bounds[1] + d1y, bounds[2] + d1x, bounds[3] + d1y)
+            mlo, mhi = lower + d1z, upper + d1z
+            legs = [
+                ((min(bounds[0], mid[0]), min(bounds[1], mid[1]), max(bounds[2], mid[2]), max(bounds[3], mid[3])),
+                 min(lower, mlo), max(upper, mhi)),
+                ((min(mid[0], mid[0] + d2x), min(mid[1], mid[1] + d2y),
+                  max(mid[2], mid[2] + d2x), max(mid[3], mid[3] + d2y)),
+                 min(mlo, mlo + d2z), max(mhi, mhi + d2z)),
+            ]
+        elif is_q2 and cls == 'func_button':
+            ang_val = mkeys.get('angle', 0)
+            try:
+                mdir = _q2_movedir(ang_val if ang_val is not None else 0)
+            except (TypeError, ValueError):
+                mdir = (1.0, 0.0, 0.0)
+            lip = float(mkeys.get('lip') or 4.0)
+            # Q2 spreads inline model bounds by +/-1 -> ent->size = brush_size + 2 (g_func.c:747).
+            travel = abs(mdir[0]) * (sx + 2.0) + abs(mdir[1]) * (sy + 2.0) + abs(mdir[2]) * (sz + 2.0) - lip
+            if travel <= 0:
+                findings.append(f'{name}: Q2 func_button travel <= 0 (lip={lip:g} >= travel axis extent)')
+            dx, dy, dz = mdir[0] * travel, mdir[1] * travel, mdir[2] * travel
+            swept = (min(bounds[0], bounds[0] + dx), min(bounds[1], bounds[1] + dy),
+                     max(bounds[2], bounds[2] + dx), max(bounds[3], bounds[3] + dy))
+            legs = [(swept, min(lower, lower + dz), max(upper, upper + dz))]
+        elif is_q2 and cls == 'func_train':
+            legs = []
+            waypoints_raw = mover.get('waypoints')
+            chain = []
+            if isinstance(waypoints_raw, (list, tuple)) and waypoints_raw:
+                for wp in waypoints_raw:
+                    if isinstance(wp, dict):
+                        wo = _q2_parse_vec3(wp.get('origin'))
+                        if wo is not None:
+                            chain.append((wo, int(wp.get('spawnflags', 0) or 0)))
+                    else:
+                        wo = _q2_parse_vec3(wp)
+                        if wo is not None:
+                            chain.append((wo, 0))
+            else:
+                t0 = (mkeys.get('target') or '').strip()
+                if not t0:
+                    findings.append(f'{name}: Q2 func_train missing target path_corner')
+                elif t0 not in q2_path_corners:
+                    findings.append(f'{name}: Q2 func_train target {t0!r} not found in path_corners')
+                else:
+                    seen_pc = set()
+                    cur_name = t0
+                    while cur_name and cur_name not in seen_pc:
+                        seen_pc.add(cur_name)
+                        pc = q2_path_corners.get(cur_name)
+                        if pc is None:
+                            findings.append(f'{name}: path_corner chain references missing target {cur_name!r}')
+                            break
+                        pc_sf = int(pc.get('spawnflags', 0) or 0)
+                        pc_valid = sum(_gspec.movers['path_corner'].spawnflag_bits) | _gspec.entity_filter_spawnflags
+                        if pc_sf & ~pc_valid:
+                            findings.append(
+                                f'{name}: path_corner {cur_name!r} has unknown Q2 spawnflags 0x{pc_sf & ~pc_valid:x}'
+                            )
+                        po = _q2_parse_vec3(pc.get('origin'))
+                        if po is None:
+                            findings.append(f'{name}: path_corner {cur_name!r} has invalid origin')
+                            break
+                        chain.append((po, pc_sf))
+                        nxt = (pc.get('target') or '').strip()
+                        if nxt and nxt in seen_pc:
+                            # Closed loop: append closing waypoint so return leg is checked too
+                            p_close = q2_path_corners.get(nxt)
+                            p_co = _q2_parse_vec3(p_close.get('origin')) if p_close else None
+                            if p_co is not None:
+                                chain.append((p_co, int(p_close.get('spawnflags', 0) or 0)))
+                            break
+                        cur_name = nxt
+            for wi in range(len(chain) - 1):
+                (ax, ay, az), _sf_a = chain[wi]
+                (bx, by, bz), sf_b = chain[wi + 1]
+                if sf_b & 1:  # PATH_CORNER_TELEPORT
+                    extra_spawn_boxes.append(((ax, ay, ax + sx, ay + sy), az, az + sz))
+                    extra_spawn_boxes.append(((bx, by, bx + sx, by + sy), bz, bz + sz))
+                    continue
+                lrect = (min(ax, bx), min(ay, by), max(ax, bx) + sx, max(ay, by) + sy)
+                lbot, ltop = min(az, bz), max(az, bz) + sz
+                legs.append((lrect, lbot, ltop))
+                train_legs_meta.append((lrect, min(az, bz) + sz, max(az, bz) + sz))
+            if not legs and chain:
+                (ax, ay, az), _ = chain[0]
+                legs = [((ax, ay, ax + sx, ay + sy), az, az + sz)]
+            elif not legs:
+                legs = [(bounds, lower, upper)]
+            extra_spawn_boxes.append((bounds, lower, upper))
+        elif cls == 'func_train':
+            swept = (min(bounds[0], bounds[0] + dx), min(bounds[1], bounds[1] + dy),
+                     max(bounds[2], bounds[2] + dx), max(bounds[3], bounds[3] + dy))
+            bottom, top = min(lower, lower + dz), max(upper, upper + dz)
+            legs = [(swept, bottom, top)]
+            q1_chain = []
+            for wp in (mover.get('waypoints') or ()):
+                wo = _q2_parse_vec3(wp.get('origin') if isinstance(wp, dict) else wp)
+                if wo is not None:
+                    q1_chain.append(wo)
+            if not q1_chain:
+                t0_q1 = (mkeys.get('target') or '').strip()
+                if t0_q1:
+                    pc_map = _q2_index_path_corners(d)
+                    seen_q1 = set()
+                    cur_q1 = t0_q1
+                    while cur_q1 and cur_q1 not in seen_q1:
+                        seen_q1.add(cur_q1)
+                        pc_q1 = pc_map.get(cur_q1)
+                        if pc_q1 is None:
+                            break
+                        po_q1 = _q2_parse_vec3(pc_q1.get('origin'))
+                        if po_q1 is None:
+                            break
+                        q1_chain.append(po_q1)
+                        nxt_q1 = (pc_q1.get('target') or '').strip()
+                        if nxt_q1 and nxt_q1 in seen_q1:
+                            pc_c = pc_map.get(nxt_q1)
+                            po_c = _q2_parse_vec3(pc_c.get('origin')) if pc_c else None
+                            if po_c is not None:
+                                q1_chain.append(po_c)
+                            break
+                        cur_q1 = nxt_q1
+            for wi in range(len(q1_chain) - 1):
+                ax, ay, az = q1_chain[wi]
+                bx, by, bz = q1_chain[wi + 1]
+                extra_spawn_boxes.append(((min(ax, bx), min(ay, by), max(ax, bx) + sx, max(ay, by) + sy),
+                                          min(az, bz), max(az, bz) + sz))
+            if len(q1_chain) == 1:
+                ax, ay, az = q1_chain[0]
+                extra_spawn_boxes.append(((ax, ay, ax + sx, ay + sy), az, az + sz))
+        elif cls == 'func_door_secret' and 'delta1' in mover and 'delta2' in mover:
             d1x, d1y, d1z = mover['delta1']
             d2x, d2y, d2z = mover['delta2']
             mid = (bounds[0] + d1x, bounds[1] + d1y, bounds[2] + d1x, bounds[3] + d1y)
@@ -2698,14 +3203,55 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                  min(mlo, mlo + d2z), max(mhi, mhi + d2z)),
             ]
         else:
+            if cls == 'func_plat' and not dz:
+                h_q1 = float(mkeys.get('height') or 0.0)
+                lip_q1 = float(mkeys.get('lip') or 8.0)
+                travel_q1 = h_q1 if h_q1 > 0 else max(0.0, sz - lip_q1)
+                dz = -travel_q1
             swept = (min(bounds[0], bounds[0] + dx), min(bounds[1], bounds[1] + dy),
                      max(bounds[2], bounds[2] + dx), max(bounds[3], bounds[3] + dy))
             bottom, top = min(lower, lower + dz), max(upper, upper + dz)
             legs = [(swept, bottom, top)]
         for leg_rect, leg_bot, leg_top in legs:
             sweeps.append((index, name, leg_rect, leg_bot, leg_top))
-        if mover['classname'] == 'func_button':
-            angle = math.radians(mover['keys']['angle'])
+        m_spawn_boxes = list(legs) + extra_spawn_boxes
+        if cls == 'func_plat' and not (mkeys.get('targetname') or '').strip():
+            # Untargeted func_plat starts lowered and sweeps up through its shaft; exclude full
+            # pit + rider shaft [z_low - thickness, z_high + HEAD] from player spawns.
+            m_spawn_boxes = [(bounds, min(lower, lower + dz), max(upper, upper + dz) + HEAD)]
+            m_init_boxes = [(bounds, lower + dz, upper + dz)]
+        elif cls == 'func_door' and (sf_int & 1):
+            # START_OPEN func_door begins at its moved/open position at map load.
+            ddx, ddy, ddz = float(dx), float(dy), float(dz)
+            if not (ddx or ddy or ddz) and 'delta' not in mover:
+                ang_d = float(mkeys.get('angle', 0) or 0)
+                lip_d = float(mkeys.get('lip', 8) or 8)
+                if lip_d == 0:
+                    lip_d = 8.0
+                if ang_d == -1:
+                    vx_d, vy_d, vz_d = 0.0, 0.0, 1.0
+                elif ang_d == -2:
+                    vx_d, vy_d, vz_d = 0.0, 0.0, -1.0
+                else:
+                    rad_d = math.radians(ang_d)
+                    vx_d, vy_d, vz_d = math.cos(rad_d), math.sin(rad_d), 0.0
+                travel_d = abs(vx_d) * sx + abs(vy_d) * sy + abs(vz_d) * sz - lip_d
+                if travel_d > 0:
+                    ddx, ddy, ddz = vx_d * travel_d, vy_d * travel_d, vz_d * travel_d
+            m_init_boxes = [(
+                (bounds[0] + ddx, bounds[1] + ddy, bounds[2] + ddx, bounds[3] + ddy),
+                lower + ddz, upper + ddz,
+            )]
+        else:
+            m_init_boxes = [(bounds, lower, upper)]
+        spawn_mover_volumes.append((index, name, cls, sf_int, m_spawn_boxes, m_init_boxes))
+        if cls == 'func_button':
+            raw_ang = mkeys.get('angle', 0)
+            if raw_ang in (-1, -2):
+                if not clear(bounds, lower, upper):
+                    findings.append(f'{name}: vertical button brush intersects solid')
+                continue
+            angle = math.radians(float(raw_ang))
             normal = (round(math.cos(angle)), round(math.sin(angle)))
             axis = 0 if normal[0] else 1
             step = normal[axis]
@@ -2718,7 +3264,7 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                         f'{name}: back face lacks full solid non-sky backing behind '
                         f'{"+" if step > 0 else "-"}{"xy"[axis]} face'
                     )
-            if mover['keys'].get('health', 0) > 0:
+            if mkeys.get('health', 0) > 0:
                 face = list(bounds)
                 edge = bounds[axis] if step > 0 else bounds[axis + 2]
                 face[axis], face[axis + 2] = sorted((edge, edge - step))
@@ -2733,11 +3279,11 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
             if not any(stance(horizontal, vertical, floor) for floor in candidates):
                 findings.append(f'{name}: no clear standing activation space in front of button')
             continue
-        if mover['classname'] in ('func_episodegate', 'func_bossgate'):
+        if cls in ('func_episodegate', 'func_bossgate'):
             if not clear(bounds, lower, upper):
                 findings.append(f'{name}: gate brush intersects grid/architectural solid or leaves map bounds')
             continue
-        if mover['classname'] in ('func_door', 'func_door_secret'):
+        if cls in ('func_door', 'func_door_secret', 'func_door_rotating'):
             if not clear(bounds, lower, upper):
                 findings.append(f'{name}: closed brush intersects grid/architectural solid or leaves map bounds')
             if any(not (xmin <= lr[0] < lr[2] <= xmin + nx * cell and
@@ -2746,12 +3292,23 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                 findings.append(f'{name}: swept brush leaves map bounds')
         elif any(not clear(lr, lb, lt) for lr, lb, lt in legs):
             findings.append(f'{name}: swept brush intersects grid/architectural solid or leaves map bounds; carve its pit/storage pocket')
-        if mover['classname'] == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD, strict_top=True, grid=player_air):
+        if cls == 'func_plat' and not clear(bounds, upper + dz, upper + HEAD, strict_top=True, grid=player_air):
             findings.append(f'{name}: rider shaft lacks >56-unit headroom through full lift travel')
-        if mover['classname'] == 'func_door':
-            if (dz and abs(dz) <= HEAD) or (not dz and max(abs(dx), abs(dy)) < 32):
+        if is_q2 and cls == 'func_train':
+            for lrect, z_deck_lo, z_deck_hi in train_legs_meta:
+                if not clear(lrect, z_deck_lo, z_deck_hi + HEAD, strict_top=True, grid=player_air):
+                    findings.append(f'{name}: train path lacks >56-unit rider headroom along leg')
+                    break
+        if cls == 'func_door':
+            if (dz and abs(dz) <= HEAD) or (not dz and math.hypot(dx, dy) < 32 - 1e-6):
                 findings.append(f'{name}: open door leaves less than player-sized passage clearance')
-        elif mover['classname'] == 'func_door_secret':
+        elif cls == 'func_door_rotating':
+            span_open = max(sx, sy) if rot_axis == 'z' else max(sz, sx if rot_axis == 'y' else sy)
+            eff_open = 2.0 * span_open * abs(math.sin(math.radians(min(abs(rot_deg), 180.0) / 2.0)))
+            req_open = 32.0 if rot_axis == 'z' else float(HEAD)
+            if eff_open < req_open - 1e-6:
+                findings.append(f'{name}: rotating door swing ({abs(rot_deg):g} deg) leaves less than player-sized passage clearance')
+        elif cls == 'func_door_secret':
             if max(abs(dx), abs(dy)) < 32 and abs(dz) <= HEAD:
                 findings.append(f'{name}: open door leaves less than player-sized passage clearance')
     seen_overlaps = set()
@@ -2765,6 +3322,66 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                 lower_a < upper_b and upper_a > lower_b):
             seen_overlaps.add((idx_a, idx_b))
             findings.append(f'{name_a} / {name_b}: swept mover volumes overlap')
+    if spawn_mover_volumes:
+        spawn_head_m = float(HEAD + Q2_SPAWN_Z_OFFSET) if is_q2 else float(HEAD)
+        eps_m = 1e-3
+        spawn_entries = []  # (desc, sx, sy, sz, is_dm, has_dmspot)
+        for s_idx, sp in enumerate(d.get('spawns') or ()):
+            if len(sp) >= 3:
+                lab = sp[4] if len(sp) > 4 and sp[4] else f'#{s_idx}'
+                spawn_entries.append((f'spawn {lab}', float(sp[0]), float(sp[1]), float(sp[2]), True, is_q2))
+        for ts_idx, ts in enumerate(d.get('team_spawns') or ()):
+            if len(ts) >= 3:
+                # Q2 CTF SP_info_player_team1/team2 are empty (no 64x64 dmspot pad; only info_player_deathmatch spawns it)
+                spawn_entries.append((f'team spawn #{ts_idx}', float(ts[0]), float(ts[1]), float(ts[2]), True, False))
+        for ps_idx, ps in enumerate(d.get('player_starts') or ()):
+            if len(ps) >= 3:
+                spawn_entries.append((f'player_start #{ps_idx}', float(ps[0]), float(ps[1]), float(ps[2]), False, False))
+        if d.get('player_start') is not None and len(d['player_start']) >= 3:
+            ps0 = d['player_start']
+            spawn_entries.append(('player_start', float(ps0[0]), float(ps0[1]), float(ps0[2]), False, False))
+        if d.get('player_start2') is not None and len(d['player_start2']) >= 3:
+            ps2 = d['player_start2']
+            spawn_entries.append(('player_start2', float(ps2[0]), float(ps2[1]), float(ps2[2]), False, False))
+        for cp_idx, cp in enumerate(d.get('coop_spawns') or ()):
+            if len(cp) >= 3:
+                spawn_entries.append((f'coop_spawn #{cp_idx}', float(cp[0]), float(cp[1]), float(cp[2]), False, False))
+        for m_idx, m_name, _m_cls, m_sf, m_boxes, m_init_boxes in spawn_mover_volumes:
+            for s_desc, sx, sy, sz, is_dm_sp, has_dmspot in spawn_entries:
+                if is_dm_sp and (m_sf & 2048):
+                    continue  # NOT_DEATHMATCH mover absent in DM
+                if not is_dm_sp and (m_sf & 1792) == 1792:
+                    continue  # DM-only mover absent in SP
+                # In --mode sp, SP starts only spawn at map load (t=0): check against the
+                # mover's initial solid brush so standing on a lowered func_plat / rising-lift
+                # func_door (or in a START_OPEN doorway) passes while a start buried inside
+                # a lowered lift slab or closed door is still flagged.
+                sp_init_only = (mode == 'sp' and not is_dm_sp)
+                check_boxes = m_init_boxes if sp_init_only else m_boxes
+                hull_hit = False
+                pad_hit = False
+                for br, bz0, bz1 in check_boxes:
+                    if (br[0] + eps_m < sx + 16.0 and sx - 16.0 < br[2] - eps_m
+                            and br[1] + eps_m < sy + 16.0 and sy - 16.0 < br[3] - eps_m
+                            and bz0 + eps_m < sz + spawn_head_m and sz + eps_m < bz1):
+                        hull_hit = True
+                        break
+                    if (has_dmspot
+                            and br[0] + eps_m < sx + 32.0 and sx - 32.0 < br[2] - eps_m
+                            and br[1] + eps_m < sy + 32.0 and sy - 32.0 < br[3] - eps_m
+                            and bz0 + eps_m < sz + 8.0 and sz + eps_m < bz1):
+                        pad_hit = True
+                if hull_hit:
+                    vol_desc = 'mover initial solid volume' if sp_init_only else 'mover rest/swept volume'
+                    findings.append(
+                        f'{m_name}: overlaps {s_desc} at ({sx:g},{sy:g},{sz:g}) '
+                        f'(player hull intersects {vol_desc})'
+                    )
+                elif pad_hit:
+                    findings.append(
+                        f'{m_name}: overlaps {s_desc} at ({sx:g},{sy:g},{sz:g}) '
+                        f'(64x64 Q2 dmspot pad intersects mover rest/swept volume)'
+                    )
     for fixture in d.get('tele_fixtures', []):
         index = fixture['index']
         if fixture.get('shape') == 'pit':
@@ -2814,6 +3431,45 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                     findings.append(
                         f"teleporter #{index}: tele_pit rim collar obstructed on {', '.join(blocked_rims)} "
                         f"(need clear 16u rim at z={rim_z}..{rim_z + 8}, or pass frame=None)"
+                    )
+            continue
+
+        if fixture.get('shape') == 'pad':
+            prect = tuple(fixture['rect'])
+            pad_z = fixture.get('pad_z', fixture['z'])
+            plinth_h = float(fixture.get('plinth', 0) or 0)
+            if is_q2 and plinth_h + 8.0 > _gspec.step_height:
+                findings.append(
+                    f'teleporter #{index}: Q2 tele_pad plinth={plinth_h:g} plus 8u solid dmspot pad '
+                    f'creates a {plinth_h + 8.0:g}u step (> Q2 {_gspec.step_height}u walkable step; use plinth=0 or 8)'
+                )
+            pad_cols_ok = all(
+                any(abs(bottom - pad_z) < 0.01 and top > pad_z + HEAD for bottom, top in gaps)
+                for gaps in columns(prect, player_air)
+            )
+            pad_blocked = (not pad_cols_ok or slope_clips(prect, pad_z, pad_z + HEAD) or
+                           prism_hits(prect, pad_z, pad_z + HEAD))
+            if pad_blocked:
+                findings.append(
+                    f'teleporter #{index}: tele_pad footprint obstructed or missing floor '
+                    f'(need flat 64x64 floor at z={pad_z} with >{HEAD}u headroom)'
+                )
+            if fixture.get('frame') and not fixture.get('plinth', 0):
+                px0, py0, px1, py1 = prect
+                collar_checks = (
+                    ('-x', (px0 - 16, py0 - 16, px0, py1 + 16)),
+                    ('+x', (px1, py0 - 16, px1 + 16, py1 + 16)),
+                    ('-y', (px0, py0 - 16, px1, py0)),
+                    ('+y', (px0, py1, px1, py1 + 16)),
+                )
+                blocked_rims = [
+                    lbl for lbl, cbox in collar_checks
+                    if not clear(cbox, pad_z, pad_z + 8) or slope_clips(cbox, pad_z, pad_z + 8)
+                ]
+                if blocked_rims:
+                    findings.append(
+                        f"teleporter #{index}: tele_pad rim collar obstructed on {', '.join(blocked_rims)} "
+                        f"(need clear 16u rim at z={pad_z}..{pad_z + 8}, or pass frame=None)"
                     )
             continue
 
@@ -3512,14 +4168,14 @@ def _parse_trigger_hurt_dmg(val):
     return d
 
 
-def _hull_swept_hits_hurt(x, y, z_floor_lo, z_floor_hi, hurt_boxes):
+def _hull_swept_hits_hurt(x, y, z_floor_lo, z_floor_hi, hurt_boxes, head=HEAD):
     """Return matching `dmg` (or None) if hull-1 swept vertically over floor-z [z_floor_lo, z_floor_hi]
     touches any `(box, dmg)` trigger_hurt AABB (including Quake's +/-2u vertical SV_LinkEdict touch margin)."""
     zpad = SP_TRIGGER_HURT_Z_PAD + 1e-3
     for hbox, hdmg in hurt_boxes:
         if (hbox[0] + 1e-3 < x + 16.0 and x - 16.0 < hbox[3] - 1e-3
                 and hbox[1] + 1e-3 < y + 16.0 and y - 16.0 < hbox[4] - 1e-3
-                and hbox[2] - zpad < z_floor_hi + HEAD and z_floor_lo < hbox[5] + zpad):
+                and hbox[2] - zpad < z_floor_hi + head and z_floor_lo < hbox[5] + zpad):
             return hdmg
     return None
 
@@ -4173,6 +4829,27 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             return True
         return any(a == cz and b - a >= spawn_head for a, b in PLAYER_AIR[ci][cj])
 
+    mp_hurt_boxes = []
+    if mode != 'sp':
+        for tr_h in (d.get('triggers') or ()):
+            if tr_h.get('classname', '') != 'trigger_hurt' or 'rect' not in tr_h:
+                continue
+            hkeys_ = tr_h.get('keys') or {}
+            hsf_ = int(hkeys_.get('spawnflags', 0) or 0)
+            if hsf_ & 2048:  # NOT_DEATHMATCH
+                continue
+            if is_q2 and (hsf_ & 1):  # Q2 TRIGGER_HURT START_OFF
+                continue
+            hdmg_ = _parse_trigger_hurt_dmg(hkeys_.get('dmg'))
+            if hdmg_ <= 0.0:
+                continue
+            hr_ = tr_h['rect']
+            mp_hurt_boxes.append((
+                (float(hr_[0]), float(hr_[1]), float(tr_h['z0']),
+                 float(hr_[2]), float(hr_[3]), float(tr_h['z1'])),
+                hdmg_,
+            ))
+
     if is_q2:
         if not spawns:
             problems.append('no info_player_deathmatch spawns')
@@ -4209,6 +4886,64 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} lacks floor/clearance{reason}')
                     elif ps_sub:
                         problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} is submerged in water')
+                    if mp_hurt_boxes:
+                        ps_hdmg = _hull_swept_hits_hurt(sx, sy, sz, sz, mp_hurt_boxes, head=spawn_head)
+                        if ps_hdmg is not None:
+                            problems.append(f'info_player_start #{idx_ps} at {sx},{sy},{sz} overlaps trigger_hurt (dmg={ps_hdmg:g})')
+        ra2_arenas = d.get('ra2_arenas') or []
+        spawn_meta = d.get('spawn_meta') or {}
+        ra2_default = d.get('ra2_default_arena')
+        has_spawn_arena = any(
+            isinstance(v, dict) and v.get('arena') is not None
+            for v in spawn_meta.values()
+        )
+        ra2_arena_groups = {}
+        if ra2_arenas or has_spawn_arena or ra2_default is not None:
+            declared = {}
+            for ar_idx, ar in enumerate(ra2_arenas):
+                raw_num = ar.get('arena') if isinstance(ar, dict) else None
+                msg = (ar.get('message') or '').strip() if isinstance(ar, dict) else ''
+                if isinstance(raw_num, bool) or not isinstance(raw_num, int) or not (1 <= raw_num <= 8):
+                    problems.append(f'RA2 arena entry #{ar_idx} has invalid arena key {raw_num!r} (expected int 1..8)')
+                    continue
+                if raw_num in declared:
+                    problems.append(f'RA2 duplicate arena number {raw_num} on info_player_intermission')
+                declared[raw_num] = msg
+                if not msg:
+                    problems.append(f'RA2 arena {raw_num} info_player_intermission missing non-empty message name')
+            if has_spawn_arena and not declared:
+                problems.append('RA2 spawns set arena key without matching info_player_intermission arena entries')
+            elif declared:
+                actual_nums = sorted(declared)
+                expected_nums = list(range(1, len(declared) + 1))
+                if actual_nums != expected_nums:
+                    problems.append(
+                        f'RA2 arena numbers must be contiguous 1..{len(declared)} without gaps '
+                        f'(got {actual_nums}; OpenRA2 g_spawn.c loads slots 1..arena_count)'
+                    )
+            per_arena_counts = {num: 0 for num in declared}
+            for s_idx in range(len(spawns)):
+                smeta = spawn_meta.get(str(s_idx)) or spawn_meta.get(s_idx) or {}
+                s_arena = smeta.get('arena')
+                if s_arena is None:
+                    if declared:
+                        problems.append(f'RA2 spawn #{s_idx} missing arena key (declared arenas: {sorted(declared)})')
+                elif isinstance(s_arena, bool) or not isinstance(s_arena, int) or not (1 <= s_arena <= 8):
+                    problems.append(f'RA2 spawn #{s_idx} has invalid arena key {s_arena!r} (expected int 1..8)')
+                elif declared and s_arena not in declared:
+                    problems.append(f'RA2 spawn #{s_idx} references undeclared arena {s_arena} (declared: {sorted(declared)})')
+                elif s_arena in per_arena_counts:
+                    per_arena_counts[s_arena] += 1
+                    ra2_arena_groups.setdefault(s_arena, []).append(s_idx)
+            for num, cnt in sorted(per_arena_counts.items()):
+                if cnt < 2:
+                    problems.append(f'RA2 arena {num} ({declared[num]!r}) has only {cnt} deathmatch spawn(s) (need >= 2)')
+            if ra2_default is not None:
+                if isinstance(ra2_default, bool) or not isinstance(ra2_default, int) or ra2_default not in declared:
+                    problems.append(f'RA2 worldspawn default arena {ra2_default!r} not in declared arenas {sorted(declared)}')
+    else:
+        ra2_arena_groups = {}
+    is_ra2_multi = (is_q2 and mode == 'arena' and len(ra2_arena_groups) > 1)
     snodes = []
     for x, y, z, ang, lab in check_spawns:
         i, j = int((x - XMIN) // C), int((y - YMIN) // C)
@@ -4237,6 +4972,10 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             problems.append(f'spawn {lab} at {x},{y},{z} lacks floor/clearance{reason}')
         elif submerged:
             problems.append(f'spawn {lab} at {x},{y},{z} is submerged in water')
+        if mp_hurt_boxes:
+            sp_hdmg = _hull_swept_hits_hurt(x, y, z, z, mp_hurt_boxes, head=spawn_head)
+            if sp_hdmg is not None:
+                problems.append(f'spawn {lab} at {x},{y},{z} overlaps trigger_hurt (dmg={sp_hdmg:g})')
         if (i, j, z) not in nodes:                    # v2: inside solid / off the floor - report, don't crash
             alt = [(i + di, j + dj, z) for di in (-1, 0) for dj in (-1, 0) if (i + di, j + dj, z) in nodes]
             problems.append(f'spawn {lab} at {x},{y},{z} is not on a floor cell' + (' (using a neighbour)' if alt else ''))
@@ -9715,12 +10454,26 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             out('  note:', n)
     else:
         reach_list = [bfs(s) for s in snodes]
-        for (s, lab), r in zip(zip(snodes, [s[4] for s in check_spawns]), reach_list):
-            missing = [check_spawns[k][4] for k, t in enumerate(snodes) if t not in r]
-            if missing:
-                problems.append(f'from {lab} cannot walk to: {missing}')
-
-        r0 = reach_list[0] if reach_list else {}
+        ra2_spawn_to_arena = {k: anum for anum, idxs in ra2_arena_groups.items() for k in idxs}
+        if is_ra2_multi:
+            for s_idx, (s, lab) in enumerate(zip(snodes, [sp_[4] for sp_ in check_spawns])):
+                anum = ra2_spawn_to_arena.get(s_idx)
+                if anum is None:
+                    continue
+                r = reach_list[s_idx]
+                missing = [check_spawns[k][4] for k in ra2_arena_groups[anum] if snodes[k] not in r]
+                if missing:
+                    problems.append(f'from {lab} (arena {anum}) cannot walk to: {missing}')
+            ra2_walk_seeds = [
+                snodes[idxs[0]] for _, idxs in sorted(ra2_arena_groups.items()) if idxs
+            ]
+            r0 = _bfs_multi(ra2_walk_seeds, neighbours, step=18) if ra2_walk_seeds else {}
+        else:
+            for (s, lab), r in zip(zip(snodes, [s[4] for s in check_spawns]), reach_list):
+                missing = [check_spawns[k][4] for k, t in enumerate(snodes) if t not in r]
+                if missing:
+                    problems.append(f'from {lab} cannot walk to: {missing}')
+            r0 = reach_list[0] if reach_list else {}
         if is_q2 and d.get('team_spawns'):
             for idx_ts, ts in enumerate(d['team_spawns']):
                 tx, ty, tz = ts[:3]
@@ -9753,6 +10506,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                     problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} is submerged in water')
                 elif r0 and (ti, tj, tz) not in r0:
                     problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} is unreachable from deathmatch spawns')
+        if mp_hurt_boxes and d.get('team_spawns'):
+            for idx_ts, ts in enumerate(d['team_spawns']):
+                tx, ty, tz = ts[:3]
+                team_id = ts[4] if len(ts) > 4 else idx_ts
+                ts_hdmg = _hull_swept_hits_hurt(tx, ty, tz, tz, mp_hurt_boxes, head=spawn_head)
+                if ts_hdmg is not None:
+                    problems.append(f'info_player_team{team_id} at {tx},{ty},{tz} overlaps trigger_hurt (dmg={ts_hdmg:g})')
         area = len(r0) * C * C
         _perch = lambda n: any(r[0] <= XMIN + n[0] * C < r[2] and r[1] <= YMIN + n[1] * C < r[3] and n[2] == pz
                                for r, pz in d.get('perches', []))
@@ -9767,7 +10527,12 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
 
         # sightlines between spawns (eye = origin+22 = floor+46)
         vis_pairs = []
-        for (a, b) in itertools.combinations(range(len(spawns)), 2):
+        spawn_pairs = (
+            [(a, b) for a, b in itertools.combinations(range(len(spawns)), 2)
+             if ra2_spawn_to_arena.get(a) == ra2_spawn_to_arena.get(b)]
+            if is_ra2_multi else list(itertools.combinations(range(len(spawns)), 2))
+        )
+        for (a, b) in spawn_pairs:
             xa, ya, za = spawns[a][:3]
             xb, yb, zb = spawns[b][:3]
             za += 46
@@ -9778,8 +10543,8 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
                         for t in range(1, steps))
             if clear:
                 vis_pairs.append((spawns[a][4], spawns[b][4], int(dist)))
-        if len(spawns) >= 2:
-            min_d = min((math.dist(p[:2], q[:2]), p[4], q[4]) for p, q in itertools.combinations(spawns, 2))
+        if spawn_pairs:
+            min_d = min((math.dist(spawns[a][:2], spawns[b][:2]), spawns[a][4], spawns[b][4]) for a, b in spawn_pairs)
             out(f'spawns: {len(spawns)}; closest pair {min_d[1]} / {min_d[2]} at {min_d[0]:.0f} units')
         else:
             out(f'spawns: {len(spawns)}')
@@ -9794,7 +10559,13 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     items = d.get('items', [])
     iprob = []
     if items and (snodes or (mode == 'sp' and r0)):
-        jump = r0 if mode in ('race', 'sp') else bfs(snodes[0], step=jump_h)
+        if mode in ('race', 'sp'):
+            jump = r0
+        elif is_ra2_multi:
+            ra2_item_seeds = [snodes[idxs[0]] for _, idxs in sorted(ra2_arena_groups.items()) if idxs]
+            jump = _bfs_multi(ra2_item_seeds, neighbours, step=jump_h) if ra2_item_seeds else {}
+        else:
+            jump = bfs(snodes[0], step=jump_h)
         prisms_ = d.get('prisms', [])
         item_floor_nodes = (nodes | set(r0.keys())) if mode == 'sp' else nodes
         resolved_items = []
@@ -9898,6 +10669,9 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
     active_neigh = race_neighbours if mode == 'race' else (sp_active_neigh if mode == 'sp' else neighbours)
     if mode in ('race', 'sp'):
         reach = r0
+    elif is_ra2_multi:
+        ra2_all_seeds = [snodes[k] for _, idxs in sorted(ra2_arena_groups.items()) for k in idxs]
+        reach = _bfs_multi(ra2_all_seeds, neighbours, step=jump_h) if ra2_all_seeds else {}
     else:
         reach = bfs(snodes[0], step=jump_h) if snodes else {}
     trap_groups = []
@@ -9914,6 +10688,29 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             live_seeds = [g for g in sp_live_goals if g in reach]
         elif mode == 'sp':
             live_seeds = [sp_eff_start] if (sp_eff_start is not None and sp_eff_start in reach) else []
+        elif is_ra2_multi:
+            # One representative main-floor spawn per RA2 arena (largest reverse-reachable set)
+            live_seeds = []
+            for _, idxs in sorted(ra2_arena_groups.items()):
+                best_seed = None
+                best_size = -1
+                for k in idxs:
+                    cand = snodes[k]
+                    if cand not in reach:
+                        continue
+                    b_seen = {cand}
+                    bq = deque([cand])
+                    while bq:
+                        u_ = bq.popleft()
+                        for v_ in radj.get(u_, []):
+                            if v_ not in b_seen:
+                                b_seen.add(v_)
+                                bq.append(v_)
+                    if len(b_seen) > best_size:
+                        best_size = len(b_seen)
+                        best_seed = cand
+                if best_seed is not None:
+                    live_seeds.append(best_seed)
         else:
             live_seeds = [snodes[0]] if (snodes and snodes[0] in reach) else []
         back = set(live_seeds)
@@ -10247,6 +11044,47 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         up_dist = _stair_bfs_dist(foot_nodes, top_nodes)
         down_dist = _stair_bfs_dist(top_nodes, foot_nodes)
         reasons = []
+        # Verify every step cell across the stair's full width still has visible solid
+        # tread geometry in pre-CLIP `AIR` (catches later `carve()` overlapping earlier
+        # `stairs(..., clip=True)` or carving holes inside flanking uncarved steps).
+        dz_s = z_to - z_from
+        n_steps = dz_s // 16 if (dz_s > 0 and dz_s % 16 == 0) else 0
+        if n_steps > 0 and stair_len == n_steps * run:
+            carved_cells = []
+            carved_steps = set()
+            total_step_cells = 0
+            for k in range(n_steps):
+                h_step = z_from + 16 * ((n_steps - k) if rev else (k + 1))
+                if axis == 'x':
+                    sx0, sy0, sx1, sy1 = x0s + run * k, y0s, x0s + run * (k + 1), y1s
+                else:
+                    sx0, sy0, sx1, sy1 = x0s, y0s + run * k, x1s, y0s + run * (k + 1)
+                ci0 = max(0, int(math.floor((sx0 - XMIN) / C)))
+                ci1 = min(NX, int(math.ceil((sx1 - XMIN) / C)))
+                cj0 = max(0, int(math.floor((sy0 - YMIN) / C)))
+                cj1 = min(NY, int(math.ceil((sy1 - YMIN) / C)))
+                for ci in range(ci0, ci1):
+                    cx_m = XMIN + ci * C + 0.5 * C
+                    if not (sx0 <= cx_m < sx1):
+                        continue
+                    for cj in range(cj0, cj1):
+                        cy_m = YMIN + cj * C + 0.5 * C
+                        if not (sy0 <= cy_m < sy1):
+                            continue
+                        total_step_cells += 1
+                        if any(a < h_step - 0.5 and b > h_step - 0.5 for a, b in AIR[ci][cj]):
+                            carved_cells.append((XMIN + ci * C, YMIN + cj * C, k, h_step))
+                            carved_steps.add(k)
+            if carved_cells:
+                step_list = sorted(carved_steps)
+                step_s = (f'{step_list[0]}..{step_list[-1]}'
+                          if len(step_list) > 2 and step_list[-1] - step_list[0] + 1 == len(step_list)
+                          else ','.join(str(s) for s in step_list[:6]) + ('...' if len(step_list) > 6 else ''))
+                ex_x, ex_y, _ex_k, ex_h = carved_cells[0]
+                reasons.append(
+                    f'{len(carved_cells)}/{total_step_cells} step cell(s) carved away in visual geometry '
+                    f'(step(s) {step_s}; e.g. ({ex_x},{ex_y}) missing solid at z={ex_h})'
+                )
         if not foot_nodes:
             reasons.append(f'no walkable floor at foot (z={z_from})')
         if not top_nodes:
@@ -10457,6 +11295,18 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
             out(f"  - x {fs['x0']}..{fs['x1']}, y {fs['y0']}..{fs['y1']}, "
                 f"z {fs['z0']}..{fs['z1']} ({fs['cells']} cells, mat={mlabel})")
 
+    # ---------------------------------------------------------------- invisible floating CLIP floors
+    floating_clips = check_floating_clips(d, AIR, reach, step_h=step_h)
+    if d.get('clips'):
+        if not floating_clips:
+            out('floating clip floors: none')
+        else:
+            out(f'FLOATING CLIP FLOORS: {len(floating_clips)} invisible walkable CLIP floor(s) over >{FLOATING_CLIP_MAX_GAP}u visual air:')
+            for fc in floating_clips:
+                zr = f"{fc['zlo']}" if fc['zlo'] == fc['zhi'] else f"{fc['zlo']}..{fc['zhi']}"
+                out(f"  - z {zr}: x {fc['x0']}..{fc['x1']}, y {fc['y0']}..{fc['y1']} "
+                    f"({fc['area']} sq units, max {fc['max_gap']:g}u over visual air)")
+
     # ---------------------------------------------------------------- trusses & buttresses backing
     arch_backing_bad = check_arch_backing(d)
     if d.get('trusses') or d.get('buttresses'):
@@ -10542,6 +11392,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         d, game=gname,
         sp_elevated_tele_ok=(sp_elevated_tele_ok if mode == 'sp' else None),
         air=AIR, player_air=PLAYER_AIR,
+        mode=mode,
     )
     out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
     for finding in mechanics_bad:
@@ -10605,6 +11456,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         prism_separation=prism_bad,
         pockets=pockets,
         floating_solids=floating_solids,
+        floating_clips=floating_clips,
         arch_backing=arch_backing_bad,
         arch_trims=arch_trim_bad,
         panel_problems=panel_problems,
@@ -10615,7 +11467,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         blockout_warnings=blockout_warns,
         env=dict(
             d=d, C=C, XMIN=XMIN, YMIN=YMIN, NX=NX, NY=NY, BOT=BOT, TOP=TOP,
-            cols=cols, AIR=AIR, solid_at=solid_at, nodes=nodes, water_nodes=water_nodes,
+            cols=cols, AIR=AIR, PLAYER_AIR=PLAYER_AIR, solid_at=solid_at, nodes=nodes, water_nodes=water_nodes,
             neighbours=neighbours, bfs=bfs, spawns=spawns, snodes=snodes,
             reach=reach, r0=r0, TELEPORTS=TELEPORTS,
         ),

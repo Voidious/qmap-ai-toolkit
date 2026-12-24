@@ -1,6 +1,6 @@
-# Gallery — the nine maps built so far
+# Gallery — maps built so far
 
-Each map has a plan (`*_plan.jpg`) and a sheet of preview renders (`*_views.jpg`). The four maps with rebuildable source in [`examples/`](../examples) (`ca_lyceum`, `ctf_circuit`, `ctf_strata`, `ctf_bastion`) were rendered with the current `qmap/render.py` / `qmap/view_sheet.py` RGB `.lit` pipeline (`--gamma 0.5 --contrast 1.2`); the earlier five keep their original sheets from the older renderer (white lightmaps without RGB `.lit` and the legacy `raw^0.55` tone curve), since their source isn't in the repo. To reproduce the four refreshed sheets without altering the frozen `examples/` scripts, compile each map and run `python3 template/views.py <bsp> <out.png> --cameras <cameras.json> --gamma 0.5 --contrast 1.2 --strict-cameras` (then save as optimized JPEG quality 85), using the `views` list in `ca_lyceum/views_lyceum.py`, `ctf_circuit/views_circuit.py`, and `ctf_bastion/views_ctf.py`, and `CAMS` in `ctf_strata/views.py` — with `ctf_strata` camera 1 nudged out of the east atrium wall (`x=512`) from `(520, 0, 600)` to `(496, 0, 600)` to pass `--strict-cameras`.
+Each map has a plan (`*_plan.jpg`) and a sheet of preview renders (`*_views.jpg`). The four Quake 1 maps with rebuildable source in [`examples/`](../examples) (`ca_lyceum`, `ctf_circuit`, `ctf_strata`, `ctf_bastion`) were rendered with the current `qmap/render.py` / `qmap/view_sheet.py` RGB `.lit` pipeline (`--gamma 0.5 --contrast 1.2`); the earlier five Q1 maps keep their original sheets from the older renderer (white lightmaps without RGB `.lit` and the legacy `raw^0.55` tone curve), since their source isn't in the repo. The three Quake 2 example maps in [`examples/`](../examples) (`q2_duel_turbine`, `q2_ffa_silo`, `q2_ctf_conduit`) were rendered directly from their compiled `IBSP:38` in-BSP RGB lightmaps and 24-bit PNG textures with `--preset q2pro --strict-cameras`. To reproduce the four refreshed Q1 sheets without altering the frozen `examples/` scripts, compile each map and run `python3 template/views.py <bsp> <out.png> --cameras <cameras.json> --gamma 0.5 --contrast 1.2 --strict-cameras` (then save as optimized JPEG quality 85), using the `views` list in `ca_lyceum/views_lyceum.py`, `ctf_circuit/views_circuit.py`, and `ctf_bastion/views_ctf.py`, and `CAMS` in `ctf_strata/views.py` — with `ctf_strata` camera 1 nudged out of the east atrium wall (`x=512`) from `(520, 0, 600)` to `(496, 0, 600)` to pass `--strict-cameras`.
 
 **How to use this.** It is a reference, not a blacklist. Reuse the building blocks and broad
 archetypes you see here freely — hubs, courts, cruciform halls, balconies, loops, broad stairs,
@@ -32,6 +32,16 @@ sketching three different skeletons before building anything.
 built); Lyceum's hub and observatory and Circuit's look were called out as striking. The most
 recent maps (Circuit, Strata) are the group's favourites; Strata's light wells were singled out.
 Disliked elsewhere: maze-like CTF with close flags (ctf6).
+
+## Quake 2 example maps (`examples/q2_*`)
+
+Three reproducible Quake 2 (`IBSP:38`) reference maps built with `template/` + `GAME=q2 bash build.sh`, 24-bit RGB PNG textures + `.wal_json` sidecars, and drop-in `<NAME>.pak` packaging (preview sheets via `--preset q2pro --strict-cameras` plus live in-client Q2PRO screenshots; full metrics and byte-identical `.map` checksums in each map's `profile.json`):
+
+| Map | Mode | Symmetry | Skeleton | Look | Renders |
+|---|---|---|---|---|---|
+| [`q2_duel_turbine`](../examples/q2_duel_turbine) | Q2 Duel (OpenTDM 1v1) | none | Asymmetric 4-tier industrial turbine hall (`0`) + sunken coolant sump (`-96`, `MH`) + NW catwalk gallery & SE rail balcony (`+128`, `CA`/`RG`) + NE upper rail deck (`+256`, `BA`); sheltered `CA ↔ MH` comeback loop baffled from `BA`, `func_plat` lift + two `tele_pad`s | Gunmetal steel, warm ochre hazard trim, teal coolant pit, titanium upper catwalks | [plan](q2_duel_turbine_plan.jpg), [views](q2_duel_turbine_views.jpg), [Q2PRO](q2_duel_turbine_q2pro.jpg) |
+| [`q2_ffa_silo`](../examples/q2_ffa_silo) | Q2 FFA (OpenFFA 4–6p) | rotation | Rotational 4-tier octagonal silo (`0`, `MH`) + twin conduit undercrofts (`-128`, `BA`/`Power Shield`) + `+128` Quad cross-bridge & catwalks + `+256` upper control lofts (`RG`/`Adrenaline`); `10` DM spawns, dual `func_plat` lifts, `tele_pad` return, `8×` `item_armor_shard` runs + `Pack` | Brutalist concrete, olive bulkhead panels, slate-blue upper galleries, mossy basalt undercrofts | [plan](q2_ffa_silo_plan.jpg), [views](q2_ffa_silo_views.jpg), [Q2PRO](q2_ffa_silo_q2pro.jpg) |
+| [`q2_ctf_conduit`](../examples/q2_ctf_conduit) | Q2 CTF (ThreeWave 4v4–6v6) | mirror | Twin bases (`0` forecourt/chamber, `+128` flag mezzanine, `-128` undercroft) + three LOS-independent midfield routes (central atrium `Quad`/`Power Shield`, high `+128` north overpass `MH`, sunken `-128` south undercroft `BA`) with non-sky grapple trusses & dual `team1`/`team2` + DM spawns | Cobalt-blue vs. crimson-red turbine bases, graphite-and-gold atrium, titanium north, cyan south | [plan](q2_ctf_conduit_plan.jpg), [views](q2_ctf_conduit_views.jpg), [Q2PRO](q2_ctf_conduit_q2pro.jpg) |
 
 ## Height profiles (`profiles/`)
 
@@ -67,7 +77,7 @@ drops, and what you can see above and below you.
 
 ### Larger QuakeWorld reference maps (`profiles/large_refs.json`)
 
-Because the original five classics are compact duel / small-team maps (`travel_median` 823–1,148),
+Because the original five classics are compact duel / small-team maps (`travel_median` 821–1,139),
 `vprofile.py` also profiled **ten well-regarded larger QuakeWorld maps** — six custom multi-player
 classics (`skull`, `bravado`, `spinev2`, `ultrav`, `schloss`, `cmt4`) and four canonical 4v4 TDM
 classics (`dm3`, `e2m2tdm`, `cmt3`, `e1m2`). Their full JSON is in `profiles/large_refs.json`
@@ -76,23 +86,23 @@ this pool).
 
 | Map | Travel med (p90) | Floor (k) | Spawns | Stacked | Eff levels | Dom level | Overlook | X-sight | Route vert /1000 | Level pairs | Angled walls | Teles / pads / plats |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **skull** | 905 (1745) | 2031 | 9 | 0.18 | 5.98 | 0.31 | 0.55 | 0.47 | 221 | 0.93 | 0.24 | 2 / 1 / 0 |
-| **bravado** | 962 (1466) | 1552 | 9 | 0.07 | 4.30 | 0.36 | 0.66 | 0.38 | 216 | 0.95 | 0.19 | 2 / 0 / 1 |
+| **skull** | 933 (1875) | 2050 | 9 | 0.18 | 6.02 | 0.30 | 0.56 | 0.50 | 208 | 0.93 | 0.24 | 2 / 1 / 0 |
+| **bravado** | 961 (1463) | 1552 | 9 | 0.07 | 4.30 | 0.36 | 0.66 | 0.38 | 216 | 0.95 | 0.19 | 2 / 0 / 1 |
 | **spinev2** | 1014 (1959) | 1583 | 7 | 0.07 | 4.76 | 0.37 | 0.44 | 0.24 | 133 | 0.75 | 0.08 | 4 / 0 / 0 |
-| **ultrav** | 1379 (3170) | 1400 | 7 | 0.13 | 4.79 | 0.32 | 0.25 | 0.23 | 122 | 0.82 | 0.30 | 4 / 0 / 1 |
-| **schloss** | 1616 (2896) | 2993 | 9 | 0.20 | 6.67 | 0.29 | 0.48 | 0.36 | 194 | 0.91 | 0.12 | 2 / 1 / 0 |
-| **cmt4** | 1802 (2917) | 3685 | 11 | 0.26 | 7.80 | 0.31 | 0.38 | 0.30 | 254 | 0.98 | 0.04 | 3 / 0 / 2 |
-| **dm3** | 2209 (4752) | 4710 | 7 | 0.21 | 8.77 | 0.24 | 0.44 | 0.31 | 180 | 0.98 | 0.09 | 2 / 0 / 3 |
-| **e2m2tdm** | 2301 (3743) | 3601 | 7 | 0.26 | 5.86 | 0.37 | 0.26 | 0.16 | 128 | 0.89 | 0.22 | 2 / 0 / 5 |
-| **cmt3** | 2189 (4613) | 3861 | 9 | 0.17 | 8.98 | 0.22 | 0.46 | 0.30 | 187 | 0.97 | 0.21 | 2 / 1 / 0 |
-| **e1m2** | 2208 (3625) | 3902 | 14 | 0.22 | 5.33 | 0.36 | 0.44 | 0.17 | 210 | 0.90 | 0.03 | 7 / 0 / 1 |
-| **10-map range** | 905–2301 | 1400–4710 | 7–14 | 0.07–0.26 | 4.30–8.98 | 0.22–0.37 | 0.25–0.66 | 0.16–0.47 | 122–254 | 0.75–0.98 | 0.03–0.30 | 2–7 / 0–1 / 0–5 |
+| **ultrav** | 1361 (3170) | 1400 | 7 | 0.13 | 4.79 | 0.32 | 0.25 | 0.23 | 116 | 0.82 | 0.30 | 4 / 0 / 1 |
+| **schloss** | 1615 (2973) | 2995 | 9 | 0.20 | 6.67 | 0.29 | 0.49 | 0.37 | 194 | 0.91 | 0.12 | 2 / 1 / 0 |
+| **cmt4** | 1802 (2917) | 3685 | 11 | 0.26 | 7.80 | 0.31 | 0.38 | 0.30 | 253 | 0.98 | 0.04 | 3 / 0 / 2 |
+| **dm3** | 2206 (4511) | 4713 | 7 | 0.21 | 8.77 | 0.24 | 0.43 | 0.29 | 180 | 0.98 | 0.09 | 2 / 0 / 3 |
+| **e2m2tdm** | 2352 (3779) | 3602 | 7 | 0.26 | 5.86 | 0.37 | 0.27 | 0.17 | 128 | 0.89 | 0.22 | 2 / 0 / 5 |
+| **cmt3** | 2165 (4566) | 3863 | 9 | 0.17 | 8.97 | 0.22 | 0.46 | 0.29 | 187 | 0.97 | 0.21 | 2 / 1 / 0 |
+| **e1m2** | 2204 (3625) | 3902 | 14 | 0.22 | 5.33 | 0.36 | 0.44 | 0.17 | 210 | 0.90 | 0.03 | 7 / 0 / 1 |
+| **10-map range** | 933–2352 | 1400–4713 | 7–14 | 0.07–0.26 | 4.30–8.97 | 0.22–0.37 | 0.25–0.66 | 0.17–0.50 | 116–253 | 0.75–0.98 | 0.03–0.30 | 2–7 / 0–1 / 0–5 |
 
 Key contrast against the five compact classics: every larger classic keeps `dominant_level <= 0.37`,
-adds more effective levels (`4.30–8.98`), uses angled walls (`0.03–0.30`) and `2–7` teleporters,
+adds more effective levels (`4.30–8.97`), uses angled walls (`0.03–0.30`) and `2–7` teleporters,
 and keeps `route_level_pairs` high (`0.75–0.98`), while `route_vert_per_1000` naturally drops to
-`122–254` as horizontal item-to-item runs lengthen. Individual classics still vary widely across
-measures (`stacked_share 0.07–0.26`, `overlook 0.25–0.66`, `cross_level_sight 0.16–0.47`), so treat
+`116–253` as horizontal item-to-item runs lengthen. Individual classics still vary widely across
+measures (`stacked_share 0.07–0.26`, `overlook 0.25–0.66`, `cross_level_sight 0.17–0.50`), so treat
 the pool as a diagnostic spread rather than a 9/9 checklist (see
 [`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)). `dm2` is omitted from the
 table because significant floor remains button- and rocket-jump-gated in `vprofile`'s walk+lift+swim
@@ -108,16 +118,16 @@ profiled **ten classic Threewave CTF maps** (`ctf1`, `ctf2`, `ctf3`, `ctf4`, `ct
 
 | Map | Travel med (p90) | Eff levels / dom / stacked | Route vert /1000 | Flag walk (s) | Walk mid LOS routes | Flag hook model (s, speedup) | Hook mid LOS routes | Single mid vantage cuts all? (walk / hook) | Notes |
 |---|---:|---|---:|---:|---:|---:|---:|---|---|
-| **ctf2m1** (McKinley Station) | 3042 (5142) | 5.78 / 0.34 / 0.34 | 204 | 6220u (20.2s) | **3** (1.0 / 1.16 / 1.50×) | 14.4s (1.40×) | **3** (1.0 / 1.14 / 1.43×) | **No / No** (bypass 1.16× / 1.14×) | Gold-standard 3-lane split: mid + south wing + high north (`12` teles) |
-| **ctf1** (McKinley Base) | 2736 (5785) | 5.94 / 0.32 / 0.31 | 333 | 5965u (19.0s) | 1 | 16.7s (1.13×) | 1 | Yes / Yes | Open central room + wide N/S kiting loops, single base-entry neck on plan |
-| **ctf5** (Da Ancient War Grounds) | 2559 (4571) | 4.74 / 0.51 / 0.24 | 190 | 6096u (19.0s) | 1 | 13.1s (1.46×) | 1 | Yes / Yes | Open three-tier chasm (big hook speedup); single base gate on plan |
-| **ctf2m3** (Spill the Blood) | 2031 (4465) | 3.70 / 0.51 / 0.29 | 139 | 7408u (23.2s) | 1 | 16.7s (1.39×) | **2** (1.0 / 1.03×) | Yes / **No** (bypass 1.11×) | Horseshoe U-layout (`5.3×` winding); hook splits upper/lower east crossing |
-| **ctf8** (Strongbox) | 1861 (3436) | 3.14 / 0.52 / 0.17 | 119 | 4248u (13.3s) | 1 (2 spatial) | 11.0s (1.20×) | 1 | Yes / Yes | Open central court — two physical paths, one mid vantage sees both |
-| **ctf3** (DySpHoRiA) | 1537 (2422) | 6.03 / 0.42 / 0.35 | 333 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
-| **ctf4** (Forgotten Mines) | 2444 (4714) | 6.03 / 0.37 / 0.16 | 231 | 6234u (20.3s) | 1 | 17.7s (1.15×) | 1 | Yes / Yes | Narrow linear mine tunnel with single center choke |
-| **ctf6** (Vertigo) | 2181 (5319) | 8.86 / 0.26 / 0.30 | 238 | 7121 / 2084u | 1 | 18.4 / 5.5s (1.22×) | 1 | Yes / Yes | Extreme `3.42×` one-way asymmetry, close flags (`1572u`), `mid_sees_flag = true` |
+| **ctf2m1** (McKinley Station) | 3040 (5142) | 5.78 / 0.34 / 0.34 | 208 | 6220u (20.2s) | **3** (1.0 / 1.16 / 1.50×) | 14.4s (1.40×) | **3** (1.0 / 1.14 / 1.43×) | **No / No** (bypass 1.16× / 1.14×) | Gold-standard 3-lane split: mid + south wing + high north (`12` teles) |
+| **ctf1** (McKinley Base) | 2731 (5785) | 5.94 / 0.32 / 0.31 | 329 | 5965u (19.0s) | 1 | 16.7s (1.13×) | 1 | Yes / Yes | Open central room + wide N/S kiting loops, single base-entry neck on plan |
+| **ctf5** (Da Ancient War Grounds) | 2553 (4571) | 4.74 / 0.51 / 0.24 | 189 | 6096u (19.0s) | 1 | 13.1s (1.46×) | 1 | Yes / Yes | Open three-tier chasm (big hook speedup); single base gate on plan |
+| **ctf2m3** (Spill the Blood) | 2056 (4548) | 3.88 / 0.51 / 0.29 | 139 | 7408u (23.2s) | 1 | 16.7s (1.39×) | **2** (1.0 / 1.03×) | Yes / **No** (bypass 1.11×) | Horseshoe U-layout (`5.3×` winding); hook splits upper/lower east crossing |
+| **ctf8** (Strongbox) | 1771 (3372) | 3.15 / 0.52 / 0.17 | 135 | 4248u (13.3s) | 1 (2 spatial) | 11.0s (1.20×) | 1 | Yes / Yes | Open central court — two physical paths, one mid vantage sees both |
+| **ctf3** (DySpHoRiA) | 1598 (2481) | 6.03 / 0.42 / 0.35 | 346 | 2720u (8.6s) | 1 | 6.8s (1.27×) | 1 | Yes / Yes | Narrow straight spine (`mid_sees_flag = true`) |
+| **ctf4** (Forgotten Mines) | 2443 (4714) | 6.03 / 0.37 / 0.16 | 231 | 6234u (20.3s) | 1 | 17.7s (1.15×) | 1 | Yes / Yes | Narrow linear mine tunnel with single center choke |
+| **ctf6** (Vertigo) | 2811 (6007) | 8.77 / 0.27 / 0.30 | 222 | 7121 / 4950u | 1 | 18.4 / 12.7s (1.22×) | 1 | Yes / Yes | `1.44×` one-way asymmetry (`3.15×` winding maze around close `1572u` flags) |
 | **ctf2** (The Kiln) | 910 (1829) | 4.89 / 0.42 / 0.60 | 254 | 1-way (2310u) | — | 1-way (4.8s) | — | — | All 4 `func_plat` lifts modeled; return path still cut in static hull model (`func_door` counts as open) |
-| **ctf2m4** (Ruins of NeoMinonk) | 5097 (10547) | 6.33 / 0.38 / 0.23 | 166 | 12311u (38.5s) | 1 | 25.4s (1.51×) | 1 | Yes / Yes | Lift-heavy (`18/20` `func_plat` lifts modeled); walk flag route connected via lifts, hook speeds up `1.51×` |
+| **ctf2m4** (Ruins of NeoMinonk) | 4519 (10381) | 6.33 / 0.38 / 0.23 | 166 | 12311u (38.5s) | 1 | 25.4s (1.51×) | 1 | Yes / Yes | Lift-heavy (`18/20` `func_plat` lifts modeled); walk flag route connected via lifts, hook speeds up `1.51×` |
 
 Takeaways: many early Threewave Episode 1 maps funnel through a single central room (`ctf8`), a
 linear spine (`ctf3`, `ctf4`), or a single base-mouth neck (`ctf1`, `ctf5`), which makes
@@ -127,9 +137,9 @@ contested central arenas with baffled flank bypasses and mid cross-links, two-ro
 and horseshoe layouts like `ctf2m3` all play well. Full-scale playable classics (`ctf1`, `ctf5`,
 `ctf2m1`) cluster at **~5,900–6,700u flag-to-flag walking** (`~19–22 s`), **~13.1–16.7 s
 `ctfprofile.py` hook model time** (`1.1–1.5×` speedup; uncalibrated `650 u/s` pull + `0.35 s` latch
-model), and real multi-level verticality (`eff_levels 4.7–5.9`, `route_vert 190–333`), while
+model), and real multi-level verticality (`eff_levels 4.7–5.9`, `route_vert 189–329`), while
 horseshoe `ctf2m3` walks `7,408u` (`23.2 s`; `16.7 s` hook) and still plays well at `eff_levels`
-`3.7` (`route_vert 139`). See [`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)
+`3.9` (`route_vert 139`). See [`GUIDE.md` Section 3](../GUIDE.md#3-design-fresh-takes-on-classics)
 (*CTF layout & route structure*).
 
 ### Classic duel, combat, lighting & traffic references (`profiles/duel_refs.json`, `profiles/combat_refs.json`, `profiles/render_refs.json`, `traffic/`)
@@ -138,3 +148,11 @@ horseshoe `ctf2m3` walks `7,408u` (`23.2 s`; `16.7 s` hook) and still plays well
 - **3D combat exposure, overlook asymmetry & disengage (`profiles/combat_refs.json`)**: calibrated across all 15 classic QuakeWorld reference maps (the 5 compact duel classics and 10 larger classics above) via `qmap/combatprofile.py`; see [`qmap/COMBATPROFILE.md`](../qmap/COMBATPROFILE.md) for healthy/extreme reference bands and hotspot ceilings.
 - **Lighting contrast & floor-shadow envelope (`profiles/render_refs.json`)**: calibrated across all 15 classic QuakeWorld reference maps (105 safe DM spawn-eye views, 0/105 false flags) for `qmap/render.py` and `qmap/view_sheet.py` (`flat`, `washed-out`, `shadow-floor`, `crushed-shadows`); see [`qmap/RENDERING.md`](../qmap/RENDERING.md) for thresholds and recalibration steps.
 - **Topology traffic vs. human MVD occupancy (`traffic/`)**: aggregate rank-correlation study across 38 checked recordings (40 candidates) on `dm6`, `ztndm3`, `ca_agora`, and `ctf1` in [`traffic/VALIDATION.md`](traffic/VALIDATION.md) and [`traffic/reference.json`](traffic/reference.json).
+
+### Quake 2 reference benchmarks (`profiles/q2_refs.json`, `profiles/q2_duel_refs.json`, `profiles/q2_ctf_refs.json`)
+
+Original Q2 BSPs are not included; only aggregate benchmark JSONs are checked in:
+
+- **Verticality, travel & DM/Duel pools (`profiles/q2_refs.json`)**: profiles the 9-map `q2duel` pool (`q2duel1`–`q2duel8`, `koldduel1`: `1,024k–2,674k` sq u, `travel_median 765–1,451u`, `eff_levels 2.45–5.69`, `overlook 0.20–0.64`) and the 3-map `q2dm` pool (`q2dm1`, `q2dm3`, `q2rdm2`: `2,028k–3,592k` sq u, `eff_levels 2.94–10.14`, `stacked 0.11–0.24`), used directly by `vprofile.py --targets --ref q2duel|q2dm|auto`.
+- **Q2 duel spawn & comeback benchmarks (`profiles/q2_duel_refs.json`)**: 11 Q2 duel maps (`q2duel1`–`q2duel8`, `koldduel1`, `q2dm1`, `q2rdm2`) measured with `duelprofile.py` (`300 u/s` walk, `1,080u` `ATTN_IDLE` respawn sound, Q2 RJ enabled: `5–10` DM spawns, `0–2` mutual LOS pairs, `1.66–6.40s` median `BA`/`MH` intercept, `2.78–9.46s` `CA ↔ MH` cycle).
+- **Q2 ThreeWave CTF benchmarks (`profiles/q2_ctf_refs.json`)**: all five id Software ThreeWave CTF maps (`q2ctf1`–`q2ctf5`: `3,271k–7,149k` sq u, `travel_median 2,213–3,190u`, walk flag runs `19.1–28.8s`, ThreeWave `650/650 u/s` non-sky grapple runs `18.4–28.3s` (`1.02–1.09×` speedup), `9–14` team initial spawns + `7–22` DM respawns).

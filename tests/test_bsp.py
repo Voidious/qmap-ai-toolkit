@@ -683,21 +683,27 @@ class TestBSPReader(unittest.TestCase):
             bad_ver_path = Path(td) / 'sample_v30.bsp'
             bad_ver_path.write_bytes(struct.pack('<i', 30) + b'\x00' * 120)
 
-            # texcheck.bsp_data supports BSP29/BSP2/BSP2-RMQ, rejecting Q2 BSP38
-            for target_path, expected_fmt in ((bsp2_path, 'bsp2'), (bsp2rmq_path, 'bsp2rmq')):
-                tb, _, _ = texcheck.bsp_data(target_path)
+            # texcheck.bsp_data supports BSP29/BSP2/BSP2-RMQ and IBSP:38/QBSP:38, rejecting unknown versions
+            for target_path, expected_fmt, expected_q2 in (
+                (bsp2_path, 'bsp2', False),
+                (bsp2rmq_path, 'bsp2rmq', False),
+                (q2_path, 'ibsp38', True),
+                (qbsp_path, 'qbsp38', True),
+            ):
+                with warnings.catch_warnings():
+                    warnings.simplefilter('ignore')
+                    tb, _, _ = texcheck.bsp_data(target_path)
                 self.assertEqual(tb.bsp_format, expected_fmt)
-            for target_path, expected_label in ((q2_path, 'IBSP:38'), (qbsp_path, 'QBSP:38')):
-                with self.subTest(loader='texcheck.bsp_data', target=expected_label):
-                    with warnings.catch_warnings(record=True) as caught:
-                        warnings.simplefilter('always')
-                        with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
-                            texcheck.bsp_data(target_path)
-                    self.assertEqual(caught, [], f'Unexpected warnings before format rejection: {caught}')
-                    self.assertNotIsInstance(ctx.exception, AssertionError)
-                    msg = str(ctx.exception)
-                    self.assertIn(target_path.name, msg)
-                    self.assertIn(expected_label, msg)
+                self.assertEqual(tb.is_q2, expected_q2)
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter('always')
+                with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
+                    texcheck.bsp_data(bad_ver_path)
+            self.assertEqual(caught, [], f'Unexpected warnings before format rejection: {caught}')
+            self.assertNotIsInstance(ctx.exception, AssertionError)
+            msg = str(ctx.exception)
+            self.assertIn(bad_ver_path.name, msg)
+            self.assertIn('30', msg)
 
             # render.BSP supports BSP29/BSP2/BSP2-RMQ and IBSP:38/QBSP:38, rejecting unknown versions
             for target_path, expected_fmt, expected_q2 in (
@@ -724,32 +730,56 @@ class TestBSPReader(unittest.TestCase):
                 import itemprofile
                 import vprofile
 
-                bsp29_only_loaders.extend([
-                    ('combatprofile.load_walkable_floor', lambda p: combatprofile.load_walkable_floor(str(p))),
-                    ('duelprofile.prepare', lambda p: duelprofile.prepare(p, rj=False)),
-                    ('itemprofile.prepare', lambda p: itemprofile.prepare(p, inventory_only=True)),
-                    ('ctfprofile.ctf_profile', lambda p: ctfprofile.ctf_profile(str(p))),
-                ])
-                if HAS_SCIPY:
-                    import trafficprofile
-
-                    bsp29_only_loaders.append(('trafficprofile.prepare', lambda p: trafficprofile.prepare(p)))
-
-                # vprofile.BSP supports BSP29/BSP2/BSP2-RMQ and IBSP:38/QBSP:38, rejecting unknown versions
+                # vprofile.BSP, itemprofile, duelprofile, combatprofile, ctfprofile, and
+                # trafficprofile support BSP29/BSP2/BSP2-RMQ and IBSP:38/QBSP:38, rejecting unknown versions
                 for target_path, expected_fmt in ((bsp2_path, 'bsp2'), (bsp2rmq_path, 'bsp2rmq')):
                     vb = vprofile.BSP(str(target_path))
                     self.assertFalse(vb.is_q2)
                     self.assertEqual(vb.bsp_format, expected_fmt)
+                    ip = itemprofile.prepare(target_path, inventory_only=True)
+                    self.assertIs(ip['game'], games.QW)
+                    dp_rep, dp_prep = duelprofile.duel_profile(target_path, rj=False)
+                    self.assertEqual(dp_prep['bsp'].bsp_format, expected_fmt)
+                    self.assertEqual(dp_rep['game'], 'qw')
+                    self.assertEqual(dp_rep['metrics']['dm_spawns'], 1)
+                    self.assertEqual(dp_rep['metrics']['resolved_dm_spawns'], 1)
+                    with self.assertRaises(ValueError) as ctx:
+                        ctfprofile.ctf_profile(str(target_path))
+                    self.assertNotIsInstance(ctx.exception, bsp.UnsupportedBSPVersionError)
+                    self.assertIn('item_flag_team', str(ctx.exception))
                 for target_path, expected_fmt in ((q2_path, 'ibsp38'), (qbsp_path, 'qbsp38')):
                     vb = vprofile.BSP(str(target_path))
                     self.assertTrue(vb.is_q2)
                     self.assertEqual(vb.bsp_format, expected_fmt)
                     self.assertIs(vb.game, games.Q2)
-                with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
-                    vprofile.BSP(str(bad_ver_path))
-                self.assertNotIsInstance(ctx.exception, AssertionError)
-                self.assertIn(bad_ver_path.name, str(ctx.exception))
-                self.assertIn('30', str(ctx.exception))
+                    ip = itemprofile.prepare(target_path, inventory_only=True)
+                    self.assertIs(ip['game'], games.Q2)
+                    with self.assertRaises(ValueError) as ctx:
+                        ctfprofile.ctf_profile(str(target_path))
+                    self.assertNotIsInstance(ctx.exception, bsp.UnsupportedBSPVersionError)
+                    self.assertIn('item_flag_team', str(ctx.exception))
+
+                bad_ver_loaders = [
+                    ('vprofile.BSP', lambda p: vprofile.BSP(str(p))),
+                    ('itemprofile.prepare', lambda p: itemprofile.prepare(p, inventory_only=True)),
+                    ('duelprofile.prepare', lambda p: duelprofile.prepare(p, rj=False)),
+                    ('combatprofile.load_walkable_floor', lambda p: combatprofile.load_walkable_floor(str(p))),
+                    ('ctfprofile.ctf_profile', lambda p: ctfprofile.ctf_profile(str(p))),
+                ]
+                if HAS_SCIPY:
+                    import trafficprofile
+
+                    tp_q2 = trafficprofile.prepare(q2_path)
+                    self.assertIs(tp_q2['game'], games.Q2)
+                    bad_ver_loaders.append(('trafficprofile.prepare', lambda p: trafficprofile.prepare(p)))
+
+                for loader_name, fn in bad_ver_loaders:
+                    with self.subTest(loader=loader_name, target='bad_ver_30'):
+                        with self.assertRaises(bsp.UnsupportedBSPVersionError) as ctx:
+                            fn(bad_ver_path)
+                        self.assertNotIsInstance(ctx.exception, AssertionError)
+                        self.assertIn(bad_ver_path.name, str(ctx.exception))
+                        self.assertIn('30', str(ctx.exception))
 
             import episode
             for target_path, expected_label in ((q2_path, 'IBSP:38'), (qbsp_path, 'QBSP:38')):

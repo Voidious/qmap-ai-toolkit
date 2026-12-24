@@ -6,6 +6,7 @@ Self-contained: requires no ericw-tools binaries, no external BSPs, and no netwo
 Run from the repository root:
     python3 -m unittest tests/test_q2_writer_check.py -v
 """
+import copy
 import dataclasses
 import importlib.util
 import io
@@ -330,7 +331,10 @@ class TestQ2MapWriter(unittest.TestCase):
         self.assertEqual(clip_brush_count, 5)
         self.assertTrue(wlamp_override_seen, 'Expected MIST|DETAIL wall lamp preserving on-disk bk_wlamp LIGHT/240')
         self.assertTrue(pendant_light_override_seen, 'Expected MIST|DETAIL pendant lamp preserving bk_light LIGHT/300')
-        self.assertTrue(tele_curtain_seen, 'Expected bktex/bk_tele curtain omitting trailing ints (native MIST)')
+        self.assertTrue(
+            tele_curtain_seen,
+            'Expected flush back-wall bktex/bk_tele backdrop inheriting native MIST+WARP from .wal_json',
+        )
 
         # Teleporter wiring: every misc_teleporter targets a matching misc_teleporter_dest
         # (demo has 1 two-way tele_pair + 1 one-way tele_gate = 3 misc_teleporters)
@@ -1610,6 +1614,320 @@ tele_pit((320, -32, 384, 32), 0, -256, 0, 0, 180, th='east', depth=32, sym=False
         d_q2_drop['tele_meta'] = {'0': {'drop_in': True}}
         findings = check.check_mechanics(d_q2_drop, game='q2')
         self.assertTrue(any('not supported in Quake 2' in f for f in findings), findings)
+
+    def test_q2_check_mover_keys_and_spawnflags_from_g_func(self):
+        # 1. Valid Q2 movers: func_plat (speed/accel/decel/lip/height/PLAT_LOW_TRIGGER=1),
+        #    func_door (speed/accel/decel/lip/wait/angle/START_OPEN=1/CRUSHER=4/NOMONSTER=8/ANIMATED=16/TOGGLE=32/ANIMATED_FAST=64),
+        #    func_door_rotating (distance/speed/accel/decel/wait/origin/REVERSE=2/X_AXIS=64),
+        #    func_door_secret (SECRET_ALWAYS_SHOOT=1/1ST_LEFT=2), func_button (speed/accel/decel/lip/wait),
+        #    func_train + path_corner (TRAIN_START_ON=1, PATH_CORNER_TELEPORT=1).
+        d_ok = _mini_q2_grid(
+            movers=[
+                {
+                    'classname': 'func_plat',
+                    'rect': (-224, -224, -160, -160), 'z0': 112, 'z1': 128,
+                    'keys': {'height': 112, 'speed': 200, 'accel': 50, 'decel': 50, 'lip': 8, 'spawnflags': 1},
+                },
+                {
+                    'classname': 'func_door',
+                    'rect': (128, -224, 144, -160), 'z0': 0, 'z1': 96,
+                    'keys': {'angle': -1, 'speed': 150, 'lip': 8, 'wait': 3,
+                             'spawnflags': 1 | 4 | 8 | 16 | 32 | 64},
+                },
+                {
+                    'classname': 'func_door_rotating',
+                    'rect': (160, 128, 224, 144), 'z0': 0, 'z1': 96,
+                    'origin': (160, 136, 0),
+                    'keys': {'distance': 90, 'speed': 100, 'accel': 100, 'decel': 100, 'wait': 3, 'spawnflags': 2 | 32},
+                },
+                {
+                    'classname': 'func_door_secret',
+                    'rect': (-224, 128, -160, 144), 'z0': 0, 'z1': 96,
+                    'keys': {'angle': 0, 'wait': -1, 'spawnflags': 1 | 2},
+                },
+                {
+                    'classname': 'func_train',
+                    'rect': (-32, -32, 32, 32), 'z0': 0, 'z1': 16,
+                    'keys': {'target': 'pc1', 'speed': 120, 'spawnflags': 1 | 4},
+                },
+            ],
+            path_corners=[
+                {'targetname': 'pc1', 'origin': (-32, -32, 0), 'target': 'pc2', 'wait': 2, 'spawnflags': 0},
+                {'targetname': 'pc2', 'origin': (-32, -32, 96), 'target': 'pc1', 'wait': 0, 'spawnflags': 0},
+            ],
+        )
+        self.assertEqual(check.check_mechanics(d_ok, game='q2'), [])
+
+        # 2. Invalid Q2 mover keys & spawnflag bits caught cleanly
+        d_bad = _mini_q2_grid(
+            movers=[
+                # Unknown bit 2 on func_plat + negative accel
+                {
+                    'classname': 'func_plat',
+                    'rect': (-224, -224, -160, -160), 'z0': 112, 'z1': 128,
+                    'keys': {'height': 128, 'speed': 200, 'accel': -10, 'spawnflags': 2},
+                },
+                # Unknown bit 2 on sliding func_door + ignored 'distance' key + bad wait=-2 + lip>=extent + DM-breaking accel
+                {
+                    'classname': 'func_door',
+                    'rect': (128, -224, 144, -160), 'z0': 0, 'z1': 96,
+                    'keys': {'angle': 0, 'lip': 32, 'wait': -2, 'distance': 64, 'accel': 100, 'spawnflags': 2},
+                },
+                # Contradictory DOOR_X_AXIS | DOOR_Y_AXIS + missing origin + distance > 360
+                {
+                    'classname': 'func_door_rotating',
+                    'rect': (160, 128, 224, 144), 'z0': 0, 'z1': 96,
+                    'keys': {'distance': 400, 'spawnflags': 64 | 128},
+                },
+                # Q1 SECRET_NO_SHOOT (8) and ignored t_width/t_length invalid in Q2 func_door_secret
+                {
+                    'classname': 'func_door_secret',
+                    'rect': (-224, 128, -160, 144), 'z0': 0, 'z1': 96,
+                    'keys': {'angle': 0, 'spawnflags': 8, 't_width': 32, 't_length': 64},
+                },
+                # func_train with missing path_corner target
+                {
+                    'classname': 'func_train',
+                    'rect': (-32, -32, 32, 32), 'z0': 0, 'z1': 16,
+                    'keys': {'target': 'missing_pc', 'speed': -50},
+                },
+            ],
+        )
+        bad_findings = '\n'.join(check.check_mechanics(d_bad, game='q2'))
+        self.assertIn('unknown Q2 spawnflags', bad_findings)
+        self.assertIn('invalid Q2 accel=-10', bad_findings)
+        self.assertIn('ignores "distance" key', bad_findings)
+        self.assertIn('invalid Q2 wait=-2', bad_findings)
+        self.assertIn('travel <= 0', bad_findings)
+        self.assertIn('DOOR_X_AXIS (64) and DOOR_Y_AXIS (128)', bad_findings)
+        self.assertIn('origin brush/pivot', bad_findings)
+        self.assertIn('invalid Q2 distance=400', bad_findings)
+        self.assertIn("target 'missing_pc' not found", bad_findings)
+        self.assertIn('invalid Q2 speed=-50', bad_findings)
+        self.assertIn('explicit accel breaks in deathmatch', bad_findings)
+        self.assertIn('ignores t_width/t_length', bad_findings)
+
+        # 3. func_train rider headroom failure caught when leg rises too close to ceiling
+        d_train_low = _mini_q2_grid(
+            movers=[{
+                'classname': 'func_train',
+                'rect': (-32, -32, 32, 32), 'z0': 0, 'z1': 16,
+                'keys': {'target': 'p1', 'speed': 100},
+            }],
+            path_corners=[
+                {'targetname': 'p1', 'origin': (-32, -32, 0), 'target': 'p2'},
+                {'targetname': 'p2', 'origin': (-32, -32, 208), 'target': 'p1'},  # deck at 224 -> 32u headroom < 56
+            ],
+        )
+        train_findings = check.check_mechanics(d_train_low, game='q2')
+        self.assertTrue(any('rider headroom' in f for f in train_findings), train_findings)
+
+        # 4. Q2 +/-1 brush-model spread adds +2 to sliding door travel: 128u door with lip=8
+        #    travels 122u (reaches z=250), so TOP=249 catches it leaving map bounds.
+        d_spread = _mini_q2_grid(
+            movers=[{
+                'classname': 'func_door',
+                'rect': (128, -64, 144, 64), 'z0': 0, 'z1': 128,
+                'keys': {'angle': -1, 'lip': 8, 'wait': 3},
+            }],
+        )
+        d_spread['TOP'] = 249
+        spread_findings = check.check_mechanics(d_spread, game='q2')
+        self.assertTrue(any('leaves map bounds' in f for f in spread_findings), spread_findings)
+
+        # 5. Q2 func_plat with effective accel == decel == speed hits Move_Begin unscaled at 0.1 * speed u/s
+        d_plat_const = _mini_q2_grid(
+            movers=[
+                {
+                    'classname': 'func_plat',
+                    'rect': (-224, -224, -160, -160), 'z0': 112, 'z1': 128,
+                    'keys': {'height': 112, 'speed': 200, 'accel': 200, 'decel': 200},
+                },
+                {
+                    'classname': 'func_plat',
+                    'rect': (160, -224, 224, -160), 'z0': 112, 'z1': 128,
+                    'keys': {'height': 112, 'speed': 50},
+                },
+            ],
+        )
+        plat_const_findings = check.check_mechanics(d_plat_const, game='q2')
+        self.assertTrue(any('20 u/s' in f and '10x slower' in f for f in plat_const_findings), plat_const_findings)
+        self.assertTrue(any('5 u/s' in f and '10x slower' in f for f in plat_const_findings), plat_const_findings)
+
+    def test_q2_template_mover_helpers_and_teleporter_pad_visuals(self):
+        layout = """
+NAME = 'q2movers'
+carve((-384, -384, 512, 384), 0, 320, 'hall', sym=False)
+fill((256, -384, 512, -128), BOT, 128, None, sym=False)
+carve((160, -256, 256, -160), -16, 320, 'hall', door=True, sym=False)
+plat((160, -256, 256, -160), 0, 128, accel=40, decel=60, lip=8, dmg=4, sym=False)
+carve((-512, -64, -384, 64), 0, 128, 'hall', door=True, sym=False)
+carve((-768, -128, -512, 128), 0, 192, 'side', sym=False)
+door((-464, -64, -448, 64), 0, 128, speed=120, crusher=True, team='sidegate',
+     button=dict(rect=(-384, 80, -376, 112), z0=40, z1=72, angle=180), sym=False)
+train((-64, -64, 0, 0), 0, 16, [(-64, -64, 0, 2), (-64, -64, 112, 1)], speed=120, start_on=True, sym=False)
+jumppad((-192, 192, -128, 256), 0, 288, -224, 128, push_once=True, sym=False)
+tele_recess(-384, 224, 0, -256, 224, 0, 0, side='-x', th='hall', sym=False)
+tele_gate(512, 224, 0, 320, 224, 0, 180, side='+x', th='hall', sym=False)
+tele_pad(0, 256, 0, 128, 256, 0, 0, plinth=8, sym=False)
+player_start(-256, 0, 0, 0)
+spawn(-256, 0, 0, 0, 's1', sym=False)
+spawn(-640, 0, 0, 0, 's2', sym=False)
+"""
+        map_text, data = _run_template(layout_src=layout, items_src='', game='q2')
+        entities = _parse_v220_entities(map_text)
+        by_cls = {}
+        for p, b in entities:
+            by_cls.setdefault(p.get('classname'), []).append((p, b))
+
+        # 1. Q2 plat helper uses default speed=200 and emits accel/decel/lip/dmg
+        plat_props, _ = by_cls['func_plat'][0]
+        self.assertEqual(plat_props['speed'], '200')
+        self.assertEqual(plat_props['accel'], '40')
+        self.assertEqual(plat_props['decel'], '60')
+        self.assertEqual(plat_props['lip'], '8')
+        self.assertEqual(plat_props['dmg'], '4')
+
+        # 2. Q2 door helper emits team/DOOR_CRUSHER(4) and Q2 button default wait=3
+        door_props, _ = by_cls['func_door'][0]
+        self.assertNotIn('accel', door_props)
+        self.assertEqual(door_props['team'], 'sidegate')
+        self.assertEqual(door_props['spawnflags'], '4')
+        btn_props, _ = by_cls['func_button'][0]
+        self.assertEqual(btn_props['wait'], '3')
+        self.assertNotIn('accel', btn_props)
+
+        # 3. Q2 train emits func_train + linked path_corners
+        train_props, _ = by_cls['func_train'][0]
+        self.assertEqual(train_props['speed'], '120')
+        self.assertEqual(train_props['spawnflags'], '1')
+        pcs = [p for p, _ in by_cls.get('path_corner', [])]
+        self.assertEqual(len(pcs), 2)
+        self.assertEqual(pcs[0]['targetname'], train_props['target'])
+        self.assertEqual(pcs[0]['target'], pcs[1]['targetname'])
+        self.assertEqual(pcs[1]['target'], pcs[0]['targetname'])
+
+        # 4. Q2 jumppad emits trigger_push with PUSH_ONCE=1
+        push_props, _ = by_cls['trigger_push'][0]
+        self.assertEqual(push_props['spawnflags'], '1')
+
+        # 5. Q2 teleporter pad visuals: tele_recess and tele_gate emit flush 2u back-wall
+        #    non-solid bk_tele backdrops starting at z+8 (clear of the 8u dmspot pads), tele_pad
+        #    emits no bk_tele brush, tele_recess adds an interior light over the pad, and every
+        #    misc_teleporter & misc_teleporter_dest sits centered on a matching 64x64 bk_telemat inlay
+        self.assertNotIn('func_illusionary', by_cls)
+        world_brushes = by_cls['worldspawn'][0][1]
+        tele_brushes = [br for br in world_brushes if any(f['texture'] == 'bktex/bk_tele' for f in br)]
+        self.assertEqual(len(tele_brushes), 2)
+        # Verify the two bk_tele backdrop brushes sit flush on x=-448..-446 (recess) and x=510..512
+        # (gate), both starting at z=8 above the 8u dmspot pads (zero clipping into z in [0, 8]).
+        tele_brush_blocks = [
+            blk for blk in re.findall(r'\{[^{}]*bktex/bk_tele(?:\s|$)[^{}]*\}', map_text)
+        ]
+        self.assertEqual(len(tele_brush_blocks), 2)
+        x_spans = []
+        for blk in tele_brush_blocks:
+            x_planes, z_bottoms = [], []
+            for ln in blk.splitlines():
+                pts = [
+                    tuple(float(v) for v in m.groups())
+                    for m in re.finditer(r'\(\s*([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s*\)', ln)
+                ]
+                if len(pts) != 3:
+                    continue
+                p0, p1, p2 = pts
+                ax, ay, az = p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]
+                bx, by, bz = p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]
+                nx, ny, nz = ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx
+                if abs(nx) > 1e-6 and abs(ny) < 1e-6 and abs(nz) < 1e-6:
+                    x_planes.append(p0[0])
+                elif abs(nz) > 1e-6 and abs(nx) < 1e-6 and abs(ny) < 1e-6:
+                    z_bottoms.append(p0[2])
+            self.assertEqual(len(x_planes), 2)
+            x_planes.sort()
+            self.assertEqual(x_planes[1] - x_planes[0], 2.0)
+            x_spans.append((x_planes[0], x_planes[1]))
+            self.assertEqual(min(z_bottoms), 8.0, f'Q2 bk_tele backdrop must start at floor+8: {z_bottoms}')
+        self.assertEqual(sorted(x_spans), [(-448.0, -446.0), (510.0, 512.0)])
+        light_origins = {p['origin'] for p, _ in by_cls.get('light', [])}
+        self.assertIn('-416 224 104', light_origins)
+
+        teles = [p for p, _ in by_cls['misc_teleporter']]
+        dests = [p for p, _ in by_cls['misc_teleporter_dest']]
+        self.assertEqual(len(teles), 3)
+        self.assertEqual(len(dests), 3)
+        # tele_recess at x=-384 (-x): pad centered at (-416, 224, 24) inside [-448..-384] recess
+        # tele_gate at x=512 (+x): pad centered at (480, 224, 24) flush in front of +x wall [448..512]
+        # tele_pad at (0, 256, plinth=8): pad centered at (0, 256, 32) on top of 8u plinth (16u total step <= 18u)
+        tele_origins = {p['origin'] for p in teles}
+        self.assertEqual(tele_origins, {'-416 224 24', '480 224 24', '0 256 32'})
+
+        # Q2 warp=None opts out of the flush back-wall backdrop cleanly
+        layout_nowarp = """
+NAME = 'q2nowarp'
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+tele_recess(-256, 32, 0, 0, 32, 0, 0, side='-x', th='hall', warp=None, sym=False)
+tele_gate(256, 32, 0, 0, 32, 0, 180, side='+x', th='hall', warp=None, sym=False)
+player_start(0, -128, 0, 90)
+spawn(0, -128, 0, 90, 's1', sym=False)
+"""
+        nowarp_map, nowarp_data = _run_template(layout_src=layout_nowarp, items_src='', game='q2')
+        self.assertNotIn('bktex/bk_tele ', nowarp_map)
+        self.assertEqual(check.check_map(nowarp_data, quiet=True)['mechanics'], [])
+
+        # Verify every teleporter mat rect matches the 64x64 footprint centered on each pad
+        res = check.check_map(data, quiet=True)
+        self.assertEqual(res['problems'], [])
+        self.assertEqual(res['mechanics'], [])
+        self.assertEqual(res['wiring_warnings'], [])
+
+        # 6. Q2 template helpers reject Q1-only door/secret_door flags
+        core_src = (TEMPLATE_DIR / '_core.py').read_text(encoding='utf-8')
+        ns_q2 = {'__name__': 'q2_mover_err', 'GAME': 'q2', 'SYM': 'none'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q2)
+        ns_q2['carve']((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['door']((-16, -64, 16, 64), 0, 128, key='silver', sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['door']((-16, -64, 16, 64), 0, 128, dont_link=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['door']((-16, -64, 16, 64), 0, 128, accel=50, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['button']((-16, -64, 0, -32), 32, 64, 0, 't1', accel=20, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['plat']((-32, -32, 32, 32), 0, 128, speed=200, accel=200, decel=200, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['plat']((-32, -32, 32, 32), 0, 128, speed=50, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, open_once=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, no_shoot=True, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, t_width=32, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['secret_door']((-16, -64, 16, 64), 0, 128, 0, t_length=64, sym=False)
+        with self.assertRaises(ValueError):
+            ns_q2['tele_pad'](0, 0, 0, 128, 0, 0, 0, plinth=16, sym=False)
+
+        # Preserve 4.7.0 Q2 exit_offset reference point (wall +/- 16):
+        # recess exit_offset=48 -> wall - sign*32; gate exit_offset=80 -> wall - sign*96
+        self.assertEqual(ns_q2['_tele_exit_point']((256, 32), 0, '+x', True, exit_offset=48), (224, 32, 0, 180))
+        self.assertEqual(ns_q2['_tele_exit_point']((256, 32), 0, '+x', False, exit_offset=80), (160, 32, 0, 180))
+
+        # train() rejects GAME=q1 (Q2-only spawnflags and check.py/vprofile.py modeling)
+        ns_q1 = {'__name__': 'q1_train_err', 'GAME': 'q1', 'SYM': 'none'}
+        exec(compile(core_src, '<_core.py>', 'exec'), ns_q1)
+        ns_q1['carve']((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+        with self.assertRaises(ValueError):
+            ns_q1['train']((-32, -32, 32, 32), 0, 16, [(-32, -32, 0), (-32, -32, 64)], sym=False)
+
+        # check.py also flags Q2 tele_pad fixtures with plinth > 8 (plinth + 8u dmspot > 18u step)
+        bad_pad_data = copy.deepcopy(data)
+        for fx in bad_pad_data['tele_fixtures']:
+            if fx.get('shape') == 'pad':
+                fx['plinth'] = 16
+        pad_findings = check.check_mechanics(bad_pad_data, game='q2')
+        self.assertTrue(any('unwalkable' in f or 'dmspot pad' in f for f in pad_findings), pad_findings)
 
 
 if __name__ == '__main__':

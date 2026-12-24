@@ -1,9 +1,10 @@
 # Texture alignment and visual lint
 
-`texcheck.py` audits QuakeEd/Valve 220 `.map` source and compiled BSP29/BSP2/BSP2rmq files.
+`texcheck.py` audits QuakeEd/Valve 220 `.map` source and compiled BSP29/BSP2/BSP2rmq/BSP38
+(`IBSP:38`, `QBSP:38`) files across Quake 1 and Quake 2.
 It prints actionable face identifiers, textures, coordinates, and coverage;
 `--report` writes every finding and sampled dark-cell coordinate as JSON.
-Requires Python 3, NumPy, and Pillow: the shared BSP/lightmap reader imports
+Requires Python 3, NumPy, and Pillow (no `numba` required): the shared BSP/lightmap reader imports
 the renderer's image dependency even though this tool does not create images.
 A NumPy-only installation is not currently supported.
 
@@ -13,7 +14,9 @@ python3 qmap/texcheck.py map_b4.map --bsp builds/map_b4.bsp --strict
 python3 qmap/texcheck.py builds/map_b4.bsp --map source/map_b4.map
 python3 qmap/texcheck.py map_b4.map --wad textures/stone.wad --wad textures/signs.wad
 python3 qmap/texcheck.py map_b4.bsp --wall-texture '*stone*' --wall-texture '*wall*'
+python3 qmap/texcheck.py q2map_b1.map --bsp q2map_b1.bsp --path . --strict
 TEXCHECK=1 bash template/build.sh
+TEXCHECK=1 GAME=q2 bash template/build.sh
 ```
 
 The matching `.map`/`.bsp` beside the input is discovered automatically. Explicit
@@ -36,14 +39,15 @@ the existing build/check exit-code conventions.
 | `wall-course` | Adjoining vertical faces of the same texture whose V coordinates disagree modulo texture height, including corners and walls separated by a narrow band. |
 | `wall-u-phase` | U coordinate disagreement modulo texture width along a coplanar seam or across a narrow band. |
 | `corner-u-phase` | Opt-in U phase comparison across independent non-coplanar projections (`--corner-u`). |
-| `portal-alignment` | A 64-unit-wide `*` portal whose projected world-U center is not 32 modulo 64. |
+| `portal-alignment` | A 64-unit-wide Q1 `*` or Q2 `SURF_WARP` portal whose projected world-U center is not 32 modulo 64. |
 | `panel-tile-fraction` | A `func_plat` top face (or opt-in `--panel-texture GLOB` horizontal inlay/panel) whose projected UV span is not an integer multiple of its texture period. |
 | `leftover-blockout` | A leftover `bk_*`, `*bk_tele`, `sky_bk`, `*water_bk`, `*lava_bk`, or `*slime_bk` blockout texture mixed into a map that also uses custom non-blockout textures (tool textures `clip`/`trigger`/`skip`/`hint`/`bk_clip` and pure blockout maps are never flagged). |
-| `missing-wad` | A source WAD reference that cannot be resolved. |
-| `missing-texture` | Source texture absent from the supplied WAD set, or a compiled face without embedded texture pixels. |
-| `illusionary-contents` | A `func_detail_illusionary` brush containing `*` or case-insensitive `sky*` faces, which can retain real hull-0 contents. |
-| `sky-overlap` | Positive-area overlap of an ordinary face with a same-facing sky polygon within the decal clearance. |
-| `sky-curtain` | Visible non-horizontal `sky*` face hanging below an adjacent room's ceiling (occluding taller indoor ceilings or structures behind it). |
+| `missing-wad` | A Q1 source WAD reference that cannot be resolved. |
+| `missing-texture` | Source texture absent from the supplied Q1 WAD set or Q2 `textures/` tree, or a compiled face without texture pixels/dimensions. |
+| `illusionary-contents` | A `func_detail_illusionary` brush containing Q1 `*`/`sky*` faces or Q2 `WINDOW`/`PLAYERCLIP`/liquid contents that retain real collision or liquid contents. |
+| `sky-overlap` | Positive-area overlap of an ordinary face with a same-facing sky polygon (`sky*` in Q1, `SURF_SKY` in Q2) within the decal clearance. |
+| `sky-curtain` | Visible non-horizontal sky face (`sky*` in Q1, `SURF_SKY` in Q2) hanging below an adjacent room's ceiling (occluding taller indoor ceilings or structures behind it). |
+| `skybox-seam` | Q2 local custom skybox (`env/<SKY>{rt,bk,lf,ft,up,dn}.{tga,png,pcx,jpg}`) whose adjacent faces disagree across any of the 12 cube edges by a mean per-channel RGB difference above `--skybox-tolerance` (default `8`) under Q2's `st_to_vec` orientation. |
 | `dark-floor` | Exactly black lightmap illumination at grid centers on standable upward-facing floor polygons. |
 
 ### Courses and seams
@@ -193,6 +197,55 @@ The checker samples compiled brush poses, not runtime door/platform movement,
 dynamic lights, switches, or entity models. Grid centers can miss small dark
 patches; lower `--floor-step` when investigating one. `--max-floor-cells`
 defaults to 1,000,000 candidate cells and refuses oversized runs explicitly.
+
+## Quake 2 (BSP38)
+
+`texcheck.py` supports Quake 2 `.map` files and compiled BSP38 (`IBSP:38` and `QBSP:38`) files.
+Game mode defaults to `--game auto` (inferred from the companion BSP header when present, or from
+Q2 extended face ints, Q2 `<set>/<name>` texture paths, or Q2-only classnames when `worldspawn` has
+no `wad`); pass `--game q2` to force Q2 mode on minimal test maps.
+
+- **Source `.map` faces and `.wal_json` sidecars:** Both Valve 220 and QuakeEd faces accept the
+  three optional trailing Q2 integers (`contents flags value`). When omitted, `contents`, `flags`,
+  and `value` are loaded from `<root>/textures/<tex>.wal_json` across `--path` (repeatable),
+  `Q2_PATH`, the map's directory, and its parent directory (matching `template/build.sh`'s
+  `Q2_SEARCH_PATH`). Explicit trailing ints override `.wal_json` even when `0 0 0`, matching
+  `ericw-tools qbsp`.
+- **BSP38 `texinfo` and texture periods:** BSP38 `texinfo` records supply projection axes, shifts,
+  surface `flags`, `value`, and `texture_name[32]`. Because BSP38 does not embed miptex pixels,
+  texture `(width, height)` periods are read from local `textures/<name>.png` files (with a
+  `.wal_json` `width`/`height` fallback). WAD references are not used in Q2 mode; missing local
+  PNGs are reported as `missing-texture` when a `textures/` root exists (hidden `SURF_NODRAW` /
+  `SURF_HINT` / `SURF_SKIP` and `SURF_SKY` faces are exempt).
+- **Courses, seams, portals, panels, and blockout lint:** Wall courses (`wall-course`), coplanar
+  and corner U phases (`wall-u-phase`, `--corner-u`), `func_plat` / `--panel-texture` tiling
+  (`panel-tile-fraction`), and `leftover-blockout` run identically to Q1 on visible non-warp,
+  non-sky faces. Portal alignment (`portal-alignment`) matches vertical `SURF_WARP` faces whose
+  leaf name contains `tele` or `portal` (or matches `--portal-texture`).
+- **Sky overlap and sky curtains:** Both `sky-overlap` and `sky-curtain` identify sky surfaces by
+  the Q2 `SURF_SKY` surface flag (`1 << 2`) rather than the Q1 `sky*` texture-name prefix, so any
+  sky texture name works.
+- **Custom skybox cube-edge seams (`skybox-seam`):** When `worldspawn`'s `"sky"` key resolves to
+  local `env/<SKY>{rt,bk,lf,ft,up,dn}.{tga,png,pcx,jpg}` files under the Q2 search paths (`--path`,
+  `Q2_PATH`, map/BSP dir, and parent dir), `texcheck.py` checks pixel continuity across all 12 cube
+  edges under Quake 2's exact `gl1_warp.c` / `gl3_warp.c` `st_to_vec` + `skytexorder` + `t = 1 - t`
+  orientation (`q2tex.Q2_SKY_EDGES`) and flags any edge whose mean per-channel RGB discontinuity exceeds
+  `--skybox-tolerance` (default `8`; max discontinuity is also printed and recorded in JSON). Absent stock skyboxes (e.g. `unit1_`) are skipped quietly;
+  partial or unreadable local skybox face sets report `missing-texture` while still auditing all
+  remaining edges. Generate seamless procedural skyboxes with `q2tex.save_q2_skybox()`.
+- **Dark floors without `.lit` or `numba`:** Standable upward-facing floor polygons (`normal.z >= 0.7`,
+  excluding `SURF_SKY`, `SURF_WARP`, `SURF_TRANS33`, `SURF_TRANS66`, `SURF_NODRAW`, `SURF_HINT`,
+  and `SURF_SKIP`) are tested against compiled BSP38 brushes (`MASK_PLAYERSOLID` = `SOLID | WINDOW |
+  PLAYERCLIP` across world model `*0` and static `func_wall` models, with the same `<= 20u`
+  clipped-stair `PLAYERCLIP` ramp fallback as Q1) using a pure-NumPy box-vs-brush test (no `numba`
+  required). Luminance is bilinearly sampled directly from the in-BSP38 RGB lightmap lump via
+  `render.build_q2_lightmap()` (no external `.lit` file, no Q1 palette fullbright exclusion).
+- **`func_detail_illusionary` hazard (`illusionary-contents`):** In Q2, `ericw-tools qbsp` turns
+  `SOLID` in `func_detail_illusionary` into `MIST`, while `WINDOW` (including `SOLID + TRANS33 /
+  TRANS66 / ALPHATEST`), `PLAYERCLIP`, and liquids (`WATER`, `SLIME`, `LAVA`) remain active in
+  compiled BSP38 brushes; `texcheck.py` flags those active contents on `func_detail_illusionary`.
+- **Build integration:** `TEXCHECK=1 GAME=q2 bash template/build.sh` runs `texcheck.py` with
+  `--bsp "$N.bsp" --path "$Q2_SEARCH_PATH" --report "$N.texcheck.json"`.
 
 ## Template course anchors
 

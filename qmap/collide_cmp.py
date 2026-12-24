@@ -1,44 +1,59 @@
-"""Prove a visual-only build did not change collision: compare both the player collision hull
-(qbsp hulls 1 and 2) and the projectile / point-trace hull (hull 0: solid, sky, and water/slime/lava
-contents) of two generated .map files on a voxel grid (default 8-unit, supports sub-unit floats
-e.g. --step 0.5). Counts every brush qbsp merges into the world hulls -- both axis-aligned boxes
-and general convex brushes (ramps, prisms, chamfers, veneers) via half-space planes -- and reports
-on stderr what it ignored, so a brush flavour the rules below do not know about is named rather than
-silently dropped.
+"""Prove a visual-only build did not change collision: compare both player collision and
+projectile / point-trace / liquid / sky contents of two `.map` files on a voxel grid (default
+8-unit, supports sub-unit floats e.g. --step 0.5). Counts every brush qbsp merges into the world
+-- both axis-aligned boxes and general convex brushes (ramps, prisms, chamfers, veneers) via
+half-space planes -- and reports on stderr what it ignored, so a brush flavour the rules below
+do not know about is named rather than silently dropped.
 
-Runtime movers, triggers, monsters, keys and teleport/path wiring are inventoried separately.
-Changed source declarations are reported, but exit codes still describe only static world hulls.
-An identical static result never certifies mover activation, timing, swept hulls or whole-map
-equivalence.
+Supports both Quake 1 (`--game q1`, Q1 texture-name rules and hulls 0/1/2) and Quake 2
+(`--game q2`, parsing Q2 face ints + `.wal_json` sidecars and applying ericw-tools'
+`GameDefQ2::face_get_contents()` rules from `common/bspfile.cc:827-875` and live-calibrated
+`qbsp -q2bsp` entity rules). `--game auto` (the default) detects Q2 automatically.
+
+Runtime movers, triggers, monsters, keys, area portals, and teleport/path wiring are inventoried
+separately. Changed source declarations are reported, but exit codes still describe only static
+world collision. An identical static result never certifies mover activation, timing, swept
+hulls, or whole-map equivalence.
 
 Classes compared (each independently, so retexturing a brush across classes always reports a
 difference):
-  - Player collision (hulls 1 & 2): ordinary solid, 'skip', 'trigger', 'clip', and 'sky*'.
-  - Projectile collision (hull 0 SOLID): ordinary solid, 'skip', and 'trigger' -- excludes 'clip'
-    (absent from hull 0, so rockets and hitscan pass through) and 'sky*' (hull-0 SKY leaf).
-  - Sky contents (hull 0 SKY): blocks and deletes projectiles; includes 'sky*' in
-    func_detail_illusionary, which drops player collision yet still writes a SKY leaf in hull 0.
-  - Liquid contents (hull 0 WATER / SLIME / LAVA): each compared on its own, so a *water -> *lava
-    swap shows up as both a water and a lava difference.
+  - Player collision (Q1 hulls 1 & 2 / Q2 MASK_PLAYERSOLID): ordinary solid, Q2 WINDOW, 'clip' /
+    CONTENTS_PLAYERCLIP, and solid/window 'sky*' / SURF_SKY (plus Q1 'skip' and 'trigger').
+  - Projectile collision (Q1 hull 0 SOLID / Q2 MASK_SHOT): solid and Q2 WINDOW -- excludes
+    'clip'/PLAYERCLIP (projectiles pass through) and pure sky brushes.
+  - Sky contents (Q1 hull 0 SKY / Q2 solid/window SURF_SKY): blocks and deletes projectiles.
+  - Liquid contents (WATER / SLIME / LAVA): each compared on its own, so a water -> lava swap
+    shows up as both a water and a lava difference.
+  - Ladder contents (Q2 CONTENTS_LADDER, skipped when absent from both maps).
 
 Known conservatism (false positive, not false negative):
   - Classes are compared independently, so reshaping a liquid (or sky/clip) brush buried inside an
     unchanged solid wall reports a difference even though solid wins the BSP CSG and nothing can
     reach it. That is the safe direction for a tool whose job is to refuse to certify.
 
-Usage: python3 collide_cmp.py old.map new.map [--step 8]"""
+Usage: python3 collide_cmp.py old.map new.map [--step 8] [--game auto|q1|q2] [--path DIR]"""
 from collections import Counter
 import itertools
 import math
+import os
+import pathlib
 import re
 import sys
 
 import numpy as np
 
+_QMAP_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _QMAP_DIR not in sys.path:
+    sys.path.insert(0, _QMAP_DIR)
+import q2tex  # noqa: E402
+
 PT_RE = re.compile(r'\(\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)\s*\)')
 # Brush-primitives texture matrix `( ( a b c ) ( d e f ) )` sitting between the 3rd plane point
 # and the texture name (parse_texture_def, common/mapfile.cc).
 BP_MAT_RE = re.compile(r'\s*\(\s*\([^)]*\)\s*\([^)]*\)\s*\)')
+VALVE_TEXDEF_RE = re.compile(r'^\s*\[[^\]]*\]\s*\[[^\]]*\]\s*\S+\s+\S+\s+\S+(.*)$')
+QUAKED_TEXDEF_RE = re.compile(r'^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+(.*)$')
+_Q2_PATH_TEX_RE = re.compile(r'^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+$')
 # The whole .map lexical grammar, in parse_token()'s own precedence order (common/parser.cc), so
 # that one left-to-right scan reproduces it. The order is the point: parse_token() tests for a
 # comment before a quote and for a quote before a bare run, so a comment marker swallows the
@@ -89,8 +104,46 @@ CLASSES = (('solid', 'collision',            'COLLISION DIFFERS',            'so
            ('sky',   'sky contents',         'SKY CONTENTS DIFFER',          'sky volume'),
            ('water', 'water contents',       'WATER CONTENTS DIFFER',        'water volume'),
            ('slime', 'slime contents',       'SLIME CONTENTS DIFFER',        'slime volume'),
-           ('lava',  'lava contents',        'LAVA CONTENTS DIFFER',         'lava volume'))
+           ('lava',  'lava contents',        'LAVA CONTENTS DIFFER',         'lava volume'),
+           ('ladder', 'ladder contents',     'LADDER CONTENTS DIFFER',       'ladder volume'))
 LIQUIDS = ('water', 'slime', 'lava')
+
+# Quake 2 native content & surface flag bitmasks (`ericw-tools` `include/common/bspfile_q2.hh`
+# and `common/bspfile.cc:785-875`).
+Q2_CONTENTS_SOLID = q2tex.CONTENTS_BITS['SOLID']
+Q2_CONTENTS_WINDOW = q2tex.CONTENTS_BITS['WINDOW']
+Q2_CONTENTS_AUX = q2tex.CONTENTS_BITS['AUX']
+Q2_CONTENTS_LAVA = q2tex.CONTENTS_BITS['LAVA']
+Q2_CONTENTS_SLIME = q2tex.CONTENTS_BITS['SLIME']
+Q2_CONTENTS_WATER = q2tex.CONTENTS_BITS['WATER']
+Q2_CONTENTS_MIST = q2tex.CONTENTS_BITS['MIST']
+Q2_CONTENTS_PROJECTILECLIP = 1 << 14  # Q2 re-release; in ericw-tools EWT_ALL_INVISCONTENTS
+Q2_CONTENTS_AREAPORTAL = q2tex.CONTENTS_BITS['AREAPORTAL']
+Q2_CONTENTS_PLAYERCLIP = q2tex.CONTENTS_BITS['PLAYERCLIP']
+Q2_CONTENTS_MONSTERCLIP = q2tex.CONTENTS_BITS['MONSTERCLIP']
+Q2_CONTENTS_ORIGIN = q2tex.CONTENTS_BITS['ORIGIN']
+Q2_CONTENTS_DETAIL = q2tex.CONTENTS_BITS['DETAIL']
+Q2_CONTENTS_TRANSLUCENT = 1 << 28
+Q2_CONTENTS_LADDER = q2tex.CONTENTS_BITS['LADDER']
+Q2_ALL_VISIBLE_CONTENTS = (
+    Q2_CONTENTS_SOLID | Q2_CONTENTS_WINDOW | Q2_CONTENTS_AUX | Q2_CONTENTS_LAVA |
+    Q2_CONTENTS_SLIME | Q2_CONTENTS_WATER | Q2_CONTENTS_MIST
+)
+Q2_ALL_INVIS_CONTENTS = (
+    Q2_CONTENTS_ORIGIN | Q2_CONTENTS_PLAYERCLIP | Q2_CONTENTS_MONSTERCLIP |
+    Q2_CONTENTS_AREAPORTAL | Q2_CONTENTS_PROJECTILECLIP
+)
+Q2_CONTENT_TYPE_MASK = Q2_ALL_VISIBLE_CONTENTS | Q2_ALL_INVIS_CONTENTS
+
+Q2_SURF_LIGHT = q2tex.SURF_BITS['LIGHT']
+Q2_SURF_SKY = q2tex.SURF_BITS['SKY']
+Q2_SURF_WARP = q2tex.SURF_BITS['WARP']
+Q2_SURF_TRANS33 = q2tex.SURF_BITS['TRANS33']
+Q2_SURF_TRANS66 = q2tex.SURF_BITS['TRANS66']
+Q2_SURF_NODRAW = q2tex.SURF_BITS['NODRAW']
+Q2_SURF_HINT = q2tex.SURF_BITS['HINT']
+Q2_SURF_SKIP = q2tex.SURF_BITS['SKIP']
+Q2_SURF_ALPHATEST = q2tex.SURF_BITS['ALPHATEST']
 
 
 def face_class(tex):
@@ -155,6 +208,197 @@ WORLD_ENTITY_TYPES = {
     'func_detail_illusionary':     (frozenset(),          LIQUID_TYPES | frozenset(('sky',))),
     'func_illusionary_visblocker': (frozenset(('clip',)), frozenset()),
 }
+
+# Quake 2 entity classification column (calibrated against live `ericw-tools qbsp -q2bsp` across
+# the full 8 world-merged entities x 19 content/flag combinations, checking BSP38 model-0 leaves
+# and leafbrushes):
+#   - worldspawn, func_group, func_detail, func_detail_wall, func_detail_fence: solid/window/clip
+#     block players (MASK_PLAYERSOLID); solid/window block shots (MASK_SHOT; solid/window +
+#     SURF_SKY also enters `sky`); liquids keep WATER/SLIME/LAVA; LADDER survives. (`func_detail_fence`
+#     remaps SOLID -> WINDOW|DETAIL|TRANSLUCENT, which still matches both MASK_PLAYERSOLID and
+#     MASK_SHOT.)
+#   - func_detail_illusionary: converts SOLID -> MIST|DETAIL|TRANSLUCENT (dropping plain solid and
+#     solid+SURF_SKY from MASK_PLAYERSOLID and MASK_SHOT), while WINDOW (including SOLID +
+#     TRANS33/TRANS66/ALPHATEST), PLAYERCLIP, WATER/SLIME/LAVA, and LADDER ALL survive into BSP38
+#     brushes because `brush.cc:775` transforms only `contents.is_any_solid()` and Q2 has no
+#     separate collision hulls to skip (`brush.cc:787`).
+#   - func_illusionary_visblocker: `Brush_GetContents()` (`qbsp/map.cc:1483`) masks off all visible
+#     contents + DETAIL + TRANSLUCENT and sets MIST, dropping solid/window/sky/liquids while
+#     preserving invisible PLAYERCLIP (and LADDER).
+#   - func_areaportal: merged into model 0 (`IsNonRemoveWorldBrushEntity`, `qbsp/map.cc:1994`) with
+#     contents forced to AREAPORTAL (runtime door-linked portal, excluded from static collision and
+#     inventoried in Q2 runtime entities instead).
+Q2_PLAYER_SOLID_TYPES = frozenset(('solid', 'window', 'clip'))
+Q2_HULL0_TYPES = frozenset(('solid', 'window')) | LIQUID_TYPES | frozenset(('ladder',))
+WORLD_ENTITY_TYPES_Q2 = {
+    'worldspawn':                  (Q2_PLAYER_SOLID_TYPES,         Q2_HULL0_TYPES),
+    'func_group':                  (Q2_PLAYER_SOLID_TYPES,         Q2_HULL0_TYPES),
+    'func_detail':                 (Q2_PLAYER_SOLID_TYPES,         Q2_HULL0_TYPES),
+    'func_detail_wall':            (Q2_PLAYER_SOLID_TYPES,         Q2_HULL0_TYPES),
+    'func_detail_fence':           (Q2_PLAYER_SOLID_TYPES,         Q2_HULL0_TYPES),
+    'func_detail_illusionary':     (frozenset(('window', 'clip')), LIQUID_TYPES | frozenset(('window', 'ladder'))),
+    'func_illusionary_visblocker': (frozenset(('clip',)),          frozenset(('ladder',))),
+    'func_areaportal':             (frozenset(),                   frozenset()),
+}
+
+# Unified entity table keyed by classname with Q1 and Q2 columns: `{cls: {'q1': ..., 'q2': ...}}`.
+ENTITY_CLASSIFICATION = {
+    cls: {
+        'q1': WORLD_ENTITY_TYPES.get(cls),
+        'q2': WORLD_ENTITY_TYPES_Q2.get(cls),
+    }
+    for cls in sorted(set(WORLD_ENTITY_TYPES) | set(WORLD_ENTITY_TYPES_Q2))
+}
+
+
+def q2_face_get_contents(contents, flags):
+    """Mirror `ericw-tools` `GameDefQ2::face_get_contents()` (`common/bspfile.cc:827-875`)."""
+    if flags & (Q2_SURF_HINT | Q2_SURF_SKIP):
+        return 0
+    surf_contents = contents
+    if not (contents & Q2_CONTENT_TYPE_MASK):
+        surf_contents |= Q2_CONTENTS_SOLID
+    if flags & (Q2_SURF_TRANS33 | Q2_SURF_TRANS66 | Q2_SURF_ALPHATEST):
+        surf_contents |= Q2_CONTENTS_TRANSLUCENT
+        if surf_contents & Q2_CONTENTS_SOLID:
+            surf_contents = (surf_contents & ~Q2_CONTENTS_SOLID) | Q2_CONTENTS_WINDOW
+    if surf_contents & Q2_CONTENTS_TRANSLUCENT:
+        surf_contents |= Q2_CONTENTS_DETAIL
+    if surf_contents & (Q2_CONTENTS_MIST | Q2_CONTENTS_AUX):
+        surf_contents |= Q2_CONTENTS_DETAIL
+    if surf_contents & (Q2_CONTENTS_MONSTERCLIP | Q2_CONTENTS_PLAYERCLIP):
+        surf_contents |= Q2_CONTENTS_DETAIL
+    return surf_contents
+
+
+def default_q2_search_paths(map_path, extra_paths=()):
+    """Resolve Q2 asset search roots matching `template/build.sh` (`--path`, `Q2_PATH`, `.`, `..`)."""
+    paths, seen = [], set()
+
+    def _add(p):
+        if not p:
+            return
+        pp = pathlib.Path(p)
+        key = str(pp)
+        if key not in seen:
+            seen.add(key)
+            paths.append(pp)
+
+    for p in extra_paths:
+        _add(p)
+    env_p = os.environ.get('Q2_PATH')
+    if env_p:
+        _add(env_p)
+    if map_path:
+        mp = pathlib.Path(map_path).resolve()
+        _add(mp.parent)
+        _add(mp.parent.parent)
+    return tuple(paths)
+
+
+def resolve_q2_face_info(tex, ext_info=None, search_paths=(), meta_cache=None):
+    """Resolve Q2 `(contents, flags, value)` for one `.map` face (`qbsp/map.cc:853-891`).
+
+    Explicit trailing face ints (`ext_info`) override `.wal_json` even when `0 0 0`.
+    """
+    if ext_info is not None:
+        contents, flags, value = ext_info
+    else:
+        cache_key = (tex, tuple(str(p) for p in search_paths))
+        if meta_cache is not None and cache_key in meta_cache:
+            meta = meta_cache[cache_key]
+        else:
+            meta = q2tex.load_wal_json(tex, search_paths) if search_paths else None
+            if meta_cache is not None:
+                meta_cache[cache_key] = meta
+        if meta:
+            raw_c = meta.get('contents')
+            raw_f = meta.get('flags')
+            try:
+                contents = q2tex.contents_mask(raw_c) if raw_c not in (None, '', []) else 0
+            except ValueError:
+                contents = 0
+            try:
+                flags = q2tex.flags_mask(raw_f) if raw_f not in (None, '', []) else 0
+            except ValueError:
+                flags = 0
+            try:
+                value = int(meta.get('value', 0) or 0)
+            except (TypeError, ValueError):
+                value = 0
+        else:
+            contents, flags, value = 0, 0, 0
+
+    # `qbsp/map.cc:865-890`: strip compiler-managed TRANSLUCENT and SKY|NODRAW overlap.
+    if contents & Q2_CONTENTS_TRANSLUCENT:
+        contents &= ~Q2_CONTENTS_TRANSLUCENT
+        if not (flags & (Q2_SURF_TRANS33 | Q2_SURF_TRANS66)):
+            contents |= Q2_CONTENTS_DETAIL
+    if (flags & (Q2_SURF_SKY | Q2_SURF_NODRAW)) == (Q2_SURF_SKY | Q2_SURF_NODRAW):
+        flags &= ~Q2_SURF_NODRAW
+    return contents, flags, value
+
+
+def q2_brush_info(texes, exts, *, search_paths=(), meta_cache=None):
+    """Resolve Q2 brush contents from faces in file order (`qbsp/map.cc:1437-1685`).
+
+    Returns `(base_contents, has_sky, all_sky, is_mixed, dropped_reason)` where `dropped_reason`
+    is `'hint'`, `'origin'`, or `None`.
+    """
+    resolved = [
+        resolve_q2_face_info(tex, ext, search_paths, meta_cache)
+        for tex, ext in zip(texes, exts)
+    ]
+    is_hint = any(flags & Q2_SURF_HINT for _, flags, _ in resolved)
+    if resolved and all(flags & Q2_SURF_SKIP for _, flags, _ in resolved):
+        # `qbsp/map.cc:1671-1681`: all-SKIP brush cancels SKIP on every face.
+        resolved = [(c, f & ~Q2_SURF_SKIP, v) for c, f, v in resolved]
+    fcs = [q2_face_get_contents(c, f) for c, f, _ in resolved]
+    non_empty = [fc for fc in fcs if fc != 0]
+    mixed = len({fc & Q2_CONTENT_TYPE_MASK for fc in non_empty}) > 1
+    if is_hint or not non_empty:
+        return 0, False, False, mixed, 'hint'
+    base = non_empty[0]
+    if base & Q2_CONTENTS_ORIGIN:
+        return base, False, False, mixed, 'origin'
+    non_skip_flags = [f for _, f, _ in resolved if not (f & (Q2_SURF_HINT | Q2_SURF_SKIP))]
+    has_sky = any(f & Q2_SURF_SKY for f in non_skip_flags)
+    all_sky = bool(non_skip_flags) and all(f & Q2_SURF_SKY for f in non_skip_flags)
+    return base, has_sky, all_sky, mixed, None
+
+
+def _q2_contents_types(base_contents):
+    """Decompose a Q2 brush `base_contents` bitmask into `WORLD_ENTITY_TYPES_Q2` type tokens."""
+    types = set()
+    if base_contents & Q2_CONTENTS_SOLID:
+        types.add('solid')
+    if base_contents & Q2_CONTENTS_WINDOW:
+        types.add('window')
+    if base_contents & Q2_CONTENTS_PLAYERCLIP:
+        types.add('clip')
+    if base_contents & Q2_CONTENTS_WATER:
+        types.add('water')
+    if base_contents & Q2_CONTENTS_SLIME:
+        types.add('slime')
+    if base_contents & Q2_CONTENTS_LAVA:
+        types.add('lava')
+    if base_contents & Q2_CONTENTS_LADDER:
+        types.add('ladder')
+    return types
+
+
+def _q2_ignored_content_label(base_contents):
+    """Readable name for a Q2 brush whose contents reach no tracked collision class."""
+    for bit, name in (
+        (Q2_CONTENTS_MIST, 'mist'),
+        (Q2_CONTENTS_AUX, 'aux'),
+        (Q2_CONTENTS_MONSTERCLIP, 'monsterclip'),
+        (Q2_CONTENTS_PROJECTILECLIP, 'projectileclip'),
+        (Q2_CONTENTS_AREAPORTAL, 'areaportal'),
+    ):
+        if base_contents & bit:
+            return name
+    return f'contents(0x{base_contents:x})'
 
 
 def brush_contents(texes):
@@ -371,12 +615,48 @@ def _strip_brush_comments(br):
     return TOKEN_RE.sub(lambda m: '' if m.lastindex is None else m.group(0), br)
 
 
-def parse_brush(br):
+def _parse_face_tex_and_ext(tail):
+    """Extract `(texture_name, ext_info)` from a face line after its 3rd plane point.
+
+    `ext_info` is `(contents, flags, value)` when Q2 trailing integer tokens are present after
+    the texture definition (Valve 220, QuakeEd, or brush primitives), else `None`.
+    """
+    bm = BP_MAT_RE.match(tail)
+    is_bp = bm is not None
+    if is_bp:
+        tail = tail[bm.end():]
+    tm = next((m for m in TOKEN_RE.finditer(tail) if m.lastindex is not None), None)
+    if tm is None:
+        return '', None
+    tex = tm.group(tm.lastindex)
+    rest = tail[tm.end():]
+    if is_bp:
+        extra_str = rest
+    elif rest.lstrip().startswith('['):
+        vm = VALVE_TEXDEF_RE.match(rest)
+        extra_str = vm.group(1) if vm else ''
+    else:
+        qm = QUAKED_TEXDEF_RE.match(rest)
+        extra_str = qm.group(1) if qm else ''
+    toks = extra_str.split()
+    if not toks:
+        return tex, None
+    try:
+        c = int(toks[0])
+        f = int(toks[1]) if len(toks) > 1 else 0
+        v = int(toks[2]) if len(toks) > 2 else 0
+    except ValueError:
+        return tex, None
+    return tex, (c, f, v)
+
+
+def parse_brush(br, *, with_ext=False):
     """Return (aabb_lo, aabb_hi, (N, D), is_aabb, geom_key, face_textures, no_normal_faces) for one
-    brush block as entities() yields it -- braces included -- or None if degenerate. Comments
-    ('//' and ';') are stripped first so a commented-out face line cannot masquerade as a face;
-    any remaining line with fewer than three plane points (braces, 'brushDef' header, blank lines)
-    is ignored. Quake .map face winding: (p3 - p1) x (p2 - p1) points OUTWARD, so inside is
+    brush block as entities() yields it -- braces included -- or None if degenerate. When
+    `with_ext=True`, appends `face_exts` (`[(contents, flags, value) | None, ...]`) as an 8th item.
+    Comments ('//' and ';') are stripped first so a commented-out face line cannot masquerade as a
+    face; any remaining line with fewer than three plane points (braces, 'brushDef' header, blank
+    lines) is ignored. Quake .map face winding: (p3 - p1) x (p2 - p1) points OUTWARD, so inside is
     n.x <= d.
 
     Face textures come back in file order, and only for the faces qbsp itself keeps. A face whose
@@ -385,7 +665,7 @@ def parse_brush(br):
     texture: measured, a degenerate '*lava' face in slot 1 ahead of six wall faces compiles solid,
     and a degenerate 'hint' face in slot 1 does not drop the brush. Recording its texture anyway
     would let a face qbsp discarded decide the brush's contents, in either direction."""
-    planes, texes, no_normal = [], [], 0
+    planes, texes, exts, no_normal = [], [], [], 0
     for line in _strip_brush_comments(br).split('\n'):
         pts = list(PT_RE.finditer(line))
         if len(pts) < 3:
@@ -400,16 +680,10 @@ def parse_brush(br):
         planes.append((n, float(np.dot(n, p1))))
         # the texture name is the first token after the third ( x y z ) plane point in standard
         # and Valve 220 faces, or after the ( ( ... ) ( ... ) ) matrix in brush-primitives faces
-        tail = line[pts[2].end():]
-        bm = BP_MAT_RE.match(tail)
-        if bm:
-            tail = tail[bm.end():]
-        if '"' in tail:
-            tm = TOKEN_RE.search(tail)
-            texes.append(tm.group(tm.lastindex) if (tm and tm.lastindex is not None) else '')
-        else:
-            rest = tail.split()
-            texes.append(rest[0] if rest else '')
+        tex, ext = _parse_face_tex_and_ext(line[pts[2].end():])
+        texes.append(tex)
+        if with_ext:
+            exts.append(ext)
     if len(planes) < 4:
         return None
     N = np.array([p[0] for p in planes])
@@ -419,6 +693,7 @@ def parse_brush(br):
         (round(float(n[0]) + 0.0, 6), round(float(n[1]) + 0.0, 6), round(float(n[2]) + 0.0, 6), round(float(d) + 0.0, 4))
         for n, d in planes
     ))
+    tail_items = (texes, no_normal, exts) if with_ext else (texes, no_normal)
     # Fast path: pure axis-aligned 6-face box
     if len(planes) == 6 and np.all(np.max(np.abs(N), axis=1) > 1.0 - 1e-6):
         lo, hi = [None, None, None], [None, None, None]
@@ -431,7 +706,7 @@ def parse_brush(br):
         if all(v is not None for v in lo + hi):
             lo_a, hi_a = np.array(lo), np.array(hi)
             if np.all(hi_a > lo_a + 1e-6):
-                return (lo_a, hi_a, (N, D), True, gkey, texes, no_normal)
+                return (lo_a, hi_a, (N, D), True, gkey, *tail_items)
             return None
     # General convex brush: exact bounding box from feasible plane-triple intersections
     verts = []
@@ -449,17 +724,56 @@ def parse_brush(br):
     lo_a, hi_a = V.min(0), V.max(0)
     if np.any(hi_a <= lo_a + 1e-6):
         return None
-    return (lo_a, hi_a, (N, D), False, gkey, texes, no_normal)
+    return (lo_a, hi_a, (N, D), False, gkey, *tail_items)
 
 
-def brushes(path):
+_Q2_EXCLUSIVE_CLASSNAMES = frozenset({
+    'misc_teleporter', 'misc_teleporter_dest', 'func_areaportal',
+    'func_door_rotating', 'func_rotating', 'func_water', 'func_conveyor',
+    'func_explosive', 'func_object', 'func_killbox', 'func_timer', 'func_clock',
+    'target_speaker', 'item_armor_body', 'item_armor_combat', 'item_armor_jacket',
+    'item_armor_shard', 'item_health_small', 'item_health_large', 'item_health_mega',
+    'weapon_railgun', 'weapon_bfg', 'weapon_hyperblaster', 'weapon_chaingun',
+    'weapon_machinegun', 'weapon_blaster',
+    'turret_breach', 'turret_base', 'turret_driver',
+})
+
+
+def detect_map_game(txt):
+    """Detect `'q2'` vs `'q1'` from `.map` entity keys, classnames, and face formats."""
+    has_wad = False
+    has_q2_classname = False
+    has_q2_tex_path = False
+    for brs, found, props in entities(txt, with_keys=True):
+        cls = (found or '').lower()
+        if cls == 'worldspawn' and props.get('wad'):
+            has_wad = True
+        if cls in _Q2_EXCLUSIVE_CLASSNAMES or cls.startswith('key_'):
+            has_q2_classname = True
+        for br in brs:
+            for line in _strip_brush_comments(br).split('\n'):
+                pts = list(PT_RE.finditer(line))
+                if len(pts) < 3:
+                    continue
+                tex, ext = _parse_face_tex_and_ext(line[pts[2].end():])
+                if ext is not None:
+                    return 'q2'
+                if _Q2_PATH_TEX_RE.match(tex):
+                    has_q2_tex_path = True
+    if has_wad:
+        return 'q1'
+    if has_q2_classname or has_q2_tex_path:
+        return 'q2'
+    return 'q1'
+
+
+def brushes(path, *, game='q1', search_paths=None):
     """Brushes per content class, with a stderr note accounting for every one ignored.
 
-    A brush entity's classname decides which of qbsp's content types still reach a hull from
-    inside it (WORLD_ENTITY_TYPES); its face textures decide which type the brush is
-    (brush_contents). A brush counts only if its entity keeps its type: an ordinary wall in
-    func_detail_illusionary and a '*lava' pool in func_illusionary_visblocker are both ignored,
-    as is every brush in an entity that becomes its own BSP model.
+    A brush entity's classname decides which of qbsp's content types still reach collision from
+    inside it (`WORLD_ENTITY_TYPES` for Q1, `WORLD_ENTITY_TYPES_Q2` for Q2); its faces decide
+    which type(s) the brush is (`brush_contents` for Q1, `q2_brush_info` for Q2). A brush counts
+    only if its entity keeps its type.
 
     The note is what keeps this blind spot from coming back: a classname or texture flavour these
     rules do not know about is reported by name instead of vanishing from the comparison. Which
@@ -471,16 +785,25 @@ def brushes(path):
     no_collision, submodel, no_contents = Counter(), Counter(), Counter()
     with open(path) as f:
         txt = f.read()
+    resolved_game = detect_map_game(txt) if game == 'auto' else q2tex.resolve_game_mode(game)
+    is_q2 = resolved_game == 'q2'
+    entity_table = WORLD_ENTITY_TYPES_Q2 if is_q2 else WORLD_ENTITY_TYPES
+    q2_paths = (
+        default_q2_search_paths(path, search_paths or ())
+        if is_q2
+        else ()
+    )
+    meta_cache = {} if is_q2 else None
     for brs, found in entities(txt):
         cls = found or '(no classname)'
-        kept = WORLD_ENTITY_TYPES.get(cls.lower())
+        kept = entity_table.get(cls.lower())
         if kept is None:
             if brs:                    # lights, spawns and items have no brushes: nothing ignored
                 submodel[cls] += len(brs)
             continue
         p_kept, h0_kept = kept
         for br in brs:
-            pb = parse_brush(br)
+            pb = parse_brush(br, with_ext=is_q2)
             if pb is None:
                 # a block holding no face at all is not a brush and is not worth a warning:
                 # parse_brush() (common/mapfile.cc) pushes one only `if (brush.faces.size())`,
@@ -488,27 +811,68 @@ def brushes(path):
                 # plus an empty brush block compiles to the same clipnode count as without it.
                 skipped += PT_RE.search(_strip_brush_comments(br)) is not None
                 continue
-            *geom, texes, dropped = pb
-            no_normal += dropped
-            typ, is_mixed = brush_contents(texes)
-            mixed += is_mixed
-            if typ not in TRACKED_TYPES:   # 'hint'/'origin' -- or a type no class covers yet
-                # name the face that decided it, not texes[0]: a hint face in slot 3 drops the
-                # brush, and reporting the slot-1 wall texture there would be actively misleading
-                no_contents[next((t.lower() for t in texes if face_class(t) == typ), typ)] += 1
-                continue
-            g = tuple(geom)
-            added = False
-            if typ in p_kept:
-                out['solid'].append(g)
-                added = True
-            if typ in h0_kept:
-                h0_cls = 'proj' if typ == 'solid' else typ
-                if h0_cls in out:
-                    out[h0_cls].append(g)
+            if is_q2:
+                *geom, texes, dropped, exts = pb
+                no_normal += dropped
+                base, has_sky, all_sky, is_mixed, dropped_reason = q2_brush_info(
+                    texes, exts, search_paths=q2_paths, meta_cache=meta_cache,
+                )
+                mixed += is_mixed
+                if dropped_reason is not None:
+                    no_contents[dropped_reason] += 1
+                    continue
+                if cls.lower() == 'func_areaportal':
+                    no_collision[cls] += 1
+                    continue
+                types = _q2_contents_types(base)
+                if not types:
+                    no_contents[_q2_ignored_content_label(base)] += 1
+                    continue
+                g = tuple(geom)
+                added = False
+                if types & p_kept:
+                    out['solid'].append(g)
                     added = True
-            if not added:
-                no_collision[cls] += 1   # e.g. solid in func_detail_illusionary: mist, in no hull
+                h0_active = types & h0_kept
+                blocks_shot = bool(h0_active & {'solid', 'window'})
+                if blocks_shot:
+                    if has_sky:
+                        out['sky'].append(g)
+                        added = True
+                    if not all_sky:
+                        out['proj'].append(g)
+                        added = True
+                for liq in LIQUIDS:
+                    if liq in h0_active:
+                        out[liq].append(g)
+                        added = True
+                if 'ladder' in h0_active:
+                    out['ladder'].append(g)
+                    added = True
+                if not added:
+                    no_collision[cls] += 1
+            else:
+                *geom, texes, dropped = pb
+                no_normal += dropped
+                typ, is_mixed = brush_contents(texes)
+                mixed += is_mixed
+                if typ not in TRACKED_TYPES:   # 'hint'/'origin' -- or a type no class covers yet
+                    # name the face that decided it, not texes[0]: a hint face in slot 3 drops the
+                    # brush, and reporting the slot-1 wall texture there would be actively misleading
+                    no_contents[next((t.lower() for t in texes if face_class(t) == typ), typ)] += 1
+                    continue
+                g = tuple(geom)
+                added = False
+                if typ in p_kept:
+                    out['solid'].append(g)
+                    added = True
+                if typ in h0_kept:
+                    h0_cls = 'proj' if typ == 'solid' else typ
+                    if h0_cls in out:
+                        out[h0_cls].append(g)
+                        added = True
+                if not added:
+                    no_collision[cls] += 1   # e.g. solid in func_detail_illusionary: mist, in no hull
     if skipped:
         print(f'WARNING: {path}: skipped {skipped} degenerate/unbounded brush(es)', file=sys.stderr)
     if no_normal:
@@ -517,13 +881,19 @@ def brushes(path):
               f'decide nothing here either -- but a generator emitting one is a bug',
               file=sys.stderr)
     if mixed:
-        print(f'WARNING: {path}: {mixed} brush(es) mix face content types (e.g. one "*", "clip" or '
-              f'"sky*" face among five ordinary solid ones); qbsp takes the first face in file '
-              f'order and warns -- check the texture theme slots, this is usually a mistake',
-              file=sys.stderr)
+        if is_q2:
+            print(f'WARNING: {path}: {mixed} brush(es) mix Q2 face content types (e.g. SOLID with '
+                  f'MIST, PLAYERCLIP, or WATER); qbsp takes the first non-empty face in file order '
+                  f'and warns -- check face ints and .wal_json sidecars',
+                  file=sys.stderr)
+        else:
+            print(f'WARNING: {path}: {mixed} brush(es) mix face content types (e.g. one "*", "clip" or '
+                  f'"sky*" face among five ordinary solid ones); qbsp takes the first face in file '
+                  f'order and warns -- check the texture theme slots, this is usually a mistake',
+                  file=sys.stderr)
     for tally, why in ((no_collision, 'whose entity drops them from every collision hull'),
                        (submodel, 'in submodel entities (own collision hull, solidity set at runtime)'),
-                       (no_contents, 'whose face textures give them no collision contents')):
+                       (no_contents, 'whose face contents/textures give them no collision contents')):
         if tally:
             named = ', '.join(f'{c} x{n}' for c, n in sorted(tally.items(), key=lambda kv: (-kv[1], kv[0])))
             print(f'note: {path}: ignored {sum(tally.values())} brush(es) {why}: {named}',
@@ -539,34 +909,65 @@ RUNTIME_ENTITY_CLASSES = frozenset({
 })
 RUNTIME_ENTITY_PREFIXES = ('trigger_', 'monster_')
 
+# Quake 2 runtime movers, portals, teleporters, turrets, triggers, keys, and monsters
+# (`id-Software/Quake-2` `game/g_spawn.c`, `ctf/g_spawn.c`, and 2023 re-release CTF).
+RUNTIME_ENTITY_CLASSES_Q2 = frozenset({
+    'func_plat', 'func_plat2', 'func_door', 'func_door_secret', 'func_door_rotating',
+    'func_button', 'func_train', 'func_rotating', 'func_wall', 'func_water',
+    'func_conveyor', 'func_explosive', 'func_object', 'func_killbox',
+    'func_timer', 'func_clock', 'func_areaportal',
+    'turret_breach', 'turret_base', 'turret_driver',
+    'misc_teleporter', 'misc_teleporter_dest',
+    'info_teleport_destination', 'info_ctf_teleport_destination',
+    'path_corner', 'point_combat',
+    'target_changelevel', 'target_laser', 'target_blaster', 'target_spawner',
+})
+RUNTIME_ENTITY_PREFIXES_Q2 = ('trigger_', 'monster_', 'key_')
 
-def _is_runtime_entity(classname):
+
+def _is_runtime_entity(classname, game='q1'):
+    if game == 'q2':
+        return classname in RUNTIME_ENTITY_CLASSES_Q2 or classname.startswith(RUNTIME_ENTITY_PREFIXES_Q2)
     return classname in RUNTIME_ENTITY_CLASSES or classname.startswith(RUNTIME_ENTITY_PREFIXES)
 
 
-def runtime_entities(path):
+def runtime_entities(path, *, game='q1', search_paths=None):
     """Declarative runtime inventory, not a simulation or world-hull collision result.
     Geometry ignores ordinary retexturing but preserves qbsp content class. Entity keys retain
     target wiring, timing, sound, skill spawnflags, and activation.
     """
     records = Counter()
     with open(path) as source:
-        for blocks, classname, properties in entities(source.read(), with_keys=True):
-            classname = (classname or '').lower()
-            if not _is_runtime_entity(classname):
-                continue
-            geometry = []
-            for block in blocks:
-                parsed = parse_brush(block)
-                geometry.append((parsed[4], brush_contents(parsed[5])[0]) if parsed is not None else ('unparsed', block))
-            keys = tuple(sorted((key, value) for key, value in properties.items() if key != 'classname' and not key.startswith('_')))
-            records[(classname, keys, tuple(sorted(geometry, key=repr)))] += 1
+        txt = source.read()
+    resolved_game = detect_map_game(txt) if game == 'auto' else q2tex.resolve_game_mode(game)
+    is_q2 = resolved_game == 'q2'
+    q2_paths = default_q2_search_paths(path, search_paths or ()) if is_q2 else ()
+    meta_cache = {} if is_q2 else None
+    for blocks, classname, properties in entities(txt, with_keys=True):
+        classname = (classname or '').lower()
+        if not _is_runtime_entity(classname, game=resolved_game):
+            continue
+        geometry = []
+        for block in blocks:
+            parsed = parse_brush(block, with_ext=is_q2)
+            if parsed is None:
+                geometry.append(('unparsed', block))
+            elif is_q2:
+                base, has_sky, _all_sky, _mixed, dropped = q2_brush_info(
+                    parsed[5], parsed[7], search_paths=q2_paths, meta_cache=meta_cache,
+                )
+                geometry.append((parsed[4], dropped if dropped else (base, has_sky)))
+            else:
+                geometry.append((parsed[4], brush_contents(parsed[5])[0]))
+        keys = tuple(sorted((key, value) for key, value in properties.items() if key != 'classname' and not key.startswith('_')))
+        records[(classname, keys, tuple(sorted(geometry, key=repr)))] += 1
     return records
 
 
-def report_runtime(before, after):
+def report_runtime(before, after, *, game='q1', search_paths=None):
     """Always surface excluded runtime mechanics and any changed source declarations."""
-    first, second = runtime_entities(before), runtime_entities(after)
+    first = runtime_entities(before, game=game, search_paths=search_paths)
+    second = runtime_entities(after, game=game, search_paths=search_paths)
     if not first and not second:
         return
     for label, records in (('before', first), ('after', second)):
@@ -818,27 +1219,62 @@ def compare(A, B, step, kind, label, differs, space):
 def main():
     args = sys.argv[1:]
     step = 8.0
-    if '--step' in args:
-        idx = args.index('--step')
-        if idx + 1 >= len(args):
-            print('usage: collide_cmp.py old.map new.map [--step N]', file=sys.stderr)
+    game = 'auto'
+    search_paths = []
+    pos = []
+    i = 0
+    usage = 'usage: collide_cmp.py old.map new.map [--step N] [--game auto|q1|q2] [--path DIR]'
+    while i < len(args):
+        tok = args[i]
+        if tok == '--step':
+            if i + 1 >= len(args):
+                print(usage, file=sys.stderr)
+                sys.exit(2)
+            try:
+                step = float(args[i + 1])
+            except ValueError:
+                print(f'invalid --step value: {args[i + 1]}', file=sys.stderr)
+                sys.exit(2)
+            if not math.isfinite(step) or step <= 0:
+                print(f'--step must be positive, got {step}', file=sys.stderr)
+                sys.exit(2)
+            i += 2
+        elif tok == '--game':
+            if i + 1 >= len(args):
+                print(usage, file=sys.stderr)
+                sys.exit(2)
+            raw_game = args[i + 1].strip().lower()
+            if raw_game not in ('auto', 'q1', 'qw', 'q2'):
+                print(f'invalid --game value: {args[i + 1]} (expected auto, q1, or q2)', file=sys.stderr)
+                sys.exit(2)
+            game = 'q1' if raw_game == 'qw' else raw_game
+            i += 2
+        elif tok == '--path':
+            if i + 1 >= len(args):
+                print(usage, file=sys.stderr)
+                sys.exit(2)
+            search_paths.append(args[i + 1])
+            i += 2
+        elif tok.startswith('-'):
+            print(f'unknown option: {tok}\n{usage}', file=sys.stderr)
             sys.exit(2)
-        try:
-            step = float(args[idx + 1])
-        except ValueError:
-            print(f'invalid --step value: {args[idx + 1]}', file=sys.stderr)
-            sys.exit(2)
-        if not math.isfinite(step) or step <= 0:
-            print(f'--step must be positive, got {step}', file=sys.stderr)
-            sys.exit(2)
-        args = args[:idx] + args[idx + 2:]
-    if len(args) != 2:
-        print('usage: collide_cmp.py old.map new.map [--step N]', file=sys.stderr)
+        else:
+            pos.append(tok)
+            i += 1
+    if len(pos) != 2:
+        print(usage, file=sys.stderr)
         sys.exit(2)
 
-    pA, pB = args[0], args[1]
-    A, B = brushes(pA), brushes(pB)
-    report_runtime(pA, pB)
+    pA, pB = pos[0], pos[1]
+    if game == 'auto':
+        with open(pA) as fa, open(pB) as fb:
+            gA, gB = detect_map_game(fa.read()), detect_map_game(fb.read())
+        resolved_game = 'q2' if (gA == 'q2' or gB == 'q2') else 'q1'
+    else:
+        resolved_game = game
+    A = brushes(pA, game=resolved_game, search_paths=search_paths)
+    B = brushes(pB, game=resolved_game, search_paths=search_paths)
+    report_runtime(pA, pB, game=resolved_game, search_paths=search_paths)
     na = sum(not b[3] for b in A['solid'])
     nb = sum(not b[3] for b in B['solid'])
     print(f'{pA}: {len(A["solid"])} solid brushes ({na} non-axis), '
@@ -848,6 +1284,8 @@ def main():
         h0.append(f'projectile-solid {len(A["proj"])} -> {len(B["proj"])}')
     if A['sky'] or B['sky']:
         h0.append(f'sky {len(A["sky"])} -> {len(B["sky"])}')
+    if A['ladder'] or B['ladder']:
+        h0.append(f'ladder {len(A["ladder"])} -> {len(B["ladder"])}')
     if h0:
         print('hull-0 brushes: ' + ', '.join(h0), flush=True)
     liq = [f'{k} {len(A[k])} -> {len(B[k])}' for k in LIQUIDS if A[k] or B[k]]
