@@ -131,7 +131,7 @@ def load_q2_png_texture(name, search_roots):
             try:
                 with Image.open(candidate) as im:
                     return np.asarray(im.convert('RGB'), dtype=np.float32)
-            except OSError as error:
+            except (OSError, SyntaxError, ValueError) as error:
                 warnings.warn(f'{candidate}: cannot read PNG texture ({error})', stacklevel=2)
                 return None
     return None
@@ -210,7 +210,7 @@ def load_q2_skybox(sky_name, search_roots):
         try:
             with Image.open(fpath) as im:
                 faces[face] = np.asarray(im.convert('RGB'), dtype=np.float32)
-        except OSError as error:
+        except (OSError, SyntaxError, ValueError) as error:
             warnings.warn(
                 f"{fpath}: cannot read Q2 skybox face '{face}' ({error})",
                 stacklevel=2,

@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import warnings
+import zlib
 
 import numpy as np
 from PIL import Image
@@ -1336,6 +1337,49 @@ class TestQ2Renderer(unittest.TestCase):
         with self.assertWarnsRegex(UserWarning, r"cannot read Q2 skybox face 'up'"):
             corrupt_bsp = render.BSP(part_bsp_path)
         self.assertEqual(set(corrupt_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES) - {'up'})
+
+        # Damaged PNGs that trigger Pillow ValueError (truncated pHYs) or SyntaxError
+        # (broken post-IDAT chunk) warn and fall back cleanly in both load_q2_skybox()
+        # and load_q2_png_texture().
+        def _png_chunk(tag, body):
+            return struct.pack('>I4s', len(body), tag) + body + struct.pack('>I', zlib.crc32(tag + body) & 0xffffffff)
+
+        ihdr = _png_chunk(b'IHDR', struct.pack('>IIBBBBB', 2, 2, 8, 2, 0, 0, 0))
+        z_pixels = zlib.compress(b'\x00' + b'\x80\x80\x80' * 2 + b'\x00' + b'\x80\x80\x80' * 2)
+        damaged_pngs = {
+            'value_error': b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'pHYs', b'\x00\x00'),
+            'syntax_error': (
+                b'\x89PNG\r\n\x1a\n' + ihdr + _png_chunk(b'IDAT', z_pixels[:4])
+                + struct.pack('>I4s', 1, b'\x01\x02\x03\x04') + b'\x00' * 5
+            ),
+        }
+        (part_root / 'env' / 'part_up.tga').unlink()
+        bad_wall_root = self.root / 'damaged_wall_png'
+        bad_wall_bsp_path = write_bsp38(
+            bad_wall_root / 'wall.bsp',
+            texture='bktex/damaged',
+            lighting=bytes([128, 128, 128] * 9),
+        )
+        bad_wall_png = bad_wall_root / 'textures' / 'bktex' / 'damaged.png'
+        bad_wall_png.parent.mkdir(parents=True, exist_ok=True)
+        for label, payload in damaged_pngs.items():
+            with self.subTest(damaged_png=label):
+                (part_root / 'env' / 'part_up.png').write_bytes(payload)
+                with self.assertWarnsRegex(UserWarning, r"cannot read Q2 skybox face 'up'"):
+                    dmg_sky_bsp = render.BSP(part_bsp_path)
+                self.assertEqual(set(dmg_sky_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES) - {'up'})
+
+                bad_wall_png.write_bytes(payload)
+                with warnings.catch_warnings(record=True) as caught_wall:
+                    warnings.simplefilter('always')
+                    dmg_wall_bsp = render.BSP(bad_wall_bsp_path)
+                wall_msgs = [str(w.message) for w in caught_wall]
+                self.assertTrue(
+                    any('cannot read PNG texture' in m for m in wall_msgs),
+                    f'expected unreadable PNG warning, got {wall_msgs!r}',
+                )
+                self.assertIn('bktex/damaged', dmg_wall_bsp.missing_textures)
+                np.testing.assert_allclose(self._render_wall(dmg_wall_bsp, intensity=1.0)[16, 16], [64, 64, 64], atol=2)
 
 
 if __name__ == '__main__':
