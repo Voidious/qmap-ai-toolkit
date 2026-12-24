@@ -531,7 +531,8 @@ high-speed strafejumping and wall-hugging never snag.
     rocket/grenade bounce against them — stay intact. Uses a 16u 45° entry bevel from step 0 to
     step 1's nose so players step cleanly onto the bottom tread without hitting Quake's 18u
     `STEPSIZE` limit; requires `run >= 24` and `flank=None` (open-flank stairs need per-step side
-    walkability rather than an axial clip edge).
+    walkability rather than an axial clip edge; off-grid runs such as `run=24` on `C=16` emit exact
+    step brushes outside the 16u column grid with matching grid stand-ins for `check.py`).
   - *Solid wall protrusions, buttresses, pillars & recesses (`clip()`):* place a 45° triangular
     clip bevel (`clip([(x0, y0), ...], z0, z1)`) beside protruding solid buttresses
     (`buttress(..., solid=True)`) or square pillar corners on active strafe lanes (see `wing` in
@@ -1755,14 +1756,25 @@ balance**.
     `warp`, `frame`, `mat`, `sym`, `dest`, `drop_in` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
-  - `tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None, warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False, exit_mat=True)`
+  - `tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None, warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False, exit_mat=True, inset=0)`
     builds a **floor or recessed pit** teleporter pad (`rect` on the 16-grid, `>= 64×64`; `64×64`
-    matches Q2's fixed `misc_teleporter` pad): horizontal `*bk_tele` warp pad, matched trigger
-    (sunk below the rim when `depth >= 32`), optional 16u non-solid rim collar (`frame=None` omits
-    the collar for tight wall-to-wall shafts or lava trenches), beacon light, and 64×64 exit mat
-    (omitted when `dest=`, `drop_in=True`, or `exit_mat=False`). Pass `depth=16`/`32`/`48` to carve a sealed recessed
-    well `[z - depth, z]` (checked by `check.py` for opening headroom, solid pit walls/bottom, and
-    collar clearance).
+    remains valid for `depth=0` flush pads and Q2's fixed `64×64` `misc_teleporter` pad, while
+    **`>= 96×96` (or `>= 80×80`) with `depth=32, height=16`** is recommended for Q1 walk-and-fall
+    recessed drop-in wells — a `64×64` pit leaves only a `32×32` center drop window for a `32×32`
+    player hull, so off-center or sprint approaches skim across the rim, whereas `96×96` drops
+    cleanly from any angle and `depth=32, height=16` leaves a `16u` vertical margin below the rim
+    even on `450+ u/s` QW bunnyhops; note that a `96×96` pit with its default `16u` non-solid rim
+    collar occupies a **`128×128` dry footprint**): horizontal `*bk_tele` warp pad, matched trigger
+    (min `height=8` when `depth > 0`; defaults keep recessed trigger tops strictly below `z` —
+    `depth=0 -> 32`, `depth=16 -> 8`, `depth=32 -> 16`, `depth >= 48 -> min(32, depth - 16)` — and
+    optional integer `inset=` shrinks the Q1 trigger horizontally inside `rect` on `>= 80×80` pits,
+    keeping trigger `>= 32×32`), optional 16u non-solid rim collar (`frame=None` omits the collar
+    for tight wall-to-wall shafts or lava trenches), beacon light, and 64×64 exit mat (omitted when
+    `dest=`, `drop_in=True`, or `exit_mat=False`). Pass `depth=16`/`32`/`48` to carve a sealed
+    recessed well `[z - depth, z]` (checked by `check.py` for opening headroom, solid pit
+    walls/bottom, collar clearance, trigger top more than `2u` below `rim_z` on recessed Q1 pits
+    (accounting for Quake's `±1u` `SV_LinkEdict` touch-box padding), and an advisory note when a
+    recessed Q1 pit is narrower than `80×80`).
   - `tele_dest(name, dx, dy, dz, ang, *, mat=None, drop_in=False, sym=True)` registers a **shared
     destination** (`info_teleport_destination` in Q1, `misc_teleporter_dest` in Q2) targeted by
     passing `dest=name` to `teleporter()`, `tele_gate()`, `tele_recess()`, `tele_pit()`, or

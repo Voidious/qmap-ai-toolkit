@@ -1909,7 +1909,7 @@ placed_shaft = tele_pit((-64, -64, 0, 0), 0, 320, 0, 0, 0, depth=0, frame=None, 
             self.assertEqual(tpl['placed_shaft'], [(-64, -64, 0, 0)])
             self.assertEqual(len(tpl['TELE_FIXTURES']), 4)
             self.assertTrue(all(fx['shape'] == 'pit' for fx in tpl['TELE_FIXTURES']))
-            self.assertEqual([fx['height'] for fx in tpl['TELE_FIXTURES']], [32, 24, 32, 32])
+            self.assertEqual([fx['height'] for fx in tpl['TELE_FIXTURES']], [32, 16, 32, 32])
             source, _, data = _build_and_dump(tpl, temporary)
             _, warnings, _ = _parse_map_clean(source)
             self.assertEqual(warnings, [])
@@ -1956,6 +1956,242 @@ tele_pit((-32, -32, 32, 32), 0, 128, 0, 0, 0, depth=0, sym=False)
         d_low = _dump_template_data(_load_template('none', layout_src=layout_low, items_src='', bounds='auto'))
         f_low = check.check_mechanics(d_low)
         self.assertTrue(any('tele_pit opening obstructed' in f for f in f_low), f_low)
+
+    def test_tele_pit_recessed_trigger_defaults_height_inset_and_checks(self):
+        """Regression tests for CDEFG-173: recessed tele_pit defaults, height>=8, inset, and check_mechanics()."""
+        # 1. Defaults keep recessed trigger tops strictly below rim_z across depth=16/32/48/64,
+        #    and inset=8 / inset=16 shrink trigger_teleport cleanly inside >=80x80 pits.
+        layout = """
+carve((-512, -512, 512, 512), 0, 256, 'hall', sym=False)
+spawn(-416, 0, 0, 0, 'sW', sym=False)
+spawn(416, 0, 0, 180, 'sE', sym=False)
+tele_dest('exit_n', 0, 384, 0, 270, mat='bk_telemat', sym=False)
+tele_pit((-352, -352, -256, -256), 0, dest='exit_n', depth=16, sym=False)
+tele_pit((-192, -352, -96, -256), 0, dest='exit_n', depth=32, sym=False)
+tele_pit((-32, -352, 64, -256), 0, dest='exit_n', depth=48, sym=False)
+tele_pit((128, -352, 224, -256), 0, dest='exit_n', depth=64, sym=False)
+tele_pit((-352, 128, -256, 224), 0, dest='exit_n', depth=32, inset=16, sym=False)
+tele_pit((-176, 128, -96, 208), 0, dest='exit_n', depth=32, height=18, inset=8, sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            tpl = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+            self.assertEqual([fx['height'] for fx in tpl['TELE_FIXTURES']], [8, 16, 32, 32, 16, 18])
+            self.assertEqual([fx['inset'] for fx in tpl['TELE_FIXTURES']], [0, 0, 0, 0, 16, 8])
+            source, _, data = _build_and_dump(tpl, td, 'tele_pit_cdefg173')
+            _, warnings, _ = _parse_map_clean(source)
+            self.assertEqual(warnings, [])
+            _, brushes, _ = texcheck.map_data(source)
+            trigs = [b for b in brushes if b['classname'] == 'trigger_teleport']
+            self.assertEqual(len(trigs), 6)
+            expected_boxes = [
+                ((-352, -352, -16), (-256, -256, -8)),
+                ((-192, -352, -32), (-96, -256, -16)),
+                ((-32, -352, -48), (64, -256, -16)),
+                ((128, -352, -64), (224, -256, -32)),
+                ((-336, 144, -32), (-272, 208, -16)),
+                ((-168, 136, -32), (-104, 200, -14)),
+            ]
+            for b, (exp_lo, exp_hi) in zip(trigs, expected_boxes):
+                for c_idx in range(3):
+                    self.assertAlmostEqual(float(b['lower'][c_idx]), float(exp_lo[c_idx]), places=3)
+                    self.assertAlmostEqual(float(b['upper'][c_idx]), float(exp_hi[c_idx]), places=3)
+            res = check.check_map(data, quiet=True)
+            self.assertEqual(res['problems'], [])
+            self.assertEqual(res['traps'], [])
+            self.assertEqual(res['mechanics'], [])
+            # All 6 pits are >= 80x80 -> zero narrow-pit advisory notes
+            self.assertEqual(res['mechanics_notes'], [])
+            self.assertEqual(texcheck.audit(source, wad_paths=[])['findings'], [])
+
+        # 2. Symmetric inset pit preserves inset on both halves and stays trap-free
+        for sym_mode in ('rotate', 'mirror'):
+            with self.subTest(sym=sym_mode):
+                layout_sym = """
+carve((-512, -384, 512, 384), 0, 256, 'hall', sym=False)
+spawn(384, 0, 0, 180, 's1')
+tele_dest('mid', 0, 0, 0, 90, mat='bk_telemat', sym=True)
+tele_pit((160, -160, 256, -64), 0, depth=64, inset=16, dest='mid', sym=True)
+"""
+                tpl_s = _load_template(sym_mode, layout_src=layout_sym, items_src='', bounds='auto')
+                self.assertEqual(len(tpl_s['teleports']), 2)
+                for trect, tfloor, *_ in tpl_s['teleports']:
+                    self.assertEqual(trect[2] - trect[0], 64)
+                    self.assertEqual(trect[3] - trect[1], 64)
+                    self.assertEqual(tfloor, -64)
+                res_s = check.check_map(_dump_template_data(tpl_s), quiet=True)
+                self.assertEqual(res_s['problems'], [])
+                self.assertEqual(res_s['traps'], [])
+                self.assertEqual(res_s['mechanics'], [])
+                self.assertEqual(res_s['mechanics_notes'], [])
+
+        # 3. check_mechanics() flags flush/over-tall/within-2u trigger on recessed Q1 tele_pit
+        #    (Quake SV_LinkEdict expands player and trigger absboxes by 1u each on Z),
+        #    and emits an advisory note (not a hard failure) on narrow 64x64 recessed pits.
+        for depth_val, height_val, expect_err in (
+            (16, 16, True),
+            (16, 24, True),
+            (16, 15, True),
+            (16, 14, True),
+            (16, 13, False),
+            (32, 32, True),
+            (32, 40, True),
+            (32, 31, True),
+            (32, 30, True),
+            (32, 29, False),
+            (16, 8, False),
+            (16, 12, False),
+            (32, 16, False),
+        ):
+            with self.subTest(depth=depth_val, height=height_val):
+                lay = f"""
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+tele_pit((-48, -48, 48, 48), 0, 128, 0, 0, 0, depth={depth_val}, height={height_val}, sym=False)
+"""
+                d_h = _dump_template_data(_load_template('none', layout_src=lay, items_src='', bounds='auto'))
+                f_h = check.check_mechanics(d_h)
+                hit = [f for f in f_h if 'recessed tele_pit' in f and 'rim_z' in f]
+                self.assertEqual(bool(hit), expect_err, f_h)
+
+        # Narrow 64x64 recessed pit passes mechanics (hard=[]) and emits advisory mechanics_notes
+        lay_64 = """
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+tele_pit((-32, -32, 32, 32), 0, 128, 0, 0, 0, depth=32, sym=False)
+"""
+        res_64 = check.check_map(_dump_template_data(_load_template('none', layout_src=lay_64, items_src='', bounds='auto')), quiet=True)
+        self.assertEqual(res_64['mechanics'], [])
+        self.assertEqual(len(res_64['mechanics_notes']), 1)
+        self.assertIn('64x64', res_64['mechanics_notes'][0])
+        self.assertIn('96x96', res_64['mechanics_notes'][0])
+
+        # Q2 recessed tele_pit ignores Q1 trigger height check and narrow-pit note (fixed 64x64 dmspot pad)
+        lay_q2 = """
+GAME = 'q2'
+carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)
+spawn(-192, 0, 0, 0, 's1', sym=False)
+tele_pit((-32, -32, 32, 32), 0, 128, 0, 0, 0, depth=16, height=16, sym=False)
+"""
+        res_q2 = check.check_map(_dump_template_data(_load_template('none', layout_src=lay_q2, items_src='', bounds='auto')), quiet=True)
+        self.assertEqual(res_q2['mechanics'], [])
+        self.assertEqual(res_q2['mechanics_notes'], [])
+
+        # 4. Validation errors on height and inset
+        tpl_v = _load_template('none', layout_src="carve((-256, -256, 256, 256), 0, 256, 'room', sym=False)\n", items_src='', bounds='auto')
+        tpl_v['tele_dest']('ok_dest', 128, 0, 0, 0, sym=False)
+        for bad_call in (
+            lambda: tpl_v['tele_pit']((-48, -48, 48, 48), 0, dest='ok_dest', depth=0, height=8, sym=False),
+            lambda: tpl_v['tele_pit']((-48, -48, 48, 48), 0, dest='ok_dest', depth=16, height=4, sym=False),
+            lambda: tpl_v['tele_pit']((-48, -48, 48, 48), 0, dest='ok_dest', depth=32, inset=-8, sym=False),
+            lambda: tpl_v['tele_pit']((-48, -48, 48, 48), 0, dest='ok_dest', depth=32, inset=8.5, sym=False),
+            lambda: tpl_v['tele_pit']((-48, -48, 48, 48), 0, dest='ok_dest', depth=32, inset=True, sym=False),
+            lambda: tpl_v['tele_pit']((-32, -32, 32, 32), 0, dest='ok_dest', depth=32, inset=24, sym=False),
+            lambda: tpl_v['tele_pit']((-48, -48, 32, 32), 0, dest='ok_dest', depth=32, inset=32, sym=False),
+        ):
+            with self.assertRaises(ValueError):
+                bad_call()
+
+    def test_mover_profile_brush_no_horizontal_mirror_on_neg_x_and_pos_y(self):
+        """Regression test for CDEFG-177: fit=True and center= orient U along viewer-right on all 4 vertical faces."""
+        layout = """
+carve((-512, -512, 512, 512), 0, 256, 'room', sym=False)
+# Two-sided doors (Y-thin like tdm_lockhouse_b2 and X-thin) with fit=True and center=
+door((-64, 16, 64, 32), 32, 160, tex='d_fit_y', fit=True, tex_px=128, sym=False)
+door((128, -64, 144, 64), 32, 160, tex='d_fit_x', fit=True, tex_px=128, sym=False)
+door((-80, -144, 80, -128), 0, 128, tex='d_ctr_y', center=(256, 128), sym=False)
+door((-144, -80, -128, 80), 0, 128, tex='d_ctr_x', center=(256, 128), sym=False)
+# All 4 cardinal buttons with fit=True and center=64 (angles 0/-x and 270/+y previously mirrored)
+button((496, -240, 512, -176), 32, 96, angle=0, target='t1', tex='bf_nx', fit=True, tex_px=64, sym=False)
+button((-240, 496, -176, 512), 32, 96, angle=90, target='t1', tex='bf_ny', fit=True, tex_px=64, sym=False)
+button((-512, -240, -496, -176), 32, 96, angle=180, target='t1', tex='bf_px', fit=True, tex_px=64, sym=False)
+button((-240, -512, -176, -496), 32, 96, angle=270, target='t1', tex='bf_py', fit=True, tex_px=64, sym=False)
+button((496, 176, 512, 240), 32, 96, angle=0, target='t1', tex='bc_nx', center=64, sym=False)
+button((176, 496, 240, 512), 32, 96, angle=90, target='t1', tex='bc_ny', center=64, sym=False)
+button((-512, 176, -496, 240), 32, 96, angle=180, target='t1', tex='bc_px', center=64, sym=False)
+button((176, -512, 240, -496), 32, 96, angle=270, target='t1', tex='bc_py', center=64, sym=False)
+# Wall-disguised doors (world_u=True) must stay unflipped and phase-locked to world masonry
+door((256, 256, 384, 272), 0, 128, targetname='t1', tex='d_world_y', world_u=True, sym=False)
+secret_door((256, -384, 272, -256), 0, 128, angle=90, tex='d_world_x', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+"""
+        oriented_tex = {
+            'd_fit_y': ('fit', 128.0, 128.0),
+            'd_fit_x': ('fit', 128.0, 128.0),
+            'd_ctr_y': ('center', 256.0, 128.0),
+            'd_ctr_x': ('center', 256.0, 128.0),
+            'bf_nx': ('fit', 64.0, 64.0),
+            'bf_ny': ('fit', 64.0, 64.0),
+            'bf_px': ('fit', 64.0, 64.0),
+            'bf_py': ('fit', 64.0, 64.0),
+            'bc_nx': ('center', 64.0, 64.0),
+            'bc_ny': ('center', 64.0, 64.0),
+            'bc_px': ('center', 64.0, 64.0),
+            'bc_py': ('center', 64.0, 64.0),
+        }
+        for game_mode in ('q1', 'q2'):
+            with self.subTest(game=game_mode), tempfile.TemporaryDirectory() as td:
+                extra = "GAME = 'q2'\n" if game_mode == 'q2' else ''
+                ns = _load_template('none', layout_src=extra + layout, items_src='', bounds='auto')
+                mp, _, _ = _build_and_dump(ns, td, f'mover_uv_orient_{game_mode}')
+                _, brushes, _ = texcheck.map_data(mp)
+                checked_faces = 0
+                for b in brushes:
+                    if b['classname'] not in ('func_door', 'func_button', 'func_door_secret'):
+                        continue
+                    for f in b['faces']:
+                        if abs(f.normal[2]) > 0.5:
+                            continue
+                        leaf = f.texture.rsplit('/', 1)[-1]
+                        if leaf in oriented_tex:
+                            checked_faces += 1
+                            mode_t, pw, ph = oriented_tex[leaf]
+                            # Viewer standing in front of face looking at it: view_dir = -normal, up = +z
+                            # viewer_right = (-normal) x (0, 0, 1) = (-ny, nx, 0)
+                            vr_x, vr_y = -float(f.normal[1]), float(f.normal[0])
+                            verts = f.vertices
+                            uv = f.uv(verts)
+                            proj = verts[:, 0] * vr_x + verts[:, 1] * vr_y
+                            w_span = float(proj.max() - proj.min())
+                            h_span = float(verts[:, 2].max() - verts[:, 2].min())
+                            left_mask = proj <= proj.min() + 1e-3
+                            right_mask = proj >= proj.max() - 1e-3
+                            top_mask = verts[:, 2] >= verts[:, 2].max() - 1e-3
+                            bot_mask = verts[:, 2] <= verts[:, 2].min() + 1e-3
+                            u_left = float(uv[left_mask, 0].mean())
+                            u_right = float(uv[right_mask, 0].mean())
+                            v_top = float(uv[top_mask, 1].mean())
+                            v_bot = float(uv[bot_mask, 1].mean())
+                            # U axis points strictly along viewer-right (dot > 0, never mirrored)
+                            self.assertGreater(float(f.axes[0][0] * vr_x + f.axes[0][1] * vr_y), 0.0,
+                                               f'{leaf} {f.normal}: U axis must point along viewer-right')
+                            if mode_t == 'fit':
+                                self.assertAlmostEqual(u_left, 0.0, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(u_right, pw, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(v_top, 0.0, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(v_bot, ph, places=2, msg=f'{leaf} {f.normal}')
+                            else:
+                                self.assertAlmostEqual(u_left, (pw - w_span) / 2.0, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(u_right, (pw + w_span) / 2.0, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(v_top, (ph - h_span) / 2.0, places=2, msg=f'{leaf} {f.normal}')
+                                self.assertAlmostEqual(v_bot, (ph + h_span) / 2.0, places=2, msg=f'{leaf} {f.normal}')
+                        elif leaf in ('d_world_y', 'd_world_x'):
+                            # world_u=True stays unflipped: U along +x (on +-y) or +y (on +-x), shift_u == 0
+                            self.assertAlmostEqual(float(f.shifts[0]), 0.0, places=3)
+                            exp_u = (0.0, 1.0, 0.0) if abs(f.normal[0]) > 0.9 else (1.0, 0.0, 0.0)
+                            for c_idx in range(3):
+                                self.assertAlmostEqual(float(f.axes[0][c_idx]), exp_u[c_idx], places=3)
+                # 4 two-sided doors (8 broad faces) + 8 buttons (8 front faces) = 16 oriented faces
+                self.assertEqual(checked_faces, 16)
+                # Confirm all Valve 220 faces on movers emit positive scale (su > 0, never negative scale)
+                map_text = mp.read_text()
+                for line in map_text.splitlines():
+                    if any(tok in line for tok in oriented_tex) and '[' in line:
+                        parts = line.rsplit(']', 1)[1].split()
+                        self.assertGreater(float(parts[1]), 0.0, line)
+                        self.assertGreater(float(parts[2]), 0.0, line)
+                if game_mode == 'q1':
+                    non_bk = [f for f in texcheck.audit(mp, wad_paths=[])['findings'] if f['code'] != 'leftover-blockout']
+                    self.assertEqual(non_bk, [])
 
     def test_tele_dest_shared_destinations_symmetry_and_wiring(self):
         # 1. Multiple triggers (2 pits + 1 wall gate + 1 raw teleporter) share ONE info_teleport_destination
