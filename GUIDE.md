@@ -2315,7 +2315,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   room's common course origin (`ZONE_FLOOR + 32`), above and below strips. When carving sunken
   trenches or lift pits inside a room, reuse the parent room's `primary=True` theme (or align
   `ZONE_FLOOR % 128`) so `texcheck.py` doesn't report wall-course mismatches between sub-themes
-  sharing a stone texture.
+  sharing a stone texture. Keep custom stair riser textures (`textures('stair', ...)[2]`, e.g.,
+  `step_riser`) **`16px` tall** (such as `16×128` or `16×64`, matching `bk_riser`'s `16×32`): a
+  `32px`-tall riser texture shifts out of phase every other `16u` step and triggers `texcheck.py`
+  `wall-course` findings under `TEXCHECK=1`.
   **Floor patterns: centre them on the room** (`FLOOR_OFFSET`) — a pattern starting at one
   wall leaves a stray band along the other, and a pattern cut across a platform reads as an
   error; give platforms their own fitted texture.
