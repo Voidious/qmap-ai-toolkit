@@ -3077,4 +3077,7 @@ directly by `ericw-tools` 2.0 (`-q2bsp -path ... -nodefaultpaths`) — no WAD2, 
     `sample_dir_fn(dx, dy, dz)` taking unit 3D direction arrays and returning `(size, size, 3)` RGB —
     which writes seamless `env/<SKY>{rt,bk,lf,ft,up,dn}.tga` files (automatically bundled by
     `qmap/pak.py`). `qmap/texcheck.py` also inspects all 12 cube edges (`skybox-seam`, configurable
-    via `--skybox-tolerance`) whenever worldspawn `"sky"` resolves to local `env/<SKY>*` files.
+    via `--skybox-tolerance`) whenever worldspawn `"sky"` resolves to local `env/<SKY>*` files,
+    and `qmap/render.py` / `views.py` project local `env/<SKY>*` cubemaps onto `SURF_SKY` surfaces
+    using the same orientation (falling back cleanly to the 2D `SURF_SKY` PNG or sky gradient when
+    no local skybox files are present).

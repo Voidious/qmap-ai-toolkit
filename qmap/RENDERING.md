@@ -7,14 +7,20 @@ For Q1, QLIT version 1 files must contain exactly three RGB bytes for every samp
 the BSP lighting lump. A missing companion uses monochrome lighting; an invalid
 or unreadable companion emits a warning and falls back to monochrome. An empty
 BSP lighting lump skips companion loading. Use
-`--no-lit` to check how a Q1 map reads without colored lighting.
+`--no-lit` to check how a Q1 map reads without colored lighting. Standard Q1
+dual-layer `sky*` textures (`2×H × H`, typically `256×128`) composite the left
+foreground layer (palette index `0` transparent) over the right opaque background
+layer using the unbrightened palette.
 
 For Q2 BSP38, textures are loaded from PNGs next to the BSP (`textures/<name>.png`,
 `../textures/<name>.png`, or `<name>.png`), in the output directory, or via `--texdir`
 / `Q2_PATH` (`.wal` and the Q2 palette are intentionally out of scope). Sky faces
-(`SURF_SKY` in `texinfo`) draw unlit as sky (sampling a sky PNG when present or a
-blue sky gradient fallback); `SURF_NODRAW`/`SURF_SKIP`/`SURF_HINT` faces are hidden
-from both rendering and near-clip camera checks.
+(`SURF_SKY` in `texinfo`) draw unlit as sky: when `worldspawn`'s `"sky"` key resolves
+to local `env/<SKY>{rt,bk,lf,ft,up,dn}.{tga,png,pcx,jpg,jpeg}` files along those search
+paths, `render.py` / `views.py` project the 6-face cubemap using Quake 2's `st_to_vec` +
+`skytexorder` + `t = 1 - t` orientation; otherwise they fall back cleanly to the 2D
+`SURF_SKY` PNG (when present) or a blue sky gradient. `SURF_NODRAW`/`SURF_SKIP`/`SURF_HINT`
+faces are hidden from both rendering and near-clip camera checks.
 
 ```bash
 python3 qmap/render.py map_b4.bsp view.png -470 -40 -30 90 0 106.2602 \
