@@ -684,6 +684,121 @@ def panel_tile_checks(faces, *, owner_class=None, patterns=()):
     return findings
 
 
+def _liquid_opt_out_match(point, normal, liquids, liquid_meta):
+    """Return True if an exposed vertical liquid face probe lies on an opted-out waterfall/open side."""
+    if not liquids or not liquid_meta:
+        return False
+    px, py, pz = float(point[0]), float(point[1]), float(point[2])
+    nx, ny = float(normal[0]), float(normal[1])
+    for idx, entry in enumerate(liquids):
+        meta = liquid_meta.get(str(idx)) or liquid_meta.get(idx)
+        if not meta:
+            continue
+        r, lz0, lz1 = entry[0], float(entry[1]), float(entry[2])
+        x0, x1 = float(min(r[0], r[2])), float(max(r[0], r[2]))
+        y0, y1 = float(min(r[1], r[3])), float(max(r[1], r[3]))
+        if not (x0 - 1.0 <= px <= x1 + 1.0 and y0 - 1.0 <= py <= y1 + 1.0 and lz0 - 1.0 <= pz <= lz1 + 1.0):
+            continue
+        if meta.get('waterfall'):
+            return True
+        open_sides = set(meta.get('open_sides') or ())
+        if not open_sides:
+            continue
+        if nx < -0.75 and '-x' in open_sides and abs(px - x0) <= 1.0:
+            return True
+        if nx > 0.75 and '+x' in open_sides and abs(px - x1) <= 1.0:
+            return True
+        if ny < -0.75 and '-y' in open_sides and abs(py - y0) <= 1.0:
+            return True
+        if ny > 0.75 and '+y' in open_sides and abs(py - y1) <= 1.0:
+            return True
+    return False
+
+
+def uncontained_liquid_checks(bsp, faces, *, owner_class=None, liquids=None, liquid_meta=None):
+    """Detect near-vertical (|nz| < 0.25) visible compiled BSP liquid faces bordering empty air."""
+    if bsp is None or not hasattr(bsp, 'contents_at'):
+        return []
+    is_q2 = bool(getattr(bsp, 'is_q2', False))
+    q2_liq_mask = (
+        collide_cmp.Q2_CONTENTS_WATER
+        | collide_cmp.Q2_CONTENTS_SLIME
+        | collide_cmp.Q2_CONTENTS_LAVA
+    )
+    q2_contain_mask = collide_cmp.Q2_CONTENTS_SOLID | collide_cmp.Q2_CONTENTS_WINDOW | q2_liq_mask
+    q1_liq_names = {-3: 'water', -4: 'slime', -5: 'lava'}
+
+    exposed = defaultdict(list)
+    for face in faces:
+        if abs(face.normal[2]) >= 0.25:
+            continue
+        if owner_class is not None and owner_class(face) not in ('worldspawn', ''):
+            continue
+        if face.owner != 0:
+            continue
+        if _is_tool_or_hidden_face(face) or _is_sky_face(face):
+            continue
+        if not is_q2 and not face.texture.startswith('*'):
+            continue
+        center = face.vertices.mean(axis=0)
+        probes = np.vstack((center, (face.vertices + center) / 2))
+        detected_kind = None
+        for pt in probes:
+            in_c = bsp.contents_at(pt - face.normal * 0.5, model=0)
+            out_c = bsp.contents_at(pt + face.normal * 0.5, model=0)
+            if is_q2:
+                if ((in_c & q2_liq_mask) and not (in_c & collide_cmp.Q2_CONTENTS_SOLID)
+                        and not (out_c & q2_contain_mask)):
+                    if _liquid_opt_out_match(pt, face.normal, liquids, liquid_meta):
+                        continue
+                    detected_kind = (
+                        'lava' if (in_c & collide_cmp.Q2_CONTENTS_LAVA)
+                        else 'slime' if (in_c & collide_cmp.Q2_CONTENTS_SLIME)
+                        else 'water'
+                    )
+                    break
+            else:
+                if in_c in q1_liq_names and out_c == -1:
+                    if _liquid_opt_out_match(pt, face.normal, liquids, liquid_meta):
+                        continue
+                    detected_kind = q1_liq_names[in_c]
+                    break
+        if detected_kind is None:
+            continue
+        plane_d = round(float(face.normal @ face.vertices[0]), 2)
+        key = (detected_kind, face.texture.lower(), *np.round(face.normal, 3), plane_d)
+        exposed[key].append(face)
+
+    findings = []
+    for (liq_kind, _tex, *_), group in exposed.items():
+        remaining = set(range(len(group)))
+        index = SpatialIndex()
+        for fidx, face in enumerate(group):
+            index.add(fidx, face.vertices.min(0) - 0.5, face.vertices.max(0) + 0.5)
+        while remaining:
+            seed = remaining.pop()
+            component, pending = [group[seed]], [seed]
+            while pending:
+                face = group[pending.pop()]
+                for nbr in index.query(face.vertices.min(0) - 0.5, face.vertices.max(0) + 0.5):
+                    if nbr in remaining:
+                        remaining.remove(nbr)
+                        component.append(group[nbr])
+                        pending.append(nbr)
+            verts = np.vstack([f.vertices for f in component])
+            z0, z1 = float(verts[:, 2].min()), float(verts[:, 2].max())
+            n_vec = component[0].normal
+            findings.append(finding(
+                'uncontained-liquid',
+                f'vertical {liq_kind} face borders empty air (z={z0:g}..{z1:g}; uncontained liquid wall)',
+                component,
+                liquid_kind=liq_kind,
+                normal=np.round(n_vec, 4).tolist(),
+                z_range=[round(z0, 4), round(z1, 4)],
+            ))
+    return findings
+
+
 def sky_curtain_checks(faces, brushes=None):
     """Detect visible non-horizontal sky* faces hanging below an adjacent room's ceiling.
 
@@ -1430,6 +1545,8 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, search_paths=No
     findings.extend(alignment_checks(geometry, band_gap, wall_textures, corner_u=corner_u))
     findings.extend(portal_checks(geometry, portal_textures))
     findings.extend(panel_tile_checks(geometry, owner_class=owner_class, patterns=panel_textures))
+    if bsp_path.is_file():
+        findings.extend(uncontained_liquid_checks(bsp, compiled_faces, owner_class=owner_class))
     world_ents = collide_cmp.WORLD_ENTITY_TYPES_Q2 if is_q2 else collide_cmp.WORLD_ENTITY_TYPES
     if bsp_path.is_file():
         blockout_faces = compiled_faces

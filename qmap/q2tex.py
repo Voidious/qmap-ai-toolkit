@@ -225,14 +225,20 @@ PRESETS: Dict[str, Q2TexPreset] = {
         contents='WATER',
         flags=('WARP',),
         value=0,
-        description='Default swimmable warping liquid (CONTENTS_WATER + SURF_WARP).',
+        description=(
+            'Default swimmable warping liquid (CONTENTS_WATER + opaque SURF_WARP, matching Q1; '
+            "pass flags=('WARP', 'TRANS33') or ('WARP', 'TRANS66') for translucent Q2 water)."
+        ),
     ),
     'water': Q2TexPreset(
         name='water',
         contents='WATER',
         flags=('WARP',),
         value=0,
-        description='Swimmable warping water volume (CONTENTS_WATER + SURF_WARP).',
+        description=(
+            'Swimmable warping water volume (CONTENTS_WATER + opaque SURF_WARP, matching Q1; '
+            "use flags=('WARP', 'TRANS33') or ('WARP', 'TRANS66') for translucent Q2 water)."
+        ),
     ),
     'lava': Q2TexPreset(
         name='lava',

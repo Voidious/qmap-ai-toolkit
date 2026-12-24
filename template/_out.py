@@ -2906,6 +2906,9 @@ def dump_data(path=None):
                'wiring_warnings': wiring_warnings(),
                'stair_warnings': stair_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}
+    lmeta = {str(k): v for k, v in (LIQUID_META.items() if 'LIQUID_META' in globals() else ())}
+    if lmeta:
+        payload['liquid_meta'] = lmeta
     if q2:
         if pstart is not None:
             sx, sy, sz, sang = pstart[:4]

@@ -1212,6 +1212,7 @@ def sigil(episode, x, y, z, sym=False, target=None, targetname=None, killtarget=
 
 
 liquids = []       # (rect, z0, z1, texture): lava etc., written as world brushes, not in the grid
+LIQUID_META = {}   # liquids index -> optional dict(open_sides=[...], waterfall=True)
 teleports = []     # (pad rect, pad top z, dest x, dest y, dest floor z, dest angle)
 TELE_META = {}     # teleports index -> optional dict(height=..., race_flags=..., kind=..., dest=..., drop_in=...)
 TELE_DESTS = {}    # targetname -> dict(dx=..., dy=..., dz=..., ang=..., drop_in=bool) for shared destinations
@@ -1473,12 +1474,33 @@ def ambient(kind, x, y, z, sym=True, *,
         AMBIENTS.append(dict(classname=cls, origin=[px, py, nz], keys=dict(keys)))
 
 
-def liquid(r, z0, z1, tex='*water_bk', sym=True):
+def liquid(r, z0, z1, tex='*water_bk', sym=True, open_sides=None, waterfall=False):
     """Water / slime / lava volume.
     In Q1, the texture name decides ('*water..', '*slime..', '*lava..').
-    In Q2, the texture's .wal_json contents (WATER/SLIME/LAVA) decides; map_tex() strips any leading '*'."""
-    for rr in _both(r, sym):
+    In Q2, the texture's .wal_json contents (WATER/SLIME/LAVA) decides; map_tex() strips any leading '*'.
+    Span wall-to-wall across a sealed basin (letting qbsp clip against solid islands/stairs) rather than
+    splitting into partial sub-boxes. Pass open_sides=('-x', ...) or waterfall=True to opt out of
+    check.py / texcheck.py uncontained-liquid vertical-face checks for intentional waterfalls."""
+    if not isinstance(waterfall, bool):
+        raise ValueError(f'waterfall must be bool, got {waterfall!r}')
+    norm_sides = None
+    if open_sides is not None:
+        raw_sides = (open_sides,) if isinstance(open_sides, str) else tuple(open_sides)
+        for s in raw_sides:
+            if s not in SIDE_ROT:
+                raise ValueError(f'invalid open_sides entry {s!r}; expected one of {tuple(SIDE_ROT)}')
+        norm_sides = tuple(sorted(set(raw_sides)))
+    for copy_idx, rr in enumerate(_both(r, sym)):
+        li = len(liquids)
         liquids.append((rr, z0, z1, tex))
+        meta = {}
+        if waterfall:
+            meta['waterfall'] = True
+        if norm_sides:
+            sides_use = tuple(sorted({SIDE_ROT[s] for s in norm_sides})) if copy_idx == 1 else norm_sides
+            meta['open_sides'] = list(sides_use)
+        if meta:
+            LIQUID_META[li] = meta
 
 
 def _resolve_tele_dest(dx, dy, dz, ang, dest=None, drop_in=False, *, is_copy=False, grid_16=False):

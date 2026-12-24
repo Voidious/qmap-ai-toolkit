@@ -2158,6 +2158,205 @@ def check_panels(d):
     return findings
 
 
+def check_liquids(d, game=None):
+    """Detect uncontained `liquid()` vertical faces bordering open air.
+
+    For each valid liquid volume `(rect, z0, z1, tex)` in `liquids`, inspects all 4 vertical
+    edges across `[z0, z1]`. Any edge segment where the liquid interior is not buried in solid
+    and the immediately adjacent exterior contains open air (neither grid solid, prism, sloped
+    ceiling, nor another liquid of the same kind covering that Z band) is reported so freestanding
+    "aquarium walls" are caught before playtesting. Opt out intentional waterfalls via
+    `liquid(..., open_sides=...)` or `liquid(..., waterfall=True)` (`liquid_meta`).
+    """
+    raw_liquids = d.get('liquids') or []
+    if not raw_liquids:
+        return []
+    gname, _gspec = resolve_game(d, game=game)
+    cell = d['C']
+    xmin, ymin, nx, ny = (d[key] for key in ('XMIN', 'YMIN', 'NX', 'NY'))
+    cols = d['cols']
+    sloped_ceils = d.get('sloped_ceils') or []
+    prisms = d.get('prisms') or []
+    liq_contents_map = d.get('liquid_contents') if isinstance(d.get('liquid_contents'), dict) else {}
+    liq_meta_map = d.get('liquid_meta') if isinstance(d.get('liquid_meta'), dict) else {}
+
+    parsed = []
+    for idx, entry in enumerate(raw_liquids):
+        r, lz0, lz1, tex = entry[:4]
+        lz0_f, lz1_f = float(lz0), float(lz1)
+        if lz1_f <= lz0_f:
+            continue
+        raw_contents = entry[4] if len(entry) > 4 else liq_contents_map.get(tex)
+        kind = liquid_kind(tex, game=gname, contents=raw_contents)
+        if kind is None:
+            continue
+        x0, x1 = float(min(r[0], r[2])), float(max(r[0], r[2]))
+        y0, y1 = float(min(r[1], r[3])), float(max(r[1], r[3]))
+        if x1 <= x0 + 1e-6 or y1 <= y0 + 1e-6:
+            continue
+        lmeta = liq_meta_map.get(str(idx)) or liq_meta_map.get(idx) or {}
+        parsed.append((idx, (x0, y0, x1, y1), lz0_f, lz1_f, tex, kind, lmeta))
+    if not parsed:
+        return []
+
+    def _sub_intervals(base, subs):
+        cur = list(base)
+        for sa, sb in subs:
+            if sb <= sa + 0.01:
+                continue
+            nxt = []
+            for ba, bb in cur:
+                if sb <= ba + 0.01 or sa >= bb - 0.01:
+                    nxt.append((ba, bb))
+                else:
+                    if sa > ba + 0.01:
+                        nxt.append((ba, sa))
+                    if sb < bb - 0.01:
+                        nxt.append((sb, bb))
+            cur = nxt
+            if not cur:
+                break
+        return cur
+
+    def _solid_spans(px, py, z0, z1):
+        gi = math.floor((px - xmin) / cell)
+        gj = math.floor((py - ymin) / cell)
+        if not (0 <= gi < nx and 0 <= gj < ny):
+            return [(z0, z1)]
+        spans = []
+        for a, b, m in cols[gi][gj]:
+            if m in ('ceil_slope', 'diag', 'lamp'):
+                continue
+            if a < z1 - 0.01 and b > z0 + 0.01:
+                spans.append((max(z0, float(a)), min(z1, float(b))))
+        for P, pz0, pz1, _pkind in prisms:
+            if pz1 <= z0 + 0.01 or pz0 >= z1 - 0.01:
+                continue
+            if poly_pt_dist(P, px, py) <= 1e-6:
+                spans.append((max(z0, float(pz0)), min(z1, float(pz1))))
+        for sc in sloped_ceils:
+            sr, s_axis, s_sg, s_zlo, s_zhi, s_topz = sc[:6]
+            if not (sr[0] - 1e-6 <= px <= sr[2] + 1e-6 and sr[1] - 1e-6 <= py <= sr[3] + 1e-6):
+                continue
+            su0, su1 = (sr[0], sr[2]) if s_axis == 'x' else (sr[1], sr[3])
+            u_pos = px if s_axis == 'x' else py
+            run = su1 - su0
+            if run <= 1e-6:
+                continue
+            z_sl = (
+                s_zlo + (s_zhi - s_zlo) * (u_pos - su0) / run
+                if s_sg > 0
+                else s_zlo + (s_zhi - s_zlo) * (su1 - u_pos) / run
+            )
+            if z_sl < z1 - 0.01 and s_topz > z0 + 0.01:
+                spans.append((max(z0, float(z_sl)), min(z1, float(s_topz))))
+        return spans
+
+    def _same_liquid_spans(px, py, z0, z1, kind, skip_idx):
+        spans = []
+        for oidx, (ox0, oy0, ox1, oy1), olz0, olz1, _otex, okind, _ometa in parsed:
+            if oidx == skip_idx or okind != kind:
+                continue
+            if (ox0 - 1e-6 <= px <= ox1 + 1e-6 and oy0 - 1e-6 <= py <= oy1 + 1e-6
+                    and olz0 < z1 - 0.01 and olz1 > z0 + 0.01):
+                spans.append((max(z0, olz0), min(z1, olz1)))
+        return spans
+
+    findings = []
+    for idx, (x0, y0, x1, y1), lz0, lz1, tex, kind, lmeta in parsed:
+        if lmeta.get('waterfall'):
+            continue
+        allowed_open = set(lmeta.get('open_sides') or ())
+        edges = (
+            ('-x', 0, x0, -1, y0, y1),
+            ('+x', 0, x1, 1, y0, y1),
+            ('-y', 1, y0, -1, x0, x1),
+            ('+y', 1, y1, 1, x0, x1),
+        )
+        for side_name, axis, edge_coord, out_sign, u0, u1 in edges:
+            if side_name in allowed_open or u1 - u0 <= 1e-6:
+                continue
+            in_n = edge_coord - out_sign * 0.25
+            out_n = edge_coord + out_sign * 0.25
+            u_origin = ymin if axis == 0 else xmin
+            cuts = [u0, u1]
+            k0 = math.floor((u0 - u_origin + 1e-6) / cell) + 1
+            k1 = math.ceil((u1 - u_origin - 1e-6) / cell)
+            for k in range(k0, k1):
+                cu = u_origin + k * cell
+                if u0 + 1e-6 < cu < u1 - 1e-6:
+                    cuts.append(cu)
+            for oidx, (ox0, oy0, ox1, oy1), olz0, olz1, _otex, okind, _ometa in parsed:
+                if oidx == idx or okind != kind or olz1 <= lz0 + 0.01 or olz0 >= lz1 - 0.01:
+                    continue
+                on0, on1 = (ox0, ox1) if axis == 0 else (oy0, oy1)
+                if not (on0 - 1e-6 <= out_n <= on1 + 1e-6):
+                    continue
+                ou0, ou1 = (oy0, oy1) if axis == 0 else (ox0, ox1)
+                for cu in (ou0, ou1):
+                    if u0 + 1e-6 < cu < u1 - 1e-6:
+                        cuts.append(cu)
+            for P, pz0, pz1, _pkind in prisms:
+                if pz1 <= lz0 + 0.01 or pz0 >= lz1 - 0.01 or len(P) < 3:
+                    continue
+                for n_line in (in_n, out_n):
+                    for p_a, p_b in zip(P, P[1:] + P[:1]):
+                        na, nb = p_a[axis], p_b[axis]
+                        ua_e, ub_e = p_a[1 - axis], p_b[1 - axis]
+                        if (na - n_line) * (nb - n_line) <= 1e-12:
+                            dn = nb - na
+                            if abs(dn) > 1e-9:
+                                t = (n_line - na) / dn
+                                if -1e-6 <= t <= 1.0 + 1e-6:
+                                    u_hit = ua_e + t * (ub_e - ua_e)
+                                    if u0 + 1e-6 < u_hit < u1 - 1e-6:
+                                        cuts.append(u_hit)
+                            elif abs(na - n_line) <= 1e-6:
+                                for u_hit in (ua_e, ub_e):
+                                    if u0 + 1e-6 < u_hit < u1 - 1e-6:
+                                        cuts.append(u_hit)
+            cuts.sort()
+            uniq = [cuts[0]]
+            for c in cuts[1:]:
+                if c - uniq[-1] > 1e-5:
+                    uniq.append(c)
+
+            runs = []
+            for ua, ub in zip(uniq, uniq[1:]):
+                if ub - ua <= 1e-5:
+                    continue
+                um = (ua + ub) / 2.0
+                in_x, in_y = (in_n, um) if axis == 0 else (um, in_n)
+                out_x, out_y = (out_n, um) if axis == 0 else (um, out_n)
+                active = _sub_intervals([(lz0, lz1)], _solid_spans(in_x, in_y, lz0, lz1))
+                if not active:
+                    continue
+                contained = (
+                    _solid_spans(out_x, out_y, lz0, lz1)
+                    + _same_liquid_spans(out_x, out_y, lz0, lz1, kind, idx)
+                )
+                exposed = _sub_intervals(active, contained)
+                if not exposed:
+                    continue
+                ez0 = min(a for a, _ in exposed)
+                ez1 = max(b for _, b in exposed)
+                if runs and ua <= runs[-1][1] + 1e-4:
+                    prev = runs[-1]
+                    runs[-1] = (prev[0], ub, min(prev[2], ez0), max(prev[3], ez1))
+                else:
+                    runs.append((ua, ub, ez0, ez1))
+            axis_lbl = 'x' if axis == 0 else 'y'
+            span_lbl = 'y' if axis == 0 else 'x'
+            for ru0, ru1, rez0, rez1 in runs:
+                findings.append(
+                    f'liquid #{idx} {tex!r} ({kind}) uncontained {side_name} face at '
+                    f'{axis_lbl}={edge_coord:g}, {span_lbl} {ru0:g}..{ru1:g}, '
+                    f'z {rez0:g}..{rez1:g} borders open air '
+                    f'(extend liquid() wall-to-wall into solid, or pass open_sides=({side_name!r},) / waterfall=True)'
+                )
+    return findings
+
+
 def check_sky_curtains(d):
     """Detect vertical `sky` ceiling steps bordering taller adjacent air without a solid lintel lip.
 
@@ -11597,6 +11796,16 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         else:
             out(f"panels: all {len(d['decals'])} clear")
 
+    # ---------------------------------------------------------------- uncontained liquid() vertical faces
+    uncontained_liquids = check_liquids(d, game=gname)
+    if d.get('liquids'):
+        if uncontained_liquids:
+            out(f'UNCONTAINED LIQUIDS: {len(uncontained_liquids)} vertical liquid face(s) bordering open air:')
+            for ul in uncontained_liquids:
+                out('  - ' + ul)
+        else:
+            out(f"liquids: all {len(d['liquids'])} contained")
+
     # ---------------------------------------------------------------- vertical sky drop-curtains
     sky_curtains = check_sky_curtains(d)
     has_sky_cells = any(
@@ -11724,6 +11933,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         arch_backing=arch_backing_bad,
         arch_trims=arch_trim_bad,
         panel_problems=panel_problems,
+        uncontained_liquids=uncontained_liquids,
         sky_curtains=sky_curtains,
         team_symmetry=team_sym_bad,
         zone_floor_warnings=zf_warns,

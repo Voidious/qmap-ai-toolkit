@@ -3300,6 +3300,47 @@ panel((-48, -4, 48, 4), 160, 208, 'sg_hang_clip', tex_px=128, sym=False, freesta
         self.assertIn('intersects grid solid', pp_clip[0])
         self.assertNotIn('wall backing', pp_clip[0])
 
+    def test_check_liquids_detects_uncontained_vertical_faces_and_opt_outs(self):
+        from _helpers import _dump_template_data, _load_template
+        # 1. Sealed wall-to-wall basin (with solid island inside + adjacent coplanar same-kind pool) -> clean.
+        ok_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+carve((-192, -192, 192, 192), -64, 0, 'basin', sym=False)
+fill((-64, -64, 64, 64), -64, 32, None, sym=False)   # solid island inside basin
+liquid((-192, -192, 0, 192), -64, -16, '*water_bk', sym=False)
+liquid((0, -192, 192, 192), -64, -16, '*water_bk', sym=False)
+spawn(-224, 0, 0, 0, 's1', sym=False)
+"""
+        d_ok = _dump_template_data(_load_template('none', layout_src=ok_layout, items_src='', bounds='auto'))
+        self.assertEqual(check.check_liquids(d_ok), [])
+        self.assertEqual(check.check_map(d_ok, quiet=True)['uncontained_liquids'], [])
+
+        # 2. Partial liquid stopping short of basin wall -> aquarium wall flagged on +x edge.
+        bad_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+carve((-192, -192, 192, 192), -64, 0, 'basin', sym=False)
+liquid((-192, -192, 64, 192), -64, -16, '*water_bk', sym=False)
+spawn(-224, 0, 0, 0, 's1', sym=False)
+"""
+        d_bad = _dump_template_data(_load_template('none', layout_src=bad_layout, items_src='', bounds='auto'))
+        ul = check.check_map(d_bad, quiet=True)['uncontained_liquids']
+        self.assertEqual(len(ul), 1, ul)
+        self.assertIn('uncontained +x face', ul[0])
+        self.assertIn('x=64', ul[0])
+
+        # 3. Opt-out via open_sides (including symmetric copy rotation!) and waterfall=True.
+        opt_layout = """
+carve((-256, -256, 256, 256), -64, 256, 'hall', sym=False)
+liquid((-256, -64, -128, 64), -64, 0, '*water_bk', sym=True, open_sides=('+x', '-y', '+y'))
+liquid((-64, -64, 64, 64), 0, 64, '*water_bk', sym=False, waterfall=True)
+spawn(-192, -192, -64, 0, 's1', sym=False)
+"""
+        d_opt = _dump_template_data(_load_template('rotate', layout_src=opt_layout, items_src='', bounds='auto'))
+        self.assertEqual(check.check_liquids(d_opt), [])
+        self.assertEqual(d_opt['liquid_meta']['0']['open_sides'], ['+x', '+y', '-y'])
+        self.assertEqual(d_opt['liquid_meta']['1']['open_sides'], ['+y', '-x', '-y'])
+        self.assertTrue(d_opt['liquid_meta']['2']['waterfall'])
+
     def test_arch_door_trim_upper_floor_protrusion_warned_and_flagged(self):
         from _helpers import _dump_template_data, _load_template
         # 1. arch_door(..., trim=True) with z1=144 (trim top 154 <= gallery floor 160) -> clean & silent.

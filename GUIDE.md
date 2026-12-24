@@ -2438,11 +2438,19 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   Standalone straight-up launchers (`pitch=-90` with explicit `speed`, without an overhead
   redirect trigger) rely on player air-control, so `vprofile.py`'s zero-input simulation bounces
   in place and reports them as a `no landing` miss (builds still succeed since `--check` exits 0).
-* Liquids need texture names starting `*water` / `*slime` / `*lava` right after `*` (packed via
+* Liquids need texture names starting `*water` / `*slime` / `*lava` right after `*` in Q1 (packed via
   `makewad.py` using `name=path.png` pairs, e.g. `*water_bk=bktex/liquid_water_bk.png` and
-  `*lava_bk=bktex/liquid_lava_bk.png` in `wad_args.txt`). `check.py`, `pick_spawns*.py`, and
-  `vprofile.py` all read liquid contents: `*lava*`/`*slime*` are excluded from walkable floor and
-  spawns, while `*water*` adds swim-out edges and stays off automated spawn candidates.
+  `*lava_bk=bktex/liquid_lava_bk.png` in `wad_args.txt`), or `.wal_json` `WATER`/`SLIME`/`LAVA`
+  contents in Q2 (`qmap/q2tex.py` `PRESETS['water']` emits opaque `flags=('WARP',)` matching Q1;
+  use `flags=('WARP', 'TRANS33')` or `('WARP', 'TRANS66')` for translucent Q2 water). Span
+  `liquid()` **wall-to-wall across a sealed basin** — letting `qbsp` clip the liquid cleanly against
+  solid walls, islands, and stairs rather than splitting it into partial sub-boxes that stop short of
+  solid geometry and leave freestanding vertical "aquarium walls". `check.py` (`UNCONTAINED LIQUIDS:`)
+  and `texcheck.py` (`uncontained-liquid` on compiled Q1/Q2 BSPs) flag vertical liquid faces bordering
+  open air; pass `open_sides=('-x', ...)` or `waterfall=True` on `liquid()` for intentional
+  waterfalls. `check.py`, `pick_spawns*.py`, and `vprofile.py` all read liquid contents:
+  `*lava*`/`*slime*` are excluded from walkable floor and spawns, while `*water*` adds swim-out
+  edges and stays off automated spawn candidates.
 * **KTX CTF**: flags `item_flag_team1/2`; base spawns `info_player_team1/2` (also written as
   `..._deathmatch` for `k_ctf_based_spawn 2`); `info_player_deathmatch` are respawns *and* rune
   spots. KTX `ctf` defaults: deathmatch 3 (weapons stay), based spawn 1, hook off, runes off, GA
@@ -3036,7 +3044,10 @@ directly by `ericw-tools` 2.0 (`-q2bsp -path ... -nodefaultpaths`) — no WAD2, 
    Q2PRO to log `ED_ParseEdict: syntax is not a field`.
 10. **Animated textures use `.wal_json` `"animation"` chains, not Q1 `+0..+9` prefixes:** use
     `qmap/q2tex.py`'s `write_anim_chain()` (setting `"animation": "<set>/<next>"` in each frame's
-    `.wal_json`). Q1 `+0..+9` texture names do not animate in Q2.
+    `.wal_json`). Q1 `+0..+9` texture names do not animate in Q2. For Q2 water transparency, note
+    that `q2tex.PRESETS['water']` emits opaque `flags=('WARP',)` (matching Q1); pass explicit
+    `flags=('WARP', 'TRANS33')` or `('WARP', 'TRANS66')` to `q2tex.write_wal_json()` / `save_q2_texture()`
+    for translucent water.
 11. **31-char texinfo name limit & 55-byte `.pak` path limit:** Q2's `q2_texinfo_t::texture[32]`
     truncates `<TEXSET>/<name>` past 31 chars, and Quake `PACK` entries fail past 55 bytes
     (`textures/<TEXSET>/<name>.png`). Keep per-map `TEXSET` and texture names short and descriptive

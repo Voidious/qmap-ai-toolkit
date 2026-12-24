@@ -647,6 +647,78 @@ class TestTemplateAnchors(unittest.TestCase):
             self.assertAlmostEqual(frac_bsp[0]['u_tiles'], 1.5, places=3)
             self.assertAlmostEqual(frac_bsp[0]['v_tiles'], 1.0, places=3)
 
+    def test_uncontained_liquid_vertical_faces_q1_and_q2(self):
+        class _FakeBsp:
+            def __init__(self, is_q2, fn):
+                self.is_q2 = is_q2
+                self._fn = fn
+
+            def contents_at(self, pt, model=0):
+                return self._fn(pt, model)
+
+        def _vface(ident, tex, x_plane=64.0, nx=1.0, owner=0, game='q1', flags=0):
+            verts = np.array([
+                [x_plane, -64.0, -64.0],
+                [x_plane, 64.0, -64.0],
+                [x_plane, 64.0, 0.0],
+                [x_plane, -64.0, 0.0],
+            ], dtype=float)
+            return texcheck.Face(
+                ident, tex, verts, np.array([nx, 0.0, 0.0]),
+                np.array([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]), np.zeros(2),
+                period=(64, 64), owner=owner, flags=flags, game=game,
+            )
+
+        # Q1: water (-3) on x < 64 bordering empty air (-1) on x > 64 -> flagged.
+        q1_exposed = _FakeBsp(False, lambda pt, _m: -3 if pt[0] < 64.0 else -1)
+        f_water = _vface('model *0 face 1', '*water_bk')
+        f_curtain = _vface('model *1 face 2', '*bk_tele', owner=1)
+        res_q1 = texcheck.uncontained_liquid_checks(
+            q1_exposed, [f_water, f_curtain],
+            owner_class=lambda f: 'worldspawn' if f.owner == 0 else 'func_illusionary',
+        )
+        self.assertEqual(len(res_q1), 1, res_q1)
+        self.assertEqual(res_q1[0]['code'], 'uncontained-liquid')
+        self.assertEqual(res_q1[0]['liquid_kind'], 'water')
+
+        # Q1: water bordering solid (-2) or same water (-3) -> clean.
+        q1_sealed = _FakeBsp(False, lambda pt, _m: -3 if pt[0] < 64.0 else -2)
+        self.assertEqual(texcheck.uncontained_liquid_checks(q1_sealed, [f_water]), [])
+        q1_same = _FakeBsp(False, lambda pt, _m: -3)
+        self.assertEqual(texcheck.uncontained_liquid_checks(q1_same, [f_water]), [])
+
+        # Q2: CONTENTS_WATER inside, empty air (0) outside -> flagged; SOLID or MIST inside -> clean.
+        q2_exposed = _FakeBsp(
+            True,
+            lambda pt, _m: collide_cmp.Q2_CONTENTS_WATER if pt[0] < 64.0 else 0,
+        )
+        f_q2 = _vface('model *0 face 3', 'bktex/water_bk', game='q2', flags=collide_cmp.Q2_SURF_WARP)
+        res_q2 = texcheck.uncontained_liquid_checks(q2_exposed, [f_q2])
+        self.assertEqual(len(res_q2), 1, res_q2)
+        self.assertEqual(res_q2[0]['code'], 'uncontained-liquid')
+        self.assertEqual(res_q2[0]['liquid_kind'], 'water')
+
+        q2_sealed = _FakeBsp(
+            True,
+            lambda pt, _m: collide_cmp.Q2_CONTENTS_WATER if pt[0] < 64.0 else collide_cmp.Q2_CONTENTS_SOLID,
+        )
+        self.assertEqual(texcheck.uncontained_liquid_checks(q2_sealed, [f_q2]), [])
+        q2_mist = _FakeBsp(
+            True,
+            lambda pt, _m: collide_cmp.Q2_CONTENTS_MIST if pt[0] < 64.0 else 0,
+        )
+        self.assertEqual(texcheck.uncontained_liquid_checks(q2_mist, [f_q2]), [])
+
+        # Opt-out via liquid_meta open_sides / waterfall suppresses the finding.
+        self.assertEqual(
+            texcheck.uncontained_liquid_checks(
+                q2_exposed, [f_q2],
+                liquids=[((-64, -64, 64, 64), -64, 0, 'bktex/water_bk')],
+                liquid_meta={'0': {'open_sides': ['+x']}},
+            ),
+            [],
+        )
+
     def test_leftover_blockout_textures_flagged_in_source_and_compiled_bsp(self):
         with tempfile.TemporaryDirectory() as temporary:
             td = Path(temporary)
