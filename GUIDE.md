@@ -1694,7 +1694,8 @@ balance**.
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
   to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
-  takes it only when the rect covers it wholly), `oculus` (ceiling becomes sky;
+  takes it only when the rect covers it wholly; pass `seamless=True` for plain repeating
+  floor/ceiling zones to opt out of `texcheck.py` `panel-tile-fraction`), `oculus` (ceiling becomes sky;
   texture only), `strip_ramp` /
   `strip_ramp_pos` (light strips that follow stairs), `label` (plan text), plus **SP primitives**:
   `WORLDTYPE` (`0` medieval / `1` runic / `2` base), optional `WAD` override (for shared episode
@@ -2243,7 +2244,8 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   Compare with the group's maps using the same explicit render settings.
 * **Texture/visual lint**: `python3 qmap/texcheck.py map.map --bsp map.bsp --report lint.json`
   checks local wall-course/U seams, 64u `*` portal centers, `func_plat` / auto-discovered `inlay()`
-  (via companion `<NAME>.json` or `--json`) / `--panel-texture` fractional panel tiling and inlay UV
+  (via companion `<NAME>.json` or `--json`; opt out repeating floor patches via `inlay(..., seamless=True)`)
+  / `--panel-texture` fractional panel tiling and inlay UV
   origin alignment (`panel-tile-fraction`), uncontained vertical liquid faces (`uncontained-liquid`),
   leftover `bk_*` / `*_bk` blockout textures mixed into custom-textured maps (`leftover-blockout`),
   WAD textures, illusionary liquid/sky contents, sky overlays/curtains, and compiled pitch-black

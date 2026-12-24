@@ -1675,7 +1675,8 @@ def brushes():
         own = _own_corner(kind)
         box = _own_rect(i, j, a, b, kind) if own and (FLOOR_DECALS or CEIL_DECALS) else (x, y, x + C, y + C)
         for ceiling, decals, at in ((False, FLOOR_DECALS, b), (True, CEIL_DECALS, a)):
-            for x0, y0, x1, y1, z, t in decals:   # (an off-grid edge: _split_offgrid_decals)
+            for d in decals:   # (an off-grid edge: _split_offgrid_decals)
+                x0, y0, x1, y1, z, t = d[:6]
                 if at != z or kind == 'sky':
                     continue
                 if x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1:
@@ -1744,7 +1745,8 @@ def _split_offgrid_decals(bs):
     each piece would restart its texture at the cut. Such tops take an inlay whole or not at all
     (brushes() tests the whole block against the rect)."""
     for ceiling, decals in ((False, FLOOR_DECALS), (True, CEIL_DECALS)):
-        for x0, y0, x1, y1, z, t in decals:
+        for d in decals:
+            x0, y0, x1, y1, z, t = d[:6]
             if all(v % C == 0 for v in (x0, y0, x1, y1)):
                 continue
             nb = []
@@ -2868,12 +2870,16 @@ def dump_data(path=None):
     item_meta = {str(k): v for k, v in (ITEM_META.items() if 'ITEM_META' in globals() else ())}
     pstart = list(PLAYER_START) if ('PLAYER_START' in globals() and PLAYER_START is not None) else None
     pstart2 = list(PLAYER_START2) if ('PLAYER_START2' in globals() and PLAYER_START2 is not None) else None
+    def _inlay_record(d, ceiling):
+        x0, y0, x1, y1, z, t = d[:6]
+        rec = {'rect': [x0, y0, x1, y1], 'z': z, 'tex': map_tex(t) if q2 else t, 'ceiling': ceiling}
+        if len(d) > 6 and d[6]:
+            rec['seamless'] = True
+        return rec
     inlays = [
-        {'rect': [x0, y0, x1, y1], 'z': z, 'tex': map_tex(t) if q2 else t, 'ceiling': False}
-        for x0, y0, x1, y1, z, t in (FLOOR_DECALS if 'FLOOR_DECALS' in globals() else ())
+        _inlay_record(d, False) for d in (FLOOR_DECALS if 'FLOOR_DECALS' in globals() else ())
     ] + [
-        {'rect': [x0, y0, x1, y1], 'z': z, 'tex': map_tex(t) if q2 else t, 'ceiling': True}
-        for x0, y0, x1, y1, z, t in (CEIL_DECALS if 'CEIL_DECALS' in globals() else ())
+        _inlay_record(d, True) for d in (CEIL_DECALS if 'CEIL_DECALS' in globals() else ())
     ]
     payload = {'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                'mode': MODE if 'MODE' in globals() else 'arena',

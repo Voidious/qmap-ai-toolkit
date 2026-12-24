@@ -872,6 +872,27 @@ class TestTemplateAnchors(unittest.TestCase):
             self.assertAlmostEqual(buried_res[0]['u_tiles'], 0.75, places=3)
             self.assertAlmostEqual(buried_res[0]['u_origin_mod'], 32.0, places=3)
 
+            # 7. inlay(..., seamless=True) opts out repeating floor/ceiling patches (including off-grid rects)
+            #    while keeping panel-tile-fraction active on other inlays in the same map.
+            seam_map, _seam_json, seam_data = _build_inlay_map(
+                'inlay_seamless',
+                "inlay((-200, -192, 24, 192), 0, 'bk_flr', sym=False, seamless=True)\n"
+                "inlay((64, -48, 160, 48), 0, 'medallion_128', sym=False)\n",
+            )
+            self.assertEqual(len(seam_data['inlays']), 2, seam_data['inlays'])
+            self.assertEqual(
+                seam_data['inlays'][0],
+                {'rect': [-200, -192, 24, 192], 'z': 0, 'tex': 'bk_flr', 'ceiling': False, 'seamless': True},
+            )
+            self.assertNotIn('seamless', seam_data['inlays'][1])
+            rep_seam = texcheck.audit(seam_map, wad_paths=[str(wad)])
+            frac_seam = [f for f in rep_seam['findings'] if f['code'] == 'panel-tile-fraction']
+            self.assertEqual(len(frac_seam), 1, frac_seam)
+            self.assertEqual(frac_seam[0]['faces'][0]['texture'], 'medallion_128')
+
+            with self.assertRaises(ValueError):
+                _build_inlay_map('inlay_bad_flag', "inlay((-64, -64, 64, 64), 0, 'bk_flr', sym=False, seamless='yes')\n")
+
     def test_leftover_blockout_textures_flagged_in_source_and_compiled_bsp(self):
         with tempfile.TemporaryDirectory() as temporary:
             td = Path(temporary)

@@ -625,7 +625,7 @@ def portal_checks(faces, patterns=()):
 
 
 def _normalize_inlays(raw_inlays):
-    """Normalize generator JSON `inlays` entries into `(x0, y0, x1, y1, z, tex_lower, ceiling)` tuples."""
+    """Normalize generator JSON `inlays` entries into `(x0, y0, x1, y1, z, tex_lower, ceiling, seamless)` tuples."""
     out = []
     for entry in raw_inlays or ():
         if isinstance(entry, dict):
@@ -633,18 +633,20 @@ def _normalize_inlays(raw_inlays):
             tex = entry.get('tex')
             z = entry.get('z')
             ceil = bool(entry.get('ceiling', False))
+            seamless = bool(entry.get('seamless', False))
         elif isinstance(entry, (list, tuple)) and len(entry) >= 6:
             r = entry[:4]
             z = entry[4]
             tex = entry[5]
             ceil = bool(entry[6]) if len(entry) > 6 else False
+            seamless = bool(entry[7]) if len(entry) > 7 else False
         else:
             continue
         if not isinstance(r, (list, tuple)) or len(r) != 4 or tex is None or z is None:
             continue
         x0, x1 = float(min(r[0], r[2])), float(max(r[0], r[2]))
         y0, y1 = float(min(r[1], r[3])), float(max(r[1], r[3]))
-        out.append((x0, y0, x1, y1, float(z), str(tex).lower(), ceil))
+        out.append((x0, y0, x1, y1, float(z), str(tex).lower(), ceil, seamless))
     return out
 
 
@@ -659,7 +661,7 @@ def _match_inlay_index(face, inlays):
     fx0, fy0 = float(face.vertices[:, 0].min()), float(face.vertices[:, 1].min())
     fx1, fy1 = float(face.vertices[:, 0].max()), float(face.vertices[:, 1].max())
     for idx in range(len(inlays) - 1, -1, -1):
-        ix0, iy0, ix1, iy1, iz, itex, iceil = inlays[idx]
+        ix0, iy0, ix1, iy1, iz, itex, iceil, _iseamless = inlays[idx]
         if iceil != is_ceil or itex != name or abs(fz - iz) > 0.1:
             continue
         if (ix0 - 0.1 <= cx <= ix1 + 0.1 and iy0 - 0.1 <= cy <= iy1 + 0.1
@@ -713,6 +715,8 @@ def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=()):
         is_plat_top = (owner_class is not None and owner_class(face) == 'func_plat'
                        and face.normal[2] > 1 - EPSILON)
         inlay_idx = None if is_plat_top else _match_inlay_index(face, norm_inlays)
+        if inlay_idx is not None and norm_inlays[inlay_idx][7]:
+            continue
         is_pattern = (not is_plat_top and inlay_idx is None and bool(patterns)
                       and abs(face.normal[2]) > 1 - EPSILON
                       and any(fnmatch.fnmatchcase(name, pattern.lower()) for pattern in patterns))
@@ -1649,15 +1653,18 @@ def audit(path, *, map_path=None, bsp_path=None, json_path=None, wad_paths=None,
                    else (lambda f: brushes[f.owner]['classname']))
     if any(face.period is None and not _is_tool_or_hidden_face(face) and not _is_sky_face(face) for face in geometry):
         skipped.append('wall alignment: faces with unknown texture periods')
-    if any(
-        face.period is None and not _is_tool_or_hidden_face(face)
-        and not _is_warp_or_liquid_face(face) and not _is_sky_face(face)
-        and ((owner_class(face) == 'func_plat' and face.normal[2] > 1 - EPSILON)
-             or _match_inlay_index(face, json_inlays) is not None
-             or (panel_textures and abs(face.normal[2]) > 1 - EPSILON
-                 and any(fnmatch.fnmatchcase(face.texture.lower(), p.lower()) for p in panel_textures)))
-        for face in geometry
-    ):
+    def _needs_panel_period(face):
+        if face.period is not None or _is_tool_or_hidden_face(face) or _is_warp_or_liquid_face(face) or _is_sky_face(face):
+            return False
+        if owner_class(face) == 'func_plat' and face.normal[2] > 1 - EPSILON:
+            return True
+        inlay_idx = _match_inlay_index(face, json_inlays)
+        if inlay_idx is not None:
+            return not json_inlays[inlay_idx][7]
+        return (bool(panel_textures) and abs(face.normal[2]) > 1 - EPSILON
+                and any(fnmatch.fnmatchcase(face.texture.lower(), p.lower()) for p in panel_textures))
+
+    if any(_needs_panel_period(face) for face in geometry):
         skipped.append('panel tile fraction: faces with unknown texture periods')
     findings.extend(alignment_checks(geometry, band_gap, wall_textures, corner_u=corner_u))
     findings.extend(portal_checks(geometry, portal_textures))
