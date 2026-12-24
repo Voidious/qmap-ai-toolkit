@@ -1207,6 +1207,85 @@ class TestBuildShPlumbing(unittest.TestCase):
             self.assertEqual(res_no_local.returncode, 0, msg=f'stdout={res_no_local.stdout!r}\nstderr={res_no_local.stderr!r}')
             self.assertNotIn('local textures/ before -path', res_no_local.stderr)
 
+    def test_q2_filters_harmless_bk_clip_warning_only_with_playerclip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _tools_q1, tools_q2, qmap_dir, _log_file = self._setup_workspace(tmp)
+            qbsp_out = root / 'qbsp_output.txt'
+            qbsp_script = tools_q2 / 'qbsp' / 'qbsp'
+            qbsp_script.write_text(
+                qbsp_script.read_text(encoding='utf-8') + f'cat "{qbsp_out.as_posix()}"\n',
+                encoding='utf-8',
+                newline='\n',
+            )
+            base_env = {
+                'GAME': 'q2',
+                'ERICW_Q2': tools_q2.as_posix(),
+                'QMAP_CORE': qmap_dir.as_posix(),
+                'VPROFILE': '0',
+                'PAK': '0',
+            }
+
+            # 1. With PLAYERCLIP in qbsp.log and only harmless clip/skip warnings -> zero warnings printed
+            qbsp_out.write_bytes(
+                b"       12 PLAYERCLIP | DETAIL brushes\n"
+                b"WARNING: Couldn't locate texture for skip\n"
+                b"WARNING: Couldn't locate texture for mycustom/bk_clip\n"
+                b"WARNING: Couldn't locate texture for nested/set/bk_clip\n"
+                b"WARNING: Couldn't locate texture for bk_clip\n"
+                b"WARNING: Couldn't locate texture for crlf_set/bk_clip\r\n"
+                b"WARNING: 29 sides not found (use -verbose to display)\n"
+            )
+            res_clean = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_clean.returncode, 0, msg=f'stdout={res_clean.stdout!r}\nstderr={res_clean.stderr!r}')
+            self.assertNotIn('WARNING:', res_clean.stdout)
+
+            # 2. With PLAYERCLIP in qbsp.log, unrelated missing textures (including prefix/suffix lookalikes) still warn
+            qbsp_out.write_text(
+                "       12 PLAYERCLIP | DETAIL brushes\n"
+                "WARNING: Couldn't locate texture for mycustom/bk_clip\n"
+                "WARNING: 29 sides not found (use -verbose to display)\n"
+                "WARNING: Couldn't locate texture for mycustom/bk_clip_trim\n"
+                "WARNING: Couldn't locate texture for mycustom/bk_clip2\n"
+                "WARNING: Couldn't locate texture for mycustom/my_bk_clip\n"
+                "WARNING: Couldn't locate texture for mycustom/wall\n",
+                encoding='utf-8',
+                newline='\n',
+            )
+            res_mixed = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_mixed.returncode, 0, msg=f'stdout={res_mixed.stdout!r}\nstderr={res_mixed.stderr!r}')
+            out_lines = [ln.strip() for ln in res_mixed.stdout.splitlines() if ln.strip().startswith('WARNING:')]
+            self.assertEqual(
+                out_lines,
+                [
+                    "WARNING: Couldn't locate texture for mycustom/bk_clip_trim",
+                    "WARNING: Couldn't locate texture for mycustom/bk_clip2",
+                    "WARNING: Couldn't locate texture for mycustom/my_bk_clip",
+                    "WARNING: Couldn't locate texture for mycustom/wall",
+                ],
+            )
+
+            # 3. Without PLAYERCLIP in qbsp.log, bk_clip and sides-not-found warnings are preserved
+            qbsp_out.write_text(
+                "       40 SOLID brushes\n"
+                "WARNING: Couldn't locate texture for skip\n"
+                "WARNING: Couldn't locate texture for mycustom/bk_clip\n"
+                "WARNING: 29 sides not found (use -verbose to display)\n"
+                "WARNING: Couldn't locate texture for mycustom/wall\n",
+                encoding='utf-8',
+                newline='\n',
+            )
+            res_no_clip = self._run_build(root, ['template/q2smoke/maps/smoke.map'], base_env)
+            self.assertEqual(res_no_clip.returncode, 0, msg=f'stdout={res_no_clip.stdout!r}\nstderr={res_no_clip.stderr!r}')
+            no_clip_lines = [ln.strip() for ln in res_no_clip.stdout.splitlines() if ln.strip().startswith('WARNING:')]
+            self.assertEqual(
+                no_clip_lines,
+                [
+                    "WARNING: Couldn't locate texture for mycustom/bk_clip",
+                    "WARNING: 29 sides not found (use -verbose to display)",
+                    "WARNING: Couldn't locate texture for mycustom/wall",
+                ],
+            )
+
 
 def _make_minimal_q2_bsp(path, *, magic=b'IBSP', sky='unit1_', textures=('bktex/wall',)):
     """Build a minimal valid Q2 BSP38 (`IBSP:38`/`QBSP:38`) with entities & texinfo lumps."""

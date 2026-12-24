@@ -91,7 +91,7 @@ if [ "$GAME" = "q2" ]; then
     "$T/light/light" -path "$Q2_SEARCH_PATH" -nodefaultpaths -nopercent -extra4 -minlight "$Q2_MINLIGHT" -minlight_dirt 0 "$MAP_DIR/$N.bsp" > light.log 2>&1
     Q2_WARN_OUT=$(grep -hiE "warn|error" qbsp.log vis.log light.log | grep -v "texture skip" | grep -v "texture for skip" | grep -v "invalid size data for $" || true)
     if grep -q "PLAYERCLIP" qbsp.log; then
-        Q2_WARN_OUT=$(printf '%s\n' "$Q2_WARN_OUT" | grep -v "sides not found (use -verbose to display)" || true)
+        Q2_WARN_OUT=$(printf '%s\n' "$Q2_WARN_OUT" | grep -v "sides not found (use -verbose to display)" | grep -vE "texture for ([^[:space:]]+/)?bk_clip[[:space:]]*$" || true)
     fi
     if [ -n "$Q2_WARN_OUT" ]; then
         printf '%s\n' "$Q2_WARN_OUT"
