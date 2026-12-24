@@ -1794,8 +1794,8 @@ balance**.
     post-landing ground-slide runway, and resolves reachability to the landing floor below. Note:
     `vprofile.py` does not follow elevated `drop_in` exits yet, so `build.sh` may report a false
     dead-end / blind pocket at the source pad until `vprofile.py` drop-resolution lands.
-  - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex='bk_tread', side_tex=None, fit=False, center=None, tex_px=64)` emits a
-    **`func_plat` drawn at the upper stop**, with explicit `height=z_high-z_low`; it starts
+  - `plat(rect, z_low, z_high, thickness=16, speed=150, sounds=2, tex=None, side_tex=None, fit=False, center=None, tex_px=64)` emits a
+    **`func_plat` drawn at the upper stop** (`tex` defaults to `PLAT_TEX`), with explicit `height=z_high-z_low`; it starts
     lowered and activates on entry. Carve its pit to `z_low-thickness` and the full shaft to
     at least `z_high+64`. Footprint must be >=64 in each direction. The stock implicit 8u
     platform lip is not a configurable `lip` key and is bypassed by this explicit height.
@@ -1809,8 +1809,8 @@ balance**.
     (and opt-in `--panel-texture` inlays) under advisory `panel-tile-fraction`: 1:1 `center=`
     keeps symmetric crops/slivers and is still reported — use `fit=True` for a clean single tile,
     or `--ignore panel-tile-fraction` when symmetric 1:1 centering is intentional.
-  - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex='bk_base', button=None, side_tex=None, fit=False, center=None, tex_px=64, world_u=False)`
-    emits a **`func_door`**, touch-open by default. Narrow perimeter edges (thin sides +
+  - `door(rect, z0, z1, angle=-1, speed=100, lip=8, wait=3, sounds=2, tex=None, button=None, side_tex=None, fit=False, center=None, tex_px=64, world_u=False)`
+    emits a **`func_door`** (`tex` defaults to `DOOR_TEX`), touch-open by default. Narrow perimeter edges (thin sides +
     top/bottom on vertical doors, or 4 rim edges on horizontal bridges where `2 * dz <= min(dx, dy)`)
     default to `EDGE_TEX` when `world_u=False` (override with `side_tex=`); `center=` /
     `MOVER_TEX_CENTER[tex]` centers a single-slab door texture (e.g. `128×128`, `256×128`,
@@ -1833,7 +1833,7 @@ balance**.
     an exposed activation face, not a touch stance; source checks do not prove firing LOS.
     For Q1/QW MP flow (shutters, button lifts, shoot gates), bump door `speed` to `200..400` and
     keep `wait` at `2..4` (see *Multiplayer doors & buttons* in section 3). Button defaults: speed
-    40, lip 4, wait 1, sounds 2, tex `bk_wlamp`; `wait=-1` makes a one-shot button. Only the front
+    40, lip 4, wait 1, sounds 2, tex `BUTTON_TEX`; `wait=-1` makes a one-shot button. Only the front
     activation face (normal opposite `angle`) gets `tex`, while the 4 housing sides and back default
     to `EDGE_TEX` (override with `side_tex=`; optional `center=`/`fit=`/`tex_px=` apply to the
     front face). It may retract into its mounting wall. For example:
@@ -2315,7 +2315,10 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   room's common course origin (`ZONE_FLOOR + 32`), above and below strips. When carving sunken
   trenches or lift pits inside a room, reuse the parent room's `primary=True` theme (or align
   `ZONE_FLOOR % 128`) so `texcheck.py` doesn't report wall-course mismatches between sub-themes
-  sharing a stone texture.
+  sharing a stone texture. Keep custom stair riser textures (`textures('stair', ...)[2]`, e.g.,
+  `step_riser`) **`16px` tall** (such as `16×128` or `16×64`, matching `bk_riser`'s `16×32`): a
+  `32px`-tall riser texture shifts out of phase every other `16u` step and triggers `texcheck.py`
+  `wall-course` findings under `TEXCHECK=1`.
   **Floor patterns: centre them on the room** (`FLOOR_OFFSET`) — a pattern starting at one
   wall leaves a stray band along the other, and a pattern cut across a platform reads as an
   error; give platforms their own fitted texture.
@@ -2803,7 +2806,9 @@ textures; don't redraw known emblems, logos or characters. Release maps with the
    maps, audit per-skill monster HP vs. non-secret ammo/health across Easy/Normal/Hard and verify
    all progression/monster/wiring checks are clear before moving to the visual pass.
 6. Visual pass: write `texgen_<style>.py` (borrow techniques from the examples' generators),
-   replace `textures()` / `fixture_tex()` / `light_color()` in `_core.py`, and add any bounded
+   replace the `TEXTURES` block in `_core.py` (`textures()`, `EDGE_TEX`, `LIQUID_TEX`,
+   `TELE_WARP_TEX`, `TELE_MAT_TEX`, `PLAT_TEX`, `BUTTON_TEX`, `DOOR_TEX`, `fixture_tex()`,
+   `light_color()`), and add any bounded
    decorative architecture (plinths, frames, columns, wall reliefs, overhead beams — see section
    5). Audit diffs with `collide_cmp.py` (gotcha 31: what counts as solid), list every intentional
    collision change by location in the build notes, and re-run the full check suite if collision
