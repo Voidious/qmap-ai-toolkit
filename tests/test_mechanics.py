@@ -2024,13 +2024,20 @@ tele_pit((160, -160, 256, -64), 0, depth=64, inset=16, dest='mid', sym=True)
                 self.assertEqual(res_s['mechanics'], [])
                 self.assertEqual(res_s['mechanics_notes'], [])
 
-        # 3. check_mechanics() flags flush/over-tall trigger on recessed Q1 tele_pit,
+        # 3. check_mechanics() flags flush/over-tall/within-2u trigger on recessed Q1 tele_pit
+        #    (Quake SV_LinkEdict expands player and trigger absboxes by 1u each on Z),
         #    and emits an advisory note (not a hard failure) on narrow 64x64 recessed pits.
         for depth_val, height_val, expect_err in (
             (16, 16, True),
             (16, 24, True),
+            (16, 15, True),
+            (16, 14, True),
+            (16, 13, False),
             (32, 32, True),
             (32, 40, True),
+            (32, 31, True),
+            (32, 30, True),
+            (32, 29, False),
             (16, 8, False),
             (16, 12, False),
             (32, 16, False),

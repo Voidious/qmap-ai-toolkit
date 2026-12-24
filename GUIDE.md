@@ -1772,8 +1772,9 @@ balance**.
     for tight wall-to-wall shafts or lava trenches), beacon light, and 64×64 exit mat (omitted when
     `dest=`, `drop_in=True`, or `exit_mat=False`). Pass `depth=16`/`32`/`48` to carve a sealed
     recessed well `[z - depth, z]` (checked by `check.py` for opening headroom, solid pit
-    walls/bottom, collar clearance, trigger top strictly below `rim_z` on recessed Q1 pits, and an
-    advisory note when a recessed Q1 pit is narrower than `80×80`).
+    walls/bottom, collar clearance, trigger top more than `2u` below `rim_z` on recessed Q1 pits
+    (accounting for Quake's `±1u` `SV_LinkEdict` touch-box padding), and an advisory note when a
+    recessed Q1 pit is narrower than `80×80`).
   - `tele_dest(name, dx, dy, dz, ang, *, mat=None, drop_in=False, sym=True)` registers a **shared
     destination** (`info_teleport_destination` in Q1, `misc_teleporter_dest` in Q2) targeted by
     passing `dest=name` to `teleporter()`, `tele_gate()`, `tele_recess()`, `tele_pit()`, or

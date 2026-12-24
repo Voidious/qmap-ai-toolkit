@@ -3423,11 +3423,14 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                     if trig_h is None:
                         trig_h = 72
                     trig_top = float(pit_floor) + float(trig_h)
-                    if trig_top >= float(rim_z) - 1e-6:
+                    if trig_top >= float(rim_z) - SP_TRIGGER_HURT_Z_PAD - 1e-6:
                         findings.append(
                             f'teleporter #{index}: recessed tele_pit (depth={depth}) has trigger top at '
-                            f'z={trig_top:g} >= rim_z={rim_z} (triggers prematurely when walking flat on '
-                            f'the rim/collar; reduce height below {depth} so trigger sits below rim_z)'
+                            f'z={trig_top:g} >= rim_z - {SP_TRIGGER_HURT_Z_PAD:g} '
+                            f'({float(rim_z) - SP_TRIGGER_HURT_Z_PAD:g}) '
+                            f'(Quake SV_LinkEdict +/-1u absbox growth triggers prematurely when walking flat on '
+                            f'the rim/collar; reduce height below {depth - SP_TRIGGER_HURT_Z_PAD:g} so trigger '
+                            f'sits more than {SP_TRIGGER_HURT_Z_PAD:g}u below rim_z)'
                         )
                     elif notes is not None:
                         pw_p, ph_p = px1 - px0, py1 - py0
