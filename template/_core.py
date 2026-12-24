@@ -3023,19 +3023,28 @@ def trigger_counter(x, y, z, targetname, target=None, count=2, no_message=False,
     _add_point_trigger('trigger_counter', x, y, z, keys, sym=sym)
 
 
-decals = []        # (x0, y0, z0, x1, y1, z1, texture, texture width px): non-solid panels
+decals = []        # (x0, y0, z0, x1, y1, z1, texture, texture width px[, freestanding]): non-solid panels
 
 
-def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True):
+def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True, freestanding=False):
     """Non-solid picture panel (emblem, banner, sign) - func_detail_illusionary, never collision.
     r is a thin rect against a wall (4-8 thick) kept clear of flat/sloped ceilings and solid
     brushes (checked by check.py); the picture goes on both broad faces, scaled so the texture's
     width (tex_px pixels) spans the panel's width. tex_copy: the symmetric copy's picture (e.g.
-    the other team's banner)."""
-    decals.append((*r[:2], z0, *r[2:], z1, tex, tex_px))
+    the other team's banner). check.py verifies continuous solid wall backing behind one broad
+    face unless freestanding=True (for intentional mid-air hanging banners)."""
+    if not isinstance(freestanding, bool):
+        raise ValueError(f'freestanding must be bool, got {freestanding!r}')
+    entry = (*r[:2], z0, *r[2:], z1, tex, tex_px, True) if freestanding else (*r[:2], z0, *r[2:], z1, tex, tex_px)
+    decals.append(entry)
     if symmetric(sym):
         rr = rot(r)
-        decals.append((*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px))
+        copy_entry = (
+            (*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px, True)
+            if freestanding
+            else (*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px)
+        )
+        decals.append(copy_entry)
 
 
 pushes = []        # (trigger rect, pad top z, dest x, dest y, dest floor z, speed_key, angles)

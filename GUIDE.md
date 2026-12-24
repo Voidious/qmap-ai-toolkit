@@ -2062,7 +2062,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **Fixture backing & placement (`check.py`)**: verifies full-footprint solid non-sky backing behind
   every `func_button` push face (both touch and shootable, catching floating or overhanging switches
   under `runtime mechanics`), checks `panel()` decals (`PANELS:`) against flat ceilings, exact
-  `sloped_ceils` planes, grid solids, and `prisms`, and flags `arch_door(..., trim=True)` rings
+  `sloped_ceils` planes, grid solids, and `prisms` as well as continuous solid non-sky wall
+  backing behind one broad face (catching banners spanning doorways or floating mid-air unless
+  `freestanding=True` is passed on `panel()`), and flags `arch_door(..., trim=True)` rings
   (`ARCH TRIMS:`) that protrude above walkable upper floors.
 * **Sky curtains & cross-team symmetry**: `check.py` warns (`SKY CURTAINS:`) when a `sky=True`
   carve or `oculus()` borders taller adjacent air without a solid lintel lip (matched by

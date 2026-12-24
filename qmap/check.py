@@ -1960,11 +1960,12 @@ def check_arch_trims(d, game=None):
 
 def check_panels(d):
     """Detect `panel()` decals (`decals`) clipped by flat ceilings, sloped/vaulted ceilings, grid
-    solids, or prisms.
+    solids, or prisms, or lacking continuous solid wall backing behind either broad face.
 
     Skips coarse 16u `'ceil_slope'` and `'diag'` stand-ins in `cols` and tests exact `sloped_ceils`
     planes and `prisms` polygons so panels mounted cleanly under sloped eaves or beside chamfers
-    do not false-positive.
+    do not false-positive. Pass `freestanding=True` on `panel()` to opt out of wall backing for
+    intentional mid-air hanging banners.
     """
     decals = d.get('decals') or []
     if not decals:
@@ -1977,8 +1978,103 @@ def check_panels(d):
     prisms = d.get('prisms') or []
     findings = []
 
+    def _has_broad_face_backing(axis, face_coord, side_sign, u0, u1, pz0_req, pz1_req):
+        if u1 - u0 <= 1e-6 or pz1_req - pz0_req <= 1e-6:
+            return False
+        n_probe = face_coord + side_sign * 0.25
+        u_origin = ymin if axis == 0 else xmin
+        cuts = [u0, u1]
+        k0 = math.floor((u0 - u_origin + 1e-6) / cell) + 1
+        k1 = math.ceil((u1 - u_origin - 1e-6) / cell)
+        for k in range(k0, k1):
+            cu = u_origin + k * cell
+            if u0 + 1e-6 < cu < u1 - 1e-6:
+                cuts.append(cu)
+        for P, pz0, pz1, _pkind in prisms:
+            if pz1 <= pz0_req + 0.01 or pz0 >= pz1_req - 0.01 or len(P) < 3:
+                continue
+            for p_a, p_b in zip(P, P[1:] + P[:1]):
+                na, nb = p_a[axis], p_b[axis]
+                ua_e, ub_e = p_a[1 - axis], p_b[1 - axis]
+                if (na - n_probe) * (nb - n_probe) <= 1e-12:
+                    dn = nb - na
+                    if abs(dn) > 1e-9:
+                        t = (n_probe - na) / dn
+                        if -1e-6 <= t <= 1.0 + 1e-6:
+                            u_hit = ua_e + t * (ub_e - ua_e)
+                            if u0 + 1e-6 < u_hit < u1 - 1e-6:
+                                cuts.append(u_hit)
+                    elif abs(na - n_probe) <= 1e-6:
+                        for u_hit in (ua_e, ub_e):
+                            if u0 + 1e-6 < u_hit < u1 - 1e-6:
+                                cuts.append(u_hit)
+        for sc in sloped_ceils:
+            sr = sc[0]
+            s_n0, s_n1 = (sr[0], sr[2]) if axis == 0 else (sr[1], sr[3])
+            if not (s_n0 - 1e-6 <= n_probe <= s_n1 + 1e-6):
+                continue
+            s_u0, s_u1 = (sr[1], sr[3]) if axis == 0 else (sr[0], sr[2])
+            for u_hit in (s_u0, s_u1):
+                if u0 + 1e-6 < u_hit < u1 - 1e-6:
+                    cuts.append(u_hit)
+        cuts.sort()
+        uniq = [cuts[0]]
+        for c in cuts[1:]:
+            if c - uniq[-1] > 1e-5:
+                uniq.append(c)
+        for ua, ub in zip(uniq, uniq[1:]):
+            if ub - ua <= 1e-5:
+                continue
+            um = (ua + ub) / 2.0
+            px, py = (n_probe, um) if axis == 0 else (um, n_probe)
+            spans = []
+            gi = math.floor((px - xmin) / cell)
+            gj = math.floor((py - ymin) / cell)
+            if 0 <= gi < nx and 0 <= gj < ny:
+                for a, b, m in cols[gi][gj]:
+                    if m in NON_SUPPORT_MATS or m in ('ceil_slope', 'diag'):
+                        continue
+                    if a < pz1_req - 0.01 and b > pz0_req + 0.01:
+                        spans.append((max(pz0_req, float(a)), min(pz1_req, float(b))))
+            for P, pz0, pz1, _pkind in prisms:
+                if pz1 <= pz0_req + 0.01 or pz0 >= pz1_req - 0.01:
+                    continue
+                if poly_pt_dist(P, px, py) <= 1e-6:
+                    spans.append((max(pz0_req, float(pz0)), min(pz1_req, float(pz1))))
+            for sc in sloped_ceils:
+                sr, s_axis, s_sg, s_zlo, s_zhi, s_topz = sc[:6]
+                if not (sr[0] - 1e-6 <= px <= sr[2] + 1e-6 and sr[1] - 1e-6 <= py <= sr[3] + 1e-6):
+                    continue
+                su0, su1 = (sr[0], sr[2]) if s_axis == 'x' else (sr[1], sr[3])
+                u_pos = px if s_axis == 'x' else py
+                run = su1 - su0
+                if run <= 1e-6:
+                    continue
+                z_sl = (
+                    s_zlo + (s_zhi - s_zlo) * (u_pos - su0) / run
+                    if s_sg > 0
+                    else s_zlo + (s_zhi - s_zlo) * (su1 - u_pos) / run
+                )
+                if z_sl < pz1_req - 0.01 and s_topz > pz0_req + 0.01:
+                    spans.append((max(pz0_req, float(z_sl)), min(pz1_req, float(s_topz))))
+            if not spans:
+                return False
+            spans.sort()
+            cur_a, cur_b = spans[0]
+            if cur_a > pz0_req + 0.01:
+                return False
+            for sa, sb in spans[1:]:
+                if sa > cur_b + 0.01:
+                    return False
+                if sb > cur_b:
+                    cur_b = sb
+            if cur_b < pz1_req - 0.01:
+                return False
+        return True
+
     for idx, dc in enumerate(decals):
         x0, y0, z0, x1, y1, z1, tex = dc[:7]
+        freestanding = bool(dc[8]) if len(dc) > 8 else False
         x0, x1 = (float(min(x0, x1)), float(max(x0, x1)))
         y0, y1 = (float(min(y0, y1)), float(max(y0, y1)))
         z0, z1 = (float(min(z0, z1)), float(max(z0, z1)))
@@ -2036,6 +2132,23 @@ def check_panels(d):
             if poly_clip_area(decal_box, P) > 1e-6:
                 reasons.append(f'clips prism #{pidx} ({pkind or "wall"}, z={pz0:g}..{pz1:g})')
                 break
+
+        if not freestanding and not oob:
+            if x1 - x0 <= y1 - y0:
+                backed = (
+                    _has_broad_face_backing(0, x0, -1, y0, y1, z0, z1)
+                    or _has_broad_face_backing(0, x1, 1, y0, y1, z0, z1)
+                )
+            else:
+                backed = (
+                    _has_broad_face_backing(1, y0, -1, x0, x1, z0, z1)
+                    or _has_broad_face_backing(1, y1, 1, x0, x1, z0, z1)
+                )
+            if not backed:
+                reasons.append(
+                    'lacks continuous solid wall backing behind either broad face '
+                    '(add backing wall or pass freestanding=True)'
+                )
 
         if reasons:
             findings.append(

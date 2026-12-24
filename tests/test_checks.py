@@ -3236,6 +3236,70 @@ panel((252, 176, 256, 224), 64, 144, 'sg_prism_clip', tex_px=128, sym=False)
         self.assertTrue(any('sg_flat_clip' in m and 'intersects grid solid' in m for m in pp), pp)
         self.assertTrue(any('sg_prism_clip' in m and 'clips prism' in m for m in pp), pp)
 
+    def test_check_panels_requires_solid_wall_backing_unless_freestanding(self):
+        from _helpers import _dump_template_data, _load_template
+        # 1. Valid backed panels: grid solid wall, axis-aligned prism wall, and explicit freestanding=True.
+        ok_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+carve((-64, 256, 64, 384), 0, 192, 'north_door', door=True, sym=False)
+prism([(96, -64), (112, -64), (112, 64), (96, 64)], 0, 256, 'pillar', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+# Flush on north solid wall clear of the doorway (x=-224..-96)
+panel((-224, 252, -96, 256), 64, 160, 'sg_wall', tex_px=128, sym=False)
+# Flush on -x face of the prism pillar
+panel((92, -48, 96, 48), 64, 160, 'sg_prism_backed', tex_px=128, sym=False)
+# Intentional mid-air hanging banner with freestanding=True
+panel((-48, -4, 48, 4), 128, 192, 'sg_hang', tex_px=128, sym=False, freestanding=True)
+"""
+        ns_ok = _load_template('none', layout_src=ok_layout, items_src='', bounds='auto')
+        d_ok = _dump_template_data(ns_ok)
+        self.assertEqual(check.check_panels(d_ok), [])
+        self.assertEqual(check.check_map(d_ok, quiet=True)['panel_problems'], [])
+        # Verify freestanding=True panel serializes cleanly to Q1 and Q2 .map output.
+        with tempfile.TemporaryDirectory() as td:
+            q1_map = pathlib.Path(td) / 'panel_q1.map'
+            ns_ok['write_map'](str(q1_map))
+            self.assertIn('sg_hang', q1_map.read_text(encoding='utf-8'))
+            ns_ok['GAME'] = 'q2'
+            q2_map = pathlib.Path(td) / 'panel_q2.map'
+            ns_ok['write_map'](str(q2_map))
+            self.assertIn('sg_hang', q2_map.read_text(encoding='utf-8'))
+
+        # 2. Unbacked panels: banner hanging across open doorway (tdm_gantry_b2 / tdm_triptych_b2),
+        #    partial doorway overlap, floating mid-air banner without freestanding=True,
+        #    and panel backed only by open sky.
+        bad_layout = """
+carve((-256, -256, 256, 256), 0, 256, 'hall', sym=False)
+carve((-64, 256, 64, 384), 0, 192, 'north_door', door=True, sym=False)
+carve((256, -128, 384, 128), 0, 192, 'sky_yard', sky=True, sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+panel((-48, 252, 48, 256), 64, 160, 'sg_full_door', tex_px=128, sym=False)
+panel((-128, 252, 0, 256), 64, 160, 'sg_part_door', tex_px=128, sym=False)
+panel((-48, -4, 48, 4), 128, 192, 'sg_float', tex_px=128, sym=False)
+panel((252, -64, 256, 64), 192, 240, 'sg_sky_back', tex_px=128, sym=False)
+"""
+        ns_bad = _load_template('none', layout_src=bad_layout, items_src='', bounds='auto')
+        d_bad = _dump_template_data(ns_bad)
+        pp = check.check_map(d_bad, quiet=True)['panel_problems']
+        self.assertEqual(len(pp), 4, pp)
+        for name in ('sg_full_door', 'sg_part_door', 'sg_float', 'sg_sky_back'):
+            self.assertTrue(
+                any(name in m and 'lacks continuous solid wall backing' in m for m in pp),
+                (name, pp),
+            )
+
+        # 3. freestanding=True still catches solid/ceiling clips.
+        clip_layout = """
+carve((-256, -256, 256, 256), 0, 192, 'hall', sym=False)
+spawn(0, 0, 0, 0, 's1', sym=False)
+panel((-48, -4, 48, 4), 160, 208, 'sg_hang_clip', tex_px=128, sym=False, freestanding=True)
+"""
+        ns_clip = _load_template('none', layout_src=clip_layout, items_src='', bounds='auto')
+        pp_clip = check.check_panels(_dump_template_data(ns_clip))
+        self.assertEqual(len(pp_clip), 1, pp_clip)
+        self.assertIn('intersects grid solid', pp_clip[0])
+        self.assertNotIn('wall backing', pp_clip[0])
+
     def test_arch_door_trim_upper_floor_protrusion_warned_and_flagged(self):
         from _helpers import _dump_template_data, _load_template
         # 1. arch_door(..., trim=True) with z1=144 (trim top 154 <= gallery floor 160) -> clean & silent.

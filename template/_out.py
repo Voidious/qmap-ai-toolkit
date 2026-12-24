@@ -2245,9 +2245,9 @@ def write_map(path):
                           fy_[1], fx_[1], '}'])
     if decals:
         if q2:
-            q2_mist_brushes.extend(panel(*d) for d in decals)
+            q2_mist_brushes.extend(panel(*d[:8]) for d in decals)
         else:
-            parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d) for d in decals)))
+            parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d[:8]) for d in decals)))
     fixture_frames = []
     for fixture in TELE_FIXTURES:
         if fixture.get('shape') == 'pit':
