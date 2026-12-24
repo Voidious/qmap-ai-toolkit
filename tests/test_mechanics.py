@@ -2734,6 +2734,66 @@ spawn(128, 0, 0, 180, 'seed', sym=False)
             self.assertEqual(res_asym_blocked['candidates'], 0, res_asym_blocked)
             self.assertEqual(res_asym_blocked['spawns'], [], res_asym_blocked)
 
+    def test_item_overlap_teleporter_pads_collars_frames_and_dests(self):
+        # 1. Q2: reproduce q2_ffa_silo case (ammo_cells 32u from tele_pad center clips 16u collar/pad),
+        #    plus item on Q2 misc_teleporter_dest (64x64 dmspot) vs clear items just outside footprint.
+        q2_layout = """
+GAME = 'q2'
+carve((-384, -256, 384, 256), 0, 256, 'hall', sym=False)
+tele_dest('exit_a', 192, 0, 0, 180, sym=False)
+tele_pad(-160, 0, 0, dest='exit_a', sym=False)
+spawn(0, -192, 0, 90, 's1', sym=False)
+"""
+        q2_bad_items = """
+item('ammo_cells', -192, 0, 0, sym=False)        # 32u from pad center (-160, 0): clips pad + 16u collar
+item('ammo_shells', -112, 0, 0, sym=False)       # 48u from pad center (-160, 0): clips +x 16u collar (-128..-112)
+item('item_health', 224, 0, 0, sym=False)        # 32u from Q2 64x64 dmspot at (192, 0): overlaps (160..224)
+"""
+        ns_q2_bad = _load_template('none', layout_src=q2_layout, items_src=q2_bad_items, bounds='auto')
+        res_q2_bad = check.check_map(_dump_template_data(ns_q2_bad), game='q2', quiet=True)
+        ip_q2 = res_q2_bad['item_problems']
+        self.assertEqual(len(ip_q2), 3, ip_q2)
+        self.assertTrue(any('(-192,0,0)' in m and 'tele_pad #0' in m for m in ip_q2), ip_q2)
+        self.assertTrue(any('(-112,0,0)' in m and 'collar' in m for m in ip_q2), ip_q2)
+        self.assertTrue(any('(224,0,0)' in m and "tele_dest 'exit_a'" in m and '64x64 Q2 dmspot' in m for m in ip_q2), ip_q2)
+
+        q2_ok_items = """
+item('ammo_cells', -224, 0, 0, sym=False)        # [-239, -209] clears collar edge -208
+item('item_health', 240, 0, 0, sym=False)        # [225, 255] clears dmspot edge 224
+"""
+        ns_q2_ok = _load_template('none', layout_src=q2_layout, items_src=q2_ok_items, bounds='auto')
+        res_q2_ok = check.check_map(_dump_template_data(ns_q2_ok), game='q2', quiet=True)
+        self.assertEqual(res_q2_ok['item_problems'], [], res_q2_ok['item_problems'])
+
+        # 2. Q1: tele_pit 16u rim collar, tele_gate outer frame, and Q1 32x32 landing hull destination.
+        q1_layout = """
+carve((-384, -256, 384, 256), 0, 256, 'hall', sym=False)
+tele_pit((-192, -32, -96, 64), 0, 192, 0, 0, 180, depth=32, sym=False)
+tele_gate(384, -96, 0, 0, 192, 0, 270, side='+x', sym=False)
+spawn(-256, -192, 0, 0, 's1', sym=False)
+"""
+        q1_bad_items = """
+item('item_shells', -208, 16, 0, sym=False)      # clips tele_pit #0 16u rim collar (-208..-192)
+item('item_rockets', 360, -128, 0, sym=False)    # clips tele_gate #1 outer frame (x=368..384, y=-144..-48)
+item('item_health', 192, 0, 0, sym=False)        # sits on teleporter #0 Q1 landing hull (192, 0, 0)
+"""
+        ns_q1_bad = _load_template('none', layout_src=q1_layout, items_src=q1_bad_items, bounds='auto')
+        res_q1_bad = check.check_map(_dump_template_data(ns_q1_bad), game='q1', quiet=True)
+        ip_q1 = [m for m in res_q1_bad['item_problems'] if 'overlaps' in m]
+        self.assertEqual(len(ip_q1), 3, res_q1_bad['item_problems'])
+        self.assertTrue(any('(-208,16,0)' in m and 'tele_pit #0' in m for m in ip_q1), ip_q1)
+        self.assertTrue(any('(360,-128,0)' in m and 'tele_gate #1' in m for m in ip_q1), ip_q1)
+        self.assertTrue(any('(192,0,0)' in m and 'destination' in m and '32x32' in m for m in ip_q1), ip_q1)
+
+        q1_ok_items = """
+item('item_shells', -224, 16, 0, sym=False)      # [-240, -208] flush outside collar (-208)
+item('item_rockets', 352, -128, 0, sym=False)    # [336, 368] flush outside tele_gate outer frame (368..384)
+item('item_health', 224, 0, 0, sym=False)        # [208, 240] flush outside Q1 32x32 landing hull (176..208)
+"""
+        ns_q1_ok = _load_template('none', layout_src=q1_layout, items_src=q1_ok_items, bounds='auto')
+        res_q1_ok = check.check_map(_dump_template_data(ns_q1_ok), game='q1', quiet=True)
+        self.assertEqual(res_q1_ok['item_problems'], [], res_q1_ok['item_problems'])
+
 
 if __name__ == '__main__':
     unittest.main()

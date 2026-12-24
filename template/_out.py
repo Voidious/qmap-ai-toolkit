@@ -1675,7 +1675,8 @@ def brushes():
         own = _own_corner(kind)
         box = _own_rect(i, j, a, b, kind) if own and (FLOOR_DECALS or CEIL_DECALS) else (x, y, x + C, y + C)
         for ceiling, decals, at in ((False, FLOOR_DECALS, b), (True, CEIL_DECALS, a)):
-            for x0, y0, x1, y1, z, t in decals:   # (an off-grid edge: _split_offgrid_decals)
+            for d in decals:   # (an off-grid edge: _split_offgrid_decals)
+                x0, y0, x1, y1, z, t = d[:6]
                 if at != z or kind == 'sky':
                     continue
                 if x0 <= box[0] and box[2] <= x1 and y0 <= box[1] and box[3] <= y1:
@@ -1744,7 +1745,8 @@ def _split_offgrid_decals(bs):
     each piece would restart its texture at the cut. Such tops take an inlay whole or not at all
     (brushes() tests the whole block against the rect)."""
     for ceiling, decals in ((False, FLOOR_DECALS), (True, CEIL_DECALS)):
-        for x0, y0, x1, y1, z, t in decals:
+        for d in decals:
+            x0, y0, x1, y1, z, t = d[:6]
             if all(v % C == 0 for v in (x0, y0, x1, y1)):
                 continue
             nb = []
@@ -2245,9 +2247,9 @@ def write_map(path):
                           fy_[1], fx_[1], '}'])
     if decals:
         if q2:
-            q2_mist_brushes.extend(panel(*d) for d in decals)
+            q2_mist_brushes.extend(panel(*d[:8]) for d in decals)
         else:
-            parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d) for d in decals)))
+            parts.append(ent({'classname': 'func_detail_illusionary'}, '\n'.join(panel(*d[:8]) for d in decals)))
     fixture_frames = []
     for fixture in TELE_FIXTURES:
         if fixture.get('shape') == 'pit':
@@ -2868,6 +2870,17 @@ def dump_data(path=None):
     item_meta = {str(k): v for k, v in (ITEM_META.items() if 'ITEM_META' in globals() else ())}
     pstart = list(PLAYER_START) if ('PLAYER_START' in globals() and PLAYER_START is not None) else None
     pstart2 = list(PLAYER_START2) if ('PLAYER_START2' in globals() and PLAYER_START2 is not None) else None
+    def _inlay_record(d, ceiling):
+        x0, y0, x1, y1, z, t = d[:6]
+        rec = {'rect': [x0, y0, x1, y1], 'z': z, 'tex': map_tex(t) if q2 else t, 'ceiling': ceiling}
+        if len(d) > 6 and d[6]:
+            rec['seamless'] = True
+        return rec
+    inlays = [
+        _inlay_record(d, False) for d in (FLOOR_DECALS if 'FLOOR_DECALS' in globals() else ())
+    ] + [
+        _inlay_record(d, True) for d in (CEIL_DECALS if 'CEIL_DECALS' in globals() else ())
+    ]
     payload = {'C': C, 'XMIN': XMIN, 'YMIN': YMIN, 'NX': NX, 'NY': NY, 'BOT': BOT, 'TOP': TOP,
                'mode': MODE if 'MODE' in globals() else 'arena',
                'sym': SYM if 'SYM' in globals() else 'none',
@@ -2890,7 +2903,7 @@ def dump_data(path=None):
                'tele_dests': dict(TELE_DESTS) if 'TELE_DESTS' in globals() else {},
                'race_routes': RACE_ROUTES if 'RACE_ROUTES' in globals() else [],
                'liquids': q2_liquids if q2 else liquids,
-               'decals': decals, 'ramps': RAMPS, 'prisms': PRISMS,
+               'decals': decals, 'inlays': inlays, 'ramps': RAMPS, 'prisms': PRISMS,
                'movers': MOVERS, 'tele_fixtures': TELE_FIXTURES,
                'path_corners': PATH_CORNERS if 'PATH_CORNERS' in globals() else [],
                'prism_groups': pgroups,
@@ -2906,6 +2919,9 @@ def dump_data(path=None):
                'wiring_warnings': wiring_warnings(),
                'stair_warnings': stair_warnings(),
                'pushes': [(r, z, dx, dy, dz, 90) for r, z, dx, dy, dz, s, a in pushes]}
+    lmeta = {str(k): v for k, v in (LIQUID_META.items() if 'LIQUID_META' in globals() else ())}
+    if lmeta:
+        payload['liquid_meta'] = lmeta
     if q2:
         if pstart is not None:
             sx, sy, sz, sang = pstart[:4]

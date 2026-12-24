@@ -1212,6 +1212,7 @@ def sigil(episode, x, y, z, sym=False, target=None, targetname=None, killtarget=
 
 
 liquids = []       # (rect, z0, z1, texture): lava etc., written as world brushes, not in the grid
+LIQUID_META = {}   # liquids index -> optional dict(open_sides=[...], waterfall=True)
 teleports = []     # (pad rect, pad top z, dest x, dest y, dest floor z, dest angle)
 TELE_META = {}     # teleports index -> optional dict(height=..., race_flags=..., kind=..., dest=..., drop_in=...)
 TELE_DESTS = {}    # targetname -> dict(dx=..., dy=..., dz=..., ang=..., drop_in=bool) for shared destinations
@@ -1473,12 +1474,33 @@ def ambient(kind, x, y, z, sym=True, *,
         AMBIENTS.append(dict(classname=cls, origin=[px, py, nz], keys=dict(keys)))
 
 
-def liquid(r, z0, z1, tex='*water_bk', sym=True):
+def liquid(r, z0, z1, tex='*water_bk', sym=True, open_sides=None, waterfall=False):
     """Water / slime / lava volume.
     In Q1, the texture name decides ('*water..', '*slime..', '*lava..').
-    In Q2, the texture's .wal_json contents (WATER/SLIME/LAVA) decides; map_tex() strips any leading '*'."""
-    for rr in _both(r, sym):
+    In Q2, the texture's .wal_json contents (WATER/SLIME/LAVA) decides; map_tex() strips any leading '*'.
+    Span wall-to-wall across a sealed basin (letting qbsp clip against solid islands/stairs) rather than
+    splitting into partial sub-boxes. Pass open_sides=('-x', ...) or waterfall=True to opt out of
+    check.py / texcheck.py uncontained-liquid vertical-face checks for intentional waterfalls."""
+    if not isinstance(waterfall, bool):
+        raise ValueError(f'waterfall must be bool, got {waterfall!r}')
+    norm_sides = None
+    if open_sides is not None:
+        raw_sides = (open_sides,) if isinstance(open_sides, str) else tuple(open_sides)
+        for s in raw_sides:
+            if s not in SIDE_ROT:
+                raise ValueError(f'invalid open_sides entry {s!r}; expected one of {tuple(SIDE_ROT)}')
+        norm_sides = tuple(sorted(set(raw_sides)))
+    for copy_idx, rr in enumerate(_both(r, sym)):
+        li = len(liquids)
         liquids.append((rr, z0, z1, tex))
+        meta = {}
+        if waterfall:
+            meta['waterfall'] = True
+        if norm_sides:
+            sides_use = tuple(sorted({SIDE_ROT[s] for s in norm_sides})) if copy_idx == 1 else norm_sides
+            meta['open_sides'] = list(sides_use)
+        if meta:
+            LIQUID_META[li] = meta
 
 
 def _resolve_tele_dest(dx, dy, dz, ang, dest=None, drop_in=False, *, is_copy=False, grid_16=False):
@@ -3023,19 +3045,28 @@ def trigger_counter(x, y, z, targetname, target=None, count=2, no_message=False,
     _add_point_trigger('trigger_counter', x, y, z, keys, sym=sym)
 
 
-decals = []        # (x0, y0, z0, x1, y1, z1, texture, texture width px): non-solid panels
+decals = []        # (x0, y0, z0, x1, y1, z1, texture, texture width px[, freestanding]): non-solid panels
 
 
-def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True):
+def panel(r, z0, z1, tex, tex_copy=None, tex_px=256, sym=True, freestanding=False):
     """Non-solid picture panel (emblem, banner, sign) - func_detail_illusionary, never collision.
     r is a thin rect against a wall (4-8 thick) kept clear of flat/sloped ceilings and solid
     brushes (checked by check.py); the picture goes on both broad faces, scaled so the texture's
     width (tex_px pixels) spans the panel's width. tex_copy: the symmetric copy's picture (e.g.
-    the other team's banner)."""
-    decals.append((*r[:2], z0, *r[2:], z1, tex, tex_px))
+    the other team's banner). check.py verifies continuous solid wall backing behind one broad
+    face unless freestanding=True (for intentional mid-air hanging banners)."""
+    if not isinstance(freestanding, bool):
+        raise ValueError(f'freestanding must be bool, got {freestanding!r}')
+    entry = (*r[:2], z0, *r[2:], z1, tex, tex_px, True) if freestanding else (*r[:2], z0, *r[2:], z1, tex, tex_px)
+    decals.append(entry)
     if symmetric(sym):
         rr = rot(r)
-        decals.append((*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px))
+        copy_entry = (
+            (*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px, True)
+            if freestanding
+            else (*rr[:2], z0, *rr[2:], z1, tex_copy or tex, tex_px)
+        )
+        decals.append(copy_entry)
 
 
 pushes = []        # (trigger rect, pad top z, dest x, dest y, dest floor z, speed_key, angles)
@@ -3330,19 +3361,23 @@ def perch(r, z, depth=16, sym=True):
 
 
 # --- sky, inlays ------------------------------------------------------------------------------
-FLOOR_DECALS = []   # (x0, y0, x1, y1, z, texture): floor tops at z over the rect take this texture,
+FLOOR_DECALS = []   # (x0, y0, x1, y1, z, texture[, seamless]): floor tops at z over the rect take this texture,
 CEIL_DECALS = []    # anchored to the rect's own corner (a medallion, a rose, a dome painting)
 FLOOR_OFFSET = {}   # texture -> (s, t) offsets: centre a floor pattern on its room (see GUIDE)
 
 
-def inlay(r, z, tex, ceiling=False, sym=True):
+def inlay(r, z, tex, ceiling=False, sym=True, seamless=False):
     """Floor (or ceiling) inlay: the surface at height z over rect r gets texture tex, starting at
     the rect's corner - so a 128 medallion fits a 128 plinth exactly. The rect's edges may sit
     off the 16-unit grid: the brushes it partly covers are cut at its edges. A crate, stand or
-    pad takes the inlay only when the rect covers it wholly."""
+    pad takes the inlay only when the rect covers it wholly. Set seamless=True for plain repeating
+    floor/ceiling textures so texcheck.py skips panel-tile-fraction on this inlay."""
+    if not isinstance(seamless, bool):
+        raise ValueError(f'seamless must be bool, got {seamless!r}')
     for rr in _both(r, sym):
         assert all(float(v).is_integer() for v in rr), rr   # brush_text() writes %d plane points
-        (CEIL_DECALS if ceiling else FLOOR_DECALS).append((*rr, z, tex))
+        entry = (*rr, z, tex, True) if seamless else (*rr, z, tex)
+        (CEIL_DECALS if ceiling else FLOOR_DECALS).append(entry)
 
 
 def oculus(r, z, sym=True):

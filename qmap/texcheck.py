@@ -624,8 +624,87 @@ def portal_checks(faces, patterns=()):
     return findings
 
 
-def panel_tile_checks(faces, *, owner_class=None, patterns=()):
-    """Detect non-integer texture tiling on func_plat top faces and opt-in --panel-texture inlays."""
+def _normalize_inlays(raw_inlays):
+    """Normalize generator JSON `inlays` entries into `(x0, y0, x1, y1, z, tex_lower, ceiling, seamless)` tuples."""
+    out = []
+    for entry in raw_inlays or ():
+        if isinstance(entry, dict):
+            r = entry.get('rect')
+            tex = entry.get('tex')
+            z = entry.get('z')
+            ceil = bool(entry.get('ceiling', False))
+            seamless = bool(entry.get('seamless', False))
+        elif isinstance(entry, (list, tuple)) and len(entry) >= 6:
+            r = entry[:4]
+            z = entry[4]
+            tex = entry[5]
+            ceil = bool(entry[6]) if len(entry) > 6 else False
+            seamless = bool(entry[7]) if len(entry) > 7 else False
+        else:
+            continue
+        if not isinstance(r, (list, tuple)) or len(r) != 4 or tex is None or z is None:
+            continue
+        x0, x1 = float(min(r[0], r[2])), float(max(r[0], r[2]))
+        y0, y1 = float(min(r[1], r[3])), float(max(r[1], r[3]))
+        out.append((x0, y0, x1, y1, float(z), str(tex).lower(), ceil, seamless))
+    return out
+
+
+def _match_inlay_index(face, inlays):
+    """Return index of matching declared `inlay()` spec for a horizontal face, or None."""
+    if not inlays or abs(face.normal[2]) <= 1 - EPSILON:
+        return None
+    name = face.texture.lower()
+    is_ceil = face.normal[2] < 0
+    fz = float(face.vertices[0, 2])
+    cx, cy = float(face.vertices[:, 0].mean()), float(face.vertices[:, 1].mean())
+    fx0, fy0 = float(face.vertices[:, 0].min()), float(face.vertices[:, 1].min())
+    fx1, fy1 = float(face.vertices[:, 0].max()), float(face.vertices[:, 1].max())
+    for idx in range(len(inlays) - 1, -1, -1):
+        ix0, iy0, ix1, iy1, iz, itex, iceil, _iseamless = inlays[idx]
+        if iceil != is_ceil or itex != name or abs(fz - iz) > 0.1:
+            continue
+        if (ix0 - 0.1 <= cx <= ix1 + 0.1 and iy0 - 0.1 <= cy <= iy1 + 0.1
+                and min(fx1, ix1) - max(fx0, ix0) > 0.1 and min(fy1, iy1) - max(fy0, iy0) > 0.1):
+            return idx
+    return None
+
+
+def _load_companion_json(path, map_path, bsp_path, json_path=None):
+    """Load explicit `--json` or auto-discovered companion `<NAME>.json` generator metadata."""
+    if json_path is not None:
+        jp = Path(json_path)
+        if not jp.is_file():
+            raise ValueError(f'explicit input not found: {json_path}')
+        try:
+            data = json.loads(jp.read_text(encoding='utf-8'))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f'invalid JSON metadata {jp}: {exc}') from exc
+        if not isinstance(data, dict):
+            raise ValueError(f'expected JSON object in {jp}')
+        return jp, data
+    candidates = []
+    for base in (map_path if map_path.is_file() else None, bsp_path if bsp_path.is_file() else None, path):
+        if base is not None:
+            cand = base.with_suffix('.json')
+            if cand not in candidates:
+                candidates.append(cand)
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding='utf-8'))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(data, dict) and any(k in data for k in ('inlays', 'cols', 'liquids', 'liquid_meta')):
+            return cand, data
+    return None, None
+
+
+def panel_tile_checks(faces, *, owner_class=None, patterns=(), inlays=()):
+    """Detect non-integer texture tiling (and off-origin inlay UVs) on func_plat top faces,
+    auto-discovered generator `inlays`, and opt-in `--panel-texture` inlays."""
+    norm_inlays = _normalize_inlays(inlays)
     groups = defaultdict(list)
     for face in faces:
         if not face.period:
@@ -635,52 +714,204 @@ def panel_tile_checks(faces, *, owner_class=None, patterns=()):
             continue
         is_plat_top = (owner_class is not None and owner_class(face) == 'func_plat'
                        and face.normal[2] > 1 - EPSILON)
-        is_panel = (not is_plat_top and bool(patterns) and abs(face.normal[2]) > 1 - EPSILON
-                    and any(fnmatch.fnmatchcase(name, pattern.lower()) for pattern in patterns))
-        if not (is_plat_top or is_panel):
+        inlay_idx = None if is_plat_top else _match_inlay_index(face, norm_inlays)
+        if inlay_idx is not None and norm_inlays[inlay_idx][7]:
+            continue
+        is_pattern = (not is_plat_top and inlay_idx is None and bool(patterns)
+                      and abs(face.normal[2]) > 1 - EPSILON
+                      and any(fnmatch.fnmatchcase(name, pattern.lower()) for pattern in patterns))
+        if not (is_plat_top or inlay_idx is not None or is_pattern):
             continue
         kind = 'func_plat' if is_plat_top else 'inlay'
+        from_json = inlay_idx is not None
         owner_key = face.owner if is_plat_top else None
-        key = (kind, owner_key, name, face.period, *np.round(face.normal, 3),
+        key = (kind, from_json, owner_key, name, face.period, *np.round(face.normal, 3),
                round(float(face.normal @ face.vertices[0]), 2), *np.round(face.axes.ravel(), 4))
-        groups[key].append(face)
+        groups[key].append((face, inlay_idx))
     findings = []
-    for (kind, _owner, _name, period, *_), group in groups.items():
+    for (kind, from_json, _owner, _name, period, *_), group in groups.items():
         remaining = set(range(len(group)))
         index = SpatialIndex()
-        for face_index, face in enumerate(group):
+        by_inlay = defaultdict(list)
+        for face_index, (face, inlay_idx) in enumerate(group):
             index.add(face_index, face.vertices.min(0) - EPSILON, face.vertices.max(0) + EPSILON)
+            if inlay_idx is not None:
+                by_inlay[inlay_idx].append(face_index)
         period_arr = np.asarray(period, dtype=float)
         while remaining:
             seed = remaining.pop()
-            component, pending = [group[seed]], [seed]
+            component, pending = [group[seed][0]], [seed]
             while pending:
-                face = group[pending.pop()]
-                for neighbour in index.query(face.vertices.min(0) - EPSILON, face.vertices.max(0) + EPSILON):
-                    if neighbour in remaining and np.all(phase_error(face.shifts - group[neighbour].shifts, period_arr) <= 0.05):
+                face, inlay_idx = group[pending.pop()]
+                candidates = list(index.query(face.vertices.min(0) - EPSILON, face.vertices.max(0) + EPSILON))
+                if inlay_idx is not None:
+                    candidates.extend(by_inlay[inlay_idx])
+                for neighbour in candidates:
+                    if neighbour in remaining and np.all(phase_error(face.shifts - group[neighbour][0].shifts, period_arr) <= 0.05):
                         remaining.remove(neighbour)
-                        component.append(group[neighbour])
+                        component.append(group[neighbour][0])
                         pending.append(neighbour)
             uv = component[0].uv(np.vstack([face.vertices for face in component]))
+            u_min = float(uv[:, 0].min())
+            v_min = float(uv[:, 1].min())
             u_span = float(np.ptp(uv[:, 0]))
             v_span = float(np.ptp(uv[:, 1]))
             if u_span <= 0.05 or v_span <= 0.05:
                 continue
             pw, ph = period
-            if float(phase_error(u_span, pw)) > 0.05 or float(phase_error(v_span, ph)) > 0.05:
+            span_bad = float(phase_error(u_span, pw)) > 0.05 or float(phase_error(v_span, ph)) > 0.05
+            origin_bad = from_json and (
+                float(phase_error(u_min, pw)) > 0.05 or float(phase_error(v_min, ph)) > 0.05
+            )
+            if span_bad or origin_bad:
                 u_tiles, v_tiles = u_span / pw, v_span / ph
                 label = 'func_plat top' if kind == 'func_plat' else 'panel/inlay surface'
+                u_mod, v_mod = round(u_min % pw, 4), round(v_min % ph, 4)
+                if span_bad and origin_bad:
+                    msg = (
+                        f'{label} tiles {u_tiles:.2f}x{v_tiles:.2f} of {pw}x{ph}px texture '
+                        f'with off-origin UV ({u_mod:g}, {v_mod:g}) mod {pw}x{ph}'
+                    )
+                elif span_bad:
+                    msg = f'{label} tiles {u_tiles:.2f}x{v_tiles:.2f} of {pw}x{ph}px texture (non-integer panel tiling)'
+                else:
+                    msg = (
+                        f'{label} UV origin ({u_mod:g}, {v_mod:g}) is not (0, 0) mod {pw}x{ph} '
+                        f'(misaligned inlay anchor)'
+                    )
                 findings.append(finding(
                     'panel-tile-fraction',
-                    f'{label} tiles {u_tiles:.2f}x{v_tiles:.2f} of {pw}x{ph}px texture (non-integer panel tiling)',
+                    msg,
                     component,
                     surface=kind,
                     u_span=round(u_span, 4),
                     v_span=round(v_span, 4),
+                    u_origin_mod=u_mod,
+                    v_origin_mod=v_mod,
                     period=[pw, ph],
                     u_tiles=round(u_tiles, 4),
                     v_tiles=round(v_tiles, 4),
                 ))
+    return findings
+
+
+def _liquid_opt_out_match(point, normal, liquids, liquid_meta):
+    """Return True if an exposed vertical liquid face probe lies on an opted-out waterfall/open side."""
+    if not liquids or not liquid_meta:
+        return False
+    px, py, pz = float(point[0]), float(point[1]), float(point[2])
+    nx, ny = float(normal[0]), float(normal[1])
+    for idx, entry in enumerate(liquids):
+        meta = liquid_meta.get(str(idx)) or liquid_meta.get(idx)
+        if not meta:
+            continue
+        r, lz0, lz1 = entry[0], float(entry[1]), float(entry[2])
+        x0, x1 = float(min(r[0], r[2])), float(max(r[0], r[2]))
+        y0, y1 = float(min(r[1], r[3])), float(max(r[1], r[3]))
+        if not (x0 - 1.0 <= px <= x1 + 1.0 and y0 - 1.0 <= py <= y1 + 1.0 and lz0 - 1.0 <= pz <= lz1 + 1.0):
+            continue
+        if meta.get('waterfall'):
+            return True
+        open_sides = set(meta.get('open_sides') or ())
+        if not open_sides:
+            continue
+        if nx < -0.75 and '-x' in open_sides and abs(px - x0) <= 1.0:
+            return True
+        if nx > 0.75 and '+x' in open_sides and abs(px - x1) <= 1.0:
+            return True
+        if ny < -0.75 and '-y' in open_sides and abs(py - y0) <= 1.0:
+            return True
+        if ny > 0.75 and '+y' in open_sides and abs(py - y1) <= 1.0:
+            return True
+    return False
+
+
+def uncontained_liquid_checks(bsp, faces, *, owner_class=None, liquids=None, liquid_meta=None):
+    """Detect near-vertical (|nz| < 0.25) visible compiled BSP liquid faces bordering empty air."""
+    if bsp is None or not hasattr(bsp, 'contents_at'):
+        return []
+    is_q2 = bool(getattr(bsp, 'is_q2', False))
+    q2_liq_mask = (
+        collide_cmp.Q2_CONTENTS_WATER
+        | collide_cmp.Q2_CONTENTS_SLIME
+        | collide_cmp.Q2_CONTENTS_LAVA
+    )
+    q2_contain_mask = collide_cmp.Q2_CONTENTS_SOLID | collide_cmp.Q2_CONTENTS_WINDOW | q2_liq_mask
+    q1_liq_names = {-3: 'water', -4: 'slime', -5: 'lava'}
+
+    exposed = defaultdict(list)
+    for face in faces:
+        if abs(face.normal[2]) >= 0.25:
+            continue
+        if owner_class is not None and owner_class(face) not in ('worldspawn', ''):
+            continue
+        if face.owner != 0:
+            continue
+        if _is_tool_or_hidden_face(face) or _is_sky_face(face):
+            continue
+        if not is_q2:
+            name = face.texture.lower()
+            if not name.startswith('*'):
+                continue
+            stem = name.rsplit('/', 1)[-1]
+            if 'tele' in stem or 'portal' in stem:
+                continue
+        center = face.vertices.mean(axis=0)
+        probes = np.vstack((center, (face.vertices + center) / 2))
+        detected_kind = None
+        for pt in probes:
+            in_c = bsp.contents_at(pt - face.normal * 0.5, model=0)
+            out_c = bsp.contents_at(pt + face.normal * 0.5, model=0)
+            if is_q2:
+                if ((in_c & q2_liq_mask) and not (in_c & collide_cmp.Q2_CONTENTS_SOLID)
+                        and not (out_c & q2_contain_mask)):
+                    if _liquid_opt_out_match(pt, face.normal, liquids, liquid_meta):
+                        continue
+                    detected_kind = (
+                        'lava' if (in_c & collide_cmp.Q2_CONTENTS_LAVA)
+                        else 'slime' if (in_c & collide_cmp.Q2_CONTENTS_SLIME)
+                        else 'water'
+                    )
+                    break
+            else:
+                if in_c in q1_liq_names and out_c == -1:
+                    if _liquid_opt_out_match(pt, face.normal, liquids, liquid_meta):
+                        continue
+                    detected_kind = q1_liq_names[in_c]
+                    break
+        if detected_kind is None:
+            continue
+        plane_d = round(float(face.normal @ face.vertices[0]), 2)
+        key = (detected_kind, face.texture.lower(), *np.round(face.normal, 3), plane_d)
+        exposed[key].append(face)
+
+    findings = []
+    for (liq_kind, _tex, *_), group in exposed.items():
+        remaining = set(range(len(group)))
+        index = SpatialIndex()
+        for fidx, face in enumerate(group):
+            index.add(fidx, face.vertices.min(0) - 0.5, face.vertices.max(0) + 0.5)
+        while remaining:
+            seed = remaining.pop()
+            component, pending = [group[seed]], [seed]
+            while pending:
+                face = group[pending.pop()]
+                for nbr in index.query(face.vertices.min(0) - 0.5, face.vertices.max(0) + 0.5):
+                    if nbr in remaining:
+                        remaining.remove(nbr)
+                        component.append(group[nbr])
+                        pending.append(nbr)
+            verts = np.vstack([f.vertices for f in component])
+            z0, z1 = float(verts[:, 2].min()), float(verts[:, 2].max())
+            n_vec = component[0].normal
+            findings.append(finding(
+                'uncontained-liquid',
+                f'vertical {liq_kind} face borders empty air (z={z0:g}..{z1:g}; uncontained liquid wall)',
+                component,
+                liquid_kind=liq_kind,
+                normal=np.round(n_vec, 4).tolist(),
+                z_range=[round(z0, 4), round(z1, 4)],
+            ))
     return findings
 
 
@@ -1286,7 +1517,7 @@ def skybox_seam_checks(sky, search_paths, *, tolerance=8.0):
     return findings, checked
 
 
-def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, search_paths=None, game='auto',
+def audit(path, *, map_path=None, bsp_path=None, json_path=None, wad_paths=None, search_paths=None, game='auto',
           wall_textures=(), portal_textures=(), panel_textures=(), band_gap=32, sky_gap=8,
           floor_step=16, dark_threshold=0, max_floor_cells=1000000, corner_u=False,
           skybox_tolerance=8.0):
@@ -1305,6 +1536,10 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, search_paths=No
     bsp_path = Path(bsp_path) if bsp_path else path if path.suffix.lower() == '.bsp' else path.with_suffix('.bsp')
     if not path.is_file():
         raise ValueError(f'input not found: {path}')
+    resolved_json_path, companion_meta = _load_companion_json(path, map_path, bsp_path, json_path=json_path)
+    json_inlays = _normalize_inlays(companion_meta.get('inlays')) if companion_meta else []
+    json_liquids = companion_meta.get('liquids') if companion_meta else None
+    json_liquid_meta = companion_meta.get('liquid_meta') if companion_meta else None
     if game != 'auto':
         resolved_game = q2tex.resolve_game_mode(game)
     elif bsp_path.is_file():
@@ -1418,18 +1653,27 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, search_paths=No
                    else (lambda f: brushes[f.owner]['classname']))
     if any(face.period is None and not _is_tool_or_hidden_face(face) and not _is_sky_face(face) for face in geometry):
         skipped.append('wall alignment: faces with unknown texture periods')
-    if any(
-        face.period is None and not _is_tool_or_hidden_face(face)
-        and not _is_warp_or_liquid_face(face) and not _is_sky_face(face)
-        and ((owner_class(face) == 'func_plat' and face.normal[2] > 1 - EPSILON)
-             or (panel_textures and abs(face.normal[2]) > 1 - EPSILON
-                 and any(fnmatch.fnmatchcase(face.texture.lower(), p.lower()) for p in panel_textures)))
-        for face in geometry
-    ):
+    def _needs_panel_period(face):
+        if face.period is not None or _is_tool_or_hidden_face(face) or _is_warp_or_liquid_face(face) or _is_sky_face(face):
+            return False
+        if owner_class(face) == 'func_plat' and face.normal[2] > 1 - EPSILON:
+            return True
+        inlay_idx = _match_inlay_index(face, json_inlays)
+        if inlay_idx is not None:
+            return not json_inlays[inlay_idx][7]
+        return (bool(panel_textures) and abs(face.normal[2]) > 1 - EPSILON
+                and any(fnmatch.fnmatchcase(face.texture.lower(), p.lower()) for p in panel_textures))
+
+    if any(_needs_panel_period(face) for face in geometry):
         skipped.append('panel tile fraction: faces with unknown texture periods')
     findings.extend(alignment_checks(geometry, band_gap, wall_textures, corner_u=corner_u))
     findings.extend(portal_checks(geometry, portal_textures))
-    findings.extend(panel_tile_checks(geometry, owner_class=owner_class, patterns=panel_textures))
+    findings.extend(panel_tile_checks(geometry, owner_class=owner_class, patterns=panel_textures, inlays=json_inlays))
+    if bsp_path.is_file():
+        findings.extend(uncontained_liquid_checks(
+            bsp, compiled_faces, owner_class=owner_class,
+            liquids=json_liquids, liquid_meta=json_liquid_meta,
+        ))
     world_ents = collide_cmp.WORLD_ENTITY_TYPES_Q2 if is_q2 else collide_cmp.WORLD_ENTITY_TYPES
     if bsp_path.is_file():
         blockout_faces = compiled_faces
@@ -1470,7 +1714,9 @@ def audit(path, *, map_path=None, bsp_path=None, wad_paths=None, search_paths=No
         findings.extend(skybox_findings)
     return {'input': str(path), 'game': resolved_game,
             'map': str(map_path) if map_path.is_file() else None,
-            'bsp': str(bsp_path) if bsp_path.is_file() else None, 'wads': wads,
+            'bsp': str(bsp_path) if bsp_path.is_file() else None,
+            'json': str(resolved_json_path) if resolved_json_path is not None else None,
+            'wads': wads,
             'findings': findings, 'counts': dict(sorted(Counter(item['code'] for item in findings).items())),
             'coverage': {'geometry': 'compiled BSP faces' if bsp_path.is_file() else 'source faces with sampled exposure',
                          'faces': len(geometry), 'standable_floor_cells': checked,
@@ -1489,6 +1735,7 @@ def main(argv=None):
                         help='game mode (default: auto-detected from BSP format or .map syntax)')
     parser.add_argument('--map', dest='map_path', help='corresponding source map (otherwise auto-discovered)')
     parser.add_argument('--bsp', dest='bsp_path', help='corresponding BSP29/BSP2/BSP2rmq/BSP38 (otherwise auto-discovered)')
+    parser.add_argument('--json', dest='json_path', help='corresponding generator <NAME>.json providing inlays and liquid opt-out metadata (otherwise auto-discovered)')
     parser.add_argument('--wad', action='append', dest='wad_paths', help='Q1 WAD path; repeat to override worldspawn WAD list')
     parser.add_argument('--path', action='append', dest='search_paths', help='Q2 asset root containing textures/ (repeatable; defaults to Q2_PATH, ., ..)')
     parser.add_argument('--wall-texture', action='append', default=[], help='audit only matching wall texture globs')
@@ -1507,7 +1754,8 @@ def main(argv=None):
     parser.add_argument('--strict', action='store_true', help='exit 1 if any non-ignored findings remain')
     args = parser.parse_args(argv)
     try:
-        report = audit(args.input, map_path=args.map_path, bsp_path=args.bsp_path, wad_paths=args.wad_paths,
+        report = audit(args.input, map_path=args.map_path, bsp_path=args.bsp_path, json_path=args.json_path,
+                       wad_paths=args.wad_paths,
                        search_paths=args.search_paths, game=args.game,
                        wall_textures=args.wall_texture, portal_textures=args.portal_texture,
                        panel_textures=args.panel_texture,
@@ -1518,7 +1766,7 @@ def main(argv=None):
         active = [item for item in report['findings'] if item['code'] not in args.ignore]
         if args.report:
             report_path = Path(args.report).resolve()
-            inputs = [report['map'], report['bsp'], *report['wads']]
+            inputs = [report['map'], report['bsp'], report.get('json'), *report['wads']]
             if report['bsp'] and report.get('game') != 'q2':
                 inputs.append(str(Path(report['bsp']).with_suffix('.lit')))
             if report_path in {Path(value).resolve() for value in inputs if value}:

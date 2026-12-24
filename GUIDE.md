@@ -1694,7 +1694,8 @@ balance**.
   `carve_pair` (different theme on the copy: blue / red), `perch`, `teleporter`, `jumppad`,
   `liquid`, `panel` (non-solid picture: emblem, banner), `inlay` (floor/ceiling texture anchored
   to its own rect; its edges may sit off the 16-unit grid; a crate, stand or pad
-  takes it only when the rect covers it wholly), `oculus` (ceiling becomes sky;
+  takes it only when the rect covers it wholly; pass `seamless=True` for plain repeating
+  floor/ceiling zones to opt out of `texcheck.py` `panel-tile-fraction`), `oculus` (ceiling becomes sky;
   texture only), `strip_ramp` /
   `strip_ramp_pos` (light strips that follow stairs), `label` (plan text), plus **SP primitives**:
   `WORLDTYPE` (`0` medieval / `1` runic / `2` base), optional `WAD` override (for shared episode
@@ -2062,7 +2063,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
 * **Fixture backing & placement (`check.py`)**: verifies full-footprint solid non-sky backing behind
   every `func_button` push face (both touch and shootable, catching floating or overhanging switches
   under `runtime mechanics`), checks `panel()` decals (`PANELS:`) against flat ceilings, exact
-  `sloped_ceils` planes, grid solids, and `prisms`, and flags `arch_door(..., trim=True)` rings
+  `sloped_ceils` planes, grid solids, and `prisms` as well as continuous solid non-sky wall
+  backing behind one broad face (catching banners spanning doorways or floating mid-air unless
+  `freestanding=True` is passed on `panel()`), and flags `arch_door(..., trim=True)` rings
   (`ARCH TRIMS:`) that protrude above walkable upper floors.
 * **Sky curtains & cross-team symmetry**: `check.py` warns (`SKY CURTAINS:`) when a `sky=True`
   carve or `oculus()` borders taller adjacent air without a solid lintel lip (matched by
@@ -2097,7 +2100,9 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   `>= 64u` if passable, or pull the lintel/sill to `<= 36u` so it clearly reads as a sight/grenade
   window.
 * **Items**: clear floor margin (QW servers drop items whose box starts in solid), not on a step
-  edge, not on a spawn. **Perches** must need the hook (not reachable with a plain jump).
+  edge, not on a spawn, and clear of teleporter source triggers/pads (including the `16u` rim collar
+  on `tele_pad`/`tele_pit` and `tele_gate`/`tele_recess` outer frames) and destinations (`64×64`
+  `dmspot` footprint in Q2, `32×32` landing hull in Q1). **Perches** must need the hook (not reachable with a plain jump).
 * **Race mode (`--mode race`)**: for directed movement courses (`MODE = 'race'` in `_core.py`),
   `check.py map.json --mode race` and `vprofile.py map.bsp --check --mode race [--race-max-gap 256] [--rj]`
   replace mutual-spawn connectivity with directed `start → checkpoint → finish` segment checks
@@ -2238,10 +2243,13 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   per-view means appear on tile captions and in `--report` JSON. Unsafe cameras are excluded.
   Compare with the group's maps using the same explicit render settings.
 * **Texture/visual lint**: `python3 qmap/texcheck.py map.map --bsp map.bsp --report lint.json`
-  checks local wall-course/U seams, 64u `*` portal centers, `func_plat` / `--panel-texture` fractional
-  panel tiling (`panel-tile-fraction`), leftover `bk_*` / `*_bk` blockout textures mixed into
-  custom-textured maps (`leftover-blockout`), WAD textures, illusionary liquid/sky
-  contents, sky overlays/curtains, and compiled pitch-black standable floor samples.
+  checks local wall-course/U seams, 64u `*` portal centers, `func_plat` / auto-discovered `inlay()`
+  (via companion `<NAME>.json` or `--json`; opt out repeating floor patches via `inlay(..., seamless=True)`)
+  / `--panel-texture` fractional panel tiling and inlay UV
+  origin alignment (`panel-tile-fraction`), uncontained vertical liquid faces (`uncontained-liquid`),
+  leftover `bk_*` / `*_bk` blockout textures mixed into custom-textured maps (`leftover-blockout`),
+  WAD textures, illusionary liquid/sky contents, sky overlays/curtains, and compiled pitch-black
+  standable floor samples.
   `TEXCHECK=1 bash build.sh` adds advisory lint to the template build. Use `--strict` for exit 1 on findings;
   review `NOT CHECKED` coverage and intentional seams. See [texture lint](qmap/TEXCHECK.md).
   `check.py` also automatically prints a `LEFTOVER BLOCKOUT TEXTURES` warning on every `build.sh` run
@@ -2434,11 +2442,19 @@ Treat `template/` and `qmap/` as an evolving workshop, not a frozen specificatio
   Standalone straight-up launchers (`pitch=-90` with explicit `speed`, without an overhead
   redirect trigger) rely on player air-control, so `vprofile.py`'s zero-input simulation bounces
   in place and reports them as a `no landing` miss (builds still succeed since `--check` exits 0).
-* Liquids need texture names starting `*water` / `*slime` / `*lava` right after `*` (packed via
+* Liquids need texture names starting `*water` / `*slime` / `*lava` right after `*` in Q1 (packed via
   `makewad.py` using `name=path.png` pairs, e.g. `*water_bk=bktex/liquid_water_bk.png` and
-  `*lava_bk=bktex/liquid_lava_bk.png` in `wad_args.txt`). `check.py`, `pick_spawns*.py`, and
-  `vprofile.py` all read liquid contents: `*lava*`/`*slime*` are excluded from walkable floor and
-  spawns, while `*water*` adds swim-out edges and stays off automated spawn candidates.
+  `*lava_bk=bktex/liquid_lava_bk.png` in `wad_args.txt`), or `.wal_json` `WATER`/`SLIME`/`LAVA`
+  contents in Q2 (`qmap/q2tex.py` `PRESETS['water']` emits opaque `flags=('WARP',)` matching Q1;
+  use `flags=('WARP', 'TRANS33')` or `('WARP', 'TRANS66')` for translucent Q2 water). Span
+  `liquid()` **wall-to-wall across a sealed basin** — letting `qbsp` clip the liquid cleanly against
+  solid walls, islands, and stairs rather than splitting it into partial sub-boxes that stop short of
+  solid geometry and leave freestanding vertical "aquarium walls". `check.py` (`UNCONTAINED LIQUIDS:`)
+  and `texcheck.py` (`uncontained-liquid` on compiled Q1/Q2 BSPs) flag vertical liquid faces bordering
+  open air; pass `open_sides=('-x', ...)` or `waterfall=True` on `liquid()` for intentional
+  waterfalls. `check.py`, `pick_spawns*.py`, and `vprofile.py` all read liquid contents:
+  `*lava*`/`*slime*` are excluded from walkable floor and spawns, while `*water*` adds swim-out
+  edges and stays off automated spawn candidates.
 * **KTX CTF**: flags `item_flag_team1/2`; base spawns `info_player_team1/2` (also written as
   `..._deathmatch` for `k_ctf_based_spawn 2`); `info_player_deathmatch` are respawns *and* rune
   spots. KTX `ctf` defaults: deathmatch 3 (weapons stay), based spawn 1, hook off, runes off, GA
@@ -3032,7 +3048,10 @@ directly by `ericw-tools` 2.0 (`-q2bsp -path ... -nodefaultpaths`) — no WAD2, 
    Q2PRO to log `ED_ParseEdict: syntax is not a field`.
 10. **Animated textures use `.wal_json` `"animation"` chains, not Q1 `+0..+9` prefixes:** use
     `qmap/q2tex.py`'s `write_anim_chain()` (setting `"animation": "<set>/<next>"` in each frame's
-    `.wal_json`). Q1 `+0..+9` texture names do not animate in Q2.
+    `.wal_json`). Q1 `+0..+9` texture names do not animate in Q2. For Q2 water transparency, note
+    that `q2tex.PRESETS['water']` emits opaque `flags=('WARP',)` (matching Q1); pass explicit
+    `flags=('WARP', 'TRANS33')` or `('WARP', 'TRANS66')` to `q2tex.write_wal_json()` / `save_q2_texture()`
+    for translucent water.
 11. **31-char texinfo name limit & 55-byte `.pak` path limit:** Q2's `q2_texinfo_t::texture[32]`
     truncates `<TEXSET>/<name>` past 31 chars, and Quake `PACK` entries fail past 55 bytes
     (`textures/<TEXSET>/<name>.png`). Keep per-map `TEXSET` and texture names short and descriptive
