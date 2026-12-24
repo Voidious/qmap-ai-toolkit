@@ -490,6 +490,76 @@ spawn(0, -64, 64, 90, 's2', sym=False)
                                                          f'expected {exp_tex} got {tex} at s={s_probe} z={z_probe} side={side}')
                                     s_probe += 4.0
 
+    def test_stairs_offgrid_mirror_centered_no_duplicate_brushes(self):
+        """Self-symmetric off-grid stairs under SYM='mirror' (centered on x=0) do not emit duplicate brushes."""
+        layout = """
+carve((-256, -128, 256, 256), 0, 256, 'hall', sym=False)
+fill((-64, 96, 64, 256), BOT, 64, None, sym=False)
+stairs(-64, 0, 64, 96, 'y', 0, 64, run=24, sym=True)
+spawn(0, -64, 0, 90, 's1', sym=False)
+spawn(0, 176, 64, 270, 's2', sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns = _load_template('mirror', layout_src=layout, items_src='', bounds='auto')
+            self.assertEqual(len(ns['OFFGRID_STAIRS']), 1)
+            self.assertEqual(len(ns['STAIRS']), 1)
+            mp, _, data = _build_and_dump(ns, td, 'offgrid_mirror_center')
+            _, brushes, _ = texcheck.map_data(mp)
+            step_boxes = [
+                (
+                    b['classname'],
+                    tuple(round(float(v), 2) for v in b['lower']),
+                    tuple(round(float(v), 2) for v in b['upper']),
+                )
+                for b in brushes
+                if abs(float(b['lower'][0]) - (-64.0)) < 0.1
+                and abs(float(b['upper'][0]) - 64.0) < 0.1
+                and abs((float(b['upper'][1]) - float(b['lower'][1])) - 24.0) < 0.1
+            ]
+            # 4 tread skins (func_group) + 3 base risers (worldspawn) = 7 unique brushes (never 14)
+            self.assertEqual(len(step_boxes), 7, step_boxes)
+            self.assertEqual(len(set(step_boxes)), 7, step_boxes)
+            chk = check.check_map(data, quiet=True)
+            self.assertEqual(chk['problems'], [])
+            self.assertEqual(chk['blocked_stairs'], [])
+
+        # Centered mirror off-grid stairs with flank='-x' still emit both -x and +x flanks without duplicating main steps
+        layout_flank = """
+carve((-256, -128, 256, 256), 0, 256, 'hall', sym=False)
+fill((-64, 96, 64, 256), BOT, 64, None, sym=False)
+stairs(-64, 0, 64, 96, 'y', 0, 64, run=24, flank='-x', sym=True)
+spawn(0, -64, 0, 90, 's1', sym=False)
+spawn(0, 176, 64, 270, 's2', sym=False)
+"""
+        with tempfile.TemporaryDirectory() as td:
+            ns_f = _load_template('mirror', layout_src=layout_flank, items_src='', bounds='auto')
+            self.assertEqual(len(ns_f['OFFGRID_STAIRS']), 1)
+            self.assertEqual(ns_f['OFFGRID_STAIRS'][0][7], ('-x', '+x'))
+            mp_f, _, data_f = _build_and_dump(ns_f, td, 'offgrid_mirror_center_flank')
+            _, brushes_f, _ = texcheck.map_data(mp_f)
+            main_boxes = [
+                (
+                    b['classname'],
+                    tuple(round(float(v), 2) for v in b['lower']),
+                    tuple(round(float(v), 2) for v in b['upper']),
+                )
+                for b in brushes_f
+                if abs(float(b['lower'][0]) - (-64.0)) < 0.1
+                and abs(float(b['upper'][0]) - 64.0) < 0.1
+                and abs((float(b['upper'][1]) - float(b['lower'][1])) - 24.0) < 0.1
+            ]
+            self.assertEqual(len(main_boxes), 7, main_boxes)
+            self.assertEqual(len(set(main_boxes)), 7, main_boxes)
+            flank_neg_x = [b for b in brushes_f if b['classname'] == 'func_group' and float(b['upper'][0]) <= -63.9
+                           and abs((float(b['upper'][1]) - float(b['lower'][1])) - 24.0) < 0.1]
+            flank_pos_x = [b for b in brushes_f if b['classname'] == 'func_group' and float(b['lower'][0]) >= 63.9
+                           and abs((float(b['upper'][1]) - float(b['lower'][1])) - 24.0) < 0.1]
+            self.assertEqual(len(flank_neg_x), 6)  # 0 + 1 + 2 + 3 flank steps
+            self.assertEqual(len(flank_pos_x), 6)
+            chk_f = check.check_map(data_f, quiet=True)
+            self.assertEqual(chk_f['problems'], [])
+            self.assertEqual(chk_f['blocked_stairs'], [])
+
 
 class TestClipCheckPy(unittest.TestCase):
     def test_clipped_stairs_walkable_and_low_ceiling_clip_ramp_caught(self):

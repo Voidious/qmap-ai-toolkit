@@ -449,11 +449,15 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
           '-y': (x0, y0 - 32, x1, y0), '+y': (x0, y1, x1, y1 + 32)}[lo]
     for rr in _both(ft, sym):
         stair_feet.append((rr, z_from))
-    STAIRS.append(((x0, y0, x1, y1), axis, z_from, z_to, bool(rev), run))
+    rect = (x0, y0, x1, y1)
+    STAIRS.append((rect, axis, z_from, z_to, bool(rev), run))
     if symmetric(sym):
+        r_sym = rot(rect)
         flip = SYM == 'rotate' or axis == 'x'
-        STAIRS.append((rot((x0, y0, x1, y1)), axis, z_from, z_to, (not rev) if flip else bool(rev), run))
-    offgrid = (run % C != 0) or any(v % C != 0 for v in (x0, y0, x1, y1))
+        sym_rev = (not rev) if flip else bool(rev)
+        if (r_sym, sym_rev) != (rect, bool(rev)):
+            STAIRS.append((r_sym, axis, z_from, z_to, sym_rev, run))
+    offgrid = (run % C != 0) or any(v % C != 0 for v in rect)
     if not offgrid:
         for k in range(n):
             h = z_from + 16 * ((n - k) if rev else (k + 1))
@@ -475,25 +479,32 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
                     fill(rr, h - s - 16, h - s, 'flank', sym)          # b2: plinth look, not stair edges
     else:
         zb = BOT if base is None else base
-        copies = [((x0, y0, x1, y1), bool(rev), flank)]
+        copies = [(rect, bool(rev), flank)]
         if symmetric(sym):
+            r_sym = rot(rect)
             flip = SYM == 'rotate' or axis == 'x'
+            sym_rev = (not rev) if flip else bool(rev)
             sym_flank = SIDE_ROT[flank] if flank else None
-            copies.append((rot((x0, y0, x1, y1)), (not rev) if flip else bool(rev), sym_flank))
+            if (r_sym, sym_rev) == (rect, bool(rev)):
+                if sym_flank != flank:
+                    copies[0] = (rect, bool(rev), (flank, sym_flank))
+            else:
+                copies.append((r_sym, sym_rev, sym_flank))
         for sr_all, s_rev, s_flank in copies:
             sx0, sy0, sx1, sy1 = sr_all
             OFFGRID_STAIRS.append((sr_all, axis, z_from, z_to, s_rev, run, base, s_flank))
+            s_flanks = s_flank if isinstance(s_flank, tuple) else ((s_flank,) if s_flank else ())
             for k in range(n):
                 h = z_from + 16 * ((n - k) if s_rev else (k + 1))
                 r = ((sx0 + run * k, sy0, sx0 + run * (k + 1), sy1) if axis == 'x'
                      else (sx0, sy0 + run * k, sx1, sy0 + run * (k + 1)))
                 for ci, cj in _rect_midpoint_cells(r):
                     _fill_air(ci, cj, zb, h, 'stair_step')
-                if s_flank:
+                for sf in s_flanks:
                     for cc in range(1, (h - z_from) // 16):
                         s = 16 * cc
                         rr = {'-x': (r[0] - s, r[1], r[0] - s + 16, r[3]), '+x': (r[2] + s - 16, r[1], r[2] + s, r[3]),
-                              '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[s_flank]
+                              '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[sf]
                         for ci, cj in _rect_midpoint_cells(rr):
                             _fill_air(ci, cj, zb, h - s, 'stair_step')
     if clip and n >= 2:

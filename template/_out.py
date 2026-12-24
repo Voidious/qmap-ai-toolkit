@@ -1073,18 +1073,19 @@ def detail_pieces():
                 st_top, st_bot, st_side, h_top % 128,
             ))
 
+        s_flanks = s_flank if isinstance(s_flank, tuple) else ((s_flank,) if s_flank else ())
         for k in range(n_steps):
             h = z_from + 16 * ((n_steps - k) if s_rev else (k + 1))
             step_r = ((x0 + run * k, y0, x0 + run * (k + 1), y1) if axis == 'x'
                       else (x0, y0 + run * k, x1, y0 + run * (k + 1)))
             _emit_offgrid_step(step_r, h, 'stair')
-            if s_flank:
+            for sf in s_flanks:
                 for cc in range(1, (h - z_from) // 16):
                     s = 16 * cc
                     fr = {'-x': (step_r[0] - s, step_r[1], step_r[0] - s + 16, step_r[3]),
                           '+x': (step_r[2] + s - 16, step_r[1], step_r[2] + s, step_r[3]),
                           '-y': (step_r[0], step_r[1] - s, step_r[2], step_r[1] - s + 16),
-                          '+y': (step_r[0], step_r[3] + s - 16, step_r[2], step_r[3] + s)}[s_flank]
+                          '+y': (step_r[0], step_r[3] + s - 16, step_r[2], step_r[3] + s)}[sf]
                     _emit_offgrid_step(fr, h - s, 'flank')
 
     ramp_tex = RAMP_TEX if 'RAMP_TEX' in globals() else {}
