@@ -1789,6 +1789,42 @@ spawn(256, 0, 0, 180, 's2', sym=False)
                 with self.assertRaises(ValueError):
                     ns_rot['ambient'](*args, **kwargs)
 
+    def test_zone_uses_all_eight_bk_zones_then_round_robins_least_used(self):
+        # Non-CTF map with 10 themes: first 6 take z1..z6, 7th unlocks z0, 8th unlocks z7
+        # (all 8 distinct with zero stderr notes), 9th+ round-robin least-used with stderr note.
+        ns = _load_template('none', layout_src='', items_src='')
+        err_first8 = io.StringIO()
+        with contextlib.redirect_stderr(err_first8):
+            first8 = [ns['zone'](f't{i}') for i in range(1, 9)]
+        self.assertEqual(first8, ['z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z0', 'z7'])
+        self.assertEqual(err_first8.getvalue(), '')
+
+        err_extra = io.StringIO()
+        with contextlib.redirect_stderr(err_extra):
+            extra = [ns['zone'](f't{i}') for i in range(9, 12)]
+        self.assertEqual(extra, ['z0', 'z1', 'z2'])
+        self.assertIn("zone('t9') reusing blockout zone 'z0'", err_extra.getvalue())
+        self.assertIn("zone('t10') reusing blockout zone 'z1'", err_extra.getvalue())
+        self.assertIn("zone('t11') reusing blockout zone 'z2'", err_extra.getvalue())
+
+        # CTF map: 'blue' and 'red' still claim z0 and z7 even if carved after 6 neutral themes
+        ns_ctf = _load_template('none', layout_src='', items_src='')
+        neutrals = [ns_ctf['zone'](f'mid{i}') for i in range(1, 7)]
+        self.assertEqual(neutrals, ['z1', 'z2', 'z3', 'z4', 'z5', 'z6'])
+        self.assertEqual(ns_ctf['zone']('blue'), 'z0')
+        self.assertEqual(ns_ctf['zone']('red'), 'z7')
+
+        # Pre-populated ZONE_OF with duplicate z0 avoids piling onto z0 once all 8 are used
+        ns_manual = _load_template('none', layout_src='', items_src='')
+        ns_manual['ZONE_OF'].update({
+            'a': 'z0', 'b': 'z0', 'c': 'z1', 'd': 'z2',
+            'e': 'z3', 'f': 'z4', 'g': 'z5', 'h': 'z6', 'i': 'z7',
+        })
+        err_man = io.StringIO()
+        with contextlib.redirect_stderr(err_man):
+            self.assertEqual(ns_manual['zone']('j'), 'z1')
+        self.assertIn("reusing blockout zone 'z1'", err_man.getvalue())
+
 
 if __name__ == '__main__':
     unittest.main()

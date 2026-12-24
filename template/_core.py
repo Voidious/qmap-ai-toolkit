@@ -76,15 +76,32 @@ def map_tex(name):
 
 def zone(th):
     """Blockout colour zone of a theme. Themes named in ZONE_OF keep their zone; 'blue' and 'red'
-    get the blue and red zones; the rest take the remaining zones in the order they are carved."""
+    get the blue ('z0') and red ('z7') zones; the rest take the remaining zones ('z1'..'z6') in
+    carve order, then unlock any unused 'z0'/'z7' slots (giving 8 distinct zones on non-CTF maps)
+    before assigning the least-used zone round-robin."""
     if th not in ZONE_OF:
         fixed = {'blue': 'z0', 'red': 'z7'}
         if th in fixed and fixed[th] not in ZONE_OF.values():
             ZONE_OF[th] = fixed[th]
         else:
-            used = set(ZONE_OF.values()) | {'z0', 'z7'}
-            free = [z for z in BK_ZONES if z not in used] or list(BK_ZONES)
-            ZONE_OF[th] = free[0]
+            assigned = set(ZONE_OF.values())
+            free = [z for z in BK_ZONES if z not in (assigned | {'z0', 'z7'})]
+            if not free:
+                free = [z for z in BK_ZONES if z not in assigned]
+            if free:
+                ZONE_OF[th] = free[0]
+            else:
+                counts = {z: 0 for z in BK_ZONES}
+                for v in ZONE_OF.values():
+                    if v in counts:
+                        counts[v] += 1
+                pick = min(BK_ZONES, key=lambda z: counts[z])
+                ZONE_OF[th] = pick
+                print(
+                    f'note: zone({th!r}) reusing blockout zone {pick!r} '
+                    f'(all {len(BK_ZONES)} BK_ZONES assigned; set ZONE_OF explicitly to control sharing)',
+                    file=sys.stderr,
+                )
     return ZONE_OF[th]
 
 
