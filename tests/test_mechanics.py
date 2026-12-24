@@ -402,9 +402,9 @@ door((-64,0,64,16),0,128,sym=False)
             self.assertIn('RUNTIME DECLARATIONS CHANGED: +1/-1', output.getvalue())
             self.assertIn('RUNTIME CHANGES BY CLASS: func_door +1/-1', output.getvalue())
             self.assertIn('EXCLUDED from static collision result', output.getvalue())
-            second.write_text(first.read_text().replace('bk_base', 'bk_trim'))
+            second.write_text(first.read_text().replace('bk_door', 'bk_trim'))
             self.assertEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(second))
-            second.write_text(first.read_text().replace('bk_base', 'clip').replace('bk_trim', 'clip'))
+            second.write_text(first.read_text().replace('bk_door', 'clip').replace('bk_trim', 'clip'))
             self.assertNotEqual(collide_cmp.runtime_entities(first), collide_cmp.runtime_entities(second))
             records = list(collide_cmp.entities('{ " classname " "func_plat" "speed" "100" "speed" "150" }', with_keys=True))
             self.assertEqual(records[0][2]['speed'], '150')
@@ -2880,6 +2880,74 @@ spawn(0, 0, 0, 0, 's1', sym=False)
         self.assertIsNone(data2['tele_fixtures'][1]['frame'])
         train_movers = [m for m in data2['movers'] if m['classname'] == 'func_train']
         self.assertEqual([m['tex'] for m in train_movers], ['st_plat'])
+
+    def test_default_door_uses_bk_door_and_avoids_flush_wall_u_phase(self):
+        import subprocess
+        import sys
+        from PIL import Image
+
+        texgen_script = Path(__file__).resolve().parent.parent / 'template' / 'texgen_blockout.py'
+        # 1. texgen_blockout.py emits 64x64 bk_door in both Q1 and Q2 modes
+        with tempfile.TemporaryDirectory() as td:
+            q1_dir = Path(td) / 'q1'
+            q1_dir.mkdir()
+            subprocess.run(
+                [sys.executable, str(texgen_script), 'bktex'],
+                cwd=q1_dir, check=True, capture_output=True, text=True,
+            )
+            wad_entries = dict(
+                line.split('=', 1)
+                for line in (q1_dir / 'wad_args.txt').read_text(encoding='utf-8').splitlines()
+                if '=' in line
+            )
+            self.assertIn('bk_door', wad_entries)
+            with Image.open(q1_dir / wad_entries['bk_door']) as im:
+                self.assertEqual(im.size, (64, 64))
+
+            q2_dir = Path(td) / 'textures' / 'bktex'
+            subprocess.run(
+                [sys.executable, str(texgen_script), str(q2_dir), '--game', 'q2'],
+                cwd=td, check=True, capture_output=True, text=True,
+            )
+            self.assertTrue((q2_dir / 'bk_door.png').is_file())
+            self.assertTrue((q2_dir / 'bk_door.wal_json').is_file())
+            with Image.open(q2_dir / 'bk_door.png') as im:
+                self.assertEqual(im.size, (64, 64))
+
+        # 2. Flush 16u-grid doorway off a 64u boundary (CDEFG-179 repro):
+        #    default door() uses bk_door -> 0 wall-u-phase findings; explicit bk_base with
+        #    world_u=False still reproduces wall-u-phase against coplanar bk_base wall kickplate.
+        def _run_flush_door(door_extra=''):
+            layout = f"""
+carve((-256, -320, 256, -96), 32, 256, 'south', sym=False)
+carve((-256, -80, 256, 192), 32, 256, 'north', sym=False)
+carve((-80, -96, 48, -80), 32, 160, 'north', door=True, sym=False)
+door((-80, -96, 48, -80), 32, 160, angle=-1, speed=320, wait=2{door_extra}, sym=False)
+spawn(0, 64, 32, 0, 's1', sym=False)
+"""
+            ns = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+            periods = {
+                'bk_base': (64, 32), 'bk_door': (64, 64), 'bk_trim': (64, 16),
+                'bk_z1_wall': (128, 128), 'bk_z2_wall': (128, 128),
+                'bk_z1_flr': (64, 64), 'bk_z2_flr': (64, 64),
+                'bk_z1_ceil': (64, 64), 'bk_z2_ceil': (64, 64),
+                'bk_z1_strp': (64, 16), 'bk_z2_strp': (64, 16),
+            }
+            with tempfile.TemporaryDirectory() as td:
+                mp, _, data = _build_and_dump(ns, td, 'flush_door')
+                faces, brushes, _ = texcheck.map_data(mp)
+            for face in faces:
+                face.period = periods.get(face.texture.lower())
+            vis = texcheck.source_visibility(faces, brushes)
+            findings = texcheck.alignment_checks(vis)
+            return data, [f for f in findings if f['code'] == 'wall-u-phase']
+
+        data_default, u_default = _run_flush_door()
+        self.assertEqual(data_default['movers'][0]['tex'], 'bk_door')
+        self.assertEqual(u_default, [], u_default)
+
+        _, u_legacy = _run_flush_door(", tex='bk_base'")
+        self.assertTrue(u_legacy, 'Expected flush bk_base door with world_u=False to trip wall-u-phase')
 
 
 if __name__ == '__main__':

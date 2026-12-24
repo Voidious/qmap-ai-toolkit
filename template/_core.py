@@ -144,7 +144,7 @@ TELE_WARP_TEX = '*bk_tele'        # default tele_gate/tele_recess/tele_pit/tele_
 TELE_MAT_TEX = 'bk_telemat'       # default tele_* threshold & exit mat inlay
 PLAT_TEX = 'bk_tread'             # default plat() and train() deck texture
 BUTTON_TEX = 'bk_wlamp'           # default button() and door(button=...) activation face texture
-DOOR_TEX = 'bk_base'              # default door(), secret_door(), episode_gate(), and boss_gate() face texture
+DOOR_TEX = 'bk_door'              # default door(), secret_door(), episode_gate(), and boss_gate() face texture (distinct from wall bk_base)
 MOVER_TEX_CENTER = {}             # optional {tex: (w, h)} map-wide centering sizes for single-slab movers
 _DEFAULT = object()               # sentinel distinguishing omitted tele_* texture args from explicit None (omit)
 
