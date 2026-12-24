@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -1150,6 +1151,29 @@ class TestQ2Renderer(unittest.TestCase):
         self.assertIsNotNone(cube_bsp.skybox)
         self.assertEqual(set(cube_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES))
 
+        # Running from inside maps/ with a bare relative filename must still resolve
+        # ../env/ skyboxes and ../textures/ wall PNGs (abspath parent-dir fix).
+        rel_wall_path = write_bsp38(
+            mod_dir / 'maps' / 'relwall.bsp',
+            texture='bktex/sky_bk',
+            lighting=bytes([128, 128, 128] * 9),
+        )
+        orig_cwd = os.getcwd()
+        try:
+            os.chdir(mod_dir / 'maps')
+            with warnings.catch_warnings(record=True) as caught_rel:
+                warnings.simplefilter('always')
+                rel_sky_bsp = render.BSP(cube_bsp_path.name)
+                rel_wall_bsp = render.BSP(rel_wall_path.name)
+        finally:
+            os.chdir(orig_cwd)
+        self.assertEqual(caught_rel, [])
+        self.assertIsNotNone(rel_sky_bsp.skybox)
+        self.assertEqual(set(rel_sky_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES))
+        self.assertEqual(rel_wall_bsp.missing_textures, set())
+        rel_wall_px = self._render_wall(rel_wall_bsp, intensity=1.0)[16, 16]
+        np.testing.assert_allclose(rel_wall_px, np.array([255, 0, 255]) * 128 / 255, atol=2)
+
         # 2) Verify all 6 cardinal directions, cube-edge straddles, and a 3-face corner render
         #    matching exact directional sky colours with zero cube-edge seams.
         W, H, fov = 48, 36, 90.0
@@ -1285,6 +1309,27 @@ class TestQ2Renderer(unittest.TestCase):
         # Looking straight up (+Z) hits missing `up` face -> falls back to 2D green PNG
         part_up = np.asarray(render.render(part_bsp, (0.0, 0.0, 0.0), 0.0, -90.0, 90.0, 33, 33, camera_check='off'))[16, 16]
         np.testing.assert_array_equal(part_up, [20, 220, 60])
+
+        # Partial skybox WITHOUT any 2D SURF_SKY PNG falls back to the blue sky gradient
+        # on missing faces while still projecting loaded cubemap faces
+        part_grad_root = self.root / 'partial_sky_grad'
+        q2tex.save_q2_skybox(part_grad_root / 'env', 'partg_', sample_sky, size=32, fmt='tga')
+        (part_grad_root / 'env' / 'partg_up.tga').unlink()
+        (part_grad_root / 'env' / 'partg_lf.tga').unlink()
+        part_grad_bsp_path = write_sky_cube_bsp38(
+            part_grad_root / 'partg.bsp', sky='partg_', texture='bktex/missing_sky',
+        )
+        with self.assertWarnsRegex(UserWarning, r"missing face\(s\): lf, up|missing face\(s\): up, lf"):
+            part_grad_bsp = render.BSP(part_grad_bsp_path)
+        self.assertEqual(set(part_grad_bsp.skybox.keys()), set(q2tex.Q2_SKY_FACES) - {'lf', 'up'})
+        # Loaded `rt` face (+X) still uses cubemap
+        pg_rt = np.asarray(render.render(part_grad_bsp, (0.0, 0.0, 0.0), 0.0, 0.0, 90.0, 33, 33, camera_check='off'))[16, 16]
+        np.testing.assert_allclose(pg_rt, [228, 128, 128], atol=3)
+        # Missing `up` (+Z) -> Q2_SKY_ZENITH; missing `lf` (-X horizon) -> Q2_SKY_HORIZON
+        pg_up = np.asarray(render.render(part_grad_bsp, (0.0, 0.0, 0.0), 0.0, -90.0, 90.0, 33, 33, camera_check='off'))[16, 16]
+        pg_lf = np.asarray(render.render(part_grad_bsp, (0.0, 0.0, 0.0), 180.0, 0.0, 90.0, 33, 33, camera_check='off'))[16, 16]
+        np.testing.assert_allclose(pg_up, render.Q2_SKY_ZENITH, atol=2)
+        np.testing.assert_allclose(pg_lf, render.Q2_SKY_HORIZON, atol=2)
 
         # Corrupt face file warns and falls back cleanly without crashing
         (part_root / 'env' / 'part_up.tga').write_bytes(b'not a valid tga image')
