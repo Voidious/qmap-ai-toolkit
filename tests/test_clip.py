@@ -397,6 +397,99 @@ spawn(160, 0, 64, 180, 's2', sym=False)
         with self.assertRaises(ValueError):
             ns_err['stairs'](0, -64, 48, 64, 'x', 0, 64, run=12, sym=False)
 
+    def test_stairs_offgrid_side_wall_textures_and_kickplate(self):
+        """Walls beside off-grid stairs never get ceiling-texture fallbacks and keep the room kickplate past step 0."""
+        for run in (20, 24, 28, 40):
+            length = 4 * run
+            for axis in ('x', 'y'):
+                for rev in (False, True):
+                    with self.subTest(run=run, axis=axis, rev=rev), tempfile.TemporaryDirectory() as td:
+                        if axis == 'x':
+                            layout = f"""
+carve((-128, -64, {length + 128}, 64), 0, 256, 'hall', sym=False)
+fill(({length}, -64, {length + 128}, 64), BOT, 64, None, sym=False)
+stairs(0, -64, {length}, 64, 'x', 0, 64, run={run}, rev={rev}, clip=False, sym=False)
+spawn(-64, 0, 0, 0, 's1', sym=False)
+spawn({length + 64}, 0, 64, 180, 's2', sym=False)
+""" if not rev else f"""
+carve((-128, -64, {length + 128}, 64), 0, 256, 'hall', sym=False)
+fill((-128, -64, 0, 64), BOT, 64, None, sym=False)
+stairs(0, -64, {length}, 64, 'x', 0, 64, run={run}, rev={rev}, clip=False, sym=False)
+spawn({length + 64}, 0, 0, 180, 's1', sym=False)
+spawn(-64, 0, 64, 0, 's2', sym=False)
+"""
+                        else:
+                            layout = f"""
+carve((-64, -128, 64, {length + 128}), 0, 256, 'hall', sym=False)
+fill((-64, {length}, 64, {length + 128}), BOT, 64, None, sym=False)
+stairs(-64, 0, 64, {length}, 'y', 0, 64, run={run}, rev={rev}, clip=False, sym=False)
+spawn(0, -64, 0, 90, 's1', sym=False)
+spawn(0, {length + 64}, 64, 270, 's2', sym=False)
+""" if not rev else f"""
+carve((-64, -128, 64, {length + 128}), 0, 256, 'hall', sym=False)
+fill((-64, -128, 64, 0), BOT, 64, None, sym=False)
+stairs(-64, 0, 64, {length}, 'y', 0, 64, run={run}, rev={rev}, clip=False, sym=False)
+spawn(0, {length + 64}, 0, 270, 's1', sym=False)
+spawn(0, -64, 64, 90, 's2', sym=False)
+"""
+                        ns = _load_template('none', layout_src=layout, items_src='', bounds='auto')
+                        base_tex = ns['textures']('wall', 'hall', 'base')[2]
+                        wall_tex = ns['textures']('wall', 'hall', 'wall')[2]
+                        ceil_tex = ns['textures']('wall', 'hall', 'wall')[1]
+                        mp, _, _ = _build_and_dump(ns, td, f'offgrid_wall_{run}_{axis}_{rev}')
+                        _, brushes, _ = texcheck.map_data(mp)
+
+                        # Collect wall faces on both lateral walls facing into the stair hall (-64 -> +n, +64 -> -n)
+                        side_faces = {-64: [], 64: []}
+                        perp_idx = 1 if axis == 'x' else 0
+                        along_idx = 0 if axis == 'x' else 1
+                        for b in brushes:
+                            if b['classname'] != 'worldspawn':
+                                continue
+                            for f in b['faces']:
+                                n_perp = float(f.normal[perp_idx])
+                                if abs(n_perp) < 0.99:
+                                    continue
+                                verts = f.vertices
+                                p_coord = float(verts[:, perp_idx].mean())
+                                if abs(p_coord - (-64.0)) < 0.1 and n_perp > 0.99:
+                                    side_faces[-64].append((
+                                        float(verts[:, along_idx].min()),
+                                        float(verts[:, along_idx].max()),
+                                        float(verts[:, 2].min()),
+                                        float(verts[:, 2].max()),
+                                        f.texture,
+                                    ))
+                                elif abs(p_coord - 64.0) < 0.1 and n_perp < -0.99:
+                                    side_faces[64].append((
+                                        float(verts[:, along_idx].min()),
+                                        float(verts[:, along_idx].max()),
+                                        float(verts[:, 2].min()),
+                                        float(verts[:, 2].max()),
+                                        f.texture,
+                                    ))
+
+                        # Sample every 4u along each real step tread, 8u above the tread on both side walls
+                        for k in range(4):
+                            h_k = 16 * ((4 - k) if rev else (k + 1))
+                            s0, s1 = run * k, run * (k + 1)
+                            z_probe = h_k + 8.0
+                            exp_tex = base_tex if h_k == 16 else wall_tex
+                            for side in (-64, 64):
+                                s_probe = s0 + 2.0
+                                while s_probe < s1:
+                                    hits = [
+                                        tex for a0, a1, z0, z1, tex in side_faces[side]
+                                        if a0 <= s_probe <= a1 and z0 <= z_probe <= z1
+                                    ]
+                                    self.assertTrue(hits, f'missing wall face at s={s_probe} z={z_probe} side={side}')
+                                    for tex in hits:
+                                        self.assertNotEqual(tex, ceil_tex,
+                                                            f'ceiling texture on wall at s={s_probe} z={z_probe} side={side}')
+                                        self.assertEqual(tex, exp_tex,
+                                                         f'expected {exp_tex} got {tex} at s={s_probe} z={z_probe} side={side}')
+                                    s_probe += 4.0
+
 
 class TestClipCheckPy(unittest.TestCase):
     def test_clipped_stairs_walkable_and_low_ceiling_clip_ramp_caught(self):

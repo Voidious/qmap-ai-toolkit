@@ -791,8 +791,23 @@ def detail_pieces():
     # brushes); the real ceiling wedge sits above the stepped Z over part of each cell, so wall
     # faces beside it must see room air up to top_z (with nocap=True) rather than falling back to
     # brush_text()'s ceiling texture on exposed triangular wall slivers under the slope.
-    wall_air = [[_air([(a, b, m) for a, b, m in cols[i][j] if m != 'ceil_slope']) for j in range(NY)]
-                for i in range(NX)]
+    # 'stair_step' is the midpoint-sampled 16u stand-in for off-grid stairs (run % C != 0): a cell
+    # straddling two steps can sit 16u above the lower real tread on part of the cell (run >= C so
+    # consecutive steps differ by at most 16u), so lower each 'stair_step' top by 16u in wall_air
+    # (dropping empty segments) so exposed wall slivers get room bands instead of ceiling fallbacks.
+    def _wall_col(col):
+        out = []
+        for a, b, m in col:
+            if m == 'ceil_slope':
+                continue
+            if m == 'stair_step':
+                if b - 16 > a:
+                    out.append((a, b - 16, m))
+                continue
+            out.append((a, b, m))
+        return out
+
+    wall_air = [[_air(_wall_col(cols[i][j])) for j in range(NY)] for i in range(NX)]
     zmap = resolve_themes()
 
     def solid_at(i, j, z):
@@ -804,6 +819,8 @@ def detail_pieces():
         g = wall_grammar(th)
         cm = next((m2 for (a2, b2), m2 in mats.items() if a2 == c), None)
         fm = next((m2 for (a2, b2), m2 in mats.items() if b2 == f), None)
+        if fm != 'stair_step' and any(m2 == 'stair_step' and b2 - 16 == f for (a2, b2), m2 in mats.items()):
+            fm = 'stair_step'
         has_slope = cm == 'ceil_slope' or any(
             m2 == 'ceil_slope' and a2 < c and b2 > f for (a2, b2), m2 in mats.items()
         )
@@ -820,7 +837,7 @@ def detail_pieces():
         bh = g['base_h']
         if fm == 'bridge' or bh <= 0:
             foot = None
-        elif fm == 'stair' and th not in STEP_KICK:
+        elif fm in ('stair', 'stair_step') and th not in STEP_KICK:
             rf = room_floor(p, q, f)
             foot = rf + bh if rf + bh > f else None     # level with the room floor; steps climb in front
         else:
