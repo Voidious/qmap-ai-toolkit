@@ -20,7 +20,7 @@ import view_sheet
 
 
 def write_bsp(path, *, lighting=None, light_offset=0, styles=(0, 255, 255, 255),
-              texture='stone', indices=None, shifts=(0, 0), hidden=False, back_contents=-2,
+              texture='stone', indices=None, tex_size=(16, 16), shifts=(0, 0), hidden=False, back_contents=-2,
               tree_copies=1):
     """A textured wall at x=0, solid behind it, air in front; 3x3 luxels."""
     lumps = [b''] * 15
@@ -28,8 +28,9 @@ def write_bsp(path, *, lighting=None, light_offset=0, styles=(0, 255, 255, 255),
     if hidden:
         lumps[0] = b'{"classname" "worldspawn"}{"classname" "trigger_teleport" "model" "*1"}\0'
     lumps[1] = struct.pack('<4fi', 1, 0, 0, 0, 0)
-    pixels = bytes([16] * 256) if indices is None else bytes(indices)
-    lumps[2] = struct.pack('<ii', 1, 8) + struct.pack('<16sII4I', texture.encode(), 16, 16, 40, 0, 0, 0) + pixels
+    tw, th = tex_size
+    pixels = bytes([16] * (tw * th)) if indices is None else bytes(indices)
+    lumps[2] = struct.pack('<ii', 1, 8) + struct.pack('<16sII4I', texture.encode(), tw, th, 40, 0, 0, 0) + pixels
     lumps[3] = b''.join(struct.pack('<3f', *point) for point in [(0, -16, -16), (0, 16, -16), (0, 16, 16), (0, -16, 16)])
     lumps[5] = struct.pack('<i2h6h2H', 0, -2, -1, -32, -32, -32, 32, 32, 32, 0, 1)
     lumps[6] = struct.pack('<8fii', 0, 1, 0, shifts[0], 0, 0, -1, shifts[1], 0, 0)
@@ -140,6 +141,46 @@ class TestRenderer(RendererFixture):
             with self.subTest(texture=texture):
                 write_bsp(self.path, texture=texture, lighting=bytes(9))
                 np.testing.assert_array_equal(self.image()[16, 16], render.PAL[16])
+
+    def test_q1_dual_layer_sky_composites_index_zero_over_background(self):
+        # Standard 256x128 Q1 dual-layer sky: left 128x128 foreground (index 0 = transparent),
+        # right 128x128 opaque background. Columns u < 64 have fg=0 (transparent -> show bg=200),
+        # columns u >= 64 have fg=35 (opaque cloud -> show fg=35).
+        fg = np.zeros((128, 128), dtype=np.uint8)
+        fg[:, 64:] = 35
+        bg = np.full((128, 128), 200, dtype=np.uint8)
+        dual = np.concatenate([fg, bg], axis=1)
+
+        # Facing -X (yaw=180) at wall x=0 (y=-16..16): S = y + shift_s.
+        # Shift S by 64 so y < 0 hits u in [48..63] (fg=0 -> bg=200) and y > 0 hits u in [64..79] (fg=35).
+        for texture, shift_s in (('sky_storm', 64), ('SKY_STORM', 64 + 128)):
+            with self.subTest(texture=texture, shift_s=shift_s):
+                write_bsp(self.path, texture=texture, tex_size=(256, 128),
+                          indices=dual.tobytes(), shifts=(shift_s, 0), lighting=bytes(9))
+                img, meta = render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 33, 33, return_meta=True)
+                arr = np.asarray(img)
+                # Left of center (y < 0 -> u < 64): transparent fg=0 falls through to bg=200 (not PAL[0] black!)
+                np.testing.assert_array_equal(arr[16, 8], render.PAL[200])
+                # Right of center (y > 0 -> u >= 64): opaque fg=35 overrides bg
+                np.testing.assert_array_equal(arr[16, 24], render.PAL[35])
+                self.assertTrue(meta['sky_mask'][16, 8])
+                self.assertTrue(meta['sky_mask'][16, 24])
+                self.assertFalse(meta['floor_mask'].any())
+
+        # All-zero foreground (like template/texgen_blockout.py sky_bk) renders purely background with no black holes
+        fg_empty = np.zeros((128, 128), dtype=np.uint8)
+        sky_bk = np.concatenate([fg_empty, bg], axis=1)
+        write_bsp(self.path, texture='sky_bk', tex_size=(256, 128), indices=sky_bk.tobytes(), lighting=bytes(9))
+        arr_bk = self.image()
+        np.testing.assert_array_equal(arr_bk[16, 16], render.PAL[200])
+        self.assertFalse(np.all(arr_bk == 0, axis=-1).any())
+
+        # Non-sky 256x128 wall texture is NOT composited (samples raw 256-wide array normally)
+        write_bsp(self.path, texture='wide_wall', tex_size=(256, 128),
+                  indices=dual.tobytes(), shifts=(64, 0), light_offset=-1, lighting=b'')
+        arr_wall = np.asarray(render.render(render.BSP(self.path), (16, 0, 0), 180, 0, 90, 33, 33))
+        # At shift_s=64, y < 0 hits raw col [48..63] which has index 0 (black), NOT composited with bg=200
+        np.testing.assert_array_equal(arr_wall[16, 8], [0, 0, 0])
 
     def test_black_rgb_falls_back_and_saturation_preserves_hue(self):
         write_lit(self.path, [0, 0, 0, 255, 16, 8] + [255, 16, 8] * 7)

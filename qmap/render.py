@@ -621,7 +621,14 @@ def render(bsp, cam, yaw, pitch, fov=95, W=960, H=540, *, gamma=1, contrast=1,
             else:
                 h, w = tex.shape
                 texture_s, texture_t = liquid_uv(P, vs, w, h) if liquid else (S, T)
-                idxs = tex[np.floor(texture_t).astype(int) % h, np.floor(texture_s).astype(int) % w]
+                if sky and w == 2 * h:
+                    u = np.floor(texture_s).astype(int) % h
+                    v = np.floor(texture_t).astype(int) % h
+                    fg = tex[v, u]
+                    bg = tex[v, h + u]
+                    idxs = np.where(fg != 0, fg, bg)
+                else:
+                    idxs = tex[np.floor(texture_t).astype(int) % h, np.floor(texture_s).astype(int) % w]
                 col = PAL[idxs] if liquid or sky else palette[idxs]
             if sky:
                 shade = np.ones(S.shape + (3,))

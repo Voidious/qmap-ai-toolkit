@@ -7,7 +7,10 @@ For Q1, QLIT version 1 files must contain exactly three RGB bytes for every samp
 the BSP lighting lump. A missing companion uses monochrome lighting; an invalid
 or unreadable companion emits a warning and falls back to monochrome. An empty
 BSP lighting lump skips companion loading. Use
-`--no-lit` to check how a Q1 map reads without colored lighting.
+`--no-lit` to check how a Q1 map reads without colored lighting. Standard Q1
+dual-layer `sky*` textures (`2×H × H`, typically `256×128`) composite the left
+foreground layer (palette index `0` transparent) over the right opaque background
+layer using the unbrightened palette.
 
 For Q2 BSP38, textures are loaded from PNGs next to the BSP (`textures/<name>.png`,
 `../textures/<name>.png`, or `<name>.png`), in the output directory, or via `--texdir`
