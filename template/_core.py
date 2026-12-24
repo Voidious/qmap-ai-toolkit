@@ -338,16 +338,68 @@ def fill(r, z0, z1, mat, sym=True):
 
 
 STAIR_WARNINGS = []  # warnings recorded when stairs(..., base=None) punches through lower carved air
+OFFGRID_STAIRS = []  # (rect, axis, z_from, z_to, rev, run, base, flank): off-grid stair flights
+
+
+def _rect_overlap_cells(r):
+    """Yield (i, j) grid cells whose 16u square overlaps rect r=(x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = r
+    ci0 = max(0, int(math.floor((x0 - XMIN) / C)))
+    ci1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
+    cj0 = max(0, int(math.floor((y0 - YMIN) / C)))
+    cj1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
+    for ci in range(ci0, ci1):
+        cx0 = XMIN + ci * C
+        if cx0 >= x1 or cx0 + C <= x0:
+            continue
+        for cj in range(cj0, cj1):
+            cy0 = YMIN + cj * C
+            if cy0 >= y1 or cy0 + C <= y0:
+                continue
+            yield ci, cj
+
+
+def _rect_midpoint_cells(r):
+    """Yield (i, j) grid cells whose midpoint (cx_m, cy_m) falls in [x0, x1) x [y0, y1)."""
+    x0, y0, x1, y1 = r
+    ci0 = max(0, int(math.floor((x0 - XMIN) / C)))
+    ci1 = min(NX, int(math.ceil((x1 - XMIN) / C)))
+    cj0 = max(0, int(math.floor((y0 - YMIN) / C)))
+    cj1 = min(NY, int(math.ceil((y1 - YMIN) / C)))
+    for ci in range(ci0, ci1):
+        cx_m = XMIN + ci * C + 0.5 * C
+        if not (x0 <= cx_m < x1):
+            continue
+        for cj in range(cj0, cj1):
+            cy_m = YMIN + cj * C + 0.5 * C
+            if not (y0 <= cy_m < y1):
+                continue
+            yield ci, cj
 
 
 def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=False, flank=None, clip=False):
     """Steps of 16 rising along +axis ('x' or 'y') from z_from+16 to z_to (rev: rising along -axis).
     Defaults to filling solid down to BOT (base=None); pass base=z_from on upper stacked floors
     (or base=BOT explicitly if punching through a lower room is intentional).
+    Supports integer runs >= C (default 16); off-grid runs such as run=24 emit exact step brushes
+    outside the 16u column grid with matching grid stand-ins for check.py.
     Pass clip=True to add an invisible player-clip ramp flush across the step noses (z_from+16
     to z_to, strictly inside the stair footprint with a 16u 45-degree step-0->step-1 lead-in
     bevel so foot landings stay untouched and players never snag the >18u step-height limit;
     requires run >= 24 and flank=None)."""
+    if axis not in ('x', 'y'):
+        raise ValueError(f"stairs({(x0, y0, x1, y1)}): axis must be 'x' or 'y', got {axis!r}")
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in (x0, y0, x1, y1, z_from, z_to)):
+        raise ValueError(f'stairs({(x0, y0, x1, y1)}): bounds and z_from/z_to must be integers')
+    if not (XMIN < x0 < x1 < XMAX and YMIN < y0 < y1 < YMAX):
+        raise ValueError(f'stairs({(x0, y0, x1, y1)}): bounds outside map limits')
+    if z_to <= z_from or (z_to - z_from) % 16 != 0:
+        raise ValueError(
+            f'stairs({(x0, y0, x1, y1)}): z_to - z_from must be a positive multiple of 16 '
+            f'(got {z_from}->{z_to})'
+        )
+    if isinstance(run, bool) or not isinstance(run, int) or run < C:
+        raise ValueError(f'stairs({(x0, y0, x1, y1)}): run must be an integer >= {C} (got run={run!r})')
     n = (z_to - z_from) // 16
     length = (x1 - x0) if axis == 'x' else (y1 - y0)
     assert length == n * run, (length, n, run)
@@ -378,7 +430,7 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
         lower_spans = []
         seen_cells = set()
         for cr in check_rects:
-            for ci, cj in cells(cr):
+            for ci, cj in _rect_overlap_cells(cr):
                 if (ci, cj) in seen_cells:
                     continue
                 seen_cells.add((ci, cj))
@@ -401,24 +453,49 @@ def stairs(x0, y0, x1, y1, axis, z_from, z_to, run=32, sym=True, base=None, rev=
     if symmetric(sym):
         flip = SYM == 'rotate' or axis == 'x'
         STAIRS.append((rot((x0, y0, x1, y1)), axis, z_from, z_to, (not rev) if flip else bool(rev), run))
-    for k in range(n):
-        h = z_from + 16 * ((n - k) if rev else (k + 1))
-        if axis == 'x':
-            r = (x0 + run * k, y0, x0 + run * (k + 1), y1)
-        else:
-            r = (x0, y0 + run * k, x1, y0 + run * (k + 1))
-        # b9: only the top 16 of each step is 'stair' (tread + riser texture); the mass
-        # underneath is plain structure, so buried or exposed sides get proper wall texturing
-        fill(r, BOT if base is None else base, h - 16, None, sym)
-        fill(r, h - 16, h, 'stair', sym)
-        # side treads on an open flank: every step is walkable from the side (agora fix, built in)
-        if flank:
-            for cc in range(1, (h - z_from) // 16):
-                s = 16 * cc
-                rr = {'-x': (r[0] - s, r[1], r[0] - s + 16, r[3]), '+x': (r[2] + s - 16, r[1], r[2] + s, r[3]),
-                      '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[flank]
-                fill(rr, BOT if base is None else base, h - s - 16, None, sym)
-                fill(rr, h - s - 16, h - s, 'flank', sym)          # b2: plinth look, not stair edges
+    offgrid = (run % C != 0) or any(v % C != 0 for v in (x0, y0, x1, y1))
+    if not offgrid:
+        for k in range(n):
+            h = z_from + 16 * ((n - k) if rev else (k + 1))
+            if axis == 'x':
+                r = (x0 + run * k, y0, x0 + run * (k + 1), y1)
+            else:
+                r = (x0, y0 + run * k, x1, y0 + run * (k + 1))
+            # b9: only the top 16 of each step is 'stair' (tread + riser texture); the mass
+            # underneath is plain structure, so buried or exposed sides get proper wall texturing
+            fill(r, BOT if base is None else base, h - 16, None, sym)
+            fill(r, h - 16, h, 'stair', sym)
+            # side treads on an open flank: every step is walkable from the side (agora fix, built in)
+            if flank:
+                for cc in range(1, (h - z_from) // 16):
+                    s = 16 * cc
+                    rr = {'-x': (r[0] - s, r[1], r[0] - s + 16, r[3]), '+x': (r[2] + s - 16, r[1], r[2] + s, r[3]),
+                          '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[flank]
+                    fill(rr, BOT if base is None else base, h - s - 16, None, sym)
+                    fill(rr, h - s - 16, h - s, 'flank', sym)          # b2: plinth look, not stair edges
+    else:
+        zb = BOT if base is None else base
+        copies = [((x0, y0, x1, y1), bool(rev), flank)]
+        if symmetric(sym):
+            flip = SYM == 'rotate' or axis == 'x'
+            sym_flank = SIDE_ROT[flank] if flank else None
+            copies.append((rot((x0, y0, x1, y1)), (not rev) if flip else bool(rev), sym_flank))
+        for sr_all, s_rev, s_flank in copies:
+            sx0, sy0, sx1, sy1 = sr_all
+            OFFGRID_STAIRS.append((sr_all, axis, z_from, z_to, s_rev, run, base, s_flank))
+            for k in range(n):
+                h = z_from + 16 * ((n - k) if s_rev else (k + 1))
+                r = ((sx0 + run * k, sy0, sx0 + run * (k + 1), sy1) if axis == 'x'
+                     else (sx0, sy0 + run * k, sx1, sy0 + run * (k + 1)))
+                for ci, cj in _rect_midpoint_cells(r):
+                    _fill_air(ci, cj, zb, h, 'stair_step')
+                if s_flank:
+                    for cc in range(1, (h - z_from) // 16):
+                        s = 16 * cc
+                        rr = {'-x': (r[0] - s, r[1], r[0] - s + 16, r[3]), '+x': (r[2] + s - 16, r[1], r[2] + s, r[3]),
+                              '-y': (r[0], r[1] - s, r[2], r[1] - s + 16), '+y': (r[0], r[3] + s - 16, r[2], r[3] + s)}[s_flank]
+                        for ci, cj in _rect_midpoint_cells(rr):
+                            _fill_air(ci, cj, zb, h - s, 'stair_step')
     if clip and n >= 2:
         if axis == 'x':
             bevel_r = (x1 - run, y0, x1 - run + 16, y1) if rev else (x0 + run - 16, y0, x0 + run, y1)
@@ -1503,7 +1580,7 @@ def teleporter(r, z, dx=None, dy=None, dz=None, ang=None, sym=True, height=None,
     not a permanent unlock -- ideal for SP monster closets); player_only=True sets spawnflag 1,
     silent=True sets spawnflag 2; drop_in=True (Q1 only) marks an elevated mid-air arrival."""
     if height is not None:
-        assert math.isfinite(height) and height >= 16, height
+        assert math.isfinite(height) and height >= 8, height
     tflags = _int_spawnflags(spawnflags)
     if player_only:
         tflags |= TELE_PLAYER_ONLY
@@ -1774,15 +1851,27 @@ def tele_recess(cx, cy, z, dx=None, dy=None, dz=None, ang=None, side='-y', th='r
 
 def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None,
              warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True,
-             dest=None, drop_in=False, exit_mat=True):
+             dest=None, drop_in=False, exit_mat=True, inset=0):
     """Floor or recessed pit teleporter pad: horizontal turbulent warp pad, matched trigger,
     optional 16u non-solid rim collar (`frame=None` omits the collar for tight shafts or lava
     trenches), beacon light, and optional 64x64 exit mat.
 
-    - `rect`: 16-grid footprint `(x0, y0, x1, y1)` at least 64x64 (in Q2, 64x64 matches the
-      fixed 64x64 `misc_teleporter` pad footprint).
+    - `rect`: 16-grid footprint `(x0, y0, x1, y1)` at least 64x64 (`64x64` stays valid for
+      `depth=0` flush pads and Q2's fixed 64x64 `misc_teleporter` pad; for Q1 walk-and-fall
+      recessed drop-in wells (`depth > 0`), `>= 96x96` — or `>= 80x80` — is recommended since a
+      `64x64` pit leaves only a `32x32` center drop window for a `32x32` player hull. Note that
+      a `96x96` pit with its default `16u` non-solid rim collar occupies a `128x128` dry
+      footprint).
     - `depth`: `0` for a flush pad on floor `z`, or a positive multiple of 16 (`16`, `32`, ...)
       to carve a sealed recessed well `[z - depth, z]` using theme `th` (propagating `TEAM_PAIR`).
+    - `height`: Q1 `trigger_teleport` brush height above `pit_floor = z - depth` (min `16` when
+      `depth == 0`, min `8` when `depth > 0`). Defaults keep recessed trigger tops clearly below
+      `z` (`depth=0 -> 32`, `depth=16 -> 8`, `depth=32 -> 16`, `depth >= 48 -> min(32, depth - 16)`)
+      so walking flat on the rim/collar never fires prematurely (`depth=32, height=16` gives a
+      `16u` drop margin).
+    - `inset`: optional non-negative integer horizontal inset (Q1 `trigger_teleport` shrunk inward
+      on all 4 sides inside `rect`, keeping trigger >= `32x32`; useful on `>= 80x80` pits, e.g.
+      `inset=8` or `inset=16`).
     - Pass `dest=name` to target a shared `tele_dest()`, and/or `drop_in=True` (Q1 only) for an
       elevated mid-air arrival. Returns a list of placed pit rects."""
     bounds = _mechanic_rect(rect)
@@ -1797,18 +1886,29 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
     pit_floor = z - depth
     if pit_floor <= BOT:
         raise ValueError(f'tele_pit floor {pit_floor} must sit above BOT={BOT}')
+    min_h = 8 if depth > 0 else 16
     if height is not None:
-        if isinstance(height, bool) or not isinstance(height, (int, float)) or not math.isfinite(height) or height < 16:
-            raise ValueError(f'tele_pit height must be finite >= 16, got {height!r}')
+        if isinstance(height, bool) or not isinstance(height, (int, float)) or not math.isfinite(height) or height < min_h:
+            raise ValueError(f'tele_pit height must be finite >= {min_h}, got {height!r}')
         trig_h = int(height) if float(height).is_integer() else float(height)
     elif depth == 0:
         trig_h = 32
     elif depth == 16:
-        trig_h = 16
+        trig_h = 8
     elif depth == 32:
-        trig_h = 24
+        trig_h = 16
     else:
-        trig_h = 32
+        trig_h = min(32, depth - 16)
+    if isinstance(inset, bool) or not isinstance(inset, (int, float)) or not math.isfinite(inset) or inset < 0 or not float(inset).is_integer():
+        raise ValueError(f'tele_pit inset must be a non-negative integer, got {inset!r}')
+    inset = int(inset)
+    if inset > 0:
+        pw, ph = bounds[2] - bounds[0], bounds[3] - bounds[1]
+        if pw - 2 * inset < 32 or ph - 2 * inset < 32:
+            raise ValueError(
+                f'tele_pit inset={inset} shrinks trigger below 32x32 '
+                f'({pw - 2 * inset}x{ph - 2 * inset} from {pw}x{ph})'
+            )
     if _is_q2_mode():
         assert isinstance(warp, str) and warp and not warp.rsplit('/', 1)[-1].lower().startswith('sky'), warp
     else:
@@ -1851,10 +1951,14 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
         if _is_q2_mode() and mat is not None:
             inlay(r_copy, pit_floor, mat, sym=False)
         index = len(teleports)
+        trig_rect = (
+            (r_copy[0] + inset, r_copy[1] + inset, r_copy[2] - inset, r_copy[3] - inset)
+            if inset else r_copy
+        )
         if use_dest is not None:
-            teleporter(r_copy, pit_floor, dest=use_dest, sym=False, height=trig_h)
+            teleporter(trig_rect, pit_floor, dest=use_dest, sym=False, height=trig_h)
         else:
-            teleporter(r_copy, pit_floor, tdx, tdy, tdz, tang, sym=False, height=trig_h, drop_in=eff_drop_in)
+            teleporter(trig_rect, pit_floor, tdx, tdy, tdz, tang, sym=False, height=trig_h, drop_in=eff_drop_in)
         if exit_mat and mat is not None and use_dest is None and not eff_drop_in:
             inlay((tdx - 32, tdy - 32, tdx + 32, tdy + 32), tdz, mat, sym=False)
         cx = (r_copy[0] + r_copy[2]) // 2
@@ -1866,7 +1970,7 @@ def tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, h
         )
         TELE_FIXTURES.append(dict(
             index=index, shape='pit', rect=list(r_copy), center=[cx, cy],
-            z=z, pit_floor=pit_floor, depth=depth, height=trig_h,
+            z=z, pit_floor=pit_floor, depth=depth, height=trig_h, inset=inset,
             warp=warp, frame=frame,
         ))
         placed.append(r_copy)

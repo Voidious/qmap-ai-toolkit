@@ -720,9 +720,15 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
                              (0, -1, 0), upper[1] / sv, su=su, sv=sv, mist=mist)
             if is_x:
                 su, sv = (upper[1] - lower[1]) / pw, (upper[2] - lower[2]) / ph
+                if normal[0] < 0:
+                    return vface(normal, position, ftex, (0, -1, 0), upper[1] / su,
+                                 (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
                 return vface(normal, position, ftex, (0, 1, 0), -lower[1] / su,
                              (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
             su, sv = (upper[0] - lower[0]) / pw, (upper[2] - lower[2]) / ph
+            if normal[1] > 0:
+                return vface(normal, position, ftex, (-1, 0, 0), upper[0] / su,
+                             (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
             return vface(normal, position, ftex, (1, 0, 0), -lower[0] / su,
                          (0, 0, -1), upper[2] / sv, su=su, sv=sv, mist=mist)
         if not local:
@@ -733,9 +739,19 @@ def profile_brush(points, axis, normal0, normal1, tex, local=True, texture_bound
                 offsets = (cw / 2.0 - (lower[0] + upper[0]) / 2.0 + 0.0,
                            ch / 2.0 + (lower[1] + upper[1]) / 2.0 + 0.0)
             elif is_x:
+                if normal[0] < 0:
+                    return vface(normal, position, ftex,
+                                 (0, -1, 0), cw / 2.0 + (lower[1] + upper[1]) / 2.0 + 0.0,
+                                 (0, 0, -1), ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0,
+                                 su=1, sv=1, mist=mist)
                 offsets = (cw / 2.0 - (lower[1] + upper[1]) / 2.0 + 0.0,
                            ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0)
             else:
+                if normal[1] > 0:
+                    return vface(normal, position, ftex,
+                                 (-1, 0, 0), cw / 2.0 + (lower[0] + upper[0]) / 2.0 + 0.0,
+                                 (0, 0, -1), ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0,
+                                 su=1, sv=1, mist=mist)
                 offsets = (cw / 2.0 - (lower[0] + upper[0]) / 2.0 + 0.0,
                            ch / 2.0 + (lower[2] + upper[2]) / 2.0 + 0.0)
         elif world_u:
@@ -854,8 +870,8 @@ def detail_pieces():
     for i in range(NX):
         for j in range(NY):
             for a, b, m in cols[i][j]:
-                if m in ('ramp', 'diag', 'ceil_slope'):
-                    continue                              # stand-ins: ramp / prism / sloped-ceil brush is written instead
+                if m in ('ramp', 'diag', 'ceil_slope', 'stair_step'):
+                    continue                              # stand-ins: ramp / prism / sloped-ceil / off-grid stair brush is written instead
                 own = {(f, c): room_theme(i, j, f, zmap) for f, c in air[i][j]}
                 ztop = next((t for (f, c), t in own.items() if f == b), None)
                 zbot = next((t for (f, c), t in own.items() if c == a), None)
@@ -987,6 +1003,72 @@ def detail_pieces():
             if ov > 0 and (best is None or ov > best[0]):
                 best = (ov, f, c)
         return info(p, q, best[1], best[2]) if best else None
+
+    # ---- off-grid stairs (e.g. run=24 on C=16): exact step brushes emitted outside the 16u grid ----
+    offgrid_stairs = OFFGRID_STAIRS if 'OFFGRID_STAIRS' in globals() else ()
+    for sr_all, axis, z_from, z_to, s_rev, run, base, s_flank in offgrid_stairs:
+        x0, y0, x1, y1 = sr_all
+        mx, my = (x0 + x1) / 2, (y0 + y1) / 2
+        pi = min(max(int((mx - XMIN) // C), 0), NX - 1)
+        pj = min(max(int((my - YMIN) // C), 0), NY - 1)
+        nt = air_info(mx, my, z_from, z_to + 64) or {'th': zmap[pi][pj] or 'room'}
+        th = nt['th']
+        wall_top, wall_bot, wall_side = textures('wall', th, 'wall')
+        wall_yo = wall_anchor(th) % WALL_PERIOD.get(zone(th), 128)
+        n_steps = (z_to - z_from) // 16
+
+        def _offgrid_step_box(bx0, by0, bz0, bx1, by1, bz1, top_t, bot_t, side_t, side_yo):
+            fx, fy = (0, 0)
+            if top_t in FLOOR_OFFSET:
+                fx, fy = FLOOR_OFFSET[top_t]
+            elif _is_q2_mode() and top_t.rsplit('/', 1)[-1] in FLOOR_OFFSET:
+                fx, fy = FLOOR_OFFSET[top_t.rsplit('/', 1)[-1]]
+            fs = [
+                sface((-1, 0, 0), (bx0, by0, bz0), side_t, 0, side_yo),
+                sface((0, -1, 0), (bx0, by0, bz0), side_t, 0, side_yo),
+                sface((0, 0, -1), (bx0, by0, bz0), bot_t, fx, fy),
+                sface((0, 0, 1), (bx1, by1, bz1), top_t, fx, fy),
+                sface((0, 1, 0), (bx1, by1, bz1), side_t, 0, side_yo),
+                sface((1, 0, 0), (bx1, by1, bz1), side_t, 0, side_yo),
+            ]
+            return '{\n' + '\n'.join(fs) + '\n}'
+
+        def _emit_offgrid_step(step_r, h_top, mat_top):
+            bx0, by0, bx1, by1 = step_r
+            zb_eff = BOT if base is None else base
+            if zb_eff >= z_from:
+                step_bot = min(zb_eff, h_top - 16)
+            else:
+                low_standin = [
+                    a for ci, cj in _rect_midpoint_cells(step_r)
+                    for a, _b, m in cols[ci][cj]
+                    if m == 'stair_step' and a < z_from
+                ]
+                step_bot = min(low_standin) if low_standin else min(z_from, h_top - 16)
+            if h_top - 16 > step_bot:
+                EXTRA['world'].append(_offgrid_step_box(
+                    bx0, by0, step_bot, bx1, by1, h_top - 16,
+                    wall_top, wall_bot, wall_side, wall_yo,
+                ))
+            st_top, st_bot, st_side = textures(mat_top, th, None)
+            EXTRA['skin'].append(_offgrid_step_box(
+                bx0, by0, h_top - 16, bx1, by1, h_top,
+                st_top, st_bot, st_side, h_top % 128,
+            ))
+
+        for k in range(n_steps):
+            h = z_from + 16 * ((n_steps - k) if s_rev else (k + 1))
+            step_r = ((x0 + run * k, y0, x0 + run * (k + 1), y1) if axis == 'x'
+                      else (x0, y0 + run * k, x1, y0 + run * (k + 1)))
+            _emit_offgrid_step(step_r, h, 'stair')
+            if s_flank:
+                for cc in range(1, (h - z_from) // 16):
+                    s = 16 * cc
+                    fr = {'-x': (step_r[0] - s, step_r[1], step_r[0] - s + 16, step_r[3]),
+                          '+x': (step_r[2] + s - 16, step_r[1], step_r[2] + s, step_r[3]),
+                          '-y': (step_r[0], step_r[1] - s, step_r[2], step_r[1] - s + 16),
+                          '+y': (step_r[0], step_r[3] + s - 16, step_r[2], step_r[3] + s)}[s_flank]
+                    _emit_offgrid_step(fr, h - s, 'flank')
 
     ramp_tex = RAMP_TEX if 'RAMP_TEX' in globals() else {}
     for rr, axis, sg, z0, z1, bands in RAMPS:
@@ -1806,7 +1888,7 @@ def wall_ribs():
                 if not g['ribs']:
                     continue
                 fm = next((m2 for (a2, b2), m2 in mats.items() if b2 == f), None)
-                if fm in ('ramp', 'stair', 'bridge', 'perch'):
+                if fm in ('ramp', 'stair', 'stair_step', 'bridge', 'perch'):
                     continue
                 if any(r[0] <= cx_ <= r[2] and r[1] <= cy_ <= r[3] and f == rz0
                        for r, _, _, rz0, _, _ in RAMPS):
@@ -2712,8 +2794,12 @@ def _dump_surface_textures():
 
     active_mats = {
         m for i in range(NX) for j in range(NY) for _a, _b, m in cols[i][j]
-        if m not in (None, 'diag', 'ramp', 'clip')
+        if m not in (None, 'diag', 'ramp', 'stair_step', 'clip')
     }
+    if globals().get('OFFGRID_STAIRS'):
+        active_mats.add('stair')
+        if any(entry[7] for entry in OFFGRID_STAIRS):
+            active_mats.add('flank')
     sample_th = sorted_themes[0]
     for m in sorted(active_mats):
         try:

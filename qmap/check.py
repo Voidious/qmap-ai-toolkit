@@ -1226,7 +1226,7 @@ def check_prism_separation(d, AIR, min_sep=DEFAULT_MIN_PRISM_SEP):
         else:
             mount_sources = []
 
-        backing_mats = ('wall', 'ramp', 'stair', 'flank')
+        backing_mats = ('wall', 'ramp', 'stair', 'stair_step', 'flank')
         best_grid = None
         for f, zlo, zhi in floor_bands:
             mounted_planes = []
@@ -2850,7 +2850,7 @@ def _parse_misc_teleporter(entry):
 
 
 # ------------------------------------------------------------------ main check runner
-def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air=None, mode='arena'):
+def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air=None, mode='arena', notes=None):
     """Conservative swept-box, rider headroom, button backing/activation and teleporter enclosure/landing/exit checks.
     Uses authoring-grid solids (including architectural stand-ins), not runtime motion/timing.
     Player-hull checks (teleporter stance/runway/drop-in, tele_pit opening headroom, touch-button
@@ -3415,6 +3415,28 @@ def check_mechanics(d, game=None, sp_elevated_tele_ok=None, air=None, player_air
                         f"teleporter #{index}: tele_pit recessed enclosure breached on {', '.join(breaches)} "
                         f"(need >= {cell}u solid seal around/below pit at z={pit_floor}..{rim_z})"
                     )
+                if not is_q2:
+                    tmeta_p = (d.get('tele_meta') or {}).get(str(index)) or (d.get('tele_meta') or {}).get(index) or {}
+                    trig_h = tmeta_p.get('height')
+                    if trig_h is None:
+                        trig_h = fixture.get('height')
+                    if trig_h is None:
+                        trig_h = 72
+                    trig_top = float(pit_floor) + float(trig_h)
+                    if trig_top >= float(rim_z) - 1e-6:
+                        findings.append(
+                            f'teleporter #{index}: recessed tele_pit (depth={depth}) has trigger top at '
+                            f'z={trig_top:g} >= rim_z={rim_z} (triggers prematurely when walking flat on '
+                            f'the rim/collar; reduce height below {depth} so trigger sits below rim_z)'
+                        )
+                    elif notes is not None:
+                        pw_p, ph_p = px1 - px0, py1 - py0
+                        if min(pw_p, ph_p) < 80:
+                            notes.append(
+                                f'teleporter #{index}: recessed tele_pit is {pw_p}x{ph_p} '
+                                f'(only {min(pw_p, ph_p) - 32}u center drop window for a 32x32 player hull; '
+                                f'use >= 96x96 — or >= 80x80 — for reliable sprint drop-in, or depth=0 for a flush 64x64 pad)'
+                            )
             if fixture.get('frame'):
                 px0, py0, px1, py1 = prect
                 collar_checks = (
@@ -4424,21 +4446,19 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         th = _tele_height(tidx)
         tz0, tz1 = float(z), float(z) + th
         TELE_VOLS.append((tidx, r, tz0, tz1, dest, (dx, dy, dz)))
-        for i in range((r[0] - XMIN) // C, (r[2] - XMIN) // C):
-            for j in range((r[1] - YMIN) // C, (r[3] - YMIN) // C):
-                TELEPORTS[(i, j, z)] = dest
         i0 = max(0, int(math.floor((r[0] - XMIN) / C)))
         i1 = min(NX, int(math.ceil((r[2] - XMIN) / C)))
         j0 = max(0, int(math.floor((r[1] - YMIN) / C)))
         j1 = min(NY, int(math.ceil((r[3] - YMIN) / C)))
         for i in range(i0, i1):
-            cx_ = XMIN + i * C + C / 2.0
-            if not (r[0] <= cx_ < r[2]):
+            cx0 = XMIN + i * C
+            if min(cx0 + C, r[2]) - max(cx0, r[0]) < C / 2.0 - 1e-6:
                 continue
             for j in range(j0, j1):
-                cy_ = YMIN + j * C + C / 2.0
-                if not (r[1] <= cy_ < r[3]):
+                cy0 = YMIN + j * C
+                if min(cy0 + C, r[3]) - max(cy0, r[1]) < C / 2.0 - 1e-6:
                     continue
+                TELEPORTS[(i, j, z)] = dest
                 TELE_BY_COL.setdefault((i, j), []).append((tidx, tz0, tz1, dest))
                 for a, _b in PLAYER_AIR[i][j]:
                     if (i, j, a) in nodes and tz0 < a + HEAD and tz1 > a:
@@ -11388,15 +11408,19 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         for bnote in sp_budget['notes']:
             out('  note: ' + bnote)
 
+    mechanics_notes = []
     mechanics_bad = check_mechanics(
         d, game=gname,
         sp_elevated_tele_ok=(sp_elevated_tele_ok if mode == 'sp' else None),
         air=AIR, player_air=PLAYER_AIR,
         mode=mode,
+        notes=mechanics_notes,
     )
     out('runtime mechanics: ' + (f'{len(mechanics_bad)} PROBLEMS' if mechanics_bad else 'clear (authoring-grid checks)'))
     for finding in mechanics_bad:
         out('  - ' + finding)
+    for note in mechanics_notes:
+        out('  note: ' + note)
     if d.get('movers'):
         if mode != 'sp':
             out('NOT SIMULATED: runtime movers are absent from this static reachability graph; test activation, waiting and riding in-client')
@@ -11444,6 +11468,7 @@ def check_map(d, min_prism_sep=DEFAULT_MIN_PRISM_SEP, quiet=False, game=None,
         monster_problems=monster_problems,
         wiring_warnings=wiring_warns,
         mechanics=mechanics_bad,
+        mechanics_notes=mechanics_notes,
         problems=problems,
         item_problems=iprob,
         traps=trap_groups,
