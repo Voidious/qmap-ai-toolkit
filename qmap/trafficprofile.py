@@ -287,7 +287,7 @@ def _resolve_arena(ents, mode, *, is_q2, arena):
     if len(distinct_arenas) == 1:
         only = distinct_arenas[0]
         return only, arena_names.get(only), distinct_arenas
-    return None, None, distinct_arenas
+    return 1, arena_names.get(1), distinct_arenas
 
 
 def _reachable_from_nodes(graph, seed_nodes):

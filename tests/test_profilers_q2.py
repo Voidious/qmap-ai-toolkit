@@ -545,7 +545,7 @@ class TestTrafficProfileQ2(unittest.TestCase):
                     rc = trafficprofile.main([str(dm_bsp), '--mode', alias])
                 self.assertEqual(rc, 0)
                 self.assertTrue(buf.getvalue().startswith('game: q2\n'))
-                self.assertIn('q2_dm (OpenRA2)', buf.getvalue())
+                self.assertIn('q2_dm (OpenRA2, arena 1)', buf.getvalue())
 
             r_tdm = trafficprofile.traffic_profile(dm_bsp, mode='OpenTDM')
             self.assertEqual(r_tdm['game'], 'q2')
@@ -660,6 +660,8 @@ class TestTrafficProfileQ2(unittest.TestCase):
             four_bsp = build_multi('ra2_four.bsp', 4)
 
             rep_single = trafficprofile.traffic_profile(single_bsp, mode='OpenRA2')
+            self.assertEqual(rep_single['arena'], 1)
+            self.assertEqual(rep_single['settings']['arena'], 1)
             self.assertEqual(rep_single['coverage']['possible_pairs'], 56)
             self.assertEqual(rep_single['coverage']['sampled_pairs'], 56)
             self.assertAlmostEqual(rep_single['coverage']['routed_weight'], 1.0, places=6)
@@ -741,6 +743,18 @@ class TestTrafficProfileQ2(unittest.TestCase):
             self.assertEqual(rep_exp1['arena'], 1)
             self.assertEqual(rep_exp1['coverage']['reachable_cells'], rep_single['coverage']['reachable_cells'])
             self.assertLess(rep_exp1['coverage']['reachable_cells'], rep_exp1['coverage']['floor_cells'])
+
+            # --diff between a build without arena keys and one that adds arena=1 works without --arena 1
+            diff_keyless_to_a1 = trafficprofile.compare(rep_single, rep_exp1)
+            self.assertEqual(diff_keyless_to_a1['matched_cells'], rep_single['coverage']['reachable_cells'])
+            self.assertEqual(diff_keyless_to_a1['added_cells'], 0)
+            self.assertEqual(diff_keyless_to_a1['removed_cells'], 0)
+            self.assertEqual(diff_keyless_to_a1['mean_absolute_shift'], 0.0)
+            diff_buf = io.StringIO()
+            with redirect_stdout(diff_buf):
+                rc = trafficprofile.main(['--diff', str(single_bsp), str(explicit_one_bsp), '--mode', 'OpenRA2'])
+            self.assertEqual(rc, 0)
+            self.assertIn('TRAFFIC SHIFT:', diff_buf.getvalue())
 
             # CLI --arena + --png-dir + compare() same-arena vs cross-arena
             out_dir = Path(td) / 'figs'
