@@ -76,7 +76,7 @@ def main(argv=None):
         allow_abbrev=False,
     )
     parser.add_argument('out', help='output WAD2 file path (e.g. mymap_b1.wad)')
-    parser.add_argument('textures', nargs='*', metavar='name=path.png',
+    parser.add_argument('textures', nargs='+', metavar='name=path.png',
                         help='texture entries mapping WAD texture name to source PNG path')
     args = parser.parse_args(argv)
     lumps = []

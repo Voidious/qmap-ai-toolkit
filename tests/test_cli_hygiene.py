@@ -135,6 +135,29 @@ class TestCliHelpHygiene(unittest.TestCase):
             self.assertNotIn('Traceback', bad.stderr)
             self.assertFalse(bad_wad.exists())
 
+            # Zero texture entries (e.g. empty wad_args.txt) or forgotten output WAD path must not write files
+            empty_wad = tdp / 'empty.wad'
+            zero = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'makewad.py'), str(empty_wad)],
+                cwd=td,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(zero.returncode, 2)
+            self.assertNotIn('Traceback', zero.stderr)
+            self.assertFalse(empty_wad.exists())
+
+            stray_spec = f'wall={tex.name}'
+            forgot_out = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'makewad.py'), stray_spec],
+                cwd=td,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(forgot_out.returncode, 2)
+            self.assertNotIn('Traceback', forgot_out.stderr)
+            self.assertFalse((tdp / stray_spec).exists())
+
     def test_section_default_cuts_pad_variants_and_empty_cut_error(self):
         with tempfile.TemporaryDirectory() as td:
             tdp = pathlib.Path(td)
