@@ -1757,7 +1757,7 @@ balance**.
     `warp`, `frame`, `mat`, `sym`, `dest`, `drop_in` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
-  - `tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None, warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False, exit_mat=True, inset=0)`
+  - `tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None, warp=TELE_WARP_TEX, frame=EDGE_TEX, mat=TELE_MAT_TEX, sym=True, dest=None, drop_in=False, exit_mat=True, inset=0)`
     builds a **floor or recessed pit** teleporter pad (`rect` on the 16-grid, `>= 64×64`; `64×64`
     remains valid for `depth=0` flush pads and Q2's fixed `64×64` `misc_teleporter` pad, while
     **`>= 96×96` (or `>= 80×80`) with `depth=32, height=16`** is recommended for Q1 walk-and-fall
@@ -1765,7 +1765,7 @@ balance**.
     player hull, so off-center or sprint approaches skim across the rim, whereas `96×96` drops
     cleanly from any angle and `depth=32, height=16` leaves a `16u` vertical margin below the rim
     even on `450+ u/s` QW bunnyhops; note that a `96×96` pit with its default `16u` non-solid rim
-    collar occupies a **`128×128` dry footprint**): horizontal `*bk_tele` warp pad, matched trigger
+    collar occupies a **`128×128` dry footprint**): horizontal `TELE_WARP_TEX` warp pad, matched trigger
     (min `height=8` when `depth > 0`; defaults keep recessed trigger tops strictly below `z` —
     `depth=0 -> 32`, `depth=16 -> 8`, `depth=32 -> 16`, `depth >= 48 -> min(32, depth - 16)` — and
     optional integer `inset=` shrinks the Q1 trigger horizontally inside `rect` on `>= 80×80` pits,
