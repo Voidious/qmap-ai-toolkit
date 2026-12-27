@@ -4,7 +4,7 @@ so a layout is judged as a layout and no earlier map's look leaks into a new one
   bk_z0..z7_{wall,flr,ceil,strp}  eight zone colours. Walls carry height marks (thin line every 32,
                                   strong every 128, joints every 64), floors a 64 checker with a 16
                                   grid - so heights and distances can be read off a screenshot.
-  bk_base, bk_trim, bk_tread, bk_riser, bk_pillar, bk_pbase, bk_pcap, bk_perch, bk_crate,
+  bk_base, bk_door, bk_trim, bk_tread, bk_riser, bk_pillar, bk_pbase, bk_pcap, bk_perch, bk_crate,
   bk_cratetop, bk_stand, bk_pad, bk_lampbox, bk_light, bk_wlamp, bk_panel, sky_bk,
   *water_bk, *lava_bk, *bk_tele, bk_telemat (Q2 mode replaces '*' liquids with water_bk /
   lava_bk / slime_bk / bk_tele, adds bk_mist, bk_clip, and animated bk_pulse_0..1).
@@ -96,6 +96,17 @@ def _lamp_wall_rgb():
     return rgb
 
 
+def _door_tile(seed=21):
+    rgb = plain(64, 64, (86, 94, 104), seed, (('x', 64, 0.65), ('y', 64, 0.65)))
+    yy, xx = np.mgrid[0:64, 0:64]
+    frame = (xx < 6) | (xx >= 58) | (yy < 6) | (yy >= 58)
+    inner = (xx >= 10) & (xx < 54) & (yy >= 10) & (yy < 54)
+    rgb[frame] *= 0.82
+    rgb[inner] *= 1.12
+    rgb[(yy >= 30) & (yy < 34) & (xx >= 6) & (xx < 58)] *= 0.78
+    return rgb
+
+
 def _mist_tile(seed):
     rgb = plain(64, 64, (74, 114, 92), seed, (('x', 32, 0.8), ('y', 32, 0.8)))
     yy, xx = np.mgrid[0:64, 0:64]
@@ -162,6 +173,7 @@ def main(outdir, game=None, texset=None):
             put_q2(f'bk_{z}_ceil', ceil(col, 30 + k), preset='floor')
             put_q2(f'bk_{z}_strp', strip(40 + k, return_rgb=True), preset='light', value=100)
         put_q2('bk_base', plain(32, 64, (54, 52, 50), 1, (('y', 32, 0.6),)), preset='solid_wall')
+        put_q2('bk_door', _door_tile(), preset='solid_wall')
         put_q2('bk_trim', plain(16, 64, (150, 146, 136), 2, (('y', 16, 0.6),)), preset='solid_wall')
         put_q2('bk_tread', plain(32, 32, (150, 146, 136), 3, (('y', 32, 0.75),)), preset='floor')
         put_q2('bk_riser', plain(16, 32, (104, 100, 94), 4, (('y', 16, 0.7),)), preset='solid_wall')
@@ -212,6 +224,7 @@ def main(outdir, game=None, texset=None):
         put(f'bk_{z}_ceil', ceil(col, 30 + k))
         put(f'bk_{z}_strp', strip(40 + k))
     put('bk_base', plain(32, 64, (54, 52, 50), 1, (('y', 32, 0.6),)))
+    put('bk_door', _door_tile())
     put('bk_trim', plain(16, 64, (150, 146, 136), 2, (('y', 16, 0.6),)))
     put('bk_tread', plain(32, 32, (150, 146, 136), 3, (('y', 32, 0.75),)))
     put('bk_riser', plain(16, 32, (104, 100, 94), 4, (('y', 16, 0.7),)))
