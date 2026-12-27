@@ -153,7 +153,7 @@ not split the match, timeout-paused frames (`PM_FREEZE`) are marked non-alive by
 matches (`Match aborted.` from `vote abort`, `<name> has ended the match.` from
 admin `break`, or `Match canceled, no players remaining.`) are excluded rather
 than paired with their trailing end print (forfeit endings with `Match ended.`
-remain complete windows). Plain DM, OpenFFA, and CTF recordings without text
+remain complete windows). Plain DM, OpenFFA, OpenRA2, and CTF recordings without text
 start/end prints require `--start`/`--end` or `--whole-demo`. Unfinished starts
 are never paired with an end after the next match restart. There is no silent
 whole-demo fallback: incomplete recordings refuse unless `--skip-incomplete`
@@ -166,7 +166,10 @@ origins are converted to feet (-24 units) and projected to nearby supported floo
 (within 32 XY, floor at most 8 above / 96 below the feet). Rejected time and
 matched fractions are reported; on Quake 2 demos, unmatched time typically comes
 from high-airborne drops or grapple arcs (`dz > 96u`), mid-shaft `func_plat` lift
-travel, and water/slime swimming. Duplicate demo bytes are refused; filename map
+travel, and water/slime swimming. On multi-arena OpenRA2 demos analyzed with
+`--arena N`, alive players in other arenas also fall outside arena `N`'s
+reachable floor and count as unmatched time, reducing `matched_fraction` without
+affecting arena `N`'s patch correlation or hot/cold ratio. Duplicate demo bytes are refused; filename map
 tags, when present, must match the BSP stem, and `.mvd2` demos additionally check
 embedded `mvd_serverdata` map names against the BSP stem (refusing wrong-map
 demos and restricting multi-map recordings to segments matching the BSP). This
@@ -177,7 +180,7 @@ case-insensitively after trimming whitespace (on Q2 `.mvd2`, `ctf_r`/`ctf_b`
 skins normalize to `red`/`blue` while other skins are exposed as their skin name
 such as `male/grunt` or `female/jezebel`). Use `--teams clan1,clan2` (or
 `--teams male/grunt,female/jezebel` on Q2 OpenTDM) for custom rosters; FFA,
-OpenFFA, and OpenTDM include all named players unless a filter is supplied.
+OpenFFA, OpenTDM, and OpenRA2 include all named players unless a filter is supplied.
 Coverage reports included/excluded player counts and excluded team names, with
 CLI warnings for exclusions or empty runs.
 
