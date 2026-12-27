@@ -767,6 +767,35 @@ def detect_map_game(txt):
     return 'q1'
 
 
+_BSP_MAGICS = (b'\x1d\x00\x00\x00', b'BSP2', b'2PSB', b'IBSP', b'QBSP')
+
+
+def _read_map_text(path):
+    """Read a UTF-8 `.map` source file, refusing compiled `.bsp` or binary inputs cleanly."""
+    p = pathlib.Path(path)
+    if p.suffix.lower() == '.bsp':
+        raise ValueError(f'{path}: collide_cmp.py compares .map source files, not compiled .bsp files')
+    raw = p.read_bytes()
+    if raw[:4] in _BSP_MAGICS:
+        raise ValueError(
+            f'{path}: compiled BSP binary detected; collide_cmp.py compares .map source files, '
+            f'not compiled .bsp files'
+        )
+    if b'\x00' in raw:
+        raise ValueError(
+            f'{path}: binary file detected; collide_cmp.py compares .map source files, '
+            f'not compiled .bsp files'
+        )
+    try:
+        txt = raw.decode('utf-8')
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f'{path}: non-UTF-8/binary file; collide_cmp.py compares .map source files, '
+            f'not compiled .bsp files'
+        ) from exc
+    return txt.replace('\r\n', '\n').replace('\r', '\n')
+
+
 def brushes(path, *, game='q1', search_paths=None):
     """Brushes per content class, with a stderr note accounting for every one ignored.
 
@@ -783,8 +812,7 @@ def brushes(path, *, game='q1', search_paths=None):
     out = {k: [] for k, _, _, _ in CLASSES}
     skipped, mixed, no_normal = 0, 0, 0
     no_collision, submodel, no_contents = Counter(), Counter(), Counter()
-    with open(path) as f:
-        txt = f.read()
+    txt = _read_map_text(path)
     resolved_game = detect_map_game(txt) if game == 'auto' else q2tex.resolve_game_mode(game)
     is_q2 = resolved_game == 'q2'
     entity_table = WORLD_ENTITY_TYPES_Q2 if is_q2 else WORLD_ENTITY_TYPES
@@ -937,8 +965,7 @@ def runtime_entities(path, *, game='q1', search_paths=None):
     target wiring, timing, sound, skill spawnflags, and activation.
     """
     records = Counter()
-    with open(path) as source:
-        txt = source.read()
+    txt = _read_map_text(path)
     resolved_game = detect_map_game(txt) if game == 'auto' else q2tex.resolve_game_mode(game)
     is_q2 = resolved_game == 'q2'
     q2_paths = default_q2_search_paths(path, search_paths or ()) if is_q2 else ()
@@ -1272,15 +1299,18 @@ def main():
         sys.exit(2)
 
     pA, pB = pos[0], pos[1]
-    if game == 'auto':
-        with open(pA) as fa, open(pB) as fb:
-            gA, gB = detect_map_game(fa.read()), detect_map_game(fb.read())
-        resolved_game = 'q2' if (gA == 'q2' or gB == 'q2') else 'q1'
-    else:
-        resolved_game = game
-    A = brushes(pA, game=resolved_game, search_paths=search_paths)
-    B = brushes(pB, game=resolved_game, search_paths=search_paths)
-    report_runtime(pA, pB, game=resolved_game, search_paths=search_paths)
+    try:
+        if game == 'auto':
+            gA, gB = detect_map_game(_read_map_text(pA)), detect_map_game(_read_map_text(pB))
+            resolved_game = 'q2' if (gA == 'q2' or gB == 'q2') else 'q1'
+        else:
+            resolved_game = game
+        A = brushes(pA, game=resolved_game, search_paths=search_paths)
+        B = brushes(pB, game=resolved_game, search_paths=search_paths)
+        report_runtime(pA, pB, game=resolved_game, search_paths=search_paths)
+    except (ValueError, OSError) as exc:
+        print(f'error: {exc}', file=sys.stderr)
+        sys.exit(2)
     na = sum(not b[3] for b in A['solid'])
     nb = sum(not b[3] for b in B['solid'])
     print(f'{pA}: {len(A["solid"])} solid brushes ({na} non-axis), '
