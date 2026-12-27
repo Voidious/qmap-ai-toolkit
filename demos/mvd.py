@@ -1,5 +1,9 @@
 """Minimal QuakeWorld MVD reader: player positions over time, prints (frags / flag events), userinfo.
-Coords are short/8 (no FTE float coords in this demo). Unknown svc -> rest of that block skipped."""
+Coords are short/8 (no FTE float coords in this demo). Unknown svc -> rest of that block skipped.
+
+Usage: python3 demos/mvd.py <demo.mvd>
+"""
+import argparse
 import struct, sys
 
 DF_ORIGIN, DF_ANGLES, DF_EFFECTS, DF_SKINNUM = 1, 1 << 3, 1 << 6, 1 << 7
@@ -128,9 +132,21 @@ def parse(path):
     return players, track, prints, stats, unknown, t
 
 
-if __name__ == '__main__':
-    pl, tr, pr, st, unk, t = parse(sys.argv[1])
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument('demo', help='QuakeWorld .mvd demo file')
+    args = parser.parse_args(argv)
+    pl, tr, pr, st, unk, t = parse(args.demo)
     print('duration', round(t, 1), 's; track samples', len(tr), '; prints', len(pr))
     print('unknown svc counts', unk)
     for k, v in sorted(pl.items()):
         print(k, v['name'], v['team'])
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

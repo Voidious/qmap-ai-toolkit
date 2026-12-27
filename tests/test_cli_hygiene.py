@@ -1,4 +1,5 @@
 """Regression tests for CLI --help hygiene, missing-arg handling, and section.py default cuts."""
+import importlib.util
 import json
 import pathlib
 import subprocess
@@ -11,6 +12,8 @@ from PIL import Image
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 QMAP_DIR = REPO_ROOT / 'qmap'
 TEMPLATE_DIR = REPO_ROOT / 'template'
+DEMOS_DIR = REPO_ROOT / 'demos'
+HAS_MATPLOTLIB = importlib.util.find_spec('matplotlib') is not None
 
 
 def _minimal_map_json():
@@ -59,10 +62,15 @@ class TestCliHelpHygiene(unittest.TestCase):
         QMAP_DIR / 'strip_ill.py',
         QMAP_DIR / 'collide_cmp.py',
         TEMPLATE_DIR / 'q2smoke' / 'gen_textures.py',
+        DEMOS_DIR / 'mvd.py',
+        DEMOS_DIR / 'mvd2.py',
     )
 
     def test_help_flags_exit_zero_without_writing_files(self):
-        for script in self.HELP_SCRIPTS:
+        scripts = list(self.HELP_SCRIPTS)
+        if HAS_MATPLOTLIB:
+            scripts.append(DEMOS_DIR / 'ctf_run.py')
+        for script in scripts:
             for flag in ('-h', '--help'):
                 with self.subTest(script=script.relative_to(REPO_ROOT).as_posix(), flag=flag):
                     with tempfile.TemporaryDirectory() as td:
@@ -94,6 +102,8 @@ class TestCliHelpHygiene(unittest.TestCase):
             QMAP_DIR / 'sightlines.py',
             QMAP_DIR / 'strip_ill.py',
             QMAP_DIR / 'collide_cmp.py',
+            DEMOS_DIR / 'mvd.py',
+            DEMOS_DIR / 'mvd2.py',
         )
         for script in scripts:
             with self.subTest(script=script.relative_to(REPO_ROOT).as_posix()):

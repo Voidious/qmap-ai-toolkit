@@ -1,3 +1,7 @@
+"""Reference QuakeWorld CTF match analysis script (written around KTX demo naming; adapt per group).
+
+Usage: python3 demos/ctf_run.py
+"""
 import sys, math, collections, json
 import numpy as np
 from mvd import parse
@@ -89,6 +93,9 @@ def analyze(path, label):
     return R
 
 if __name__ == "__main__":
+  if any(a in ('-h', '--help') for a in sys.argv[1:]):
+      print(__doc__.strip())
+      raise SystemExit(0)
   out = [analyze(p, l) for p, l in [('ctf1_0509.mvd', 'ctf1_2026-05-09'), ('ctf1_0328.mvd', 'ctf1_2026-03-28'),
                                   ('ctf1_0926.mvd', 'ctf1_2026-09-26'), ('ctf3_0328.mvd', 'ctf3_2026-03-28')]]
   for R in out:

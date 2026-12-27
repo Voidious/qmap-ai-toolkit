@@ -26,6 +26,7 @@ directly::
     players, track, prints, stats, unknown, duration = parse(path)
 """
 from dataclasses import dataclass
+import argparse
 import gzip
 from pathlib import Path
 import struct
@@ -1028,10 +1029,14 @@ def parse(path):
     )
 
 
-if __name__ == '__main__':
-    if len(sys.argv) < 2:
-        raise SystemExit('usage: python3 demos/mvd2.py <demo.mvd2[.gz]>')
-    res = parse_mvd2(sys.argv[1])
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description='Inspect a Q2PRO .mvd2 or .mvd2.gz demo file.',
+        allow_abbrev=False,
+    )
+    parser.add_argument('demo', help='Q2PRO .mvd2 or .mvd2.gz demo file')
+    args = parser.parse_args(argv)
+    res = parse_mvd2(args.demo)
     print(
         f"duration {res['duration']:.1f}s ({res['frames']} frames); "
         f"track samples {len(res['track'])}; prints {len(res['prints'])}; "
@@ -1048,3 +1053,8 @@ if __name__ == '__main__':
             f"  player {num}: name={pl['name']!r} team={pl['team']!r} "
             f"hp={pl['health']} armor={pl['armor']} dead={pl['dead']} weapon={pl['weapon']}"
         )
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
