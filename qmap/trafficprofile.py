@@ -2,6 +2,7 @@
 
 Usage: python3 qmap/trafficprofile.py map.bsp --mode ca --json traffic.json --png traffic.png
        python3 qmap/trafficprofile.py q2map.bsp --mode OpenTDM --json traffic.json --png traffic.png
+       python3 qmap/trafficprofile.py q2ra2.bsp --mode OpenRA2 --json traffic.json --png traffic.png
        python3 qmap/trafficprofile.py --diff map_b1.bsp map_b2.bsp --mode ffa --png shift.png
 Topology diagnostics are advisory, not observed player behavior. See TRAFFICPROFILE.md.
 """
@@ -24,18 +25,19 @@ import itemprofile
 import vprofile
 
 
-MODES = ('auto', 'ca', 'tdm', 'ffa', 'ctf', 'OpenTDM', 'OpenFFA', 'CTF')
-Q2_MODES = ('OpenTDM', 'OpenFFA', 'CTF')
+MODES = ('auto', 'ca', 'tdm', 'ffa', 'ctf', 'OpenRA2', 'OpenTDM', 'OpenFFA', 'CTF')
+Q2_MODES = ('OpenRA2', 'OpenTDM', 'OpenFFA', 'CTF')
 MODE_DEMAND_FAMILIES = {
     'ca': ('spawns',),
     'tdm': ('items',),
     'ffa': ('spawns', 'items'),
     'ctf': ('flags', 'base-exits', 'cross-base'),
+    'OpenRA2': ('spawns',),
     'OpenTDM': ('items',),
     'OpenFFA': ('spawns', 'items'),
     'CTF': ('flags', 'base-exits', 'cross-base'),
 }
-_VALID_MODE_LOWER = frozenset({'auto', 'ca', 'tdm', 'ffa', 'ctf', 'opentdm', 'openffa'})
+_VALID_MODE_LOWER = frozenset({'auto', 'ca', 'tdm', 'ffa', 'ctf', 'openra2', 'ra2', 'opentdm', 'openffa'})
 _ALLOWED_BSP_FORMATS = (
     bspfile.FORMAT_BSP29,
     bspfile.FORMAT_BSP2,
@@ -47,22 +49,26 @@ TELE_COST = 48.0
 
 
 def normalize_mode(mode, *, is_q2=False, has_flags=False):
-    """Validate and resolve a traffic mode name for QW (ca/tdm/ffa/ctf) or Q2 (OpenTDM/OpenFFA/CTF)."""
+    """Validate and resolve a traffic mode name for QW (ca/tdm/ffa/ctf) or Q2 (OpenRA2/OpenTDM/OpenFFA/CTF)."""
     if not isinstance(mode, str):
         raise ValueError(f'invalid mode {mode!r}')
     low = mode.strip().lower()
     if low not in _VALID_MODE_LOWER:
-        raise ValueError(f'invalid mode {mode!r} (expected one of {", ".join(MODES)})')
+        raise ValueError(f'invalid mode {mode!r} (expected one of {", ".join(MODES)}, or ra2 on Q2)')
     if is_q2:
         if low == 'auto':
             return 'CTF' if has_flags else 'OpenFFA'
+        if low in ('openra2', 'ra2', 'ca'):
+            return 'OpenRA2'
         if low in ('opentdm', 'tdm'):
             return 'OpenTDM'
         if low in ('openffa', 'ffa'):
             return 'OpenFFA'
         if low == 'ctf':
             return 'CTF'
-        raise ValueError(f'{mode!r} is a QuakeWorld mode; use OpenTDM, OpenFFA, or CTF on Quake 2 BSPs')
+        raise ValueError(f'{mode!r} is not supported on Quake 2 BSPs; use OpenRA2, OpenTDM, OpenFFA, or CTF')
+    if low in ('openra2', 'ra2'):
+        raise ValueError(f'{mode!r} is a Quake 2 mode; use ca on Quake 1 BSPs')
     if low in ('opentdm', 'openffa'):
         raise ValueError(f'{mode!r} is a Quake 2 mode; use tdm/ffa on Quake 1 BSPs')
     if low == 'auto':
@@ -498,7 +504,7 @@ def format_report(report):
 def _parse_mode_arg(value):
     low = value.strip().lower()
     if low not in _VALID_MODE_LOWER:
-        raise argparse.ArgumentTypeError(f"invalid mode {value!r} (choose from {', '.join(MODES)})")
+        raise argparse.ArgumentTypeError(f"invalid mode {value!r} (choose from {', '.join(MODES)}, or ra2 on Q2)")
     return value.strip()
 
 
@@ -507,7 +513,7 @@ def main(argv=None):
     parser.add_argument('bsps', nargs='*')
     parser.add_argument('--diff', nargs=2, metavar=('BEFORE', 'AFTER'))
     parser.add_argument('--mode', type=_parse_mode_arg, default='auto',
-                        help=f"demand mode ({', '.join(MODES)}; case-insensitive)")
+                        help=f"demand mode ({', '.join(MODES)}; ra2/ca alias OpenRA2 on Q2; case-insensitive)")
     parser.add_argument('--max-pairs', type=int, default=256)
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--patch-grid', type=float, default=128)

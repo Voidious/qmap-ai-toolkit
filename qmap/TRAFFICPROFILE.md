@@ -38,16 +38,16 @@ node use their minimum cost, not extra copies of the same route.
 
 | Mode | Game | Demand families |
 | --- | --- | --- |
-| `ca` | QW | Ordered deathmatch spawn-to-spawn pairs (rejected on Q2). |
+| `ca` / `OpenRA2` | QW / Q2 | Ordered deathmatch spawn-to-spawn pairs (items ignored; `ra2` and `ca` alias `OpenRA2` on Q2). |
 | `tdm` / `OpenTDM` | QW / Q2 | Ordered major-item pairs: QW RL/LG/armor/MH/powerups; Q2 RL/RG/BA/CA/JA/MH/powerups (`games.*.key_labels`). |
 | `ffa` / `OpenFFA` | QW / Q2 | Both spawn and major-item families, each with equal total demand. |
 | `ctf` / `CTF` | QW / Q2 | Flag-to-flag, each flag to/from its own base exits, and cross-base exit pairs; equal total mass per available family. |
 | `auto` | QW / Q2 | `ctf`/`CTF` if team-1 flag exists, otherwise `ffa`/`OpenFFA`. Use an explicit mode for reproducible comparisons. |
 
-Mode names are matched case-insensitively on the CLI. On Q2 BSPs, `tdm`/`ffa`/`ctf`
-normalize to `OpenTDM`/`OpenFFA`/`CTF`, while QuakeWorld-only `ca` is rejected;
-on Q1 BSPs, Q2-only `OpenTDM`/`OpenFFA` are rejected. Cross-game Q1 vs. Q2
-`--diff` comparisons are also rejected.
+Mode names are matched case-insensitively on the CLI. On Q2 BSPs, `ra2`/`ca`,
+`tdm`, `ffa`, and `ctf` normalize to `OpenRA2`, `OpenTDM`, `OpenFFA`, and `CTF`;
+on Q1 BSPs, Q2-only `OpenRA2`/`ra2`/`OpenTDM`/`OpenFFA` are rejected. Cross-game
+Q1 vs. Q2 `--diff` comparisons are also rejected.
 
 Demand is **not** weighted by respawn timers, weapon strength, team strategy,
 player count or observed demo behavior. Missing families are reported, and

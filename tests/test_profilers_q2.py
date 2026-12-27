@@ -511,21 +511,41 @@ class TestTrafficProfileQ2(unittest.TestCase):
             ]
         return _write_q2_bsp(td, name, brushes, ents)
 
-    def test_q2_mode_families_opentdm_openffa_ctf_and_auto(self):
+    def test_q2_mode_families_openra2_opentdm_openffa_ctf_and_auto(self):
+        self.assertEqual(trafficprofile.normalize_mode('OpenRA2', is_q2=True), 'OpenRA2')
+        self.assertEqual(trafficprofile.normalize_mode('openra2', is_q2=True), 'OpenRA2')
+        self.assertEqual(trafficprofile.normalize_mode('ra2', is_q2=True), 'OpenRA2')
+        self.assertEqual(trafficprofile.normalize_mode('ca', is_q2=True), 'OpenRA2')
         self.assertEqual(trafficprofile.normalize_mode('OpenTDM', is_q2=True), 'OpenTDM')
         self.assertEqual(trafficprofile.normalize_mode('opentdm', is_q2=True), 'OpenTDM')
         self.assertEqual(trafficprofile.normalize_mode('OpenFFA', is_q2=True), 'OpenFFA')
         self.assertEqual(trafficprofile.normalize_mode('CTF', is_q2=True), 'CTF')
         self.assertEqual(trafficprofile.normalize_mode('auto', is_q2=True, has_flags=False), 'OpenFFA')
         self.assertEqual(trafficprofile.normalize_mode('auto', is_q2=True, has_flags=True), 'CTF')
-        with self.assertRaisesRegex(ValueError, 'Quake 2 mode'):
-            trafficprofile.normalize_mode('OpenTDM', is_q2=False)
-        with self.assertRaisesRegex(ValueError, 'QuakeWorld mode'):
-            trafficprofile.normalize_mode('ca', is_q2=True)
+        for q2_only in ('OpenTDM', 'OpenFFA', 'OpenRA2', 'ra2'):
+            with self.subTest(mode=q2_only), self.assertRaisesRegex(ValueError, 'Quake 2 mode'):
+                trafficprofile.normalize_mode(q2_only, is_q2=False)
 
         with tempfile.TemporaryDirectory() as td:
             dm_bsp = self._q2_arena(td, 'q2_dm.bsp', with_flags=False)
             ctf_bsp = self._q2_arena(td, 'q2_ctf.bsp', with_flags=True)
+
+            r_ra2 = trafficprofile.traffic_profile(dm_bsp, mode='OpenRA2')
+            self.assertEqual(r_ra2['game'], 'q2')
+            self.assertEqual(r_ra2['mode'], 'OpenRA2')
+            self.assertEqual({p['family'] for p in r_ra2['pairs']}, {'spawns'})
+            self.assertTrue(all(ep['family'] == 'spawns' for ep in r_ra2['endpoints']))
+            self.assertTrue(trafficprofile.format_report(r_ra2).startswith('game: q2\n'))
+            for alias in ('ra2', 'ca'):
+                r_alias = trafficprofile.traffic_profile(dm_bsp, mode=alias)
+                self.assertEqual(r_alias['mode'], 'OpenRA2')
+                self.assertEqual(r_alias['cells']['route_share'], r_ra2['cells']['route_share'])
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = trafficprofile.main([str(dm_bsp), '--mode', alias])
+                self.assertEqual(rc, 0)
+                self.assertTrue(buf.getvalue().startswith('game: q2\n'))
+                self.assertIn('q2_dm (OpenRA2)', buf.getvalue())
 
             r_tdm = trafficprofile.traffic_profile(dm_bsp, mode='OpenTDM')
             self.assertEqual(r_tdm['game'], 'q2')
