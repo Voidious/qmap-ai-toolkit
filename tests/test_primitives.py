@@ -1814,6 +1814,42 @@ spawn(256, 0, 0, 180, 's2', sym=False)
         self.assertEqual(ns_ctf['zone']('blue'), 'z0')
         self.assertEqual(ns_ctf['zone']('red'), 'z7')
 
+        # CTF map with 7, 8, or 9 neutrals carved BEFORE 'blue' and 'red': bases always get z0/z7
+        for n_pre in (7, 8, 9):
+            with self.subTest(n_pre=n_pre):
+                ns_late = _load_template('none', layout_src='', items_src='')
+                err_late = io.StringIO()
+                with contextlib.redirect_stderr(err_late):
+                    for i in range(1, n_pre + 1):
+                        ns_late['zone'](f'mid{i}')
+                    self.assertEqual(ns_late['zone']('blue'), 'z0')
+                    self.assertEqual(ns_late['zone']('red'), 'z7')
+                self.assertIn("sharing blockout zone 'z0'", err_late.getvalue())
+                if n_pre >= 8:
+                    self.assertIn("sharing blockout zone 'z7'", err_late.getvalue())
+
+        # CTF map with 'blue'/'red' carved first and 9 neutral themes: round-robin skips team zones
+        ns_ctf_many = _load_template('none', layout_src='', items_src='')
+        self.assertEqual(ns_ctf_many['zone']('blue'), 'z0')
+        self.assertEqual(ns_ctf_many['zone']('red'), 'z7')
+        err_ctf_many = io.StringIO()
+        with contextlib.redirect_stderr(err_ctf_many):
+            mids = [ns_ctf_many['zone'](f'mid{i}') for i in range(1, 10)]
+        self.assertEqual(mids, ['z1', 'z2', 'z3', 'z4', 'z5', 'z6', 'z1', 'z2', 'z3'])
+        self.assertNotIn('z0', mids)
+        self.assertNotIn('z7', mids)
+
+        # Custom pre-populated team zones in ZONE_OF are also skipped by neutral round-robin
+        ns_custom_team = _load_template('none', layout_src='', items_src='')
+        ns_custom_team['ZONE_OF'].update({'blue': 'z2', 'red': 'z5'})
+        err_ct = io.StringIO()
+        with contextlib.redirect_stderr(err_ct):
+            ct_mids = [ns_custom_team['zone'](f'm{i}') for i in range(1, 9)]
+        self.assertEqual(ct_mids[:6], ['z1', 'z3', 'z4', 'z6', 'z0', 'z7'])
+        self.assertEqual(ct_mids[6:], ['z0', 'z1'])
+        self.assertNotIn('z2', ct_mids)
+        self.assertNotIn('z5', ct_mids)
+
         # Pre-populated ZONE_OF with duplicate z0 avoids piling onto z0 once all 8 are used
         ns_manual = _load_template('none', layout_src='', items_src='')
         ns_manual['ZONE_OF'].update({
