@@ -25,20 +25,20 @@ needed something it couldn't do. **The toolkit's limits are not the map's limits
 
 ```
 template/               START HERE for a new map
-  _core.py              settings (name, mode, REF, worldtype, route format, symmetry, wall grammar, EDGE_TEX, MOVER_TEX_CENTER, Q2 texset/sky, bounds, light scale), the grid,
+  _core.py              settings (name, mode, REF, worldtype, route format, symmetry, wall grammar, TEXTURES defaults [EDGE_TEX, LIQUID_TEX, TELE_*, PLAT/BUTTON/DOOR/SECRET_DOOR_TEX], MOVER_TEX_CENTER, Q2 texset/sky, bounds, light scale), the grid,
                         building primitives (axial + sloped/vaulted ceilings, arches, trusses,
-                        buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps, clip() / PLAYERCLIP & stairs(..., clip=True),
-                        aligned one-way & two-way slipgates, tele_pit()/tele_pad()/tele_dest()/Q1 drop_in exits, ra2_arena()/spawn(..., arena=), lifts/single- & multi-switch doors/Q2 train() with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
-                        keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays, team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
+                        buttresses, curved walls/rotundas/cylinders, axial & diagonal ramps, off-grid stairs(), clip() / PLAYERCLIP & stairs(..., clip=True),
+                        aligned one-way & two-way slipgates, tele_pit() [recessed depth & inset=]/tele_pad()/tele_dest()/Q1 drop_in exits, ra2_arena()/spawn(..., arena=), lifts/single- & multi-switch doors/Q2 train() with per-face side_tex/center/fit/world_u, reset_zone/race_route, SP/episode spawns/monsters/
+                        keys/sigils/gates/secret_door/button/triggers, point_light() _color overrides, ambient() soundscapes (Q1 ambient_* / Q2 target_speaker), off-grid inlays (seamless=True opt-out), liquid(open_sides=/waterfall=), panel(freestanding=), team halves via carve_pair/TEAM_PAIR & split_halves), Q1/Q2 texture mapping
   _layout.py            the map itself - a demo exercising axial, non-box, clip(), ambient() & mechanics primitives
   _itemh.py, _items.py  item helper / your items (supports Q1 incl. H15/big ammo crates/powerups and centered Q2 items under GAME=q2)
   _out.py               .map + .json (+ opt-in KTX .route) writer: per-face texturing, wall-grammar presets (banded,
                         ashlar, ribbed, courtyard, fortress), pendant lamps, Valve 220 axes (and GAME=q2 Valve 220 /
                         MIST|DETAIL / Q2 worldspawn, lights, movers, teleporters, spawns, OpenRA2 arena & centered items), Q1 clip / Q2 PLAYERCLIP|DETAIL+NODRAW brushes,
-                        ambient_*/target_speaker soundscapes, runtime movers (incl. func_door_secret, func_train/path_corner, func_episodegate, func_bossgate),
+                        ambient_*/target_speaker soundscapes, off-grid stairs() step brushes, runtime movers (incl. func_door_secret, func_train/path_corner, func_episodegate, func_bossgate, viewer-right fit/center UVs),
                         aligned slipgates / tele_pit & Q2 tele_pad pads / shared tele_dest entities, SP/episode entities & wiring
-                        warnings, KTX race_route_start/marker chains, off-grid inlays, surface_textures JSON export, and 16-unit floor minlight skins
-  texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, warp & mat; --game q2 for PNG + .wal_json)
+                        warnings, KTX race_route_start/marker chains, off-grid inlays, surface_textures/inlays/liquid_meta JSON exports, and 16-unit floor minlight skins
+  texgen_blockout.py    plain zone-coloured textures for layout builds (height marks, bk_door, warp & mat; --game q2 for PNG + .wal_json)
   build.sh              generator -> qbsp (BSP2=1 for -bsp2; GAME=q2 for -q2bsp via ERICW_Q2/ERICW) -> vis -> light -> check.py -> vprofile.py (--check --targets --ref "$VPROFILE_REF"; --mode race|sp) -> pak.py (GAME=q2 default <NAME>.pak; PAK=0 skips)
   q2smoke/              standalone zero-asset one-room Quake 2 smoke harness (maps/smoke.map, PNG + .wal_json, gen_textures.py)
   plan.py, views.py     top-down plan image (with race route, SP & Q2 liquid/item overlays/legend); preview renders with brightness/contrast/shadow readouts (ezQuake & --preset q2pro)
@@ -48,14 +48,14 @@ qmap/                   shared tools - reuse or extend as needed
   numba_cache.py        content-addressed cross-module @njit(cache=True) dependency stamping so helper edits invalidate caller caches automatically
   trace.py              Numba @njit collision tracer (BSPTracer, box_trace, point_contents, scan_floors) for Q2 brush planes and Q1 clipnodes/hull-0
   check.py              reachability (--game q1|q2; walk / jump / swim / teleport / push, 32u hull steps, strict > 56u clearance, clip() PLAYER_AIR separation, Q2 56u jump & 66u headroom, OpenRA2 per-arena scoping),
-                        liquid checks (lava/slime exclusion, submerged spawns, misnamed liquid textures / Q2 .wal_json contents),
+                        liquid checks (lava/slime exclusion, submerged spawns, uncontained vertical liquid faces, misnamed liquid textures / Q2 .wal_json contents),
                         Q1 & Q2 items/spawns (incl. MP spawns vs. brush movers, trigger_hurt & Q2 dmspot pads) / misc_teleporter & tele_pad(), one-way traps, blind pockets (with secret-alcove & touch-button exemptions),
                         floating structural solids (incl. unanchored slabs & floating/open-sky lamps), truss/buttress backing,
-                        arch_door trim protrusion, clipped panel() decals, sky curtains, cross-team symmetry leaks,
+                        arch_door trim protrusion, panel() decal clipping & solid wall backing, sky curtains, cross-team symmetry leaks,
                         leftover blockout texture (bk_* / *_bk) warnings on custom-textured maps,
-                        spawn sightlines, item placement, perches, stair (incl. carved-away pre-CLIP step solids) & axial-ramp walkability, invisible floating CLIP floors (> 24u over visual air), diagonal-ramp continuity,
+                        spawn sightlines, item placement & teleporter-pad/exit overlap, perches, stair (incl. carved-away pre-CLIP step solids) & axial-ramp walkability, invisible floating CLIP floors (> 24u over visual air), diagonal-ramp continuity,
                         16-unit slots, deceptive 38..56u sub-hull vertical openings, grouped prism separation (< 64),
-                        mover (incl. Q2 g_func.c keys & func_train)/button backing & teleporter enclosure/backing/tele_pit/frame-mat/runway/ledge/drop_in/loop clearances,
+                        mover (incl. Q2 g_func.c keys & func_train)/button backing & teleporter enclosure/backing/tele_pit (incl. recessed trigger depth)/frame-mat/runway/ledge/drop_in/loop clearances,
                         ZONE_FLOOR, stacked-room stair & wiring warnings, hull-1/hull-2 monster clearance & crucified zombie wall-backing,
                         and Q1-only --mode race (directed start->finish route checks, momentum gaps, relaxed one-way traps,
                         reset-teleporter validation & QuakeWorld +/-4096 notes) & --mode sp [--gravity 800] [--allow-lock-bypass] [--sp-budget-profile standalone|carryover]
@@ -74,9 +74,9 @@ qmap/                   shared tools - reuse or extend as needed
   q2modes.py            Quake 2 mode profiles & validators (Duel/TDM OpenTDM, FFA OpenFFA, RA2 arena keys, Instagib rail sightlines, Freeze Tag thaw spots & grapple routes)
   collide_cmp.py        audit Q1 & Q2 visual-pass collision diffs (player, projectile, sky, liquids, Q2 ladder) and
                         report excluded Q1/Q2 runtime movers, triggers, monsters, keys, area portals & teleport wiring
-  texcheck.py, TEXCHECK.md   Q1 & Q2 texture course/seam/portal alignment, func_plat / --panel-texture fractional panel tiling,
-                        leftover bk_* blockout texture detection (leftover-blockout), WAD/PNG/content/sky hazards (incl. Q2 SURF_SKY, vertical sky drop-curtains & Q2 custom skybox 12-edge continuity `skybox-seam`), and compiled standable-floor lightmap lint (BSP29/BSP2/BSP2rmq & Q2 BSP38)
-  render.py, view_sheet.py, RENDERING.md   BSP29/BSP2/BSP2rmq (.lit) & Q2 BSP38 (in-BSP RGB + PNG) previews with
+  texcheck.py, TEXCHECK.md   Q1 & Q2 texture course/seam/portal alignment, func_plat / --panel-texture & auto-discovered inlay() (--json, seamless=True opt-out) fractional panel tiling & UV origin checks,
+                        leftover bk_* blockout texture detection (leftover-blockout), uncontained vertical liquid faces (uncontained-liquid), WAD/PNG/content/sky hazards (incl. Q2 SURF_SKY, vertical sky drop-curtains & Q2 custom skybox 12-edge continuity `skybox-seam`), and compiled standable-floor lightmap lint (BSP29/BSP2/BSP2rmq & Q2 BSP38)
+  render.py, view_sheet.py, RENDERING.md   BSP29/BSP2/BSP2rmq (.lit, dual-layer sky* compositing) & Q2 BSP38 (in-BSP RGB + PNG, local env/<SKY>* cubemap skybox projection) previews with
                         ezQuake & --preset q2pro calibration, contrast/floor-shadow diagnostics, camera checks & before/after sheets
   q2tex.py              Quake 2 unquantized 24-bit RGB PNG + .wal_json sidecar writer, surface-role presets, animation chains & seamless `save_q2_skybox()` writer
   texgen.py, texgen_runic.py, texgen_cistern.py   procedural texture helpers (--game q1 palette-quantised; --game q2 24-bit PNG + .wal_json)
@@ -100,13 +100,13 @@ qmap/                   shared tools - reuse or extend as needed
                         top-armor dominant overlook (classic bands in gallery/profiles/duel_refs.json & q2_duel_refs.json)
   combatprofile.py, COMBATPROFILE.md   compiled BSP29/BSP2 & Q2 BSP38 3D sightlines, overlook asymmetry (kill boxes &
                         perches), disengage / time-to-cover heatmaps, --instagib rail-only sightline report, classic bands, and --diff mode
-  trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness on BSP29 & Q2 BSP38, predicted dead
-                        wings/chokes, floor-sliced heatmaps & build diffs (MVD evidence in gallery/traffic/)
+  trafficprofile.py, TRAFFICPROFILE.md   demand-weighted player-hull betweenness on BSP29 & Q2 BSP38 (incl. Q2 OpenRA2 with --arena N per-arena scoping), predicted dead
+                        wings/chokes, floor-sliced heatmaps & build diffs (MVD/MVD2 evidence in gallery/traffic/)
   itemprofile.py, itemcheck.py, ITEMS.md   BSP29 & Q2 BSP38 item-economy diagnostics (inventories incl. Q1 H15/H25 & small/big ammo crates, Q2 H2/H10/H25 & shards, directed
                         routes with func_plat lifts, water swim edges, walk-time & major-resource
                         transit/sound-range summaries, optional --rj deltas, RL/LG or RL/RG resource
                         trios, hypothetical --move) and MVDSV edict verification
-  section.py, iso.py    side-on slices and isometric cutaways of a map from its JSON
+  section.py, iso.py    side-on slices (automatic centered orthogonal cuts when omitted) and isometric cutaways of a map from its JSON
   flagtime.py, strip_ill.py   older CTF timing / visual-build helpers
 examples/               seven finished maps (4 Q1 + 3 Q2) whose Python sources rebuild byte-identical .map files from this folder
   ctf_bastion/          Q1 CTF, 180-degree rotation; rival forts; emblems, perches, side routes
@@ -129,7 +129,7 @@ demos/                  QuakeWorld MVD (mvd.py) & Q2PRO .mvd2/.mvd2.gz (mvd2.py)
                         occupancy vs. topology traffic (traffic.py), and reference CA / CTF scripts
 tests/                  checked-in unit & regression tests + parallel runner (run_parallel.py;
                         primitives, clip, mechanics, rj/plat, render, texcheck, duel/combat/traffic/ctf/vprofile,
-                        race, sp, episode, collide_cmp, check, games, bsp, numba_cache, trace, mvd2, profilers_q2, q2_build/q2tex/q2_writer_check/vprofile_q2/q2modes/q2_examples, versioning)
+                        race, sp, episode, collide_cmp, check, games, bsp, numba_cache, trace, mvd2, profilers_q2, q2_build/q2tex/q2_writer_check/vprofile_q2/q2modes/q2_examples, cli_hygiene, versioning)
 VERSION                 canonical SemVer version file
 LICENSE                 MIT License (covers the repository, except qmap/quake_palette.lmp)
 ```
@@ -1757,7 +1757,7 @@ balance**.
     `warp`, `frame`, `mat`, `sym`, `dest`, `drop_in` customize the fixture. The turbulent curtain is a runtime
     **`func_illusionary`**; ordinary-solid arch trim is **`func_detail_illusionary`**. Never put
     `*` or `sky*` textures on its frame/mats. Lamp volumes avoid the reserved fixture area.
-  - `tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None, warp='*bk_tele', frame='bk_trim', mat='bk_telemat', sym=True, dest=None, drop_in=False, exit_mat=True, inset=0)`
+  - `tele_pit(rect, z, dx=None, dy=None, dz=None, ang=None, th='room', depth=0, height=None, warp=TELE_WARP_TEX, frame=EDGE_TEX, mat=TELE_MAT_TEX, sym=True, dest=None, drop_in=False, exit_mat=True, inset=0)`
     builds a **floor or recessed pit** teleporter pad (`rect` on the 16-grid, `>= 64×64`; `64×64`
     remains valid for `depth=0` flush pads and Q2's fixed `64×64` `misc_teleporter` pad, while
     **`>= 96×96` (or `>= 80×80`) with `depth=32, height=16`** is recommended for Q1 walk-and-fall
@@ -1765,7 +1765,7 @@ balance**.
     player hull, so off-center or sprint approaches skim across the rim, whereas `96×96` drops
     cleanly from any angle and `depth=32, height=16` leaves a `16u` vertical margin below the rim
     even on `450+ u/s` QW bunnyhops; note that a `96×96` pit with its default `16u` non-solid rim
-    collar occupies a **`128×128` dry footprint**): horizontal `*bk_tele` warp pad, matched trigger
+    collar occupies a **`128×128` dry footprint**): horizontal `TELE_WARP_TEX` warp pad, matched trigger
     (min `height=8` when `depth > 0`; defaults keep recessed trigger tops strictly below `z` —
     `depth=0 -> 32`, `depth=16 -> 8`, `depth=32 -> 16`, `depth >= 48 -> min(32, depth - 16)` — and
     optional integer `inset=` shrinks the Q1 trigger horizontally inside `rect` on `>= 80×80` pits,
