@@ -17,6 +17,12 @@ import os
 import sys
 
 args = sys.argv[1:]
+if any(a in ('-h', '--help') for a in args):
+    print((__doc__ or '').strip())
+    sys.exit(0)
+if not args:
+    print('usage: routes.py map.json [--from x,y,z --to x,y,z] [--run NAME=RECTS ...]', file=sys.stderr)
+    sys.exit(2)
 J = args[0]
 sys.argv = ['check.py', J]
 with contextlib.redirect_stdout(io.StringIO()):

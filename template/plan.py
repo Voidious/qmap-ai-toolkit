@@ -9,6 +9,13 @@ import math
 import os
 import sys
 
+if any(a in ('-h', '--help') for a in sys.argv[1:]):
+    print((__doc__ or '').strip())
+    sys.exit(0)
+if len(sys.argv) < 4:
+    print('usage: plan.py map.json out.png "title" [SPLIT]', file=sys.stderr)
+    sys.exit(2)
+
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt  # noqa: E402

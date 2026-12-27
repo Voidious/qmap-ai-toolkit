@@ -2,9 +2,10 @@
 which spaces sit over which, where you go up and down, and what overlooks what. Draw these FIRST
 when designing for height, and look at them with every blockout.
 
-    python3 section.py map.json out.png y=0 y=544 x=1200 [--pad 64]
+    python3 section.py map.json out.png [y=0 y=544 x=1200 ...] [--pad 64]
 
-Each slice is a cut along a line (y=... runs along x; x=... runs along y). Solid is grey, air is
+Each slice is a cut along a line (y=... runs along x; x=... runs along y). When no cuts are given,
+two centered orthogonal cuts (y=<mid>, x=<mid>) are generated automatically. Solid is grey, air is
 coloured by height of its floor (same colours as vprofile's height map), walkable floors are white
 lines, ramps show as slopes, items / spawns within --pad units of the cut are marked.
 """
@@ -44,10 +45,14 @@ def section(J, axis, at, pad=64):
     lo, hi = (np.percentile(floors, 2), np.percentile(floors, 98)) if floors else (0, 1)
     if axis == 'y':
         j = int((at - Y0) // C)
+        if not (0 <= j < NY):
+            return None
         line = [(i, j) for i in range(NX)]
         u0 = X0
     else:
         i = int((at - X0) // C)
+        if not (0 <= i < NX):
+            return None
         line = [(i, j) for j in range(NY)]
         u0 = Y0
     used = [k for k, (i, j) in enumerate(line) if air_of(cols[i][j], BOT, TOP)[:1] and air_of(cols[i][j], BOT, TOP)[0][0] > BOT]
@@ -108,20 +113,80 @@ def section(J, axis, at, pad=64):
     return im
 
 
-if __name__ == '__main__':
-    J = json.load(open(sys.argv[1]))
-    out = sys.argv[2]
+def default_cuts(J):
+    """Two centered orthogonal cuts (y=<mid>, x=<mid>) snapped to occupied grid columns."""
+    C, X0, Y0, NX, NY, BOT, TOP = J['C'], J['XMIN'], J['YMIN'], J['NX'], J['NY'], J['BOT'], J['TOP']
+    cols = J['cols']
+    used = [
+        (i, j) for i in range(NX) for j in range(NY)
+        if air_of(cols[i][j], BOT, TOP)[:1] and air_of(cols[i][j], BOT, TOP)[0][0] > BOT
+    ]
+    if not used:
+        return []
+    xs = sorted({i for i, _ in used})
+    ys = sorted({j for _, j in used})
+    mid_j = min(ys, key=lambda j: abs(j - (ys[0] + ys[-1]) / 2))
+    mid_i = min(xs, key=lambda i: abs(i - (xs[0] + xs[-1]) / 2))
+    return [('y', Y0 + mid_j * C), ('x', X0 + mid_i * C)]
+
+
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    usage = 'usage: section.py map.json out.png [y=0 x=0 ...] [--pad 64]'
+    if any(a in ('-h', '--help') for a in args):
+        print((__doc__ or usage).strip())
+        return 0
+    if len(args) < 2:
+        print(usage, file=sys.stderr)
+        return 2
+    with open(args[0]) as fh:
+        J = json.load(fh)
+    out = args[1]
     pad = 64
     cuts = []
-    for a in sys.argv[3:]:
-        if a.startswith('--pad'):
-            continue
-        if '=' in a:
-            k, v = a.split('=')
-            cuts.append((k, int(v)))
+    idx = 2
+    while idx < len(args):
+        a = args[idx]
+        if a == '--pad':
+            if idx + 1 >= len(args):
+                print(f'error: --pad requires an integer value\n{usage}', file=sys.stderr)
+                return 2
+            try:
+                pad = int(args[idx + 1])
+            except ValueError:
+                print(f'error: invalid --pad value {args[idx + 1]!r}\n{usage}', file=sys.stderr)
+                return 2
+            idx += 2
+        elif a.startswith('--pad='):
+            try:
+                pad = int(a.split('=', 1)[1])
+            except ValueError:
+                print(f'error: invalid --pad value {a!r}\n{usage}', file=sys.stderr)
+                return 2
+            idx += 1
+        elif '=' in a:
+            k, v = a.split('=', 1)
+            if k not in ('x', 'y'):
+                print(f'error: cut axis must be x or y (got {a!r})\n{usage}', file=sys.stderr)
+                return 2
+            try:
+                cuts.append((k, int(v)))
+            except ValueError:
+                print(f'error: invalid cut coordinate {a!r}\n{usage}', file=sys.stderr)
+                return 2
+            idx += 1
         elif a.isdigit():
             pad = int(a)
+            idx += 1
+        else:
+            print(f'error: unknown argument {a!r}\n{usage}', file=sys.stderr)
+            return 2
+    if not cuts:
+        cuts = default_cuts(J)
     ims = [im for im in (section(J, k, v, pad) for k, v in cuts) if im]
+    if not ims:
+        print(f'error: {args[0]}: no non-empty section cuts produced', file=sys.stderr)
+        return 1
     W = max(im.width for im in ims)
     sheet = Image.new('RGB', (W, sum(im.height + 6 for im in ims)), (18, 18, 20))
     y = 0
@@ -130,3 +195,8 @@ if __name__ == '__main__':
         y += im.height + 6
     sheet.save(out)
     print('wrote', out, sheet.size)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

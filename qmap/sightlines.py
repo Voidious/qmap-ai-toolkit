@@ -9,6 +9,12 @@ import os
 import sys
 from collections import Counter
 
+if any(a in ('-h', '--help') for a in sys.argv[1:]):
+    print((__doc__ or '').strip())
+    sys.exit(0)
+if len(sys.argv) < 2:
+    print('usage: sightlines.py map.json [z1 z2 ...]', file=sys.stderr)
+    sys.exit(2)
 J = sys.argv[1]
 levels = [int(v) for v in sys.argv[2:]]
 sys.argv = ['check.py', J]

@@ -97,20 +97,45 @@ def render(J, cut, view='sw', sc=0.25):
     return im
 
 
-if __name__ == '__main__':
-    J = json.load(open(sys.argv[1]))
-    out = sys.argv[2]
+def main(argv=None):
+    args = list(sys.argv[1:] if argv is None else argv)
+    usage = 'usage: iso.py map.json out.png [cut=200 cut=480 ...] [view=sw|se|nw|ne] [scale=0.25]'
+    if any(a in ('-h', '--help') for a in args):
+        print((__doc__ or usage).strip())
+        return 0
+    if len(args) < 2:
+        print(usage, file=sys.stderr)
+        return 2
+    with open(args[0]) as fh:
+        J = json.load(fh)
+    out = args[1]
     cuts, view, sc = [], 'sw', 0.25
-    for a in sys.argv[3:]:
-        k, v = a.split('=')
-        if k == 'cut':
-            cuts.append(int(v))
-        elif k == 'view':
-            view = v
-        elif k == 'scale':
-            sc = float(v)
+    for a in args[2:]:
+        if '=' not in a:
+            print(f'error: invalid argument {a!r}\n{usage}', file=sys.stderr)
+            return 2
+        k, v = a.split('=', 1)
+        try:
+            if k == 'cut':
+                cuts.append(int(v))
+            elif k == 'view':
+                if v not in ('sw', 'se', 'nw', 'ne'):
+                    raise ValueError(f'view must be sw, se, nw, or ne (got {v!r})')
+                view = v
+            elif k == 'scale':
+                sc = float(v)
+                if sc <= 0:
+                    raise ValueError(f'scale must be positive (got {v!r})')
+            else:
+                raise ValueError(f'unknown option {k!r}')
+        except ValueError as exc:
+            print(f'error: {exc}\n{usage}', file=sys.stderr)
+            return 2
     cuts = cuts or [J['TOP']]
     ims = [im for im in (render(J, c, view, sc) for c in cuts) if im]
+    if not ims:
+        print(f'error: {args[0]}: no non-empty isometric cuts produced', file=sys.stderr)
+        return 1
     W = sum(im.width for im in ims) + 8 * (len(ims) - 1)
     H = max(im.height for im in ims)
     sheet = Image.new('RGB', (W, H), (20, 20, 22))
@@ -120,3 +145,8 @@ if __name__ == '__main__':
         x += im.width + 8
     sheet.save(out)
     print('wrote', out, sheet.size)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

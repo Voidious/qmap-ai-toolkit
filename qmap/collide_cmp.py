@@ -1226,6 +1226,12 @@ def main():
     usage = 'usage: collide_cmp.py old.map new.map [--step N] [--game auto|q1|q2] [--path DIR]'
     while i < len(args):
         tok = args[i]
+        if tok in ('-h', '--help'):
+            print(usage)
+            if __doc__:
+                print()
+                print(__doc__.strip())
+            sys.exit(0)
         if tok == '--step':
             if i + 1 >= len(args):
                 print(usage, file=sys.stderr)

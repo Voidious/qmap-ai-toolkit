@@ -103,13 +103,21 @@ def write_smoke_textures(out_dir):
 
 
 def main(argv=None):
-    args = sys.argv[1:] if argv is None else argv
+    args = list(sys.argv[1:] if argv is None else argv)
+    usage = 'usage: gen_textures.py [out_dir]'
+    if any(a in ('-h', '--help') for a in args):
+        print(usage)
+        if __doc__:
+            print()
+            print(__doc__.strip())
+        return 0
     default_dir = pathlib.Path(__file__).resolve().parent / 'textures' / 'bktex'
     out_dir = pathlib.Path(args[0]) if args else default_dir
     written = write_smoke_textures(out_dir)
     for path in written:
         print(f'wrote {path}')
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
