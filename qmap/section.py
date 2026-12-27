@@ -183,10 +183,20 @@ def main(argv=None):
             return 2
     if not cuts:
         cuts = default_cuts(J)
-    ims = [im for im in (section(J, k, v, pad) for k, v in cuts) if im]
+    ims = []
+    skipped = []
+    for k, v in cuts:
+        im = section(J, k, v, pad)
+        if im is None:
+            skipped.append(f'{k}={v}')
+        else:
+            ims.append(im)
     if not ims:
-        print(f'error: {args[0]}: no non-empty section cuts produced', file=sys.stderr)
+        detail = f" (skipped: {', '.join(skipped)})" if skipped else ''
+        print(f'error: {args[0]}: no non-empty section cuts produced{detail}', file=sys.stderr)
         return 1
+    if skipped:
+        print(f"warning: {args[0]}: skipped empty/out-of-range cut(s): {', '.join(skipped)}", file=sys.stderr)
     W = max(im.width for im in ims)
     sheet = Image.new('RGB', (W, sum(im.height + 6 for im in ims)), (18, 18, 20))
     y = 0

@@ -177,6 +177,19 @@ class TestCliHelpHygiene(unittest.TestCase):
             self.assertEqual(p_pad.returncode, 0, p_pad.stderr)
             self.assertTrue(out_pad.read_bytes().startswith(b'\x89PNG'))
 
+            # Mixed valid + out-of-bounds cuts render the valid panel, exit 0, and warn on stderr
+            out_mixed = tdp / 'mixed.png'
+            p_mixed = subprocess.run(
+                [sys.executable, str(QMAP_DIR / 'section.py'), str(jp), str(out_mixed), 'y=0', 'x=99999'],
+                cwd=td,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p_mixed.returncode, 0, p_mixed.stderr)
+            self.assertTrue(out_mixed.read_bytes().startswith(b'\x89PNG'))
+            self.assertIn('skipped empty/out-of-range cut', p_mixed.stderr)
+            self.assertIn('x=99999', p_mixed.stderr)
+
             # Out-of-bounds cut exits cleanly without ValueError/IndexError traceback
             out_empty = tdp / 'empty.png'
             p_oob = subprocess.run(
@@ -188,6 +201,7 @@ class TestCliHelpHygiene(unittest.TestCase):
             self.assertEqual(p_oob.returncode, 1)
             self.assertNotIn('Traceback', p_oob.stderr)
             self.assertIn('no non-empty section cuts', p_oob.stderr)
+            self.assertIn('x=99999', p_oob.stderr)
             self.assertFalse(out_empty.exists())
 
     def test_iso_renders_default_cut_and_rejects_bad_args(self):
